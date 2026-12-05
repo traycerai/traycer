@@ -348,7 +348,7 @@ describe("buildGitDiffRepoSwitcherModel", () => {
 
     expect(model.trigger).toMatchObject({
       label: "Select folder",
-      secondaryLabel: "Choose a bound folder",
+      secondaryLabel: "Choose a folder",
       fileChangeCount: null,
       moduleChangeCount: null,
       unavailable: false,

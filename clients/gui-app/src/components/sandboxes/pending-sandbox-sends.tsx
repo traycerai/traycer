@@ -2252,6 +2252,7 @@ function registerDispatchHandoff(
     settings: dispatch.input.settings,
     worktreeIntent: null,
     placement: send.request.placement,
+    opensNewTask: false,
     messageId: initialMessage.messageId,
     clientActionId: initialMessage.clientActionId,
     createdAt: Date.now(),

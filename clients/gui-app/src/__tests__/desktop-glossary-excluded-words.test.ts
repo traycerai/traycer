@@ -109,6 +109,19 @@ const ALLOWED: readonly Allowed[] = [
     closedBy:
       "the owner approved the sandbox presence row on canvas Profile row · presence states (2026-11-10, task732222ed)",
   },
+  {
+    file: "gui-app/src/components/layout/tabs/side-strip/task-list-environment-switcher.tsx",
+    // The scanner joins a template's literal parts with a space.
+    text: "Environments:  ",
+    closedBy:
+      "the task list groups tasks by environment; the owner ruled the switcher is named Environments (2026-11-30)",
+  },
+  {
+    file: "gui-app/src/components/layout/tabs/side-strip/task-list-environment-switcher.tsx",
+    text: "Environments",
+    closedBy:
+      "the task list groups tasks by environment; the owner ruled the switcher is named Environments (2026-11-30)",
+  },
 ];
 
 interface Hit {

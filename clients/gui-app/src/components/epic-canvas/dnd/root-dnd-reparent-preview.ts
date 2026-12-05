@@ -125,10 +125,12 @@ export function clearSidebarReparentPreview(refs: ReparentRefs): void {
 }
 
 /**
- * Whether the dragged node may reparent onto this target, given the live doc.
- * Row targets defer entirely to `canReparent`; panel (root) drops additionally
- * require the node's family to match the panel so a cross-panel empty-space
- * hover reads as no-drop.
+ * Whether the dragged node may reparent onto this target, given the live tree.
+ * Only an artifact moves: a chat is never nested under another, nor moved
+ * to the top level, by a drag. Row targets then defer to
+ * `canReparentProjected`; panel (root) drops additionally require the node's
+ * family to match the panel so a cross-panel empty-space hover reads as
+ * no-drop.
  */
 function isSidebarReparentValid(
   tree: TreeSlice,
@@ -136,13 +138,11 @@ function isSidebarReparentValid(
   target: SidebarReparentTarget,
   newParentId: string | null,
 ): boolean {
-  // Against the PROJECTED tree, not the doc maps: registry-backed chats
-  // have no doc entry, and the doc evaluator would read a row the user is
-  // dragging as `missing-node`. See `reparent-projection-rules`.
+  const family = resolveProjectedReparentNode(tree, sourceNodeId)?.family;
+  if (family !== "artifact") return false;
   if (
     target.kind === "sidebar-reparent-panel" &&
-    resolveProjectedReparentNode(tree, sourceNodeId)?.family !==
-      PANEL_NODE_FAMILY[target.panelId]
+    family !== PANEL_NODE_FAMILY[target.panelId]
   ) {
     return false;
   }

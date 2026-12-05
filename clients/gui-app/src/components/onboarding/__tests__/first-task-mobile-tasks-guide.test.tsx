@@ -135,6 +135,7 @@ function mountDrawer(markup: Readonly<Record<string, string>>): {
   const surface = document.createElement("div");
   for (const [name, value] of Object.entries(markup))
     surface.setAttribute(name, value);
+  surface.setAttribute("data-testid", "mobile-task-list");
   // The measured width of the real drawer on an iPhone 15 (three quarters of a
   // 393pt screen). jsdom measures nothing, so the card's width clamp has an
   // input only if this says so.
@@ -143,7 +144,8 @@ function mountDrawer(markup: Readonly<Record<string, string>>): {
     value: DRAWER_WIDTH_PX,
   });
   const row = document.createElement("button");
-  row.setAttribute("data-testid", "mobile-nav-task-row");
+  row.setAttribute("role", "tab");
+  row.setAttribute("data-tab-kind", "epic");
   const settings = document.createElement("button");
   settings.setAttribute("data-testid", "mobile-nav-settings");
   surface.append(makeVisible(row), makeVisible(settings));
@@ -299,7 +301,7 @@ describe("FirstTaskLandingGuide mobile tasks branch", () => {
     await screen.findByTestId("guide-coachmark");
 
     const { row } = mountDrawer(OPEN_SHEET);
-    // What the real drawer's `openItem` does when a row is pressed.
+    // What the real drawer does when a task's row is pressed.
     const opened = vi.fn(() => {
       const guide = useFirstTaskGuideStore.getState();
       if (guide.status === "active") guide.dismiss();

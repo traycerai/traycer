@@ -88,7 +88,7 @@ export const TabItem = memo(function TabItem(props: TabItemProps) {
     !props.showDropIndicatorAfter &&
     pairPreviewSide === null;
   const control = (
-    <StripTabContextMenu item={item} input={props}>
+    <StripTabContextMenu item={item} input={props} leadingItems={null}>
       <div
         ref={rootRef}
         {...item.dragListeners}

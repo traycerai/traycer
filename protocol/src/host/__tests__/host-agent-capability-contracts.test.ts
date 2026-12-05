@@ -11,6 +11,7 @@ import {
   hostAgentCreateFromRemoteSenderV10,
   hostAgentCreateFromRemoteSenderV11,
   hostAgentCreateFromRemoteSenderV12,
+  hostAgentCreateFromRemoteSenderV13,
   hostAgentCreateFromRemoteSenderUpgradeV10ToV11,
   hostFileCopyCancelV10,
   hostFileCopyFailureSchema,
@@ -525,7 +526,7 @@ describe("host-agent capability contracts", () => {
       ).toEqual(v10Request);
       expect(
         hostRpcRegistry["host.agent.createFromRemoteSender"][1].latestMinor,
-      ).toBe(2);
+      ).toBe(3);
       expect(
         hostRpcRegistry["host.agent.createFromRemoteSender"][1].versions[1]
           .contract,
@@ -708,6 +709,79 @@ describe("host-agent capability contracts", () => {
             admission: { status: "admitted", record: CREATED_RECORD },
           }),
         ).toEqual({ agentId: "child-1", warnings: [] });
+      });
+
+      describe("v1.3 sender task and chat kind", () => {
+        const V13 = { major: 1, minor: 3 } as const;
+        const baseRequest = {
+          ...CREATE_FIELDS,
+          senderFacts: GUI_SENDER_FACTS,
+          workspaceIntent: null,
+        } as const;
+
+        it("carries the sender's task on v1.3 only", () => {
+          expect(
+            hostAgentCreateFromRemoteSenderV13.requestSchema.parse({
+              ...baseRequest,
+              senderTaskId: "epic-0",
+            }).senderTaskId,
+          ).toBe("epic-0");
+          expect(
+            hostAgentCreateFromRemoteSenderV12.requestSchema.parse({
+              ...baseRequest,
+              senderTaskId: "epic-0",
+            }),
+          ).not.toHaveProperty("senderTaskId");
+        });
+
+        it("carries the admitted record's kind on v1.3 only", () => {
+          const reply = {
+            agentId: "child-1",
+            warnings: [],
+            admission: {
+              status: "admitted",
+              record: { ...CREATED_RECORD, chatKind: "bot" },
+            },
+          } as const;
+          expect(
+            hostAgentCreateFromRemoteSenderV13.responseSchema.parse(reply)
+              .admission,
+          ).toEqual(reply.admission);
+          expect(
+            hostAgentCreateFromRemoteSenderV12.responseSchema.parse(reply)
+              .admission,
+          ).toEqual({ status: "admitted", record: CREATED_RECORD });
+          expect(
+            hostAgentCreateFromRemoteSenderV13.responseSchema.safeParse({
+              ...reply,
+              admission: {
+                status: "admitted",
+                record: { ...CREATED_RECORD, chatKind: "person" },
+              },
+            }).success,
+          ).toBe(false);
+        });
+
+        it("reads a v1.2 owner's admitted record as one without a kind", () => {
+          const v12Reply =
+            hostAgentCreateFromRemoteSenderV12.responseSchema.parse({
+              agentId: "child-1",
+              warnings: [],
+              admission: { status: "admitted", record: CREATED_RECORD },
+            });
+          expect(
+            upgradeResponseToVersion(
+              hostRpcRegistry["host.agent.createFromRemoteSender"],
+              V12,
+              V13,
+              v12Reply,
+            ),
+          ).toEqual({
+            agentId: "child-1",
+            warnings: [],
+            admission: { status: "admitted", record: CREATED_RECORD },
+          });
+        });
       });
     });
   });

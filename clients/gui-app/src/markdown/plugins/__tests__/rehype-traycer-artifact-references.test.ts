@@ -12,7 +12,6 @@ import { unified } from "unified";
 import { visit } from "unist-util-visit";
 import { describe, expect, it } from "vitest";
 import { extractTextContent } from "@/markdown/plugins/hast-utils";
-import { rehypeBotMentions } from "@/markdown/plugins/rehype-bot-mentions";
 import { rehypeTraycerArtifactReferences } from "@/markdown/plugins/rehype-traycer-artifact-references";
 import { rehypeTraycerAgentReferences } from "@/markdown/plugins/rehype-traycer-agent-references";
 import {
@@ -28,7 +27,6 @@ async function runFixed(markdown: string): Promise<Root> {
   const processor = unified()
     .use(remarkParse)
     .use(remarkRehype)
-    .use(rehypeBotMentions)
     .use(rehypeTraycerArtifactReferences)
     .use(rehypeTraycerAgentReferences);
   return processor.run(processor.parse(markdown));

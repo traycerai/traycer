@@ -122,7 +122,10 @@ export function useStripScroller(input: {
  * second reading of `activeItemId` that could disagree with the tab that drew
  * itself active. Exactly one node inside the scroller carries it: a split
  * group's halves are selected only while the group itself holds the
- * selection, and Home is drawn outside the scroller. `null` mid-drag: the
+ * selection, and Home is drawn outside the scroller. A member is a child of
+ * the scroller, or of a section the strip draws a run of members in
+ * (`data-strip-section`), so a tall section never stands in for the row
+ * selected in it. `null` mid-drag: the
  * strip's geometry then belongs to dnd-kit, whose members carry displacement
  * transforms and whose drag model reads the scroll offset as its content
  * origin, so a drag is not a moment to reveal anything.
@@ -134,12 +137,20 @@ export function selectedStripMember(scroller: HTMLElement): HTMLElement | null {
   );
   // The strip MEMBER, not the selected node: inside a split group the
   // selected node is one half of the member. Walking to the scroller's own
-  // child is what gets the element whose box is the whole item.
+  // child, or a section's, is what gets the element whose box is the whole
+  // item.
   let member: HTMLElement | null = selected;
-  while (member !== null && member.parentElement !== scroller) {
+  while (member !== null && !holdsMembers(member.parentElement, scroller)) {
     member = member.parentElement;
   }
   return member;
+}
+
+function holdsMembers(
+  parent: HTMLElement | null,
+  scroller: HTMLElement,
+): boolean {
+  return parent === scroller || parent?.dataset.stripSection !== undefined;
 }
 
 /**

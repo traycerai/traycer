@@ -45,6 +45,14 @@ function snapshotDiffTileIdTarget(payload: SnapshotDiffTilePayload): string {
   }
 }
 
+/** `tile`, read on its host, of a chat that lives on `chatHostId`. */
+export function withSnapshotDiffChatHost(
+  tile: SnapshotDiffTileRef,
+  chatHostId: string,
+): SnapshotDiffTileRef {
+  return chatHostId === tile.hostId ? tile : { ...tile, chatHostId };
+}
+
 /**
  * Tile for a single chat tool-call edit. `sourceBlockIds` names the host
  * file_change blocks that contributed to the row; the renderer re-reads

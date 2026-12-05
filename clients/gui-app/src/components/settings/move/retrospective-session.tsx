@@ -27,8 +27,8 @@ import {
   planesFromStatus,
   planesOfferStopSharing,
 } from "@/components/settings/move/status-planes";
-import { useEnvironmentHostLists } from "@/hooks/bots/use-environment-host-lists-query";
-import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
+import { useEnvironmentHostLists } from "@/hooks/environment/use-environment-host-lists-query";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useEnvironmentReviewHeldApplyMutation } from "@/hooks/environment/use-environment-review-held-apply-mutation";
 import { useEnvironmentReviewRecordMutation } from "@/hooks/environment/use-environment-review-record-mutation";
 import {

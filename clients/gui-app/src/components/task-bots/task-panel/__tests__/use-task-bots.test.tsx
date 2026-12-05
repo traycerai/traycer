@@ -1,0 +1,690 @@
+/**
+ * What the task panel reads from its hooks. The bot line, read through
+ * `useOpenTaskBots` over a real open-epic session: a bot reads Failed exactly
+ * while a classic chat with its id and host would show its failure, from
+ * indicator answers derived from feed rows and their read state as the app
+ * derives them, and from the app's own failures. And what it marks as in
+ * front: the tiles on screen, which on the phone layout are the one or two
+ * tiles the phone shows.
+ */
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, renderHook } from "@testing-library/react";
+import type { HostNotificationEntryV23 } from "@traycer/protocol/host/notifications/contracts";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import {
+  __getOpenEpicRegistryForTests,
+  EpicSessionContext,
+} from "@/lib/registries/epic-session-registry";
+import { disposeAllChatSessions } from "@/lib/registries/chat-session-registry";
+import {
+  holdChatSession,
+  pendingApproval,
+} from "@/stores/chats/test-support/held-chat-session";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { findPaneByRole } from "@/stores/epics/canvas/tile-tree";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import {
+  __resetHostNotificationsStoreForTests,
+  useHostNotificationsStore,
+} from "@/stores/notifications/host-notifications-store";
+import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  createNotificationIndicatorsStore,
+  NotificationIndicatorsContext,
+} from "@/components/notifications/notification-indicator-context";
+import {
+  __setHostAgentActivityStateForTests,
+  useAgentActivityStore,
+} from "@/stores/agent-activity-store";
+import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
+import {
+  selectCloudNotificationIndicatorProjection,
+  type CloudIndicatorRow,
+} from "@/stores/notifications/notification-indicator-state";
+import { botStateLine, botStateWord } from "../task-thread-state";
+import {
+  archivedTaskBots,
+  botGroup,
+  taskChatRowOf,
+  type TaskBotState,
+  type TaskChatRow,
+} from "../task-bots-model";
+import {
+  useFrontBotChatId,
+  useInFrontOnCanvas,
+  useOpenTaskBots,
+} from "../use-task-bots";
+
+const viewport = vi.hoisted(() => ({
+  isMobile: false,
+  /** How many tiles the phone's width has room for. */
+  tilesThatFit: 1,
+}));
+
+vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/ui/use-mobile-viewport")>()),
+  useIsMobileViewport: () => viewport.isMobile,
+}));
+
+vi.mock("@/hooks/ui/use-installed-app-level2-form", () => ({
+  useInstalledAppTileForm: (openTiles: number) => ({
+    level2: "bar",
+    tiles: Math.min(openTiles, viewport.tilesThatFit),
+  }),
+}));
+
+const EPIC_ID = "epic-bots";
+const CHAT_ID = "c-bot";
+
+function approvalEntry(approvalId: string): HostNotificationEntryV23 {
+  return {
+    id: approvalId,
+    updatedAt: 10,
+    readAt: null,
+    kind: "approval.requested",
+    sourceRef: approvalId,
+    severity: "needs_action",
+    outcome: null,
+    resolvedAt: null,
+    epicId: EPIC_ID,
+    chatId: CHAT_ID,
+    payload: {
+      kind: "approval",
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      chatTitle: "Builder",
+      taskTitle: "Task",
+      approvalId,
+    },
+  };
+}
+
+function seedFeed(entries: ReadonlyArray<HostNotificationEntryV23>): void {
+  act(() => {
+    useHostNotificationsStore.getState().applySnapshot({
+      attention: { entries: [], nextCursor: null },
+      recent: { entries: [...entries], nextCursor: null },
+      summary: {
+        unreadCount: entries.filter((entry) => entry.readAt === null).length,
+        attentionCount: 0,
+      },
+    });
+  });
+}
+
+function renderBots(): { readonly panelLine: () => string } {
+  warmEpic(EPIC_ID, [
+    chatProjection(CHAT_ID, {
+      title: "Builder",
+      parentId: null,
+      chatKind: "bot",
+      updatedAt: 1,
+    }),
+  ]);
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+  function Session(props: { readonly children: ReactNode }): ReactNode {
+    return (
+      <EpicSessionContext.Provider value={handle}>
+        {props.children}
+      </EpicSessionContext.Provider>
+    );
+  }
+  const { result } = renderHook(() => useOpenTaskBots(EPIC_ID), {
+    wrapper: Session,
+  });
+  return {
+    panelLine: () => {
+      const bot = result.current.find(
+        (candidate) => candidate.chat.id === CHAT_ID,
+      );
+      if (bot === undefined) throw new Error(`${CHAT_ID} is not a bot`);
+      return botStateLine(
+        bot.state,
+        bot.chat,
+        useThreadReadStore.getState(),
+        Date.now(),
+      );
+    },
+  };
+}
+
+afterEach(() => {
+  cleanup();
+  disposeAllChatSessions();
+  coolAllEpics();
+  __resetHostNotificationsStoreForTests();
+  useThreadReadStore.setState({ byViewer: {}, byChatId: {} });
+});
+
+describe("the panel's bot line", () => {
+  it("a bot whose live session holds a pending approval reads Needs you with no notification", () => {
+    const { panelLine } = renderBots();
+
+    holdChatSession({
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      connectionStatus: "open",
+      pendingApprovals: [pendingApproval("approval-1")],
+    });
+
+    expect(panelLine()).toMatch(/^Needs you/);
+  });
+
+  it("a bot whose approval was answered elsewhere stops reading Needs you once its live session holds none", () => {
+    const { panelLine } = renderBots();
+    seedFeed([approvalEntry("approval-1")]);
+    expect(panelLine()).toMatch(/^Needs you/);
+
+    holdChatSession({
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      connectionStatus: "open",
+      pendingApprovals: [],
+    });
+
+    expect(panelLine()).not.toMatch(/^Needs you/);
+  });
+});
+
+const HOST_A = "host-a";
+const HOST_B = "host-b";
+const OTHER_BOT_ID = "c-bot-2";
+const THREAD_ID = "c-thread";
+
+/** How a turn of `chatId` on `originHostId` ended, as the feed holds it. */
+function turnEnded(input: {
+  readonly chatId: string;
+  readonly originHostId: string;
+  readonly at: number;
+  readonly outcome: "errored" | "completed";
+  readonly readAt: number | null;
+}): CloudIndicatorRow {
+  const id = `agent.stopped:${input.chatId}:${String(input.at)}`;
+  return {
+    entryId: `${input.originHostId}:${id}`,
+    originHostId: input.originHostId,
+    entry: {
+      id,
+      updatedAt: input.at,
+      readAt: input.readAt,
+      kind: "agent.stopped",
+      sourceRef: null,
+      severity: input.outcome === "errored" ? "failure" : "done",
+      outcome: input.outcome,
+      epicId: EPIC_ID,
+      chatId: input.chatId,
+      payload: {
+        kind: "chat",
+        epicId: EPIC_ID,
+        chatId: input.chatId,
+        agentName: "Builder",
+        taskTitle: "Task",
+        outcome: input.outcome,
+      },
+    },
+  };
+}
+
+/** The indicators the bot rows read, as a provider holds them. */
+const indicators = createNotificationIndicatorsStore({ epics: {}, chats: {} });
+
+/** The indicator answers `rows` give, derived as the app derives them. */
+function answer(rows: ReadonlyArray<CloudIndicatorRow>): void {
+  const projection = selectCloudNotificationIndicatorProjection(
+    Object.fromEntries(rows.map((row) => [row.entryId, row])),
+    [EPIC_ID],
+    [CHAT_ID, OTHER_BOT_ID, THREAD_ID],
+  );
+  act(() => {
+    indicators.setState(
+      { ...projection.aggregate, byOriginHostId: projection.byOriginHostId },
+      true,
+    );
+  });
+}
+
+function bot(id: string, hostId: string) {
+  return chatProjection(id, {
+    title: "Builder",
+    parentId: null,
+    chatKind: "bot",
+    hostId,
+    updatedAt: 1,
+  });
+}
+
+function renderTask(chats: Parameters<typeof warmEpic>[1]): {
+  readonly stateOf: (chatId: string) => TaskBotState;
+} {
+  warmEpic(EPIC_ID, chats);
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+  function Session(props: { readonly children: ReactNode }): ReactNode {
+    return (
+      <NotificationIndicatorsContext.Provider value={indicators}>
+        <EpicSessionContext.Provider value={handle}>
+          {props.children}
+        </EpicSessionContext.Provider>
+      </NotificationIndicatorsContext.Provider>
+    );
+  }
+  const { result } = renderHook(() => useOpenTaskBots(EPIC_ID), {
+    wrapper: Session,
+  });
+  return {
+    stateOf: (chatId) => {
+      const found = result.current.find(
+        (candidate) => candidate.chat.id === chatId,
+      );
+      if (found === undefined) throw new Error(`${chatId} is not a bot`);
+      return found.state;
+    },
+  };
+}
+
+describe("a bot's Failed, read as a classic chat reads its failure", () => {
+  afterEach(() => {
+    act(() => {
+      indicators.setState({ epics: {}, chats: {} }, true);
+      useAppLocalNotificationsStore.getState().reset();
+      useAppLocalNotificationsStore.getState().deactivateIdentity();
+    });
+    useAgentActivityStore.getState().resetHost(HOST_A);
+  });
+
+  it("reads Failed, with no time, for an unread failed turn of the bot's chat", () => {
+    const { stateOf } = renderTask([bot(CHAT_ID, HOST_A)]);
+    answer([
+      turnEnded({
+        chatId: CHAT_ID,
+        originHostId: HOST_A,
+        at: 10,
+        outcome: "errored",
+        readAt: null,
+      }),
+    ]);
+
+    const state = stateOf(CHAT_ID);
+    expect(state).toEqual({ kind: "failed" });
+    const row = taskChatRowOf(bot(CHAT_ID, HOST_A));
+    const readState = useThreadReadStore.getState();
+    expect(botStateLine(state, row, readState, Date.now())).toBe("Failed");
+    expect(botStateWord(state, row, readState, Date.now())).toBe("Failed");
+  });
+
+  it("does not, once that failure is read", () => {
+    const { stateOf } = renderTask([bot(CHAT_ID, HOST_A)]);
+    answer([
+      turnEnded({
+        chatId: CHAT_ID,
+        originHostId: HOST_A,
+        at: 10,
+        outcome: "errored",
+        readAt: 15,
+      }),
+    ]);
+
+    expect(stateOf(CHAT_ID)).toEqual({ kind: "idle" });
+  });
+
+  it("does not, once a newer turn completes", () => {
+    const { stateOf } = renderTask([bot(CHAT_ID, HOST_A)]);
+    const failure = turnEnded({
+      chatId: CHAT_ID,
+      originHostId: HOST_A,
+      at: 10,
+      outcome: "errored",
+      readAt: null,
+    });
+    answer([failure]);
+    expect(stateOf(CHAT_ID)).toEqual({ kind: "failed" });
+
+    answer([
+      failure,
+      turnEnded({
+        chatId: CHAT_ID,
+        originHostId: HOST_A,
+        at: 20,
+        outcome: "completed",
+        readAt: null,
+      }),
+    ]);
+    expect(stateOf(CHAT_ID)).toEqual({ kind: "idle" });
+  });
+
+  it("reads Failed for an unread failed turn of one of the bot's threads", () => {
+    const { stateOf } = renderTask([
+      bot(CHAT_ID, HOST_A),
+      chatProjection(THREAD_ID, {
+        title: "A thread",
+        chatKind: "thread",
+        threadOf: CHAT_ID,
+        hostId: HOST_A,
+        updatedAt: 2,
+      }),
+    ]);
+    answer([
+      turnEnded({
+        chatId: THREAD_ID,
+        originHostId: HOST_A,
+        at: 10,
+        outcome: "errored",
+        readAt: null,
+      }),
+    ]);
+
+    expect(stateOf(CHAT_ID)).toEqual({ kind: "failed" });
+  });
+
+  it("reads Working while a newer turn runs, the failure ranking last", () => {
+    const { stateOf } = renderTask([bot(CHAT_ID, HOST_A)]);
+    answer([
+      turnEnded({
+        chatId: CHAT_ID,
+        originHostId: HOST_A,
+        at: 10,
+        outcome: "errored",
+        readAt: null,
+      }),
+    ]);
+    act(() => {
+      __setHostAgentActivityStateForTests(
+        HOST_A,
+        { [EPIC_ID]: { working: [CHAT_ID], turn: [CHAT_ID] } },
+        "local",
+        null,
+      );
+    });
+
+    expect(stateOf(CHAT_ID).kind).toBe("working");
+  });
+
+  it("leaves only the other of two failed bots Failed once one's failure is read", () => {
+    const { stateOf } = renderTask([
+      bot(CHAT_ID, HOST_A),
+      bot(OTHER_BOT_ID, HOST_A),
+    ]);
+    const failed = (chatId: string, readAt: number | null) =>
+      turnEnded({
+        chatId,
+        originHostId: HOST_A,
+        at: 10,
+        outcome: "errored",
+        readAt,
+      });
+    answer([failed(CHAT_ID, null), failed(OTHER_BOT_ID, null)]);
+    expect(stateOf(CHAT_ID)).toEqual({ kind: "failed" });
+    expect(stateOf(OTHER_BOT_ID)).toEqual({ kind: "failed" });
+
+    answer([failed(CHAT_ID, 15), failed(OTHER_BOT_ID, null)]);
+    expect(stateOf(CHAT_ID)).toEqual({ kind: "idle" });
+    expect(stateOf(OTHER_BOT_ID)).toEqual({ kind: "failed" });
+  });
+
+  it("reads Failed only for the bot served by the host whose chat of that id failed", () => {
+    const failure = turnEnded({
+      chatId: CHAT_ID,
+      originHostId: HOST_A,
+      at: 10,
+      outcome: "errored",
+      readAt: null,
+    });
+    const onA = renderTask([bot(CHAT_ID, HOST_A)]);
+    answer([failure]);
+    expect(onA.stateOf(CHAT_ID)).toEqual({ kind: "failed" });
+    cleanup();
+    coolAllEpics();
+
+    const onB = renderTask([bot(CHAT_ID, HOST_B)]);
+    answer([failure]);
+    expect(onB.stateOf(CHAT_ID)).toEqual({ kind: "idle" });
+  });
+
+  it("reads Failed for an unread failure this app had on the bot's chat, until it is read", () => {
+    const { stateOf } = renderTask([bot(CHAT_ID, HOST_A)]);
+    act(() => {
+      const local = useAppLocalNotificationsStore.getState();
+      local.activateIdentity("viewer");
+      local.upsert({
+        id: "stream-failed",
+        originHostId: HOST_A,
+        updatedAt: 10,
+        readAt: null,
+        kind: "stream.transport.error",
+        sourceRef: null,
+        payload: { kind: "chat", epicId: EPIC_ID, chatId: CHAT_ID },
+        message: "The connection to the chat dropped",
+        detail: null,
+      });
+    });
+    expect(stateOf(CHAT_ID)).toEqual({ kind: "failed" });
+
+    act(() => {
+      useAppLocalNotificationsStore.getState().markAsRead("stream-failed", 20);
+    });
+    expect(stateOf(CHAT_ID)).toEqual({ kind: "idle" });
+  });
+});
+
+const BOT: EpicCanvasTileRef = {
+  id: "bot-1",
+  instanceId: "inst-bot-1",
+  type: "chat",
+  name: "Bot",
+  hostId: "host-1",
+};
+const THREAD: EpicCanvasTileRef = {
+  id: "thread-1",
+  instanceId: "inst-thread-1",
+  type: "chat",
+  name: "Thread",
+  hostId: "host-1",
+};
+
+/** A task tab with the bot's pane on the left and the thread's on the right. */
+function openTaskCanvas(): string {
+  const store = useEpicCanvasStore.getState();
+  const tabId = store.openEpicTab("task-1", "Task");
+  act(() => {
+    store.openBotsPaneTileInTab(tabId, BOT);
+    store.openSidePaneTileInTab(tabId, THREAD);
+  });
+  return tabId;
+}
+
+function canvasOf(tabId: string) {
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+  if (canvas === undefined) throw new Error(`Expected a canvas for ${tabId}`);
+  return canvas;
+}
+
+function paneIdOfRole(tabId: string, role: "bots" | "threads"): string {
+  const pane = findPaneByRole(canvasOf(tabId).root, role);
+  if (pane === null) throw new Error(`Expected a ${role} pane`);
+  return pane.id;
+}
+
+function renderInFront(tabId: string, nodeIds: ReadonlyArray<string>) {
+  function ViewTab(props: { readonly children: ReactNode }): ReactNode {
+    return (
+      <EpicViewTabContext.Provider value={tabId}>
+        {props.children}
+      </EpicViewTabContext.Provider>
+    );
+  }
+  return renderHook(() => useInFrontOnCanvas(nodeIds), { wrapper: ViewTab });
+}
+
+describe("what a task's panel marks as in front", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    viewport.isMobile = false;
+    viewport.tilesThatFit = 1;
+  });
+
+  it("marks only the thread on a phone showing one tile, the threads pane being active", () => {
+    viewport.isMobile = true;
+    const tabId = openTaskCanvas();
+    expect(canvasOf(tabId).activePaneId).toBe(paneIdOfRole(tabId, "threads"));
+
+    expect(renderInFront(tabId, [THREAD.id]).result.current).toBe(true);
+    expect(renderInFront(tabId, [BOT.id]).result.current).toBe(false);
+    expect(
+      renderHook(() => useFrontBotChatId(tabId)).result.current,
+    ).toBeNull();
+  });
+
+  it("marks only the bot on a phone showing one tile, the bots pane being active", () => {
+    viewport.isMobile = true;
+    const tabId = openTaskCanvas();
+    act(() => {
+      useEpicCanvasStore
+        .getState()
+        .setActiveTilePane(tabId, paneIdOfRole(tabId, "bots"));
+    });
+
+    expect(renderInFront(tabId, [BOT.id]).result.current).toBe(true);
+    expect(renderHook(() => useFrontBotChatId(tabId)).result.current).toBe(
+      BOT.id,
+    );
+    expect(renderInFront(tabId, [THREAD.id]).result.current).toBe(false);
+  });
+
+  it("marks both on a phone with room for two tiles when the second slot names the bot", () => {
+    viewport.isMobile = true;
+    viewport.tilesThatFit = 2;
+    const tabId = openTaskCanvas();
+    act(() => {
+      useEpicCanvasStore.getState().setMobileSecondaryTile(tabId, {
+        instanceId: BOT.instanceId,
+        transient: false,
+      });
+    });
+
+    expect(renderInFront(tabId, [BOT.id]).result.current).toBe(true);
+    expect(renderInFront(tabId, [THREAD.id]).result.current).toBe(true);
+    expect(renderHook(() => useFrontBotChatId(tabId)).result.current).toBe(
+      BOT.id,
+    );
+  });
+
+  it("marks both on the desktop layout, one tab in front of each pane", () => {
+    const tabId = openTaskCanvas();
+
+    expect(renderInFront(tabId, [BOT.id]).result.current).toBe(true);
+    expect(renderInFront(tabId, [THREAD.id]).result.current).toBe(true);
+    expect(renderHook(() => useFrontBotChatId(tabId)).result.current).toBe(
+      BOT.id,
+    );
+  });
+});
+
+describe("what goes with a bot when it is archived", () => {
+  function row(
+    id: string,
+    facts: Pick<TaskChatRow, "parentId" | "threadOf" | "chatKind">,
+    archivedAt: number | null,
+  ): TaskChatRow {
+    return {
+      id,
+      title: id,
+      ...facts,
+      appearance: undefined,
+      createdAt: 1,
+      updatedAt: 1,
+      archivedAt,
+      ownedByViewer: true,
+      hostId: "host-1",
+      userId: null,
+      pendingMove: false,
+    };
+  }
+  const chats: ReadonlyArray<TaskChatRow> = [
+    row("bot", { parentId: null, threadOf: null, chatKind: "bot" }, null),
+    row(
+      "thread",
+      { parentId: null, threadOf: "bot", chatKind: "thread" },
+      null,
+    ),
+    row("of-bot", { parentId: "bot", threadOf: null, chatKind: "agent" }, null),
+    row(
+      "of-thread",
+      { parentId: "thread", threadOf: null, chatKind: "agent" },
+      null,
+    ),
+    row(
+      "nested",
+      { parentId: "of-thread", threadOf: null, chatKind: "agent" },
+      null,
+    ),
+    row("put-away", { parentId: "bot", threadOf: null, chatKind: "agent" }, 5),
+    row("person", { parentId: "bot", threadOf: null, chatKind: "bot" }, null),
+    row("other", { parentId: null, threadOf: null, chatKind: "bot" }, null),
+    row(
+      "of-other",
+      { parentId: "other", threadOf: null, chatKind: "agent" },
+      null,
+    ),
+  ];
+  const ids = (members: ReadonlyArray<{ readonly id: string }>) =>
+    members.map((member) => member.id);
+
+  it("takes its threads and every agent started under it or a thread, not a person's chat under it nor another bot's agent", () => {
+    const group = botGroup({
+      botId: "bot",
+      chats,
+      artifactIds: [],
+      archived: false,
+    });
+    expect(ids(group.threads)).toEqual(["thread"]);
+    expect(ids(group.agents)).toEqual(["of-bot", "of-thread", "nested"]);
+  });
+
+  it("brings back only its archived agents on Restore", () => {
+    const group = botGroup({
+      botId: "bot",
+      chats,
+      artifactIds: [],
+      archived: true,
+    });
+    expect(ids(group.agents)).toEqual(["put-away"]);
+  });
+  // A terminal agent the host is still converting arrives as an ordinary,
+  // parentless row; archived, it is no bot to count or restore until the
+  // host reports the move done. Its id still makes a chat under it an agent.
+  it("lists an archived terminal agent being converted only once its move is done", () => {
+    const moving = {
+      ...row("moving", { parentId: null, threadOf: null, chatKind: null }, 7),
+      pendingMove: true,
+    };
+    const underMoving = row(
+      "under-moving",
+      { parentId: "moving", threadOf: null, chatKind: null },
+      8,
+    );
+
+    expect(
+      ids(
+        archivedTaskBots({ chats: [moving, underMoving], artifactIds: [] }).map(
+          (bot) => bot.chat,
+        ),
+      ),
+    ).toEqual([]);
+    expect(
+      ids(
+        archivedTaskBots({
+          chats: [{ ...moving, pendingMove: false }, underMoving],
+          artifactIds: [],
+        }).map((bot) => bot.chat),
+      ),
+    ).toEqual(["moving"]);
+  });
+});

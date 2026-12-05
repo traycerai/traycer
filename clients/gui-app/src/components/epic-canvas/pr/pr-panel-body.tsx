@@ -27,7 +27,10 @@ import { SidebarPanelEmptyState } from "@/components/epic-canvas/sidebar/sidebar
 import { PrRow, type PrRowEntry } from "@/components/epic-canvas/pr/pr-row";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import { HoverCardGroup } from "@/components/ui/hover-card";
+import {
+  HOVER_CARD_OPEN_DELAY_MS,
+  HoverCardGroup,
+} from "@/components/ui/hover-card";
 import { usePrListSubscription } from "@/hooks/pr/use-pr-list-subscription";
 import { useRecordPrPresence } from "@/hooks/pr/use-pr-presence-probe";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
@@ -359,7 +362,7 @@ export function PrPanelBodyContent(props: {
         />
       ) : null}
       {/* One clock for every row's owners card, across repos. */}
-      <HoverCardGroup>
+      <HoverCardGroup openDelayMs={HOVER_CARD_OPEN_DELAY_MS}>
         <PrSearchTermsContext value={searchTerms}>
           {groups.map((group) => (
             <PrRepoGroupSection

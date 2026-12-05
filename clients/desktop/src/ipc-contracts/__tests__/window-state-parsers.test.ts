@@ -102,6 +102,42 @@ describe("parseLandingDraft", () => {
     ).toEqual(returnedSandbox);
   });
 
+  it("keeps a device-only draft as it is stored, its text and marker in deviceOnly and no content", () => {
+    const deviceOnly = {
+      content: { type: "doc" },
+      intro: {
+        kind: "factory",
+        environment: {
+          id: "personal",
+          bucket: "personal",
+          ownerId: null,
+          hostId: null,
+        },
+        badgeColor: "green",
+        openedAt: 5,
+        accountId: "user-1",
+        hostId: "host-a",
+      },
+    };
+    const draft = {
+      id: "draft-intro",
+      selection: null,
+      lastTouchedAt: 1,
+      settings: null,
+      composerMode: null,
+      workspace: null,
+    };
+
+    expect(
+      parseLandingDraft({ ...draft, content: null, deviceOnly }),
+    ).toMatchObject({ id: "draft-intro", content: null, deviceOnly });
+    // No content and nothing device-only: not a draft, as before.
+    expect(parseLandingDraft({ ...draft, content: null })).toBeNull();
+    expect(
+      parseLandingDraft({ ...draft, content: { type: "doc" } }),
+    ).not.toHaveProperty("deviceOnly");
+  });
+
   it("preserves closed:true and defaults a missing closed to null", () => {
     const content = { type: "doc" };
     expect(

@@ -54,6 +54,7 @@ import {
   type Rgb,
 } from "../support/layout-editor/pixels.ts";
 import {
+  ACTIVE_ROW,
   RAIL_INDICATORS,
   RAIL_INDICATORS_WITH_ZETA_WAITING,
   SURFACE_FRAME,
@@ -100,27 +101,33 @@ import { nextFrames } from "../support/fixtures.ts";
 //   moves.   Every other live change that moves or resizes the chat's slot -
 //            a strip side switch, top and side trading the header for the
 //            strip, the strip's collapse and width drag, and the panel's
-//            collapse to its 48px rail - keeps the body on its slot, and the
+//            collapse - keeps the body on its slot, and the
 //            content sheet absorbs exactly what the column beside it gave up.
-//   join.    D3: the active row and tile take the pane's fill and run it over
-//            the seam onto the frame, the fill stays inside the joined shape
-//            past its corners, the bridge holds over the resize handle, is
-//            level with its row after a real reorder, and gives way while its
-//            row is scrolled part out.
-//   pulse.   A row going into waiting pulses; the ring reaches 8px past its
-//            row and is painted past the last row at the list's scrolled edge.
-//   top.     The rail is one centred column - expand, Notifications, All
-//            tasks, New Task, a divider, Home, the tiles, the avatar - with an
-//            even rhythm and no badge spilling past its tile, and the
-//            expanded top block aligns New Task with Home.
+//   join.    D3: the active row and tile take the task's ground and run it
+//            over the seam onto the pane they meet, the fill stays inside the
+//            joined shape past its corners, the bridge holds over the resize
+//            handle, is level with its row after a real reorder, and gives way
+//            while its row is scrolled part out. While a joined row or split
+//            pair is held in a real drag, its overlay holds the join in the
+//            task's ground and the bridge rides it, until the overlay is over
+//            another row's middle, where nothing holds it.
+//   status.  A working task's mark shows whole at the list's scrolled edge;
+//            on the rail a tile going into waiting pulses, and the ring
+//            reaches 8px past the tile and is painted past the last one.
+//   top.     The rail is one centred column - expand, the bell, History, the
+//            tiles, the avatar - with an even rhythm, a hairline that reads and
+//            no badge spilling past its tile; the expanded list's controls sit
+//            on one line ending with the rows, past the traffic lights under a
+//            title band.
 //   resize.  F9: a real handle drag across the snap point switches the layout
 //            live under a held, captured pointer, the crossing eases with the
 //            panel motion token, and Escape, a release and a reduced-motion
 //            crossing land at once.
-//   overlays. The hover card and the Notifications drawer sit inside the
-//            window, the drawer flush with the sheets.
-//   live agents. The first indent step of the active task's live agents starts
-//            one 16px step past the task's own title.
+//   overlays. The hover card and the bell's Notifications sit inside the
+//            window, the Notifications opening toward the content.
+//   live agents. The task list's active row says what its agents do on its
+//            title's line before its panel toggle; on the open tabs' rows the
+//            agents nest under the row, their guide on its title's start edge.
 //   groups.  While the editor customizes the rail the stacked pair's icon
 //            counts its members inside its own box, a click on the bottom
 //            member's row rings the group icon, Enter toggles that row once
@@ -183,7 +190,6 @@ async function settleShell(page: Page): Promise<void> {
     [
       "[data-epic-canvas-frame]",
       "[data-epic-sidebar-panel]",
-      "[data-fixture-collapsed-rail]",
       '[data-testid="tile-surface-slot"]',
       "[data-fixture-hosted-body]",
       '[data-testid="side-tab-strip"]',
@@ -213,33 +219,71 @@ async function eventually(
  * chat body is on its slot inside the content frame, and it does not touch the
  * panel. Read off one `readShell` so a moving layout cannot be sampled twice.
  */
+/**
+ * A value a subject draws once it has settled: polled until `read` gives one,
+ * and failed with `what` when it never does.
+ */
+async function eventuallyValue<T>(
+  what: string,
+  read: () => Promise<T | null>,
+): Promise<T> {
+  const seen: { value: T | null } = { value: null };
+  await expect
+    .poll(
+      async () => {
+        seen.value = await read();
+        return seen.value !== null;
+      },
+      { message: `${what} was never drawn` },
+    )
+    .toBe(true);
+  if (seen.value === null) throw new Error(`${what} was never drawn`);
+  return seen.value;
+}
+
+/** Scrolls the strip's list to its end and waits for it to settle there. */
+async function scrollListToEnd(page: Page): Promise<void> {
+  await page.evaluate(
+    `(() => { const list = document.querySelector(${JSON.stringify(STRIP_LIST)}); list.scrollTop = list.scrollHeight; })()`,
+  );
+  await settleShell(page);
+}
+
+/**
+ * The box of the status mark task `epicId`'s task list row draws at its
+ * trailing edge (the cell that yields to the close), or `null` while it draws
+ * none.
+ */
+function rowMarkIn(page: Page, epicId: string): Promise<Box | null> {
+  return page.evaluate<Box | null>(`(() => {
+    const row = document.querySelector('[data-testid="side-tab-strip"] [data-task-list-row=${JSON.stringify(epicId)}]');
+    const trailing = row?.querySelector('[role="tab"]')?.lastElementChild ?? null;
+    const mark = trailing?.firstElementChild ?? null;
+    if (mark === null || mark.childElementCount === 0) return null;
+    const r = mark.getBoundingClientRect();
+    if (r.width === 0) return null;
+    return { x: r.x, y: r.y, width: r.width, height: r.height, cx: r.x + r.width / 2, cy: r.y + r.height / 2 };
+  })()`);
+}
+
 function flipProblems(shell: ShellBoxes, side: Side): string[] {
-  const { panel, content, slot, body } = shell;
-  if (panel === null || content === null || slot === null || body === null) {
+  const { content, slot, body } = shell;
+  // A collapsed panel is hidden at zero width and leaves no pane.
+  const collapsed = shell.panelWidth === 0;
+  if (
+    (shell.panel === null && !collapsed) ||
+    content === null ||
+    slot === null ||
+    body === null
+  ) {
     return [
-      `a box is missing: panel ${String(panel !== null)}, content ${String(content !== null)}, slot ${String(slot !== null)}, hosted body ${String(body !== null)}`,
+      `a box is missing: panel ${String(shell.panel !== null)}, content ${String(content !== null)}, slot ${String(slot !== null)}, hosted body ${String(body !== null)}`,
     ];
   }
   const problems: string[] = [];
-  const gap =
-    side === "left" ? content.x - panel.right : panel.x - content.right;
-  if (Math.abs(gap) > 0.5) {
-    problems.push(
-      `the panel is not flush on the ${side} against the content frame (flush surface, no ground between them): gap ${gap.toFixed(1)}px (panel ${boxText(panel)}, content ${boxText(content)})`,
-    );
-  }
   if (!sameBoxWithin(body, slot, 1)) {
     problems.push(
       `the hosted chat body is not on its slot: body ${boxText(body)}, slot ${boxText(slot)}`,
-    );
-  }
-  const overlapX =
-    Math.min(body.right, panel.right) - Math.max(body.x, panel.x);
-  const overlapY =
-    Math.min(body.bottom, panel.bottom) - Math.max(body.y, panel.y);
-  if (overlapX > 0 && overlapY > 0) {
-    problems.push(
-      `the hosted chat body overlays the panel by ${overlapX.toFixed(0)}x${overlapY.toFixed(0)}px (body ${boxText(body)}, panel ${boxText(panel)})`,
     );
   }
   if (
@@ -250,6 +294,24 @@ function flipProblems(shell: ShellBoxes, side: Side): string[] {
   ) {
     problems.push(
       `the hosted chat body leaves the content sheet: body ${boxText(body)}, content ${boxText(content)}`,
+    );
+  }
+  const { panel } = shell;
+  if (panel === null) return problems;
+  const gap =
+    side === "left" ? content.x - panel.right : panel.x - content.right;
+  if (Math.abs(gap) > 0.5) {
+    problems.push(
+      `the panel is not flush on the ${side} against the content frame (flush surface, no ground between them): gap ${gap.toFixed(1)}px (panel ${boxText(panel)}, content ${boxText(content)})`,
+    );
+  }
+  const overlapX =
+    Math.min(body.right, panel.right) - Math.max(body.x, panel.x);
+  const overlapY =
+    Math.min(body.bottom, panel.bottom) - Math.max(body.y, panel.y);
+  if (overlapX > 0 && overlapY > 0) {
+    problems.push(
+      `the hosted chat body overlays the panel by ${overlapX.toFixed(0)}x${overlapY.toFixed(0)}px (body ${boxText(body)}, panel ${boxText(panel)})`,
     );
   }
   return problems;
@@ -290,7 +352,7 @@ const SHEETS_PROBE = `(() => {
   };
   const task = document.querySelector("[data-shell-sheet]");
   const panelNode = document.querySelector("[data-epic-sidebar-panel]");
-  const panel = panelNode !== null && panelNode.getBoundingClientRect().width > 0 ? panelNode : document.querySelector("[data-fixture-collapsed-rail]");
+  const panel = panelNode !== null && panelNode.getBoundingClientRect().width > 0 ? panelNode : null;
   return {
     frame: box(document.querySelector(${JSON.stringify(SURFACE_FRAME)})),
     task: task === null ? null : task.getAttribute("data-shell-sheet"),
@@ -403,12 +465,6 @@ function frameFlushProblems(
 
 // --- moves: every other live change that moves or resizes the slot ----------
 
-/**
- * The rail sheet's width: the vertical `EpicLeftPanelRail`'s `w-12` (48px, not
- * the strip's 60px rail). Flush surface: the collapsed rail draws no border of
- * its own, so this is the bare width.
- */
-const PANEL_RAIL_SHEET_WIDTH = 48;
 /** How far the moves case drags the strip's width handle, and the slack on the width it lands at. */
 const STRIP_DRAG_PX = 60;
 const STRIP_DRAG_SLACK = 2;
@@ -536,31 +592,23 @@ function stripDraggedWider(before: ShellBoxes, after: ShellBoxes): string[] {
   ];
 }
 
+/**
+ * The panel collapsed leaves nothing on its edge (`EpicSidebarColumn` hides
+ * it and draws no rail in its place), so the content sheet takes its whole
+ * width; expanded, it gives that width back.
+ */
 function panelCollapsedTo(
   collapsed: boolean,
   before: ShellBoxes,
   after: ShellBoxes,
 ): string[] {
-  if (before.panel === null || after.panel === null) {
-    return ["no panel sheet on screen"];
-  }
   const problems: string[] = [];
-  if (
-    collapsed &&
-    (after.rail === null ||
-      Math.abs(after.rail.width - PANEL_RAIL_SHEET_WIDTH) > 0.5)
-  ) {
+  if (collapsed && (after.panelWidth !== 0 || after.panel !== null)) {
     problems.push(
-      `no ${String(PANEL_RAIL_SHEET_WIDTH)}px rail sheet (${after.rail === null ? "none" : boxText(after.rail)})`,
+      `the panel is still ${String(after.panelWidth)}px wide${after.panel === null ? "" : ` at ${boxText(after.panel)}`}`,
     );
   }
-  if (collapsed && after.panelWidth !== 0) {
-    problems.push(`the panel is still ${String(after.panelWidth)}px wide`);
-  }
-  if (!collapsed && after.rail !== null) {
-    problems.push(`the rail sheet is still drawn at ${boxText(after.rail)}`);
-  }
-  if (!collapsed && (after.panelWidth ?? 0) <= PANEL_RAIL_SHEET_WIDTH) {
+  if (!collapsed && (after.panel === null || (after.panelWidth ?? 0) <= 0)) {
     problems.push(
       `the panel is ${String(after.panelWidth)}px wide, not expanded`,
     );
@@ -569,8 +617,8 @@ function panelCollapsedTo(
     ...problems,
     ...contentAbsorbed(
       {
-        before: before.panel.width,
-        after: after.panel.width,
+        before: before.panel?.width ?? 0,
+        after: after.panel?.width ?? 0,
         what: "the panel column",
       },
       { before, after },
@@ -656,7 +704,7 @@ async function runMoves(
   });
   await assertMove(page, {
     sidebar,
-    name: "panel collapsed to its rail",
+    name: "panel collapsed",
     act: call("setPanelCollapsed(true)"),
     expected: (b, a) => panelCollapsedTo(true, b, a),
   });
@@ -670,18 +718,17 @@ async function runMoves(
 
 // --- join: the joined tab and its risks -------------------------------------
 
-type Pane = "panel" | "rail" | "canvas";
+/** The pane beside the strip that a joined row meets: the open panel, or the canvas. */
+type Pane = "panel" | "canvas";
 
 /**
- * The join's own `--join-fill` token per pane (`index.css`): the fill the
- * pane it opens onto paints. The token, not a sampled pixel, because the
- * canvas pane is mostly covered by hosted content in this fixture.
+ * The fill a task's row joins in, whichever pane it meets: the task's own
+ * ground, the card tone (`.task-ground-scope`, `data-join-pane="task"` in
+ * `index.css`), which the task paints on every edge, its panel included. The
+ * token, not a sampled pixel, because the canvas pane is mostly covered by
+ * hosted content in this fixture.
  */
-function paneFillToken(pane: Pane): string {
-  if (pane === "panel") return "--sidebar";
-  if (pane === "rail") return "--background";
-  return "--canvas";
-}
+const TASK_JOIN_FILL = "var(--card)";
 
 interface JoinRead {
   readonly joined: {
@@ -693,6 +740,7 @@ interface JoinRead {
   readonly bridge: Box | null;
   readonly active: Box | null;
   readonly list: Box | null;
+  /** The open panel; `null` while it is collapsed, which leaves no pane. */
   readonly panel: Box | null;
   readonly canvas: Box | null;
   readonly strip: Box | null;
@@ -707,15 +755,10 @@ const JOIN_PROBE = `(() => {
   };
   const joined = document.querySelector("[data-sheet-joined]");
   const bridge = document.querySelector("[data-sheet-join-bridge]");
-  const active = document.querySelector('[data-testid="side-tab-strip"] [data-side-tab][data-active="true"]');
+  const active = document.querySelector(${JSON.stringify(ACTIVE_ROW)});
   const list = document.querySelector(${JSON.stringify(STRIP_LIST)});
-  // Whichever pane currently occupies the sidebar's screen position: the
-  // real panel when expanded, or its collapsed rail (a separate element,
-  // the join's "rail" pane) when not.
-  const sidebarPane = [
-    document.querySelector('[data-epic-sidebar-panel]'),
-    document.querySelector('[data-fixture-collapsed-rail]'),
-  ].find((node) => node !== null && node.getBoundingClientRect().width > 0) ?? null;
+  const panelNode = document.querySelector('[data-epic-sidebar-panel]');
+  const sidebarPane = panelNode !== null && panelNode.getBoundingClientRect().width > 0 ? panelNode : null;
   return {
     joined: joined === null ? null : { edge: joined.getAttribute("data-sheet-joined"), pane: joined.getAttribute("data-join-pane"), rect: box(joined), text: joined.textContent.trim() },
     bridge: bridge === null || getComputedStyle(bridge).display === "none" ? null : box(bridge),
@@ -732,10 +775,16 @@ function readJoin(page: Page): Promise<JoinRead> {
   return page.evaluate<JoinRead>(JOIN_PROBE);
 }
 
-function paneNamed(name: string | null, fallback: Pane): Pane {
-  return name === "rail" || name === "panel" || name === "canvas"
-    ? name
-    : fallback;
+/** The pane on screen that `read` says sits where `pane` does, or `null`. */
+function paneBox(read: JoinRead, pane: Pane): Box | null {
+  return pane === "canvas" ? read.canvas : read.panel;
+}
+
+/** How far `pane` stands off the strip's content-facing edge: 0 for flush. */
+function paneOffset(edge: Side, strip: Box, pane: Box): number {
+  return edge === "left"
+    ? pane.x - (strip.x + strip.width)
+    : strip.x - (pane.x + pane.width);
 }
 
 interface JoinSpots {
@@ -744,43 +793,37 @@ interface JoinSpots {
   readonly strip: Box;
   readonly pane: Box;
   readonly fill: Rgb;
-  readonly fillPane: Pane;
-  readonly seamBorder: boolean;
   readonly state: string;
 }
 
 /**
- * The join's fill across the gap and onto the sheet, and not past the row's
- * corners: the row's sheet-side end, the gap and the sheet's border read the
- * pane's fill, and the gap 10px above and below the row reads it no more.
+ * The join's fill across the gap up to the pane, and not past the row's
+ * corners: the row's sheet-side end and the gap read the task's ground, and
+ * the gap 10px above and below the row reads it no more. The pane's own edge
+ * is not sampled: the canvas is covered by the fixture's hosted content
+ * there, and the open panel paints the sidebar's fill (`theme-surfaces.css`),
+ * which the task's ground need not match.
  */
 async function joinSpotProblems(
   page: Page,
   spots: JoinSpots,
 ): Promise<string[]> {
-  const { edge, row, strip, pane, fill, fillPane, state } = spots;
+  const { edge, row, strip, pane, fill, state } = spots;
   const problems: string[] = [];
   const onLeft = edge === "left";
   const rowEnd = onLeft ? row.x + row.width - 2 : row.x + 2;
   const gapX = onLeft
     ? (strip.x + strip.width + pane.x) / 2
     : (pane.x + pane.width + strip.x) / 2;
-  const borderX = onLeft ? pane.x + 0.5 : pane.x + pane.width - 0.5;
   const painted: ReadonlyArray<readonly [string, number]> = [
     ["the row's sheet-side end", rowEnd],
     ["the gap", gapX],
-    // The canvas pane is filled edge to edge by the fixture's own hosted demo
-    // content (a dashed border right at its own edge), which the gap spot
-    // above already sits just outside of; sampling the seam border itself
-    // would read that demo border instead. Panel/rail stay blank there, so the
-    // check still holds for them.
-    ...(spots.seamBorder ? [["the sheet's border", borderX] as const] : []),
   ];
   for (const [where, x] of painted) {
     const pixel = await samplePixelAt(page, x, row.cy);
     if (!sameRgb(pixel, fill, 3)) {
       problems.push(
-        `${state}: ${where} at (${x.toFixed(1)}, ${row.cy.toFixed(0)}) is ${rgbText(pixel)}, not the ${fillPane}'s fill ${rgbText(fill)}`,
+        `${state}: ${where} at (${x.toFixed(1)}, ${row.cy.toFixed(0)}) is ${rgbText(pixel)}, not the task's ground ${rgbText(fill)}`,
       );
     }
   }
@@ -797,11 +840,17 @@ async function joinSpotProblems(
   return problems;
 }
 
-/** J1-J3: the row, the bridge over the gap and the sheet's border, and containment past the corner. */
+/**
+ * J1-J3: the row and the bridge over the gap, flush to the pane, and
+ * containment past the corner. `meets` is the pane flush against the strip
+ * that the row runs onto: the open panel when the sidebar sits on the strip's
+ * own side, else the canvas. A task's row joins in the task's ground
+ * whichever it is.
+ */
 async function joinPaintProblems(
   page: Page,
   edge: Side,
-  expectedPane: Pane,
+  meets: Pane,
   state: string,
 ): Promise<string[]> {
   const read = await readJoin(page);
@@ -817,21 +866,23 @@ async function joinPaintProblems(
     problems.push(`${state}: the bridge is not painting`);
     return problems;
   }
-  // The pane the row joins: the panel (or its collapsed rail) when the
-  // sidebar sits on the strip's own side, else the canvas - whichever pane
-  // actually sits flush against the strip (side-tab-join.ts).
-  const pane = joined.pane === "canvas" ? read.canvas : read.panel;
-  if (pane === null || strip === null) {
-    problems.push(`${state}: no ${String(joined.pane)} pane on screen to join`);
-    return problems;
-  }
-  const fillPane = paneNamed(joined.pane, expectedPane);
-  if (fillPane !== expectedPane) {
+  if (joined.pane !== "task") {
     problems.push(
-      `${state}: the row joins the ${fillPane} pane, expected the ${expectedPane}`,
+      `${state}: the row joins in the ${String(joined.pane)} pane's fill, expected the task's ground`,
     );
   }
-  const fill = await resolveRgb(page, `var(${paneFillToken(fillPane)})`);
+  const pane = paneBox(read, meets);
+  if (pane === null || strip === null) {
+    problems.push(`${state}: no ${meets} on screen for the row to meet`);
+    return problems;
+  }
+  const offset = paneOffset(edge, strip, pane);
+  if (Math.abs(offset) > 1.5) {
+    problems.push(
+      `${state}: the ${meets} ${boxText(pane)} stands ${offset.toFixed(1)}px off the strip ${boxText(strip)}, so the row does not meet it`,
+    );
+  }
+  const fill = await resolveRgb(page, TASK_JOIN_FILL);
   problems.push(
     ...(await joinSpotProblems(page, {
       edge,
@@ -839,8 +890,6 @@ async function joinPaintProblems(
       strip,
       pane,
       fill,
-      fillPane,
-      seamBorder: joined.pane !== "canvas",
       state,
     })),
   );
@@ -861,13 +910,134 @@ async function joinPaintProblems(
 async function assertJoinPaint(
   page: Page,
   edge: Side,
-  pane: Pane,
+  meets: Pane,
   state: string,
 ): Promise<void> {
   await settleShell(page);
   await eventually(`join ${state}`, () =>
-    joinPaintProblems(page, edge, pane, state),
+    joinPaintProblems(page, edge, meets, state),
   );
+}
+
+/** The seeded split pair's row in the task list. */
+const SPLIT_ROW =
+  '[data-testid="side-tab-strip"] [data-testid="split-tab-group-fixture-split"]';
+const DRAG_OVERLAY = '[data-testid="header-tab-drag-overlay"]';
+
+/** Who holds the join while a row of the strip is held in a drag. */
+interface DragJoinRead {
+  readonly overlay: boolean;
+  /** The overlay's `data-merge-targeted`, `null` with no overlay. */
+  readonly mergeTargeted: string | null;
+  /** Whether a row draws the pair a drop on it would make. */
+  readonly preview: boolean;
+  readonly joined: ReadonlyArray<{
+    readonly inOverlay: boolean;
+    /** Inside the dragged row's own place in the list. */
+    readonly inSource: boolean;
+    readonly pane: string | null;
+    readonly rect: Box;
+  }>;
+  readonly bridge: Box | null;
+}
+
+/** `sourceId` is the dragged task row's id, or `null` for the split pair. */
+function readDragJoin(
+  page: Page,
+  sourceId: string | null,
+): Promise<DragJoinRead> {
+  const source =
+    sourceId === null
+      ? SPLIT_ROW
+      : `[data-testid="side-tab-strip"] [data-task-list-row="${sourceId}"]`;
+  return page.evaluate<DragJoinRead>(`(() => {
+    const box = (node) => {
+      const r = node.getBoundingClientRect();
+      return { x: r.x, y: r.y, width: r.width, height: r.height, cx: r.x + r.width / 2, cy: r.y + r.height / 2 };
+    };
+    const overlay = document.querySelector(${JSON.stringify(DRAG_OVERLAY)});
+    const source = document.querySelector(${JSON.stringify(source)});
+    const bridge = document.querySelector("[data-sheet-join-bridge][data-join-active]");
+    return {
+      overlay: overlay !== null,
+      mergeTargeted: overlay === null ? null : overlay.getAttribute("data-merge-targeted"),
+      preview: document.querySelector('[data-testid="side-tab-pair-preview"]') !== null,
+      joined: [...document.querySelectorAll("[data-sheet-joined]")].map((node) => ({
+        inOverlay: overlay !== null && overlay.contains(node),
+        inSource: source !== null && source.contains(node),
+        pane: node.getAttribute("data-join-pane"),
+        rect: box(node),
+      })),
+      bridge: bridge === null || getComputedStyle(bridge).display === "none" ? null : box(bridge),
+    };
+  })()`);
+}
+
+/**
+ * While a joined row is held in a drag, the overlay under the pointer holds
+ * the join: the row left behind in the list gives it up, the overlay's row is
+ * the one joined element, in the task's ground, and the bridge rides it.
+ */
+async function dragJoinProblems(
+  page: Page,
+  sourceId: string | null,
+  state: string,
+): Promise<string[]> {
+  const read = await readDragJoin(page, sourceId);
+  if (!read.overlay) return [`${state}: no drag overlay is drawn`];
+  const problems: string[] = [];
+  if (read.mergeTargeted !== "false") {
+    problems.push(
+      `${state}: the overlay is merge-targeted (${String(read.mergeTargeted)}) off any row's middle`,
+    );
+  }
+  if (read.joined.some((joined) => joined.inSource)) {
+    problems.push(`${state}: the row left in the list still holds the join`);
+  }
+  const held = read.joined.filter((joined) => joined.inOverlay);
+  if (held.length !== 1 || read.joined.length !== 1) {
+    problems.push(
+      `${state}: ${String(read.joined.length)} joined elements, ${String(held.length)} of them in the overlay; expected the overlay's row alone`,
+    );
+    return problems;
+  }
+  const [joined] = held;
+  if (joined.pane !== "task") {
+    problems.push(
+      `${state}: the overlay joins in the ${String(joined.pane)} pane's fill, expected the task's ground`,
+    );
+  }
+  if (read.bridge === null) {
+    problems.push(`${state}: the bridge is not painting`);
+  } else if (
+    Math.abs(read.bridge.y - joined.rect.y) > 0.5 ||
+    Math.abs(read.bridge.height - joined.rect.height) > 0.5
+  ) {
+    problems.push(
+      `${state}: the bridge ${boxText(read.bridge)} does not ride the overlay's row ${boxText(joined.rect)}`,
+    );
+  }
+  return problems;
+}
+
+/** The overlay's joined row and its bridge paint the task's ground up to the panel. */
+async function overlayJoinPaintProblems(
+  page: Page,
+  state: string,
+): Promise<string[]> {
+  const read = await readJoin(page);
+  const pane = paneBox(read, "panel");
+  if (read.joined === null || read.strip === null || pane === null) {
+    return [`${state}: no joined overlay row, strip or panel to sample`];
+  }
+  return joinSpotProblems(page, {
+    edge: "left",
+    row: read.joined.rect,
+    strip: read.strip,
+    pane,
+    fill: await resolveRgb(page, TASK_JOIN_FILL),
+    state,
+  });
 }
 
 // --- the strip's top block --------------------------------------------------
@@ -875,24 +1045,25 @@ async function assertJoinPaint(
 interface StripTopRead {
   readonly strip: Box;
   readonly titleRow: Box | null;
+  /** The title row's leading padding: what it keeps clear for the traffic lights. */
+  readonly titleRowInset: number;
   readonly toggle: Box | null;
-  readonly inbox: Box | null;
-  readonly allTasks: Box | null;
-  readonly newTask: Box | null;
-  readonly newTaskIcon: Box | null;
-  readonly newTaskLabel: Box | null;
-  readonly divider: Box | null;
-  readonly home: Box | null;
-  readonly homeIcon: Box | null;
-  readonly homeTitle: Box | null;
-  readonly tasksLabel: Box | null;
+  readonly bell: Box | null;
+  readonly bellMark: Box | null;
+  readonly history: Box | null;
+  /** The expanded list's controls: each one in the row (or the band) that holds it. */
+  readonly controls: ReadonlyArray<{
+    readonly name: string;
+    readonly rect: Box;
+    readonly holder: string;
+  }>;
+  readonly holders: Readonly<Record<string, Box | null>>;
   readonly items: readonly Box[];
-  readonly inboxIcon: Box | null;
-  readonly inboxMark: Box | null;
   readonly rows: ReadonlyArray<{
     readonly title: string;
+    readonly rect: Box;
     readonly titleRect: Box | null;
-    readonly meter: Box | null;
+    readonly trailing: Box | null;
   }>;
   readonly avatar: Box | null;
   readonly tiles: ReadonlyArray<{
@@ -908,14 +1079,13 @@ interface StripTopRead {
 
 const STRIP_TOP_PROBE = `(() => {
   const box = (node) => {
-    if (node === null) return null;
+    if (node === null || node === undefined) return null;
     const r = node.getBoundingClientRect();
     return { x: r.x, y: r.y, width: r.width, height: r.height, cx: r.x + r.width / 2, cy: r.y + r.height / 2 };
   };
   const strip = document.querySelector('[data-testid="side-tab-strip"]');
   const q = (selector) => strip.querySelector(selector);
-  const homeRow = q('[data-testid="tab-home"]');
-  const newTask = q('[data-testid="side-strip-new-task"]');
+  const titleRow = q('[data-testid="side-strip-title-row"]');
   const tiles = [...strip.querySelectorAll('[data-testid="header-tab-strip-scroll"] [data-side-tab="collapsed"]')].map((tile) => {
     const badge = tile.querySelector('[data-testid="side-tab-rail-badge"]');
     return {
@@ -928,38 +1098,59 @@ const STRIP_TOP_PROBE = `(() => {
       badgeRadius: badge === null ? null : getComputedStyle(badge).borderTopLeftRadius,
     };
   });
+  const HOLDERS = ["side-strip-list-controls", "side-strip-title-band-controls", "side-strip-list-controls-below-band"];
+  const CONTROLS = [
+    ["environments", "task-list-environment-switcher"],
+    ["bell", "notifications-bell"],
+    ["history", "history-button"],
+    ["toggle", "side-tab-strip-collapse"],
+  ];
+  const controls = [];
+  for (const [name, id] of CONTROLS) {
+    const node = q('[data-testid="' + id + '"]');
+    if (node === null) continue;
+    const holder = HOLDERS.find((holderId) => node.closest('[data-testid="' + holderId + '"]') !== null) ?? "none";
+    controls.push({ name, rect: box(node), holder });
+  }
+  // Back and forward, by name: the band keeps them when it holds one group.
+  for (const [name, label] of [["back", "Go back"], ["forward", "Go forward"]]) {
+    const node = strip.querySelector('button[aria-label="' + label + '"]');
+    if (node === null) continue;
+    const holder = HOLDERS.find((holderId) => node.closest('[data-testid="' + holderId + '"]') !== null) ?? "none";
+    controls.push({ name, rect: box(node), holder });
+  }
+  const holders = {};
+  for (const holderId of HOLDERS) holders[holderId] = box(q('[data-testid="' + holderId + '"]'));
   return {
     strip: box(strip),
-    titleRow: box(q('[data-testid="side-strip-title-row"]')),
+    titleRow: box(titleRow),
+    titleRowInset: titleRow === null ? 0 : Number.parseFloat(getComputedStyle(titleRow).paddingLeft) || 0,
     toggle: box(q('[data-testid="side-tab-strip-collapse"]')),
-    inbox: box(q('[data-testid="side-strip-inbox"]')),
-    allTasks: box(q('[data-testid="side-strip-all-tasks"]')),
-    newTask: box(newTask),
-    newTaskIcon: box(newTask?.querySelector("svg") ?? null),
-    newTaskLabel: box(q('[data-testid="side-strip-new-task-label"]')),
-    divider: box(q('[data-testid="side-strip-rail-divider"]')),
-    home: box(homeRow),
-    homeIcon: box(homeRow?.querySelector("svg") ?? null),
-    homeTitle: box(homeRow?.querySelector(".header-tab-title-text") ?? null),
-    tasksLabel: box(q('[data-testid="side-strip-tasks-label"]')),
-    // The list's own items - a tile, a split pair, a group header - as the
+    bell: box(q('[data-testid="notifications-bell"]')),
+    bellMark: box(q('[data-testid="notifications-needs-you-badge"]') ?? q('[data-testid="notifications-attention-badge"]') ?? q('[data-testid="notifications-unknown-indicator"]')),
+    history: box(q('[data-testid="history-button"]')),
+    controls,
+    holders,
+    // The list's own items - a tile, a split pair, a group's column - as the
     // rhythm's units: a pair's members are spaced by its seam, not the gap.
     items: [...(q('[data-testid="header-tab-strip-scroll"]')?.children ?? [])]
       .map((node) => box(node))
       .filter((rect) => rect.height > 0),
-    inboxIcon: box(q('[data-testid="side-strip-inbox"] svg')),
-    inboxMark: box(q('[data-testid="side-strip-inbox-needs-you-badge"]') ?? q('[data-testid="side-strip-inbox-unknown-indicator"]')),
-    rows: [...strip.querySelectorAll('[data-side-tab="expanded"]')].map((row) => ({
-      title: (row.querySelector('[data-testid="side-tab-title"]')?.textContent ?? "").trim(),
-      titleRect: box(row.querySelector('[data-testid="side-tab-title"]')),
-      meter: box(row.querySelector('[data-testid="side-tab-meter"]')),
-    })),
+    rows: [...strip.querySelectorAll('[data-task-list-row]')].map((row) => {
+      const tab = row.querySelector('[role="tab"]');
+      return {
+        title: (tab?.firstElementChild?.textContent ?? "").trim(),
+        rect: box(row),
+        titleRect: box(tab?.firstElementChild ?? null),
+        trailing: tab === null || tab.childElementCount < 2 ? null : box(tab.lastElementChild),
+      };
+    }),
     avatar: box(q('[data-testid="user-menu-trigger"]')),
     tiles,
   };
 })()`;
 
-/** The collapsed nav tiles (expand, Notifications, All tasks, New Task, the avatar): 32px squares (`size-8`). */
+/** The rail's nav tiles (the toggle, the avatar): 32px squares (`size-8`). */
 const STRIP_NAV_TILE = 32;
 /** The rail tile's badge: a 14px disc of the strip's ground (`SIDE_TAB_RAIL_BADGE_CLASS`, D5). */
 const SIDE_TAB_RAIL_BADGE = 14;
@@ -974,17 +1165,14 @@ function gapBetween(above: Box | null, below: Box | null): number | null {
 
 type Named = readonly [string, Box | null];
 
-/** Every part of the rail is centred on its axis: the nav tiles, the divider, Home, the avatar and each tile's chip and meter. */
+/** Every part of the rail is centred on its axis: the toggle, the bell, History, the avatar and each tile's chip and meter. */
 function axisProblems(read: StripTopRead): string[] {
   const problems: string[] = [];
   const axis = read.strip.x + read.strip.width / 2;
   const centred: readonly Named[] = [
     ["expand", read.toggle],
-    ["inbox", read.inbox],
-    ["all tasks", read.allTasks],
-    ["new task", read.newTask],
-    ["divider", read.divider],
-    ["home", read.home],
+    ["bell", read.bell],
+    ["history", read.history],
     ["avatar", read.avatar],
     ...read.tiles.flatMap((tile): readonly Named[] => [
       [`${tile.text} chip`, tile.chip],
@@ -1003,17 +1191,16 @@ function axisProblems(read: StripTopRead): string[] {
   return problems;
 }
 
-/** The collapsed nav tiles (expand, Notifications, All tasks, New Task, the avatar) are 32px squares. */
+/**
+ * The toggle and the avatar are the rail's 32px tiles; the bell and History,
+ * the list's own icon buttons, are one square size between them.
+ */
 function navTileProblems(read: StripTopRead): string[] {
-  const tiles: readonly Named[] = [
-    ["expand", read.toggle],
-    ["inbox", read.inbox],
-    ["all tasks", read.allTasks],
-    ["new task", read.newTask],
-    ["avatar", read.avatar],
-  ];
   const problems: string[] = [];
-  for (const [name, rect] of tiles) {
+  for (const [name, rect] of [
+    ["expand", read.toggle],
+    ["avatar", read.avatar],
+  ] as const) {
     if (
       rect !== null &&
       (Math.abs(rect.width - STRIP_NAV_TILE) > 0.5 ||
@@ -1024,30 +1211,51 @@ function navTileProblems(read: StripTopRead): string[] {
       );
     }
   }
+  const { bell, history } = read;
+  if (
+    bell !== null &&
+    history !== null &&
+    (Math.abs(bell.width - bell.height) > 0.5 ||
+      Math.abs(bell.width - history.width) > 0.5 ||
+      Math.abs(bell.height - history.height) > 0.5)
+  ) {
+    problems.push(
+      `the bell ${boxText(bell)} and History ${boxText(history)} are not one square size`,
+    );
+  }
   return problems;
 }
 
 /**
- * The Notifications tile's mark sits on its glyph's top-right corner as a task
- * badge sits on its chip: centred 1px out from that corner. Alpha waits on an
- * approval (RAIL_INDICATORS), so there is always a mark to place.
+ * The bell's mark stays inside the strip and off History, whichever way the
+ * two stand: below the bell on the rail, beside it in the list's row. Alpha
+ * waits on an approval (RAIL_INDICATORS), so there is always a mark to place.
  */
-function notificationsMarkProblems(read: StripTopRead): string[] {
-  if (read.inboxIcon === null || read.inboxMark === null) {
-    return [
-      "the Notifications tile draws no glyph or no mark while a task waits",
-    ];
+function bellMarkProblems(read: StripTopRead, collapsed: boolean): string[] {
+  const { bellMark, bell, history, strip } = read;
+  if (bell === null || bellMark === null) {
+    return ["the bell draws no mark while a task waits"];
   }
-  const cx = read.inboxMark.x + read.inboxMark.width / 2;
-  const cy = read.inboxMark.y + read.inboxMark.height / 2;
-  const expectedX = read.inboxIcon.x + read.inboxIcon.width + 1;
-  const expectedY = read.inboxIcon.y - 1;
-  if (Math.abs(cx - expectedX) > 0.75 || Math.abs(cy - expectedY) > 0.75) {
-    return [
-      `the Notifications mark ${boxText(read.inboxMark)} is centred at (${cx.toFixed(1)}, ${cy.toFixed(1)}), not on the glyph's corner (${expectedX.toFixed(1)}, ${expectedY.toFixed(1)})`,
-    ];
+  const problems: string[] = [];
+  if (
+    bellMark.x < strip.x - 0.5 ||
+    bellMark.x + bellMark.width > strip.x + strip.width + 0.5
+  ) {
+    problems.push(
+      `the bell's mark ${boxText(bellMark)} leaves the strip ${boxText(strip)}`,
+    );
   }
-  return [];
+  if (history !== null) {
+    const clear = collapsed
+      ? bellMark.y + bellMark.height <= history.y + 0.5
+      : bellMark.x + bellMark.width <= history.x + 0.5;
+    if (!clear) {
+      problems.push(
+        `the bell's mark ${boxText(bellMark)} sits over History ${boxText(history)}`,
+      );
+    }
+  }
+  return problems;
 }
 
 function apartProblems(name: string, gaps: readonly number[]): string[] {
@@ -1058,33 +1266,22 @@ function apartProblems(name: string, gaps: readonly number[]): string[] {
     : [];
 }
 
-/** The nav tiles are evenly apart, the divider is midway, and Home and the items keep one rhythm. */
+/** The rail's controls are evenly apart, and History and the list's items keep one rhythm. */
 function rhythmProblems(read: StripTopRead): string[] {
   const problems: string[] = [];
   const navGaps = [
-    gapBetween(read.toggle, read.inbox),
-    gapBetween(read.inbox, read.allTasks),
-    gapBetween(read.allTasks, read.newTask),
+    gapBetween(read.toggle, read.bell),
+    gapBetween(read.bell, read.history),
   ].filter((value): value is number => value !== null);
-  problems.push(...apartProblems("the nav tiles", navGaps));
-  const aboveDivider = gapBetween(read.newTask, read.divider);
-  const belowDivider = gapBetween(read.divider, read.home);
-  if (
-    aboveDivider !== null &&
-    belowDivider !== null &&
-    Math.abs(aboveDivider - belowDivider) > 0.5
-  ) {
-    problems.push(
-      `the divider is ${aboveDivider.toFixed(1)}px below New Task and ${belowDivider.toFixed(1)}px above Home, not midway`,
-    );
-  }
-  const rhythm = [read.home, ...read.items].filter(
+  problems.push(...apartProblems("the rail's controls", navGaps));
+  const rhythm = [read.history, ...read.items].filter(
     (rect): rect is Box => rect !== null,
   );
+  if (read.items.length === 0) problems.push("the rail draws no items");
   const itemGaps = rhythm
     .slice(1)
     .map((rect, index) => rect.y - (rhythm[index].y + rhythm[index].height));
-  problems.push(...apartProblems("Home and the list's items", itemGaps));
+  problems.push(...apartProblems("History and the list's items", itemGaps));
   return problems;
 }
 
@@ -1125,33 +1322,71 @@ function badgeProblems(read: StripTopRead): string[] {
 }
 
 /**
- * The rail is one column - every part centred on the rail's axis, the nav
- * tiles 32px and evenly apart, the divider midway between New Task and Home,
- * Home spaced from the first tile as the tiles are from each other, the
- * Notifications mark on its glyph's corner and no badge spilling past its
- * 14px disc's tile. (Their order top to bottom is `side-tab-strip.test.tsx`'s.)
+ * Under a title band, the rail's column starts below it and the expanded
+ * band's controls start past the traffic lights' inset.
+ */
+function titleBandProblems(read: StripTopRead, collapsed: boolean): string[] {
+  const { titleRow } = read;
+  if (titleRow === null) return [];
+  if (collapsed) {
+    return read.toggle !== null &&
+      read.toggle.y < titleRow.y + titleRow.height - 0.5
+      ? [
+          `the expand toggle ${boxText(read.toggle)} sits in the title band ${boxText(titleRow)}`,
+        ]
+      : [];
+  }
+  const clear = titleRow.x + read.titleRowInset;
+  const inBand = read.controls.filter(
+    (control) => control.holder === "side-strip-title-band-controls",
+  );
+  if (inBand.length === 0)
+    return ["the title band holds none of the list's controls"];
+  const problems: string[] = [];
+  for (const control of inBand) {
+    if (control.rect.x < clear - 0.5) {
+      problems.push(
+        `${control.name} ${boxText(control.rect)} starts under the traffic lights, before x=${clear.toFixed(1)}`,
+      );
+    }
+    if (Math.abs(control.rect.cy - titleRow.cy) > 0.5) {
+      problems.push(
+        `${control.name} is centred at y=${control.rect.cy.toFixed(1)}, off the title band's centre line y=${titleRow.cy.toFixed(1)}`,
+      );
+    }
+  }
+  return problems;
+}
+
+/**
+ * The rail is one column - every part centred on the rail's axis, the toggle
+ * and avatar 32px, the bell and History one size and evenly apart, History
+ * spaced from the first item as the items are from each other, the bell's
+ * mark clear of History and no badge spilling past its 14px disc's tile.
+ * (Their order top to bottom is `side-tab-strip.test.tsx`'s.)
  */
 function railColumnProblems(read: StripTopRead): string[] {
   return [
     ...axisProblems(read),
     ...navTileProblems(read),
-    ...notificationsMarkProblems(read),
+    ...bellMarkProblems(read, true),
     ...rhythmProblems(read),
     ...badgeProblems(read),
+    ...titleBandProblems(read, true),
   ];
 }
 
-/** The divider's line against the ground 4px above it: a hairline that reads, in both themes. */
-async function dividerContrast(
+/** The hairline's line against the ground 4px above it: a hairline that reads, in both themes. */
+async function hairlineContrast(
   page: Page,
-  divider: Box,
+  hairline: Box,
 ): Promise<{
   readonly ratio: number;
   readonly ground: string;
   readonly line: string;
 }> {
-  const x = Math.round(divider.x + divider.width / 2);
-  const y = Math.round(divider.y);
+  const x = Math.round(hairline.x + hairline.width / 2);
+  const y = Math.round(hairline.y);
   const pixels = await regionPixels(page, { x, y: y - 4, width: 1, height: 5 });
   const ground = [pixels[0], pixels[1], pixels[2]] as const;
   const line = [pixels[12], pixels[13], pixels[14]] as const;
@@ -1162,71 +1397,90 @@ async function dividerContrast(
   };
 }
 
-/** New Task is the Home row's box, its icon and label level with Home's. */
-function newTaskProblems(read: StripTopRead): string[] {
-  const { newTask, home } = read;
-  if (newTask === null || home === null) {
-    return ["no New Task or no Home row in the expanded top block"];
-  }
+/**
+ * Each row of the list's controls - the one row, or the title band and the
+ * row below it - keeps its controls on one centre line, and the controls end
+ * where the rows do.
+ */
+function controlsRowProblems(read: StripTopRead): string[] {
   const problems: string[] = [];
-  if (
-    Math.abs(newTask.x - home.x) > 0.5 ||
-    Math.abs(newTask.width - home.width) > 0.5 ||
-    Math.abs(newTask.height - home.height) > 0.5
-  ) {
-    problems.push(
-      `New Task ${boxText(newTask)} is not the Home row's box ${boxText(home)}`,
-    );
+  if (read.controls.length === 0)
+    return ["the expanded strip draws no list controls"];
+  const byHolder = new Map<string, Box[]>();
+  for (const control of read.controls) {
+    if (control.holder === "none") {
+      problems.push(`${control.name} sits outside the list's control rows`);
+      continue;
+    }
+    byHolder.set(control.holder, [
+      ...(byHolder.get(control.holder) ?? []),
+      control.rect,
+    ]);
   }
-  if (
-    read.newTaskIcon !== null &&
-    read.homeIcon !== null &&
-    Math.abs(read.newTaskIcon.x - read.homeIcon.x) > 0.5
-  ) {
-    problems.push(
-      `New Task's icon is at x=${read.newTaskIcon.x.toFixed(1)}, Home's at x=${read.homeIcon.x.toFixed(1)}`,
-    );
+  for (const [holder, rects] of byHolder) {
+    const line = rects[0].cy;
+    if (rects.some((rect) => Math.abs(rect.cy - line) > 0.5)) {
+      problems.push(
+        `${holder}'s controls are centred at ${rects.map((rect) => rect.cy.toFixed(1)).join("/")}, not on one line`,
+      );
+    }
   }
-  if (
-    read.newTaskLabel !== null &&
-    read.homeTitle !== null &&
-    Math.abs(read.newTaskLabel.x - read.homeTitle.x) > 0.5
+  const rowsEnd = Math.max(
+    ...read.rows.map((row) => row.rect.x + row.rect.width),
+  );
+  const toggle = read.toggle;
+  if (toggle === null) {
+    problems.push("no collapse toggle in the list's controls");
+  } else if (
+    read.rows.length > 0 &&
+    Math.abs(toggle.x + toggle.width - rowsEnd) > 0.5
   ) {
     problems.push(
-      `New Task's label is at x=${read.newTaskLabel.x.toFixed(1)}, Home's title at x=${read.homeTitle.x.toFixed(1)}`,
+      `the collapse toggle ends at x=${(toggle.x + toggle.width).toFixed(1)}, the rows at x=${rowsEnd.toFixed(1)}`,
     );
   }
   return problems;
 }
 
-/** Every row's meter is centred with its title. */
+/** Every row's trailing cell (its mark, or the selected row's words) sits on its title's centre line. */
 function rowKitProblems(read: StripTopRead): string[] {
   const problems: string[] = [];
-  const middle = (rect: Box): number => rect.y + rect.height / 2;
+  if (read.rows.length === 0) problems.push("the task list draws no rows");
   for (const row of read.rows) {
     if (
-      row.meter !== null &&
+      row.trailing !== null &&
       row.titleRect !== null &&
-      Math.abs(middle(row.meter) - middle(row.titleRect)) > 0.5
+      Math.abs(row.trailing.cy - row.titleRect.cy) > 0.5
     ) {
       problems.push(
-        `"${row.title}": the meter is centred at y=${middle(row.meter).toFixed(1)}, the title at y=${middle(row.titleRect).toFixed(1)}`,
+        `"${row.title}": the trailing cell is centred at y=${row.trailing.cy.toFixed(1)}, the title at y=${row.titleRect.cy.toFixed(1)}`,
       );
     }
   }
   return problems;
 }
 
-/** Expanded: New Task is the Home row's box, its icon and label level with Home's, and every meter is placed inside its row. */
+/**
+ * Expanded: the list's controls on their lines and ending with the rows, the
+ * bell's mark clear of History, and every row's trailing cell on its title's
+ * line.
+ */
 function expandedTopProblems(read: StripTopRead): string[] {
-  return [...newTaskProblems(read), ...rowKitProblems(read)];
+  return [
+    ...controlsRowProblems(read),
+    ...bellMarkProblems(read, false),
+    ...rowKitProblems(read),
+    ...titleBandProblems(read, false),
+  ];
 }
 
 /**
  * One strip configuration: `edge` with the panel on the strip's own
  * side (so the active tile joins it, D3), the rail or the expanded top block,
  * with a task waiting so there is a mark to place. Geometry is read once (in
- * the light theme); what a theme can change - the divider's contrast - in both.
+ * the light theme). On the rail, what a theme can change - the hairline's
+ * contrast - in both, read off the Activity view's first section hairline,
+ * the rail's one hairline (`SIDE_STRIP_RAIL_HAIRLINE_CLASS`).
  */
 async function assertStripTop(
   page: Page,
@@ -1245,30 +1499,35 @@ async function assertStripTop(
   await setIndicators(page, RAIL_INDICATORS);
   await setActivity(page);
   const violations = violationLog();
-  for (const theme of ["light", "dark"] as const) {
-    await setThemeAndWait(page, theme);
+  await setThemeAndWait(page, "light");
+  await settleShell(page);
+  const read = await page.evaluate<StripTopRead>(STRIP_TOP_PROBE);
+  const problems = input.collapsed
+    ? railColumnProblems(read)
+    : expandedTopProblems(read);
+  for (const problem of problems) violations.add(`${label}: ${problem}`);
+  if (input.collapsed) {
+    await probe(page, 'setStripView("activity")');
     await settleShell(page);
-    const read = await page.evaluate<StripTopRead>(STRIP_TOP_PROBE);
-    // Geometry once; what a theme can change - the fill and the divider's
-    // contrast - in both.
-    if (theme === "light") {
-      const problems = input.collapsed
-        ? railColumnProblems(read)
-        : expandedTopProblems(read);
-      for (const problem of problems)
-        violations.add(`${label}, ${theme}: ${problem}`);
-    }
-    if (input.collapsed && read.divider !== null) {
-      const contrast = await dividerContrast(page, read.divider);
+    for (const theme of ["light", "dark"] as const) {
+      await setThemeAndWait(page, theme);
+      await settleShell(page);
+      const hairline = await rectOf(
+        page,
+        '[data-testid="side-strip-rail-section-separator"]',
+      );
+      if (hairline === null) {
+        violations.add(`${label}, ${theme}: no section hairline in the rail`);
+        continue;
+      }
+      const contrast = await hairlineContrast(page, hairline);
       note(
-        `${label}, ${theme}: divider ${contrast.line} on the ground ${contrast.ground} = ${contrast.ratio.toFixed(2)}:1`,
+        `${label}, ${theme}: hairline ${contrast.line} on the ground ${contrast.ground} = ${contrast.ratio.toFixed(2)}:1`,
       );
       violations.check(
         contrast.ratio >= RAIL_DIVIDER_CONTRAST_FLOOR,
-        `${label}, ${theme}: the divider ${contrast.line} on the ground ${contrast.ground} is ${contrast.ratio.toFixed(2)}:1, under ${String(RAIL_DIVIDER_CONTRAST_FLOOR)}:1, so it does not read`,
+        `${label}, ${theme}: the hairline ${contrast.line} on the ground ${contrast.ground} is ${contrast.ratio.toFixed(2)}:1, under ${String(RAIL_DIVIDER_CONTRAST_FLOOR)}:1, so it does not read`,
       );
-    } else if (input.collapsed) {
-      violations.add(`${label}, ${theme}: no divider in the rail`);
     }
   }
   violations.assertNone(`F1/F7: the strip's top block (${label})`);
@@ -1282,10 +1541,10 @@ interface StripResizeRead {
   readonly collapsed: string | null;
   readonly tiles: number;
   readonly rows: number;
-  readonly divider: boolean;
-  readonly newTaskLabel: boolean;
-  readonly liveAgents: number;
-  readonly joined: string | null;
+  /** Whether the list's controls row is drawn: the expanded top block's, which the rail's column replaces. */
+  readonly listControls: boolean;
+  /** The joined item's kind: the task list's row, or a rail tile. */
+  readonly joined: "row" | "tile" | null;
 }
 
 const STRIP_RESIZE_PROBE = `(() => {
@@ -1294,16 +1553,19 @@ const STRIP_RESIZE_PROBE = `(() => {
   const r = strip.getBoundingClientRect();
   const h = handle.getBoundingClientRect();
   const joined = strip.querySelector("[data-sheet-joined]");
+  let joinedKind = null;
+  if (joined !== null) {
+    if (joined.hasAttribute("data-task-list-row")) joinedKind = "row";
+    else if (joined.getAttribute("data-side-tab") === "collapsed") joinedKind = "tile";
+  }
   return {
     width: r.width,
     handle: { x: h.x + h.width / 2, y: h.y + h.height / 2 },
     collapsed: strip.getAttribute("data-collapsed"),
     tiles: strip.querySelectorAll('[data-side-tab="collapsed"]').length,
-    rows: strip.querySelectorAll('[data-side-tab="expanded"]').length,
-    divider: strip.querySelector('[data-testid="side-strip-rail-divider"]') !== null,
-    newTaskLabel: strip.querySelector('[data-testid="side-strip-new-task-label"]') !== null,
-    liveAgents: strip.querySelectorAll('[data-testid="strip-agent-group"] [data-testid^="strip-agent-fixture-agent-"]').length,
-    joined: joined === null ? null : joined.getAttribute("data-side-tab"),
+    rows: strip.querySelectorAll("[data-task-list-row]").length,
+    listControls: strip.querySelector('[data-testid="side-strip-list-controls"]') !== null,
+    joined: joinedKind,
   };
 })()`;
 
@@ -1491,19 +1753,11 @@ async function assertHeldPointerSnap(
       `${where}: ${String(state.tiles)} tiles and ${String(state.rows)} rows, expected the ${want} layout`,
     );
     violations.check(
-      state.divider === collapsed,
-      `${where}: the rail divider is ${state.divider ? "drawn" : "absent"}, expected the ${want} top block`,
+      state.listControls !== collapsed,
+      `${where}: the list's controls row is ${state.listControls ? "drawn" : "absent"}, expected the ${want} top block`,
     );
     violations.check(
-      state.newTaskLabel !== collapsed,
-      `${where}: the New Task label is ${state.newTaskLabel ? "drawn" : "absent"}, expected the ${want} top block`,
-    );
-    violations.check(
-      state.liveAgents > 0 !== collapsed,
-      `${where}: ${String(state.liveAgents)} live agents under the active row, expected ${collapsed ? "none on the rail" : "Epsilon's 3"}`,
-    );
-    violations.check(
-      state.joined === (collapsed ? "collapsed" : "expanded"),
+      state.joined === (collapsed ? "tile" : "row"),
       `${where}: the joined item is ${String(state.joined)}, expected the ${want}'s`,
     );
   };
@@ -1556,7 +1810,10 @@ async function assertHeldPointerSnap(
 
 // --- overlays, the live agents ----------------------------------------------
 
-/** The hover card and the Notifications drawer sit inside the window, the drawer flush with the sheets. */
+/**
+ * The row's hover card and the bell's Notifications sit inside the window,
+ * the Notifications opening toward the content from the bell's top edge.
+ */
 async function assertOverlays(page: Page): Promise<void> {
   const frame = await requireRect(page, SURFACE_FRAME);
   const strip = await requireRect(page, '[data-testid="side-tab-strip"]');
@@ -1580,54 +1837,48 @@ async function assertOverlays(page: Page): Promise<void> {
   await moveTo(page, alpha.cx, alpha.cy);
   await waitUntil(
     page,
-    `document.querySelector('[data-testid="side-tab-hover-card"]') !== null`,
+    `document.querySelector('[data-testid="task-row-hover-card"]') !== null`,
   );
-  await waitForStableBoxes(page, ['[data-testid="side-tab-hover-card"]'], 3);
+  await waitForStableBoxes(page, ['[data-testid="task-row-hover-card"]'], 3);
   for (const line of inside(
     "the hover card",
-    await rectOf(page, '[data-testid="side-tab-hover-card"]'),
+    await rectOf(page, '[data-testid="task-row-hover-card"]'),
   )) {
     violations.add(line);
   }
   await moveTo(page, frame.cx, frame.cy);
   await waitUntil(
     page,
-    `document.querySelector('[data-testid="side-tab-hover-card"]') === null`,
+    `document.querySelector('[data-testid="task-row-hover-card"]') === null`,
   );
 
-  const inbox = await requireRect(page, '[data-testid="side-strip-inbox"]');
-  await moveTo(page, inbox.cx, inbox.cy);
+  const bell = await requireRect(page, '[data-testid="notifications-bell"]');
+  await moveTo(page, bell.cx, bell.cy);
   await page.mouse.down();
   await page.mouse.up();
   await waitUntil(
     page,
-    `document.querySelector('[data-testid="side-strip-inbox-drawer"]') !== null`,
+    `document.querySelector('[data-testid="notifications-popover"]') !== null`,
   );
-  await waitForStableBoxes(
-    page,
-    ['[data-testid="side-strip-inbox-drawer"]'],
-    4,
-  );
-  const drawer = await rectOf(page, '[data-testid="side-strip-inbox-drawer"]');
-  for (const line of inside("the Notifications drawer", drawer))
-    violations.add(line);
-  if (drawer !== null) {
+  await waitForStableBoxes(page, ['[data-testid="notifications-popover"]'], 4);
+  const center = await rectOf(page, '[data-testid="notifications-popover"]');
+  for (const line of inside("the Notifications", center)) violations.add(line);
+  if (center !== null) {
+    // Toward the content: on the bell's content-facing (left) side, on a
+    // right strip, reaching past the strip, its top level with the bell's.
     violations.check(
-      Math.abs(drawer.y - frame.y) <= 1 &&
-        Math.abs(drawer.y + drawer.height - (frame.y + frame.height)) <= 1,
-      `the Notifications drawer ${boxText(drawer)} is not level with the sheets ${boxText(frame)}`,
+      center.x + center.width <= bell.x + 0.5 && center.x < strip.x,
+      `the Notifications ${boxText(center)} do not open from the bell ${boxText(bell)} toward the content, past the strip ${boxText(strip)}`,
     );
-    // Flush surface: the strip and the frame sit with no ground between them,
-    // so the drawer opens flush off the strip's content-facing (left) edge.
     violations.check(
-      Math.abs(drawer.x + drawer.width - strip.x) <= 1,
-      `the Notifications drawer ${boxText(drawer)} does not open flush off the strip ${boxText(strip)}`,
+      Math.abs(center.y - bell.y) <= 1,
+      `the Notifications ${boxText(center)} do not open from the bell's top edge ${boxText(bell)}`,
     );
   }
   await pressKey(page, "Escape");
   await waitUntil(
     page,
-    `document.querySelector('[data-testid="side-strip-inbox-drawer"]') === null`,
+    `document.querySelector('[data-testid="notifications-popover"]') === null`,
   );
   violations.assertNone("The overlays");
 }
@@ -1664,7 +1915,7 @@ const LIVE_AGENTS_PROBE = `(() => {
   return {
     group: box(group),
     rows: rows.map((row) => row.getAttribute("data-testid")),
-    active: box(document.querySelector('[data-testid="side-tab-strip"] [data-side-tab][data-active="true"]')),
+    active: box(document.querySelector(${JSON.stringify(ACTIVE_ROW)})),
     strip: box(strip),
     taskTitleX,
     glyphX: glyph === null ? null : glyph.getBoundingClientRect().x,
@@ -1672,11 +1923,11 @@ const LIVE_AGENTS_PROBE = `(() => {
 })()`;
 
 /**
- * D9: the active task's agents nest under its row and inside the strip, their
- * guide sits on the task's title start edge, and their glyph column just inside
- * it. That alignment is read across two components - the task's title in the
- * row, the guide and glyph in the group - so it is measured here, not from
- * either.
+ * D9, on the open tabs' rows (the phone shell's strip): the active task's
+ * agents nest under its row and inside the strip, their guide sits on the
+ * task's title start edge, and their glyph column just inside it. That
+ * alignment is read across two components - the task's title in the row, the
+ * guide and glyph in the group - so it is measured here, not from either.
  */
 async function assertLiveAgents(page: Page): Promise<void> {
   await settleShell(page);
@@ -1720,6 +1971,88 @@ async function assertLiveAgents(page: Page): Promise<void> {
     );
   }
   violations.assertNone("D9: the agents under the active row");
+}
+
+interface ActiveRowAgentsRead {
+  readonly strip: Box | null;
+  readonly row: Box | null;
+  readonly title: Box | null;
+  readonly words: Box | null;
+  readonly wordsText: string;
+  readonly toggle: Box | null;
+}
+
+const ACTIVE_ROW_AGENTS_PROBE = `(() => {
+  const box = (node) => {
+    if (node === null || node === undefined) return null;
+    const r = node.getBoundingClientRect();
+    return { x: r.x, y: r.y, width: r.width, height: r.height, cx: r.x + r.width / 2, cy: r.y + r.height / 2 };
+  };
+  const strip = document.querySelector('[data-testid="side-tab-strip"]');
+  const row = strip.querySelector("[data-task-list-row][data-selected]");
+  const tab = row?.querySelector('[role="tab"]') ?? null;
+  const words = tab === null || tab.childElementCount < 2 ? null : tab.lastElementChild;
+  return {
+    strip: box(strip),
+    row: box(row),
+    title: box(tab?.firstElementChild ?? null),
+    words: box(words),
+    wordsText: (words?.textContent ?? "").trim(),
+    toggle: box(row?.querySelector('[data-testid="task-row-panel-toggle"]') ?? null),
+  };
+})()`;
+
+/**
+ * Where the task list says what the active task's agents do: its row's words
+ * at the trailing edge, on the title's line and whole inside the row before
+ * the panel toggle, which opens the task's panel with its agents and sits
+ * inside the row and the strip on the same line.
+ */
+async function assertActiveRowAgents(page: Page): Promise<void> {
+  await settleShell(page);
+  const read = await eventuallyValue(
+    "the active row's agent words",
+    async () => {
+      const next = await page.evaluate<ActiveRowAgentsRead>(
+        ACTIVE_ROW_AGENTS_PROBE,
+      );
+      return next.wordsText === "" ? null : next;
+    },
+  );
+  const violations = violationLog();
+  const { strip, row, title, words, toggle } = read;
+  if (strip === null || row === null || title === null || words === null) {
+    violations.add("no active row, title or words to measure");
+  } else {
+    note(
+      `active row ${boxText(row)}: "${read.wordsText}" ${boxText(words)}, toggle ${toggle === null ? "-" : boxText(toggle)}`,
+    );
+    violations.check(
+      Math.abs(words.cy - title.cy) <= 0.5,
+      `the row's words are centred at y=${words.cy.toFixed(1)}, the title at y=${title.cy.toFixed(1)}`,
+    );
+    const end = toggle === null ? row.x + row.width : toggle.x;
+    violations.check(
+      words.x >= title.x + title.width - 0.5 &&
+        words.x + words.width <= end + 0.5,
+      `the row's words ${boxText(words)} are not whole between the title ${boxText(title)} and x=${end.toFixed(1)}`,
+    );
+    if (toggle === null) {
+      violations.add("the active row draws no panel toggle");
+    } else {
+      violations.check(
+        toggle.x >= row.x - 0.5 &&
+          toggle.x + toggle.width <= row.x + row.width + 0.5 &&
+          toggle.x + toggle.width <= strip.x + strip.width + 0.5,
+        `the panel toggle ${boxText(toggle)} leaves the row ${boxText(row)} or the strip ${boxText(strip)}`,
+      );
+      violations.check(
+        Math.abs(toggle.cy - title.cy) <= 0.5,
+        `the panel toggle is centred at y=${toggle.cy.toFixed(1)}, the title at y=${title.cy.toFixed(1)}`,
+      );
+    }
+  }
+  violations.assertNone("D9: the active row's agents");
 }
 
 // --- the rail groups --------------------------------------------------------
@@ -2078,7 +2411,7 @@ function registerShellTests(getPage: () => Page, side: Side): void {
     }
   });
 
-  test(`a strip switch, the header trade, the strip's collapse and width drag and the panel's collapse to its rail keep the chat body on its slot (panel ${side})`, async () => {
+  test(`a strip switch, the header trade, the strip's collapse and width drag and the panel's collapse keep the chat body on its slot (panel ${side})`, async () => {
     const page = getPage();
     const tokens = await stripTokens(page);
     await runMoves(page, side, tokens.stripRailWidthPx);
@@ -2089,7 +2422,7 @@ test.describe("the shell with the panel loaded on the left", () => {
   const getPage = sharedPage(shellLoad("left", { hosts: 1, warm: 1 }));
   registerShellTests(getPage, "left");
 
-  test("the joined row paints the panel's fill across the gap and the seam, and not past its corners, with the bridge level, then the same for the collapsed tile", async () => {
+  test("the joined row paints the task's ground across the gap to the panel, and not past its corners, with the bridge level, then the same for the collapsed tile", async () => {
     const page = getPage();
     await assertJoinPaint(
       page,
@@ -2097,7 +2430,7 @@ test.describe("the shell with the panel loaded on the left", () => {
       "panel",
       "left strip, panel left, expanded",
     );
-    // The strip on its rail: the tile joins the same panel, the panel's fill.
+    // The strip on its rail: the tile meets the same panel.
     await probe(page, "setCollapsed(true)");
     await settleShell(page);
     await assertJoinPaint(
@@ -2106,18 +2439,18 @@ test.describe("the shell with the panel loaded on the left", () => {
       "panel",
       "left strip on its rail, panel left",
     );
-    // The panel on its own 48px rail: the tile joins that rail's fill.
+    // The panel collapsed leaves nothing on that edge: the tile meets the canvas.
     await probe(page, "setPanelCollapsed(true)");
     await settleShell(page);
     await assertJoinPaint(
       page,
       "left",
-      "rail",
-      "left strip on its rail, panel on its rail",
+      "canvas",
+      "left strip on its rail, panel collapsed",
     );
   });
 
-  test("with the panel on the far side the row joins the canvas instead", async () => {
+  test("with the panel on the far side the row meets the canvas instead, in the task's ground too", async () => {
     const page = getPage();
     await probe(page, 'setSidebarSide("right")');
     await settleShell(page);
@@ -2138,10 +2471,7 @@ test.describe("the shell with the panel loaded on the left", () => {
     if (before.joined === null || before.handle === null) return;
     const row = before.joined.rect;
     const x = before.handle.cx;
-    const fill = await resolveRgb(
-      page,
-      `var(${paneFillToken(before.joined.pane === "rail" ? "rail" : "panel")})`,
-    );
+    const fill = await resolveRgb(page, TASK_JOIN_FILL);
     await moveTo(page, x, row.cy);
     await expect
       .poll(
@@ -2177,7 +2507,7 @@ test.describe("the shell with the panel loaded on the left", () => {
     // Half of the active row past the list's bottom edge, beside the foot.
     await page.evaluate(`(() => {
       const list = document.querySelector(${JSON.stringify(STRIP_LIST)});
-      const row = document.querySelector('[data-testid="side-tab-strip"] [data-side-tab][data-active="true"]');
+      const row = document.querySelector(${JSON.stringify(ACTIVE_ROW)});
       const r = row.getBoundingClientRect();
       const l = list.getBoundingClientRect();
       list.scrollTop += r.y + r.height / 2 - (l.y + l.height);
@@ -2198,10 +2528,10 @@ test.describe("the shell with the panel loaded on the left", () => {
       violations.add("no strip, list or panel to measure the cut row against");
     } else {
       const gapX = (cut.strip.x + cut.strip.width + cut.panel.x) / 2;
-      const fill = await resolveRgb(page, `var(${paneFillToken("panel")})`);
+      const fill = await resolveRgb(page, TASK_JOIN_FILL);
       const listBottom = cut.list.y + cut.list.height;
       const cutRow = await page.evaluate<{ y: number; bottom: number }>(
-        `(() => { const r = document.querySelector('[data-testid="side-tab-strip"] [data-side-tab][data-active="true"]').getBoundingClientRect(); return { y: r.y, bottom: r.y + r.height }; })()`,
+        `(() => { const r = document.querySelector(${JSON.stringify(ACTIVE_ROW)}).getBoundingClientRect(); return { y: r.y, bottom: r.y + r.height }; })()`,
       );
       violations.check(
         cutRow.y < listBottom && cutRow.bottom > listBottom,
@@ -2216,13 +2546,13 @@ test.describe("the shell with the panel loaded on the left", () => {
         const pixel = await samplePixelAt(page, gapX, y);
         violations.check(
           !sameRgb(pixel, fill, 3),
-          `the gap ${where} (y=${y.toFixed(0)}) reads as the pane's fill ${rgbText(fill)}, but nothing should be joined here`,
+          `the gap ${where} (y=${y.toFixed(0)}) reads as the task's ground ${rgbText(fill)}, but nothing should be joined here`,
         );
       }
     }
     violations.assertNone("D3: a row scrolled part out");
     await page.evaluate(
-      `document.querySelector('[data-testid="side-tab-strip"] [data-side-tab][data-active="true"]').scrollIntoView({ block: "nearest" })`,
+      `document.querySelector(${JSON.stringify(ACTIVE_ROW)}).scrollIntoView({ block: "nearest" })`,
     );
     await expect
       .poll(
@@ -2269,19 +2599,112 @@ test.describe("the shell with the panel loaded on the left", () => {
     });
   });
 
-  test("the waiting pulse is painted past the last row at the list's scrolled edge", async () => {
+  test("a held drag of the joined row hands its join to the overlay, which gives it up over another row's middle and takes it back off it", async () => {
+    const page = getPage();
+    await settleShell(page);
+    const epsilon = await rowRect(page, "epic:fixture-epsilon");
+    const delta = await rowRect(page, "epic:fixture-delta");
+    await pressAt(page, epsilon.cx, epsilon.cy);
+    // Held over its own place in the list, so no row moves aside.
+    const ownSlot = { x: epsilon.cx, y: epsilon.cy - 8 };
+    await moveInSteps(page, ownSlot);
+    await eventually("the dragged row's overlay holds the join", () =>
+      dragJoinProblems(page, "fixture-epsilon", "the dragged lone row"),
+    );
+    await eventually("the dragged lone row's overlay paint", () =>
+      overlayJoinPaintProblems(page, "the dragged lone row"),
+    );
+    // Over Delta's middle, the row above it, the preview names the pair: the
+    // overlay fades and nothing holds the join, so no bridge runs from a
+    // faded row.
+    const between = epsilon.y - (delta.y + delta.height);
+    expect(between, "Delta sits above Epsilon").toBeGreaterThanOrEqual(0);
+    expect(between, "no row between Delta and Epsilon").toBeLessThan(
+      delta.height / 2,
+    );
+    await moveInSteps(page, { x: epsilon.cx, y: delta.cy });
+    await expect
+      .poll(() => readDragJoin(page, "fixture-epsilon"), {
+        message: "the join is held while the split preview shows",
+      })
+      .toMatchObject({
+        preview: true,
+        mergeTargeted: "true",
+        joined: [],
+        bridge: null,
+      });
+    await moveInSteps(page, ownSlot);
+    await eventually("the overlay holds the join again off the middle", () =>
+      dragJoinProblems(page, "fixture-epsilon", "back off the middle"),
+    );
+    // Released over its own place, so the drop reorders nothing.
+    await releasePointer(page);
+    await eventually("the row holds its join again once dropped", async () => {
+      const read = await readDragJoin(page, "fixture-epsilon");
+      return !read.overlay &&
+        read.joined.length === 1 &&
+        read.joined[0]?.inSource &&
+        read.bridge !== null
+        ? []
+        : [`after the drop: ${JSON.stringify(read)}`];
+    });
+  });
+
+  test("a held drag of the joined split pair hands its join to the pair's overlay", async () => {
+    const page = getPage();
+    await probe(page, "activateStripItem('fixture-split')");
+    await settleShell(page);
+    const pair = await requireRect(page, SPLIT_ROW);
+    await pressAt(page, pair.cx, pair.cy);
+    // Half a row up, toward the row above it: a move, never a pair.
+    await moveInSteps(page, { x: pair.cx, y: pair.cy - pair.height / 2 });
+    await eventually("the dragged pair's overlay holds the join", () =>
+      dragJoinProblems(page, null, "the dragged split pair"),
+    );
+    await eventually("the dragged split pair's overlay paint", () =>
+      overlayJoinPaintProblems(page, "the dragged split pair"),
+    );
+    await moveInSteps(page, { x: pair.cx, y: pair.cy });
+    await releasePointer(page);
+  });
+
+  test("a working task's mark shows whole at the list's scrolled edge, and on the rail a task going into waiting pulses past the last tile", async () => {
     const page = getPage();
     // The panel on the far side, so no tile is joined.
     await probe(page, 'setSidebarSide("right")');
     await setIndicators(page, RAIL_INDICATORS);
     await setWindowHeight(page, 420);
     await settleShell(page);
-    await page.evaluate(
-      `(() => { const list = document.querySelector(${JSON.stringify(STRIP_LIST)}); list.scrollTop = list.scrollHeight; })()`,
-    );
-    await settleShell(page);
-    const zeta = await rowRect(page, "epic:fixture-zeta");
+    await scrollListToEnd(page);
+    // The task list: Zeta's row, the list's last, takes the working mark its
+    // agents give it, drawn whole inside the list at its scrolled edge. (The
+    // waiting mark comes from the host's prompts, which this fixture's
+    // indicators do not drive.)
+    await setActivity(page);
     const list = await requireRect(page, STRIP_LIST);
+    const row = await rowRect(page, "epic:fixture-zeta");
+    const mark = await eventuallyValue("Zeta's working mark", () =>
+      rowMarkIn(page, "fixture-zeta"),
+    );
+    note(`Zeta's working mark ${boxText(mark)} in its row ${boxText(row)}`);
+    expect(
+      mark.y >= list.y - 0.5 &&
+        mark.y + mark.height <= list.y + list.height + 0.5,
+      `Zeta's working mark ${boxText(mark)} is cut by the list ${boxText(list)}`,
+    ).toBe(true);
+    expect(
+      mark.x >= row.x &&
+        mark.x + mark.width <= row.x + row.width &&
+        mark.y >= row.y &&
+        mark.y + mark.height <= row.y + row.height,
+      `Zeta's working mark ${boxText(mark)} leaves its row ${boxText(row)}`,
+    ).toBe(true);
+    // The rail: Zeta's tile, the last, pulses once it goes into waiting.
+    await probe(page, "setCollapsed(true)");
+    await settleShell(page);
+    await scrollListToEnd(page);
+    const zeta = await rowRect(page, "epic:fixture-zeta");
+    const railList = await requireRect(page, STRIP_LIST);
     const spot = { x: zeta.cx, y: zeta.y + zeta.height + 2 };
     const quiet = await samplePixelAt(page, spot.x, spot.y);
     await setIndicators(page, RAIL_INDICATORS_WITH_ZETA_WAITING);
@@ -2289,44 +2712,44 @@ test.describe("the shell with the panel loaded on the left", () => {
     await waitUntil(
       page,
       `(() => {
-        const row = document.querySelector('[data-testid="tab-close-epic-fixture-zeta"]').closest("[data-side-tab]");
-        return row.getAnimations().some((animation) => animation.animationName === "side-strip-waiting-pulse");
+        const tile = document.querySelector('[data-testid="side-tab-strip"] [data-testid="tab-epic-fixture-zeta"]').closest("[data-side-tab]");
+        return tile.getAnimations().some((animation) => animation.animationName === "side-strip-waiting-pulse");
       })()`,
     );
     const held = await page.evaluate<number>(`(() => {
-      const row = document.querySelector('[data-testid="tab-close-epic-fixture-zeta"]').closest("[data-side-tab]");
-      const rings = row.getAnimations().filter((animation) => animation.animationName === "side-strip-waiting-pulse");
+      const tile = document.querySelector('[data-testid="side-tab-strip"] [data-testid="tab-epic-fixture-zeta"]').closest("[data-side-tab]");
+      const rings = tile.getAnimations().filter((animation) => animation.animationName === "side-strip-waiting-pulse");
       for (const ring of rings) { ring.pause(); ring.currentTime = 200; }
       return rings.length;
     })()`);
     await nextFrames(page, 2);
     const pulsing = await samplePixelAt(page, spot.x, spot.y);
     await page.evaluate(
-      `document.querySelector('[data-testid="tab-close-epic-fixture-zeta"]').closest("[data-side-tab]").getAnimations().forEach((animation) => animation.finish())`,
+      `document.querySelector('[data-testid="side-tab-strip"] [data-testid="tab-epic-fixture-zeta"]').closest("[data-side-tab]").getAnimations().forEach((animation) => animation.finish())`,
     );
     expect(held, "Zeta going into waiting started no pulse").toBeGreaterThan(0);
-    const room = list.y + list.height - (zeta.y + zeta.height);
+    const room = railList.y + railList.height - (zeta.y + zeta.height);
     expect(
       room,
-      `the last row ends ${room.toFixed(1)}px above the list's clip, less than the pulse's ${String(WAITING_PULSE_SPREAD)}px spread`,
+      `the last tile ends ${room.toFixed(1)}px above the list's clip, less than the pulse's ${String(WAITING_PULSE_SPREAD)}px spread`,
     ).toBeGreaterThanOrEqual(WAITING_PULSE_SPREAD - 0.5);
     note(
-      `pulse below the last row: ${rgbText(quiet)} -> ${rgbText(pulsing)}, ${room.toFixed(1)}px to the list's clip`,
+      `pulse below the last tile: ${rgbText(quiet)} -> ${rgbText(pulsing)}, ${room.toFixed(1)}px to the list's clip`,
     );
     expect(
       sameRgb(quiet, pulsing, 6),
-      `the pulse is not painted 2px below the last row (${rgbText(pulsing)}, quiet ${rgbText(quiet)}): the list clips it`,
+      `the pulse is not painted 2px below the last tile (${rgbText(pulsing)}, quiet ${rgbText(quiet)}): the list clips it`,
     ).toBe(false);
   });
 
-  test("the rail is one centred column with an even rhythm, on each edge, and the divider reads in both themes", async () => {
+  test("the rail is one centred column with an even rhythm, on each edge, and its hairline reads in both themes", async () => {
     const page = getPage();
     for (const edge of ["left", "right"] as const) {
       await assertStripTop(page, { edge, collapsed: true, session: "browser" });
     }
   });
 
-  test("the expanded top block lines New Task up with Home, and every meter and monogram sits in its row, on each edge", async () => {
+  test("the expanded top block keeps its controls on one line ending with the rows, and every row's mark sits on its title's line, on each edge", async () => {
     const page = getPage();
     for (const edge of ["left", "right"] as const) {
       await assertStripTop(page, {
@@ -2363,8 +2786,15 @@ test.describe("the shell with the panel loaded on the left", () => {
     });
   });
 
-  test("the active task's agents nest under its row and inside the strip, their guide on its title start edge", async () => {
+  test("the active task's row says what its agents do at its trailing edge, on its title's line and whole before its panel toggle", async () => {
     const page = getPage();
+    await setActivity(page);
+    await assertActiveRowAgents(page);
+  });
+
+  test("on the open tabs' rows the active task's agents nest under its row and inside the strip, their guide on its title start edge", async () => {
+    const page = getPage();
+    await probe(page, 'setStripForm("expanded")');
     await probe(page, 'setStripView("activity")');
     await setActivity(page);
     await assertLiveAgents(page);
@@ -2418,7 +2848,7 @@ test.describe("the shell with the panel loaded on the right", () => {
   );
   registerShellTests(getPage, "right");
 
-  test("the joined row paints the panel's fill across the gap and the seam on a right strip too", async () => {
+  test("the joined row paints the task's ground across the gap to the panel on a right strip too", async () => {
     const page = getPage();
     await probe(page, 'setTabPlacement("right")');
     await settleShell(page);
@@ -2458,7 +2888,7 @@ test.describe("the shell with the panel loaded on the right", () => {
     });
   });
 
-  test("the hover card and the Notifications drawer sit inside the window, the drawer flush with the sheets, on the right edge", async () => {
+  test("the hover card and the Notifications sit inside the window, the Notifications opening toward the content from the bell, on the right edge", async () => {
     const page = getPage();
     await probe(page, 'setTabPlacement("right")');
     await settleShell(page);
@@ -2575,7 +3005,7 @@ test.describe("the strip's top block under a macOS title band", () => {
     ),
   );
 
-  test("the rail is one centred column with an even rhythm on a left strip beside the traffic lights, and the divider reads in both themes", async () => {
+  test("the rail is one centred column with an even rhythm under the title band on a left strip, and its hairline reads in both themes", async () => {
     await assertStripTop(getPage(), {
       edge: "left",
       collapsed: true,
@@ -2583,7 +3013,7 @@ test.describe("the strip's top block under a macOS title band", () => {
     });
   });
 
-  test("the expanded top block lines New Task up with Home on a left strip beside the traffic lights", async () => {
+  test("the expanded top block keeps the band's controls past the traffic lights and on its centre line on a left strip", async () => {
     await assertStripTop(getPage(), {
       edge: "left",
       collapsed: false,

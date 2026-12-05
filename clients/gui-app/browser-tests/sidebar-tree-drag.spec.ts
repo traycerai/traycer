@@ -7,27 +7,19 @@ import type {
 import { centreOf, fixture, type Point } from "./support/fixtures.ts";
 
 // The virtualised sidebar chat tree under the real `RootDndProvider`
-// (`chat-tree-drag.html`): real pointer and keyboard drags over a few hundred
-// chats, so most rows are not mounted when a drag starts. What is claimed here
-// is what jsdom cannot decide: auto-scroll bringing drop targets in, a drop on
-// a row that was not mounted at drag start, rows that move mid-drag still being
-// hit where they now are, and the source row and the overlay surviving a far
-// scroll.
+// (`chat-tree-drag.html`): a real pointer drag over a few hundred chats, so
+// most rows are not mounted when the drag starts. What is claimed here is what
+// jsdom cannot decide: the source row and the overlay surviving a far
+// auto-scroll. A chat is never nested by a drag, so no drop is made here.
 
 test.use({ viewport: { width: 1200, height: 800 }, colorScheme: "light" });
 
 const SCROLLER = '[data-sidebar="content"]';
 const ROW_PREFIX = "epic-sidebar-item-";
-const RING = /ring-primary\/70/;
 const FAR_SCROLL_PX = 700;
 /** Neither the first nor the last row, so only the drag keeps it mounted. */
 const SOURCE = "chat-005";
 const CHAT_COUNT = 300;
-
-interface ReparentRequest {
-  readonly chatId: string;
-  readonly newParentId: string | null;
-}
 
 async function openTreeAt(page: Page, search: string): Promise<void> {
   await page.goto(`${fixture("chat-tree-drag")}?${search}`);
@@ -48,13 +40,6 @@ function scroller(page: Page): Locator {
 
 function row(page: Page, id: string): Locator {
   return page.getByTestId(`${ROW_PREFIX}${id}`);
-}
-
-/** The row's drop wrapper, which carries the reparent highlight. */
-function dropWrapper(page: Page, id: string): Locator {
-  return page
-    .locator('[data-slot="context-menu-trigger"]')
-    .filter({ has: row(page, id) });
 }
 
 async function mountedIds(page: Page): Promise<string[]> {
@@ -94,12 +79,6 @@ async function scrollStep(
   } finally {
     await page.evaluate(() => window.__chatTreeDragProbe.stopStep());
   }
-}
-
-async function scrollerBox(page: Page) {
-  const box = await scroller(page).boundingBox();
-  if (box === null) throw new Error("the sidebar scroller has no box");
-  return box;
 }
 
 /** A real pointer press on the row, then enough movement to pass the activation distance. */
@@ -342,193 +321,6 @@ async function autoScrollBy(
   return { reaims, y };
 }
 
-/** The mounted row, other than `except`, whose centre is nearest `y`. */
-async function rowNearest(
-  page: Page,
-  y: number,
-  except: readonly string[],
-): Promise<string> {
-  const found = await page.evaluate(
-    ({ prefix, targetY, skip }) => {
-      let best: { id: string; gap: number } | null = null;
-      for (const element of document.querySelectorAll(
-        `[data-testid^="${prefix}"]`,
-      )) {
-        const id = (element.getAttribute("data-testid") ?? "").slice(
-          prefix.length,
-        );
-        if (skip.includes(id)) continue;
-        const rect = element.getBoundingClientRect();
-        const gap = Math.abs(rect.top + rect.height / 2 - targetY);
-        if (best === null || gap < best.gap) best = { id, gap };
-      }
-      return best?.id ?? null;
-    },
-    { prefix: ROW_PREFIX, targetY: y, skip: [...except] },
-  );
-  if (found === null) throw new Error("no mounted row near the point");
-  return found;
-}
-
-async function reparentRequests(page: Page): Promise<ReparentRequest[]> {
-  return page.evaluate("window.__chatTreeDragProbe.reparentRequests()");
-}
-
-/**
- * The row's centre once it is at rest: its motion wrapper (the parent of its
- * drop wrapper) no longer holds a layout transform, so any slide has arrived.
- */
-async function restedY(page: Page, id: string): Promise<number> {
-  const wrapper = dropWrapper(page, id).locator("xpath=..");
-  await expect
-    .poll(() => wrapper.evaluate((node) => getComputedStyle(node).transform), {
-      message: `${id} must come to rest`,
-      timeout: 10_000,
-    })
-    .toBe("none");
-  return (await centreOf(row(page, id))).y;
-}
-
-/** Starts recording whether the row's motion wrapper ever holds a transform. */
-async function watchSlide(page: Page, id: string): Promise<void> {
-  await page.evaluate(
-    ({ prefix, rowId }) => {
-      const state = { seen: false, stop: false };
-      Reflect.set(window, "__rowSlide", state);
-      const tick = (): void => {
-        const wrapper = document
-          .querySelector(`[data-testid="${prefix}${rowId}"]`)
-          ?.closest('[data-slot="context-menu-trigger"]')?.parentElement;
-        if (wrapper && getComputedStyle(wrapper).transform !== "none") {
-          state.seen = true;
-        }
-        if (!state.stop) requestAnimationFrame(tick);
-      };
-      requestAnimationFrame(tick);
-    },
-    { prefix: ROW_PREFIX, rowId: id },
-  );
-}
-
-async function slideSeen(page: Page): Promise<boolean> {
-  return page.evaluate(() => {
-    const state: unknown = Reflect.get(window, "__rowSlide");
-    if (typeof state !== "object" || state === null) return false;
-    Reflect.set(state, "stop", true);
-    return Reflect.get(state, "seen") === true;
-  });
-}
-
-async function release(page: Page): Promise<void> {
-  await page.mouse.up();
-  await expect(overlay(page)).toHaveCount(0);
-}
-
-/**
- * Drags SOURCE down the list by auto-scroll, settles the pointer mid-panel
- * and returns the row it is over, which was not mounted when the drag started.
- */
-async function dragToOffscreenRow(
-  page: Page,
-  condition: { readonly reducedMotion: boolean; readonly blurSource: boolean },
-): Promise<{
-  readonly target: string;
-}> {
-  if (condition.reducedMotion)
-    await page.emulateMedia({ reducedMotion: "reduce" });
-  await openTree(page, CHAT_COUNT);
-  const initial = await mountedIds(page);
-  const start = await startDrag(page, SOURCE);
-  if (condition.blurSource) {
-    await page.evaluate(() =>
-      (document.activeElement as HTMLElement | null)?.blur(),
-    );
-  }
-  const scrolled = await autoScrollBy(page, start.x, FAR_SCROLL_PX, SOURCE);
-  test
-    .info()
-    .annotations.push({ type: "reaims", description: String(scrolled.reaims) });
-  const box = await scrollerBox(page);
-  const middle = Math.round(box.y + box.height / 2);
-  await scrollStep(
-    page,
-    { kind: "middle", y: middle },
-    () => page.mouse.move(start.x, middle, { steps: 4 }),
-    5_000,
-  );
-  const target = await rowNearest(page, middle, [SOURCE]);
-  expect(
-    initial,
-    "the target must not have been mounted at drag start",
-  ).not.toContain(target);
-  const at = await centreOf(row(page, target));
-  await page.mouse.move(start.x, at.y, { steps: 3 });
-  return { target };
-}
-
-const AS_IS = { reducedMotion: false, blurSource: false };
-
-test("A-motion-off: auto-scroll mounts rows that were not there at drag start, and hovering one lights its reparent highlight, with row motion reduced", async ({
-  page,
-}) => {
-  const { target } = await dragToOffscreenRow(page, {
-    reducedMotion: true,
-    blurSource: false,
-  });
-  await expect(dropWrapper(page, target)).toHaveClass(RING);
-  await page.mouse.up();
-});
-
-test("A-blurred: auto-scroll mounts rows that were not there at drag start, and hovering one lights its reparent highlight, with the source row blurred after the drag starts", async ({
-  page,
-}) => {
-  const { target } = await dragToOffscreenRow(page, {
-    reducedMotion: false,
-    blurSource: true,
-  });
-  await expect(dropWrapper(page, target)).toHaveClass(RING);
-  await page.mouse.up();
-});
-
-test("B: releasing over a row that was off-screen at drag start reparents the chat under it", async ({
-  page,
-}) => {
-  const { target } = await dragToOffscreenRow(page, AS_IS);
-  await expect(dropWrapper(page, target)).toHaveClass(RING);
-  await release(page);
-  await expect
-    .poll(() => reparentRequests(page))
-    .toEqual([{ chatId: SOURCE, newParentId: target }]);
-  await page.evaluate((id) => window.__chatTreeDragProbe.expand(id), target);
-  await expect(
-    page.locator('li[aria-level="2"]').filter({ has: row(page, SOURCE) }),
-    "the chat shows one level under its new parent once it is expanded",
-  ).toHaveCount(1);
-});
-
-test("C: dropping a nested chat on the panel's empty space un-nests it to root", async ({
-  page,
-}) => {
-  await openTree(page, 6);
-  await expect(row(page, "chat-002-a")).toBeVisible();
-  const last = await centreOf(row(page, "chat-005"));
-  const box = await scrollerBox(page);
-  const empty = {
-    x: last.x,
-    y: Math.min(last.y + 90, box.y + box.height - 10),
-  };
-  expect(empty.y, "the point must lie below the last row").toBeGreaterThan(
-    last.y + 20,
-  );
-  await startDrag(page, "chat-002-a");
-  await page.mouse.move(empty.x, empty.y, { steps: 6 });
-  await expect(page.locator('[class*="ring-primary/50"]')).toHaveCount(1);
-  await release(page);
-  await expect
-    .poll(() => reparentRequests(page))
-    .toEqual([{ chatId: "chat-002-a", newParentId: null }]);
-});
-
 test("D: the dragged row stays mounted through a far scroll, the overlay stays under the pointer and auto-scroll keeps going", async ({
   page,
 }) => {
@@ -574,233 +366,8 @@ test("D: the dragged row stays mounted through a far scroll, the overlay stays u
   await expect
     .poll(() => scrollTop(page), { message: "auto-scroll must keep going" })
     .toBeGreaterThan(first + 200);
-  // Cancelled, not dropped: a drop would reparent the chat beside the row it is over.
+  // Cancelled rather than dropped over a sidebar row.
   await page.keyboard.press("Escape");
   await expect(overlay(page)).toHaveCount(0);
   await page.mouse.up();
-});
-
-test("E: a row that grows mid-drag moves the rows below it with every row still mounted, and the highlight and drop land on the target where it is now", async ({
-  page,
-}) => {
-  // Every row of a short list is mounted, so growing one changes no drop
-  // target: only the re-measure of the rows that moved can correct the rects.
-  await openTree(page, 12);
-  await page.evaluate(() => window.__chatTreeDragProbe.collapse("chat-002"));
-  await expect(row(page, "chat-002-a")).toHaveCount(0);
-  // The collapse slides the rows below up; the press lands where SOURCE ends.
-  await restedY(page, SOURCE);
-  const start = await startDrag(page, SOURCE);
-  const mountedBefore = (await mountedIds(page)).sort();
-  const target = "chat-003";
-  const grown = "chat-002";
-  const targetBefore = await centreOf(row(page, target));
-  expect((await centreOf(row(page, grown))).y).toBeLessThan(targetBefore.y);
-  await row(page, grown).evaluate((element) => {
-    element.style.minHeight = "60px";
-  });
-  await expect
-    .poll(async () => (await centreOf(row(page, target))).y, {
-      message: "the target must move down",
-    })
-    .toBeGreaterThan(targetBefore.y + 20);
-  const targetNowY = await restedY(page, target);
-  expect(
-    (await mountedIds(page)).sort(),
-    "the growth must not change which rows are mounted, or dnd-kit re-measures by itself",
-  ).toEqual(mountedBefore);
-  const targetNow = { x: start.x, y: targetNowY };
-  const scrollerNow = await scrollerBox(page);
-  expect(
-    targetNow.y,
-    "the target must stay clear of the auto-scroll zone",
-  ).toBeLessThan(scrollerNow.y + scrollerNow.height * 0.8);
-  await page.mouse.move(start.x, targetNow.y, { steps: 3 });
-  await expect(dropWrapper(page, target)).toHaveClass(RING);
-  expect(
-    (await mountedIds(page)).sort(),
-    "the mounted rows must be the same at the drop, so only the re-measure could have corrected the targets",
-  ).toEqual(mountedBefore);
-  await release(page);
-  await expect
-    .poll(() => reparentRequests(page))
-    .toEqual([{ chatId: SOURCE, newParentId: target }]);
-});
-
-test("F: a folder that springs open mid-drag does not stale the rows below it: the drop lands on the row hovered", async ({
-  page,
-}) => {
-  await openTree(page, CHAT_COUNT);
-  await page.evaluate(() => window.__chatTreeDragProbe.collapse("chat-001"));
-  await expect(row(page, "chat-001-a")).toHaveCount(0);
-  // The collapse slides the rows below up; measure and press where they end.
-  await restedY(page, SOURCE);
-  const folderBelow = (await centreOf(row(page, "chat-002"))).y;
-  const start = await startDrag(page, SOURCE);
-  const folder = await centreOf(row(page, "chat-001"));
-  await page.mouse.move(start.x, folder.y, { steps: 4 });
-  await expect(
-    row(page, "chat-001-a"),
-    "the folder must spring open",
-  ).toBeVisible();
-  const belowY = await restedY(page, "chat-002");
-  expect(
-    belowY,
-    "the row below the folder must have moved down when it opened",
-  ).toBeGreaterThan(folderBelow + 50);
-  await page.mouse.move(start.x, belowY, { steps: 4 });
-  await expect(dropWrapper(page, "chat-002")).toHaveClass(RING);
-  await release(page);
-  await expect
-    .poll(() => reparentRequests(page))
-    .toEqual([{ chatId: SOURCE, newParentId: "chat-002" }]);
-});
-
-test("H: a row slide after auto-scroll does not stale the targets: the drop lands on the row hovered", async ({
-  page,
-}) => {
-  await openTreeAt(page, `chats=${String(CHAT_COUNT)}&folders=1`);
-  const folders = Array.from(
-    { length: 25 },
-    (_, step) => `chat-${String(10 + step * 2).padStart(3, "0")}`,
-  );
-  for (const folder of folders) {
-    await page.evaluate(
-      (id) => window.__chatTreeDragProbe.collapse(id),
-      folder,
-    );
-  }
-  const start = await startDrag(page, SOURCE);
-  await autoScrollBy(page, start.x, FAR_SCROLL_PX, SOURCE);
-  const box = await scrollerBox(page);
-  const middle = Math.round(box.y + box.height / 2);
-  await scrollStep(
-    page,
-    { kind: "middle", y: middle },
-    () => page.mouse.move(start.x, middle, { steps: 4 }),
-    5_000,
-  );
-  // Pick the folder and confirm its next sibling is mounted in one DOM read.
-  // The virtual window can change between separate locator calls as scrolling
-  // and spring-open settle. Leave room for the sibling to slide down.
-  const aim = await scroller(page).evaluate((pane, prefix) => {
-    const { top, height } = pane.getBoundingClientRect();
-    for (const item of pane.querySelectorAll(
-      'ul[role="tree"] > li[aria-expanded="false"]',
-    )) {
-      const button = item.querySelector(`[data-testid^="${prefix}"]`);
-      if (button === null) continue;
-      const folder = (button.getAttribute("data-testid") ?? "").slice(
-        prefix.length,
-      );
-      const { top: rowTop, height: rowHeight } = button.getBoundingClientRect();
-      const y = rowTop + rowHeight / 2;
-      if (y <= top + height * 0.22 || y >= top + height * 0.4) continue;
-      const target = `chat-${String(Number(folder.slice(5)) + 1).padStart(3, "0")}`;
-      if (pane.querySelector(`[data-testid="${prefix}${target}"]`) !== null) {
-        return { folder, target, y };
-      }
-    }
-    return null;
-  }, ROW_PREFIX);
-  if (aim === null)
-    throw new Error(
-      "no collapsed folder with a mounted sibling in the upper window",
-    );
-  const { folder, target } = aim;
-  await watchSlide(page, target);
-  await page.mouse.move(start.x, aim.y, { steps: 4 });
-  await expect(
-    row(page, `${folder}-a`),
-    "the folder must spring open",
-  ).toBeVisible();
-  const settledAt = await restedY(page, target);
-  expect(
-    await slideSeen(page),
-    "the row below the folder must have slid with a transform, or the layout motion is not running",
-  ).toBe(true);
-  expect(
-    settledAt,
-    "the target must stay clear of the auto-scroll zone",
-  ).toBeLessThan(box.y + box.height * 0.8);
-  await page.mouse.move(start.x, settledAt, { steps: 4 });
-  await expect(dropWrapper(page, target)).toHaveClass(RING);
-  await expect(
-    page.locator(
-      '[data-slot="context-menu-trigger"][class*="ring-primary/70"]',
-    ),
-    "the hovered row must be the only one lit",
-  ).toHaveCount(1);
-  await release(page);
-  await expect
-    .poll(() => reparentRequests(page))
-    .toEqual([{ chatId: SOURCE, newParentId: target }]);
-});
-
-async function highlighted(page: Page): Promise<string | null> {
-  return page.evaluate((prefix) => {
-    for (const wrapper of document.querySelectorAll(
-      '[data-slot="context-menu-trigger"]',
-    )) {
-      if (!wrapper.className.includes("ring-primary/70")) continue;
-      const item = wrapper.querySelector(`[data-testid^="${prefix}"]`);
-      return (item?.getAttribute("data-testid") ?? "").slice(prefix.length);
-    }
-    return null;
-  }, ROW_PREFIX);
-}
-
-test("G: a keyboard move between visible rows commits", async ({ page }) => {
-  await openTree(page, 2);
-  const source = "chat-000";
-  const target = "chat-001";
-  await expect(row(page, target)).toBeVisible();
-  await row(page, source).focus();
-  await page.keyboard.press("Space");
-  await expect(overlay(page)).toHaveCount(1);
-  await scrollStep(
-    page,
-    { kind: "keyboard", y: null },
-    () => page.keyboard.press("ArrowDown"),
-    5_000,
-  );
-  await expect(dropWrapper(page, target)).toHaveClass(RING);
-  await page.keyboard.press("Space");
-  await expect(overlay(page)).toHaveCount(0);
-  await expect
-    .poll(() => reparentRequests(page))
-    .toEqual([{ chatId: source, newParentId: target }]);
-});
-
-test("G: a keyboard drag carried past the window mounts rows that were not there, highlights one, and drops on it", async ({
-  page,
-}) => {
-  await openTree(page, CHAT_COUNT);
-  const initial = await mountedIds(page);
-  await row(page, SOURCE).focus();
-  await page.keyboard.press("Space");
-  await expect(overlay(page)).toHaveCount(1);
-  let target: string | null = null;
-  let sawOffset = false;
-  for (let press = 0; press < 150 && target === null; press += 1) {
-    const { keyboardScroll } = await scrollStep(
-      page,
-      { kind: "keyboard", y: null },
-      () => page.keyboard.press("ArrowDown"),
-      5_000,
-    );
-    if (keyboardScroll === "offset") sawOffset = true;
-    const lit = await highlighted(page);
-    if (lit !== null && !initial.includes(lit)) target = lit;
-  }
-  if (target === null)
-    throw new Error(
-      "the keyboard drag never reached a row that was not mounted at its start",
-    );
-  expect(sawOffset, "the keyboard drag must scroll the window").toBe(true);
-  await page.keyboard.press("Space");
-  await expect(overlay(page)).toHaveCount(0);
-  await expect
-    .poll(() => reparentRequests(page))
-    .toEqual([{ chatId: SOURCE, newParentId: target }]);
 });

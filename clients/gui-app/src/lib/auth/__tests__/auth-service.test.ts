@@ -8,18 +8,9 @@ import {
   vi,
 } from "vitest";
 import { QueryClient } from "@tanstack/react-query";
-import {
-  ownsLastCall,
-  useVoiceSessionStore,
-} from "@/stores/voice/voice-session-store";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { putConfigurationMcpServer } from "@traycer-clients/shared/environment/configuration-settings";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
-import type {
-  BotDeleteResult,
-  BotSetupWriteResult,
-} from "@traycer-clients/shared/host-client/bot-setup";
-import type { SlackAppWriteResult } from "@traycer-clients/shared/host-client/slack-app";
 import {
   AUTH_FETCH_MAX_ATTEMPTS,
   authRetryDelayMs,
@@ -33,12 +24,6 @@ import type {
 } from "@traycer-clients/shared/platform/runner-host";
 import type { UserSessionListItem } from "@traycer/protocol/auth/devices-sessions";
 import type { EnvironmentConfigurationMcpServerPutRequestV11 } from "@traycer/protocol/host/environment/configuration-contracts";
-import type {
-  BotDeleteRequest,
-  BotUpdateReplyModeRequest,
-  BotUpdateRunSettingsRequest,
-} from "@traycer/protocol/host/bot/schemas";
-import type { SlackAppRegisterRequest } from "@traycer/protocol/host/slack-app";
 import {
   DEFAULT_SKEW_ENTER_MS,
   DEFAULT_SKEW_EXIT_MS,
@@ -663,75 +648,6 @@ describe("AuthService", () => {
     useAuthStore.getState().setCloudVerdictLoss("unreachable");
     vi.useRealTimers();
     restoreFetch();
-  });
-
-  it("forwards all bot setup writes on the verified bearer and makes no signed-out call", async () => {
-    const { service, host } = makeService();
-    const runSettings: BotUpdateRunSettingsRequest = {
-      botId: "bot_01ARZ3NDEKTSV4RRFFQ69G5FAV",
-      harness: "claude",
-      model: "model-a",
-      effort: null,
-      profile: null,
-    };
-    const replyMode: BotUpdateReplyModeRequest = {
-      botId: runSettings.botId,
-      replyMode: "direct",
-    };
-    const deleteRequest: BotDeleteRequest = { botId: runSettings.botId };
-    const slackRequest: SlackAppRegisterRequest = {
-      botId: runSettings.botId,
-      appId: "A07K2M9QX4T",
-      clientId: "123.456",
-      clientSecret: "client-secret",
-      signingSecret: "signing-secret",
-    };
-    const run = vi.spyOn(host, "updateBotRunSettings").mockResolvedValue({
-      kind: "no_response",
-    } satisfies BotSetupWriteResult);
-    const reply = vi.spyOn(host, "updateBotReplyMode").mockResolvedValue({
-      kind: "no_response",
-    } satisfies BotSetupWriteResult);
-    const deletion = vi.spyOn(host, "deleteBot").mockResolvedValue({
-      kind: "no_response",
-    } satisfies BotDeleteResult);
-    const slack = vi.spyOn(host, "registerSlackApp").mockResolvedValue({
-      kind: "network-error",
-      detail: "test",
-    } satisfies SlackAppWriteResult);
-
-    await expect(service.updateBotRunSettings(runSettings)).resolves.toEqual({
-      kind: "no_response",
-    });
-    await expect(service.updateBotReplyMode(replyMode)).resolves.toEqual({
-      kind: "no_response",
-    });
-    await expect(service.deleteBot(deleteRequest)).resolves.toEqual({
-      kind: "no_response",
-    });
-    await expect(service.registerSlackApp(slackRequest)).resolves.toEqual({
-      kind: "unauthorized",
-    });
-    expect(run).not.toHaveBeenCalled();
-    expect(reply).not.toHaveBeenCalled();
-    expect(deletion).not.toHaveBeenCalled();
-    expect(slack).not.toHaveBeenCalled();
-
-    await host.tokenStore.signIn(
-      { token: "verified-bearer", refreshToken: "refresh" },
-      { ...DEFAULT_IDENTITY },
-    );
-    await service.start();
-
-    await service.updateBotRunSettings(runSettings);
-    await service.updateBotReplyMode(replyMode);
-    await service.deleteBot(deleteRequest);
-    await service.registerSlackApp(slackRequest);
-
-    expect(run).toHaveBeenCalledWith("verified-bearer", runSettings);
-    expect(reply).toHaveBeenCalledWith("verified-bearer", replyMode);
-    expect(deletion).toHaveBeenCalledWith("verified-bearer", deleteRequest);
-    expect(slack).toHaveBeenCalledWith("verified-bearer", slackRequest);
   });
 
   it("rehydrates a persisted token after AuthnV3 validation succeeds", async () => {
@@ -4072,77 +3988,6 @@ describe("AuthService", () => {
       expect(await host.tokenStore.get()).toEqual(
         expectedStored("sticky-token", "sticky-token-refresh"),
       );
-    });
-
-    describe("the last call's outcome, under the real service's sign-in", () => {
-      function anEndedCall(): void {
-        useVoiceSessionStore.setState(
-          useVoiceSessionStore.getInitialState(),
-          true,
-        );
-        useVoiceSessionStore
-          .getState()
-          .sessionConnecting(
-            { botId: "bot-1", hostId: "host-1", threadId: null },
-            "Tracy",
-          );
-        useVoiceSessionStore.getState().sessionEnded("connection");
-      }
-
-      afterEach(() => {
-        useVoiceSessionStore.setState(
-          useVoiceSessionStore.getInitialState(),
-          true,
-        );
-      });
-
-      it("keeps the line when sign-out's delete rejects and the person stays signed in", async () => {
-        const { service, host } = makeService();
-        await service.start();
-        await deviceSignIn(service, host, "sticky-token");
-        anEndedCall();
-        host.tokenStore.delete = (): Promise<void> =>
-          Promise.reject(new Error("EACCES: credentials locked"));
-
-        await expect(service.signOut()).resolves.toBe(false);
-
-        expect(useAuthStore.getState().status).toBe("signed-in");
-        expect(useVoiceSessionStore.getState().endReason).toBe("connection");
-        expect(ownsLastCall(useVoiceSessionStore.getState())).toBe(true);
-      });
-
-      it("forgets the line when sign-out is confirmed", async () => {
-        const { service, host } = makeService();
-        await service.start();
-        await deviceSignIn(service, host, "sticky-token");
-        anEndedCall();
-
-        await expect(service.signOut()).resolves.toBe(true);
-
-        expect(useAuthStore.getState().status).toBe("signed-out");
-        expect(useVoiceSessionStore.getState().endReason).toBeNull();
-        // One listener moves the sign-in once, after the module resets above.
-        expect(useVoiceSessionStore.getState().signIn).toBe(1);
-      });
-
-      it("keeps the line when the same account's session is replaced, and forgets it for another account's", async () => {
-        const { service, host } = makeService();
-        await service.start();
-        await deviceSignIn(service, host, "sticky-token");
-        anEndedCall();
-
-        service.applyExternalSession(
-          externalSessionForUser("user-1", "rotated-token"),
-        );
-        expect(useVoiceSessionStore.getState().endReason).toBe("connection");
-
-        service.applyExternalSession(
-          externalSessionForUser("user-2", "account-b-token"),
-        );
-        expect(useAuthStore.getState().contextMetadata?.userId).toBe("user-2");
-        expect(useVoiceSessionStore.getState().endReason).toBeNull();
-        expect(useVoiceSessionStore.getState().signIn).toBe(1);
-      });
     });
 
     it("reactive 401 rotates the live session and updates the file", async () => {

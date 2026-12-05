@@ -10,7 +10,10 @@ import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import * as cloudChatReader from "@traycer-clients/shared/cloud-chat/cloud-chat-reader";
 import { servingBehaviour } from "@traycer-clients/shared/cloud-chat/__tests__/__fixtures__/published-cloud-chat";
-import { chatSubscribeV17 } from "@traycer/protocol/host/agent/gui/contracts";
+import {
+  chatSubscribeV17,
+  chatSubscribeV18,
+} from "@traycer/protocol/host/agent/gui/contracts";
 import { poolHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import { advanceLegendListTime } from "@/components/chat/__tests__/legend-list-test-environment";
@@ -36,6 +39,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
     installRealPoolChatTransport,
     installRealPoolTransportForFirstStream,
     installRecordingChatTransport,
+    markCanvasChatSetAside,
     mountPoolSession,
     openCanvasChat,
     OWNER_NODE,
@@ -356,14 +360,15 @@ describe("TabGroupView with the live and published chat renderers", () => {
     expect(capabilityReads).not.toHaveBeenCalled();
     // The cover and sandbox setup stream also observe the requester identity.
     expect(clientSubscriptions).toHaveBeenCalledTimes(4);
-    // Ten existing host/owner capability observers do not depend on this row.
-    expect(readinessSubscriptions).toHaveBeenCalledTimes(10);
+    // Nine existing host/owner capability observers do not depend on this row
+    // (main's tenth is the standalone bots bridge, which left with Tracy).
+    expect(readinessSubscriptions).toHaveBeenCalledTimes(9);
 
     act(() => canvas.setPoolDirectoryEntryForTest?.(entry));
     await waitFor(() => expect(capabilityReads).toHaveBeenCalled());
     expect(contextReader).toHaveBeenCalled();
     expect(clientSubscriptions).toHaveBeenCalledTimes(5);
-    expect(readinessSubscriptions).toHaveBeenCalledTimes(11);
+    expect(readinessSubscriptions).toHaveBeenCalledTimes(10);
   });
 
   it("reads a relevant pool's missing auth context without registering capability listeners", async () => {
@@ -394,13 +399,104 @@ describe("TabGroupView with the live and published chat renderers", () => {
     expect(contextReader).not.toHaveBeenCalled();
     expect(capabilityReads).not.toHaveBeenCalled();
     expect(clientSubscriptions).toHaveBeenCalledTimes(4);
-    expect(readinessSubscriptions).toHaveBeenCalledTimes(10);
+    expect(readinessSubscriptions).toHaveBeenCalledTimes(9);
 
     act(() => canvas.setPoolDirectoryEntryForTest?.(entry));
     await waitFor(() => expect(contextReader).toHaveBeenCalled());
     expect(capabilityReads).not.toHaveBeenCalled();
     expect(clientSubscriptions).toHaveBeenCalledTimes(4);
-    expect(readinessSubscriptions).toHaveBeenCalledTimes(10);
+    expect(readinessSubscriptions).toHaveBeenCalledTimes(9);
+  });
+
+  it("asks for no part of a held head once the chat is set aside", async () => {
+    const pending = await startDeferredPoolCopyRead("held-head-set-aside");
+    const fixture = fixtureState.cloudResolverFixture;
+    if (fixture === null)
+      throw new Error("expected the published chat fixture");
+
+    act(() => markCanvasChatSetAside());
+    expect(
+      await screen.findByText(
+        "This chat couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.",
+      ),
+    ).not.toBeNull();
+    pending.deferred.resolve(servingBehaviour(fixture).resolve());
+    await advanceLegendListTime(TILE_CONTENT_BUDGET_MS);
+
+    expect(cloudPartRequests).toEqual([]);
+  });
+
+  it("starts no owner read beside the copy of a chat set aside when its owner returns", async () => {
+    await renegotiateCurrentPoolSession(chatSubscribeV17.schemaVersion);
+    installRealPoolTransportForFirstStream();
+    const authority = createCanvasAuthority("dead");
+    await clearChatPartCache(undefined);
+    const node = { ...OWNER_NODE, instanceId: "owner-return-set-aside" };
+    openCanvasChat(node);
+    renderCanvas();
+    await advanceLegendListTime(0);
+    expect(await screen.findByText("here is the change")).not.toBeNull();
+
+    act(() => markCanvasChatSetAside());
+    expect(
+      await screen.findByText(
+        "This chat couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.",
+      ),
+    ).not.toBeNull();
+    const callbacksBeforeOwnerReturns = canvas.canvasStreamCallbacks.length;
+
+    act(() => restoreCanvasOwner(authority));
+    await advanceLegendListTime(0);
+
+    expect(canvas.canvasStreamCallbacks).toHaveLength(
+      callbacksBeforeOwnerReturns,
+    );
+  });
+
+  it("reopens no refused pool reader of a chat set aside when the pool answers a new handshake", async () => {
+    createCanvasAuthority("dead");
+    await clearChatPartCache(undefined);
+    const node = { ...OWNER_NODE, instanceId: "pool-handshake-set-aside" };
+    openCanvasChat(node);
+    renderCanvas();
+    await advanceLegendListTime(0);
+    const poolHandle = await waitForCanvasHandle(node, "pool");
+    const poolCallbacks = canvas.canvasStreamCallbacks.at(0);
+    const poolHandshake = canvas.poolSessionFixtures.at(0)?.currentHandshake();
+    const onPoolStreamHandshake = poolCallbacks?.onPoolStreamHandshake;
+    if (
+      poolCallbacks === undefined ||
+      poolHandshake === null ||
+      poolHandshake === undefined ||
+      onPoolStreamHandshake === undefined
+    ) {
+      throw new Error("expected the pool stream and its handshake");
+    }
+    act(() => {
+      onPoolStreamHandshake(poolHandshake);
+      poolCallbacks.onConnectionStatus("open", null, null, null);
+      poolCallbacks.onConnectionStatus(
+        "closed",
+        FATAL_INDEX_UNAVAILABLE,
+        null,
+        null,
+      );
+    });
+    expect(poolHandle.store.getState().poolCopyRefusal).not.toBeNull();
+    expect(await screen.findByText("here is the change")).not.toBeNull();
+
+    act(() => markCanvasChatSetAside());
+    expect(
+      await screen.findByText(
+        "This chat couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.",
+      ),
+    ).not.toBeNull();
+    const callbacksBeforeHandshake = canvas.canvasStreamCallbacks.length;
+
+    await renegotiateCurrentPoolSession(chatSubscribeV18.schemaVersion);
+    await advanceLegendListTime(0);
+
+    expect(canvas.canvasStreamCallbacks).toHaveLength(callbacksBeforeHandshake);
   });
 
   it.each([

@@ -713,9 +713,11 @@ export function TerminalXtermHost(props: TerminalXtermHostProps) {
   // textarea; file clipboard entries must be claimed before that target handler
   // discards their empty text payload.
   // The drag overlay is a React sibling so React never reconciles around the
-  // foreign container node.
+  // foreign container node. xterm paints its grid in the document's canvas
+  // (`buildTerminalTheme`), so the box restores that canvas inside a task's
+  // lifted ground and the gutter meets the grid in one colour.
   return (
-    <div className="absolute inset-0 bg-canvas">
+    <div className="absolute inset-0 bg-canvas [--canvas:var(--app-canvas)]">
       <div
         ref={mountRef}
         className={cn(

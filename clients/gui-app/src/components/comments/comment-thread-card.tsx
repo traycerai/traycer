@@ -20,7 +20,7 @@ import { type JsonContent } from "@traycer/protocol/common/registry";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { cn } from "@/lib/utils";
-import { PersonAvatar } from "@/components/bots/bot-avatars";
+import { PersonAvatar } from "@/components/identity/person-avatar";
 import { usePersonIdentity } from "@/hooks/identity/use-person-identity";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";

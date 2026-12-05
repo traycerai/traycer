@@ -15,7 +15,7 @@ import { hostRpcRegistry } from "@/lib/host";
 import { HostRuntimeProvider } from "@/lib/host/runtime";
 import { HostTeamPeopleProvider } from "@/hooks/identity/use-host-team-people";
 import { PersonMembersContext } from "@/hooks/identity/use-person-identity";
-import type { BotMemberResolver } from "@/lib/bots/bot-member-names";
+import type { MemberResolver } from "@/lib/identity/member-directory";
 import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
@@ -86,10 +86,10 @@ export interface TeamPeopleHarness {
     >,
   ) => void;
   readonly rotateBearer: (token: string) => Promise<void>;
-  readonly wrap: (children: ReactNode, outer: BotMemberResolver) => ReactNode;
+  readonly wrap: (children: ReactNode, outer: MemberResolver) => ReactNode;
   readonly wrapKeyed: (
     children: ReactNode,
-    outer: BotMemberResolver,
+    outer: MemberResolver,
     providerKey: string,
   ) => ReactNode;
   readonly dispose: () => void;
@@ -255,7 +255,7 @@ export async function createTeamPeopleHarness(
     Promise.resolve({ kind: "hosts", entries: [remoteHost] });
   const wrapKeyed = (
     children: ReactNode,
-    outer: BotMemberResolver,
+    outer: MemberResolver,
     providerKey: string,
   ): ReactNode => (
     <RunnerHostProvider runnerHost={runnerHost}>

@@ -120,12 +120,14 @@ const LAYOUT_PERSIST_KEY = persistKey(STORE_KEYS.layout);
  * - 8: this store's shape, written only by builds before a release, with
  *   File Tree on by default.
  * - 9: this shape, whose shipped defaults differ for a NEW install: the tabs
- *   at the left edge, the task sidebar on the right with Browsers stacked on
- *   Simulators, Git Diff stacked on Pull Requests and File Tree off, and the
- *   side strip listing agents. Every earlier version reads what its record does
- *   not say against the EARLIER defaults, so an install that exists keeps
- *   the layout it had. File Tree is a value, read through the record's
- *   delta, so no earlier record can leave it out: each is given it as shown.
+ *   at the left edge, the task panel beside them on the left with Browsers
+ *   stacked on Simulators, Git Diff stacked on Pull Requests and File Tree
+ *   off, and the side strip listing agents. Every earlier version reads what
+ *   its record does not say against the EARLIER defaults, so an install that
+ *   exists keeps the layout it had. File Tree is a value, read through the
+ *   record's delta, so no earlier record can leave it out: each is given it
+ *   as shown. The arrangement is written whole, so a version-9 record from
+ *   while the panel shipped on the right keeps the right.
  *
  * 2 to 6 were written only by pre-release builds of this store and are
  * deliberately NOT reused: zustand skips `migrate` when the stored version

@@ -197,7 +197,8 @@ describe("the bridge vocabulary and its version", () => {
     // no terminal-agent record commands. A v23 worker would project a row the
     // host is still converting as an openable chat.
     // 25 states and clears a candidate body's published-position demand.
-    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(25);
+    // 26 sends the chat migration's Try again.
+    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(26);
     expect(MAIN_TO_WORKER_EVENT_KINDS).toEqual([
       "bootstrap",
       "current-user",
@@ -356,6 +357,52 @@ describe("the worker->main calls", () => {
     await expect(pending).rejects.toThrow("The main thread answered");
     worker.dispose();
     void pair;
+  });
+
+  it("takes a chat migration Try again answer in the contract's shape, and refuses one outside it", async () => {
+    function answering(value: unknown) {
+      const listeners = new Set<(message: unknown) => void>();
+      return {
+        post(message: unknown): void {
+          if (!isWorkerToMainFrame(message) || message.frame !== "main-call") {
+            return;
+          }
+          for (const listener of [...listeners]) {
+            listener({
+              frame: "main-result",
+              callId: message.callId,
+              result: { outcome: "ok", value },
+            });
+          }
+        },
+        subscribe(listener: (message: unknown) => void): () => void {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+      };
+    }
+    const refused = {
+      ok: true,
+      kind: "retry-chat-migration",
+      response: { refused: "no-access" },
+    };
+    const taken = createWorkerBridgeEndpoint(
+      answering(refused),
+      stubRuntimeWorkerCallHandlers({}),
+    );
+    await expect(
+      taken.call("main/lane-unary", { kind: "retry-chat-migration" }),
+    ).resolves.toEqual(refused);
+    taken.dispose();
+
+    const foreign = createWorkerBridgeEndpoint(
+      answering({ ...refused, response: { refused: "busy" } }),
+      stubRuntimeWorkerCallHandlers({}),
+    );
+    await expect(
+      foreign.call("main/lane-unary", { kind: "retry-chat-migration" }),
+    ).rejects.toThrow("The main thread answered");
+    foreign.dispose();
   });
 });
 

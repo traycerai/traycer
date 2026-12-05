@@ -118,6 +118,7 @@ import { deriveFolderlessAllowedWorkspaceAvailability } from "@/lib/composer/wor
 import {
   useLandingComposerActions,
   type LandingComposerSubmitArgs,
+  type LandingPlacementRefusal,
 } from "@/components/home/hooks/use-landing-composer-actions";
 import {
   landingComposerSettingsSeedForDraft,
@@ -172,13 +173,24 @@ import {
 } from "@/components/home/composer/composer-host-notice";
 import { LandingTeamChatLine } from "@/components/home/composer/landing-team-chat-line";
 import { useLandingOwner } from "@/hooks/home/use-landing-owner";
+import { useIntroChoiceSubmit } from "@/components/task-bots/intro-choices";
+import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
+import {
+  introDraftMarker,
+  introDraftPinsOwner,
+  useIntroDraft,
+  useIntroDraftOwner,
+} from "@/components/task-bots/intro-drafts";
 import { useTeamSandboxHarnessGate } from "@/hooks/sandboxes/use-team-sandbox-harness-blocked";
 import { useLandingReturnedSandbox } from "@/hooks/sandboxes/use-returned-sandbox-stage";
 import { ComposerUploadProgressNotice } from "@/components/home/composer/composer-upload-progress-notice";
 import { toggleActiveModelPicker } from "@/lib/commands/active-model-picker-registry";
 import { useComposerHostNotice } from "@/hooks/composer/use-composer-host-notice";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
-import { ComposerDraftsControl } from "@/components/composer/drafts/composer-drafts-control";
+import {
+  ComposerDraftsControl,
+  type ComposerDraftsControlProps,
+} from "@/components/composer/drafts/composer-drafts-control";
 import { forkLandingDraftInPlace } from "@/lib/drafts/landing-draft-fork";
 import { useDraftAuthorityControl } from "@/hooks/drafts/use-draft-authority";
 
@@ -195,6 +207,19 @@ interface LandingComposerProps {
 }
 
 type LandingSubmitToolbar = LandingComposerSubmitArgs["toolbar"];
+
+/** Under a greeting the box reads as the chat's own message box does. */
+const GREETING_COMPOSER_PLACEHOLDER =
+  "Ask anything, @tag files/folder, or use / to show available commands";
+
+/** The greeting's own prompt, else the chat's words under a greeting. */
+function landingComposerPlaceholder(
+  greeting: boolean,
+  introPlaceholder: string | null,
+): string | null {
+  if (introPlaceholder !== null) return introPlaceholder;
+  return greeting ? GREETING_COMPOSER_PLACEHOLDER : null;
+}
 
 function landingDraftReadyToSend(args: {
   readonly isSubmitting: boolean;
@@ -410,8 +435,12 @@ function ComputerLandingComposer(
   const composerFollowsEffective = placement.followsEffective;
   const hostLabelFromDirectory = placement.hostLabelFor;
   const resolvedHostId = placementTarget.resolvedHostId;
-  // Who the task belongs to, read at submit.
-  const owner = useLandingOwner(resolvedHostId);
+  // Who the task belongs to, read at submit. A draft started from the task
+  // list belongs to the environment it was started under.
+  const placementOwner = useLandingOwner(resolvedHostId);
+  const owner = useIntroDraftOwner(props.draftId, placementOwner);
+  // A draft opened from the task list starts with the answer to its greeting.
+  const greeting = useIntroDraft(props.draftId) !== null;
   const hostClient = placementTarget.client;
   // A harness a team sandbox does not offer is refused at submit.
   const teamSandboxHarnessBlockedFor = useTeamSandboxHarnessGate({
@@ -819,6 +848,13 @@ function ComputerLandingComposer(
       runPendingImageJob: paste.runPendingImageJob,
       draftId,
     });
+  // Counts editor-ready transitions, so a greeting's choice made before the
+  // editor was ready is taken once it is.
+  const [editorReadyTick, setEditorReadyTick] = useState(0);
+  const handleEditorReady = useCallback((): void => {
+    reingestPendingImages();
+    setEditorReadyTick((tick) => tick + 1);
+  }, [reingestPendingImages]);
   const attachmentPending = composerAttachmentsHoldSend(
     paste,
     containsPendingFileAttachment(runtimeState.content),
@@ -1173,7 +1209,10 @@ function ComputerLandingComposer(
       // before anything is created or woken; the draft and the chip stay.
       const run = async (): Promise<boolean> => {
         try {
-          const ownerResolution = actions.resolveOwnerForCreate(owner);
+          // A draft opened for an environment keeps that environment's owner.
+          const ownerResolution = introDraftPinsOwner(draftId)
+            ? owner
+            : actions.resolveOwnerForCreate(owner);
           const resolvedOwner =
             ownerResolution instanceof Promise
               ? await ownerResolution
@@ -1212,6 +1251,9 @@ function ComputerLandingComposer(
                 epicId,
                 content,
                 ...landingDraftSetupFields(draftId),
+                // The send carries its draft's marker, so whoever gives the
+                // message back makes the same New task or factory of it.
+                ...markerField(introDraftMarker(draftId)),
                 text,
                 settings,
                 now: Date.now(),
@@ -1336,7 +1378,56 @@ function ComputerLandingComposer(
       toolbarStore,
     ],
   );
-  const handleSubmit = useCallback(() => submitDraft(null), [submitDraft]);
+  /**
+   * `send`, once a draft opened from the task list is admitted: checked first,
+   * on the computer and sandbox this send would use, every time its text is
+   * sent.
+   */
+  const admitThenSend = useCallback(
+    (send: () => boolean | Promise<boolean>): boolean | Promise<boolean> => {
+      const staged = readStagedSandbox(composerSurfaceKey);
+      const admission = actions.admitIntroDraft(
+        draftId ?? createdUnboundDraftIdRef.current,
+        staged !== null && staged.phase !== "handoff"
+          ? {
+              teamId:
+                staged.target.configuration.kind === "team"
+                  ? staged.target.configuration.teamId
+                  : null,
+            }
+          : null,
+      );
+      const admitted = (
+        refusal: LandingPlacementRefusal | null,
+      ): boolean | Promise<boolean> => {
+        if (refusal === null) return send();
+        raiseHostNotice({
+          kind: "refused",
+          message: refusal.message,
+          action: null,
+        });
+        return false;
+      };
+      return admission instanceof Promise
+        ? admission.then(admitted)
+        : admitted(admission);
+    },
+    [actions, composerSurfaceKey, draftId, raiseHostNotice],
+  );
+  /** Whether the submit went ahead. */
+  const handleSubmit = useCallback((): boolean | Promise<boolean> => {
+    if (!canSubmit) return false;
+    return admitThenSend(() => submitDraft(null));
+  }, [admitThenSend, canSubmit, submitDraft]);
+
+  const introPlaceholder = useIntroChoiceSubmit({
+    key: props.draftId,
+    editorRef,
+    canSubmit,
+    editorReadyTick,
+    sendGate: null,
+    submit: handleSubmit,
+  });
   // A layout effect, so the staged handoff's effect (a passive one, declared
   // earlier) reads this render's submit, not the last one's. A send no host
   // here could take a task for is resubmitted on the sandbox; any other send
@@ -1356,17 +1447,20 @@ function ComputerLandingComposer(
         return canRetryStagedModel ? "not-sent" : false;
       }
       const settings = { ...stagedChatLaunch.settings, model: stagedModel };
-      return submitDraft({
-        selection: selectionFromChatRunSettings(settings),
-        reasoning: reasoningFromChatRunSettings(settings),
-        serviceTier: serviceTierFromChatRunSettings(settings),
-        permission: permissionFromChatRunSettings(settings),
-        ultracode: settings.ultracode,
-        accountChosen: stagedChatLaunch.accountChosen,
-        profileIdForHistory: stagedChatLaunch.profileIdForHistory,
-      });
+      return admitThenSend(() =>
+        submitDraft({
+          selection: selectionFromChatRunSettings(settings),
+          reasoning: reasoningFromChatRunSettings(settings),
+          serviceTier: serviceTierFromChatRunSettings(settings),
+          permission: permissionFromChatRunSettings(settings),
+          ultracode: settings.ultracode,
+          accountChosen: stagedChatLaunch.accountChosen,
+          profileIdForHistory: stagedChatLaunch.profileIdForHistory,
+        }),
+      );
     };
   }, [
+    admitThenSend,
     canRetryStagedModel,
     composerSurfaceKey,
     handleSubmit,
@@ -1403,6 +1497,7 @@ function ComputerLandingComposer(
         editorReadOnly={false}
         attachmentPending={attachmentPending}
         workspaceDisabledHint={submitBlockedHint}
+        placeholder={landingComposerPlaceholder(greeting, introPlaceholder)}
         header={null}
         toolbarLayout={isMobile ? "collapsed" : "full"}
         expansion={composerExpansion}
@@ -1463,7 +1558,8 @@ function ComputerLandingComposer(
           </>
         }
         draftsControl={
-          <ComposerDraftsControl
+          <LandingDraftsControl
+            greeting={greeting}
             scope={{ surface: "landing", activeDraftId: draftId }}
             hostId={resolvedHostId}
             pickerStore={pickerStore}
@@ -1486,7 +1582,7 @@ function ComputerLandingComposer(
         paste={paste}
         hasPastedImageBytes={hasLandingImageBytes}
         ingestPastedComposerImages={ingestPastedComposerImages}
-        onEditorReady={reingestPendingImages}
+        onEditorReady={handleEditorReady}
         // No tab yet, but a placement all the same: the composer creates on its
         // window-keyed surface pin's resolved host. `null` reaches here
         // only in the ∅ case - nothing usable to create on - which submit
@@ -1651,4 +1747,22 @@ export function LandingComposerAttachmentStrip(props: {
       sessionObjectUrl={sessionObjectUrl}
     />
   );
+}
+
+/**
+ * The drafts rail, except under a greeting: a new task or factory is nothing
+ * until its first message, and closing it discards it, so it keeps no drafts.
+ */
+function LandingDraftsControl(
+  props: ComposerDraftsControlProps & { readonly greeting: boolean },
+): ReactNode {
+  const { greeting, ...control } = props;
+  return greeting ? null : <ComposerDraftsControl {...control} />;
+}
+
+/** `intro`, as an optional field: absent for a draft with no marker. */
+function markerField(intro: LandingDraftIntro | null): {
+  readonly intro?: LandingDraftIntro;
+} {
+  return intro === null ? {} : { intro };
 }

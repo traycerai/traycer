@@ -1,13 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NO_HOST_TOKEN_PROBE } from "@traycer/protocol/framework/door-reason";
-import { HOST_SHUTTING_DOWN_CODE } from "@traycer/protocol/framework/ws-protocol";
-import {
-  RetryEpisodeOutcomeUnknownError,
-  finalRefusalOf,
-} from "@traycer-clients/shared/host-transport/retrying-messenger";
+import { finalRefusalOf } from "@traycer-clients/shared/host-transport/retrying-messenger";
 import {
   ANSWERS_AT_ONCE,
-  FRESH_HOST_TOKEN,
   STORED_SIGN_IN,
   deferred,
   heldEndingIn,
@@ -18,14 +13,6 @@ import {
   type World,
 } from "./expired-host-token-harness";
 import { UnaryDoor } from "./expired-host-token-unary-door";
-import {
-  BOT_ID_A,
-  CONVERSATION_ID,
-  botRecord,
-  conversationRecord,
-} from "./bot-test-support";
-import { buildBotPostCommand } from "../bot-post";
-import { CliError } from "../../runner/errors";
 import { liveUnary } from "./expired-host-token-seams";
 import { config } from "../../config";
 import {
@@ -177,7 +164,11 @@ async function whenMintRefusalReported(person: CliSignInHandle): Promise<void> {
 }
 
 function callWithoutHeldToken(): Promise<unknown> {
-  return callHostRpcWithDispatch("bot.list", {}, CREATE_LIKE).then(
+  return callHostRpcWithDispatch(
+    "agent.selectionGuide.getGlobal",
+    {},
+    CREATE_LIKE,
+  ).then(
     () => undefined,
     (error: unknown) => error,
   );
@@ -246,7 +237,9 @@ async function knownRejectionCase<Result>(
 
 function expectWrittenOnSocket(index: number, openTokens: unknown[]): void {
   expect(unary.opens.map((open) => open.token)).toEqual(openTokens);
-  expect(unary.requests).toEqual([{ index, method: "bot.list" }]);
+  expect(unary.requests).toEqual([
+    { index, method: "agent.selectionGuide.getGlobal" },
+  ]);
 }
 
 /** What the call threw is the object its messenger ended the request with. */
@@ -337,118 +330,6 @@ describe("the bound of the written path's judgement", () => {
     } finally {
       releaseRefreshes();
       person.dispose();
-    }
-  }, 30_000);
-});
-
-it("reports the final dial failure when bot post receives a shutdown refusal on its earlier request", async () => {
-  await world.close();
-  world = await openWorld(home, heldEndingIn(30 * 60 * 1000));
-  unary = new UnaryDoor(world.mint, world.expiredHeld);
-  liveUnary.door = unary;
-  const dial = vi.spyOn(unary, "accept");
-  unary.closeBeforeOpen = (index) => (index === 0 ? null : "listener closed");
-  unary.expired = ANSWERS_AT_ONCE("admit");
-  unary.responseError = {
-    code: HOST_SHUTTING_DOWN_CODE,
-    message: "The host is shutting down.",
-    retryable: true,
-  };
-
-  await expect(
-    buildBotPostCommand({ bot: BOT_ID_A, text: "ship it", wait: null })(
-      world.ctx,
-    ),
-  ).rejects.toMatchObject({
-    code: "E_HOST_UNREACHABLE",
-    message:
-      "WebSocket closed before open (code=1006, reason='listener closed')",
-  });
-  expect(dial).toHaveBeenCalledTimes(3);
-  expectWrittenOnSocket(0, [world.expiredHeld]);
-  expect(messengerEnded.errors).toHaveLength(1);
-  expect(isTransportFailureWithoutRefusal(messengerEnded.errors[0])).toBe(true);
-});
-
-describe("known limit (g) on bot post: the send written and its reply lost, then the resend refused at the door", () => {
-  it("says an earlier attempt may have reached the host, with the later refusal's mint answer reported and changing nothing", async () => {
-    await world.close();
-    world = await openWorld(home, heldEndingIn(30 * 60 * 1000));
-    unary = new UnaryDoor(world.mint, world.expiredHeld);
-    liveUnary.door = unary;
-    unary.expired = ANSWERS_AT_ONCE("admit");
-    unary.serve = (method) => {
-      if (method === "bot.list")
-        return {
-          bots: [botRecord({ boundHostId: world.hostId })],
-          mainBotIds: null,
-        };
-      if (method === "bot.conversation.list")
-        return {
-          conversations: [
-            conversationRecord({ conversationId: CONVERSATION_ID }),
-          ],
-        };
-      throw new Error(`unexpected host RPC ${method}`);
-    };
-    // The send is read, and its token's end passes before the reply.
-    unary.cutAfterRequest = (method) =>
-      method === "bot.conversation.send" ? "token-expired" : null;
-    // The recovery's mint is answered; the resend's open waits for the case.
-    world.mint.respond("ok");
-    const refusal = deferred();
-    unary.openAt.set(3, { answer: "not-admitted", after: refusal.promise });
-    const run = buildBotPostCommand({
-      bot: BOT_ID_A,
-      text: "ship it",
-      wait: null,
-    })(world.ctx).then(
-      () => null,
-      (error: unknown) => error,
-    );
-    try {
-      const held = world.expiredHeld;
-      await unary.whenOpenedAs([held, held, held, FRESH_HOST_TOKEN]);
-      const person = await personOf(world);
-      try {
-        // From here authn says the person is not a member.
-        world.mint.respond("not-a-member");
-        refusal.settle();
-        const thrown = await run;
-
-        // The refusal was reported: it would end a command that wrote nothing.
-        expect(world.mint.requests).toHaveLength(2);
-        expect(
-          await person.tokens.refusalEndingCommandNow(world.hostId),
-        ).toMatchObject({ failure: { kind: "not-a-member" } });
-        expect(messengerEnded.errors).toHaveLength(1);
-        expect(messengerEnded.errors[0]).toBeInstanceOf(
-          RetryEpisodeOutcomeUnknownError,
-        );
-        if (!(thrown instanceof CliError))
-          expect.fail("the command did not end with its own line");
-        expect({
-          code: thrown.code,
-          exitCode: thrown.exitCode,
-          message: thrown.message,
-        }).toEqual({
-          code: "E_AUTH_REJECTED",
-          exitCode: 1,
-          message:
-            "door refused: not-admitted An earlier attempt may have gone through. Check before repeating it.",
-        });
-        expect(unary.requests).toEqual([
-          { index: 0, method: "bot.list" },
-          { index: 1, method: "bot.conversation.list" },
-          { index: 2, method: "bot.conversation.send" },
-        ]);
-        expect(unary.opens).toHaveLength(4);
-      } finally {
-        person.dispose();
-      }
-    } finally {
-      refusal.settle();
-      await run;
     }
   }, 30_000);
 });

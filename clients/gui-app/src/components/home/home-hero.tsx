@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { landingPrompt } from "@/components/home/landing-prompt";
+import { readFirstName } from "@/components/home/read-first-name";
 import { useComposerSurfaceHostPin } from "@/hooks/host/use-composer-surface-host-pin";
 import { basenameOfPath } from "@/lib/path";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -14,18 +15,6 @@ function timeGreeting(hour: number): string {
   if (hour < 17) return "Good afternoon";
   if (hour < 22) return "Good evening";
   return "Burning the midnight oil";
-}
-
-function readFirstName(userName: string): string | null {
-  if (userName.includes("@")) return null;
-
-  const firstName = userName
-    .replace(/[._-]+/g, " ")
-    .trim()
-    .split(/\s+/)[0];
-
-  if (firstName.length === 0) return null;
-  return `${firstName[0].toUpperCase()}${firstName.slice(1)}`;
 }
 
 interface HomeHeroProps {

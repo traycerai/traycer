@@ -73,7 +73,12 @@ import { createRendererRuntimeEnvironment } from "@/stores/epics/open-epic/runti
 import { setEpicChatWorkProbe } from "@/stores/epics/open-epic/session-registry";
 import { subscribeAgentActivity } from "@/stores/agent-activity-store";
 import { getRetentionProfile } from "@/stores/replica-memory/retention-profile";
-import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import {
+  getEpicSessionHandleHostId,
+  getOpenEpicRegistry,
+} from "@/lib/registries/epic-session-registry";
+import { chatPowersIn } from "@/lib/bots-in-tasks/use-chat-powers";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import {
   useChatServingHostId,
   useChatServingSettled,
@@ -313,6 +318,59 @@ export function disposeAllChatSessions(): void {
 subscribeEpicParking((epicId) => {
   if (!isEpicParked(epicId)) return;
   registry.disposeForEpic(epicId);
+});
+
+/**
+ * The host a session's chat lives on, for a session that reads it from
+ * another: the diff of a published copy the pool serves. Its reason is that
+ * host's, not the reading host's.
+ */
+const sessionChatHostIds = new WeakMap<ChatSessionStoreHandle, string>();
+
+export function noteChatSessionChatHost(
+  handle: ChatSessionStoreHandle,
+  chatHostId: string,
+): void {
+  sessionChatHostIds.set(handle, chatHostId);
+}
+
+/**
+ * A chat set aside reads nothing, so every session of it ends when the reason
+ * arrives on its task's status lane: leased, warm, or kept for one tile. A
+ * surface mounted then ends its own (`useSetAsideChat`); this ends the rest,
+ * above all a warm session whose last surface has already gone, whose stream
+ * would otherwise stay open until it aged out. Each open task's store is
+ * watched while the task registry holds it.
+ */
+const setAsideWatches = new Map<OpenEpicStoreHandle, () => void>();
+
+getOpenEpicRegistry().subscribe(() => {
+  const live = new Set(getOpenEpicRegistry().liveHandles());
+  for (const [handle, unwatch] of Array.from(setAsideWatches)) {
+    if (live.has(handle)) continue;
+    unwatch();
+    setAsideWatches.delete(handle);
+  }
+  for (const handle of live) {
+    if (setAsideWatches.has(handle)) continue;
+    setAsideWatches.set(
+      handle,
+      handle.store.subscribe((state, prior) => {
+        if (state.chatMigration.result === prior.chatMigration.result) return;
+        const laneHostId = getEpicSessionHandleHostId(handle);
+        registry.forceReleaseWhere(
+          handle.epicId,
+          (chatId, hostId, session) =>
+            chatPowersIn(
+              state,
+              laneHostId,
+              chatId,
+              sessionChatHostIds.get(session) ?? hostId,
+            ) === "set-aside",
+        );
+      }),
+    );
+  }
 });
 
 export function useChatSessionHandle(

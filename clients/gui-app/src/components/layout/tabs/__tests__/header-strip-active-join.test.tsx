@@ -10,10 +10,11 @@
  * lasts, which the fake row's lack of that effect doesn't undermine.)
  *
  * A joined overlay also names the pane it runs into (`surfaceJoinPane`), and
- * the top bridge it owns must name the same one: a task joins "surface",
- * History "canvas". A split pair joins "surface" when a member that holds a
- * tab paints `--background`, and "canvas" otherwise (`splitPairJoinPane`): an
- * empty slot paints neither, so History beside one keeps History's canvas.
+ * the top bridge it owns must name the same one: a task joins "task",
+ * History "canvas". A split pair joins "task" when a member is a task,
+ * "surface" when a member that holds a tab paints `--background`, and
+ * "canvas" otherwise (`splitPairJoinPane`): an empty slot paints neither, so
+ * History beside one keeps History's canvas.
  */
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -344,9 +345,9 @@ describe("top strip drag overlay: active/inactive chrome and sheet join", () => 
 
   // The pane is the fill the join takes (`index.css`), and the bridge paints
   // the same fill onto the sheet, so the two must name one pane. A task paints
-  // `--background` along its top edge, so its tab joins "surface" - not the
-  // canvas, which would leave the tab and the row under it two colours.
-  it("joins the active dragged task's overlay to the surface pane, and the bridge with it", async () => {
+  // its ground along its top edge, so its tab joins "task" - not the canvas,
+  // which would leave the tab and the row under it two colours.
+  it("joins the active dragged task's overlay to the task pane, and the bridge with it", async () => {
     await mountTopStrip(EPIC_ROWS);
     const row = screen.getByTestId(`row-${ACTIVE.id}`);
     const drag = pressAndActivate(row, 3);
@@ -355,8 +356,8 @@ describe("top strip drag overlay: active/inactive chrome and sheet join", () => 
       within(overlayContainer())
         .getByTestId("tab-chrome-box")
         .getAttribute("data-join-pane"),
-    ).toBe("surface");
-    expect(topBridge().getAttribute("data-join-pane")).toBe("surface");
+    ).toBe("task");
+    expect(topBridge().getAttribute("data-join-pane")).toBe("task");
 
     releaseAt(drag);
   });
@@ -377,9 +378,9 @@ describe("top strip drag overlay: active/inactive chrome and sheet join", () => 
   });
 
   // A pair runs into the sheet under it as one box, in the pane its members
-  // paint (`splitPairJoinPane`): `--background` when any member that holds a
-  // tab paints it, the canvas otherwise. An empty slot paints neither, so
-  // History beside one is the one pair that keeps History's canvas.
+  // paint (`splitPairJoinPane`): a task's ground when either member is a task,
+  // the canvas otherwise. An empty slot paints neither, so History beside one
+  // is the one pair that keeps History's canvas.
   const SPLIT_PAIR_CASES: ReadonlyArray<{
     readonly pair: string;
     readonly left: SplitSide;
@@ -393,7 +394,7 @@ describe("top strip drag overlay: active/inactive chrome and sheet join", () => 
       left: PAIR_LEFT_SIDE,
       right: PAIR_RIGHT_SIDE,
       dragged: PAIR_LEFT,
-      pane: "surface",
+      pane: "task",
       pointerId: 5,
     },
     {
@@ -401,7 +402,7 @@ describe("top strip drag overlay: active/inactive chrome and sheet join", () => 
       left: PAIR_LEFT_SIDE,
       right: EMPTY_SIDE,
       dragged: PAIR_LEFT,
-      pane: "surface",
+      pane: "task",
       pointerId: 6,
     },
     {
@@ -409,7 +410,7 @@ describe("top strip drag overlay: active/inactive chrome and sheet join", () => 
       left: HISTORY_SIDE,
       right: PAIR_RIGHT_SIDE,
       dragged: HISTORY,
-      pane: "surface",
+      pane: "task",
       pointerId: 7,
     },
     {

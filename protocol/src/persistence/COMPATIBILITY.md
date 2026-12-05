@@ -724,3 +724,19 @@ unchanged, and the live stamped leaf is used by the chat store and chat-sync.
 `chat.subscribe@1.48` carries the optional stamp in tool completions and
 message blocks. Earlier negotiated streams receive the ordinary tool call.
 The offer's task links belong to the origin host's local offer record.
+
+### Quoted person message (chat-sync 1.17)
+
+A tool block for a send to the person may carry an optional
+`quotedPersonMessage`: the id, first line and sender of the person's message
+the send answers. The host stamps it from that message's own row when it
+accepts the send, never from the sender's input, so a reader may show it as
+the person's words. Its absence means the send names no message.
+
+`chat.subscribe` 1.49 carries it on rows in full snapshots, tails and ranges
+and on `tool_call.completed`. Released lines through 1.48 keep their frozen
+tool-block and completed-event leaves, and outbound projection removes the
+key for them. No reader floor: an older chat-sync reader keeps the raw block,
+which its preserved variant re-emits verbatim. The legacy epic record is
+unchanged and never carries the key; a reader of it shows the send without a
+quote.

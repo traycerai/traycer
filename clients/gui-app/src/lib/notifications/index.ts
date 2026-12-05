@@ -1,7 +1,5 @@
 export {
-  botNotificationDestination,
   buildPayloadFromEvent,
-  isBotChatWithoutDevice,
   isNotificationPayloadRoutable,
   parseNotificationPayload,
   routeNotification,

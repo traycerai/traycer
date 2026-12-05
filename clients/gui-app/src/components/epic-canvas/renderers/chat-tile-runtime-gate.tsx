@@ -12,6 +12,10 @@ import { useDeadlineReached } from "@/hooks/use-deadline-reached";
 import { useEndedSandboxHost } from "@/stores/sandboxes/ended-sandbox-hosts-store";
 import { CHAT_PENDING_MOVE_LINE } from "@/lib/chats/chat-pending-move-copy";
 import {
+  CHAT_POWERS_NOTICE,
+  SET_ASIDE_REPORT_CONTEXT,
+} from "@/lib/bots-in-tasks/chat-powers";
+import {
   hostIsBehindClient,
   hostAppVersionFromDirectoryEntry,
 } from "@/lib/host/version-skew-copy";
@@ -213,6 +217,32 @@ export function ChatTilePendingMove(props: {
       <p className="max-w-md text-ui-sm text-muted-foreground">
         {CHAT_PENDING_MOVE_LINE}
       </p>
+    </div>
+  );
+}
+
+/**
+ * A chat whose stored data could not be converted, in place of its
+ * conversation: it does not open, and Report is all it offers.
+ */
+export function ChatTileSetAside(props: {
+  readonly testId: string;
+}): ReactNode {
+  return (
+    <div
+      data-testid={props.testId}
+      role="status"
+      aria-live="polite"
+      className="flex min-h-0 w-full flex-1 flex-col items-center justify-center gap-3 px-6 py-8 text-center"
+    >
+      <p className="max-w-md text-ui-sm text-muted-foreground">
+        {CHAT_POWERS_NOTICE["set-aside"]}
+      </p>
+      <ReportIssueAction
+        context={SET_ASIDE_REPORT_CONTEXT}
+        presentation="text"
+        className={undefined}
+      />
     </div>
   );
 }

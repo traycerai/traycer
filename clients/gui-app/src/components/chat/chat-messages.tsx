@@ -1,4 +1,3 @@
-import { BotUnreadBoundaryContext } from "@/components/bots/bot-unread-boundary";
 import { QuoteArea } from "@/components/chat/quote/quote-area";
 import { useChatFindController } from "@/components/chat/use-chat-find-controller";
 import { type ChatMessageActions } from "@/components/chat/chat-message";
@@ -80,10 +79,6 @@ import {
   CHAT_TURN_MINIMAP_KEYBOARD_OWNER_SELECTOR,
   shouldMountChatTurnMinimap,
 } from "@/components/chat/chat-turn-minimap-logic";
-import { ChatBotPresentationContext } from "@/components/chat/chat-bot-presentation-context";
-import { BotExchangeLinesContext } from "@/components/chat/bot-exchange-lines-context";
-import { createBotExchangeLineCollator } from "@/stores/chats/transcript-exchange-lines";
-import type { BotExchange } from "@/lib/bots/bot-exchanges";
 import { useStopReadingOnNewReply } from "@/hooks/ui/use-read-aloud";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { buildChatActivityTimeline } from "@/components/chat/chat-activity-groups";
@@ -194,6 +189,12 @@ import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { BackgroundItem } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { LegendListRef } from "@legendapp/list/react";
+import {
+  useCourierJudgingApprovals,
+  useCourierSkin,
+} from "@/components/courier/courier-skin-context";
+import { CourierThreadProvider } from "@/components/courier/courier-thread-provider";
+import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
 import {
   use,
   useCallback,
@@ -353,6 +354,7 @@ export type ChatMessageScrollRequest =
       readonly animated?: boolean;
     };
 
+const COURIER_KEY_PREFIX = "courier:";
 const EMPTY_BACKGROUND_TOOL_BLOCK_IDS: ReadonlySet<string> = new Set();
 const EMPTY_ROW_INDEX_BY_KEY: ReadonlyMap<string, number> = new Map();
 /** Stable identity, so the legacy line's skeleton hand-off stays a no-op. */
@@ -387,7 +389,6 @@ export const CHAT_TIMELINE_ANCHOR_SCROLL_PROMISE_TIMEOUT_MS = 2_600;
  *  undershoot, not float/rounding noise. */
 const CHAT_TIMELINE_NAVIGATION_LANDING_EPSILON_PX = 1;
 
-const NO_EXCHANGES: ReadonlyArray<BotExchange> = [];
 /** Bounded retry count for the settle/re-issue loop (at most 2-3) - the
  *  upper end, since the field bug this fixes needed
  *  multiple manual pill re-clicks to converge and the goal is to absorb that
@@ -1142,12 +1143,19 @@ export function ChatMessages(props: ChatMessagesProps) {
   // the durable fallback. Stable for the component's whole lifetime (a chat
   // tile fully remounts on any real identity change), so a
   // `useState` initializer is enough; no need to react to prop changes.
-  const [identity] = useState<ChatTabPersistenceIdentity>(() => ({
-    tileInstanceId: props.instanceId,
-    epicId: props.epicId,
-    chatId: props.taskId,
-    hostId: props.hostId,
-  }));
+  // A bot's conversation draws other rows than its full transcript, so its
+  // saved positions live under their own keys; the tile remounts this when it
+  // switches between the two.
+  const courierSkin = useCourierSkin();
+  const [identity] = useState<ChatTabPersistenceIdentity>(() => {
+    const prefix = courierSkin ? COURIER_KEY_PREFIX : "";
+    return {
+      tileInstanceId: prefix + props.instanceId,
+      epicId: props.epicId,
+      chatId: prefix + props.taskId,
+      hostId: props.hostId,
+    };
+  });
   // The transcript's own chat, for segments that ask its live session whether
   // a shell still exists. Memoised so the provider does not re-render every
   // consumer per transcript render; `null` with no bound host, where no live
@@ -2229,40 +2237,27 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // identity mapping over `messages`, so nothing below behaves differently
   // there. Computed before the mount-time restore initializers because they
   // resolve saved anchors against LIST indexes, which are row indexes.
-  // Slack's layout, for a bot's channel or thread. Read here because it also
-  // decides how a long turn is drawn. A bot row draws its text blocks and
-  // nothing else (`ChatBotMessage` -> `BotMessageText`): no activity groups,
-  // no tool cards - so the DOM that makes a long turn expensive to mount does
-  // not exist there, and the layout it does draw is one framed, sender-lined
-  // message per row, which a part cannot be half of. It also puts the sender
-  // first in the minimap's labels, since several people post there.
-  const botChannel = use(ChatBotPresentationContext) !== null;
-  const unreadBoundary = use(BotUnreadBoundaryContext);
-  const cancelBoundaryNavigation = unreadBoundary?.cancelNavigation;
   // ONE decision, read by all three things that derive a part key: the rows
   // below, find's projection and `chatTimelineRowKeyForBlock`. A reader that
   // split differently from the list would name rows the list never built.
-  const splitLongTurns = !botChannel;
+  const splitLongTurns = true;
 
-  // A bot's channel or thread draws its bot's messages with other bots as
-  // lines between its rows (Tracy Bots, decision 174).
-  // The collator remembers its last placement, so a streamed token re-reads
-  // no message and rebuilds no line.
-  const exchanges = use(BotExchangeLinesContext)?.exchanges ?? NO_EXCHANGES;
-  const [collateExchangeLines] = useState(createBotExchangeLineCollator);
+  // A bot's conversation draws its projection: a dropped row leaves an empty
+  // ordinal, so the window and its hydration do not move.
+  const courierSkin = useCourierSkin();
+  const judgingApprovalIds = useCourierJudgingApprovals();
   const listRows = useMemo(
     () =>
-      collateExchangeLines(
-        transcriptListRows({
-          window: transcriptWindow,
-          rendered: messages,
-          splitLongTurns,
-        }),
-        exchanges,
-      ),
+      transcriptListRows({
+        window: transcriptWindow,
+        rendered: courierSkin
+          ? projectCourierTranscript({ messages, judgingApprovalIds })
+          : messages,
+        splitLongTurns,
+      }),
     [
-      collateExchangeLines,
-      exchanges,
+      courierSkin,
+      judgingApprovalIds,
       splitLongTurns,
       transcriptWindow,
       messages,
@@ -3351,10 +3346,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   );
 
   const onListMetricsChange = useCallback(
-    (metrics: { readonly headerSize: number }): void => {
-      // Chat timeline does not set stylePaddingTop / alignItemsAtEndPadding, so
-      // headerSize alone is the getTopOffsetAdjustment pad that restore re-adds.
-      listTopOffsetAdjustmentRef.current = metrics.headerSize;
+    (metrics: { readonly topOffsetAdjustment: number }): void => {
+      // The header plus the list's alignItemsAtEndPadding (the timeline sets
+      // no stylePaddingTop): the getTopOffsetAdjustment pad restore re-adds.
+      listTopOffsetAdjustmentRef.current = metrics.topOffsetAdjustment;
     },
     [],
   );
@@ -4535,7 +4530,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // release, no freeze: the navigation's own scroll (issued right after, via
   // issueFreeTimelineNavigation) takes over immediately regardless.
   const releaseForExplicitNavigation = useCallback((): void => {
-    cancelBoundaryNavigation?.();
     forgetPendingHydrationRestore(identity);
     pendingHydrationRestoreAnchorIdRef.current = null;
     cancelTimelineLiveFollowForUserNavigation({
@@ -4543,11 +4537,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       freezeInFlightScroll: false,
       publishesReaderPosition: false,
     });
-  }, [
-    cancelBoundaryNavigation,
-    cancelTimelineLiveFollowForUserNavigation,
-    identity,
-  ]);
+  }, [cancelTimelineLiveFollowForUserNavigation, identity]);
 
   const navigateToMessage = useCallback(
     (
@@ -5100,12 +5090,45 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // would float over that view (z-40), so it steps aside until the view closes.
   const showTurnMinimap =
     props.minimapEnabled !== false &&
+    !courierSkin &&
     subagentDrillIn.openId === null &&
     shouldMountChatTurnMinimap({
       hasContent,
       shown: minimapShown,
       mobileViewport: isMobileViewport,
     });
+
+  const timeline = (
+    <ChatTimeline
+      rows={listRows}
+      onVisibleRowRangeChange={onChatTimelineVisibleRowsChange}
+      taskTitle={taskTitle}
+      backgroundToolBlockIds={backgroundToolBlockIds}
+      getMessageActions={getMessageActions}
+      nextStepActions={nextStepActions}
+      listRef={chatTimelineRef}
+      onScroll={handleScroll}
+      initialScrollAtEnd={initialScrollAtEnd}
+      initialParkAtEnd={initialParkAtEnd}
+      initialScrollIndex={initialScrollIndexAnchor}
+      contentInsetEndAdjustment={endInset}
+      onFollowIntentChange={onFollowIntentChange}
+      onReaderGesture={handleTimelineReaderGesture}
+      followLatchRef={followLatchRef}
+      isFollowCorrectionSuppressed={isFollowCorrectionSuppressed}
+      resolveSuppressedEndLanding={resolveSuppressedEndLanding}
+      isReattachSuppressed={isReattachSuppressed}
+      isTranscriptWindowInvalidated={transcriptWindow?.invalidated === true}
+      navigationHighlightedMessageId={navigationHighlight?.messageId ?? null}
+      navigationHighlightedBlockId={navigationHighlight?.blockId ?? null}
+      rowHeightMemory={rowHeightMemory}
+      onItemSizeChanged={onChatTimelineItemSizeChanged}
+      onRowMount={onChatTimelineRowMount}
+      onListMetricsChange={onListMetricsChange}
+      data-testid="chat-messages-scroll"
+      data-scroll-mode={scrollMode}
+    />
+  );
 
   return (
     <ChatOpenStoreScopeProvider value={instanceId}>
@@ -5141,41 +5164,19 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                   view too. Closing drops `inert` in the same commit, before
                   the view's layout effect returns focus to the open control. */}
               <div className="contents" inert={subagentDrillIn.openId !== null}>
-                <ChatTimeline
-                  rows={listRows}
-                  onVisibleRowRangeChange={onChatTimelineVisibleRowsChange}
-                  taskTitle={taskTitle}
-                  backgroundToolBlockIds={backgroundToolBlockIds}
-                  getMessageActions={getMessageActions}
-                  nextStepActions={nextStepActions}
-                  listRef={chatTimelineRef}
-                  onScroll={handleScroll}
-                  initialScrollAtEnd={initialScrollAtEnd}
-                  initialParkAtEnd={initialParkAtEnd}
-                  initialScrollIndex={initialScrollIndexAnchor}
-                  contentInsetEndAdjustment={endInset}
-                  onFollowIntentChange={onFollowIntentChange}
-                  onReaderGesture={handleTimelineReaderGesture}
-                  followLatchRef={followLatchRef}
-                  isFollowCorrectionSuppressed={isFollowCorrectionSuppressed}
-                  resolveSuppressedEndLanding={resolveSuppressedEndLanding}
-                  isReattachSuppressed={isReattachSuppressed}
-                  isTranscriptWindowInvalidated={
-                    transcriptWindow?.invalidated === true
-                  }
-                  navigationHighlightedMessageId={
-                    navigationHighlight?.messageId ?? null
-                  }
-                  navigationHighlightedBlockId={
-                    navigationHighlight?.blockId ?? null
-                  }
-                  rowHeightMemory={rowHeightMemory}
-                  onItemSizeChanged={onChatTimelineItemSizeChanged}
-                  onRowMount={onChatTimelineRowMount}
-                  onListMetricsChange={onListMetricsChange}
-                  data-testid="chat-messages-scroll"
-                  data-scroll-mode={scrollMode}
-                />
+                {courierSkin ? (
+                  <CourierThreadProvider
+                    rows={listRows}
+                    sourceRows={messages}
+                    epicId={epicId}
+                    hostId={hostId}
+                    chatId={taskId}
+                  >
+                    {timeline}
+                  </CourierThreadProvider>
+                ) : (
+                  timeline
+                )}
                 {/* The minimap rail is untappable on touch and its hover-expand
                 never fires; hide it below md and reclaim the right edge.
                 `contents` keeps the absolutely-positioned rail's layout
@@ -5187,7 +5188,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                       ref={minimapHotspotRef}
                       rows={listRows}
                       transcriptWindow={transcriptWindow}
-                      senderFirst={botChannel}
+                      senderFirst={false}
                       inViewRefreshRef={minimapInViewRefreshRef}
                       listRef={chatTimelineRef}
                       atEndRef={isAtEndRef}

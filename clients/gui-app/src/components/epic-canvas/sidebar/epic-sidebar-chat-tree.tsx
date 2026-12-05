@@ -222,7 +222,10 @@ import { AgentRoleBadges } from "./agent-role-badges";
 import { AgentHoverTooltip } from "@/components/epic-canvas/sidebar/agent-hover-tooltip";
 import { ChatRowStartedBy } from "@/components/epic-canvas/sidebar/chat-row-started-by";
 import { useTeamChatRowStarter } from "@/hooks/chats/use-team-chat-row-starter";
-import { HoverCardGroup } from "@/components/ui/hover-card";
+import {
+  HOVER_CARD_OPEN_DELAY_MS,
+  HoverCardGroup,
+} from "@/components/ui/hover-card";
 import { isEditableRole } from "@/lib/epic-permissions";
 import {
   Archive,
@@ -1505,7 +1508,9 @@ export function ChatTreePanelBody(props: ChatTreePanelBodyProps) {
                           ) : null}
                           {/* One clock for the tree's rows, owner cards and name labels
                         alike: the first waits, the next row's opens at once. */}
-                          <HoverCardGroup>
+                          <HoverCardGroup
+                            openDelayMs={HOVER_CARD_OPEN_DELAY_MS}
+                          >
                             <SidebarContent ref={setScrollElement}>
                               <SidebarGroup className="min-h-0 flex-1">
                                 <SidebarGroupContent

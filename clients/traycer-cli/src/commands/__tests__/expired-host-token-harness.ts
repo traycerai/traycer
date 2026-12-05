@@ -29,22 +29,20 @@ import {
 import { nextCasePerson } from "../../internal/__tests__/case-person-test-support";
 import type { CommandContext, CommandResult } from "../../runner/runner";
 import { CliError } from "../../runner/errors";
-import { makeCtx } from "./bot-test-support";
+import { makeCtx } from "./command-test-support";
 import {
   endpointDelaysMs,
   live,
   publishLag,
-  rpcCalls,
   runningMintWaits,
   seams,
 } from "./expired-host-token-seams";
 
 /**
  * What the commands that dial the local host on a held host-only token share
- * (`worktree delete`, `bot list`, `bot checkins`, `bot post --wait`): a real
- * stored sign-in and host-token file under a temporary home, the real stream
- * client over a fake host door, and the authn mint answered by the test at its
- * HTTP edge. Nothing here names how a command opens its stream.
+ * (`worktree delete`): a real stored sign-in and host-token file under a
+ * temporary home, the real stream client over a fake host door, and the authn
+ * mint answered by the test at its HTTP edge. Nothing here names how a command opens its stream.
  */
 
 const ELEVEN_MINUTES_MS = 11 * 60 * 1000;
@@ -855,7 +853,6 @@ export async function openWorld(
       expect(unscripted).toEqual([]);
     },
   };
-  rpcCalls.length = 0;
   endpointDelaysMs.length = 0;
   runningMintWaits.length = 0;
   seams.endpoint = { hostId, websocketUrl: "ws://127.0.0.1:9/rpc" };

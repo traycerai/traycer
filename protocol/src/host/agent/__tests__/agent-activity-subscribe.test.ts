@@ -6,6 +6,7 @@ import {
   agentActivitySubscribeV11,
   agentActivitySubscribeV12,
   agentActivitySubscribeV13,
+  agentActivitySubscribeV14,
 } from "@traycer/protocol/host/agent/activity";
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 
@@ -106,7 +107,7 @@ describe("agent.activity.subscribe@1.1", () => {
     ).toBe(false);
   });
 
-  it("registers 1.0 through 1.3 densely with 1.3 as the latest minor", () => {
+  it("registers 1.0 through 1.4 densely with 1.4 as the latest minor", () => {
     expect(
       agentActivitySubscribeClientFrameSchema.parse({
         kind: "ping",
@@ -114,11 +115,12 @@ describe("agent.activity.subscribe@1.1", () => {
       }),
     ).toEqual({ kind: "ping", hasBinaryPayload: false });
     const entry = hostStreamRpcRegistry["agent.activity.subscribe"];
-    expect(entry[1].latestMinor).toBe(3);
+    expect(entry[1].latestMinor).toBe(4);
     expect(entry[1].versions[0].contract).toBe(agentActivitySubscribeV10);
     expect(entry[1].versions[1].contract).toBe(agentActivitySubscribeV11);
     expect(entry[1].versions[2].contract).toBe(agentActivitySubscribeV12);
     expect(entry[1].versions[3].contract).toBe(agentActivitySubscribeV13);
+    expect(entry[1].versions[4].contract).toBe(agentActivitySubscribeV14);
   });
 
   // `1.3` grows nothing on the wire - it exists only so the host can tell

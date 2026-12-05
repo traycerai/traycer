@@ -13,7 +13,7 @@ import {
   configurationRoleOf,
   mayChangeConfiguration,
 } from "./configuration-source";
-import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useEnvironmentInvitationsQuery } from "@/hooks/environment/use-environment-invitations";
 
 /** Team rows share the picker's configuration radio group. */

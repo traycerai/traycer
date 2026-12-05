@@ -17,7 +17,6 @@ import { MobileTileChooserPane } from "@/components/epic-canvas/mobile/mobile-ti
 import {
   MobilePrimaryTileClose,
   MobileSecondaryTileClose,
-  MobileTileOriginCrumb,
   MobileTileSplitButton,
 } from "@/components/epic-canvas/mobile/mobile-tile-header-actions";
 import type { MobileTileSelection } from "@/components/epic-canvas/mobile/mobile-tile-selection";
@@ -28,6 +27,7 @@ import {
 } from "@/components/epic-canvas/mobile/use-mobile-tile-level2-form";
 import { resolveHostedTileOwnership } from "@/components/epic-canvas/surface-host/hosted-tile-resolver";
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
+import { useMobileHeaderActive } from "@/components/layout/header/use-mobile-header-active";
 import { MobileDrawerTaskPaintReporter } from "@/components/layout/shell/mobile-drawer-history-gate";
 import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
 import type { MobileTileSlot } from "@/lib/canvas/tile-open/intent";
@@ -324,8 +324,8 @@ function SplitChooserPane(props: {
 
 /**
  * What ends the first tile's header: the Split while a second tile would fit
- * and none shows, the way back to Tracy, and, while a second tile shows, the
- * close that leaves the second alone on screen.
+ * and none shows and, while a second tile shows, the close that leaves the
+ * second alone on screen.
  */
 function PrimaryTileTrailing(props: {
   readonly epicId: string;
@@ -337,7 +337,6 @@ function PrimaryTileTrailing(props: {
   return (
     <>
       {onSplit === null ? null : <MobileTileSplitButton onSplit={onSplit} />}
-      <MobileTileOriginCrumb tabId={tabId} />
       {secondary === null ? null : (
         <MobilePrimaryTileClose
           epicId={epicId}
@@ -403,6 +402,7 @@ function MobileTilePane(props: {
   const { keyboardInset, keyboardOpen, trailing, children } = props;
   const isTerminalTile = selection.ref.type === "terminal";
   const shortKeyboardViewport = useShortKeyboardViewport();
+  const mobileHeaderActive = useMobileHeaderActive();
   const openTarget = useMemo(
     () => ({ tabId, slot: OTHER_SLOT[slot] }),
     [slot, tabId],
@@ -446,6 +446,7 @@ function MobileTilePane(props: {
         epicId={epicId}
         tabId={tabId}
         tile={selection.ref}
+        inHeader={form === "bar" && slot === "primary" && mobileHeaderActive}
         onSwitch={form === "pane" ? openSheet : null}
         trailing={trailing}
       />

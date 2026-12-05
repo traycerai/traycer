@@ -14,7 +14,7 @@ const WINDOW = MIX_TUNING.doneWindowMs;
 
 type Row = Pick<
   MergedNotificationRow,
-  "source" | "severity" | "readAt" | "botAnswer" | "createdAt"
+  "source" | "severity" | "readAt" | "createdAt"
 >;
 
 function rowOf(overrides: Partial<Row>): Row {
@@ -22,14 +22,17 @@ function rowOf(overrides: Partial<Row>): Row {
     source: "host",
     severity: "done",
     readAt: null,
-    botAnswer: false,
     createdAt: NOW,
     ...overrides,
   };
 }
 
 function activityOf(turn: readonly string[]): EpicAgentActivity {
-  return { working: new Set<string>(), turn: new Set(turn) };
+  return {
+    working: new Set<string>(),
+    turn: new Set(turn),
+    doing: new Map<string, string>(),
+  };
 }
 
 describe("soundtrackViewOfLocation", () => {
@@ -38,8 +41,6 @@ describe("soundtrackViewOfLocation", () => {
     { pathname: "/draft/draft-1", view: "home" },
     { pathname: "/epics", view: "home" },
     { pathname: "/epics/epic-1/tab-1", view: "task" },
-    { pathname: "/bot", view: "bot" },
-    { pathname: "/bot/bot-1", view: "bot" },
     { pathname: "/settings/general", view: "settings" },
   ])("reads $pathname as $view", ({ pathname, view }) => {
     expect(soundtrackViewOfLocation(pathname, false)).toBe(view);
@@ -123,7 +124,11 @@ describe("agentTurnsInFlight", () => {
             ["epic-1", activityOf(["agent-1", "agent-2"])],
             [
               "epic-2",
-              { working: new Set(["agent-9"]), turn: new Set<string>() },
+              {
+                working: new Set(["agent-9"]),
+                turn: new Set<string>(),
+                doing: new Map<string, string>(),
+              },
             ],
           ]),
         },

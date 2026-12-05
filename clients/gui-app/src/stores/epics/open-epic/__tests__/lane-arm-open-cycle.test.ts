@@ -695,12 +695,11 @@ function recordingWorkspaceContext(): {
   let reads = 0;
   return {
     unaries: {
+      ...absentLaneUnaries(),
       getWorkspaceContext: () => {
         reads += 1;
         return Promise.resolve(WORKSPACE_CONTEXT);
       },
-      retryMigration: () =>
-        Promise.reject(new Error("this test never retries a migration")),
     },
     reads: () => reads,
   };
@@ -797,6 +796,7 @@ describe("a lane-selected session retries a failed migration", () => {
     let retries = 0;
     const rig = openLaneRig({
       unaries: {
+        ...absentLaneUnaries(),
         getWorkspaceContext: () => Promise.resolve(WORKSPACE_CONTEXT),
         retryMigration: () => {
           retries += 1;
@@ -831,6 +831,7 @@ describe("a lane-selected session retries a failed migration", () => {
     // its Retry button gone, for the rest of the session.
     const rig = openLaneRig({
       unaries: {
+        ...absentLaneUnaries(),
         getWorkspaceContext: () => Promise.resolve(WORKSPACE_CONTEXT),
         retryMigration: () => Promise.reject(new Error("host refused")),
       },
@@ -871,6 +872,7 @@ describe("a lane-selected session retries a failed migration", () => {
     });
     const rig = openLaneRig({
       unaries: {
+        ...absentLaneUnaries(),
         getWorkspaceContext: () => Promise.resolve(WORKSPACE_CONTEXT),
         retryMigration: () => retryAnswer,
       },
@@ -916,12 +918,11 @@ function controllableWorkspaceContext(): {
   let resolvers: Array<(context: EarlyMetaEpic) => void> = [];
   return {
     unaries: {
+      ...absentLaneUnaries(),
       getWorkspaceContext: () =>
         new Promise<EarlyMetaEpic>((resolve) => {
           resolvers.push(resolve);
         }),
-      retryMigration: () =>
-        Promise.reject(new Error("this test never retries a migration")),
     },
     resolveAll: (context) => {
       const pending = resolvers;

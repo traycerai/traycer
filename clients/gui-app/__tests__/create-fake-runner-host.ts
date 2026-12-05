@@ -371,22 +371,6 @@ export function createFakeRunnerHost(
       }),
     openSandboxAutomation: () =>
       Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
-    readSlackApp: () =>
-      Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
-    getSlackAppManifest: () =>
-      Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
-    registerSlackApp: () =>
-      Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
-    mintSlackAppInstallUrl: () =>
-      Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
-    disconnectSlackApp: () =>
-      Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
-    setSlackAppDms: () =>
-      Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
-    updateBotRunSettings: () =>
-      Promise.resolve({ kind: "no_response" as const }),
-    updateBotReplyMode: () => Promise.resolve({ kind: "no_response" as const }),
-    deleteBot: () => Promise.resolve({ kind: "no_response" as const }),
     getSandboxGrants: () =>
       Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
     getTeamEnvironment: () =>

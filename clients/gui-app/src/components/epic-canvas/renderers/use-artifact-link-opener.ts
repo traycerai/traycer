@@ -298,8 +298,6 @@ function useTreeLinkRuntime(args: {
       client: tabHostClient,
       workspaceClient: tabHostClient,
       navigate,
-      // An artifact tile is a task's own, never a Tracy transcript.
-      tracyOrigin: null,
       openTile,
     };
   }, [

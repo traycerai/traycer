@@ -102,6 +102,7 @@ function toolSegment(
     agentMessageReceipt: null,
     agentMessageDelivery: null,
     botSendReceipt: null,
+    status: "completed",
     isStreaming: false,
     endState: null,
     stopped: false,
@@ -127,7 +128,6 @@ function unitsFor(segment: ToolSegment): ReadonlyArray<ChatFindUnit> {
     hideReasoning: false,
     queuePauseReasonProtocolSupported: null,
     splitLongTurns: true,
-    botSendQuestionStates: null,
   })[0].units;
 }
 

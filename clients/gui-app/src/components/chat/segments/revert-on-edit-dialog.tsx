@@ -1,4 +1,4 @@
-import { useState } from "react";
+import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -12,7 +12,22 @@ import { RevertArtifactsCheckbox } from "./revert-artifacts-checkbox";
 
 interface RevertOnEditDialogProps {
   readonly open: boolean;
+  /**
+   * Whether an open question may be on screen. Not shown, nothing of the
+   * dialog is rendered: no element, focus trap, overlay or key handler, so
+   * nothing can confirm it. It stays open in its owner's state, with the
+   * person's choice, until it may show again: a bot's chat does not show it
+   * while its bubble view is on, since editing a message is the Detailed
+   * view's.
+   */
+  readonly shown: boolean;
   readonly onOpenChange: (open: boolean) => void;
+  /**
+   * "Also revert artifacts", held by the owner beside `open`, which checks it
+   * again each time the question opens.
+   */
+  readonly revertArtifacts: boolean;
+  readonly onRevertArtifactsChange: (revertArtifacts: boolean) => void;
   readonly onRevert: (revertArtifacts: boolean) => void;
   readonly onDontRevert: () => void;
   /**
@@ -41,16 +56,7 @@ interface RevertOnEditDialogProps {
  * synchronously (the composer/message list reflects the result), so there is
  * no in-dialog pending state.
  */
-export function RevertOnEditDialog(props: RevertOnEditDialogProps) {
-  return (
-    <RevertOnEditDialogContent
-      key={props.open ? "open" : "closed"}
-      {...props}
-    />
-  );
-}
-
-function RevertOnEditDialogContent(props: RevertOnEditDialogProps) {
+export function RevertOnEditDialog(props: RevertOnEditDialogProps): ReactNode {
   const {
     artifactCount,
     onDontRevert,
@@ -58,8 +64,14 @@ function RevertOnEditDialogContent(props: RevertOnEditDialogProps) {
     onRevert,
     open,
     queuedCount,
+    revertArtifacts,
   } = props;
-  const [revertArtifacts, setRevertArtifacts] = useState(true);
+  if (!props.shown) return null;
+  // A closed question plays out its exit animation still mounted, focus and
+  // keys included: nothing in it may confirm or keep anything once it closed.
+  const whileOpen = (act: () => void): void => {
+    if (open) act();
+  };
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
@@ -71,11 +83,13 @@ function RevertOnEditDialogContent(props: RevertOnEditDialogProps) {
         onKeyDown={(event) => {
           if (event.key !== "Enter") return;
           event.preventDefault();
-          if (event.shiftKey) {
-            onDontRevert();
-            return;
-          }
-          onRevert(revertArtifacts);
+          whileOpen(() => {
+            if (event.shiftKey) {
+              onDontRevert();
+              return;
+            }
+            onRevert(revertArtifacts);
+          });
         }}
       >
         <DialogHeader className="space-y-1">
@@ -94,7 +108,7 @@ function RevertOnEditDialogContent(props: RevertOnEditDialogProps) {
             <RevertArtifactsCheckbox
               count={artifactCount}
               checked={revertArtifacts}
-              onCheckedChange={setRevertArtifacts}
+              onCheckedChange={props.onRevertArtifactsChange}
               disabled={false}
             />
           ) : null}
@@ -115,7 +129,9 @@ function RevertOnEditDialogContent(props: RevertOnEditDialogProps) {
             type="button"
             variant="outline"
             size="sm"
-            onClick={onDontRevert}
+            onClick={() => {
+              whileOpen(onDontRevert);
+            }}
             data-testid="revert-on-edit-keep"
           >
             Don't revert
@@ -123,7 +139,11 @@ function RevertOnEditDialogContent(props: RevertOnEditDialogProps) {
           <Button
             type="button"
             size="sm"
-            onClick={() => onRevert(revertArtifacts)}
+            onClick={() => {
+              whileOpen(() => {
+                onRevert(revertArtifacts);
+              });
+            }}
             data-testid="revert-on-edit-confirm"
           >
             Revert

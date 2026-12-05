@@ -354,9 +354,9 @@
    pseudo-elements are the concave corners that flare out along the
    surface's edge. One mechanism for both placements.
 
-   The fill is the pane's: `data-join-pane` names it (a panel in the
-   sidebar's fill, the epic panel's collapsed rail, a surface's own ground,
-   or the canvas, the default). `surface-join-pane.ts` says which one each
+   The fill is the pane's: `data-join-pane` names it (a task's ground, a
+   panel in the sidebar's fill, a surface's own ground, or the canvas, the
+   default). `surface-join-pane.ts` says which one each
    kind of surface shows its tab.
 
    Arc geometry: absolute offsets resolve against the bridge's padding box.
@@ -381,8 +381,13 @@
     --join-fill: var(--sidebar);
   }
 
-  [data-sheet-joined][data-join-pane="rail"],
-  [data-sheet-join-bridge][data-join-pane="rail"],
+  /* The join sits outside the task, so it names the card tone the task's
+     ground resolves to (`.task-ground-scope`). */
+  [data-sheet-joined][data-join-pane="task"],
+  [data-sheet-join-bridge][data-join-pane="task"] {
+    --join-fill: var(--card);
+  }
+
   [data-sheet-joined][data-join-pane="surface"],
   [data-sheet-join-bridge][data-join-pane="surface"] {
     --join-fill: var(--background);
@@ -895,6 +900,17 @@
     --border: var(--canvas-border);
   }
 
+  /*
+   * Inside a task the ground is the card tone, so the task list beside it,
+   * which sits on the shell ground, reads as the darker surface in every
+   * palette. Set on a task's surface and on the chat tiles hosted over it.
+   * A surface whose colour is resolved outside the cascade from the
+   * document's canvas (the terminal's grid) restores `--app-canvas`.
+   */
+  .task-ground-scope {
+    --canvas: var(--card);
+  }
+
   h1,
   h2,
   h3,
@@ -1174,6 +1190,20 @@ html[data-chips-as-twins]
 }
 
 /*
+ * In a bot's conversation bubble, inline code is a tint inside its sentence at
+ * the code size, with no border, light enough that its text keeps 4.5:1 on
+ * the chat's bare ground in every preset. It stays inline, so a long path breaks inside
+ * the bubble instead of widening it or taking a line of its own.
+ */
+[data-courier-bubble] .md-prose :where(:not(pre) > code) {
+  background: color-mix(in oklch, currentColor 6%, transparent);
+  border: 0;
+  border-radius: var(--radius-md);
+  padding: calc(var(--spacing) * 0.25) calc(var(--spacing) * 1.25);
+  font-size: var(--text-code-sm);
+}
+
+/*
  * Wide panes and modals may intentionally give markdown room for tables,
  * diagrams, and code. Cap only prose-bearing blocks so plain paragraphs do not
  * stretch into uncomfortable 4K line lengths while wide media remains usable.
@@ -1270,6 +1300,7 @@ html[data-chips-as-twins]
     monospace;
 
   --app-background: var(--background);
+  --app-canvas: var(--canvas);
   /* Reflect at black so AMOLED also has a distinct ground. */
   --shell-ground: light-dark(
     oklch(from var(--canvas) max(calc(l - 0.08), calc(0.08 - l)) c h),

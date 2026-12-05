@@ -41,6 +41,8 @@ export interface ComposerBodyProps {
   readonly editorReadOnly: boolean;
   readonly attachmentPending: boolean;
   readonly workspaceDisabledHint: string | null;
+  /** The editor's prompt in place of the composer's own; `null` for its own. */
+  readonly placeholder: string | null;
   readonly header: ReactNode;
   /**
    * Rendered between `header` and the composer card (`ComposerShell`) - the
@@ -113,6 +115,7 @@ export function ComposerBody({
   editorReadOnly,
   attachmentPending,
   workspaceDisabledHint,
+  placeholder,
   header,
   topBanner,
   toolbarLayout,
@@ -186,7 +189,7 @@ export function ComposerBody({
             ingestPastedComposerImages={ingestPastedComposerImages}
             isActive={chatEditorIsActive}
             disabled={isSubmitting || editorReadOnly}
-            placeholder={COMPOSER_PLACEHOLDER}
+            placeholder={placeholder ?? COMPOSER_PLACEHOLDER}
             editorClassName={editorClassName}
             stabilizeImageAttachmentCaret
             onDocumentChange={onDocumentChange}

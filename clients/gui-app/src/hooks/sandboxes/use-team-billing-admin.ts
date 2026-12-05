@@ -1,7 +1,7 @@
 import { useCallback, useMemo } from "react";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import { configurationRoleOf } from "@/components/settings/environment/configuration-source";
-import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useTeamEnvironmentIds } from "@/hooks/sandboxes/use-team-environment-query";
 
 const NO_TEAM: readonly string[] = [];

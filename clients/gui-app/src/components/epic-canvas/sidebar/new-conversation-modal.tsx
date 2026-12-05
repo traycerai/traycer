@@ -1788,6 +1788,7 @@ function ComputerNewConversationModalBody(
         settings,
         worktreeIntent,
         placement,
+        opensNewTask: false,
         messageId,
         clientActionId,
         createdAt: now,
@@ -2590,6 +2591,7 @@ function ComputerNewConversationModalBody(
         editorReadOnly={false}
         attachmentPending={attachmentPending}
         workspaceDisabledHint={composerDisabledHint}
+        placeholder={null}
         header={<NewConversationModalHeader />}
         topBanner={
           <>

@@ -98,7 +98,16 @@ import {
   resetTileSurfaceEnvironmentRegistryForTesting,
 } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
 import { buildSyntheticTileSurfaceEnvironment } from "@/components/epic-canvas/surface-host/__tests__/synthetic-tile-surface-fixture";
-import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import {
+  EpicSessionContext,
+  __getOpenEpicRegistryForTests,
+} from "@/lib/registries/epic-session-registry";
+import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { epicTerminalUiIdentityKey } from "@/lib/terminals/pending-create-identity";
@@ -260,6 +269,18 @@ vi.mock("@dnd-kit/core", () => ({
 // mounts without a HostRuntimeProvider / EpicSessionProvider.
 vi.mock("@/components/epic-canvas/canvas/use-rename-canvas-tab", () => ({
   useRenameCanvasTab: () => () => undefined,
+}));
+
+// A thread's tab reads its name from the task's records, which only an open
+// Epic session holds; the canvas mounts the strip only under one. Most trees
+// here mount no session, and none opens a thread, so the task holds no chats.
+vi.mock("@/hooks/use-epic-store", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/use-epic-store")>()),
+  useEpicStore: <T,>(
+    selector: (state: {
+      readonly chats: { readonly byId: Record<string, never> };
+    }) => T,
+  ): T => selector({ chats: { byId: {} } }),
 }));
 
 vi.mock("@/components/epic-canvas/canvas/browser-tab-presentation", () => ({
@@ -827,7 +848,15 @@ function groupView(
   );
 }
 
-const OPEN_EPIC_HANDLE = {} as OpenEpicStoreHandle;
+/**
+ * The session `warmEpic` opened for epic-1: the strip reads a tab's bot face
+ * from its store, so the hosted views mount under a real one.
+ */
+function warmEpicHandle(): OpenEpicStoreHandle {
+  const session = __getOpenEpicRegistryForTests().peek("epic-1");
+  if (session === null) throw new Error("epic-1 is not warm");
+  return session;
+}
 
 function seedHostedTopLevelTab(): void {
   useEpicCanvasStore.setState((state) => ({
@@ -849,7 +878,7 @@ function hostedGroupView(
 ): ReactNode {
   return (
     <QueryClientProvider client={routingMenuQueryClient}>
-      <EpicSessionContext.Provider value={OPEN_EPIC_HANDLE}>
+      <EpicSessionContext.Provider value={warmEpicHandle()}>
         <TooltipProvider>
           <PaneVisibilityContext.Provider value>
             <div onPointerDownCapture={onPointerDownCapture}>
@@ -1213,8 +1242,13 @@ describe("<TabGroupView />", () => {
  * `vi.resetModules()` / re-importing TabGroupView.
  */
 describe("<TabGroupView /> stable tile surface host routing (switch ON)", () => {
+  beforeEach(() => {
+    warmEpic("epic-1", []);
+  });
+
   afterEach(() => {
     cleanup();
+    coolAllEpics();
     testState.mounts.clear();
     testState.unmounts.clear();
     testState.deferredClicks.clear();
@@ -2514,9 +2548,10 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
       true,
     );
     useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
+    coolAllEpics();
   });
 
-  /** File Tree is off in the shipped layout, and a workspace file is only revealed in it. */
+  /** File Tree is off in the shipped layout's rail. */
   function showFileTree(): void {
     useLayoutStore.setState({
       ...DEFAULT_LAYOUT_SNAPSHOT,
@@ -2574,24 +2609,27 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
     ).toBe("file-tree");
   });
 
-  it("offers no Reveal in Sidebar on a workspace file tab while File Tree is off, and still does on an artifact tab", () => {
+  it("reveals a workspace file in the task panel's Files while the rail's File Tree is off", () => {
     const tabs = [SPEC, WORKSPACE_FILE_TAB];
     seedCanvas(tabs, SPEC.instanceId);
+    useEpicLeftPanelStore.getState().setMainCollapsed(VIEW_TAB_ID, true);
     render(groupView(tabs, SPEC.instanceId, true));
 
     fireEvent.contextMenu(
       screen.getByTestId(`tab-item-${WORKSPACE_FILE_TAB.instanceId}`),
     );
-    expect(screen.getByRole("menu")).toBeDefined();
-    expect(
-      screen.queryByRole("menuitem", { name: "Reveal in Sidebar" }),
-    ).toBeNull();
-    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
-
-    fireEvent.contextMenu(screen.getByTestId(`tab-item-${SPEC.instanceId}`));
-    expect(
+    fireEvent.click(
       screen.getByRole("menuitem", { name: "Reveal in Sidebar" }),
-    ).toBeDefined();
+    );
+
+    expect(
+      useFileTreeRevealStore.getState().requestsByViewTabId[VIEW_TAB_ID]
+        ?.filePath,
+    ).toBe("src/lib/a.ts");
+    expect(useTaskPanelStore.getState().viewByTabId[VIEW_TAB_ID]).toBe("files");
+    expect(useEpicLeftPanelStore.getState().isMainCollapsed(VIEW_TAB_ID)).toBe(
+      false,
+    );
   });
 
   it("writes a reveal request for an artifact tab and switches to its own panel", () => {
@@ -2674,10 +2712,17 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
     ).toBeUndefined();
   });
 
-  it("writes a node reveal request for an agent tab", () => {
+  it("reveals a bot's tab on its row in the task panel's Bots", () => {
+    warmEpic("epic-1", [chatProjection(CHAT.id, {})]);
+    const session = __getOpenEpicRegistryForTests().peek("epic-1");
+    if (session === null) throw new Error("epic-1 is not warm");
     const tabs = [SPEC, CHAT];
     seedCanvas(tabs, SPEC.instanceId);
-    render(groupView(tabs, SPEC.instanceId, true));
+    render(
+      <EpicSessionContext.Provider value={session}>
+        {groupView(tabs, SPEC.instanceId, true)}
+      </EpicSessionContext.Provider>,
+    );
 
     fireEvent.contextMenu(screen.getByTestId(`tab-item-${CHAT.instanceId}`));
     fireEvent.click(
@@ -2687,9 +2732,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
     expect(
       useSidebarNodeRevealStore.getState().requestsByViewTabId[VIEW_TAB_ID],
     ).toEqual({ nodeId: CHAT.id, nonce: 1 });
-    expect(useEpicLeftPanelStore.getState().getActivePanelId(VIEW_TAB_ID)).toBe(
-      "chats",
-    );
+    expect(useTaskPanelStore.getState().viewByTabId[VIEW_TAB_ID]).toBe("bots");
   });
 
   it("targets a host-bound terminal row", () => {

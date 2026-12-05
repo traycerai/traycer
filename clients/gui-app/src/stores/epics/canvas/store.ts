@@ -84,7 +84,12 @@ import {
   dropOnTabStrip,
   openBlankTabInPane as openBlankTabInPaneCanvas,
   ensureEmptyCanvasPane,
+  withoutSeededOpener,
   openTile,
+  openTileInSidePane,
+  openTileInBotsPane,
+  seedBotTabs,
+  withLegacyTaskPaneRoles,
   evictTileWithoutClosing,
   promotePreviewTile,
   openTileInBackgroundTab as openTileInBackgroundTabCanvas,
@@ -128,6 +133,7 @@ import {
   findPaneById,
   paneRemovalDissolveHandoffTargets,
   resolveActivePaneTab,
+  type TilePaneRole,
 } from "@/stores/epics/canvas/tile-tree";
 import {
   isUnsupportedEpicTerminalRef,
@@ -364,17 +370,6 @@ export interface EpicCanvasStore {
   readonly mobileSecondaryTileByTabId: Readonly<
     Record<string, MobileSecondaryTile | undefined>
   >;
-  /**
-   * The empty opener pane this session seeded for a tab that had no layout,
-   * per tab. A landing may still fill that pane once the task's records
-   * arrive; an empty pane from anywhere else (a closed last tile, a restored
-   * layout) is one the person left empty. Session-only (not in `partialize`),
-   * so a restored empty pane is never read as seeded, and removed for good by
-   * `retireSeededOpenerPane`.
-   */
-  readonly seededOpenerPaneIdByTabId: Readonly<
-    Record<string, string | undefined>
-  >;
   readonly pendingCreateArtifactIds: ReadonlySet<string>;
   /**
    * Terminal pending-create identities, keyed by canonical
@@ -489,6 +484,48 @@ export interface EpicCanvasStore {
    * this one action.
    */
   openTileInTab: (tabId: string, node: EpicCanvasTileRef) => void;
+  /**
+   * Open `node` in the tab's threads pane, creating that pane to the right
+   * of the bots pane when it is absent. Same dedup as `openTileInTab`: an
+   * id already open is focused where it is.
+   */
+  openSidePaneTileInTab: (tabId: string, node: EpicCanvasTileRef) => void;
+  prepareOpenSidePaneTileFocusTarget: (
+    tabId: string,
+    node: EpicCanvasTileRef,
+  ) => NestedFocusTarget | null;
+  /**
+   * Open `node` in the tab's bots pane, creating that pane on the left when
+   * it is absent. Same dedup as `openTileInTab`: an id already open is
+   * focused where it is.
+   */
+  openBotsPaneTileInTab: (tabId: string, node: EpicCanvasTileRef) => void;
+  prepareOpenBotsPaneTileFocusTarget: (
+    tabId: string,
+    node: EpicCanvasTileRef,
+  ) => NestedFocusTarget | null;
+  /**
+   * Fill `paneId` (or a new root pane) with bot tabs. No-op when that pane
+   * already holds tabs, so a saved layout is not rewritten.
+   */
+  seedBotTabsInTab: (
+    tabId: string,
+    paneId: string | null,
+    nodes: ReadonlyArray<EpicCanvasTileRef>,
+  ) => void;
+  prepareSeedBotTabsFocusTarget: (
+    tabId: string,
+    paneId: string | null,
+    nodes: ReadonlyArray<EpicCanvasTileRef>,
+  ) => NestedFocusTarget | null;
+  /**
+   * Give a layout saved before bots and threads panes their roles
+   * (`withLegacyTaskPaneRoles`). No-op once any pane has one.
+   */
+  stampLegacyTaskPanesInTab: (
+    tabId: string,
+    roleOfChat: (chatId: string) => TilePaneRole | null,
+  ) => void;
   prepareOpenTileInTabFocusTarget: (
     tabId: string,
     node: EpicCanvasTileRef,
@@ -573,9 +610,9 @@ export interface EpicCanvasStore {
     ref: EpicCanvasTileRef,
     options: PaneTileOpenOptionsFromSource,
   ) => NestedFocusTarget | null;
-  /** Create an empty root pane when no saved layout exists. */
+  /** Create the seeded opener pane when no saved layout exists. */
   ensureEmptyPaneInTab: (tabId: string) => void;
-  /** Stop treating a tab's seeded opener pane as an unanswered landing. */
+  /** Stop treating a tab's seeded opener pane as an unanswered landing, for good. */
   retireSeededOpenerPane: (tabId: string) => void;
   /** Open the pane picker, reusing any blank tab in a populated pane. */
   openBlankTabInPane: (tabId: string, paneId: string) => void;
@@ -799,6 +836,12 @@ export interface EpicCanvasStore {
     tabId: string,
     paneId: string,
   ) => NestedFocusTarget | null;
+  /**
+   * Close every pane that is neither bots nor threads. Each close goes
+   * through `closeCanvasPane`, so a terminal still waits for the host.
+   */
+  closeFreePanesInTab: (tabId: string) => void;
+  prepareCloseFreePanesFocusTarget: (tabId: string) => NestedFocusTarget | null;
   /** Commit a group's child fractions (clamped + normalized) on pointer-up. */
   resizeSplitInTab: (
     tabId: string,
@@ -1548,7 +1591,6 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         artifactTreeByEpicId: EMPTY_TREES,
         selfDeletedArtifactIds: new Set<string>(),
         mobileSecondaryTileByTabId: {},
-        seededOpenerPaneIdByTabId: {},
         pendingCreateArtifactIds: new Set<string>(),
         pendingCreateTerminalIdentities: new Set<string>(),
         preAckRootCreatesByEpic: {},
@@ -2072,6 +2114,53 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           );
         },
 
+        openSidePaneTileInTab: (tabId, node) => {
+          set((state) =>
+            updateTabCanvas(state, tabId, (canvas) =>
+              openTileInSidePane(canvas, node),
+            ),
+          );
+        },
+
+        prepareOpenSidePaneTileFocusTarget: (tabId, node) => {
+          get().openSidePaneTileInTab(tabId, node);
+          return currentNestedFocusTargetForTab(get(), tabId);
+        },
+
+        openBotsPaneTileInTab: (tabId, node) => {
+          set((state) =>
+            updateTabCanvas(state, tabId, (canvas) =>
+              openTileInBotsPane(canvas, node),
+            ),
+          );
+        },
+
+        prepareOpenBotsPaneTileFocusTarget: (tabId, node) => {
+          get().openBotsPaneTileInTab(tabId, node);
+          return currentNestedFocusTargetForTab(get(), tabId);
+        },
+
+        seedBotTabsInTab: (tabId, paneId, nodes) => {
+          set((state) =>
+            updateTabCanvas(state, tabId, (canvas) =>
+              seedBotTabs(canvas, paneId, nodes),
+            ),
+          );
+        },
+
+        prepareSeedBotTabsFocusTarget: (tabId, paneId, nodes) => {
+          get().seedBotTabsInTab(tabId, paneId, nodes);
+          return currentNestedFocusTargetForTab(get(), tabId);
+        },
+
+        stampLegacyTaskPanesInTab: (tabId, roleOfChat) => {
+          set((state) =>
+            updateTabCanvas(state, tabId, (canvas) =>
+              withLegacyTaskPaneRoles(canvas, roleOfChat),
+            ),
+          );
+        },
+
         prepareOpenTileInTabFocusTarget: (tabId, node) => {
           get().openTileInTab(tabId, node);
           const after = currentNestedFocusTargetForTab(get(), tabId);
@@ -2253,39 +2342,11 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         },
 
         ensureEmptyPaneInTab: (tabId) => {
-          set((state) => {
-            const updated = updateTabCanvas(
-              state,
-              tabId,
-              ensureEmptyCanvasPane,
-            );
-            const seeded = updated.canvasByTabId?.[tabId]?.activePaneId;
-            if (updated === state || seeded === undefined || seeded === null) {
-              return updated;
-            }
-            return {
-              ...updated,
-              seededOpenerPaneIdByTabId: {
-                ...state.seededOpenerPaneIdByTabId,
-                [tabId]: seeded,
-              },
-            };
-          });
+          set((state) => updateTabCanvas(state, tabId, ensureEmptyCanvasPane));
         },
 
         retireSeededOpenerPane: (tabId) => {
-          set((state) => {
-            if (state.seededOpenerPaneIdByTabId[tabId] === undefined) {
-              return state;
-            }
-            return {
-              seededOpenerPaneIdByTabId: Object.fromEntries(
-                Object.entries(state.seededOpenerPaneIdByTabId).filter(
-                  ([seededTabId]) => seededTabId !== tabId,
-                ),
-              ),
-            };
-          });
+          set((state) => updateTabCanvas(state, tabId, withoutSeededOpener));
         },
 
         openBlankTabInPane: (tabId, paneId) => {
@@ -3108,6 +3169,27 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           const after = currentNestedFocusTargetForTab(get(), tabId);
           const target = changedNestedFocusTarget(before, after);
           return target;
+        },
+
+        closeFreePanesInTab: (tabId) => {
+          const canvas = get().canvasByTabId[tabId];
+          if (canvas === undefined || canvas.root === null) return;
+          const freeIds = collectPanes(canvas.root)
+            .filter((pane) => pane.role === undefined)
+            .map((pane) => pane.id);
+          for (const paneId of freeIds) {
+            const current = get().canvasByTabId[tabId];
+            if (current === undefined || current.root === null) return;
+            if (findPaneById(current.root, paneId) === null) continue;
+            get().closeCanvasPane(tabId, paneId);
+          }
+        },
+
+        prepareCloseFreePanesFocusTarget: (tabId) => {
+          const before = currentNestedFocusTargetForTab(get(), tabId);
+          get().closeFreePanesInTab(tabId);
+          const after = currentNestedFocusTargetForTab(get(), tabId);
+          return changedNestedFocusTarget(before, after);
         },
 
         resizeSplitInTab: (tabId, groupId, sizes) => {

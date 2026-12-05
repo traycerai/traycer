@@ -15,7 +15,15 @@ import { computePosition } from "@floating-ui/dom";
 import { FirstTaskCoachmark } from "@/components/onboarding/first-task-coachmark";
 import { OnboardingCoachmark } from "@/components/onboarding/onboarding-coachmark";
 import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-store";
-import { boxInput } from "@/components/bots/__tests__/bot-box-test-support";
+
+/** The editable element of a mounted box, or a plain textbox with that label. */
+function boxInput(label: string): HTMLElement {
+  const group = screen.queryByRole("group", { name: label });
+  if (group === null) return screen.getByRole("textbox", { name: label });
+  const input = group.querySelector<HTMLElement>("[data-composer-editor]");
+  if (input === null) throw new Error(`"${label}" has no editor`);
+  return input;
+}
 
 // Click-through and the stacking order are stylesheet rules, and jsdom loads
 // no stylesheet - a computed style comes back empty either way. So they are

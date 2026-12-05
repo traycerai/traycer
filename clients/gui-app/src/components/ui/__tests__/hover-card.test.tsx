@@ -214,7 +214,7 @@ describe("HoverCard", () => {
       readonly b: HTMLElement;
     } {
       render(
-        <HoverCardGroup>
+        <HoverCardGroup openDelayMs={OPEN_DELAY_MS}>
           <TestCard triggerTestId="row-a" contentTestId="card-a" />
           <TestCard triggerTestId="row-b" contentTestId="card-b" />
         </HoverCardGroup>,
@@ -380,7 +380,7 @@ describe("HoverCard", () => {
     it("reports 'group' when a sibling's open closes this one", () => {
       const onOpenChangeA = vi.fn();
       render(
-        <HoverCardGroup>
+        <HoverCardGroup openDelayMs={OPEN_DELAY_MS}>
           <TestCard
             triggerTestId="row-a"
             contentTestId="card-a"

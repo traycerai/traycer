@@ -30,32 +30,8 @@ export interface FocusedHostNotificationPresence {
   readonly entity: HostNotificationsPresenceEntity;
 }
 
-let botSurfaceFocused = false;
-let presentedBotConversation: HostNotificationsPresenceEntity | null = null;
 let appSuspended = false;
 const presenceListeners = new Set<() => void>();
-
-/**
- * Whether this window's focused pane is the bot surface. The canvas keeps its
- * active tab while the bot surface is in front, so until the surface names a
- * conversation it stands for no entity rather than the canvas's unseen tile.
- */
-export function setBotSurfaceFocused(focused: boolean): void {
-  botSurfaceFocused = focused;
-  notifyPresenceListeners();
-}
-
-/**
- * Names the bot conversation this window's focused pane is showing, or `null`
- * when it shows none. A bot surface has no canvas tile to read, so a named
- * conversation wins over the canvas.
- */
-export function setPresentedBotConversation(
-  entity: HostNotificationsPresenceEntity | null,
-): void {
-  presentedBotConversation = entity;
-  notifyPresenceListeners();
-}
 
 /**
  * Whether the shell reports the person away from the app: it went to the
@@ -120,9 +96,8 @@ export function subscribeHostNotificationPresence(
 
 /**
  * The entity this window is actively looking at, or `null` when the window is
- * blurred, hidden or suspended, the bot surface is focused without a
- * conversation, or neither a bot conversation nor an epic/chat tile is active.
- * Read live (bot surface + canvas store + document focus) so display-time
+ * blurred, hidden or suspended, or no epic/chat tile is active.
+ * Read live (canvas store + document focus) so display-time
  * gates see the current state rather than the last presence frame that
  * happened to be sent.
  */
@@ -132,8 +107,7 @@ export function readFocusedHostNotificationPresenceEntity(): HostNotificationsPr
 
 /**
  * The focused entity together with the host-bound tile that owns it. Epic-only
- * surfaces and bot conversations have no unambiguous host and therefore return
- * a `null` origin.
+ * surfaces have no unambiguous host and therefore return a `null` origin.
  */
 export function readFocusedHostNotificationPresence(): FocusedHostNotificationPresence | null {
   if (!isDocumentFocused()) return null;
@@ -165,10 +139,6 @@ function readActiveHostNotificationPresenceEntity(): HostNotificationsPresenceEn
 }
 
 function readActiveHostNotificationPresence(): FocusedHostNotificationPresence | null {
-  if (presentedBotConversation !== null) {
-    return { originHostId: null, entity: presentedBotConversation };
-  }
-  if (botSurfaceFocused) return null;
   const state = useEpicCanvasStore.getState();
   const activeTab =
     state.activeTabId === null ? null : state.tabsById[state.activeTabId];

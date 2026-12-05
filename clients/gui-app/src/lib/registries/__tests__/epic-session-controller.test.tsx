@@ -6948,14 +6948,12 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     act(() => {
       outgoing.status.onConnectionStatus("connecting", null, null, null);
     });
-    await commitSidebarReparentDrop({
+    commitSidebarReparentDrop({
       epicId: EPIC_ID,
       sourceNodeId: "synthetic-artifact",
       newParentId: "synthetic-parent",
       panelId: "artifacts",
       viewTabId: TAB_ID,
-      queryClient: new QueryClient(),
-      hostBinding: null,
     });
     await waitFor(() =>
       expect(originalHandle.store.getState().writeCommands).toHaveLength(1),

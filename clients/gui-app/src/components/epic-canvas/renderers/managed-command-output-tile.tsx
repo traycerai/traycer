@@ -255,14 +255,11 @@ function ManagedCommandOutputTileLive(props: {
   readonly onClose: () => void;
 }) {
   const { epicId, node } = props;
-  const { session, reopen } = useManagedCommandOutputSession(
-    {
-      target: { kind: "epic", epicId },
-      commandId: node.id,
-      hostId: node.hostId,
-    },
-    null,
-  );
+  const { session, reopen } = useManagedCommandOutputSession({
+    epicId,
+    commandId: node.id,
+    hostId: node.hostId,
+  });
 
   if (session === null) {
     return (
@@ -278,12 +275,9 @@ function ManagedCommandOutputTileLive(props: {
   return (
     <ManagedCommandOutputBody
       instanceId={node.instanceId}
-      mode={{
-        kind: "epic",
-        epicId,
-        hostId: node.hostId,
-        viewTabId: props.viewTabId,
-      }}
+      epicId={epicId}
+      hostId={node.hostId}
+      viewTabId={props.viewTabId}
       onClose={props.onClose}
       onReopen={reopen}
       session={session}
@@ -291,30 +285,20 @@ function ManagedCommandOutputTileLive(props: {
   );
 }
 
-export function ManagedCommandOutputBody(props: {
+function ManagedCommandOutputBody(props: {
   readonly instanceId: string;
-  readonly mode:
-    | {
-        readonly kind: "epic";
-        readonly epicId: string;
-        readonly hostId: string;
-        readonly viewTabId: string;
-      }
-    | {
-        readonly kind: "bot";
-        readonly hostReachable: boolean;
-        readonly frozen: boolean;
-      };
+  readonly epicId: string;
+  readonly hostId: string;
+  readonly viewTabId: string;
   readonly onClose: () => void;
   readonly onReopen: () => void;
   readonly session: ManagedCommandOutputStoreHandle;
 }) {
-  const { instanceId, mode, session } = props;
+  const { instanceId, session } = props;
   const store = session.store;
   const command = useStore(store, (state) => state.command);
   const lines = useStore(store, (state) => state.lines);
   const deleted = useStore(store, (state) => state.deleted);
-  const live = useStore(store, (state) => state.live);
   const fatalClose = useStore(store, (state) => state.fatalClose);
   const connectionStatus = useStore(store, (state) => state.connectionStatus);
   const reachedStart = useStore(store, (state) => state.reachedStart);
@@ -338,9 +322,7 @@ export function ManagedCommandOutputBody(props: {
   // an old host's refusal for a deletion.
   const streamSupport = useStreamMethodSupportFor(
     session.streamMethodSupport,
-    mode.kind === "bot"
-      ? "managedCommand.subscribeBotOutput"
-      : "managedCommand.subscribeOutput",
+    "managedCommand.subscribeOutput",
   );
   const terminalFont = useEffectiveTerminalFont();
   const findAdapter = useMemo(
@@ -605,14 +587,7 @@ export function ManagedCommandOutputBody(props: {
     deleted,
     fatalClose,
   });
-  const botUnavailable =
-    mode.kind === "bot" &&
-    (streamSupport === "unsupported" || deleted || fatalClose !== null);
-  const botNotLive = mode.kind === "bot" && (!live || !mode.hostReachable);
-  const findAvailable =
-    mode.kind === "bot"
-      ? lines.length > 0
-      : managedCommandOutputFindAvailability(availability);
+  const findAvailable = managedCommandOutputFindAvailability(availability);
 
   useEffect(() => {
     findAdapter.updateEnvironment({
@@ -633,7 +608,7 @@ export function ManagedCommandOutputBody(props: {
   // had read is not the history any more - the host destroyed or withdrew
   // that - and a ghost of it contradicted every other surface's account of a
   // deleted shell.
-  if (mode.kind === "epic" && isShellOutputPanelReplacement(availability)) {
+  if (isShellOutputPanelReplacement(availability)) {
     return (
       <ShellOutputAvailabilityNotice
         availability={availability}
@@ -647,16 +622,7 @@ export function ManagedCommandOutputBody(props: {
 
   return (
     <div className="flex h-full w-full min-w-0 flex-col bg-canvas">
-      {mode.kind === "bot" ? (
-        <BotOutputNotices
-          command={command}
-          unavailable={botUnavailable}
-          notLive={botNotLive}
-          hasLines={lines.length > 0}
-          frozen={mode.frozen}
-        />
-      ) : null}
-      {mode.kind === "epic" && isShellOutputBanner(availability) ? (
+      {isShellOutputBanner(availability) ? (
         <ShellOutputAvailabilityNotice
           availability={availability}
           onClose={props.onClose}
@@ -667,7 +633,9 @@ export function ManagedCommandOutputBody(props: {
       ) : null}
 
       <ManagedOutputTimeline
-        mode={mode}
+        epicId={props.epicId}
+        hostId={props.hostId}
+        viewTabId={props.viewTabId}
         command={command}
         viewRef={viewRef}
         onScroll={onScroll}
@@ -677,8 +645,6 @@ export function ManagedCommandOutputBody(props: {
         reachedStart={reachedStart}
         lines={lines}
         availability={availability}
-        botUnavailable={botUnavailable}
-        botNotLive={botNotLive}
         onClose={props.onClose}
         onReopen={props.onReopen}
         virtualRows={virtualRows}
@@ -696,18 +662,9 @@ export function ManagedCommandOutputBody(props: {
 }
 
 function ManagedOutputTimeline(props: {
-  readonly mode:
-    | {
-        readonly kind: "epic";
-        readonly epicId: string;
-        readonly hostId: string;
-        readonly viewTabId: string;
-      }
-    | {
-        readonly kind: "bot";
-        readonly hostReachable: boolean;
-        readonly frozen: boolean;
-      };
+  readonly epicId: string;
+  readonly hostId: string;
+  readonly viewTabId: string;
   readonly command: ManagedCommand | null;
   readonly viewRef: RefObject<HTMLDivElement | null>;
   readonly onScroll: () => void;
@@ -720,8 +677,6 @@ function ManagedOutputTimeline(props: {
   readonly reachedStart: boolean;
   readonly lines: readonly ManagedCommandTimelineLine[];
   readonly availability: ShellOutputAvailability;
-  readonly botUnavailable: boolean;
-  readonly botNotLive: boolean;
   readonly onClose: () => void;
   readonly onReopen: () => void;
   readonly virtualRows: readonly VirtualItem[];
@@ -735,7 +690,6 @@ function ManagedOutputTimeline(props: {
   readonly jumpLiveLabel: string;
 }) {
   const {
-    mode,
     command,
     viewRef,
     onScroll,
@@ -745,8 +699,6 @@ function ManagedOutputTimeline(props: {
     reachedStart,
     lines,
     availability,
-    botUnavailable,
-    botNotLive,
     virtualRows,
     outputVirtualizer,
     findPaint,
@@ -765,7 +717,7 @@ function ManagedOutputTimeline(props: {
        * different facts: a broken output stream must never hide Stop for a
        * process that is still running.
        */}
-      {command === null || mode.kind === "bot" ? null : (
+      {command === null ? null : (
         <>
           {/*
            * The fade the floating cluster is legible against. Sits under the
@@ -780,9 +732,9 @@ function ManagedOutputTimeline(props: {
           />
           <ManagedCommandOutputControls
             command={command}
-            epicId={mode.epicId}
-            hostId={mode.hostId}
-            viewTabId={mode.viewTabId}
+            epicId={props.epicId}
+            hostId={props.hostId}
+            viewTabId={props.viewTabId}
           />
         </>
       )}
@@ -820,7 +772,7 @@ function ManagedOutputTimeline(props: {
         // lifted out of it.
         className={cn(
           "h-full w-full overflow-y-auto px-3 leading-relaxed focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none",
-          command === null || mode.kind === "bot" ? "py-2" : "pt-9.5 pb-2",
+          command === null ? "py-2" : "pt-9.5 pb-2",
         )}
       >
         {loadingOlder ? (
@@ -842,7 +794,7 @@ function ManagedOutputTimeline(props: {
          * An opened, empty log says so. Blank, it was indistinguishable from
          * a stream that never connected.
          */}
-        {availability.kind === "empty" && !botUnavailable && !botNotLive ? (
+        {availability.kind === "empty" ? (
           <ShellOutputAvailabilityNotice
             availability={availability}
             onClose={props.onClose}
@@ -900,55 +852,6 @@ function ManagedOutputTimeline(props: {
         </Button>
       )}
     </div>
-  );
-}
-
-function BotOutputNotices(props: {
-  readonly command: ManagedCommand | null;
-  readonly unavailable: boolean;
-  readonly notLive: boolean;
-  readonly hasLines: boolean;
-  readonly frozen: boolean;
-}) {
-  return (
-    <>
-      {props.command !== null && !props.unavailable ? (
-        <div className="flex shrink-0 items-center gap-1.5 border-b border-border/60 px-3 py-2 text-ui-xs text-muted-foreground">
-          <ManagedCommandStatusDot
-            status={props.command.status}
-            className={undefined}
-          />
-          {managedCommandStatusLabel(props.command.status)}
-        </div>
-      ) : null}
-      {props.unavailable ? (
-        <div
-          role="status"
-          data-testid="bot-shell-output-unavailable"
-          className="border-b border-border/60 px-3 py-2 text-ui-sm text-muted-foreground"
-        >
-          Output unavailable
-        </div>
-      ) : null}
-      {props.notLive &&
-      (props.command !== null || props.hasLines || props.frozen) ? (
-        <div
-          role="status"
-          data-testid="bot-shell-output-not-live"
-          className="border-b border-border/60 px-3 py-2 text-ui-sm text-muted-foreground"
-        >
-          Not live
-        </div>
-      ) : null}
-      {!props.unavailable && !props.frozen && props.command === null ? (
-        <div
-          role="status"
-          className="px-3 py-2 text-ui-sm text-muted-foreground"
-        >
-          Loading output…
-        </div>
-      ) : null}
-    </>
   );
 }
 

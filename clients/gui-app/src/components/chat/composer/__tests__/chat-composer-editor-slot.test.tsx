@@ -554,6 +554,7 @@ function renderEditorSlot(options: RenderEditorSlotOptions): void {
   render(
     <ChatComposerEditorSlot
       ref={createRef<ComposerPromptEditorHandle>()}
+      chatId="chat-1"
       pickerStore={options.pickerStore}
       initialContent={{ type: "doc", content: [{ type: "paragraph" }] }}
       initialSelection={null}
@@ -567,6 +568,7 @@ function renderEditorSlot(options: RenderEditorSlotOptions): void {
       onSelectionChange={() => undefined}
       onSubmit={() => undefined}
       steerHintActive={options.steerHintActive}
+      introPlaceholder={null}
       suggestedPrompt={options.suggestedPrompt}
       onAcceptSuggestion={options.onAcceptSuggestion}
       onPaste={() => undefined}

@@ -277,11 +277,14 @@ vi.mock("@/hooks/host/use-host-directory-entry", async (importOriginal) => ({
 }));
 
 import {
+  AGENT_CHAT_NOTICE,
   ChatLowerInteractionSurfaces,
   type ChatLowerInteractionSurfacesProps,
   type ChatLowerAccessState,
   type ChatLowerInterviewState,
 } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
+import { ChatReadOnlyReasonContext } from "@/components/epic-canvas/renderers/chat-read-only-reason-context";
+import { CHAT_POWERS_NOTICE } from "@/lib/bots-in-tasks/chat-powers";
 import { WORKSPACE_COMPOSER_READY } from "@/lib/composer/workspace-composer-availability";
 import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
 import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
@@ -369,8 +372,11 @@ function render(ui: ReactElement) {
   return testingRender(ui, { wrapper: TestSurfaceProviders });
 }
 
+/** `access` for an ordinary chat, which takes a message input unless it says not. */
 function props(
-  access: ChatLowerAccessState,
+  access: Omit<ChatLowerAccessState, "messageInput"> & {
+    readonly messageInput?: boolean;
+  },
 ): ChatLowerInteractionSurfacesProps {
   const interview = interviewState();
   return {
@@ -381,7 +387,7 @@ function props(
     // This component receives the loaded chat projection. T8's task-session
     // readiness and T10's chat transport are tested together in ChatTile.
     runtime: { snapshotLoaded: true },
-    access,
+    access: { messageInput: true, ...access },
     turn: {
       activeTurnStatus: null,
       steerCapable: false,
@@ -477,6 +483,7 @@ const VIEWER_CANNOT_ACT = {
   isCopy: false,
   canAct: false,
   readOnlyNotice: null,
+  messageInput: true,
 } as const;
 
 function evictedAccess(parksEvictedSend: boolean) {
@@ -645,6 +652,16 @@ afterEach(() => {
   useEpicCanvasStore.getState().discardTabState("tab-1");
 });
 
+/** `notice` is shown, and above the pool's offer of a computer. */
+function expectSaidBeforeComputer(notice: string): void {
+  const said = screen.getByText(notice);
+  const offer = screen.getByRole("button", { name: "Connect a computer" });
+  expect(
+    said.compareDocumentPosition(offer) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).not.toBe(0);
+  expect(screen.queryByTestId("composer-stub")).toBeNull();
+}
+
 function mountColdChatOwner(kind: "remote" | "sandbox") {
   const authority = mountTestSelectionAuthority({
     hosts: [
@@ -744,6 +761,56 @@ describe("the composer of an evicted chat the pool serves", () => {
       expect(screen.queryByTestId("composer-stub")).toBeNull();
     },
   );
+
+  it("says a stated agent takes its work from its bot before it offers a computer, once the kind lands on an open tile", () => {
+    mountColdChatOwner("remote");
+    const owner = {
+      ownerHostId: "owner-computer",
+      isViewer: false,
+      isCopy: false,
+      canAct: false,
+      readOnlyNotice: "This computer is offline.",
+    };
+    const { rerender } = render(
+      <ChatLowerInteractionSurfaces {...props(owner)} />,
+    );
+    expect(screen.queryByText(AGENT_CHAT_NOTICE)).toBeNull();
+
+    rerender(
+      <ChatLowerInteractionSurfaces
+        {...props({ ...owner, messageInput: false })}
+      />,
+    );
+
+    expectSaidBeforeComputer(AGENT_CHAT_NOTICE);
+  });
+
+  it("says why a chat being updated is read-only before it offers a computer, once the reason lands on an open tile", () => {
+    mountColdChatOwner("remote");
+    const owner = {
+      ownerHostId: "owner-computer",
+      isViewer: false,
+      isCopy: false,
+      canAct: false,
+      readOnlyNotice: "This computer is offline.",
+    };
+    const { rerender } = render(
+      <ChatReadOnlyReasonContext value={null}>
+        <ChatLowerInteractionSurfaces {...props(owner)} />
+      </ChatReadOnlyReasonContext>,
+    );
+    expect(screen.queryByText(CHAT_POWERS_NOTICE.updating)).toBeNull();
+
+    rerender(
+      <ChatReadOnlyReasonContext value="updating">
+        <ChatLowerInteractionSurfaces
+          {...props({ ...owner, messageInput: false })}
+        />
+      </ChatReadOnlyReasonContext>,
+    );
+
+    expectSaidBeforeComputer(CHAT_POWERS_NOTICE.updating);
+  });
 
   it("preserves the archived chat's state line actions on the pool", () => {
     mountColdChatOwner("remote");
@@ -1333,6 +1400,7 @@ describe("the composer of an evicted chat the pool serves", () => {
           isCopy: false,
           canAct: false,
           readOnlyNotice: null,
+          messageInput: true,
           parksEvictedSend: true,
         })}
       />,
@@ -1347,6 +1415,7 @@ describe("the composer of an evicted chat the pool serves", () => {
       isCopy: false,
       canAct: false,
       readOnlyNotice: null,
+      messageInput: true,
       parksEvictedSend: true,
     });
     render(

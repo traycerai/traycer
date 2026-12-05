@@ -20,7 +20,6 @@ import { Terminal as TerminalIcon } from "lucide-react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
-import { SidebarPanelEmptyState } from "@/components/epic-canvas/sidebar/sidebar-panel-empty-state";
 import { createReportIssueContext } from "@/lib/report-issue-context";
 import { DEFAULT_TERMINAL_TITLE } from "@/lib/terminals/terminal-title";
 import {
@@ -101,15 +100,15 @@ export function TerminalsErrorState(props: {
   );
 }
 
+/** One line: the list's heading carries the way to open a terminal. */
 export function TerminalsEmptyState(props: { readonly testIdPrefix: string }) {
   return (
-    <SidebarPanelEmptyState
-      icon={TerminalIcon}
-      title="No terminals yet."
-      description={null}
-      action={null}
-      testId={`${props.testIdPrefix}-empty`}
-    />
+    <p
+      className="px-2 py-2 text-ui-xs text-muted-foreground"
+      data-testid={`${props.testIdPrefix}-empty`}
+    >
+      No terminals yet.
+    </p>
   );
 }
 

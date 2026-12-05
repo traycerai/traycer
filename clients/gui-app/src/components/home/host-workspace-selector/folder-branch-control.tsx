@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, GitBranch } from "lucide-react";
 import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
+  PickerPopover,
+  PickerPopoverContent,
+  PickerPopoverTrigger,
+} from "@/components/home/pickers/picker-popover";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 import {
@@ -121,14 +121,14 @@ export function FolderBranchControl(props: {
       );
     }
     return (
-      <Popover open={open} onOpenChange={setOpen}>
+      <PickerPopover open={open} onOpenChange={setOpen}>
         <TooltipWrapper
           label={tooltipLabel}
           side="top"
           sideOffset={undefined}
           align={undefined}
         >
-          <PopoverTrigger asChild>
+          <PickerPopoverTrigger asChild>
             <button
               type="button"
               aria-label="View existing worktree branch"
@@ -146,9 +146,10 @@ export function FolderBranchControl(props: {
               />
               <ChevronDown className="size-3.5 shrink-0 text-muted-foreground/60" />
             </button>
-          </PopoverTrigger>
+          </PickerPopoverTrigger>
         </TooltipWrapper>
-        <PopoverContent
+        <PickerPopoverContent
+          sheetTitle="Branch"
           ref={contentRef}
           side="bottom"
           align="start"
@@ -164,8 +165,8 @@ export function FolderBranchControl(props: {
             sourceBranch={details.sourceBranch}
             currentBranchName={details.currentBranchName}
           />
-        </PopoverContent>
-      </Popover>
+        </PickerPopoverContent>
+      </PickerPopover>
     );
   }
 
@@ -228,7 +229,7 @@ export function FolderBranchControl(props: {
   }
 
   return (
-    <Popover open={open} onOpenChange={handlePopoverOpenChange}>
+    <PickerPopover open={open} onOpenChange={handlePopoverOpenChange}>
       <TooltipWrapper
         label={tooltipLabel}
         side="top"
@@ -237,9 +238,10 @@ export function FolderBranchControl(props: {
         open={chipTooltipOpen}
         onOpenChange={handleChipTooltipOpenChange}
       >
-        <PopoverTrigger asChild>{chip}</PopoverTrigger>
+        <PickerPopoverTrigger asChild>{chip}</PickerPopoverTrigger>
       </TooltipWrapper>
-      <PopoverContent
+      <PickerPopoverContent
+        sheetTitle="Branch"
         ref={contentRef}
         side="bottom"
         align="start"
@@ -263,8 +265,8 @@ export function FolderBranchControl(props: {
           defaultNewBranchName={item.defaultNewBranchName}
           onEmit={item.onEmit}
         />
-      </PopoverContent>
-    </Popover>
+      </PickerPopoverContent>
+    </PickerPopover>
   );
 }
 

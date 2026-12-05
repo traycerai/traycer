@@ -35,7 +35,7 @@ import { AddHostDialog } from "@/components/settings/host-scope/add-host-dialog"
 import { useRegisteredHostsPollLiveness } from "@/hooks/auth/use-registered-hosts-query";
 import { NO_HOST_OPTION_REFUSALS } from "@/components/settings/host-scope/host-option-model";
 import { useFleetUpdateViews } from "@/hooks/host/use-fleet-update-views";
-import { useHostEnvironmentLabelResolver } from "@/hooks/bots/use-host-environment-labels";
+import { useHostEnvironmentLabelResolver } from "@/hooks/environment/use-host-environment-labels";
 import { SettingsSearch } from "@/components/settings/settings-search-box";
 import { isSettingsSearchActive } from "@/lib/settings-search/settings-search";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";

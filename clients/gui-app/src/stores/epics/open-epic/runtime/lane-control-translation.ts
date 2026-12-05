@@ -155,5 +155,15 @@ export function legacyControlEventOf(event: ControlEvent): EpicControlEvent {
         kind: "migration",
         migration: migrationEventOf(event.migration),
       };
+    case "chat-migration-snapshot":
+      return {
+        kind: "chat-migration",
+        change: { kind: "snapshot", generation: event.generation },
+      };
+    case "chat-migration-result":
+      return {
+        kind: "chat-migration",
+        change: { kind: "result", frame: event.frame },
+      };
   }
 }

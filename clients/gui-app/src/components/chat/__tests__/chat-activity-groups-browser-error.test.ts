@@ -28,6 +28,7 @@ function erroredBrowserToolSegment(
     agentMessageReceipt: null,
     agentMessageDelivery: null,
     botSendReceipt: null,
+    status: "errored",
     isStreaming: false,
     endState: null,
     stopped: false,

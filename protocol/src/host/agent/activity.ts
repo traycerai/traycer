@@ -93,16 +93,24 @@ export type AgentActivitySubscribeOpenRequest = z.infer<
   typeof agentActivitySubscribeOpenRequestSchema
 >;
 
-export const agentActivityEpicBucketSchema = lazySchema(() =>
+export const agentActivityEpicBucketSchemaPre14 = lazySchema(() =>
   z.object({
     working: z.array(z.string()),
     turn: z.array(z.string()),
+  }),
+);
+export const agentActivityEpicBucketSchema = lazySchema(() =>
+  agentActivityEpicBucketSchemaPre14.extend({
+    doing: z.record(z.string(), z.string().max(120)).optional(),
   }),
 );
 export type AgentActivityEpicBucket = z.infer<
   typeof agentActivityEpicBucketSchema
 >;
 
+export const agentActivityByEpicSchemaPre14 = lazySchema(() =>
+  z.record(z.string(), agentActivityEpicBucketSchemaPre14),
+);
 export const agentActivityByEpicSchema = lazySchema(() =>
   z.record(z.string(), agentActivityEpicBucketSchema),
 );
@@ -133,7 +141,7 @@ export const agentActivitySubscribeServerFrameSchemaV10 = lazySchema(() =>
     z.object({
       kind: z.literal("state"),
       servedBy: agentActivityServedBySchema,
-      byEpic: agentActivityByEpicSchema,
+      byEpic: agentActivityByEpicSchemaPre14,
       hasBinaryPayload: z.literal(false),
     }),
     z.object({
@@ -152,7 +160,7 @@ export const agentActivitySubscribeServerFrameSchema = lazySchema(() =>
     z.object({
       kind: z.literal("state"),
       servedBy: agentActivityServedBySchema,
-      byEpic: agentActivityByEpicSchema,
+      byEpic: agentActivityByEpicSchemaPre14,
       // Absent on a `1.0` host's frame -> `null` on a `1.1` client: the client
       // never manufactures a "connected" claim for a host that cannot make one.
       cloudSyncStatus: agentActivityCloudSyncStatusSchema
@@ -167,8 +175,23 @@ export const agentActivitySubscribeServerFrameSchema = lazySchema(() =>
   ]),
 );
 export type AgentActivitySubscribeServerFrame = z.infer<
-  typeof agentActivitySubscribeServerFrameSchema
+  typeof agentActivitySubscribeServerFrameSchemaV14
 >;
+
+export const agentActivitySubscribeServerFrameSchemaV14 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("state"),
+      servedBy: agentActivityServedBySchema,
+      byEpic: agentActivityByEpicSchema,
+      cloudSyncStatus: agentActivityCloudSyncStatusSchema
+        .nullable()
+        .default(null),
+      hasBinaryPayload: z.literal(false),
+    }),
+    z.object({ kind: z.literal("pong"), hasBinaryPayload: z.literal(false) }),
+  ]),
+);
 
 export const agentActivitySubscribeClientFrameSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
@@ -224,5 +247,13 @@ export const agentActivitySubscribeV13 = defineStreamRpcContract({
   schemaVersion: { major: 1, minor: 3 } as const,
   openRequestSchema: agentActivitySubscribeOpenRequestSchema,
   serverFrameSchema: agentActivitySubscribeServerFrameSchema,
+  clientFrameSchema: agentActivitySubscribeClientFrameSchema,
+});
+
+export const agentActivitySubscribeV14 = defineStreamRpcContract({
+  method: "agent.activity.subscribe",
+  schemaVersion: { major: 1, minor: 4 } as const,
+  openRequestSchema: agentActivitySubscribeOpenRequestSchema,
+  serverFrameSchema: agentActivitySubscribeServerFrameSchemaV14,
   clientFrameSchema: agentActivitySubscribeClientFrameSchema,
 });

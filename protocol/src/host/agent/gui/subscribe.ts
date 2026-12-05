@@ -125,6 +125,7 @@ import {
   openChatSchema as openChatSchemaLive,
   openRuntimeEventSchema,
   openRuntimeEventSchemaPreSandboxSetupProposal,
+  openRuntimeEventSchemaPreQuotedPerson,
   openRuntimeEventSchemaPreNotApplied,
   openRuntimeEventSchemaPreDelivery,
   openRuntimeEventSchemaPreHtml,
@@ -174,6 +175,7 @@ import {
   chatTranscriptWindowSchemaPreMessageDelivery,
   openChatRangeResponseSchema,
   openChatRangeResponseSchemaPreSandboxSetupProposal,
+  openChatRangeResponseSchemaPreQuotedPerson,
   openChatRangeResponseSchemaPreFeedbackOrigin,
   openChatRangeResponseSchemaPreProviderSelection,
   openChatRangeResponseSchemaPreFeedbackDraft,
@@ -189,6 +191,7 @@ import {
   openChatTranscriptWindowSchemaPreMcpApp,
   openChatTranscriptWindowSchema,
   openChatTranscriptWindowSchemaPreSandboxSetupProposal,
+  openChatTranscriptWindowSchemaPreQuotedPerson,
   openChatTranscriptWindowSchemaPreFeedbackOrigin,
   openChatTranscriptWindowSchemaPreProviderSelection,
   openChatTranscriptWindowSchemaPreFeedbackDraft,
@@ -9295,6 +9298,17 @@ const openChatSubscribeWindowedServerFrameSchemaV147 = lazySchema(() =>
 const openChatSubscribeWindowedServerFrameSchemaV148 = lazySchema(() =>
   composeOpenChatWindowedServerFrameSchema({
     snapshot: openChatWindowedSnapshotSchemaV147.extend({
+      tail: openChatTranscriptWindowSchemaPreQuotedPerson,
+    }),
+    turnState: chatSubscribeTurnStateChangedServerFrameSchemaV146,
+    range: openChatRangeResponseSchemaPreQuotedPerson,
+    runtimeEvent: openRuntimeEventSchemaPreQuotedPerson,
+  }),
+);
+/** The open server frame `chat.subscribe@1.49` ships: 1.48's frames with a tool call's quoted person message. */
+const openChatSubscribeWindowedServerFrameSchemaV149 = lazySchema(() =>
+  composeOpenChatWindowedServerFrameSchema({
+    snapshot: openChatWindowedSnapshotSchemaV147.extend({
       tail: openChatTranscriptWindowSchema,
     }),
     turnState: chatSubscribeTurnStateChangedServerFrameSchemaV146,
@@ -9609,6 +9623,24 @@ export const chatSubscribeV148 = defineStreamRpcContract({
   openRequestSchema: chatSubscribeV147.openRequestSchema,
   serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV148,
   clientFrameSchema: chatSubscribeV147.clientFrameSchema,
+});
+
+/**
+ * 1.49: a tool call's `quotedPersonMessage`, the person's message a send to
+ * them answers, on rows in snapshots, tails and ranges and on
+ * `tool_call.completed`. Optional and reader-only.
+ *
+ * `1.48` and every older line bind the frozen tool block and completed event.
+ * The host strips the key below 1.49 and for a peer that has not negotiated
+ * yet (`CHAT_SUBSCRIBE_QUOTED_PERSON_MESSAGE_MINOR`); a client reading an
+ * older host simply never sees it.
+ */
+export const chatSubscribeV149 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: { major: 1, minor: 49 } as const,
+  openRequestSchema: chatSubscribeV148.openRequestSchema,
+  serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV149,
+  clientFrameSchema: chatSubscribeV148.clientFrameSchema,
 });
 
 const chatSubscribeCommonServerFrameSchemasV141 =

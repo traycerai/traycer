@@ -18,7 +18,7 @@ import type { AuthService } from "@/lib/auth/auth-service";
 import { useHostBinding } from "@/lib/host";
 import { authQueryKeys } from "@/lib/query-keys/auth-query-keys";
 import { useRegisteredHosts } from "@/hooks/auth/use-registered-hosts-query";
-import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useHostLeases } from "@/hooks/host/use-host-lease";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useHostDoorStateStore } from "@/stores/host/host-door-state-store";

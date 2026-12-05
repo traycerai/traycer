@@ -122,10 +122,10 @@ describe("AppHeader mobile/desktop switch", () => {
     expect(screen.getByTestId("placement").textContent).toBe("top");
   });
 
-  it("renders the desktop tab-strip header at >=md", () => {
+  it("renders the desktop header at >=md, without a tab row", () => {
     mobileState.value = false;
     render(<AppHeader variant="app" />);
-    expect(screen.getByRole("tablist", { name: "Open tabs" })).not.toBeNull();
+    expect(screen.queryByRole("tablist", { name: "Open tabs" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Open menu" })).toBeNull();
   });
 
@@ -137,7 +137,7 @@ describe("AppHeader mobile/desktop switch", () => {
     expect(screen.queryByRole("button", { name: "Open menu" })).toBeNull();
   });
 
-  it("keeps the shared desktop menu, tab row and stored placement at a narrow Linux window", () => {
+  it("keeps the shared desktop menu and stored placement at a narrow Linux window", () => {
     mobileState.value = true;
     useLayoutStore.setState({
       arrangement: { ...DEFAULT_ARRANGEMENT, tabStripPlacement: "left" },
@@ -158,7 +158,7 @@ describe("AppHeader mobile/desktop switch", () => {
     expect(
       screen.getAllByRole("menuitem").map((item) => item.textContent),
     ).toEqual(["File", "Edit", "View", "Window", "Help"]);
-    expect(screen.getByRole("tablist", { name: "Open tabs" })).not.toBeNull();
+    expect(screen.queryByRole("tablist", { name: "Open tabs" })).toBeNull();
     expect(screen.getByTestId("placement").textContent).toBe("left");
   });
 });

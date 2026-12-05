@@ -73,7 +73,11 @@ vi.mock("@/stores/auth/auth-store", () => ({
   useAuthStore: Object.assign(
     (selector: (s: { contextMetadata: { userId: null } }) => unknown) =>
       selector({ contextMetadata: { userId: null } }),
-    { subscribe: () => () => undefined },
+    // The landing draft store reads and follows the account as it loads.
+    {
+      getState: () => ({ contextMetadata: { userId: null } }),
+      subscribe: () => () => undefined,
+    },
   ),
 }));
 

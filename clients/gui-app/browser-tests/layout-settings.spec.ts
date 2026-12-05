@@ -649,7 +649,6 @@ const APP_WINDOW = { width: 1476, height: 900 } as const;
 
 interface HeaderFit {
   readonly header: number;
-  readonly tabs: number | null;
   readonly outside: ReadonlyArray<string>;
   readonly cut: ReadonlyArray<string>;
   readonly shown: ReadonlyArray<string>;
@@ -657,9 +656,9 @@ interface HeaderFit {
 }
 
 /**
- * The header's geometry: every visible control outside it, the tab strip's
- * width, and each reading shown whole or cut - cut meaning outside its line,
- * or overflowing its own box or a descendant's.
+ * The header's geometry: every visible control outside it, and each reading
+ * shown whole or cut - cut meaning outside its line, or overflowing its own
+ * box or a descendant's.
  */
 async function readHeaderFit(page: Page): Promise<HeaderFit> {
   return page.evaluate(() => {
@@ -691,7 +690,6 @@ async function readHeaderFit(page: Page): Promise<HeaderFit> {
         return box.right > bounds.right + 0.5 || box.left < bounds.left - 0.5;
       })
       .map(named);
-    const tablist = header.querySelector('[role="tablist"]');
     // A box drawn narrower than its content: the reading or any laid-out
     // descendant (an inline box has no clientWidth to compare).
     const overflows = (node: Element): boolean =>
@@ -735,10 +733,6 @@ async function readHeaderFit(page: Page): Promise<HeaderFit> {
       .map((node) => node.textContent.trim().slice(0, 60));
     return {
       header: Math.round(bounds.width),
-      tabs:
-        tablist === null
-          ? null
-          : Math.round(tablist.getBoundingClientRect().width),
       outside,
       cut,
       shown,
@@ -806,7 +800,9 @@ async function waitUntilHeaderSettled(page: Page): Promise<void> {
 }
 
 test.describe("the header readings in a 900px app column", () => {
-  test("keep every header control, and every reading whole, with both readings Detailed in the tab strip", async ({
+  // The header no longer carries the tabs (the task list down the side does),
+  // so there is no tab strip left for the readings to crowd.
+  test("keep every header control, and every reading whole, with both readings Detailed", async ({
     settingsApp,
   }) => {
     const { page, setWindow } = settingsApp;
@@ -820,17 +816,13 @@ test.describe("the header readings in a 900px app column", () => {
 
     test.info().annotations.push({
       type: "header fit",
-      description: `tabs ${String(fit.tabs)}px of ${fit.header}px; readings shown ${JSON.stringify(fit.shown)}`,
+      description: `${fit.header}px header; readings shown ${JSON.stringify(fit.shown)}`,
     });
     expect(
       fit.shown,
       "header fit: no reading is drawn, so this measures nothing",
     ).not.toEqual([]);
     expect(fit.outside, "header fit: leaves the header").toEqual([]);
-    expect(
-      fit.tabs ?? 0,
-      `header fit: the tab strip keeps ${String(fit.tabs)}px of a ${fit.header}px header`,
-    ).toBeGreaterThanOrEqual(fit.header * 0.25);
     expect(fit.cut, "header fit: a reading is cut").toEqual([]);
     expect(
       fit.ellipsized,

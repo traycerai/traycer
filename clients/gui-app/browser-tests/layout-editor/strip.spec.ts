@@ -52,7 +52,8 @@ test("a row pulled toward the window edge shows no tear-off until the pointer le
     readonly cy: number;
   } | null>(`(() => {
     const close = document.querySelector('[data-testid="tab-close-epic-fixture-zeta"]');
-    const row = close === null ? null : close.closest("[data-side-tab]");
+    // The desktop task list's row shell, which carries the drag handlers.
+    const row = close === null ? null : close.closest("[data-task-list-row]");
     if (row === null) return null;
     const r = row.getBoundingClientRect();
     return { cx: r.x + r.width / 2, cy: r.y + r.height / 2 };

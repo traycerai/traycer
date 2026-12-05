@@ -71,6 +71,7 @@ export function PromptSuggestionSwipeFixture(): ReactElement {
       <div className="flex border-t bg-card p-3">
         <ChatComposerEditorSlot
           ref={editorRef}
+          chatId="chat-1"
           pickerStore={pickerStore}
           initialContent={EMPTY_DOCUMENT}
           initialSelection={null}
@@ -83,6 +84,7 @@ export function PromptSuggestionSwipeFixture(): ReactElement {
           onSelectionChange={NOOP}
           onSubmit={NOOP}
           steerHintActive={false}
+          introPlaceholder={null}
           suggestedPrompt={offered}
           onAcceptSuggestion={fill}
           onPaste={NOOP}

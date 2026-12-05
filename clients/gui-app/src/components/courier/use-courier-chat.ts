@@ -1,0 +1,199 @@
+import { useEffect, useState } from "react";
+import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
+import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
+import {
+  censusOf,
+  classifiableChat,
+  settledTaskChatRole,
+  type TaskChatRole,
+} from "@/lib/bots-in-tasks";
+import { useCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import {
+  isTailHydrated,
+  type TranscriptWindow,
+} from "@/stores/chats/transcript-window";
+import type { ChatMessage } from "@/stores/composer/chat-store";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
+
+/**
+ * This task chat's role by `settledTaskChatRole`, or `null` when the task
+ * holds no such chat.
+ */
+function taskChatRoleOf(s: OpenEpicState, chatId: string): TaskChatRole | null {
+  if (!Object.hasOwn(s.chats.byId, chatId)) return null;
+  const chat = s.chats.byId[chatId];
+  const parentId = chat.parentId;
+  // Classification reads the census only for this chat's parent, so a
+  // census of that one id answers as the whole task's would.
+  const census = censusOf({
+    chatIds:
+      parentId !== null && Object.hasOwn(s.chats.byId, parentId)
+        ? [parentId]
+        : [],
+    artifactIds:
+      parentId !== null &&
+      (Object.hasOwn(s.artifacts.byId, parentId) ||
+        Object.hasOwn(s.deletedArtifacts.byId, parentId))
+        ? [parentId]
+        : [],
+  });
+  return settledTaskChatRole(classifiableChat(chat), census);
+}
+
+/**
+ * Whether this task's GUI chat is drawn as a conversation: a bot's chat or a
+ * thread of one. A child agent's chat keeps the full transcript, and so does
+ * any chat drawn with no task open.
+ */
+export function useIsCourierChat(chatId: string): boolean {
+  return useMaybeEpicStore((s) => {
+    const role = taskChatRoleOf(s, chatId);
+    return role === "bot" || role === "thread";
+  }, false);
+}
+
+/**
+ * Whether this task's GUI chat is a thread of one of its bots; `false` for a
+ * message box drawn with no task open.
+ */
+export function useIsCourierThread(chatId: string): boolean {
+  return useMaybeEpicStore(
+    (s) => taskChatRoleOf(s, chatId) === "thread",
+    false,
+  );
+}
+
+/**
+ * What a narrow message box says in a bot's chat or a thread, naming where
+ * the message goes; `null` for any other chat, or with no task open.
+ */
+export function useCourierNarrowPlaceholder(chatId: string): string | null {
+  return useMaybeEpicStore((s) => {
+    const role = taskChatRoleOf(s, chatId);
+    if (role === "thread") return "Reply in this thread…";
+    if (role !== "bot") return null;
+    const title = s.chats.byId[chatId].title;
+    return title.length === 0 ? "Message this bot…" : `Message ${title}…`;
+  }, null);
+}
+
+/**
+ * Whether this chat draws as a conversation: a bot's chat this device does
+ * not keep in Detailed view.
+ */
+export function useCourierChatSkin(chatId: string): boolean {
+  const courierChat = useIsCourierChat(chatId);
+  const detailed = useCourierDetailedView(chatId);
+  return courierChat && !detailed;
+}
+
+/**
+ * While a bot's chat or a thread is on screen, in either view, with its
+ * transcript loaded through its newest rows, the person has seen it: a live
+ * conversation up to its newest change, a copy up to the newest message it
+ * holds, which can lag the chat. Nothing is marked while it is loading or
+ * failed to load, or from a copy that holds no messages.
+ */
+export function useMarkCourierChatSeen(input: {
+  readonly chatId: string;
+  readonly visible: boolean;
+  readonly snapshotLoaded: boolean;
+  readonly failed: boolean;
+  readonly isLiveSession: boolean;
+  readonly messages: ReadonlyArray<ChatMessage>;
+  /** `null` off the windowed line, where `messages` is the whole transcript. */
+  readonly transcriptWindow: TranscriptWindow | null;
+}): void {
+  const { chatId, visible, transcriptWindow } = input;
+  const loaded =
+    input.snapshotLoaded &&
+    !input.failed &&
+    (transcriptWindow === null || isTailHydrated(transcriptWindow));
+  const copyShowsUpTo = input.isLiveSession
+    ? null
+    : newestMessageAt(input.messages);
+  const updatedAt = useEpicStore((s) => {
+    const role = taskChatRoleOf(s, chatId);
+    return role === "bot" || role === "thread"
+      ? s.chats.byId[chatId].updatedAt
+      : null;
+  });
+  const markThreadSeen = useThreadReadStore((state) => state.markThreadSeen);
+  const isLiveSession = input.isLiveSession;
+  useEffect(() => {
+    if (!visible || !loaded || updatedAt === null) return;
+    // A copy with no messages shows nothing the person could have read.
+    if (!isLiveSession && copyShowsUpTo === null) return;
+    markThreadSeen(
+      chatId,
+      copyShowsUpTo === null ? updatedAt : Math.min(copyShowsUpTo, updatedAt),
+    );
+  }, [
+    chatId,
+    copyShowsUpTo,
+    isLiveSession,
+    loaded,
+    markThreadSeen,
+    updatedAt,
+    visible,
+  ]);
+}
+
+/**
+ * What was new in this conversation when it last came on screen: after what
+ * the person had seen, up to where the conversation stood. Held while it
+ * stays there, so the New divider stays put and what arrives while the person
+ * watches is not new; gone the next time it is shown. `null` while it is off
+ * screen, and for a conversation never seen or with no record on this device.
+ */
+export function useCourierUnseenOnShow(chatId: string): CourierUnseen | null {
+  const paneVisible = usePaneVisible();
+  const tabSelected = useTabBodySelected();
+  const shown = paneVisible && tabSelected;
+  const lastSeenAt = useThreadReadStore((state) =>
+    Object.hasOwn(state.byChatId, chatId)
+      ? state.byChatId[chatId].lastSeenAt
+      : null,
+  );
+  const updatedAt = useMaybeEpicStore(
+    (s) =>
+      Object.hasOwn(s.chats.byId, chatId)
+        ? s.chats.byId[chatId].updatedAt
+        : null,
+    null,
+  );
+  const unseen = (): CourierUnseen | null =>
+    !shown || lastSeenAt === null || lastSeenAt === 0 || updatedAt === null
+      ? null
+      : { after: lastSeenAt, upTo: updatedAt };
+  const [held, setHeld] = useState(() => ({ shown, unseen: unseen() }));
+  if (held.shown !== shown) {
+    setHeld({ shown, unseen: unseen() });
+  }
+  return held.unseen;
+}
+
+/** Bubbles sent after `after` and by `upTo` are new. */
+export interface CourierUnseen {
+  readonly after: number;
+  readonly upTo: number;
+}
+
+/** When the newest of `messages` was written, or `null` for none. */
+function newestMessageAt(messages: ReadonlyArray<ChatMessage>): number | null {
+  if (messages.length === 0) return null;
+  const last = messages[messages.length - 1];
+  return last.role === "user"
+    ? (last.sentAt ?? last.createdAt)
+    : (last.completedAt ?? last.createdAt);
+}
+
+/** Whether a conversation has anything in it, loaded here or not. */
+export function courierHasMessages(
+  messages: ReadonlyArray<ChatMessage>,
+  transcriptWindow: TranscriptWindow | null,
+): boolean {
+  return messages.length > 0 || (transcriptWindow?.rowCount ?? 0) > 0;
+}

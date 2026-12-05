@@ -229,6 +229,7 @@ vi.mock("@/components/home/hooks/use-landing-composer-actions", () => ({
     testState.actionsTarget = target;
     return {
       submit: () => testState.submitRefusal,
+      admitIntroDraft: () => null,
       attachmentUpload: null,
     };
   },

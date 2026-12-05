@@ -91,7 +91,7 @@ vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
   useEpicTileNavigation: () => ({ openTile: harness.openTile }),
 }));
 
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({
     data: { environments: harness.environments },
   }),
@@ -541,7 +541,13 @@ describe("useChatContinueHere list refresh", () => {
 });
 
 describe("useChatContinueHere errors", () => {
-  function rpcError(code: "E_HOST_UNSUPPORTED" | "RPC_ERROR"): HostRpcError {
+  function rpcError(
+    code:
+      | "E_HOST_UNSUPPORTED"
+      | "RPC_ERROR"
+      | "CHAT_STORE_FEATURE_UNAVAILABLE"
+      | "TASK_UPDATING",
+  ): HostRpcError {
     return new HostRpcError({
       code,
       message: "refused",
@@ -556,6 +562,28 @@ describe("useChatContinueHere errors", () => {
 
     expect(harness.fallback).toHaveBeenCalledTimes(1);
     expect(harness.toastFromHostError).not.toHaveBeenCalled();
+    expect(harness.openTile).not.toHaveBeenCalled();
+  });
+
+  it("says in one sentence the agent can't continue here yet, and opens nothing, when the target's store cannot keep the chat", async () => {
+    await press(clientFailing(rpcError("CHAT_STORE_FEATURE_UNAVAILABLE")));
+
+    expect(harness.toast).toHaveBeenCalledWith(
+      "This agent can't continue here yet.",
+    );
+    expect(harness.toastFromHostError).not.toHaveBeenCalled();
+    expect(harness.fallback).not.toHaveBeenCalled();
+    expect(harness.openTile).not.toHaveBeenCalled();
+  });
+
+  it("says the task's chats are still being updated, and opens nothing, when the target refuses with TASK_UPDATING", async () => {
+    await press(clientFailing(rpcError("TASK_UPDATING")));
+
+    expect(harness.toast).toHaveBeenCalledWith(
+      "This task's chats are still being updated. Try again in a few minutes.",
+    );
+    expect(harness.toastFromHostError).not.toHaveBeenCalled();
+    expect(harness.fallback).not.toHaveBeenCalled();
     expect(harness.openTile).not.toHaveBeenCalled();
   });
 

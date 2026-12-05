@@ -47,6 +47,7 @@ import {
   toolCallSandboxSetupProposalStampSchema,
   toolCallMcpAppStampSchema,
   toolCallArtifactStampSchema,
+  toolCallQuotedPersonMessageSchema,
   workflowActivityEntrySchema,
   type AgentFailureReason,
 } from "@traycer/protocol/persistence/epic/content-blocks";
@@ -596,9 +597,17 @@ export const toolCallCompletedEventSchemaPreSandboxSetupProposal = lazySchema(
       mcpApp: toolCallMcpAppStampSchema.nullable().optional(),
     }),
 );
-export const toolCallCompletedEventSchema = lazySchema(() =>
+/** The completed event `chat.subscribe@1.48` ships: no quoted person message. */
+export const toolCallCompletedEventSchemaPreQuotedPerson = lazySchema(() =>
   toolCallCompletedEventSchemaPreSandboxSetupProposal.extend({
     sandboxSetupProposal: toolCallSandboxSetupProposalStampSchema.optional(),
+  }),
+);
+export const toolCallCompletedEventSchema = lazySchema(() =>
+  toolCallCompletedEventSchemaPreQuotedPerson.extend({
+    // The person's message a send to them answers, host-stamped like
+    // `artifact` (`chat.subscribe@1.49`). Optional for the same reason.
+    quotedPersonMessage: toolCallQuotedPersonMessageSchema.optional(),
   }),
 );
 // Frozen through chat.subscribe@1.30.

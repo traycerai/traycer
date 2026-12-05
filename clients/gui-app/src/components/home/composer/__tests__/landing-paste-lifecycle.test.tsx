@@ -424,6 +424,7 @@ vi.mock("@/components/home/hooks/use-composer-toolbar-store", () => {
 vi.mock("@/components/home/hooks/use-landing-composer-actions", () => ({
   useLandingComposerActions: () => ({
     submit: vi.fn(),
+    admitIntroDraft: () => null,
     attachmentUpload: null,
   }),
 }));

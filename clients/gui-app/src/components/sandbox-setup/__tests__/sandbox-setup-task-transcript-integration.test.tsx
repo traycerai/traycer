@@ -288,7 +288,15 @@ vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => ({
 }));
 
 vi.mock("@/providers/use-open-epic-handle", () => ({
-  useMaybeOpenEpicHandle: () => ({ epicId: "task-epic" }),
+  // A task that holds no chat: a bubble reads its conversation's colour from
+  // the store and falls back to the accent.
+  useMaybeOpenEpicHandle: () => ({
+    epicId: "task-epic",
+    store: {
+      getState: () => ({ chats: { byId: {} } }),
+      subscribe: () => () => undefined,
+    },
+  }),
 }));
 
 vi.mock("@/hooks/sandboxes/use-chat-sandbox-state", () => ({
@@ -352,7 +360,7 @@ vi.mock("@/hooks/host/use-tab-host-client", () => ({
   useTabHostClient: () => ({ hostId: "task-host" }),
 }));
 
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({
     isSuccess: true,
     data: {

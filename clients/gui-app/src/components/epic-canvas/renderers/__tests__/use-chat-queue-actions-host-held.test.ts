@@ -174,6 +174,7 @@ function baseInput(
     setEpicRunSettings: () => undefined,
     persistChatRunSettings: () => undefined,
     onEditedRowLeftQueue: () => undefined,
+    personWriteRefusal: () => null,
     ...overrides,
   };
 }

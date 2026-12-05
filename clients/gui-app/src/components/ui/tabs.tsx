@@ -45,6 +45,11 @@ const tabsListVariants = cva(
         scope: "h-8",
         default: "group-data-[orientation=horizontal]/tabs:h-8",
         sm: "group-data-[orientation=horizontal]/tabs:h-7",
+        // A row of icon tabs in a narrow column, drawn as the sidebar rail
+        // draws its panels: one tile per tab, from the leading edge, and the
+        // row stays on one line, its tiles giving up width before it wraps.
+        // Its triggers take the `icon` variant.
+        icon: "w-full flex-nowrap justify-start px-2",
       },
     },
     defaultVariants: {
@@ -91,20 +96,31 @@ function TabsList({
   );
 }
 
+/**
+ * The rail's tile, in an `icon` list: quiet until pointed at or chosen. A
+ * chosen tile takes no fill; its caller draws the rail's own underline inside
+ * it. Its own class string, as `scope`'s is, so a plain tab carries none of
+ * the tile's states for a surface restyling plain tabs to undo.
+ */
+const ICON_TRIGGER_CLASS = `relative inline-flex h-9 min-w-6 flex-[0_1_2.25rem] items-center justify-center rounded-md border border-transparent p-0 text-muted-foreground ${CONTROL_TRANSITION} hover:bg-foreground/5 hover:text-foreground active:press-scrim focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-1 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50 data-[state=active]:text-foreground data-[state=active]:hover:bg-transparent [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4`;
+
 function TabsTrigger({
   className,
   variant,
   ...props
 }: React.ComponentProps<typeof TabsPrimitive.Trigger> & {
-  readonly variant?: "scope";
+  readonly variant?: "scope" | "icon";
 }) {
   return (
     <TabsPrimitive.Trigger
       data-slot="tabs-trigger"
       className={cn(
+        variant === "icon" ? ICON_TRIGGER_CLASS : null,
         variant === "scope"
           ? "relative z-1 inline-flex min-h-7 min-w-0 items-center justify-center gap-1 rounded-md px-2 py-1 text-ui-xs whitespace-nowrap text-muted-foreground transition-colors duration-120 hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-1 focus-visible:outline-ring data-[state=active]:font-semibold data-[state=active]:text-foreground"
-          : cn(
+          : null,
+        variant === undefined
+          ? cn(
               `relative inline-flex h-[calc(100%-1px)] flex-1 items-center justify-center gap-1.5 rounded-md border border-transparent px-1.5 py-0.5 text-ui-sm font-medium whitespace-nowrap text-foreground/60 ${CONTROL_TRANSITION} group-data-[orientation=vertical]/tabs:w-full group-data-[orientation=vertical]/tabs:justify-start hover:text-foreground active:press-scrim focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-1 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50 has-data-[icon=inline-end]:pr-1 has-data-[icon=inline-start]:pl-1 dark:text-muted-foreground dark:hover:text-foreground group-data-[variant=default]/tabs-list:data-[state=active]:shadow-sm group-data-[variant=line]/tabs-list:data-[state=active]:shadow-none [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4`,
               "group-data-[variant=line]/tabs-list:bg-transparent group-data-[variant=line]/tabs-list:data-[state=active]:bg-transparent dark:group-data-[variant=line]/tabs-list:data-[state=active]:border-transparent dark:group-data-[variant=line]/tabs-list:data-[state=active]:bg-transparent",
               "data-[state=active]:bg-background data-[state=active]:text-foreground dark:data-[state=active]:border-input dark:data-[state=active]:bg-input/30 dark:data-[state=active]:text-foreground",
@@ -113,7 +129,8 @@ function TabsTrigger({
               // size and half the other. Five triggers across three surfaces wrote
               // `text-ui-xs`, two of them with `px-2.5 py-0` beside it.
               "group-data-[size=sm]/tabs-list:px-2.5 group-data-[size=sm]/tabs-list:py-0 group-data-[size=sm]/tabs-list:text-ui-xs",
-            ),
+            )
+          : null,
         className,
       )}
       {...props}

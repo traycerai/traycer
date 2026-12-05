@@ -1,0 +1,285 @@
+import "./chat-tile-queue-edit-stubs";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import type {
+  ChatKind,
+  ChatRecordSummaryV17,
+  ChatRecordSummaryV18,
+} from "@traycer/protocol/host/epic/chat-records";
+import type { ChatStreamClientHandle } from "@/stores/chats/chat-session-store";
+import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  __getOpenEpicRegistryForTests,
+  getEpicSessionHandleHostId,
+} from "@/lib/registries/epic-session-registry";
+import { __setChatStreamClientFactoryForTests } from "@/lib/registries/chat-session-registry";
+import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
+import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
+import { submitCapture } from "./chat-tile-queue-edit-captures";
+import {
+  CHAT_ARTIFACT,
+  chatHarness,
+  cleanUpQueueEditTileTest,
+  editRow,
+  emitChatSnapshot,
+  emitPendingQuestion,
+  EPIC_ID,
+  hostState,
+  LOCAL_PICK,
+  pickInEdit,
+  queueEditFrames,
+  renderChatTile,
+  resetQueueEditTileTest,
+  saveEdit,
+  SHELL_UNDER_A,
+  toastTitles,
+} from "./chat-tile-queue-edit-harness";
+
+// A chat that carries a reason while the task's chats are updated takes no
+// person's message, closed at the same points as an agent's chat; a chat set
+// aside does not open and reads nothing.
+
+const UPDATING_NOTICE = "This chat is read-only until its update finishes.";
+const UNCHECKED_NOTICE =
+  "We couldn't finish checking this chat. It's read-only for now.";
+const AGENT_NOTICE =
+  "Agents take their work from their bot. Message the bot instead.";
+const SET_ASIDE_NOTICE =
+  "This chat couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.";
+const NAMED = [{ ownerUserId: "owner-1", chatId: CHAT_ARTIFACT.id }];
+
+const DONE: ChatMigrationResult = {
+  runId: 1,
+  quiet: false,
+  outcome: "done",
+  reason: null,
+  kindlessAreUpdating: false,
+  exemptChatIds: [],
+  uncheckedChatIds: [],
+  setAsideChatIds: [],
+  counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
+};
+
+beforeEach(() => {
+  resetQueueEditTileTest();
+  hostState.turnRunning = false;
+});
+afterEach(cleanUpQueueEditTileTest);
+
+/** The tile's conversation is open, with its message box. */
+async function waitForOpenConversation(): Promise<void> {
+  await waitFor(() => {
+    expect(
+      document.querySelector('[data-testid^="chat-tile-pre-content-"]'),
+    ).toBeNull();
+  });
+  await screen.findByRole("button", { name: "Send" });
+}
+
+function liveHandle() {
+  const handle = __getOpenEpicRegistryForTests().get(EPIC_ID);
+  if (handle === null) throw new Error("expected live epic handle");
+  return handle;
+}
+
+/** The tile's chat, with no kind, living on the host the status lane is bound to. */
+function publishKindlessRecord(): void {
+  publishRecord(null);
+}
+
+/** The tile's chat, stating `chatKind`, living on the host the status lane is bound to. */
+function publishRecord(chatKind: ChatKind | null): void {
+  const handle = liveHandle();
+  const laneHostId = getEpicSessionHandleHostId(handle);
+  if (laneHostId === null) throw new Error("expected the session's host");
+  const record: ChatRecordSummaryV17 & Pick<ChatRecordSummaryV18, "chatKind"> =
+    {
+      chatId: CHAT_ARTIFACT.id,
+      ownerUserId: "owner-1",
+      originHostId: laneHostId,
+      title: CHAT_ARTIFACT.name,
+      isTitleEditedByUser: false,
+      parentChatId: null,
+      createdAt: 0,
+      updatedAt: 0,
+      archived: false,
+      archivedAt: null,
+      runSettingsSummary: null,
+      revision: 2,
+      visibility: "private",
+      origin: "own",
+      docResident: false,
+      head: null,
+      evicted: false,
+      pendingMove: false,
+      ...(chatKind === null ? {} : { chatKind }),
+    };
+  act(() => {
+    handle.store.getState().applyChatRecords([record], null);
+  });
+}
+
+/** The chat migration's current result on the task's status lane. */
+function setResult(result: Partial<ChatMigrationResult>): void {
+  act(() => {
+    liveHandle().store.setState({
+      chatMigration: {
+        generation: "generation-1",
+        seq: 1,
+        result: { ...DONE, ...result },
+        lastFinished: null,
+      },
+    });
+  });
+}
+
+describe("a chat with a reason while the task's chats are updated", () => {
+  it("shows its notice in place of the message box while it is being updated, and gets the box back in place when the reason ends", async () => {
+    renderChatTile();
+    await waitForOpenConversation();
+    publishKindlessRecord();
+    expect(screen.getByRole("button", { name: "Send" })).not.toBeNull();
+    const tile = screen.getByTestId("chat-tile");
+
+    setResult({ kindlessAreUpdating: true });
+
+    expect(screen.getByText(UPDATING_NOTICE)).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+    expect(screen.getByTestId("chat-tile")).toBe(tile);
+
+    setResult({});
+
+    expect(screen.queryByText(UPDATING_NOTICE)).toBeNull();
+    expect(screen.getByRole("button", { name: "Send" })).not.toBeNull();
+  });
+
+  it("offers Try again and Report on a chat that could not be checked, and Try again asks the task's host", async () => {
+    useDesktopDialogStore.setState({ reportIssueAvailable: true });
+    renderChatTile();
+    await waitForOpenConversation();
+    const handle = liveHandle();
+    const laneHostId = getEpicSessionHandleHostId(handle);
+    if (laneHostId === null) throw new Error("expected the session's host");
+    recordNegotiatedHostManifest(laneHostId, {
+      "epic.retryChatMigration": { major: 1, minor: 0 },
+    });
+    const retry = vi.fn();
+    act(() => {
+      handle.store.setState({ retryChatMigration: retry });
+    });
+    publishKindlessRecord();
+
+    setResult({ uncheckedChatIds: NAMED });
+
+    expect(screen.getByText(UNCHECKED_NOTICE)).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Report issue" })).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+
+  it("saves nothing from a dialog armed before the reason arrived, and says why", async () => {
+    hostState.turnRunning = true;
+    await editRow(null, [SHELL_UNDER_A]);
+    pickInEdit(LOCAL_PICK);
+    void saveEdit(submitCapture.onSubmitMessage);
+    await screen.findByTestId("teardown-commit-dialog");
+    publishKindlessRecord();
+
+    setResult({ kindlessAreUpdating: true });
+    const toastsBefore = toastTitles().length;
+    fireEvent.click(screen.getByTestId("teardown-commit-immediate"));
+
+    expect(queueEditFrames()).toHaveLength(0);
+    expect(screen.getByTestId("teardown-commit-dialog")).toBeTruthy();
+    expect(toastTitles().slice(toastsBefore)).toContain(UPDATING_NOTICE);
+  });
+});
+
+describe("a pending question drawn in full", () => {
+  afterEach(() => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, false);
+  });
+
+  it.each([
+    ["being updated", null, { kindlessAreUpdating: true }, UPDATING_NOTICE],
+    ["whose stated kind is agent", "agent", {}, AGENT_NOTICE],
+  ] as const)(
+    "a chat %s says why above the card, and the card still answers",
+    async (_what, chatKind, result, notice) => {
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      // A question waits on the person only while its turn runs.
+      hostState.turnRunning = true;
+      renderChatTile();
+      await screen.findByText("Host chat content");
+      publishRecord(chatKind);
+      setResult(result);
+
+      emitPendingQuestion("Which path should we take?");
+
+      const card = await screen.findByTestId("interview-card");
+      expect(screen.getByText(notice)).not.toBeNull();
+      fireEvent.click(
+        within(card).getByRole("button", { name: "1. Option A" }),
+      );
+      fireEvent.click(within(card).getByRole("button", { name: "Submit" }));
+      expect(chatHarness.sent.map((frame) => frame.kind)).toEqual([
+        "interviewAnswer",
+      ]);
+    },
+  );
+});
+
+describe("a chat set aside", () => {
+  it.each([
+    ["with its row in the task", true],
+    ["with no row of it on its host", false],
+  ] as const)(
+    "%s, closes an open conversation's reader when the reason arrives, shows its card with Report only, and reads nothing more",
+    async (_what, withRow) => {
+      const streams = { opened: 0, closed: 0 };
+      __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
+        streams.opened += 1;
+        setTimeout(() => {
+          callbacks.onConnectionStatus("open", null, null, null);
+          emitChatSnapshot(callbacks, "owner", []);
+        }, 0);
+        const client: ChatStreamClientHandle = {
+          sendAction: () => undefined,
+          sameTurnSteeringProtocolSupported: () => true,
+          queuedWorktreeIntentProtocolSupported: () => true,
+          draftBlobBridgeSupported: () => true,
+          requestTranscriptRange: () => undefined,
+          requestResnapshot: () => undefined,
+          close: () => {
+            streams.closed += 1;
+          },
+        };
+        return client;
+      });
+      useDesktopDialogStore.setState({ reportIssueAvailable: true });
+      renderChatTile();
+      await waitForOpenConversation();
+      if (withRow) publishKindlessRecord();
+      expect(streams).toEqual({ opened: 1, closed: 0 });
+
+      setResult({ setAsideChatIds: NAMED });
+
+      await waitFor(() => {
+        expect(streams.closed).toBe(1);
+      });
+      expect(screen.getByText(SET_ASIDE_NOTICE)).not.toBeNull();
+      expect(
+        screen.getAllByRole("button").map((button) => button.textContent),
+      ).toEqual(["Report issue"]);
+      expect(chatHarness.sent).toEqual([]);
+      expect(streams.opened).toBe(1);
+    },
+  );
+});

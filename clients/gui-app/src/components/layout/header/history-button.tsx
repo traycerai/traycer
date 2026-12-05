@@ -1,4 +1,5 @@
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
+import { useTaskListTopButtonClass } from "@/components/layout/tabs/side-strip/task-list-in-drawer";
 import { History } from "lucide-react";
 import { useRouterState } from "@tanstack/react-router";
 import { Button } from "@/components/ui/button";
@@ -19,6 +20,7 @@ import { useBindingForAction } from "@/stores/settings/keybinding-store";
  */
 export function HistoryButton() {
   const placement = useColumnOverlayPlacement("foot");
+  const sizeClass = useTaskListTopButtonClass();
   const { openHistory } = useSystemTabModalActions();
   const historyOverlayActive = useSystemOverlayActive("history");
   const pathname = useRouterState({ select: (s) => s.location.pathname });
@@ -46,6 +48,7 @@ export function HistoryButton() {
         aria-haspopup="dialog"
         aria-expanded={isActive}
         data-testid="history-button"
+        className={sizeClass}
         onClick={onClick}
       >
         <History className="size-4" />

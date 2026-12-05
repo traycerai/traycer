@@ -87,6 +87,7 @@ function registerActiveHandoff(epicId: string): void {
     settings: HANDOFF_SETTINGS,
     worktreeIntent: null,
     placement: null,
+    opensNewTask: false,
     messageId: `${epicId}-msg`,
     clientActionId: `${epicId}-cai`,
     createdAt: 1,

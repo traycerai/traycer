@@ -119,7 +119,6 @@ function alwaysDrawnSegment(segment: MessageSegment): boolean {
     case "imported-chat-marker":
     case "auto-judge-unattended-denial":
     case "auto-judge-notice":
-    case "bot-exchanges":
       // Synthesized `role: "system"` rows only; an assistant turn's renderer
       // draws nothing for them.
       return false;
@@ -198,6 +197,18 @@ export function assistantTurnPartCuts(
   segments: ReadonlyArray<MessageSegment>,
 ): readonly string[] {
   return assistantTurnPartPlan(segments).cuts;
+}
+
+/** The last segment one part of a turn draws; for a turn drawn whole, its last. */
+export function assistantTurnPartLastSegment(
+  segments: ReadonlyArray<MessageSegment>,
+  part: TranscriptRowPart | null,
+): MessageSegment | undefined {
+  const range =
+    part === null
+      ? undefined
+      : assistantTurnPartPlan(segments).ranges[part.index];
+  return segments[(range?.to ?? segments.length) - 1];
 }
 
 /**

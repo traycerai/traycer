@@ -104,6 +104,7 @@ function props(
       isCopy: false,
       canAct,
       readOnlyNotice: null,
+      messageInput: true,
     },
     turn: {
       activeTurnStatus: null,
