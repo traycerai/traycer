@@ -5674,6 +5674,151 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
     authority.dispose();
   });
 
+  it("keeps an explicitly preferred remote ahead of a returning local", async () => {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: "local",
+        hosts: [fleetHost("remote", "remote"), fleetHost("local", "local")],
+      },
+      initialIdentityKey: "acct-pool",
+      seedPreferred: "remote",
+      clock,
+      localHostEnsure: readyLocalHostEnsurePort(),
+      poolConfigured: true,
+    });
+    try {
+      const { engine } = authority;
+      await Promise.resolve();
+      const incarnation = attachReporter(engine, "window");
+      const ready = (hostId: string, sessionId: string) =>
+        engine.ingestEvidence("window", incarnation, {
+          ...sessionEvidence(hostId, sessionId, "established", clock.now()),
+          hostInstanceId: sessionId,
+        });
+      const lost = (hostId: string, sessionId: string) =>
+        engine.ingestEvidence(
+          "window",
+          incarnation,
+          sessionEvidence(hostId, sessionId, "lost", clock.now()),
+        );
+
+      ready("pool", "pool-session");
+      ready("remote", "remote-first");
+      ready("local", "local-first");
+      expect(engine.snapshot().servingPeer).toEqual({
+        kind: "computer",
+        hostId: "remote",
+      });
+      lost("remote", "remote-first");
+      clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS);
+      killHostWithRefusals(engine, "window", incarnation, "remote");
+      expect(engine.snapshot().servingPeer).toEqual({
+        kind: "computer",
+        hostId: "local",
+      });
+      lost("local", "local-first");
+      clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS);
+      killHostWithRefusals(engine, "window", incarnation, "local");
+      expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+
+      ready("remote", "remote-return");
+      ready("local", "local-return");
+      clock.advance(RETURN_TO_TARGET_STABILITY_MS);
+      expect(engine.snapshot()).toMatchObject({
+        effectiveHostId: "remote",
+        servingPeer: { kind: "computer", hostId: "remote" },
+      });
+      clock.advance(RETURN_TO_TARGET_STABILITY_MS);
+      expect(engine.snapshot()).toMatchObject({
+        effectiveHostId: "remote",
+        servingPeer: { kind: "computer", hostId: "remote" },
+      });
+    } finally {
+      authority.dispose();
+    }
+  });
+
+  it("holds pool when remote earns return before a ready local has 20 seconds", async () => {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: null,
+        hosts: [fleetHost("remote", "remote")],
+      },
+      initialIdentityKey: "staggered-local",
+      clock,
+      poolConfigured: true,
+      localHostEnsure: readyLocalHostEnsurePort(),
+    });
+    try {
+      const { engine, fleet } = authority;
+      const incarnation = attachReporter(engine, "window");
+      const report = (
+        hostId: string,
+        sessionId: string,
+        transition: "established" | "lost",
+      ) =>
+        engine.ingestEvidence("window", incarnation, {
+          ...sessionEvidence(hostId, sessionId, transition, clock.now()),
+          transportKind: hostId === "local" ? "local-ws" : "remote-relay",
+          hostInstanceId: sessionId,
+        });
+      report("pool", "pool", "established");
+      report("remote", "remote-first", "established");
+      expect(engine.snapshot().servingPeer).toEqual({
+        kind: "computer",
+        hostId: "remote",
+      });
+      report("remote", "remote-first", "lost");
+      clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS);
+      killHostWithRefusals(engine, "window", incarnation, "remote");
+      expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+      fleet.publish(0, "local", [
+        fleetHost("remote", "remote"),
+        fleetHost("local", "local"),
+      ]);
+      await Promise.resolve();
+      report("local", "local-first", "established");
+      clock.advance(FAILOVER_CANDIDATE_STABILITY_MS);
+      expect(engine.snapshot().servingPeer).toEqual({
+        kind: "computer",
+        hostId: "local",
+      });
+      report("local", "local-first", "lost");
+      clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS);
+      for (let i = 0; i < CONFIRMED_DEATH_REFUSAL_STREAK; i += 1)
+        engine.ingestEvidence("window", incarnation, {
+          ...dialRefusal("local", `local-stop-${i}`, clock.now()),
+          transportKind: "local-ws",
+        });
+      expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+      expect(engine.snapshot().departedHostIds).toEqual(["remote", "local"]);
+      report("remote", "remote-return", "established");
+      clock.advance(1_000);
+      report("local", "local-return", "established");
+      clock.advance(RETURN_TO_TARGET_STABILITY_MS - 1_000);
+      expect(engine.snapshot()).toMatchObject({
+        preferredHostId: null,
+        servingPeer: { kind: "pool" },
+      });
+      clock.advance(1_000);
+      expect(engine.snapshot().servingPeer).toEqual({
+        kind: "computer",
+        hostId: "local",
+      });
+      clock.advance(RETURN_TO_TARGET_STABILITY_MS);
+      expect(engine.snapshot().servingPeer).toEqual({
+        kind: "computer",
+        hostId: "local",
+      });
+    } finally {
+      authority.dispose();
+    }
+  });
+
   it("keeps a proven remote incumbent serving through its restart intent", () => {
     const clock = createFakeAuthorityClock(0);
     const authority = createTestAuthority({
