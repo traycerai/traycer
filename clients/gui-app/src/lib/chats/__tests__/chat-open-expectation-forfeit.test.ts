@@ -632,8 +632,11 @@ describe("an incoming desktop layout and the desktop write queue", () => {
       seen.push(chatInstances(state));
     });
     try {
-      desktop.receive({ ...dirty, revision: 16 });
-      desktop.receive({ ...dirty, revision: 17 });
+      for (const revision of [16, 17]) {
+        const received = { ...dirty, revision };
+        desktop.setMainSnapshot(received);
+        desktop.deliver(received);
+      }
       await desktop.bridge.flush();
 
       expect(readChatOpenExpectation(ADDRESS)).toBeNull();
@@ -702,12 +705,13 @@ describe("an incoming desktop layout and the desktop write queue", () => {
           if (where === "in flight") await held.started;
           if (where === "debounced")
             expect(desktop.update).not.toHaveBeenCalled();
-          desktop.receive({
-            ...before,
+          const movedDraft = {
             revision: 16,
             activeLandingDraftId: null,
             landingDrafts: [],
-          });
+          };
+          desktop.setMainSnapshot({ ...desktop.saved(), ...movedDraft });
+          desktop.deliver({ ...before, ...movedDraft });
         } finally {
           held.release();
         }
@@ -738,7 +742,9 @@ describe("an incoming desktop layout and the desktop write queue", () => {
       await desktop.bridge.flush();
       const sent = desktop.update.mock.calls.length;
 
-      desktop.receive({ ...before, revision: 16 });
+      const received = { ...before, revision: 16 };
+      desktop.setMainSnapshot(received);
+      desktop.deliver(received);
       await desktop.bridge.flush();
 
       expect(readChatOpenExpectation(ADDRESS)).toBeNull();
@@ -762,11 +768,13 @@ describe("an incoming desktop layout and the desktop write queue", () => {
       await desktop.bridge.flush();
       const sent = desktop.update.mock.calls.length;
 
-      desktop.receive({ ...without, revision: 16 });
+      const received = { ...without, revision: 16 };
+      desktop.setMainSnapshot(received);
+      desktop.deliver(received);
       expect(readChatOpenExpectation(ADDRESS)).toBeNull();
       expect(openChatInstances()).not.toContain(B);
 
-      desktop.receive({ ...withB, revision: 17 });
+      desktop.deliver({ ...withB, revision: 17 });
       await desktop.bridge.flush();
 
       expect(openChatInstances()).not.toContain(B);
@@ -1041,6 +1049,7 @@ describe("the token a filing holds while its open places the tile", () => {
         throw new Error("the open failed");
       }),
     ).toThrow("the open failed");
+    expect(readChatOpenExpectation(ADDRESS)).toBeNull();
     useEpicCanvasStore
       .getState()
       .openTileInTab(OTHER_TAB, chatTile(A, OWNER_A));

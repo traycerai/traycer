@@ -136,8 +136,8 @@ export function echoSnapshot(): DesktopPerWindowSnapshot {
 
 /**
  * The real debounced desktop bridge over a fake desktop that keeps what it was
- * sent: a write may be held in flight, and `receive` is the desktop's own
- * newer snapshot arriving.
+ * sent. Applying a patch and acknowledging its durability are separate, as
+ * are changing main's snapshot and delivering a snapshot to the renderer.
  */
 export function desktopWith(snapshot: DesktopPerWindowSnapshot) {
   let saved = snapshot;
@@ -148,10 +148,6 @@ export function desktopWith(snapshot: DesktopPerWindowSnapshot) {
   const update = vi.fn(async (patch: DesktopPerWindowStatePatch) => {
     const hold = holdNext;
     holdNext = null;
-    if (hold !== null) {
-      hold.started();
-      await hold.until;
-    }
     // As the desktop's own record merge does: an explicit null deletes the key.
     const canvasByTabId = { ...saved.canvasByTabId };
     for (const [tabId, canvas] of Object.entries(patch.canvasByTabId ?? {})) {
@@ -159,7 +155,12 @@ export function desktopWith(snapshot: DesktopPerWindowSnapshot) {
       else canvasByTabId[tabId] = canvas;
     }
     saved = { ...saved, ...patch, canvasByTabId };
-    return { revision: saved.revision };
+    const { revision } = saved;
+    if (hold !== null) {
+      hold.started();
+      await hold.until;
+    }
+    return { revision };
   });
   const bridge = createDesktopPerWindowProjectionBridge({ update });
   setEpicCanvasDesktopProjectionBridge(bridge);
@@ -172,10 +173,10 @@ export function desktopWith(snapshot: DesktopPerWindowSnapshot) {
       holdNext = { started: () => started.resolve(), until: done.promise };
       return { started: started.promise, release: () => done.resolve() };
     },
-    receive: (next: DesktopPerWindowSnapshot) => {
+    setMainSnapshot: (next: DesktopPerWindowSnapshot) => {
       saved = next;
-      applyEpicCanvasDesktopProjection(next);
     },
+    deliver: applyEpicCanvasDesktopProjection,
     saved: () => saved,
     savedInstances: (tabId: string) =>
       Object.keys(

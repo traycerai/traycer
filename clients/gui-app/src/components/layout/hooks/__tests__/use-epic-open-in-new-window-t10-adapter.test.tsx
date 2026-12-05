@@ -556,6 +556,8 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
     const savedAtMove: { tiles: string[] | null } = { tiles: null };
     const saved: Record<string, unknown> = {};
     const unrelatedWrite = Promise.withResolvers<void>();
+    const laterStarted = Promise.withResolvers<void>();
+    const laterDurable = Promise.withResolvers<void>();
     let updates = 0;
     const savedTiles = (tabId: string): string[] =>
       Object.keys(parseEpicCanvasState(saved[tabId])?.tilesByInstanceId ?? {});
@@ -570,15 +572,20 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
     const persistence = installControllableDesktopTabsPersistence();
     const projection = createDesktopPerWindowProjectionBridge({
       update: async (patch) => {
-        updates += 1;
-        if (updates === 1) {
-          // Only the unrelated write is held; every later IPC acknowledges
-          // as soon as it has saved its patch.
+        const revision = ++updates;
+        Object.assign(saved, patch.canvasByTabId);
+        if (revision === 1) {
           unrelatedStarted.resolve();
           await unrelatedWrite.promise;
         }
-        Object.assign(saved, patch.canvasByTabId);
-        return { revision: updates };
+        const patchedCanvas = parseEpicCanvasState(
+          patch.canvasByTabId?.[MOVING.id],
+        );
+        if (patchedCanvas?.tilesByInstanceId["inst-b"] !== undefined) {
+          laterStarted.resolve();
+          await laterDurable.promise;
+        }
+        return { revision };
       },
     });
     onTestFinished(() => {
@@ -626,7 +633,15 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
     // still waits for the unrelated acknowledgement.
     useEpicCanvasStore.getState().openTileInTab(MOVING.id, SPEC_B);
 
-    unrelatedWrite.resolve();
+    try {
+      await act(async () => {
+        await laterStarted.promise;
+        unrelatedWrite.resolve();
+      });
+      expect(windows.openInNewWindowCalls).toEqual([]);
+    } finally {
+      laterDurable.resolve();
+    }
     await act(async () => {
       await moved.promise;
     });

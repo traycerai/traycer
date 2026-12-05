@@ -439,14 +439,15 @@ vi.mock("@/lib/registries/chat-session-registry", async (importOriginal) => {
       if (testState.useActualChatSessionRegistry) {
         return actual.useExistingChatSessionFatalClose(...args);
       }
-      const [epicId, chat] = args;
+      const [epicId, chat, hostId] = args;
+      if (hostId === null) return null;
       const chatId = typeof chat === "string" ? chat : chat.chatId;
       const full = testState.fatalCloseByChatId.get(chatId);
       if (full !== undefined) {
         const held = readChatOpenExpectation({
           epicId,
           chatId,
-          hostId: testState.sessionHostId ?? "",
+          hostId,
         });
         return held?.token === full.token ? full.details : null;
       }
@@ -2351,6 +2352,7 @@ describe("<TabGroupView /> published-copy fallback for a chat opened by address"
   beforeEach(() => {
     // The host serving the canvas has refused the chat, and the task's
     // projection holds no record of it.
+    testState.tileSessionAddresses.set(CHAT.instanceId, CHAT.id);
     testState.missingArtifactIds.add(CHAT.id);
     testState.sessionHostId = CHAT.hostId;
     testState.fatalCloseCodeByChatId.set(CHAT.id, "CHAT_NOT_VISIBLE");
@@ -2376,6 +2378,7 @@ describe("<TabGroupView /> published-copy fallback for a chat opened by address"
   afterEach(() => {
     cleanup();
     request.mockReset();
+    testState.tileSessionAddresses.clear();
     routingMenuQueryClient.clear();
     resetNegotiatedManifests();
     __resetChatOpenExpectationsForTests();
@@ -2810,6 +2813,7 @@ describe("<TabGroupView /> published-copy fallback for a chat opened by address"
       beforeEach(() => {
         testState.useActualChatSessionRegistry = true;
         testState.fatalCloseCodeByChatId.clear();
+        testState.tileSessionAddresses.delete(CHAT.instanceId);
         servedByAnotherHost();
         holdAddress(true);
         bareSessionClosedAsAbsent();
@@ -4287,33 +4291,32 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
         const { container, rerender } = render(
           groupView([taggedChat, second], second.instanceId, true),
         );
-        const copies = (): boolean =>
-          testState.renderedTileRefs.has(TAG_OWNER_COPY);
-        if (checked) {
-          await waitFor(() => {
-            expect(copies()).toBe(true);
-          });
-        } else {
-          await waitFor(() => {
+        const layer = (instanceId: string) =>
+          container.querySelector(`[data-tab-instance-id="${instanceId}"]`);
+        const copyIn = (instanceId: string) =>
+          layer(instanceId)?.querySelector(
+            `[data-testid="tile-${TAG_OWNER_COPY}"]`,
+          ) ?? null;
+        const assertSelectedAnswer = (selected: string, other: string) => {
+          expect(layer(selected)?.getAttribute("data-selected")).toBe("true");
+          expect(layer(other)?.getAttribute("data-selected")).not.toBe("true");
+          if (checked) {
+            expect(copyIn(selected)).not.toBeNull();
+          } else {
             expect(
-              container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
+              layer(selected)?.querySelector(`[data-testid="tile-${CHAT.id}"]`),
             ).not.toBeNull();
-          });
-          expect(copies()).toBe(false);
-        }
+            expect(copyIn(selected)).toBeNull();
+          }
+        };
 
-        testState.renderedTileRefs.clear();
+        await waitFor(() =>
+          assertSelectedAnswer(second.instanceId, taggedChat.instanceId),
+        );
         rerender(groupView([taggedChat, second], taggedChat.instanceId, true));
-        if (checked) {
-          await waitFor(() => {
-            expect(copies()).toBe(true);
-          });
-        } else {
-          await act(async () => {
-            await Promise.resolve();
-          });
-          expect(copies()).toBe(false);
-        }
+        await waitFor(() =>
+          assertSelectedAnswer(taggedChat.instanceId, second.instanceId),
+        );
       },
     );
 
@@ -4414,6 +4417,7 @@ describe("<TabGroupView /> a chat opened by address whose session closed fatally
     toastError.mockRestore();
     __resetChatOpenExpectationsForTests();
     testState.fatalCloseByChatId.clear();
+    testState.tileSessionAddresses.clear();
     testState.sessionHostId = null;
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     useTabsStore.setState(useTabsStore.getInitialState(), true);
@@ -4423,7 +4427,11 @@ describe("<TabGroupView /> a chat opened by address whose session closed fatally
     const token = holdExpectation(true);
     closeWith(token, closedWith("INCOMPATIBLE", { major: 1, minor: 48 }));
 
-    render(groupView([CHAT], CHAT.instanceId, true));
+    const view = render(groupView([CHAT], CHAT.instanceId, true));
+    expect(readChatOpenExpectation(ADDRESS)?.token).toBe(token);
+
+    testState.tileSessionAddresses.set(CHAT.instanceId, CHAT.id);
+    view.rerender(groupView([CHAT], CHAT.instanceId, true));
 
     await waitFor(() => {
       expect(readChatOpenExpectation(ADDRESS)?.token).not.toBe(token);
@@ -4447,6 +4455,7 @@ describe("<TabGroupView /> a chat opened by address whose session closed fatally
         closedWith("INCOMPATIBLE", checked ? null : { major: 1, minor: 48 }),
       );
 
+      testState.tileSessionAddresses.set(CHAT.instanceId, CHAT.id);
       render(groupView([CHAT], CHAT.instanceId, true));
       await act(async () => {
         await Promise.resolve();
