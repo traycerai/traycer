@@ -298,7 +298,8 @@ export function useHostScope(): SettingsHostScope {
   );
   const scope = useHostScopeWithOptions(
     {
-      scopedHostId: fromRow?.hostId ?? selection?.hostId ?? null,
+      scopedHostId:
+        fromRow?.hostId ?? (selection ?? hosts.at(0))?.hostId ?? null,
       setScopedHostId,
       defaultsToFirstHost: true,
       offlineReadsAway: false,

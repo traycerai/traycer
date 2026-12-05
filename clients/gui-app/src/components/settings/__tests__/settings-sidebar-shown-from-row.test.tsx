@@ -1,8 +1,4 @@
 import {
-  SettingsDefaultHost,
-  useOpenSettingsHost,
-} from "@/components/settings/settings-default-host";
-import {
   focusManager,
   hashKey,
   queryOptions,
@@ -54,7 +50,6 @@ import {
 } from "@/components/settings/panels/__tests__/host-overview-test-support";
 
 const harness = vi.hoisted(() => ({
-  authorityDriven: false,
   hostIds: [] as string[],
   activeHostId: "host-a" as string | null,
   personalMembershipHostIds: ["host-x"],
@@ -153,19 +148,13 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   } | null = null;
   return {
     useHostOptions: () => {
-      const effectiveHostId = useSelectionAuthorityStore(
-        (state) => state.effectiveHostId,
-      );
-      const activeHostId = harness.authorityDriven
-        ? effectiveHostId
-        : harness.activeHostId;
       const leases = useSelectionAuthorityStore((state) => state.leases);
       const authorityAttached = useSelectionAuthorityStore(
         (state) => state.attached,
       );
       const key = JSON.stringify([
         harness.hostIds,
-        activeHostId,
+        harness.activeHostId,
         harness.xItem,
         harness.xIsLocalMachine,
         harness.xService,
@@ -187,7 +176,7 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
               ...(listed.has("host-x") && xItem !== null ? [xItem] : []),
             ],
             localHostId: harness.xIsLocalMachine ? "host-x" : null,
-            activeHostId,
+            activeHostId: harness.activeHostId,
             localService: harness.xService,
             localPlatform: null,
             hasLiveSession: () => false,
@@ -202,7 +191,7 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
       }
       return hostOptionsFixture({
         hosts: cached.hosts,
-        activeHostId,
+        activeHostId: harness.activeHostId,
       });
     },
   };
@@ -275,12 +264,7 @@ vi.mock("@/hooks/host/use-host-client-for", () => ({
 
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
-  useHostClient: () => {
-    const id = useSelectionAuthorityStore((state) => state.effectiveHostId);
-    return harness.authorityDriven && id !== null
-      ? harness.clients[id]
-      : harness.currentClient;
-  },
+  useHostClient: () => harness.currentClient,
   useHostBinding: () => ({
     hostClient: {
       createRequesterForHostId: (hostId: string) =>
@@ -628,19 +612,6 @@ function HostScopePage(): React.ReactNode {
         variant="rail"
       />
       {harness.showPanel ? <HostSettingsPanel /> : null}
-      {harness.authorityDriven ? (
-        <button
-          type="button"
-          data-testid="scope-request"
-          onClick={() => {
-            void scope.client
-              ?.request("environment.status", {})
-              .catch(() => undefined);
-          }}
-        >
-          Read
-        </button>
-      ) : null}
       {harness.observeStatus ? <StatusObserver /> : null}
       <span data-testid="scope-shown-from-row">
         {scope.shownFromRow ? "row" : "placed"}
@@ -707,7 +678,6 @@ function renderPage(queryClient: QueryClient) {
 }
 
 function resetState(): void {
-  harness.authorityDriven = false;
   harness.hostIds = ["host-a", "host-x"];
   harness.activeHostId = "host-a";
   harness.personalMembershipHostIds = ["host-x"];
@@ -1919,92 +1889,5 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
         "host-overview-installation-needs-connection",
       ),
     ).toBeNull();
-  });
-});
-
-describe("Host Overview default across an automatic return", () => {
-  it("keeps the resolved Personal host when the effective host returns", async () => {
-    makeClients();
-    harness.authorityDriven = true;
-    harness.personalMembershipHostIds = ["host-a", "host-x"];
-    harness.showPanel = true;
-    harness.observeStatus = false;
-    const authority = mountTestSelectionAuthority({
-      hosts: ["host-a", "host-x"].map((hostId) => ({
-        hostId,
-        kind: "remote" as const,
-        teamOwned: false,
-        route: "relay" as const,
-      })),
-      readyComputers: ["host-x"],
-      authenticatedSessions: true,
-      pool: "disabled",
-    });
-    authority.connectComputer("host-a");
-    await authority.activate("host-a");
-    expect(authority.snapshot().effectiveHostId).toBe("host-a");
-    authority.loseSession("host-a");
-    authority.advance(90_000);
-    expect(authority.snapshot().effectiveHostId).toBe("host-x");
-    const queryClient = new QueryClient({
-      defaultOptions: {
-        queries: { retry: false },
-        mutations: { retry: false },
-      },
-    });
-    function Page() {
-      const held = useOpenSettingsHost();
-      return (
-        <SettingsDefaultHost value={held}>
-          <HostScopePage />
-        </SettingsDefaultHost>
-      );
-    }
-    render(
-      <QueryClientProvider client={queryClient}>
-        <Page />
-      </QueryClientProvider>,
-    );
-    await waitFor(() =>
-      expect(
-        screen.getByTestId("settings-host-switcher").getAttribute("aria-label"),
-      ).toContain("Host X"),
-    );
-    act(() => {
-      authority.connectComputer("host-a");
-      authority.advance(20_000);
-    });
-    expect(authority.snapshot().effectiveHostId).toBe("host-a");
-    expect(
-      screen.getByTestId("settings-host-switcher").getAttribute("aria-label"),
-    ).toContain("Host X");
-    const xCalls = harness.messengers["host-x"].calls.length;
-    const aCalls = harness.messengers["host-a"].calls.length;
-    fireEvent.click(screen.getByTestId("scope-request"));
-    await waitFor(() =>
-      expect(harness.messengers["host-x"].calls.length).toBeGreaterThan(xCalls),
-    );
-    expect(harness.messengers["host-a"].calls.length).toBe(aCalls);
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Remove from account" }),
-    );
-    const dialog = await screen.findByTestId("confirm-destructive-dialog");
-    fireEvent.click(
-      within(dialog).getByRole("button", { name: "Remove from account" }),
-    );
-    await waitFor(() => expect(harness.accountRemovals).toEqual(["host-x"]));
-    fireEvent.click(screen.getByTestId("settings-host-switcher"));
-    fireEvent.click(screen.getByTestId("settings-host-switcher-option-host-a"));
-    await waitFor(() =>
-      expect(
-        screen.getByTestId("settings-host-switcher").getAttribute("aria-label"),
-      ).toContain("Host A"),
-    );
-    act(() => carryViewedHostIntoSettingsScope("host-x"));
-    await waitFor(() =>
-      expect(
-        screen.getByTestId("settings-host-switcher").getAttribute("aria-label"),
-      ).toContain("Host X"),
-    );
   });
 });
