@@ -144,6 +144,7 @@ function fakeSession(): FakeSession {
         methodSupportListeners.delete(listener);
       };
     },
+    noiseSuite: () => null,
     terminalFatal: () =>
       session.fatalCode === null
         ? null

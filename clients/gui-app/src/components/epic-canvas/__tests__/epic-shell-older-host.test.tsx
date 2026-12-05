@@ -993,6 +993,8 @@ describe("a task tab whose computer falls below the minimum host version", () =>
       hostId: WINDOW_HOST_ID,
       attachBaseUrl: RELAY_URL,
       hostStaticPublicKey: relay.hostStaticPublicKey,
+      hostStaticPqPublicKey: null,
+      onHostPqKeyDigest: () => undefined,
       grantProvider: () =>
         Promise.resolve({
           kind: "ok" as const,

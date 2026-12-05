@@ -613,6 +613,8 @@ function buildSessionOptions(
     hostId: "host-1",
     attachBaseUrl: "wss://relay.test/attach",
     hostStaticPublicKey: relay.hostStaticPublicKey,
+    hostStaticPqPublicKey: null,
+    onHostPqKeyDigest: () => undefined,
     grantProvider: () =>
       Promise.resolve({
         kind: "ok" as const,
@@ -10887,6 +10889,8 @@ describe("RemoteSession host-dialer traffic accounting (protocol base class, tas
       showsNobodySignedIn: false,
       attachBaseUrl: "wss://relay.test/attach",
       hostStaticPublicKey: relay.hostStaticPublicKey,
+      hostStaticPqPublicKey: null,
+      onHostPqKeyDigest: () => undefined,
       grantProvider: () =>
         Promise.resolve({
           kind: "ok" as const,

@@ -331,6 +331,8 @@ function buildSession(
     showsNobodySignedIn: false,
     attachBaseUrl: ATTACH_URL,
     hostStaticPublicKey: relay.hostStaticPublicKey,
+    hostStaticPqPublicKey: null,
+    onHostPqKeyDigest: () => undefined,
     grantProvider,
     auth: hostAuth(),
     clock: null,

@@ -275,6 +275,7 @@ function controllableSession(): ControllableSession {
         methodSupportListeners.delete(listener);
       };
     },
+    noiseSuite: () => null,
     terminalFatal: () => session.fatal,
     setMethodSupport: (support, schemaVersion) => {
       methodSupport = support;

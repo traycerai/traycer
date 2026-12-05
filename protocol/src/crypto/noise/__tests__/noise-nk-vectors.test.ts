@@ -79,6 +79,7 @@ async function makeHandshakes(): Promise<{
     localStaticKeyPair: null,
     remoteStaticPublicKey: hexToBytes(NK_VECTOR.init_remote_static),
     localEphemeralKeyPair: keyPairFromPrivate(NK_VECTOR.init_ephemeral),
+    hybrid: null,
   });
   const responder = await NoiseHandshakeState.create({
     role: "responder",
@@ -86,6 +87,7 @@ async function makeHandshakes(): Promise<{
     localStaticKeyPair: keyPairFromPrivate(NK_VECTOR.resp_static),
     remoteStaticPublicKey: null,
     localEphemeralKeyPair: keyPairFromPrivate(NK_VECTOR.resp_ephemeral),
+    hybrid: null,
   });
   return { initiator, responder };
 }

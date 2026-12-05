@@ -226,6 +226,7 @@ function readySession(): FakeSession {
     getMethodSupport: () => "supported",
     getMethodSchemaVersion: () => ({ major: 1, minor: 0 }),
     subscribeMethodSupport: () => () => undefined,
+    noiseSuite: () => null,
     terminalFatal: () => null,
     close: () => undefined,
   };

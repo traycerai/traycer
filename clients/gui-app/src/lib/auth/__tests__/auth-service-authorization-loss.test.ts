@@ -357,6 +357,7 @@ function fakeSession(): FakeSession {
         methodSupportListeners.delete(listener);
       };
     },
+    noiseSuite: () => null,
     terminalFatal: () => null,
     setMethodSupport: (support, schemaVersion) => {
       methodSupport = support;

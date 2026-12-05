@@ -539,6 +539,7 @@ export function acquireRemoteSession<
         ? false
         : session.isSilentFor(ms),
     terminalFatal: () => session.terminalFatal(),
+    noiseSuite: () => session.noiseSuite(),
     sendUnary: (
       method,
       params,

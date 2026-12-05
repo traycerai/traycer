@@ -1,5 +1,5 @@
 import { concatBytes } from "./bytes";
-import { HASH_LEN, KEY_LEN, NOISE_PROTOCOL_NAME } from "./constants";
+import { HASH_LEN, KEY_LEN } from "./constants";
 import { CipherState } from "./cipher-state";
 import { hkdf, sha256 } from "./primitives";
 
@@ -21,14 +21,20 @@ export class SymmetricState {
   }
 
   /**
-   * InitializeSymmetric for this suite. The protocol name is 28 bytes, which is
-   * <= HASHLEN (32), so `h` is the name right-padded with zeros (not hashed);
-   * `ck` starts equal to `h`; the CipherState starts un-keyed.
+   * InitializeSymmetric: a protocol name of at most HASHLEN (32) bytes is
+   * right-padded with zeros (the NK name, 28 bytes); a longer one is hashed
+   * (the hybrid name). `ck` starts equal to `h`; the CipherState starts
+   * un-keyed.
    */
-  static initialize(): SymmetricState {
-    const nameBytes = new TextEncoder().encode(NOISE_PROTOCOL_NAME);
-    const h = new Uint8Array(HASH_LEN);
-    h.set(nameBytes);
+  static async initialize(protocolName: string): Promise<SymmetricState> {
+    const nameBytes = new TextEncoder().encode(protocolName);
+    let h: Uint8Array;
+    if (nameBytes.length <= HASH_LEN) {
+      h = new Uint8Array(HASH_LEN);
+      h.set(nameBytes);
+    } else {
+      h = await sha256(nameBytes);
+    }
     return new SymmetricState(h.slice(), h.slice(), new CipherState(null));
   }
 
@@ -61,6 +67,17 @@ export class SymmetricState {
     const plaintext = await this.cipher.decryptWithAd(this.h, ciphertext);
     await this.mixHash(ciphertext);
     return plaintext;
+  }
+
+  /**
+   * Zero the chaining key, the handshake hash and the handshake cipher key.
+   * Best effort: earlier values replaced by MixKey and MixHash are not
+   * reachable from here.
+   */
+  wipe(): void {
+    this.ck.fill(0);
+    this.h.fill(0);
+    this.cipher.wipe();
   }
 
   /**

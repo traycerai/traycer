@@ -729,6 +729,8 @@ describe("RemoteSession attach-ack budget and the dial gate", () => {
       showsNobodySignedIn: false,
       attachBaseUrl: ATTACH_URL,
       hostStaticPublicKey: relay.publicKey,
+      hostStaticPqPublicKey: null,
+      onHostPqKeyDigest: () => undefined,
       grantProvider: grants.provider,
       auth: relayAuth,
       clock: null,

@@ -479,6 +479,7 @@ function fakeRemoteSession(): FakeRemoteSession {
       };
     },
     // These provider tests never exercise fatal verdicts.
+    noiseSuite: () => null,
     terminalFatal: () => null,
     setMethodSupport: (support, schemaVersion) => {
       methodSupport = support;
