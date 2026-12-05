@@ -572,7 +572,7 @@ describe("another person changed the paragraph the typing is in", () => {
     );
     await rig.reaches({
       text: ["one", "word new", "word mine", "two vda"],
-      order: "any",
+      order: "exact",
     });
   }, 20_000);
 });
@@ -686,6 +686,117 @@ describe("the pool never answered the window's last typing", () => {
     });
   }, 20_000);
 });
+
+describe("a held duplicate paragraph deletion reaches a newer independent successor", () => {
+  it.each([0, 1])(
+    "deletes duplicate Draft %i after pool detaches and retires its carry after save",
+    async (index) => {
+      const rig = await openReleaseRig({
+        name: nextName(),
+        paragraphs: ["Draft", "Draft", "Notes"],
+        minors: CURRENT_MINORS,
+        staysOnComputer: false,
+      });
+      await rig.poolLeaves();
+      await rig.type(edits.removeParagraph(index));
+      await rig.computerSeeds({
+        paragraphs: ["Draft", "Draft", "Notes revised"],
+        position: 72,
+      });
+
+      await rig.reaches({
+        text: ["Draft", "Notes revised"],
+        order: "exact",
+      });
+      expect(rig.snapshot()).toMatchObject({
+        poolWrites: 0,
+        computerWrites: 1,
+        retained: 0,
+        carrySources: 0,
+        unsynced: false,
+      });
+    },
+    20_000,
+  );
+});
+
+it.each([
+  { peerFirst: true, name: "peer edits in the successor seed" },
+  { peerFirst: false, name: "peer edits after the successor seed" },
+])(
+  "places Alpha local beside Alpha peer when $name",
+  async ({ peerFirst }) => {
+    const rig = await openReleaseRig({
+      name: nextName(),
+      paragraphs: ["Alpha", "Bravo", "Closing"],
+      minors: CURRENT_MINORS,
+      staysOnComputer: false,
+    });
+    await rig.type(edits.append(2, "confirmed"));
+    await rig.poolAnswers(72, undefined);
+    rig.typeWithoutSending(edits.append(0, "local"));
+    await rig.poolLeaves();
+    await rig.computerSeeds({
+      paragraphs: peerFirst
+        ? ["Alpha peer", "Bravo peer", "Closing confirmed"]
+        : ["Alpha", "Bravo", "Closing confirmed"],
+      position: peerFirst ? 73 : 71,
+    });
+    if (!peerFirst) {
+      await rig.computerEdits(
+        (fragment) => {
+          edits.replace(0, "Alpha", "Alpha peer")(fragment);
+          edits.replace(1, "Bravo", "Bravo peer")(fragment);
+        },
+        73,
+        "now",
+      );
+    }
+
+    const expected = [
+      "Alpha peer",
+      "Alpha local",
+      "Bravo peer",
+      "Closing confirmed",
+    ];
+    await rig.reaches({ text: expected, order: "exact" });
+    expect(rig.snapshot().computer).toEqual(expected);
+  },
+  20_000,
+);
+
+it("places a held Status continuation after the peer-edited Status paragraph", async () => {
+  const rig = await openReleaseRig({
+    name: nextName(),
+    paragraphs: ["Heading", "Status draft approved", "Footer"],
+    minors: CURRENT_MINORS,
+    staysOnComputer: false,
+  });
+  await rig.type(edits.remove(1, "draft"));
+  await rig.poolAnswers(72, undefined);
+  expect(rig.snapshot().pool).toEqual(["Heading", "Status approved", "Footer"]);
+  await rig.poolLeaves();
+  await rig.type(edits.append(1, "today"));
+  await rig.computerSeeds({
+    paragraphs: [
+      "Heading",
+      "Status draft approved by Lee",
+      "Footer",
+      "Status approved",
+    ],
+    position: 73,
+  });
+
+  const expected = [
+    "Heading",
+    "Status draft approved by Lee",
+    "Status approved today",
+    "Footer",
+    "Status approved",
+  ];
+  await rig.reaches({ text: expected, order: "exact" });
+  expect(rig.snapshot().computer).toEqual(expected);
+}, 20_000);
 
 describe("readBodyDelivery on the session that served the pool", () => {
   async function typedAndSentB() {

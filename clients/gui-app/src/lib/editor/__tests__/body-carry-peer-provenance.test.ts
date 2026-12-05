@@ -58,6 +58,13 @@ function blockAt(fragment: Y.XmlFragment, index: number): Y.XmlElement {
   return block;
 }
 
+function elementChild(parent: Y.XmlElement, index: number): Y.XmlElement {
+  const child = parent.toArray()[index];
+  if (!(child instanceof Y.XmlElement))
+    throw new Error("expected nested paragraph");
+  return child;
+}
+
 function leafAt(block: Y.XmlElement, index: number): Y.XmlText {
   const leaf = block.get(index);
   if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
@@ -389,6 +396,182 @@ it("keeps a peer edit on the second duplicate when production replay edits the f
   }
 });
 
+it("preserves a peer-edited paragraph when the author deletes that same position", () => {
+  const local = root(734, ["A", "P"].map(paragraph));
+  const baseUpdate = snapshot(local);
+  local.delete(1, 1);
+  const localUpdate = snapshot(local);
+  const seed = root(735, ["A", "P"].map(paragraph));
+  const baseSeed = snapshot(seed);
+  const peer = peerInsert(baseSeed, (copy) =>
+    leafAt(blockAt(copy, 1), 0).insert(1, "-theirs"),
+  );
+  Y.applyUpdate(documentOf(seed), peer);
+  const peerBlockId = itemId(blockAt(seed, 1));
+  const result = stageArtifactBodyReplay(
+    artifactId,
+    documentOf(seed),
+    {
+      sourceDocGuid: "deleted-peer-source",
+      baseUpdate,
+      localUpdate,
+      includedLocalSequence: 1,
+    },
+    [],
+  );
+  expect(result.kind).toBe("placed");
+  if (result.kind !== "placed") throw new Error("expected placement");
+  const updates = result.update === null ? [peer] : [result.update, peer];
+  for (const [index, ordered] of [updates, [...updates].reverse()].entries()) {
+    const replica = root(736 + index, []);
+    Y.applyUpdate(documentOf(replica), baseSeed);
+    for (const update of ordered) Y.applyUpdate(documentOf(replica), update);
+    expect(replica.toJSON()).toBe(
+      "<paragraph>A</paragraph><paragraph>P-theirs</paragraph>",
+    );
+    expect(itemId(blockAt(replica, 1))).toEqual(peerBlockId);
+  }
+});
+
+it.each([0, 1])(
+  "replays a detached whole-paragraph deletion of duplicate %i onto a newer Notes successor",
+  (deletedIndex) => {
+    const local = root(701, ["Draft", "Draft", "Notes"].map(paragraph));
+    const base = snapshot(local);
+    const seed = root(702, ["Draft", "Draft", "Notes"].map(paragraph));
+    const baseSeed = snapshot(seed);
+    const peer = peerInsert(baseSeed, (copy) =>
+      leafAt(blockAt(copy, 2), 0).insert(5, " revised"),
+    );
+    Y.applyUpdate(documentOf(seed), peer);
+    const draftIds = [0, 1].map((index) => itemId(blockAt(seed, index)));
+    local.delete(deletedIndex, 1);
+
+    const carry = stage(seed, base, local, "held");
+    for (const replica of applyInBothOrders(baseSeed, carry, peer)) {
+      expect(replica.toJSON()).toBe(
+        "<paragraph>Draft</paragraph><paragraph>Notes revised</paragraph>",
+      );
+      expect(draftIds.map((id) => deleted(snapshot(replica), id))).toEqual([
+        deletedIndex === 0,
+        deletedIndex === 1,
+      ]);
+    }
+  },
+);
+
+it.each([
+  {
+    title: "same paragraph conflict",
+    base: ["A", "P"],
+    authored: [{ index: 1, suffix: "-mine" }],
+    peer: (fragment: Y.XmlFragment) =>
+      leafAt(blockAt(fragment, 1), 0).insert(1, "-theirs"),
+    expected: ["A", "P-theirs", "P-mine"],
+  },
+  {
+    title: "two adjacent changed paragraphs",
+    base: ["A", "B", "C"],
+    authored: [
+      { index: 0, suffix: "-mine" },
+      { index: 1, suffix: "-mine" },
+    ],
+    peer: (fragment: Y.XmlFragment) => {
+      leafAt(blockAt(fragment, 0), 0).insert(1, "-theirs");
+      leafAt(blockAt(fragment, 1), 0).insert(1, "-theirs");
+    },
+    expected: ["A-theirs", "A-mine", "B-theirs", "B-mine", "C"],
+  },
+  {
+    title: "new peer block in the changed paragraph interval",
+    base: ["A", "C"],
+    authored: [{ index: 0, suffix: "-mine" }],
+    peer: (fragment: Y.XmlFragment) => {
+      leafAt(blockAt(fragment, 0), 0).insert(1, "-theirs");
+      fragment.insert(1, [paragraph("N")]);
+    },
+    expected: ["A-theirs", "A-mine", "N", "C"],
+  },
+  {
+    title: "duplicate exact anchor",
+    base: ["alpha", "beta"],
+    authored: [{ index: 0, suffix: "-mine" }],
+    peer: (fragment: Y.XmlFragment) => {
+      leafAt(blockAt(fragment, 0), 0).insert(5, "-theirs");
+      fragment.delete(1, 1);
+      fragment.insert(1, [paragraph("alpha")]);
+    },
+    expected: ["alpha-theirs", "alpha-mine", "alpha"],
+  },
+  {
+    title: "unanchored trailing insertion",
+    base: ["A", "B"],
+    authored: [],
+    localTail: "local",
+    peer: (fragment: Y.XmlFragment) => {
+      leafAt(blockAt(fragment, 1), 0).insert(1, "-theirs");
+      fragment.push([paragraph("N")]);
+    },
+    expected: ["A", "B-theirs", "N", "local"],
+  },
+])(
+  "places $title in exact source and peer order",
+  ({ title, base, authored, peer, expected, localTail }) => {
+    const local = root(730, base.map(paragraph));
+    const baseUpdate = snapshot(local);
+    for (const edit of authored) {
+      const text = leafAt(blockAt(local, edit.index), 0);
+      text.insert(text.length, edit.suffix);
+    }
+    if (localTail !== undefined) local.push([paragraph(localTail)]);
+    const seed = root(731, base.map(paragraph));
+    const baseSeed = snapshot(seed);
+    const peerUpdate = peerInsert(baseSeed, peer);
+    Y.applyUpdate(documentOf(seed), peerUpdate);
+    const secondSeedBlockId =
+      title === "duplicate exact anchor" ? itemId(blockAt(seed, 1)) : null;
+    const carry = stage(seed, baseUpdate, local, "held");
+    for (const replica of applyInBothOrders(baseSeed, carry, peerUpdate)) {
+      expect(replica.toJSON()).toBe(
+        expected.map((value) => `<paragraph>${value}</paragraph>`).join(""),
+      );
+      if (secondSeedBlockId !== null)
+        expect(itemId(blockAt(replica, 2))).toEqual(secondSeedBlockId);
+    }
+  },
+);
+
+it("pairs a nested conflict inside the original attributed blockquote", () => {
+  const quoted = (values: readonly string[]) => {
+    const quote = element("blockquote", values.map(paragraph));
+    quote.setAttribute("cite", "source-note");
+    return quote;
+  };
+  const local = root(732, [quoted(["A", "P"])]);
+  const base = snapshot(local);
+  leafAt(elementChild(blockAt(local, 0), 1), 0).insert(1, "-mine");
+  const seed = root(733, [quoted(["A", "P"])]);
+  const baseSeed = snapshot(seed);
+  const quoteId = itemId(blockAt(seed, 0));
+  const seedParagraphId = itemId(elementChild(blockAt(seed, 0), 1));
+  const peer = peerInsert(baseSeed, (copy) =>
+    leafAt(elementChild(blockAt(copy, 0), 1), 0).insert(1, "-theirs"),
+  );
+  Y.applyUpdate(documentOf(seed), peer);
+  const carry = stage(seed, base, local, "held");
+  for (const replica of applyInBothOrders(baseSeed, carry, peer)) {
+    const quote = blockAt(replica, 0);
+    expect(itemId(quote)).toEqual(quoteId);
+    expect(quote.getAttribute("cite")).toBe("source-note");
+    const children: Y.XmlElement[] = [];
+    for (const index of [0, 1, 2]) children.push(elementChild(quote, index));
+    const childTexts: string[] = [];
+    for (const child of children) childTexts.push(String(leafAt(child, 0)));
+    expect(childTexts).toEqual(["A", "P-theirs", "P-mine"]);
+    expect(itemId(children[1])).toEqual(seedParagraphId);
+  }
+});
+
 function paragraphIds(block: Y.XmlElement): { block: Y.ID; leaf: Y.ID } {
   return { block: itemId(block), leaf: itemId(leafAt(block, 0)) };
 }
@@ -625,7 +808,7 @@ it.each([false, true])(
     localRun.insert(1, [paragraph("local insertion")]);
 
     const carry = stage(seed, base, local, "direct");
-    const oldPositions = nested ? [0, 1, 2] : [0, 1, 3];
+    const oldPositions = [0, 1, 3];
     const outcomes = applyInBothOrders(before, carry, peer).map((replica) => {
       const run = siblings(replica, nested);
       return {
@@ -641,7 +824,7 @@ it.each([false, true])(
       container,
       retained: ids,
       document: nested
-        ? "<blockquote><paragraph>KEY0-anchor</paragraph><paragraph>KEY1-changed server</paragraph><paragraph>KEY2-tail</paragraph></blockquote><blockquote><paragraph>anchor</paragraph><paragraph>local insertion</paragraph><paragraph>tail</paragraph></blockquote>"
+        ? "<blockquote><paragraph>KEY0-anchor</paragraph><paragraph>KEY1-changed server</paragraph><paragraph>local insertion</paragraph><paragraph>KEY2-tail</paragraph></blockquote>"
         : "<paragraph>KEY0-anchor</paragraph><paragraph>KEY1-changed server</paragraph><paragraph>local insertion</paragraph><paragraph>KEY2-tail</paragraph>",
       peerDeletes: [],
     };

@@ -16,6 +16,7 @@ type Placement =
     };
 
 interface BodyWrite {
+  readonly sequence: number;
   readonly sourceGuid: string;
   readonly before: Y.Snapshot;
   readonly after: Y.Snapshot;
@@ -140,6 +141,37 @@ function sourceAtCut(
     history.destroy();
     projected.destroy();
   }
+}
+
+/** An earlier renderer-only cut may already be present on this candidate
+ * while the worker's next capture still has the pre-cut surroundings. Give
+ * both sides of that translation the known source operation. The recorded
+ * interval and its acknowledgement still refer to the original capture. */
+function withPlacedContext(
+  source: ArtifactBodyReplaySource,
+  { before, after }: { before: Y.Snapshot; after: Y.Snapshot },
+  candidate: Y.Snapshot,
+  prior: readonly BodyWrite[],
+): ArtifactBodyReplaySource {
+  const context = prior
+    .filter(
+      (write) =>
+        write.sequence < source.includedLocalSequence &&
+        snapshotContainsSnapshot(before, write.before) &&
+        !snapshotContainsSnapshot(before, write.after) &&
+        Y.equalSnapshots(
+          cutWithinInterval(write.after, before, after),
+          before,
+        ) &&
+        snapshotContainsBodyProof(candidate, write.proof),
+    )
+    .map((write) => write.endpoint);
+  if (!context.length) return source;
+  return {
+    ...source,
+    baseUpdate: Y.mergeUpdates([source.baseUpdate, ...context]),
+    localUpdate: Y.mergeUpdates([source.localUpdate, ...context]),
+  };
 }
 
 interface PlacementTarget {
@@ -321,11 +353,12 @@ export class OwedBodyWork {
           return false;
       } else {
         const result = translate(
-          {
-            ...source,
-            baseUpdate: start,
-            localUpdate: end,
-          },
+          withPlacedContext(
+            { ...source, baseUpdate: start, localUpdate: end },
+            { before: from, after: to },
+            Y.snapshot(doc),
+            prior,
+          ),
           doc,
         );
         if (result.kind === "unplaced") return false;
@@ -334,6 +367,7 @@ export class OwedBodyWork {
       if (bytes !== null) {
         const proof = readBodyBatchProof(bytes);
         plan.reserved.push({
+          sequence: source.includedLocalSequence,
           sourceGuid: source.sourceDocGuid,
           before: from,
           after: to,
