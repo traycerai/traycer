@@ -66,7 +66,7 @@ function assertEither<T>(condition: boolean, yes: () => T, no: () => T): T {
 }
 
 it("carries an old-attachment cut through reattach and a later pool move", async () => {
-  const name = "cold-review-old-attachment-cut";
+  const name = "old-attachment-cut";
   const epicId = `epic-${name}`;
   const registry = __getOpenEpicRegistryForTests();
   const bodyUpdateAttachments: (string | undefined)[] = [];
@@ -178,7 +178,7 @@ it("carries an old-attachment cut through reattach and a later pool move", async
 });
 
 it("retries after successive input refusals and commits after an input gap", async () => {
-  const name = "cold-review-continuous-prepare-tail";
+  const name = "continuous-prepare-tail";
   const rig = await openReleaseRig({
     name,
     paragraphs: ["synthetic anchor", "synthetic alpha", "synthetic bravo"],

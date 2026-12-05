@@ -889,9 +889,14 @@ describe("open-session durability status in the connection pill", () => {
       });
       await act(async () => {
         lane.callbacks.onDoc(document, Y.encodeStateAsUpdate(seed));
-        await drain(handle);
+        await handle.flush();
       });
-      // The pool re-states syncing after the doc; it has not arrived yet.
+      await waitFor(() => {
+        expect(
+          handle.store.getState().getArtifactBodyAvailability(BODY_ARTIFACT_ID),
+        ).toBe("ready");
+      });
+      // The pool restates syncing after the seed. Withhold that frame here.
       expect(pill().getAttribute("aria-label")).not.toBe("All changes synced");
       await act(async () => {
         lane.callbacks.onBodySync(frame("syncing"));
@@ -936,14 +941,20 @@ describe("open-session durability status in the connection pill", () => {
           BODY_ARTIFACT_ID
         ],
       ).not.toBe(true);
-      // A replacement snapshot and its following sync statement are separate
-      // frames. The task must not claim sync in between them.
+      // Check the replacement seed before the next sync statement.
+      seed.getMap("fixture").set("reseeded", true);
       await act(async () => {
         lane.callbacks.onDoc(
           { ...document, stateVectorBase64: encodeDocStateVectorBase64(seed) },
           Y.encodeStateAsUpdate(seed),
         );
-        await drain(handle);
+        await handle.flush();
+      });
+      await waitFor(() => {
+        const reseeded = handle.store
+          .getState()
+          .getArtifactFragment(BODY_ARTIFACT_ID);
+        expect(reseeded?.doc?.getMap("fixture").get("reseeded")).toBe(true);
       });
       expect(pill().getAttribute("aria-label")).not.toBe("All changes synced");
       await act(async () => {

@@ -87,7 +87,7 @@ function withCleanup(action: () => void, cleanup: () => void): void {
   }
 }
 
-export interface PreparedEditorInstall {
+interface PreparedEditorInstall {
   readonly install: () => void;
   readonly fallback: (error: unknown) => void;
   readonly dispose: () => void;
@@ -295,7 +295,6 @@ export function useCollabTileEditor(
     },
     // `user.name` / `user.color` intentionally not in deps - caret identity
     // is advertised through awareness without a full editor rebuild.
-    // The shortcut and seal callbacks read their current values from refs.
     [generation, anchorScope?.epicId, anchorScope?.artifactId],
   );
 

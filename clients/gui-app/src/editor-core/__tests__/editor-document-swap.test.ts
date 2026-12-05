@@ -7,10 +7,8 @@ import * as Y from "yjs";
 import { isRecord } from "@/lib/editor/prosemirror-json";
 import { readCollaborationRebind } from "../artifact-collaboration-rebind";
 import { buildArtifactExtensions } from "../extensions/build-artifact-extensions";
-import {
-  prepareCollaborationTransaction,
-  prepareGuardedCollaborationTransaction,
-} from "../prepare-collaboration-transaction";
+import { prepareGuardedCollaborationTransaction } from "../prepare-collaboration-transaction";
+import { prepareCollaborationTransaction } from "../test-support/prepare-collaboration-transaction";
 
 function body(text: string) {
   const doc = new Y.Doc();

@@ -1312,7 +1312,7 @@ export interface PreparedBodyEditorInstall {
   dispose(): void;
 }
 
-export type PrepareBodyEditorInstall = (
+type PrepareBodyEditorInstall = (
   binding: BodyEditorBinding,
 ) => PreparedBodyEditorInstall | null;
 

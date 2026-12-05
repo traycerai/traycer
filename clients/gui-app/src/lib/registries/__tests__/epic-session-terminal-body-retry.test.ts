@@ -20,7 +20,7 @@ afterEach(() => {
 
 it("keeps an outgoing edit held through terminal candidate refusals until a new-GUID seed arrives", async () => {
   const rig = await openReleaseRig({
-    name: "terminal-body-retry-witness",
+    name: "terminal-body-retry",
     paragraphs: ["saved"],
     staysOnComputer: false,
     minors: { pool: 5, computer: 5 },
@@ -29,7 +29,7 @@ it("keeps an outgoing edit held through terminal candidate refusals until a new-
   await rig.poolAnswers(72, undefined);
   await rig.poolLeaves();
   rig.typeWithoutSending(edits.append(0, "outgoing edit"));
-  const epicId = "epic-terminal-body-retry-witness";
+  const epicId = "epic-terminal-body-retry";
   const source = __getOpenEpicRegistryForTests().peek(epicId);
   assertTestFixture(source, "expected outgoing pool editor");
   const owed = source.readOwedBodyCuts?.(rig.artifactId).at(-1);

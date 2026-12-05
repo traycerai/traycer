@@ -386,7 +386,7 @@ export interface ReleaseRig {
   /** The computer's frame is processed. */
   readonly drive: () => Promise<void>;
   readonly snapshot: () => ReleaseRigSnapshot;
-  /** The computer session's real body lanes, for terminal-lane witnesses. */
+  /** The computer session's active body lanes. */
   readonly computerBodyLanes: () => readonly CapturedPoolBodyLane[];
   readonly flushComputerWorker: () => Promise<void>;
   readonly reconnectComputerControl: () => Promise<void>;

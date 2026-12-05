@@ -1539,7 +1539,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     }
   });
 
-  it("review fallback never reanchors a deleted duplicate quote onto the other occurrence", async () => {
+  it("fallback never reanchors a deleted duplicate quote onto the other occurrence", async () => {
     const args = await prepareBoundDraft("quoted words, then quoted words");
     const seed = makeBodySeed(
       "synthetic-successor",

@@ -10,12 +10,8 @@ import { ProsemirrorBinding, ySyncPluginKey } from "@tiptap/y-tiptap";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import type { Range } from "@tiptap/core";
 
-export type CollaborationDelegateName =
-  | "sync"
-  | "undo"
-  | "cursor"
-  | "awareness";
-export type CollaborationDelegates = Record<
+type CollaborationDelegateName = "sync" | "undo" | "cursor" | "awareness";
+type CollaborationDelegates = Record<
   CollaborationDelegateName,
   Plugin<unknown>
 >;

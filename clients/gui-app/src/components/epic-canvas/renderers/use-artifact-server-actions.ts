@@ -94,7 +94,6 @@ export function useArtifactServerActions(args: {
   readonly editable: boolean;
   readonly canDraftComment: boolean;
   readonly hasRole: boolean;
-  readonly hasPositiveLoss: boolean;
 }) {
   const {
     handle,
@@ -106,7 +105,6 @@ export function useArtifactServerActions(args: {
     editable,
     canDraftComment,
     hasRole,
-    hasPositiveLoss,
   } = args;
   const presentation = use(EpicSessionPresentationContext);
   const body = useStore(handle.store, (state) =>
@@ -168,7 +166,6 @@ export function useArtifactServerActions(args: {
   return {
     blockChrome,
     isMovePending,
-    hasPositiveLoss,
     canWrite,
     canComment,
     canNavigate,

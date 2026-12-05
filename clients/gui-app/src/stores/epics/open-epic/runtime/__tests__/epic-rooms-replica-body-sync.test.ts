@@ -1,8 +1,3 @@
-/**
- * The rooms replica's `bodySyncingByArtifactId` slice (O3): `room-body-sync`
- * marks a READY room's artifacts as syncing, and every path that forgets the
- * served body forgets the mark with it.
- */
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import type {
@@ -202,7 +197,7 @@ describe("rooms replica bodySyncingByArtifactId", () => {
     expect(syncing()).toEqual([]);
   });
 
-  it("a snapshot clears it: the host re-states the state after each seed", () => {
+  it("a non-pool snapshot clears the sync state until the host restates it", () => {
     const { replica, syncing } = readyRoom();
     replica.apply(bodySync("syncing", ROOM));
     replica.apply(snapshotEvent(ROOM));
@@ -236,7 +231,7 @@ describe("rooms replica bodySyncingByArtifactId", () => {
     expect(syncing()).toEqual([]);
   });
 
-  it("is ignored for a room that is not ready", () => {
+  it("a non-pool replica ignores sync state for a room that is not ready", () => {
     const { replica, syncing } = readyRoom();
     replica.apply(bodySync("syncing", OTHER_ROOM));
     expect(syncing()).toEqual([]);
