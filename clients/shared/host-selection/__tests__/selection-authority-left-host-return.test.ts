@@ -52,8 +52,9 @@ function scene(input: {
   readonly preferred: string | null;
   readonly poolConfigured: boolean;
   readonly localHostEnsure?: LocalHostEnsurePort;
+  readonly clock?: FakeAuthorityClock;
 }): Scene {
-  const clock = createFakeAuthorityClock(0);
+  const clock = input.clock ?? createFakeAuthorityClock(0);
   const authority = createTestAuthority({
     initialFleet: {
       identityGeneration: 0,
@@ -149,6 +150,90 @@ function computer(hostId: string): { kind: "computer"; hostId: string } {
 }
 
 describe("return admission during other decisions", () => {
+  it("rearms a deadline after its timer fires before the wall clock reaches it", () => {
+    const base = createFakeAuthorityClock(0);
+    let early = false;
+    let duringEarlyCallback = false;
+    const clock: FakeAuthorityClock = {
+      ...base,
+      now: () => base.now() - (duringEarlyCallback ? 1_000 : 0),
+      schedule: (delay, callback) =>
+        base.schedule(delay, () => {
+          if (early) {
+            early = false;
+            duringEarlyCallback = true;
+          }
+          try {
+            callback();
+          } finally {
+            duringEarlyCallback = false;
+          }
+        }),
+    };
+    const s = scene({
+      hostIds: ["a", "b"],
+      preferred: null,
+      poolConfigured: false,
+      clock,
+    });
+    s.answer("a");
+    s.answer("b");
+    s.drop("a");
+    s.refuse("a");
+    s.answer("a");
+    expect(s.effective()).toBe("b");
+    early = true;
+    base.advance(RETURN_MS);
+    expect(s.effective()).toBe("b");
+    expect(base.pendingTimerCount()).toBeGreaterThan(0);
+    base.advance(1_000);
+    expect(s.effective()).toBe("a");
+    s.authority.dispose();
+  });
+  it.each([false, true])(
+    "uses main's first-gone fallback without departures, pool %s",
+    (poolConfigured) => {
+      const s = scene({
+        hostIds: ["a", "b", "c"],
+        preferred: "b",
+        poolConfigured,
+      });
+      s.answer("c");
+      expect(s.effective()).toBe("b");
+      s.refuse("b");
+      expect(s.effective()).toBe("a");
+      expect(s.servingPeer()).toEqual(
+        poolConfigured ? { kind: "pool" } : computer("a"),
+      );
+      expect(s.engine.snapshot().preferredHostId).toBe("b");
+      expect(s.engine.snapshot().awaitedHostIds).toEqual(["b"]);
+      s.authority.dispose();
+    },
+  );
+  it.each([false, true])(
+    "uses main's serving policy after team transfer without departures, pool %s",
+    (poolConfigured) => {
+      const s = scene({
+        hostIds: ["a", "b", "c"],
+        preferred: "a",
+        poolConfigured,
+      });
+      s.answer("a");
+      s.answer("c");
+      s.authority.fleet.publish(0, null, [
+        { ...fleetHost("a", "remote"), teamOwned: true },
+        fleetHost("b", "remote"),
+        fleetHost("c", "remote"),
+      ]);
+      expect(s.effective()).toBe("b");
+      expect(s.servingPeer()).toEqual(
+        poolConfigured ? { kind: "pool" } : computer("b"),
+      );
+      expect(s.engine.snapshot().preferredHostId).toBeNull();
+      expect(s.engine.snapshot().awaitedHostIds).toEqual([]);
+      s.authority.dispose();
+    },
+  );
   it.each(["timer-first", "completion-first"] as const)(
     "preserves earned pool credit across a superseded ensure in %s order",
     async (order) => {
@@ -1291,7 +1376,7 @@ describe("return admission during other decisions", () => {
       s.clock.advance(0);
       expect(republished).toBe(true);
       expect(s.effective()).toBe("a");
-      expect(s.servingPeer()).toEqual(computer("c"));
+      expect(s.servingPeer()).toEqual(computer("a"));
       s.authority.dispose();
     },
   );
@@ -1724,9 +1809,13 @@ describe("return admission during other decisions", () => {
       ]);
       s.clock.advance(0);
       expect(s.effective()).toBe("a");
-      expect(s.servingPeer()).toEqual(computer("c"));
+      expect(s.servingPeer()).toEqual(computer("a"));
+      expect(
+        s.engine.snapshot().leases.find((lease) => lease.hostId === "a")
+          ?.status,
+      ).toBe("ready");
       s.clock.advance(RETURN_MS);
-      expect(s.servingPeer()).toEqual(computer("c"));
+      expect(s.servingPeer()).toEqual(computer("a"));
       s.authority.dispose();
     },
   );

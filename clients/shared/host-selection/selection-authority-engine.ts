@@ -640,8 +640,7 @@ function decideWindow(f: WindowDecisionFacts): ReturnWindowDecision {
     ? admitted.filter(
         (item) =>
           !(
-            (f.departures.length > 0 ||
-              lease(f.effective, undefined)?.status === "dead") &&
+            f.departures.length > 0 &&
             readyAlternative &&
             item.hostId !== f.target &&
             item.hostId !== f.local &&
@@ -3315,7 +3314,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       this.servedByComputer &&
       incumbent?.kind === "computer" &&
       (incumbentLease?.status !== "ready" ||
-        (incumbent.hostId !== targetHostId &&
+        (this.departures.length > 0 &&
+          incumbent.hostId !== targetHostId &&
           incumbent.hostId !== this.fleet.localHostId &&
           !this.allowsAutomaticFallback(incumbent.hostId)))
     ) {
@@ -4466,7 +4466,11 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       this.clearDeadlineTimer();
       return;
     }
-    if (this.scheduledDeadline === deadline) return;
+    if (
+      this.scheduledDeadline === deadline &&
+      this.cancelDeadlineTimer !== null
+    )
+      return;
     this.clearDeadlineTimer();
     this.scheduledDeadline = deadline;
     this.cancelDeadlineTimer = this.options.clock.schedule(
