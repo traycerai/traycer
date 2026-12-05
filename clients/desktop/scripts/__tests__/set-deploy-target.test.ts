@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
 import {
   cpSync,
@@ -8,13 +8,25 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import {
+  makeMldsaKey,
+  mldsaSignature,
+} from "../../../traycer-cli/src/registry/__tests__/mldsa-test-helpers";
+import {
+  createFeedSigningKey,
+  feedPayload,
+  signFeedPayload,
+} from "../../../traycer-cli/src/registry/__tests__/signed-feed-test-helpers";
 
 const desktopRoot = resolve(
   dirname(fileURLToPath(import.meta.url)),
@@ -585,31 +597,62 @@ describe("set-deploy-target CLI ML-DSA keys", () => {
     expect(readFileSync(fixture.configPath, "utf8")).toBe(original);
   });
 
+  function keyFile(fixture: Fixture, text: string): string {
+    const path = join(fixture.root, "mldsa-public-keys.json");
+    writeFileSync(path, text, "utf8");
+    return `--mldsa-public-keys-file=${path}`;
+  }
+
   it.each([
-    ["one key", [first]],
-    ["two keys", [second, first]],
-  ])(
-    "bakes %s from the flag for a production build with no target input",
-    (_name, keys) => {
+    ["production", "one key", [first]],
+    ["production", "two keys", [second, first]],
+    ["staging", "two keys", [second, first]],
+  ] as const)(
+    "bakes the key file's %s list of %s in order",
+    (target, _name, keys) => {
       const fixture = createFixture("cli");
+      const base = stamp() as { cloud: Record<string, unknown> };
+      base.cloud.iapAudience = IAP_AUDIENCE;
+      // A staging build still needs its stamp, here one that names no key.
+      writeFileSync(fixture.targetInputPath, JSON.stringify(base), "utf8");
+      const other = target === "staging" ? "production" : "staging";
 
       const result = run(fixture, [
-        ...cliReleaseArgs("production"),
-        `--mldsa-public-keys=${keys.join(",")}`,
+        ...cliReleaseArgs(target),
+        ...(target === "staging"
+          ? [`--target-input=${fixture.targetInputPath}`]
+          : []),
+        keyFile(
+          fixture,
+          JSON.stringify({
+            [target]: keys,
+            [other]: [mldsaPublicKey()],
+          }),
+        ),
       ]);
 
+      expect(result.stderr).toBe("");
       expect(result.status).toBe(0);
       expect(bakedMldsaKeys(fixture)).toEqual(keys);
     },
   );
 
+  const list = (production: unknown): string => JSON.stringify({ production });
+
+  // `null` text leaves the file unwritten.
   it.each([
-    ["both the stamp field and the flag", first, true],
-    ["an empty flag value", "", false],
-    ["a trailing comma", `${first},`, false],
-    ["a non-canonical entry", `${first} `, false],
-    ["the same key twice", `${first},${first}`, false],
-  ])("refuses a flag with %s", (_name, value, withStamp) => {
+    ["no such file", null, false],
+    ["text that is not JSON", "not json", false],
+    ["an array document", JSON.stringify([first]), false],
+    ["a non-object document", JSON.stringify(first), false],
+    ["no production list", JSON.stringify({ staging: [first] }), false],
+    ["an empty list", list([]), false],
+    ["a non-string entry", list([first, 7]), false],
+    ["a non-canonical entry", list([`${first} `]), false],
+    ["a 1951-byte key", list([raw.subarray(1).toString("base64")]), false],
+    ["the same key twice", list([first, first]), false],
+    ["a stamp that also names keys", list([first]), true],
+  ])("refuses a key file with %s", (_name, text, withStamp) => {
     const fixture = createFixture("cli");
     const original = readFileSync(fixture.configPath, "utf8");
     writeCliTargetInput(fixture, "production", { mldsaPublicKeys: [second] });
@@ -617,12 +660,32 @@ describe("set-deploy-target CLI ML-DSA keys", () => {
     const result = run(fixture, [
       ...cliReleaseArgs("production"),
       ...(withStamp ? [`--target-input=${fixture.targetInputPath}`] : []),
-      `--mldsa-public-keys=${value}`,
+      text === null
+        ? `--mldsa-public-keys-file=${join(fixture.root, "absent.json")}`
+        : keyFile(fixture, text),
     ]);
 
     expect(result.status).toBe(2);
     expect(result.stderr).toContain("MLDSA_PUBLIC_KEYS_REQUIRED");
     expect(readFileSync(fixture.configPath, "utf8")).toBe(original);
+  });
+
+  // No production key exists yet, so production packaging refuses.
+  it("refuses production under the committed key file as it is today", () => {
+    const fixture = createFixture("cli");
+
+    const result = run(fixture, [
+      ...cliReleaseArgs("production"),
+      `--mldsa-public-keys-file=${join(
+        clientsRoot,
+        "traycer-cli",
+        "release-signing",
+        "mldsa-public-keys.json",
+      )}`,
+    ]);
+
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("MLDSA_PUBLIC_KEYS_REQUIRED");
   });
 });
 
@@ -635,8 +698,11 @@ describe.skipIf(process.platform === "win32")(
     interface Step {
       readonly id?: string;
       readonly name?: string;
+      readonly if?: string;
       readonly run?: string;
       readonly env?: Record<string, string>;
+      readonly uses?: string;
+      readonly with?: Record<string, unknown>;
     }
     const workflow = parse(
       readFileSync(
@@ -649,21 +715,20 @@ describe.skipIf(process.platform === "win32")(
         ),
         "utf8",
       ),
-    ) as { jobs: Record<string, { steps: Step[] }> };
+    ) as {
+      jobs: Record<string, { readonly if?: string; steps: Step[] }>;
+    };
     const RELEASE_REPO = "acme/private-traycer";
-    const key = mldsaPublicKey();
+    // Neither floors nor keys: provenance supplies none.
     const provenance = {
       ossRef: "a".repeat(40),
       supportedHostVersion: "2.3.4",
-      hostFeedFloor: "17",
-      cliFeedFloor: "23",
-      mldsaPublicKeys: [key, mldsaPublicKey()],
     };
 
     function step(job: string, matches: (candidate: Step) => boolean) {
       const found = workflow.jobs[job].steps.find(matches);
       if (found?.run === undefined) throw new Error(`no such step in ${job}`);
-      return { run: found.run, env: found.env ?? {} };
+      return { run: found.run, env: found.env ?? {}, if: found.if };
     }
 
     function bash(
@@ -689,7 +754,6 @@ describe.skipIf(process.platform === "win32")(
         join(bin, "gh"),
         [
           "#!/usr/bin/env bash",
-          'if [ "$2" = "view" ]; then echo false; exit 0; fi',
           'while [ "$1" != "--dir" ]; do shift; done',
           `cp '${source}' "$2/release-provenance.json"`,
           "",
@@ -723,73 +787,219 @@ describe.skipIf(process.platform === "win32")(
       return { result, written, outputs };
     }
 
-    it.each([
-      ["string floors", provenance],
-      [
-        "numeric floors",
-        { ...provenance, hostFeedFloor: 17, cliFeedFloor: 23 },
-      ],
-    ])("stamps the npm CLI from provenance with %s", (_name, release) => {
-      const resolved = resolveStep(release);
-      expect(resolved.result.status).toBe(0);
-      const stampStep = step(
+    function stampStep() {
+      return step(
         "publish-npm",
         (candidate) => candidate.name === "Stamp CLI production deploy target",
       );
-      const env = Object.fromEntries(
-        Object.entries(stampStep.env).map(([name, value]) => [
-          name,
-          value.replace(
-            /\$\{\{\s*([\w.]+)\s*\}\}/g,
-            (_match, expression: string) => {
-              if (expression === "env.RELEASE_REPO") return RELEASE_REPO;
-              const output = resolved.outputs.get(
-                expression.replace(/^needs\.resolve\.outputs\./, ""),
-              );
-              if (output === undefined) {
-                throw new Error(`unresolved expression ${expression}`);
-              }
-              return output;
-            },
-          ),
-        ]),
-      );
+    }
+
+    // The fixture copy with everything `read-feed-floors.ts` imports, its
+    // config pointed at a local feed origin and trusting a fixture key.
+    function readerFixture(origin: string, minisignPublicKey: string): Fixture {
       const fixture = createFixture("cli");
-      const original = readFileSync(fixture.configPath, "utf8");
+      const repoRoot = join(clientsRoot, "..");
+      cpSync(
+        join(clientsRoot, "traycer-cli", "src"),
+        join(fixture.projectDir, "src"),
+        {
+          recursive: true,
+          filter: (source) =>
+            !source.includes("__tests__") && !source.endsWith("config.ts"),
+        },
+      );
+      cpSync(
+        join(clientsRoot, "traycer-cli", "scripts", "read-feed-floors.ts"),
+        join(fixture.projectDir, "scripts", "read-feed-floors.ts"),
+      );
+      for (const name of ["package.json", "tsconfig.json"]) {
+        cpSync(
+          join(clientsRoot, "traycer-cli", name),
+          join(fixture.projectDir, name),
+        );
+      }
+      for (const path of [
+        "node_modules",
+        "protocol",
+        "clients/shared",
+        "clients/traycer-cli/node_modules",
+      ]) {
+        symlinkSync(join(repoRoot, path), join(fixture.root, path));
+      }
+      const source = readFileSync(fixture.configPath, "utf8")
+        .replace(/releaseCdnBaseUrl: "[^"]*"/, `releaseCdnBaseUrl: "${origin}"`)
+        .replace(
+          /hostTrustedPubkeys: \[[^\]]*\]/,
+          `hostTrustedPubkeys: ["${minisignPublicKey}"]`,
+        );
+      writeFileSync(fixture.configPath, source, "utf8");
+      return fixture;
+    }
 
-      const stamped = bash(stampStep.run, fixture.root, env);
+    it("stamps the npm CLI with floors read from both feeds and the file's keys", async () => {
+      const minisignKey = createFeedSigningKey();
+      const keys = [makeMldsaKey(), makeMldsaKey()];
+      const feed = (name: string, policyRevision: number): string => {
+        const envelope = JSON.parse(
+          signFeedPayload(
+            JSON.stringify(feedPayload({ feed: name, policyRevision })),
+            minisignKey,
+          ),
+        ) as { readonly payload: string; readonly signature: string };
+        return JSON.stringify({
+          ...envelope,
+          mldsa: mldsaSignature(
+            Buffer.from(envelope.payload),
+            envelope.signature,
+            keys[0],
+          ),
+        });
+      };
+      const feeds = new Map([
+        ["/host/versions.signed.json", feed("host", 17)],
+        ["/cli/versions.signed.json", feed("cli", 23)],
+      ]);
+      const server = createServer((request, response) => {
+        const body = feeds.get(request.url ?? "");
+        response.writeHead(body === undefined ? 404 : 200);
+        response.end(body);
+      });
+      await new Promise<void>((resolve) => {
+        server.listen(0, "127.0.0.1", resolve);
+      });
+      try {
+        const address = server.address();
+        if (address === null || typeof address === "string") {
+          throw new Error("feed origin did not bind a port");
+        }
+        const fixture = readerFixture(
+          `http://127.0.0.1:${address.port}`,
+          minisignKey.publicKeyText,
+        );
+        const resolved = resolveStep(provenance);
+        const declared = stampStep();
+        const env = Object.fromEntries(
+          Object.entries(declared.env).map(([name, value]) => [
+            name,
+            value.replace(
+              /\$\{\{\s*([\w.]+)\s*\}\}/g,
+              (_match, expression: string) => {
+                if (expression === "env.RELEASE_REPO") return RELEASE_REPO;
+                const output = resolved.outputs.get(
+                  expression.replace(/^needs\.resolve\.outputs\./, ""),
+                );
+                if (output === undefined) {
+                  throw new Error(`unresolved expression ${expression}`);
+                }
+                return output;
+              },
+            ),
+          ]),
+        );
+        const publicKeys = keys.map((key) => key.publicKeyText);
+        const keysPath = join(fixture.root, env.MLDSA_PUBLIC_KEYS_FILE);
+        mkdirSync(dirname(keysPath), { recursive: true });
+        writeFileSync(keysPath, JSON.stringify({ production: publicKeys }));
+        const home = join(fixture.root, "home");
+        mkdirSync(home);
 
-      expect(stamped.stderr).toBe("");
-      expect(stamped.status).toBe(0);
-      const source = readFileSync(fixture.configPath, "utf8");
-      expect(source).toContain('environment: "production"');
-      expect(source).toContain('hostFeedFloor: "17"');
-      expect(source).toContain('cliFeedFloor: "23"');
-      expect(source).toContain('supportedHostVersion: "2.3.4"');
-      expect(bakedMldsaKeys(fixture)).toEqual(provenance.mldsaPublicKeys);
-      expect(run(fixture, ["--restore"]).status).toBe(0);
-      expect(readFileSync(fixture.configPath, "utf8")).toBe(original);
+        // Asynchronous: this process serves the feeds while the step runs.
+        const stamped = await promisify(execFile)(
+          "bash",
+          ["--noprofile", "--norc", "-eo", "pipefail", "-c", declared.run],
+          { cwd: fixture.root, env: { ...process.env, ...env, HOME: home } },
+        );
+
+        expect(stamped.stdout).toContain(
+          "Verified feed floors: host 17, cli 23",
+        );
+        const source = readFileSync(fixture.configPath, "utf8");
+        expect(source).toContain('environment: "production"');
+        expect(source).toContain('hostFeedFloor: "17"');
+        expect(source).toContain('cliFeedFloor: "23"');
+        expect(source).toContain('supportedHostVersion: "2.3.4"');
+        expect(bakedMldsaKeys(fixture)).toEqual(publicKeys);
+      } finally {
+        server.closeAllConnections();
+        server.close();
+      }
+    }, 60_000);
+
+    it("reads the key file from a checkout of this workflow's own commit", () => {
+      const checkout = workflow.jobs["publish-npm"].steps.find(
+        (candidate) => candidate.with?.path !== undefined,
+      );
+      const { run: script, env } = stampStep();
+      const prefix = `${String(checkout?.with?.path)}/`;
+
+      expect(checkout?.uses).toMatch(/^actions\/checkout@/);
+      expect(checkout?.with).not.toHaveProperty("ref");
+      expect(env.MLDSA_PUBLIC_KEYS_FILE.startsWith(prefix)).toBe(true);
+      expect(checkout?.with?.["sparse-checkout"]).toBe(
+        env.MLDSA_PUBLIC_KEYS_FILE.slice(prefix.length),
+      );
+      // The reader and the stamper both take that one file.
+      expect(
+        script.match(/"--mldsa-public-keys-file=\$MLDSA_PUBLIC_KEYS_FILE"/g),
+      ).toHaveLength(2);
     });
 
-    // `undefined` is dropped by JSON.stringify: the field is absent.
-    const injected = "\noss_ref=main";
+    it("writes the host version and, last, the source ref from provenance", () => {
+      const resolved = resolveStep(provenance);
+
+      expect(resolved.result.status).toBe(0);
+      expect(resolved.written.split("\n").filter(Boolean)).toEqual([
+        "supported_host_version=2.3.4",
+        `oss_ref=${provenance.ossRef}`,
+      ]);
+    });
+
     it.each([
-      ["no hostFeedFloor", { hostFeedFloor: undefined }],
-      ["no cliFeedFloor", { cliFeedFloor: undefined }],
-      ["no mldsaPublicKeys", { mldsaPublicKeys: undefined }],
-      ["an empty key list", { mldsaPublicKeys: [] }],
-      ["a non-string key", { mldsaPublicKeys: [key, 7] }],
-      ["a zero floor", { hostFeedFloor: "0" }],
-      ["a fractional floor", { cliFeedFloor: "1.5" }],
-      ["a second line in the host floor", { hostFeedFloor: `17${injected}` }],
-      ["a second line in the CLI floor", { cliFeedFloor: `23${injected}` }],
-      ["a second line in a key", { mldsaPublicKeys: [`${key}${injected}`] }],
-      [
-        "a second line in the host version",
-        { supportedHostVersion: `2.3.4${injected}` },
-      ],
-    ])("refuses provenance with %s and writes no output", (_name, spoiled) => {
-      const resolved = resolveStep({ ...provenance, ...spoiled });
+      ["a Homebrew-only backfill", "workflow_dispatch", "true", "false"],
+      ["a manual publish", "workflow_dispatch", "false", "true"],
+      ["a release event", "release", "", "true"],
+    ])("decides publish_npm for %s", (_name, event, skipNpm, expected) => {
+      const root = mkdtempSync(join(tmpdir(), "traycer-npm-compute-"));
+      roots.push(root);
+      const outputPath = join(root, "github-output");
+
+      const result = bash(
+        step("resolve", (candidate) => candidate.id === "compute").run,
+        root,
+        {
+          EVENT_NAME: event,
+          RELEASE_TAG: "cli-v1.2.3",
+          INPUT_TAG: "cli-v1.2.3",
+          SKIP_NPM: skipNpm,
+          GITHUB_OUTPUT: outputPath,
+        },
+      );
+
+      expect(result.status).toBe(0);
+      expect(readFileSync(outputPath, "utf8").split("\n")).toContain(
+        `publish_npm=${expected}`,
+      );
+    });
+
+    it("gates the provenance read and the npm publish on publish_npm, and not Homebrew", () => {
+      expect(
+        step("resolve", (candidate) => candidate.id === "provenance").if,
+      ).toBe("${{ steps.compute.outputs.publish_npm == 'true' }}");
+      expect(workflow.jobs["publish-npm"].if).toBe(
+        "${{ needs.resolve.outputs.publish_npm == 'true' }}",
+      );
+      expect(
+        JSON.stringify(workflow.jobs["publish-homebrew-formula"]),
+      ).not.toMatch(
+        /needs\.resolve\.outputs\.(oss_ref|supported_host_version|host_feed_floor|cli_feed_floor|mldsa_public_keys)/,
+      );
+    });
+
+    it("refuses a host version with a second line and writes no output", () => {
+      const resolved = resolveStep({
+        ...provenance,
+        supportedHostVersion: "2.3.4\noss_ref=main",
+      });
 
       expect(resolved.result.status).toBe(1);
       expect(resolved.result.stdout).toContain("::error::");
