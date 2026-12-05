@@ -190,7 +190,6 @@ function chatRow(
   overrides: Partial<ChatRecordSummaryV18>,
 ): ChatRecordSummaryV18 {
   return {
-    publicId: null,
     chatId: "chat-1",
     ownerUserId: VIEWER_ID,
     originHostId: HOST_ID,
@@ -208,6 +207,7 @@ function chatRow(
     docResident: false,
     evicted: false,
     pendingMove: false,
+    publicId: null,
     ...overrides,
   };
 }

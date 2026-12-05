@@ -320,10 +320,8 @@ function openChatSubscribeSession(
   );
 }
 
-export interface ChatStreamClientOptions {
-  readonly wsStreamClient: IStreamClient<HostStreamRpcRegistry>;
-  readonly epicId: string;
-  readonly chatId: string;
+/** What an open by address states about the chat, with the state of its check. */
+export interface ChatStreamOpenExpectation {
   /**
    * What this open expects the chat to be, or null for an open that expects
    * nothing. Held in memory only: it carries an account identifier.
@@ -336,7 +334,57 @@ export interface ChatStreamClientOptions {
   readonly expectationChecked: boolean;
   /** Called once, when a pinned open's first frame shows the peer accepted it. */
   readonly onExpectationChecked: () => void;
+}
+
+/**
+ * An ordinary open supplies none of the expectation members, and is the same
+ * open as one that supplies `expected: null`. The members come all together or
+ * not at all.
+ */
+export type ChatStreamClientOptions = {
+  readonly wsStreamClient: IStreamClient<HostStreamRpcRegistry>;
+  readonly epicId: string;
+  readonly chatId: string;
   readonly callbacks: ChatStreamCallbacks;
+} & (
+  | ChatStreamOpenExpectation
+  | {
+      readonly expected?: never;
+      readonly expectationChecked?: never;
+      readonly onExpectationChecked?: never;
+    }
+);
+
+/** An open's expectation as the stream acts on it. */
+interface ActiveOpenExpectation {
+  readonly expected: ChatOpenExpectation | null;
+  /** Whether the open is pinned at the minor that carries `expected`. */
+  readonly pinned: boolean;
+  readonly onChecked: () => void;
+}
+
+const NO_OPEN_EXPECTATION: ActiveOpenExpectation = {
+  expected: null,
+  pinned: false,
+  onChecked: () => undefined,
+};
+
+/**
+ * The one place an absent expectation and a null one become the same: neither
+ * pins, both state `expected: null` on a line that carries the field, and
+ * neither ever reports a check.
+ */
+function activeOpenExpectation(
+  options: ChatStreamClientOptions,
+): ActiveOpenExpectation {
+  if (options.expected === undefined || options.expected === null) {
+    return NO_OPEN_EXPECTATION;
+  }
+  return {
+    expected: options.expected,
+    pinned: !options.expectationChecked,
+    onChecked: options.onExpectationChecked,
+  };
 }
 
 /** The candidate stopped being usable before anything was sent. */
@@ -384,15 +432,16 @@ export class ChatStreamClient {
     // line below the claim nothing is read at all: the older line's open
     // request would strip the claim anyway, and reading would record an offer
     // no host will ever answer.
+    const expectation = activeOpenExpectation(options);
     const paramsProvider = (onWireVersion: SchemaVersion | null) => ({
       epicId: options.epicId,
       chatId: options.chatId,
       resume: carriesSkeletonResume(onWireVersion)
         ? this.callbacks.readSkeletonResume()
         : null,
-      expected: options.expected,
+      expected: expectation.expected,
     });
-    const pinned = options.expected !== null && !options.expectationChecked;
+    const { pinned } = expectation;
     this.session = openChatSubscribeSession(
       options.wsStreamClient,
       pinned,
@@ -404,7 +453,7 @@ export class ChatStreamClient {
     this.session.onServerFrame((envelope, binaryPayload) => {
       if (!acceptanceReported) {
         acceptanceReported = true;
-        options.onExpectationChecked();
+        expectation.onChecked();
       }
       this.handleServerFrame(envelope, binaryPayload);
     });

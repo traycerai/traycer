@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import {
   CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR,
@@ -2318,6 +2318,128 @@ describe("ChatStreamClient open expectation", () => {
 
     expect(reported).toBe(0);
     client.close();
+  });
+
+  describe("an open that supplies no expectation members", () => {
+    function openOptionless(
+      wsStreamClient: IStreamClient<typeof hostStreamRpcRegistry>,
+    ): ChatStreamClient {
+      return new ChatStreamClient({
+        wsStreamClient,
+        epicId: "epic-1",
+        chatId: "chat-1",
+        callbacks: makeNoopCallbacks(() => undefined),
+      });
+    }
+
+    it("opens through the plain subscribe, never pinned, stating expected null", () => {
+      const { wsStreamClient, opens } = recordingClient();
+
+      const client = openOptionless(wsStreamClient);
+
+      expect(opens).toHaveLength(1);
+      expect(opens[0]?.method).toBe("chat.subscribe");
+      expect(opens[0]?.pinnedTo).toBeNull();
+      expect(opens[0]?.provider({ major: 1, minor: LINE })).toEqual({
+        epicId: "epic-1",
+        chatId: "chat-1",
+        resume: null,
+        expected: null,
+      });
+      client.close();
+    });
+
+    it("opens on a transport that cannot pin a schema version", () => {
+      const session = new StubStreamSession({ major: 1, minor: LINE });
+      const unpinned: IStreamClient<typeof hostStreamRpcRegistry> = {
+        subscribe: () => session,
+        subscribeWithParamsProvider: () => session,
+        getMethodSchemaVersion: () => ({ major: 1, minor: LINE }),
+      };
+
+      expect(() => openOptionless(unpinned).close()).not.toThrow();
+    });
+
+    it("takes its first server frames without any acceptance to report", () => {
+      const { wsStreamClient, session } = recordingClient();
+      const client = openOptionless(wsStreamClient);
+
+      expect(() => {
+        session.deliver({ kind: "frame-for-test", hasBinaryPayload: false });
+        session.deliver({ kind: "frame-for-test", hasBinaryPayload: false });
+      }).not.toThrow();
+      client.close();
+    });
+
+    describe("on the wire", () => {
+      function openOptionlessOnWire(minor: number) {
+        const { factory, sockets } = makeFactory();
+        const client = openOptionless(makeWsStreamClient(factory));
+        completeHandshakeAtVersion(sockets[0], { major: 1, minor });
+        return { client, sockets, factory };
+      }
+
+      it("at 1.49 states `expected: null` explicitly, and again on the open after a reconnect", () => {
+        vi.useFakeTimers();
+        try {
+          const { client, sockets } = openOptionlessOnWire(LINE);
+
+          const first = parseText(sockets[0].textSent[1]);
+          expect(first).toMatchObject({
+            kind: "subscribe",
+            method: "chat.subscribe",
+            schemaVersion: { major: 1, minor: LINE },
+          });
+          expect(first.params).toEqual({
+            epicId: "epic-1",
+            chatId: "chat-1",
+            resume: null,
+            expected: null,
+          });
+          sockets[0].fireText({
+            kind: "frame-for-test",
+            hasBinaryPayload: false,
+          });
+          expect(sockets[0].closed).toBeNull();
+
+          sockets[0].onclose?.({ code: 1006, reason: "", wasClean: false });
+          vi.advanceTimersByTime(1000);
+          expect(sockets).toHaveLength(2);
+          completeHandshakeAtVersion(sockets[1], { major: 1, minor: LINE });
+
+          const second = parseText(sockets[1].textSent[1]);
+          expect(second).toMatchObject({
+            kind: "subscribe",
+            schemaVersion: { major: 1, minor: LINE },
+          });
+          expect(second.params).toEqual(first.params);
+          client.close();
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it("at 1.48 sends an open request with no `expected` key at all", () => {
+        const { client, sockets } = openOptionlessOnWire(LINE - 1);
+
+        const frame = parseText(sockets[0].textSent[1]);
+        expect(frame).toMatchObject({
+          kind: "subscribe",
+          method: "chat.subscribe",
+          schemaVersion: { major: 1, minor: LINE - 1 },
+        });
+        expect(frame.params).toEqual({
+          epicId: "epic-1",
+          chatId: "chat-1",
+          resume: null,
+        });
+        expect(isRecord(frame.params) && "expected" in frame.params).toBe(
+          false,
+        );
+        expect(sockets[0].closed).toBeNull();
+        client.close();
+      });
+    });
   });
 
   it("throws for a pinned open on a transport that cannot pin a schema version, and still opens one that is not pinned", () => {
