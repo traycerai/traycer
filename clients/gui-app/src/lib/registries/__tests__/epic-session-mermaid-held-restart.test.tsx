@@ -16,6 +16,7 @@ import { editorYjsBinding } from "@/editor-core/yjs-editor-positions";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import {
   openReleaseRig,
+  refuseBodyLane,
   prepareHeldBodyReleaseWorld,
 } from "@/lib/registries/test-support/epic-session-held-body-release-rig";
 import { assertTestFixture } from "@/lib/registries/test-support/epic-session-pool-test-support";
@@ -35,7 +36,11 @@ afterEach(() => {
   __getOpenEpicRegistryForTests().disposeAll();
 });
 
-it.each(["same-computer-restart", "pool-deploy"] as const)(
+it.each([
+  "same-computer-restart",
+  "pool-deploy",
+  "terminal-guid-reseed",
+] as const)(
   "drains a late Mermaid draft into the acknowledged %s replacement",
   async (replacement) => {
     const restore = prepareHeldBodyReleaseWorld();
@@ -65,7 +70,7 @@ it.each(["same-computer-restart", "pool-deploy"] as const)(
     });
     const epicId = `epic-${name}`;
     const handle = __getOpenEpicRegistryForTests().peek(epicId);
-    assertTestFixture(handle, "expected the displayed pool handle");
+    assertTestFixture(handle, "expected the displayed handle");
     const state = handle.store.getState();
     const fragment = state.getArtifactFragment(rig.artifactId);
     assertTestFixture(fragment, "expected the live Mermaid fragment");
@@ -188,8 +193,59 @@ it.each(["same-computer-restart", "pool-deploy"] as const)(
 
     if (replacement === "same-computer-restart") {
       await rig.restartComputer({ paragraphs: [], position: 70 });
-    } else {
+    } else if (replacement === "pool-deploy") {
       await rig.newPoolSeeds({ paragraphs: [], position: 70 });
+    } else {
+      await rig.poolLeaves();
+      rig.computerStopsAnswering();
+      await rig.computerSeeds({
+        paragraphs: [],
+        position: 70,
+        beforeSeed: async ({ lane, guid }) => {
+          const demanded = () =>
+            rig
+              .computerBodyLanes()
+              .find(
+                (candidate) =>
+                  candidate.artifactId === rig.artifactId && !candidate.closed,
+              );
+          const prior = rig.computerBodyLanes().length;
+          refuseBodyLane(lane);
+          await waitFor(() =>
+            expect(rig.computerBodyLanes().length).toBe(prior + 1),
+          );
+          const reopenedOnce = demanded();
+          assertTestFixture(
+            reopenedOnce,
+            "expected first reopened candidate lane",
+          );
+          expect(reopenedOnce.authorityEpoch).toBe(lane.authorityEpoch);
+          refuseBodyLane(reopenedOnce);
+          await rig.flushComputerWorker();
+          expect(rig.computerBodyLanes()).toHaveLength(prior + 1);
+          await rig.reconnectComputerControl();
+          await waitFor(() =>
+            expect(rig.computerBodyLanes().length).toBe(prior + 2),
+          );
+          const reopened = demanded();
+          assertTestFixture(
+            reopened,
+            "expected second reopened candidate lane",
+          );
+          expect(reopened.authorityEpoch).toBe(lane.authorityEpoch);
+          expect(findSource()).toBe(mountedSource);
+          expect(readCode()).toBe("graph TD");
+          return { lane: reopened, guid: `${guid}-body-only-reseed` };
+        },
+      });
+      const cuts = handle.readOwedBodyCuts?.(rig.artifactId) ?? [];
+      expect(cuts.some((cut) => cut.isOwed())).toBe(true);
+      expect(rig.computerWriteUpdates()).toHaveLength(1);
+      await rig.computerReplayLastWriteAndAcknowledge();
+      await waitFor(() =>
+        expect(cuts.every((cut) => !cut.isOwed())).toBe(true),
+      );
+      expect(rig.computerWriteUpdates()).toHaveLength(1);
     }
 
     const saved = new Y.Doc();

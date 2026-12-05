@@ -243,8 +243,27 @@ export function makeBodyFromUpdate(update: Uint8Array): ReleaseBodyFactory {
   };
 }
 
+export function refuseBodyLane(lane: CapturedPoolBodyLane): void {
+  const frame = artifactSubscribeServerFrameSchemaV15.parse({
+    kind: "unavailable",
+    hasBinaryPayload: false,
+    authorityEpoch: lane.authorityEpoch,
+    artifactId: lane.artifactId,
+    code: "bodyUnavailable",
+    reason: "synthetic terminal refusal",
+    terminal: true,
+  });
+  if (frame.kind !== "unavailable")
+    throw new Error("expected unavailable frame");
+  act(() => lane.callbacks.onUnavailable(frame));
+}
+
 export interface SeedOptions {
   readonly makeBody?: ReleaseBodyFactory;
+  readonly beforeSeed?: (context: {
+    readonly lane: CapturedPoolBodyLane;
+    readonly guid: string;
+  }) => Promise<{ readonly lane: CapturedPoolBodyLane; readonly guid: string }>;
   readonly afterSeedBeforeReact?: (handle: OpenEpicStoreHandle) => void;
   /** The paragraphs of the computer's copy. */
   readonly paragraphs: readonly string[];
@@ -1314,12 +1333,24 @@ export async function openReleaseRig(
       computerRef.worker = computer.worker;
       computerRef.epoch = computer.epoch;
       computerRef.guid = computer.guid;
+      let seedLane = computer.lane;
+      let seedGuid = computer.guid;
+      if (seed.beforeSeed !== undefined) {
+        const selected = await seed.beforeSeed({
+          lane: seedLane,
+          guid: seedGuid,
+        });
+        seedLane = selected.lane;
+        seedGuid = selected.guid;
+        computerRef.lane = seedLane;
+        computerRef.guid = seedGuid;
+      }
       if (seed.typedBeforeSeed !== undefined) {
         seed.typedBeforeSeed(shownFragment());
         await flushAll();
       }
       await act(async () => {
-        sendDoc(computer.lane, computer.guid, doc, {
+        sendDoc(seedLane, seedGuid, doc, {
           position: seed.position,
           receipt: poolCoverage(seed.receipt),
           ...(seed.readOnly === undefined ? {} : { readOnly: true }),
