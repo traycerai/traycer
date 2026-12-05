@@ -278,6 +278,7 @@ function sampleStaged(version: string): StagedHostInstallSource {
     stagingDir: "/tmp/staging-dir",
     archivePath: "/tmp/staging-dir/archive.tar.gz",
     archiveIsTemporary: true,
+    acquiredFromLocalSource: false,
     executablePath: "/tmp/staging-dir/traycer-host",
     version,
     runtimeVersion: null,
