@@ -355,6 +355,7 @@ function BatchedModelsReader(props: {
 }): ReactNode {
   const result = useHostQueries<HostRpcRegistry, "agent.gui.listModels">({
     client: props.computer.client,
+    cacheKeyIdentity: undefined,
     requests: [
       {
         method: "agent.gui.listModels",
@@ -546,27 +547,32 @@ describe(
       expect(seen.label).toBe("B after");
     });
 
-    it("subscribes to a nondefault computer for a model-only batched reader", async () => {
-      const queryClient = createAppQueryClient();
-      const b = createComputer(COMPUTER_B, queryClient);
-      const seen = newSeen();
-      renderWindow(queryClient, <BatchedModelsReader computer={b} seen={seen} />);
+    it.each([
+      ["single", ModelsReader],
+      ["batched", BatchedModelsReader],
+    ])(
+      "subscribes to a nondefault computer for a model-only %s reader",
+      async (_name, Reader) => {
+        const queryClient = createAppQueryClient();
+        const b = createComputer(COMPUTER_B, queryClient);
+        const seen = newSeen();
+        renderWindow(queryClient, <Reader computer={b} seen={seen} />);
 
-      expect(streamsFor(COMPUTER_A.hostId)).toHaveLength(1);
-      expect(streamsFor(COMPUTER_B.hostId)).toHaveLength(1);
-      await b.asked("agent.gui.listModels", 1);
-      await b.answerModels(1, "model-before");
-      await until(seen, () => seen.slug === "model-before");
+        expect(streamsFor(COMPUTER_A.hostId)).toHaveLength(1);
+        expect(streamsFor(COMPUTER_B.hostId)).toHaveLength(1);
+        await b.asked("agent.gui.listModels", 1);
+        await b.answerModels(1, "model-before");
+        await until(seen, () => seen.slug === "model-before");
 
-      await inAct(() => {
-        liveStreamFor(COMPUTER_B.hostId).emitChanged("claude-code");
-      });
-      await b.asked("agent.gui.listModels", 2);
-      await b.answerModels(2, "model-after");
-      await until(seen, () => seen.slug === "model-after");
+        await inAct(() => {
+          liveStreamFor(COMPUTER_B.hostId).emitChanged("claude-code");
+        });
+        await b.asked("agent.gui.listModels", 2);
+        await b.answerModels(2, "model-after");
+        await until(seen, () => seen.slug === "model-after");
 
-      expect(seen.slug).toBe("model-after");
-    });
-
+        expect(seen.slug).toBe("model-after");
+      },
+    );
   },
 );
