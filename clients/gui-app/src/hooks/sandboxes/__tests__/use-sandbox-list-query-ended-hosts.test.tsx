@@ -13,7 +13,6 @@ import {
 
 const state = vi.hoisted(() => ({
   binding: null as FakeSandboxBinding | null,
-  toastError: vi.fn(),
 }));
 
 vi.mock("@/lib/host", async (importOriginal) => ({
@@ -26,7 +25,6 @@ vi.mock("@/hooks/sandboxes/use-sandbox-control-unavailable-reason", () => ({
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({ refreshHostFleet: vi.fn() }),
 }));
-vi.mock("sonner", () => ({ toast: { error: state.toastError } }));
 
 import {
   sandboxListReadSentAt,
@@ -41,7 +39,6 @@ import {
 describe("the sandbox list query", () => {
   beforeEach(() => {
     state.binding = createFakeSandboxBinding();
-    state.toastError.mockClear();
     useEndedSandboxHostsStore.setState({ byHostId: {} });
     act(() => {
       useAuthStore.setState({

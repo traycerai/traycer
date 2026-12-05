@@ -64,7 +64,6 @@ const mocks = vi.hoisted(() => ({
   // `undefined` is a list that has not answered; `null` the suite's older
   // "no list" stand-in, which the frame reads the same way as no row.
   list: null as { sandboxes: readonly SandboxSummary[] } | null | undefined,
-  listSentAt: null as number | null,
   listError: false,
   listFetching: false,
   listRefetch: vi.fn(),
@@ -96,10 +95,6 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
     >();
   return {
     ...actual,
-    sandboxListReadSentAt: (
-      data: Parameters<typeof actual.sandboxListReadSentAt>[0],
-    ) =>
-      mocks.useRealList ? actual.sandboxListReadSentAt(data) : mocks.listSentAt,
     useSandboxList: () =>
       mocks.useRealList
         ? actual.useSandboxList()
@@ -298,7 +293,6 @@ beforeEach(() => {
   vi.mocked(toastFromAuthError).mockClear();
   mocks.entry = null;
   mocks.list = null;
-  mocks.listSentAt = null;
   mocks.listError = false;
   mocks.listFetching = false;
   mocks.entryReads.mockClear();
@@ -689,7 +683,7 @@ describe("<SandboxTileStateFrame />", () => {
             sandboxSummaryFixture({
               id: "sbx_1",
               hostId: HOST_ID,
-              state: "awake",
+              state: "suspended",
             }),
           ],
         },
@@ -718,9 +712,31 @@ describe("<SandboxTileStateFrame />", () => {
     rerenderFrame();
     const wake = screen.getByTestId("sandbox-tile-overlay-wake");
     expect((wake as HTMLButtonElement).disabled).toBe(true);
-    expect(wake.querySelector('[aria-hidden="true"]')).toBeNull();
+    expect(wake.querySelector('[aria-hidden="true"]')).not.toBeNull();
     fireEvent.click(wake);
     expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+    act(() => {
+      queryClient.setQueryData(sandboxQueryKeys.list(binding.auth, "u1"), {
+        sandboxes: [
+          sandboxSummaryFixture({
+            id: "sbx_1",
+            hostId: HOST_ID,
+            state: "awake",
+          }),
+        ],
+      });
+    });
+    rerenderFrame();
+    await waitFor(() =>
+      expect(
+        screen
+          .getByTestId("sandbox-tile-overlay-wake")
+          .querySelector('[aria-hidden="true"]'),
+      ).toBeNull(),
+    );
+    expect(
+      screen.getByTestId("sandbox-tile-overlay-wake").hasAttribute("disabled"),
+    ).toBe(true);
     act(() => {
       queryClient.setQueryData(sandboxQueryKeys.list(binding.auth, "u1"), {
         sandboxes: [

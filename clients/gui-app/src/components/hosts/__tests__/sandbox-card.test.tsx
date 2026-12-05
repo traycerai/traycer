@@ -209,8 +209,8 @@ import {
 const NAME = "build-box";
 const TEAM_AUTOMATION_PRICE = { awakeMc: 120, suspendedMc: 40, stoppedMc: 20 };
 
-function renderCard(sandbox: HostScopeSandbox): QueryClient {
-  return renderCardOnHost(sandbox, null, "online");
+function renderCard(sandbox: HostScopeSandbox): void {
+  renderCardOnHost(sandbox, null, "online");
 }
 
 function renderCardDestroyed(
@@ -224,7 +224,7 @@ function renderCardOnHost(
   sandbox: HostScopeSandbox,
   onDestroyed: (() => void) | null,
   hostState: HostHealthState,
-): QueryClient {
+): void {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -246,7 +246,6 @@ function renderCardOnHost(
       )}
     </QueryClientProvider>,
   );
-  return queryClient;
 }
 
 function renderSandboxHeaderActions(
