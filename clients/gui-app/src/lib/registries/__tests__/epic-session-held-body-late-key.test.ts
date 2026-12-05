@@ -442,21 +442,24 @@ it.each([
       servers.artifactId,
     )?.source;
     assertTestFixture(outgoing, "expected the outgoing held source");
-    const move = servers.computerEdits(
+    await servers.computerEdits(
       answerAll
         ? edits.applyUpdate(servers.poolSavedUpdate())
         : edits.after(0, "published words vn2a", "vn2b"),
       72,
-      "now",
+      "frame-only",
     );
     await prepare.ready;
-    const before = outgoing.readOwedBodyCuts?.(servers.artifactId) ?? [];
-    await rig.typeKeys(" vn2d");
-    const after = outgoing.readOwedBodyCuts?.(servers.artifactId) ?? [];
-    expect(after.length).toBeGreaterThan(before.length);
-    expect(after.at(-1)?.capture()).not.toBeNull();
-    prepare.release();
-    await move;
+    try {
+      const before = outgoing.readOwedBodyCuts?.(servers.artifactId) ?? [];
+      await rig.typeKeys(" vn2d");
+      const after = outgoing.readOwedBodyCuts?.(servers.artifactId) ?? [];
+      expect(after.length).toBeGreaterThan(before.length);
+      expect(after.at(-1)?.capture()).not.toBeNull();
+    } finally {
+      prepare.release();
+    }
+    await servers.drive();
     if (answerAll) {
       await rig.reaches(["published words vn2a vn2b vn2c vn2d"]);
     } else {

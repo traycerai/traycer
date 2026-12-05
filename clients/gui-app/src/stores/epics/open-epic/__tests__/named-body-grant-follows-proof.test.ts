@@ -45,6 +45,7 @@ import {
   type EpicSyncPillState,
 } from "@/lib/epic-sync-pill-state";
 import {
+  installTestOwedBodyWorkOwner,
   openStoreForTest,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
@@ -455,6 +456,7 @@ function createRig(): Rig {
     },
     writeCommand: null,
   });
+  installTestOwedBodyWorkOwner(handle);
   handle.store.subscribe((state) => {
     const proof = state.artifactRooms.attachmentByArtifactId?.[S] ?? null;
     if (proofHistory.length === 0 && proof === null) return;
