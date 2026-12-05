@@ -1,4 +1,8 @@
 import type { Editor } from "@tiptap/core";
+import {
+  editorOverlayAttachment,
+  observeEditorOverlay,
+} from "./editor-overlay-scope";
 
 const EDITABILITY_CHANGED = "artifact-editor-editability-changed";
 
@@ -9,14 +13,22 @@ export function setArtifactEditorEditable(
 ): void {
   const changed = editor.isEditable !== editable;
   editor.setEditable(editable, false);
-  if (changed) editor.view.dom.dispatchEvent(new Event(EDITABILITY_CHANGED));
+  if (changed) {
+    editorOverlayAttachment(editor)?.read((view) =>
+      view.dom.dispatchEvent(new Event(EDITABILITY_CHANGED)),
+    );
+  }
 }
 
 export function observeArtifactEditorEditable(
   editor: Editor,
   notify: () => void,
 ): () => void {
-  const root = editor.view.dom;
-  root.addEventListener(EDITABILITY_CHANGED, notify);
-  return () => root.removeEventListener(EDITABILITY_CHANGED, notify);
+  return observeEditorOverlay(editor, (attachment) => {
+    const unsubscribe = attachment.listen(EDITABILITY_CHANGED, notify, false);
+    // A change can happen while the view is detached, before this listener is
+    // installed on the next mounted view.
+    notify();
+    return unsubscribe;
+  });
 }
