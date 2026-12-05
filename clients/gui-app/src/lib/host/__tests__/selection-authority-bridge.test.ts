@@ -1201,6 +1201,82 @@ describe("mountSelectionAuthorityBridge", () => {
     },
   );
 
+  it("does not return to a departed computer after activating an offline computer", async () => {
+    const authority = buildAuthority({
+      localHostId: null,
+      hosts: [
+        { hostId: "host-1", kind: "remote", teamOwned: false, route: "relay" },
+        { hostId: "host-b", kind: "remote", teamOwned: false, route: "relay" },
+        { hostId: "host-c", kind: "remote", teamOwned: false, route: "relay" },
+      ],
+      identityKey: "offline-activate-after-departure",
+      poolConfigured: true,
+    });
+    const kernel = await startKernel(authority.client);
+    const bridge = mountBridge({ client: authority.client, kernel });
+    const toastSpy = vi.spyOn(toast, "info");
+    const { relay, session } = makeReturnRelay(kernel);
+    relay.openAckHostInstanceId = "instance-a";
+    try {
+      kernel.sessionEstablished(POOL_HOST_ID, "pool", "pool-direct", undefined);
+      await new Promise<void>((resolve) => {
+        const off = session.subscribeAvailabilityRecovered(() => {
+          off();
+          resolve();
+        });
+        session.start();
+      });
+      kernel.sessionEstablished("host-b", "b-ready", "remote-relay", null);
+      killHost(authority.engine, "host-c");
+      expect(authority.engine.snapshot().servingPeer).toEqual({
+        kind: "computer",
+        hostId: "host-1",
+      });
+      expect(
+        authority.engine
+          .snapshot()
+          .leases.find((lease) => lease.hostId === "host-c")?.status,
+      ).toBe("dead");
+      relay.sendHostAttachment("host_detached");
+      authority.clock.advance(90_000);
+      expect(authority.engine.snapshot().servingPeer).toEqual({
+        kind: "computer",
+        hostId: "host-b",
+      });
+      expect(kernel.snapshot().departedHostIds).toContain("host-1");
+      await new Promise<void>((resolve) => {
+        const off = session.subscribeAvailabilityRecovered(() => {
+          off();
+          resolve();
+        });
+        relay.sendHostAttachment("host_attached");
+      });
+      expect(
+        authority.engine
+          .snapshot()
+          .leases.find((lease) => lease.hostId === "host-1")?.status,
+      ).toBe("ready");
+      authority.clock.advance(1_000);
+      toastSpy.mockClear();
+      expect(await authority.client.activate("host-c")).toEqual({ ok: true });
+      expect(authority.engine.snapshot()).toMatchObject({
+        preferredHostId: "host-c",
+        servingPeer: { kind: "computer", hostId: "host-b" },
+      });
+      authority.clock.advance(RETURN_TO_TARGET_STABILITY_MS);
+      expect(authority.engine.snapshot()).toMatchObject({
+        preferredHostId: "host-c",
+        servingPeer: { kind: "computer", hostId: "host-b" },
+      });
+      expect(toastSpy).not.toHaveBeenCalled();
+    } finally {
+      session.close();
+      bridge.dispose();
+      kernel.dispose();
+      authority.dispose();
+    }
+  });
+
   it("keeps a ready Activate choice during a pending relay return", async () => {
     const authority = buildAuthority({
       localHostId: null,
