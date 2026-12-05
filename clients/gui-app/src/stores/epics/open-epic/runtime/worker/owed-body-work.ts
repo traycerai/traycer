@@ -198,6 +198,10 @@ export class OwedBodyWork {
     this.bindings.delete(binding);
   }
 
+  hasBinding(binding: string): boolean {
+    return this.bindings.has(binding);
+  }
+
   isOutstanding(binding: string, key: string, sequence: number): boolean {
     return (this.bindings.get(binding)?.covered.get(key) ?? -1) < sequence;
   }
