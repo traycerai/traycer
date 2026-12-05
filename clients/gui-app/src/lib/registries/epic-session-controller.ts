@@ -1987,6 +1987,17 @@ function createEpicSessionController(): EpicSessionController {
     return null;
   }
 
+  function needsPoolCandidate(
+    entry: ControllerEntry,
+    current: MountedSessionState | null,
+  ): boolean {
+    return (
+      current === null ||
+      (current.hostId === POOL_HOST_ID &&
+        (entry.presentation.kind === "failed" || entry.poolRetry !== null))
+    );
+  }
+
   function startRun(entry: ControllerEntry, inputs: RunInputs): void {
     const env = environment;
     if (env === null) return;
@@ -2004,10 +2015,7 @@ function createEpicSessionController(): EpicSessionController {
       current?.hostId === targetHostId && needsSessionReplacement(entry);
     if (
       replacing ||
-      (targetHostId === POOL_HOST_ID &&
-        (current === null ||
-          (current.hostId === targetHostId &&
-            entry.presentation.kind === "failed")))
+      (targetHostId === POOL_HOST_ID && needsPoolCandidate(entry, current))
     ) {
       startRepoint({
         entry,
@@ -2492,6 +2500,15 @@ function createEpicSessionController(): EpicSessionController {
         return state.snapshotLoaded;
       if (restartingComputer && state.installedArm === "legacy") {
         return state.snapshotLoaded && canLeaveForLegacy();
+      }
+      if (
+        state.poolTaskStatus === "replace" &&
+        !isEpicSessionHandleDead(nextHandle)
+      ) {
+        // This authority detached before installation. Start its successor
+        // against the same mounted handle, which still owns the pending edits.
+        bumpRetry(entry);
+        return false;
       }
       if (
         state.poolTaskStatus === "failed" ||

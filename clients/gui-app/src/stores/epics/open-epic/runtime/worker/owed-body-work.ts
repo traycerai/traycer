@@ -143,6 +143,7 @@ function sourceAtCut(
 }
 
 interface PlacementTarget {
+  readonly attempt?: BodyCarryAttempt | undefined;
   readonly readSource: ReadSnapshot;
   readonly currentAttachment?: true;
   readonly raw: Uint8Array | undefined;
@@ -156,6 +157,29 @@ type Translate = (source: ArtifactBodyReplaySource, doc: Y.Doc) => Placement;
 interface BindingWork {
   readonly writes: BodyWrite[];
   readonly covered: Map<string, number>;
+}
+
+/** Later cuts in one detached candidate can reuse its earlier translations.
+ * Offering the batch makes its unproved writes available to other attempts.
+ */
+export class BodyCarryAttempt {
+  private readonly pending = new Map<BindingWork, BodyWrite[]>();
+
+  writes(binding: BindingWork): readonly BodyWrite[] {
+    return this.pending.get(binding) ?? [];
+  }
+
+  reserve(binding: BindingWork, write: BodyWrite): void {
+    const earlier = this.pending.get(binding);
+    if (earlier === undefined) this.pending.set(binding, [write]);
+    else earlier.push(write);
+  }
+
+  offered(): void {
+    for (const [binding, writes] of this.pending)
+      binding.writes.push(...writes);
+    this.pending.clear();
+  }
 }
 
 /** Owned by the body's registry custody record while its sources can be reoffered. */
@@ -201,10 +225,19 @@ export class OwedBodyWork {
         target,
         reserved,
       });
-      if (placed.kind === "placed") {
-        if (updates.length > 0) Y.applyUpdate(doc, Y.mergeUpdates(updates));
-        if (reserved.length > 0)
-          this.retainBinding(target.binding).writes.push(...reserved);
+      if (placed.kind === "unplaced") return placed;
+      if (updates.length > 0) Y.applyUpdate(doc, Y.mergeUpdates(updates));
+      if (reserved.length > 0) {
+        const binding = this.retainBinding(target.binding);
+        for (const write of reserved) {
+          if (
+            target.attempt === undefined ||
+            (target.authority !== null &&
+              snapshotContainsBodyProof(target.authority, write.proof))
+          )
+            binding.writes.push(write);
+          else target.attempt.reserve(binding, write);
+        }
       }
       return placed;
     } finally {
@@ -233,7 +266,11 @@ export class OwedBodyWork {
 
     const updates: Uint8Array[] = [];
     const evidence: Uint8Array[] = [];
-    const retained = this.bindings.get(binding)?.writes ?? [];
+    const owner = this.bindings.get(binding);
+    const retained =
+      owner === undefined
+        ? []
+        : [...owner.writes, ...(plan.target.attempt?.writes(owner) ?? [])];
     const prior = retained.filter(
       (write) =>
         write.sourceGuid === source.sourceDocGuid &&

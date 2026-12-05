@@ -1,4 +1,5 @@
 import {
+  BodyCarryAttempt,
   completeSnapshot,
   completeUpdatesEqual,
   type OwedBodyWork,
@@ -1364,6 +1365,7 @@ type HeldBodyCarryCommit = RuntimeWorkerCallRequest<"body/accept-carry"> &
   Readonly<{ admission: "commit" }>;
 
 type StagedBodyCarries = StagedBodyCarryBatch<OpenEpicBodyCarryPlacement> & {
+  readonly attempt?: BodyCarryAttempt;
   readonly candidate?: Y.Doc;
 };
 
@@ -3158,14 +3160,15 @@ export function createOpenEpicStore(
     let retained = false;
     try {
       Y.applyUpdate(candidate, Y.encodeStateAsUpdate(resident));
+      const attempt = new BodyCarryAttempt();
       const staged = stageBodyCarries(
         artifactId,
-        { candidate, authority },
+        { candidate, authority, attempt },
         captures,
       );
       assertOwedBodyCandidateCanInstall(artifactId, candidate);
       retained = keepCandidate;
-      return keepCandidate ? { ...staged, candidate } : staged;
+      return { ...staged, attempt, ...(keepCandidate ? { candidate } : {}) };
     } catch (cause: unknown) {
       appLogger.error(
         "[open-epic] could not stage a held body carry",
@@ -4989,6 +4992,7 @@ export function createOpenEpicStore(
     const answer = await callOrNullOnTeardown(() => {
       const placement = bodyProgressDestinations.get(request.artifactId);
       if (placement !== undefined) placement.placed = true;
+      staged.attempt?.offered();
       return runtime.port.call("body/accept-carry", request, NO_TRANSFER);
     }).catch((cause: unknown) => {
       appLogger.error(

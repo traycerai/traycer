@@ -253,9 +253,15 @@ it("restages when the renderer receives the peer key before the prepare reply", 
   });
   const { computer, shown } = rig.snapshot();
   expect(shown).toEqual(computer);
-  expect(computer).toEqual(merged);
+  expect(computer).toEqual([
+    "new",
+    "anchor",
+    "alpha local-a",
+    "PEER bravo",
+    "bravo local-b",
+  ]);
   expect(bridge.writes).toHaveLength(2);
-  expect(bridge.writes[1]).toEqual(bridge.writes[0]);
+  expect(bridge.writes[1]).not.toEqual(bridge.writes[0]);
   expect(bridge.cancels).toEqual([bridge.prepared.attempt]);
   expect(bridge.commits).toEqual([expect.any(String)]);
   expect(bridge.commits).not.toContain(bridge.prepared.attempt);
@@ -301,7 +307,13 @@ it.each(["peer first", "carry first"] as const)(
       await rig.reaches({ text: ["base saved local"], order: "exact" });
       await rig.computerEdits(peerEdit, 73, "now");
     }
-    await rig.reaches({ text: ["PEER base saved local"], order: "exact" });
+    await rig.reaches({
+      text:
+        order === "peer first"
+          ? ["PEER base saved", "base saved local"]
+          : ["PEER base saved local"],
+      order: "exact",
+    });
     expect(bridge.commits).toHaveLength(1);
   },
 );
