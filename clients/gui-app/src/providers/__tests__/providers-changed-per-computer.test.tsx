@@ -1,0 +1,578 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
+import { act, cleanup, render } from "@testing-library/react";
+import { use, useEffect, type ReactNode } from "react";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  mockLocalHostEntry,
+  mockRemoteHostEntry,
+} from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
+import type {
+  StreamCloseReason,
+  StreamConnectionStatus,
+} from "@traycer-clients/shared/host-transport/i-stream-session";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import type { ListGuiAgentModelsResponse } from "@traycer/protocol/host/index";
+import { DEFAULT_PROVIDER_NATIVE_CAPABILITIES } from "@traycer/protocol/host/provider-native-schemas";
+import type {
+  ProviderCliState,
+  ProviderId,
+  ProvidersListResponse,
+} from "@traycer/protocol/host/provider-schemas";
+import { useSurfaceHostStreamBinding } from "@/hooks/host/use-surface-host-stream-binding";
+import { useGuiHarnessModelsQueryForClient } from "@/hooks/harnesses/use-gui-harness-catalog";
+import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
+import { useHostQueries } from "@/hooks/host/use-host-queries";
+import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
+import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
+import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { StreamRuntimeContext } from "@/lib/host/stream-runtime-context";
+import { hostQueryKeys } from "@/lib/query-keys";
+import { createAppQueryClient } from "@/lib/query-client";
+import {
+  ProvidersChangedDefaultHostMount,
+  ProvidersChangedStreamMount,
+} from "@/providers/providers-changed-stream-mount";
+
+interface OpenedStream {
+  readonly hostId: string;
+  readonly emitChanged: (providerId: ProviderId) => void;
+  readonly emitStatus: (
+    status: StreamConnectionStatus,
+    reason: StreamCloseReason | null,
+  ) => void;
+  closed: boolean;
+}
+
+// The transport boundary for streams: a `ProvidersChangedStreamClient` that
+// records which computer's stream it was opened over and lets a test deliver
+// `changed` on it.
+const streams = vi.hoisted((): { readonly opened: Array<OpenedStream> } => ({
+  opened: [],
+}));
+
+vi.mock(
+  "@traycer-clients/shared/host-transport/providers-changed-stream-client",
+  () => ({
+    ProvidersChangedStreamClient: class {
+      private readonly stream: OpenedStream;
+      constructor(options: {
+        readonly wsStreamClient: { readonly hostId: string };
+        readonly onChanged: (providerId: ProviderId) => void;
+        readonly onConnectionStatus: (
+          status: StreamConnectionStatus,
+          reason: StreamCloseReason | null,
+        ) => void;
+      }) {
+        this.stream = {
+          hostId: options.wsStreamClient.hostId,
+          emitChanged: options.onChanged,
+          emitStatus: options.onConnectionStatus,
+          closed: false,
+        };
+        streams.opened.push(this.stream);
+      }
+
+      close(): void {
+        this.stream.closed = true;
+      }
+    },
+  }),
+);
+
+// One stable fake binding per computer, as the real per-host binding is.
+vi.mock("@/hooks/host/use-surface-host-stream-binding", () => {
+  const bindings = new Map<
+    string,
+    {
+      readonly wsStreamClient: { readonly hostId: string };
+      readonly hostId: string;
+      readonly retain: null;
+    }
+  >();
+  return {
+    useSurfaceHostStreamBinding: (hostId: string | null) => {
+      if (hostId === null) return null;
+      let binding = bindings.get(hostId);
+      if (binding === undefined) {
+        binding = { wsStreamClient: { hostId }, hostId, retain: null };
+        bindings.set(hostId, binding);
+      }
+      return binding;
+    },
+  };
+});
+
+vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/host/stream-runtime-context")>();
+  return {
+    ...actual,
+    useWsStreamClient: () =>
+      use(actual.StreamRuntimeContext)?.wsStreamClient ?? null,
+    useStreamHostId: () => use(actual.StreamRuntimeContext)?.hostId ?? null,
+    useStreamMethodSupport: () => "supported",
+  };
+});
+
+const ACTIVE = { enabled: true, subscribed: true };
+const COMPUTER_A = mockLocalHostEntry;
+const COMPUTER_B = mockRemoteHostEntry;
+
+type HeldMethod = "providers.list" | "agent.gui.listModels";
+
+interface Computer {
+  readonly client: HostClient<HostRpcRegistry>;
+  readonly entry: HostDirectoryEntry;
+  readonly requestCount: (method: HeldMethod) => number;
+  /** Resolves once this computer's transport has been asked `count` times. */
+  readonly asked: (method: HeldMethod, count: number) => Promise<void>;
+  readonly answerList: (request: number, label: string) => Promise<void>;
+  readonly answerModels: (request: number, slug: string) => Promise<void>;
+}
+
+function providerState(label: string): ProviderCliState {
+  return {
+    providerId: "claude-code",
+    enabled: true,
+    disabledBy: null,
+    nativeCapabilities: DEFAULT_PROVIDER_NATIVE_CAPABILITIES,
+    selected: { kind: "bundled" },
+    candidates: [],
+    auth: {
+      status: "authenticated",
+      badgeText: null,
+      label: null,
+      detail: null,
+    },
+    authPending: false,
+    checkedAt: null,
+    apiKey: { supported: false, configured: false, source: null },
+    terminalAgentArgs: "",
+    envOverrides: [],
+    loginCapability: null,
+    availabilityPending: false,
+    profiles: [
+      {
+        profileId: "ambient",
+        enabled: true,
+        kind: "ambient",
+        authType: "oauth",
+        label,
+        auth: {
+          status: "authenticated",
+          badgeText: null,
+          label: null,
+          detail: null,
+        },
+        identity: null,
+        usageUpdatedAt: null,
+        rateLimitStatus: "ok",
+        rateLimitLimitedScopes: null,
+        duplicateOfProfileId: null,
+        accentColor: null,
+        ambientDriftNotice: null,
+      },
+    ],
+  };
+}
+
+async function inAct(run: () => void): Promise<void> {
+  await act(() => {
+    run();
+    return Promise.resolve();
+  });
+}
+
+function listOf(label: string): ProvidersListResponse {
+  return { providers: [providerState(label)], native: null };
+}
+
+function modelsOf(slug: string): ListGuiAgentModelsResponse {
+  return {
+    harnessId: "claude",
+    models: [
+      {
+        harnessId: "claude",
+        slug,
+        label: slug,
+        description: null,
+        contextWindow: null,
+        maxOutputTokens: null,
+        defaultReasoningEffort: null,
+        supportedReasoningEfforts: [],
+        defaultServiceTier: null,
+        supportedServiceTiers: [],
+        metadata: {},
+      },
+    ],
+  };
+}
+
+/**
+ * A computer whose host answers only when the test says so. Every request is
+ * recorded in arrival order, so "the request begun after the event" is the
+ * one with the higher number.
+ */
+function createComputer(
+  entry: HostDirectoryEntry,
+  queryClient: QueryClient,
+): Computer {
+  const lists: Array<(response: ProvidersListResponse) => void> = [];
+  const models: Array<(response: ListGuiAgentModelsResponse) => void> = [];
+  const waiters: Array<{
+    readonly check: () => boolean;
+    readonly done: () => void;
+  }> = [];
+  const settleWaiters = (): void => {
+    for (const waiter of [...waiters]) {
+      if (!waiter.check()) continue;
+      waiters.splice(waiters.indexOf(waiter), 1);
+      waiter.done();
+    }
+  };
+  const spine = new HostClient<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    schedulingPolicy: hostRpcSchedulingPolicy,
+    invalidator: createHostQueryInvalidator(queryClient),
+    findHostById: (hostId) => (hostId === entry.hostId ? entry : null),
+    messenger: new MockHostMessenger<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      requestId: () => `req-${entry.hostId}-${String(Math.random())}`,
+      handlers: {
+        "providers.list": () =>
+          new Promise<ProvidersListResponse>((resolve) => {
+            lists.push(resolve);
+            settleWaiters();
+          }),
+        "agent.gui.listModels": () =>
+          new Promise<ListGuiAgentModelsResponse>((resolve) => {
+            models.push(resolve);
+            settleWaiters();
+          }),
+      },
+    }),
+  });
+  spine.setRequestContext(
+    createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
+  );
+  const requestCount = (method: HeldMethod): number =>
+    method === "providers.list" ? lists.length : models.length;
+  return {
+    client: spine.createRequester(entry),
+    entry,
+    requestCount,
+    asked: (method, count) =>
+      requestCount(method) >= count
+        ? Promise.resolve()
+        : new Promise<void>((done) => {
+            waiters.push({ check: () => requestCount(method) >= count, done });
+          }),
+    answerList: async (request, label) => {
+      await inAct(() => {
+        lists[request - 1]?.(listOf(label));
+      });
+    },
+    answerModels: async (request, slug) => {
+      await inAct(() => {
+        models[request - 1]?.(modelsOf(slug));
+      });
+    },
+  };
+}
+
+/** The window's app-wide stream, bound to its default computer. */
+function WindowDefault(props: {
+  readonly hostId: string;
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <StreamRuntimeContext value={useSurfaceHostStreamBinding(props.hostId)}>
+      {props.children}
+    </StreamRuntimeContext>
+  );
+}
+
+/** What a mounted reader last rendered. */
+class Seen {
+  label: string | undefined = undefined;
+  slug: string | undefined = undefined;
+  readonly listeners = new Set<() => void>();
+
+  record(field: "label" | "slug", value: string | undefined): void {
+    this[field] = value;
+    for (const listener of [...this.listeners]) listener();
+  }
+}
+
+/** Resolves once what the readers rendered satisfies `matches`. */
+function until(seen: Seen, matches: () => boolean): Promise<void> {
+  return new Promise((resolve) => {
+    const check = (): void => {
+      if (!matches()) return;
+      seen.listeners.delete(check);
+      resolve();
+    };
+    seen.listeners.add(check);
+    check();
+  });
+}
+
+function ListReader(props: {
+  readonly computer: Computer;
+  readonly seen: Seen;
+}): ReactNode {
+  const label = useProvidersListForClient(props.computer.client, ACTIVE).data
+    ?.providers[0]?.profiles[0]?.label;
+  useEffect(() => {
+    props.seen.record("label", label);
+  }, [label, props.seen]);
+  return null;
+}
+
+function ModelsReader(props: {
+  readonly computer: Computer;
+  readonly seen: Seen;
+}): ReactNode {
+  const slug = useGuiHarnessModelsQueryForClient(
+    props.computer.client,
+    "claude",
+    null,
+    { ...ACTIVE, profileId: null },
+  ).data?.models[0]?.slug;
+  useEffect(() => {
+    props.seen.record("slug", slug);
+  }, [slug, props.seen]);
+  return null;
+}
+
+function BatchedModelsReader(props: {
+  readonly computer: Computer;
+  readonly seen: Seen;
+}): ReactNode {
+  const result = useHostQueries<HostRpcRegistry, "agent.gui.listModels">({
+    client: props.computer.client,
+    cacheKeyIdentity: undefined,
+    requests: [
+      {
+        method: "agent.gui.listModels",
+        params: { harnessId: "claude", workingDirectory: null },
+      },
+    ],
+    options: { enabled: true, subscribed: true },
+  })[0]?.data?.models[0]?.slug;
+  useEffect(() => {
+    props.seen.record("slug", result);
+  }, [result, props.seen]);
+  return null;
+}
+
+/** One window: the app-wide stream on its default computer, ONE mount, and the readers. */
+function Window(props: {
+  readonly queryClient: QueryClient;
+  readonly defaultHostId: string;
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <QueryClientProvider client={props.queryClient}>
+      <WindowDefault hostId={props.defaultHostId}>
+        <ProvidersChangedDefaultHostMount />
+        <ProvidersChangedStreamMount />
+        {props.children}
+      </WindowDefault>
+    </QueryClientProvider>
+  );
+}
+
+function renderWindow(
+  queryClient: QueryClient,
+  children: ReactNode,
+): { readonly show: (next: ReactNode) => void } {
+  const view = render(
+    <Window queryClient={queryClient} defaultHostId={COMPUTER_A.hostId}>
+      {children}
+    </Window>,
+  );
+  return {
+    show: (next) => {
+      view.rerender(
+        <Window queryClient={queryClient} defaultHostId={COMPUTER_A.hostId}>
+          {next}
+        </Window>,
+      );
+    },
+  };
+}
+
+function newSeen(): Seen {
+  return new Seen();
+}
+
+function streamsFor(hostId: string): ReadonlyArray<OpenedStream> {
+  return streams.opened.filter((stream) => stream.hostId === hostId);
+}
+
+function liveStreamFor(hostId: string): OpenedStream {
+  const stream = streamsFor(hostId).find((candidate) => !candidate.closed);
+  if (stream === undefined) throw new Error(`no live stream for ${hostId}`);
+  return stream;
+}
+
+describe(
+  "providers.changed follows the computer a list is read from",
+  { timeout: 5_000 },
+  () => {
+    afterEach(() => {
+      cleanup();
+      resetHostConnectionRegistryForTest();
+      streams.opened.length = 0;
+    });
+
+    it("re-reads another computer's list when that computer's change arrives, and leaves the default computer's list alone", async () => {
+      const queryClient = createAppQueryClient();
+      const a = createComputer(COMPUTER_A, queryClient);
+      const b = createComputer(COMPUTER_B, queryClient);
+      const seenA = newSeen();
+      const seenB = newSeen();
+      renderWindow(
+        queryClient,
+        <>
+          <ListReader computer={a} seen={seenA} />
+          <ListReader computer={b} seen={seenB} />
+        </>,
+      );
+      await a.asked("providers.list", 1);
+      await b.asked("providers.list", 1);
+      await a.answerList(1, "A account");
+      await b.answerList(1, "B before");
+      await until(seenA, () => seenA.label === "A account");
+      await until(seenB, () => seenB.label === "B before");
+
+      await inAct(() => {
+        liveStreamFor(COMPUTER_B.hostId).emitChanged("claude-code");
+      });
+      await b.asked("providers.list", 2);
+      await b.answerList(2, "B after");
+      await until(seenB, () => seenB.label === "B after");
+
+      expect(seenB.label).toBe("B after");
+      expect(a.requestCount("providers.list")).toBe(1);
+      expect(seenA.label).toBe("A account");
+    });
+
+    it("opens one subscription for a computer however many readers it has, and closes it with the last", () => {
+      const queryClient = createAppQueryClient();
+      const b = createComputer(COMPUTER_B, queryClient);
+      const window = renderWindow(
+        queryClient,
+        <>
+          <ListReader computer={b} seen={newSeen()} />
+          <ListReader computer={b} seen={newSeen()} />
+        </>,
+      );
+      expect(streamsFor(COMPUTER_B.hostId)).toHaveLength(1);
+
+      window.show(<ListReader computer={b} seen={newSeen()} />);
+      expect(streamsFor(COMPUTER_B.hostId)).toHaveLength(1);
+      expect(liveStreamFor(COMPUTER_B.hostId)).toBeDefined();
+
+      window.show(null);
+      expect(
+        streamsFor(COMPUTER_B.hostId).every((stream) => stream.closed),
+      ).toBe(true);
+    });
+
+    it("keeps the default computer subscribed with no list reader, and refreshes its cached lists on change", async () => {
+      const queryClient = createAppQueryClient();
+      const key = hostQueryKeys.method<HostRpcRegistry, "providers.list">(
+        COMPUTER_A.hostId,
+        "providers.list",
+        { native: null },
+      );
+      queryClient.setQueryData(key, listOf("A account"));
+      const view = render(
+        <QueryClientProvider client={queryClient}>
+          <WindowDefault hostId={COMPUTER_A.hostId}>
+            <ProvidersChangedDefaultHostMount />
+            <ProvidersChangedStreamMount />
+          </WindowDefault>
+        </QueryClientProvider>,
+      );
+
+      expect(streamsFor(COMPUTER_A.hostId)).toHaveLength(1);
+      await inAct(() => {
+        liveStreamFor(COMPUTER_A.hostId).emitChanged("claude-code");
+      });
+      expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
+      view.unmount();
+      expect(streamsFor(COMPUTER_A.hostId).every((s) => s.closed)).toBe(true);
+    });
+
+    it("re-reads another computer's models for the changed provider's harness when its change arrives", async () => {
+      const queryClient = createAppQueryClient();
+      const b = createComputer(COMPUTER_B, queryClient);
+      const seen = newSeen();
+      renderWindow(
+        queryClient,
+        <>
+          <ListReader computer={b} seen={seen} />
+          <ModelsReader computer={b} seen={seen} />
+        </>,
+      );
+      await b.asked("providers.list", 1);
+      await b.asked("agent.gui.listModels", 1);
+      await b.answerList(1, "B before");
+      await b.answerModels(1, "model-before");
+      await until(
+        seen,
+        () => seen.label === "B before" && seen.slug === "model-before",
+      );
+
+      await inAct(() => {
+        liveStreamFor(COMPUTER_B.hostId).emitChanged("claude-code");
+      });
+      await b.asked("providers.list", 2);
+      await b.asked("agent.gui.listModels", 2);
+      await b.answerList(2, "B after");
+      await b.answerModels(2, "model-after");
+      await until(
+        seen,
+        () => seen.label === "B after" && seen.slug === "model-after",
+      );
+
+      expect(seen.slug).toBe("model-after");
+      expect(seen.label).toBe("B after");
+    });
+
+    it.each([
+      ["single", ModelsReader],
+      ["batched", BatchedModelsReader],
+    ])(
+      "subscribes to a nondefault computer for a model-only %s reader",
+      async (_name, Reader) => {
+        const queryClient = createAppQueryClient();
+        const b = createComputer(COMPUTER_B, queryClient);
+        const seen = newSeen();
+        renderWindow(queryClient, <Reader computer={b} seen={seen} />);
+
+        expect(streamsFor(COMPUTER_A.hostId)).toHaveLength(1);
+        expect(streamsFor(COMPUTER_B.hostId)).toHaveLength(1);
+        await b.asked("agent.gui.listModels", 1);
+        await b.answerModels(1, "model-before");
+        await until(seen, () => seen.slug === "model-before");
+
+        await inAct(() => {
+          liveStreamFor(COMPUTER_B.hostId).emitChanged("claude-code");
+        });
+        await b.asked("agent.gui.listModels", 2);
+        await b.answerModels(2, "model-after");
+        await until(seen, () => seen.slug === "model-after");
+
+        expect(seen.slug).toBe("model-after");
+      },
+    );
+  },
+);
