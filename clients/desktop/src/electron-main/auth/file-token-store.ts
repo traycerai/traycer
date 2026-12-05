@@ -171,7 +171,7 @@ export class FileTokenStore {
   private watcherFailures = 0;
   private watcherStabilityTimer: NodeJS.Timeout | null = null;
   private watcherInstalledAtMs = 0;
-  private watchReadPending = false;
+  private watchReadPending: "credential" | "retirement" | null = null;
   private watchReadFailures = 0;
   private watchReadRetryTimer: NodeJS.Timeout | null = null;
   private watchReadRetryDelayMs: number = WATCH_READ_RETRY_INITIAL_MS;
@@ -349,7 +349,7 @@ export class FileTokenStore {
         }, WATCHER_STABILITY_MS);
         // Changes while the watch was down have no event to redeliver.
         // Keep the catch-up pending until the file can be observed.
-        this.watchReadPending = true;
+        this.watchReadPending = "credential";
         this.watchReadRetryDelayMs = WATCH_READ_RETRY_INITIAL_MS;
         this.scheduleWatchUpdate(true);
       }
@@ -396,9 +396,9 @@ export class FileTokenStore {
     }, delayMs);
   }
 
-  private scheduleWatchReadRetry(): void {
+  private scheduleWatchReadRetry(reason: "credential" | "retirement"): void {
     if (this.disposed) return;
-    this.watchReadPending = true;
+    this.watchReadPending = reason;
     if (this.watchReadRetryTimer !== null) return;
     const delayMs = this.watchReadRetryDelayMs;
     this.watchReadRetryDelayMs = Math.min(delayMs * 2, WATCH_READ_RETRY_MAX_MS);
@@ -464,27 +464,39 @@ export class FileTokenStore {
           },
         );
       }
-      this.scheduleWatchReadRetry();
+      this.scheduleWatchReadRetry("credential");
       return;
     }
     if (this.disposed) return;
     if (
       observation.kind === "unresolved-absence" ||
-      (observation.kind === "unavailable" && this.watchReadPending) ||
-      (observation.kind === "present" && observation.retirementReadDeferred)
+      (observation.kind === "unavailable" &&
+        this.watchReadPending === "credential")
     ) {
-      this.scheduleWatchReadRetry();
+      this.scheduleWatchReadRetry("credential");
       return;
     }
-    if (this.watchReadFailures > 0) {
-      this.watchReadFailures = 0;
-      log.info("[file-token-store] credentials readable after watch event");
+    if (observation.kind === "present" && observation.retirementReadDeferred) {
+      this.scheduleWatchReadRetry("retirement");
+      return;
     }
-    this.watchReadPending = false;
-    this.watchReadRetryDelayMs = WATCH_READ_RETRY_INITIAL_MS;
-    if (this.watchReadRetryTimer !== null) {
-      clearTimeout(this.watchReadRetryTimer);
-      this.watchReadRetryTimer = null;
+    if (
+      observation.kind === "unavailable" &&
+      this.watchReadPending === "retirement"
+    ) {
+      // Report the unavailable credential without losing the pending receipt read.
+      this.scheduleWatchReadRetry("retirement");
+    } else {
+      if (this.watchReadFailures > 0) {
+        this.watchReadFailures = 0;
+        log.info("[file-token-store] credentials readable after watch event");
+      }
+      this.watchReadPending = null;
+      this.watchReadRetryDelayMs = WATCH_READ_RETRY_INITIAL_MS;
+      if (this.watchReadRetryTimer !== null) {
+        clearTimeout(this.watchReadRetryTimer);
+        this.watchReadRetryTimer = null;
+      }
     }
     const previous = this.fileIdentity;
     if (
@@ -505,7 +517,8 @@ export class FileTokenStore {
           for (const listener of this.absenceListeners) listener(previous);
         }
       }
-      if (observation.retirementReadDeferred) this.scheduleWatchReadRetry();
+      if (observation.retirementReadDeferred)
+        this.scheduleWatchReadRetry("retirement");
       else
         this.publishAccountRetirements(observation.retirementHistory, revision);
     }

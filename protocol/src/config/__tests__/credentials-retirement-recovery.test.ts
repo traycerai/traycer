@@ -38,6 +38,7 @@ const retirementFault = vi.hoisted(() => ({
   journalPath: "",
   journalRenames: 0,
   failPromotionSync: false,
+  reportMalformedAfterUnlink: false,
   rejectStageUntilReserveReleased: false,
   stageSpaceFailures: 0,
 }));
@@ -46,6 +47,14 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
+    readFile: vi.fn((...args: Parameters<typeof actual.readFile>) => {
+      const path = String(args[0]);
+      return retirementFault.reportMalformedAfterUnlink &&
+        path === retirementFault.credentialsPath &&
+        !existsSync(path)
+        ? Promise.resolve("{")
+        : actual.readFile(...args);
+    }),
     open: async (...args: Parameters<typeof actual.open>) => {
       const path = String(args[0]);
       if (
@@ -454,6 +463,36 @@ describe("credentials mutation store", () => {
     await expect(store.readAccountRetirements(500)).rejects.toThrow(
       "unreadable",
     );
+  });
+
+  it("does not return a receipt before the journal can prove a completed removal", async () => {
+    const store = makeStore();
+    await seedSignedIn(store);
+    retirementFault.credentialsPath = fixture.credentialsPath;
+    retirementFault.reportMalformedAfterUnlink = true;
+    const onRemoved = vi.fn();
+    try {
+      expect(
+        await store.signOutIfAccount({
+          accountId: CREDS.user.id,
+          expectedToken: CREDS.token,
+          cancellation: null,
+          signal: null,
+          onRemoved,
+          onDiscarded: () => undefined,
+        }),
+      ).toEqual({ kind: "failed" });
+      expect(onRemoved).not.toHaveBeenCalled();
+      expect(existsSync(fixture.credentialsPath)).toBe(false);
+      await expect(store.readAccountRetirements(500)).rejects.toThrow(
+        "unresolved",
+      );
+    } finally {
+      retirementFault.reportMalformedAfterUnlink = false;
+    }
+    expect(
+      (await makeStore().readAccountRetirements(500)).receipts,
+    ).toHaveLength(1);
   });
 
   it.skipIf(isWindows)(

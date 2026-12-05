@@ -4320,7 +4320,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       2 * WATCHER_DELIVERY_TIMEOUT_MS + TEST_TIMEOUT_BUFFER_MS,
     );
 
-    it.each(["warm", "first read"] as const)(
+    it.each(["warm", "first read", "credential becomes unreadable"] as const)(
       "publishes the named retirement before announcing a successor under contention (%s)",
       async (view) => {
         const notices: Array<(event: string, file: string) => void> = [];
@@ -4342,7 +4342,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
           { token: "before-logout", refreshToken: "fixture-refresh" },
           IDENTITY,
         );
-        if (view === "warm")
+        if (view !== "first read")
           expect((await watcher.get())?.token).toBe("before-logout");
         await writer.delete(undefined);
         await writer.signIn(
@@ -4359,6 +4359,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         if (!lock.acquired) throw new Error("Credential lock was not acquired");
         const order: string[] = [];
         const updated = Promise.withResolvers<void>();
+        const unavailable = Promise.withResolvers<void>();
         const backoff = Promise.withResolvers<void>();
         const originalSetTimeout = globalThis.setTimeout;
         const timer = vi
@@ -4374,6 +4375,9 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
           if (change.present) {
             order.push("successor");
             updated.resolve();
+          } else {
+            order.push("unavailable");
+            unavailable.resolve();
           }
         });
         try {
@@ -4383,10 +4387,28 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
           deliver("rename", basename(credentialsPath()));
           await backoff.promise;
           expect(order).toEqual([]);
+          if (view === "credential becomes unreadable") {
+            const path = credentialsPath();
+            const bytes = readFileSync(path, "utf8");
+            writeFileSync(path, "{");
+            deliver("rename", basename(path));
+            await unavailable.promise;
+            await expect(watcher.get()).rejects.toThrow(
+              "credentials file is unavailable",
+            );
+            expect(order).toEqual(["unavailable"]);
+            writeFileSync(path, bytes);
+          }
           await lock.handle.release();
           deliver("rename", basename(credentialsPath()));
           await updated.promise;
-          expect(order).toEqual(["retirement", "successor"]);
+          expect(order).toEqual([
+            ...(view === "credential becomes unreadable"
+              ? ["unavailable"]
+              : []),
+            "retirement",
+            "successor",
+          ]);
         } finally {
           timer.mockRestore();
           stopChange();
@@ -4495,20 +4517,32 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         const path = credentialsPath();
         const metaPath = `${path}.meta.json`;
         const notice = Promise.withResolvers<() => void>();
+        const initialNotice = Promise.withResolvers<() => void>();
         let captured = false;
         const store = new FileTokenStore({
           environment: ENVIRONMENT,
           authnBaseUrl: AUTHN_BASE_URL,
-          watchImpl: (directory, listener) =>
-            watch(directory, (event, filename) => {
+          watchImpl: (directory, listener) => {
+            initialNotice.resolve(() => listener("change", basename(path)));
+            return watch(directory, (event, filename) => {
               if (captured || filename !== basename(path) || existsSync(path))
                 return;
               captured = true;
               notice.resolve(() => listener(event, filename));
-            }),
+            });
+          },
         });
         stores.push(store);
         expect((await store.get())?.token).toBe(token);
+        // The first get can return the pair before the retirement lock is available.
+        // Wait for an authoritative present observation before exercising the absence.
+        const observed = Promise.withResolvers<TokenStoreChange>();
+        const stopInitial = store.subscribe((change) =>
+          observed.resolve(change),
+        );
+        (await initialNotice.promise)();
+        expect((await observed.promise).present).toBe(true);
+        stopInitial();
 
         const fixture = await registerAccountRetirement(
           store,

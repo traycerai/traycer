@@ -335,8 +335,15 @@ export async function commitMutation(args: {
           pending: null,
           ...undo,
         });
-        if (accountRetirement !== undefined)
-          await reconcileRetirements(paths, { kind: "present", state });
+        if (accountRetirement !== undefined) {
+          const published = await reconcileRetirements(paths, {
+            kind: "present",
+            state,
+          });
+          const receiptId = accountRetirement.id;
+          if (!published.receipts.some(({ id }) => id === receiptId))
+            throw new Error("Credential retirement evidence is unresolved");
+        }
         return {
           kind: "committed",
           state,
