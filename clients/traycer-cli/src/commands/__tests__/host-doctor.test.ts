@@ -845,3 +845,35 @@ it("reports the team refusal from the local record when RPC is refused", async (
   );
   expect(result.human).not.toContain("traycer login");
 });
+
+it("reports the existing personal warning from the local record when RPC is refused", async () => {
+  const metadata = {
+    pid: process.pid,
+    hostId: "host-1",
+    version: "1",
+    websocketUrl: "ws://127.0.0.1:9876",
+    startedAt: "2026-08-01T00:00:00.000Z",
+    processStartIdentity: "linux:test 123",
+    processStartIdentityRead: "present",
+    layer0: null,
+    layer0Slot: null,
+  };
+  mocks.readHostPidMetadataMock.mockResolvedValue(metadata);
+  mkdirSync(hostHomeDir("production"), { recursive: true });
+  writeFileSync(
+    join(hostHomeDir("production"), "serving-state.json"),
+    JSON.stringify({
+      version: 1,
+      pid: metadata.pid,
+      processStartIdentity: metadata.processStartIdentity,
+      state: "serving",
+      reason: "personal_authorization_refused",
+      since: "2026-08-01T00:00:00.000Z",
+    }),
+  );
+  const result = await hostDoctorCommand(makeCtx());
+  expect(result.human).toContain(
+    "The cloud has recently rejected this host's own delegated credential and a refresh has not yet been confirmed accepted.",
+  );
+  expect(result.human).toContain("fix:  traycer login");
+});

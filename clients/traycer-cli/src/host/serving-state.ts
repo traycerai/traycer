@@ -7,7 +7,10 @@ import type { Environment } from "../runner/environment";
 import { matchLiveProcessStartIdentity } from "../store/process-identity";
 
 export type ServingState =
-  | { readonly state: "serving"; readonly teamAuthorizationRefused: boolean }
+  | {
+      readonly state: "serving";
+      readonly authorizationRefused: "team" | "personal" | null;
+    }
   | {
       readonly state: "not_serving";
       readonly reason: "owner_change" | "owner_unconfirmed" | "restarting";
@@ -53,11 +56,18 @@ export async function readServingState(
       return null;
     if (
       data.state === "serving" &&
-      (data.reason === null || data.reason === "team_authorization_refused")
+      (data.reason === null ||
+        data.reason === "team_authorization_refused" ||
+        data.reason === "personal_authorization_refused")
     )
       return {
         state: "serving",
-        teamAuthorizationRefused: data.reason === "team_authorization_refused",
+        authorizationRefused:
+          data.reason === "team_authorization_refused"
+            ? "team"
+            : data.reason === "personal_authorization_refused"
+              ? "personal"
+              : null,
       };
     if (
       data.state !== "not_serving" ||

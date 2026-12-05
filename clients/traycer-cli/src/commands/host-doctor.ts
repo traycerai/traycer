@@ -84,7 +84,9 @@ export const hostDoctorCommand: CommandFn = async (
       ? await readServingState(ctx.runtime.environment, metadata)
       : null;
   const teamRefusal =
-    serving?.state === "serving" && serving.teamAuthorizationRefused;
+    serving?.state === "serving" && serving.authorizationRefused === "team";
+  const personalRefusal =
+    serving?.state === "serving" && serving.authorizationRefused === "personal";
   const servingIssues: readonly HostDoctorIssue[] =
     serving?.state === "not_serving"
       ? [
@@ -111,7 +113,22 @@ export const hostDoctorCommand: CommandFn = async (
               details: null,
             },
           ]
-        : [];
+        : personalRefusal
+          ? [
+              {
+                code: "HOST_CREDENTIAL_REJECTIONS_OBSERVED",
+                severity: "warning",
+                title: "Cloud is refusing this host's credential",
+                message:
+                  "The cloud has recently rejected this host's own delegated credential and a refresh has not yet been confirmed accepted. " +
+                  "Work the host does on your behalf - opening Tasks, notifications, shared artifacts - may fail intermittently while it self-heals. " +
+                  "If this warning persists across several minutes, run `traycer login` on this machine.",
+                fixAction: null,
+                terminalCommand: "traycer login",
+                details: null,
+              },
+            ]
+          : [];
   const report: HostDoctorReport = {
     issues:
       hostIssues === null
@@ -120,7 +137,7 @@ export const hostDoctorCommand: CommandFn = async (
             ...withThisProcessPathIssue(hostIssues, local.issues).filter(
               (issue) =>
                 issue.code !== "HOST_NOT_SERVING" &&
-                (!teamRefusal ||
+                (!(teamRefusal || personalRefusal) ||
                   issue.code !== "HOST_CREDENTIAL_REJECTIONS_OBSERVED"),
             ),
             ...servingIssues,
