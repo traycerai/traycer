@@ -35,7 +35,7 @@ import {
   resolveTeamProfile,
   useTeamProviderRecords,
   type TeamProviderRecords,
-  type TeamProviderRecordsAnswer,
+  type TeamProviderRecordsQuestion,
   type TeamProviderRecordsRead,
 } from "./team-provider-records";
 
@@ -536,38 +536,39 @@ function useAnsweredTeamProfile(
   readonly failed: boolean;
   readonly retry: () => void;
 } {
-  const [answer, setAnswer] = useState<{
-    readonly entryHash: string;
-    readonly answer: TeamProviderRecordsAnswer;
-  } | null>(null);
+  const [question, setQuestion] = useState<TeamProviderRecordsQuestion | null>(
+    null,
+  );
   const [asks, setAsks] = useState(0);
   const ask = records?.ask;
-  const entryHash = records?.entryHash;
   useEffect(() => {
-    if (ask === undefined || entryHash === undefined) return;
-    return ask((next) =>
-      setAnswer((prior) =>
-        prior?.entryHash === entryHash && prior.answer === "answered"
-          ? prior
-          : { entryHash, answer: next },
-      ),
-    );
-  }, [ask, entryHash, asks]);
-  // An answer is evidence about the entry it landed in. It is checked in the
-  // render that judges that entry's rows, because the rows move to a new entry
-  // in the same render as the key.
-  const held =
-    records !== null && answer?.entryHash === records.entryHash
-      ? answer.answer
+    if (ask === undefined) return;
+    let active = true;
+    void ask().then((asked) => {
+      if (active) setQuestion(asked);
+    });
+    return () => {
+      active = false;
+    };
+  }, [ask, asks]);
+  // Counts are evidence about the entry they were asked of, compared with the
+  // counts of the rows this render judges.
+  const asked =
+    records !== null && question?.entryHash === records.entryHash
+      ? question
       : null;
-  const newest = held === "answered" ? records : null;
+  const answered =
+    records !== null && asked !== null && records.answers > asked.answers;
+  const newest = answered ? records : null;
   return {
     newest,
     target:
       newest === null
         ? null
         : resolveTeamProfile(newest, providerId, profileId),
-    failed: records === null || held === "failed",
+    failed:
+      records === null ||
+      (asked !== null && !answered && records.failures > asked.failures),
     retry: () => setAsks((count) => count + 1),
   };
 }

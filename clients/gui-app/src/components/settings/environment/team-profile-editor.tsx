@@ -85,25 +85,34 @@ export function TeamProfileEditor(props: {
     providerId: props.providerId,
     profileId: profile.profileId,
   };
+  // Each write goes to the opened account as the roster entry holds it when the
+  // write starts: the rename's own reread can record a removal or a fold.
+  const liveRow = (): ProviderProfile | null => {
+    const live = resolveTeamProfile(
+      records.current(),
+      props.providerId,
+      props.openedId,
+    );
+    return live.kind === "row" ? live.profile : null;
+  };
   const save = async (): Promise<void> => {
     if (busy || invalid || !changed) return;
     try {
-      if (label.trim() !== profile.label)
-        await actions.rename.mutateAsync({ ...request, label: label.trim() });
-      const latest = resolveTeamProfile(
-        records.current(),
-        props.providerId,
-        props.openedId,
-      );
-      if (latest.kind !== "row") return;
-      if (
-        colorOverride !== null &&
-        colorOverride !== latest.profile.accentColor
-      ) {
+      const renamed = liveRow();
+      if (renamed === null) return;
+      if (label.trim() !== renamed.label)
+        await actions.rename.mutateAsync({
+          ...request,
+          profileId: renamed.profileId,
+          label: label.trim(),
+        });
+      const colored = liveRow();
+      if (colored === null) return;
+      if (colorOverride !== null && colorOverride !== colored.accentColor) {
         const saved = await colorWrite.save(
           environmentId,
           props.providerId,
-          latest.profile.profileId,
+          colored.profileId,
           colorOverride,
         );
         if (!saved) return;

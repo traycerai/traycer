@@ -108,7 +108,8 @@ export function TeamSyncedProviderProfiles(props: {
     pickedId,
     editingId,
   );
-  const editedRow = edited?.target.kind === "row" ? edited.target.profile : null;
+  const editedRow =
+    edited?.target.kind === "row" ? edited.target.profile : null;
   const startLogin = (
     profile: ProviderProfile | null,
     switchSourceProfileId: string | null,
