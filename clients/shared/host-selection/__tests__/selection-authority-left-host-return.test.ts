@@ -143,6 +143,178 @@ function computer(hostId: string): { kind: "computer"; hostId: string } {
 }
 
 describe("return admission during other decisions", () => {
+  it.each(["timer-first", "attach-first"] as const)(
+    "does not speculate a second local ensure in %s order",
+    (order) => {
+      const clock = createFakeAuthorityClock(0);
+      let ensureCalls = 0;
+      const remotes = [fleetHost("a", "remote"), fleetHost("b", "remote")];
+      const authority = createTestAuthority({
+        initialFleet: {
+          identityGeneration: 0,
+          localHostId: "l1",
+          hosts: [...remotes, fleetHost("l1", "local")],
+        },
+        initialIdentityKey: "acct",
+        seedPreferred: "a",
+        clock,
+        localHostEnsure: {
+          ensureReady: () => {
+            ensureCalls += 1;
+            return new Promise(() => {});
+          },
+        },
+      });
+      const engine = authority.engine;
+      const attached = engine.attach(WINDOW, {
+        attachSeq: engine.allocateAttachSeq(WINDOW),
+        callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+        liveSessions: [],
+      });
+      if (!attached.ok) throw new Error("attach refused");
+      const session = (hostId: string, transition: "established" | "lost") =>
+        engine.ingestEvidence(WINDOW, attached.incarnationId, {
+          kind: "session",
+          hostId,
+          sessionId: hostId,
+          transition,
+          transportKind: "remote-relay",
+          at: clock.now(),
+        });
+      session("a", "established");
+      session("b", "established");
+      authority.fleet.publish(0, "l2", [...remotes, fleetHost("l2", "local")]);
+      for (let i = 0; i < 3; i++)
+        engine.ingestEvidence(WINDOW, attached.incarnationId, {
+          kind: "dial",
+          hostId: "l2",
+          attemptId: `l2-${i}`,
+          outcome: "confirmed-refusal",
+          absentParkId: null,
+          transportKind: "local-ws",
+          at: clock.now(),
+        });
+      session("a", "lost");
+      const before = selectionChanges(authority).length;
+      if (order === "timer-first") clock.advance(CEILING_MS);
+      else clock.elapseWithoutFiring(CEILING_MS);
+      const second = engine.attach("empty", {
+        attachSeq: engine.allocateAttachSeq("empty"),
+        callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+        liveSessions: [],
+      });
+      expect(second.ok).toBe(true);
+      clock.advance(0);
+      expect(
+        selectionChanges(authority)
+          .slice(before)
+          .filter(
+            (change) =>
+              change.previousEffectiveHostId !== change.effectiveHostId,
+          )
+          .map((change) => change.effectiveHostId),
+      ).toEqual(["b"]);
+      expect(ensureCalls).toBe(1);
+      authority.dispose();
+    },
+  );
+  it.each(["timer-first", "completion-first"] as const)(
+    "serves the pool when an ensure completes at its ceiling in %s order",
+    async (order) => {
+      const clock = createFakeAuthorityClock(0);
+      const completions: Array<() => void> = [];
+      const authority = createTestAuthority({
+        initialFleet: {
+          identityGeneration: 0,
+          localHostId: "l",
+          hosts: [fleetHost("l", "local")],
+        },
+        initialIdentityKey: "acct",
+        clock,
+        poolConfigured: true,
+        localHostEnsure: {
+          ensureReady: () =>
+            new Promise((resolve) =>
+              completions.push(() => resolve({ ok: true })),
+            ),
+        },
+      });
+      const engine = authority.engine;
+      const attached = engine.attach(WINDOW, {
+        attachSeq: engine.allocateAttachSeq(WINDOW),
+        callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+        liveSessions: [
+          { hostId: "pool", sessionId: "pool-1", transportKind: "pool-direct" },
+        ],
+      });
+      expect(attached.ok).toBe(true);
+      if (order === "timer-first")
+        clock.advance(LOCAL_ENSURE_IN_FLIGHT_CEILING_MS);
+      else clock.elapseWithoutFiring(LOCAL_ENSURE_IN_FLIGHT_CEILING_MS);
+      completions.shift()?.();
+      await Promise.resolve();
+      clock.advance(0);
+      expect(engine.snapshot().effectiveHostId).toBeNull();
+      expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+      expect(
+        engine.snapshot().leases.find((lease) => lease.hostId === "l")?.status,
+      ).toBe("dead");
+      authority.dispose();
+    },
+  );
+  it.each(["timer-first", "attach-first"] as const)(
+    "preserves the serving order across a due window move in %s order",
+    (order) => {
+      const s = scene({
+        hostIds: ["a", "b", "c"],
+        preferred: null,
+        poolConfigured: true,
+      });
+      for (const host of ["a", "b", "c"]) s.answer(host);
+      s.drop("a");
+      s.refuse("a");
+      s.drop("b");
+      s.clock.advance(CEILING_MS - 5_000);
+      s.answer("a");
+      expect(s.effective()).toBe("b");
+      if (order === "timer-first") s.clock.advance(5_000);
+      else s.clock.elapseWithoutFiring(5_000);
+      const attached = s.engine.attach("empty", {
+        attachSeq: s.engine.allocateAttachSeq("empty"),
+        callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+        liveSessions: [],
+      });
+      expect(attached.ok).toBe(true);
+      s.clock.advance(0);
+      expect(s.effective()).toBe("c");
+      expect(s.servingPeer()).toEqual(computer("a"));
+      s.clock.advance(15_000);
+      expect(s.effective()).toBe("a");
+      expect(s.servingPeer()).toEqual(computer("a"));
+      s.authority.dispose();
+    },
+  );
+  it.each(["timer-first", "loss-first"] as const)(
+    "settles an ordinary target deadline before its session loss in %s order",
+    (order) => {
+      const s = scene({
+        hostIds: ["a", "b"],
+        preferred: "a",
+        poolConfigured: false,
+      });
+      s.refuse("a");
+      s.answer("b");
+      s.answer("a");
+      expect(s.effective()).toBe("b");
+      if (order === "timer-first") s.clock.advance(RETURN_MS);
+      else s.clock.elapseWithoutFiring(RETURN_MS);
+      s.drop("a");
+      s.clock.advance(0);
+      s.clock.advance(CEILING_MS);
+      expect(s.effective()).toBe("b");
+      s.authority.dispose();
+    },
+  );
   it.each(["timer-first", "fleet-first"] as const)(
     "records a same-host ready return before fleet removal in %s order",
     async (order) => {
