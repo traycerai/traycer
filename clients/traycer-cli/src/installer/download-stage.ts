@@ -23,7 +23,7 @@ import {
 import { readHostInstallRecord } from "../manifest/host-install";
 import {
   HOST_STAGED_RECORD_SCHEMA_VERSION,
-  observeHostStagedRecord,
+  observeHostStage,
   readHostStagedRecord,
   readHostStagedRecordAt,
   writeHostStagedRecordAt,
@@ -1022,7 +1022,7 @@ export async function resolveUpdatePlan(
   // stage whose ML-DSA evidence cannot be read neither blocks an activation
   // of the installed host nor keeps a stage-changing run from the verified
   // feed's withdrawal check.
-  const staged = await observeHostStagedRecord(opts.environment);
+  const staged = (await observeHostStage(opts.environment))?.record ?? null;
   const identity: HostUpdatePlanIdentity = {
     installedVersion: installed.version,
     // The record itself; see `apply.ts` for why a literal is not equivalent.

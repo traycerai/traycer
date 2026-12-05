@@ -70,24 +70,36 @@ export async function readHostStagedRecord(
     version: record?.version ?? null,
   });
   if (countersignature === "unreadable") {
-    const evidencePath = join(stagedDir, COUNTERSIGNATURE_EVIDENCE_FILENAME);
-    throw cliError({
-      code: CLI_ERROR_CODES.HOST_INSTALL_RECORD_INVALID,
-      message: `staged host: ${evidencePath} cannot be read, so the staged host can be neither applied nor replaced; restore read access to it, or delete ${stagedDir} to download the host again`,
-      details: { stagedDir },
-      exitCode: 1,
-    });
+    throw unreadableStageEvidenceError(environment);
   }
   return countersignature === "eligible" ? record : null;
+}
+
+export function unreadableStageEvidenceError(environment: Environment): Error {
+  const stagedDir = hostStagedDir(environment);
+  const evidencePath = join(stagedDir, COUNTERSIGNATURE_EVIDENCE_FILENAME);
+  return cliError({
+    code: CLI_ERROR_CODES.HOST_INSTALL_RECORD_INVALID,
+    message: `staged host: ${evidencePath} cannot be read, so the staged host can be neither applied nor replaced; restore read access to it, or delete ${stagedDir} to download the host again`,
+    details: { stagedDir },
+    exitCode: 1,
+  });
 }
 
 // The stage as it stands on disk, for plans and bookkeeping that take no
 // decision on its bytes: one known to have failed the ML-DSA check reads as
 // none, and one whose evidence cannot be read keeps its identity. Every
 // decision to apply, keep or replace a stage reads `readHostStagedRecord`.
-export async function observeHostStagedRecord(
+export interface ObservedHostStage {
+  readonly record: HostStagedRecord;
+  // False when the evidence cannot be read: the stage's identity is known,
+  // whether it can be applied is not.
+  readonly evidenceReadable: boolean;
+}
+
+export async function observeHostStage(
   environment: Environment,
-): Promise<HostStagedRecord | null> {
+): Promise<ObservedHostStage | null> {
   const stagedDir = hostStagedDir(environment);
   const record = await readHostStagedRecordAt(stagedDir);
   if (record === null) return null;
@@ -95,7 +107,8 @@ export async function observeHostStagedRecord(
     stagedDir,
     record,
   );
-  return countersignature === "ineligible" ? null : record;
+  if (countersignature === "ineligible") return null;
+  return { record, evidenceReadable: countersignature === "eligible" };
 }
 
 // A build that requires the ML-DSA countersignature stages a registry host

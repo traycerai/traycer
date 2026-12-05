@@ -1668,6 +1668,53 @@ describe("runHostUpdate - the activation-debt arm, decided under the lock", () =
   );
 
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "parks a busy downgrade and completes it past an unreadable newer stage",
+    async () => {
+      await seedInstalled("2.0.0");
+      world.runningVersion = "2.0.0";
+      mocks.installHostDowngradeInSegment.mockRejectedValueOnce(busyError());
+      await withUnreadableStage("3.0.0", async (expectUntouched) => {
+        await expect(
+          runUpdate({ versionRequest: "1.0.0", allowDowngrade: true }),
+        ).rejects.toMatchObject({ code: CLI_ERROR_CODES.HOST_BUSY });
+        const parked = await requireRecord();
+        expect(parked.phase).toBe("waiting-for-work");
+        await expectUntouched();
+
+        await runUpdate({
+          intent: "continue",
+          expectAttempt: parked.attemptId,
+          versionRequest: "1.0.0",
+        });
+
+        expect(world.installedVersion).toBe("1.0.0");
+        expect((await requireRecord()).phase).toBe("complete");
+        await expectUntouched();
+      });
+    },
+  );
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "refuses a busy activation without promising an unreadable stage will install",
+    async () => {
+      await seedInstalled("2.0.0");
+      world.runningVersion = "1.0.0";
+      mocks.assertHostNotBusy.mockRejectedValue(busyError());
+      await withUnreadableStage("4.0.0", async (expectUntouched) => {
+        const rejection: unknown = await runUpdate({}).catch(
+          (err: unknown) => err,
+        );
+
+        expect(rejection).toMatchObject({ code: CLI_ERROR_CODES.HOST_BUSY });
+        expect(String(rejection)).not.toMatch(/stays staged|installs/);
+        expect(rejection).not.toHaveProperty("details.stagedVersion");
+        expect((await requireRecord()).phase).toBe("waiting-to-activate");
+        await expectUntouched();
+      });
+    },
+  );
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     "refuses at the apply when the unreadable stage is the target",
     async () => {
       await seedInstalled("1.0.0");
@@ -3706,11 +3753,21 @@ describe("runHostUpdate - bound intents", () => {
 
   // chmod cannot make a file unreadable to root, nor on Windows.
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0).each([
-    ["a higher version", "3.0.0"],
-    ["another stage of the same version", "2.0.0"],
+    // Another version is a changed handoff, readable or not; at the target,
+    // the attempt fails with the read error itself.
+    [
+      "a higher version",
+      "3.0.0",
+      { phase: "failed", error: { code: "install-changed" } },
+    ],
+    [
+      "another stage of the same version",
+      "2.0.0",
+      { phase: "failed", error: { code: "E_HOST_INSTALL_RECORD_INVALID" } },
+    ],
   ])(
     "a resumed park neither transfers nor applies over %s whose evidence cannot be read",
-    async (_name, replacement) => {
+    async (_name, replacement, left) => {
       await seedInstalled("1.0.0");
       world.runningVersion = "1.0.0";
       const attemptId = await parkUpgrade("2.0.0");
@@ -3738,6 +3795,7 @@ describe("runHostUpdate - bound intents", () => {
         const onDisk = await readHostStagedRecordAt(hostStagedDir(ENVIRONMENT));
         expect(onDisk?.stageId).toBe(world.stageId);
         expect(existsSync(evidencePath)).toBe(true);
+        expect(await requireRecord()).toMatchObject({ attemptId, ...left });
       } finally {
         config.hostTrustedMldsaPubkeys = originalMldsaPubkeys;
       }
