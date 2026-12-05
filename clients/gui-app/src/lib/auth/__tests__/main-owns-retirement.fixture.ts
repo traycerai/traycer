@@ -1,6 +1,6 @@
 import { registerLocalAuthSessionRestore } from "../../../../../desktop/src/electron-main/ipc/local-auth-session";
 import { createHash } from "node:crypto";
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { mkdtempSync, rmSync, unlinkSync, watch, writeFileSync } from "node:fs";
 import { readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -237,6 +237,7 @@ export interface AuthBus {
   holdTokens: Set<string>;
   heldCount(): number;
   inflight(): number;
+  readonly verificationEvents: EventEmitter;
   releaseHolds(): void;
   emitInbound(snapshot: DesktopAuthSessionSnapshot): void;
   emitAccountRetired(retirement: DesktopAccountRetirement): void;
@@ -306,6 +307,7 @@ export let envSeq = 0;
 export const pairs: Pair[] = [];
 export const stores: FileTokenStore[] = [];
 export const directories: string[] = [];
+const retirementCleanups: Array<() => void | Promise<void>> = [];
 let restoreFetch: () => void = () => undefined;
 let restoreRemove: () => void = () => undefined;
 export const mutableHarness = {
@@ -578,6 +580,7 @@ export function createBus(session: DesktopAuthSession): AuthBus {
   const sets: DesktopAuthSessionSnapshot[] = [];
   const holdTokens = new Set<string>();
   let pendingSets = 0;
+  const verificationEvents = new EventEmitter();
   let listenToMainSession = true;
   let mainGet: (() => Promise<DesktopAuthProjection>) | null = null;
   let mainSet:
@@ -600,8 +603,10 @@ export function createBus(session: DesktopAuthSession): AuthBus {
       const pending =
         mainSet?.(snapshot) ??
         acceptCredentialSet(session, snapshot, holds, holdTokens);
+      if (holds.length > 0) verificationEvents.emit("held");
       return pending.finally(() => {
         pendingSets -= 1;
+        if (pendingSets === 0) verificationEvents.emit("idle");
       });
     },
     onChange: (handler) => {
@@ -622,6 +627,7 @@ export function createBus(session: DesktopAuthSession): AuthBus {
     holdTokens,
     heldCount: () => holds.length,
     inflight: () => pendingSets,
+    verificationEvents,
     releaseHolds: () => {
       const pending = holds.splice(0);
       for (const hold of pending) hold.resolve(null);
@@ -1233,6 +1239,8 @@ export function setupMainRetirementSuite(): void {
   });
 
   afterEach(async () => {
+    for (const dispose of retirementCleanups.splice(0).reverse())
+      await dispose();
     cleanup();
     restoreRemove();
     restoreRemove = () => undefined;
@@ -1797,6 +1805,7 @@ export interface HeldLane {
   readonly second: DesktopStateTestBridge;
   readonly bus: AuthBus;
   readonly hold: WriteHold;
+  readonly firstHeldWrite: Promise<void>;
   readonly revision: number;
   readonly disposeRemovalIpc: () => void;
 }
@@ -1837,10 +1846,19 @@ export async function openHeldLane(): Promise<HeldLane> {
   session.set(signedInSnapshot("account-a-token", PROFILE_A));
   const admissions = new DesktopStateAdmissions(session);
   const hold: WriteHold = { left: 0, held: 0, release: null };
+  const firstHeldWrite = Promise.withResolvers<void>();
+  const fs = holdingFs(hold);
   const service = new DesktopStateService({
     directory,
     routes: DESKTOP_STATE_ROUTES,
-    fs: holdingFs(hold),
+    fs: {
+      ...fs,
+      writeFile(path, data) {
+        const writing = fs.writeFile(path, data);
+        if (hold.held > 0) firstHeldWrite.resolve();
+        return writing;
+      },
+    },
     clock: systemDesktopStateClock,
     logger: quietLogger,
   });
@@ -1901,6 +1919,7 @@ export async function openHeldLane(): Promise<HeldLane> {
     second,
     bus,
     hold,
+    firstHeldWrite: firstHeldWrite.promise,
     revision: seeded.record.revision,
     disposeRemovalIpc,
   };
@@ -2456,9 +2475,19 @@ export interface PendingA2RemovalOutcome {
 
 export async function pendingA2AfterRemoval(): Promise<PendingA2RemovalOutcome> {
   const built = await openHeldLane();
+  retirementCleanups.push(async () => {
+    built.bus.verificationEvents.removeAllListeners();
+    const held = built.hold.release !== null;
+    if (held) releaseHold(built.hold);
+    built.bus.releaseHolds();
+    built.disposeRemovalIpc();
+    if (held) await built.service.flush();
+  });
   built.hold.left = 0;
   const first = await openWindow(built.host, built.bridge, built.bus.api());
+  retirementCleanups.push(first.unmount);
   const second = await openWindow(built.host, built.second, built.bus.api());
+  retirementCleanups.push(second.unmount);
   const previousAdmissionId = built.admissions.current().admissionId;
   built.bus.holdTokens.add("account-a2-token");
   built.hold.left = 1;
@@ -2468,55 +2497,96 @@ export async function pendingA2AfterRemoval(): Promise<PendingA2RemovalOutcome> 
     value: surfacePick("old-a1-write"),
     admissionId: previousAdmissionId,
   });
-  try {
-    await vi.waitFor(() => {
-      expect(built.hold.held).toBe(1);
-    });
-    await built.file.store.deleteIfAccount("user-1", undefined);
-    await beginSignIn(first, built.host, "account-a2-token");
-    await waitUntilHeld(built.bus, first, "account-a2-token");
+  const retirement = Promise.withResolvers<void>();
+  const retirementNotice = built.bus.api().onAccountRetired((notice) => {
+    if ("accountId" in notice && notice.accountId === "user-1")
+      retirement.resolve();
+  });
+  retirementCleanups.push(() => retirementNotice.dispose());
+  await built.firstHeldWrite;
+  expect(built.hold.held).toBe(1);
 
-    releaseHold(built.hold);
-    await blocking;
-    await built.service.flush();
-    await vi.waitFor(async () => {
-      expect(await readDirectorySurface(built.directory, "user-1")).toBeNull();
-    });
+  const verificationHeld = once(built.bus.verificationEvents, "held");
+  await built.file.store.deleteIfAccount("user-1", undefined);
+  await beginSignIn(first, built.host, "account-a2-token");
+  await verificationHeld;
+  expect(built.bus.heldCount()).toBeGreaterThan(0);
+  expect(first.service.getCurrentSessionSnapshot().token).toBe(
+    "account-a2-token",
+  );
 
-    built.bus.releaseHolds();
-    await waitInflight(built.bus);
-    await vi.waitFor(() => {
-      expect(built.session.get().token).toBe("account-a2-token");
-      expect(windowFace(first).userId).toBe("user-1");
-      expect(windowFace(second).userId).toBe("user-1");
-    });
-    act(() => {
-      first.surface.useSurfaceHostSelectionStore
-        .getState()
-        .setSelection("surface", "fresh-a2-pick");
-    });
-    await vi.waitFor(async () => {
-      expect(await readDirectorySurface(built.directory, "user-1")).toEqual(
-        surfacePick("fresh-a2-pick"),
-      );
-    });
+  releaseHold(built.hold);
+  await blocking;
+  await retirement.promise;
+  await built.service.flush();
+  expect(await readDirectorySurface(built.directory, "user-1")).toBeNull();
 
-    return {
-      sessionToken: built.session.get().token,
-      firstUserId: windowFace(first).userId,
-      secondUserId: windowFace(second).userId,
-      admissionId: built.admissions.current().admissionId,
-      previousAdmissionId,
-      surfaceA2: await readDirectorySurface(built.directory, "user-1"),
-      surfaceB: await readDirectorySurface(built.directory, "user-2"),
-    };
-  } finally {
-    if (built.hold.release !== null) releaseHold(built.hold);
-    built.bus.releaseHolds();
-    first.unmount();
-    second.unmount();
-    built.disposeRemovalIpc();
-  }
+  const windowsAdopted = Promise.withResolvers<void>();
+  const checkAdoption = (): void => {
+    if (
+      built.session.get().token === "account-a2-token" &&
+      first.service.getCurrentSessionSnapshot().token === "account-a2-token" &&
+      second.service.getCurrentSessionSnapshot().token === "account-a2-token" &&
+      windowFace(first).userId === "user-1" &&
+      windowFace(second).userId === "user-1"
+    ) {
+      windowsAdopted.resolve();
+    }
+  };
+  const firstSession = first.service.onSessionSnapshotChange(checkAdoption);
+  const secondSession = second.service.onSessionSnapshotChange(checkAdoption);
+  retirementCleanups.push(() => {
+    firstSession.dispose();
+    secondSession.dispose();
+  });
+  const verificationIdle = once(built.bus.verificationEvents, "idle");
+  built.bus.releaseHolds();
+  await verificationIdle;
+  expect(built.bus.inflight()).toBe(0);
+  checkAdoption();
+  await windowsAdopted.promise;
+  expect(built.session.get().token).toBe("account-a2-token");
+  expect(first.service.getCurrentSessionSnapshot().token).toBe(
+    "account-a2-token",
+  );
+  expect(second.service.getCurrentSessionSnapshot().token).toBe(
+    "account-a2-token",
+  );
+  expect(windowFace(first).userId).toBe("user-1");
+  expect(windowFace(second).userId).toBe("user-1");
+
+  const pickWritten = Promise.withResolvers<void>();
+  const setItem = built.bridge.setItem.bind(built.bridge);
+  const observeWrite = vi
+    .spyOn(built.bridge, "setItem")
+    .mockImplementation((request) => {
+      const answer = setItem(request);
+      if (request.id.key === SURFACE && request.id.accountId === "user-1") {
+        void answer.then(() => pickWritten.resolve(), pickWritten.reject);
+      }
+      return answer;
+    });
+  retirementCleanups.push(() => observeWrite.mockRestore());
+  act(() => {
+    first.surface.useSurfaceHostSelectionStore
+      .getState()
+      .setSelection("surface", "fresh-a2-pick");
+  });
+  await pickWritten.promise;
+  await built.service.flush();
+  expect(await readDirectorySurface(built.directory, "user-1")).toEqual(
+    surfacePick("fresh-a2-pick"),
+  );
+
+  return {
+    sessionToken: built.session.get().token,
+    firstUserId: windowFace(first).userId,
+    secondUserId: windowFace(second).userId,
+    admissionId: built.admissions.current().admissionId,
+    previousAdmissionId,
+    surfaceA2: await readDirectorySurface(built.directory, "user-1"),
+    surfaceB: await readDirectorySurface(built.directory, "user-2"),
+  };
 }
 
 export interface RotationEnd {
