@@ -1936,9 +1936,17 @@ function closeDraftMirrorSession(hostId: string, entry: SessionEntry): void {
 
 useAuthStore.subscribe((state, previous) => {
   const accountId = state.contextMetadata?.userId ?? null;
-  if (accountId === (previous.contextMetadata?.userId ?? null)) return;
+  const previousAccountId = previous.contextMetadata?.userId ?? null;
+  if (accountId === previousAccountId) return;
   draftMirrorAccountLifetime += 1;
   if (!landingDraftsUseDesktopProjection()) return;
+  if (accountId !== null && previousAccountId !== null) {
+    // Preserve reading claims until their own effect cleans up. Expiring
+    // them here would let an old cleanup abandon a fresh reader of that head.
+    for (const [key, record] of cloudDraftHeads) {
+      if (record.state === "settled") cloudDraftHeads.delete(key);
+    }
+  }
   for (const [hostId, entry] of sessions) {
     if (entry.accountId !== accountId) closeDraftMirrorSession(hostId, entry);
   }
@@ -2131,18 +2139,31 @@ export async function applyIncomingDraftDocument(
   );
 }
 
-export async function ingestCloudDraftSummary(input: {
-  readonly hostId: string;
-  readonly summary: CloudChatSummary;
-  readonly document: DraftDocument;
-  /**
-   * The lifetime that issued the read, including the caller's cancellation.
-   */
-  readonly readIsCurrent: () => boolean;
-}): Promise<void> {
+export async function ingestCloudDraftSummary(
+  input: {
+    readonly hostId: string;
+    readonly summary: CloudChatSummary;
+    readonly document: DraftDocument;
+  } & (
+    | { readonly readIsCurrent: () => boolean }
+    | { readonly readOwner: string | null }
+  ),
+): Promise<void> {
+  const browserOwnerIsCurrent =
+    "readOwner" in input
+      ? () => currentDraftBlobOwnerId() === input.readOwner
+      : null;
+  const browserReadMayApply = () => {
+    if (browserOwnerIsCurrent?.() !== false) return true;
+    releaseCloudDraftHeadRead(input.summary);
+    return false;
+  };
   const stillCurrent = () =>
-    input.readIsCurrent() && cloudDraftHeadClaimStands(input.summary);
-  if (!stillCurrent()) return;
+    (!("readIsCurrent" in input) || input.readIsCurrent()) &&
+    cloudDraftHeadClaimStands(input.summary);
+  const desktopReadMaySettle = () =>
+    browserOwnerIsCurrent !== null || stillCurrent();
+  if (!desktopReadMaySettle()) return;
   if (input.summary.ownerHostId === input.hostId) return;
   // A host-bound surface is never a replica here. `applyComposerHostDocument`
   // keys on the target's task and chat, so ingesting another host's
@@ -2156,6 +2177,7 @@ export async function ingestCloudDraftSummary(input: {
     settleCloudDraftHead(input.summary, SETTLED_WITHOUT_MIRROR);
     return;
   }
+  if (!browserReadMayApply()) return;
   // The absence-sweep fence is reserved by `applyHostDocument` at its
   // (synchronous) start, before the blob reads: an older directory request
   // settling in that window already sees this row as newer than its
@@ -2191,14 +2213,15 @@ export async function ingestCloudDraftSummary(input: {
   // refused too: a cloud document carries a synthetic revision, so the store
   // would take the older head over the newer one and the row would show it
   // for as long as the newer record stands.
-  if (!stillCurrent()) return;
+  const headMayApply = () => browserReadMayApply() && stillCurrent();
+  if (!headMayApply()) return;
   const installed = await applyHostDocument(
     input.document,
     stashImages,
     null,
-    stillCurrent,
+    browserOwnerIsCurrent ?? stillCurrent,
   );
-  if (!stillCurrent()) return;
+  if (!desktopReadMaySettle()) return;
   // What the guard remembers about this head. An installed landing head is
   // remembered WITH its mirror's id, so the record ends when that mirror
   // leaves the store. An installed new-chat or stash document has no mirror
@@ -2222,7 +2245,8 @@ export async function ingestCloudDraftSummary(input: {
   }
   // An abandoned apply roots no images for recovery.
   if (!installed) return;
-  recoverIngestedCloudDraftImages(input);
+  if (browserOwnerIsCurrent?.() !== false)
+    recoverIngestedCloudDraftImages(input);
   // The ingesting host is a host of the ROW too: a later head of the row
   // installed through another host registers it for that head's images when
   // its directory is still cached at this one. Noted AFTER its own sources
