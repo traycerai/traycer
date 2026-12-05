@@ -95,10 +95,17 @@ function ProvidersChangedSubscription(): ReactNode {
         // answer may predate the change. Cancelling first makes the refetch a
         // read sent after it. Only observed reads are cancelled, as only they
         // are refetched; a caller that must keep its own answer reads under a
-        // key of its own. The refetch is not fenced by `disposed`: the cancel
-        // has already dropped that first fetch, and only it replaces it.
+        // key of its own. A read that already holds data is left to the
+        // invalidation, whose own cancel hands anyone awaiting it the
+        // replacement's answer rather than the data it held. The refetch is
+        // not fenced by `disposed`: the cancel has already dropped that first
+        // fetch, and only it replaces it.
         void queryClient
-          .cancelQueries({ queryKey, type: "active" })
+          .cancelQueries({
+            queryKey,
+            type: "active",
+            predicate: (query) => query.state.data === undefined,
+          })
           .then(() => queryClient.invalidateQueries({ queryKey }));
       }
     };

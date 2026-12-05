@@ -105,11 +105,16 @@ function useSandboxModelRefetch(
     const read = async (): Promise<void> => {
       // A provider change cancels a first catalog read this joined and
       // replaces it with a read sent after the change: that read, not the
-      // harness-wide catalog, answers for the account.
+      // harness-wide catalog, answers for the account. Only a cancel made from
+      // outside the read is asked again: the silent ones a read raises itself
+      // (a host below the minimum, the request coordinator) recur on every
+      // read.
       const readAccount = (): Promise<Pick<ModelCatalogQuery, "data"> | null> =>
         refetchAccount({ cancelRefetch: false, throwOnError: true }).catch(
           (error: unknown) =>
-            error instanceof CancelledError && reading.current === request
+            error instanceof CancelledError &&
+            error.silent !== true &&
+            reading.current === request
               ? readAccount()
               : null,
         );

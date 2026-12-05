@@ -28,6 +28,10 @@ import type {
 } from "@traycer/protocol/host/provider-schemas";
 import { useSurfaceHostStreamBinding } from "@/hooks/host/use-surface-host-stream-binding";
 import { useGuiHarnessModelsQueryForClient } from "@/hooks/harnesses/use-gui-harness-catalog";
+import {
+  useCachedProviderProfilesReader,
+  type CachedProviderProfilesReader,
+} from "@/hooks/providers/use-cached-providers-list";
 import { useProviderUpdateForClient } from "@/hooks/providers/use-provider-update";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import { useSandboxDefaultModel } from "@/hooks/sandboxes/use-sandbox-default-model";
@@ -900,6 +904,58 @@ describe(
       // harness-wide catalog, and its model is the post-change answer.
       expect(b.modelReads).toEqual(["work", "work"]);
       expect(send.models).toEqual(["after the change"]);
+    });
+  },
+);
+
+describe(
+  "a list re-read someone awaits, crossed by a provider change",
+  { timeout: 5_000 },
+  () => {
+    afterEach(() => {
+      cleanup();
+      resetHostConnectionRegistryForTest();
+      streams.opened.length = 0;
+    });
+
+    it("settles on the replacement's answer, not the list the cache held", async () => {
+      const queryClient = createAppQueryClient();
+      const a = createComputer(COMPUTER_A, queryClient);
+      const seen = newSeen();
+      const readers: Array<CachedProviderProfilesReader> = [];
+      function SignInLookup(): ReactNode {
+        const reader = useCachedProviderProfilesReader(a.client, "claude-code");
+        useEffect(() => {
+          readers.push(reader);
+        }, [reader]);
+        return null;
+      }
+      renderWindow(
+        queryClient,
+        <>
+          <ListReader computer={a} seen={seen} />
+          <SignInLookup />
+        </>,
+      );
+      await a.asked("providers.list", 1);
+      await a.answerList(1, "before the sign-in");
+      await until(seen, () => seen.label === "before the sign-in");
+      const reader = readers.at(-1);
+      if (reader === undefined) throw new Error("no sign-in lookup mounted");
+
+      // What sign-in completion does before it looks the account up.
+      const reread = reader.rereadList();
+      await a.asked("providers.list", 2);
+      await inAct(() => {
+        liveStreamFor(COMPUTER_A.hostId).emitChanged("claude-code");
+      });
+      await a.asked("providers.list", 3);
+      const labelAtSettle = reread.then(
+        () => reader.listedProfiles().profiles[0]?.label,
+      );
+      await a.answerList(3, "after the change");
+
+      await expect(labelAtSettle).resolves.toBe("after the change");
     });
   },
 );
