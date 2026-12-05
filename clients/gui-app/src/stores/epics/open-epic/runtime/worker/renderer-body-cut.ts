@@ -219,13 +219,13 @@ interface RendererCapture {
   readonly rawUpdate: Uint8Array;
 }
 
-function findWorkerCapture(
+function findWorkerCaptures(
   bodies: readonly WorkerCarryBody[],
   captured: RendererCapture,
   snapshots: Map<WorkerCarryBody, SourceSnapshots>,
-): WorkerCarryBody | undefined {
+): WorkerCarryBody[] {
   const { cut, source, rawUpdate } = captured;
-  return bodies.find((body) => {
+  return bodies.filter((body) => {
     if (
       body.artifactId !== cut.artifactId ||
       body.source.sourceDocGuid !== source.sourceDocGuid
@@ -339,7 +339,19 @@ export function combineBodyCutCaptures(
     if (captured === null) continue;
     const { rawUpdate, ...source } = captured;
     const renderer = { cut, source, rawUpdate };
-    const worker = findWorkerCapture(manifest.bodies, renderer, snapshots);
+    const workers = findWorkerCaptures(manifest.bodies, renderer, snapshots);
+    // One renderer delta attributed to multiple worker aggregates could be
+    // replayed twice. Keep it owed until the aggregates can be disambiguated.
+    if (workers.length > 1) {
+      return {
+        ...manifest,
+        bodies: [],
+        complete: false,
+        bodyComplete: false,
+        blocked: "unattributed-order",
+      };
+    }
+    const worker = workers.at(0);
     if (worker === undefined) {
       rendererOnly.push(renderer);
     } else {

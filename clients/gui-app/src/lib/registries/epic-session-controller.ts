@@ -644,6 +644,7 @@ export interface EpicSessionController {
 function createEpicSessionController(): EpicSessionController {
   const registry = getOpenEpicRegistry();
   const entries = new Map<string, ControllerEntry>();
+  const replacingPendingRuns = new Set<ControllerEntry>();
   /**
    * Surfaces are tracked apart from entries: a surface can attach a tick
    * before membership lands (a test harness opening the tab in a layout
@@ -1614,17 +1615,26 @@ function createEpicSessionController(): EpicSessionController {
 
     const runKey = computeRunKey(entry, inputs);
     if (runKey !== entry.runKey) {
-      cancelRun(entry);
-      entry.runKey = runKey;
-      if (runKey !== null && inputs.targetHostId !== null) {
-        startRun(entry, {
-          userId: inputs.userId,
-          targetHostId: inputs.targetHostId,
-          ownerIdentityKey: inputs.ownerIdentityKey,
-          ownerIdentityKeyHostId: inputs.ownerIdentityKeyHostId,
-          ownerFloorAdmitted: inputs.ownerFloorAdmitted,
-          mounted: inputs.mounted,
-        });
+      const wasPending = entry.run?.hasPendingSuccessor() === true;
+      if (wasPending) replacingPendingRuns.add(entry);
+      try {
+        cancelRun(entry);
+        entry.runKey = runKey;
+        if (runKey !== null && inputs.targetHostId !== null) {
+          startRun(entry, {
+            userId: inputs.userId,
+            targetHostId: inputs.targetHostId,
+            ownerIdentityKey: inputs.ownerIdentityKey,
+            ownerIdentityKeyHostId: inputs.ownerIdentityKeyHostId,
+            ownerFloorAdmitted: inputs.ownerFloorAdmitted,
+            mounted: inputs.mounted,
+          });
+        }
+      } finally {
+        if (wasPending) {
+          replacingPendingRuns.delete(entry);
+          entry.session?.handle.refreshDisplayedWriterAuthority?.();
+        }
       }
     }
     settleDemand(entry);
@@ -1732,7 +1742,8 @@ function createEpicSessionController(): EpicSessionController {
         isDisplayedMovePending: (artifactId) =>
           built !== null &&
           ((entry.session?.handle === built &&
-            entry.run?.hasPendingSuccessor() === true) ||
+            (replacingPendingRuns.has(entry) ||
+              entry.run?.hasPendingSuccessor() === true)) ||
             registry.heldArtifactBody(epicId, artifactId)?.source === built),
         readHeldDisplayedWriters: () =>
           built !== null && entry.session?.handle === built

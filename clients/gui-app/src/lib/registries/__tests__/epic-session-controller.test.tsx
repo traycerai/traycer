@@ -31,6 +31,10 @@ import {
   vi,
 } from "vitest";
 import * as Y from "yjs";
+import {
+  openReleaseRig,
+  prepareHeldBodyReleaseWorld,
+} from "@/lib/registries/test-support/epic-session-held-body-release-rig";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
   asShown,
@@ -3716,6 +3720,57 @@ function PresentationProbe(props: {
   }, [onPresentation, presentation]);
   return null;
 }
+
+it("preserves a sealed pool's displayed writer across a pending return retry", async () => {
+  const restore = prepareHeldBodyReleaseWorld();
+  onTestFinished(() => {
+    restore();
+    getEpicSessionController().__resetForTests();
+  });
+  const name = "pending-return-redial-authority";
+  const epicId = `epic-${name}`;
+  const rig = await openReleaseRig({
+    name,
+    paragraphs: ["published words"],
+    staysOnComputer: false,
+    minors: { pool: 5, computer: 5 },
+  });
+  const registry = __getOpenEpicRegistryForTests();
+  const controller = getEpicSessionController();
+  const source = registry.peek(epicId);
+  assertTestFixture(source, "expected the displayed pool source");
+  const values: ("writable" | "lost" | undefined)[] = [];
+  const stop = source.store.subscribe((state) => {
+    values.push(state.displayedWriterByArtifactId[rig.artifactId]);
+  });
+  onTestFinished(stop);
+  expect(
+    source.store.getState().displayedWriterByArtifactId[rig.artifactId],
+  ).toBe("writable");
+  await rig.beginComputerReturn();
+  await rig.sealPool();
+  expect(controller.readEntryStatusForTests(epicId)?.hasPendingSuccessor).toBe(
+    true,
+  );
+  expect(
+    source.store.getState().displayedWriterByArtifactId[rig.artifactId],
+  ).toBe("writable");
+  act(() => controller.retry(epicId));
+  await waitFor(() =>
+    expect(
+      controller.readEntryStatusForTests(epicId)?.hasPendingSuccessor,
+    ).toBe(true),
+  );
+  expect(registry.peek(epicId)).toBe(source);
+  expect(values.every((value) => value === "writable")).toBe(true);
+  expect(
+    source.store.getState().displayedWriterByArtifactId[rig.artifactId],
+  ).toBe("writable");
+  await rig.abandonComputerReturn();
+  expect(
+    source.store.getState().displayedWriterByArtifactId[rig.artifactId],
+  ).toBe("lost");
+}, 20_000);
 
 describe("EpicSessionController: session lifecycle with no surface mounted", () => {
   let previousWorkerFactory: (() => RuntimeWorkerLike) | null = null;

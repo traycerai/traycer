@@ -60,6 +60,81 @@ export type ProvedBodyPlacement = "by-block" | "by-word";
 interface Placing {
   readonly key: BlockKey;
   readonly combining: BodyCombining;
+  readonly counterparts: CounterpartCollector | null;
+}
+
+type SameAuthoredNode = (base: Block, local: Block) => boolean;
+interface CounterpartCollector {
+  readonly sameAuthoredNode: SameAuthoredNode;
+  readonly counterparts: Map<Block, Block>;
+  readonly ambiguous: Set<Block>;
+}
+
+export interface BodyChangePlacementWithCounterparts extends BodyChangePlacement {
+  readonly counterparts: ReadonlyMap<ProseMirrorNode, ProseMirrorNode>;
+}
+
+function recordCounterpart(
+  collector: CounterpartCollector | null,
+  output: Block,
+  seed: Block,
+): void {
+  if (collector === null || collector.ambiguous.has(output)) return;
+  const previous = collector.counterparts.get(output);
+  if (previous !== undefined && previous !== seed) {
+    collector.counterparts.delete(output);
+    collector.ambiguous.add(output);
+  } else collector.counterparts.set(output, seed);
+}
+
+function makeCollector(
+  sameAuthoredNode: SameAuthoredNode,
+): CounterpartCollector {
+  return { sameAuthoredNode, counterparts: new Map(), ambiguous: new Set() };
+}
+
+export function placeUncoveredBodyChangesWithCounterparts(
+  base: Block,
+  local: Block,
+  seed: Block,
+  sameAuthoredNode: SameAuthoredNode,
+): BodyChangePlacementWithCounterparts {
+  const collector = makeCollector(sameAuthoredNode);
+  const placement = placeBodyChanges(base, local, seed, {
+    combining: "append",
+    sameAuthoredNodes: null,
+    collector,
+  });
+  return { ...placement, counterparts: collector.counterparts };
+}
+
+export function placeProvedBodyChangesWithCounterparts(
+  base: Block,
+  local: Block,
+  seed: Block,
+  {
+    proof,
+    sameAuthoredNode,
+  }: {
+    readonly proof:
+      | ProvedBodyPlacement
+      | {
+          readonly combining: ProvedBodyPlacement;
+          readonly sameAuthoredNodes: readonly boolean[];
+        };
+    readonly sameAuthoredNode: SameAuthoredNode;
+  },
+): BodyChangePlacementWithCounterparts {
+  const collector = makeCollector(sameAuthoredNode);
+  const options =
+    typeof proof === "string"
+      ? { combining: proof, sameAuthoredNodes: null }
+      : proof;
+  const placement = placeBodyChanges(base, local, seed, {
+    ...options,
+    collector,
+  });
+  return { ...placement, counterparts: collector.counterparts };
 }
 
 /**
@@ -82,6 +157,7 @@ export function placeUncoveredBodyChanges(
   return placeBodyChanges(base, local, seed, {
     combining: "append",
     sameAuthoredNodes: null,
+    collector: null,
   });
 }
 
@@ -108,8 +184,8 @@ export function placeProvedBodyChanges(
     local,
     seed,
     typeof proof === "string"
-      ? { combining: proof, sameAuthoredNodes: null }
-      : proof,
+      ? { combining: proof, sameAuthoredNodes: null, collector: null }
+      : { ...proof, collector: null },
   );
 }
 
@@ -120,6 +196,7 @@ function placeBodyChanges(
   options: {
     readonly combining: BodyCombining;
     readonly sameAuthoredNodes: readonly boolean[] | null;
+    readonly collector: CounterpartCollector | null;
   },
 ): BodyChangePlacement {
   if (base.eq(local) || local.eq(seed)) return { steps: [], unplaced: [] };
@@ -138,7 +215,11 @@ function placeBodyChanges(
     return encoded;
   };
   const run = childrenOf(base, local, seed);
-  const placing = { key, combining: options.combining };
+  const placing = {
+    key,
+    combining: options.combining,
+    counterparts: options.collector,
+  };
   const correspondence =
     options.sameAuthoredNodes === null
       ? null
@@ -148,7 +229,21 @@ function placeBodyChanges(
     run.seed,
     correspondence ?? planSplices(run, placing),
   );
-  if (plan === null) return { steps: [], unplaced };
+  if (plan === null) {
+    options.collector?.counterparts.clear();
+    options.collector?.ambiguous.clear();
+    return { steps: [], unplaced };
+  }
+  if (correspondence !== null) {
+    for (const splice of correspondence) {
+      if (splice.to === splice.from + 1 && splice.blocks.length === 1)
+        recordCounterpart(
+          options.collector,
+          splice.blocks[0],
+          run.seed[splice.from],
+        );
+    }
+  }
 
   const offsets: number[] = [0];
   for (const block of run.seed)
@@ -248,14 +343,20 @@ function placeGap(run: BodyRun, placing: Placing): readonly Block[] {
 
 function placeRegion(run: BodyRun, placing: Placing): readonly Block[] {
   const { base, local, seed } = run;
-  if (equalBlocks(seed, base)) return local;
+  if (equalBlocks(seed, base)) {
+    recordAuthoredCounterparts(base, local, seed, placing.counterparts);
+    return local;
+  }
   if (equalBlocks(local, base) || equalBlocks(local, seed)) return seed;
   if (base.length === 1 && local.length === 1 && seed.length === 1) {
     const nested = mergeContainer(base[0], local[0], seed[0], placing);
     if (nested !== null) return [nested];
   }
   const merged = placing.combining === "by-word" ? mergeRegionWords(run) : null;
-  if (merged !== null) return merged;
+  if (merged !== null) {
+    recordCounterpart(placing.counterparts, merged[0], seed[0]);
+    return merged;
+  }
 
   // An ambiguous run has no counterpart we may remove. Its suffix is the
   // anchored placement of an earlier additive replay, including multiplicity.
@@ -286,7 +387,15 @@ function mergeContainer(
   }
 
   const run = childrenOf(base, local, seed);
-  const plan = validateSplices(seed, run.seed, planSplices(run, placing));
+  const nested =
+    placing.counterparts === null
+      ? null
+      : makeCollector(placing.counterparts.sameAuthoredNode);
+  const plan = validateSplices(
+    seed,
+    run.seed,
+    planSplices(run, { ...placing, counterparts: nested }),
+  );
   if (plan === null) return null;
   if (
     (base.type.name === "table" || base.type.name === "tableRow") &&
@@ -296,7 +405,50 @@ function mergeContainer(
     // grid. Preserve it and lift the edited enclosing table beside it.
     return null;
   }
-  return seed.copy(plan.content);
+  mergeCounterpartEvidence(placing.counterparts, nested);
+  const output = seed.copy(plan.content);
+  recordCounterpart(placing.counterparts, output, seed);
+  return output;
+}
+
+function mergeCounterpartEvidence(
+  target: CounterpartCollector | null,
+  source: CounterpartCollector | null,
+): void {
+  if (source === null || target === null) return;
+  for (const output of source.ambiguous) {
+    target.counterparts.delete(output);
+    target.ambiguous.add(output);
+  }
+  for (const [output, counterpart] of source.counterparts)
+    recordCounterpart(target, output, counterpart);
+}
+
+function recordAuthoredCounterparts(
+  base: readonly Block[],
+  local: readonly Block[],
+  seed: readonly Block[],
+  collector: CounterpartCollector | null,
+): void {
+  if (collector === null) return;
+  for (const output of local) {
+    const matches = base.flatMap((node, index) =>
+      collector.sameAuthoredNode(node, output) ? [index] : [],
+    );
+    if (matches.length !== 1) continue;
+    const index = matches[0];
+    if (
+      local.filter((node) => collector.sameAuthoredNode(base[index], node))
+        .length !== 1
+    )
+      continue;
+    recordCounterpart(collector, output, seed[index]);
+    if (!base[index].isLeaf && !output.isLeaf && !seed[index].isLeaf) {
+      const run = childrenOf(base[index], output, seed[index]);
+      if (equalBlocks(run.base, run.seed))
+        recordAuthoredCounterparts(run.base, run.local, run.seed, collector);
+    }
+  }
 }
 
 function sameTableGrid(base: Block, candidate: Block): boolean {

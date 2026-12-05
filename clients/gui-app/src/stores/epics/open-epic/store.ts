@@ -1308,14 +1308,11 @@ export interface OpenEpicBodyCarryScope {
 
 export interface OpenEpicBodyCarryPin {
   readonly binding: WriteBinding;
+  /** The displayed attachment whose current cuts may extend this prefix. */
+  readonly heldAttachment?: BodyTarget["attachment"] | undefined;
   readonly manifest: Promise<CapturedBodyCarryManifest>;
   readonly isBindingCurrent: () => boolean;
   readonly isCurrent: () => boolean;
-}
-
-export interface RendererBodyTailEntry {
-  readonly cut: RendererBodyCutRef;
-  readonly source: CapturedRendererBodyCut;
 }
 
 export interface BodyEditorBinding {
@@ -1359,8 +1356,8 @@ interface HeldBodyCarryAdoption {
   ) => boolean;
   readonly source: OpenEpicStoreHandle;
   readonly prefixCuts: readonly RendererBodyCutRef[];
+  readonly priorCuts: readonly RendererBodyCutRef[];
   readonly ownsTail: (cut: RendererBodyCutRef) => boolean;
-  readonly tailCovered: (cut: RendererBodyCutRef) => void;
   readonly armInput: (
     editors: readonly BodyEditorHandoff[],
   ) => (blocked: boolean) => void;
@@ -1429,10 +1426,6 @@ interface ManagedHeldBodyCarry {
     resident: Y.Doc,
     keepCandidate: boolean,
   ) => StagedBodyCarries | null;
-  readonly prepareTail: (placements: readonly OpenEpicBodyCarryPlacement[]) => {
-    readonly carries: readonly OpenEpicBodyCarryPlacement[];
-    readonly written: readonly Uint8Array[];
-  };
   readonly commit: (
     request: HeldBodyCarryCommit,
     staged: StagedBodyCarries,
@@ -1507,12 +1500,17 @@ export interface OpenEpicStoreHandle {
   readonly readOwedBodyCuts?: (
     artifactId: string | undefined,
   ) => readonly RendererBodyCutRef[];
+  // eslint-disable-next-line max-params -- Revalidation uses the exact captured refs without recapturing bytes.
   readonly readRendererBodyTail?: (
     artifactId: string,
     binding: WriteBinding,
     target: BodyTarget,
     prefixCuts: readonly RendererBodyCutRef[],
-  ) => readonly RendererBodyTailEntry[] | null;
+    check: {
+      readonly expected: readonly RendererBodyCutRef[] | undefined;
+      readonly priorCuts: readonly RendererBodyCutRef[];
+    },
+  ) => readonly RendererBodyCutRef[] | null;
   readonly hasAcknowledgedBodyCarry?: () => boolean;
   readonly readAcknowledgedBodyCarry?: (
     artifactId: string,
@@ -2831,6 +2829,24 @@ export function createOpenEpicStore(
     };
   }
 
+  function historicalRendererCuts(
+    scope: OpenEpicBodyCarryScope | undefined,
+    binding: WriteBinding,
+    heldAttachment: BodyTarget["attachment"] | undefined,
+    includes: (artifactId: string) => boolean,
+  ): Set<RendererBodyCutRef> {
+    if (scope?.heldPrefix !== true || heldAttachment === undefined)
+      return new Set();
+    return new Set(
+      (scope.cuts ?? []).filter(
+        (cut) =>
+          cut.binding === binding &&
+          includes(cut.artifactId) &&
+          cut.attachment !== heldAttachment,
+      ),
+    );
+  }
+
   function pinBodyCarry(
     signal: AbortSignal,
     scope: OpenEpicBodyCarryScope | undefined,
@@ -2892,19 +2908,38 @@ export function createOpenEpicStore(
     let cutoff: number | null = null;
     let acknowledgedRevision: number | null = null;
     const pinned = scope?.cuts;
-    const heldAttachment =
+    const heldTarget =
       scope?.heldPrefix === true && scope.artifactId !== undefined
-        ? namedBodies.displayed(scope.artifactId)?.attachment
-        : undefined;
+        ? namedBodies.displayed(scope.artifactId)
+        : null;
+    const heldAttachment = heldTarget?.attachment;
     const binding = pinned?.[0]?.binding ?? getBodyWriteBinding();
     const inHeldBinding = (cut: RendererBodyCutRef) =>
       cut.binding === binding &&
       includes(cut.artifactId) &&
       (scope?.heldPrefix !== true ||
         (heldAttachment !== undefined && cut.attachment === heldAttachment));
-    let rendererPin = pinned?.filter(inHeldBinding);
+    // Registry-selected earlier attachment cuts remain independently owed.
+    // Include only these frozen refs, never newly discovered older work.
+    const priorCuts = historicalRendererCuts(
+      scope,
+      binding,
+      heldAttachment,
+      includes,
+    );
+    let rendererPin = pinned?.filter(
+      (cut) => inHeldBinding(cut) || priorCuts.has(cut),
+    );
     const isBindingCurrent = () =>
       !signal.aborted &&
+      (scope?.heldPrefix !== true ||
+        sourceGone() ||
+        (scope.artifactId !== undefined &&
+          heldTarget !== null &&
+          isSameCarryTarget(
+            namedBodies.displayed(scope.artifactId),
+            heldTarget,
+          ))) &&
       (getBodyWriteBinding() === binding ||
         (sourceGone() && rendererPin?.some((cut) => cut.isOwed()) === true));
     const manifest = drained.then(
@@ -3007,6 +3042,7 @@ export function createOpenEpicStore(
     );
     return {
       binding,
+      heldAttachment,
       isBindingCurrent,
       isCurrent: () =>
         isBindingCurrent() &&
@@ -3064,6 +3100,8 @@ export function createOpenEpicStore(
       const previous = group.at(-1);
       const firstCut = group[0]?.rendererCuts?.[0];
       const cut = carry.rendererCuts?.[0];
+      // Attachment changes do not break authored history: replay a dependent
+      // correction once when the exact preceding source snapshot proves it.
       const contiguous =
         previous !== undefined &&
         previous.proved === undefined &&
@@ -3073,7 +3111,6 @@ export function createOpenEpicStore(
         cut !== undefined &&
         carry.rendererCuts?.length === 1 &&
         cut.binding === firstCut.binding &&
-        cut.attachment === firstCut.attachment &&
         carry.source.sourceDocGuid === previous.source.sourceDocGuid &&
         carry.source.includedLocalSequence === cut.sequence &&
         cut.sequence > previous.source.includedLocalSequence &&
@@ -3201,8 +3238,8 @@ export function createOpenEpicStore(
       managed,
       source,
       prefixCuts,
+      priorCuts,
       ownsTail,
-      tailCovered,
       armInput,
     }: HeldBodyCarryAdoption & {
       readonly managed?: ManagedHeldBodyCarry;
@@ -3465,17 +3502,15 @@ export function createOpenEpicStore(
           sourceBinding,
           sourceTarget,
           prefixCuts,
+          { expected: undefined, priorCuts },
         );
         if (tail === undefined || tail === null) {
           return { kind: "wait", for: "proof" };
         }
-        if (tail.some(({ cut }) => !ownsTail(cut)))
-          return { kind: "wait", for: "capture" };
-        if (!needsReservation && tail.length > 0) {
+        if (tail.length > 0) {
+          bodyProgressDestinations.get(artifactId)?.onCaptureReady();
           return { kind: "wait", for: "capture" };
         }
-        if (tail.length > 0 && managed === undefined)
-          return { kind: "wait", for: "capture" };
 
         let candidate = needsReservation
           ? (staged.candidate ?? new Y.Doc())
@@ -3488,52 +3523,7 @@ export function createOpenEpicStore(
             Y.applyUpdate(candidate, Y.encodeStateAsUpdate(resident));
             if (staged.update !== null) Y.applyUpdate(candidate, staged.update);
           }
-          const tailPlacements: OpenEpicBodyCarryPlacement[] = tail.map(
-            ({ cut, source: authored }) => ({
-              artifactId,
-              origin: source,
-              source: authored,
-              rendererCuts: [cut],
-              covered: () => tailCovered(cut),
-            }),
-          );
-          const preparedTail = managed?.prepareTail(tailPlacements) ?? {
-            carries: tailPlacements,
-            written: [],
-          };
-          const hasUnprovedTail = preparedTail.carries.some(
-            (carry) => carry.proved === undefined,
-          );
-          if (hasUnprovedTail) {
-            // The late cut must join its unanswered prefix before staging.
-            // Re-capture it now and perform that replay outside this cut.
-            bodyProgressDestinations.get(artifactId)?.onCaptureReady();
-            return { kind: "wait", for: "capture" };
-          }
-          const placedTail = stageBeyondWritten(
-            artifactId,
-            candidate,
-            preparedTail.carries,
-            preparedTail.written,
-          );
-          if (
-            placedTail.unplacedCarries.length > 0 ||
-            placedTail.placedCarries.length !== tailPlacements.length
-          ) {
-            return { kind: "wait", for: "proof" };
-          }
-          const updates = [staged.update, placedTail.update].filter(
-            (update): update is Uint8Array => update !== null,
-          );
-          const finalStaged: StagedBodyCarries = {
-            seedSnapshot: staged.seedSnapshot,
-            update: updates.length === 0 ? null : Y.mergeUpdates(updates),
-            placedCarries: [
-              ...staged.placedCarries,
-              ...placedTail.placedCarries,
-            ],
-            unplacedCarries: [],
-          };
+          const finalStaged = staged;
 
           if (finalStaged.update === null && candidate !== resident) {
             candidate.destroy();
@@ -3576,6 +3566,7 @@ export function createOpenEpicStore(
             sourceBinding,
             sourceTarget,
             prefixCuts,
+            { expected: tail, priorCuts },
           );
           const currentEditors = (
             source.readBodyEditorHandoffs?.(artifactId) ?? []
@@ -3584,8 +3575,8 @@ export function createOpenEpicStore(
             currentTail === undefined ||
             currentTail === null ||
             currentTail.length !== tail.length ||
-            currentTail.some((entry, index) => entry.cut !== tail[index].cut) ||
-            tail.some(({ cut }) => !cut.isOwed() || !ownsTail(cut))
+            currentTail.some((cut, index) => cut !== tail[index]) ||
+            tail.some((cut) => !cut.isOwed() || !ownsTail(cut))
           ) {
             return { kind: "wait", for: "capture" };
           }
@@ -4083,8 +4074,8 @@ export function createOpenEpicStore(
         signal,
         source: held.source,
         prefixCuts: [],
+        priorCuts: [],
         ownsTail: () => false,
-        tailCovered: () => undefined,
         armInput: (editors) => armEditorInput(editors, signal),
         ownsCut: () =>
           isFresh() &&
@@ -4375,6 +4366,7 @@ export function createOpenEpicStore(
           return followHeldBody(qualified, signal);
         if (qualified.kind !== "ready") return qualified;
         const { seed, archives, isFresh, heldRuling } = qualified;
+        let authoritySnapshot: Y.Snapshot | null | undefined;
         if (!isFresh()) return { kind: "wait", for: "proof" };
         if (held !== null && seed !== null) {
           const handedOff = await handOffProvedArchive(held, seed);
@@ -4476,8 +4468,8 @@ export function createOpenEpicStore(
                   signal,
                   source: held.source,
                   prefixCuts: capture.prefixCuts,
+                  priorCuts: capture.priorCuts,
                   ownsTail: (cut) => getOrigin(cut) === held.source,
-                  tailCovered: (cut) => onCovered([cut]),
                   armInput: (editors) => armEditorInput(editors, signal),
                   ownsCut: () =>
                     ownsPlacement() &&
@@ -4541,6 +4533,7 @@ export function createOpenEpicStore(
             );
             if (residentRead.unreadable !== null) return null;
             const reuse =
+              !keepCandidate &&
               stagedCarry?.binding === binding &&
               stagedCarry.target.docGuid === target.docGuid &&
               sameBodyCarrySources(stagedCarry.captures, capture.placements) &&
@@ -4585,7 +4578,6 @@ export function createOpenEpicStore(
                   adoption,
                   stage,
                   capture,
-                  readRuling,
                 })
               : placeUnheld({ generation, stage, ownsPlacement, capture });
           return residentRead.unreadable === null
@@ -4603,7 +4595,6 @@ export function createOpenEpicStore(
           adoption,
           stage,
           capture,
-          readRuling,
         }: {
           seed: ArtifactBodyTakeoverSeed;
           adoption: HeldBodyCarryAdoption;
@@ -4612,9 +4603,6 @@ export function createOpenEpicStore(
             keepCandidate: boolean,
           ) => StagedBodyCarries | null;
           capture: ProgressCapture;
-          readRuling: (
-            carry: OpenEpicBodyCarryPlacement,
-          ) => OutgoingBodyRuling | null;
         }): Promise<PlacementSettlement> {
           const result = await placeHeldBodyCarry(
             artifactId,
@@ -4624,8 +4612,6 @@ export function createOpenEpicStore(
               ...adoption,
               managed: {
                 stage,
-                prepareTail: (placements) =>
-                  placeBeyondSettled(placements, readRuling),
                 commit: (request, staged) => {
                   notePlaced(staged);
                   return dispatchBodyProgressCarry(
@@ -4780,8 +4766,8 @@ export function createOpenEpicStore(
           readonly written: readonly Uint8Array[];
         } {
           const written: Uint8Array[] = [];
-          let authoritySnapshot: Y.Snapshot | null = null;
-          if (seed !== null) {
+          if (authoritySnapshot === undefined && seed !== null) {
+            authoritySnapshot = null;
             const authority = new Y.Doc();
             try {
               Y.applyUpdate(authority, seed.update);
@@ -4794,6 +4780,7 @@ export function createOpenEpicStore(
               authority.destroy();
             }
           }
+          const checkedAuthoritySnapshot = authoritySnapshot ?? null;
           // eslint-disable-next-line complexity -- Preserve proof and prior-placement semantics for each source.
           const carries = placements.map((carry) => {
             const succession = successionOf(carry);
@@ -4803,9 +4790,9 @@ export function createOpenEpicStore(
             const includeSettled =
               ruling !== null && ruling.kind !== "unanswered";
             const coveredBySeed =
-              authoritySnapshot === null
+              checkedAuthoritySnapshot === null
                 ? null
-                : readEditsCoveredBySeed(succession, authoritySnapshot);
+                : readEditsCoveredBySeed(succession, checkedAuthoritySnapshot);
             const unplaced = readUnplacedBodyEdits(
               succession,
               carry.source,
@@ -4826,8 +4813,8 @@ export function createOpenEpicStore(
             else if (
               ruling?.kind === "unanswered" &&
               ruling.savedOffer !== undefined &&
-              authoritySnapshot !== null &&
-              seedProvesUnseenBodyEdits(authoritySnapshot, carry.source)
+              checkedAuthoritySnapshot !== null &&
+              seedProvesUnseenBodyEdits(checkedAuthoritySnapshot, carry.source)
             )
               proved = "by-word";
             return {
@@ -6628,7 +6615,14 @@ export function createOpenEpicStore(
     getBodyWriteBinding,
     observeBodyCuts: (observer) => namedBodies.observeBodyCuts(observer),
     readOwedBodyCuts: (artifactId) => namedBodies.readOwedBodyCuts(artifactId),
-    readRendererBodyTail: (artifactId, binding, target, prefixCuts) => {
+    // eslint-disable-next-line max-params -- Preserve the original tail query and its revalidation snapshot.
+    readRendererBodyTail: (
+      artifactId,
+      binding,
+      target,
+      prefixCuts,
+      { expected, priorCuts },
+    ) => {
       if (
         getBodyWriteBinding() !== binding ||
         !isSameCarryTarget(namedBodies.displayed(artifactId), target) ||
@@ -6636,25 +6630,25 @@ export function createOpenEpicStore(
       ) {
         return null;
       }
-      const tail: RendererBodyTailEntry[] = [];
-      const prefix = new Set(prefixCuts);
+      const tail: RendererBodyCutRef[] = [];
+      const accounted = new Set([...prefixCuts, ...priorCuts]);
       const cuts = [...namedBodies.readOwedBodyCuts(artifactId)].sort(
         (left, right) => left.sequence - right.sequence,
       );
       for (const cut of cuts) {
-        if (prefix.has(cut)) continue;
+        if (accounted.has(cut)) continue;
         if (cut.binding !== binding || cut.attachment !== target.attachment)
           return null;
-        let source: CapturedRendererBodyCut | null;
-        try {
-          source = cut.capture();
-        } catch {
-          return null;
+        if (expected !== undefined) {
+          const entry = expected.at(tail.length);
+          if (entry === undefined || entry !== cut) return null;
+          tail.push(entry);
+          continue;
         }
-        if (source === null || source.sourceDocGuid !== target.docGuid)
-          return null;
-        tail.push({ cut, source });
+        tail.push(cut);
       }
+      if (expected !== undefined && tail.length !== expected.length)
+        return null;
       return tail;
     },
     hasAcknowledgedBodyCarry: namedBodies.hasAcknowledgedCarry,

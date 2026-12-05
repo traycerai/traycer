@@ -45,6 +45,7 @@ export interface ProgressCapture {
   readonly kind: "captured";
   readonly placements: readonly OpenEpicBodyCarryPlacement[];
   readonly prefixCuts: readonly RendererBodyCutRef[];
+  readonly priorCuts: readonly RendererBodyCutRef[];
   readonly isCurrent: () => boolean;
   readonly covered: () => void;
 }
@@ -109,6 +110,7 @@ export async function captureBodyProgress<Origin extends CaptureSource>(
   const pins: (() => boolean)[] = [];
   const coveredRefs = new Set<RendererBodyCutRef>();
   const prefixCuts = new Set<RendererBodyCutRef>();
+  const priorCuts = new Set<RendererBodyCutRef>();
   const isAborted = () => signal.aborted;
 
   // eslint-disable-next-line complexity -- Validate ownership and attribute each captured cut.
@@ -125,7 +127,8 @@ export async function captureBodyProgress<Origin extends CaptureSource>(
     if (pin === undefined) return { kind: "blocked" };
     const manifest = await pin.manifest;
     if (isAborted()) return { kind: "wait", for: "proof" };
-    if (manifest.blocked !== undefined) return { kind: "blocked" };
+    if (manifest.blocked === "unattributed-order")
+      return { kind: "wait", for: "capture" };
     if (manifest.bodyComplete !== true || !pin.isCurrent()) {
       return { kind: "wait", for: "capture" };
     }
@@ -141,7 +144,15 @@ export async function captureBodyProgress<Origin extends CaptureSource>(
         attributed?.length !== capture.rendererCuts?.length
       )
         return { kind: "wait", for: "capture" };
-      for (const cut of attributed ?? []) prefixCuts.add(cut);
+      for (const cut of attributed ?? []) {
+        if (
+          input.heldSource === origin &&
+          pin.heldAttachment !== undefined &&
+          cut.attachment !== pin.heldAttachment
+        )
+          priorCuts.add(cut);
+        else prefixCuts.add(cut);
+      }
       if (!isUncoveredBodyCarry(origin, pin.binding, capture)) {
         for (const cut of attributed ?? []) coveredRefs.add(cut);
         continue;
@@ -183,6 +194,7 @@ export async function captureBodyProgress<Origin extends CaptureSource>(
     kind: "captured",
     placements,
     prefixCuts: [...prefixCuts],
+    priorCuts: [...priorCuts],
     isCurrent,
     covered,
   };
