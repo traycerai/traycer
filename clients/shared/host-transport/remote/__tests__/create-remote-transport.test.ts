@@ -1013,6 +1013,8 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
       relayAttachUrl: "wss://relay.invalid/attach",
       authnBaseUrl: "https://authn.invalid",
       hostPublicKey: VALID_PUBLIC_KEY,
+      hostPqPublicKey: VALID_PQ_KEY,
+      onHostPqKeyDigest: vi.fn(),
       bearer: () => ({
         getBearerToken: () => currentToken,
         identity: { userId },

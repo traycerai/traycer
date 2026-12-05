@@ -291,7 +291,7 @@ describe("readTaskHosts", () => {
 
     const error = await rejection(() => readTaskHosts(cloud));
 
-    expect(error.code).toBe(CLI_ERROR_CODES.AUTH_REJECTED);
+    expect(error.code).toBe(CLI_ERROR_CODES.AUTH_NETWORK);
     expect(resolveHeldHostPqKey("host-late", hostS, null)).toBeNull();
   });
 

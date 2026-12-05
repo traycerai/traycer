@@ -261,6 +261,8 @@ function makeReturnRelay(kernel: SelectionEvidenceKernel): {
     hostId: "host-1",
     attachBaseUrl: "wss://relay.test/attach",
     hostStaticPublicKey: relay.hostStaticPublicKey,
+    hostStaticPqPublicKey: relay.hostPqPublicKeyBytes,
+    onHostPqKeyDigest: vi.fn(),
     grantProvider: () =>
       Promise.resolve({
         kind: "ok",
@@ -1036,7 +1038,10 @@ describe("mountSelectionAuthorityBridge", () => {
       const identity = {
         hostId: "host-1",
         userId: "long-outage",
-        hostPublicKey: "key",
+        hostPublicKey: Array.from(relay.hostStaticPublicKey, (byte) =>
+          byte.toString(16).padStart(2, "0"),
+        ).join(""),
+        hostPqPublicKey: relay.hostPqPublicKeyWire,
         relayAttachUrl: "wss://relay.test/attach",
         authRecovery: "revalidate" as const,
         authEpoch: "lease",
@@ -1639,6 +1644,8 @@ describe("mountSelectionAuthorityBridge", () => {
       hostId: "host-1",
       attachBaseUrl: "wss://relay.test/attach",
       hostStaticPublicKey: relay.hostStaticPublicKey,
+      hostStaticPqPublicKey: relay.hostPqPublicKeyBytes,
+      onHostPqKeyDigest: vi.fn(),
       grantProvider: () =>
         Promise.resolve({
           kind: "ok",
@@ -1746,6 +1753,8 @@ describe("mountSelectionAuthorityBridge", () => {
       hostId: "host-a",
       attachBaseUrl: "wss://relay.test/attach",
       hostStaticPublicKey: relay.hostStaticPublicKey,
+      hostStaticPqPublicKey: relay.hostPqPublicKeyBytes,
+      onHostPqKeyDigest: vi.fn(),
       grantProvider: () =>
         Promise.resolve({
           kind: "ok",

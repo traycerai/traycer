@@ -151,22 +151,28 @@ async function readTaskHostsWithin(
   signal: AbortSignal | null,
 ): Promise<readonly HostListItem[]> {
   let sentBearer: string | null = null;
-  const answer = await cloud.sendTask({
-    signal,
-    bearer: null,
-    send: (token) => {
-      sentBearer = token;
-      return signal === null
-        ? fetchRegisteredHostsUnpinned(cloud.authnBaseUrl, token)
-        : fetchRegisteredHostsUnpinnedWithSignal(
-            cloud.authnBaseUrl,
-            token,
-            signal,
-          );
-    },
-    isUnauthorized: (result) =>
-      result.kind === "unauthorized" && result.status === 401,
-  });
+  const answer = await cloud
+    .sendTask({
+      signal,
+      bearer: null,
+      send: (token) => {
+        sentBearer = token;
+        return signal === null
+          ? fetchRegisteredHostsUnpinned(cloud.authnBaseUrl, token)
+          : fetchRegisteredHostsUnpinnedWithSignal(
+              cloud.authnBaseUrl,
+              token,
+              signal,
+            );
+      },
+      isUnauthorized: (result) =>
+        result.kind === "unauthorized" && result.status === 401,
+    })
+    .catch((error: unknown) => {
+      if (signal?.aborted) throw signInUnavailable();
+      throw error;
+    });
+  if (signal?.aborted) throw signInUnavailable();
   await checkedTaskBearer(cloud);
   const current = (): boolean => {
     try {
@@ -177,7 +183,11 @@ async function readTaskHostsWithin(
       return false;
     }
   };
-  if (!current()) throw signInChanged();
+  if (!current()) {
+    if (signal?.aborted) throw signInUnavailable();
+    await checkedTaskBearer(cloud);
+    throw signInUnavailable();
+  }
   if (answer.kind === "unauthorized") {
     if (answer.status === 403) throw new TaskDirectoryRefusal();
     throw signInChanged();
@@ -194,7 +204,11 @@ async function readTaskHostsWithin(
     answer.response.hosts,
     current,
   );
-  if (!current()) throw signInChanged();
+  if (!current()) {
+    if (signal?.aborted) throw signInUnavailable();
+    await checkedTaskBearer(cloud);
+    throw signInUnavailable();
+  }
   admitted.notify();
   return admitted.hosts;
 }

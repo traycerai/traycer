@@ -1181,6 +1181,7 @@ describe("Agents opener sub-page", () => {
       transportDialability: "not-dialable",
       owner: null,
       publicKey: "team-key",
+      pqPublicKey: null,
       relayFuseGrace: false,
       remoteStatus: {
         connectivity: "offline",

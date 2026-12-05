@@ -206,6 +206,7 @@ describe("task placement sign-in rejection before create dispatch", () => {
       cloud,
       hostRow("placement-no-send-host", "No Send", {
         publicKey: Buffer.from(relay.hostStaticPublicKey).toString("base64url"),
+        pqPublicKey: relay.hostPqPublicKeyWire,
       }),
     );
     try {

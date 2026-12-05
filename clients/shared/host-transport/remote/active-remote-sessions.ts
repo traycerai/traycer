@@ -307,7 +307,9 @@ export function refreshReturnParks(
 ): void {
   for (const entry of entriesByKey.values()) {
     const use =
-      entry.superseded || entry.identity.authRecovery !== "revalidate"
+      entry.superseded ||
+      entry.keyRetired ||
+      entry.identity.authRecovery !== "revalidate"
         ? null
         : classify(entry.identity);
     const release = (): void => {
@@ -321,6 +323,7 @@ export function refreshReturnParks(
     if (use === "departed") {
       entry.endParkObservation ??=
         entry.session.observeRelayPark?.((parked) => {
+          if (entry.keyRetired) return;
           entry.parkRetained = parked;
           if (!parked) entry.closeAfterPark?.();
         }) ?? null;
@@ -941,8 +944,16 @@ function retireEntries(retired: Array<[string, CacheEntry]>): void {
     entry.superseded = true;
     entry.keyRetired = true;
     if (entry.lingerTimer !== null) clearTimeout(entry.lingerTimer);
-    entry.disposeReadinessWiring();
+    entry.lingerTimer = null;
     if (entriesByKey.get(key) === entry) entriesByKey.delete(key);
+  }
+  for (const [, entry] of retired) {
+    const stopParkObservation = entry.endParkObservation;
+    entry.endParkObservation = null;
+    entry.parkRetained = false;
+    entry.closeAfterPark = null;
+    stopParkObservation?.();
+    entry.disposeReadinessWiring();
   }
   for (const [, entry] of retired) {
     try {

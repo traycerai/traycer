@@ -1591,6 +1591,7 @@ describe("the listRegisteredHosts handler", () => {
       status: "signed-in" as const,
       token,
       profile: { userId, userName: userId, email: `${userId}@example.com` },
+      credentialVersion: 0,
     };
   }
 

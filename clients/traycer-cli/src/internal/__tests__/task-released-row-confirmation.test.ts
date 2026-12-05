@@ -15,6 +15,12 @@ import type { IStreamWebSocketFactory } from "../../../../shared/host-transport/
 import { FakeRelayHost } from "../../../../shared/host-transport/remote/__tests__/fake-relay-host";
 import { processReleasedHosts } from "../../../../shared/host-transport/released-sign-on";
 import { createAuthenticatedUserFixture } from "../../../../shared/test-fixtures/authenticated-user";
+import { resolveHeldHostPqKey } from "../../../../shared/host-client/host-key-pin";
+import {
+  pqKeyWire,
+  staticKeyHex,
+} from "../../../../shared/test-fixtures/pq-public-keys";
+import { unsignedJwt } from "../../../../shared/test-fixtures/unsigned-jwt";
 import { CliError, CLI_ERROR_CODES } from "../../runner/errors";
 import { PLAIN_DISPATCH, hostRpcWroteNoRequest } from "../host-rpc";
 import { openTaskPlacement, readTaskCloud } from "../task-placement";
@@ -25,7 +31,9 @@ const relayFactory = vi.hoisted(() => ({
   current: null as IStreamWebSocketFactory | null,
 }));
 const USER_ID = "released-row-confirmation-user";
-const SIGN_IN = "released-row-confirmation-sign-in";
+const FAMILY = "released-row-confirmation-family";
+const SIGN_IN = unsignedJwt({ familyId: FAMILY, generation: 1 });
+const SUCCESSOR = unsignedJwt({ familyId: FAMILY, generation: 2 });
 const RELEASED_REFUSAL: FatalErrorDetails = {
   code: "UNAUTHORIZED",
   reason: "released-host-token-refusal",
@@ -75,11 +83,11 @@ vi.mock("../cli-websocket", async (importOriginal) => {
   };
 });
 
-async function saveSignIn(): Promise<void> {
+async function saveSignIn(token: string): Promise<void> {
   await writeCredentialsFile(
     paths.credentials,
     {
-      token: SIGN_IN,
+      token,
       refreshToken: "released-row-refresh-token",
       savedAt: "2026-01-01T00:00:00.000Z",
       user: {
@@ -152,7 +160,7 @@ beforeEach(async () => {
   processReleasedHosts.forgetAll();
   home = await mkdtemp(join(tmpdir(), "task-released-row-confirmation-"));
   paths.credentials = join(home, "credentials.json");
-  await saveSignIn();
+  await saveSignIn(SIGN_IN);
 });
 
 afterEach(async () => {
@@ -211,6 +219,7 @@ describe("released-row confirmation in remote task placement", () => {
     });
     const manifestsForRow = hostRow("released-row-host", "Released Row", {
       publicKey: Buffer.from(relay.hostStaticPublicKey).toString("base64url"),
+      pqPublicKey: relay.hostPqPublicKeyWire,
       owner: { kind: "user", id: USER_ID },
     });
     processReleasedHosts.signInAdmitted(
@@ -242,73 +251,103 @@ describe("released-row confirmation in remote task placement", () => {
     }
   });
 
-  it("keeps the last admitted row when directory confirmation returns 403", async () => {
-    const relay = new FakeRelayHost();
-    const manifests = splitConnectionManifest(
-      hostRpcRegistry,
-      RELEASED_FLOOR_METHOD_NAMES,
-      SERVES_EVERY_INSTALLED_MAJOR,
-    );
-    relay.floorRpcManifest = manifests.manifest;
-    relay.optionalRpcManifest = manifests.optionalManifest;
-    relayFactory.current = relay.factory;
-    const attachBearers: string[] = [];
-    const directoryBearers: string[] = [];
-    const refreshBearers: string[] = [];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: RequestInfo | URL, init: RequestInit | undefined) => {
-        const url = new URL(String(input));
-        const bearer = new Headers(init?.headers).get("authorization") ?? "";
-        if (url.pathname.endsWith("/attach-grant")) {
-          attachBearers.push(bearer);
-          return Response.json({
-            grant: "released-row-relay-grant",
-            role: "client",
-            expires_in: 3600,
-            session_grant: "released-row-host-token",
-            session_grant_expires_in: 3600,
-          });
-        }
-        if (url.pathname === "/api/v3/hosts") {
-          directoryBearers.push(bearer);
-          return Response.json({ error: "not permitted" }, { status: 403 });
-        }
-        if (url.pathname === "/api/v3/auth/refresh") {
-          refreshBearers.push(bearer);
-          return Response.json({ error: "refresh rejected" }, { status: 401 });
-        }
-        return Response.json({}, { status: 404 });
-      }),
-    );
+  it.each(["a 403", "a response for a retired bearer"] as const)(
+    "keeps the last admitted row when directory confirmation returns %s",
+    async (outcome) => {
+      const relay = new FakeRelayHost();
+      const manifests = splitConnectionManifest(
+        hostRpcRegistry,
+        RELEASED_FLOOR_METHOD_NAMES,
+        SERVES_EVERY_INSTALLED_MAJOR,
+      );
+      relay.floorRpcManifest = manifests.manifest;
+      relay.optionalRpcManifest = manifests.optionalManifest;
+      relayFactory.current = relay.factory;
+      const attachBearers: string[] = [];
+      const directoryBearers: string[] = [];
+      const refreshBearers: string[] = [];
+      const staleHostId = "stale-confirmation-host";
+      const staleStatic = staticKeyHex(staleHostId);
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          async (input: RequestInfo | URL, init: RequestInit | undefined) => {
+            const url = new URL(String(input));
+            const bearer =
+              new Headers(init?.headers).get("authorization") ?? "";
+            if (url.pathname.endsWith("/attach-grant")) {
+              attachBearers.push(bearer);
+              return Response.json({
+                grant: "released-row-relay-grant",
+                role: "client",
+                expires_in: 3600,
+                session_grant: "released-row-host-token",
+                session_grant_expires_in: 3600,
+              });
+            }
+            if (url.pathname === "/api/v3/hosts") {
+              directoryBearers.push(bearer);
+              if (outcome === "a response for a retired bearer") {
+                await saveSignIn(SUCCESSOR);
+                return Response.json({
+                  hosts: [
+                    hostRow(staleHostId, "Stale", {
+                      publicKey: staleStatic,
+                      pqPublicKey: pqKeyWire(staleHostId),
+                    }),
+                  ],
+                });
+              }
+              return Response.json({ error: "not permitted" }, { status: 403 });
+            }
+            if (url.pathname === "/api/v3/auth/refresh") {
+              refreshBearers.push(bearer);
+              return Response.json(
+                { error: "refresh rejected" },
+                { status: 401 },
+              );
+            }
+            return Response.json({}, { status: 404 });
+          },
+        ),
+      );
 
-    const cloud = await readTaskCloud({
-      token: SIGN_IN,
-      userId: USER_ID,
-      authnBaseUrl: "https://authn.test",
-    });
-    const row = hostRow("released-row-host", "Released Row", {
-      publicKey: Buffer.from(relay.hostStaticPublicKey).toString("base64url"),
-      owner: { kind: "user", id: USER_ID },
-    });
-    processReleasedHosts.signInAdmitted(
-      USER_ID,
-      processReleasedHosts.currentInstance(row.hostId),
-    );
-    const placement = await openTaskPlacement(cloud, row);
-    try {
-      await placement
-        .request("epic.create", createRequest(), PLAIN_DISPATCH)
-        .catch(() => undefined);
-      await relay.waitForOpenCount(1);
+      const cloud = await readTaskCloud({
+        token: SIGN_IN,
+        userId: USER_ID,
+        authnBaseUrl: "https://authn.test",
+      });
+      const row = hostRow("released-row-host", "Released Row", {
+        publicKey: Buffer.from(relay.hostStaticPublicKey).toString("base64url"),
+        pqPublicKey: relay.hostPqPublicKeyWire,
+        owner: { kind: "user", id: USER_ID },
+      });
+      processReleasedHosts.signInAdmitted(
+        USER_ID,
+        processReleasedHosts.currentInstance(row.hostId),
+      );
+      const placement = await openTaskPlacement(cloud, row);
+      try {
+        await placement
+          .request("epic.create", createRequest(), PLAIN_DISPATCH)
+          .catch(() => undefined);
+        await relay.waitForOpenCount(1);
 
-      expect(directoryBearers).toEqual([`Bearer ${SIGN_IN}`]);
-      expect(refreshBearers).toEqual([]);
-      expect(attachBearers).toEqual([`Bearer ${SIGN_IN}`]);
-      expect(relay.openDecisions).toEqual([{ kind: "ack" }]);
-      expect(relay.unaryRequests).toHaveLength(1);
-    } finally {
-      placement.close();
-    }
-  });
+        expect(directoryBearers).toEqual([`Bearer ${SIGN_IN}`]);
+        expect(refreshBearers).toEqual([]);
+        expect(attachBearers).toEqual([
+          `Bearer ${outcome === "a 403" ? SIGN_IN : SUCCESSOR}`,
+        ]);
+        if (outcome === "a response for a retired bearer") {
+          expect(
+            resolveHeldHostPqKey(staleHostId, staleStatic, null),
+          ).toBeNull();
+        }
+        expect(relay.openDecisions).toEqual([{ kind: "ack" }]);
+        expect(relay.unaryRequests).toHaveLength(1);
+      } finally {
+        placement.close();
+      }
+    },
+  );
 });

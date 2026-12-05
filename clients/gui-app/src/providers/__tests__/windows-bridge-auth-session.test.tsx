@@ -1334,7 +1334,7 @@ describe("<WindowsBridgeAuthSessionBridge /> reasking the host list after main a
 
   it("refreshes the host list once when a list read failed before main verified this session", async () => {
     directoryFake.failedDiscovery = true;
-    const harness = renderWithFakes({ outcome: "accepted" }, {});
+    const harness = renderWithFakes(ACCEPTED, {});
 
     await accept(harness);
 
@@ -1342,7 +1342,7 @@ describe("<WindowsBridgeAuthSessionBridge /> reasking the host list after main a
   });
 
   it("asks for nothing when the earlier list read did not fail", async () => {
-    const harness = renderWithFakes({ outcome: "accepted" }, {});
+    const harness = renderWithFakes(ACCEPTED, {});
 
     await accept(harness);
 
@@ -1352,7 +1352,7 @@ describe("<WindowsBridgeAuthSessionBridge /> reasking the host list after main a
   it("joins a read already in flight and refreshes again only if discovery still failed", async () => {
     directoryFake.refreshing = true;
     directoryFake.failedDiscovery = false;
-    const joined = renderWithFakes({ outcome: "accepted" }, {});
+    const joined = renderWithFakes(ACCEPTED, {});
 
     await accept(joined);
 
@@ -1361,7 +1361,7 @@ describe("<WindowsBridgeAuthSessionBridge /> reasking the host list after main a
 
     directoryFake.refreshForEra.mockClear();
     directoryFake.failedDiscovery = true;
-    const failed = renderWithFakes({ outcome: "accepted" }, {});
+    const failed = renderWithFakes(ACCEPTED, {});
 
     await accept(failed);
 
@@ -1378,7 +1378,7 @@ describe("<WindowsBridgeAuthSessionBridge /> reasking the host list after main a
           finishRead = () => resolve([]);
         }),
     );
-    const harness = renderWithFakes({ outcome: "accepted" }, {});
+    const harness = renderWithFakes(ACCEPTED, {});
 
     await accept(harness);
     expect(directoryFake.refreshForEra).toHaveBeenCalledTimes(1);
@@ -1411,7 +1411,7 @@ describe("<WindowsBridgeAuthSessionBridge /> reasking the host list after main a
     }
 
     it("refetches an idle failed query once after main accepts", async () => {
-      const harness = renderWithFakes({ outcome: "accepted" }, {});
+      const harness = renderWithFakes(ACCEPTED, {});
       let calls = 0;
       const stop = observe(harness, () => {
         calls += 1;
@@ -1435,7 +1435,7 @@ describe("<WindowsBridgeAuthSessionBridge /> reasking the host list after main a
     });
 
     it("waits for an in-flight query to fail, without cancelling it, then refetches once", async () => {
-      const harness = renderWithFakes({ outcome: "accepted" }, {});
+      const harness = renderWithFakes(ACCEPTED, {});
       let calls = 0;
       let failFirst = (_cause: Error): void => undefined;
       const stop = observe(harness, () => {
@@ -1464,7 +1464,7 @@ describe("<WindowsBridgeAuthSessionBridge /> reasking the host list after main a
     });
 
     it("does not refetch when the session changed before the in-flight query settled", async () => {
-      const harness = renderWithFakes({ outcome: "accepted" }, {});
+      const harness = renderWithFakes(ACCEPTED, {});
       let calls = 0;
       let failFirst = (_cause: Error): void => undefined;
       const stop = observe(harness, () => {
@@ -1525,8 +1525,42 @@ describe("<WindowsBridgeAuthSessionBridge /> reasking the host list after main a
       return { observer, stop: observer.subscribe(() => undefined) };
     }
 
+    it.each(["signing-in", "signed-out"] as const)(
+      "detaches recovery immediately on a local %s transition without publishing it",
+      async (status) => {
+        const harness = renderWithFakes(ACCEPTED, {});
+        const started = Promise.withResolvers<void>();
+        const pending = Promise.withResolvers<readonly string[]>();
+        const { observer, stop } = activeQuery(harness, () => {
+          started.resolve();
+          return pending.promise;
+        });
+        try {
+          await started.promise;
+          const subscriptions = recordCacheSubscriptions(harness.queryClient);
+          await accept(harness);
+          expect(subscriptions.live()).toBe(1);
+          const writes = harness.set.mock.calls.length;
+          const snapshot: AuthSessionSnapshot =
+            status === "signed-out"
+              ? SIGNED_OUT_SNAPSHOT
+              : { ...SIGNED_OUT_SNAPSHOT, status, signedOutCause: null };
+
+          harness.setCurrentSession(snapshot);
+          harness.emitOutbound(snapshot);
+
+          expect(subscriptions.live()).toBe(0);
+          expect(observer.getCurrentResult().fetchStatus).toBe("fetching");
+          expect(harness.set).toHaveBeenCalledTimes(writes);
+        } finally {
+          stop();
+          pending.resolve([]);
+        }
+      },
+    );
+
     it("does not refetch when another window's session was projected in before the in-flight query failed", async () => {
-      const harness = renderWithFakes({ outcome: "accepted" }, {});
+      const harness = renderWithFakes(ACCEPTED, {});
       let calls = 0;
       let failFirst = (_cause: Error): void => undefined;
       const { stop } = activeQuery(harness, () => {
@@ -1556,6 +1590,7 @@ describe("<WindowsBridgeAuthSessionBridge /> reasking the host list after main a
       harness.emitInbound({
         status: "signed-in",
         token: "sibling-bearer",
+        credentialVersion: 1,
         profile: { userId: "u2", userName: "Bo", email: "bo@example.com" },
       });
       expect(subscriptions.live()).toBe(0);
@@ -1579,7 +1614,7 @@ describe("<WindowsBridgeAuthSessionBridge /> reasking the host list after main a
     ])(
       "detaches recovery at once when another window's session arrives and its ingest $label, emitting nothing",
       async ({ ingest }) => {
-        const harness = renderWithFakes({ outcome: "accepted" }, {});
+        const harness = renderWithFakes(ACCEPTED, {});
         let calls = 0;
         let failFirst = (_cause: Error): void => undefined;
         const { stop } = activeQuery(harness, () => {
@@ -1599,6 +1634,7 @@ describe("<WindowsBridgeAuthSessionBridge /> reasking the host list after main a
         harness.emitInbound({
           status: "signed-in",
           token: "sibling-bearer",
+          credentialVersion: 1,
           profile: { userId: "u2", userName: "Bo", email: "bo@example.com" },
         });
 
@@ -1614,7 +1650,7 @@ describe("<WindowsBridgeAuthSessionBridge /> reasking the host list after main a
     );
 
     it("does not refetch a query that was cancelled back to idle", async () => {
-      const harness = renderWithFakes({ outcome: "accepted" }, {});
+      const harness = renderWithFakes(ACCEPTED, {});
       let calls = 0;
       const { stop } = activeQuery(harness, () => {
         calls += 1;
@@ -1655,10 +1691,7 @@ describe("<WindowsBridgeAuthSessionBridge /> reasking the host list after main a
   it("starts no joined directory read when the projection went stale before main acknowledged it", async () => {
     directoryFake.refreshing = true;
     directoryFake.failedDiscovery = true;
-    const harness = renderWithFakes(
-      { outcome: "accepted" },
-      { deferSet: true },
-    );
+    const harness = renderWithFakes(ACCEPTED, { deferSet: true });
 
     await act(async () => {
       harness.emitOutbound(SIGNED_IN_SNAPSHOT);
@@ -1666,7 +1699,7 @@ describe("<WindowsBridgeAuthSessionBridge /> reasking the host list after main a
     });
     harness.setAuthEra({ identity: "u1", credentialGeneration: 2 });
     await act(async () => {
-      harness.resolveSet({ kind: "resolve", result: { outcome: "accepted" } });
+      harness.resolveSet({ kind: "resolve", result: ACCEPTED });
       await drainMicrotasks();
       await drainMicrotasks();
     });

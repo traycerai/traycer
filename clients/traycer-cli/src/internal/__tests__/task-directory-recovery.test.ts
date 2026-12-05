@@ -2,10 +2,19 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { writeCredentialsFile } from "@traycer/protocol/config/credentials";
+import {
+  deleteCredentialsFile,
+  writeCredentialsFile,
+} from "@traycer/protocol/config/credentials";
 import { createAuthenticatedUserFixture } from "../../../../shared/test-fixtures/authenticated-user";
 import { unsignedJwt } from "../../../../shared/test-fixtures/unsigned-jwt";
-import { readTaskHosts, readTaskCloud } from "../task-placement";
+import { CLI_ERROR_CODES } from "../../runner/errors";
+import {
+  HOST_CONNECT_WAIT_MS,
+  readTaskCloud,
+  readTaskHosts,
+  waitForTaskHost,
+} from "../task-placement";
 import { hostRow } from "./task-cloud-test-support";
 
 const paths = vi.hoisted(() => ({ credentials: "" }));
@@ -61,6 +70,74 @@ afterEach(async () => {
 });
 
 describe("task directory bearer recovery", () => {
+  it("reports the existing unreachable result when the deadline aborts an active directory request", async () => {
+    const cloud = await readTaskCloud({
+      token: tokenA,
+      userId: USER_ID,
+      authnBaseUrl: "https://authn.test",
+    });
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    timeout.mockReturnValueOnce(deadline.signal);
+    const started = Promise.withResolvers<void>();
+    const fetchHosts = vi.fn(
+      (_input: RequestInfo | URL, init: RequestInit | undefined) => {
+        const signal = init?.signal;
+        if (signal == null) throw new Error("directory request has no signal");
+        return new Promise<Response>((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), {
+            once: true,
+          });
+          started.resolve();
+        });
+      },
+    );
+    vi.stubGlobal("fetch", fetchHosts);
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      const waiting = expect(
+        waitForTaskHost(cloud, "directory-host"),
+      ).rejects.toMatchObject({ code: CLI_ERROR_CODES.HOST_UNREACHABLE });
+      await started.promise;
+      expect(timeout).toHaveBeenCalledWith(HOST_CONNECT_WAIT_MS);
+      clock.mockReturnValue(now + HOST_CONNECT_WAIT_MS);
+      deadline.abort();
+      await waiting;
+      expect(fetchHosts).toHaveBeenCalledTimes(1);
+    } finally {
+      deadline.abort();
+      clock.mockRestore();
+      timeout.mockRestore();
+    }
+  });
+
+  it("rejects the held directory response when sign-out removes the live credentials", async () => {
+    const cloud = await readTaskCloud({
+      token: tokenA,
+      userId: USER_ID,
+      authnBaseUrl: "https://authn.test",
+    });
+    const started = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<Response>();
+    vi.stubGlobal("fetch", () => {
+      started.resolve();
+      return response.promise;
+    });
+    const result = expect(readTaskHosts(cloud)).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.AUTH_REJECTED,
+    });
+    await started.promise;
+    try {
+      await deleteCredentialsFile(paths.credentials);
+    } finally {
+      response.resolve(
+        Response.json({ hosts: [hostRow("directory-host", "Directory", {})] }),
+      );
+    }
+    await result;
+  });
+
   it("retries the real directory request with a committed same-family token", async () => {
     const cloud = await readTaskCloud({
       token: tokenA,

@@ -601,6 +601,8 @@ describe("Settings page across a real relay return", () => {
       hostId: a,
       attachBaseUrl: "wss://relay.test/attach",
       hostStaticPublicKey: relay.hostStaticPublicKey,
+      hostStaticPqPublicKey: relay.hostPqPublicKeyBytes,
+      onHostPqKeyDigest: vi.fn(),
       grantProvider: () =>
         Promise.resolve({
           kind: "ok",

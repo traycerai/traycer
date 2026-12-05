@@ -18,6 +18,10 @@ import {
   sentTokens,
   settle,
 } from "@traycer-clients/shared/test-fixtures/dial-gate-harness";
+import {
+  pqKeyWire,
+  staticKeyHex,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
 import type { HostListFetchResult } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
@@ -91,10 +95,8 @@ import type { WindowSummary } from "../../../ipc-contracts/window-types";
  * the `electron` mock, `ipcMainState`, `sender()`, `FakeWindowRegistry`,
  * `FakeHost`, `FakeHostController`, `buildWindow()`.
  *
- * `fetchRegisteredHostsViaHttp` is hard-wired into `registerSelectionAuthorityIpc`
- * (main composes `DesktopHostFleetSource` with the real HTTP fetcher, not an
- * injected one) so fleet membership is driven here by mocking that module -
- * the only seam available without touching production wiring.
+ * Mock `fetchRegisteredHostsUnpinned` to supply registry responses to the
+ * real `DesktopHostFleetSource` and its admission logic.
  */
 
 const fetchRegisteredHostsMock = vi.hoisted(() => vi.fn());
@@ -104,7 +106,7 @@ vi.mock(
     ...(await importOriginal<
       typeof import("@traycer-clients/shared/host-client/remote-fetcher")
     >()),
-    fetchRegisteredHostsViaHttp: fetchRegisteredHostsMock,
+    fetchRegisteredHostsUnpinned: fetchRegisteredHostsMock,
   }),
 );
 vi.mock(
@@ -560,7 +562,8 @@ function buildHostListItem(hostId: string): HostListItem {
     displayName: null,
     platform: null,
     kind: "personal",
-    publicKey: "pub-key",
+    publicKey: staticKeyHex(hostId),
+    pqPublicKey: pqKeyWire(hostId),
     createdAt: "2026-01-01T00:00:00.000Z",
     status: {
       connectivity: "connectable",
@@ -2794,7 +2797,7 @@ describe("selection authority IPC binding", () => {
   // .refresh()`, and calling it never turns a transient registry blip into
   // a rejected invoke. `fetchRegisteredHostsMock` is the only observable
   // proxy for "refresh() ran" available to this suite (per the file header,
-  // `fetchRegisteredHostsViaHttp` is main's hard-wired registry fetcher),
+  // `fetchRegisteredHostsUnpinned` is main's registry fetcher),
   // so call counts on it stand in for refresh() call counts.
   // ---------------------------------------------------------------------
 

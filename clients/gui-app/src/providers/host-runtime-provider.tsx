@@ -79,6 +79,7 @@ import {
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { resolveDesktopWindowsBridge } from "@/lib/windows/desktop-capabilities";
 import { hostNameFromLabel } from "@/lib/host/host-name";
+import { matchesReturnParkIdentity } from "@/lib/host/return-park-identity";
 
 export interface HostRuntimeBinding<Registry extends VersionedRpcRegistry> {
   readonly runtime: HostRuntime<Registry>;
@@ -583,8 +584,7 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
           if (
             !row ||
             !isRemoteHostDirectoryEntry(row) ||
-            row.publicKey !== identity.hostPublicKey ||
-            row.websocketUrl !== identity.relayAttachUrl
+            !matchesReturnParkIdentity(identity, row)
           )
             return null;
           if (snapshot.departedHostIds?.includes(identity.hostId))

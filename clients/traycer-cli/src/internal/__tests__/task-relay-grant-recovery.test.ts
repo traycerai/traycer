@@ -214,6 +214,7 @@ describe("remote placement attach-grant recovery", () => {
     };
     const row = hostRow("remote-host", "Synthetic host", {
       publicKey: Buffer.from(relay.hostStaticPublicKey).toString("base64url"),
+      pqPublicKey: relay.hostPqPublicKeyWire,
     });
     const placement = await openTaskPlacement(gatedCloud, row);
     try {
@@ -300,6 +301,7 @@ describe("remote placement attach-grant recovery", () => {
     };
     const row = hostRow("remote-host", "Synthetic host", {
       publicKey: Buffer.from(relay.hostStaticPublicKey).toString("base64url"),
+      pqPublicKey: relay.hostPqPublicKeyWire,
     });
     const placement = await openTaskPlacement(observedCloud, row);
     const storeReads = vi.spyOn(credentialsStore, "createCliCredentialsStore");
@@ -443,6 +445,7 @@ describe("remote placement attach-grant recovery", () => {
         await saveToken(successor);
       const row = hostRow("remote-host", "Synthetic host", {
         publicKey: Buffer.from(relay.hostStaticPublicKey).toString("base64url"),
+        pqPublicKey: relay.hostPqPublicKeyWire,
       });
       if (rotateBeforePlacement) {
         const placementError = await openTaskPlacement(cloud, row).then(

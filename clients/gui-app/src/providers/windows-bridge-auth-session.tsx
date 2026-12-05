@@ -211,12 +211,16 @@ export function WindowsBridgeAuthSessionBridge(
       // ends the hold and its timer.
       if (snapshot.status !== "signed-in") releaseLocalHold();
       if (snapshot.status === "signing-in") {
+        stopQueryRecovery?.();
+        stopQueryRecovery = null;
         // No longer the commit last written. A later confirmation of that
         // session has to be applied, not dropped as this window's own echo.
         lastWrittenSerialized = null;
         return;
       }
       if (snapshot.status === "signed-out") {
+        stopQueryRecovery?.();
+        stopQueryRecovery = null;
         // A failed attempt is display. An unclassified sign-out says nothing.
         // Clearing the latch lets main's confirmation of a write that was
         // still in flight land after this local sign-out.

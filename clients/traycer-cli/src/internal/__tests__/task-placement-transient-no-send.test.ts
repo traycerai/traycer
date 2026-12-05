@@ -60,6 +60,7 @@ describe("remote task placement transient preflight", () => {
       cloud,
       hostRow("remote-host", "Synthetic host", {
         publicKey: Buffer.from(relay.hostStaticPublicKey).toString("base64url"),
+        pqPublicKey: relay.hostPqPublicKeyWire,
       }),
     );
     const request = createEpicRequestSchemaV15.parse({

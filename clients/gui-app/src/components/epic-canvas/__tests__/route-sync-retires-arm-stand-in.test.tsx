@@ -375,6 +375,7 @@ describe("route sync and the environment arm's copy of a just-created chat", () 
       transportDialability: "not-dialable",
       owner: null,
       publicKey: "team-key",
+      pqPublicKey: null,
       relayFuseGrace: false,
       remoteStatus: {
         connectivity: "offline",

@@ -136,6 +136,7 @@ const host = {
   platform: "Linux",
   kind: "personal",
   publicKey: Buffer.from(relay.hostStaticPublicKey).toString("hex"),
+  pqPublicKey: relay.hostPqPublicKeyWire,
   createdAt: timestamp,
   status: {
     connectivity: "connectable",

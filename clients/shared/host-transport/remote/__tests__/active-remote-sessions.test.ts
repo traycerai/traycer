@@ -278,8 +278,12 @@ describe("acquireRemoteSession", () => {
   it.each(["relay loss", "handoff"])(
     "extends linger only while the matching park survives %s",
     (outcome) => {
-      const identity = freshIdentity();
+      const identity: RemoteSessionIdentity = {
+        ...freshIdentity(),
+        hostPqPublicKey: pqKeyWire("return-park"),
+      };
       const session = fakeSession();
+      session.suite = NOISE_SUITE_V2;
       const observers = new Set<(parked: boolean) => void>();
       session.observeRelayPark = (listener) => {
         observers.add(listener);
@@ -300,10 +304,21 @@ describe("acquireRemoteSession", () => {
       } else {
         session.ready = true;
         refreshReturnParks((id) => (id === identity ? "serving" : null));
-        const active = acquireRemoteSession(identity, ELIGIBLE_POLICY, factory);
+        const active = acquireRemoteSession(
+          {
+            ...identity,
+            hostPublicKey: Buffer.from(identity.hostPublicKey, "hex").toString(
+              "base64",
+            ),
+          },
+          ELIGIBLE_POLICY,
+          factory,
+        );
         expect(active.isReady()).toBe(true);
         expect(factory).toHaveBeenCalledTimes(1);
         refreshReturnParks(() => null);
+        expireLinger();
+        expect(session.closeCalls).toBe(0);
         active.close();
         vi.advanceTimersByTime(REMOTE_SESSION_LINGER_MS);
         expect(session.closeCalls).toBe(1);
@@ -2030,6 +2045,97 @@ describe("negotiated suite and key observation (rule 4)", () => {
     for (const view of successorViews) view.close();
     expireLinger();
   });
+
+  it.each(["ordinary linger", "return handoff"])(
+    "withdraws a keyless sibling's %s and park observer before the first close listener re-enters",
+    (phase) => {
+      const keyless = freshIdentity();
+      const keyed: RemoteSessionIdentity = {
+        ...keyless,
+        hostPqPublicKey: pqKeyWire("retired-return-park"),
+      };
+      const first = fakeSession();
+      const parked = fakeSession();
+      const successor = fakeSession();
+      successor.suite = NOISE_SUITE_V2;
+      const observers = new Set<(parked: boolean) => void>();
+      parked.observeRelayPark = (listener) => {
+        observers.add(listener);
+        listener(true);
+        return () => {
+          observers.delete(listener);
+          // Model a final synchronous park-loss notification during detach.
+          listener(false);
+        };
+      };
+      const firstView = acquireRemoteSession(
+        { ...keyless, authRecovery: "terminal" },
+        ELIGIBLE_POLICY,
+        () => first,
+      );
+      const parkedView = acquireRemoteSession(
+        keyless,
+        ELIGIBLE_POLICY,
+        () => parked,
+      );
+      const beforeLinger = vi.getTimerCount();
+      refreshReturnParks((identity) =>
+        identity === keyless ? "departed" : null,
+      );
+      parkedView.close();
+      if (phase === "return handoff") {
+        expireLinger();
+        parked.ready = true;
+        refreshReturnParks((identity) =>
+          identity === keyless ? "serving" : null,
+        );
+      }
+      expect(parked.closeCalls).toBe(0);
+      expect(observers.size).toBe(1);
+      expect(vi.getTimerCount()).toBe(beforeLinger + 1);
+
+      const closeState = vi.fn();
+      const successorViews: Array<
+        IRemoteSession<VersionedRpcRegistry, VersionedStreamRpcRegistry>
+      > = [];
+      const unsubscribe = first.onClosed(() => {
+        closeState(observers.size, vi.getTimerCount(), parked.closeCalls);
+        for (const notify of observers) notify(false);
+        refreshReturnParks((identity) =>
+          identity === keyless ? "departed" : null,
+        );
+        successorViews.push(
+          acquireRemoteSession(keyed, ELIGIBLE_POLICY, () => successor),
+        );
+      });
+      const closeFirst = first.close;
+      first.close = () => {
+        closeFirst();
+        first.emitClosed();
+      };
+
+      expect(
+        acceptHostPqKeyForDial(
+          keyless.hostId,
+          Buffer.from(keyless.hostPublicKey, "hex").toString("base64"),
+          keyed.hostPqPublicKey,
+        ),
+      ).toBe(true);
+      unsubscribe();
+      expect(closeState).toHaveBeenCalledExactlyOnceWith(0, beforeLinger, 0);
+      expect(first.closeCalls).toBe(1);
+      expect(parked.closeCalls).toBe(1);
+      expect(observers.size).toBe(0);
+      expect(remoteSessionRefCountForTest(keyed)).toBe(1);
+      expireLinger();
+      expect(successor.closeCalls).toBe(0);
+      expect(parked.closeCalls).toBe(1);
+
+      firstView.close();
+      for (const view of successorViews) view.close();
+      expireLinger();
+    },
+  );
 
   it("observing K under another spelling of the same S retires the keyless session, and leaves a pool-bearer session of that host alone", () => {
     const hostId = freshIdentity().hostId;
