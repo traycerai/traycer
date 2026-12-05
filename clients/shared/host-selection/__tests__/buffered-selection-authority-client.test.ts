@@ -677,6 +677,46 @@ describe("BufferedSelectionAuthorityClient - B1: quiescent drain with a listener
 });
 
 describe("BufferedSelectionAuthorityClient - B2/B3: deferred evidence while attach is in flight", () => {
+  it("finishes queued evidence, including evidence arriving during a delayed send, before exposing attach", async () => {
+    const transport = new FakeTransport([1]);
+    const entered = createDeferred<void>();
+    const release = createDeferred<void>();
+    transport.reportEvidenceImpl = async (_incarnation, report) => {
+      if (report.kind === "session" && report.sessionId === "first") {
+        entered.resolve();
+        await release.promise;
+      }
+    };
+    const client = new BufferedSelectionAuthorityClient(
+      transport,
+      silentAuthorityLog,
+    );
+    let attached = false;
+    const attachPromise = client
+      .attach(SELECTION_AUTHORITY_CONTRACT_VERSION, [])
+      .then((result) => {
+        attached = true;
+        return result;
+      });
+    void client.reportEvidence(sessionReportStub("H", "first", "established"));
+    transport.resolveLastAttach({
+      ok: true,
+      incarnationId: "inc-9",
+      snapshot: snapshotAt(0),
+    });
+    await entered.promise;
+    void client.reportEvidence(sessionReportStub("H", "second", "lost"));
+    expect(attached).toBe(false);
+    expect(transport.reportEvidenceCalls).toHaveLength(1);
+    release.resolve();
+    expect((await attachPromise).ok).toBe(true);
+    expect(transport.reportEvidenceCalls.map(({ report }) => report)).toEqual([
+      sessionReportStub("H", "first", "established"),
+      sessionReportStub("H", "second", "lost"),
+    ]);
+    client.dispose();
+  });
+
   it("a session-established report queued mid-claim makes no transport call until attach resolves, then sends exactly once under the accepted incarnation", async () => {
     const transport = new FakeTransport([1]);
     const client = new BufferedSelectionAuthorityClient(

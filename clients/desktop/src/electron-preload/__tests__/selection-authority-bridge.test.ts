@@ -69,6 +69,34 @@ beforeEach(() => {
 });
 
 describe("buildSelectionAuthorityBridge", () => {
+  it("carries retained lifecycle evidence in the attach request", async () => {
+    const kernel = new SelectionEvidenceKernel({
+      client: buildSelectionAuthorityBridge(),
+      now: () => 123,
+      log: silentAuthorityLog,
+    });
+    kernel.reportFinalStop("a", "old-process");
+    await kernel.start();
+    expect(fake.invokeCalls[0]).toEqual({
+      channel: SelectionAuthorityChannels.invoke.attach,
+      args: [
+        {
+          attachSeq: 1,
+          callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+          liveSessions: [],
+          retainedEvidence: [
+            {
+              kind: "final-stop",
+              hostId: "a",
+              hostInstanceId: "old-process",
+              at: 123,
+            },
+          ],
+        },
+      ],
+    });
+    kernel.dispose();
+  });
   it("forwards the renderer's compiled contract major through attach IPC", async () => {
     const kernel = new SelectionEvidenceKernel({
       client: buildSelectionAuthorityBridge(),

@@ -44,8 +44,8 @@
  *    that seq. A client instance may attach AT MOST once (attach-once
  *    terminal state).
  * 3. The instance registers listeners and starts BUFFERING events, then
- *    calls `attach(callerContractVersion, liveSessions)` with the kernel's
- *    complete current live-session inventory.
+ *    calls `attach` with the kernel's complete current live-session inventory
+ *    and any retained stop or restart evidence.
  * 4. ALLOCATION ADVANCES THE SUPERSESSION FENCE. The reporter's fence is
  *    the latest ISSUED seq, not the latest attached one: the moment a new
  *    load allocates, every older instance's attach is already `superseded`
@@ -388,6 +388,11 @@ export interface SelectionFinalStopEvidence {
   hostInstanceId: string;
   at: number;
 }
+
+/** Retained lifecycle evidence transferred atomically with an attach claim. */
+export type SelectionAttachEvidence =
+  | SelectionRestartIntentEvidence
+  | SelectionFinalStopEvidence;
 
 /**
  * The parked relay connection `parkId` (see `SelectionDialEvidence.
@@ -1193,6 +1198,7 @@ export interface SelectionAttachRequest {
   attachSeq: number;
   callerContractVersion: number;
   liveSessions: readonly LiveSessionAnnouncement[];
+  retainedEvidence?: readonly SelectionAttachEvidence[];
 }
 
 /**
@@ -1215,7 +1221,9 @@ export function parseSelectionAttachSeq(raw: unknown): number | null {
  * raw entries - whether its other appearances are valid or malformed - is a
  * conflicting claim: ALL of its entries are dropped (deterministic; the
  * kernel can re-assert the real session through ordinary session
- * evidence). Other malformed entries are dropped individually. A null here
+ * evidence). Other malformed entries are dropped individually. Retained
+ * evidence is optional for older clients; only valid stop and restart reports
+ * are accepted. A null here
  * routes the binding to
  * {@link SelectionAuthorityEngine.refuseMalformedAttach} - the guarded
  * call that, for a latest-unconsumed seq, consumes it and retires the
@@ -1254,10 +1262,19 @@ export function parseSelectionAttachRequest(
         : {}),
     });
   }
+  const retainedEvidence: SelectionAttachEvidence[] = [];
+  if (Array.isArray(raw["retainedEvidence"])) {
+    for (const entry of raw["retainedEvidence"]) {
+      const report = parseSelectionEvidenceReport(entry);
+      if (report?.kind === "final-stop" || report?.kind === "restart-intent")
+        retainedEvidence.push(report);
+    }
+  }
   return {
     attachSeq: raw["attachSeq"],
     callerContractVersion: raw["callerContractVersion"],
     liveSessions,
+    ...(retainedEvidence.length === 0 ? {} : { retainedEvidence }),
   };
 }
 
@@ -1314,17 +1331,26 @@ export interface SelectionSubscription {
  * enforces the call site); `ok: true` resolves only after validate,
  * persist, and re-derivation, so the selection event has been emitted.
  */
+export type SelectionClientAttachArgs =
+  | [
+      callerContractVersion: number,
+      liveSessions: readonly LiveSessionAnnouncement[],
+    ]
+  | [
+      callerContractVersion: number,
+      liveSessions: readonly LiveSessionAnnouncement[],
+      retainedEvidence: readonly SelectionAttachEvidence[],
+    ];
+
 export interface SelectionAuthorityClient {
   /**
    * At most once per client instance (the binding constructs one instance
    * per renderer load and issues its `attachSeq` internally - module header
    * rules 1-3). `liveSessions` is the kernel's complete current session
-   * inventory, transferred atomically with the claim.
+   * inventory, transferred atomically with the claim. Retained lifecycle
+   * evidence, when present, is applied in the same transaction.
    */
-  attach(
-    callerContractVersion: number,
-    liveSessions: readonly LiveSessionAnnouncement[],
-  ): Promise<SelectionAttachResult>;
+  attach(...args: SelectionClientAttachArgs): Promise<SelectionAttachResult>;
   reportEvidence(report: SelectionEvidenceReport): Promise<void>;
   activate(hostId: string): Promise<ActivateResult>;
   onSelectionChanged(

@@ -24,10 +24,11 @@
 import {
   type ActivateResult,
   type HostLeaseSnapshot,
-  type LiveSessionAnnouncement,
   type SelectionAttachRequest,
   type SelectionAttachResult,
   type SelectionAuthorityClient,
+  type SelectionAuthoritySnapshot,
+  type SelectionClientAttachArgs,
   type SelectionChange,
   type SelectionEvidenceReport,
   type SelectionReattachRequired,
@@ -117,6 +118,7 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
   private buffer: BufferedEvent[] = [];
   /** Evidence produced while the attach claim is in flight; see reportEvidence. */
   private pendingEvidence: SelectionEvidenceReport[] = [];
+  private readonly pendingRestartOrStopHosts = new Set<string>();
 
   private readonly subscriptions: SelectionSubscription[] = [];
   private readonly selectionListeners = new Set<
@@ -150,10 +152,8 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
     );
   }
 
-  attach(
-    callerContractVersion: number,
-    liveSessions: readonly LiveSessionAnnouncement[],
-  ): Promise<SelectionAttachResult> {
+  attach(...args: SelectionClientAttachArgs): Promise<SelectionAttachResult> {
+    const [callerContractVersion, liveSessions, retainedEvidence] = args;
     if (this.attachSeq < 0) {
       // The binding could not obtain an issued generation (an unknown or
       // untrusted sender at the sync channel). Presenting a seq the engine
@@ -177,9 +177,12 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
         attachSeq: this.attachSeq,
         callerContractVersion,
         liveSessions,
+        ...(retainedEvidence === undefined || retainedEvidence.length === 0
+          ? {}
+          : { retainedEvidence }),
       })
-      .then((result) => {
-        if (this.phase === "disposed") {
+      .then(async (result) => {
+        if (this.isDisposed()) {
           // Retired while the claim was in flight (the consumer tore down, or
           // a rotation replaced this generation). The completion belongs to a
           // generation nobody owns any more, so it is never installed and
@@ -200,6 +203,16 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
           this.dispose();
           return result;
         }
+        // Evidence observed during the claim belongs ahead of anything the
+        // attaching renderer may narrate from its covered snapshot. Keep
+        // buffering revisions until those reports have completed, including
+        // reports that arrive while an earlier one is in flight.
+        this.incarnationId = result.incarnationId;
+        await this.flushPendingEvidence(result.incarnationId);
+        if (this.isDisposed()) {
+          return { ok: false, kind: "superseded" } as SelectionAttachResult;
+        }
+        this.reconcileStoppedReturns(result.snapshot);
         const covered = this.buffer
           .filter((entry) => entry.revision <= result.snapshot.revision)
           .sort((left, right) => left.revision - right.revision);
@@ -228,7 +241,10 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
             ? selection.event
             : undefined;
         const epoch = this.reattachEpoch;
-        this.install(result.incarnationId, result.snapshot.revision);
+        await this.install(result.incarnationId, result.snapshot.revision);
+        if (this.isDisposed()) {
+          return { ok: false, kind: "superseded" } as SelectionAttachResult;
+        }
         return notice === undefined || this.reattachEpoch !== epoch
           ? result
           : { ...result, returnNotice: notice };
@@ -270,8 +286,12 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
   reportEvidence(report: SelectionEvidenceReport): Promise<void> {
     if (this.phase === "disposed") return Promise.resolve();
     const incarnationId = this.incarnationId;
-    if (incarnationId === null) {
-      if (this.attachStarted) this.pendingEvidence.push(report);
+    if (this.phase === "buffering" || incarnationId === null) {
+      if (this.attachStarted) {
+        this.pendingEvidence.push(report);
+        if (report.kind === "final-stop" || report.kind === "restart-intent")
+          this.pendingRestartOrStopHosts.add(report.hostId);
+      }
       return Promise.resolve();
     }
     return this.send(incarnationId, report);
@@ -297,11 +317,10 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
    * engine just accepted. Order is preserved by the transport (one channel,
    * FIFO), which is what keeps an established/lost pair from inverting.
    */
-  private flushPendingEvidence(incarnationId: string): void {
-    const queued = this.pendingEvidence;
-    this.pendingEvidence = [];
-    for (const report of queued) {
-      void this.send(incarnationId, report);
+  private async flushPendingEvidence(incarnationId: string): Promise<void> {
+    while (this.pendingEvidence.length > 0 && this.phase !== "disposed") {
+      const report = this.pendingEvidence.shift();
+      if (report !== undefined) await this.send(incarnationId, report);
     }
   }
 
@@ -369,6 +388,7 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
     // no incarnation yet, and the next generation re-announces its own
     // inventory from the kernel's live state.
     this.pendingEvidence = [];
+    this.pendingRestartOrStopHosts.clear();
   }
 
   private receive(entry: BufferedEvent): void {
@@ -394,25 +414,72 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
    * ahead of older buffered ones - the exact ordering inversion the single
    * high-water mark exists to prevent.
    */
-  private install(incarnationId: string, snapshotRevision: number): void {
+  private async install(
+    incarnationId: string,
+    snapshotRevision: number,
+  ): Promise<void> {
     this.incarnationId = incarnationId;
     this.highWaterRevision = snapshotRevision;
-    this.flushPendingEvidence(incarnationId);
-    let pending = this.takePending();
-    while (pending.length > 0) {
+    for (;;) {
+      await this.flushPendingEvidence(incarnationId);
+      if (this.phase === "disposed") return;
+      const pending = this.takePending();
+      if (pending.length === 0 && this.pendingEvidence.length === 0) break;
       for (const entry of pending) {
         if (entry.revision <= this.highWaterRevision) continue;
         this.highWaterRevision = entry.revision;
         this.deliver(entry);
       }
-      pending = this.takePending();
     }
     // A replayed event can retire this instance from under us: the rotating
     // layer disposes it the moment a `reattachRequired` reaches the consumer.
     // Going live afterwards would resurrect a retired generation - listeners
     // re-armed on an instance nobody owns.
-    if (this.phase === "disposed") return;
     this.phase = "live";
+    this.pendingRestartOrStopHosts.clear();
+  }
+
+  /** Do not replay a return invalidated by restart or stop evidence held during this claim. */
+  private reconcileStoppedReturns(snapshot: SelectionAuthoritySnapshot): void {
+    if (this.pendingRestartOrStopHosts.size === 0) return;
+    const ordered = [...this.buffer].sort((a, b) => a.revision - b.revision);
+    const latestLeases = ordered.findLast(
+      (entry) => entry.kind === "leases" && entry.revision > snapshot.revision,
+    );
+    const leases =
+      latestLeases?.kind === "leases"
+        ? latestLeases.event.change
+        : snapshot.leases;
+    const invalid = new Set(
+      [...this.pendingRestartOrStopHosts].filter(
+        (hostId) =>
+          leases.find((lease) => lease.hostId === hostId)?.status !== "ready",
+      ),
+    );
+    let previous = snapshot.effectiveHostId;
+    let skipped = false;
+    this.buffer = ordered.flatMap<BufferedEvent>((entry) => {
+      if (entry.kind !== "selection") return [entry];
+      const host = entry.event.change.effectiveHostId;
+      if (
+        entry.event.change.returnedToLeftHost === true &&
+        host !== null &&
+        invalid.has(host)
+      ) {
+        if (entry.revision > snapshot.revision) skipped = true;
+        return [];
+      }
+      if (entry.revision <= snapshot.revision) return [entry];
+      const change = skipped
+        ? { ...entry.event.change, previousEffectiveHostId: previous }
+        : entry.event.change;
+      previous = change.effectiveHostId;
+      return [{ ...entry, event: { ...entry.event, change } }];
+    });
+  }
+
+  private isDisposed(): boolean {
+    return this.phase === "disposed";
   }
 
   private takePending(): BufferedEvent[] {
@@ -497,27 +564,22 @@ export class RotatingSelectionAuthorityClient implements SelectionAuthorityClien
    * `ok: true` carrying the OUTGOING account's snapshot and incarnation -
    * observable state from before the wipe, handed to the consumer after it.
    */
-  attach(
-    callerContractVersion: number,
-    liveSessions: readonly LiveSessionAnnouncement[],
-  ): Promise<SelectionAttachResult> {
+  attach(...args: SelectionClientAttachArgs): Promise<SelectionAttachResult> {
     const delegate = this.instance;
-    return delegate
-      .attach(callerContractVersion, liveSessions)
-      .then((result) => {
-        if (this.instance === delegate) return result;
-        this.log.debug(
-          "[selection-client] attach completed on a retired generation",
-          {
-            ok: result.ok,
-          },
-        );
-        const superseded: SelectionAttachResult = {
-          ok: false,
-          kind: "superseded",
-        };
-        return superseded;
-      });
+    return delegate.attach(...args).then((result) => {
+      if (this.instance === delegate) return result;
+      this.log.debug(
+        "[selection-client] attach completed on a retired generation",
+        {
+          ok: result.ok,
+        },
+      );
+      const superseded: SelectionAttachResult = {
+        ok: false,
+        kind: "superseded",
+      };
+      return superseded;
+    });
   }
 
   reportEvidence(report: SelectionEvidenceReport): Promise<void> {

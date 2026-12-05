@@ -26,7 +26,7 @@ import {
   parseRevisionedSelectionChange,
   parseSelectionAttachResult,
   type ActivateResult,
-  type LiveSessionAnnouncement,
+  type SelectionClientAttachArgs,
   type SelectionAttachResult,
   type SelectionAuthorityClient,
   type SelectionEvidenceReport,
@@ -171,10 +171,8 @@ export function buildSelectionAuthorityBridge(): SelectionAuthorityClient {
   );
   return {
     attach: (
-      callerContractVersion: number,
-      liveSessions: readonly LiveSessionAnnouncement[],
-    ): Promise<SelectionAttachResult> =>
-      client.attach(callerContractVersion, liveSessions),
+      ...args: SelectionClientAttachArgs
+    ): Promise<SelectionAttachResult> => client.attach(...args),
     reportEvidence: (report: SelectionEvidenceReport): Promise<void> =>
       client.reportEvidence(report),
     activate: (hostId: string): Promise<ActivateResult> =>

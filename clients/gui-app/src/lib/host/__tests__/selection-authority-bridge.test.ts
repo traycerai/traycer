@@ -58,13 +58,6 @@ import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-st
 import { readHostServingDecision } from "@/lib/host/serving-decision";
 import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 
-/** Flushes the microtask queue enough times for the attach choreography to settle. */
-async function flushMicrotasks(): Promise<void> {
-  for (let i = 0; i < 10; i += 1) {
-    await Promise.resolve();
-  }
-}
-
 /**
  * Records every `applyKernelSnapshot` push into the store (P4.2: the bridge's
  * only remaining write path, now that `directory.selectById` is gone), the
@@ -85,6 +78,29 @@ function subscribeEffectiveHostIdPushes(): {
 const HOST_LABELS = {
   labelFor: (hostId: string): string => hostId,
 };
+
+function reportAttachLifecycle(
+  kernel: SelectionEvidenceKernel,
+  scenario: string,
+  phase: "before" | "during",
+): void {
+  if (phase === "before") {
+    if (scenario === "before-start" || scenario === "attach-due")
+      kernel.reportFinalStop("a", "a-process");
+    if (["restart-before-start", "restart-attach-due"].includes(scenario))
+      kernel.reportRestartIntent("a", "restart-a", null);
+    return;
+  }
+  if (scenario === "restart-after-snapshot")
+    kernel.reportRestartIntent("a", "restart-a", null);
+  else if (
+    ["during-attach", "after-snapshot", "old-instance"].includes(scenario)
+  )
+    kernel.reportFinalStop(
+      "a",
+      scenario === "old-instance" ? "old-process" : "a-process",
+    );
+}
 
 interface TestAuthority {
   readonly engine: SelectionAuthorityEngineImpl;
@@ -473,7 +489,6 @@ describe("mountSelectionAuthorityBridge", () => {
     expect(pushes.calls.at(-1)).toBe("L");
     expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe("L");
     expect(useSelectionAuthorityStore.getState().attached).toBe(true);
-    await flushMicrotasks();
     expect(pushes.calls.length).toBe(1);
 
     pushes.unsubscribe();
@@ -520,7 +535,6 @@ describe("mountSelectionAuthorityBridge", () => {
     expect(pushes.calls.length).toBe(1);
     expect(pushes.calls.at(-1)).toBe("P");
     expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe("P");
-    await flushMicrotasks();
     expect(pushes.calls.length).toBe(1);
 
     pushes.unsubscribe();
@@ -562,7 +576,6 @@ describe("mountSelectionAuthorityBridge", () => {
       client: authority.client,
       kernel,
     });
-    await flushMicrotasks();
     // Settled on L (M5, no preference yet).
     expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe("L");
 
@@ -574,7 +587,6 @@ describe("mountSelectionAuthorityBridge", () => {
     // SAME client this bridge wraps.
     void seqA; // not used directly; activate goes through the client below.
     expect(await authority.client.activate("P")).toEqual({ ok: true });
-    await flushMicrotasks();
     expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe("P");
     expect(g4Events.at(-1)).toEqual({
       previousEffectiveHostId: "L",
@@ -593,7 +605,6 @@ describe("mountSelectionAuthorityBridge", () => {
     // to L, which is NOT the target, so the engine's own resolveCause names
     // this "failover".
     killHost(authority.engine, "P");
-    await flushMicrotasks();
     expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe("L");
     expect(g4Events.at(-1)).toEqual({
       previousEffectiveHostId: "P",
@@ -610,7 +621,6 @@ describe("mountSelectionAuthorityBridge", () => {
     trackSpy.mockClear();
     reviveHost(authority.engine, "P");
     authority.clock.advance(RETURN_TO_TARGET_STABILITY_MS);
-    await flushMicrotasks();
     expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe("P");
     expect(g4Events.at(-1)).toEqual({
       previousEffectiveHostId: "L",
@@ -642,7 +652,6 @@ describe("mountSelectionAuthorityBridge", () => {
         route: "relay",
       },
     ]);
-    await flushMicrotasks();
     expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe("P");
     expect(g4Events.length).toBe(g4CountBeforeFleetShift);
     expect(trackSpy).not.toHaveBeenCalled();
@@ -691,14 +700,12 @@ describe("mountSelectionAuthorityBridge", () => {
       client: authority.client,
       kernel,
     });
-    await flushMicrotasks();
     expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe("L");
 
     // Land on P first (M5: no preference yet means target=local), the same
     // way test (c) does, so P is actually the target/preferred and killing
     // it is a real failover rather than a no-op on an unselected host.
     expect(await authority.client.activate("P")).toEqual({ ok: true });
-    await flushMicrotasks();
     expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe("P");
 
     let g4FireCount = 0;
@@ -718,7 +725,6 @@ describe("mountSelectionAuthorityBridge", () => {
 
     // cause: failover - P (preferred, target) dies; effective moves back to L.
     killHost(authority.engine, "P");
-    await flushMicrotasks();
 
     // The positive assertion the vacuity probe defeats if narration never
     // flushes: it must have fired, not merely be consistent IF it fired.
@@ -1163,24 +1169,136 @@ describe("mountSelectionAuthorityBridge", () => {
     expect(toastSpy).not.toHaveBeenCalled();
   });
 
-  it.each(["covered", "live", "superseded"] as const)(
-    "handles a %s return before the bridge mounts",
+  it.each([
+    "covered",
+    "live",
+    "superseded",
+    "same-host",
+    "covered-activate",
+  ] as const)("handles a %s return before the bridge mounts", async (when) => {
+    const authority = buildAuthority({
+      localHostId: null,
+      hosts: ["a", "b", "c"].map((hostId) => ({
+        hostId,
+        kind: "remote" as const,
+        teamOwned: false,
+        route: "relay" as const,
+      })),
+      identityKey: "acct-covered-notice",
+      seedPreferred: "a",
+    });
+    const engine = authority.engine;
+    const reporter = "reconnecting-window";
+    const first = engine.attach(reporter, {
+      attachSeq: engine.allocateAttachSeq(reporter),
+      callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+      liveSessions: [],
+    });
+    if (!first.ok) throw new Error("attach refused");
+    const session = (
+      hostId: string,
+      sessionId: string,
+      transition: "established" | "lost",
+    ) =>
+      engine.ingestEvidence(reporter, first.incarnationId, {
+        kind: "session",
+        hostId,
+        sessionId,
+        transition,
+        transportKind: "remote-relay",
+        at: authority.clock.now(),
+      });
+    session("a", "a1", "established");
+    session("b", "b1", "established");
+    session("a", "a1", "lost");
+    killHost(engine, "a");
+    session("a", "a2", "established");
+    expect(engine.snapshot().effectiveHostId).toBe("b");
+    if (when === "covered" || when === "covered-activate")
+      authority.clock.elapseWithoutFiring(RETURN_TO_TARGET_STABILITY_MS);
+    const client = new BufferedSelectionAuthorityClient(
+      {
+        allocateAttachSeq: () => engine.allocateAttachSeq(reporter),
+        attach: async (request) => {
+          const result = engine.attach(reporter, request);
+          if (when !== "covered-activate" || !result.ok) return result;
+          await engine.activate(reporter, result.incarnationId, "a");
+          return { ...result, snapshot: engine.snapshot() };
+        },
+        reportEvidence: (inc, report) => {
+          engine.ingestEvidence(reporter, inc, report);
+          return Promise.resolve();
+        },
+        activate: (inc, hostId) => engine.activate(reporter, inc, hostId),
+        onSelectionChanged: (listener) => engine.onSelectionChanged(listener),
+        onLeasesChanged: (listener) => engine.onLeasesChanged(listener),
+        onReattachRequired: (listener) => engine.onReattachRequired(listener),
+      },
+      silentAuthorityLog,
+    );
+    const kernel = new SelectionEvidenceKernel({
+      client,
+      now: () => authority.clock.now(),
+      log: silentAuthorityLog,
+    });
+    kernel.sessionEstablished("a", "a2", "remote-relay", undefined);
+    kernel.sessionEstablished("b", "b1", "remote-relay", undefined);
+    kernel.sessionEstablished("c", "c1", "remote-relay", undefined);
+    await kernel.start();
+    if (when !== "covered" && when !== "covered-activate")
+      authority.clock.advance(RETURN_TO_TARGET_STABILITY_MS);
+    if (when === "superseded") await client.activate("b");
+    if (when === "same-host") await client.activate("a");
+    const toastSpy = vi.spyOn(toast, "info");
+    const bridge = mountBridge({ client, kernel });
+    if (
+      when === "superseded" ||
+      when === "same-host" ||
+      when === "covered-activate"
+    )
+      expect(toastSpy).not.toHaveBeenCalled();
+    else expect(toastSpy).toHaveBeenCalledExactlyOnceWith("Switched to a");
+    bridge.dispose();
+    const replacement = mountBridge({ client, kernel });
+    expect(toastSpy).toHaveBeenCalledTimes(
+      when === "superseded" ||
+        when === "same-host" ||
+        when === "covered-activate"
+        ? 0
+        : 1,
+    );
+    replacement.dispose();
+    kernel.dispose();
+    client.dispose();
+    authority.dispose();
+  });
+
+  it.each([
+    "before-start",
+    "during-attach",
+    "after-snapshot",
+    "old-instance",
+    "restart-before-start",
+    "restart-after-snapshot",
+    "attach-due",
+    "restart-attach-due",
+  ] as const)(
+    "applies a final stop queued %s before narrating a covered return",
     async (when) => {
       const authority = buildAuthority({
         localHostId: null,
-        hosts: ["a", "b", "c"].map((hostId) => ({
+        hosts: ["a", "b"].map((hostId) => ({
           hostId,
           kind: "remote" as const,
           teamOwned: false,
           route: "relay" as const,
         })),
-        identityKey: "acct-covered-notice",
+        identityKey: "acct-attach-stop",
         seedPreferred: "a",
       });
       const engine = authority.engine;
-      const reporter = "reconnecting-window";
-      const first = engine.attach(reporter, {
-        attachSeq: engine.allocateAttachSeq(reporter),
+      const first = engine.attach("source", {
+        attachSeq: engine.allocateAttachSeq("source"),
         callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
         liveSessions: [],
       });
@@ -1190,10 +1308,11 @@ describe("mountSelectionAuthorityBridge", () => {
         sessionId: string,
         transition: "established" | "lost",
       ) =>
-        engine.ingestEvidence(reporter, first.incarnationId, {
+        engine.ingestEvidence("source", first.incarnationId, {
           kind: "session",
           hostId,
           sessionId,
+          hostInstanceId: `${hostId}-process`,
           transition,
           transportKind: "remote-relay",
           at: authority.clock.now(),
@@ -1203,19 +1322,24 @@ describe("mountSelectionAuthorityBridge", () => {
       session("a", "a1", "lost");
       killHost(engine, "a");
       session("a", "a2", "established");
-      expect(engine.snapshot().effectiveHostId).toBe("b");
-      if (when === "covered")
-        authority.clock.elapseWithoutFiring(RETURN_TO_TARGET_STABILITY_MS);
+      let finishAttach: (() => void) | undefined;
       const client = new BufferedSelectionAuthorityClient(
         {
-          allocateAttachSeq: () => engine.allocateAttachSeq(reporter),
+          allocateAttachSeq: () => engine.allocateAttachSeq("observer"),
           attach: (request) =>
-            Promise.resolve(engine.attach(reporter, request)),
+            new Promise((resolve) => {
+              const captured =
+                when === "after-snapshot" || when === "restart-after-snapshot"
+                  ? engine.attach("observer", request)
+                  : null;
+              finishAttach = () =>
+                resolve(captured ?? engine.attach("observer", request));
+            }),
           reportEvidence: (inc, report) => {
-            engine.ingestEvidence(reporter, inc, report);
+            engine.ingestEvidence("observer", inc, report);
             return Promise.resolve();
           },
-          activate: (inc, hostId) => engine.activate(reporter, inc, hostId),
+          activate: (inc, hostId) => engine.activate("observer", inc, hostId),
           onSelectionChanged: (listener) => engine.onSelectionChanged(listener),
           onLeasesChanged: (listener) => engine.onLeasesChanged(listener),
           onReattachRequired: (listener) => engine.onReattachRequired(listener),
@@ -1227,21 +1351,55 @@ describe("mountSelectionAuthorityBridge", () => {
         now: () => authority.clock.now(),
         log: silentAuthorityLog,
       });
-      kernel.sessionEstablished("a", "a2", "remote-relay", undefined);
-      kernel.sessionEstablished("b", "b1", "remote-relay", undefined);
-      kernel.sessionEstablished("c", "c1", "remote-relay", undefined);
-      await kernel.start();
-      if (when !== "covered")
-        authority.clock.advance(RETURN_TO_TARGET_STABILITY_MS);
-      if (when === "superseded") await client.activate("b");
       const toastSpy = vi.spyOn(toast, "info");
+      const trackSpy = vi.spyOn(Analytics.getInstance(), "track");
+      const onReset = vi.fn<FollowingSurfaceResetListener>();
+      const unsubscribeResets = subscribeFollowingSurfaceReset(onReset);
       const bridge = mountBridge({ client, kernel });
-      if (when === "superseded") expect(toastSpy).not.toHaveBeenCalled();
-      else expect(toastSpy).toHaveBeenCalledExactlyOnceWith("Switched to a");
+      const globalSelections: Array<[string | null, string | null]> = [];
+      engine.onSelectionChanged(({ change }) =>
+        globalSelections.push([
+          change.previousEffectiveHostId,
+          change.effectiveHostId,
+        ]),
+      );
+      if (["attach-due", "restart-attach-due"].includes(when)) {
+        authority.clock.elapseWithoutFiring(RETURN_TO_TARGET_STABILITY_MS);
+      }
+      reportAttachLifecycle(kernel, when, "before");
+      const attached = kernel.start();
+      reportAttachLifecycle(kernel, when, "during");
+      if (!["attach-due", "restart-attach-due"].includes(when))
+        authority.clock.advance(RETURN_TO_TARGET_STABILITY_MS);
+      if (finishAttach === undefined) throw new Error("attach not started");
+      finishAttach();
+      await attached;
+      if (when.startsWith("restart-")) {
+        expect(
+          engine.snapshot().leases.find((lease) => lease.hostId === "a")
+            ?.status,
+        ).toBe("restarting-expected");
+      } else
+        expect(engine.snapshot().effectiveHostId).toBe(
+          when === "old-instance" ? "a" : "b",
+        );
+      if (when === "old-instance")
+        expect(toastSpy).toHaveBeenCalledExactlyOnceWith("Switched to a");
+      else
+        expect(toastSpy.mock.calls.map(([text]) => text)).not.toContain(
+          "Switched to a",
+        );
+      if (["attach-due", "restart-attach-due"].includes(when))
+        expect(globalSelections).toEqual([]);
+      if (
+        ["attach-due", "restart-attach-due", "after-snapshot"].includes(when)
+      ) {
+        expect(toastSpy).not.toHaveBeenCalled();
+        expect(trackSpy).not.toHaveBeenCalled();
+        expect(onReset).not.toHaveBeenCalled();
+      }
+      unsubscribeResets();
       bridge.dispose();
-      const replacement = mountBridge({ client, kernel });
-      expect(toastSpy).toHaveBeenCalledTimes(when === "superseded" ? 0 : 1);
-      replacement.dispose();
       kernel.dispose();
       client.dispose();
       authority.dispose();
@@ -1540,19 +1698,23 @@ describe("mountSelectionAuthorityBridge", () => {
     await session(POOL_HOST_ID, "established");
     await session("second", "established");
     await session("third", "established");
-    await flushMicrotasks();
     expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe(
       "second",
     );
     await session("third", "lost");
-    await flushMicrotasks();
     const settledEvents = selectionEvents.length;
     toastSpy.mockClear();
     trackSpy.mockClear();
     onReset.mockClear();
 
     killHost(authority.engine, "third");
-    await flushMicrotasks();
+    // In-process evidence commits and delivers synchronously. The lease is
+    // the observable completion of the three refusals before the negative check.
+    expect(
+      authority.engine
+        .snapshot()
+        .leases.find((lease) => lease.hostId === "third")?.status,
+    ).toBe("dead");
 
     const added = selectionEvents.slice(settledEvents);
     expect(added).toHaveLength(0);
@@ -1584,7 +1746,6 @@ describe("mountSelectionAuthorityBridge", () => {
       client: authority.client,
       kernel,
     });
-    await flushMicrotasks();
     expect(useSelectionAuthorityStore.getState().attached).toBe(true);
 
     bridge.dispose();
@@ -1603,7 +1764,6 @@ describe("mountSelectionAuthorityBridge", () => {
         route: "relay",
       },
     ]);
-    await flushMicrotasks();
     expect(pushes.calls.length).toBe(pushesAtDispose);
     expect(useSelectionAuthorityStore.getState().attached).toBe(false);
 
