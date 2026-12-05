@@ -56,8 +56,10 @@ describe("X-Wing draft-11 vectors", () => {
       const publicKey = fromHex(vector.pk);
       const sharedSecret = fromHex(vector.ss);
 
-      expect(vector.sk).toBe(vector.seed);
-      expect(xwingKeyPairFromSeed(seed).publicKey).toEqual(publicKey);
+      expect(xwingKeyPairFromSeed(seed)).toEqual({
+        seed: fromHex(vector.sk),
+        publicKey,
+      });
       expect(xwingEncapsulateDerand(publicKey, fromHex(vector.eseed))).toEqual({
         ciphertext: fromHex(vector.ct),
         sharedSecret,

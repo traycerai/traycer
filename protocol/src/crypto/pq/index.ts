@@ -55,10 +55,7 @@ const MLKEM_Q = 3329;
 
 /** A key or ciphertext of the wrong length, or one the key checks refuse. */
 export class PqKeyError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "PqKeyError";
-  }
+  override name = "PqKeyError";
 }
 
 export interface KemEncapsulation {
@@ -142,9 +139,10 @@ export function assertXWingPublicKey(publicKey: Uint8Array): void {
 }
 
 export function generateXWingKeyPair(): XWingKeyPair {
-  return xwingKeyPairFromSeed(
-    globalThis.crypto.getRandomValues(new Uint8Array(XWING_SEED_BYTES)),
+  const seed = globalThis.crypto.getRandomValues(
+    new Uint8Array(XWING_SEED_BYTES),
   );
+  return { seed, publicKey: ml_kem768_x25519.getPublicKey(seed) };
 }
 
 export function xwingKeyPairFromSeed(seed: Uint8Array): XWingKeyPair {
