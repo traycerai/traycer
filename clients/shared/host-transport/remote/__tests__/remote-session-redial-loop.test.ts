@@ -505,6 +505,7 @@ function cachedIdentity(hostId: string): RemoteSessionIdentity {
     hostId,
     userId: "user-1",
     hostPublicKey: `pubkey-${hostId}`,
+    hostPqPublicKey: null,
     relayAttachUrl: `wss://relay.test/attach-${hostId}`,
     authRecovery: "revalidate",
     authEpoch: "lease-1",

@@ -290,6 +290,8 @@ describe("host-token renewal", () => {
       relayAttachUrl: "wss://relay.test/attach",
       authnBaseUrl: AUTHN,
       hostPublicKey: relayPeer.hostPublicKey,
+      hostPqPublicKey: relayPeer.hostPqPublicKeyWire,
+      onHostPqKeyDigest: () => undefined,
       bearer: () => relayLease,
       hostTokens: relayTokens,
       door: null,

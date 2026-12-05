@@ -3,6 +3,8 @@ import type { AvailabilityRecoveryKind } from "@traycer-clients/shared/host-tran
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { BearerSourceProvider } from "@traycer-clients/shared/auth/bearer-source";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { hostPqKeyConflictsWithDigest } from "@traycer-clients/shared/host-client/host-key-pin";
+import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { HostEndpointProvider } from "@traycer-clients/shared/host-transport/ws-rpc-client";
 import type { StreamAuthRevalidator } from "@traycer-clients/shared/auth/bearer-revalidator";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
@@ -137,6 +139,16 @@ export function openDurableStreamTransport(params: {
     watchHostTokens: true,
   });
   if (wsStreamClient === null) {
+    if (
+      isRemoteHostDirectoryEntry(params.target) &&
+      hostPqKeyConflictsWithDigest(
+        params.target.hostId,
+        params.target.publicKey,
+        params.target.pqPublicKey,
+      )
+    ) {
+      throw new Error("Remote session is closed");
+    }
     // Two causes, both refused before any dial: a target of any kind below
     // the app's minimum host version, or a remote target whose
     // registry-published public key does not decode (a corrupt row). Unlike

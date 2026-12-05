@@ -1,4 +1,10 @@
 import { act, cleanup, render } from "@testing-library/react";
+import {
+  QueryClient,
+  QueryClientProvider,
+  QueryObserver,
+} from "@tanstack/react-query";
+import { authQueryKeys } from "@/lib/query-keys";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WindowsBridgeAuthSessionBridge } from "@/providers/windows-bridge-auth-session";
 import type {
@@ -34,7 +40,22 @@ vi.mock("@/lib/host/wake-reconnect", () => ({
 }));
 
 const mockUseAuthService = vi.hoisted(() => vi.fn());
-vi.mock("@/lib/host", () => ({ useAuthService: mockUseAuthService }));
+/** The slice of the host directory the bridge reasks through. */
+const directoryFake = vi.hoisted(() => ({
+  refreshing: false,
+  failedDiscovery: false,
+  refreshForEra: vi.fn<(era: unknown) => Promise<readonly never[]>>(),
+}));
+const stableDirectory = vi.hoisted(() => ({
+  isRefreshing: (): boolean => directoryFake.refreshing,
+  hasFailedDiscovery: (): boolean => directoryFake.failedDiscovery,
+  refreshForEra: (era: unknown): Promise<readonly never[]> =>
+    directoryFake.refreshForEra(era),
+}));
+vi.mock("@/lib/host", () => ({
+  useAuthService: mockUseAuthService,
+  useHostDirectory: () => stableDirectory,
+}));
 
 const mockUseWindowsBridge = vi.hoisted(() => vi.fn());
 vi.mock("@/providers/windows-bridge-context", () => ({
@@ -121,6 +142,12 @@ interface AuthSessionBridgeTestHarness {
     ) => Promise<DesktopAuthSessionSetResult>
   >;
   readonly unmount: () => void;
+  readonly queryClient: QueryClient;
+  readonly authService: object;
+  readonly setAuthEra: (era: {
+    identity: string | null;
+    credentialGeneration: number;
+  }) => void;
 }
 
 /**
@@ -168,7 +195,13 @@ function renderWithFakes(
   const ingestRevoked = vi.fn(
     (_rejectedToken: string, _revocation: RevocationScope): void => undefined,
   );
-  mockUseAuthService.mockReturnValue({
+  let currentEra: { identity: string | null; credentialGeneration: number } = {
+    identity: "u1",
+    credentialGeneration: 1,
+  };
+  const queryClient = new QueryClient();
+  const authService = {
+    currentAuthEra: () => currentEra,
     onSessionSnapshotChange: (
       handler: (snapshot: AuthSessionSnapshot) => void,
     ) => {
@@ -195,7 +228,8 @@ function renderWithFakes(
     revalidateCurrentContext: revalidate,
     ingestProjectedSessionSnapshot: ingest,
     ingestCloudAuthorizationRevoked: ingestRevoked,
-  });
+  };
+  mockUseAuthService.mockReturnValue(authService);
 
   const revoke = vi.fn((_rejectedToken: string, _revocation: RevocationScope) =>
     Promise.resolve(),
@@ -259,9 +293,11 @@ function renderWithFakes(
   });
 
   const rendered = render(
-    <WindowsBridgeAuthSessionBridge>
-      <div>content</div>
-    </WindowsBridgeAuthSessionBridge>,
+    <QueryClientProvider client={queryClient}>
+      <WindowsBridgeAuthSessionBridge>
+        <div>content</div>
+      </WindowsBridgeAuthSessionBridge>
+    </QueryClientProvider>,
   );
 
   return {
@@ -298,6 +334,11 @@ function renderWithFakes(
     revalidate,
     revoke,
     unmount: rendered.unmount,
+    queryClient,
+    authService,
+    setAuthEra: (era) => {
+      currentEra = era;
+    },
     emitInbound: (snapshot) => {
       act(() => inboundListener?.(snapshot));
     },
@@ -323,6 +364,13 @@ async function drainMicrotasks(): Promise<void> {
 }
 
 describe("<WindowsBridgeAuthSessionBridge />", () => {
+  beforeEach(() => {
+    directoryFake.refreshing = false;
+    directoryFake.failedDiscovery = false;
+    directoryFake.refreshForEra.mockReset();
+    directoryFake.refreshForEra.mockResolvedValue([]);
+  });
+
   afterEach(() => {
     cleanup();
     toast.warning.mockClear();
@@ -1206,5 +1254,407 @@ describe("<WindowsBridgeAuthSessionBridge /> when main cannot reach its signing 
 
     expect(harness.ingest).not.toHaveBeenCalled();
     expect(harness.restoreLocal).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("<WindowsBridgeAuthSessionBridge /> reasking the host list after main accepts", () => {
+  beforeEach(() => {
+    directoryFake.refreshing = false;
+    directoryFake.failedDiscovery = false;
+    directoryFake.refreshForEra.mockReset();
+    directoryFake.refreshForEra.mockResolvedValue([]);
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  async function accept(harness: AuthSessionBridgeTestHarness): Promise<void> {
+    await act(async () => {
+      harness.emitOutbound(SIGNED_IN_SNAPSHOT);
+      await drainMicrotasks();
+      await drainMicrotasks();
+    });
+  }
+
+  it("refreshes the host list once when a list read failed before main verified this session", async () => {
+    directoryFake.failedDiscovery = true;
+    const harness = renderWithFakes({ outcome: "accepted" }, {});
+
+    await accept(harness);
+
+    expect(directoryFake.refreshForEra).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks for nothing when the earlier list read did not fail", async () => {
+    const harness = renderWithFakes({ outcome: "accepted" }, {});
+
+    await accept(harness);
+
+    expect(directoryFake.refreshForEra).not.toHaveBeenCalled();
+  });
+
+  it("joins a read already in flight and refreshes again only if discovery still failed", async () => {
+    directoryFake.refreshing = true;
+    directoryFake.failedDiscovery = false;
+    const joined = renderWithFakes({ outcome: "accepted" }, {});
+
+    await accept(joined);
+
+    expect(directoryFake.refreshForEra).toHaveBeenCalledTimes(1);
+    cleanup();
+
+    directoryFake.refreshForEra.mockClear();
+    directoryFake.failedDiscovery = true;
+    const failed = renderWithFakes({ outcome: "accepted" }, {});
+
+    await accept(failed);
+
+    expect(directoryFake.refreshForEra).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not refresh again when the session was superseded while the joined read was in flight", async () => {
+    directoryFake.refreshing = true;
+    directoryFake.failedDiscovery = true;
+    let finishRead = (): void => undefined;
+    directoryFake.refreshForEra.mockImplementationOnce(
+      () =>
+        new Promise<readonly never[]>((resolve) => {
+          finishRead = () => resolve([]);
+        }),
+    );
+    const harness = renderWithFakes({ outcome: "accepted" }, {});
+
+    await accept(harness);
+    expect(directoryFake.refreshForEra).toHaveBeenCalledTimes(1);
+    harness.setCurrentSession({
+      ...SIGNED_IN_SNAPSHOT,
+      token: "another-bearer",
+      profile: { userId: "u2", userName: "Bo", email: "bo@example.com" },
+    });
+    await act(async () => {
+      finishRead();
+      await drainMicrotasks();
+      await drainMicrotasks();
+    });
+
+    expect(directoryFake.refreshForEra).toHaveBeenCalledTimes(1);
+  });
+
+  describe("the active Registered Hosts query", () => {
+    function observe(
+      harness: AuthSessionBridgeTestHarness,
+      queryFn: () => Promise<readonly string[]>,
+    ) {
+      const observer = new QueryObserver(harness.queryClient, {
+        queryKey: authQueryKeys.registeredHosts(harness.authService, "u1"),
+        queryFn,
+        retry: false,
+      });
+      const stop = observer.subscribe(() => undefined);
+      return stop;
+    }
+
+    it("refetches an idle failed query once after main accepts", async () => {
+      const harness = renderWithFakes({ outcome: "accepted" }, {});
+      let calls = 0;
+      const stop = observe(harness, () => {
+        calls += 1;
+        return calls === 1
+          ? Promise.reject(new Error("hosts unavailable"))
+          : Promise.resolve(["host"]);
+      });
+      await vi.waitFor(() => {
+        expect(calls).toBe(1);
+      });
+      await act(async () => {
+        await drainMicrotasks();
+      });
+
+      await accept(harness);
+
+      await vi.waitFor(() => {
+        expect(calls).toBe(2);
+      });
+      stop();
+    });
+
+    it("waits for an in-flight query to fail, without cancelling it, then refetches once", async () => {
+      const harness = renderWithFakes({ outcome: "accepted" }, {});
+      let calls = 0;
+      let failFirst = (_cause: Error): void => undefined;
+      const stop = observe(harness, () => {
+        calls += 1;
+        return calls === 1
+          ? new Promise<readonly string[]>((_resolve, reject) => {
+              failFirst = reject;
+            })
+          : Promise.resolve(["host"]);
+      });
+      await vi.waitFor(() => {
+        expect(calls).toBe(1);
+      });
+
+      await accept(harness);
+      expect(calls).toBe(1);
+      await act(async () => {
+        failFirst(new Error("hosts unavailable"));
+        await drainMicrotasks();
+      });
+
+      await vi.waitFor(() => {
+        expect(calls).toBe(2);
+      });
+      stop();
+    });
+
+    it("does not refetch when the session changed before the in-flight query settled", async () => {
+      const harness = renderWithFakes({ outcome: "accepted" }, {});
+      let calls = 0;
+      let failFirst = (_cause: Error): void => undefined;
+      const stop = observe(harness, () => {
+        calls += 1;
+        return new Promise<readonly string[]>((_resolve, reject) => {
+          failFirst = reject;
+        });
+      });
+      await vi.waitFor(() => {
+        expect(calls).toBe(1);
+      });
+
+      await accept(harness);
+      harness.setAuthEra({ identity: "u1", credentialGeneration: 2 });
+      await act(async () => {
+        failFirst(new Error("hosts unavailable"));
+        await drainMicrotasks();
+        await drainMicrotasks();
+      });
+
+      expect(calls).toBe(1);
+      stop();
+    });
+  });
+
+  describe("recovery that must not run", () => {
+    /** Counts the subscriptions made on the real QueryCache that are still live. */
+    function recordCacheSubscriptions(client: QueryClient): {
+      readonly live: () => number;
+    } {
+      const cache = client.getQueryCache();
+      const subscribe = cache.subscribe.bind(cache);
+      let live = 0;
+      cache.subscribe = (listener) => {
+        live += 1;
+        const unsubscribe = subscribe(listener);
+        let released = false;
+        return () => {
+          if (!released) {
+            released = true;
+            live -= 1;
+          }
+          unsubscribe();
+        };
+      };
+      return { live: () => live };
+    }
+
+    function activeQuery(
+      harness: AuthSessionBridgeTestHarness,
+      queryFn: () => Promise<readonly string[]>,
+    ) {
+      const observer = new QueryObserver(harness.queryClient, {
+        queryKey: authQueryKeys.registeredHosts(harness.authService, "u1"),
+        queryFn,
+        retry: false,
+      });
+      return { observer, stop: observer.subscribe(() => undefined) };
+    }
+
+    it("does not refetch when another window's session was projected in before the in-flight query failed", async () => {
+      const harness = renderWithFakes({ outcome: "accepted" }, {});
+      let calls = 0;
+      let failFirst = (_cause: Error): void => undefined;
+      const { stop } = activeQuery(harness, () => {
+        calls += 1;
+        return new Promise<readonly string[]>((_resolve, reject) => {
+          failFirst = reject;
+        });
+      });
+      await vi.waitFor(() => {
+        expect(calls).toBe(1);
+      });
+      const subscriptions = recordCacheSubscriptions(harness.queryClient);
+      await accept(harness);
+      expect(subscriptions.live()).toBe(1);
+      let settleIngest = (): void => undefined;
+      harness.ingest.mockImplementationOnce(async () => {
+        harness.emitOutbound({
+          ...SIGNED_IN_SNAPSHOT,
+          token: "sibling-bearer",
+          profile: { userId: "u2", userName: "Bo", email: "bo@example.com" },
+        });
+        await new Promise<void>((resolve) => {
+          settleIngest = resolve;
+        });
+      });
+
+      harness.emitInbound({
+        status: "signed-in",
+        token: "sibling-bearer",
+        profile: { userId: "u2", userName: "Bo", email: "bo@example.com" },
+      });
+      expect(subscriptions.live()).toBe(0);
+      await act(async () => {
+        failFirst(new Error("hosts unavailable"));
+        await drainMicrotasks();
+        await drainMicrotasks();
+      });
+      settleIngest();
+
+      expect(calls).toBe(1);
+      stop();
+    });
+
+    it.each([
+      {
+        label: "stays pending",
+        ingest: () => new Promise<void>(() => undefined),
+      },
+      { label: "does nothing", ingest: () => Promise.resolve() },
+    ])(
+      "detaches recovery at once when another window's session arrives and its ingest $label, emitting nothing",
+      async ({ ingest }) => {
+        const harness = renderWithFakes({ outcome: "accepted" }, {});
+        let calls = 0;
+        let failFirst = (_cause: Error): void => undefined;
+        const { stop } = activeQuery(harness, () => {
+          calls += 1;
+          return new Promise<readonly string[]>((_resolve, reject) => {
+            failFirst = reject;
+          });
+        });
+        await vi.waitFor(() => {
+          expect(calls).toBe(1);
+        });
+        const subscriptions = recordCacheSubscriptions(harness.queryClient);
+        await accept(harness);
+        expect(subscriptions.live()).toBe(1);
+        harness.ingest.mockImplementationOnce(ingest);
+
+        harness.emitInbound({
+          status: "signed-in",
+          token: "sibling-bearer",
+          profile: { userId: "u2", userName: "Bo", email: "bo@example.com" },
+        });
+
+        expect(subscriptions.live()).toBe(0);
+        await act(async () => {
+          failFirst(new Error("hosts unavailable"));
+          await drainMicrotasks();
+          await drainMicrotasks();
+        });
+        expect(calls).toBe(1);
+        stop();
+      },
+    );
+
+    it("does not refetch a query that was cancelled back to idle", async () => {
+      const harness = renderWithFakes({ outcome: "accepted" }, {});
+      let calls = 0;
+      const { stop } = activeQuery(harness, () => {
+        calls += 1;
+        return calls === 1
+          ? Promise.reject(new Error("hosts unavailable"))
+          : new Promise<readonly string[]>(() => undefined);
+      });
+      await vi.waitFor(() => {
+        expect(calls).toBe(1);
+      });
+      await act(async () => {
+        await drainMicrotasks();
+      });
+      const key = authQueryKeys.registeredHosts(harness.authService, "u1");
+      void harness.queryClient.refetchQueries({ queryKey: key, exact: true });
+      await vi.waitFor(() => {
+        expect(calls).toBe(2);
+      });
+
+      const subscriptions = recordCacheSubscriptions(harness.queryClient);
+      await accept(harness);
+      expect(subscriptions.live()).toBe(1);
+      await act(async () => {
+        await harness.queryClient.cancelQueries(
+          { queryKey: key, exact: true },
+          { revert: true },
+        );
+        await drainMicrotasks();
+        await drainMicrotasks();
+      });
+
+      expect(subscriptions.live()).toBe(0);
+      expect(calls).toBe(2);
+      stop();
+    });
+  });
+
+  it("starts no joined directory read when the projection went stale before main acknowledged it", async () => {
+    directoryFake.refreshing = true;
+    directoryFake.failedDiscovery = true;
+    const harness = renderWithFakes(
+      { outcome: "accepted" },
+      { deferSet: true },
+    );
+
+    await act(async () => {
+      harness.emitOutbound(SIGNED_IN_SNAPSHOT);
+      await drainMicrotasks();
+    });
+    harness.setAuthEra({ identity: "u1", credentialGeneration: 2 });
+    await act(async () => {
+      harness.resolveSet({ kind: "resolve", result: { outcome: "accepted" } });
+      await drainMicrotasks();
+      await drainMicrotasks();
+    });
+
+    expect(directoryFake.refreshForEra).not.toHaveBeenCalled();
+  });
+
+  it("does not refresh, or refetch a failed query, when main answers that the set was superseded", async () => {
+    directoryFake.failedDiscovery = true;
+    const harness = renderWithFakes({ outcome: "superseded" }, {});
+    let calls = 0;
+    const observer = new QueryObserver(harness.queryClient, {
+      queryKey: authQueryKeys.registeredHosts(harness.authService, "u1"),
+      queryFn: () => {
+        calls += 1;
+        return Promise.reject(new Error("hosts unavailable"));
+      },
+      retry: false,
+    });
+    const stop = observer.subscribe(() => undefined);
+    await vi.waitFor(() => {
+      expect(calls).toBe(1);
+    });
+    await act(async () => {
+      await drainMicrotasks();
+    });
+
+    await accept(harness);
+
+    expect(directoryFake.refreshForEra).not.toHaveBeenCalled();
+    expect(calls).toBe(1);
+    stop();
+  });
+
+  it("does not refresh after a refusal", async () => {
+    directoryFake.failedDiscovery = true;
+    const harness = renderWithFakes(
+      { outcome: "refused", reason: "unverifiable" } as never,
+      {},
+    );
+
+    await accept(harness);
+
+    expect(directoryFake.refreshForEra).not.toHaveBeenCalled();
   });
 });

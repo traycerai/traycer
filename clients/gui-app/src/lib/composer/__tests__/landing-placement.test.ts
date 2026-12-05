@@ -62,6 +62,7 @@ function remoteClientAddressing(
     transportDialability: "not-dialable",
     publicKey: "public-key",
     owner: null,
+    pqPublicKey: null,
     relayFuseGrace: false,
     sandbox: null,
     remoteStatus: {

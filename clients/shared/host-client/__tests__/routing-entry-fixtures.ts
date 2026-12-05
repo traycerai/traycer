@@ -1,3 +1,4 @@
+import { pqKeyWire, staticKeyHex } from "../../test-fixtures/pq-public-keys";
 import {
   poolHostDirectoryEntry,
   type HostDirectoryEntry,
@@ -28,7 +29,8 @@ export function remoteEntry(
     websocketUrl: "wss://relay.test/attach",
     version: "2.0.0",
     transportDialability: "dialable",
-    publicKey: `pubkey-${hostId}`,
+    publicKey: staticKeyHex(hostId),
+    pqPublicKey: pqKeyWire("routing-entry"),
     relayFuseGrace: false,
     sandbox,
     owner: null,

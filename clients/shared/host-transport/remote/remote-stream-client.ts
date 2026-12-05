@@ -7,11 +7,49 @@ import type {
   IHostStreamClient,
   ReconnectAllOptions,
 } from "../host-stream-client";
-import type { IStreamSession } from "../i-stream-session";
+import type { IStreamSession, StatusChangeHandler } from "../i-stream-session";
 import type { StreamParamsProvider } from "../i-stream-client";
 import type { ParamsOf, StreamMethodSupport } from "../ws-stream-client";
 import type { IRemoteSession } from "./remote-session";
 import type { AvailabilityRecoveryKind } from "../availability-recovery-kind";
+import type { NoiseSuite } from "@traycer/protocol/crypto/noise";
+
+function connectionFailureSession(session: IStreamSession): IStreamSession {
+  return new Proxy(session, {
+    get(target, property) {
+      if (property === "onStatusChange") {
+        return (handler: StatusChangeHandler): void => {
+          target.onStatusChange((status, reason, retryCause, continuity) => {
+            if (
+              reason?.kind === "fatalError" &&
+              reason.details.code === "HOST_HAS_PQ_KEY"
+            ) {
+              handler(
+                status,
+                {
+                  kind: "fatalError",
+                  details: {
+                    code: "RPC_ERROR",
+                    reason: "Remote session is closed",
+                    incompatibleMethods: null,
+                    upgradeGuidance: null,
+                  },
+                  signInVerdict: null,
+                },
+                retryCause,
+                continuity,
+              );
+              return;
+            }
+            handler(status, reason, retryCause, continuity);
+          });
+        };
+      }
+      const value = Reflect.get(target, property, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
 
 /** Monotonic source for `RemoteStreamClient.instanceId` (log correlation). */
 let nextRemoteStreamClientId = 0;
@@ -37,6 +75,10 @@ export class RemoteStreamClient<
     this.session = session;
   }
 
+  noiseSuite(): NoiseSuite | null {
+    return this.session.noiseSuite();
+  }
+
   getReadyPoolStreamHandshake(): ReadonlyMap<string, SchemaVersion> | null {
     return this.session.getReadyPoolStreamHandshake?.() ?? null;
   }
@@ -53,14 +95,18 @@ export class RemoteStreamClient<
     schemaVersion: SchemaVersion,
     params: ParamsOf<StreamRegistry, Method>,
   ): IStreamSession {
-    return this.session.subscribeAtVersion(method, schemaVersion, params);
+    return connectionFailureSession(
+      this.session.subscribeAtVersion(method, schemaVersion, params),
+    );
   }
 
   subscribeWithParamsProvider<Method extends keyof StreamRegistry & string>(
     method: Method,
     paramsProvider: StreamParamsProvider<StreamRegistry, Method>,
   ): IStreamSession {
-    return this.session.subscribeWithParamsProvider(method, paramsProvider);
+    return connectionFailureSession(
+      this.session.subscribeWithParamsProvider(method, paramsProvider),
+    );
   }
 
   subscribeWithParamsProviderAtVersion<
@@ -70,10 +116,12 @@ export class RemoteStreamClient<
     schemaVersion: SchemaVersion,
     paramsProvider: StreamParamsProvider<StreamRegistry, Method>,
   ): IStreamSession {
-    return this.session.subscribeWithParamsProviderAtVersion(
-      method,
-      schemaVersion,
-      paramsProvider,
+    return connectionFailureSession(
+      this.session.subscribeWithParamsProviderAtVersion(
+        method,
+        schemaVersion,
+        paramsProvider,
+      ),
     );
   }
 

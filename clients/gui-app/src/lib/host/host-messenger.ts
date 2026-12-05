@@ -1,4 +1,14 @@
-import { remoteTerminalRpcErrorCode } from "@traycer/protocol/host-transport/remote/rpc-types";
+import {
+  admittedHostKeyIdentity,
+  admittedHostKeySuite,
+  holdHostPqKeyDigest,
+  hostPqKeyConflictsWithDigest,
+} from "@traycer-clients/shared/host-client/host-key-pin";
+import {
+  markRequestNotSent,
+  remoteTerminalRpcErrorCode,
+} from "@traycer/protocol/host-transport/remote/rpc-types";
+import { remoteConnectionFailure } from "@traycer-clients/shared/host-transport/remote/remote-host-messenger";
 import {
   MINIMUM_HOST_VERSION,
   hostDirectoryEntryNeedsUpdate,
@@ -32,7 +42,10 @@ import {
   isPoolHostDirectoryEntry,
   type HostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/host-directory";
-import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import {
+  isRemoteHostDirectoryEntry,
+  projectHeldHostPqKey,
+} from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   HostRequestAbortedError,
   HostRpcError,
@@ -223,6 +236,12 @@ export function buildRawHostMessengerForTarget<
       relayAttachUrl: params.target.websocketUrl,
       authnBaseUrl: params.authnBaseUrl,
       hostPublicKey: params.target.publicKey,
+      hostPqPublicKey: params.target.pqPublicKey,
+      onHostPqKeyDigest: holdHostPqKeyDigest.bind(
+        null,
+        params.target.hostId,
+        params.target.publicKey,
+      ),
       bearer: params.bearer,
       hostTokens: params.hostTokens,
       opensReleasedWay: () => {
@@ -609,7 +628,9 @@ class RuntimeHostMessenger<
     if (abortedRejection !== null) {
       return abortedRejection;
     }
-    const target = this.resolveTarget(authority.endpoint.hostId);
+    const target = projectHeldHostPqKey(
+      this.resolveTarget(authority.endpoint.hostId),
+    );
     const belowMinimumRejection = this.rejectIfBelowMinimum(target, method);
     if (belowMinimumRejection !== null) return belowMinimumRejection;
     if (target === null || servesOverLocalSocket(target)) {
@@ -625,8 +646,32 @@ class RuntimeHostMessenger<
     if (verdictRejection !== null) {
       return verdictRejection;
     }
+    if (
+      isRemoteHostDirectoryEntry(target) &&
+      hostPqKeyConflictsWithDigest(
+        target.hostId,
+        target.publicKey,
+        target.pqPublicKey,
+      )
+    ) {
+      return Promise.reject(
+        markRequestNotSent(remoteConnectionFailure(this.requestId(), method)),
+      );
+    }
     const remoteMessenger = this.remoteMessengerFor(target, authority);
     if (remoteMessenger === null) {
+      if (
+        isRemoteHostDirectoryEntry(target) &&
+        hostPqKeyConflictsWithDigest(
+          target.hostId,
+          target.publicKey,
+          target.pqPublicKey,
+        )
+      ) {
+        return Promise.reject(
+          markRequestNotSent(remoteConnectionFailure(this.requestId(), method)),
+        );
+      }
       return Promise.reject(
         new HostRpcError({
           code: "RPC_ERROR",
@@ -658,7 +703,9 @@ class RuntimeHostMessenger<
     if (abortedRejection !== null) {
       return abortedRejection;
     }
-    const target = this.resolveTarget(authority.endpoint.hostId);
+    const target = projectHeldHostPqKey(
+      this.resolveTarget(authority.endpoint.hostId),
+    );
     const belowMinimumRejection = this.rejectIfBelowMinimum(target, method);
     if (belowMinimumRejection !== null) return belowMinimumRejection;
     if (target === null || servesOverLocalSocket(target)) {
@@ -679,8 +726,32 @@ class RuntimeHostMessenger<
     if (verdictRejection !== null) {
       return verdictRejection;
     }
+    if (
+      isRemoteHostDirectoryEntry(target) &&
+      hostPqKeyConflictsWithDigest(
+        target.hostId,
+        target.publicKey,
+        target.pqPublicKey,
+      )
+    ) {
+      return Promise.reject(
+        markRequestNotSent(remoteConnectionFailure(this.requestId(), method)),
+      );
+    }
     const remoteMessenger = this.remoteMessengerFor(target, authority);
     if (remoteMessenger === null) {
+      if (
+        isRemoteHostDirectoryEntry(target) &&
+        hostPqKeyConflictsWithDigest(
+          target.hostId,
+          target.publicKey,
+          target.pqPublicKey,
+        )
+      ) {
+        return Promise.reject(
+          markRequestNotSent(remoteConnectionFailure(this.requestId(), method)),
+        );
+      }
       return Promise.reject(
         new HostRpcError({
           code: "RPC_ERROR",
@@ -773,9 +844,20 @@ class RuntimeHostMessenger<
     // freshly-built session read the lease this call was authorized under.
     this.currentBearer = authority.bearer;
     const existing = this.remoteBindings.get(target.hostId);
+    const negotiated = existing?.transport.session.noiseSuite() ?? null;
+    const suiteMatches =
+      !isRemoteHostDirectoryEntry(target) ||
+      negotiated === null ||
+      negotiated ===
+        admittedHostKeySuite(
+          target.hostId,
+          target.publicKey,
+          target.pqPublicKey,
+        );
     if (
       existing !== undefined &&
       existing.key === nextKey &&
+      suiteMatches &&
       !existing.transport.session.isClosed()
     ) {
       return existing.transport.messenger;
@@ -1067,6 +1149,11 @@ class RuntimeHostMessenger<
       this.terminalVerdictByHost.delete(hostId);
       return null;
     }
+    if (verdict.fatal.code === "HOST_HAS_PQ_KEY") {
+      return Promise.reject(
+        markRequestNotSent(remoteConnectionFailure(this.requestId(), method)),
+      );
+    }
     return Promise.reject(
       new HostTransportFailureError({
         code: remoteTerminalRpcErrorCode(verdict.fatal.code),
@@ -1232,7 +1319,7 @@ function remoteTransportKey(entry: HostDirectoryEntry): string | null {
     entry.hostId,
     entry.websocketUrl,
     entry.version ?? "",
-    entry.publicKey,
+    admittedHostKeyIdentity(entry.hostId, entry.publicKey, entry.pqPublicKey),
     entry.owner === null ? "" : `${entry.owner.kind}:${entry.owner.id}`,
   ].join(TRANSPORT_KEY_SEPARATOR);
 }

@@ -1,3 +1,7 @@
+import {
+  pqKeyWire,
+  staticKeyHex,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import type {
   BrowserForgetLedger,
   BrowserPrimaryProfileDelta,
@@ -349,7 +353,8 @@ export function hostListResultForOwner(
           displayName: "Remote",
           platform: "linux",
           kind: "personal",
-          publicKey: "cHVibGljS2V5",
+          publicKey: staticKeyHex("browser-fixture"),
+          pqPublicKey: pqKeyWire("browser-fixture"),
           createdAt: "2026-01-01T00:00:00.000Z",
           updatePolicy: "auto",
           status: {

@@ -33,7 +33,7 @@ import {
   systemAuthorityClock,
   type AuthorityLog,
 } from "@traycer-clients/shared/host-selection/selection-authority-engine";
-import { fetchRegisteredHostsViaHttp } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { fetchRegisteredHostsUnpinned } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { config } from "../../config";
 import { log } from "../app/logger";
 import {
@@ -99,7 +99,7 @@ export function registerSelectionAuthorityIpc(bridge: RunnerIpcBridge): void {
     identity,
     authSession: bridge.authSession,
     host: bridge.options.host,
-    listRegisteredHosts: fetchRegisteredHostsViaHttp,
+    listRegisteredHosts: fetchRegisteredHostsUnpinned,
     // Every window hears the rows this port just fetched, so the app makes ONE
     // registry request per tick instead of one per window (P4.1/F22).
     publishRegistryResponse: createRegisteredHostsPublisher(bridge),

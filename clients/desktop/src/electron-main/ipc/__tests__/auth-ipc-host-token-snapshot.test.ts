@@ -1,3 +1,4 @@
+import { pqKeyWire } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import { RECONNECT_MAX_BACKOFF_MS } from "@traycer/protocol/host-transport/remote/config";
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -39,9 +40,15 @@ import {
   DEFAULT_REFRESH_MIN_DELAY_MS,
 } from "@traycer-clients/shared/auth/token-refresh-scheduler";
 import { unsignedJwt } from "@traycer-clients/shared/test-fixtures/unsigned-jwt";
+import {
+  clearHostKeyPinStore,
+  resolveHeldHostPqKey,
+} from "@traycer-clients/shared/host-client/host-key-pin";
+import { staticKeyHex } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import { registerAuthIpc } from "../auth-ipc";
 import {
   RunnerIpcBridge,
+  type IpcDesktopAuthSession,
   type IpcHostLifecycle,
   type IpcManagedWindow,
 } from "../runner-ipc-bridge";
@@ -553,6 +560,8 @@ describe("the hostTokensAdopt handler", () => {
       relayAttachUrl: "wss://relay.invalid/attach",
       authnBaseUrl: "https://authn.invalid",
       hostPublicKey: "ab".repeat(32),
+      hostPqPublicKey: pqKeyWire("auth-ipc-host-token-snapshot"),
+      onHostPqKeyDigest: () => undefined,
       bearer: () => ({
         getBearerToken: () => "sign-in-token",
         identity: { userId: "user-a" },
@@ -1155,6 +1164,8 @@ describe("a window's one announce for a token main wrote and handed it back", ()
       relayAttachUrl: "wss://relay.invalid/attach",
       authnBaseUrl: "https://authn.invalid",
       hostPublicKey: peer.hostPublicKey,
+      hostPqPublicKey: peer.hostPqPublicKeyWire,
+      onHostPqKeyDigest: () => undefined,
       bearer: () => ({
         getBearerToken: () => "sign-in-token",
         identity: { userId: USER },
@@ -1460,5 +1471,135 @@ describe("main's obtain handler answers a mint whose token it could not save", (
     await expect(ask()).resolves.toMatchObject({ kind: "unavailable" });
 
     expect(window.lastFailureOf(USER, owner)).toBe("unavailable");
+  });
+});
+
+describe("the listRegisteredHosts handler", () => {
+  const HOST_S = staticKeyHex("auth-ipc-list");
+  const HOST_K = pqKeyWire("auth-ipc-list");
+
+  function signedIn(userId: string, token: string) {
+    return {
+      status: "signed-in" as const,
+      token,
+      profile: { userId, userName: userId, email: `${userId}@example.com` },
+    };
+  }
+
+  function listRow() {
+    return {
+      hostId: "host-listed",
+      displayName: null,
+      platform: "linux",
+      kind: "personal",
+      publicKey: HOST_S,
+      pqPublicKey: HOST_K,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      status: {
+        connectivity: "connectable",
+        viewerReachability: "ok",
+        clientCloud: "ok",
+        updateState: "current",
+        appVersion: "2.0.0",
+        lastSeenAt: null,
+      },
+      updatePolicy: "manual",
+    };
+  }
+
+  async function registered(): Promise<IpcDesktopAuthSession> {
+    const tokens = await heldTokens();
+    const bridge = new RunnerIpcBridge({
+      host: new IdleHost(),
+      hostController: new FakeHostController(),
+      authnBaseUrl: "http://localhost:5005",
+      authRedirectUri: null,
+      tray: null,
+      zoomController: undefined,
+      hostTokens: tokens,
+      authTokenStore: new FakeAuthTokenStore(async () => null),
+      window,
+    });
+    registerAuthIpc(bridge);
+    return bridge.authSession;
+  }
+
+  function list(
+    bearer: string,
+  ): Promise<{ kind: string; response?: { hosts: unknown[] } }> {
+    const handler = handlers.get(RunnerHostInvoke.listRegisteredHosts);
+    if (handler === undefined) throw new Error("list handler not registered");
+    return handler(RENDERER, bearer) as Promise<{
+      kind: string;
+      response?: { hosts: unknown[] };
+    }>;
+  }
+
+  afterEach(() => {
+    clearHostKeyPinStore();
+    vi.unstubAllGlobals();
+  });
+
+  it("answers for the current account, with its K held", async () => {
+    const authSession = await registered();
+    authSession.setVerified(
+      signedIn("user-a", "tok-a"),
+      authSession.beginSet(),
+    );
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(() =>
+        Promise.resolve(Response.json({ hosts: [listRow()] })),
+      ),
+    );
+
+    const result = await list("tok-a");
+
+    expect(result.kind).toBe("ok");
+    expect(resolveHeldHostPqKey("host-listed", HOST_S, null)).toBe(HOST_K);
+  });
+
+  it("answers network-error, holding no K, to a list begun for one account and answered after another signed in", async () => {
+    const authSession = await registered();
+    authSession.setVerified(
+      signedIn("user-a", "tok-a"),
+      authSession.beginSet(),
+    );
+    let answer = (_response: Response): void => undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(
+        () =>
+          new Promise<Response>((resolve) => {
+            answer = resolve;
+          }),
+      ),
+    );
+
+    const late = list("tok-a");
+    await vi.waitFor(() => {
+      expect(vi.mocked(fetch)).toHaveBeenCalled();
+    });
+    authSession.setVerified(
+      signedIn("user-b", "tok-b"),
+      authSession.beginSet(),
+    );
+    answer(Response.json({ hosts: [listRow()] }));
+
+    expect((await late).kind).toBe("network-error");
+    expect(resolveHeldHostPqKey("host-listed", HOST_S, null)).toBeNull();
+  });
+
+  it("answers network-error without a request when the bearer is not the verified session's", async () => {
+    const authSession = await registered();
+    authSession.setVerified(
+      signedIn("user-a", "tok-a"),
+      authSession.beginSet(),
+    );
+    const fetchMock = vi.fn<typeof fetch>();
+    vi.stubGlobal("fetch", fetchMock);
+
+    expect((await list("another-token")).kind).toBe("network-error");
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

@@ -1,3 +1,8 @@
+import {
+  NOISE_SUITE_V1,
+  type NoiseSuite,
+} from "@traycer/protocol/crypto/noise";
+import { pqKeyWire, staticKeyHex } from "../../../test-fixtures/pq-public-keys";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
 import type {
@@ -39,6 +44,8 @@ interface FakeSession extends IRemoteSession<
 > {
   readonly closeCalls: number;
   ready: boolean;
+  /** The suite the channel negotiated; V1 matches the keyless identities these tests use. */
+  suite: NoiseSuite | null;
   closedUnderneath: boolean;
   /** Simulates the session reaching its ready boundary (clean open or recovery). */
   fireAvailabilityRecovered(): void;
@@ -65,6 +72,7 @@ function fakeSession(): FakeSession {
       return closeCalls;
     },
     ready: false,
+    suite: NOISE_SUITE_V1,
     closedUnderneath: false,
     start: vi.fn(),
     isClosed: () => closeCalls > 0 || session.closedUnderneath,
@@ -115,7 +123,7 @@ function fakeSession(): FakeSession {
         methodSupportListeners.delete(listener);
       };
     },
-    noiseSuite: () => null,
+    noiseSuite: () => session.suite,
     terminalFatal: () => null,
     close: () => {
       closeCalls += 1;
@@ -141,7 +149,8 @@ function freshIdentity(): RemoteSessionIdentity {
   return {
     hostId: `host-${nextHostId}`,
     userId: `user-${nextHostId}`,
-    hostPublicKey: `pubkey-${nextHostId}`,
+    hostPublicKey: staticKeyHex(`host-${nextHostId}`),
+    hostPqPublicKey: null,
     relayAttachUrl: `wss://relay.test/attach-${nextHostId}`,
     authRecovery: "revalidate",
     authEpoch: "lease-1",
@@ -227,10 +236,12 @@ describe("subscribeRemoteSessionReadiness — which transitions notify", () => {
     const identityKeyA: RemoteSessionIdentity = {
       ...base,
       hostPublicKey: "pubkey-a",
+      hostPqPublicKey: null,
     };
     const identityKeyB: RemoteSessionIdentity = {
       ...base,
       hostPublicKey: "pubkey-b",
+      hostPqPublicKey: null,
     };
     const staleSession = fakeSession();
     acquireRemoteSession(

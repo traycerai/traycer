@@ -472,7 +472,7 @@ describe("buildHostClaimCommand", () => {
       expect.anything(),
     );
     expect(requests.map(({ url }) => url)).toEqual([
-      `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState`,
+      `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2CpqKey`,
       `${AUTHN}/api/v3/hosts/${HOST_ID}/team-release`,
     ]);
     const releaseRequest = requests[1];
