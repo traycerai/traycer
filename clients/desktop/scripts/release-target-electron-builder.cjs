@@ -147,6 +147,10 @@ const config = {
   },
   ...(target.target === "staging"
     ? {
+        pacman: {
+          ...base.pacman,
+          packageName: target.linux.executableName,
+        },
         // app-update.yml derives updaterCacheDirName from package metadata.
         extraMetadata: {
           ...base.extraMetadata,

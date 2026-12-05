@@ -111,6 +111,7 @@ interface AppUpdateSnapshotPatch {
 // default silent-update path untouched). Drives the `autoInstallOnAppQuit`
 // gate below and scopes every other Linux-guidance code path.
 let linuxPackageType: LinuxPackageType | null = null;
+let pacmanInstall = false;
 // Whether an in-place `dpkg -i`/`rpm -U` upgrade would actually succeed and
 // replace the binary we're running from (see `linux-update-guidance.ts`).
 // Only meaningful when `linuxPackageType !== null`; UX gate, not a safety
@@ -490,8 +491,10 @@ async function configureAutoUpdater(deps: AppUpdaterDeps): Promise<void> {
   // button (see `startUpdateDownload`). We only check + surface availability.
   autoUpdater.autoDownload = false;
   if (process.platform === "linux") {
-    linuxPackageType = readLinuxPackageType();
-    if (linuxPackageType !== null) {
+    const packageType = readLinuxPackageType();
+    pacmanInstall = packageType === "pacman";
+    if (packageType === "deb" || packageType === "rpm") {
+      linuxPackageType = packageType;
       linuxSilentInstallSupported =
         await resolveLinuxSilentInstallSupported(linuxPackageType);
     }
@@ -506,7 +509,8 @@ async function configureAutoUpdater(deps: AppUpdaterDeps): Promise<void> {
   // is only ever attempted synchronously from the user's explicit "Restart to
   // update" click, where a failure is guaranteed to surface visibly (see
   // `handleUpdaterError`'s `installingUpdate` branch).
-  autoUpdater.autoInstallOnAppQuit = linuxPackageType === null;
+  autoUpdater.autoInstallOnAppQuit =
+    linuxPackageType === null && !pacmanInstall;
   // Windows: keep a completed, sha512-verified download from being discarded
   // when the Authenticode check can't execute (its PowerShell call carries a
   // hardcoded 20s timeout that a full ~138MB installer hash routinely exceeds).
@@ -769,11 +773,13 @@ export async function checkForUpdatesNow(
     return currentSnapshot;
   }
   if (!(await canCheckForUpdates(isDev))) {
-    log.debug("[updater] check skipped outside a shipped build");
+    log.debug("[updater] check skipped for this installation");
     if (intent === "manual") {
       emitSnapshot({
         status: "unavailable",
-        errorMessage: "Updates are not available for this build.",
+        errorMessage: pacmanInstall
+          ? "Download the latest Arch package and update with pacman."
+          : "Updates are not available for this build.",
         lastCheckedAt: new Date().toISOString(),
         lastCheckIntent: intent,
       });
@@ -1798,6 +1804,8 @@ export function onAppUpdateChange(listener: AppUpdateListener): () => void {
 }
 
 async function canCheckForUpdates(isDev: boolean): Promise<boolean> {
+  // pacman owns the installed desktop files and applies desktop upgrades.
+  if (pacmanInstall) return false;
   // `isDev` is the dev deploy slot (the development build) - it never has a
   // real update feed, so skip the updater entirely.
   if (isDev) return false;

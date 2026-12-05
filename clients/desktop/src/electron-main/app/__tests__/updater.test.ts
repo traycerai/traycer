@@ -1953,7 +1953,7 @@ describe("channel-change queue ordering", () => {
   });
 });
 
-describe("Linux deb/rpm silent-install gating", () => {
+describe("Linux package update gating", () => {
   it("keeps autoInstallOnAppQuit enabled off Linux", async () => {
     setPlatform("darwin");
     const { autoUpdater, updater } = await loadUpdater(NOT_LINUX_GUIDANCE);
@@ -1994,6 +1994,23 @@ describe("Linux deb/rpm silent-install gating", () => {
 
     await updater.installAutoUpdater(true, makeDeps(true));
 
+    expect(autoUpdater.autoInstallOnAppQuit).toBe(false);
+  });
+
+  it("directs a pacman install to the package manager without checking the feed", async () => {
+    setPlatform("linux");
+    const { autoUpdater, updater } = await loadUpdater({
+      ...NOT_LINUX_GUIDANCE,
+      packageType: "pacman",
+    });
+
+    await updater.installAutoUpdater(false, makeDeps(false));
+
+    expect(await updater.checkForUpdatesNow(false, "manual")).toMatchObject({
+      status: "unavailable",
+      errorMessage: "Download the latest Arch package and update with pacman.",
+    });
+    expect(autoUpdater.checkForUpdates).not.toHaveBeenCalled();
     expect(autoUpdater.autoInstallOnAppQuit).toBe(false);
   });
   it("populates installGuidance on ready when silent install isn't supported", async () => {
@@ -4233,7 +4250,7 @@ describe("macOS native update preparation", () => {
 });
 
 interface LinuxGuidanceTestConfig {
-  readonly packageType: "deb" | "rpm" | null;
+  readonly packageType: "deb" | "rpm" | "pacman" | null;
   readonly silentInstallSupported: boolean;
   readonly isEscalationError: boolean;
 }

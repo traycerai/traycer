@@ -13,6 +13,7 @@ Download the Traycer Desktop app for your operating system. Links always point t
 | **Linux** (AppImage)      | [Download .AppImage](https://github.com/traycerai/traycer/releases/latest/download/traycer-desktop-linux-x86_64.AppImage) | Portable; `chmod +x` then run.                   |
 | **Linux** (Debian/Ubuntu) | [Download .deb](https://github.com/traycerai/traycer/releases/latest/download/traycer-desktop-linux-amd64.deb)            | `sudo apt install ./traycer-desktop-linux-amd64.deb` |
 | **Linux** (Fedora/RHEL)   | [Download .rpm](https://github.com/traycerai/traycer/releases/latest/download/traycer-desktop-linux-x86_64.rpm)           | `sudo dnf install ./traycer-desktop-linux-x86_64.rpm` |
+| **Linux** (Arch/Omarchy)  | [Find the Arch package](https://github.com/traycerai/traycer/releases) | `sudo pacman -U ./traycer-desktop-linux-x86_64.pkg.tar.zst` |
 | **Windows** (x64)         | [Download .exe](https://github.com/traycerai/traycer/releases/latest/download/traycer-desktop-windows-x64.exe)            | Native installer for 64-bit Windows.             |
 | **Windows** (x64, MSI)    | [Download .msi](https://github.com/traycerai/traycer/releases/latest/download/traycer-desktop-windows-x64.msi)            | Windows Installer package.                       |
 | **Windows** (via WSL)     | [Install via WSL](#windows-via-wsl)                                                                                       | Run the Linux desktop app through WSL with WSLg. |
@@ -156,7 +157,9 @@ For an existing installation, quit Desktop and use `traycer data migrate` rather
 
 ### The App
 
-Traycer checks for new versions in the background, but doesn't download them on its own.
+For Arch and Omarchy, download the new `.pkg.tar.zst` from GitHub Releases and install it with the same `pacman -U` command.
+
+On macOS, Windows, and Linux AppImage, `.deb`, and `.rpm` installs, Traycer checks for new versions in the background. You choose when to download them.
 
 To check yourself, choose **Help › Check for Updates**, or **Check for Updates** in the tray menu.
 
@@ -195,7 +198,7 @@ Before removing the app or CLI, run `traycer data status` and record the data-fo
   <Step title="Remove the app">
     - **macOS:** drag Traycer from Applications to the Trash. If you installed it with Homebrew, run `brew uninstall --cask traycer-desktop`.
     - **Windows:** uninstall Traycer from **Settings › Apps › Installed apps**. The `.exe` installer's uninstaller removes the host's logon task only when Desktop installed the CLI. If you installed the CLI separately, its host autostart is kept.
-    - **Linux:** remove the package with `apt` or `dnf`, or delete the AppImage.
+    - **Linux:** remove the package with `apt` or `dnf`, run `sudo pacman -R traycer-desktop` on Arch and Omarchy, or delete the AppImage.
   </Step>
   <Step title="Remove the CLI, if you installed it">
     Run `npm uninstall -g @traycerai/cli` or `brew uninstall traycer`.
