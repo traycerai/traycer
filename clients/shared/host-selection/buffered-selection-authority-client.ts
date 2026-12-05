@@ -500,6 +500,40 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
                     ?.status !== "ready")),
           ))
       ) {
+        const laterSelection = ordered.findLast(
+          (later) =>
+            later.kind === "selection" && later.revision > entry.revision,
+        );
+        const laterActivate = ordered.some(
+          (later) =>
+            later.kind === "selection" &&
+            later.revision > entry.revision &&
+            later.event.change.cause === "activate",
+        );
+        const finalHost =
+          laterSelection?.kind === "selection"
+            ? laterSelection.event.change.effectiveHostId
+            : host;
+        if (
+          entry.revision > snapshot.revision &&
+          !laterActivate &&
+          finalHost === host
+        ) {
+          previous = host;
+          return [
+            {
+              ...entry,
+              event: {
+                ...entry.event,
+                change: {
+                  ...entry.event.change,
+                  previousEffectiveHostId: host,
+                  returnedToLeftHost: false,
+                },
+              },
+            },
+          ];
+        }
         skipped = true;
         if (entry.revision <= snapshot.revision)
           previous = entry.event.change.previousEffectiveHostId;

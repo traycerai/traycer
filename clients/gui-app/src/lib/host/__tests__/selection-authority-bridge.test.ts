@@ -1350,6 +1350,7 @@ describe("mountSelectionAuthorityBridge", () => {
     "stop-after-covered",
     "stale-stop-after-snapshot",
     "replacement-after-stop",
+    "restart-after-timer",
   ] as const)(
     "applies a final stop queued %s before narrating a covered return",
     async (when) => {
@@ -1404,6 +1405,7 @@ describe("mountSelectionAuthorityBridge", () => {
                 "stop-after-covered",
                 "stale-stop-after-snapshot",
                 "replacement-after-stop",
+                "restart-after-timer",
               ].includes(when)
                 ? engine.attach("observer", request)
                 : null;
@@ -1473,6 +1475,8 @@ describe("mountSelectionAuthorityBridge", () => {
         ].includes(when)
       )
         authority.clock.advance(RETURN_TO_TARGET_STABILITY_MS);
+      if (when === "restart-after-timer")
+        kernel.reportRestartIntent("a", "restart-after-timer", null);
       if (when === "activate-after-snapshot")
         expect(
           await engine.activate("source", first.incarnationId, "a"),
@@ -1480,6 +1484,8 @@ describe("mountSelectionAuthorityBridge", () => {
       if (finishAttach === undefined) throw new Error("attach not started");
       finishAttach();
       await attached;
+      if (when === "restart-after-timer")
+        expect(kernel.snapshot().effectiveHostId).toBe("a");
       if (when.startsWith("restart-")) {
         expect(
           engine.snapshot().leases.find((lease) => lease.hostId === "a")
@@ -1512,6 +1518,7 @@ describe("mountSelectionAuthorityBridge", () => {
           "restart-during-replay",
           "stop-after-covered",
           "replacement-after-stop",
+          "restart-after-timer",
         ].includes(when)
       ) {
         expect(toastSpy).not.toHaveBeenCalled();
