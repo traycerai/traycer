@@ -4093,6 +4093,36 @@ export function createOpenEpicStore(
       return { kind: "wait", for: "capture" };
     }
 
+    function canExchangeNativeSeed(
+      held: HeldArtifactBody | null,
+      archived: readonly AcknowledgedSource[],
+      seed: ArtifactBodyTakeoverSeed,
+    ): boolean {
+      const authorityVector = Y.decodeStateVector(
+        Y.encodeStateVectorFromUpdate(seed.update),
+      );
+      const sharesAuthority = (vector: Uint8Array) => {
+        for (const client of Y.decodeStateVector(vector).keys())
+          if (authorityVector.has(client)) return true;
+        return false;
+      };
+      const heldDoc =
+        held?.source.store.getState().getArtifactFragment(artifactId)?.doc ??
+        null;
+      return (
+        (held !== null || archived.length > 0) &&
+        writableCarryGeneration(artifactId, seed.docGuid) === seed.generation &&
+        (held === null ||
+          (heldDoc !== null &&
+            sharesAuthority(Y.encodeStateVector(heldDoc)))) &&
+        archived.every(({ archive }) =>
+          archive.every(({ source }) =>
+            sharesAuthority(Y.encodeStateVectorFromUpdate(source.localUpdate)),
+          ),
+        )
+      );
+    }
+
     async function qualifyBodyProgressSeed(
       held: HeldArtifactBody | null,
       target: BodyTarget,
@@ -4102,7 +4132,10 @@ export function createOpenEpicStore(
       | {
           readonly kind: "ready";
           readonly seed: ArtifactBodyTakeoverSeed | null;
-          readonly archives: ReadonlyMap<object, AcknowledgedArchiveProof>;
+          readonly archives: ReadonlyMap<
+            object,
+            AcknowledgedArchiveProof
+          > | null;
           readonly isFresh: () => boolean;
           readonly heldRuling: HeldBodyRuling | null;
         }
@@ -4178,6 +4211,15 @@ export function createOpenEpicStore(
       ]);
       if (unreadableInput !== null)
         return { kind: "unreadable", content: unreadableInput };
+      if (canExchangeNativeSeed(held, archived, seed)) {
+        return {
+          kind: "ready",
+          seed,
+          archives: null,
+          isFresh,
+          heldRuling: null,
+        };
+      }
       const byPosition = followByPosition({
         held,
         owedCuts,
@@ -4374,7 +4416,7 @@ export function createOpenEpicStore(
         if (qualified.kind !== "ready") return qualified;
         const { seed, archives, isFresh, heldRuling } = qualified;
         if (!isFresh()) return { kind: "wait", for: "proof" };
-        if (held !== null && seed !== null) {
+        if (archives !== null && held !== null && seed !== null) {
           const handedOff = await handOffProvedArchive(held, seed);
           if (handedOff !== null) return handedOff;
         }
@@ -4499,7 +4541,8 @@ export function createOpenEpicStore(
             if (isCurrent()) capture.covered();
             return { settlement: { kind: "wait", for: "coverage" } };
           }
-          const readRuling = await readSourceRulings(capture);
+          const readRuling =
+            archives === null ? null : await readSourceRulings(capture);
           if (!ownsPlacement())
             return { settlement: waitAfterRefusedAdoption(capture) };
           const unreadableCapture = undeclaredBodyContentIn(
@@ -4540,7 +4583,7 @@ export function createOpenEpicStore(
             );
             if (residentRead.unreadable !== null) return null;
             const carries = capture.placements.map((carry) => {
-              const ruling = readRuling(carry);
+              const ruling = readRuling?.(carry) ?? null;
               if (ruling === null || carry.acknowledged !== undefined)
                 return carry;
               return {
@@ -4737,6 +4780,7 @@ export function createOpenEpicStore(
           generation: number,
           capture: ProgressCapture,
         ): PlacementSettlement | null {
+          if (archives === null) return null;
           const covered: OpenEpicBodyCarryPlacement[] = [];
           let seedSnapshot: Uint8Array | undefined;
           for (const carry of capture.placements) {
@@ -4852,7 +4896,7 @@ export function createOpenEpicStore(
           let seedSnapshot: Uint8Array | null = null;
           for (const { acknowledged } of placements) {
             if (acknowledged === undefined) return null;
-            const proof = archives.get(acknowledged.origin);
+            const proof = archives?.get(acknowledged.origin);
             if (proof?.cuts.get(acknowledged.cutId) !== true) return "unproved";
             seedSnapshot = proof.seedSnapshot;
           }
