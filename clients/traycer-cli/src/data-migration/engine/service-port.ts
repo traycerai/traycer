@@ -1,11 +1,19 @@
 import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
+import { cliConfigPath } from "@traycer/protocol/config/paths";
 import type { ExternalAction } from "@traycer/protocol/config/data-migration-contracts";
+import {
+  updateAttemptLockPath,
+  updateAttemptRecordPath,
+} from "@traycer/protocol/config/host-update-attempt-paths";
 import {
   withCliUpdateContender,
   type WithCliUpdateContenderOptions,
 } from "../../host/update-contender";
-import { removeAbandonedSupervisorLock } from "../../host/supervisor-lock";
+import {
+  removeAbandonedSupervisorLock,
+  supervisorLockPath,
+} from "../../host/supervisor-lock";
 import { stopHostServiceWithAttempt } from "../../host/update-mutation";
 import { isErrnoException } from "../../runner/errors";
 import { createServiceController, type ServiceController } from "../../service";
@@ -16,7 +24,12 @@ import {
   type ServiceLabel,
 } from "../../service/label";
 import { DEV_DESKTOP_SLOT_ENV } from "../../store/dev-desktop-slot";
-import { hostHomeDir } from "../../store/paths";
+import {
+  cliLockPath,
+  hostHomeDir,
+  hostPidMetadataPath,
+  hostStopIntentPath,
+} from "../../store/paths";
 import type {
   ExternalActionBlocker,
   ExternalActionPlan,
@@ -27,7 +40,8 @@ import {
   planWindowsTaskRelocation,
 } from "../external-actions/windows-task-actions";
 import { planWindowsUserPathRelocation } from "../external-actions/windows-user-path-action";
-import { engineBlocker, type EngineBlocker } from "./engine-types";
+import { EngineStop, engineBlocker, type EngineBlocker } from "./engine-types";
+import { assertNoInRootLink } from "./semantic-path";
 
 /**
  * Everything outside the copied data root that names it and that the
@@ -69,7 +83,9 @@ export async function migrationServiceLabels(
   ];
   let slots: string[] = [];
   try {
-    slots = (await readdir(join(sourceRoot, "host", "dev-runs"))).sort();
+    const runs = join(sourceRoot, "host", "dev-runs");
+    await assertNoInRootLink(sourceRoot, runs, "participant-alias");
+    slots = (await readdir(runs)).sort();
   } catch (error) {
     if (
       !isErrnoException(error) ||
@@ -78,6 +94,12 @@ export async function migrationServiceLabels(
       throw error;
   }
   for (const slot of slots) labels.push(devServiceLabelForSlot(slot));
+  for (const label of labels)
+    await assertNoInRootLink(
+      sourceRoot,
+      labelHostHomeUnder(join(sourceRoot, "host"), label),
+      "participant-alias",
+    );
   return labels;
 }
 
@@ -113,9 +135,13 @@ export async function removeAbandonedSupervisorLocks(
   sourceRoot: string,
 ): Promise<void> {
   for (const label of await migrationServiceLabels(sourceRoot)) {
-    await removeAbandonedSupervisorLock(
-      labelHostHomeUnder(join(sourceRoot, "host"), label),
+    const home = labelHostHomeUnder(join(sourceRoot, "host"), label);
+    await assertNoInRootLink(
+      sourceRoot,
+      supervisorLockPath(home),
+      "participant-alias",
     );
+    await removeAbandonedSupervisorLock(home);
   }
 }
 
@@ -167,14 +193,30 @@ function stopContenderOptions(
 async function stopHosts(
   controller: ServiceController,
   labels: readonly ServiceLabel[],
+  sourceRoot: string,
 ): Promise<readonly EngineBlocker[]> {
   const blockers: EngineBlocker[] = [];
   for (const label of labels) {
     try {
       await asLabelSlot(label, async () => {
+        for (const path of [
+          hostPidMetadataPath(label.environment),
+          cliConfigPath(),
+        ]) {
+          await assertNoInRootLink(sourceRoot, path, "service-path-alias");
+        }
         const status = await controller.status(label);
         if (status.state !== "running") return;
         const contenderOptions = stopContenderOptions(label);
+        const home = labelHostHomeDir(label);
+        for (const path of [
+          cliLockPath(label.environment),
+          hostStopIntentPath(label.environment),
+          updateAttemptLockPath(home),
+          updateAttemptRecordPath(home),
+        ]) {
+          await assertNoInRootLink(sourceRoot, path, "service-path-alias");
+        }
         await withCliUpdateContender(contenderOptions, (capability) =>
           stopHostServiceWithAttempt(
             capability,
@@ -187,6 +229,10 @@ async function stopHosts(
         );
       });
     } catch (error) {
+      if (error instanceof EngineStop) {
+        blockers.push(...error.blockers);
+        continue;
+      }
       blockers.push(
         engineBlocker(
           "host-stop-refused",
@@ -216,6 +262,7 @@ export function windowsServiceRelocationPort(): ServiceRelocationPort {
       stopHosts(
         createServiceController(),
         await migrationServiceLabels(roots.sourceRoot),
+        roots.sourceRoot,
       ),
   };
 }
@@ -255,6 +302,7 @@ export function posixServiceRelocationPort(input: {
         : stopHosts(
             input.controller,
             await migrationServiceLabels(roots.sourceRoot),
+            roots.sourceRoot,
           ),
   };
 }

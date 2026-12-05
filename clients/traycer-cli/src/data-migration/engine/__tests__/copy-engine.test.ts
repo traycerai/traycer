@@ -4,13 +4,17 @@ import {
   mkdir,
   readdir,
   readFile,
+  readlink,
+  realpath,
   rm,
+  rmdir,
   symlink,
   writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { MigrationId } from "@traycer/protocol/config/data-migration-contracts";
+import { runWindowsPowerShell } from "@traycer/protocol/config/data-root-target";
 import {
   newTempNonce,
   ownedTempNonces,
@@ -26,6 +30,7 @@ import {
   copyInventory,
   copyTempPath,
   parseCopyTemp,
+  verifyCopiedLinks,
   type CopyResult,
 } from "../copy-engine";
 import type { EngineCheckpoint } from "../engine-types";
@@ -46,6 +51,132 @@ const OTHER_MIGRATION_ID: MigrationId =
   "m-00000000-0000-4000-8000-0000000000ff";
 const UNICODE_FILE = "notes/ünïcode-文件.txt";
 const LARGE_FILE = "blob/large.bin";
+
+describe.runIf(process.platform === "win32")("Windows copy engine", () => {
+  const scratch = scratchScope();
+
+  it(
+    "rebases a real junction and retains its kind when verification runs again",
+    { timeout: 30_000 },
+    async () => {
+      const base = await scratch.create();
+      const sourceRoot = join(base, "source");
+      const destinationRoot = join(base, "destination");
+      await mkdir(join(sourceRoot, "target"), { recursive: true });
+      await mkdir(destinationRoot);
+      const exactTarget = join(sourceRoot, "target");
+      const sourceTarget =
+        exactTarget.slice(0, 1).toLowerCase() + exactTarget.slice(1);
+      await symlink(sourceTarget, join(sourceRoot, "skills"), "junction");
+      const signal = new AbortController().signal;
+      const inventory = await freezeContentInventory({
+        sourceRoot,
+        migrationId: MIGRATION_ID,
+        providerRoots: [],
+        signal,
+      });
+      const input = { sourceRoot, destinationRoot, inventory };
+      await copyInventory({
+        ...input,
+        migrationId: MIGRATION_ID,
+        platform: process.platform,
+        signal,
+        progressEvery: 2,
+        now: () => "2026-01-01T00:00:00.000Z",
+        progress: () => Promise.resolve(),
+        checkpoint: () => Promise.resolve(),
+      });
+      const destination = join(destinationRoot, "skills");
+      const linkType = await runWindowsPowerShell(
+        "(Get-Item -LiteralPath $env:TRAYCER_DATA_ROOT_PATH -Force).LinkType",
+        destination,
+      );
+      expect(linkType.trim()).toBe("Junction");
+      expect(await readlink(destination)).toBe(join(destinationRoot, "target"));
+      expect(await realpath(destination)).toBe(
+        await realpath(join(destinationRoot, "target")),
+      );
+      await verifyCopiedLinks(input);
+    },
+  );
+  it.each(["trailing", "dot"])(
+    "refuses a native junction with a %s target spelling that creation would change",
+    { timeout: 60_000 },
+    async (form) => {
+      const sourceRoot = await scratch.create();
+      const target = join(sourceRoot, "target");
+      const path = join(sourceRoot, form);
+      await mkdir(target);
+      await symlink(target, path, "junction");
+      // Node normalizes a junction at creation. Set its native substitute name
+      // directly so the fixture reaches readlink with the original spelling.
+      const suffix = form === "trailing" ? "\\" : "\\..\\target";
+      await runWindowsPowerShell(
+        `
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+
+public static class JunctionFixture {
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  private static extern SafeFileHandle CreateFile(string path, uint access, uint share,
+      IntPtr security, uint disposition, uint flags, IntPtr template);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  private static extern bool DeviceIoControl(SafeFileHandle file, uint code, byte[] input,
+      int inSize, byte[] output, int outSize, out int transferred, IntPtr overlapped);
+
+  public static void Append(string path, string suffix) {
+    using (var file = CreateFile(path, 0xC0000000, 0, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero)) {
+      if (file.IsInvalid) throw new Win32Exception();
+      var before = new byte[16384];
+      int size;
+      if (!DeviceIoControl(file, 0x900A8, null, 0, before, before.Length, out size, IntPtr.Zero))
+        throw new Win32Exception();
+      var extra = Encoding.Unicode.GetBytes(suffix);
+      var length = BitConverter.ToUInt16(before, 10);
+      var end = 16 + BitConverter.ToUInt16(before, 8) + length;
+      var after = new byte[size + extra.Length];
+      Buffer.BlockCopy(before, 0, after, 0, end);
+      Buffer.BlockCopy(extra, 0, after, end, extra.Length);
+      Buffer.BlockCopy(before, end, after, end + extra.Length, size - end);
+      BitConverter.GetBytes((ushort)(after.Length - 8)).CopyTo(after, 4);
+      BitConverter.GetBytes((ushort)(length + extra.Length)).CopyTo(after, 10);
+      BitConverter.GetBytes((ushort)(BitConverter.ToUInt16(before, 12) + extra.Length)).CopyTo(after, 12);
+      if (!DeviceIoControl(file, 0x900A4, after, after.Length, null, 0, out size, IntPtr.Zero))
+        throw new Win32Exception();
+    }
+  }
+}
+'@
+[JunctionFixture]::Append($env:TRAYCER_DATA_ROOT_PATH, '${suffix}')
+`,
+        path,
+      );
+      expect(await readlink(path)).toBe(target + suffix);
+      const stop = await captureStop(
+        freezeContentInventory({
+          sourceRoot,
+          migrationId: MIGRATION_ID,
+          providerRoots: [],
+          signal: new AbortController().signal,
+        }),
+      );
+      expect(stop.blockers).toEqual([
+        {
+          code: "unsupported-entry",
+          object: form,
+          message:
+            "the data folder contains a link this move cannot recreate exactly",
+        },
+      ]);
+    },
+  );
+});
 
 /** The migration's own evidence folder is not part of the copied tree. */
 function isEvidence(relative: string): boolean {
@@ -390,6 +521,42 @@ describe.skipIf(process.platform === "win32")(
     });
 
     describe("refusals", () => {
+      it("refuses a destination parent replaced by a link after the source link check", async () => {
+        const state = await setup();
+        const parent = "copy-links";
+        const link = `${parent}/link`;
+        await mkdir(underRoot(state.sourceRoot, parent));
+        await symlink(`../${HOST_ID_FILE}`, underRoot(state.sourceRoot, link));
+        const outside = await scratch.create();
+        const destParent = underRoot(state.destinationRoot, parent);
+        const options = plain();
+        const inventory = await freezeContentInventory({
+          sourceRoot: state.sourceRoot,
+          migrationId: MIGRATION_ID,
+          providerRoots: [],
+          signal: options.signal,
+        });
+
+        const stop = await captureStop(
+          copy(
+            { ...state, inventory },
+            {
+              ...options,
+              checkpoint: async (point) => {
+                if (point !== "before-copy-link") return;
+                await rmdir(destParent);
+                await symlink(outside, destParent, "dir");
+              },
+            },
+          ),
+        );
+
+        expect(stop.blockers).toMatchObject([
+          { code: "destination-modified", object: parent },
+        ]);
+        expect(await readdir(outside)).toEqual([]);
+      });
+
       it("never merges into a populated destination (conflict, destination-populated), writing nothing", async () => {
         const state = await setup();
         await writeFile(join(state.destinationRoot, "stray.txt"), "not ours");
