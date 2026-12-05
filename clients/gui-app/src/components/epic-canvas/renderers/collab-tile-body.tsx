@@ -652,7 +652,7 @@ function useArtifactBodyPermissions(
   );
   const displayedWriter = useStore(bodyHandle.store, (state) => {
     if (!("displayedWriterByArtifactId" in state)) return "legacy";
-    const values = state.displayedWriterByArtifactId;
+    const values: unknown = Reflect.get(state, "displayedWriterByArtifactId");
     if (typeof values !== "object" || values === null) return "unestablished";
     const value: unknown = Reflect.get(values, artifactId);
     return value === "writable" || value === "lost" ? value : "unestablished";
