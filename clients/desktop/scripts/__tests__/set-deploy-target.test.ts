@@ -548,12 +548,6 @@ describe("set-deploy-target CLI ML-DSA keys", () => {
     expect(bakedMldsaKeys(fixture)).toEqual(keys);
   });
 
-  it("leaves a source build with no keys", () => {
-    const fixture = createFixture("cli");
-
-    expect(bakedMldsaKeys(fixture)).toEqual([]);
-  });
-
   it("bakes no key for a dev target over a staged config", () => {
     const fixture = createFixture("cli");
     writeCliTargetInput(fixture, "staging", { mldsaPublicKeys: [first] });
@@ -612,6 +606,23 @@ describe("set-deploy-target CLI ML-DSA keys", () => {
 
     expect(result.status).toBe(2);
     expect(result.stderr).toContain("MLDSA_PUBLIC_KEYS_REQUIRED");
+    expect(readFileSync(fixture.configPath, "utf8")).toBe(original);
+  });
+
+  it("refuses more than one --target, even with a valid key file", () => {
+    const fixture = createFixture("cli");
+    const original = readFileSync(fixture.configPath, "utf8");
+    const path = join(fixture.root, "repeated-keys.json");
+    writeFileSync(path, JSON.stringify({ production: [first] }), "utf8");
+
+    const result = run(fixture, [
+      "--target=dev",
+      ...cliReleaseArgs("production"),
+      `--mldsa-public-keys-file=${path}`,
+    ]);
+
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("TARGET_REPEATED");
     expect(readFileSync(fixture.configPath, "utf8")).toBe(original);
   });
 

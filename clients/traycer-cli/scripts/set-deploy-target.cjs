@@ -41,7 +41,16 @@ const supportedHostVersion = parseSupportedHostVersion(
 );
 
 const allowUnpinnedHost = process.argv.includes("--allow-unpinned-host");
-const targetArg = process.argv.find((arg) => arg.startsWith("--target="));
+// The rewriter takes the last `--target=` and the checks here the first, so
+// two of them could stamp one target with another's keys and coordinates.
+const targetArgs = process.argv.filter((arg) => arg.startsWith("--target="));
+if (targetArgs.length > 1) {
+  console.error(
+    `[set-deploy-target] TARGET_REPEATED: pass --target once (got ${targetArgs.join(" ")})`,
+  );
+  process.exit(2);
+}
+const targetArg = targetArgs[0];
 const target =
   targetArg === undefined ? null : targetArg.slice("--target=".length);
 // `--restore` puts the committed config back and needs no coordinate, so it

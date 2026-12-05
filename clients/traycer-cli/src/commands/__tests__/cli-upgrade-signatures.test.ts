@@ -37,7 +37,27 @@ import {
 
 const mocks = vi.hoisted(() => ({
   versionsManifest: null as CliVersionsManifest | null,
+  // When set, `rename` onto THIS path fails with EBUSY: the supervisor
+  // holding the live binary, as the swap sees it.
+  renameLockedDest: null as string | null,
 }));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    rename: async (from: Parameters<typeof actual.rename>[0], to: string) => {
+      if (mocks.renameLockedDest !== null && to === mocks.renameLockedDest) {
+        const err: NodeJS.ErrnoException = new Error(
+          `EBUSY: resource busy or locked, rename -> '${to}'`,
+        );
+        err.code = "EBUSY";
+        throw err;
+      }
+      return actual.rename(from, to);
+    },
+  };
+});
 
 vi.mock("../../registry/cli-versions", async (importOriginal) => {
   const actual =
@@ -68,9 +88,11 @@ const LIVE_BYTES = "original-live-bytes";
 const NEW_BYTES = "signed-cli-bytes";
 const TARGET_VERSION = "1.5.1";
 const SIDECAR_MAX_BYTES = 16 * 1024;
+const MINISIG_MAX_BYTES = 1024 * 1024;
 
 let workHome: string;
 let liveBinaryPath: string;
+let platformKey: HostPlatformKey;
 let minisignKey: GeneratedKey;
 let mldsaKey: MldsaKey;
 const servers: Server[] = [];
@@ -128,68 +150,109 @@ function readManifest(): Record<string, unknown> {
   );
 }
 
-// What the origin serves besides the binary.
+interface Reply {
+  readonly status: number;
+  readonly body: string;
+}
+
+// What the origin serves: the binary and the two signature documents.
 interface Served {
-  readonly minisig: string;
-  // null answers 404.
-  readonly sidecar: string | null;
+  readonly binary: string;
+  readonly minisig: Reply;
+  readonly sidecar: Reply;
+}
+
+const NOT_FOUND: Reply = { status: 404, body: "" };
+
+function ok(body: string): Reply {
+  return { status: 200, body };
 }
 
 interface Origin {
   readonly requested: string[];
+  // Replaces what the origin serves, and the feed's sha256 with it.
+  readonly serve: (served: Served) => void;
 }
 
-async function serveFeed(served: Served, feedKeyId: string): Promise<Origin> {
+async function serveFeed(initial: Served, feedKeyId: string): Promise<Origin> {
   const requested: string[] = [];
+  let served = initial;
+  let publish: (binary: string) => void = () => undefined;
   const baseUrl = await startFaultServer((request, response) => {
     const path = request.url ?? "";
     requested.push(path);
-    let body: string | null;
-    if (path === "/cli") body = NEW_BYTES;
-    else if (path === "/cli.minisig") body = served.minisig;
-    else if (path === "/cli.minisig.mldsa") body = served.sidecar;
-    else body = null;
-    response.writeHead(body === null ? 404 : 200, {
-      "content-length": String(Buffer.byteLength(body ?? "")),
+    let reply: Reply;
+    if (path === "/cli") reply = ok(served.binary);
+    else if (path === "/cli.minisig") reply = served.minisig;
+    else if (path === "/cli.minisig.mldsa") reply = served.sidecar;
+    else reply = NOT_FOUND;
+    response.writeHead(reply.status, {
+      "content-length": String(Buffer.byteLength(reply.body)),
     });
-    response.end(body ?? "");
+    response.end(reply.body);
   }, servers);
-  const { currentCliPlatformKey } = await import("../../registry/cli-versions");
-  const platformKey: HostPlatformKey = currentCliPlatformKey();
-  mocks.versionsManifest = {
-    schemaVersion: 1,
-    generatedAt: "2026-05-01T00:00:00Z",
-    latest: TARGET_VERSION,
-    version: TARGET_VERSION,
-    releaseNotesUrl: "https://example.test/release-notes",
-    compatibilityEpoch: null,
-    platforms: {
-      [platformKey]: {
-        available: true,
-        unavailableReason: null,
-        url: `${baseUrl}/cli`,
-        sizeBytes: Buffer.byteLength(NEW_BYTES),
-        sha256: createHash("sha256").update(NEW_BYTES).digest("hex"),
-        signatureUrl: `${baseUrl}/cli.minisig`,
-        signatureAlgorithm: "minisign",
-        publicKeyId: feedKeyId,
+  publish = (binary) => {
+    mocks.versionsManifest = {
+      schemaVersion: 1,
+      generatedAt: "2026-05-01T00:00:00Z",
+      latest: TARGET_VERSION,
+      version: TARGET_VERSION,
+      releaseNotesUrl: "https://example.test/release-notes",
+      compatibilityEpoch: null,
+      platforms: {
+        [platformKey]: {
+          available: true,
+          unavailableReason: null,
+          url: `${baseUrl}/cli`,
+          sizeBytes: Buffer.byteLength(binary),
+          sha256: createHash("sha256").update(binary).digest("hex"),
+          signatureUrl: `${baseUrl}/cli.minisig`,
+          signatureAlgorithm: "minisign",
+          publicKeyId: feedKeyId,
+        },
       },
+    };
+  };
+  publish(initial.binary);
+  return {
+    requested,
+    serve: (next) => {
+      served = next;
+      publish(next.binary);
     },
   };
-  return { requested };
 }
 
-function minisign(key: GeneratedKey): string {
+// The trusted comment the release pipeline signs.
+function releaseComment(version: string, platform: string): string {
+  return `traycer-cli ${version} ${platform}`;
+}
+
+function minisign(binary: string, key: GeneratedKey, comment: string): string {
   return makeSignatureFile({
-    message: Buffer.from(NEW_BYTES),
+    message: Buffer.from(binary),
     key,
-    trustedComment: "traycer-cli",
+    trustedComment: comment,
     prehashed: true,
   });
 }
 
-function validSidecar(minisig: string, key: MldsaKey): string {
-  return mldsaSidecar(Buffer.from(NEW_BYTES), minisig, key);
+function validSidecar(binary: string, minisig: string, key: MldsaKey): string {
+  return mldsaSidecar(Buffer.from(binary), minisig, key);
+}
+
+// A binary signed the way the release pipeline signs the feed's offer.
+function signedServed(binary: string): Served {
+  const minisig = minisign(
+    binary,
+    minisignKey,
+    releaseComment(TARGET_VERSION, platformKey),
+  );
+  return {
+    binary,
+    minisig: ok(minisig),
+    sidecar: ok(validSidecar(binary, minisig, mldsaKey)),
+  };
 }
 
 async function bake(
@@ -212,8 +275,17 @@ async function runUpgrade(): Promise<
   })(fakeCtx());
 }
 
-// A refusal leaves nothing behind: no staged download next to the live
-// binary, the live binary as it was, and no recorded pending upgrade.
+// Files the upgrade left beside the live binary, by staging suffix.
+function stagedFiles(stage: "download" | "ready"): string[] {
+  return readdirSync(join(workHome, "bin")).filter(
+    (name) =>
+      name.startsWith(`.traycer-upgrade-${TARGET_VERSION}-`) &&
+      name.includes(`.${stage}`),
+  );
+}
+
+// A refusal leaves nothing behind: no staged file next to the live binary,
+// the live binary as it was, and no recorded pending upgrade.
 function expectNothingSwapped(): void {
   expect(readFileSync(liveBinaryPath, "utf8")).toBe(LIVE_BYTES);
   expect(readdirSync(join(workHome, "bin"))).toEqual(["traycer"]);
@@ -231,6 +303,10 @@ describe("cli upgrade signature checks", () => {
     process.env.USERPROFILE = workHome;
     vi.resetModules();
     mocks.versionsManifest = null;
+    mocks.renameLockedDest = null;
+    const { currentCliPlatformKey } =
+      await import("../../registry/cli-versions");
+    platformKey = currentCliPlatformKey();
     minisignKey = makeKey();
     mldsaKey = makeMldsaKey();
 
@@ -252,9 +328,8 @@ describe("cli upgrade signature checks", () => {
   });
 
   it("installs a binary whose two signatures both verify", async () => {
-    const minisig = minisign(minisignKey);
     const origin = await serveFeed(
-      { minisig, sidecar: validSidecar(minisig, mldsaKey) },
+      signedServed(NEW_BYTES),
       minisignKey.trustedPublicKey.keyId,
     );
 
@@ -271,58 +346,103 @@ describe("cli upgrade signature checks", () => {
       pendingUpgrade: null,
     });
     expect(origin.requested).toContain("/cli.minisig.mldsa");
+    expect(readdirSync(join(workHome, "bin"))).toEqual(["traycer"]);
   });
 
-  describe.each([
-    [
-      "a missing sidecar",
-      (minisig: string) => ({ minisig, sidecar: null as string | null }),
-    ],
+  describe.each<readonly [string, (base: Served) => Served]>([
+    ["a missing sidecar", (base) => ({ ...base, sidecar: NOT_FOUND })],
     [
       "a flipped signature byte",
-      (minisig: string) => {
-        const object = JSON.parse(validSidecar(minisig, mldsaKey));
+      (base) => {
+        const object = JSON.parse(base.sidecar.body);
         const bytes = Buffer.from(object.sig, "base64");
         bytes[0] ^= 1;
         return {
-          minisig,
-          sidecar: `${JSON.stringify({ ...object, sig: bytes.toString("base64") })}\n`,
+          ...base,
+          sidecar: ok(
+            `${JSON.stringify({ ...object, sig: bytes.toString("base64") })}\n`,
+          ),
         };
       },
     ],
     [
       "a key id that is not trusted",
-      (minisig: string) => ({
-        minisig,
-        sidecar: validSidecar(minisig, makeMldsaKey()),
+      (base) => ({
+        ...base,
+        sidecar: ok(
+          validSidecar(base.binary, base.minisig.body, makeMldsaKey()),
+        ),
       }),
     ],
     [
       "a sidecar over 16 KiB",
-      (minisig: string) => ({
-        minisig,
-        sidecar: `${validSidecar(minisig, mldsaKey).trimEnd()}${" ".repeat(SIDECAR_MAX_BYTES)}`,
+      (base) => ({
+        ...base,
+        sidecar: ok(
+          `${base.sidecar.body.trimEnd()}${" ".repeat(SIDECAR_MAX_BYTES)}`,
+        ),
       }),
     ],
     [
       "a sidecar that covers a different .minisig",
-      (minisig: string) => ({
-        minisig,
-        sidecar: validSidecar(
-          makeSignatureFile({
-            message: Buffer.from(NEW_BYTES),
-            key: minisignKey,
-            trustedComment: "another signature",
-            prehashed: true,
-          }),
-          mldsaKey,
+      (base) => ({
+        ...base,
+        sidecar: ok(
+          validSidecar(
+            base.binary,
+            minisign(base.binary, minisignKey, "another signature"),
+            mldsaKey,
+          ),
         ),
       }),
     ],
-  ])("refuses %s", (_name, build) => {
-    it("with HOST_VERIFY_FAILED and swaps nothing", async () => {
-      const minisig = minisign(minisignKey);
-      await serveFeed(build(minisig), minisignKey.trustedPublicKey.keyId);
+    [
+      "valid signatures whose comment names another version",
+      (base) => {
+        const minisig = minisign(
+          base.binary,
+          minisignKey,
+          releaseComment("1.5.0", platformKey),
+        );
+        return {
+          ...base,
+          minisig: ok(minisig),
+          sidecar: ok(validSidecar(base.binary, minisig, mldsaKey)),
+        };
+      },
+    ],
+    [
+      "valid signatures whose comment names another platform",
+      (base) => {
+        const minisig = minisign(
+          base.binary,
+          minisignKey,
+          releaseComment(TARGET_VERSION, "another-platform"),
+        );
+        return {
+          ...base,
+          minisig: ok(minisig),
+          sidecar: ok(validSidecar(base.binary, minisig, mldsaKey)),
+        };
+      },
+    ],
+    [
+      "a .minisig the origin does not have",
+      (base) => ({ ...base, minisig: NOT_FOUND }),
+    ],
+    [
+      "a .minisig over 1 MiB",
+      (base) => ({
+        ...base,
+        minisig: ok("x".repeat(MINISIG_MAX_BYTES + 1)),
+      }),
+    ],
+  ])("refuses %s", (_name, spoil) => {
+    it("with HOST_VERIFY_FAILED, deletes the download and swaps nothing", async () => {
+      await serveFeed(
+        spoil(signedServed(NEW_BYTES)),
+        minisignKey.trustedPublicKey.keyId,
+      );
 
       await expect(runUpgrade()).rejects.toMatchObject({
         code: "E_HOST_VERIFY_FAILED",
@@ -333,11 +453,7 @@ describe("cli upgrade signature checks", () => {
   });
 
   it("refuses a .minisig whose key id differs from the feed's publicKeyId", async () => {
-    const minisig = minisign(minisignKey);
-    await serveFeed(
-      { minisig, sidecar: validSidecar(minisig, mldsaKey) },
-      "0123456789abcdef",
-    );
+    await serveFeed(signedServed(NEW_BYTES), "0123456789abcdef");
 
     await expect(runUpgrade()).rejects.toMatchObject({
       code: "E_HOST_VERIFY_FAILED",
@@ -348,9 +464,17 @@ describe("cli upgrade signature checks", () => {
 
   it("refuses a .minisig signed under a key the build does not trust", async () => {
     const stranger = makeKey();
-    const minisig = minisign(stranger);
+    const minisig = minisign(
+      NEW_BYTES,
+      stranger,
+      releaseComment(TARGET_VERSION, platformKey),
+    );
     await serveFeed(
-      { minisig, sidecar: validSidecar(minisig, mldsaKey) },
+      {
+        binary: NEW_BYTES,
+        minisig: ok(minisig),
+        sidecar: ok(validSidecar(NEW_BYTES, minisig, mldsaKey)),
+      },
       stranger.trustedPublicKey.keyId,
     );
 
@@ -364,7 +488,7 @@ describe("cli upgrade signature checks", () => {
   it("keeps the sha256 check alone in a build that bakes no ML-DSA key", async () => {
     await bake([], []);
     const origin = await serveFeed(
-      { minisig: "not a signature", sidecar: null },
+      { binary: NEW_BYTES, minisig: ok("not a signature"), sidecar: NOT_FOUND },
       "0123456789abcdef",
     );
 
@@ -377,4 +501,74 @@ describe("cli upgrade signature checks", () => {
     expect(readFileSync(liveBinaryPath, "utf8")).toBe(NEW_BYTES);
     expect(origin.requested).toEqual(["/cli"]);
   });
+
+  it("keeps the download for the next attempt when the .minisig keeps failing", async () => {
+    const origin = await serveFeed(
+      { ...signedServed(NEW_BYTES), minisig: { status: 503, body: "" } },
+      minisignKey.trustedPublicKey.keyId,
+    );
+
+    await expect(runUpgrade()).rejects.toMatchObject({
+      code: "E_REGISTRY_UNAVAILABLE",
+    });
+
+    expect(
+      origin.requested.filter((path) => path === "/cli.minisig").length,
+    ).toBeGreaterThan(1);
+    expect(stagedFiles("download")).toHaveLength(1);
+    expect(stagedFiles("ready")).toEqual([]);
+    expect(readFileSync(liveBinaryPath, "utf8")).toBe(LIVE_BYTES);
+    expect(readManifest()).toMatchObject({
+      version: "1.0.0",
+      pendingUpgrade: null,
+    });
+  }, 20_000);
+
+  // A pending upgrade names the `.ready` file and a later restart publishes
+  // whatever it holds, so a retry that fails must not touch it.
+  it("publishes the verified bytes of a pending upgrade after a later retry fails", async () => {
+    const origin = await serveFeed(
+      signedServed(NEW_BYTES),
+      minisignKey.trustedPublicKey.keyId,
+    );
+    mocks.renameLockedDest = liveBinaryPath;
+
+    const first = await runUpgrade();
+
+    expect(first.data).toMatchObject({
+      status: "pending-upgrade",
+      reason: "binary-locked",
+    });
+    const [readyName] = stagedFiles("ready");
+    const readyPath = join(workHome, "bin", readyName);
+    expect(readFileSync(readyPath, "utf8")).toBe(NEW_BYTES);
+    expect(readManifest()).toMatchObject({
+      pendingUpgrade: { version: TARGET_VERSION, stagedBinaryPath: readyPath },
+    });
+
+    // The origin now serves other bytes, with the feed's sha256 to match,
+    // and cannot produce their signature.
+    const other = "unverified-other-bytes";
+    origin.serve({
+      ...signedServed(other),
+      minisig: { status: 503, body: "" },
+    });
+    await expect(runUpgrade()).rejects.toMatchObject({
+      code: "E_REGISTRY_UNAVAILABLE",
+    });
+
+    expect(readFileSync(readyPath, "utf8")).toBe(NEW_BYTES);
+    expect(readManifest()).toMatchObject({
+      pendingUpgrade: { version: TARGET_VERSION, stagedBinaryPath: readyPath },
+    });
+
+    mocks.renameLockedDest = null;
+    const { finalizePendingCliUpgrade } = await import("../cli-upgrade");
+    const outcome = await finalizePendingCliUpgrade({
+      environment: "production",
+    });
+
+    expect(outcome).toMatchObject({ status: "finalised" });
+    expect(readFileSync(liveBinaryPath, "utf8")).toBe(NEW_BYTES);
+  }, 30_000);
 });

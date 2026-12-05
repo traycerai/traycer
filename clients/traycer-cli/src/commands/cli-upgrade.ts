@@ -9,7 +9,10 @@ import {
 import { basename, dirname, join, resolve } from "node:path";
 import { hashFileSha256 } from "../installer/sha256";
 import { mldsaSidecarCheck } from "../registry/client";
-import { downloadToFile, fetchBytes } from "../registry/fetch-resource";
+import {
+  downloadToFile,
+  fetchRequiredSignatureBytes,
+} from "../registry/fetch-resource";
 import { verifyMinisignArchive } from "../registry/minisign";
 import { loadTrustedKeys } from "../registry/trusted-keys";
 import type { HostPlatformAsset } from "../registry/types";
@@ -385,11 +388,15 @@ export function buildCliUpgradeCommand(args: CliUpgradeArgs): CommandFn {
           environment: ctx.runtime.environment,
           platformKey,
         });
-        const stagedBinaryPath = resolveStagingPath({
+        const stagingPath = {
           installDir,
           targetVersion,
           platformKey,
           livePath: manifest.binaryPath,
+        };
+        const downloadPath = resolveStagingPath({
+          ...stagingPath,
+          stage: "download",
         });
 
         ctx.progress({
@@ -403,7 +410,7 @@ export function buildCliUpgradeCommand(args: CliUpgradeArgs): CommandFn {
         try {
           await downloadToFile({
             url: asset.url,
-            destPath: stagedBinaryPath,
+            destPath: downloadPath,
             expectedSizeBytes: asset.sizeBytes,
             expectedSha256: asset.sha256,
             onProgress: ({ downloadedBytes, totalBytes }) =>
@@ -461,7 +468,12 @@ export function buildCliUpgradeCommand(args: CliUpgradeArgs): CommandFn {
         }
 
         try {
-          await verifyDownloadedCliBinary(stagedBinaryPath, asset);
+          await verifyDownloadedCliBinary({
+            binaryPath: downloadPath,
+            asset,
+            targetVersion,
+            platformKey,
+          });
         } catch (cause) {
           ctx.runtime.logger.error(
             "CLI upgrade signature verification failed",
@@ -477,10 +489,15 @@ export function buildCliUpgradeCommand(args: CliUpgradeArgs): CommandFn {
             cause instanceof CliError &&
             cause.code === CLI_ERROR_CODES.HOST_VERIFY_FAILED
           ) {
-            await unlink(stagedBinaryPath).catch(() => undefined);
+            await unlink(downloadPath).catch(() => undefined);
           }
           throw cause;
         }
+        const stagedBinaryPath = resolveStagingPath({
+          ...stagingPath,
+          stage: "ready",
+        });
+        await rename(downloadPath, stagedBinaryPath);
 
         // Make sure the staged binary is executable on POSIX.
         if (process.platform !== "win32") {
@@ -834,7 +851,13 @@ async function publishAcrossFilesystems(opts: {
   return { status: "replaced", errorMessage: null };
 }
 
-// Where the download lands, guaranteed NOT to be the live binary.
+// Where the download lands (`.download`) and where the checked bytes wait
+// for the swap (`.ready`), each guaranteed NOT to be the live binary.
+//
+// Two names because a `pendingUpgrade` records the `.ready` path and a later
+// restart publishes whatever it holds. Only bytes that passed every check are
+// renamed onto it, so a retry that fails part-way changes the `.download`
+// file and never what a pending upgrade will publish.
 //
 // `downloadToFile` treats its destination as a RESUMABLE PARTIAL: it
 // reads the existing size to resume from, and discards or truncates it
@@ -856,21 +879,23 @@ function resolveStagingPath(opts: {
   readonly targetVersion: string;
   readonly platformKey: string;
   readonly livePath: string;
+  readonly stage: "download" | "ready";
 }): string {
   const candidate = join(
     opts.installDir,
-    `.traycer-upgrade-${opts.targetVersion}-${opts.platformKey}.download${binaryExtension()}`,
+    `.traycer-upgrade-${opts.targetVersion}-${opts.platformKey}.${opts.stage}${binaryExtension()}`,
   );
   // Deterministic on purpose - a retry reuses one staging file instead of
   // littering the install directory. `.staged` only ever applies to a
   // live path pathological enough to be named like the staging file, and
   // cannot itself collide, since one path cannot equal both spellings.
   //
-  // NOTE for anyone asserting on this directory's contents: two unrelated
-  // temp families live here and both carry `.traycer-upgrade-`. THIS one
-  // ends in `.download` and is deliberately LEFT BEHIND after a failure
-  // so the next attempt reuses it. The other ends in `.tmp` (see
-  // `publishAcrossFilesystems`) and is always cleaned up. Match on the
+  // NOTE for anyone asserting on this directory's contents: unrelated
+  // temp families live here and all carry `.traycer-upgrade-`. The
+  // `.download` file is deliberately LEFT BEHIND after a failure so the
+  // next attempt reuses it, unless the signatures condemn it. The `.ready`
+  // file stays only while a `pendingUpgrade` names it. The `.tmp` file
+  // (see `publishAcrossFilesystems`) is always cleaned up. Match on the
   // suffix, never on the shared prefix.
   return pathsMayAlias(candidate, opts.livePath)
     ? `${candidate}.staged`
@@ -1278,16 +1303,22 @@ export async function readPendingCliUpgrade(opts: {
   };
 }
 
-// The CLI feed is unsigned, so the sha256 it names proves nothing on its own.
-// A build that requires the ML-DSA signature checks the downloaded binary
-// against both signatures before it is staged, the way the registry checks a
-// host archive: minisign under a baked key whose id the feed pins, then the
-// ML-DSA sidecar from the same origin. A build that bakes no ML-DSA key
+// The CLI feed is unsigned, so neither the sha256 nor the version it names
+// proves anything on its own. A build that requires the ML-DSA signature
+// checks the downloaded binary before it is staged: minisign under a baked key
+// whose id the feed pins, the ML-DSA sidecar from the same origin, and the
+// signed trusted comment, which the release pipeline writes as
+// `traycer-cli <version> <platformKey>` and which must name the version and
+// platform the feed offers. Without that last check a feed could relabel an
+// older signed binary as a newer release. A build that bakes no ML-DSA key
 // (source, dev) keeps the sha256 check alone.
-async function verifyDownloadedCliBinary(
-  binaryPath: string,
-  asset: HostPlatformAsset,
-): Promise<void> {
+async function verifyDownloadedCliBinary(opts: {
+  readonly binaryPath: string;
+  readonly asset: HostPlatformAsset;
+  readonly targetVersion: string;
+  readonly platformKey: string;
+}): Promise<void> {
+  const { asset } = opts;
   const trustedKeySet = await loadTrustedKeys();
   const mldsa = mldsaSidecarCheck(
     trustedKeySet,
@@ -1297,8 +1328,8 @@ async function verifyDownloadedCliBinary(
   );
   if (mldsa === null) return;
   const verified = await verifyMinisignArchive({
-    archivePath: binaryPath,
-    signature: await fetchBytes(asset.signatureUrl, {
+    archivePath: opts.binaryPath,
+    signature: await fetchRequiredSignatureBytes(asset.signatureUrl, {
       signal: null,
       onHeartbeat: null,
     }),
@@ -1313,6 +1344,18 @@ async function verifyDownloadedCliBinary(
       details: {
         signatureKeyId: verified.keyId,
         feedPublicKeyId: asset.publicKeyId,
+      },
+      exitCode: 1,
+    });
+  }
+  const signedIdentity = `traycer-cli ${opts.targetVersion} ${opts.platformKey}`;
+  if (verified.trustedComment !== signedIdentity) {
+    throw cliError({
+      code: CLI_ERROR_CODES.HOST_VERIFY_FAILED,
+      message: `cli upgrade: the signature names '${verified.trustedComment}', not the '${signedIdentity}' the release feed offers`,
+      details: {
+        signedIdentity: verified.trustedComment,
+        feedIdentity: signedIdentity,
       },
       exitCode: 1,
     });

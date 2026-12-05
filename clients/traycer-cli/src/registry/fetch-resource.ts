@@ -132,6 +132,31 @@ export async function fetchBytes(
   return fetchCappedBytes(url, opts, FETCH_TEXT_MAX_BYTES, false);
 }
 
+// A minisign signature a keyed `cli upgrade` requires. One the origin answers
+// 404 or 410 for, or one over the cap, can never verify, so it refuses the
+// file it signs (HOST_VERIFY_FAILED) instead of reporting a registry outage.
+// Every other failure is retried and reported like any registry read.
+export async function fetchRequiredSignatureBytes(
+  url: string,
+  opts: FetchOptions,
+): Promise<Buffer> {
+  try {
+    return await fetchCappedBytes(url, opts, FETCH_TEXT_MAX_BYTES, true);
+  } catch (err) {
+    let detail: string;
+    if (isMissingDocument(err)) detail = "missing";
+    else if (isOversizeError(err)) {
+      detail = `exceeds ${FETCH_TEXT_MAX_BYTES} bytes`;
+    } else throw err;
+    throw cliError({
+      code: CLI_ERROR_CODES.HOST_VERIFY_FAILED,
+      message: `minisign signature at ${url}: ${detail}`,
+      details: { sourceLabel: url, detail },
+      exitCode: 1,
+    });
+  }
+}
+
 // Whether an ML-DSA sidecar exists, and whether it fits, is the caller's trust
 // verdict, not a transport failure: an origin answering 404 or 410, or a
 // file:// path that does not exist, yields null, and a sidecar over the cap
@@ -169,7 +194,7 @@ export async function fetchOptionalSidecarText(
     ).toString("utf8");
   } catch (err) {
     if (isMissingDocument(err)) return null;
-    if (err instanceof Error && OVERSIZE_ERRORS.has(err)) {
+    if (isOversizeError(err)) {
       throw oversizeMldsaSidecarError(url);
     }
     throw err;
@@ -1083,6 +1108,10 @@ function oversizeError(url: string, received: number, cap: number): Error {
   });
   OVERSIZE_ERRORS.add(error);
   return error;
+}
+
+function isOversizeError(err: unknown): boolean {
+  return err instanceof Error && OVERSIZE_ERRORS.has(err);
 }
 
 // Wire a caller-provided AbortSignal so triggering it also aborts the

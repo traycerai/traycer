@@ -207,6 +207,23 @@ jobs:
         run: >-
           bun clients/traycer-cli/scripts/set-deploy-target.cjs --target=production
           --mldsa-public-keys-file=release-trust-root/clients/traycer-cli/release-signing/mldsa-public-keys.json
+      # The stamper comes from the release's source ref. One that predates
+      # ML-DSA ignores the key-file flag and stamps a CLI that checks no second
+      # signature, so the stamped config itself must carry exactly the
+      # committed, non-empty production list.
+      - name: Require the committed ML-DSA keys in the stamped CLI
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const keys = JSON.parse(fs.readFileSync(process.argv[1], "utf8")).production;
+            const config = fs.readFileSync("clients/traycer-cli/src/config.ts", "utf8");
+            const match = /\bhostTrustedMldsaPubkeys:\s*(\[[^\]]*\])/.exec(config);
+            const stamped = match === null ? null : JSON.parse(match[1]);
+            if (!Array.isArray(keys) || keys.length === 0 || JSON.stringify(stamped) !== JSON.stringify(keys)) {
+              console.error("::error::the stamped CLI does not carry the committed production ML-DSA public keys");
+              process.exit(1);
+            }
+          ' release-trust-root/clients/traycer-cli/release-signing/mldsa-public-keys.json
       - name: Build npm package
         env:
           TRAYCER_CLI_SENTRY_DSN: ${{ secrets.TRAYCER_CLI_SENTRY_DSN }}

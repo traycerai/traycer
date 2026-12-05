@@ -387,13 +387,12 @@ describe("cross-filesystem CLI binary publication (CLI-014)", () => {
       },
     };
 
-    // Same naming `resolveStagingPath` uses for the staged download
-    // (audit CLI-014 Codex fix: dotted, `.download`-suffixed, never the
-    // live path), staged in the (writable) install dir since it's a
-    // sibling of the live binary.
+    // Same naming `resolveStagingPath` uses for the checked bytes awaiting
+    // the swap (dotted, `.ready`-suffixed, never the live path), staged in
+    // the (writable) install dir since it's a sibling of the live binary.
     const stagedBinaryPath = join(
       installDir,
-      `.traycer-upgrade-1.5.0-${platformKey}.download${binaryExtension()}`,
+      `.traycer-upgrade-1.5.0-${platformKey}.ready${binaryExtension()}`,
     );
     mocks.failRenameOnceFor = { src: stagedBinaryPath, dest: liveBinaryPath };
     mocks.corruptCopyDestSuffix = ".traycer-upgrade-";

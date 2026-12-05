@@ -4,13 +4,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { fetchOptionalSidecarText } from "../fetch-resource";
+import {
+  fetchOptionalSidecarText,
+  fetchRequiredSignatureBytes,
+} from "../fetch-resource";
 import { MLDSA_SIDECAR_MAX_BYTES } from "../mldsa";
 import {
   closeFaultServer,
   startFaultServer,
 } from "./fault-server-test-helpers";
 
+const SIGNATURE_MAX_BYTES = 1024 * 1024;
 const OPTIONS = { signal: null, onHeartbeat: null } as const;
 
 let workDir: string;
@@ -117,4 +121,45 @@ describe("fetchOptionalSidecarText", () => {
       ).rejects.toMatchObject({ code: "E_HOST_VERIFY_FAILED" });
     });
   });
+});
+
+describe("fetchRequiredSignatureBytes", () => {
+  it.each([404, 410])(
+    "fails HTTP %i as a missing signature, with exactly one request",
+    async (status) => {
+      const origin = await serve([status], "");
+
+      await expect(
+        fetchRequiredSignatureBytes(origin.url, OPTIONS),
+      ).rejects.toMatchObject({ code: "E_HOST_VERIFY_FAILED" });
+      expect(origin.requests()).toBe(1);
+    },
+  );
+
+  it("fails a signature over 1 MiB as a verification failure", async () => {
+    const origin = await serve([200], "x".repeat(SIGNATURE_MAX_BYTES + 1));
+
+    await expect(
+      fetchRequiredSignatureBytes(origin.url, OPTIONS),
+    ).rejects.toMatchObject({ code: "E_HOST_VERIFY_FAILED" });
+  });
+
+  it("retries a 500 and returns the exact bytes the next attempt serves", async () => {
+    const body = "untrusted comment: x\nbase64\n";
+    const origin = await serve([500, 200], body);
+
+    const bytes = await fetchRequiredSignatureBytes(origin.url, OPTIONS);
+
+    expect(bytes.equals(Buffer.from(body))).toBe(true);
+    expect(origin.requests()).toBe(2);
+  });
+
+  it("reports an origin that keeps failing as unavailable", async () => {
+    const origin = await serve([500], "");
+
+    await expect(
+      fetchRequiredSignatureBytes(origin.url, OPTIONS),
+    ).rejects.toMatchObject({ code: "E_REGISTRY_UNAVAILABLE" });
+    expect(origin.requests()).toBeGreaterThan(1);
+  }, 15_000);
 });
