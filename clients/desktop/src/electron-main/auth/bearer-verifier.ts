@@ -20,15 +20,19 @@ import { log } from "../app/logger";
  * the evidence is no longer around.
  *
  * The checks mirror the host's - `traycer-host/src/transport/rpc/auth/
- * host-access-token.ts` and `jwks-key-source.ts`: RS256 only (so `alg: none`
- * and HMAC-with-a-public-key are refused), the `kid` resolved ONLY against
- * authn-v3's `bearer`-class JWKS partition (a leaked attach-grant/service key
- * must not verify a bearer), `iss`/`aud` pinned as the host pins them, `exp`
- * in the future, and the `id` claim equal to the profile the renderer sent.
+ * host-access-token.ts` and `jwks-key-source.ts`: ML-DSA-65 only (so
+ * `alg: none`, HMAC-with-a-public-key and RS256 are refused before a key is
+ * looked up), the `kid` resolved ONLY against authn-v3's `bearer`-class JWKS
+ * partition (a leaked attach-grant/service key must not verify a bearer),
+ * `iss`/`aud` pinned as the host pins them, `exp` in the future, and the `id`
+ * claim equal to the profile the renderer sent.
  *
  * It is hand-rolled on `node:crypto` rather than reusing the host's verifier:
  * that code lives in `traycer-host` and leans on `jose` and
  * `@traycerai/common`, none of which the OSS desktop workspace can import.
+ * Electron's `node:crypto` runs on BoringSSL, which imports an ML-DSA-65
+ * public key from SPKI DER but refuses the same key as a JWK, in `node:crypto`
+ * and Web Crypto alike, so the key is wrapped in its SPKI here.
  * What it deliberately does NOT carry over is the host's persisted-JWKS
  * fallback: the renderer cannot obtain a bearer at all without reaching
  * authn-v3, so an unreachable key source here refuses a set that could not
@@ -40,7 +44,20 @@ const TOKEN_ISSUER = "traycer-auth";
 const TOKEN_AUDIENCE = "traycer";
 /** authn-v3's `SIGNING_KEY_CLASS.bearer` tag on a published JWK. */
 const BEARER_SIGNING_CLASS = "bearer";
-const BEARER_ALGORITHM = "RS256";
+const BEARER_ALGORITHM = "ML-DSA-65";
+/** FIPS 204 sizes for ML-DSA-65. */
+const ML_DSA_65_PUBLIC_KEY_BYTES = 1_952;
+const ML_DSA_65_SIGNATURE_BYTES = 3_309;
+/**
+ * The DER of an ML-DSA-65 `SubjectPublicKeyInfo` up to the raw public key:
+ * the outer SEQUENCE, the AlgorithmIdentifier with OID 2.16.840.1.101.3.4.3.18
+ * and no parameters, and the BIT STRING header with zero unused bits. Every
+ * ML-DSA-65 SPKI is these 22 bytes followed by the 1,952-byte key.
+ */
+const ML_DSA_65_SPKI_PREFIX = Buffer.from(
+  "308207b2300b0609608648016503040312038207a100",
+  "hex",
+);
 const JWKS_PATH = "/api/jwks";
 /** Same tolerances the host runs with. */
 const CLOCK_TOLERANCE_MS = 30_000;
@@ -71,9 +88,9 @@ export interface DesktopBearerVerifier {
 
 const jwkSchema = z.object({
   kid: z.string().min(1),
-  kty: z.literal("RSA"),
-  n: z.string().min(1),
-  e: z.string().min(1),
+  kty: z.literal("AKP"),
+  alg: z.literal(BEARER_ALGORITHM),
+  pub: z.string().min(1),
   // Required, not merely honoured: an untagged key is NOT bearer-class, for
   // the same reason the host says so - treating it as one restores the
   // full-set matching the class partition exists to remove.
@@ -140,18 +157,22 @@ export function createDesktopBearerVerifier(
       if (!key.success || key.data.traycer_class !== BEARER_SIGNING_CLASS) {
         continue;
       }
-      // Guarded per key rather than per response: `jwkSchema` proves `n` and
-      // `e` are non-empty strings, not that they are valid base64url RSA
-      // parameters, and `createPublicKey` throws on one that is not. An
-      // uncaught throw here leaves the loop and rejects `fetchBearerKeys`, so
-      // one malformed entry would discard every other bearer-class key in the
-      // same response and turn a partial publish into a total refusal.
+      const publicKey = Buffer.from(key.data.pub, "base64url");
+      if (publicKey.length !== ML_DSA_65_PUBLIC_KEY_BYTES) {
+        continue;
+      }
+      // Guarded per key rather than per response: a runtime that cannot
+      // import the key throws from `createPublicKey`. An uncaught throw here
+      // leaves the loop and rejects `fetchBearerKeys`, so one unusable entry
+      // would discard every other bearer-class key in the same response and
+      // turn a partial publish into a total refusal.
       try {
         parsed.set(
           key.data.kid,
           createPublicKey({
-            key: { kty: "RSA", n: key.data.n, e: key.data.e },
-            format: "jwk",
+            key: Buffer.concat([ML_DSA_65_SPKI_PREFIX, publicKey]),
+            format: "der",
+            type: "spki",
           }),
         );
       } catch {
@@ -160,8 +181,8 @@ export function createDesktopBearerVerifier(
       }
     }
     if (parsed.size === 0) {
-      // Every published key was of another class, so this response verifies
-      // nothing. A failed fetch, not an answer: it must not overwrite a good
+      // No published key was a usable bearer-class ML-DSA-65 key, so this
+      // response verifies nothing. A failed fetch, not an answer: it must not overwrite a good
       // prior set nor become a verdict against every token.
       throw new JwksRefreshError({ kind: "no-usable-key" });
     }
@@ -257,15 +278,19 @@ export function createDesktopBearerVerifier(
       if (claims === null) {
         return "malformed-token";
       }
+      const signature = Buffer.from(signaturePart, "base64url");
+      if (signature.length !== ML_DSA_65_SIGNATURE_BYTES) {
+        return "malformed-token";
+      }
       const key = await resolveKey(header.kid);
       if (typeof key === "string") {
         return key;
       }
       const authentic = verifySignature(
-        "RSA-SHA256",
+        null,
         Buffer.from(`${headerPart}.${payloadPart}`, "utf8"),
         key,
-        Buffer.from(signaturePart, "base64url"),
+        signature,
       );
       if (!authentic) {
         return "bad-signature";

@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { createSign, generateKeyPairSync } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { log } from "../../app/logger";
 import {
@@ -12,6 +13,7 @@ import {
   jwksResponse,
   userBearerClaims,
 } from "./jws-fixture";
+import vector from "./ml-dsa-65-vector.json";
 
 vi.mock("../../app/logger", () => ({
   log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -24,6 +26,46 @@ const REFRESH_FAILED = "[bearer-verifier] JWKS refresh failed";
 beforeEach(() => {
   vi.mocked(log.warn).mockClear();
 });
+
+/** A correctly formed RS256 token plus the RSA JWK that would verify it. */
+function createRs256Token(
+  kid: string,
+  payload: Record<string, unknown>,
+): { readonly token: string; readonly publicJwk: Record<string, unknown> } {
+  const { publicKey, privateKey } = generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+  });
+  const jwk = publicKey.export({ format: "jwk" });
+  const signingInput = `${encodeSegment({ alg: "RS256", kid })}.${encodeSegment(payload)}`;
+  const signature = createSign("RSA-SHA256")
+    .update(signingInput)
+    .sign(privateKey)
+    .toString("base64url");
+  return {
+    token: `${signingInput}.${signature}`,
+    publicJwk: {
+      kty: "RSA",
+      n: jwk.n,
+      e: jwk.e,
+      kid,
+      alg: "RS256",
+      use: "sig",
+      traycer_class: "bearer",
+    },
+  };
+}
+
+/** The published JWK with its `pub` cut to 1,951 bytes, one short of ML-DSA-65's. */
+function withShortPub(
+  publicJwk: Record<string, unknown>,
+): Record<string, unknown> {
+  return {
+    ...publicJwk,
+    pub: Buffer.from(String(publicJwk["pub"]), "base64url")
+      .subarray(0, 1_951)
+      .toString("base64url"),
+  };
+}
 
 interface Harness {
   readonly verifier: DesktopBearerVerifier;
@@ -269,6 +311,68 @@ describe("desktop bearer verifier", () => {
     // Public key material does not stop being valid because the network did.
     expect(await harness.verifier.verify(token, USER_ID)).toBeNull();
   });
+
+  it("refuses an RS256 token even when its RSA key is published as a bearer key", async () => {
+    const good = createSigningKey("kid-good", "bearer");
+    const rs256 = createRs256Token(
+      "kid-rsa",
+      userBearerClaims(USER_ID, nowMs + 60_000),
+    );
+    const harness = buildHarness([good.publicJwk, rs256.publicJwk], nowMs);
+
+    expect(await harness.verifier.verify(rs256.token, USER_ID)).toBe(
+      "unsupported-algorithm",
+    );
+    expect(harness.urls).toEqual([]);
+  });
+
+  it("skips a key whose public key has the wrong length and keeps the others", async () => {
+    const good = createSigningKey("kid-good", "bearer");
+    const bad = createSigningKey("kid-bad", "bearer");
+    const harness = buildHarness(
+      [good.publicJwk, withShortPub(bad.publicJwk)],
+      nowMs,
+    );
+    const claims = userBearerClaims(USER_ID, nowMs + 60_000);
+
+    expect(await harness.verifier.verify(bad.sign(claims), USER_ID)).toBe(
+      "unknown-signing-key",
+    );
+    expect(
+      await harness.verifier.verify(good.sign(claims), USER_ID),
+    ).toBeNull();
+  });
+
+  it("refuses a signature of the wrong length before looking up a key", async () => {
+    const key = createSigningKey("kid-1", "bearer");
+    const harness = buildHarness([key.publicJwk], nowMs);
+    const [header, payload, signature] = key
+      .sign(userBearerClaims(USER_ID, nowMs + 60_000))
+      .split(".");
+    const truncated = Buffer.from(signature ?? "", "base64url")
+      .subarray(0, 3_308)
+      .toString("base64url");
+
+    expect(
+      await harness.verifier.verify(
+        `${header}.${payload}.${truncated}`,
+        USER_ID,
+      ),
+    ).toBe("malformed-token");
+    expect(harness.urls).toEqual([]);
+  });
+
+  it("accepts the cross-check vector's user bearer under its published bearer key", async () => {
+    const harness = buildHarness([vector.key], nowMs);
+    const { header, payload, signature } = vector.userBearer;
+
+    expect(
+      await harness.verifier.verify(
+        [header, payload, signature].join("."),
+        vector.userId,
+      ),
+    ).toBeNull();
+  });
 });
 
 type ExpectedRefreshFailure =
@@ -290,6 +394,7 @@ describe("JWKS refresh failure logging", () => {
   const signingKey = createSigningKey("log-test-kid", "bearer");
   const token = signingKey.sign(userBearerClaims(USER_ID, nowMs + timeoutMs));
   const unusedKey = createSigningKey("unused-kid", "attach-grant");
+  const shortKey = createSigningKey("short-kid", "bearer");
   const keyMaterial = JSON.stringify(unusedKey.publicJwk);
   const urlWithQuery = `${AUTHN_BASE_URL}/api/jwks?account=${USER_ID}`;
   const sensitiveFailure = `${token} ${keyMaterial} ${USER_ID} ${urlWithQuery}`;
@@ -326,6 +431,12 @@ describe("JWKS refresh failure logging", () => {
         Promise.resolve(
           jwksResponse([{ ...unusedKey.publicJwk, marker: sensitiveFailure }]),
         ),
+      warning: { kind: "no-usable-key" },
+    },
+    {
+      name: "answer whose only bearer key has a wrong-length public key",
+      fetchImpl: () =>
+        Promise.resolve(jwksResponse([withShortPub(shortKey.publicJwk)])),
       warning: { kind: "no-usable-key" },
     },
   ];

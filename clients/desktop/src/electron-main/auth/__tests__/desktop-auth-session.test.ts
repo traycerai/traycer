@@ -10,7 +10,7 @@ import { DesktopAuthSession } from "../desktop-auth-session";
 function bearer(name: string, expiresAtMs: number): string {
   const segment = (value: unknown): string =>
     Buffer.from(JSON.stringify(value), "utf8").toString("base64url");
-  return `${segment({ alg: "RS256", kid: "k" })}.${segment({
+  return `${segment({ alg: "ML-DSA-65", kid: "k" })}.${segment({
     id: name,
     exp: Math.floor(expiresAtMs / 1_000),
   })}.sig`;
