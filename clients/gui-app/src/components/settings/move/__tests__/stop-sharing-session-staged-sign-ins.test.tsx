@@ -1,12 +1,14 @@
 import {
   act,
-  cleanup,
   fireEvent,
+  render,
   screen,
   waitFor,
   within,
 } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { Toaster } from "sonner";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { providersMutationKeys } from "@/lib/query-keys";
 import { providerState } from "@/components/providers/__tests__/profile-pin-fixtures";
 import {
   currentAuthService,
@@ -22,6 +24,7 @@ import {
   requestCount,
   loginAnswer,
   providerProfile,
+  type RemoteHarness,
   mountSession,
 } from "./stop-sharing-session-test-support";
 
@@ -33,6 +36,12 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host/runtime")>();
   return { ...actual, useAuthService: () => currentAuthService() };
 });
+
+function cancelParams(relay: RemoteHarness["relay"]): unknown[] {
+  return relay.unaryRequests
+    .filter((request) => request.method === "providers.cancelLogin")
+    .map((request) => request.params);
+}
 
 describe("Stop sharing staged sign-ins", () => {
   it("keeps the sibling sheet's admission when the first independent root unmounts", async () => {
@@ -259,7 +268,12 @@ describe("Stop sharing staged sign-ins", () => {
         { name: "Undo" },
       ),
     ).toBeTruthy();
-    expect(requestCount(harness.relay, "providers.cancelLogin")).toBe(0);
+    await waitFor(() =>
+      expect(requestCount(harness.relay, "providers.cancelLogin")).toBe(1),
+    );
+    expect(cancelParams(harness.relay)).toEqual([
+      { providerId: "codex", profileId: null, holderId: holders[0] },
+    ]);
     fireEvent.click(screen.getByTestId("stop-sharing-confirm"));
     await screen.findByTestId("stop-complete");
     expect(
@@ -276,13 +290,12 @@ describe("Stop sharing staged sign-ins", () => {
       ],
     });
     await waitFor(() =>
-      expect(requestCount(harness.relay, "providers.cancelLogin")).toBe(1),
+      expect(requestCount(harness.relay, "providers.cancelLogin")).toBe(2),
     );
-    expect(
-      harness.relay.unaryRequests.find(
-        (request) => request.method === "providers.cancelLogin",
-      )?.params,
-    ).toEqual({ providerId: "codex", profileId: null, holderId: holders[1] });
+    expect(cancelParams(harness.relay)).toEqual([
+      { providerId: "codex", profileId: null, holderId: holders[0] },
+      { providerId: "codex", profileId: null, holderId: holders[1] },
+    ]);
   });
 
   it("follows a joined Stop's selected admission from its folder and reader count", async () => {
@@ -416,6 +429,9 @@ describe("Stop sharing staged sign-ins", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
     await screen.findByText("Signed in");
     vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     fireEvent.click(screen.getByTestId("stop-sharing-confirm"));
     await vi.waitFor(() => expect(awaitCount).toBe(3));
     await screen.findByText("Work: Signed in");
@@ -423,40 +439,17 @@ describe("Stop sharing staged sign-ins", () => {
       await vi.advanceTimersByTimeAsync(4_201);
     });
     expect(screen.queryByText("Work: Signed in")).toBeNull();
-    vi.useRealTimers();
   });
 
   it("dismisses an installation-pending toast when the sheet owner unmounts", async () => {
-    let awaitCount = 0;
-    const controllers: AbortController[] = [];
-    class TrackedAbortController extends AbortController {
-      constructor() {
-        super();
-        controllers.push(this);
-      }
-    }
-    vi.stubGlobal("AbortController", TrackedAbortController);
     const harness = makeHarness(({ method }) => {
       if (method === "environment.move.stopPreview")
         return successful(preview([FOLDER("folder-one", "Work", "offered")]));
       if (method === "providers.list") return successful(providerList([]));
       if (method === "providers.startLogin")
         return successful(started("held-admission", null));
-      if (method === "providers.awaitLogin") {
-        awaitCount += 1;
-        if (awaitCount === 1) return successful(staged("folder-one"));
-        if (awaitCount < 4)
-          return successful({
-            ...loginAnswer(null),
-            installation: {
-              kind: "waiting-for-readers",
-              admissionId: "held-admission",
-              count: 1,
-            },
-          });
-        harness.relay.silentMethods.add("providers.awaitLogin");
-        return successful(loginAnswer(null));
-      }
+      if (method === "providers.awaitLogin")
+        return successful(staged("folder-one"));
       if (method === "environment.move.stop")
         return successful({
           outcome: "stopped",
@@ -470,9 +463,13 @@ describe("Stop sharing staged sign-ins", () => {
         });
       return failed("E_UNEXPECTED", `unexpected method: ${method}`);
     });
-    await renderSession(
+    harness.session.start();
+    await vi.waitFor(() => expect(harness.session.isReady()).toBe(true));
+    const toasterRoot = render(<Toaster />);
+    const sessionRoot = mountSession(
       harness.client,
-      { showListAfterStop: false, showToaster: true },
+      harness.queryClient,
+      { showListAfterStop: false, showToaster: false },
       null,
     );
     fireEvent.click(
@@ -482,15 +479,31 @@ describe("Stop sharing staged sign-ins", () => {
     );
     fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
     await screen.findByText("Signed in");
+    harness.relay.silentMethods.add("providers.awaitLogin");
     fireEvent.click(screen.getByTestId("stop-sharing-confirm"));
-    await screen.findByText("Work: Not ready yet");
-    await waitFor(() => expect(awaitCount).toBe(4));
-    cleanup();
-    expect(screen.queryByText("Work: Not ready yet")).toBeNull();
-    expect(controllers.some((controller) => controller.signal.aborted)).toBe(
-      true,
+    await within(toasterRoot.container).findByText("Work: Not ready yet");
+    const held = harness.queryClient.getMutationCache().findAll({
+      mutationKey: providersMutationKeys.awaitLogin(),
+      status: "pending",
+    });
+    expect(held).toHaveLength(1);
+    const variables: unknown = held[0]?.state.variables;
+    if (
+      typeof variables !== "object" ||
+      variables === null ||
+      !("signal" in variables) ||
+      !(variables.signal instanceof AbortSignal)
+    )
+      throw new Error("expected the pending await's signal");
+    const signal = variables.signal;
+    expect(signal.aborted).toBe(false);
+    sessionRoot.unmount();
+    expect(signal.aborted).toBe(true);
+    await waitFor(() =>
+      expect(
+        within(toasterRoot.container).queryByText("Work: Not ready yet"),
+      ).toBeNull(),
     );
-    vi.unstubAllGlobals();
   });
 
   it.each(["skipped", "installed"] as const)(
