@@ -233,7 +233,10 @@ describe("a team account whose editor is open when the list changes", () => {
     });
     const removalRead = deferTeamProfileRecordAnswer();
     teamProfileRecordHttpBoundary.nextListAnswer = removalRead;
-    heldAction.resolve({ status: 200, body: teamProfileRecordHttpBoundary.action.body });
+    heldAction.resolve({
+      status: 200,
+      body: teamProfileRecordHttpBoundary.action.body,
+    });
     await waitFor(() => {
       expect(teamProfileRecordHttpBoundary.nextListAnswer).toBeNull();
     });
@@ -241,7 +244,9 @@ describe("a team account whose editor is open when the list changes", () => {
 
     expect(await screen.findByText("Was removed")).toBeTruthy();
     const removedDialog = screen.getByRole("dialog", { name: "Edit profile" });
-    expect(within(removedDialog).getByRole("button", { name: "Done" })).toBeTruthy();
+    expect(
+      within(removedDialog).getByRole("button", { name: "Done" }),
+    ).toBeTruthy();
     expect(httpWrites().map((call) => call.method)).toEqual(["POST"]);
     expect(colourWrites()).toEqual([]);
   });
@@ -333,11 +338,19 @@ describe("a team sign-in result that names an account the list says was removed"
         aliases: [],
       }),
     );
-    await userEvent.click(await screen.findByRole("button", { name: "Manage" }));
-    await userEvent.click(await screen.findByRole("button", { name: "Switch account" }));
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Manage" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Switch account" }),
+    );
     const dialog = await screen.findByRole("dialog", { name: "Add a profile" });
-    await userEvent.click(within(dialog).getByRole("button", { name: "Sign in" }));
-    expect(await within(dialog).findByRole("button", { name: "Use" })).toBeTruthy();
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Sign in" }),
+    );
+    expect(
+      await within(dialog).findByRole("button", { name: "Use" }),
+    ).toBeTruthy();
 
     vi.setSystemTime(new Date("2026-12-05T11:00:00.000Z"));
     showList(bRemoved());
@@ -407,7 +420,9 @@ describe("a team sign-in result that names an account the list says was removed"
     await userEvent.click(
       within(dialog).getByRole("button", { name: `Use color ${WRITE_COLOR}` }),
     );
-    await userEvent.click(within(dialog).getByRole("button", { name: "Sign in" }));
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Sign in" }),
+    );
     await waitFor(() => expect(colourWrites()).toHaveLength(1));
 
     showList(aRemoved());

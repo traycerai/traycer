@@ -108,7 +108,8 @@ export function deferTeamProfileItemWrite(): DeferredTeamProfileItemWrite {
   return {
     promise,
     resolve: (status) => {
-      if (resolveWrite === null) throw new Error("item write was not initialized");
+      if (resolveWrite === null)
+        throw new Error("item write was not initialized");
       resolveWrite(status);
     },
   };
@@ -936,9 +937,7 @@ function teamItemsResponse(url: URL): Promise<Response> | null {
     if (teamProfileRecordHttpBoundary.deferredItemWrite !== null) {
       const deferred = teamProfileRecordHttpBoundary.deferredItemWrite;
       teamProfileRecordHttpBoundary.deferredItemWrite = null;
-      return deferred.promise.then(
-        (status) => new Response(null, { status }),
-      );
+      return deferred.promise.then((status) => new Response(null, { status }));
     }
   if (
     url.pathname.endsWith("/items/managed_profile") &&

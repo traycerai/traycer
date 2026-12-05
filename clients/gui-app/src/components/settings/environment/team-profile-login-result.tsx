@@ -35,6 +35,7 @@ import {
   resolveTeamProfile,
   useTeamProviderRecords,
   type TeamProviderRecords,
+  type TeamProviderRecordsAnswer,
   type TeamProviderRecordsRead,
 } from "./team-provider-records";
 
@@ -229,11 +230,6 @@ function ResultFooter(props: {
   );
 }
 
-/** The fresh read a named answer waits for: its list, or that it failed. */
-type FreshTeamRead =
-  | { readonly kind: "read"; readonly list: TeamProviderRecordsRead }
-  | { readonly kind: "failed" };
-
 function TeamNamedLoginResult(props: {
   readonly profileId: string;
   readonly already: boolean;
@@ -276,19 +272,34 @@ function TeamNamedLoginResult(props: {
     onSelect: props.onSelect,
     onClose: props.onClose,
   });
-  const done = (): void => {
-    const current = records?.current() ?? null;
-    const resolved = resolveTeamProfile(current, providerId, props.profileId);
-    if (mounted.current && resolved.kind === "row") {
-      props.onSelect(resolved.profile.profileId);
-      props.onClose();
-    }
+  // Resolved against the roster entry as it stands now, not this render: a
+  // save's await can return after a newer read has recorded the removal.
+  const selectLive = (): boolean => {
+    if (!mounted.current) return false;
+    const live = resolveTeamProfile(
+      records?.current() ?? null,
+      providerId,
+      props.profileId,
+    );
+    if (live.kind !== "row") return false;
+    props.onSelect(live.profile.profileId);
+    return true;
+  };
+  // Use, and a sign-in whose color is settled, close on a live row only; a
+  // removed account stays on "Was removed" until Done.
+  const confirmLive = (): void => {
+    if (selectLive()) props.onClose();
+  };
+  const finish = (): void => {
+    if (!mounted.current) return;
+    selectLive();
+    props.onClose();
   };
   const saveColor = async (): Promise<void> => {
     if (profile === null || saving) return;
     const color = props.controls?.accentColor;
     if (props.already || color === undefined || profile.accentColor === color) {
-      done();
+      confirmLive();
       return;
     }
     setSaving(true);
@@ -305,7 +316,7 @@ function TeamNamedLoginResult(props: {
       setSaveFailed(true);
       return;
     }
-    done();
+    confirmLive();
   };
   useEffect(() => {
     if (profile === null || props.already || autoCommitted.current) return;
@@ -365,7 +376,8 @@ function TeamNamedLoginResult(props: {
         profileId,
       )}
       controls={props.controls}
-      onDone={done}
+      onDone={finish}
+      onUse={confirmLive}
       saving={saving}
     />
   );
@@ -432,6 +444,7 @@ function TeamNamedSuccessFooter(props: {
   readonly sameSource: boolean;
   readonly controls: ProviderTargetLoginControls | null;
   readonly onDone: () => void;
+  readonly onUse: () => void;
   readonly saving: boolean;
 }): ReactNode {
   if (props.already && props.sameSource)
@@ -480,7 +493,7 @@ function TeamNamedSuccessFooter(props: {
               Sign in with another
             </Button>
           )}
-          <Button type="button" size="sm" onClick={props.onDone}>
+          <Button type="button" size="sm" onClick={props.onUse}>
             Use
           </Button>
         </div>
@@ -508,10 +521,10 @@ function teamRecordingEndedText(
 }
 
 /**
- * A named answer waits for one fresh list read, then follows the newest
- * successful read: `target` is the answered id as that read resolves it, null
- * until such a read exists. `failed`: the fresh read failed and nothing newer
- * has answered.
+ * A named answer waits for the roster entry to answer a read asked after it,
+ * then follows that entry's newest successful read: `target` is the answered id
+ * as that read resolves it, null until one has. `failed`: only failures have
+ * answered since.
  */
 function useAnsweredTeamProfile(
   records: TeamProviderRecords | null,
@@ -523,35 +536,39 @@ function useAnsweredTeamProfile(
   readonly failed: boolean;
   readonly retry: () => void;
 } {
-  const [baseline] = useState(() => ({
-    count: records?.readCount ?? 0,
-    scopeKey: records?.scopeKey ?? null,
-  }));
-  const [read, setRead] = useState<FreshTeamRead | null>(null);
-  const initialRead = useRef<Promise<FreshTeamRead> | null>(null);
-  const reread = records?.reread;
+  const [answer, setAnswer] = useState<{
+    readonly entryHash: string;
+    readonly answer: TeamProviderRecordsAnswer;
+  } | null>(null);
+  const [asks, setAsks] = useState(0);
+  const ask = records?.ask;
+  const entryHash = records?.entryHash;
   useEffect(() => {
-    if (initialRead.current === null)
-      initialRead.current = readFreshTeamList(reread);
-    let active = true;
-    void initialRead.current.then((answer) => {
-      if (active) setRead(answer);
-    });
-    return () => {
-      active = false;
-    };
-  }, [reread]);
-  const newest = newestFreshTeamRead(read, records, baseline);
+    if (ask === undefined || entryHash === undefined) return;
+    return ask((next) =>
+      setAnswer((prior) =>
+        prior?.entryHash === entryHash && prior.answer === "answered"
+          ? prior
+          : { entryHash, answer: next },
+      ),
+    );
+  }, [ask, entryHash, asks]);
+  // An answer is evidence about the entry it landed in. It is checked in the
+  // render that judges that entry's rows, because the rows move to a new entry
+  // in the same render as the key.
+  const held =
+    records !== null && answer?.entryHash === records.entryHash
+      ? answer.answer
+      : null;
+  const newest = held === "answered" ? records : null;
   return {
     newest,
     target:
       newest === null
         ? null
         : resolveTeamProfile(newest, providerId, profileId),
-    failed: read?.kind === "failed",
-    retry: () => {
-      void readFreshTeamList(reread).then(setRead);
-    },
+    failed: records === null || held === "failed",
+    retry: () => setAsks((count) => count + 1),
   };
 }
 
@@ -565,27 +582,4 @@ function sameTeamAccount(
   if (read === null || sourceProfileId === null) return false;
   const source = resolveTeamProfile(read, providerId, sourceProfileId);
   return source.kind === "row" && source.profile.profileId === profileId;
-}
-
-async function readFreshTeamList(
-  reread: TeamProviderRecords["reread"] | undefined,
-): Promise<FreshTeamRead> {
-  const list = (await reread?.()) ?? null;
-  return list === null ? { kind: "failed" } : { kind: "read", list };
-}
-
-/**
- * The newest successful read answered after the sign-in: the page's own list
- * once it is at least as new as the fresh read, which a later poll keeps
- * replacing. Null until such a read exists.
- */
-function newestFreshTeamRead(
-  read: FreshTeamRead | null,
-  live: TeamProviderRecords | null,
-  baseline: { readonly count: number; readonly scopeKey: string | null },
-): TeamProviderRecordsRead | null {
-  if (live === null || live.scopeKey !== baseline.scopeKey) return null;
-  if (read?.kind === "read" && read.list.scopeKey === live.scopeKey)
-    return live.readCount >= read.list.readCount ? live : read.list;
-  return live.readCount > baseline.count ? live : null;
 }

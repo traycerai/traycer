@@ -108,7 +108,7 @@ export function TeamSyncedProviderProfiles(props: {
     pickedId,
     editingId,
   );
-  const editedRow = edited?.kind === "row" ? edited.profile : null;
+  const editedRow = edited?.target.kind === "row" ? edited.target.profile : null;
   const startLogin = (
     profile: ProviderProfile | null,
     switchSourceProfileId: string | null,
@@ -138,10 +138,10 @@ export function TeamSyncedProviderProfiles(props: {
       />
       {canEdit && edited !== null ? (
         <TeamProfileEditor
-          key={editingId}
-          openedId={editingId ?? editedRow?.profileId ?? ""}
+          key={edited.openedId}
+          openedId={edited.openedId}
           providerId={props.providerId}
-          target={edited}
+          target={edited.target}
           profiles={profiles}
           onClose={() => setEditingId(null)}
           onOutcome={props.onOutcome}
@@ -320,6 +320,9 @@ function teamProfileSelection(
     edited:
       editingId === null
         ? null
-        : resolveTeamProfile(records, providerId, editingId),
+        : {
+            openedId: editingId,
+            target: resolveTeamProfile(records, providerId, editingId),
+          },
   };
 }

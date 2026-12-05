@@ -26,7 +26,10 @@ import { profilePersonActionLabel } from "@traycer-clients/shared/providers/prof
 import { useTeamProfileActions } from "@/hooks/environment/team/use-team-profile-actions";
 import { useTeamProfileColor } from "@/hooks/environment/team/use-team-profile-color";
 import { useConfigurationSource } from "./configuration-source";
-import { resolveTeamProfile, useTeamProviderRecords } from "./team-provider-records";
+import {
+  resolveTeamProfile,
+  useTeamProviderRecords,
+} from "./team-provider-records";
 import { TeamProfileApiKeyForm } from "./team-profile-api-key-form";
 import { usePickedTeamLabel } from "./team-pick-label";
 
@@ -87,9 +90,16 @@ export function TeamProfileEditor(props: {
     try {
       if (label.trim() !== profile.label)
         await actions.rename.mutateAsync({ ...request, label: label.trim() });
-      const latest = resolveTeamProfile(records.current(), props.providerId, props.openedId);
+      const latest = resolveTeamProfile(
+        records.current(),
+        props.providerId,
+        props.openedId,
+      );
       if (latest.kind !== "row") return;
-      if (colorOverride !== null && colorOverride !== latest.profile.accentColor) {
+      if (
+        colorOverride !== null &&
+        colorOverride !== latest.profile.accentColor
+      ) {
         const saved = await colorWrite.save(
           environmentId,
           props.providerId,
