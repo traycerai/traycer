@@ -32,6 +32,7 @@ import { signInRequestAuthService } from "@/lib/auth/__tests__/provider-sign-in-
 
 type StartLoginData = {
   readonly started: boolean;
+  readonly acceptsCode?: boolean | null;
   // Optional: every existing fixture answer omits these, exactly as a raw
   // test double (never parsed through the real schema) may. Present only on
   // the answers the pending-aware tests construct.
@@ -2553,5 +2554,37 @@ describe("OnboardingDetectedAgents sign-in request recording", () => {
     expect(awaitCalls).toHaveLength(1);
     expect(awaitCalls[0]?.params).not.toHaveProperty("recordedOperationId");
     expect(activeSignInFetch?.fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("Antigravity onboarding code paste", () => {
+  afterEach(resetFixtures);
+
+  it.each([
+    [true, true],
+    [false, false],
+    [null, false],
+  ] as const)("uses the attempt marker %s", async (acceptsCode, visible) => {
+    const capability = fixtures.signInProvider.loginCapability;
+    if (capability === null) throw new Error("Expected login capability");
+    fixtures.providers = [
+      {
+        ...fixtures.signInProvider,
+        providerId: "antigravity",
+        loginCapability: { ...capability, codePaste: {} },
+      },
+    ];
+    render(<OnboardingDetectedAgents />);
+    fireEvent.click(signInButton());
+    const [, startOptions] = latestStartLoginCall();
+    await act(() => {
+      startOptions.onSuccess({
+        started: true,
+        url: "https://example.test/login",
+        acceptsCode,
+      });
+      return Promise.resolve();
+    });
+    expect(screen.queryByRole("textbox") !== null).toBe(visible);
   });
 });

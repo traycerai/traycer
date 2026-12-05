@@ -22,6 +22,7 @@ import {
   providersBeginApiKeyChangeResponseSchema,
   providersSettleApiKeyChangeResponseSchema,
   providersAwaitLoginResponseSchema,
+  PROVIDERS_AWAIT_LOGIN_RESPONSE_BUDGET_MS,
   type ProvidersAwaitLoginResponse,
   type ProviderCliState,
   type ProviderLoginCapability,
@@ -30,6 +31,7 @@ import {
 } from "@traycer/protocol/host/provider-schemas";
 import {
   recordNegotiatedHostMethods,
+  recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { hostV115MutationV20Fixtures } from "@traycer/protocol/host/__tests__/__fixtures__/host-v1.1.5-mutation-v20";
@@ -50,6 +52,13 @@ import {
   teamProviderKeyHttpBoundary,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { z } from "zod";
+import { DEFAULT_ACCOUNT_CONTEXT } from "@traycer/protocol/common/schemas";
+import { hostQueryKeys, providersListQueryKey } from "@/lib/query-keys";
+import {
+  buildProviderRateLimitEnvelopeFromSnapshot,
+  type ProviderRateLimitEnvelope,
+} from "@/lib/rate-limits/rate-limit-envelope";
+import { fetchProviderRateLimits } from "@/lib/rate-limits/provider-rate-limit-fetch";
 
 // The banner shows only for web-login providers; it receives live provider
 // `state` as a prop (from the composer's re-auth gate). Reconnect methods are
@@ -1443,6 +1452,296 @@ describe("<ProviderReauthBanner />", () => {
     expect(typeof awaitOptions.onSuccess).toBe("function");
   });
 
+  it("retires old usage when authentication unmounts the banner before the guarded answer", async () => {
+    mocks.useRealAwaitLogin = true;
+    mockStartLoginAlwaysSucceeds();
+    const initial = antigravityState(CLAUDE_CAP);
+    let finish: (answer: ProvidersAwaitLoginResponse) => void = () => {
+      throw new Error("await not started");
+    };
+    const { client, spine, messenger } = buildEnvironmentClient({
+      hostId: "host-1",
+      handlers: {
+        "providers.list": () => ({ providers: [initial], native: null }),
+        "providers.awaitLogin": () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+      },
+    });
+    realKeyChangeRigs.push({ spine });
+    mocks.realAwaitClient = client;
+    recordNegotiatedHostManifest("host-1", {
+      "host.getRateLimitUsage": { major: 6, minor: 1 },
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    renderedClients.push(queryClient);
+    const listKey = providersListQueryKey("host-1");
+    const usageKey = hostQueryKeys.method<
+      HostRpcRegistry,
+      "host.getRateLimitUsage"
+    >("host-1", "host.getRateLimitUsage", {
+      accountContext: DEFAULT_ACCOUNT_CONTEXT,
+      providerId: "antigravity",
+      profileId: null,
+    });
+    queryClient.setQueryData(listKey, { providers: [initial], native: null });
+    queryClient.setQueryData(
+      usageKey,
+      buildProviderRateLimitEnvelopeFromSnapshot(
+        undefined,
+        {
+          provider: "antigravity",
+          available: true,
+          planName: "old",
+          groups: [],
+        },
+        1,
+      ),
+    );
+    function LiveGate() {
+      const state = useProvidersListForClient(client, {
+        enabled: true,
+        subscribed: true,
+      }).data?.providers.find((item) => item.providerId === "antigravity");
+      if (state?.auth.status === "authenticated") return null;
+      return (
+        <ProviderReauthBanner
+          epicId={null}
+          viewTabId={null}
+          providerId="antigravity"
+          state={state ?? initial}
+          reason="provider_unauthenticated"
+          profileId={null}
+          profileLabel={null}
+          onContinueOnAmbient={null}
+        />
+      );
+    }
+    baseRender(
+      <QueryClientProvider client={queryClient}>
+        <LiveGate />
+      </QueryClientProvider>,
+    );
+    await clickAuthenticate();
+    await waitFor(() =>
+      expect(
+        messenger.calls.filter(
+          (call) => call.method === "providers.awaitLogin",
+        ),
+      ).toHaveLength(1),
+    );
+    const setTimeoutSpy = vi.spyOn(window, "setTimeout");
+    const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+    const authenticated = {
+      ...initial,
+      auth: { ...initial.auth, status: "authenticated" as const },
+    };
+    act(() => {
+      queryClient.setQueryData(listKey, {
+        providers: [authenticated],
+        native: null,
+      });
+    });
+    await waitFor(() =>
+      expect(screen.queryByText(/Approve sign-in in your browser/)).toBeNull(),
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const timerIndex = setTimeoutSpy.mock.calls.findIndex(
+      (call) => call[1] === PROVIDERS_AWAIT_LOGIN_RESPONSE_BUDGET_MS,
+    );
+    expect(timerIndex).toBeGreaterThanOrEqual(0);
+    const timerId: unknown = setTimeoutSpy.mock.results[timerIndex]?.value;
+    expect(timerId).toBeDefined();
+    act(() =>
+      finish(
+        providersAwaitLoginResponseSchema.parse({
+          state: authenticated,
+          existingProfileId: null,
+          codeRejected: false,
+          refusal: null,
+        }),
+      ),
+    );
+    await waitFor(() =>
+      expect(queryClient.getQueryData(usageKey)).toBeUndefined(),
+    );
+    await waitFor(() => expect(clearTimeoutSpy).toHaveBeenCalledWith(timerId));
+    setTimeoutSpy.mockRestore();
+    clearTimeoutSpy.mockRestore();
+    await fetchProviderRateLimits(
+      {
+        hostId: "host-1",
+        queryClient,
+        request: () =>
+          Promise.resolve({
+            totalTokens: 0,
+            remainingTokens: 0,
+            providerRateLimits: {
+              provider: "antigravity",
+              available: false,
+              reason: "timeout",
+            },
+          }),
+      },
+      {
+        providerId: "antigravity",
+        accountContext: DEFAULT_ACCOUNT_CONTEXT,
+        profileId: null,
+      },
+      { force: true },
+    );
+    expect(
+      queryClient.getQueryData<ProviderRateLimitEnvelope>(usageKey)?.lastGood,
+    ).toBeNull();
+  });
+
+  function mountAntigravityReconnect(minor: 0 | 1, initialCount: number) {
+    mocks.useRealAwaitLogin = true;
+    mockStartLoginAlwaysSucceeds();
+    const initial = antigravityState(CLAUDE_CAP);
+    const replies: Array<(answer: ProvidersAwaitLoginResponse) => void> = [];
+    const { client, spine, messenger } = buildEnvironmentClient({
+      hostId: "host-1",
+      handlers: {
+        "providers.list": () => ({ providers: [initial], native: null }),
+        "providers.awaitLogin": () =>
+          new Promise<ProvidersAwaitLoginResponse>((resolve) => {
+            replies.push(resolve);
+          }),
+      },
+    });
+    realKeyChangeRigs.push({ spine });
+    mocks.realAwaitClient = client;
+    recordNegotiatedHostManifest("host-1", {
+      "host.getRateLimitUsage": { major: 6, minor },
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    renderedClients.push(queryClient);
+    queryClient.setQueryData(providersListQueryKey("host-1"), {
+      providers: [initial],
+      native: null,
+    });
+    const screenFor = (count: number) => (
+      <QueryClientProvider client={queryClient}>
+        {Array.from({ length: count }, (_, index) => (
+          <ProviderReauthBanner
+            key={index}
+            epicId={null}
+            viewTabId={null}
+            providerId="antigravity"
+            state={initial}
+            reason="provider_unauthenticated"
+            profileId={null}
+            profileLabel={null}
+            onContinueOnAmbient={null}
+          />
+        ))}
+      </QueryClientProvider>
+    );
+    const view = baseRender(screenFor(initialCount));
+    return {
+      initial,
+      queryClient,
+      replies,
+      showBanner: (show: boolean) => view.rerender(screenFor(show ? 1 : 0)),
+      wireWaits: () =>
+        messenger.calls.filter(
+          (call) => call.method === "providers.awaitLogin",
+        ),
+    };
+  }
+
+  it("aborts an unguarded Antigravity await on unmount", async () => {
+    const { queryClient, showBanner, wireWaits } = mountAntigravityReconnect(
+      0,
+      1,
+    );
+    await clickAuthenticate();
+    await waitFor(() => expect(wireWaits()).toHaveLength(1));
+    showBanner(false);
+    await waitFor(() =>
+      expect(
+        queryClient.isMutating({ mutationKey: ["providers.awaitLogin"] }),
+      ).toBe(0),
+    );
+  });
+
+  it("keeps a fresh banner attempt off all earlier detached waits", async () => {
+    const { initial, queryClient, replies, showBanner, wireWaits } =
+      mountAntigravityReconnect(1, 2);
+    await act(() => {
+      fireEvent.click(screen.getAllByRole("button", { name: "Sign in" })[0]);
+      return Promise.resolve();
+    });
+    await waitFor(() => expect(wireWaits()).toHaveLength(1));
+    await clickAuthenticate();
+    await waitFor(() =>
+      expect(
+        queryClient.isMutating({ mutationKey: ["providers.awaitLogin"] }),
+      ).toBe(2),
+    );
+    expect(wireWaits()).toHaveLength(1);
+    const previousReply = replies[0];
+    showBanner(false);
+    showBanner(true);
+    await clickAuthenticate();
+    expect(mocks.startLoginMutate).toHaveBeenCalledTimes(3);
+    await waitFor(() =>
+      expect(
+        queryClient
+          .getMutationCache()
+          .findAll({ mutationKey: ["providers.awaitLogin"] }),
+      ).toHaveLength(3),
+    );
+    await waitFor(() => expect(wireWaits()).toHaveLength(2));
+    act(() => {
+      previousReply(
+        providersAwaitLoginResponseSchema.parse({
+          state: {
+            ...initial,
+            auth: { ...initial.auth, status: "authenticated" },
+          },
+          existingProfileId: null,
+          codeRejected: false,
+          refusal: null,
+        }),
+      );
+    });
+    await waitFor(() =>
+      expect(
+        queryClient.isMutating({ mutationKey: ["providers.awaitLogin"] }),
+      ).toBe(1),
+    );
+    act(() => {
+      replies[1](
+        providersAwaitLoginResponseSchema.parse({
+          state: null,
+          existingProfileId: null,
+          codeRejected: false,
+          refusal: null,
+        }),
+      );
+    });
+    await waitFor(() =>
+      expect(
+        queryClient.isMutating({ mutationKey: ["providers.awaitLogin"] }),
+      ).toBe(0),
+    );
+  });
+
   it("does not re-read providers.list for a named completion on the real reauth await path", async () => {
     mocks.useRealAwaitLogin = true;
     const { client, messenger } = buildEnvironmentClient({
@@ -1554,6 +1853,120 @@ describe("<ProviderReauthBanner />", () => {
       providerId: "claude-code",
       profileId: null,
     });
+  });
+
+  it.each([
+    ["a plain Google code", "4/0AbCdEf-gh_IjKl"],
+    [
+      "the full callback URL",
+      "https://antigravity.google/oauth-callback?state=s1&code=4/0AbCd-ef&scope=email%20profile",
+    ],
+  ])("submits %s unchanged for Antigravity", async (_name, value) => {
+    recordNegotiatedHostManifest("host-1", {
+      "providers.startLogin": { major: 1, minor: 6 },
+    });
+    mockStartLoginAlwaysSucceeds();
+    render(
+      <ProviderReauthBanner
+        epicId={null}
+        viewTabId={null}
+        providerId="antigravity"
+        state={{
+          ...claudeState({
+            ...ANTIGRAVITY_ACP_AUTH_CAP,
+            codePaste: {},
+          }),
+          providerId: "antigravity",
+        }}
+        reason="provider_unauthenticated"
+        profileId={null}
+        profileLabel={null}
+        onContinueOnAmbient={null}
+      />,
+    );
+
+    await clickAuthenticate();
+    fireEvent.paste(screen.getByRole("textbox"), {
+      clipboardData: { getData: () => value },
+    });
+
+    expect(mocks.submitLoginCodeMutate.mock.calls.at(-1)?.[0]).toMatchObject({
+      providerId: "antigravity",
+      code: value,
+    });
+  });
+
+  it.each([
+    [true, true],
+    [false, false],
+    [null, false],
+  ] as const)(
+    "uses the Antigravity attempt marker %s in the banner",
+    async (acceptsCode, visible) => {
+      recordNegotiatedHostManifest("host-1", {
+        "providers.startLogin": { major: 1, minor: 7 },
+      });
+      mocks.startLoginMutate.mockImplementation(
+        (
+          _vars: unknown,
+          opts: {
+            onSuccess: (value: {
+              url: string;
+              started: boolean;
+              profileId: string | null;
+              acceptsCode: boolean | null;
+            }) => void;
+          },
+        ) => {
+          opts.onSuccess({
+            url: "https://example.test/login",
+            started: true,
+            profileId: null,
+            acceptsCode,
+          });
+        },
+      );
+      render(
+        <ProviderReauthBanner
+          epicId={null}
+          viewTabId={null}
+          providerId="antigravity"
+          state={antigravityState({
+            ...ANTIGRAVITY_ACP_AUTH_CAP,
+            codePaste: {},
+          })}
+          reason="provider_unauthenticated"
+          profileId={null}
+          profileLabel={null}
+          onContinueOnAmbient={null}
+        />,
+      );
+      await clickAuthenticate();
+      expect(screen.queryByRole("textbox") !== null).toBe(visible);
+    },
+  );
+
+  it("does not submit a Claude code without #", async () => {
+    mockStartLoginAlwaysSucceeds();
+    render(
+      <ProviderReauthBanner
+        epicId={null}
+        viewTabId={null}
+        providerId="claude-code"
+        state={claudeState(CODE_PASTE_CLAUDE_CAP)}
+        reason="provider_unauthenticated"
+        profileId={null}
+        profileLabel={null}
+        onContinueOnAmbient={null}
+      />,
+    );
+
+    await clickAuthenticate();
+    fireEvent.paste(screen.getByLabelText("Paste the code"), {
+      clipboardData: { getData: () => "abc123" },
+    });
+
+    expect(mocks.submitLoginCodeMutate).not.toHaveBeenCalled();
   });
 
   it("offers Authenticate with a paste field on a remote host when codePaste is set", async () => {

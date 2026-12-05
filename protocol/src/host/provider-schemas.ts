@@ -4396,6 +4396,19 @@ export type ProvidersStartLoginResponseV15 = z.infer<
 >;
 
 /**
+ * Antigravity's started or attached login attempt accepts a pasted code when
+ * true. Null means the attempt is unknown or not applicable to the provider.
+ */
+export const providersStartLoginResponseSchemaV17 = lazySchema(() =>
+  providersStartLoginResponseSchemaV15.extend({
+    acceptsCode: z.boolean().nullable(),
+  }),
+);
+export type ProvidersStartLoginResponseV17 = z.infer<
+  typeof providersStartLoginResponseSchemaV17
+>;
+
+/**
  * `providers.awaitLogin@2.1` request. Blocks until an in-flight
  * `providers.startLogin` child finishes (the browser loopback completes or the
  * CLI exits), then returns the freshly re-probed state - the honest "did the

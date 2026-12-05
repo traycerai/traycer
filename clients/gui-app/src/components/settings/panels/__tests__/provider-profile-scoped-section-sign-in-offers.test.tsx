@@ -126,6 +126,7 @@ function renderSection(input: {
           pending: null,
           pack: null,
           targetRefusal: null,
+          acceptsCode: null,
         };
       },
     },

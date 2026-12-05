@@ -676,4 +676,99 @@ describe("projectProfileUsage", () => {
     expect(projection.windows.map((entry) => entry.id)).toEqual(["five-hour"]);
     expect(projection.compactWindow?.id).toBe("five-hour");
   });
+
+  describe("antigravity", () => {
+    type AntigravityGroup = Extract<
+      AvailableProviderRateLimits,
+      { provider: "antigravity" }
+    >["groups"][number];
+
+    function groupOf(
+      displayName: string,
+      bucketPrefix: string,
+    ): AntigravityGroup {
+      return {
+        displayName,
+        description: null,
+        windows: [
+          {
+            ...window(20, 300, NOW + 1),
+            bucketId: `${bucketPrefix}-5h`,
+            windowKind: "5h",
+          },
+          {
+            ...window(40, 10_080, NOW + 1),
+            bucketId: `${bucketPrefix}-weekly`,
+            windowKind: "weekly",
+          },
+        ],
+      };
+    }
+
+    function antigravity(
+      ...groups: AntigravityGroup[]
+    ): AvailableProviderRateLimits {
+      return {
+        provider: "antigravity",
+        available: true,
+        planName: null,
+        groups,
+      };
+    }
+
+    it("names the windows of every group, Gemini included", () => {
+      const projection = project(
+        "ok",
+        NOW,
+        envelope(
+          antigravity(groupOf("Gemini", "gemini"), groupOf("Claude/GPT", "3p")),
+          NOW,
+        ),
+        false,
+      );
+      expect(projection.windows.map((entry) => [entry.id, entry.name])).toEqual(
+        [
+          ["bucket:gemini-5h", "Gemini"],
+          ["bucket:gemini-weekly", "Gemini"],
+          ["bucket:3p-5h", "Claude/GPT"],
+          ["bucket:3p-weekly", "Claude/GPT"],
+        ],
+      );
+    });
+
+    it("names the windows of an account that reports only the Claude/GPT group", () => {
+      const projection = project(
+        "ok",
+        NOW,
+        envelope(antigravity(groupOf("Claude/GPT", "3p")), NOW),
+        false,
+      );
+      expect(projection.windows.map((entry) => entry.name)).toEqual([
+        "Claude/GPT",
+        "Claude/GPT",
+      ]);
+    });
+
+    it("projects a not-signed-in reading as unavailable for that reason", () => {
+      const projection = project(
+        "unknown",
+        null,
+        {
+          ...envelope(antigravity(groupOf("Gemini", "gemini")), NOW),
+          latest: {
+            provider: "antigravity",
+            available: false,
+            reason: "not_signed_in",
+          },
+          lastGood: null,
+          lastGoodAt: null,
+        },
+        false,
+      );
+      expect(projection).toMatchObject({
+        kind: "unavailable",
+        reason: "not_signed_in",
+      });
+    });
+  });
 });

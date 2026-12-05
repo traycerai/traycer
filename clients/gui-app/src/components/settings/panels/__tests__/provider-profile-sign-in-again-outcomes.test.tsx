@@ -172,6 +172,7 @@ function startedBody(): StartResponse {
     pending: null,
     pack: null,
     targetRefusal: null,
+    acceptsCode: null,
   };
 }
 

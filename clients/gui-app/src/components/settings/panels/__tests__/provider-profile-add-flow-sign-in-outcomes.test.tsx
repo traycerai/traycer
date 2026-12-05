@@ -176,6 +176,91 @@ describe("Add a profile around one sign-in", () => {
     },
   );
 
+  it.each([
+    {
+      label: "CLI on a new host",
+      startMinor: 7,
+      acceptsCode: true,
+      codePaste: false,
+      visible: true,
+    },
+    {
+      label: "server on a new host",
+      startMinor: 7,
+      acceptsCode: false,
+      codePaste: true,
+      visible: false,
+    },
+    {
+      label: "unknown attempt on a new host",
+      startMinor: 7,
+      acceptsCode: null,
+      codePaste: true,
+      visible: false,
+    },
+    {
+      label: "older host",
+      startMinor: 5,
+      acceptsCode: null,
+      codePaste: true,
+      visible: true,
+    },
+  ] as const)(
+    "uses the attempted route for $label",
+    async ({ startMinor, acceptsCode, codePaste, visible }) => {
+      renderAddFlow({
+        ...ADD_FLOW_DEFAULTS,
+        harness: "antigravity",
+        offers: true,
+        profilesBefore: [],
+        profilesAfter: [],
+        outcome: null,
+        codePaste,
+        startMinor,
+        acceptsCode,
+        holdAwait: true,
+      });
+      await pressAccount();
+      await screen.findByText("Approve sign-in in your browser");
+      expect(screen.queryByRole("textbox", { name: /code/i }) !== null).toBe(
+        visible,
+      );
+    },
+  );
+
+  it.each([
+    ["a plain Google code", "4/0AbCdEf-gh_IjKl"],
+    [
+      "the full callback URL",
+      "http://localhost:51121/oauth-callback?state=s1&code=4/0AbCd-ef&scope=email%20profile",
+    ],
+  ])(
+    "sends %s unchanged from the real Antigravity Add dialog",
+    async (_name, value) => {
+      const harness = renderAddFlow({
+        ...ADD_FLOW_DEFAULTS,
+        harness: "antigravity",
+        offers: true,
+        profilesBefore: [],
+        profilesAfter: [],
+        outcome: null,
+        codePaste: true,
+        holdAwait: true,
+      });
+      await pressAccount();
+      fireEvent.paste(await screen.findByRole("textbox", { name: /code/i }), {
+        clipboardData: { getData: () => value },
+      });
+      await waitFor(() => {
+        expect(
+          harness.messenger.calls
+            .filter((call) => call.method === "providers.submitLoginCode")
+            .map((call) => call.params),
+        ).toMatchObject([{ providerId: "antigravity", code: value }]);
+      });
+    },
+  );
+
   it.each([true, "10.11"] as const)(
     "copies the active sign-in link from the real Add dialog with offersSignIns %s",
     async (offers) => {
