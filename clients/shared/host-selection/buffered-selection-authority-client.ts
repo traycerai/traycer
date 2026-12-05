@@ -217,8 +217,9 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
           !selections.some(
             (entry) =>
               entry.revision > selection.revision &&
-              entry.event.change.effectiveHostId !==
-                selection.event.change.effectiveHostId,
+              (entry.event.change.effectiveHostId !==
+                selection.event.change.effectiveHostId ||
+                entry.event.change.cause === "activate"),
           ) &&
           !this.buffer.some(
             (entry) =>

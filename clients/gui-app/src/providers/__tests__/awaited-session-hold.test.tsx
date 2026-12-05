@@ -85,6 +85,47 @@ function depart() {
 }
 
 describe("awaited session ownership", () => {
+  it("releases both parked holds when an earlier departure returns", () => {
+    const authority = mountTestSelectionAuthority({
+      hosts: [
+        fleetHost("alpha", "remote"),
+        fleetHost("beta", "remote"),
+        fleetHost("gamma", "remote"),
+      ],
+      readyComputers: ["alpha", "beta", "gamma"],
+      pool: "disabled",
+    });
+    authority.loseSession("alpha");
+    authority.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS);
+    authority.loseSession("beta");
+    authority.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS);
+    expect(authority.snapshot().effectiveHostId).toBe("gamma");
+    expect(authority.snapshot().awaitedHostIds).toEqual(["alpha", "beta"]);
+    const releaseAlpha = Object.assign(vi.fn(), { isActive: () => true });
+    const releaseBeta = Object.assign(vi.fn(), { isActive: () => true });
+    state.retain.mockImplementation(({ hostId }: { hostId: string }) =>
+      hostId === "alpha" ? releaseAlpha : releaseBeta,
+    );
+    render(
+      <QueryClientProvider client={createAppQueryClient()}>
+        <CloudRecoveryDoorbellMount />
+      </QueryClientProvider>,
+    );
+    act(() => {
+      authority.connectComputer("alpha");
+      authority.advance(10_000);
+      authority.connectComputer("beta");
+      authority.advance(10_000);
+    });
+    expect(authority.snapshot().effectiveHostId).toBe("alpha");
+    expect(authority.snapshot().awaitedHostIds).toEqual([]);
+    expect(releaseAlpha).toHaveBeenCalledOnce();
+    expect(releaseBeta).toHaveBeenCalledOnce();
+    act(() => {
+      authority.advance(RETURN_TO_TARGET_STABILITY_MS);
+    });
+    expect(authority.snapshot().effectiveHostId).toBe("alpha");
+  });
   it("uses existing-only retention for an offline Activate target and releases it on a new selection", async () => {
     vi.useFakeTimers();
     const authority = mountTestSelectionAuthority({

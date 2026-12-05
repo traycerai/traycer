@@ -286,6 +286,16 @@ describe("mountSelectionAuthorityBridge", () => {
     expect(toastSpy).toHaveBeenCalledExactlyOnceWith("Switched to a");
     expect(trackSpy).toHaveBeenCalledTimes(1);
     expect(resets).toHaveLength(1);
+    toastSpy.mockClear();
+    trackSpy.mockClear();
+    const ready = {
+      revision: 2,
+      change: { ...event.change, previousEffectiveHostId: "a" },
+    };
+    for (const listener of [...listeners].reverse()) listener(ready);
+    expect(toastSpy).toHaveBeenCalledExactlyOnceWith("Switched to a");
+    expect(trackSpy).not.toHaveBeenCalled();
+    expect(resets).toHaveLength(1);
     stop();
     bridge.dispose();
     kernel.dispose();

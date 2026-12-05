@@ -570,6 +570,39 @@ describe("SelectionEvidenceKernel - reattach", () => {
 });
 
 describe("SelectionEvidenceKernel - render surface", () => {
+  it("drops an unnarrated return when a later Activate chooses the same host", async () => {
+    const client = new FakeAuthorityClient();
+    client.attachImpl = () => Promise.resolve(okAttach(0));
+    const kernel = new SelectionEvidenceKernel({
+      client,
+      now: () => 0,
+      log: silentAuthorityLog,
+    });
+    await kernel.start();
+    const change: SelectionChange = {
+      preferredHostId: null,
+      targetHostId: null,
+      effectiveHostId: "a",
+      previousEffectiveHostId: "b",
+      servingPeer: { kind: "pool" },
+      noPeerPresentation: null,
+      awaitedHostIds: [],
+      cause: "recovery",
+      returnedToLeftHost: true,
+    };
+    client.emitSelection({ revision: 1, change });
+    client.emitSelection({
+      revision: 2,
+      change: {
+        ...change,
+        previousEffectiveHostId: "a",
+        returnedToLeftHost: false,
+        cause: "activate",
+      },
+    });
+    expect(kernel.takeReturnNotice()).toBeNull();
+    kernel.dispose();
+  });
   it("keeps a return notice across serving-only changes until consumed", async () => {
     const client = new FakeAuthorityClient();
     client.attachImpl = () => Promise.resolve(okAttach(0));

@@ -1722,7 +1722,11 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       return;
     }
     const servingBefore = this.captureServingContext();
-    if (!this.settleDueDeadline(true, this.options.clock.now(), null, false))
+    const now = this.options.clock.now();
+    if (
+      !this.incomingCompatInvalidatesDueReturn(attachment, report, now) &&
+      !this.settleDueDeadline(true, now, null, false)
+    )
       return;
     attachment = this.reporters.get(reporterId)?.attachment ?? null;
     if (attachment === null || attachment.incarnationId !== incarnationId)
@@ -2497,6 +2501,43 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     }
     this.observeSession(attachment, report.hostId, report.sessionId);
     this.onHostProvedAlive(report.hostId, report.hostInstanceId, true);
+  }
+
+  /** A verdict accepted in this transaction can invalidate the due destination. */
+  private incomingCompatInvalidatesDueReturn(
+    attachment: AttachmentRecord,
+    report: SelectionEvidenceReport,
+    now: number,
+  ): boolean {
+    if (
+      report.kind !== "compat" ||
+      report.verdict !== "incompatible" ||
+      report.hostId === POOL_HOST_ID ||
+      (this.hasFleetAnswer &&
+        !this.fleet.hosts.some((host) => host.hostId === report.hostId)) ||
+      this.scheduledDeadline === null ||
+      this.scheduledDeadline > now ||
+      this.departures.length === 0
+    )
+      return false;
+    const current = this.evidence.get(report.hostId)?.compat;
+    const rank =
+      report.probedOnSessionId === null
+        ? null
+        : this.rankForCompatAnchor(
+            attachment,
+            report.hostId,
+            report.probedOnSessionId,
+          );
+    if (current?.rank != null && rank !== null && rank < current.rank)
+      return false;
+    const decision = decidePriorWindow(this.capturePriorWindowFacts(now, true));
+    return (
+      decision.shouldSettle &&
+      decision.window.effective === report.hostId &&
+      this.departures.some((entry) => entry.hostId === report.hostId) &&
+      this.leaseFor(report.hostId, decision.leases)?.status === "ready"
+    );
   }
 
   private ingestCompat(
@@ -4416,7 +4457,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     const incumbent = this.selection.servingPeer;
     const serving =
       this.options.poolConfigured &&
-      ((incumbent?.kind === "pool" && settlePoolCredit) ||
+      ((!deferDelivery && incumbent === null) ||
+        (incumbent?.kind === "pool" && settlePoolCredit) ||
         (incumbent?.kind === "computer" &&
           (!deferDelivery ||
             this.leaseFor(incumbent.hostId, leases)?.status === "dead")))

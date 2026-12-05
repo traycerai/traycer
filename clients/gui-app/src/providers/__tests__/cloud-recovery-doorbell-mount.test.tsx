@@ -392,7 +392,11 @@ describe("<CloudRecoveryDoorbellMount /> following the cache's current entry", (
     authority.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS);
     expect(authority.snapshot().effectiveHostId).toBe(B);
     expect(authority.snapshot().awaitedHostIds).toEqual([A]);
+    vi.useFakeTimers();
     mount();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
     expect(doorbellsOf(A)).toHaveLength(0);
     expect(doorbellsOf(B)).toHaveLength(0);
 
@@ -402,6 +406,9 @@ describe("<CloudRecoveryDoorbellMount /> following the cache's current entry", (
       await Promise.resolve();
     });
     expect(authority.snapshot().awaitedHostIds).toEqual([]);
-    await waitFor(() => expect(liveDoorbellsOf(A)).toHaveLength(0));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(liveDoorbellsOf(A)).toHaveLength(0);
   });
 });

@@ -235,6 +235,7 @@ function narrate(
       hostLabel: hostLabels.labelFor(effectiveHostId),
     });
   }
+  if (change.effectiveHostId === change.previousEffectiveHostId) return;
   if (change.cause === "failover") {
     Analytics.getInstance().track(AnalyticsEvent.HostFailover, null);
     return;

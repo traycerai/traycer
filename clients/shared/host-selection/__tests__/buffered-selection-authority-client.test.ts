@@ -239,6 +239,40 @@ class FakeTransport implements SelectionAuthorityClientTransport {
 // -------------------------------------------------------------------- tests
 
 describe("BufferedSelectionAuthorityClient - buffer then replay", () => {
+  it("discards an attach-covered return superseded by a same-host Activate", async () => {
+    const transport = new FakeTransport([1]);
+    const client = new BufferedSelectionAuthorityClient(
+      transport,
+      silentAuthorityLog,
+    );
+    const pending = client.attach(SELECTION_AUTHORITY_CONTRACT_VERSION, []);
+    const change: SelectionChange = {
+      ...selectionChangeStub(),
+      effectiveHostId: "a",
+      previousEffectiveHostId: "b",
+      cause: "recovery",
+      returnedToLeftHost: true,
+    };
+    transport.emitSelection({ revision: 1, change });
+    transport.emitSelection({
+      revision: 2,
+      change: {
+        ...change,
+        previousEffectiveHostId: "a",
+        returnedToLeftHost: false,
+        cause: "activate",
+      },
+    });
+    transport.resolveLastAttach({
+      ok: true,
+      incarnationId: "inc",
+      snapshot: { ...snapshotAt(2), effectiveHostId: "a" },
+    });
+    const result = await pending;
+    if (!result.ok) throw new Error("attach refused");
+    expect(result.returnNotice).toBeUndefined();
+    client.dispose();
+  });
   it("keeps a covered return notice through a serving-only selection revision", async () => {
     const transport = new FakeTransport([1]);
     const client = new BufferedSelectionAuthorityClient(

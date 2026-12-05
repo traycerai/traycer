@@ -150,6 +150,148 @@ function computer(hostId: string): { kind: "computer"; hostId: string } {
 }
 
 describe("return admission during other decisions", () => {
+  it("does not announce a return invalidated by the incoming compatibility verdict", () => {
+    const s = scene({
+      hostIds: ["a", "b"],
+      preferred: null,
+      poolConfigured: false,
+    });
+    s.answer("a");
+    s.answer("b");
+    s.drop("a");
+    s.refuse("a");
+    s.answer("a");
+    const changes: SelectionChange[] = [];
+    s.engine.onSelectionChanged(({ change }) => changes.push(change));
+    s.clock.elapseWithoutFiring(RETURN_MS);
+    s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+      kind: "compat",
+      hostId: "a",
+      probedOnSessionId: "a-2",
+      hostVersion: "1",
+      verdict: "incompatible",
+      incompatibility: {
+        code: "protocol-major-behind",
+        hostVersion: "1",
+        minSupportedVersion: "2",
+        clientCompatibility: null,
+      },
+      at: s.clock.now(),
+    });
+    s.clock.advance(0);
+    expect(s.effective()).toBe("b");
+    expect(changes.filter((change) => change.returnedToLeftHost)).toEqual([]);
+    s.authority.dispose();
+  });
+  it.each(["stale", "other", "timer-first"] as const)(
+    "keeps a due return when the incompatibility is %s",
+    (order) => {
+      const s = scene({
+        hostIds: ["a", "b"],
+        preferred: null,
+        poolConfigured: false,
+      });
+      s.answer("a");
+      s.answer("b");
+      s.drop("a");
+      s.refuse("a");
+      s.answer("a");
+      s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+        kind: "compat",
+        hostId: "a",
+        probedOnSessionId: "a-2",
+        hostVersion: "2",
+        verdict: "compatible",
+        incompatibility: null,
+        at: s.clock.now(),
+      });
+      const changes: SelectionChange[] = [];
+      s.engine.onSelectionChanged(({ change }) => changes.push(change));
+      if (order === "timer-first") s.clock.advance(RETURN_MS);
+      else s.clock.elapseWithoutFiring(RETURN_MS);
+      s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+        kind: "compat",
+        hostId: order === "other" ? "b" : "a",
+        probedOnSessionId:
+          order === "stale" ? "a-1" : order === "other" ? "b-1" : "a-2",
+        hostVersion: "1",
+        verdict: "incompatible",
+        incompatibility: {
+          code: "protocol-major-behind",
+          hostVersion: "1",
+          minSupportedVersion: "2",
+          clientCompatibility: null,
+        },
+        at: s.clock.now(),
+      });
+      s.clock.advance(0);
+      expect(
+        changes.filter((change) => change.returnedToLeftHost),
+      ).toHaveLength(1);
+      if (order !== "timer-first") expect(s.effective()).toBe("a");
+      s.authority.dispose();
+    },
+  );
+  it("publishes a timer return with its ready serving peer when there was no peer", () => {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: null,
+        hosts: [fleetHost("a", "remote"), fleetHost("b", "remote")],
+      },
+      initialIdentityKey: "acct",
+      clock,
+      poolConfigured: true,
+    });
+    const e = authority.engine;
+    const attach = e.attach(WINDOW, {
+      attachSeq: e.allocateAttachSeq(WINDOW),
+      callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+      liveSessions: [],
+    });
+    if (!attach.ok) throw new Error("attach refused");
+    const dial = (
+      hostId: string,
+      outcome: "success" | "confirmed-refusal",
+      attemptId: string,
+    ) =>
+      e.ingestEvidence(WINDOW, attach.incarnationId, {
+        kind: "dial",
+        hostId,
+        outcome,
+        attemptId,
+        absentParkId: null,
+        transportKind: "remote-relay",
+        at: clock.now(),
+      });
+    dial("a", "success", "a-ok");
+    dial("b", "success", "b-ok");
+    for (let i = 0; i < 3; i++) dial("a", "confirmed-refusal", `a-${i}`);
+    e.ingestEvidence(WINDOW, attach.incarnationId, {
+      kind: "session",
+      hostId: "a",
+      sessionId: "a-return",
+      transition: "established",
+      transportKind: "remote-relay",
+      at: clock.now(),
+    });
+    const changes: SelectionChange[] = [];
+    const observedPeers: unknown[] = [];
+    e.onSelectionChanged(({ change }) => {
+      changes.push(change);
+      observedPeers.push(e.snapshot().servingPeer);
+    });
+    clock.advance(RETURN_MS);
+    expect(
+      changes
+        .filter((change) => change.returnedToLeftHost)
+        .map((change) => change.servingPeer),
+    ).toEqual([computer("a")]);
+    expect(observedPeers).toEqual([computer("a")]);
+    expect(changes).toHaveLength(1);
+    authority.dispose();
+  });
   it("rearms a deadline after its timer fires before the wall clock reaches it", () => {
     const base = createFakeAuthorityClock(0);
     let early = false;
@@ -3697,11 +3839,13 @@ describe("return admission during other decisions", () => {
     s.drop("b");
     s.clock.advance(CEILING_MS);
     expect(s.effective()).toBe("c");
+    expect(s.engine.snapshot().awaitedHostIds).toEqual(["a", "b"]);
     s.answer("a");
     s.clock.advance(10_000);
     s.answer("b");
     s.clock.advance(RETURN_MS - 10_000);
     expect(s.effective()).toBe("a");
+    expect(s.engine.snapshot().awaitedHostIds).toEqual([]);
     s.clock.advance(RETURN_MS);
     expect(s.effective()).toBe("a");
     s.authority.dispose();
@@ -5151,8 +5295,6 @@ describe("return admission during other decisions", () => {
     s.drop("a");
     s.clock.advance(CEILING_MS);
     expect(s.effective()).toBe("b");
-    s.answer("a");
-    expect(s.effective()).toBe("a");
     s.engine.ingestEvidence(WINDOW, s.incarnationId, {
       kind: "dial",
       hostId: "b",
@@ -5162,6 +5304,7 @@ describe("return admission during other decisions", () => {
       transportKind: "remote-relay",
       at: s.clock.now(),
     });
+    s.answer("a");
     expect(s.effective()).toBe("a");
     s.authority.dispose();
   });
@@ -5373,9 +5516,11 @@ describe("return admission during other decisions", () => {
     s.clock.advance(RETURN_MS);
     expect(s.effective()).toBe("b");
     dial("second-success", "success");
-    s.clock.advance(RETURN_MS);
-    expect(s.effective()).toBe("b");
     s.answer("a");
+    expect(s.effective()).toBe("b");
+    s.clock.advance(RETURN_MS - 1);
+    expect(s.effective()).toBe("b");
+    s.clock.advance(1);
     expect(s.effective()).toBe("a");
     s.authority.dispose();
   });
@@ -6112,17 +6257,26 @@ describe("return admission during other decisions", () => {
     const malformed = s.engine.allocateAttachSeq(WINDOW);
     expect(s.engine.refuseMalformedAttach(WINDOW, malformed)).toBe(true);
     const seq = s.engine.allocateAttachSeq(WINDOW);
-    expect(
-      s.engine.attach(WINDOW, {
-        attachSeq: seq,
-        callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
-        liveSessions: [
-          { hostId: "b", sessionId: "b-1", transportKind: "remote-relay" },
-        ],
-      }).ok,
-    ).toBe(true);
+    const reattached = s.engine.attach(WINDOW, {
+      attachSeq: seq,
+      callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+      liveSessions: [
+        { hostId: "b", sessionId: "b-1", transportKind: "remote-relay" },
+      ],
+    });
+    if (!reattached.ok) throw new Error("reattach refused");
+    s.engine.ingestEvidence(WINDOW, reattached.incarnationId, {
+      kind: "session",
+      hostId: "a",
+      sessionId: "a-fresh",
+      transition: "established",
+      transportKind: "remote-relay",
+      at: s.clock.now(),
+    });
     s.clock.advance(1);
     expect(s.effective()).toBe("b");
+    s.clock.advance(RETURN_MS - 1);
+    expect(s.effective()).toBe("a");
     s.authority.dispose();
   });
 
