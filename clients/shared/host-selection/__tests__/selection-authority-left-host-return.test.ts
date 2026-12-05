@@ -9,6 +9,7 @@ import {
   EFFECTIVE_HOST_POST_SESSION_CEILING_MS,
   FAILOVER_CANDIDATE_STABILITY_MS,
   LOCAL_ENSURE_IN_FLIGHT_CEILING_MS,
+  LOCAL_ENSURE_RETRY_COOLDOWN_MS,
   LOCAL_EXPECTED_OUTAGE_CEILING_MS,
   RESTART_INTENT_EPISODE_MS,
   RETURN_TO_TARGET_STABILITY_MS,
@@ -143,6 +144,56 @@ function computer(hostId: string): { kind: "computer"; hostId: string } {
 }
 
 describe("return admission during other decisions", () => {
+  it.each(["timer-first", "completion-first"] as const)(
+    "rejects an expired ensure with an unchanged window in %s order",
+    async (order) => {
+      const clock = createFakeAuthorityClock(0);
+      const completions: Array<() => void> = [];
+      let calls = 0;
+      const authority = createTestAuthority({
+        initialFleet: {
+          identityGeneration: 0,
+          localHostId: "l",
+          hosts: [fleetHost("l", "local"), fleetHost("b", "remote")],
+        },
+        initialIdentityKey: "acct",
+        seedPreferred: "b",
+        clock,
+        localHostEnsure: {
+          ensureReady: () => {
+            calls += 1;
+            return new Promise((resolve) =>
+              completions.push(() => resolve({ ok: true })),
+            );
+          },
+        },
+      });
+      const engine = authority.engine;
+      const attached = engine.attach(WINDOW, {
+        attachSeq: engine.allocateAttachSeq(WINDOW),
+        callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+        liveSessions: [
+          { hostId: "b", sessionId: "b1", transportKind: "remote-relay" },
+        ],
+      });
+      expect(attached.ok).toBe(true);
+      expect(engine.snapshot().effectiveHostId).toBe("b");
+      expect(calls).toBe(1);
+      if (order === "timer-first")
+        clock.advance(LOCAL_ENSURE_IN_FLIGHT_CEILING_MS);
+      else clock.elapseWithoutFiring(LOCAL_ENSURE_IN_FLIGHT_CEILING_MS);
+      completions.shift()?.();
+      await Promise.resolve();
+      clock.advance(0);
+      expect(engine.snapshot().effectiveHostId).toBe("b");
+      expect(
+        engine.snapshot().leases.find((lease) => lease.hostId === "l")?.status,
+      ).toBe("dead");
+      clock.advance(LOCAL_ENSURE_RETRY_COOLDOWN_MS);
+      expect(calls).toBe(2);
+      authority.dispose();
+    },
+  );
   it.each(["timer-first", "attach-first"] as const)(
     "does not speculate a second local ensure in %s order",
     (order) => {

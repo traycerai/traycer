@@ -3800,6 +3800,13 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     const expiresAt = this.localEnsureExpiresAt;
     const expired = expiresAt !== null && this.options.clock.now() >= expiresAt;
     if (!this.settleDueDeadline(false)) return;
+    if (expired && this.localEnsureToken === token) {
+      // The completion is not evidence once the request's ceiling has passed.
+      // A window decision may not have changed at that boundary, so commit the
+      // expiry even when the prior-window pass had nothing to stage.
+      this.commit("failover", undefined);
+      return;
+    }
     if (this.localEnsureToken !== token) {
       if (
         expired &&
