@@ -4117,9 +4117,16 @@ function useChatTileSessionViewModel(
     recordedStarter !== SYSTEM_ACTOR_ID &&
     recordedStarter === profile?.userId;
   const canParkCreatorMessage =
-    !readOnlyPool &&
     isAtRest &&
     profile !== null &&
+    (!readOnlyPool ||
+      (props.restingSandbox?.configuration.kind === "team" &&
+        handle.poolOwnerUserId !== undefined &&
+        handle.poolOwnerUserId === state.chat?.userId &&
+        (heldCreatorMatchesViewer ||
+          (cloudChat !== undefined &&
+            cloudChat.identity.ownerUserId === handle.poolOwnerUserId &&
+            cloudChat.creatorUserId === profile.userId)))) &&
     (cloudChat === undefined
       ? heldCreatorMatchesViewer ||
         (props.restingSandbox?.configuration.kind === "personal" &&
