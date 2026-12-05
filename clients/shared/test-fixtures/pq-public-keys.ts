@@ -11,7 +11,9 @@ const cache = new Map<string, string>();
 export function pqKeyWire(name: string): string {
   const known = cache.get(name);
   if (known !== undefined) return known;
-  const seed = createHash("sha256").update(`pq-fixture:${name}`).digest();
+  const seed = Uint8Array.from(
+    createHash("sha256").update(`pq-fixture:${name}`).digest(),
+  );
   const wire = Buffer.from(xwingKeyPairFromSeed(seed).publicKey).toString(
     "base64",
   );

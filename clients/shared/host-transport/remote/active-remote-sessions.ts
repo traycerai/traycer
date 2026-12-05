@@ -1,5 +1,6 @@
 import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
 import type { VersionedStreamRpcRegistry } from "@traycer/protocol/framework/versioned-stream-rpc";
+import { NOISE_SUITE_V1, NOISE_SUITE_V2 } from "@traycer/protocol/crypto/noise";
 import type { TimerHandle } from "../timer-handle";
 import type { RequestOfMethod, ResponseOfMethod } from "../host-messenger";
 import type { ReconnectAllOptions } from "../host-stream-client";
@@ -325,6 +326,12 @@ export interface RemoteSessionAcquirePolicy {
   readonly proactiveWakeEligible: boolean;
 }
 
+function suiteMatchesIdentity(entry: CacheEntry): boolean {
+  if (entry.identity.openAuth === "pool-bearer") return true;
+  const suite = entry.session.noiseSuite();
+  return suite === (entry.identity.hostPqPublicKey === null ? NOISE_SUITE_V1 : NOISE_SUITE_V2);
+}
+
 export function acquireRemoteSession<
   RpcRegistry extends VersionedRpcRegistry,
   StreamRegistry extends VersionedStreamRpcRegistry,
@@ -335,7 +342,8 @@ export function acquireRemoteSession<
 ): IRemoteSession<RpcRegistry, StreamRegistry> {
   const key = remoteSessionCacheKey(identity);
   let entry = entriesByKey.get(key);
-  if (entry !== undefined && (entry.superseded || entry.session.isClosed())) {
+  if (entry !== undefined && (entry.superseded || entry.session.isClosed() ||
+    (entry.session.noiseSuite() !== null && !suiteMatchesIdentity(entry)))) {
     // Two states a NEW acquirer must never adopt:
     //
     // Closed: a terminally-closed session (a session-level fatal closes it in
@@ -356,6 +364,10 @@ export function acquireRemoteSession<
     // last one lets go (see `release`), so a late release can never touch
     // the successor's refCount, and the evicted entry's still-pending linger
     // timer (if any) finds itself superseded and does nothing.
+    if (entry.session.noiseSuite() !== null && !suiteMatchesIdentity(entry)) {
+      entry.superseded = true;
+      entry.session.close();
+    }
     if (entry.lingerTimer !== null) {
       clearTimeout(entry.lingerTimer);
     }
@@ -528,14 +540,8 @@ export function acquireRemoteSession<
   return {
     start: () => session.start(),
     isClosed: () => session.isClosed(),
-    isReady: () => session.isReady(),
-    // Guarded like `wake` and `forceReconnect` below, and deliberately NOT
-    // like `isReady` above, even though all three only READ. What separates
-    // them is what the answer is FOR: `isReady` reports a fact about a
-    // connection to whoever asks, while this predicate is the gate on a forced
-    // redial - a stale view answering "silent" makes a Retry drop a session
-    // this consumer no longer holds. A released view is not silent; it has no
-    // standing to say anything about the session at all.
+    isReady: () => !entry.superseded && suiteMatchesIdentity(entry) && session.isReady(),
+    // A stale view must not trigger a forced redial.
     isSilentFor: (ms) =>
       released || entry.superseded || session.isClosed()
         ? false
@@ -551,8 +557,11 @@ export function acquireRemoteSession<
       responseTimeoutMs,
       replayMustBeKeyed,
       versionSelection,
-    ) =>
-      session.sendUnary(
+    ) => {
+      if (entry.superseded) {
+        return Promise.reject(new Error("remote session identity was superseded"));
+      }
+      return session.sendUnary(
         method,
         params,
         idempotencyKey,
@@ -561,7 +570,11 @@ export function acquireRemoteSession<
         responseTimeoutMs,
         replayMustBeKeyed,
         versionSelection,
-      ),
+      ).then((result) => {
+        if (entry.superseded) throw new Error("remote session identity was superseded");
+        return result;
+      });
+    },
     subscribe: (method, params) => session.subscribe(method, params),
     subscribeAtVersion: (method, schemaVersion, params) =>
       session.subscribeAtVersion(method, schemaVersion, params),
@@ -617,7 +630,7 @@ export function acquireRemoteSession<
     getMethodSupport: (method) => session.getMethodSupport(method),
     getMethodSchemaVersion: (method) => session.getMethodSchemaVersion(method),
     getReadyPoolStreamHandshake: () =>
-      released || entry.superseded
+      released || entry.superseded || !suiteMatchesIdentity(entry)
         ? null
         : (session.getReadyPoolStreamHandshake?.() ?? null),
     subscribeMethodSupport: (listener) =>
@@ -923,6 +936,7 @@ export function hasReadyRemoteSession(hostId: string): boolean {
     if (
       entry.identity.hostId === hostId &&
       !entry.superseded &&
+      suiteMatchesIdentity(entry) &&
       entry.session.isReady()
     ) {
       return true;
@@ -934,7 +948,7 @@ export function hasReadyRemoteSession(hostId: string): boolean {
 /** Read the exact pool identity a new acquire would use, without dialing. */
 export function readReadyPoolSessionHandshake(identity: RemoteSessionIdentity) {
   const entry = entriesByKey.get(remoteSessionCacheKey(identity));
-  if (entry === undefined || entry.superseded) return null;
+  if (entry === undefined || entry.superseded || !suiteMatchesIdentity(entry)) return null;
   return entry.session.getReadyPoolStreamHandshake?.() ?? null;
 }
 
@@ -1162,6 +1176,7 @@ function findBorrowableEntry(hostId: string): CacheEntry | null {
       entry.lingerTimer === null &&
       entry.refCount > 0 &&
       !entry.session.isClosed() &&
+      suiteMatchesIdentity(entry) &&
       entry.session.isReady()
     ) {
       return entry;

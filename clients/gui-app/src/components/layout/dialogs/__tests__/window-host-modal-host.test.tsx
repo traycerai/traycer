@@ -2074,7 +2074,6 @@ describe("<WindowHostModalHost />", () => {
       {
         ...entry,
         transportDialability: "not-dialable",
-        pqPublicKey: null,
         relayFuseGrace: false,
         remoteStatus: { ...entry.remoteStatus, connectivity: "offline" },
       },
