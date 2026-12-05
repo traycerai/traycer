@@ -315,7 +315,7 @@ describe("Mermaid handoff drain", () => {
     next.doc.destroy();
   });
 
-  it("matches the post-commit input latch when the handoff drains the timer callback", async () => {
+  it("retains the installed source through the post-commit input latch", async () => {
     const run = async () => {
       const user = { name: "Synthetic", color: "#112233" };
       const makeBody = (code: string) => {
@@ -398,14 +398,14 @@ describe("Mermaid handoff drain", () => {
         await act(async () => {
           await vi.advanceTimersByTimeAsync(201);
         });
-        expect(source.state.doc.toString()).toBe("graph TD!?");
+        expect(source.state.doc.toString()).toBe(`${incoming}?`);
         await act(async () => {
           await vi.advanceTimersByTimeAsync(350);
         });
         const resultNode = successor.fragment.get(0);
         if (!(resultNode instanceof Y.XmlElement))
           throw new Error("Expected persisted diagram");
-        expect(String(resultNode.getAttribute("code"))).toBe("graph TD!?");
+        expect(String(resultNode.getAttribute("code"))).toBe(`${incoming}?`);
         return source.state.doc.toString();
       } finally {
         vi.useRealTimers();
@@ -418,7 +418,7 @@ describe("Mermaid handoff drain", () => {
       }
     };
 
-    expect(await run()).toBe("graph TD!?");
+    expect(await run()).toBe("graph TD!\nA-->B?");
   });
 
   it("waits for the scheduled commit after a pre-effect drain and settles a reverted draft", async () => {
@@ -885,7 +885,7 @@ describe("Mermaid handoff drain", () => {
   );
 
   it.each(["changed", "equal"] as const)(
-    "matches ordinary remote CodeMirror undo for %s source and accepts an immediate key",
+    "bounds undo only on handoff and accepts the immediate key for %s source",
     async (sourceMode) => {
       const run = async (mode: "ordinary" | "handoff") => {
         const user = { name: "Synthetic", color: "#112233" };
@@ -996,7 +996,9 @@ describe("Mermaid handoff drain", () => {
               throw new Error("Missing Mermaid block");
             return String(block.getAttribute("code"));
           };
-          expect(getCode(currentTarget)).toBe(`${localCode}?`);
+          expect(getCode(currentTarget)).toBe(
+            `${mode === "handoff" ? incoming : localCode}?`,
+          );
           if (mode === "handoff") {
             expect(targetWrites).toBe(1);
             expect(outgoingWrites).toBe(0);
@@ -1034,7 +1036,60 @@ describe("Mermaid handoff drain", () => {
       };
       const ordinary = await run("ordinary");
       const handoff = await run("handoff");
-      expect(handoff).toEqual(ordinary);
+      const incoming =
+        sourceMode === "equal" ? "graph TD\nA-->B!" : "graph TD\nA-->B!\nB-->C";
+      expect(ordinary.afterSecondUndo).toBe("graph TD\nA-->B");
+      expect(handoff).toEqual({
+        afterImmediateUndo: incoming,
+        afterSecondUndo: incoming,
+      });
     },
   );
+
+  it("rebases a clean open source onto a changed successor and preserves the peer line on the next key", async () => {
+    const { fragment, editor, handoff, sources, destroy } =
+      await openMermaidSources(["graph TD\\nA-->B"]);
+    const source = sources.at(0);
+    if (source === undefined) throw new Error("Expected source editor");
+    const successorDoc = new Y.Doc();
+    const successorFragment = successorDoc.getXmlFragment("default");
+    const block = new Y.XmlElement("mermaidBlock");
+    block.setAttribute("code", "graph TD\\nA-->B\\nB-->C");
+    successorFragment.insert(0, [block]);
+    const successorAwareness = new Awareness(successorDoc);
+    try {
+      const selectionBefore = source.state.selection.main;
+      source.focus();
+      const prepared = handoff.prepareInstall({
+        doc: successorDoc,
+        fragment: successorFragment,
+        awareness: successorAwareness,
+      });
+      if (prepared === null) throw new Error("Expected prepared successor");
+      act(() => prepared.install());
+      expect(EditorView.findFromDOM(source.contentDOM)).toBe(source);
+      expect(source.hasFocus).toBe(true);
+      expect(source.state.selection.main).toEqual(selectionBefore);
+      act(() =>
+        source.dispatch({
+          changes: { from: source.state.doc.length, insert: "!" },
+        }),
+      );
+      act(() => expect(drainEditorInput(editor)).toBe(true));
+      const installedBlock = successorFragment.get(0);
+      if (!(installedBlock instanceof Y.XmlElement))
+        throw new Error("Expected successor Mermaid block");
+      expect(installedBlock.getAttribute("code")).toBe(
+        "graph TD\\nA-->B\\nB-->C!",
+      );
+      const outgoingBlock = fragment.get(0);
+      if (!(outgoingBlock instanceof Y.XmlElement))
+        throw new Error("Expected outgoing Mermaid block");
+      expect(outgoingBlock.getAttribute("code")).toBe("graph TD\\nA-->B");
+    } finally {
+      successorAwareness.destroy();
+      successorDoc.destroy();
+      destroy();
+    }
+  });
 });

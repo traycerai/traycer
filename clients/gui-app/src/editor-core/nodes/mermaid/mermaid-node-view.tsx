@@ -15,7 +15,9 @@ import {
   useSyncExternalStore,
 } from "react";
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
-import type { EditorView } from "@uiw/react-codemirror";
+import type { Transaction } from "@tiptap/pm/state";
+import { readCollaborationRebind } from "@/editor-core/artifact-collaboration-rebind";
+import type { MermaidSource } from "./mermaid-code-editor";
 import { AUTOMATIC_BODY_EDIT_META } from "@/editor-core/automatic-body-edit";
 import {
   notifyEditorChildChange,
@@ -112,8 +114,8 @@ export function MermaidNodeView(props: NodeViewProps) {
 
   const draftRef = useRef(draft);
   const attrTimerRef = useRef<PendingAttributeCommit | null>(null);
-  const sourceRef = useRef<EditorView | null>(null);
-  const setSourceView = useCallback((view: EditorView | null) => {
+  const sourceRef = useRef<MermaidSource | null>(null);
+  const setSourceView = useCallback((view: MermaidSource | null) => {
     sourceRef.current = view;
   }, []);
   const draftEdited = useRef(false);
@@ -127,17 +129,41 @@ export function MermaidNodeView(props: NodeViewProps) {
       if (!editor.isEditable) return;
       draftEdited.current = true;
       draftRef.current = code;
-      const hasPendingChange = code !== rawCode;
+      const pos = getPos();
+      const hasPendingChange =
+        typeof pos !== "number" ||
+        code !== editor.state.doc.nodeAt(pos)?.attrs.code;
       pendingDraftRef.current = hasPendingChange;
       setPendingDraft(hasPendingChange);
       setDraft(code);
       if (!hasPendingChange) notifyEditorInputSettled(editor);
     },
-    [editor, rawCode],
+    [editor, getPos],
   );
-  useEffect(() => {
-    draftRef.current = draft;
-  }, [draft]);
+  useLayoutEffect(() => {
+    if (!editing) return;
+    const onTransaction = ({ transaction }: { transaction: Transaction }) => {
+      if (!readCollaborationRebind(transaction)) return;
+      const pos = getPos();
+      const current =
+        typeof pos === "number" ? editor.state.doc.nodeAt(pos) : null;
+      if (current?.type.name !== "mermaidBlock") return;
+      const source = sourceRef.current;
+      source?.flushInput();
+      if (pendingDraftRef.current) {
+        source?.install(null);
+        return;
+      }
+      const code = String(current.attrs.code ?? "");
+      draftRef.current = code;
+      setDraft(code);
+      source?.install(code);
+    };
+    editor.on("transaction", onTransaction);
+    return () => {
+      editor.off("transaction", onTransaction);
+    };
+  }, [editing, editor, getPos]);
 
   const commitDraft = useCallback(
     (code: string) => {
@@ -171,7 +197,7 @@ export function MermaidNodeView(props: NodeViewProps) {
     () =>
       registerEditorInputDrain(editor, () => {
         if (!editing) return true;
-        const source = sourceRef.current;
+        const source = sourceRef.current?.view;
         if (source?.composing || source?.compositionStarted) return false;
         const pos = getPos();
         if (typeof pos !== "number") return false;
@@ -315,7 +341,8 @@ export function MermaidNodeView(props: NodeViewProps) {
     draftEdited.current = false;
     pendingDraftRef.current = rawCode.length === 0;
     setPendingDraft(rawCode.length === 0);
-    setDraft(rawCode.length > 0 ? rawCode : EMPTY_PLACEHOLDER);
+    draftRef.current = rawCode.length > 0 ? rawCode : EMPTY_PLACEHOLDER;
+    setDraft(draftRef.current);
     setEditing(true);
   }, [rawCode, commitDraft, editing]);
 
