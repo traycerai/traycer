@@ -116,11 +116,16 @@ export function assertMlKem768PublicKey(publicKey: Uint8Array): void {
     MLKEM768_PUBLIC_KEY_BYTES,
     "an ML-KEM-768 public key",
   );
+  const view = new DataView(
+    publicKey.buffer,
+    publicKey.byteOffset,
+    publicKey.byteLength,
+  );
   for (let offset = 0; offset < MLKEM768_ENCODED_T_BYTES; offset += 3) {
-    const middle = publicKey[offset + 1];
-    const first = publicKey[offset] | ((middle & 0x0f) << 8);
-    const second = (middle >> 4) | (publicKey[offset + 2] << 4);
-    if (first >= MLKEM_Q || second >= MLKEM_Q) {
+    // Two 12-bit coefficients, little-endian, in three bytes.
+    const pair =
+      view.getUint16(offset, true) | (view.getUint8(offset + 2) << 16);
+    if ((pair & 0xfff) >= MLKEM_Q || pair >>> 12 >= MLKEM_Q) {
       throw new PqKeyError(
         "an ML-KEM-768 public key has a coefficient at or above the modulus",
       );
