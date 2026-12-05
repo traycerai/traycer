@@ -186,6 +186,7 @@ export function useCommGraphComposition(
             // endpoint, or version. That rotates its Noise key and must clear
             // this relay's retained verdict without redialing other relays.
             isRemoteHostDirectoryEntry(entry) ? entry.publicKey : "",
+            isRemoteHostDirectoryEntry(entry) ? entry.pqPublicKey ?? "" : "",
           ].join("\u0000"),
         ] as const;
       }),

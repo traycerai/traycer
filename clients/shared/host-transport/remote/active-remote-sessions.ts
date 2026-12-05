@@ -46,6 +46,7 @@ export interface RemoteSessionIdentity {
   readonly hostId: string;
   readonly userId: string;
   readonly hostPublicKey: string;
+  readonly hostPqPublicKey: string | null;
   readonly relayAttachUrl: string;
   /**
    * What this consumer needs a session to do with an `UNAUTHORIZED` fatal.
@@ -289,6 +290,7 @@ export function remoteSessionCacheKey(identity: RemoteSessionIdentity): string {
     identity.hostId,
     identity.userId,
     identity.hostPublicKey,
+    identity.hostPqPublicKey ?? "",
     identity.relayAttachUrl,
     identity.authRecovery,
     identity.authEpoch,
@@ -650,28 +652,9 @@ export function acquireRemoteSession<
  * key), so lingering buys nothing and costs an authenticated relay socket held
  * open for the rest of the window on top of the false liveness evidence.
  *
- * A session a consumer still HOLDS is not torn out from under it - that is not
- * this function's call - but it is still marked {@link CacheEntry.superseded},
- * because this is the only sweep there will ever be: supersession is detected
- * on the NEWER identity's cache miss, which has already happened by the time
- * that consumer releases. Without the mark, the release path would linger an
- * obsolete ready session for the full window and keep answering for the host.
- *
- * THE DELIBERATE ASYMMETRY WITH {@link retireAllRemoteSessions}, stated here so
- * the two are not "unified" by a later reader who notices they nearly match.
- * That one force-closes held entries; this one does not, and the difference is
- * a difference in what the holder is about to do rather than in how thorough
- * each sweep feels like being.
- *
- * Supersession is TRIGGERED BY an acquire of the newer identity - the render
- * layer has already rebuilt its transport, so a holder of the old entry is a
- * consumer on its way out, and its release is imminent. Waiting for it costs a
- * moment and takes the session down at the point its owner is finished with it.
- *
- * An authorization boundary has no such acquire behind it and no such release
- * ahead of it: the holder is an open tab that will keep holding, and what it
- * can still SEND over an already-attached socket is the whole problem. Waiting
- * there means not enforcing.
+ * A session held by a consumer normally closes on release. An old-suite
+ * session is closed immediately when a key becomes known, so it cannot outlive
+ * the identity upgrade even while a consumer still holds its lease.
  */
 function closeSupersededIdentities(
   identity: RemoteSessionIdentity,
@@ -688,6 +671,7 @@ function closeSupersededIdentities(
     if (
       entry.identity.userId === identity.userId &&
       entry.identity.hostPublicKey === identity.hostPublicKey &&
+      entry.identity.hostPqPublicKey === identity.hostPqPublicKey &&
       entry.identity.relayAttachUrl === identity.relayAttachUrl &&
       entry.identity.authEpoch === identity.authEpoch &&
       entry.identity.openAuth === identity.openAuth
@@ -721,8 +705,12 @@ function closeSupersededIdentities(
     // yet, so the notify belongs here and not only on the close path below.
     entry.superseded = true;
     notifyReadinessChanged();
-    if (entry.refCount > 0) {
-      // Still held. `release` closes it the moment its last consumer lets go.
+    const keyBecameKnown =
+      entry.identity.hostPublicKey === identity.hostPublicKey &&
+      entry.identity.hostPqPublicKey === null &&
+      identity.hostPqPublicKey !== null;
+    if (entry.refCount > 0 && !keyBecameKnown) {
+      // Other superseded sessions close when their last consumer releases.
       continue;
     }
     if (entry.lingerTimer !== null) {

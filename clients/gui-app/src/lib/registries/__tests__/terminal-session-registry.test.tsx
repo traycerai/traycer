@@ -94,6 +94,7 @@ function remoteTarget(publicKey: string): RemoteHostDirectoryEntry {
     transportDialability: "dialable",
     publicKey,
     owner: null,
+    pqPublicKey: "pq-k",
     relayFuseGrace: false,
     sandbox: null,
     remoteStatus: {

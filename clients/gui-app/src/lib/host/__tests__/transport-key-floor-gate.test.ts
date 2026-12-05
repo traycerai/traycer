@@ -40,6 +40,7 @@ function remoteEntry(
     version: "1.2.3",
     transportDialability: "dialable",
     publicKey: "pubkey-a",
+    pqPublicKey: "pq-k",
     relayFuseGrace: false,
     sandbox: null,
     owner: null,

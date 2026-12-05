@@ -82,11 +82,12 @@ export function buildHostKeyRotationSweep(deps: {
         continue;
       }
       const previous = lastKeyByHost.get(entry.hostId);
-      lastKeyByHost.set(entry.hostId, entry.publicKey);
+      const key = JSON.stringify([entry.publicKey, entry.pqPublicKey]);
+      lastKeyByHost.set(entry.hostId, key);
       // A host seen for the FIRST time is an arrival, not a rotation: there is
       // no previous key, and nothing cached under an id the window has never
       // addressed.
-      if (previous === undefined || previous === entry.publicKey) {
+      if (previous === undefined || previous === key) {
         continue;
       }
       deps.sweepHostScope(entry.hostId);

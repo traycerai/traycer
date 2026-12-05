@@ -122,6 +122,7 @@ function remoteEntry(
     version: "1.0.0",
     transportDialability: "not-dialable",
     publicKey: `pubkey-${hostId}`,
+    pqPublicKey: null,
     relayFuseGrace: false,
     sandbox: null,
     owner: null,
@@ -403,6 +404,18 @@ describe("hostDirectoryEntryEquals — each field is load-bearing", () => {
     const rotatedFrom = remoteEntry(hostId, { publicKey: "pubkey-old" });
     const rotatedTo = { ...rotatedFrom, publicKey: "pubkey-new" };
     expect(hostDirectoryEntryEquals(rotatedFrom, rotatedTo)).toBe(false);
+  });
+
+  it("breaks on a K-only change, in either direction, and not on an identical K", () => {
+    const hostId = freshHostId();
+    const classical = remoteEntry(hostId, { pqPublicKey: null });
+    const keyed = { ...classical, pqPublicKey: "pq-k" };
+    expect(hostDirectoryEntryEquals(classical, keyed)).toBe(false);
+    expect(hostDirectoryEntryEquals(keyed, classical)).toBe(false);
+    expect(
+      hostDirectoryEntryEquals(keyed, { ...keyed, pqPublicKey: "pq-k2" }),
+    ).toBe(false);
+    expect(hostDirectoryEntryEquals(keyed, { ...keyed })).toBe(true);
   });
 
   it("a local entry's absent publicKey never breaks equality with itself", () => {

@@ -1,3 +1,4 @@
+import { holdHostPqKeyDigest } from "@traycer-clients/shared/host-client/host-key-pin";
 import {
   MINIMUM_HOST_VERSION,
   hostDirectoryEntryNeedsUpdate,
@@ -348,6 +349,8 @@ export function buildHostStreamClient(params: {
       relayAttachUrl: params.target.websocketUrl,
       authnBaseUrl: params.authnBaseUrl,
       hostPublicKey: params.target.publicKey,
+      hostPqPublicKey: params.target.pqPublicKey,
+      onHostPqKeyDigest: holdHostPqKeyDigest.bind(null, params.target.hostId, params.target.publicKey),
       bearer: params.bearer,
       hostTokens: params.hostTokens,
       opensReleasedWay: liveOpensReleasedWay(
@@ -550,6 +553,7 @@ export function useHostStreamClientBindingFor(
   const endpointKind = target?.kind ?? null;
   const endpointVersion = target?.version ?? null;
   const endpointPublicKey = remotePublicKeyOf(target);
+  const endpointPqPublicKey = target !== null && isRemoteHostDirectoryEntry(target) ? target.pqPublicKey : null;
   // Null while nothing can be dialed; otherwise the user, the host, its address
   // and its owner.
   const dialKey = hostStreamTransportKeyFor(target, userId);
@@ -604,6 +608,7 @@ export function useHostStreamClientBindingFor(
       authnBaseUrl,
       dialKey,
       endpointPublicKey,
+      endpointPqPublicKey,
       globalClient,
       hostTokens,
       releaseHeldLease,
@@ -666,6 +671,7 @@ export function useHostStreamClientBindingFor(
             version: null,
             transportDialability: "dialable",
             publicKey: endpointPublicKey,
+            pqPublicKey: endpointPqPublicKey,
             remoteStatus: PLACEHOLDER_REMOTE_STATUS,
             // Fabricated endpoint, not a directory verdict: never in fuse grace.
             relayFuseGrace: false,
@@ -696,6 +702,7 @@ export function useHostStreamClientBindingFor(
         userId,
         websocketUrl: endpointWebsocketUrl,
         publicKey: endpointPublicKey ?? "",
+        pqPublicKey: endpointPqPublicKey,
         authnBaseUrl,
         authRecovery: auth === null ? "terminal" : "revalidate",
       },
@@ -753,6 +760,7 @@ export function useHostStreamClientBindingFor(
     endpointHostId,
     endpointKind,
     endpointPublicKey,
+    endpointPqPublicKey,
     endpointVersion,
     endpointWebsocketUrl,
     globalClient,
