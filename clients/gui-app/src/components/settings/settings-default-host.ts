@@ -20,7 +20,9 @@ export function useOpenSettingsHost(): SettingsPageHost {
     (id: string) => setHostId((prior) => prior ?? id),
     [],
   );
-  return useMemo(() => ({ hostId, capture }), [hostId, capture]);
+  const parent = useContext(SettingsDefaultHost);
+  const local = useMemo(() => ({ hostId, capture }), [hostId, capture]);
+  return parent ?? local;
 }
 
 export function useSettingsDefaultHostId(
