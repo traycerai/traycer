@@ -8,8 +8,6 @@ import {
 } from "react";
 import { SandboxFrame } from "@/components/sandbox/sandbox-frame";
 import { cn } from "@/lib/utils";
-import type { Editor } from "@tiptap/core";
-import { observeEditorHandoff } from "@/editor-core/editor-handoff-events";
 import type { SandboxSize } from "@/lib/sandbox/bridge-host";
 import type { SandboxPermission } from "@/lib/sandbox/sandbox-url";
 
@@ -24,7 +22,6 @@ export interface WireframeIframeProps {
    */
   readonly mode: "auto" | "fill";
   readonly ref?: Ref<HTMLIFrameElement>;
-  readonly editor?: Editor;
 }
 
 const MIN_HEIGHT_PX = 240;
@@ -88,27 +85,12 @@ export function WireframeIframe(props: WireframeIframeProps) {
   const pendingAutoMeasurementRef = useRef<number | null>(null);
   const manualHeightRef = useRef<number | null>(null);
   const activeResizeDragRef = useRef<ActiveResizeDrag | null>(null);
-  const resizeHandleRef = useRef<HTMLDivElement | null>(null);
   const [autoHeightState, setAutoHeightState] = useState(() => ({
     htmlContent,
     height: MIN_HEIGHT_PX,
   }));
   const [manualHeight, setManualHeight] = useState<number | null>(null);
   const [isDragging, setIsDragging] = useState(false);
-  useLayoutEffect(() => {
-    if (props.editor === undefined) return undefined;
-    return observeEditorHandoff(props.editor, () => {
-      const drag = activeResizeDragRef.current;
-      if (drag === null) return;
-      activeResizeDragRef.current = null;
-      const handle = resizeHandleRef.current;
-      if (handle?.hasPointerCapture(drag.pointerId) === true)
-        handle.releasePointerCapture(drag.pointerId);
-      manualHeightRef.current = drag.startManualHeight;
-      setManualHeight(drag.startManualHeight);
-      setIsDragging(false);
-    });
-  }, [props.editor]);
   const [viewportHeight, setViewportHeight] = useState(() =>
     typeof window === "undefined" ? MIN_HEIGHT_PX : window.innerHeight,
   );
@@ -311,7 +293,6 @@ export function WireframeIframe(props: WireframeIframeProps) {
             />
           ) : null}
           <div
-            ref={resizeHandleRef}
             role="slider"
             tabIndex={0}
             aria-label="Resize preview"

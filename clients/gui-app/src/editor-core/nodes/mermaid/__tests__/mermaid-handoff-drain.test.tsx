@@ -14,8 +14,7 @@ import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import { buildArtifactExtensions } from "@/editor-core";
 import { drainEditorInput } from "@/editor-core/editor-input-drain";
-import { prepareCollaborationState } from "@/editor-core/prepare-collaboration-state";
-import { transferArtifactEditorPresence } from "@/editor-core/extensions/build-artifact-extensions";
+import { prepareCollaborationTransaction } from "@/editor-core/prepare-collaboration-transaction";
 import {
   useCollabTileEditor,
   type EditorHandoff,
@@ -91,12 +90,9 @@ describe("Mermaid handoff drain", () => {
     expect(outgoing).toContain("graph B");
     const next = makeEditor(["graph B", "graph A"]);
     next.editor.destroy();
-    const prepared = prepareCollaborationState(first.editor, next, user);
+    const prepared = prepareCollaborationTransaction(first.editor, next, user);
     if (prepared === null) throw new Error("Expected successor");
-    act(() => {
-      first.editor.view.updateState(prepared.state);
-      transferArtifactEditorPresence(first.editor, next.awareness, user);
-    });
+    act(() => first.editor.view.dispatch(prepared.transaction));
     const codes: string[] = [];
     first.editor.state.doc.descendants((node) => {
       if (node.type.name === "mermaidBlock")
@@ -224,5 +220,100 @@ describe("Mermaid handoff drain", () => {
     next.awareness.destroy();
     first.doc.destroy();
     next.doc.destroy();
+  });
+
+  it("does not carry outgoing CodeMirror undo history across an identical-source install", async () => {
+    const user = { name: "Synthetic", color: "#112233" };
+    const makeBody = (code: string) => {
+      const doc = new Y.Doc();
+      const fragment = doc.getXmlFragment("default");
+      const awareness = new Awareness(doc);
+      const seed = new Editor({
+        extensions: buildArtifactExtensions({
+          doc,
+          fragment,
+          awareness,
+          user,
+          onCommentShortcut: null,
+          placeholderText: "Start",
+          titlePlaceholderText: "Title",
+        }),
+      });
+      seed.commands.insertContent({ type: "mermaidBlock", attrs: { code } });
+      seed.destroy();
+      return { doc, fragment, awareness };
+    };
+    const first = makeBody("");
+    const handoff: { current: EditorHandoff | null } = { current: null };
+    const hook = renderHook(() =>
+      useCollabTileEditor({
+        ...first,
+        editable: true,
+        user,
+        onCommentShortcut: null,
+        anchorScope: null,
+        placeholderText: "Start",
+        titlePlaceholderText: "Title",
+        registerHandoff: (value) => {
+          handoff.current = value;
+          return () => {
+            handoff.current = null;
+          };
+        },
+      }),
+    );
+    await waitFor(() => expect(hook.result.current).not.toBeNull());
+    const editor = hook.result.current;
+    if (editor === null || handoff.current === null)
+      throw new Error("Expected editor handoff");
+    const rendered = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <EditorContext.Provider value={{ editor }}>
+          <EditorContent editor={editor} />
+        </EditorContext.Provider>
+      </QueryClientProvider>,
+    );
+    const source: { current: EditorView | null } = { current: null };
+    await waitFor(() => {
+      const content =
+        rendered.container.querySelector<HTMLElement>(".cm-content");
+      source.current =
+        content === null ? null : EditorView.findFromDOM(content);
+      expect(source.current).not.toBeNull();
+    });
+    if (source.current === null) throw new Error("Expected source editor");
+    const sourceView: EditorView = source.current;
+    act(() => {
+      sourceView.focus();
+      sourceView.dispatch({ changes: { from: 0, insert: "graph TD!" } });
+      expect(drainEditorInput(editor)).toBe(true);
+    });
+    const installedCode = sourceView.state.doc.toString();
+    const successor = makeBody("");
+    const successorBlock = new Y.XmlElement("mermaidBlock");
+    successorBlock.setAttribute("code", installedCode);
+    successor.fragment.insert(0, [successorBlock]);
+    expect(successor.fragment.toJSON()).toContain("graph TD!");
+    const outgoingBefore = JSON.stringify(first.fragment.toJSON());
+    const install = handoff.current.prepareInstall(successor);
+    if (install === null) throw new Error("Expected prepared handoff");
+    act(() => install.install());
+    sourceView.contentDOM.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "z",
+        metaKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    act(() => expect(drainEditorInput(editor)).toBe(true));
+    expect(editor.state.doc.firstChild?.attrs.code).toBe(installedCode);
+    expect(JSON.stringify(successor.fragment.toJSON())).toContain("graph TD!");
+    expect(JSON.stringify(first.fragment.toJSON())).toBe(outgoingBefore);
+    hook.unmount();
+    first.awareness.destroy();
+    successor.awareness.destroy();
+    first.doc.destroy();
+    successor.doc.destroy();
   });
 });

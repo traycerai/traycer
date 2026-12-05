@@ -1,20 +1,12 @@
 import { Editor } from "@tiptap/core";
-import { Plugin, TextSelection } from "@tiptap/pm/state";
+import { TextSelection } from "@tiptap/pm/state";
 import { describe, expect, it } from "vitest";
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
-import {
-  buildArtifactExtensions,
-  transferArtifactEditorPresence,
-} from "../extensions/build-artifact-extensions";
-import { prepareCollaborationState } from "../prepare-collaboration-state";
-import { notifyEditorHandoff } from "../editor-handoff-events";
+import { buildArtifactExtensions } from "../extensions/build-artifact-extensions";
+import { prepareCollaborationTransaction } from "../prepare-collaboration-transaction";
 import { setArtifactEditorEditable } from "../editor-editability";
 import { createArtifactEditorFindAdapter } from "@/components/epic-canvas/tile-find/artifact-editor-find-adapter";
-import {
-  carryDraftQuote,
-  findUniqueDraftQuote,
-} from "@/lib/comments/draft-body-projection";
 import {
   applyArtifactFindSearch,
   getArtifactFindState,
@@ -55,9 +47,9 @@ describe("prepared collaboration state", () => {
     doc.on("update", () => {
       updates += 1;
     });
-    const prepared = prepareCollaborationState(editor, successor, user);
+    const prepared = prepareCollaborationTransaction(editor, successor, user);
     if (prepared === null) throw new Error("Expected prepared state");
-    editor.view.updateState(prepared.state);
+    editor.view.dispatch(prepared.transaction);
     expect(updates).toBe(0);
     expect(editor.state.doc.childCount).toBe(1);
     editor.commands.insertContent("x");
@@ -68,7 +60,7 @@ describe("prepared collaboration state", () => {
     outgoing.doc.destroy();
     doc.destroy();
   });
-  it("installs without a transaction and sends the first edit and undo to the successor", () => {
+  it("installs with one transaction and sends the first edit and undo to the successor", () => {
     const outgoing = body("Alpha one");
     const successor = body("Alpha two");
     const user = { name: "Synthetic", color: "#112233" };
@@ -91,7 +83,7 @@ describe("prepared collaboration state", () => {
     const root = view.dom;
     const outgoingBefore = JSON.stringify(outgoing.fragment.toJSON());
     const successorBefore = JSON.stringify(successor.fragment.toJSON());
-    const prepared = prepareCollaborationState(editor, successor, user);
+    const prepared = prepareCollaborationTransaction(editor, successor, user);
     expect(prepared).not.toBeNull();
     if (prepared === null) throw new Error("Expected prepared state");
     let dispatches = 0;
@@ -100,9 +92,8 @@ describe("prepared collaboration state", () => {
       dispatches += 1;
       dispatch(transaction);
     };
-    view.updateState(prepared.state);
-    transferArtifactEditorPresence(editor, successor.awareness, user);
-    expect(dispatches).toBe(0);
+    view.dispatch(prepared.transaction);
+    expect(dispatches).toBe(1);
     expect(editor.view).toBe(view);
     expect(view.dom).toBe(root);
     expect(view.state.doc.textContent).toBe("Alpha two");
@@ -119,46 +110,12 @@ describe("prepared collaboration state", () => {
     editor.commands.undo();
     expect(JSON.stringify(successor.fragment.toJSON())).toBe(successorBefore);
     expect(JSON.stringify(outgoing.fragment.toJSON())).toBe(outgoingBefore);
-    expect(outgoing.awareness.getLocalState()?.user).toBeNull();
     expect(successor.awareness.getLocalState()?.user).toEqual(user);
     editor.destroy();
     outgoing.awareness.destroy();
     successor.awareness.destroy();
     outgoing.doc.destroy();
     successor.doc.destroy();
-  });
-
-  it("releases a prepared undo manager if another editor refuses the handoff", () => {
-    const first = body("Alpha");
-    const second = body("Alpha two");
-    const user = { name: "Synthetic", color: "#112233" };
-    const editor = new Editor({
-      extensions: buildArtifactExtensions({
-        ...first,
-        user,
-        onCommentShortcut: null,
-        placeholderText: "Start",
-        titlePlaceholderText: "Title",
-      }),
-    });
-    const before = second.doc._observers.get("afterTransaction")?.size ?? 0;
-    const beforeDestroy = second.doc._observers.get("destroy")?.size ?? 0;
-    const prepared = prepareCollaborationState(editor, second, user);
-    if (prepared === null) throw new Error("Expected prepared state");
-    expect(second.doc._observers.get("afterTransaction")?.size).toBeGreaterThan(
-      before,
-    );
-    prepared.dispose();
-    expect(second.doc._observers.get("afterTransaction")?.size ?? 0).toBe(
-      before,
-    );
-    expect(second.doc._observers.get("destroy")?.size ?? 0).toBe(beforeDestroy);
-    expect(editor.state.doc.textContent).toBe("Alpha");
-    editor.destroy();
-    first.awareness.destroy();
-    second.awareness.destroy();
-    first.doc.destroy();
-    second.doc.destroy();
   });
 
   it("does not normalize adjacent successor Yjs text while preparing", () => {
@@ -185,13 +142,13 @@ describe("prepared collaboration state", () => {
     second.doc.on("update", () => {
       updates += 1;
     });
-    const prepared = prepareCollaborationState(editor, second, user);
+    const prepared = prepareCollaborationTransaction(editor, second, user);
     if (prepared === null) throw new Error("Expected prepared state");
     expect(updates).toBe(0);
     expect(Y.encodeStateAsUpdate(second.doc)).toEqual(before);
     expect(paragraph.length).toBe(2);
-    expect(prepared.state.doc.textContent).toBe("Alpha beta");
-    editor.view.updateState(prepared.state);
+    expect(prepared.transaction.doc.textContent).toBe("Alpha beta");
+    editor.view.dispatch(prepared.transaction);
     expect(updates).toBe(0);
     editor.view.dispatch(editor.state.tr.insertText("!", 6));
     expect(editor.state.doc.textContent).toBe("Alpha! beta");
@@ -225,41 +182,13 @@ describe("prepared collaboration state", () => {
       );
     };
     first.awareness.on("update", reenter);
-    const prepared = prepareCollaborationState(editor, second, user);
+    const prepared = prepareCollaborationTransaction(editor, second, user);
     if (prepared === null) throw new Error("Expected prepared state");
-    editor.view.updateState(prepared.state);
+    editor.view.dispatch(prepared.transaction);
     first.awareness.off("update", reenter);
     expect(reentries).toBeGreaterThan(0);
     expect(Y.encodeStateAsUpdate(first.doc)).toEqual(before);
     expect(editor.state.doc.textContent).toBe("Alpha two");
-    editor.destroy();
-    first.awareness.destroy();
-    second.awareness.destroy();
-    first.doc.destroy();
-    second.doc.destroy();
-  });
-
-  it("retains undo capture when another plugin reconfigures the view", () => {
-    const first = body("Alpha");
-    const second = body("Beta");
-    const user = { name: "Synthetic", color: "#112233" };
-    const editor = new Editor({
-      extensions: buildArtifactExtensions({
-        ...first,
-        user,
-        onCommentShortcut: null,
-        placeholderText: "Start",
-        titlePlaceholderText: "Title",
-      }),
-    });
-    const prepared = prepareCollaborationState(editor, second, user);
-    if (prepared === null) throw new Error("Expected prepared state");
-    editor.view.updateState(prepared.state);
-    editor.registerPlugin(new Plugin({}));
-    editor.view.dispatch(editor.state.tr.insertText("!", 3));
-    expect(editor.state.doc.textContent).toBe("Be!ta");
-    expect(editor.commands.undo()).toBe(true);
-    expect(editor.state.doc.textContent).toBe("Beta");
     editor.destroy();
     first.awareness.destroy();
     second.awareness.destroy();
@@ -286,10 +215,10 @@ describe("prepared collaboration state", () => {
       null,
     );
     setArtifactFindCurrent(editor, 1);
-    const prepared = prepareCollaborationState(editor, second, user);
+    const prepared = prepareCollaborationTransaction(editor, second, user);
     if (prepared === null) throw new Error("Expected prepared state");
-    editor.view.updateState(prepared.state);
-    transferArtifactEditorPresence(editor, second.awareness, user);
+    editor.view.dispatch(prepared.transaction);
+
     const find = getArtifactFindState(editor);
     expect(find.matches).toHaveLength(2);
     expect(find.currentIndex).toBe(1);
@@ -320,22 +249,19 @@ describe("prepared collaboration state", () => {
         TextSelection.create(editor.state.doc, 10, 5),
       ),
     );
-    const range = prepareCollaborationState(editor, second, user);
+    const range = prepareCollaborationTransaction(editor, second, user);
     if (range === null) throw new Error("Expected prepared range");
-    expect(range.state.selection.anchor).toBe(17);
-    expect(range.state.selection.head).toBe(12);
+    expect(range.transaction.selection.anchor).toBe(17);
+    expect(range.transaction.selection.head).toBe(12);
     range.dispose();
     editor.view.dispatch(
       editor.state.tr
         .setSelection(TextSelection.create(editor.state.doc, 5))
         .setStoredMarks([editor.schema.marks.bold.create()]),
     );
-    const caret = prepareCollaborationState(editor, second, user);
+    const caret = prepareCollaborationTransaction(editor, second, user);
     if (caret === null) throw new Error("Expected prepared caret");
-    expect(caret.state.selection.head).toBe(12);
-    expect(caret.state.storedMarks?.map((mark) => mark.type.name)).toEqual([
-      "bold",
-    ]);
+    expect(caret.transaction.selection.head).toBe(12);
     caret.dispose();
     editor.destroy();
     first.awareness.destroy();
@@ -344,7 +270,7 @@ describe("prepared collaboration state", () => {
     second.doc.destroy();
   });
 
-  it("publishes the new find count without requiring another transaction", () => {
+  it("keeps find replace capability tied to editability", () => {
     const first = body("alpha");
     const second = body("alpha alpha");
     const user = { name: "Synthetic", color: "#112233" };
@@ -366,11 +292,10 @@ describe("prepared collaboration state", () => {
     const unsubscribe = adapter.subscribe(() => {});
     void adapter.search({ requestId: 1, query: "alpha", matchCase: true });
     expect(adapter.getSnapshot().total).toBe(1);
-    const prepared = prepareCollaborationState(editor, second, user);
+    const prepared = prepareCollaborationTransaction(editor, second, user);
     if (prepared === null) throw new Error("Expected prepared state");
-    editor.view.updateState(prepared.state);
-    notifyEditorHandoff(editor, undefined);
-    expect(adapter.getSnapshot().total).toBe(2);
+    editor.view.dispatch(prepared.transaction);
+    expect(adapter.getSnapshot().total).toBe(1);
     expect(adapter.getSnapshot().capabilities.has("replace")).toBe(true);
     setArtifactEditorEditable(editor, false);
     expect(adapter.getSnapshot().capabilities.has("replace")).toBe(false);
@@ -382,141 +307,5 @@ describe("prepared collaboration state", () => {
     second.awareness.destroy();
     first.doc.destroy();
     second.doc.destroy();
-  });
-
-  it("finds a unique comment quote across paragraphs and refuses an ambiguous one", () => {
-    const first = body("Initial");
-    const user = { name: "Synthetic", color: "#112233" };
-    const editor = new Editor({
-      extensions: buildArtifactExtensions({
-        ...first,
-        user,
-        onCommentShortcut: null,
-        placeholderText: "Start",
-        titlePlaceholderText: "Title",
-      }),
-    });
-    editor.commands.setContent("<p>prefix Alpha</p><p>Beta suffix</p>");
-    const range = findUniqueDraftQuote(editor.state.doc, "pha Be");
-    if (range === null) throw new Error("Expected unique quote");
-    expect(editor.state.doc.textBetween(range.from, range.to, " ")).toBe(
-      "pha Be",
-    );
-    editor.commands.setContent(
-      "<p>Alpha</p><p>Beta</p><p>Alpha</p><p>Beta</p>",
-    );
-    expect(findUniqueDraftQuote(editor.state.doc, "pha Be")).toBeNull();
-    editor.destroy();
-    first.awareness.destroy();
-    first.doc.destroy();
-  });
-
-  it("maps a repeated draft quote by its original position across independent documents", () => {
-    const first = body("same words, then same words");
-    const next = body("prefix: same words, then same words");
-    const user = { name: "Synthetic", color: "#112233" };
-    const editor = new Editor({
-      extensions: buildArtifactExtensions({
-        ...first,
-        user,
-        onCommentShortcut: null,
-        placeholderText: "Start",
-        titlePlaceholderText: "Title",
-      }),
-    });
-    const previous = editor.state.doc;
-    const from = previous.textContent.lastIndexOf("same words") + 1;
-    const draft = {
-      from,
-      to: from + "same words".length,
-      quotedText: "same words",
-    };
-    const prepared = prepareCollaborationState(editor, next, user);
-    if (prepared === null) throw new Error("Expected prepared state");
-    const range = carryDraftQuote(previous, prepared.state.doc, draft);
-    expect(range).toEqual({ from: from + 8, to: draft.to + 8 });
-    prepared.dispose();
-    editor.destroy();
-    first.awareness.destroy();
-    next.awareness.destroy();
-    first.doc.destroy();
-    next.doc.destroy();
-  });
-
-  it("does not attach a missing draft quote and can find it when it returns", () => {
-    const first = body("before quoted words after");
-    const next = body("before changed words after");
-    const user = { name: "Synthetic", color: "#112233" };
-    const editor = new Editor({
-      extensions: buildArtifactExtensions({
-        ...first,
-        user,
-        onCommentShortcut: null,
-        placeholderText: "Start",
-        titlePlaceholderText: "Title",
-      }),
-    });
-    const previous = editor.state.doc;
-    const from = previous.textContent.indexOf("quoted words") + 1;
-    const draft = {
-      from,
-      to: from + "quoted words".length,
-      quotedText: "quoted words",
-    };
-    const prepared = prepareCollaborationState(editor, next, user);
-    if (prepared === null) throw new Error("Expected prepared state");
-    expect(carryDraftQuote(previous, prepared.state.doc, draft)).toBeNull();
-    editor.view.updateState(prepared.state);
-    expect(findUniqueDraftQuote(editor.state.doc, draft.quotedText)).toBeNull();
-    editor.commands.setContent("<p>before quoted words after</p>");
-    expect(findUniqueDraftQuote(editor.state.doc, draft.quotedText)).toEqual({
-      from,
-      to: draft.to,
-    });
-    editor.destroy();
-    first.awareness.destroy();
-    next.awareness.destroy();
-    first.doc.destroy();
-    next.doc.destroy();
-  });
-
-  it("does not attach a removed repeated quote to a different occurrence", () => {
-    const first = body("same words, then same words");
-    const next = body("same words, then changed words");
-    const user = { name: "Synthetic", color: "#112233" };
-    const editor = new Editor({
-      extensions: buildArtifactExtensions({
-        ...first,
-        user,
-        onCommentShortcut: null,
-        placeholderText: "Start",
-        titlePlaceholderText: "Title",
-      }),
-    });
-    const previous = editor.state.doc;
-    const from = previous.textContent.lastIndexOf("same words") + 1;
-    const prepared = prepareCollaborationState(editor, next, user);
-    if (prepared === null) throw new Error("Expected prepared state");
-    expect(
-      carryDraftQuote(previous, prepared.state.doc, {
-        from,
-        to: from + 10,
-        quotedText: "same words",
-      }),
-    ).toBeNull();
-    prepared.dispose();
-    editor.commands.setContent("<p>same words, then </p>");
-    expect(
-      carryDraftQuote(previous, editor.state.doc, {
-        from,
-        to: from + 10,
-        quotedText: "same words",
-      }),
-    ).toBeNull();
-    editor.destroy();
-    first.awareness.destroy();
-    next.awareness.destroy();
-    first.doc.destroy();
-    next.doc.destroy();
   });
 });

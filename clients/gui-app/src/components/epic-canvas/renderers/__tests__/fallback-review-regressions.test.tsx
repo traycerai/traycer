@@ -14,12 +14,11 @@ import {
   useCollabTileEditor,
   type EditorHandoff,
 } from "@/components/epic-canvas/renderers/use-collab-tile-editor";
-import { observeEditorHandoff } from "@/editor-core/editor-handoff-events";
 import {
   ArtifactLinkPopover,
   ARTIFACT_LINK_CREATE_EVENT,
 } from "@/editor-core/links/artifact-link-popover";
-import { findUniqueDraftQuote } from "@/lib/comments/draft-body-projection";
+import { draftRangeTextMatches } from "@/lib/comments/draft-body-projection";
 
 function paragraph(value: string) {
   const block = new Y.XmlElement("paragraph");
@@ -108,9 +107,10 @@ it("rebuilds on a secured replacement with the same Y.Doc even before React adop
     awareness: new Awareness(first.doc),
   };
   const { hook, editor, handoff, registration } = await open(first);
-  const stop = observeEditorHandoff(editor, () => {
+  const onTransaction = () => {
     throw new Error("Synthetic subscriber fault");
-  });
+  };
+  editor.on("transaction", onTransaction);
   try {
     const prepared = handoff.prepareInstall(next);
     if (prepared === null) throw new Error("Missing proposal");
@@ -130,7 +130,7 @@ it("rebuilds on a secured replacement with the same Y.Doc even before React adop
       editorBody: hook.result.current?.getText(),
     }).toEqual({ ownsSecured: true, editorBody: "Secured" });
   } finally {
-    stop();
+    editor.off("transaction", onTransaction);
     hook.unmount();
     next.awareness.destroy();
     first.doc.destroy();
@@ -215,7 +215,7 @@ it.each(["remote", "handoff"] as const)(
   },
 );
 
-it("finds the same unique range when selected text starts with a paragraph boundary after an empty paragraph", async () => {
+it("validates a selected range starting at an empty paragraph boundary", async () => {
   const first = body("", "Alpha");
   const { hook, editor } = await open(first);
   try {
@@ -223,7 +223,9 @@ it("finds the same unique range when selected text starts with a paragraph bound
     const range = { from: 1, to: 8 };
     const quote = doc.textBetween(range.from, range.to, " ");
     expect(quote).toBe(" Alpha");
-    expect(findUniqueDraftQuote(doc, quote)).toEqual(range);
+    expect(draftRangeTextMatches(doc, { ...range, quotedText: quote })).toBe(
+      true,
+    );
   } finally {
     hook.unmount();
     first.doc.destroy();

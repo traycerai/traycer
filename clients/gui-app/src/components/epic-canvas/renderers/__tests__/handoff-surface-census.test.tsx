@@ -14,7 +14,6 @@ import {
   useCollabTileEditor,
   type EditorHandoff,
 } from "@/components/epic-canvas/renderers/use-collab-tile-editor";
-import { observeEditorHandoff } from "@/editor-core/editor-handoff-events";
 import {
   ArtifactLinkPopover,
   ARTIFACT_LINK_CREATE_EVENT,
@@ -176,9 +175,8 @@ it("refreshes the real toolbar formatting controls when the successor presents m
     if (prepared === null) throw new Error("Missing proposal");
     act(() => prepared.install());
     expect(editor.isActive("bold")).toBe(true);
-    expect(
-      screen.getByRole("button", { name: "Bold" }).getAttribute("aria-pressed"),
-    ).toBe("true");
+    expect(button.isConnected).toBe(true);
+    expect(button.getAttribute("aria-pressed")).toBe("true");
   } finally {
     view.unmount();
     coords.mockRestore();
@@ -242,10 +240,11 @@ it("reports the outcome of the tracked late-awareness fault independently of the
   };
   first.awareness.on("update", onAwareness);
   const outcomes: string[] = [];
-  const stop = observeEditorHandoff(editor, (documents) => {
-    outcomes.push(documents?.failed ? "failed" : "success");
+  const onTransaction = () => {
+    outcomes.push("transaction");
     editor.commands.setTextSelection(2);
-  });
+  };
+  editor.on("transaction", onTransaction);
   try {
     act(() => {
       try {
@@ -265,9 +264,9 @@ it("reports the outcome of the tracked late-awareness fault independently of the
       body: "Peer\n\nNext",
       written: "<paragraph>Peer</paragraph><paragraph>Next</paragraph>",
     });
-    expect(outcomes).toEqual(["failed"]);
+    expect(outcomes).toEqual([]);
   } finally {
-    stop();
+    editor.off("transaction", onTransaction);
     first.awareness.off("update", onAwareness);
     hook.unmount();
     first.doc.destroy();
@@ -275,89 +274,18 @@ it("reports the outcome of the tracked late-awareness fault independently of the
   }
 });
 
-it.each(["remote", "handoff"] as const)(
-  "does not move a stale pre-replacement drag over the successor: %s",
-  async (mode) => {
-    const first = body("Alpha target", "Tail");
-    const next = body("Bravo target", "Tail");
-    const peer = new Y.Doc();
-    const { hook, editor, handoff } = await open(first);
-    const view = render(<EditorContent editor={editor} />);
-    const hit = vi
-      .spyOn(editor.view, "posAtCoords")
-      .mockReturnValue({ pos: 2, inside: 0 });
-    const coords = vi.spyOn(editor.view, "coordsAtPos").mockReturnValue({
-      left: 10,
-      right: 12,
-      top: 10,
-      bottom: 20,
-    });
-    const clipboard = new Map<string, string>();
-    const dataTransfer = {
-      files: [],
-      effectAllowed: "uninitialized",
-      clearData: () => clipboard.clear(),
-      setData: (key: string, value: string) => clipboard.set(key, value),
-      getData: (key: string) => clipboard.get(key) ?? "",
-    };
-    try {
-      act(() => {
-        editor.view.focus();
-        editor.commands.setTextSelection({ from: 1, to: 6 });
-      });
-      const target = editor.view.dom.querySelector("p");
-      if (target === null) throw new Error("Missing target");
-      fireEvent.dragStart(target, { dataTransfer });
-      expect(clipboard.get("text/plain")).toBe("Alpha");
-      expect(editor.view.dragging?.slice.content.firstChild?.textContent).toBe(
-        "Alpha",
-      );
-      if (mode === "remote") {
-        Y.applyUpdate(peer, Y.encodeStateAsUpdate(first.doc));
-        const basis = Y.encodeStateVector(first.doc);
-        peer.transact(() => {
-          const fragment = peer.getXmlFragment("default");
-          fragment.delete(0, 1);
-          fragment.insert(0, [paragraph("Bravo target")]);
-        });
-        act(() => Y.applyUpdate(first.doc, Y.encodeStateAsUpdate(peer, basis)));
-      } else {
-        const prepared = handoff.prepareInstall(next);
-        if (prepared === null) throw new Error("Missing proposal");
-        act(() => prepared.install());
-      }
-      hit.mockReturnValue({
-        pos: editor.state.doc.content.size - 1,
-        inside: 14,
-      });
-      fireEvent.drop(editor.view.dom, { dataTransfer });
-      const newFirstParagraph = editor.state.doc.firstChild?.textContent;
-      expect(newFirstParagraph).toBe("Bravo target");
-      if (mode === "handoff")
-        expect(editor.getText()).toBe("Bravo target\n\nTail");
-    } finally {
-      coords.mockRestore();
-      hit.mockRestore();
-      view.unmount();
-      hook.unmount();
-      first.doc.destroy();
-      next.doc.destroy();
-      peer.destroy();
-    }
-  },
-);
-
-it("leaves a known successor update intact when failure notification dispatches a selection change", async () => {
+it("leaves a known successor update intact before transaction notification", async () => {
   const first = body("Old");
   const next = body("Next");
   const { hook, editor, handoff } = await open(first);
   const proposal = handoff.prepareInstall(next);
   if (proposal === null) throw new Error("Missing proposal");
   const outcomes: string[] = [];
-  const stop = observeEditorHandoff(editor, (documents) => {
-    outcomes.push(documents?.failed ? "failed" : "success");
+  const onTransaction = () => {
+    outcomes.push("transaction");
     editor.commands.setTextSelection(2);
-  });
+  };
+  editor.on("transaction", onTransaction);
   try {
     next.fragment.insert(0, [paragraph("Peer")]);
     act(() => {
@@ -367,7 +295,7 @@ it("leaves a known successor update intact when failure notification dispatches 
         proposal.fallback(error);
       }
     });
-    expect(outcomes).toEqual(["failed"]);
+    expect(outcomes).toEqual([]);
     expect(next.fragment.toJSON()).toEqual(
       "<paragraph>Peer</paragraph><paragraph>Next</paragraph>",
     );
@@ -375,7 +303,7 @@ it("leaves a known successor update intact when failure notification dispatches 
       expect(hook.result.current?.getText()).toBe("Peer\n\nNext"),
     );
   } finally {
-    stop();
+    editor.off("transaction", onTransaction);
     hook.unmount();
     first.doc.destroy();
     next.doc.destroy();

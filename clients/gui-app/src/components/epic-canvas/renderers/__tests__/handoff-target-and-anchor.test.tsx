@@ -2,12 +2,8 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { expect, it } from "vitest";
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
-import {
-  notifyEditorHandoff,
-  observeEditorHandoff,
-} from "@/editor-core/editor-handoff-events";
 import { flushEditorDOM } from "@/editor-core/flush-editor-dom";
-import { findUniqueDraftQuote } from "@/lib/comments/draft-body-projection";
+import { draftRangeTextMatches } from "@/lib/comments/draft-body-projection";
 import {
   useCollabTileEditor,
   type EditorHandoff,
@@ -57,14 +53,16 @@ async function open(first: {
   return { hook, editor, handoff };
 }
 
-it("finds an otherwise unique quote ending at the start of the next paragraph", async () => {
+it("validates a chosen quote ending at the start of the next paragraph", async () => {
   const first = body("Alpha", "Beta");
   const { hook, editor } = await open(first);
   try {
     const doc = editor.state.doc;
     const quote = doc.textBetween(1, 8, " ");
     expect(quote).toBe("Alpha ");
-    expect(findUniqueDraftQuote(doc, quote)).toEqual({ from: 1, to: 8 });
+    expect(
+      draftRangeTextMatches(doc, { from: 1, to: 8, quotedText: quote }),
+    ).toBe(true);
   } finally {
     hook.unmount();
     first.doc.destroy();
@@ -163,55 +161,6 @@ it("has a callable ProseMirror DOM reader and fails closed when absent", async (
   } finally {
     hook.unmount();
     first.doc.destroy();
-  }
-});
-
-it("applies a synchronous subscriber mutation on an ordinary live editor", async () => {
-  const first = body("Next");
-  const { hook, editor } = await open(first);
-  const stopWriter = observeEditorHandoff(editor, () => {
-    const peer = new Y.XmlElement("paragraph");
-    peer.insert(0, [new Y.XmlText("Peer")]);
-    first.fragment.insert(0, [peer]);
-  });
-  const stopSelection = observeEditorHandoff(editor, () => {
-    editor.commands.setTextSelection(2);
-  });
-  try {
-    act(() => notifyEditorHandoff(editor, undefined));
-    expect(first.fragment.toJSON()).toContain("Peer");
-  } finally {
-    stopSelection();
-    stopWriter();
-    hook.unmount();
-    first.doc.destroy();
-  }
-});
-
-it("applies the same subscriber mutation after a retained handoff", async () => {
-  const first = body("Old");
-  const next = body("Next");
-  const { hook, editor, handoff } = await open(first);
-  const prepared = handoff.prepareInstall(next);
-  if (prepared === null) throw new Error("Missing preparation");
-  const stopWriter = observeEditorHandoff(editor, () => {
-    const peer = new Y.XmlElement("paragraph");
-    peer.insert(0, [new Y.XmlText("Peer")]);
-    next.fragment.insert(0, [peer]);
-  });
-  const stopSelection = observeEditorHandoff(editor, () => {
-    editor.commands.setTextSelection(2);
-  });
-  try {
-    act(() => prepared.install());
-    expect(next.fragment.toJSON()).toContain("Peer");
-    expect(editor.getText()).toBe("Peer\n\nNext");
-  } finally {
-    stopSelection();
-    stopWriter();
-    hook.unmount();
-    first.doc.destroy();
-    next.doc.destroy();
   }
 });
 

@@ -1,10 +1,8 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { Plugin } from "@tiptap/pm/state";
 import { describe, expect, it, vi } from "vitest";
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import { registerEditorInputDrain } from "@/editor-core/editor-input-drain";
-import { observeEditorHandoff } from "@/editor-core/editor-handoff-events";
 import { beginArtifactImageSettlement } from "@/hooks/artifacts/artifact-image-settlement-barrier";
 import { artifactCaretAwarenessKey } from "@/editor-core/extensions/build-artifact-extensions";
 import {
@@ -24,54 +22,7 @@ function body(text: string) {
 }
 
 describe("collaborative tile editor handoff", () => {
-  it("rebuilds on the successor when a handoff listener throws", async () => {
-    const first = body("outgoing");
-    const second = body("successor");
-    const user = { name: "Synthetic", color: "#112233" };
-    const handoff: { current: EditorHandoff | null } = { current: null };
-    const hook = renderHook(() =>
-      useCollabTileEditor({
-        ...first,
-        editable: true,
-        user,
-        onCommentShortcut: null,
-        anchorScope: null,
-        placeholderText: "Start",
-        titlePlaceholderText: "Title",
-        registerHandoff: (value) => {
-          handoff.current = value;
-          return () => {
-            handoff.current = null;
-          };
-        },
-      }),
-    );
-    await waitFor(() => expect(hook.result.current).not.toBeNull());
-    const editor = hook.result.current;
-    if (editor === null || handoff.current === null)
-      throw new Error("Expected editor");
-    const prepared = handoff.current.prepareInstall(second);
-    if (prepared === null) throw new Error("Expected prepared handoff");
-    const stop = observeEditorHandoff(editor, () => {
-      throw new Error("Synthetic listener failure");
-    });
-    act(() => {
-      try {
-        prepared.install();
-      } catch (error) {
-        prepared.fallback(error);
-      }
-    });
-    stop();
-    await waitFor(() => expect(hook.result.current).not.toBe(editor));
-    expect(hook.result.current?.state.doc.textContent).toBe("successor");
-    hook.unmount();
-    first.awareness.destroy();
-    second.awareness.destroy();
-    first.doc.destroy();
-    second.doc.destroy();
-  });
-  it("detaches the old fragment before awareness teardown can mutate it", async () => {
+  it("falls back on an outgoing fragment mutation during awareness teardown", async () => {
     const first = body("outgoing");
     const second = body("successor");
     const user = { name: "Synthetic", color: "#112233" };
@@ -112,13 +63,17 @@ describe("collaborative tile editor handoff", () => {
       text.insert(0, "late ");
     };
     first.awareness.on("update", onAwareness);
-    act(() => prepared.install());
+    act(() => {
+      try {
+        prepared.install();
+      } catch (error) {
+        prepared.fallback(error);
+      }
+    });
     first.awareness.off("update", onAwareness);
     expect(callbacks).toBeGreaterThan(0);
-    expect(editor.state.doc.textContent).toBe("successor");
-    act(() => {
-      editor.commands.insertContent("!");
-    });
+    await waitFor(() => expect(hook.result.current).not.toBe(editor));
+    expect(hook.result.current?.state.doc.textContent).toBe("successor");
     expect(second.fragment.toJSON()).toContain("successor");
     expect(second.fragment.toJSON()).not.toContain("late outgoing");
     hook.unmount();
@@ -128,7 +83,7 @@ describe("collaborative tile editor handoff", () => {
     second.doc.destroy();
   });
 
-  it("falls back if teardown tries to dispatch a document transaction", async () => {
+  it("falls back if an install transaction listener tries to dispatch a document transaction", async () => {
     const first = body("outgoing");
     const second = body("successor");
     const user = { name: "Synthetic", color: "#112233" };
@@ -158,9 +113,9 @@ describe("collaborative tile editor handoff", () => {
     act(() => editor.view.focus());
     const prepared = handoff.current.prepareInstall(second);
     if (prepared === null) throw new Error("Expected prepared handoff");
-    const onAwareness = () =>
+    const onTransaction = () =>
       editor.view.dispatch(editor.view.state.tr.insertText("bad"));
-    first.awareness.on("update", onAwareness);
+    editor.on("transaction", onTransaction);
     let fault: unknown;
     act(() => {
       try {
@@ -170,7 +125,7 @@ describe("collaborative tile editor handoff", () => {
         prepared.fallback(error);
       }
     });
-    first.awareness.off("update", onAwareness);
+    editor.off("transaction", onTransaction);
     expect(fault).toBeInstanceOf(Error);
     await waitFor(() => expect(hook.result.current).not.toBe(editor));
     expect(hook.result.current?.state.doc.textContent).toBe("successor");
@@ -312,69 +267,6 @@ describe("collaborative tile editor handoff", () => {
     first.awareness.destroy();
     second.awareness.destroy();
     replacementAwareness.destroy();
-    first.doc.destroy();
-    second.doc.destroy();
-  });
-
-  it("rebuilds on the secured successor after installation throws", async () => {
-    const first = body("Before");
-    const second = body("Before carried");
-    const user = { name: "Synthetic", color: "#112233" };
-    const handoff: { current: EditorHandoff | null } = { current: null };
-    const registerHandoff = (value: EditorHandoff) => {
-      handoff.current = value;
-      return () => {
-        handoff.current = null;
-      };
-    };
-    const hook = renderHook(() =>
-      useCollabTileEditor({
-        ...first,
-        editable: true,
-        user,
-        onCommentShortcut: null,
-        anchorScope: null,
-        placeholderText: "Start",
-        titlePlaceholderText: "Title",
-        registerHandoff,
-      }),
-    );
-    await waitFor(() => expect(hook.result.current).not.toBeNull());
-    const oldEditor = hook.result.current;
-    if (oldEditor === null || handoff.current === null)
-      throw new Error("Expected editor and handoff");
-    let armed = false;
-    act(() => {
-      oldEditor.registerPlugin(
-        new Plugin({
-          view: () => {
-            if (armed) throw new Error("Synthetic installation failure");
-            return {};
-          },
-        }),
-      );
-    });
-    const activeHandoff: EditorHandoff = handoff.current;
-    const prepared = activeHandoff.prepareInstall(second);
-    if (prepared === null) throw new Error("Expected prepared handoff");
-    armed = true;
-    act(() => {
-      try {
-        prepared.install();
-      } catch (error) {
-        prepared.fallback(error);
-      }
-    });
-    await waitFor(() => expect(hook.result.current).not.toBe(oldEditor));
-    const nextEditor = hook.result.current;
-    if (nextEditor === null) throw new Error("Expected replacement editor");
-    expect(nextEditor.state.doc.textContent).toBe("Before carried");
-    expect(JSON.stringify(second.fragment.toJSON())).toContain(
-      "Before carried",
-    );
-    hook.unmount();
-    first.awareness.destroy();
-    second.awareness.destroy();
     first.doc.destroy();
     second.doc.destroy();
   });

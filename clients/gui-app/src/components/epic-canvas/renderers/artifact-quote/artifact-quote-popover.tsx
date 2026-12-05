@@ -4,8 +4,6 @@ import {
   useEditorOverlayAttachment,
 } from "@/editor-core/editor-overlay-scope";
 import { EditorOverlayPortal } from "@/editor-core/editor-overlay-portal";
-import { observeEditorHandoff } from "@/editor-core/editor-handoff-events";
-import { carryDraftQuote } from "@/lib/comments/draft-body-projection";
 import type { EditorView } from "@tiptap/pm/view";
 import {
   useCallback,
@@ -79,9 +77,6 @@ export function ArtifactQuotePopover(props: ArtifactQuotePopoverProps) {
   const floatingRef = useRef<HTMLDivElement | null>(null);
   const [range, setRange] = useState({ from: snapshot.from, to: snapshot.to });
   const rangeRef = useRef(range);
-  const [quotedText] = useState(() =>
-    editor.state.doc.textBetween(snapshot.from, snapshot.to, " "),
-  );
   const paneContainer = usePanePortalContainer();
   const attachment = useEditorOverlayAttachment(editor);
   const [positionedEditor, setPositionedEditor] = useState<Editor | null>(null);
@@ -112,27 +107,6 @@ export function ArtifactQuotePopover(props: ArtifactQuotePopoverProps) {
       ),
     [editor],
   );
-  const handleHandoff = useEffectEvent(
-    (
-      documents:
-        | import("@/editor-core/editor-handoff-events").EditorHandoffDocuments
-        | undefined,
-    ) => {
-      if (documents === undefined || documents.failed === true) return;
-      const mapped = carryDraftQuote(documents.previous, editor.state.doc, {
-        ...rangeRef.current,
-        quotedText,
-      });
-      if (mapped === null) {
-        onDone();
-        return;
-      }
-      rangeRef.current = mapped;
-      setRange(mapped);
-    },
-  );
-  useEffect(() => observeEditorHandoff(editor, handleHandoff), [editor]);
-
   const dismissPicker = useEffectEvent(onDone);
   useLayoutEffect(() => onEditorOverlayDetach(editor, dismissPicker), [editor]);
 

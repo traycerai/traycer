@@ -8,8 +8,6 @@ import {
 } from "@testing-library/react";
 import { Editor } from "@tiptap/core";
 import { EditorContent } from "@tiptap/react";
-import { notifyEditorHandoff } from "@/editor-core/editor-handoff-events";
-import * as Y from "yjs";
 import StarterKit from "@tiptap/starter-kit";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
@@ -156,25 +154,15 @@ describe("ArtifactQuotePopover editor-view lifecycle", () => {
       </EpicSessionContext.Provider>,
     );
     await screen.findByRole("menu");
-    const previous = editor.state.doc;
     const coords = vi
       .spyOn(editor.view, "coordsAtPos")
       .mockReturnValue({ left: 0, right: 0, top: 0, bottom: 0 });
-    const first = new Y.Doc();
-    const next = new Y.Doc();
     const paragraph = editor.schema.nodes.paragraph.create(
       null,
       editor.schema.text("Peer block"),
     );
     act(() => {
-      editor.view.updateState(
-        editor.state.apply(editor.state.tr.insert(0, paragraph)),
-      );
-      notifyEditorHandoff(editor, {
-        previous,
-        outgoing: first,
-        successor: next,
-      });
+      editor.view.dispatch(editor.state.tr.insert(0, paragraph));
     });
     expect(onDone).not.toHaveBeenCalled();
     const reference = floatingHarness.autoUpdate.mock.calls.at(-1)?.[0];
@@ -183,8 +171,6 @@ describe("ArtifactQuotePopover editor-view lifecycle", () => {
       reference.getBoundingClientRect();
     expect(coords).toHaveBeenCalledWith(13);
     expect(editor.state.doc.textBetween(13, 15)).toBe("qu");
-    first.destroy();
-    next.destroy();
   });
 
   it("keeps a blocked picker open without sending to chat", async () => {

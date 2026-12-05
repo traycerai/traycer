@@ -1,5 +1,4 @@
 import { isEditableRole } from "@/lib/epic-permissions";
-import { observeEditorHandoff } from "@/editor-core/editor-handoff-events";
 import type { Editor, EditorEvents } from "@tiptap/core";
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { useEpicRenameArtifact } from "@/hooks/epic/use-epic-node-mutations";
@@ -314,7 +313,8 @@ export function useArtifactDocTitleFollow(params: {
       persist(title);
     };
 
-    const followHeading = (): void => {
+    const onUpdate = ({ transaction }: EditorEvents["update"]): void => {
+      if (!transaction.docChanged) return;
       const nextDocTitle = leadingDocTitle(editor);
       if (!canFollow() || busy()) {
         if (nextDocTitle !== lastDocTitle) deferredHeading = true;
@@ -342,9 +342,6 @@ export function useArtifactDocTitleFollow(params: {
         RENAME_PERSIST_DEBOUNCE_MS,
       );
     };
-    const onUpdate = ({ transaction }: EditorEvents["update"]): void => {
-      if (transaction.docChanged) followHeading();
-    };
 
     resumeFollow.current = checkDeferredHeading;
     pauseFollow.current = () => {
@@ -354,9 +351,6 @@ export function useArtifactDocTitleFollow(params: {
       pendingPersistTitle = null;
     };
     editor.on("update", onUpdate);
-    const stopHandoff = observeEditorHandoff(editor, (documents) => {
-      if (documents?.failed !== true) followHeading();
-    });
     const unsubscribeReadiness = subscribeReadiness(() => {
       if (canFollow()) checkDeferredHeading();
       else pauseFollow.current();
@@ -387,7 +381,6 @@ export function useArtifactDocTitleFollow(params: {
       unsubscribe();
       unsubscribeReadiness();
       editor.off("update", onUpdate);
-      stopHandoff();
       if (persistTimer !== null) window.clearTimeout(persistTimer);
       if (!editableRef.current && !handle.store.getState().writeSessionEnded) {
         carriedFollow.current = null;

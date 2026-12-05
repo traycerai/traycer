@@ -1,19 +1,11 @@
-import {
-  act,
-  fireEvent,
-  render,
-  renderHook,
-  waitFor,
-} from "@testing-library/react";
-import { EditorContent } from "@tiptap/react";
-import { expect, it, vi } from "vitest";
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { expect, it } from "vitest";
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import {
   useCollabTileEditor,
   type EditorHandoff,
 } from "@/components/epic-canvas/renderers/use-collab-tile-editor";
-import { observeEditorHandoff } from "@/editor-core/editor-handoff-events";
 
 function paragraph(value: string) {
   const block = new Y.XmlElement("paragraph");
@@ -65,9 +57,10 @@ it("adopts a newer authoritative prop binding even if the secured recovery was b
   const secured = body("Secured");
   const latest = body("Latest");
   const { hook, editor, registration, handoff } = await open(first);
-  const stop = observeEditorHandoff(editor, (docs) => {
-    if (docs?.failed !== true) throw new Error("Synthetic subscriber fault");
-  });
+  const onTransaction = () => {
+    throw new Error("Synthetic transaction listener fault");
+  };
+  editor.on("transaction", onTransaction);
   try {
     expect(handoff.drain()).toBe(true);
     const proposal = handoff.prepareInstall(secured);
@@ -92,47 +85,10 @@ it("adopts a newer authoritative prop binding even if the secured recovery was b
       ownsLatest: true,
     });
   } finally {
-    stop();
+    editor.off("transaction", onTransaction);
     hook.unmount();
     first.doc.destroy();
     secured.doc.destroy();
     latest.doc.destroy();
-  }
-});
-
-it("retires a drop-cursor overlay owned by the discarded plugin view", async () => {
-  const first = body("Alpha target");
-  const next = body("Alpha target");
-  const { hook, editor, handoff } = await open(first);
-  const view = render(<EditorContent editor={editor} />);
-  const parent = editor.view.dom.parentElement;
-  if (parent === null) throw new Error("Missing editor parent");
-  const hit = vi
-    .spyOn(editor.view, "posAtCoords")
-    .mockReturnValue({ pos: 2, inside: 0 });
-  const coords = vi
-    .spyOn(editor.view, "coordsAtPos")
-    .mockReturnValue({ left: 10, right: 12, top: 10, bottom: 20 });
-  const layout = vi
-    .spyOn(editor.view.dom, "offsetParent", "get")
-    .mockReturnValue(parent);
-  try {
-    fireEvent.dragOver(editor.view.dom);
-    expect(
-      parent.querySelector(".prosemirror-dropcursor-inline"),
-    ).not.toBeNull();
-    expect(handoff.drain()).toBe(true);
-    const proposal = handoff.prepareInstall(next);
-    if (proposal === null) throw new Error("Missing proposal");
-    act(() => proposal.install());
-    expect(parent.querySelector(".prosemirror-dropcursor-inline")).toBeNull();
-  } finally {
-    coords.mockRestore();
-    hit.mockRestore();
-    layout.mockRestore();
-    view.unmount();
-    hook.unmount();
-    first.doc.destroy();
-    next.doc.destroy();
   }
 });

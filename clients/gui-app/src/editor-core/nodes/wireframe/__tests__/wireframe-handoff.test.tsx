@@ -13,7 +13,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import { buildArtifactExtensions } from "@/editor-core";
-import { prepareCollaborationState } from "@/editor-core/prepare-collaboration-state";
+import { prepareCollaborationTransaction } from "@/editor-core/prepare-collaboration-transaction";
 
 const user = { name: "Synthetic", color: "#112233" };
 
@@ -63,9 +63,9 @@ describe("wireframe handoff", () => {
     });
     close.focus();
     const node = first.editor.view.nodeDOM(0);
-    const prepared = prepareCollaborationState(first.editor, next, user);
+    const prepared = prepareCollaborationTransaction(first.editor, next, user);
     if (prepared === null) throw new Error("Expected prepared successor");
-    act(() => first.editor.view.updateState(prepared.state));
+    act(() => first.editor.view.dispatch(prepared.transaction));
     expect(first.editor.view.nodeDOM(0)).toBe(node);
     expect(screen.getByRole("dialog")).toBe(dialog);
     expect(document.activeElement).toBe(close);

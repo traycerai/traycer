@@ -2,7 +2,6 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { expect, it } from "vitest";
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
-import { observeEditorHandoff } from "@/editor-core/editor-handoff-events";
 import { useArtifactHeadingMetrics } from "../use-artifact-heading-metrics";
 import {
   useCollabTileEditor,
@@ -137,7 +136,7 @@ it("refreshes a mounted artifact outline when the retained editor changes docume
     ]);
     const proposal = prepare(handoff, next);
     act(() => proposal.install());
-    expect(editor.getText()).toBe("Bravo");
+    expect(editor.state.doc.firstChild?.textContent).toBe("Bravo");
     expect(metrics.result.current.outline.map(({ label }) => label)).toEqual([
       "Bravo",
     ]);
@@ -185,7 +184,7 @@ it("destroys the retained view when the same outgoing observer throws during ins
   }
 });
 
-it("preserves a block inserted after preparation even if a handoff subscriber sets selection", async () => {
+it("preserves a block inserted after preparation even if a transaction listener sets selection", async () => {
   const first = body([["paragraph", "Old"]]);
   const next = body([["paragraph", "Next"]]);
   const { hook, editor, handoff } = await open(first);
@@ -200,10 +199,12 @@ it("preserves a block inserted after preparation even if a handoff subscriber se
   };
   first.awareness.on("update", onAwareness);
   let notified = false;
-  const stop = observeEditorHandoff(editor, (documents) => {
-    notified = documents?.failed !== true;
+  const onTransaction = () => {
+    notified = true;
     editor.commands.setTextSelection(2);
-  });
+    editor.off("transaction", onTransaction);
+  };
+  editor.on("transaction", onTransaction);
   try {
     act(() => {
       try {
@@ -221,7 +222,7 @@ it("preserves a block inserted after preparation even if a handoff subscriber se
       expect(hook.result.current?.getText()).toBe("Peer\n\nNext"),
     );
   } finally {
-    stop();
+    editor.off("transaction", onTransaction);
     first.awareness.off("update", onAwareness);
     hook.unmount();
     first.doc.destroy();

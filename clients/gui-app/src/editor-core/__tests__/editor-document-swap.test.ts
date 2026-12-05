@@ -3,11 +3,8 @@ import { NodeSelection } from "@tiptap/pm/state";
 import { describe, expect, it } from "vitest";
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
-import {
-  buildArtifactExtensions,
-  transferArtifactEditorPresence,
-} from "../extensions/build-artifact-extensions";
-import { prepareCollaborationState } from "../prepare-collaboration-state";
+import { buildArtifactExtensions } from "../extensions/build-artifact-extensions";
+import { prepareCollaborationTransaction } from "../prepare-collaboration-transaction";
 
 function body(text: string) {
   const doc = new Y.Doc();
@@ -51,7 +48,7 @@ describe("switching independent editor documents", () => {
     successor.doc.on("update", () => {
       successorWrites += 1;
     });
-    const prepared = prepareCollaborationState(editor, successor, {
+    const prepared = prepareCollaborationTransaction(editor, successor, {
       name: "Synthetic",
       color: "#112233",
     });
@@ -75,11 +72,7 @@ describe("switching independent editor documents", () => {
       characterDataOldValue: true,
       subtree: true,
     });
-    view.updateState(prepared.state);
-    transferArtifactEditorPresence(editor, successor.awareness, {
-      name: "Synthetic",
-      color: "#112233",
-    });
+    view.dispatch(prepared.transaction);
     const mutations = observer.takeRecords();
     expect(editor.view).toBe(view);
     expect(view.dom).toBe(root);
@@ -107,8 +100,7 @@ describe("switching independent editor documents", () => {
           record.type === "childList" && record.removedNodes.length > 0,
       ),
     ).toHaveLength(0);
-    expect(dispatchesDuringSwap).toBe(0);
-    expect(outgoing.awareness.getLocalState()).toMatchObject({ user: null });
+    expect(dispatchesDuringSwap).toBe(1);
     expect(successor.awareness.getLocalState()).toMatchObject({
       user: { name: "Synthetic" },
     });
@@ -151,13 +143,13 @@ describe("switching independent editor documents", () => {
       awareness: new Awareness(successorDoc),
     };
     Y.applyUpdate(successor.doc, Y.encodeStateAsUpdate(outgoing.doc));
-    const prepared = prepareCollaborationState(editor, successor, {
+    const prepared = prepareCollaborationTransaction(editor, successor, {
       name: "Synthetic",
       color: "#112233",
     });
     if (prepared === null) throw new Error("Expected prepared successor");
     const view = editor.view;
-    view.updateState(prepared.state);
+    view.dispatch(prepared.transaction);
 
     expect(editor.view).toBe(view);
     expect(view.state.selection).toBeInstanceOf(NodeSelection);

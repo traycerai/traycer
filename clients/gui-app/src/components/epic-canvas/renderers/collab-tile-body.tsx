@@ -1,7 +1,6 @@
 import { observeMountedEditorView } from "@/editor-core/observe-mounted-editor-view";
 import { setArtifactEditorEditable } from "@/editor-core/editor-editability";
 import { readEditorSelection } from "@/editor-core/read-editor-selection";
-import { observeEditorHandoff } from "@/editor-core/editor-handoff-events";
 import { useStore } from "zustand";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { isEditableRole } from "@/lib/epic-permissions";
@@ -55,9 +54,7 @@ import { consumeArtifactEditorFocus } from "@/lib/artifacts/pending-editor-focus
 import { registerCommentEditor } from "@/lib/comments/comment-editor-registry";
 import {
   captureDraftRelativeRange,
-  carryDraftQuote,
   draftQuoteMatchesBody,
-  findUniqueDraftQuote,
 } from "@/lib/comments/draft-body-projection";
 import { startCommentDraft } from "@/lib/comments/start-comment-draft";
 import {
@@ -523,12 +520,6 @@ function useOwnedDraftForBody(args: {
       ? propDoc
       : (editorYjsBinding(editor)?.doc ?? propDoc);
   const draft = useDraftRange(epicId);
-  const unresolvedHandoff = useRef<{
-    draftId: string;
-    doc: Y.Doc;
-    previous: import("@tiptap/pm/model").Node;
-    draft: { from: number; to: number; quotedText: string };
-  } | null>(null);
   const ownedDraft = draftRangeOwnedByTile(draft, tileId, artifactId);
   const editorIdentity =
     editor === null || ownedDraft === null
@@ -538,69 +529,6 @@ function useOwnedDraftForBody(args: {
   const needsValidation =
     ownedDraft !== null &&
     (ownedDraft.bodyDoc !== doc || ownedDraft.bodyEditor !== editorIdentity);
-  useLayoutEffect(() => {
-    if (editor === null) return undefined;
-    return observeEditorHandoff(editor, (documents) => {
-      if (documents === undefined) return;
-      const store = useCommentThreadsStore.getState();
-      const draft = draftRangeOwnedByTile(
-        store.draftByEpicId[epicId] ?? null,
-        tileId,
-        artifactId,
-      );
-      if (
-        draft === null ||
-        draft.bodyEditor !== commentDraftEditorIdentity(editor)
-      )
-        return;
-      const prior = unresolvedHandoff.current;
-      let source = null;
-      if (draft.bodyDoc === documents.outgoing) {
-        source = { previous: documents.previous, draft };
-      } else if (
-        prior?.draftId === draft.draftId &&
-        prior.doc === documents.outgoing
-      ) {
-        source = prior;
-      }
-      if (source === null) return;
-      if (documents.failed === true) {
-        unresolvedHandoff.current = {
-          draftId: draft.draftId,
-          doc: documents.successor,
-          previous: source.previous,
-          draft: source.draft,
-        };
-        return;
-      }
-      const range = carryDraftQuote(
-        source.previous,
-        editor.state.doc,
-        source.draft,
-      );
-      if (range === null) {
-        unresolvedHandoff.current = {
-          draftId: draft.draftId,
-          doc: documents.successor,
-          previous: source.previous,
-          draft: source.draft,
-        };
-        return;
-      }
-      unresolvedHandoff.current = null;
-      const bodyRelativeRange = captureDraftRelativeRange(
-        editor,
-        documents.successor,
-        range,
-      );
-      if (bodyRelativeRange === null) return;
-      store.updateDraft(epicId, draft.draftId, {
-        ...range,
-        bodyDoc: documents.successor,
-        bodyRelativeRange,
-      });
-    });
-  }, [artifactId, editor, epicId, tileId]);
   useLayoutEffect(() => {
     const store = useCommentThreadsStore.getState();
     if (draftId === null) return;
@@ -623,48 +551,19 @@ function useOwnedDraftForBody(args: {
         (current.bodyEditor === editorIdentity && current.bodyDoc === doc) ||
         commentsUnavailable ||
         bodyReadOnly ||
-        editor.isDestroyed
+        editor.isDestroyed ||
+        !draftQuoteMatchesBody(editor.state.doc, current)
       )
         return;
-
-      const unresolved = unresolvedHandoff.current;
-      let range;
-      if (current.bodyDoc === doc) {
-        range = current;
-      } else if (
-        unresolved?.draftId === current.draftId &&
-        unresolved.doc === doc
-      ) {
-        range = carryDraftQuote(
-          unresolved.previous,
-          editor.state.doc,
-          unresolved.draft,
-        );
-      } else {
-        range = findUniqueDraftQuote(editor.state.doc, current.quotedText);
-      }
-      if (
-        range === null ||
-        !draftQuoteMatchesBody(editor.state.doc, {
-          ...range,
-          quotedText: current.quotedText,
-        })
-      )
-        return;
-      const bodyRelativeRange = captureDraftRelativeRange(editor, doc, range);
-      if (bodyRelativeRange === null) return;
-      unresolvedHandoff.current = null;
 
       store.updateDraft(epicId, current.draftId, {
         bodyDoc: doc,
         bodyEditor: editorIdentity,
-        from: range.from,
-        to: range.to,
-        bodyRelativeRange,
+        bodyRelativeRange: captureDraftRelativeRange(editor, doc, current),
       });
       // This transaction does not focus or scroll the body. The draft
       // decoration keeps the selection visible while the composer owns focus.
-      editor.commands.setTextSelection({ from: range.from, to: range.to });
+      editor.commands.setTextSelection({ from: current.from, to: current.to });
     };
 
     const onTransaction = ({ transaction }: { transaction: Transaction }) => {
@@ -751,23 +650,37 @@ function useArtifactBodyPermissions(
     bodyHandle.store,
     (state) => state.artifactRooms.readOnlyByArtifactId?.[artifactId] === true,
   );
+  const displayedWriter = useStore(bodyHandle.store, (state) => {
+    if (!("displayedWriterByArtifactId" in state)) return "legacy";
+    const values = state.displayedWriterByArtifactId;
+    if (typeof values !== "object" || values === null) return "unestablished";
+    const value: unknown = Reflect.get(values, artifactId);
+    return value === "writable" || value === "lost" ? value : "unestablished";
+  });
   const artifactDeleted = useStore(activeHandle.store, (state) =>
     Object.hasOwn(state.deletedArtifacts.byId, artifactId),
   );
-  const hasPositiveLoss =
+  const legacyLoss =
     accessLost ||
     heldAccessLost ||
     artifactDeleted ||
     activeReadOnly ||
     bodyReadOnly ||
     kindChanged;
+  const hasPositiveLoss =
+    displayedWriter === "legacy" ? legacyLoss : displayedWriter === "lost";
+  const displayedEditable =
+    displayedWriter === "legacy"
+      ? !legacyLoss && isEditableRole(role)
+      : displayedWriter === "writable";
   return {
-    bodyReadOnly,
+    bodyReadOnly:
+      displayedWriter === "legacy" ? bodyReadOnly : displayedWriter === "lost",
     activeRole,
     hasPositiveLoss,
-    editable: !hasPositiveLoss && isEditableRole(role),
+    editable: displayedEditable,
     serverEditable:
-      !hasPositiveLoss && isEditableRole(role) && isEditableRole(activeRole),
+      !legacyLoss && isEditableRole(role) && isEditableRole(activeRole),
     canDraftComment: !hasPositiveLoss && commentsSupported,
   };
 }

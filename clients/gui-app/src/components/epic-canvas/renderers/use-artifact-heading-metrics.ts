@@ -1,5 +1,4 @@
 import { observeMountedEditorView } from "@/editor-core/observe-mounted-editor-view";
-import { observeEditorHandoff } from "@/editor-core/editor-handoff-events";
 import type { Editor } from "@tiptap/core";
 import type { EdgeSide } from "@/lib/layout/layout-arrangement";
 import { resolveMinimapVisibleItemCapacity } from "@/components/minimap/minimap-track-geometry";
@@ -155,10 +154,8 @@ export function useArtifactHeadingMetrics(input: {
 
     syncFromDoc();
     editor.on("update", syncFromDoc);
-    const stopHandoff = observeEditorHandoff(editor, syncFromDoc);
     return () => {
       editor.off("update", syncFromDoc);
-      stopHandoff();
     };
   }, [editor, scheduleMeasure]);
 

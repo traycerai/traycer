@@ -25,7 +25,13 @@ function paragraph(value: string) {
   if (value !== "") block.insert(0, [new Y.XmlText(value)]);
   return block;
 }
-function body(...values: string[]) {
+interface CollaborationBody {
+  readonly doc: Y.Doc;
+  readonly fragment: Y.XmlFragment;
+  readonly awareness: Awareness;
+}
+
+function body(...values: string[]): CollaborationBody {
   const doc = new Y.Doc();
   const fragment = doc.getXmlFragment("default");
   fragment.insert(0, values.map(paragraph));
@@ -183,6 +189,64 @@ it.each(["remote", "handoff", "same-text-after-remote"] as const)(
       view.unmount();
       hook.unmount();
       peer.destroy();
+      first.doc.destroy();
+      next.doc.destroy();
+    }
+  },
+);
+
+function install(handoff: EditorHandoff, next: CollaborationBody) {
+  expect(handoff.drain()).toBe(true);
+  const proposal = handoff.prepareInstall(next);
+  if (proposal === null) throw new Error("Missing proposal");
+  act(() => proposal.install());
+}
+
+it.each(["ordinary", "handoff"] as const)(
+  "keeps the typed link URL when its emoji label survives: %s",
+  async (mode) => {
+    const first = body("Alpha 😀 target");
+    const next = body("Alpha 😀 target");
+    const { hook, editor, handoff } = await open(first);
+    const mounted = render(
+      <>
+        <EditorContent editor={editor} />
+        <ArtifactLinkPopover
+          editor={editor}
+          editable
+          scrollContainer={null}
+          openLink={() => undefined}
+          onOpenChange={() => undefined}
+        />
+      </>,
+    );
+    const coords = vi
+      .spyOn(editor.view, "coordsAtPos")
+      .mockReturnValue({ left: 10, right: 12, top: 10, bottom: 20 });
+    try {
+      act(() => {
+        editor.view.focus();
+        editor.commands.setTextSelection({ from: 1, to: 9 });
+        editor.view.dom.dispatchEvent(new Event(ARTIFACT_LINK_CREATE_EVENT));
+      });
+      const url = await screen.findByRole<HTMLInputElement>("textbox", {
+        name: "Link URL",
+      });
+      fireEvent.change(url, { target: { value: "#synthetic-draft" } });
+      if (mode === "handoff") install(handoff, next);
+      else act(() => first.fragment.insert(1, [paragraph("Synthetic tail")]));
+      expect(screen.queryByRole("textbox", { name: "Link URL" })).toBe(url);
+      expect(url.value).toBe("#synthetic-draft");
+      const form = url.closest("form");
+      if (form === null) throw new Error("Expected form");
+      fireEvent.submit(form);
+      expect(
+        editor.view.dom.querySelector("a[data-link-href]")?.textContent,
+      ).toBe("Alpha 😀");
+    } finally {
+      coords.mockRestore();
+      mounted.unmount();
+      hook.unmount();
       first.doc.destroy();
       next.doc.destroy();
     }

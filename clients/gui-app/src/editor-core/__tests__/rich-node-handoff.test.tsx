@@ -12,7 +12,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import { buildArtifactExtensions } from "@/editor-core";
-import { prepareCollaborationState } from "@/editor-core/prepare-collaboration-state";
+import { prepareCollaborationTransaction } from "@/editor-core/prepare-collaboration-transaction";
 
 vi.mock("@/lib/attachments/use-attachment-blob-src", () => ({
   useAttachmentBlobSrc: () => ({
@@ -80,9 +80,13 @@ describe("rich node handoff", () => {
     const copy = await screen.findByRole("button", { name: "Copy code" });
     copy.focus();
     const codeNode = first.editor.view.nodeDOM(0);
-    const secondState = prepareCollaborationState(first.editor, second, user);
+    const secondState = prepareCollaborationTransaction(
+      first.editor,
+      second,
+      user,
+    );
     if (secondState === null) throw new Error("Expected successor");
-    act(() => first.editor.view.updateState(secondState.state));
+    act(() => first.editor.view.dispatch(secondState.transaction));
     expect(first.editor.view.nodeDOM(0)).toBe(codeNode);
     expect(document.activeElement).toBe(copy);
     fireEvent.click(
@@ -91,9 +95,13 @@ describe("rich node handoff", () => {
     const dialog = await screen.findByRole("dialog");
     dialog.focus();
     expect(document.activeElement).toBe(dialog);
-    const thirdState = prepareCollaborationState(first.editor, third, user);
+    const thirdState = prepareCollaborationTransaction(
+      first.editor,
+      third,
+      user,
+    );
     if (thirdState === null) throw new Error("Expected successor");
-    act(() => first.editor.view.updateState(thirdState.state));
+    act(() => first.editor.view.dispatch(thirdState.transaction));
     expect(screen.getByRole("dialog")).toBe(dialog);
     expect(document.activeElement).toBe(dialog);
     first.editor.destroy();

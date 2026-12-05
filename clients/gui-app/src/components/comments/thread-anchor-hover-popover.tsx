@@ -3,7 +3,6 @@ import {
   observeEditorOverlay,
 } from "@/editor-core/editor-overlay-scope";
 import { EditorOverlayPortal } from "@/editor-core/editor-overlay-portal";
-import { observeEditorHandoff } from "@/editor-core/editor-handoff-events";
 import {
   useCallback,
   useEffect,
@@ -182,15 +181,6 @@ export function ThreadAnchorHoverPopover(props: ThreadAnchorHoverPopoverProps) {
       setHoverThread(epicId, null);
     }
   }, [epicId, hoverOwner, setHoverThread]);
-
-  useEffect(
-    () =>
-      observeEditorHandoff(editor, () => {
-        cancelTimers();
-        clearHover();
-      }),
-    [editor, cancelTimers, clearHover],
-  );
 
   const scheduleShow = useCallback(
     (threadId: string, anchor: HTMLElement) => {

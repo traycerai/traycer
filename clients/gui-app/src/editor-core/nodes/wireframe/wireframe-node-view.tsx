@@ -71,7 +71,6 @@ export function WireframeNodeView(props: NodeViewProps) {
             </div>
           ) : (
             <WireframeIframe
-              editor={editor}
               htmlContent={htmlContent}
               title={title}
               className=""

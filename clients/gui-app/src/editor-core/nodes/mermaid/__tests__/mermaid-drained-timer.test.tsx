@@ -11,6 +11,7 @@ import { EditorView } from "@uiw/react-codemirror";
 import { expect, it, vi } from "vitest";
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
+import { readArtifactDocument } from "@/editor-core/read-artifact-document";
 import {
   useCollabTileEditor,
   type EditorHandoff,
@@ -105,25 +106,40 @@ it("cancels an already drained source timer when ordinary reconciliation reuses 
     });
     expect(first.fragment.toJSON()).not.toContain("OLD!");
     const changes: Uint8Array[] = [];
+    let outgoingAfterDrain = "";
+    let writesAfterInstall = -1;
     next.doc.on("update", (update) => changes.push(update));
     act(() => {
       expect(handoff.drain()).toBe(true);
       expect(first.fragment.toJSON()).toContain("OLD!");
+      outgoingAfterDrain = first.fragment.toJSON();
       const proposal = handoff.prepareInstall(next);
       if (proposal === null) throw new Error("Missing preparation");
       proposal.install();
+      writesAfterInstall = changes.length;
       expect(source.contentDOM.isConnected).toBe(true);
       expect(editor.state.doc.firstChild?.attrs.code).toBe("graph NEW");
       vi.advanceTimersByTime(400);
     });
     const codes = [];
     for (const child of next.fragment.toArray()) {
-      if (child instanceof Y.XmlElement) codes.push(child.getAttribute("code"));
+      if (child instanceof Y.XmlElement && child.nodeName === "mermaidBlock")
+        codes.push(child.getAttribute("code"));
     }
     expect({ writes: changes.length, codes }).toEqual({
-      writes: 0,
+      writes: 1,
       codes: ["graph NEW", "graph OLD!"],
     });
+    expect(writesAfterInstall).toBe(1);
+    expect(first.fragment.toJSON()).toBe(outgoingAfterDrain);
+    expect(
+      editor.state.doc.eq(
+        readArtifactDocument(next.fragment, editor.schema, {
+          omitElements: new Set(),
+          trackNode: undefined,
+        }),
+      ),
+    ).toBe(true);
   } finally {
     vi.useRealTimers();
     hook.unmount();

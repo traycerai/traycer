@@ -22,18 +22,21 @@ import {
 import { AnchorReporter } from "@/editor-core/extensions/anchor-reporter-extension";
 import { openArtifactAnchorReporter } from "@/stores/comments/anchor-positions-store";
 import {
-  prepareCollaborationState,
+  prepareGuardedCollaborationTransaction,
   type CollaborationBinding,
-  type PreparedCollaborationState,
-} from "@/editor-core/prepare-collaboration-state";
+  type PreparedCollaborationTransaction,
+} from "@/editor-core/prepare-collaboration-transaction";
+import {
+  artifactCollaborationRebindKey,
+  detachCollaborationViews,
+} from "@/editor-core/artifact-collaboration-rebind";
+import { captureCollaborationAnchors } from "@/editor-core/translate-collaboration-anchor";
 import {
   drainEditorInput,
   observeEditorChildChanges,
   observeEditorDrainsChanged,
 } from "@/editor-core/editor-input-drain";
 import { setArtifactEditorEditable } from "@/editor-core/editor-editability";
-import { notifyEditorHandoff } from "@/editor-core/editor-handoff-events";
-import { carrySelection } from "@/editor-core/carry-selection";
 import { flushEditorDOM } from "@/editor-core/flush-editor-dom";
 import { holdEditorPresence } from "@/editor-core/awareness/editor-presence";
 import { readEditorSelection } from "@/editor-core/read-editor-selection";
@@ -57,9 +60,17 @@ const ArtifactHandoffGuard = Extension.create({
     const guardedEditor = this.editor;
     return [
       new Plugin({
-        filterTransaction(transaction) {
-          if (installingEditors.has(guardedEditor) && transaction.docChanged)
+        filterTransaction(transaction, state) {
+          if (
+            installingEditors.has(guardedEditor) &&
+            transaction.docChanged &&
+            transaction.getMeta(artifactCollaborationRebindKey) === undefined
+          ) {
+            // An appended transaction applies to the not-yet-installed state;
+            // a separate reentrant dispatch applies to the current view state.
+            if (state !== guardedEditor.view.state) return true;
             throw new Error("Document transaction during editor handoff");
+          }
           return true;
         },
       }),
@@ -122,7 +133,7 @@ function publishFocusedCursor(
 function readScrollAnchor(
   editor: Editor,
   scroller: HTMLElement | null,
-  prepared: PreparedCollaborationState,
+  prepared: PreparedCollaborationTransaction,
 ) {
   if (scroller === null || scroller.clientHeight <= 0) return null;
   const rect = scroller.getBoundingClientRect();
@@ -134,15 +145,14 @@ function readScrollAnchor(
   if (point === null) return null;
   const oldPosition = TextSelection.near(editor.state.doc.resolve(point.pos));
   return {
-    position: carrySelection(oldPosition, editor.state.doc, prepared.state.doc)
-      .head,
+    position: prepared.transaction.mapping.map(oldPosition.head),
     top: editor.view.coordsAtPos(point.pos).top,
   };
 }
 
 function rebuildEditor(
   editor: Editor,
-  prepared: PreparedCollaborationState | null,
+  prepared: PreparedCollaborationTransaction | null,
   recreate: () => void,
   options: { reportFault: boolean; afterDestroy: () => void },
 ): void {
@@ -286,7 +296,6 @@ export function useCollabTileEditor(
   const [fallbackBinding, setFallbackBinding] =
     useState<CollaborationBinding | null>(null);
   const composing = useRef(false);
-  const cancelledDrag = useRef(false);
   const inputSettledListeners = useRef(new Set<() => void>());
   if (
     fallbackBinding !== null &&
@@ -401,27 +410,18 @@ export function useCollabTileEditor(
     const transaction = () => {
       wake();
     };
-    const cancelDrop = (event: DragEvent) => {
-      if (!cancelledDrag.current) return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      cancelledDrag.current = false;
-    };
     const endDrag = () => {
-      cancelledDrag.current = false;
       wake();
     };
     root.addEventListener("compositionstart", start);
     root.addEventListener("compositionend", end);
     root.addEventListener("dragend", endDrag);
-    root.addEventListener("drop", cancelDrop, true);
     editor.on("transaction", transaction);
     const stopChildChanges = observeEditorChildChanges(editor, wake);
     return () => {
       root.removeEventListener("compositionstart", start);
       root.removeEventListener("compositionend", end);
       root.removeEventListener("dragend", endDrag);
-      root.removeEventListener("drop", cancelDrop, true);
       editor.off("transaction", transaction);
       stopChildChanges();
       composing.current = false;
@@ -438,14 +438,44 @@ export function useCollabTileEditor(
       )
         return null;
       let mutations = 0;
-      const onMutation = () => {
-        mutations += 1;
+      let outgoingMutations = 0;
+      let writingSuccessor = false;
+      const onMutation: Parameters<typeof binding.fragment.observeDeep>[0] = (
+        _events,
+        transaction,
+      ) => {
+        if (!writingSuccessor || transaction.origin !== ySyncPluginKey)
+          mutations += 1;
       };
       binding.fragment.observeDeep(onMutation);
-      const stopObserving = () => binding.fragment.unobserveDeep(onMutation);
-      let prepared: PreparedCollaborationState | null;
+      let observing = true;
+      const stopObserving = () => {
+        if (!observing) return;
+        observing = false;
+        binding.fragment.unobserveDeep(onMutation);
+      };
+      const assertFresh = () => {
+        if (mutations !== 0 || outgoingMutations !== 0)
+          throw new Error("Binding changed during handoff");
+      };
+      let prepared: PreparedCollaborationTransaction | null;
       try {
-        prepared = prepareCollaborationState(editor, binding, user);
+        prepared = prepareGuardedCollaborationTransaction(
+          editor,
+          binding,
+          user,
+          {
+            assertFresh,
+            withWriteback: (write) => {
+              writingSuccessor = true;
+              try {
+                write();
+              } finally {
+                writingSuccessor = false;
+              }
+            },
+          },
+        );
       } catch {
         stopObserving();
         return null;
@@ -454,9 +484,16 @@ export function useCollabTileEditor(
         stopObserving();
         return null;
       }
-      const outgoing = editorYjsBinding(editor)?.doc;
       const outgoingBinding = editorYjsBinding(editor);
-      const previous = editor.state.doc;
+      const outgoingFragment = outgoingBinding?.type;
+      const outgoingDoc = outgoingBinding?.doc;
+      const observeOutgoingDoc =
+        outgoingDoc !== undefined && outgoingDoc !== binding.doc;
+      const observeOutgoing =
+        outgoingFragment !== undefined && outgoingFragment !== binding.fragment;
+      const onOutgoingMutation = () => {
+        outgoingMutations += 1;
+      };
       const scroller = scrollContainerRef?.current ?? null;
       const scrollTop = scroller?.scrollTop ?? 0;
       let anchor: { readonly position: number; readonly top: number } | null =
@@ -464,8 +501,7 @@ export function useCollabTileEditor(
       try {
         anchor = readScrollAnchor(editor, scroller, prepared);
       } catch {
-        withCleanup(() => prepared.dispose(), stopObserving);
-        return null;
+        anchor = null;
       }
       let status: "prepared" | "installed" | "disposed" | "failed" = "prepared";
       const validate = () => status === "prepared" && !editor.isDestroyed;
@@ -473,46 +509,50 @@ export function useCollabTileEditor(
         install: () => {
           if (!validate()) throw new Error("Stale editor handoff");
           status = "installed";
-          if (editor.view.dragging !== null) {
-            cancelledDrag.current = true;
-            editor.view.dragging = null;
-          }
-          editor.view.dom.dispatchEvent(
-            new MouseEvent("dragleave", { bubbles: true, relatedTarget: null }),
-          );
-          focusHandover?.capture(editor);
-          withCleanup(() => {
-            withHandoffGuard(editor, () => {
-              // Stop outgoing Yjs observers before ProseMirror retires cursor views.
-              outgoingBinding?.destroy();
-              const releaseCandidate = holdEditorPresence(
-                binding.awareness,
-                user,
-              );
-              withCleanup(() => {
-                editor.view.updateState(prepared.state);
-                if (mutations !== 0)
-                  throw new Error("Successor changed during handoff");
-                transferArtifactEditorPresence(editor, binding.awareness, user);
-              }, releaseCandidate);
-              publishFocusedCursor(editor, binding);
-              if (scroller !== null) {
-                scroller.scrollTop =
-                  anchor === null
-                    ? scrollTop
-                    : scrollTop +
-                      editor.view.coordsAtPos(anchor.position).top -
-                      anchor.top;
-              }
-              if (mutations !== 0)
-                throw new Error("Successor changed during handoff");
-            });
-          }, stopObserving);
-          notifyEditorHandoff(
-            editor,
-            outgoing === undefined
-              ? undefined
-              : { previous, outgoing, successor: binding.doc },
+          if (observeOutgoingDoc) outgoingDoc.on("update", onOutgoingMutation);
+          else if (observeOutgoing)
+            outgoingFragment.observeDeep(onOutgoingMutation);
+          withCleanup(
+            () => {
+              focusHandover?.capture(editor);
+              captureCollaborationAnchors(editor, prepared.transaction);
+              withHandoffGuard(editor, () => {
+                // Stop outgoing Yjs observers before ProseMirror retires cursor views.
+                outgoingBinding?.destroy();
+                const releaseCandidate = holdEditorPresence(
+                  binding.awareness,
+                  user,
+                );
+                withCleanup(() => {
+                  detachCollaborationViews(editor.view);
+                  transferArtifactEditorPresence(
+                    editor,
+                    binding.awareness,
+                    user,
+                  );
+                  assertFresh();
+                  editor.view.dispatch(prepared.transaction);
+                  assertFresh();
+                }, releaseCandidate);
+                publishFocusedCursor(editor, binding);
+                if (scroller !== null) {
+                  scroller.scrollTop =
+                    anchor === null
+                      ? scrollTop
+                      : scrollTop +
+                        editor.view.coordsAtPos(anchor.position).top -
+                        anchor.top;
+                }
+                assertFresh();
+              });
+            },
+            () => {
+              if (observeOutgoingDoc)
+                outgoingDoc.off("update", onOutgoingMutation);
+              else if (observeOutgoing)
+                outgoingFragment.unobserveDeep(onOutgoingMutation);
+              stopObserving();
+            },
           );
         },
         dispose: () => {
@@ -533,15 +573,7 @@ export function useCollabTileEditor(
             () => setGeneration((value) => value + 1),
             {
               reportFault: true,
-              afterDestroy: () => {
-                if (outgoing !== undefined)
-                  notifyEditorHandoff(editor, {
-                    previous,
-                    outgoing,
-                    successor: binding.doc,
-                    failed: true,
-                  });
-              },
+              afterDestroy: () => {},
             },
           );
         },

@@ -16,6 +16,8 @@ import {
 } from "react";
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import type { EditorView } from "@uiw/react-codemirror";
+import type { Transaction } from "@tiptap/pm/state";
+import { artifactCollaborationRebindKey } from "@/editor-core/artifact-collaboration-rebind";
 import { AUTOMATIC_BODY_EDIT_META } from "@/editor-core/automatic-body-edit";
 import {
   notifyEditorChildChange,
@@ -116,9 +118,24 @@ export function MermaidNodeView(props: NodeViewProps) {
 
   const draftRef = useRef(draft);
   const sourceRef = useRef<EditorView | null>(null);
-  const setSourceView = useCallback((view: EditorView | null) => {
-    sourceRef.current = view;
-  }, []);
+  const resetSourceHistory = useRef<(() => void) | null>(null);
+  const setSourceView = useCallback(
+    (view: EditorView | null, reset: (() => void) | null) => {
+      sourceRef.current = view;
+      resetSourceHistory.current = reset;
+    },
+    [],
+  );
+  useEffect(() => {
+    const onTransaction = ({ transaction }: { transaction: Transaction }) => {
+      if (transaction.getMeta(artifactCollaborationRebindKey) !== undefined)
+        resetSourceHistory.current?.();
+    };
+    editor.on("transaction", onTransaction);
+    return () => {
+      editor.off("transaction", onTransaction);
+    };
+  }, [editor]);
   const draftEdited = useRef(false);
   const pendingDraftRef = useRef(pendingDraft);
   const onSourceUpdate = useCallback(

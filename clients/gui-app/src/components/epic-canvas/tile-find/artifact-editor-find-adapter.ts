@@ -1,6 +1,5 @@
 import type { Editor } from "@tiptap/core";
 import type { Transaction } from "@tiptap/pm/state";
-import { observeEditorHandoff } from "@/editor-core/editor-handoff-events";
 import { observeArtifactEditorEditable } from "@/editor-core/editor-editability";
 import {
   applyArtifactFindSearch,
@@ -146,15 +145,9 @@ export function createArtifactEditorFindAdapter(
   const attachEditorListener = (): void => {
     if (unsubscribeEditor !== null) return;
     editor.on("transaction", handleTransaction);
-    const stopHandoff = observeEditorHandoff(editor, () => {
-      cancelRescan();
-      cancelCurrentScroll();
-      publish();
-    });
     const stopEditable = observeArtifactEditorEditable(editor, publish);
     unsubscribeEditor = () => {
       editor.off("transaction", handleTransaction);
-      stopHandoff();
       stopEditable();
     };
   };
