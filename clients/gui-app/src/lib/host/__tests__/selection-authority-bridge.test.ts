@@ -940,7 +940,7 @@ describe("mountSelectionAuthorityBridge", () => {
     expect(toastSpy).toHaveBeenCalledExactlyOnceWith("Switched to target");
   });
 
-  it("records service and notice through a real relay return", async () => {
+  it("holds pool service through 20 seconds before a real relay return", async () => {
     const authority = buildAuthority({
       localHostId: null,
       hosts: [
@@ -1034,9 +1034,9 @@ describe("mountSelectionAuthorityBridge", () => {
       expect(sequence).toEqual([
         "ready:host-1/computer",
         "lost:null/pool",
-        "returned:host-1/pool/notice:0",
-        "credit:host-1/computer/notice:0",
-        "stable:host-1/computer/notice:0",
+        "returned:null/pool/notice:0",
+        "credit:null/pool/notice:0",
+        "stable:host-1/computer/notice:1",
       ]);
     } finally {
       session.close();
