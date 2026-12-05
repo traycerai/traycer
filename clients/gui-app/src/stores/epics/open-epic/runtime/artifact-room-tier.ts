@@ -255,6 +255,14 @@ interface PendingBodyReplay {
   readonly coverage: ReplayCoverage;
 }
 
+interface AdmittedTranslation {
+  readonly targetGuid: string;
+  readonly cutId: CutId;
+  readonly coverage: ReplayCoverage;
+  readonly rendererBases: readonly Uint8Array[];
+  readonly rendererTails: readonly Uint8Array[];
+}
+
 interface ArchivedBody {
   readonly cutId: CutId;
   readonly docGuid: string;
@@ -263,6 +271,7 @@ interface ArchivedBody {
   readonly budgetId: CutId;
   readonly rendererTails: readonly Uint8Array[];
   readonly rendererBases: readonly Uint8Array[];
+  readonly translations: AdmittedTranslation[];
 }
 
 function hasReplayCoverage(
@@ -2021,6 +2030,7 @@ export function createArtifactRoomTier(
       budgetId: cutId,
       rendererTails: [],
       rendererBases: [],
+      translations: [],
     });
     replacedBodies.set(artifactRoomId, cuts);
     budget?.settle(
@@ -2234,12 +2244,64 @@ export function createArtifactRoomTier(
     }
   }
 
+  function rememberAdmittedTranslation(
+    artifactId: string,
+    targetGuid: string,
+    uses: readonly CutUse[],
+    coverage: ReplayCoverage,
+  ): void {
+    const cuts = replacedBodies.get(artifactId);
+    for (const use of uses) {
+      const cut = cuts?.get(use.cutId);
+      if (cut === undefined) continue;
+      cut.translations.push({
+        targetGuid,
+        cutId: cut.cutId,
+        coverage,
+        rendererBases: cut.rendererBases,
+        rendererTails: cut.rendererTails,
+      });
+      budget?.chargeProvisional(
+        replayHolderKey(artifactId, cut.budgetId),
+        coverage.kind === "update"
+          ? coverage.update.byteLength
+          : Y.encodeSnapshot(coverage.snapshot).byteLength,
+      );
+    }
+  }
+
+  function coveredTranslation(
+    cut: ArchivedBody,
+    guid: string | undefined,
+    covered: Y.Snapshot,
+  ): AdmittedTranslation | undefined {
+    return cut.translations.findLast(
+      (receipt) =>
+        receipt.targetGuid === guid &&
+        hasReplayCoverage(covered, receipt.coverage),
+    );
+  }
+
   function coverAcknowledgedReplays(
     artifactRoomId: string,
     entry: ArtifactRoomReplicaEntry,
   ): void {
-    if (entry.pendingReplays.size === 0 || entry.coveredDoc === null) return;
+    if (
+      entry.coveredDoc === null ||
+      entry.coveredDoc.store.pendingStructs !== null ||
+      entry.coveredDoc.store.pendingDs !== null
+    )
+      return;
     const covered = Y.snapshot(entry.coveredDoc);
+    const targetGuid = docGuidByRoom.get(artifactRoomId);
+    // A reseed can evict the destination replica while its original cuts are
+    // still owed. Their receipts survive with the archive through that eviction.
+    for (const cut of replacedBodies.get(artifactRoomId)?.values() ?? []) {
+      if (coveredTranslation(cut, targetGuid, covered)?.cutId === cut.cutId)
+        coverReplaySources(artifactRoomId, [
+          { cutId: cut.cutId, throughLocalSequence: cut.throughLocalSequence },
+        ]);
+    }
     for (const [id, replay] of entry.pendingReplays) {
       if (!hasReplayCoverage(covered, replay.coverage)) continue;
       entry.pendingReplays.delete(id);
@@ -3016,8 +3078,36 @@ export function createArtifactRoomTier(
       const included =
         target === undefined ? new Set<CutId>() : includedReplayCuts(target);
       const sources: OwedSource[] = [];
+      const authority = target?.coveredDoc;
+      const covered =
+        authority &&
+        authority.store.pendingStructs === null &&
+        authority.store.pendingDs === null
+          ? Y.snapshot(authority)
+          : null;
       for (const [cutId, archive] of cuts) {
-        if (!included.has(cutId)) sources.push(encodeArchivedBody(archive));
+        if (included.has(cutId)) continue;
+        const source = encodeArchivedBody(archive);
+        const prior =
+          covered === null
+            ? undefined
+            : coveredTranslation(
+                archive,
+                docGuidByRoom.get(artifactRoomId),
+                covered,
+              );
+        if (prior === undefined) sources.push(source);
+        else {
+          const endpoint = encodeArchivedBody({
+            ...archive,
+            rendererBases: prior.rendererBases,
+            rendererTails: prior.rendererTails,
+          }).localUpdate;
+          sources.push({
+            ...source,
+            baseUpdate: Y.mergeUpdates([source.baseUpdate, endpoint]),
+          });
+        }
       }
       return sources;
     },
@@ -3086,6 +3176,7 @@ export function createArtifactRoomTier(
           const carried = completion.placement.carriedUpdate;
           if (carried !== null) recordCarryPlacement(target, carried ?? update);
         }
+        rememberAdmittedTranslation(artifactRoomId, docGuid, uses, coverage);
         target.pendingReplays.set(completion.id, { uses, coverage });
         coverAcknowledgedReplays(artifactRoomId, target);
       }
@@ -3297,6 +3388,10 @@ export function createArtifactRoomTier(
         return true;
       }
       recordCarryPlacement(target, update);
+      rememberAdmittedTranslation(artifactRoomId, targetDocGuid, uses, {
+        kind: "update",
+        update,
+      });
       target.pendingReplays.set(source.cutId, {
         uses,
         coverage: { kind: "update", update },

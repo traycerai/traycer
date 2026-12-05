@@ -1,186 +1,163 @@
-import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
-import { ReplaceStep, type Step } from "@tiptap/pm/transform";
-import { updateYFragment } from "@tiptap/y-tiptap";
+import type { Schema } from "@tiptap/pm/model";
+import { readArtifactMark } from "@/editor-core/read-artifact-document";
 import * as Y from "yjs";
+import { canonicalJsonStringify } from "@traycer/protocol/persistence/chat-sync/json";
+import type { ChildPlacement } from "@/lib/editor/place-uncovered-body-changes";
+import { isRecord } from "@/lib/editor/prosemirror-json";
 
-type ReplayMetadata = Parameters<typeof updateYFragment>[3];
+type TextOperation =
+  | { delete: number }
+  | { retain: number }
+  | { insert: string };
 
-function children(node: ProseMirrorNode): ProseMirrorNode[] {
-  const result: ProseMirrorNode[] = [];
-  node.forEach((child) => result.push(child));
-  return result;
-}
-
-function updateAttributes(element: Y.XmlElement, next: ProseMirrorNode): void {
-  const previous = element.getAttributes();
-  for (const [key, value] of Object.entries(next.attrs)) {
-    if (value === null || value === undefined) {
-      if (Object.hasOwn(previous, key)) element.removeAttribute(key);
-    } else if (previous[key] !== value && key !== "ychange") {
-      // Yjs accepts the schema's JSON attribute values at runtime.
-      element.setAttribute(key, value as string);
-    }
+/** Map shared source character-item spans onto the equal seed text. A cut can
+ * contain disjoint edits to one leaf; the characters between them stay live. */
+function textChanges(base: Y.XmlText, local: Y.XmlText): TextOperation[] {
+  if (base.doc === null) throw new Error("Expected integrated body text");
+  const store = base.doc.store;
+  const offsets = new Map<Y.Item, number>();
+  let length = 0;
+  for (const item of Y.getTypeChildren(base)) {
+    if (item.deleted || !item.countable) continue;
+    offsets.set(item, length);
+    length += item.length;
   }
-  for (const key of Object.keys(previous))
-    if (!Object.hasOwn(next.attrs, key)) element.removeAttribute(key);
-}
-
-interface BlockWriter {
-  readonly doc: Y.Doc;
-  readonly meta: ReplayMetadata;
-  readonly counterparts: ReadonlyMap<ProseMirrorNode, ProseMirrorNode>;
-}
-
-/** Update a proved block in place; containers recurse, textblocks are leaves. */
-function updateBlock(
-  writer: BlockWriter,
-  element: Y.XmlElement,
-  before: ProseMirrorNode,
-  after: ProseMirrorNode,
-): boolean {
-  if (before === after) return true;
-  if (element.nodeName !== after.type.name) return false;
-  if (after.isTextblock || after.isLeaf) {
-    updateYFragment(writer.doc, element, after, writer.meta);
-    return true;
-  }
-  updateAttributes(element, after);
-  return writeChildren(writer, element, before, after);
-}
-
-function alreadyOrdered(candidates: readonly (number | null)[]): boolean {
-  let last = -1;
-  for (const value of candidates) {
-    if (value === null) continue;
-    if (value <= last) return false;
-    last = value;
-  }
-  return true;
-}
-
-/** Prefer the longest stable order; ties retain the earliest seed indices. */
-function longestOrderedCounterparts(
-  candidates: readonly (number | null)[],
-): (number | null)[] {
-  if (alreadyOrdered(candidates)) return [...candidates];
-  const lengths: number[] = candidates.map((value) => (value === null ? 0 : 1));
-  for (let index = candidates.length - 1; index >= 0; index -= 1) {
-    const value = candidates[index];
-    if (value === null) continue;
-    for (let next = index + 1; next < candidates.length; next += 1) {
-      const later = candidates[next];
-      if (later !== null && later > value)
-        lengths[index] = Math.max(lengths[index], 1 + lengths[next]);
-    }
-  }
-  const result: (number | null)[] = candidates.map(() => null);
-  let remaining = lengths.reduce((best, length) => Math.max(best, length), 0);
-  let from = 0;
-  let previous = -1;
-  while (remaining > 0) {
-    let selected = -1;
-    let smallest = Number.POSITIVE_INFINITY;
-    for (let index = from; index < candidates.length; index += 1) {
-      const value = candidates[index];
-      if (
-        value !== null &&
-        value > previous &&
-        value < smallest &&
-        lengths[index] >= remaining
-      ) {
-        selected = index;
-        smallest = value;
+  const ops: TextOperation[] = [];
+  let cursor = 0;
+  for (const item of Y.getTypeChildren(local)) {
+    if (item.deleted || !(item.content instanceof Y.ContentString)) continue;
+    let start = 0;
+    while (start < item.length) {
+      const clock = item.id.clock + start;
+      const old =
+        clock < Y.getState(store, item.id.client)
+          ? Y.getItem(store, Y.createID(item.id.client, clock))
+          : undefined;
+      const count =
+        old === undefined
+          ? item.length - start
+          : Math.min(item.length - start, old.id.clock + old.length - clock);
+      const offset = old === undefined ? undefined : offsets.get(old);
+      if (old === undefined || offset === undefined) {
+        ops.push({ insert: item.content.str.slice(start, start + count) });
+      } else {
+        const at = offset + clock - old.id.clock;
+        if (at > cursor) ops.push({ delete: at - cursor });
+        ops.push({ retain: count });
+        cursor = at + count;
       }
+      start += count;
     }
-    if (selected < 0) break;
-    result[selected] = smallest;
-    previous = smallest;
-    from = selected + 1;
-    remaining -= 1;
   }
-  return result;
+  if (cursor < length) ops.push({ delete: length - cursor });
+  return ops;
 }
 
-/** Apply deletes, inserts and proved in-place updates as separate Yjs writes. */
-function writeChildren(
-  writer: BlockWriter,
-  parent: Y.XmlFragment,
-  before: ProseMirrorNode,
-  after: ProseMirrorNode,
-): boolean {
-  const old = children(before);
-  const desired = children(after);
-  const oldY = parent.toArray();
-  if (
-    oldY.length !== old.length ||
-    oldY.some((node) => !(node instanceof Y.XmlElement))
-  )
-    return false;
-  const indices = new Map<ProseMirrorNode, number>();
-  old.forEach((node, index) =>
-    indices.set(node, indices.has(node) ? -1 : index),
-  );
-  const candidates = desired.map((node) => {
-    const index = indices.has(node)
-      ? indices.get(node)
-      : indices.get(writer.counterparts.get(node) ?? node);
-    return index !== undefined && index >= 0 ? index : null;
+function textRuns(schema: Schema, text: Y.XmlText) {
+  const delta: unknown = text.toDelta();
+  if (!Array.isArray(delta)) throw new Error("Unreadable text delta");
+  return delta.map((op: unknown) => {
+    if (!isRecord(op) || typeof op.insert !== "string")
+      throw new Error("Unreadable text run");
+    return {
+      length: op.insert.length,
+      marks: Object.entries(isRecord(op.attributes) ? op.attributes : {}).map(
+        ([name, value]) => ({
+          name,
+          value,
+          mark: readArtifactMark(schema, name, value),
+        }),
+      ),
+    };
   });
-  const matched = longestOrderedCounterparts(candidates);
-  const claimed = new Set(
-    matched.filter((index): index is number => index !== null),
-  );
-  for (let index = old.length - 1; index >= 0; index -= 1)
-    if (!claimed.has(index)) parent.delete(index, 1);
-  for (let index = 0; index < desired.length; index += 1) {
-    const source = matched[index];
-    const block = desired[index];
-    if (source === null) {
-      const element = new Y.XmlElement(block.type.name);
-      parent.insert(index, [element]);
-      updateYFragment(writer.doc, element, block, writer.meta);
-      continue;
-    }
-    const element = oldY[source];
-    if (
-      !(element instanceof Y.XmlElement) ||
-      parent.get(index) !== element ||
-      !updateBlock(writer, element, old[source], block)
-    )
-      return false;
-  }
-  return true;
 }
 
-/** Serialize the exact placement one closed splice at a time. */
-export function writeBodySplices({
-  doc,
-  fragment,
-  seed,
-  steps,
-  counterparts,
-  meta,
-}: {
-  readonly doc: Y.Doc;
-  readonly fragment: Y.XmlFragment;
-  readonly seed: ProseMirrorNode;
-  readonly steps: readonly Step[];
-  readonly counterparts: ReadonlyMap<ProseMirrorNode, ProseMirrorNode>;
-  readonly meta: ReplayMetadata;
-}): boolean {
-  let current = seed;
-  const writer = { doc, meta, counterparts };
-  for (const step of steps) {
-    if (
-      !(step instanceof ReplaceStep) ||
-      step.slice.openStart !== 0 ||
-      step.slice.openEnd !== 0
-    )
-      return false;
-    const next = step.apply(current).doc;
-    if (next === null || !writeChildren(writer, fragment, current, next))
-      return false;
-    current = next;
+function writeText(
+  schema: Schema,
+  base: Y.XmlText,
+  local: Y.XmlText,
+  seed: Y.XmlText,
+): void {
+  seed.applyDelta(textChanges(base, local));
+  const original = textRuns(schema, seed);
+  const desired = textRuns(schema, local);
+  let i = 0;
+  let j = 0;
+  let position = 0;
+  while (i < original.length && j < desired.length) {
+    const left = original[i];
+    const right = desired[j];
+    const count = Math.min(left.length, right.length);
+    const changes: Record<string, unknown> = {};
+    for (const old of left.marks)
+      if (!right.marks.some((next) => old.mark.eq(next.mark)))
+        changes[old.name] = null;
+    for (const next of right.marks)
+      if (!left.marks.some((old) => old.mark.eq(next.mark)))
+        changes[next.name] = next.value;
+    if (Object.keys(changes).length > 0) seed.format(position, count, changes);
+    position += count;
+    left.length -= count;
+    right.length -= count;
+    if (left.length === 0) i++;
+    if (right.length === 0) j++;
   }
-  return true;
+}
+
+function writeAttributes(
+  base: Y.XmlElement,
+  local: Y.XmlElement,
+  seed: Y.XmlElement,
+): void {
+  const before = base.getAttributes();
+  const after = local.getAttributes();
+  for (const key of Object.keys(before))
+    if (local.getAttribute(key) === undefined) seed.removeAttribute(key);
+  for (const [key, value] of Object.entries(after)) {
+    if (value === undefined) continue;
+    const previous = base.getAttribute(key);
+    if (
+      previous === undefined ||
+      (previous !== value &&
+        canonicalJsonStringify(previous) !== canonicalJsonStringify(value))
+    )
+      seed.setAttribute(key, value);
+  }
+}
+
+/** The planner emits survivors in seed order; a Yjs move is a deletion
+ * followed by insertion of a fresh type. No writer-side alignment is needed. */
+export function writeBodyChildren(
+  schema: Schema,
+  parent: Y.XmlFragment,
+  plan: readonly ChildPlacement[],
+): void {
+  const retained = new Set(
+    plan.flatMap((part) => (part.kind === "insert" ? [] : [part.seed])),
+  );
+  const old = parent.toArray();
+  for (let index = old.length - 1; index >= 0; index--) {
+    const child = old[index];
+    if (
+      !(child instanceof Y.XmlText || child instanceof Y.XmlElement) ||
+      !retained.has(child)
+    )
+      parent.delete(index, 1);
+  }
+  for (const [index, part] of plan.entries()) {
+    switch (part.kind) {
+      case "insert":
+        parent.insert(index, [part.local.clone()]);
+        break;
+      case "element":
+        writeAttributes(part.base, part.local, part.seed);
+        writeBodyChildren(schema, part.seed, part.children);
+        break;
+      case "text":
+        writeText(schema, part.base, part.local, part.seed);
+        break;
+      case "keep":
+        break;
+    }
+  }
 }

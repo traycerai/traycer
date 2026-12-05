@@ -1,9 +1,10 @@
 import {
-  placeProvedBodyChangesWithCounterparts,
-  placeUncoveredBodyChangesWithCounterparts,
+  placeAuthoredBodyChanges,
   type ProvedBodyPlacement,
+  type ReplayBody,
 } from "@/lib/editor/place-uncovered-body-changes";
-import { writeBodySplices } from "./write-body-splices";
+import { snapshotContainsSnapshot } from "../body-update-coverage";
+import { writeBodyChildren } from "./write-body-splices";
 import {
   artifactProofSchema,
   artifactReplaySchema,
@@ -12,7 +13,11 @@ import {
   readArtifactDocument,
   undeclaredArtifactContent,
 } from "@/editor-core/read-artifact-document";
-import type { Node as ProseMirrorNode, Schema } from "@tiptap/pm/model";
+import {
+  Fragment,
+  type Node as ProseMirrorNode,
+  type Schema,
+} from "@tiptap/pm/model";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import {
   applyCanvasJson,
@@ -25,7 +30,6 @@ import {
   projectCanvasJson,
   readCanvasLayout,
 } from "@traycer/protocol/persistence/epic/canvas-layout";
-import { updateYFragment } from "@tiptap/y-tiptap";
 import * as Y from "yjs";
 import type {
   BodyTarget,
@@ -59,39 +63,18 @@ export function stageArtifactBodyReplay(
   source: ArtifactBodyReplaySource,
   tail: readonly Uint8Array[],
 ): ArtifactBodyReplayPlacement {
-  return stageBodyReplay(artifactId, fresh, { ...source, tail }, null);
-}
-
-/**
- * Stages an edit whose base `fresh` is proved to hold, as
- * `placeProvedBodyChanges` places it.
- */
-export function stageProvedBodyReplay(
-  artifactId: string,
-  fresh: Y.Doc,
-  source: ArtifactBodyReplaySource,
-  placement: ProvedBodyPlacement,
-): ArtifactBodyReplayPlacement {
-  return stageBodyReplay(artifactId, fresh, { ...source, tail: [] }, placement);
-}
-
-function stageBodyReplay(
-  artifactId: string,
-  fresh: Y.Doc,
-  source: ArtifactBodyReplaySource & { readonly tail: readonly Uint8Array[] },
-  proved: ProvedBodyPlacement | null,
-): ArtifactBodyReplayPlacement {
   const base = new Y.Doc();
   const local = new Y.Doc();
   try {
-    Y.applyUpdate(base, source.baseUpdate);
-    Y.applyUpdate(local, source.localUpdate);
-    for (const update of source.tail) Y.applyUpdate(local, update);
-
-    if (![base, local, fresh].every(hasCompleteHistory)) {
+    try {
+      Y.applyUpdate(base, source.baseUpdate);
+      Y.applyUpdate(local, source.localUpdate);
+      for (const update of tail) Y.applyUpdate(local, update);
+    } catch {
       return { kind: "unplaced" };
     }
-
+    if (![base, local, fresh].every(hasCompleteHistory))
+      return { kind: "unplaced" };
     const layoutRoots = canvasReplayRoots(artifactId);
     const bodyName = artifactBodyFragmentName(artifactId);
     const knownRoots = new Set([bodyName, ...layoutRoots]);
@@ -102,9 +85,15 @@ function stageBodyReplay(
     ) {
       return { kind: "unplaced" };
     }
+    // Without the full authored basis, absent element IDs do not prove a deletion.
+    if (
+      (base.share.has(bodyName) || local.share.has(bodyName)) &&
+      !Y.snapshotContainsUpdate(Y.snapshot(local), source.baseUpdate)
+    )
+      return { kind: "unplaced" };
     const applyMarkdown =
       base.share.has(bodyName) || local.share.has(bodyName)
-        ? prepareMarkdownPlacement({ base, local, fresh, bodyName, proved })
+        ? prepareMarkdownPlacement({ base, local, fresh, bodyName })
         : undefined;
     if (applyMarkdown === null) return { kind: "unplaced" };
 
@@ -145,6 +134,16 @@ function stageBodyReplay(
     base.destroy();
     local.destroy();
   }
+}
+
+/** Stage a carry whose source coverage was proved by the held-window rule. */
+export function stageProvedBodyReplay(
+  artifactId: string,
+  fresh: Y.Doc,
+  source: ArtifactBodyReplaySource,
+  _placement: ProvedBodyPlacement,
+): ArtifactBodyReplayPlacement {
+  return stageArtifactBodyReplay(artifactId, fresh, source, []);
 }
 
 function groupRendererEdits(
@@ -203,6 +202,102 @@ function previousPlacementFor(
   return bytes === undefined ? previous.update : bytes;
 }
 
+interface NamedTranslation {
+  readonly targetGuid: string;
+  readonly source: OwedSource;
+  readonly basis: Y.Snapshot;
+  readonly after: Y.Snapshot;
+  readonly endpoint: Uint8Array;
+  readonly written: Uint8Array | null;
+}
+
+/** Keep the possible writes of this live pending room across speculative grants.
+ * Only histories actually present in the next seed prove placement. */
+const stagedTranslations = new WeakMap<
+  StagedBodySettlement,
+  readonly NamedTranslation[]
+>();
+
+export function equalReplayBytes(left: Uint8Array, right: Uint8Array): boolean {
+  return (
+    left === right ||
+    (left.length === right.length &&
+      left.every((byte, index) => byte === right[index]))
+  );
+}
+
+function sameArchive(prior: OwedSource, current: OwedSource): boolean {
+  return (
+    prior.sourceDocGuid === current.sourceDocGuid &&
+    (prior.cutId === current.cutId ||
+      (prior.sourceAttachment !== undefined &&
+        prior.sourceAttachment === current.sourceAttachment &&
+        prior.includedLocalSequence <= current.includedLocalSequence))
+  );
+}
+
+function stageNamedSource(input: {
+  key: string;
+  fresh: Y.Doc;
+  targetGuid: string;
+  source: OwedSource;
+  endpoint: Uint8Array;
+  translations: NamedTranslation[];
+}) {
+  const { key, fresh, targetGuid, source, endpoint, translations } = input;
+  const basis = Y.snapshot(fresh);
+  const candidates = translations.filter(
+    (prior) =>
+      prior.targetGuid === targetGuid && sameArchive(prior.source, source),
+  );
+  const sameEndpoint = (prior: NamedTranslation) =>
+    equalReplayBytes(prior.endpoint, endpoint);
+  const cached = candidates.findLast(
+    (prior) =>
+      Y.equalSnapshots(basis, prior.basis) &&
+      equalReplayBytes(source.baseUpdate, prior.source.baseUpdate) &&
+      sameEndpoint(prior),
+  );
+  if (cached !== undefined) {
+    if (cached.written !== null) Y.applyUpdate(fresh, cached.written);
+    return { written: cached.written, covered: null };
+  }
+  const prior = candidates.findLast((candidate) =>
+    snapshotContainsSnapshot(basis, candidate.after),
+  );
+  const placed = stageArtifactBodyReplay(
+    key,
+    fresh,
+    {
+      ...source,
+      baseUpdate:
+        prior === undefined
+          ? source.baseUpdate
+          : Y.mergeUpdates([source.baseUpdate, prior.endpoint]),
+      localUpdate: endpoint,
+    },
+    [],
+  );
+  if (placed.kind === "unplaced")
+    throw new Error("Could not place the owed body changes");
+  const covered = prior?.written ?? null;
+  if (placed.update !== null || prior === undefined || !sameEndpoint(prior)) {
+    const written =
+      placed.update !== null && covered !== null
+        ? Y.mergeUpdates([covered, placed.update])
+        : (placed.update ?? covered);
+    translations.push({
+      targetGuid,
+      source,
+      basis,
+      after: Y.snapshot(fresh),
+      endpoint,
+      written,
+    });
+  }
+  return { written: placed.update, covered };
+}
+
 function stageOriginalBodyCuts(
   key: string,
   fresh: Y.Doc,
@@ -210,9 +305,12 @@ function stageOriginalBodyCuts(
   input: Readonly<{
     tailByCut: ReadonlyMap<CutId, readonly OwedRendererEdit[]>;
     previous: StagedBodySettlement | null;
+    targetGuid: string;
+    translations: NamedTranslation[];
   }>,
 ) {
   const updates: Uint8Array[] = [];
+  const coveredBytes: Uint8Array[] = [];
   const rendererUpdates: NonNullable<
     ReplayCompletion["rendererUpdates"]
   >[number][] = [];
@@ -228,10 +326,20 @@ function stageOriginalBodyCuts(
             localUpdate: Y.mergeUpdates([source.localUpdate, priorBytes]),
           };
     const raw = tail.map((edit) => edit.update);
-    const placed = stageArtifactBodyReplay(key, fresh, authored, raw);
-    if (placed.kind === "unplaced")
-      throw new Error("Could not place the owed body changes");
-    if (placed.update !== null) updates.push(placed.update);
+    const endpoint =
+      raw.length === 0
+        ? authored.localUpdate
+        : Y.mergeUpdates([authored.localUpdate, ...raw]);
+    const placed = stageNamedSource({
+      key,
+      fresh,
+      targetGuid: input.targetGuid,
+      source: authored,
+      endpoint,
+      translations: input.translations,
+    });
+    if (placed.written !== null) updates.push(placed.written);
+    if (placed.covered !== null) coveredBytes.push(placed.covered);
     if (raw.length > 0) {
       rendererUpdates.push({
         cutId: source.cutId,
@@ -242,6 +350,7 @@ function stageOriginalBodyCuts(
     }
   }
   return {
+    coveredBytes,
     carriedUpdate: updates.length === 0 ? null : Y.mergeUpdates(updates),
     rendererUpdates,
   };
@@ -260,14 +369,25 @@ export function stageBodyObligation(input: {
   assertCompleteReplayHistory(fresh);
   const { tailByCut, native } = groupRendererEdits(target, sources, edits);
   if (sources.length === 0 && native.length === 0) return null;
-  const { carriedUpdate, rendererUpdates } = stageOriginalBodyCuts(
-    key,
-    fresh,
-    sources,
-    { tailByCut, previous },
-  );
+  const translations =
+    previous === null ? [] : [...(stagedTranslations.get(previous) ?? [])];
+  const {
+    carriedUpdate: translated,
+    rendererUpdates,
+    coveredBytes,
+  } = stageOriginalBodyCuts(key, fresh, sources, {
+    tailByCut,
+    previous,
+    targetGuid: target.docGuid,
+    translations,
+  });
   for (const edit of native) Y.applyUpdate(fresh, edit.update);
   assertCompleteReplayHistory(fresh);
+  if (translated !== null) coveredBytes.push(translated);
+  const carriedUpdate =
+    (translated !== null || native.length > 0) && coveredBytes.length > 0
+      ? Y.mergeUpdates(coveredBytes)
+      : null;
   const update = mergePlacementAndNativeEdits(carriedUpdate, native);
   const completion: ReplayCompletion = {
     id: crypto.randomUUID(),
@@ -289,7 +409,9 @@ export function stageBodyObligation(input: {
           }
         : { kind: "write", ...(native.length === 0 ? {} : { carriedUpdate }) },
   };
-  return { update, completion };
+  const staged = { update, completion };
+  stagedTranslations.set(staged, translations);
+  return staged;
 }
 
 function mergePlacementAndNativeEdits(
@@ -451,8 +573,6 @@ export function assertOwedBodyCandidateCanInstall(
   }
 }
 
-type ReplayBindingMetadata = Parameters<typeof updateYFragment>[3];
-
 /**
  * The first node or mark in `update`'s body that the replay schema does not
  * declare, named for a person to read, or null when every element is
@@ -500,29 +620,23 @@ function readReplayBody(
   doc: Y.Doc,
   bodyName: string,
   schema: Schema,
-): {
-  readonly doc: ProseMirrorNode;
-  readonly fragment: Y.XmlFragment;
-  readonly meta: ReplayBindingMetadata;
-  readonly nodes: ReadonlyMap<ProseMirrorNode, Y.XmlElement>;
-} | null {
-  const nodes = new Map<ProseMirrorNode, Y.XmlElement>();
-  const meta: ReplayBindingMetadata = {
-    mapping: new Map(),
-    isOMark: new Map(),
-  };
+): ReplayBody | null {
+  const values = new Map<
+    Y.XmlElement | Y.XmlText,
+    ProseMirrorNode | Fragment
+  >();
   try {
     const fragment = doc.getXmlFragment(bodyName);
     const root = readArtifactDocument(fragment, schema, {
       trackNode: (element, node) => {
-        meta.mapping.set(element, node);
-        nodes.set(node, element);
+        values.set(element, node);
       },
+      trackText: (text, nodes) => values.set(text, Fragment.fromArray(nodes)),
       // Replay writes the decoded document back. An element left out of it
       // would be deleted from the body, so every element must decode.
       omitElements: new Set(),
     });
-    return { doc: root, fragment, meta, nodes };
+    return { doc: root, fragment, values };
   } catch {
     return null;
   }
@@ -576,34 +690,16 @@ export function readArtifactBodyReplayProof(
   return { body: body?.doc ?? null, canvas, snapshot: Y.snapshot(doc) };
 }
 
-/** Whether each authored top-level node retains its Yjs identity. */
-function sameAuthoredBodyNodes(
-  original: Y.XmlFragment,
-  edited: Y.XmlFragment,
-): readonly boolean[] {
-  if (original.length !== edited.length) return [];
-  const before = original.toArray();
-  const after = edited.toArray();
-  return before.map((node, index) =>
-    Y.compareRelativePositions(
-      Y.createRelativePositionFromTypeIndex(node, 0, -1),
-      Y.createRelativePositionFromTypeIndex(after[index], 0, -1),
-    ),
-  );
-}
-
 function prepareMarkdownPlacement({
   base,
   local,
   fresh,
   bodyName,
-  proved,
 }: {
   readonly base: Y.Doc;
   readonly local: Y.Doc;
   readonly fresh: Y.Doc;
   readonly bodyName: string;
-  readonly proved: ProvedBodyPlacement | null;
 }): (() => void) | null {
   const original = readReplayBody(base, bodyName, artifactReplaySchema);
   const edited = readReplayBody(local, bodyName, artifactReplaySchema);
@@ -613,60 +709,21 @@ function prepareMarkdownPlacement({
     Y.applyUpdate(shadow, Y.encodeStateAsUpdate(fresh));
     const seed = readReplayBody(shadow, bodyName, artifactReplaySchema);
     if (seed === null) return null;
-    const sameAuthoredNode = (
-      before: ProseMirrorNode,
-      after: ProseMirrorNode,
-    ): boolean => {
-      const left = original.nodes.get(before);
-      const right = edited.nodes.get(after);
-      return (
-        left !== undefined &&
-        right !== undefined &&
-        Y.compareRelativePositions(
-          Y.createRelativePositionFromTypeIndex(left, 0, -1),
-          Y.createRelativePositionFromTypeIndex(right, 0, -1),
-        )
-      );
-    };
-    const placement =
-      proved === null
-        ? placeUncoveredBodyChangesWithCounterparts(
-            original.doc,
-            edited.doc,
-            seed.doc,
-            sameAuthoredNode,
-          )
-        : placeProvedBodyChangesWithCounterparts(
-            original.doc,
-            edited.doc,
-            seed.doc,
-            {
-              proof: {
-                combining: proved,
-                sameAuthoredNodes: sameAuthoredBodyNodes(
-                  original.fragment,
-                  edited.fragment,
-                ),
-              },
-              sameAuthoredNode,
-            },
-          );
+    const placement = placeAuthoredBodyChanges(original, edited, seed);
+    shadow.transact(() =>
+      writeBodyChildren(artifactReplaySchema, seed.fragment, placement),
+    );
+    const result = readReplayBody(shadow, bodyName, artifactReplaySchema);
     if (
-      placement.unplaced.length > 0 ||
-      !writeBodySplices({
-        doc: shadow,
-        fragment: seed.fragment,
-        seed: seed.doc,
-        steps: placement.steps,
-        counterparts: placement.counterparts,
-        meta: seed.meta,
-      })
+      result === null ||
+      (seed.doc.childCount > 0 &&
+        !result.doc.type.validContent(result.doc.content))
     )
       return null;
-    const result = readReplayBody(shadow, bodyName, artifactReplaySchema);
-    if (result === null) return null;
     const update = Y.encodeStateAsUpdate(shadow, Y.encodeStateVector(fresh));
     return () => Y.applyUpdate(fresh, update);
+  } catch {
+    return null;
   } finally {
     shadow.destroy();
   }

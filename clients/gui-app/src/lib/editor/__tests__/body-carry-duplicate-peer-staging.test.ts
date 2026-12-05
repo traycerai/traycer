@@ -92,12 +92,18 @@ it("preserves both duplicate seed blocks and a peer key on the second", () => {
       blockId(paragraph(recipient, 2).block),
     ]).toEqual(ids);
     expect(paragraph(recipient, 0).text.toString()).toBe(
-      "local alpha middle bravo seed",
+      "alpha middle bravo seed",
+    );
+    expect(paragraph(recipient, 4).text.toString()).toBe(
+      "local alpha middle bravo",
+    );
+    expect(paragraph(recipient, 5).text.toString()).toBe(
+      "local charlie middle delta",
     );
     expect(paragraph(recipient, 1).text.toString()).toBe("dup");
     expect(paragraph(recipient, 2).text.toString()).toBe("dPEERup");
     expect(paragraph(recipient, 3).text.toString()).toBe(
-      "local charlie middle delta seed",
+      "charlie middle delta seed",
     );
   }
 });

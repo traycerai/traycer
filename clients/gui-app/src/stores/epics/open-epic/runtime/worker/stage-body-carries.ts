@@ -1,20 +1,21 @@
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
-import type { ProvedBodyPlacement } from "@/lib/editor/place-uncovered-body-changes";
 import * as Y from "yjs";
+import {
+  snapshotContainsSnapshot,
+  snapshotContainsBodyUpdate,
+} from "../body-update-coverage";
 import type { ArtifactBodyReplaySource } from "../artifact-room-tier";
 import type { AuthoredBodyCarry } from "./renderer-body-cut";
 import {
+  equalReplayBytes,
   readMarkdownBodyProof,
   stageArtifactBodyReplay,
-  stageProvedBodyReplay,
 } from "./stage-artifact-body-replay";
 
 interface BodyCarryPlacement {
   readonly source: ArtifactBodyReplaySource;
   readonly authored?: AuthoredBodyCarry | undefined;
   readonly isCurrent?: () => boolean;
-  /** Set when the copy is proved to hold the text the edit was made on. */
-  readonly proved?: ProvedBodyPlacement;
 }
 
 export interface StagedBodyCarryBatch<Placement> {
@@ -24,12 +25,31 @@ export interface StagedBodyCarryBatch<Placement> {
   readonly unplacedCarries: Placement[];
 }
 
+interface Translation {
+  readonly source: ArtifactBodyReplaySource;
+  readonly basis: Y.Snapshot;
+  readonly bytes: Uint8Array;
+}
+
+/** Competing detached candidates can be staged before either reaches the
+ * authority. Keep their distinct translations with the original renderer cut
+ * until its owner releases it. A staged write is never proof of delivery. */
+const translatedWrites = new WeakMap<AuthoredBodyCarry["cut"], Translation[]>();
+
 export function stageBodyCarries<Placement extends BodyCarryPlacement>(
   artifactId: string,
   doc: Y.Doc,
   carries: readonly Placement[],
 ): StagedBodyCarryBatch<Placement> {
-  const seedSnapshot = Y.encodeSnapshot(Y.snapshot(doc));
+  const initial = Y.snapshot(doc);
+  const seedSnapshot = Y.encodeSnapshot(initial);
+  if (doc.store.pendingStructs !== null || doc.store.pendingDs !== null)
+    return {
+      seedSnapshot,
+      update: null,
+      placedCarries: [],
+      unplacedCarries: [...carries],
+    };
   if (rendererChainMatchesSeed(artifactId, doc, carries)) {
     // Every cut in this submission shares the exact seed receipt. Mixing
     // skipped cuts with a later write could credit them from unrelated bytes.
@@ -42,27 +62,68 @@ export function stageBodyCarries<Placement extends BodyCarryPlacement>(
   }
 
   const updates: Uint8Array[] = [];
+  const coveredBytes: Uint8Array[] = [];
   const placedCarries: Placement[] = [];
   const unplacedCarries: Placement[] = [];
   for (const carry of carries) {
     if (carry.isCurrent?.() === false) continue;
-    const placed =
-      carry.proved === undefined
-        ? stageArtifactBodyReplay(artifactId, doc, carry.source, [])
-        : stageProvedBodyReplay(artifactId, doc, carry.source, carry.proved);
+    const placed = stageCut(artifactId, doc, carry, initial);
     if (placed.kind === "unplaced") {
       unplacedCarries.push(carry);
       continue;
     }
     placedCarries.push(carry);
-    if (placed.update !== null) updates.push(placed.update);
+    if (placed.kind === "covered") coveredBytes.push(placed.bytes);
+    else if (placed.update !== null) updates.push(placed.update);
   }
   return {
     seedSnapshot,
-    update: updates.length === 0 ? null : Y.mergeUpdates(updates),
+    update:
+      updates.length === 0
+        ? null
+        : Y.mergeUpdates([...coveredBytes, ...updates]),
     placedCarries,
     unplacedCarries,
   };
+}
+
+function stageCut(
+  artifactId: string,
+  doc: Y.Doc,
+  carry: BodyCarryPlacement,
+  initial: Y.Snapshot,
+) {
+  const cut = carry.authored?.cut;
+  if (cut === undefined)
+    return stageArtifactBodyReplay(artifactId, doc, carry.source, []);
+  const alternatives = translatedWrites.get(cut) ?? [];
+  const matching = alternatives.filter(
+    (prior) =>
+      equalReplayBytes(prior.source.baseUpdate, carry.source.baseUpdate) &&
+      equalReplayBytes(prior.source.localUpdate, carry.source.localUpdate),
+  );
+  const covered = matching.find((prior) =>
+    snapshotContainsBodyUpdate(initial, prior.bytes),
+  );
+  if (
+    covered !== undefined &&
+    readMarkdownBodyProof(doc, artifactBodyFragmentName(artifactId)) !== null
+  )
+    return { kind: "covered" as const, bytes: covered.bytes };
+  const basis = Y.snapshot(doc);
+  const reusable = matching.find((prior) =>
+    Y.equalSnapshots(prior.basis, basis),
+  );
+  if (reusable !== undefined) {
+    Y.applyUpdate(doc, reusable.bytes);
+    return { kind: "placed" as const, update: reusable.bytes };
+  }
+  const placed = stageArtifactBodyReplay(artifactId, doc, carry.source, []);
+  if (placed.kind === "placed" && placed.update !== null) {
+    alternatives.push({ source: carry.source, basis, bytes: placed.update });
+    translatedWrites.set(cut, alternatives);
+  }
+  return placed;
 }
 
 function successiveRendererCarries(
@@ -101,8 +162,8 @@ function rendererChainMatchesSeed(
   seed: Y.Doc,
   group: readonly BodyCarryPlacement[],
 ): boolean {
-  const last = group.at(-1);
-  if (group.length < 2 || last === undefined) return false;
+  if (group.length < 2) return false;
+  const last = group[group.length - 1];
   for (let index = 1; index < group.length; index += 1) {
     if (!successiveRendererCarries(group[index - 1], group[index]))
       return false;
@@ -111,7 +172,11 @@ function rendererChainMatchesSeed(
   const candidate = readMarkdownBodyProof(seed, bodyName);
   if (candidate === null) return false;
   const terminal = decodeMarkdownBodyProof(last.source.localUpdate, bodyName);
-  if (terminal === null || !candidate.body.eq(terminal.body)) return false;
+  if (
+    terminal === null ||
+    !snapshotContainsSnapshot(candidate.snapshot, terminal.snapshot)
+  )
+    return false;
 
   let prior: Y.Snapshot | null = null;
   for (const carry of group) {
@@ -124,6 +189,7 @@ function rendererChainMatchesSeed(
     if (
       base === null ||
       local === null ||
+      !snapshotContainsSnapshot(local.snapshot, base.snapshot) ||
       (prior !== null && !Y.equalSnapshots(prior, base.snapshot))
     ) {
       return false;

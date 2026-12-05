@@ -325,6 +325,22 @@ describe("staging two authored carry cuts", () => {
     expect(returned.onCovered).toHaveBeenCalledExactlyOnceWith(authored.cuts);
   });
 
+  it("reuses an unacknowledged translation after a second speculative staging", async () => {
+    const authored = authoredCuts([addFirstWord], undefined);
+    const { result } = await captureAuthored(authored, "one-origin");
+    const authority = newDoc(105);
+    appendParagraph(authority, originalText);
+    const stale = independentAuthority(authority);
+    const landed = placeOnAuthority(authority, result.placements);
+    expect(landed.update).not.toBeNull();
+    placeOnAuthority(stale, result.placements);
+    expect(
+      placeOnAuthority(independentAuthority(authority), result.placements)
+        .update,
+    ).toBeNull();
+    expect(paragraphs(authority)).toEqual([expectedParagraph(firstText)]);
+  });
+
   it.each([
     {
       name: "a committed prefix",
@@ -359,7 +375,7 @@ describe("staging two authored carry cuts", () => {
       appendParagraph(seed, finalText);
       expect(placeOnAuthority(seed, result.placements).update).not.toBeNull();
       expect(paragraphs(seed)).toEqual(
-        [finalText, firstText, finalText].map(expectedParagraph),
+        [finalText, finalText].map(expectedParagraph),
       );
     },
   );
