@@ -270,8 +270,9 @@ export interface ArtifactRoomsSlice {
   >;
   /**
    * Artifacts whose `ready` body the host is still reconciling with the cloud
-   * (`artifact.subscribe@1.1`'s `bodySync: "syncing"`). Only ever a SUBSET of
-   * the `ready` keys above: the entry is dropped when the body leaves `ready`.
+   * (`artifact.subscribe@1.1`'s `bodySync: "syncing"`). A pool can state it
+   * before the first body; otherwise it belongs to a `ready` body. The entry
+   * is dropped when the body leaves `ready`.
    * Other hosts drop it on a seed; the pool retains it until the sync state
    * following that seed, so an older replacement cannot clear a pending gate.
    *
