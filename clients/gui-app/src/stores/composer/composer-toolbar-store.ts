@@ -257,16 +257,25 @@ export interface ComposerToolbarActions {
    */
   readonly applySeed: (seedKey: string, values: ComposerToolbarValues) => void;
   /**
-   * A list read corrected the current seed's account (an alias folded it into
-   * another row, or the account is gone). The selection follows only while it
-   * is still on the seed's account: an account or provider the person chose
-   * stays, and so does every other edit. Never emits.
+   * The seed's account as `hostId`'s list resolves it (an alias folded into
+   * another row, or an account the list no longer has). The selection follows
+   * it while it is still on the seed's account and the person did not pick
+   * that account (`recordAccountPick`); every other edit stays. A new `hostId`
+   * is a new destination: an account is that computer's own, so the selection
+   * takes the seed's account there, or the Terminal login on another provider,
+   * and an earlier pick ends. Never emits.
    */
-  readonly markSeedProfileChosen: () => void;
   readonly followSeedProfile: (
     seedKey: string,
+    hostId: string | null,
     profileId: string | null,
   ) => void;
+  /**
+   * The person picked the selection's account. A list correction of the
+   * seed's account never replaces it while this seed and destination last.
+   * Never emits.
+   */
+  readonly recordAccountPick: () => void;
   /** Push fresh catalog data; flushes a deferred emit once the model resolves. */
   readonly setCatalog: (catalog: ComposerToolbarCatalog) => void;
   readonly setOnSettingsChange: (
@@ -382,8 +391,10 @@ export function createComposerToolbarStore(
     let keptPickLifetime: AccountWriteLifetime | null = null;
     // The account the current seed carries, as last corrected by
     // `followSeedProfile`. A selection still on it is following the seed.
-    let seedAccount: SeedAccount = seedAccountOf(input.values);
-    let seedProfileChosen = false;
+    let seedAccount: SelectionAccount = accountOf(input.values);
+    // The computer that correction was for.
+    let seedAccountHostId = input.hostId;
+    let accountPick: SelectionAccount | null = null;
     const settleKeptPick = (
       state: ComposerToolbarStoreState,
       input: {
@@ -603,8 +614,8 @@ export function createComposerToolbarStore(
         );
         pendingSettingsLifetime = null;
         keptPickLifetime = null;
-        seedAccount = seedAccountOf(values);
-        seedProfileChosen = false;
+        seedAccount = accountOf(values);
+        accountPick = null;
         set({
           seedKey,
           values,
@@ -615,29 +626,35 @@ export function createComposerToolbarStore(
         });
       },
 
-      markSeedProfileChosen: () => {
-        seedProfileChosen = true;
-      },
-
-      followSeedProfile: (seedKey, profileId) => {
+      followSeedProfile: (seedKey, hostId, profileId) => {
         const state = get();
-        if (state.seedKey !== seedKey || seedAccount.profileId === profileId)
-          return;
+        if (state.seedKey !== seedKey) return;
+        const retargeted = hostId !== seedAccountHostId;
+        if (!retargeted && seedAccount.profileId === profileId) return;
         const current = state.values.selection;
         const following =
-          !seedProfileChosen &&
-          current.harnessId === seedAccount.harnessId &&
-          current.profileId === seedAccount.profileId;
+          sameAccount(current, seedAccount) &&
+          (accountPick === null || !sameAccount(current, accountPick));
+        const seedHarness = current.harnessId === seedAccount.harnessId;
         seedAccount = { harnessId: seedAccount.harnessId, profileId };
-        if (!following) return;
+        seedAccountHostId = hostId;
+        if (retargeted) accountPick = null;
+        let nextProfileId = current.profileId;
+        if (retargeted) nextProfileId = seedHarness ? profileId : null;
+        else if (following) nextProfileId = profileId;
+        if (nextProfileId === current.profileId) return;
         const values = {
           ...state.values,
-          selection: { ...current, profileId },
+          selection: { ...current, profileId: nextProfileId },
         };
         set({
           values,
           ...deriveToolbarState(values, state.catalog, state, policyFor(state)),
         });
+      },
+
+      recordAccountPick: () => {
+        accountPick = accountOf(get().values);
       },
 
       setCatalog: (catalog) => {
@@ -774,11 +791,15 @@ function catalogMatchesSelection(
   );
 }
 
-type SeedAccount = Pick<HarnessModelSelection, "harnessId" | "profileId">;
+type SelectionAccount = Pick<HarnessModelSelection, "harnessId" | "profileId">;
 
-function seedAccountOf(values: ComposerToolbarValues): SeedAccount {
+function accountOf(values: ComposerToolbarValues): SelectionAccount {
   const { harnessId, profileId } = values.selection;
   return { harnessId, profileId };
+}
+
+function sameAccount(a: SelectionAccount, b: SelectionAccount): boolean {
+  return a.harnessId === b.harnessId && a.profileId === b.profileId;
 }
 
 function presentedAccount(

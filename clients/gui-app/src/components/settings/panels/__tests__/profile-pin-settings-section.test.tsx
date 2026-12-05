@@ -282,7 +282,9 @@ describe("Settings profile pin", () => {
       expect(triggerName()).toMatch(/own login/);
     });
     const profileMenu = screen.getByRole("menu");
-    expect(within(profileMenu).queryByRole("menuitem", { current: true })).toBeNull();
+    expect(
+      within(profileMenu).queryByRole("menuitem", { current: true }),
+    ).toBeNull();
   });
 
   it("needs a sign-in replaces the status badge, hides the detail, and offers Sign in", async () => {

@@ -592,7 +592,6 @@ describe("resolveActiveProfileForHarness", () => {
       resolveActiveProfileForHarness({
         harnessId: "claude",
         profiles: [profile("ambient", "ambient", "Claude Terminal account")],
-        removedProfiles: [],
         browsedProfileId: undefined,
         selectedProfileId: undefined,
       }),
@@ -604,7 +603,6 @@ describe("resolveActiveProfileForHarness", () => {
       resolveActiveProfileForHarness({
         harnessId: "claude",
         profiles: profilesWithAmbient,
-        removedProfiles: [],
         browsedProfileId: "work-uuid",
         selectedProfileId: null,
       }),
@@ -616,7 +614,6 @@ describe("resolveActiveProfileForHarness", () => {
       resolveActiveProfileForHarness({
         harnessId: "claude",
         profiles: profilesWithAmbient,
-        removedProfiles: [],
         browsedProfileId: "stale-from-another-harness",
         selectedProfileId: "work-uuid",
       }),
@@ -628,7 +625,6 @@ describe("resolveActiveProfileForHarness", () => {
       resolveActiveProfileForHarness({
         harnessId: "claude",
         profiles: profilesWithAmbient,
-        removedProfiles: [],
         browsedProfileId: "nope",
         selectedProfileId: undefined,
       }),
@@ -640,7 +636,6 @@ describe("resolveActiveProfileForHarness", () => {
       resolveActiveProfileForHarness({
         harnessId: "claude",
         profiles: managedOnlyProfiles,
-        removedProfiles: [],
         browsedProfileId: "nope",
         selectedProfileId: undefined,
       }),
@@ -652,7 +647,6 @@ describe("resolveActiveProfileForHarness", () => {
       resolveActiveProfileForHarness({
         harnessId: "claude",
         profiles: managedOnlyProfiles,
-        removedProfiles: [],
         browsedProfileId: "nope",
         selectedProfileId: "nope-2",
       }),
@@ -667,7 +661,6 @@ describe("resolveActiveProfileForHarness", () => {
           signedOut(profile("ambient", "ambient", "Claude Terminal account")),
           profile("work-uuid", "managed", "Work"),
         ],
-        removedProfiles: [],
         browsedProfileId: null,
         selectedProfileId: undefined,
       }),
@@ -705,7 +698,6 @@ describe("a signed-out Terminal login beside enabled, signed-in managed profiles
     return resolveActiveProfileForHarness({
       harnessId: "claude",
       profiles,
-      removedProfiles: [],
       browsedProfileId: undefined,
       selectedProfileId: undefined,
     });

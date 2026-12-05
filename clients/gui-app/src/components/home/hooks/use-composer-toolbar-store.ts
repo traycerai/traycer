@@ -297,15 +297,19 @@ export function useComposerToolbarStore(
   // paints, so a submit triggered by the very next user interaction can never
   // read a stale committed `selection` through a passive-effect scheduling
   // gap. `applySeed`'s no-op-on-matching-key guard and `followSeedProfile`'s
-  // no-op on an unchanged account keep this synchronous timing
+  // no-op on an unchanged account and host keep this synchronous timing
   // side-effect-free for every other render.
   const seeded = settingsSeed !== null;
   useLayoutEffect(() => {
     const state = store.getState();
     state.applySeed(seedKey, seededValues);
     if (seeded)
-      state.followSeedProfile(seedKey, seededValues.selection.profileId);
-  }, [store, seedKey, seededValues, seeded]);
+      state.followSeedProfile(
+        seedKey,
+        hostId,
+        seededValues.selection.profileId,
+      );
+  }, [store, seedKey, seededValues, seeded, hostId]);
 
   // Feed the catalog. The models query follows the store's RESOLVED harness
   // (availability rerouting included); `modelsHarnessId` rides along so a

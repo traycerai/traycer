@@ -79,39 +79,38 @@ export function railEntryKey(harnessId: GuiHarnessId): string {
 }
 
 /**
- * Resolves which profile is "active" for a harness: the composer's
- * committed `selectedProfileId`, else the reducer's browsed account when it
- * belongs to this harness, else the harness's first selectable profile. A committed account stays the active one whatever the list says
+ * Resolves which profile is "active" for a harness: on the selected harness
+ * (`selectedProfileId` defined) its committed account, whatever the list says
  * about it (listed, Terminal, removed, or an id the list does not resolve), so
- * choosing a model or re-clicking the selected provider never replaces it;
- * only an account row does.
+ * choosing a model or re-clicking the selected provider never replaces it and
+ * only an account row does. On another harness: the reducer's browsed account,
+ * else the harness's first selectable profile.
  */
 export function resolveActiveProfileForHarness(input: {
   readonly harnessId: GuiHarnessId;
   readonly profiles: ReadonlyArray<ProviderProfile>;
-  readonly removedProfiles: readonly RemovedProviderProfile[];
   readonly browsedProfileId: string | null | undefined;
   readonly selectedProfileId: string | null | undefined;
 }): string | null {
-  const { profiles, removedProfiles, browsedProfileId, selectedProfileId } =
-    input;
+  const { profiles, browsedProfileId, selectedProfileId } = input;
+  if (selectedProfileId !== undefined) return selectedProfileId;
+  // A Terminal pin resolves without the removed list.
   if (
     !profileDropdownShown(
       guiHarnessIdToProviderId(input.harnessId),
       profiles,
-      removedProfiles,
-      selectedProfileId ?? null,
+      NO_REMOVED_PROFILES,
+      null,
     )
   )
-    return selectedProfileId ?? null;
+    return null;
   // A provider being picked for the first time can default to its only
   // signed-in saved account when Terminal is signed out.
-  if (browsedProfileId === undefined && selectedProfileId === undefined) {
+  if (browsedProfileId === undefined) {
     const sole = soleSignedInProfileFromRows(profiles);
     if (sole !== null) return sole;
   }
   if (browsedProfileId === null) return null;
-  if (selectedProfileId !== undefined) return selectedProfileId;
   const matchBrowsed = profiles.find(
     (profile) => profileCommitId(profile) === browsedProfileId,
   );

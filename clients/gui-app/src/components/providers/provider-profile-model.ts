@@ -102,16 +102,21 @@ function resolveTerminalPin(
 
 /**
  * Always for a removed pin, so it reads "Was removed" rather than becoming the
- * Terminal pin when a model is chosen. `providerId` is the CLI id (`claude-code`).
+ * Terminal pin when a model is chosen, and for a pin the provider's answered
+ * list does not resolve, so it reads "Unavailable" whatever the row count.
+ * `profiles` is `undefined` while the list has not answered for the provider:
+ * no pin is unresolved yet. `providerId` is the CLI id (`claude-code`).
  */
 export function profileDropdownShown(
   providerId: string | null,
-  profiles: readonly ProviderProfile[],
+  profiles: readonly ProviderProfile[] | undefined,
   removedProfiles: readonly RemovedProviderProfile[],
   pinnedId: string | null,
 ): boolean {
-  const pin = resolveProfilePin(profiles, removedProfiles, pinnedId);
-  if (pin.kind === "removed" || pin.kind === "unknown") return true;
+  const pin = resolveProfilePin(profiles ?? [], removedProfiles, pinnedId);
+  if (pin.kind === "removed") return true;
+  if (profiles === undefined) return false;
+  if (pin.kind === "unknown") return true;
   return profiles.length >= profileDropdownMinimumRows(providerId);
 }
 

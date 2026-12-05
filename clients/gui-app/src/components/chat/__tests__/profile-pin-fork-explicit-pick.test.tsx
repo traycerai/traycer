@@ -131,8 +131,10 @@ vi.mock("@/hooks/host/use-host-query", () => ({
 vi.mock("@/components/home/pickers/harness-model-picker", async () => {
   const { commitSelection } =
     await import("@/stores/composer/commit-selection");
-  const { ProfileDropdown } = await import("@/components/providers/profile-dropdown");
-  const { resolveProfilePin } = await import("@/components/providers/provider-profile-model");
+  const { ProfileDropdown } =
+    await import("@/components/providers/profile-dropdown");
+  const { resolveProfilePin } =
+    await import("@/components/providers/provider-profile-model");
   return {
     HarnessModelPicker: (props: {
       readonly store: Parameters<typeof commitSelection>[0];
@@ -144,7 +146,12 @@ vi.mock("@/components/home/pickers/harness-model-picker", async () => {
           pin={resolveProfilePin(dialogMocks.profiles, [], "row-a")}
           unresolvedTriggerProfile={null}
           onSelectProfile={(profileId) => {
-            commitSelection(props.store, "claude", "claude-opus-4-7", profileId);
+            commitSelection(
+              props.store,
+              "claude",
+              "claude-opus-4-7",
+              profileId,
+            );
           }}
           onCreateProfile={null}
           createProfileDisabled={false}
@@ -490,7 +497,11 @@ describe("ChatForkDialog explicit account pick", () => {
     renderForkDialog();
     await chooseBetaAccount();
     dialogMocks.providersByClient.set(OTHER_HOST_CLIENT, [
-      providerState({ providerId: "claude-code", authStatus: "authenticated", profiles: [] }),
+      providerState({
+        providerId: "claude-code",
+        authStatus: "authenticated",
+        profiles: [],
+      }),
     ]);
     dialogMocks.removedByClient.set(OTHER_HOST_CLIENT, []);
     fireEvent.click(screen.getByRole("button", { name: "Select other host" }));

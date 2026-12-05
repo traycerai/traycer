@@ -3377,17 +3377,19 @@ describe("<ProvidersSettingsPanel />", () => {
           nativeCapabilities: FULL_TABS,
           profiles: [
             ...(input.ambientFirst
-              ? [pinProfile({
-                  profileId: "ambient",
-                  label: "Terminal account",
-                  kind: "ambient",
-                  enabled: true,
-                  authStatus: "authenticated",
-                  aliases: [],
-                  personNotice: null,
-                  terminalOnThisComputer: true,
-                  otherNames: [],
-                })]
+              ? [
+                  pinProfile({
+                    profileId: "ambient",
+                    label: "Terminal account",
+                    kind: "ambient",
+                    enabled: true,
+                    authStatus: "authenticated",
+                    aliases: [],
+                    personNotice: null,
+                    terminalOnThisComputer: true,
+                    otherNames: [],
+                  }),
+                ]
               : []),
             pinProfile({
               profileId: "side-row",
@@ -3437,7 +3439,11 @@ describe("<ProvidersSettingsPanel />", () => {
   }
 
   it("a focus intent with an alias id selects the canonical row", () => {
-    focusCodexProfiles({ profileId: "alias-work", removed: [], ambientFirst: false });
+    focusCodexProfiles({
+      profileId: "alias-work",
+      removed: [],
+      ambientFirst: false,
+    });
     expect(
       screen.getByRole("button", { name: "Codex profile: Work" }),
     ).toBeDefined();
@@ -3463,7 +3469,11 @@ describe("<ProvidersSettingsPanel />", () => {
   });
 
   it("a focus intent with an unknown id opens on the first row", () => {
-    focusCodexProfiles({ profileId: "missing-id", removed: [], ambientFirst: false });
+    focusCodexProfiles({
+      profileId: "missing-id",
+      removed: [],
+      ambientFirst: false,
+    });
     expect(
       screen.getByRole("button", { name: "Codex profile: Side" }),
     ).toBeDefined();
@@ -3471,7 +3481,11 @@ describe("<ProvidersSettingsPanel />", () => {
   });
 
   it("keeps the Settings Terminal label for an unknown focus with ambient first", () => {
-    focusCodexProfiles({ profileId: "missing-id", removed: [], ambientFirst: true });
+    focusCodexProfiles({
+      profileId: "missing-id",
+      removed: [],
+      ambientFirst: true,
+    });
     expect(
       screen.getByRole("button", {
         name: "Codex profile: Codex's own login on dev-box",

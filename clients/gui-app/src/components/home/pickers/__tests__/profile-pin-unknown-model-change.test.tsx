@@ -341,32 +341,40 @@ function installUnknownPinList(): void {
 }
 
 function installAmbientResolvedList(): void {
-  mocks.providers = [providerState({
-    providerId: "claude-code",
-    authStatus: "authenticated",
-    profiles: [legacyProfile({
-      profileId: "ambient",
-      label: "Terminal",
-      kind: "ambient",
-      enabled: true,
+  mocks.providers = [
+    providerState({
+      providerId: "claude-code",
       authStatus: "authenticated",
-    })],
-  })];
+      profiles: [
+        legacyProfile({
+          profileId: "ambient",
+          label: "Terminal",
+          kind: "ambient",
+          enabled: true,
+          authStatus: "authenticated",
+        }),
+      ],
+    }),
+  ];
 }
 
 function installNamedAliasList(): void {
-  mocks.providers = [providerState({
-    providerId: "claude-code",
-    authStatus: "authenticated",
-    profiles: [legacyProfile({
-      profileId: "loc-new",
-      label: "Work",
-      kind: "managed",
-      enabled: true,
+  mocks.providers = [
+    providerState({
+      providerId: "claude-code",
       authStatus: "authenticated",
-      aliases: ["ambient"],
-    })],
-  })];
+      profiles: [
+        legacyProfile({
+          profileId: "loc-new",
+          label: "Work",
+          kind: "managed",
+          enabled: true,
+          authStatus: "authenticated",
+          aliases: ["ambient"],
+        }),
+      ],
+    }),
+  ];
 }
 
 interface RenderedPicker {
@@ -500,13 +508,19 @@ describe("a chat pinned to an account the list does not resolve", () => {
 
   it("keeps an unresolved named pin visible when the settled provider has no rows", async () => {
     mocks.providers = [
-      providerState({ providerId: "claude-code", authStatus: "authenticated", profiles: [] }),
+      providerState({
+        providerId: "claude-code",
+        authStatus: "authenticated",
+        profiles: [],
+      }),
     ];
     renderPicker("rec-old");
     await openPicker();
 
     expect(
-      screen.getByRole("button", { name: `Claude profile: ${unknownProfileLabel}` }),
+      screen.getByRole("button", {
+        name: `Claude profile: ${unknownProfileLabel}`,
+      }),
     ).toBeDefined();
     const modelTrigger = screen.getByRole("button", { name: /^claude-main/ });
     fireEvent.pointerOver(modelTrigger);
@@ -526,7 +540,6 @@ describe("a chat pinned to an account the list does not resolve", () => {
     expect(store.getState().selection.profileId).toBe("loc-new");
     fireEvent.click(screen.getByRole("option", { name: /claude-other/ }));
     expect(store.getState().selection.profileId).toBe("loc-new");
-
   });
 
   it("a rail click uses the newly resolved seed pin", async () => {
