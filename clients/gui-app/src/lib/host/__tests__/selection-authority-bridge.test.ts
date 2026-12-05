@@ -1642,6 +1642,7 @@ describe("mountSelectionAuthorityBridge", () => {
         { hostId: "host-b", kind: "remote", teamOwned: false, route: "relay" },
       ],
       identityKey: "acct-brief-relay-return",
+      poolConfigured: true,
     });
     const kernel = await startKernel(authority.client);
     const bridge = mountBridge({ client: authority.client, kernel });
@@ -1704,6 +1705,12 @@ describe("mountSelectionAuthorityBridge", () => {
     };
     try {
       await waitForReady();
+      kernel.sessionEstablished(
+        POOL_HOST_ID,
+        "pool-ready",
+        "pool-direct",
+        undefined,
+      );
       kernel.sessionEstablished(
         "host-b",
         "window-b",
