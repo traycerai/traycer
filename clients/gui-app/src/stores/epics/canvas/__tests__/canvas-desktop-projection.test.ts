@@ -12,12 +12,17 @@ import {
   projectTabsForDesktop,
 } from "@/stores/epics/canvas/canvas-desktop-projection";
 import { parseCanvasByTabId } from "@/stores/epics/canvas/migrate-canvas";
-import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  setEpicCanvasDesktopProjectionBridge,
+  useEpicCanvasStore,
+} from "@/stores/epics/canvas/store";
+import { createDebouncedDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
 import { makeBrowserSessionTileRef } from "@/stores/epics/canvas/tile-schema/browser-tile";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type {
   DesktopJsonValue,
   DesktopPerWindowSnapshot,
+  DesktopPerWindowStatePatch,
 } from "@/lib/windows/types";
 
 const TAB_ID = "view-tab-1";
@@ -309,5 +314,46 @@ describe("buildDesktopProjectionPatch", () => {
     expect(
       patch.canvasByTabId?.[TAB_ID]?.tilesByInstanceId[node.instanceId],
     ).toMatchObject({ sessionId: "sess-1", tabId: "tab-1" });
+  });
+});
+
+describe("projecting a task that is permanently removed while its header is closed", () => {
+  it("sends a null canvas to desktop when a task is deleted after its header closed", async () => {
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    const writes: DesktopPerWindowStatePatch[] = [];
+    const bridge = createDebouncedDesktopPerWindowProjectionBridge(
+      {
+        update: (patch) => {
+          writes.push(patch);
+          return Promise.resolve();
+        },
+      },
+      60_000,
+    );
+    setEpicCanvasDesktopProjectionBridge(bridge);
+    try {
+      const store = useEpicCanvasStore.getState();
+      const tabId = store.openEpicTabWithId(TAB_ID, EPIC_ID, "Epic 1");
+      useEpicCanvasStore.getState().closeTab(tabId);
+      const closed = useEpicCanvasStore.getState();
+      // The closed header keeps its tab record and canvas but is off the strip.
+      expect(closed.openTabOrder).not.toContain(tabId);
+      expect(closed.canvasByTabId[tabId]).toBeDefined();
+      // Everything written so far reached the desktop; only the removal is new.
+      await bridge.flush();
+      writes.length = 0;
+
+      useEpicCanvasStore.getState().closeTabsForEpics([EPIC_ID]);
+      const removed = useEpicCanvasStore.getState();
+      expect(removed.canvasByTabId[tabId]).toBeUndefined();
+
+      await bridge.flush();
+      expect(writes.map((patch) => patch.canvasByTabId)).toEqual([
+        { [tabId]: null },
+      ]);
+    } finally {
+      setEpicCanvasDesktopProjectionBridge(null);
+      bridge.dispose();
+    }
   });
 });

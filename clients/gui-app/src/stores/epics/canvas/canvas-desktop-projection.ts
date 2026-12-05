@@ -95,11 +95,8 @@ export function projectChangedCanvasesForDesktop(
       changes[tabId] = serializeEpicCanvasState(current);
     }
   }
-  for (const tabId of wasOpen) {
-    if (
-      previous.canvasByTabId[tabId] !== undefined &&
-      state.canvasByTabId[tabId] === undefined
-    ) {
+  for (const [tabId, canvas] of Object.entries(previous.canvasByTabId)) {
+    if (canvas !== undefined && state.canvasByTabId[tabId] === undefined) {
       changes[tabId] = null;
     }
   }

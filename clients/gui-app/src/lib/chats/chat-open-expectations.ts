@@ -77,6 +77,17 @@ const entries = new Map<string, ChatOpenExpectationEntry>();
 const retiredInstances = new Set<string>();
 /** Admitted instance IDs at each held address, including unchecked history. */
 const instancesUnder = new Map<string, Set<string>>();
+/** Closed headers retain admission provenance without supplying surface proof. */
+const hiddenAdmissions = new Map<
+  string,
+  { readonly token: string; readonly tiles: ReadonlyMap<string, AddressTile> }
+>();
+
+function forgetEntry(key: string): void {
+  entries.delete(key);
+  instancesUnder.delete(key);
+  hiddenAdmissions.delete(key);
+}
 const listeners = new Set<() => void>();
 let nextToken = 0;
 
@@ -173,8 +184,7 @@ export function deferOccupiedChatOpenExpectation(
         },
         rollback: () => {
           if (!isCurrent()) return;
-          entries.delete(key);
-          instancesUnder.delete(key);
+          forgetEntry(key);
           seated = false;
         },
       };
@@ -297,8 +307,7 @@ export function discardUnplacedChatOpenExpectation(
   if (held?.token !== install.token) return;
   const atAddress = openChatTiles(useEpicCanvasStore.getState()).get(key);
   if (admittedOnCanvas(atAddress, instancesUnder.get(key)).length > 0) return;
-  entries.delete(key);
-  instancesUnder.delete(key);
+  forgetEntry(key);
   notify();
 }
 
@@ -342,12 +351,12 @@ export function sealRefusedChatOpenExpectation(
   if (held?.token !== token) return null;
   const members = new Set(instancesUnder.get(key));
   if (!members.has(observerInstanceId)) return null;
-  entries.delete(key);
-  instancesUnder.delete(key);
+  forgetEntry(key);
   return { members, announce: notify };
 }
 
 interface AddressTile extends ChatOpenAddress {
+  readonly tabId: string;
   readonly instanceId: string;
   /** The owner the tile's reference is tagged with, as persisted. */
   readonly ownerUserId: string | undefined;
@@ -377,6 +386,7 @@ function chatTilesOnHeaders(
       const key = keyOf({ epicId, chatId: tile.id, hostId: tile.hostId });
       const held = byKey.get(key) ?? { epicId, tiles: [] };
       held.tiles.push({
+        tabId,
         epicId,
         chatId: tile.id,
         hostId: tile.hostId,
@@ -442,9 +452,66 @@ function admittedOnClosedHeaders(
     .map((tile) => tile.instanceId);
 }
 
+function samePreservedOccurrence(
+  prior: AddressTile | undefined,
+  tile: AddressTile,
+): boolean {
+  return prior?.tabId === tile.tabId && prior.ownerUserId === tile.ownerUserId;
+}
+
+function rejoinsFromPreservedHeader(
+  key: string,
+  entry: ChatOpenExpectationEntry,
+  tile: AddressTile,
+): boolean {
+  const hidden = hiddenAdmissions.get(key);
+  return (
+    entry.checked &&
+    hidden?.token === entry.token &&
+    samePreservedOccurrence(hidden.tiles.get(tile.instanceId), tile)
+  );
+}
+
+function rememberHiddenAdmissions(
+  plan: ArrivalPlan,
+  closed: AddressTiles | undefined,
+): void {
+  if (closed === undefined) {
+    hiddenAdmissions.delete(plan.key);
+    return;
+  }
+  const admitted = instancesUnder.get(plan.key);
+  const previousOpen = new Map(
+    plan.before?.tiles.map((tile) => [tile.instanceId, tile]),
+  );
+  const hidden = hiddenAdmissions.get(plan.key);
+  const previousHidden =
+    hidden?.token === plan.entry.token ? hidden.tiles : null;
+  const preserved = new Map<string, AddressTile>();
+  for (const tile of closed.tiles) {
+    if (
+      admitted?.has(tile.instanceId) === true &&
+      samePreservedOccurrence(
+        previousOpen.get(tile.instanceId) ??
+          previousHidden?.get(tile.instanceId),
+        tile,
+      )
+    ) {
+      preserved.set(tile.instanceId, tile);
+    }
+  }
+  if (preserved.size === 0) hiddenAdmissions.delete(plan.key);
+  else
+    hiddenAdmissions.set(plan.key, {
+      token: plan.entry.token,
+      tiles: preserved,
+    });
+}
+
 interface ArrivalPlan {
   readonly key: string;
   readonly entry: ChatOpenExpectationEntry;
+  readonly before: AddressTiles | undefined;
   readonly epicId: string;
   readonly admitted: Set<string>;
   readonly present: ReadonlySet<string>;
@@ -481,6 +548,7 @@ function arrivalPlan(
     if (
       (ownerUserId === undefined || ownerUserId === owner) &&
       ((sameOccurrence && admitted.has(instanceId)) ||
+        rejoinsFromPreservedHeader(key, entry, tile) ||
         receipted ||
         surfaceMatches(tile, owner))
     ) {
@@ -493,6 +561,7 @@ function arrivalPlan(
   return {
     key,
     entry,
+    before,
     epicId: now.epicId,
     admitted,
     present,
@@ -541,6 +610,17 @@ function collectArrivalPlans(
   return { plans, protectedIds };
 }
 
+function closedHeadersForRuling(
+  previous: CanvasTiles,
+  candidate: CanvasTiles,
+): ReadonlyMap<string, AddressTiles> {
+  const needsClosedHeaders =
+    previous.openTabOrder !== candidate.openTabOrder ||
+    hiddenAdmissions.size > 0 ||
+    [...entries.values()].some((entry) => entry.checked);
+  return needsClosedHeaders ? closedChatTiles(candidate) : new Map();
+}
+
 /** Seals affected bindings before the ordinary arrivals can mount. */
 function forfeitOnForeignArrival(
   previous: CanvasTiles,
@@ -555,9 +635,7 @@ function forfeitOnForeignArrival(
   );
   if (resolved === null) return "refused";
   const { plans, protectedIds } = resolved;
-  const closed = plans.some(({ entry }) => entry.checked)
-    ? closedChatTiles(candidate)
-    : null;
+  const closed = closedHeadersForRuling(previous, candidate);
   const retire: Array<{ epicId: string; members: ReadonlySet<string> }> = [];
   const forfeited: string[] = [];
   let dropped = false;
@@ -570,7 +648,7 @@ function forfeitOnForeignArrival(
       ? [
           ...present,
           ...admittedOnClosedHeaders(
-            closed?.get(plan.key),
+            closed.get(plan.key),
             plan.entry.expected.ownerUserId,
             plan.admitted,
           ),
@@ -578,11 +656,11 @@ function forfeitOnForeignArrival(
       : [...plan.admitted];
     const members = new Set(eligible.filter((id) => !protectedIds.has(id)));
     if (!forfeit && (present.size > 0 || !plan.wasOccupied)) {
+      rememberHiddenAdmissions(plan, closed.get(plan.key));
       instancesUnder.set(plan.key, members);
       continue;
     }
-    entries.delete(plan.key);
-    instancesUnder.delete(plan.key);
+    forgetEntry(plan.key);
     dropped = true;
     if (forfeit) forfeited.push(plan.entry.token);
     if (plan.entry.checked && !forfeit) continue;
@@ -720,6 +798,7 @@ export function useHeldChatOpenExpectation(
 export function __resetChatOpenExpectationsForTests(): void {
   entries.clear();
   instancesUnder.clear();
+  hiddenAdmissions.clear();
   retiredInstances.clear();
   nextToken = 0;
   notify();

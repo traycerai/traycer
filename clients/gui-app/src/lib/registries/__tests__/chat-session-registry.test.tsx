@@ -63,6 +63,7 @@ import {
   useChatOpenExpectation,
   reissueCheckedChatOpenExpectation,
   installChatOpenExpectation,
+  markChatOpenExpectationChecked,
   chatPlacementAuthority,
   type ChatOpenAddress,
 } from "@/lib/chats/chat-open-expectations";
@@ -1951,6 +1952,73 @@ describe("a tile holding an open expectation follows the line of the peer servin
     });
     expect(states(opened[2])).toBe("expected");
     expect(readChatOpenExpectation(ADDRESS)?.expected).toEqual(EXPECTED);
+  });
+
+  it("keeps a checked entry's token and its sibling when a closed header holding an admitted instance is revealed with no mounted proof, and the revealed instance's own session binding on a 1.49 peer then states the expectation", async () => {
+    const opened = serveFromAMachine();
+    const first = openAddressTile("tab-a", "inst-1");
+    const held = readChatOpenExpectation(ADDRESS);
+    if (held === null) throw new Error("no expectation is held");
+    // A second admitted instance of the same address, in its own header: its
+    // sibling's body is not mounted to be proof, so the placement holds the token only.
+    const authority = chatPlacementAuthority({
+      address: ADDRESS,
+      token: held.token,
+      ownerUserId: EXPECTED.ownerUserId,
+      focusOnly: false,
+      checkDestination: () => true,
+    });
+    const store = useEpicCanvasStore.getState();
+    store.openEpicTabWithId("tab-b", ADDRESS.epicId, "Task");
+    const { placement } = useEpicCanvasStore
+      .getState()
+      .placeTileInTabFromSource(
+        "tab-b",
+        makeOpenableNodeRef({
+          id: CHAT_ID,
+          instanceId: "inst-2",
+          type: "chat",
+          name: "Fix the build",
+          hostId: OWNER_HOST_ID,
+        }),
+        "direct_ui",
+        {
+          preview: false,
+          authority: { ...authority, allows: authority.isCurrent },
+        },
+      );
+    if (placement.kind !== "created") throw new Error("no tile was created");
+    markChatOpenExpectationChecked(ADDRESS, held.token);
+    expect(checked()).toBe(true);
+    expect([first, placement.instanceId].sort()).toEqual(addressTiles().sort());
+
+    // The second header closes with its canvas preserved, then is revealed.
+    act(() => {
+      useEpicCanvasStore.getState().closeTab("tab-b");
+    });
+    expect(addressTiles()).toContain(placement.instanceId);
+    act(() => {
+      useEpicCanvasStore.getState().setActiveTab("tab-b");
+    });
+
+    expect(readChatOpenExpectation(ADDRESS)?.token).toBe(held.token);
+    expect(checked()).toBe(true);
+    expect(addressTiles().sort()).toEqual([first, placement.instanceId].sort());
+
+    // The binding of the revealed instance itself opens its session on the
+    // 1.49 peer, and that open states the expectation.
+    renderHook(
+      () =>
+        useChatSessionHandle(CHAT_ID, OWNER_HOST_ID, {
+          enabled: true,
+          instanceId: placement.instanceId,
+          ownerUserId: undefined,
+        }),
+      { wrapper },
+    );
+    await waitFor(() => expect(opened).toHaveLength(1));
+    expect(states(opened[0])).toBe("expected");
+    expect(readChatOpenExpectation(ADDRESS)?.token).toBe(held.token);
   });
 
   it("is ordinary for the session of a tile tagged with another owner that forfeited the entry: no expectation, no pin, none stated, and the session scope names none", async () => {

@@ -1030,6 +1030,59 @@ describe("what a refused open leaves to restore", () => {
     },
   );
 
+  it("still prunes the recovery payload of a closed header tab's member and forgets the unrestorable marks when the persisted write throws after the memory write", () => {
+    openChatTile("tab-x", "inst-foreground");
+    openChatTile("tab-z", "inst-in-a-closed-tab");
+    fileExpectation();
+    seedEpicStripInTabsStore("tab-z");
+    expect(
+      tabCommandCoordinator.closeRefAfterConfirmed({
+        kind: "epic",
+        id: "tab-z",
+      }),
+    ).toBe(true);
+    expect(recoveryTiles().map(({ tile }) => tile.instanceId)).toEqual([
+      "inst-in-a-closed-tab",
+    ]);
+    const entry = readChatOpenExpectation(ADDRESS);
+    if (entry === null) throw new Error("no expectation is held");
+    const sealed = sealRefusedChatOpenExpectation(
+      ADDRESS,
+      entry.token,
+      "inst-foreground",
+    );
+    if (sealed === null) throw new Error("the refusal was not sealed");
+    const members = [...sealed.members];
+    expect(members).toContain("inst-foreground");
+
+    // The in-memory write lands, then the persisted write throws synchronously.
+    const persisted = useEpicCanvasStore.persist.getOptions().storage;
+    useEpicCanvasStore.persist.setOptions({
+      storage: {
+        getItem: () => null,
+        setItem: () => {
+          throw new Error("the persisted write failed");
+        },
+        removeItem: () => undefined,
+      },
+    });
+    try {
+      expect(() =>
+        useEpicCanvasStore
+          .getState()
+          .retireRefusedChatTiles(ADDRESS.epicId, sealed.members, "tab-x"),
+      ).toThrow("the persisted write failed");
+    } finally {
+      useEpicCanvasStore.persist.setOptions({ storage: persisted });
+    }
+
+    expect(chatInstances()).toEqual([]);
+    expect(recoveryTiles()).toEqual([]);
+    expect(members.map(isTileInstanceUnrestorable)).toEqual(
+      members.map(() => false),
+    );
+  });
+
   it("brings nothing back from a restore run inside the refusal's own closes, with the expectation checked: every instance is marked before the first one closes", async () => {
     const bystander = (instanceId: string) =>
       makeOpenableNodeRef({

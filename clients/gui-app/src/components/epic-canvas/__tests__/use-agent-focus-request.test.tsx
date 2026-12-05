@@ -2587,7 +2587,7 @@ describe("a route that focuses the tile whose mounted body proves the answered o
     expect(toastError).toHaveBeenCalledTimes(1);
   });
 
-  it("refuses when the body is gone after the verdict was decided and before it is published", async () => {
+  it("refuses when the mounted session advances past its baseline before the open verdict is published", async () => {
     holdUntaggedTile();
     mountBody(OWNER_KEY);
     answerAsA();

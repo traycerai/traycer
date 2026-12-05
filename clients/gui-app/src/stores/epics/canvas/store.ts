@@ -3296,12 +3296,18 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
             emptiedPaneHandoffTargets(before, epicId, members),
           );
           members.forEach((id) => canvasWriteRule?.retired.add(id));
-          set((state) => withoutRetiredMembers(state, epicId, members));
-          pruneRecoveryTiles(
-            (tile, ownerEpicId) =>
-              ownerEpicId === epicId && members.has(tile.instanceId),
-          );
-          forgetUnrestorableTileInstances(members);
+          try {
+            set((state) => withoutRetiredMembers(state, epicId, members));
+          } finally {
+            try {
+              pruneRecoveryTiles(
+                (tile, ownerEpicId) =>
+                  ownerEpicId === epicId && members.has(tile.instanceId),
+              );
+            } finally {
+              forgetUnrestorableTileInstances(members);
+            }
+          }
           const after = get();
           for (const [tabId, tab] of Object.entries(before.tabsById)) {
             if (tab?.epicId !== epicId) continue;

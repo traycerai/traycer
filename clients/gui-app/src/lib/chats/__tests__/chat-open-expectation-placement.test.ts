@@ -19,6 +19,7 @@ import {
   chatPlacementAuthority,
   installChatOpenExpectation,
   readChatOpenExpectation,
+  reissueCheckedChatOpenExpectation,
 } from "@/lib/chats/chat-open-expectations";
 import { epicCanvasKey } from "@/lib/persist";
 import { useTabRecoveryHistory } from "@/lib/tab-recovery/history";
@@ -518,5 +519,83 @@ describe("a hidden preserved tab holding a foreign-tagged tile at the address", 
     store.closeTab(TAB);
 
     expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+  });
+});
+
+describe("an admitted header hidden while a sibling stays open under a checked entry", () => {
+  /** B (TAB) and B2 (OTHER_TAB) are admitted under one checked token; B2's header is then hidden. */
+  function holdTwoAdmittedHeaders(b2Tag: string | null): string {
+    const store = useEpicCanvasStore.getState();
+    store.openTileInTab(TAB, chatTile(B, null));
+    store.openTileInTab(OTHER_TAB, chatTile(B2, b2Tag));
+    mounted.add(B).add(B2);
+    const token = fileB(true);
+    store.closeTab(OTHER_TAB);
+    // The hidden body is mounted nowhere: it proves nothing on its own.
+    mounted.delete(B2);
+    return token;
+  }
+
+  function reveal(): void {
+    useEpicCanvasStore.getState().setActiveTab(OTHER_TAB);
+  }
+
+  it("keeps the exact original member on reveal, with its sibling and the token", () => {
+    const token = holdTwoAdmittedHeaders(null);
+    expect(readChatOpenExpectation(ADDRESS)?.token).toBe(token);
+
+    reveal();
+
+    expect(readChatOpenExpectation(ADDRESS)?.token).toBe(token);
+    expect(openChatInstances()).toEqual([B, B2].sort());
+    const returned =
+      useEpicCanvasStore.getState().canvasByTabId[OTHER_TAB]?.tilesByInstanceId[
+        B2
+      ];
+    expect(returned?.type === "chat" ? returned.ownerUserId : "other").toBe(
+      undefined,
+    );
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("treats a member retagged to the matching owner while hidden as an ordinary arrival: the sibling retires and the token clears", () => {
+    holdTwoAdmittedHeaders(null);
+    useEpicCanvasStore.setState((state) => {
+      const canvas = state.canvasByTabId[OTHER_TAB];
+      const tile = canvas?.tilesByInstanceId[B2];
+      if (canvas === undefined || tile?.type !== "chat") {
+        throw new Error("the hidden member is missing");
+      }
+      return {
+        canvasByTabId: {
+          ...state.canvasByTabId,
+          [OTHER_TAB]: {
+            ...canvas,
+            tilesByInstanceId: {
+              ...canvas.tilesByInstanceId,
+              [B2]: { ...tile, ownerUserId: OWNER_B },
+            },
+          },
+        },
+      };
+    });
+    expect(readChatOpenExpectation(ADDRESS)).not.toBeNull();
+
+    reveal();
+
+    expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+    expect(openChatInstances()).toEqual([B2]);
+  });
+
+  it("treats a returning member as ordinary when the token was reissued while it was hidden: the sibling retires despite a matching tag and id", () => {
+    const token = holdTwoAdmittedHeaders(OWNER_B);
+    reissueCheckedChatOpenExpectation(ADDRESS, token);
+    const reissued = readChatOpenExpectation(ADDRESS)?.token;
+    expect(reissued).not.toBe(token);
+
+    reveal();
+
+    expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+    expect(openChatInstances()).toEqual([B2]);
   });
 });

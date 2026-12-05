@@ -107,6 +107,55 @@ describe("createDebouncedDesktopPerWindowProjectionBridge", () => {
     bridge.dispose();
   });
 
+  it("persists the corrected successor, never the retired tile, when the first detached flush resolves after a correction landed on a newer local edit", async () => {
+    const OLDER: DesktopJsonValue = { tiles: ["A", "C", "B"] };
+    const NEWER: DesktopJsonValue = { tiles: ["A", "C", "D", "B"] };
+    const CORRECTED: DesktopJsonValue = { tiles: ["A", "C", "D"] };
+    const updates: DesktopPerWindowStatePatch[] = [];
+    const held = Promise.withResolvers<void>();
+    const bridge = createDebouncedDesktopPerWindowProjectionBridge(
+      {
+        update: (patch) => {
+          updates.push(patch);
+          return updates.length === 1 ? held.promise : Promise.resolve();
+        },
+      },
+      NEVER_FIRES_MS,
+    );
+    try {
+      // An unrelated write holds the chain.
+      await bridge.update({ activeTabId: "tab-x" });
+      const unrelated = bridge.flush();
+
+      // The older local canvas is detached by an explicit flush and queued
+      // behind it; a newer local edit is then pending beside it.
+      await bridge.update({ canvasByTabId: { tab: OLDER } });
+      const detached = bridge.flush();
+      await bridge.update({ canvasByTabId: { tab: NEWER } });
+
+      // B retires: the ruling for the newer canvas arrives before any of it is sent.
+      bridge.reconcileCanvases({ tab: OLDER }, { tab: CORRECTED });
+      held.resolve();
+      await unrelated;
+      await detached;
+
+      // The first detached flush has resolved: the retired tile is never
+      // written back, and the corrected successor is already stored. No other
+      // flush and no timer has run.
+      expect(updates).toEqual([
+        { activeTabId: "tab-x" },
+        { canvasByTabId: { tab: CORRECTED } },
+      ]);
+      expect([...bridge.readPendingLocalCanvases()]).toEqual([]);
+
+      // A later barrier has nothing left to write.
+      await bridge.flush();
+      expect(updates).toHaveLength(2);
+    } finally {
+      bridge.dispose();
+    }
+  });
+
   describe("a correction-only canvas superseded by the desktop's clean canvas", () => {
     const DIRTY: DesktopJsonValue = { tiles: ["A", "B"] };
     const CORRECTION: DesktopJsonValue = { tiles: ["A"] };

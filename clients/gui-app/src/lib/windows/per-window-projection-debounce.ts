@@ -43,6 +43,8 @@ export function createDebouncedDesktopPerWindowProjectionBridge(
   const pendingCanvases = new Set<string>();
   const unsettledCanvases = new Map<string, QueuedCanvas>();
   const inFlightCanvases = new Map<string, QueuedCanvas>();
+  const detachedBatches = new Set<Map<string, QueuedCanvas>>();
+  const acknowledgedLocalCanvases = new WeakSet<QueuedCanvas>();
 
   const clearTimer = (): void => {
     if (timer === null) return;
@@ -62,9 +64,15 @@ export function createDebouncedDesktopPerWindowProjectionBridge(
       }),
     );
     pendingCanvases.clear();
+    detachedBatches.add(detached);
     const attempt = writeChain.then(async () => {
-      const writing = [...detached].filter(
-        ([id, entry]) => unsettledCanvases.get(id) === entry,
+      detachedBatches.delete(detached);
+      // A local canvas is part of the flush's persistence barrier, even
+      // when another ordinary edit arrives before the IPC can start.
+      const writing = [...detached].filter(([id, entry]) =>
+        entry.kind === "local"
+          ? !acknowledgedLocalCanvases.has(entry)
+          : unsettledCanvases.get(id) === entry,
       );
       if (patch === null && writing.length === 0) return;
       for (const [id, entry] of writing) inFlightCanvases.set(id, entry);
@@ -79,6 +87,9 @@ export function createDebouncedDesktopPerWindowProjectionBridge(
                 ),
               },
         );
+        for (const [, entry] of writing) {
+          if (entry.kind === "local") acknowledgedLocalCanvases.add(entry);
+        }
       } finally {
         for (const [id, entry] of writing) {
           inFlightCanvases.delete(id);
@@ -107,6 +118,19 @@ export function createDebouncedDesktopPerWindowProjectionBridge(
     unsettledCanvases.set(id, entry);
     pendingCanvases.add(id);
     schedule();
+  };
+
+  const correctDetachedLocalCanvases = (
+    id: string,
+    successor: QueuedCanvas,
+  ): void => {
+    // A retirement can supersede a detached local canvas before it sends.
+    // Keep the barrier, but send the ruled successor instead of reviving it.
+    for (const batch of detachedBatches) {
+      if (batch.get(id)?.kind === "local") {
+        batch.set(id, successor);
+      }
+    }
   };
 
   return {
@@ -144,11 +168,15 @@ export function createDebouncedDesktopPerWindowProjectionBridge(
           ? corrections[id]
           : undefined;
         if (queued?.kind === "local") {
-          if (corrected !== undefined || sent === queued) {
-            enqueueCanvas(id, {
+          if (corrected !== undefined) {
+            const successor: QueuedCanvas = {
               kind: "local",
-              canvas: corrected === undefined ? queued.canvas : corrected,
-            });
+              canvas: corrected,
+            };
+            correctDetachedLocalCanvases(id, successor);
+            enqueueCanvas(id, successor);
+          } else if (sent === queued) {
+            enqueueCanvas(id, { kind: "local", canvas: queued.canvas });
           }
           continue;
         }

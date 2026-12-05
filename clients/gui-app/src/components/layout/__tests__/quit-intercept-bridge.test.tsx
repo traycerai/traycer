@@ -21,9 +21,11 @@ import {
   __parseQuitSnapshotForTests,
 } from "@/components/layout/bridges/quit-intercept-bridge";
 import {
+  createDebouncedDesktopPerWindowProjectionBridge,
   setActiveDesktopPerWindowProjectionBridge,
   type DesktopPerWindowProjectionBridge,
 } from "@/lib/windows/per-window-projection-debounce";
+import type { DesktopPerWindowStatePatch } from "@/lib/windows/types";
 import { appLogger } from "@/lib/logger";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import type { OpenEpicSessionRegistry } from "@/stores/epics/open-epic/session-registry";
@@ -688,6 +690,65 @@ describe("QuitInterceptBridge", () => {
     expect(fake.respondFreshUnsyncedSnapshot).toHaveBeenCalledTimes(1);
     expect(fake.respondFreshUnsyncedSnapshot.mock.calls[0][0].requestId).toBe(
       "req-flush",
+    );
+  });
+
+  it("replies only after the desktop acknowledged the canvas queued before the quit request, though a later local edit and a held unrelated write sit around it", async () => {
+    const fake = installAppLifecycleFake();
+    const queuedBeforeQuit = { tiles: ["A", "C"] };
+    const editedAfterQuitRequest = { tiles: ["A", "C", "D"] };
+    // Only the unrelated write is held; every IPC after it is acknowledged at
+    // once, so the order of writes and the moment of the reply are decided by
+    // the test's own signals.
+    const releaseUnrelated = Promise.withResolvers<void>();
+    const unrelatedStarted = Promise.withResolvers<void>();
+    const acknowledged: Array<DesktopPerWindowStatePatch> = [];
+    const bridge = createDebouncedDesktopPerWindowProjectionBridge(
+      {
+        update: async (patch) => {
+          if (patch.activeTabId === "unrelated") {
+            unrelatedStarted.resolve();
+            await releaseUnrelated.promise;
+          }
+          acknowledged.push(patch);
+        },
+      },
+      100,
+    );
+    setActiveDesktopPerWindowProjectionBridge(bridge);
+    // What the desktop had acknowledged at the moment the reply went out.
+    const replied = Promise.withResolvers<{
+      readonly acknowledgedAtReply: ReadonlyArray<DesktopPerWindowStatePatch>;
+    }>();
+    fake.respondFreshUnsyncedSnapshot.mockImplementation(() => {
+      replied.resolve({ acknowledgedAtReply: [...acknowledged] });
+      return Promise.resolve();
+    });
+    render(<QuitInterceptBridge />);
+
+    // An unrelated write is in flight and holds the queue.
+    void bridge.update({ activeTabId: "unrelated" });
+    void bridge.flush();
+    await unrelatedStarted.promise;
+
+    // T = [A, C] is queued, then the quit request asks for a fresh snapshot,
+    // which flushes behind the unrelated write.
+    void bridge.update({ canvasByTabId: { T: queuedBeforeQuit } });
+    act(() => {
+      fake.emitFreshQuery({ requestId: "req-quit-barrier" });
+    });
+    expect(fake.respondFreshUnsyncedSnapshot).not.toHaveBeenCalled();
+
+    // A later local edit of the same tab lands before anything is released.
+    void bridge.update({ canvasByTabId: { T: editedAfterQuitRequest } });
+    releaseUnrelated.resolve();
+
+    const { acknowledgedAtReply } = await replied.promise;
+    expect(fake.respondFreshUnsyncedSnapshot.mock.calls[0][0].requestId).toBe(
+      "req-quit-barrier",
+    );
+    expect(acknowledgedAtReply).toContainEqual(
+      expect.objectContaining({ canvasByTabId: { T: queuedBeforeQuit } }),
     );
   });
 

@@ -13,7 +13,15 @@
  *  - post-success removal routes through the coordinator
  */
 import { useEffect, type ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { act, cleanup, render } from "@testing-library/react";
 import {
   createMemoryHistory,
@@ -47,7 +55,13 @@ import {
   createDebouncedDesktopPerWindowProjectionBridge,
   setActiveDesktopPerWindowProjectionBridge,
 } from "@/lib/windows/per-window-projection-debounce";
-import { SPEC_A } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
+import {
+  CHAT_A,
+  SPEC_A,
+  SPEC_B,
+  SPEC_C,
+} from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
+import { parseEpicCanvasState } from "@/stores/epics/canvas/migrate-canvas";
 import { useTabsStore } from "@/stores/tabs/store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import {
@@ -411,6 +425,103 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
       projectionWrite.resolve();
     });
     await flush();
+    expect(windows.openInNewWindowCalls).toEqual([
+      { epicId: "epic-moving", title: "Moving", tabId: MOVING.id },
+    ]);
+  });
+
+  it("moves the canvas the flush barrier detached, even when another ordinary edit is queued behind an unrelated write in flight", async () => {
+    seedPairedSplit();
+    const windows = createControllableWindowsBridge();
+    const moved = Promise.withResolvers<void>();
+    const detached = Promise.withResolvers<void>();
+    const unrelatedStarted = Promise.withResolvers<void>();
+    const savedAtMove: { tiles: string[] | null } = { tiles: null };
+    const saved: Record<string, unknown> = {};
+    const unrelatedWrite = Promise.withResolvers<void>();
+    let updates = 0;
+    const savedTiles = (tabId: string): string[] =>
+      Object.keys(parseEpicCanvasState(saved[tabId])?.tilesByInstanceId ?? {});
+    setDesktopEpicOwnershipBridge({
+      ...windows.bridge,
+      requestOpenEpicInNewWindow: (epicId, title, tabId) => {
+        savedAtMove.tiles = savedTiles(MOVING.id);
+        moved.resolve();
+        return windows.bridge.requestOpenEpicInNewWindow(epicId, title, tabId);
+      },
+    });
+    const persistence = installControllableDesktopTabsPersistence();
+    const projection = createDebouncedDesktopPerWindowProjectionBridge(
+      {
+        update: async (patch) => {
+          updates += 1;
+          if (updates === 1) {
+            // Only the unrelated write is held; every later IPC acknowledges
+            // as soon as it has saved its patch.
+            unrelatedStarted.resolve();
+            await unrelatedWrite.promise;
+          }
+          Object.assign(saved, patch.canvasByTabId);
+        },
+      },
+      60_000,
+    );
+    onTestFinished(() => {
+      projection.dispose();
+    });
+    // The move's barrier reaches the debounced bridge through this wrapper,
+    // which signals once the real flush has detached what it will write.
+    setActiveDesktopPerWindowProjectionBridge({
+      ...projection,
+      flush: () => {
+        const result = projection.flush();
+        detached.resolve();
+        return result;
+      },
+    });
+    setEpicCanvasDesktopProjectionBridge(projection);
+    const store = useEpicCanvasStore.getState();
+    // An unrelated write goes in flight and stays there.
+    store.openTileInTab(PARTNER.id, CHAT_A);
+    void projection.flush();
+    await unrelatedStarted.promise;
+    expect(updates).toBe(1);
+    // The moving tab's canvas is [A, C] when the move is requested.
+    store.openTileInTab(MOVING.id, SPEC_A);
+    store.openTileInTab(MOVING.id, SPEC_C);
+    const expected = Object.keys(
+      useEpicCanvasStore.getState().canvasByTabId[MOVING.id]
+        ?.tilesByInstanceId ?? {},
+    );
+    expect(expected).toHaveLength(2);
+
+    renderFlow();
+    await flush();
+    act(() => {
+      flowRef?.requestOpenInNewWindow({
+        epicId: "epic-moving",
+        tabId: MOVING.id,
+        title: "Moving",
+      });
+    });
+    await flush();
+    // The hook waits for tabs persistence first; the canvas barrier follows.
+    act(() => {
+      persistence.resolve({ capabilities: CAPABILITIES, revision: 1 });
+    });
+    await act(async () => {
+      await detached.promise;
+    });
+    // Another ordinary edit lands after the barrier detached [A, C] and
+    // while its write still waits behind the unrelated one.
+    useEpicCanvasStore.getState().openTileInTab(MOVING.id, SPEC_B);
+
+    unrelatedWrite.resolve();
+    await act(async () => {
+      await moved.promise;
+    });
+
+    expect(savedAtMove.tiles).toEqual(expected);
     expect(windows.openInNewWindowCalls).toEqual([
       { epicId: "epic-moving", title: "Moving", tabId: MOVING.id },
     ]);
