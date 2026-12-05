@@ -247,6 +247,16 @@ describe("canvas structure during a server move", () => {
           useCommentThreadsStore.getState().draftByEpicId[rig.epicId],
         ).toBeTruthy(),
       );
+      const originalDraft =
+        useCommentThreadsStore.getState().draftByEpicId[rig.epicId];
+      if (!originalDraft) {
+        throw new Error("Expected the comment draft before the move");
+      }
+      const expectOriginalDraft = () => {
+        expect(
+          useCommentThreadsStore.getState().draftByEpicId[rig.epicId]?.draftId,
+        ).toBe(originalDraft.draftId);
+      };
       const computer = await rig.beginReturn({
         sessionIndex: 2,
         explicit: false,
@@ -288,15 +298,30 @@ describe("canvas structure during a server move", () => {
         expect(liveEditor.textContent).toContain("synthetic key");
         return;
       }
+      const computerCloudStatus = epicStatusSubscribeServerFrameSchemaV11.parse(
+        {
+          kind: "cloudSyncStatus",
+          hasBinaryPayload: false,
+          authorityEpoch: computer.epoch,
+          status: "connected",
+          durability: "cloud",
+        },
+      );
+      if (computerCloudStatus.kind !== "cloudSyncStatus") {
+        throw new Error("Expected the computer's cloud status");
+      }
+      assertPoolTaskLanes(computer.session, "Expected computer task lanes");
+      const computerStatusLane = computer.session.status;
+      act(() => computerStatusLane.onTransition(computerCloudStatus, true));
       await rig.computerSeeds(computer, docId);
       await waitFor(() => expect(rig.servingHostId()).toBe("host-a"));
+      expectOriginalDraft();
       act(() => rig.computerGoesAway());
       await waitFor(() => expect(rig.presentation().kind).toBe("establishing"));
       expectFence(true);
+      expectOriginalDraft();
       selectAndComment();
-      expect(
-        useCommentThreadsStore.getState().draftByEpicId[rig.epicId],
-      ).toBeTruthy();
+      expectOriginalDraft();
       const draftBeforeEscape =
         useCommentThreadsStore.getState().draftByEpicId[rig.epicId];
       fireEvent.keyDown(window, { key: "Escape" });
