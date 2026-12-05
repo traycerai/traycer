@@ -2633,7 +2633,6 @@ function createEpicSessionController(): EpicSessionController {
       }
       if (
         state.poolTaskStatus === "failed" ||
-        state.poolTaskStatus === "closed" ||
         isEpicSessionHandleDead(nextHandle)
       ) {
         failPending(state.poolTaskStatus === "failed");

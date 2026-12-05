@@ -359,6 +359,7 @@ export function createEpicControlReplica(
     EpicControlProjection,
     | "connectionStatus"
     | "hostTransportStatus"
+    | "controlTransportStatus"
     | "recordsTransportStatus"
     | "cloudSyncStatus"
     | "durabilityStatus"
@@ -377,6 +378,7 @@ export function createEpicControlReplica(
     return {
       connectionStatus: currentStatus,
       hostTransportStatus: transportStatus,
+      controlTransportStatus,
       recordsTransportStatus,
       cloudSyncStatus,
       durabilityStatus,
@@ -1049,6 +1051,7 @@ export function createEpicControlReplica(
       // takes no further input.
       publish({
         hostTransportStatus: "closed",
+        controlTransportStatus: "closed",
         recordsTransportStatus: "closed",
       });
     },

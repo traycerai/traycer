@@ -63,7 +63,8 @@ export function createPoolSuccessors(options: PoolSuccessorOptions) {
       options.onDecision(handle);
     } else if (
       isEpicSessionHandleDead(handle) ||
-      state.poolTaskStatus === "closed"
+      (state.recordsTransportStatus === "closed" &&
+        state.controlTransportStatus === "closed")
     ) {
       remove(handle);
       showDelay();
