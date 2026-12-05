@@ -47,7 +47,10 @@ vi.mock(
     useSandboxWakeString: () => null,
   }),
 );
-vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
+vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/sandboxes/use-sandbox-list-query")
+  >()),
   useSandboxReadsEnabled: () => false,
   useSandboxList: () => ({
     data: { sandboxes: fixtures.rows },
