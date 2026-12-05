@@ -32,7 +32,8 @@ const retirementFault = vi.hoisted(() => ({
     | "prepare-io"
     | "unlink"
     | "finalize"
-    | "promotion",
+    | "promotion"
+    | "after-unlink",
   credentialsPath: "",
   metaPath: "",
   journalPath: "",
@@ -270,10 +271,12 @@ vi.mock("node:fs/promises", async (importOriginal) => {
         (retirementFault.phase === "prepare-io" &&
           dst === retirementFault.metaPath &&
           src.includes(".retirement-")) ||
-        (retirementFault.phase === "finalize" &&
+        ((retirementFault.phase === "finalize" ||
+          retirementFault.phase === "after-unlink") &&
           dst === retirementFault.metaPath &&
           !src.includes(".retirement-")) ||
-        (retirementFault.phase === "promotion" &&
+        ((retirementFault.phase === "promotion" ||
+          retirementFault.phase === "after-unlink") &&
           dst === retirementFault.journalPath &&
           retirementFault.journalRenames > 1)
       )

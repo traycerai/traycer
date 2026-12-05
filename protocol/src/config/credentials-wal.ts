@@ -216,7 +216,8 @@ export async function writeSidecarState(
  * `commit-failed` after a bounded in-place retry of the local chain (the minted
  * pair, if any, stays with the caller for the continuation retry). A finalize
  * that never lands is not lost data: the apply already put the target on disk,
- * so recovery replays the finalize on the next acquisition.
+ * so recovery replays the finalize on the next acquisition. A removal whose
+ * unlink landed is therefore `committed` with the prepared state on disk.
  */
 export async function commitMutation(args: {
   readonly paths: CommitPaths;
@@ -303,6 +304,29 @@ export async function commitMutation(args: {
     }
   }
 
+  const removalCommitted = async (
+    state: SidecarState,
+  ): Promise<CommitOutcome> => {
+    const receiptId = accountRetirement?.id;
+    const published =
+      receiptId === undefined
+        ? undefined
+        : (
+            await reconcileRetirements(paths, {
+              kind: "present",
+              state,
+            }).catch(() => undefined)
+          )?.receipts.find(({ id }) => id === receiptId);
+    return {
+      kind: "committed",
+      state,
+      mtimeMs: null,
+      ...(published === undefined ? {} : { accountRetirement: published }),
+    };
+  };
+  // Once the unlink lands, the durable prepare commits the removal: every
+  // writer's recovery completes a pending sign-out and never rolls it back.
+  let removed = false;
   let lastError: unknown = null;
   for (let attempt = 0; attempt < CREDENTIALS_FILE_ATTEMPTS; attempt += 1) {
     try {
@@ -312,29 +336,16 @@ export async function commitMutation(args: {
       // 2. Apply: mutate F.
       if (target.kind === "delete") {
         await deleteCredentialsFile(paths.credentialsPath);
-        const state = await finalizeSignOut(paths, {
-          epoch: nextEpoch,
-          lastMutation: op,
-          mtimeFloorMs: floorCandidate,
-          pending: null,
-          ...undo,
-        });
-        const receiptId = accountRetirement?.id;
-        const published =
-          receiptId === undefined
-            ? undefined
-            : (
-                await reconcileRetirements(paths, {
-                  kind: "present",
-                  state,
-                }).catch(() => undefined)
-              )?.receipts.find(({ id }) => id === receiptId);
-        return {
-          kind: "committed",
-          state,
-          mtimeMs: null,
-          ...(published === undefined ? {} : { accountRetirement: published }),
-        };
+        removed = true;
+        return await removalCommitted(
+          await finalizeSignOut(paths, {
+            epoch: nextEpoch,
+            lastMutation: op,
+            mtimeFloorMs: floorCandidate,
+            pending: null,
+            ...undo,
+          }),
+        );
       }
       const { mtimeMs } = await writeCredentialsFile(
         paths.credentialsPath,
@@ -353,6 +364,7 @@ export async function commitMutation(args: {
       return { kind: "committed", state: finalState, mtimeMs };
     } catch (err) {
       if (isDiskFullError(err)) {
+        if (removed) return removalCommitted(prepare);
         recordCredentialsCommitFailure(err);
         return { kind: "commit-failed", error: err };
       }
@@ -360,6 +372,7 @@ export async function commitMutation(args: {
       await waitForCredentialsFileRetry();
     }
   }
+  if (removed) return removalCommitted(prepare);
   recordCredentialsCommitFailure(lastError);
   return { kind: "commit-failed", error: lastError };
 }
