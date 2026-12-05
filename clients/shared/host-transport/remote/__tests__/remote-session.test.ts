@@ -3099,6 +3099,8 @@ describe("relay recovery ownership parity", () => {
           () => actual,
         );
         let release: (() => void) | null = null;
+        const originalSetTimeout = globalThis.setTimeout;
+        const scheduledDelays: number[] = [];
         try {
           owner.start();
           await vi.waitFor(() => expect(actual.isReady()).toBe(true), WAIT);
@@ -3108,23 +3110,24 @@ describe("relay recovery ownership parity", () => {
             expect(release).not.toBeNull();
             owner.close();
           }
-          const timers = vi.spyOn(globalThis, "setTimeout");
+          globalThis.setTimeout = ((...args: Parameters<typeof setTimeout>) => {
+            scheduledDelays.push(Number(args[1]));
+            return originalSetTimeout(...args);
+          }) as typeof setTimeout;
           for (let loss = 0; loss < 3; loss += 1) {
             relay.dropCurrentConnection();
             await vi.waitFor(() => expect(actual.isReady()).toBe(true), WAIT);
             relay.sendHostAttachment("host_detached");
             expect(actual.isReady()).toBe(false);
           }
-          const delays = timers.mock.calls
-            .map((call) => Number(call[1]))
-            .filter(
-              (ms) =>
-                ms >= RECONNECT_INITIAL_BACKOFF_MS &&
-                ms <= RECONNECT_MAX_BACKOFF_MS,
-            );
-          timers.mockRestore();
+          const delays = scheduledDelays.filter(
+            (ms) =>
+              ms >= RECONNECT_INITIAL_BACKOFF_MS &&
+              ms <= RECONNECT_MAX_BACKOFF_MS,
+          );
           return { dials: dial.mock.calls.length, delays };
         } finally {
+          globalThis.setTimeout = originalSetTimeout;
           release?.();
           owner.close();
           retireAllRemoteSessions();
