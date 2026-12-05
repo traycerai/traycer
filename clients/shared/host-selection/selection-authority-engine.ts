@@ -532,11 +532,13 @@ interface WindowDecisionFacts extends DesiredWindowFacts {
 }
 
 /** Derive the window decision and its deadline from one immutable snapshot. */
-function decideWindow(f: WindowDecisionFacts): {
+interface ReturnWindowDecision {
   readonly effective: string | null;
   readonly deadline: number | null;
   readonly coldHold: DesiredWindowFacts["coldHold"];
-} {
+}
+
+function decideWindow(f: WindowDecisionFacts): ReturnWindowDecision {
   const lease = (
     hostId: string | null,
     leases: readonly HostLeaseSnapshot[] | undefined,
@@ -687,7 +689,6 @@ interface LeaseDecisionFacts {
   readonly incumbent: boolean;
   readonly evidencePresent: boolean;
   readonly refusalStreak: number;
-  readonly preview: boolean;
 }
 
 /** Lease verdict and evidence effect, derived without mutating the authority. */
@@ -721,8 +722,7 @@ function decideLease(f: LeaseDecisionFacts): {
     };
   if (f.ensureInFlight && !f.finalStop) {
     if (f.live) return { lease: ready(), latchSilence: false };
-    if (f.silenceDead || (f.preview && f.silenceExpired && f.incumbent))
-      return { lease: offline(), latchSilence: false };
+    if (f.silenceDead) return { lease: offline(), latchSilence: false };
     return { lease: connecting(), latchSilence: false };
   }
   if (f.expectedOutage)
@@ -738,6 +738,102 @@ function decideLease(f: LeaseDecisionFacts): {
   if (f.refusalStreak >= CONFIRMED_DEATH_REFUSAL_STREAK)
     return { lease: offline(), latchSilence: false };
   return { lease: connecting(), latchSilence: false };
+}
+
+interface PriorWindowFacts {
+  readonly window: WindowDecisionFacts;
+  readonly leases: readonly LeaseDecisionFacts[];
+  readonly priorLeases: readonly HostLeaseSnapshot[];
+  readonly ensureExpiresAt: number | null;
+  readonly ensureFailedUntil: number | null;
+  readonly ensureRetryUntil: number | null;
+  readonly localNeverDialed: boolean;
+  readonly localOutageActive: boolean;
+  readonly allowGone: boolean;
+}
+
+/** Derive a deadline pass from one prior-facts snapshot and one clock read. */
+function decidePriorWindow(f: PriorWindowFacts): {
+  readonly window: ReturnWindowDecision;
+  readonly leases: readonly HostLeaseSnapshot[];
+  readonly latchSilence: readonly string[];
+  readonly usableSince: readonly { hostId: string; since: number }[];
+  readonly shouldSettle: boolean;
+} {
+  const now = f.window.now;
+  const expired = f.ensureExpiresAt !== null && now >= f.ensureExpiresAt;
+  const inputs = f.leases.map((item) => ({
+    ...item,
+    ensureInFlight: item.ensureInFlight && !expired,
+    ensureFailed:
+      item.ensureFailed || (item.hostId === f.window.local && expired),
+  }));
+  const first = inputs.map(decideLease);
+  const localIndex = inputs.findIndex((item) => item.hostId === f.window.local);
+  const localInput = inputs[localIndex];
+  const localLease = first[localIndex]?.lease;
+  const cooldown = expired
+    ? now + LOCAL_ENSURE_RETRY_COOLDOWN_MS
+    : f.ensureFailedUntil;
+  const ensure =
+    localInput !== undefined &&
+    localLease !== undefined &&
+    !localInput.ensureInFlight &&
+    (cooldown === null || now >= cooldown) &&
+    (f.ensureRetryUntil === null || now >= f.ensureRetryUntil) &&
+    (localLease.status === "dead"
+      ? localLease.dead.reason !== "incompatible"
+      : localLease.status !== "restarting-expected" &&
+        f.localNeverDialed &&
+        !f.localOutageActive);
+  const decisions = inputs.map((item, index) => {
+    if (!ensure || index !== localIndex) return first[index]!;
+    return decideLease({
+      ...item,
+      ensureInFlight: true,
+      silenceDead: item.silenceDead || first[index]!.latchSilence,
+    });
+  });
+  const leases = decisions.map((item) => item.lease);
+  const latchSilence = first.flatMap((item, index) =>
+    item.latchSilence ? [inputs[index]!.hostId] : [],
+  );
+  const heldOnlyByEnsure =
+    localInput !== undefined &&
+    !localInput.live &&
+    (localInput.ensureInFlight || ensure)
+      ? localInput.hostId
+      : null;
+  const usableSince = leases.filter(isUsableForSelection).map((item) => ({
+    hostId: item.hostId,
+    since:
+      item.hostId === heldOnlyByEnsure
+        ? now
+        : (f.window.usableSince.find((old) => old.hostId === item.hostId)
+            ?.since ?? now),
+  }));
+  const window = decideWindow({
+    ...f.window,
+    leases,
+    heldOnlyByEnsure,
+    usableSince,
+  });
+  const hostId = window.effective;
+  const current = f.window.effective;
+  const currentGone =
+    leases.find((lease) => lease.hostId === current)?.status === "dead";
+  const returned =
+    hostId !== null &&
+    f.window.departures.some((entry) => entry.hostId === hostId) &&
+    leases.find((lease) => lease.hostId === hostId)?.status === "ready";
+  const readyBoundary =
+    returned &&
+    hostId === current &&
+    f.priorLeases.find((lease) => lease.hostId === hostId)?.status !== "ready";
+  const shouldSettle =
+    readyBoundary ||
+    (hostId !== current && (returned || (f.allowGone && currentGone)));
+  return { window, leases, latchSilence, usableSince, shouldSettle };
 }
 
 /**
@@ -1520,7 +1616,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // from a lease callback, say) mints its `reattachRequired` at a revision
     // ABOVE this snapshot - which is what lets the client keep the trigger
     // instead of discarding it as already covered.
-    this.stage("failover", false, null);
+    this.stage("failover");
     const result: SelectionAttachResult = {
       ok: true,
       incarnationId,
@@ -2521,11 +2617,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       return;
     }
     if (snapshot.revision <= this.appliedFleetRevision) return;
-    if (
-      source === "published" &&
-      !this.settleDueReturnBeforeFleet(false, false)
-    )
-      return;
+    if (source === "published" && !this.settleDueWindow(false, false)) return;
     if (
       snapshot.identityGeneration !== this.identityGeneration ||
       snapshot.revision <= this.appliedFleetRevision
@@ -2829,7 +2921,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // One transaction: the state batch is staged first and the trigger after
     // it, so the trigger's revision is strictly above every event of the
     // commit it follows - then both are delivered in that order.
-    this.stage(cleared ? "deregister-clear" : "fleet-shift", false, null);
+    this.stage(cleared ? "deregister-clear" : "fleet-shift");
     this.stageReattachRequired();
     this.drain();
   }
@@ -2872,19 +2964,16 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    * Nothing here waits, retries or debounces: it answers "given what is known
    * right now, which host serves this app".
    */
-  private deriveSelection(
+  /** Capture window inputs once; the decision itself reads no engine state. */
+  private captureWindowFacts(
     leases: readonly HostLeaseSnapshot[],
     cause: SelectionChangeCause,
     now: number,
-    preserveServing: boolean,
-    previewOnly: boolean,
-  ): DerivedSelection {
-    const preferredHostId = this.preferredHostId;
-    // M5: the target is the preference, or the local host when there is none.
+  ): WindowDecisionFacts {
     const localHostId = this.fleet.localHostId;
-    const targetHostId = preferredHostId ?? localHostId;
+    const targetHostId = this.preferredHostId ?? localHostId;
     const ordered = [...this.fleet.hosts].sort(compareAutomaticCandidates);
-    const decision = decideWindow({
+    return {
       target: targetHostId,
       local: localHostId,
       effective: this.selection.effectiveHostId,
@@ -2922,7 +3011,19 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       cause,
       useDepartures: true,
       hypothetical: undefined,
-    });
+    };
+  }
+
+  private deriveSelection(
+    leases: readonly HostLeaseSnapshot[],
+    cause: SelectionChangeCause,
+    now: number,
+  ): DerivedSelection {
+    const preferredHostId = this.preferredHostId;
+    // M5: the target is the preference, or the local host when there is none.
+    const localHostId = this.fleet.localHostId;
+    const targetHostId = preferredHostId ?? localHostId;
+    const decision = decideWindow(this.captureWindowFacts(leases, cause, now));
     this.coldStartHold = decision.coldHold;
     this.pendingDampingDeadline = decision.deadline;
     const effectiveHostId = decision.effective;
@@ -2930,21 +3031,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       preferredHostId,
       targetHostId,
       effectiveHostId,
-      ...(previewOnly ||
-      (preserveServing &&
-        this.options.poolConfigured &&
-        this.selection.servingPeer?.kind === "pool")
-        ? {
-            servingPeer: this.selection.servingPeer,
-            noPeerPresentation: this.selection.noPeerPresentation,
-          }
-        : this.deriveServing(
-            effectiveHostId,
-            targetHostId,
-            leases,
-            cause,
-            now,
-          )),
+      ...this.deriveServing(effectiveHostId, targetHostId, leases, cause, now),
     };
   }
 
@@ -3516,16 +3603,9 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   private deriveLeases(
     now: number,
     cause: SelectionChangeCause,
-    preview: boolean,
   ): readonly HostLeaseSnapshot[] {
     return this.fleet.hosts.map((entry) =>
-      this.deriveLease(
-        entry.hostId,
-        entry.kind === "local",
-        now,
-        cause,
-        preview,
-      ),
+      this.deriveLease(entry.hostId, entry.kind === "local", now, cause),
     );
   }
 
@@ -3801,13 +3881,12 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    * deregistered host leaves the fleet, and P1.2's deregister-clear owns the
    * selection consequence.
    */
-  private deriveLease(
+  private captureLeaseFacts(
     hostId: string,
     isLocal: boolean,
     now: number,
     cause: SelectionChangeCause,
-    preview: boolean,
-  ): HostLeaseSnapshot {
+  ): LeaseDecisionFacts {
     const evidence = this.evidence.get(hostId) ?? null;
     const lostAt = evidence?.effectiveSessionLostAt ?? null;
     const silenceExpired =
@@ -3817,7 +3896,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       !silenceExpired &&
       this.preferredHostId === hostId &&
       (cause === "activate" || this.selection.effectiveHostId === hostId);
-    const result = decideLease({
+    return {
       hostId,
       incompatibility: evidence?.compat?.incompatibility ?? null,
       live: this.hasLiveSession(hostId),
@@ -3830,9 +3909,20 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       incumbent: this.isIncumbentHost(hostId),
       evidencePresent: evidence !== null,
       refusalStreak: evidence?.refusalStreak ?? 0,
-      preview,
-    });
-    if (!preview && result.latchSilence && evidence !== null) {
+    };
+  }
+
+  private deriveLease(
+    hostId: string,
+    isLocal: boolean,
+    now: number,
+    cause: SelectionChangeCause,
+  ): HostLeaseSnapshot {
+    const result = decideLease(
+      this.captureLeaseFacts(hostId, isLocal, now, cause),
+    );
+    const evidence = this.evidence.get(hostId);
+    if (result.latchSilence && evidence !== undefined) {
       evidence.silenceDead = true;
       evidence.explicitSilenceRetry = false;
     }
@@ -3984,87 +4074,74 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   }
 
   /** Make an already-due timer visible before a simultaneous observation. */
-  private settleDueReturnBeforeFleet(
-    deferDelivery: boolean,
-    allowGone: boolean,
-  ): boolean {
+  private settleDueWindow(deferDelivery: boolean, allowGone: boolean): boolean {
     const deadline = this.scheduledDeadline;
     const now = this.options.clock.now();
     if (deadline === null || deadline > now) return !this.disposed;
-    const previousHold = this.coldStartHold;
-    const previousDamping = this.pendingDampingDeadline;
-    const previousToken = this.localEnsureToken;
-    const previousExpiry = this.localEnsureExpiresAt;
-    const previousFailure = this.localEnsureFailedUntil;
-    if (previousExpiry !== null && now >= previousExpiry) {
-      this.localEnsureToken = null;
-      this.localEnsureExpiresAt = null;
-      this.localEnsureFailedUntil = now + LOCAL_ENSURE_RETRY_COOLDOWN_MS;
-    }
-    let leases: readonly HostLeaseSnapshot[];
-    let desired: DerivedSelection;
-    try {
-      leases = this.deriveLeases(now, "failover", true);
-      if (
-        this.shouldRequestLocalEnsure(leases, now) &&
-        this.fleet.localHostId !== null
-      ) {
-        this.localEnsureToken = {
-          generation: this.identityGeneration,
-          hostId: this.fleet.localHostId,
-          proofGeneration: this.localProofGeneration,
-        };
-        leases = this.deriveLeases(now, "failover", true);
-      }
-      desired = this.deriveSelection(leases, "failover", now, true, true);
-    } finally {
-      this.coldStartHold = previousHold;
-      this.pendingDampingDeadline = previousDamping;
-      this.localEnsureToken = previousToken;
-      this.localEnsureExpiresAt = previousExpiry;
-      this.localEnsureFailedUntil = previousFailure;
-    }
-    const hostId = desired.effectiveHostId;
-    const current = this.selection.effectiveHostId;
-    const currentGone = this.leaseFor(current, leases)?.status === "dead";
-    const returned =
-      hostId !== null &&
-      this.departures.some((entry) => entry.hostId === hostId) &&
-      this.leaseFor(hostId, leases)?.status === "ready";
-    const readyBoundary =
-      returned &&
-      hostId === current &&
-      this.leaseFor(hostId, this.leases)?.status !== "ready";
-    if (
-      !readyBoundary &&
-      (hostId === current || (!returned && !(allowGone && currentGone)))
-    )
-      return !this.disposed;
+    const local = this.fleet.localHostId;
+    const facts: PriorWindowFacts = {
+      window: this.captureWindowFacts([], "failover", now),
+      leases: this.fleet.hosts.map((entry) =>
+        this.captureLeaseFacts(
+          entry.hostId,
+          entry.kind === "local",
+          now,
+          "failover",
+        ),
+      ),
+      priorLeases: this.leases.map((lease) => ({ ...lease })),
+      ensureExpiresAt: this.localEnsureExpiresAt,
+      ensureFailedUntil: this.localEnsureFailedUntil,
+      ensureRetryUntil: this.localEnsureRetryHoldUntil,
+      localNeverDialed: local !== null && this.isLocalNeverDialed(local),
+      localOutageActive: this.localOutageStartedAt !== null,
+      allowGone,
+    };
+    const decision = decidePriorWindow(facts);
+    const leases = decision.leases;
+    const desired = decision.window;
+    if (!decision.shouldSettle) return !this.disposed;
     this.clearDeadlineTimer();
-    this.stage("failover", true, leases);
+    this.expireLocalEnsureIfLapsed(now);
+    for (const host of decision.latchSilence) {
+      const evidence = this.evidence.get(host);
+      if (evidence !== undefined) {
+        evidence.silenceDead = true;
+        evidence.explicitSilenceRetry = false;
+      }
+    }
+    this.usableSince.clear();
+    for (const entry of decision.usableSince) {
+      this.usableSince.set(entry.hostId, entry.since);
+    }
+    this.coldStartHold = desired.coldHold;
+    this.pendingDampingDeadline = desired.deadline;
+    const effectiveHostId = desired.effective;
+    const derived: DerivedSelection = {
+      preferredHostId: this.preferredHostId,
+      targetHostId: this.preferredHostId ?? this.fleet.localHostId,
+      effectiveHostId,
+      ...(this.options.poolConfigured
+        ? {
+            servingPeer: this.selection.servingPeer,
+            noPeerPresentation: this.selection.noPeerPresentation,
+          }
+        : {
+            servingPeer:
+              effectiveHostId === null
+                ? null
+                : { kind: "computer", hostId: effectiveHostId },
+            noPeerPresentation: null,
+          }),
+    };
+    this.applyWindowDecision("failover", now, leases, derived);
     if (!deferDelivery) this.drain();
     return !this.disposed;
   }
 
   private settleDueDeadline(deferDelivery: boolean): boolean {
     if (this.disposed) return false;
-    if (
-      this.returnReady !== null &&
-      this.returnReady.since + FAILOVER_CANDIDATE_STABILITY_MS <=
-        this.options.clock.now() &&
-      this.scheduledDeadline !== null &&
-      this.scheduledDeadline <= this.options.clock.now()
-    )
-      return this.settleDueReturnBeforeFleet(deferDelivery, true);
-    if (
-      this.scheduledDeadline !== null &&
-      this.scheduledDeadline <= this.options.clock.now()
-    ) {
-      this.clearDeadlineTimer();
-      if (deferDelivery) this.stage("failover", false, null);
-      else this.commit("failover");
-    }
-    return !this.disposed;
+    return this.settleDueWindow(deferDelivery, true);
   }
 
   private armDeadlineTimer(now: number): void {
@@ -4113,7 +4190,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    * nested commit appends AFTER the batch in flight instead of splitting it.
    */
   private commit(cause: SelectionChangeCause): void {
-    this.stage(cause, false, null);
+    this.stage(cause);
     this.drain();
   }
 
@@ -4122,41 +4199,24 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    * caller that must seal a result against re-entrancy (see `attach`) can read
    * its snapshot between staging and draining.
    */
-  private stage(
-    cause: SelectionChangeCause,
-    preserveServing: boolean,
-    previewLeases: readonly HostLeaseSnapshot[] | null,
-  ): void {
-    // Leases FIRST: derivation is a function of them, so computing the
-    // selection off the previously-emitted set would answer one transaction
-    // late. Emission order is still selection-then-leases (consecutive
-    // revisions), so a client never sees leases for a selection it has not
-    // been told about.
+  private stage(cause: SelectionChangeCause): void {
     const now = this.options.clock.now();
-    // Before ANY derivation this pass: an ensure past its ceiling must not
-    // still be reporting `connecting` into the leases computed below (B2).
     this.expireLocalEnsureIfLapsed(now);
-    // TWO PASSES, because the two answers depend on each other: the ensure
-    // decision needs the leases to know whether the local host is down, and
-    // the leases then need to reflect that a request is in flight. Deriving twice is cheap (a map over the fleet) and
-    // keeps both answers from the same instant; the alternative - deciding
-    // ensure from raw evidence - would duplicate the arm order that IS the
-    // evidence hierarchy.
-    const committedLeases = this.deriveLeases(now, cause, false);
-    const initialLeases = previewLeases ?? committedLeases;
-    const leases =
-      previewLeases === null &&
-      this.requestLocalEnsureIfDown(initialLeases, now)
-        ? this.deriveLeases(now, cause, false)
-        : initialLeases;
+    const initialLeases = this.deriveLeases(now, cause);
+    const leases = this.requestLocalEnsureIfDown(initialLeases, now)
+      ? this.deriveLeases(now, cause)
+      : initialLeases;
     this.trackUsability(leases, now);
-    const derived = this.deriveSelection(
-      leases,
-      cause,
-      now,
-      preserveServing,
-      false,
-    );
+    const derived = this.deriveSelection(leases, cause, now);
+    this.applyWindowDecision(cause, now, leases, derived);
+  }
+
+  private applyWindowDecision(
+    cause: SelectionChangeCause,
+    now: number,
+    leases: readonly HostLeaseSnapshot[],
+    derived: DerivedSelection,
+  ): void {
     const previousEffectiveHostId = this.selection.effectiveHostId;
     const confirmedSpeculativeReturn =
       previousEffectiveHostId !== null &&
