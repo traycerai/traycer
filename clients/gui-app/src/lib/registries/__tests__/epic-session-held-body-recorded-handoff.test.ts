@@ -353,10 +353,9 @@ it("wakes a source retirement pin when the editor installs the successor", async
     resolved = true;
     return manifest;
   });
-  await Promise.resolve();
-  expect(resolved).toBe(false);
   const move = deliverSaved();
   await prepare.ready;
+  expect(resolved).toBe(false);
   prepare.release();
   await move;
   expect(handoff.installed()).not.toBeNull();

@@ -87,7 +87,7 @@ function withCleanup(action: () => void, cleanup: () => void): void {
   }
 }
 
-export interface PreparedEditorInstall {
+interface PreparedEditorInstall {
   readonly install: () => void;
   readonly fallback: (error: unknown) => void;
   readonly dispose: () => void;

@@ -5,9 +5,6 @@ import {
 } from "@traycer/protocol/persistence/chat-sync/json";
 import * as Y from "yjs";
 
-/** Evidence recorded by the held-window rule for a carry's source. */
-export type ProvedBodyPlacement = "by-block" | "by-word";
-
 type BodyChild = Y.XmlElement | Y.XmlText;
 
 export interface ReplayBody {

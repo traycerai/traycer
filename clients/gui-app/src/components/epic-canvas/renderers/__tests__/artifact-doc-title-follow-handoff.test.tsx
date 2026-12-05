@@ -1,20 +1,6 @@
 /**
- * Regression pin for the debounced-rename race in `flushPersist`
- * (`use-artifact-doc-title-follow.ts`).
- *
- * `use-artifact-doc-title-follow.test.ts` covers only the pure reducer
- * (`nextTitleFollow` / `leadingDocTitle`) - the HOOK itself, which owns the
- * 800ms debounce and the RPC dispatch, had zero coverage. That is exactly why
- * a PR could remove the flush-time re-validation guard without any test
- * turning red: a sidebar/remote rename landing inside the debounce window
- * was silently clobbered by the stale, already-scheduled RPC.
- *
- * This file renders the HOOK (not the reducer) over a REAL Tiptap `Editor`,
- * with `vi.useFakeTimers()` driving the 800ms window, and mocks only the
- * hook's three external dependencies: the open-epic handle (a fake store
- * whose `artifacts` slice this file mutates between ticks), the rename
- * mutation (`useEpicRenameArtifact`), and the canvas store's
- * `renameArtifactInTab` selector.
+ * A rename that lands during the debounce must survive the scheduled write.
+ * The hook revalidates the persisted title before dispatching the rename.
  */
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";

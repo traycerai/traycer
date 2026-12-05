@@ -1,4 +1,3 @@
-import type { ProvedBodyPlacement } from "@/lib/editor/place-uncovered-body-changes";
 import type {
   ArtifactBodyReplaySource,
   ArtifactBodyTakeoverSeed,
@@ -45,7 +44,7 @@ export interface SuccessorCopy extends Pick<
  * - `unproved`: the copy is not shown to hold the confirmed edits.
  */
 export type OutgoingBodyRuling =
-  | { readonly kind: "proved"; readonly placement: ProvedBodyPlacement }
+  | { readonly kind: "proved" }
   | {
       readonly kind: "unanswered";
       readonly covered: boolean;
@@ -155,9 +154,8 @@ export function ruleOnOutgoingBody({
       covered: verdict === "holds" || covered(),
     };
   }
-  if (verdict === "holds") return { kind: "proved", placement: "by-word" };
-  if (verdict === "holds-own-copy")
-    return { kind: "proved", placement: "by-block" };
+  if (verdict === "holds" || verdict === "holds-own-copy")
+    return { kind: "proved" };
   // Two stated positions decide alone whether a copy has taken in an edit this
   // window had confirmed. Where one is missing, or there is no such edit, the
   // copy can still name the old document up to what was confirmed, or hold the
@@ -168,6 +166,6 @@ export function ruleOnOutgoingBody({
     successorSeq !== null &&
     hasConfirmedEdit(outgoing);
   return verdict === "behind" && !positionsDecide && covered()
-    ? { kind: "proved", placement: "by-word" }
+    ? { kind: "proved" }
     : { kind: "unproved" };
 }

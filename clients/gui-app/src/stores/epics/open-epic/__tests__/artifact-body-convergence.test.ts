@@ -280,17 +280,21 @@ describe("artifact body convergence", () => {
   it("retries an ambiguous admission refusal when admission recovers before the answer", async () => {
     const { registry } = createRegistry();
     const destination = new FakeDestination();
+    let secondAttempt!: () => void;
+    const secondAttemptReached = new Promise<void>((resolve) => {
+      secondAttempt = resolve;
+    });
     destination.placeBehavior = (_call, pending) => {
       if (destination.placeCalls.length === 1) {
         destination.emit("admission");
         return Promise.resolve({ kind: "wait", for: "authority" });
       }
+      secondAttempt();
       return pending;
     };
     registry.add({ id: "admission-recovered-cut" });
     registry.repoint(destination);
-    await Promise.resolve();
-    await Promise.resolve();
+    await secondAttemptReached;
     expect(destination.placeCalls).toHaveLength(2);
   });
 

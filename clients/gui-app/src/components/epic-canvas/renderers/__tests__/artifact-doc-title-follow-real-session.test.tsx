@@ -38,7 +38,6 @@ function FollowTitle({
     editable: true,
     canDraftComment: true,
     hasRole: true,
-    hasPositiveLoss: false,
   });
   useArtifactDocTitleFollow({
     editor,
