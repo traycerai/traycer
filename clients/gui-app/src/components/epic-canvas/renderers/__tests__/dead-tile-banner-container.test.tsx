@@ -1,3 +1,4 @@
+import { RETURN_TO_TARGET_STABILITY_MS } from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import userEvent from "@testing-library/user-event";
 import {
   afterEach,
@@ -704,6 +705,7 @@ describe("ChatDeadTileBannerContainer - pooled team Continue action", () => {
         },
       ],
       readyComputers: [WINDOW_COMPUTER.hostId, "team-host"],
+      authenticatedSessions: true,
     });
     authority.goCold(WINDOW_COMPUTER.hostId);
     authority.connectComputer(WINDOW_COMPUTER.hostId);
@@ -714,7 +716,7 @@ describe("ChatDeadTileBannerContainer - pooled team Continue action", () => {
     const snapshot = authority.snapshot();
     expect(snapshot).toMatchObject({
       servingPeer: { kind: "pool" },
-      effectiveHostId: WINDOW_COMPUTER.hostId,
+      effectiveHostId: null,
     });
     expect(
       snapshot.leases.find(({ hostId }) => hostId === WINDOW_COMPUTER.hostId)
@@ -763,7 +765,7 @@ describe("ChatDeadTileBannerContainer - pooled team Continue action", () => {
     const task = taskOnPool;
     if (task === null) throw new Error("expected a published pool task");
     act(() => {
-      authority.finishReturnDamping();
+      authority.advance(RETURN_TO_TARGET_STABILITY_MS);
     });
     await publishBannerTask(task, WINDOW_COMPUTER.hostId, 1);
     expect(
@@ -829,6 +831,19 @@ describe("ChatDeadTileBannerContainer - pooled team Continue action", () => {
       }),
     );
 
+    await waitFor(() =>
+      expect(cloneTargetState.toast).toHaveBeenCalledWith(
+        "Pick an active host before cloning this agent.",
+      ),
+    );
+    expect(cloneTargetState.cloneAttempt).not.toHaveBeenCalled();
+    act(() => {
+      authority.advance(RETURN_TO_TARGET_STABILITY_MS);
+    });
+    cloneTargetState.toast.mockClear();
+    await user.click(
+      screen.getByRole("button", { name: "Continue on label-team-host" }),
+    );
     await waitFor(() =>
       expect(cloneTargetState.cloneAttempt).toHaveBeenCalledTimes(1),
     );
