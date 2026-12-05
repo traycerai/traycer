@@ -24,6 +24,7 @@ import {
 import {
   coreLostRetirementProof,
   reconcileRetirements,
+  retirementHistoryOf,
   RetirementJournalReadError,
 } from "./credentials-retirements";
 import {
@@ -1097,10 +1098,7 @@ export function createCredentialsMutationStore(
         const journal = await reconcileRetirements(commitPaths, core);
         if (journal.pending !== null || core.kind === "malformed")
           throw new Error("Credential retirement evidence is unresolved");
-        return {
-          receipts: journal.receipts,
-          evictedThrough: journal.evictedThrough,
-        };
+        return retirementHistoryOf(journal);
       },
     );
     if (!result.acquired) throw new Error("Credential retirement lock is busy");
@@ -1174,19 +1172,19 @@ export function createCredentialsMutationStore(
           if (state?.pending?.op === "signOut") epoch = state.pending.nextEpoch;
           else if (state?.lastMutation === "signOut") epoch = state.epoch;
         }
+        const retirementHistory = retirementHistoryOf(journal);
         const receipt =
           epoch === undefined
             ? undefined
-            : journal.receipts.find(
-                (entry) =>
-                  entry.epoch === epoch || entry.legacyCoreEpoch === epoch,
-              );
+            : retirementHistory.receipts[
+                journal.receipts.findIndex(
+                  (entry) =>
+                    entry.epoch === epoch || entry.legacyCoreEpoch === epoch,
+                )
+              ];
         return {
           ...observed,
-          retirementHistory: {
-            receipts: journal.receipts,
-            evictedThrough: journal.evictedThrough,
-          },
+          retirementHistory,
           ...(receipt === undefined ? {} : { accountRetirement: receipt }),
         };
       },

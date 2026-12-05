@@ -594,7 +594,6 @@ describe("credentials mutation store", () => {
     const normalized = {
       ...receipt,
       epoch: 2 ** 24,
-      legacyCoreEpoch: receipt.epoch,
     };
     expect(observation.accountRetirement).toEqual(normalized);
     expect(observation.retirementHistory?.receipts).toEqual([normalized]);

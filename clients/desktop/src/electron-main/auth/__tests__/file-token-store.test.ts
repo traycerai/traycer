@@ -2790,7 +2790,24 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         },
       });
       stores.push(watcher);
-      expect((await watcher.get())?.token).toBe(a1);
+      if (scenario === "switch and logout") {
+        await watcher.reconcileAccountRetirements();
+        const lock = await acquireCredentialsLock({
+          lockPath: credentialsPath() + ".lock",
+          reason: "contend the first credential read",
+          waitMs: 2_000,
+          pollIntervalMs: 50,
+          signal: null,
+        });
+        if (!lock.acquired) throw new Error("Credential lock was not acquired");
+        try {
+          expect((await watcher.get())?.token).toBe(a1);
+        } finally {
+          await lock.handle.release();
+        }
+      } else {
+        expect((await watcher.get())?.token).toBe(a1);
+      }
       const fixture = await registerAccountRetirement(watcher, a1, undefined);
       try {
         const signingKey = createSigningKey(

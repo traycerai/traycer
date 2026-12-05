@@ -31,6 +31,9 @@ export interface CredentialAccountRetirement {
   readonly emailHash?: string;
   readonly id: string;
   readonly epoch: number;
+}
+
+interface JournalReceipt extends CredentialAccountRetirement {
   /** The original WAL epoch of an imported prepare. */
   readonly legacyCoreEpoch?: number;
 }
@@ -45,11 +48,12 @@ export const EMPTY_RETIREMENT_HISTORY: CredentialRetirementHistory = {
   evictedThrough: 0,
 };
 
-interface RetirementIntent extends CredentialAccountRetirement {
+interface RetirementIntent extends JournalReceipt {
   readonly unavailable?: true;
 }
 
 export interface RetirementJournal extends CredentialRetirementHistory {
+  readonly receipts: readonly JournalReceipt[];
   readonly pending: RetirementIntent | null;
 }
 
@@ -67,7 +71,7 @@ export function isEpoch(value: unknown): value is number {
 
 export function parseAccountRetirement(
   value: unknown,
-): CredentialAccountRetirement | undefined {
+): JournalReceipt | undefined {
   if (value === null || typeof value !== "object") return undefined;
   if (
     "accountHash" in value &&
@@ -96,6 +100,17 @@ export function parseAccountRetirement(
     };
   }
   return undefined;
+}
+
+export function retirementHistoryOf(
+  journal: RetirementJournal,
+): CredentialRetirementHistory {
+  return {
+    receipts: journal.receipts.map(
+      ({ legacyCoreEpoch, ...receipt }) => receipt,
+    ),
+    evictedThrough: journal.evictedThrough,
+  };
 }
 
 export class RetirementJournalReadError extends Error {

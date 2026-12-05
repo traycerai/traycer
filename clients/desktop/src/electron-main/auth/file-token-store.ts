@@ -560,12 +560,18 @@ export class FileTokenStore {
       ) {
         throw new Error("credentials file is unavailable");
       }
-      if (
-        observation.kind === "present" &&
-        !observation.retirementReadDeferred &&
-        this.rememberFile(observation.file, revision)
-      ) {
-        this.publishAccountRetirements(observation.retirementHistory, revision);
+      if (observation.kind === "present") {
+        if (observation.retirementReadDeferred) {
+          // Keep the identity we serve on a cold read so a later absence can
+          // end it. An in-flight watch observation still owns publication.
+          if (this.fileIdentity === null && revision > this.latestObservation)
+            this.fileIdentity = this.identityOf(observation.file);
+        } else if (this.rememberFile(observation.file, revision)) {
+          this.publishAccountRetirements(
+            observation.retirementHistory,
+            revision,
+          );
+        }
       }
       return observation.served;
     });
@@ -893,15 +899,20 @@ export class FileTokenStore {
   ): boolean {
     if (revision <= this.latestObservation) return false;
     this.latestObservation = revision;
-    this.fileIdentity =
-      file === null
-        ? null
-        : {
-            accountId: file.user.id,
-            token: file.token,
-            legacyEmail: file.user.email,
-          };
+    this.fileIdentity = this.identityOf(file);
     return true;
+  }
+
+  private identityOf(
+    file: StoredCredentials | null,
+  ): RemovedAccountCredentials | null {
+    return file === null
+      ? null
+      : {
+          accountId: file.user.id,
+          token: file.token,
+          legacyEmail: file.user.email,
+        };
   }
 
   private signInOwnerOf(token: string): RemovedAccountCredentials | null {
