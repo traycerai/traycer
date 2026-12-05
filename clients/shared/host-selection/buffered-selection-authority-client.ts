@@ -541,7 +541,9 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
       }
       if (entry.revision <= snapshot.revision) return [entry];
       const change =
-        skipped && entry.event.change.cause !== "activate"
+        skipped &&
+        (entry.event.change.cause !== "activate" ||
+          entry.event.change.effectiveHostId === previous)
           ? { ...entry.event.change, previousEffectiveHostId: previous }
           : entry.event.change;
       previous = change.effectiveHostId;

@@ -1346,13 +1346,14 @@ describe("mountSelectionAuthorityBridge", () => {
     "attach-due",
     "restart-attach-due",
     "activate-after-snapshot",
+    "activate-b-after-snapshot",
     "restart-during-replay",
     "stop-after-covered",
     "stale-stop-after-snapshot",
     "replacement-after-stop",
     "restart-after-timer",
   ] as const)(
-    "applies a final stop queued %s before narrating a covered return",
+    "reconciles %s before narrating an attached return",
     async (when) => {
       const authority = buildAuthority({
         localHostId: null,
@@ -1401,6 +1402,7 @@ describe("mountSelectionAuthorityBridge", () => {
                 "after-snapshot",
                 "restart-after-snapshot",
                 "activate-after-snapshot",
+                "activate-b-after-snapshot",
                 "restart-during-replay",
                 "stop-after-covered",
                 "stale-stop-after-snapshot",
@@ -1477,9 +1479,13 @@ describe("mountSelectionAuthorityBridge", () => {
         authority.clock.advance(RETURN_TO_TARGET_STABILITY_MS);
       if (when === "restart-after-timer")
         kernel.reportRestartIntent("a", "restart-after-timer", null);
-      if (when === "activate-after-snapshot")
+      const activateTarget = new Map([
+        ["activate-after-snapshot", "a"],
+        ["activate-b-after-snapshot", "b"],
+      ]).get(when);
+      if (activateTarget !== undefined)
         expect(
-          await engine.activate("source", first.incarnationId, "a"),
+          await engine.activate("source", first.incarnationId, activateTarget),
         ).toEqual({ ok: true });
       if (finishAttach === undefined) throw new Error("attach not started");
       finishAttach();
@@ -1515,6 +1521,7 @@ describe("mountSelectionAuthorityBridge", () => {
           "restart-attach-due",
           "after-snapshot",
           "activate-after-snapshot",
+          "activate-b-after-snapshot",
           "restart-during-replay",
           "stop-after-covered",
           "replacement-after-stop",
