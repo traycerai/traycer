@@ -115,11 +115,19 @@ function minisign(prehashed: boolean, trustedComment: string): string {
 
 // The feed envelope carries its own countersignature, so a baked build
 // accepts the manifest and the verdict under test is the archive's.
-function manifest(baseUrl: string, mirrors: readonly ArchiveMirror[]): string {
+function manifest(
+  baseUrl: string,
+  mirrors: readonly ArchiveMirror[],
+  signatureQuery: string,
+): string {
   const envelope: { readonly payload: string; readonly signature: string } =
     JSON.parse(
       signedManifest(
-        archiveManifestData(baseUrl, minisignKey.keyId, mirrors),
+        JSON.parse(
+          JSON.stringify(
+            archiveManifestData(baseUrl, minisignKey.keyId, mirrors),
+          ).replace('/archive.minisig"', `/archive.minisig${signatureQuery}"`),
+        ),
         minisignKey,
       ),
     );
@@ -154,6 +162,7 @@ interface Download {
 async function downloadFrom(
   primary: Origin,
   mirror: Origin | null,
+  signatureQuery: string,
 ): Promise<Download> {
   const requested: string[] = [];
   let baseUrl = "";
@@ -171,12 +180,15 @@ async function downloadFrom(
                 signatureUrl: `${baseUrl}/mirror/archive.minisig`,
               },
             ];
-      send(response, { status: 200, body: manifest(baseUrl, mirrors) });
+      send(response, {
+        status: 200,
+        body: manifest(baseUrl, mirrors, signatureQuery),
+      });
     } else if (path.endsWith("/archive")) {
       send(response, { status: 200, body: ARCHIVE });
     } else if (origin === null) {
       send(response, { status: 404, body: "" });
-    } else if (path.endsWith(".minisig")) {
+    } else if (path.split("?")[0].endsWith(".minisig")) {
       send(response, { status: 200, body: origin.signature });
     } else {
       send(response, origin.sidecar);
@@ -200,7 +212,7 @@ function download(
   signature: string | Buffer,
   sidecar: Reply,
 ): Promise<Download> {
-  return downloadFrom({ signature, sidecar }, null);
+  return downloadFrom({ signature, sidecar }, null, "");
 }
 
 // The cached archive's name is private to the cache, so look for its bytes.
@@ -311,6 +323,7 @@ describe("downloaded archive countersignature", () => {
       const { result, requested } = await downloadFrom(
         { signature, sidecar: { status: primaryStatus, body: "" } },
         { signature, sidecar: { status: mirrorStatus, body: "" } },
+        "",
       );
 
       await expect(result).rejects.toMatchObject({
@@ -322,14 +335,19 @@ describe("downloaded archive countersignature", () => {
   );
 
   it("accepts the mirror's valid pair when the primary has no sidecar", async () => {
-    const signature = minisign(true, "archive");
+    // Different signatures, and only the mirror's is countersigned.
+    const mirrored = minisign(true, "mirror");
 
     const { result } = await downloadFrom(
-      { signature, sidecar: { status: 404, body: "" } },
       {
-        signature,
-        sidecar: { status: 200, body: validSidecar(signature) },
+        signature: minisign(true, "primary"),
+        sidecar: { status: 404, body: "" },
       },
+      {
+        signature: mirrored,
+        sidecar: { status: 200, body: validSidecar(mirrored) },
+      },
+      "",
     );
 
     await expect(result).resolves.toMatchObject({
@@ -362,7 +380,7 @@ describe("downloaded archive countersignature", () => {
       };
 
       try {
-        const { result } = await downloadFrom(origin, origin);
+        const { result } = await downloadFrom(origin, origin, "");
 
         await expect(result).rejects.toMatchObject({ code: "E_UNEXPECTED" });
         expect(cachedArchives()).toHaveLength(1);
@@ -371,6 +389,24 @@ describe("downloaded archive countersignature", () => {
       }
     },
   );
+
+  it("puts the sidecar suffix on the signature URL's path, keeping its query", async () => {
+    const signature = minisign(true, "archive");
+
+    const { result, requested } = await downloadFrom(
+      { signature, sidecar: { status: 200, body: validSidecar(signature) } },
+      null,
+      "?download=1",
+    );
+
+    await expect(result).resolves.toMatchObject({
+      archiveSha256: sha256(ARCHIVE),
+    });
+    expect(requested.filter((path) => path.includes("minisig"))).toEqual([
+      "/archive.minisig?download=1",
+      "/archive.minisig.mldsa?download=1",
+    ]);
+  });
 
   it("requests no sidecar in a build that bakes no ML-DSA key", async () => {
     config.hostTrustedMldsaPubkeys = [];

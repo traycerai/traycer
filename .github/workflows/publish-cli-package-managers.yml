@@ -242,6 +242,7 @@ jobs:
           TRAYCER_RELEASE_REPO: ${{ env.RELEASE_REPO }}
           MLDSA_PUBLIC_KEYS_FILE: release-trust-root/clients/traycer-cli/release-signing/mldsa-public-keys.json
           FEED_AUTHORITY_BUCKET: ${{ vars.RELEASE_CDN_PRODUCTION_BUCKET }}
+          OSS_REF: ${{ needs.resolve.outputs.oss_ref }}
         shell: bash
         run: |
           set -euo pipefail
@@ -249,7 +250,12 @@ jobs:
             echo "::error::vars.RELEASE_CDN_PRODUCTION_BUCKET is not available to this repository; the npm CLI's feed floors are read from that GCS authority."
             exit 1
           fi
-          floors="$(bun clients/traycer-cli/scripts/read-feed-floors.ts \
+          reader=clients/traycer-cli/scripts/read-feed-floors.ts
+          if [ ! -f "$reader" ]; then
+            echo "::error::The release's source $OSS_REF has no $reader: it predates the ML-DSA countersignature, so no npm build from it can require one."
+            exit 1
+          fi
+          floors="$(bun "$reader" \
             "--mldsa-public-keys-file=$MLDSA_PUBLIC_KEYS_FILE" \
             "--authority-bucket=$FEED_AUTHORITY_BUCKET")"
           host_feed_floor="$(jq -er '.hostFeedFloor' <<<"$floors")"

@@ -17,6 +17,7 @@ import {
   closeFaultServer,
   startFaultServer,
 } from "./fault-server-test-helpers";
+import { archiveManifestData } from "./manifest-test-helpers";
 import {
   makeMldsaKey,
   mldsaSignature,
@@ -114,15 +115,23 @@ function countersign(envelope: Envelope, key: MldsaKey): MldsaSignatureObject {
   return mldsaSignature(Buffer.from(envelope.payload), envelope.signature, key);
 }
 
+// A payload the runtime accepts for either feed: one version, named `latest`.
+const RELEASES = archiveManifestData(
+  "https://example.invalid",
+  "0".repeat(16),
+  [],
+);
+
 function feedBody(
   feed: string,
   policyRevision: number,
   signer: FeedSigningKey,
   mldsa: (envelope: Envelope) => unknown,
+  releases: Record<string, unknown>,
 ): string {
   const envelope: Envelope = JSON.parse(
     signFeedPayload(
-      JSON.stringify(feedPayload({ feed, policyRevision })),
+      JSON.stringify(feedPayload({ ...releases, feed, policyRevision })),
       signer,
     ),
   );
@@ -161,7 +170,10 @@ function serveFeeds(
   ] as const) {
     const generation = GENERATIONS[feed];
     serve(metadataUrl(feed), JSON.stringify({ generation }));
-    serve(pinnedUrl(feed, generation), feedBody(feed, revision, signer, mldsa));
+    serve(
+      pinnedUrl(feed, generation),
+      feedBody(feed, revision, signer, mldsa, RELEASES),
+    );
   }
 }
 
@@ -173,7 +185,7 @@ describe("readFeedFloors", () => {
     for (const feed of ["host", "cli"] as const) {
       serve(
         `${config.releaseCdnBaseUrl}/${feed}/versions.signed.json`,
-        feedBody(feed, 5, minisignKey, valid),
+        feedBody(feed, 5, minisignKey, valid, RELEASES),
       );
     }
 
@@ -192,7 +204,7 @@ describe("readFeedFloors", () => {
   it("takes the live generation's revision over older copies", async () => {
     serveFeeds(minisignKey, valid);
     // What a cached public read, or an older generation, would still return.
-    const older = feedBody("host", 16, minisignKey, valid);
+    const older = feedBody("host", 16, minisignKey, valid, RELEASES);
     serve(objectUrl("host"), older);
     serve(pinnedUrl("host", "1600000000000000"), older);
 
@@ -203,7 +215,7 @@ describe("readFeedFloors", () => {
 
   it("refuses when the live generation cannot be read, despite older copies", async () => {
     serveFeeds(minisignKey, valid);
-    const older = feedBody("host", 16, minisignKey, valid);
+    const older = feedBody("host", 16, minisignKey, valid, RELEASES);
     serve(objectUrl("host"), older);
     serve(pinnedUrl("host", "1600000000000000"), older);
     answers.delete(pinnedUrl("host", GENERATIONS.host));
@@ -282,6 +294,39 @@ describe("readFeedFloors", () => {
       expect(bytes).toBeLessThan(total);
     }
   }, 60_000);
+
+  // Signed in full under both keys, so only the payload can refuse it.
+  it.each<readonly [Feed, string, Record<string, unknown>, RegExp]>([
+    [
+      "host",
+      "names a latest it does not list",
+      { latest: "1.5.0", versions: [] },
+      /host registry manifest .* does not appear in versions/,
+    ],
+    [
+      "cli",
+      "lists two versions",
+      {
+        ...RELEASES,
+        versions: [RELEASES.versions, RELEASES.versions].flat(),
+      },
+      /cli registry: manifest .* has invalid shape/,
+    ],
+  ])(
+    "gives no floor from a signed %s feed that %s",
+    async (feed, _name, releases, message) => {
+      serveFeeds(minisignKey, valid);
+      serve(
+        pinnedUrl(feed, GENERATIONS[feed]),
+        feedBody(feed, 30, minisignKey, valid, releases),
+      );
+
+      await expect(readFeedFloors(keysFile, BUCKET)).rejects.toMatchObject({
+        code: "E_REGISTRY_UNAVAILABLE",
+        message: expect.stringMatching(message),
+      });
+    },
+  );
 
   it.each(["Bad_Bucket", ""])(
     "refuses the bucket name '%s' before any fetch",

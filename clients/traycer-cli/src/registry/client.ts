@@ -402,14 +402,17 @@ export async function createRegistryClient(
         const onSignatureHeartbeat = (heartbeat: NetworkHeartbeat): void =>
           emitRegistryHeartbeat(opts.onProgress, "signature", heartbeat);
         // The countersignature comes from the origin that served the
-        // minisign signature it covers.
+        // minisign signature it covers, as that signature's sibling: the
+        // suffix goes on the path, and any query stays after it.
         const mldsaSidecarCheck = (
           signatureUrl: string,
           signal: AbortSignal,
         ): MldsaSidecarCheck | null => {
           const keys = trustedKeySet.mldsaKeys;
           if (keys === null) return null;
-          const sidecarUrl = `${signatureUrl}${MLDSA_SIDECAR_SUFFIX}`;
+          const queryStart = signatureUrl.search(/[?#]/);
+          const pathEnd = queryStart === -1 ? signatureUrl.length : queryStart;
+          const sidecarUrl = `${signatureUrl.slice(0, pathEnd)}${MLDSA_SIDECAR_SUFFIX}${signatureUrl.slice(pathEnd)}`;
           return {
             readSidecar: () =>
               fetchOptionalSidecarText(
