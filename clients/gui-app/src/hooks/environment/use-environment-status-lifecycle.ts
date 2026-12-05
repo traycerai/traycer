@@ -64,7 +64,7 @@ function knownFactChanged(
   return previous !== undefined && next !== undefined && previous !== next;
 }
 
-/** Settings keeps these placement sources mounted while showing their held answers. */
+/** The Environment picker keeps the placement sources mounted. */
 export function useEnvironmentStatusPlacementLists(): void {
   const catalog = useEnvironmentListQuery(true);
   const environmentIds =

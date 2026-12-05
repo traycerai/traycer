@@ -228,10 +228,12 @@ vi.mock("@/hooks/environment/use-environment-reads", async (importOriginal) => {
   return {
     ...original,
     useEnvironmentStatusRead: (
-      ...args: Parameters<typeof original.useEnvironmentStatusRead>
+      client: HostClient<HostRpcRegistry> | null,
+      hostId: string | null,
+      enabled: boolean,
     ) =>
       mocks.state.realStatus
-        ? original.useEnvironmentStatusRead(...args)
+        ? original.useEnvironmentStatusRead(client, hostId, enabled)
         : { data: mocks.state.status },
   };
 });
