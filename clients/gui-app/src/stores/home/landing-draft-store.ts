@@ -1647,24 +1647,15 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
         const draft = get().drafts.find((d) => d.id === id);
         if (!draft) return;
         if (sameDraftSelection(draft.selection, selection)) return;
-        // A caret move on a row this host does not own (or whose owner the
-        // placement has left) stays local: it is not an edit, must not
-        // fork, and must not dirty the row (a dirty foreign row suppresses
-        // the owner's later documents and has no queued flush).
-        const local = landingRowIsForeign(draft);
+        // A caret move is not an edit: it must not fork or dirty the row. A
+        // dirty row outranks the host's later documents and deletes, so a
+        // caret click would bring back a draft deleted elsewhere. The caret
+        // reaches the host with the next content edit.
         set((state) => ({
           drafts: state.drafts.map((d) =>
-            d.id === id
-              ? {
-                  ...d,
-                  selection,
-                  lastTouchedAt: Date.now(),
-                  generation: local ? d.generation : d.generation + 1,
-                }
-              : d,
+            d.id === id ? { ...d, selection, lastTouchedAt: Date.now() } : d,
           ),
         }));
-        if (!local) notifyDraftLocalEdit(id);
       },
 
       setDraftRunSelection: (id, settings, followsDefault) => {
