@@ -8,7 +8,15 @@ import {
   type RecordedCall,
 } from "./provider-profile-sign-in-again-test-support";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
+import {
+  afterEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type Mock,
+  type MockInstance,
+} from "vitest";
 import { toast } from "sonner";
 import {
   AMBIENT_AUTH_PENDING_REPOLL_CAP,
@@ -83,57 +91,68 @@ async function advanceUntil(done: () => boolean): Promise<void> {
   expect(done()).toBe(true);
 }
 
-async function untilAwaited(harness: Harness, count: number): Promise<void> {
-  await waitFor(() => {
-    expect(methodCount(harness.calls, "providers.awaitLogin")).toBe(count);
-  });
+function expectOpenAndUnsettled(
+  harness: Harness,
+  signedIn: MockInstance<typeof toast.success>,
+): void {
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  expect(harness.onOpenChange).not.toHaveBeenCalled();
+  expect(harness.selected).not.toHaveBeenCalled();
+  expect(signedIn).not.toHaveBeenCalled();
+  expect(harness.cancelCount()).toBe(0);
 }
 
 describe("Sign in again while the host has not named the profile", () => {
-  it.each([
-    { name: "past the old re-ask cap", heldOpen: false },
-    { name: "while the answer is held open", heldOpen: true },
-  ])(
-    "shows Not ready yet $name, ends nowhere, then succeeds once on the named profile",
-    async ({ heldOpen }) => {
-      const signedIn = vi.spyOn(toast, "success");
-      const final = heldAnswer();
-      const harness = renderWith({
-        awaitAnswers: heldOpen
-          ? [final.answer]
-          : [
-              ...Array.from(
-                { length: MORE_ASKS_THAN_THE_OLD_CAP },
-                () => WAITING,
-              ),
-              final.answer,
-            ],
-        listFailuresAfterAwait: 0,
-        listAfterAwait: undefined,
-      });
-      const asks = heldOpen ? 1 : MORE_ASKS_THAN_THE_OLD_CAP + 1;
-      await untilAwaited(harness, asks);
-      if (!heldOpen) {
-        expect(
-          await screen.findByText(PERSON_NOTICE_TEXT.waiting),
-        ).toBeTruthy();
-        expect(screen.getByRole("button", { name: "Done" })).toBeTruthy();
-      }
-      expect(screen.getByRole("dialog")).toBeTruthy();
-      expect(harness.onOpenChange).not.toHaveBeenCalled();
-      expect(harness.selected).not.toHaveBeenCalled();
-      expect(signedIn).not.toHaveBeenCalled();
-      expect(harness.cancelCount()).toBe(0);
+  it("shows Not ready yet past the old re-ask cap, ends nowhere, then succeeds once on the named profile", async () => {
+    vi.useFakeTimers();
+    const signedIn = vi.spyOn(toast, "success");
+    const final = heldAnswer();
+    const harness = renderWith({
+      awaitAnswers: [
+        ...Array.from({ length: MORE_ASKS_THAN_THE_OLD_CAP }, () => WAITING),
+        final.answer,
+      ],
+      listFailuresAfterAwait: 0,
+      listAfterAwait: undefined,
+    });
+    const asks = MORE_ASKS_THAN_THE_OLD_CAP + 1;
+    await advanceUntil(
+      () => methodCount(harness.calls, "providers.awaitLogin") === asks,
+    );
+    expect(screen.getByText(PERSON_NOTICE_TEXT.waiting)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Done" })).toBeTruthy();
+    expectOpenAndUnsettled(harness, signedIn);
 
-      final.settle(NAMED);
-      await waitFor(() => {
-        expect(harness.onOpenChange).toHaveBeenCalledWith(false);
-      });
-      expect(signedIn).toHaveBeenCalledTimes(1);
-      expect(methodCount(harness.calls, "providers.startLogin")).toBe(1);
-      expect(methodCount(harness.calls, "providers.awaitLogin")).toBe(asks);
-    },
-  );
+    final.settle(NAMED);
+    await advanceUntil(() => harness.onOpenChange.mock.calls.length > 0);
+    expect(harness.onOpenChange).toHaveBeenCalledWith(false);
+    expect(signedIn).toHaveBeenCalledTimes(1);
+    expect(methodCount(harness.calls, "providers.startLogin")).toBe(1);
+    expect(methodCount(harness.calls, "providers.awaitLogin")).toBe(asks);
+  });
+
+  it("keeps waiting while the answer is held open, ends nowhere, then succeeds once on the named profile", async () => {
+    const signedIn = vi.spyOn(toast, "success");
+    const final = heldAnswer();
+    const harness = renderWith({
+      awaitAnswers: [final.answer],
+      listFailuresAfterAwait: 0,
+      listAfterAwait: undefined,
+    });
+    await waitFor(() => {
+      expect(methodCount(harness.calls, "providers.awaitLogin")).toBe(1);
+    });
+    expect(screen.queryByText(PERSON_NOTICE_TEXT.waiting)).toBeNull();
+    expectOpenAndUnsettled(harness, signedIn);
+
+    final.settle(NAMED);
+    await waitFor(() => {
+      expect(harness.onOpenChange).toHaveBeenCalledWith(false);
+    });
+    expect(signedIn).toHaveBeenCalledTimes(1);
+    expect(methodCount(harness.calls, "providers.startLogin")).toBe(1);
+    expect(methodCount(harness.calls, "providers.awaitLogin")).toBe(1);
+  });
 
   it.each(["Done", "Close", "Escape"] as const)(
     "closing the pending panel by %s cancels nothing, selects nothing and stops asking",

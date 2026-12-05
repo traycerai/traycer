@@ -120,7 +120,7 @@ describe("Add a profile while the host has not named the profile", () => {
     expect(methodCount(harness.calls, "providers.startLogin")).toBe(1);
   });
 
-  it("shows Not ready yet while the answer is held open, then selects only the named row once", async () => {
+  it("keeps waiting while the answer is held open, then selects only the named row once", async () => {
     const final = heldAnswer();
     const harness = renderAddFlow({
       ...ADD_FLOW_DEFAULTS,
@@ -133,6 +133,7 @@ describe("Add a profile while the host has not named the profile", () => {
     await pressSignIn();
     await advanceUntil(() => awaitCount(harness) === 1);
     expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(screen.queryByText(PERSON_NOTICE_TEXT.waiting)).toBeNull();
     expect(harness.created).not.toHaveBeenCalled();
 
     final.settle(NAMED);
