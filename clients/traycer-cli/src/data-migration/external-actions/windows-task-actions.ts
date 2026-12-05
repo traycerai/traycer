@@ -22,6 +22,8 @@ import {
 } from "../../service/platforms/windows";
 import {
   gateWindowsTaskVerb,
+  isServiceTaskNotOwnedError,
+  serviceTaskNotOwnedReasonOf,
   readWindowsTaskOwnership,
   type PermittedWindowsTask,
   type ScheduledTaskXmlQuery,
@@ -791,6 +793,7 @@ async function writeTaskDefinition(
   const label: ServiceLabel = forward.label;
   const gate = await gateWindowsTaskVerb(label, "create", deps().ownership);
   if (gate.kind === "not-owned") {
+    if (gate.reason !== "other-owner") throw gate.error;
     throw new ExternalActionConflictError(
       forward.taskName,
       "the Scheduled Task is not this account's",
@@ -817,6 +820,17 @@ async function writeTaskDefinition(
       timeoutMs: WINDOWS_SCHTASKS_CREATE_TIMEOUT_MS,
       tolerateNonZeroExit: false,
     });
+  } catch (error) {
+    if (
+      isServiceTaskNotOwnedError(error) &&
+      serviceTaskNotOwnedReasonOf(error) === "other-owner"
+    ) {
+      throw new ExternalActionConflictError(
+        forward.taskName,
+        "the Scheduled Task is not this account's",
+      );
+    }
+    throw error;
   } finally {
     for (const dir of stagedDirs) {
       await rm(dir, { recursive: true, force: true }).catch(() => undefined);

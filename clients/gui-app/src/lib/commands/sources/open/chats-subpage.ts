@@ -1,3 +1,4 @@
+import { teamSandboxOwnerIdentity } from "@/lib/chats/team-sandbox-owner-identity";
 /**
  * Chat-interface half of the opener's unified **Agents** sub-page (see
  * `agents-subpage.ts`): the "New agent (Chat)" creation leaf plus the Task's
@@ -190,6 +191,7 @@ export function useChatsOpenerItems(ctx: CommandContext): ChatsOpenerItems {
     }
     const existing = projection.chats.allIds.map((id) => {
       const chat = projection.chats.byId[id];
+      const sandboxOwner = teamSandboxOwnerIdentity(chat.hostId, chat.userId);
       return openerExistingLeaf(
         "chats",
         ctx,
@@ -201,6 +203,7 @@ export function useChatsOpenerItems(ctx: CommandContext): ChatsOpenerItems {
           // agent" fallback, NOT the creation-tier "New chat" default title.
           name: displayTitle(chat.title, "agent"),
           hostId: chat.hostId ?? defaultHostId,
+          ...(sandboxOwner === undefined ? {} : { ownerUserId: sandboxOwner }),
         },
         badgeFor(chat.hostId),
       );

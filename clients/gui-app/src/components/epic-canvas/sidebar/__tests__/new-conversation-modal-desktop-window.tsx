@@ -1,6 +1,6 @@
 import type { ComponentType } from "react";
 import { Selection } from "@tiptap/pm/state";
-import { expect } from "vitest";
+import { expect, onTestFinished } from "vitest";
 import type { DesktopStateTestMain } from "@/lib/persist/__tests__/desktop-state-test-bridge";
 import {
   launchDesktopDraftWindow,
@@ -25,15 +25,15 @@ export async function openModalWindow(
   setCleanup: (cleanup: () => void) => void,
 ) {
   let attachLate: (key: string) => Promise<void> = async () => {};
+  const windowId =
+    typeof mountAt === "object" ? (mountAt.windowId ?? "w2") : "w2";
   if (mountAt !== "before-preferences-attach") {
-    const windowId =
-      typeof mountAt === "object" ? (mountAt.windowId ?? "w2") : "w2";
     await launchDesktopDraftWindow(clearing, windowId, null);
     if (typeof mountAt === "object") await mountAt.install();
   } else {
     ({ attach: attachLate } = await launchDesktopDraftWindowAttachingLate(
       clearing,
-      "w2",
+      windowId,
       () => undefined,
     ));
   }
@@ -88,11 +88,17 @@ export async function openModalWindow(
   const previousInputs = new Set(
     document.querySelectorAll<HTMLElement>("[contenteditable=true]"),
   );
+  const ready = Promise.withResolvers<void>();
+  testState.editorReady = ready.resolve;
+  const clearReady = (): void => {
+    if (testState.editorReady === ready.resolve) testState.editorReady = null;
+  };
+  onTestFinished(clearReady);
   const { unmount } = rtl.render(<Modal />);
   setCleanup(unmount);
-  await rtl.waitFor(() => {
-    expect(testState.editorRef?.current?.isReady()).toBe(true);
-  });
+  await ready.promise;
+  clearReady();
+  expect(testState.editorRef?.current?.isReady()).toBe(true);
   const editorRef = testState.editorRef;
   const input = () => {
     const found = [
@@ -155,9 +161,7 @@ export async function openModalWindow(
         : extractPlainTextFromComposerJSONContent(content);
     },
     attachPreferences: () =>
-      rtl.act(async () => {
-        await attachLate(persistKey(STORE_KEYS.newConversationDraft));
-      }),
+      attachLate(persistKey(STORE_KEYS.newConversationDraft)),
     clearInAnotherWindow: () =>
       rtl.act(async () => {
         await clearing.service.clear({ requestId: "clear" });

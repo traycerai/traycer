@@ -1,3 +1,4 @@
+import { useSettingsDefaultHostId } from "@/components/settings/settings-default-host";
 import { useEffect, useState, type ReactNode } from "react";
 import type { EnvironmentInvitation } from "@traycer/protocol/host/environment/contracts";
 import { ChevronDown } from "lucide-react";
@@ -73,14 +74,15 @@ function useEnvironmentPickerModel(scope: HostScope): EnvironmentPickerModel {
   const setDefaultPick = useSettingsEnvironmentPickStore(
     (state) => state.setDefaultPick,
   );
+  const pageHostId = useSettingsDefaultHostId(scope.activeHostId);
   const statuses = model.statuses;
   const stale = isStaleLocalPick(pick, model.picker, statuses);
   const { defaultPick } = model.picker;
   // Syncs host-reported state into the window's pick: the store is read by
   // pages that do not mount this hook.
   useEffect(() => {
-    setDefaultPick(defaultPick, scope.activeHostId);
-  }, [defaultPick, setDefaultPick, scope.activeHostId]);
+    setDefaultPick(defaultPick, pageHostId);
+  }, [defaultPick, setDefaultPick, pageHostId]);
   useEffect(() => {
     if (stale) setPickUnprompted(PERSONAL_PICK);
   }, [stale, setPickUnprompted]);

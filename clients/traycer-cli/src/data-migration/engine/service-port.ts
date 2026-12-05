@@ -16,13 +16,18 @@ import {
 } from "../../host/supervisor-lock";
 import { stopHostServiceWithAttempt } from "../../host/update-mutation";
 import { isErrnoException } from "../../runner/errors";
-import { createServiceController, type ServiceController } from "../../service";
+import {
+  createServiceController,
+  startRelocatedHost,
+  type ServiceController,
+} from "../../service";
 import {
   devServiceLabelForSlot,
   serviceLabelFor,
   serviceManifestPath,
   type ServiceLabel,
 } from "../../service/label";
+import { isServiceMutationAuthorityError } from "../../service/mutation-authority";
 import { DEV_DESKTOP_SLOT_ENV } from "../../store/dev-desktop-slot";
 import {
   cliLockPath,
@@ -38,6 +43,7 @@ import type { DataRootPair } from "../external-actions/windows-task-actions";
 import {
   planWindowsTaskQuiesce,
   planWindowsTaskRelocation,
+  windowsTaskForwardSchema,
 } from "../external-actions/windows-task-actions";
 import { planWindowsUserPathRelocation } from "../external-actions/windows-user-path-action";
 import { EngineStop, engineBlocker, type EngineBlocker } from "./engine-types";
@@ -70,6 +76,12 @@ export interface ServiceRelocationPort {
    * stopped; the admitted-process survey decides whether anything still runs.
    */
   stopRunningHosts(roots: DataRootPair): Promise<readonly EngineBlocker[]>;
+  startHosts(
+    root: string,
+    actions: readonly ExternalAction[],
+    verify: () => void,
+    confirmRunning: () => void,
+  ): Promise<readonly EngineBlocker[]>;
 }
 
 /** Every label whose registration could name the source root. */
@@ -245,8 +257,44 @@ async function stopHosts(
   return blockers;
 }
 
+async function startHosts(
+  root: string,
+  actions: readonly ExternalAction[],
+  verify: () => void,
+  confirmRunning: () => void,
+): Promise<readonly EngineBlocker[]> {
+  const blockers: EngineBlocker[] = [];
+  const labels = actions.flatMap((action) => {
+    const task = windowsTaskForwardSchema.safeParse(action.forward);
+    return task.success && task.data.stage === "quiesce"
+      ? [task.data.label]
+      : [];
+  });
+  let running = 0;
+  for (const label of labels) {
+    try {
+      if (
+        await asLabelSlot(label, () => startRelocatedHost(label, root, verify))
+      )
+        running += 1;
+    } catch (error) {
+      if (isServiceMutationAuthorityError(error)) throw error;
+      blockers.push(
+        engineBlocker(
+          "host-start-failed",
+          label.id,
+          "Traycer could not confirm the host started. Run `traycer host service start` to try again.",
+        ),
+      );
+    }
+  }
+  if (running > 0 && running === labels.length) confirmRunning();
+  return blockers;
+}
+
 export function windowsServiceRelocationPort(): ServiceRelocationPort {
   return {
+    startHosts,
     planQuiesce: async (roots) =>
       planWindowsTaskQuiesce({
         labels: await migrationServiceLabels(roots.sourceRoot),
@@ -272,6 +320,7 @@ export function posixServiceRelocationPort(input: {
   readonly manifestPathFor: (label: ServiceLabel) => string;
 }): ServiceRelocationPort {
   return {
+    startHosts: () => Promise.resolve([]),
     planQuiesce: async (roots) => {
       const blockers: ExternalActionBlocker[] = [];
       for (const label of await migrationServiceLabels(roots.sourceRoot)) {

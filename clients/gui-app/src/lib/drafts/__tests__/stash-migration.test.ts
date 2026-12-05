@@ -459,9 +459,15 @@ describe("the local stash on desktop, taken in through main", () => {
 
     await window.stash.migrateLocalStash();
 
-    expect(window.windows.get("w1").landingDrafts.map(({ id }) => id)).toEqual([
-      stashDraftId("stash-newer"),
-      stashDraftId("stash-older"),
+    expect(window.windows.get("w1").landingDrafts).toEqual([
+      expect.objectContaining({
+        id: stashDraftId("stash-newer"),
+        localContentEdit: true,
+      }),
+      expect.objectContaining({
+        id: stashDraftId("stash-older"),
+        localContentEdit: true,
+      }),
     ]);
     expect(await databaseNames()).not.toContain(STASH_DB_NAME);
     // Seen again in Chromium: once is once.
