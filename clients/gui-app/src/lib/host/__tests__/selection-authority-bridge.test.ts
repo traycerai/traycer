@@ -1117,7 +1117,7 @@ describe("mountSelectionAuthorityBridge", () => {
     }
   });
 
-  it("keeps the surviving window on pool until its parked relay returns", async () => {
+  it("matches ordinary host recovery for a window opened during the outage", async () => {
     const authority = buildAuthority({
       localHostId: null,
       hosts: [
@@ -1203,6 +1203,9 @@ describe("mountSelectionAuthorityBridge", () => {
       authority.clock.advance(90_000);
       expect(first.store.getState().servingPeer).toEqual({ kind: "pool" });
       expect(second.store.getState().servingPeer).toEqual({ kind: "pool" });
+      const openedDuringOutage = await openWindow("window-three");
+      const openedEffectiveHost =
+        openedDuringOutage.store.getState().effectiveHostId;
       firstRelay.session.close();
       first.bridge.dispose();
       first.kernel.dispose();
@@ -1221,14 +1224,13 @@ describe("mountSelectionAuthorityBridge", () => {
         kind: "computer",
         hostId: "host-1",
       });
-      const reopened = await openWindow("window-three");
-      expect(reopened.store.getState().servingPeer).toEqual({
-        kind: "computer",
-        hostId: "host-1",
-      });
-      reopened.bridge.dispose();
-      reopened.kernel.dispose();
-      reopened.client.dispose();
+      expect(openedEffectiveHost).toBeNull();
+      expect(openedDuringOutage.store.getState().effectiveHostId).toBe(
+        "host-1",
+      );
+      openedDuringOutage.bridge.dispose();
+      openedDuringOutage.kernel.dispose();
+      openedDuringOutage.client.dispose();
       authority.engine.reporterDetached("window-three");
     } finally {
       firstRelay.session.close();
