@@ -578,10 +578,12 @@ function sameAuthoredBodyNodes(
   edited: Y.XmlFragment,
 ): readonly boolean[] {
   if (original.length !== edited.length) return [];
-  return Array.from({ length: original.length }, (_, index) =>
+  const before = original.toArray();
+  const after = edited.toArray();
+  return before.map((node, index) =>
     Y.compareRelativePositions(
-      Y.createRelativePositionFromTypeIndex(original, index),
-      Y.createRelativePositionFromTypeIndex(edited, index),
+      Y.createRelativePositionFromTypeIndex(node, 0, -1),
+      Y.createRelativePositionFromTypeIndex(after[index], 0, -1),
     ),
   );
 }

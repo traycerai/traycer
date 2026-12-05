@@ -2902,6 +2902,8 @@ export function createOpenEpicStore(
       // eslint-disable-next-line complexity -- Attribute every captured cut to its worker answer.
       async (): Promise<CapturedBodyCarryManifest> => {
         if (!isBindingCurrent()) return { bodies: [], complete: false };
+        if (scope?.heldPrefix === true && heldAttachment === undefined)
+          return { bodies: [], complete: false, bodyComplete: false };
         cutoff = lastLocalSequence();
         acknowledgedRevision = namedBodies.acknowledgedCarryRevision(
           scope?.artifactId,
@@ -4872,7 +4874,7 @@ export function createOpenEpicStore(
             // Acknowledged after this seed was proved: prove it again rather
             // than replay it.
             if (proof === undefined || proof.cuts.get(cutId) !== true)
-              return { settlement: { kind: "wait", for: "capture" } };
+              return { settlement: { kind: "wait", for: "proof" } };
             seedSnapshot = proof.seedSnapshot;
             covered.push(carry);
           }
@@ -4932,7 +4934,7 @@ export function createOpenEpicStore(
           const proved = provedArchiveSnapshot(capture.placements);
           if (proved === null) return null;
           if (proved === "unproved")
-            return { settlement: { kind: "wait", for: "capture" } };
+            return { settlement: { kind: "wait", for: "proof" } };
           const generation = servedCarryGeneration(artifactId, target.docGuid);
           const ownsCredit = () =>
             generation !== undefined &&
