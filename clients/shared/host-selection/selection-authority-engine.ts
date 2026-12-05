@@ -429,6 +429,7 @@ interface DesiredWindowFacts {
   readonly effective: string | null;
   readonly leases: readonly HostLeaseSnapshot[];
   readonly automatic: readonly string[];
+  readonly appWideEligible: readonly string[];
   readonly compatible: readonly string[];
   readonly proved: readonly string[];
   readonly mru: readonly string[];
@@ -467,7 +468,11 @@ function decideDesiredWindow(f: DesiredWindowFacts): {
     return result(f.target);
   const effective = f.hypothetical ?? f.effective;
   const restarting =
-    effective !== null && lease(effective)?.status === "restarting-expected"
+    effective !== null &&
+    (effective === f.target ||
+      effective === f.local ||
+      f.appWideEligible.includes(effective)) &&
+    lease(effective)?.status === "restarting-expected"
       ? effective
       : null;
   if (restarting !== null && f.proved.includes(restarting)) {
@@ -525,7 +530,6 @@ function decideDesiredWindow(f: DesiredWindowFacts): {
 interface WindowDecisionFacts extends DesiredWindowFacts {
   readonly servingHost: string | null;
   readonly heldOnlyByEnsure: string | null;
-  readonly appWideEligible: readonly string[];
   readonly usableSince: readonly {
     readonly hostId: string;
     readonly since: number;
@@ -1158,6 +1162,24 @@ function attemptKey(incarnationId: string, attemptId: string): string {
   return `${incarnationId}#${attemptId}`;
 }
 
+function sameFleetFacts(a: HostFleetSnapshot, b: HostFleetSnapshot): boolean {
+  return (
+    a.identityGeneration === b.identityGeneration &&
+    a.localHostId === b.localHostId &&
+    a.hosts.length === b.hosts.length &&
+    a.hosts.every((host, index) => {
+      const other = b.hosts[index];
+      return (
+        other !== undefined &&
+        host.hostId === other.hostId &&
+        host.kind === other.kind &&
+        host.teamOwned === other.teamOwned &&
+        host.route === other.route
+      );
+    })
+  );
+}
+
 function selectionEquals(a: SelectionState, b: SelectionState): boolean {
   return (
     a.preferredHostId === b.preferredHostId &&
@@ -1625,7 +1647,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     const lostSessions = [
       ...(record.attachment?.sessions.values() ?? []),
     ].filter((session) => this.isQualifiedSession(session));
-    record.attachment = null;
+    this.retireAttachment(record);
     for (const entry of this.departures) {
       if (
         lostSessions.some((session) => session.hostId === entry.hostId) &&
@@ -2614,7 +2636,12 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     const dueContext = this.dueWindowContext();
     if (
       source === "published" &&
-      !this.settleDueWindow(false, false, this.options.clock.now(), dueContext)
+      !this.settleDueWindow(
+        this.hasFleetAnswer && sameFleetFacts(this.fleet, snapshot),
+        false,
+        this.options.clock.now(),
+        dueContext,
+      )
     )
       return;
     if (
@@ -3211,6 +3238,9 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     if (
       effective !== null &&
       heldEffective &&
+      (effective.hostId === targetHostId ||
+        effective.hostId === this.fleet.localHostId ||
+        this.allowsAutomaticFallback(effective.hostId)) &&
       !(this.poolAfterLoss && poolOpen)
     ) {
       this.returnReady = null;
@@ -4215,7 +4245,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     const serving =
       this.options.poolConfigured &&
       incumbent?.kind === "computer" &&
-      this.leaseFor(incumbent.hostId, leases)?.status === "dead"
+      (!deferDelivery ||
+        this.leaseFor(incumbent.hostId, leases)?.status === "dead")
         ? this.deriveServing(
             effectiveHostId,
             targetHostId,
@@ -4326,7 +4357,62 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       ? this.deriveLeases(now, cause)
       : initialLeases;
     this.trackUsability(leases, now);
-    const derived = this.deriveSelection(leases, cause, now, servingBefore);
+    const oldServing = this.selection.servingPeer;
+    const servingLostByObservation =
+      oldServing?.kind === "computer" &&
+      this.leaseFor(oldServing.hostId, this.leases)?.status === "ready" &&
+      this.leaseFor(oldServing.hostId, leases)?.status !== "ready";
+    const derived = this.deriveSelection(
+      leases,
+      cause,
+      now,
+      servingLostByObservation ? undefined : servingBefore,
+    );
+    if (
+      servingBefore !== undefined &&
+      servingBefore.effectiveHostId !== this.selection.effectiveHostId &&
+      derived.effectiveHostId === this.selection.effectiveHostId
+    ) {
+      const awaited = this.deriveAwaitedHostIds(derived, leases);
+      // The due window move and this observation have not been delivered yet.
+      // Give that one return event the serving answer of the completed
+      // transaction, so listeners never see the intermediate peer.
+      for (let i = this.eventQueue.length - 1; i >= 0; i -= 1) {
+        const queued = this.eventQueue[i];
+        if (queued?.kind === "reattach") break;
+        if (queued?.kind !== "selection") continue;
+        if (
+          queued.event.change.returnedToLeftHost &&
+          queued.event.change.preferredHostId === derived.preferredHostId &&
+          queued.event.change.targetHostId === derived.targetHostId &&
+          queued.event.change.awaitedHostIds.length === awaited.length &&
+          queued.event.change.awaitedHostIds.every(
+            (id, index) => id === awaited[index],
+          ) &&
+          queued.event.change.previousEffectiveHostId ===
+            servingBefore.effectiveHostId &&
+          queued.event.change.effectiveHostId === derived.effectiveHostId
+        ) {
+          this.eventQueue[i] = {
+            kind: "selection",
+            event: {
+              ...queued.event,
+              change: {
+                ...queued.event.change,
+                servingPeer: derived.servingPeer,
+                noPeerPresentation: derived.noPeerPresentation,
+              },
+            },
+          };
+          this.selection = {
+            ...this.selection,
+            servingPeer: derived.servingPeer,
+            noPeerPresentation: derived.noPeerPresentation,
+          };
+        }
+        break;
+      }
+    }
     this.applyWindowDecision(cause, now, leases, derived);
   }
 
