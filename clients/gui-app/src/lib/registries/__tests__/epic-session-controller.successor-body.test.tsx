@@ -422,10 +422,11 @@ describe("the successor holds what the old server confirmed", () => {
     });
 
     it("raises the request with the pool floor and reoffers it after the candidate binding changes", async () => {
-      const scenario = await open(
+      const scenario = await openWithAppSessions(
         "minimum-position-floor-rise",
-        [pool(6), computer(6)],
+        [pool(6), computer(6), computer(6)],
         10,
+        new Map([[2, { paragraphs: [SEED], seedPosition: 10 }]]),
       );
       const { artifactId } = scenario;
       await confirmWords(scenario, scenario.first, [
@@ -492,28 +493,10 @@ describe("the successor holds what the old server confirmed", () => {
       await scenario.settle();
 
       expect(candidate.guid).not.toBe(originalGuid);
-      const freshGuid = candidate.guid;
-      expect(positionRequests(candidate)).toEqual([
-        {
-          envelope: {
-            kind: "needPublishedSeq",
-            artifactId,
-            docGuid: originalGuid,
-            minPublishedSeq: 11,
-            hasBinaryPayload: false,
-          },
-          binaryPayload: null,
-        },
-        {
-          envelope: {
-            kind: "needPublishedSeq",
-            artifactId,
-            docGuid: originalGuid,
-            minPublishedSeq: 12,
-            hasBinaryPayload: false,
-          },
-          binaryPayload: null,
-        },
+      const freshComputer = scenario.servers().at(2);
+      assertTestFixture(freshComputer, "expected replacement computer session");
+      const freshGuid = freshComputer.guid;
+      expect(positionRequests(freshComputer)).toEqual([
         {
           envelope: {
             kind: "needPublishedSeq",
@@ -527,14 +510,14 @@ describe("the successor holds what the old server confirmed", () => {
       ]);
       expect(scenario.shownBy()).toBe(POOL_HOST_ID);
 
-      const requestsBeforeReconnect = positionRequests(candidate);
-      scenario.lose(candidate);
+      const requestsBeforeReconnect = positionRequests(freshComputer);
+      scenario.lose(freshComputer);
       await scenario.settle();
-      expect(positionRequests(candidate)).toEqual(requestsBeforeReconnect);
+      expect(positionRequests(freshComputer)).toEqual(requestsBeforeReconnect);
 
-      scenario.reconnect(candidate);
+      scenario.reconnect(freshComputer);
       await scenario.settle();
-      expect(positionRequests(candidate)).toEqual([
+      expect(positionRequests(freshComputer)).toEqual([
         ...requestsBeforeReconnect,
         {
           envelope: {
@@ -548,6 +531,20 @@ describe("the successor holds what the old server confirmed", () => {
         },
       ]);
       expect(scenario.shownBy()).toBe(POOL_HOST_ID);
+
+      freshComputer.refresh(
+        (fragment) => typeAtEnd(fragment, "first-word second-word"),
+        { publishedSeq: 12 },
+      );
+      await scenario.settle();
+      expect(scenario.shownBy()).toBe(COMPUTER_HOST_ID);
+      expect(scenario.shown()).toEqual([`${SEED} first-word second-word`]);
+      scenario.type("current-write");
+      await scenario.settle();
+      expect(freshComputer.received()).toHaveLength(1);
+      expect(textOf(freshComputer.doc, artifactId)).toEqual([
+        `${SEED} first-word second-word current-write`,
+      ]);
     });
 
     it("keeps the existing 30-second pool-send pause when a request has no answer", async () => {
@@ -662,11 +659,11 @@ describe("the successor holds what the old server confirmed", () => {
     it("the old room's text is not the document and takes nothing; the same computer at minor 5 opens it and takes typing", async () => {
       const scenario = await openWithAppSessions(
         "never-closed",
-        [pool(5), computer(1), computer(1)],
+        [pool(5), computer(1), computer(1), computer(5)],
         10,
-        // The pool is replaced and the window opens a fresh session on the computer.
         new Map([
           [2, { paragraphs: ["old room words"], seedPosition: undefined }],
+          [3, { paragraphs: [SEED], seedPosition: 12 }],
         ]),
       );
       const { artifactId } = scenario;
@@ -705,12 +702,15 @@ describe("the successor holds what the old server confirmed", () => {
       });
       await scenario.settle();
 
+      const currentComputer = scenario.servers().at(3);
+      assertTestFixture(currentComputer, "expected current computer session");
       expect(scenario.shown()).toEqual([SEED]);
       expect(scenario.shownBy()).toBe(COMPUTER_HOST_ID);
       scenario.type("vq2");
       await scenario.settle();
       expect(sentToComputers(scenario)).toHaveLength(1);
-      expect(textOf(served.doc, artifactId)).toEqual([`${SEED} vq2`]);
+      expect(currentComputer.received()).toHaveLength(1);
+      expect(textOf(currentComputer.doc, artifactId)).toEqual([`${SEED} vq2`]);
     });
   });
 
@@ -836,6 +836,16 @@ describe("the successor holds what the old server confirmed", () => {
       await confirmWords(scenario, scenario.first, [
         { word: "vw", position: undefined },
       ]);
+      const epicId = `epic-returns-${returning.hostId}-${String(ordinal)}`;
+      const sourceHandle = __getOpenEpicRegistryForTests().peek(epicId);
+      assertTestFixture(
+        sourceHandle,
+        "expected the confirming computer handle",
+      );
+      const confirmed = sourceHandle
+        .readAcknowledgedBodyCarry?.(artifactId)
+        .at(0);
+      assertTestFixture(confirmed, "expected the acknowledged source cut");
       scenario.lose(scenario.first);
       const poolServer = await scenario.moveToNext({
         seed: bodyDoc(artifactId, [`${SEED} vu`], 7015),
@@ -849,34 +859,51 @@ describe("the successor holds what the old server confirmed", () => {
           returning.hostId === COMPUTER_HOST_ID ? scenario.first : undefined,
       });
       await scenario.settle();
-      return { scenario, poolServer, back, artifactId };
+      return {
+        scenario,
+        poolServer,
+        back,
+        artifactId,
+        epicId,
+        sourceHandle,
+        confirmed,
+      };
     }
 
-    it("the window takes that copy, reads synced, and places nothing it confirmed", async () => {
-      const { scenario, poolServer, back, artifactId } = await returnWithCopy(
-        computer(5),
-        [`${SEED} vw vu`],
-      );
+    it.each([
+      {
+        caseName: "an independent merged copy that only looks complete",
+        copy: [`${SEED} vw vu`],
+      },
+      {
+        caseName: "a copy missing the confirmed word",
+        copy: [SEED],
+      },
+    ])("parks on the confirming source with $caseName", async ({ copy }) => {
+      const {
+        scenario,
+        poolServer,
+        back,
+        artifactId,
+        epicId,
+        sourceHandle,
+        confirmed,
+      } = await returnWithCopy(computer(5), copy);
 
-      expect(scenario.shown()).toEqual([`${SEED} vw vu`]);
+      expect(scenario.shown()).toEqual([`${SEED} vw`]);
       expect(scenario.shownBy()).toBe(COMPUTER_HOST_ID);
-      expect(scenario.unsynced()).toBe(false);
+      expect(
+        __getOpenEpicRegistryForTests().heldArtifactBody(epicId, artifactId)
+          ?.source,
+      ).toBe(sourceHandle);
+      expect(
+        sourceHandle
+          .readAcknowledgedBodyCarry?.(artifactId)
+          .map(({ cutId }) => cutId),
+      ).toContain(confirmed.cutId);
       expect(back.received()).toHaveLength(0);
       expect(poolServer.received()).toHaveLength(0);
-      expect(textOf(back.doc, artifactId)).toEqual([`${SEED} vw vu`]);
-    });
-
-    it("the window takes that computer's copy even when it lacks the word the computer confirmed", async () => {
-      // The computer set its log aside: its own copy is the only proof.
-      const { scenario, back, artifactId } = await returnWithCopy(computer(5), [
-        SEED,
-      ]);
-
-      expect(scenario.shown()).toEqual([SEED]);
-      expect(scenario.shownBy()).toBe(COMPUTER_HOST_ID);
-      expect(scenario.unsynced()).toBe(false);
-      expect(back.received()).toHaveLength(0);
-      expect(textOf(back.doc, artifactId)).toEqual([SEED]);
+      expect(textOf(back.doc, artifactId)).toEqual(copy);
     });
 
     it("guard: another computer with the same merged copy is behind", async () => {
