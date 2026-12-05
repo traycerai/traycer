@@ -1,6 +1,5 @@
 import { replaceEqualDeep } from "@tanstack/react-query";
 import type {
-  ArtifactBodyCarryManifest,
   ArtifactBodyReplaySource,
   ArtifactBodyTakeoverSeed,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
@@ -19,11 +18,6 @@ import {
   readArtifactBodyReplayProof,
   type ArtifactBodyReplayProof,
 } from "./worker/stage-artifact-body-replay";
-
-export type ArtifactSeedCoverageVerdict =
-  | "covered"
-  | "insufficient"
-  | "unknown";
 
 function decodeReceiptSnapshot(base64: string): Y.Snapshot | null {
   try {
@@ -45,40 +39,6 @@ function decodeReceiptSnapshot(base64: string): Y.Snapshot | null {
     return null;
   }
 }
-
-/** The two receipts must describe this artifact's same originating editor. */
-export function compareArtifactSeedCoverage(
-  candidate: ArtifactSeedCoverage | undefined,
-  required: ArtifactSeedCoverage,
-): ArtifactSeedCoverageVerdict {
-  if (
-    candidate === undefined ||
-    candidate.docGuid !== required.docGuid ||
-    !artifactSeedCoverageSchema.safeParse(candidate).success ||
-    !artifactSeedCoverageSchema.safeParse(required).success
-  ) {
-    return "unknown";
-  }
-  const snapshot = decodeReceiptSnapshot(candidate.snapshotBase64);
-  const needed = decodeReceiptSnapshot(required.snapshotBase64);
-  if (snapshot === null || needed === null) return "unknown";
-  for (const [client, clock] of needed.sv) {
-    if ((snapshot.sv.get(client) ?? 0) < clock) return "insufficient";
-  }
-  const combinedDeletes = Y.mergeDeleteSets([snapshot.ds, needed.ds]);
-  return Y.equalDeleteSets(snapshot.ds, combinedDeletes)
-    ? "covered"
-    : "insufficient";
-}
-
-export type ArtifactSeedRequirement = NonNullable<
-  ArtifactBodyCarryManifest["seedRequirements"]
->[number];
-
-type SeedCoverageRequirement = Omit<
-  ArtifactSeedRequirement,
-  "offered" | "publishedSeq"
->;
 
 function decodeArchiveAuthority(
   artifactId: string,
@@ -144,7 +104,7 @@ function sameArchiveContent(
  * server has written to yet reads as empty. False when either history is
  * incomplete or holds content this app cannot read.
  */
-export function sameBodyContent(
+function sameBodyContent(
   artifactId: string,
   left: Uint8Array,
   right: Uint8Array,
@@ -264,68 +224,4 @@ export function proveAcknowledgedArchive(
   );
   if (![...cuts.values()].some(Boolean)) return null;
   return { seedSnapshot: Y.encodeSnapshot(destination.snapshot), cuts };
-}
-
-function sharesHistory(a: Y.Snapshot, b: Y.Snapshot): boolean {
-  return [...a.sv.keys()].some((client) => b.sv.has(client));
-}
-
-/**
- * The seed's receipt holds every word the outgoing host confirmed. What the
- * window offered beyond those the host never acknowledged, so it is owed work,
- * placed on the seed as such.
- */
-function coversConfirmedBasis(
-  requirement: SeedCoverageRequirement,
-  receipt: ArtifactSeedCoverage | undefined,
-): boolean {
-  if (receipt === undefined || requirement.coveredUpdate === null) return false;
-  const offered = decodeReceiptSnapshot(receipt.snapshotBase64);
-  if (offered === null) return false;
-  const confirmed = new Y.Doc();
-  try {
-    Y.applyUpdate(confirmed, requirement.coveredUpdate);
-    if (
-      confirmed.store.pendingStructs !== null ||
-      confirmed.store.pendingDs !== null
-    )
-      return false;
-    return snapshotContainsSnapshot(offered, Y.snapshot(confirmed));
-  } catch {
-    return false;
-  } finally {
-    confirmed.destroy();
-  }
-}
-
-export function seedCoversOutgoingBody(
-  requirement: SeedCoverageRequirement,
-  receipt: ArtifactSeedCoverage | undefined,
-  seedUpdate: Uint8Array,
-): boolean {
-  const verdict =
-    requirement.receipt === null
-      ? "unknown"
-      : compareArtifactSeedCoverage(receipt, requirement.receipt);
-  if (verdict === "covered") return true;
-  if (verdict === "insufficient" && coversConfirmedBasis(requirement, receipt))
-    return true;
-  if (requirement.coveredUpdate === null) return false;
-
-  const confirmed = decodeArchiveAuthority(
-    requirement.artifactId,
-    requirement.coveredUpdate,
-  );
-  const destination = decodeArchiveAuthority(
-    requirement.artifactId,
-    seedUpdate,
-  );
-  if (confirmed === null || destination === null) return false;
-  if (snapshotContainsSnapshot(destination.snapshot, confirmed.snapshot))
-    return true;
-  return (
-    verdict !== "insufficient" &&
-    !sharesHistory(destination.snapshot, confirmed.snapshot) &&
-    sameArchiveContent(destination, confirmed)
-  );
 }

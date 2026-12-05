@@ -302,17 +302,20 @@ export class OwedBodyWork {
     const owner = this.bindings.get(binding);
     const pending =
       owner === undefined ? [] : (plan.target.attempt?.writes(owner) ?? []);
-    const prior = [...(owner?.writes ?? []), ...pending].filter((write) => {
-      if (write.sourceGuid !== source.sourceDocGuid) return false;
-      const available = pending.includes(write) ? seed : authority;
-      if (available === null) return false;
-      if (write.native)
-        return snapshotContainsSnapshot(available, write.before);
-      return (
-        snapshotContainsBodyProof(available, write.proof) ||
-        snapshotContainsSnapshot(available, write.destination)
-      );
-    });
+    const pendingWrites = new Set(pending);
+    const prior = [...(owner?.writes ?? []), ...pendingWrites].filter(
+      (write) => {
+        if (write.sourceGuid !== source.sourceDocGuid) return false;
+        const available = pendingWrites.has(write) ? seed : authority;
+        if (available === null) return false;
+        if (write.native)
+          return snapshotContainsSnapshot(available, write.before);
+        return (
+          snapshotContainsBodyProof(available, write.proof) ||
+          snapshotContainsSnapshot(available, write.destination)
+        );
+      },
+    );
     const account = (bytes: Uint8Array, proof: BodyBatchProof) => {
       if (authority !== null && snapshotContainsBodyProof(authority, proof))
         evidence.push(bytes);

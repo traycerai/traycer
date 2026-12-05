@@ -8645,7 +8645,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     },
   );
 
-  it("recovers a refused held edit after scoped source completion on the same seed", async () => {
+  it("carries a refused held edit at the first readable writable seed", async () => {
     const sourceEpoch = "held-requirement-source-epoch";
     const sourceGuid = "held-requirement-source-guid";
     const updateGate: { current: OrdinaryBodyUpdateCallGate | null } = {
@@ -8691,37 +8691,11 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       await sourceWorker.flush();
     });
 
-    const sourceTarget = rig.sourceHandle.getBodyTarget?.(rig.artifactId);
-    assertTestFixture(sourceTarget, "expected the exact outgoing target");
-    const sourceRequirements =
-      await rig.sourceHandle.readBodySeedRequirements?.();
-    expect(sourceRequirements).toMatchObject([
-      {
-        artifactId: rig.artifactId,
-        sourceAttachment: sourceTarget.attachment,
-        sourceDocGuid: sourceGuid,
-        receipt: snapshotCoverage(sourceGuid, source.doc),
-      },
-    ]);
-    const coveredUpdate = sourceRequirements?.[0]?.coveredUpdate;
-    assertTestFixture(coveredUpdate, "expected the covered source update");
-    expect(Array.from(coveredUpdate)).toEqual(
-      Array.from(Y.encodeStateAsUpdate(coveredSeed)),
-    );
-    const requirement = vi.spyOn(rig.sourceHandle, "readBodySeedRequirements");
-    requirement.mockRejectedValueOnce(
-      new Error("first retained source requirement read failed"),
-    );
-    onTestFinished(() => requirement.mockRestore());
-    const scoped = vi.spyOn(rig.sourceHandle, "readScopedBodySeedRequirements");
-    scoped.mockRejectedValueOnce(new Error("scoped source read interrupted"));
-    onTestFinished(() => scoped.mockRestore());
     const successorEpoch = "held-requirement-stable-pool-epoch";
     const successorGuid = "held-requirement-stable-pool-guid";
     const successor = await openPoolCarrySuccessor(rig, successorEpoch);
     assertHeldBodyAtTakeover(rig);
     expectCurrentTakeoverOwner(rig);
-    expect(requirement).toHaveBeenCalledTimes(1);
     expect(successor.firstLane.updates).toHaveLength(0);
 
     deliverArtifactDocWithCoverage(successor.firstLane, successorEpoch, {
@@ -8729,34 +8703,16 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       doc: coveredSeed,
       seedCoverage: snapshotCoverage(sourceGuid, coveredSeed),
     });
-    await waitFor(() =>
-      expect(
-        rig.registry.bodyProgressForTests(rig.epicId, rig.artifactId),
-      ).toMatchObject({
-        hasDemand: true,
-        observing: true,
-        awaiting: "capture",
-      }),
-    );
-    expect(successor.firstLane.updates).toHaveLength(0);
-    appendArtifactParagraph(source, "later held edit");
-    await act(async () => {
-      await sourceWorker.flush();
-    });
     await waitFor(() => expect(successor.firstLane.updates).toHaveLength(1));
-    expectCurrentTakeoverOwner(rig);
-    expect(requirement).toHaveBeenCalledTimes(1);
-    const placement = successor.firstLane.updates.at(0);
-    assertTestFixture(
-      placement,
-      "expected the refused edit on the same successor lane",
-    );
-    Y.applyUpdate(coveredSeed, placement.update);
+    const refusedPlacement = successor.firstLane.updates.at(0);
+    assertTestFixture(refusedPlacement, "expected the refused edit placement");
+    Y.applyUpdate(coveredSeed, refusedPlacement.update);
     expect(
       artifactParagraphTexts(
         coveredSeed.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
       ),
-    ).toEqual(["published words", "refused mounted edit", "later held edit"]);
+    ).toEqual(["published words", "refused mounted edit"]);
+    expectCurrentTakeoverOwner(rig);
     expect(rig.registry.peek(rig.epicId)).toBe(successor.handle);
     expect(successor.session.bodyLanes).toEqual([successor.firstLane]);
     expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(true);
@@ -8776,7 +8732,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     expect(successor.firstLane.updates).toHaveLength(1);
   });
 
-  it("keeps a mounted outgoing body through stale destination seeds until a covered reload seed arrives", async () => {
+  it("places the mounted edit on a writable stale seed and settles it on a covered reload", async () => {
     const EPIC_ID = "epic-mounted-outgoing-stale-seed";
     const TAB_ID = "tab-mounted-outgoing-stale-seed";
     const ARTIFACT_ID = "spec-mounted-outgoing-stale-seed";
@@ -8878,13 +8834,11 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     Y.applyUpdate(coveredSource, Y.encodeStateAsUpdate(sourceSeed));
     Y.applyUpdate(coveredSource, outgoingUpdate.update);
     const coveredReceipt = snapshotCoverage(SOURCE_GUID, coveredSource);
-    const sourceRequirements =
-      await outgoingHandle.readBodySeedRequirements?.();
-    const sourceRequirement = sourceRequirements?.find(
-      (requirement) => requirement.artifactId === ARTIFACT_ID,
-    );
-    assertTestFixture(sourceRequirement, "expected outgoing seed requirement");
-    expect(sourceRequirement.receipt).toEqual(coveredReceipt);
+    expect(
+      artifactParagraphTexts(
+        coveredSource.getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID)),
+      ),
+    ).toEqual(["published words", "confirmed peer revision", "outage word"]);
     expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
     expect(tabRequiresCloseConfirm(closeTab)).toBe(true);
 
@@ -8930,9 +8884,17 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     const destinationWorker = spy.workers.at(1);
     assertTestFixture(destinationWorker, "expected destination runtime worker");
     await destinationWorker.flush();
+    await waitFor(() => expect(staleLane.updates).toHaveLength(1));
+    const firstWrite = staleLane.updates[0];
+    Y.applyUpdate(staleSeed, firstWrite.update);
+    expect(
+      artifactParagraphTexts(
+        staleSeed.getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID)),
+      ),
+    ).toContain("outage word");
     staleSeed.destroy();
     await waitFor(() =>
-      expect(registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID)).not.toBeNull(),
+      expect(registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID)).toBeNull(),
     );
     expect(outgoingFragment.toJSON()).toContain("outage word");
     expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
@@ -8954,7 +8916,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     });
     await destinationWorker.flush();
     reloadedStaleSeed.destroy();
-    expect(registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID)).not.toBeNull();
+    expect(registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID)).toBeNull();
     expect(outgoingFragment.toJSON()).toContain("outage word");
     expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
     expect(tabRequiresCloseConfirm(closeTab)).toBe(true);
@@ -9271,24 +9233,9 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(false);
       expect(tabRequiresCloseConfirm(closeTab)).toBe(false);
       const freshReceipt = snapshotCoverage(SOURCE_GUID, sourceSeed);
-      const sourceRequirements =
-        await outgoingHandle.readBodySeedRequirements?.();
-      const sourceRequirement = sourceRequirements?.find(
-        (requirement) => requirement.artifactId === ARTIFACT_ID,
-      );
-      assertTestFixture(
-        sourceRequirement,
-        "expected the clean outgoing seed requirement",
-      );
-      expect(sourceRequirement.receipt).toEqual(freshReceipt);
-      const coveredSourceUpdate = sourceRequirement.coveredUpdate;
-      assertTestFixture(
-        coveredSourceUpdate,
-        "expected the acknowledged source body bytes",
-      );
       const coveredSource = new Y.Doc();
       docs.push(coveredSource);
-      Y.applyUpdate(coveredSource, coveredSourceUpdate);
+      Y.applyUpdate(coveredSource, Y.encodeStateAsUpdate(sourceSeed));
       const coveredSourceFragment = coveredSource.getXmlFragment(
         artifactBodyFragmentName(ARTIFACT_ID),
       );
@@ -9367,9 +9314,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         seedCoverage: staleReceipt,
       });
       await destinationWorker.flush();
-      expect(registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID)).not.toBeNull();
-      expect(outgoingFragment.toJSON()).toContain("post-hold edit");
+      expect(registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID)).toBeNull();
 
+      await waitFor(() => expect(staleLane.updates).toHaveLength(1));
+      expect(tabRequiresCloseConfirm(closeTab)).toBe(true);
       reportBodyMoved(staleLane, DESTINATION_EPOCH);
       await waitFor(() => expect(destinationSession.bodyLanes).toHaveLength(2));
       const reloadedStaleLane = destinationSession.bodyLanes.at(1);
@@ -9389,8 +9337,8 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         seedCoverage: staleReceipt,
       });
       await destinationWorker.flush();
-      expect(registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID)).not.toBeNull();
-      expect(outgoingFragment.toJSON()).toContain("post-hold edit");
+      expect(registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID)).toBeNull();
+
       expect(tabRequiresCloseConfirm(closeTab)).toBe(true);
 
       setTestEffectiveHost("host-b", true);
@@ -9519,9 +9467,12 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       expect(carriedBody.toJSON().match(/host revision/g)).toHaveLength(1);
       expect(carriedBody.toJSON().match(/post-hold edit/g)).toHaveLength(1);
       if (replaceBeforeAck) {
+        const beforeFinal = spy.sessions.length;
         setTestEffectiveHost("host-c", true);
-        await waitFor(() => expect(spy.sessions).toHaveLength(4));
-        const finalSession = spy.sessions.at(3);
+        await waitFor(() =>
+          expect(spy.sessions.length).toBeGreaterThan(beforeFinal),
+        );
+        const finalSession = spy.sessions.at(-1);
         assertPoolTaskLanes(finalSession, "expected the final successor lanes");
         act(() => {
           finalSession.status.onConnectionStatus("open", null, null, null);
@@ -9553,7 +9504,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         await waitFor(() => expect(finalSession.bodyLanes).toHaveLength(1));
         const finalLane = finalSession.bodyLanes.at(0);
         assertTestFixture(finalLane, "expected the final successor body lane");
-        const finalWorker = spy.workers.at(3);
+        const finalWorker = spy.workers.at(-1);
         assertTestFixture(finalWorker, "expected the final successor worker");
         const finalSeed = new Y.Doc();
         docs.push(finalSeed);

@@ -177,7 +177,6 @@ import type { RuntimeProjectionHandlers } from "@traycer-clients/shared/replica-
 import { BridgeDisposedError } from "@traycer-clients/shared/replica-runtime/worker/bridge-endpoint";
 import {
   inertMutationResult,
-  type ArtifactBodyCarryManifest,
   type ArtifactBodyTakeoverSeed,
   type ArtifactBodyReplaySource,
   type OwedSource,
@@ -1580,12 +1579,6 @@ export interface OpenEpicStoreHandle {
     signal: AbortSignal,
     scope: OpenEpicBodyCarryScope | undefined,
   ) => OpenEpicBodyCarryPin;
-  readonly readBodySeedRequirements?: () => Promise<
-    ArtifactBodyCarryManifest["seedRequirements"]
-  >;
-  readonly readScopedBodySeedRequirements?: (
-    artifactId: string,
-  ) => Promise<ArtifactBodyCarryManifest["seedRequirements"]>;
   readonly store: UseBoundStore<StoreApi<OpenEpicState>>;
   readonly dispose: () => void;
   /**
@@ -3043,20 +3036,6 @@ export function createOpenEpicStore(
     };
   }
 
-  async function readBodySeedRequirements(
-    artifactId: string | undefined,
-  ): Promise<ArtifactBodyCarryManifest["seedRequirements"]> {
-    const answer = await runtime.port.call(
-      "body/read-carry",
-      {
-        includeSeedRequirements: true,
-        ...(artifactId === undefined ? {} : { artifactId }),
-      },
-      NO_TRANSFER,
-    );
-    return answer.seedRequirements;
-  }
-
   /** Place adjacent cuts from one source as a single change from the earliest owed basis. */
   // eslint-disable-next-line complexity -- Every check preserves exact cut attribution.
   function collapseContiguousCarries(
@@ -3858,14 +3837,7 @@ export function createOpenEpicStore(
       });
     }
 
-    /**
-     * A held display that owes nothing follows the server's copy at once, as
-     * a reload would, onto an older copy too. It was held only as the writer's
-     * custody through the swap: a keystroke landing in the outgoing body
-     * before the editor rebinds makes the display owe work, and it is then
-     * carried like any other edit, by receipt or equality. Asked at every
-     * qualification, so an edit made since the swap is never released unseen.
-     */
+    /** Recheck at adoption because the outgoing editor can still receive a key. */
     function heldDisplayOwesNothing(
       held: HeldArtifactBody,
       owedCuts: number,
@@ -3876,16 +3848,7 @@ export function createOpenEpicStore(
       );
     }
 
-    /**
-     * Whether the seed's chain position proves a held display whose only work
-     * is words the host acknowledged: the seed holds them, and the display owes
-     * nothing else a seed must hold (design C §2, §7 row 3). Other content it
-     * shows may be older on the seed, as for any display that owes nothing.
-     * With no position, or a word past it, the outgoing body must still be
-     * covered by receipt or equality. Such a display follows the seed through
-     * `followHeldBody`, which never seals its writer, and only while the
-     * successor's room serves the seed's document (`followByPosition`).
-     */
+    /** A positioned seed can settle acknowledged edits through a covered read. */
     function positionProvesHeldDisplay(
       held: HeldArtifactBody,
       owedCuts: number,
@@ -6390,9 +6353,6 @@ export function createOpenEpicStore(
     undeliveredBodyIds: () => namedBodies.undeliveredKeys(),
     observeBodyDelivery: (listener) => namedBodies.observeDelivery(listener),
     pinBodyCarry,
-    readBodySeedRequirements: () => readBodySeedRequirements(undefined),
-    readScopedBodySeedRequirements: (artifactId) =>
-      readBodySeedRequirements(artifactId),
     body: {
       onBodyCutCoverage: (coverage) =>
         namedBodies.noteBodyCutCoverage(coverage),

@@ -3,7 +3,7 @@
  * its revision chain. A server below it keeps reading and writing the
  * document's old room, which is no longer the document.
  */
-export const ARTIFACT_CHAIN_MINOR = 2;
+const ARTIFACT_CHAIN_MINOR = 2;
 
 /**
  * The minor one server's document stream agreed on. `"unknown"` until it has

@@ -183,8 +183,11 @@ import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-c
  *
  * Version 26 shares a held-body prepare ruling across repeated deliveries.
  * An older worker would supersede a pending equality check on the second call.
+ *
+ * Version 27 removes the seed requirements from the body carry manifest.
+ * An older renderer can wait indefinitely for that field before installing a body.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 26;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 27;
 
 /**
  * The runtime facts main's books read between settlements.
@@ -1332,7 +1335,6 @@ export interface RuntimeWorkerCallMap {
   };
   readonly "body/read-carry": {
     readonly request: {
-      readonly includeSeedRequirements?: true;
       readonly artifactId?: string;
     };
     readonly response: ArtifactBodyCarryManifest;
@@ -1470,17 +1472,6 @@ export interface ArtifactBodyCarryManifest {
   }[];
   readonly complete: boolean;
   readonly bodyComplete?: boolean;
-  readonly seedRequirements?: readonly {
-    readonly artifactId: string;
-    readonly sourceDocGuid: string | null;
-    readonly sourceAttachment?: AttachmentId;
-    readonly receipt: ArtifactSeedCoverage | null;
-    readonly coveredUpdate: Uint8Array | null;
-    /** The server was given edits of this body that it has not answered. */
-    readonly offered: boolean;
-    /** The highest chain position the server stated on this document. */
-    readonly publishedSeq: number | null;
-  }[];
 }
 
 export interface ArtifactBodyReplayCompletion {
@@ -2378,45 +2369,13 @@ export const CALL_RESPONSE_PARSERS: {
         ...(body.cutId === undefined ? {} : { cutId: body.cutId }),
       });
     }
-    const manifest = {
+    return {
       bodies,
       complete: value.complete,
       ...(typeof value.bodyComplete === "boolean"
         ? { bodyComplete: value.bodyComplete }
         : {}),
     };
-    if (value.seedRequirements === undefined) return manifest;
-    if (!Array.isArray(value.seedRequirements)) return null;
-    const seedRequirements: NonNullable<
-      ArtifactBodyCarryManifest["seedRequirements"]
-    >[number][] = [];
-    for (const cut of value.seedRequirements) {
-      if (!isRecord(cut) || typeof cut.artifactId !== "string") return null;
-      const { artifactId, sourceDocGuid, sourceAttachment, coveredUpdate } =
-        cut;
-      if (sourceDocGuid !== null && typeof sourceDocGuid !== "string")
-        return null;
-      if (sourceAttachment !== undefined && !isBodyIdentity(sourceAttachment))
-        return null;
-      if (coveredUpdate !== null && !isUint8Array(coveredUpdate)) return null;
-      if (typeof cut.offered !== "boolean") return null;
-      if (
-        cut.publishedSeq !== null &&
-        !(isBodySequence(cut.publishedSeq) && cut.publishedSeq > 0)
-      )
-        return null;
-      const receipt = artifactSeedCoverageSchema.safeParse(cut.receipt);
-      seedRequirements.push({
-        artifactId,
-        sourceDocGuid,
-        ...(sourceAttachment === undefined ? {} : { sourceAttachment }),
-        coveredUpdate,
-        receipt: receipt.success ? receipt.data : null,
-        offered: cut.offered,
-        publishedSeq: cut.publishedSeq,
-      });
-    }
-    return { ...manifest, seedRequirements };
   },
   "body/update": (value) => {
     if (!isRecord(value)) return null;

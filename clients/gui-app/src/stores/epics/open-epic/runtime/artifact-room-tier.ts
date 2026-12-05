@@ -7,10 +7,6 @@ import {
   snapshotContainsSnapshot,
 } from "./body-update-coverage";
 import { bodyOwesWork } from "./body-work-custody";
-import {
-  MAX_ARTIFACT_SEED_SNAPSHOT_BASE64_CHARS,
-  type ArtifactSeedCoverage,
-} from "@traycer/protocol/host/epic/artifact-subscribe";
 import type {
   Admission,
   ArtifactBodyCarryManifest,
@@ -94,7 +90,6 @@ import type { EpicSessionFacts } from "./session-facts";
 import { isWritablePermissionRole } from "./session-facts";
 import {
   decodeBase64,
-  encodeBase64,
   encodeDocStateVectorBase64,
   isNonTrivialYUpdate,
   latestHostCoversDirtyWatermark,
@@ -954,8 +949,6 @@ export function createArtifactRoomTier(
     string,
     { readonly docGuid: string; readonly binding: WriteBinding }
   >();
-  /** The highest chain position this server stated on each document. */
-  const statedPositions = new Map<string, number>();
   const pendingByRoom = new Map<string, Map<string, PendingBodyReplay>>();
   function enqueueReplay(
     room: string,
@@ -1520,63 +1513,6 @@ export function createArtifactRoomTier(
       }
     }
     onDivergenceChanged();
-  }
-
-  function encodeSeedRequirement(
-    artifactId: string,
-    entry: ArtifactRoomReplicaEntry,
-    sourceDocGuid: string | null,
-  ): NonNullable<ArtifactBodyCarryManifest["seedRequirements"]>[number] {
-    const lineage = {
-      artifactId,
-      sourceDocGuid,
-      ...(entry.sourceAttachment === null
-        ? {}
-        : { sourceAttachment: entry.sourceAttachment }),
-      offered: holdsUnansweredOffer(entry),
-      publishedSeq:
-        sourceDocGuid === null
-          ? null
-          : (statedPositions.get(sourceDocGuid) ?? null),
-    };
-    const covered =
-      entry.coveredDoc ?? (hasLocalWork(entry) ? null : entry.doc);
-    const coveredUpdate =
-      covered === null ? null : Y.encodeStateAsUpdate(covered);
-    if (covered === null || coveredUpdate === null || sourceDocGuid === null) {
-      return { ...lineage, receipt: null, coveredUpdate };
-    }
-
-    let receipt: ArtifactSeedCoverage | null;
-    const { inFlightUpdate, offeredUpdate } = entry;
-    if (inFlightUpdate === null && offeredUpdate === null) {
-      receipt = encodeSeedCoverage(sourceDocGuid, covered);
-    } else {
-      const observed = new Y.Doc();
-      try {
-        Y.applyUpdate(observed, coveredUpdate);
-        if (offeredUpdate !== null) Y.applyUpdate(observed, offeredUpdate);
-        if (inFlightUpdate !== null) Y.applyUpdate(observed, inFlightUpdate);
-        receipt = encodeSeedCoverage(sourceDocGuid, observed);
-      } finally {
-        observed.destroy();
-      }
-    }
-    return { ...lineage, receipt, coveredUpdate };
-  }
-
-  function encodeSeedCoverage(
-    docGuid: string,
-    doc: Y.Doc,
-  ): ArtifactSeedCoverage | null {
-    const bytes = Y.encodeSnapshot(Y.snapshot(doc));
-    if (
-      Math.ceil(bytes.length / 3) * 4 >
-      MAX_ARTIFACT_SEED_SNAPSHOT_BASE64_CHARS
-    ) {
-      return null;
-    }
-    return { docGuid, snapshotBase64: encodeBase64(bytes) };
   }
 
   function encodeReplaySource(
@@ -3271,13 +3207,7 @@ export function createArtifactRoomTier(
       }
     },
 
-    readCarryManifest({
-      includeSeedRequirements,
-      artifactId: requestedArtifactId,
-    }) {
-      const seedRequirements: NonNullable<
-        ArtifactBodyCarryManifest["seedRequirements"]
-      >[number][] = [];
+    readCarryManifest({ artifactId: requestedArtifactId }) {
       const bodies: ArtifactBodyCarryManifest["bodies"][number][] = [];
       let complete = true;
       function capture(
@@ -3308,11 +3238,6 @@ export function createArtifactRoomTier(
         )
           continue;
         for (const archive of cuts.values()) {
-          if (includeSeedRequirements === true) {
-            seedRequirements.push(
-              encodeSeedRequirement(artifactId, archive.entry, archive.docGuid),
-            );
-          }
           if (archive.rendererTails.length === 0) {
             capture(artifactId, archive.docGuid, archive.entry, archive.cutId);
           } else {
@@ -3331,18 +3256,9 @@ export function createArtifactRoomTier(
         )
           continue;
         const guid = docGuidByRoom.get(artifactId);
-        if (includeSeedRequirements === true) {
-          seedRequirements.push(
-            encodeSeedRequirement(artifactId, entry, guid ?? null),
-          );
-        }
         capture(artifactId, guid, entry, liveCutId(entry));
       }
-      return {
-        bodies,
-        complete,
-        ...(includeSeedRequirements === true ? { seedRequirements } : {}),
-      };
+      return { bodies, complete };
     },
 
     acceptExternalCarry(input, isCurrentAttachment) {
@@ -3766,10 +3682,6 @@ export function createArtifactRoomTier(
     },
 
     notePublishedPosition(artifactRoomId, docGuid, publishedSeq) {
-      statedPositions.set(
-        docGuid,
-        Math.max(statedPositions.get(docGuid) ?? 0, publishedSeq),
-      );
       const unpositioned = unpositionedAcks.get(artifactRoomId);
       if (unpositioned?.docGuid !== docGuid) return;
       const acknowledgement = docAckOf(artifactRoomId, docGuid, publishedSeq);
