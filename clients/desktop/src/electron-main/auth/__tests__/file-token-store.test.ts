@@ -134,6 +134,7 @@ const diskWriteFault = vi.hoisted(() => ({
   armed: false,
   blockedWalPrefix: null as string | null,
   beforeRead: null as ((path: string) => void) | null,
+  beforeRename: null as ((target: string) => void) | null,
   afterUnlink: null as ((path: string) => Promise<void>) | null,
   afterReadError: null as
     | ((path: string, error: unknown) => Promise<void>)
@@ -156,6 +157,10 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     unlink: vi.fn(async (path: Parameters<typeof actual.unlink>[0]) => {
       await actual.unlink(path);
       await diskWriteFault.afterUnlink?.(String(path));
+    }),
+    rename: vi.fn(async (...args: Parameters<typeof actual.rename>) => {
+      diskWriteFault.beforeRename?.(String(args[1]));
+      return actual.rename(...args);
     }),
     writeFile: vi.fn((...args: Parameters<typeof actual.writeFile>) => {
       const target = String(args[0]);
@@ -648,6 +653,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     diskWriteFault.armed = false;
     diskWriteFault.blockedWalPrefix = null;
     diskWriteFault.beforeRead = null;
+    diskWriteFault.beforeRename = null;
     diskWriteFault.afterUnlink = null;
     diskWriteFault.afterReadError = null;
     vi.resetModules();
@@ -4425,9 +4431,91 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       },
     );
 
+    it("keeps a credential first served during contention when an older absence resumes", async () => {
+      const notify = Promise.withResolvers<() => void>();
+      const writer = new FileTokenStore({
+        environment: ENVIRONMENT,
+        authnBaseUrl: AUTHN_BASE_URL,
+        watchImpl: (directory) => watch(directory, () => undefined),
+      });
+      stores.push(writer);
+      expect(await writer.get()).toBeNull();
+      const watcher = new FileTokenStore({
+        environment: ENVIRONMENT,
+        authnBaseUrl: AUTHN_BASE_URL,
+        watchImpl: (directory, listener) => {
+          notify.resolve(() => listener("rename", basename(credentialsPath())));
+          return watch(directory, () => undefined);
+        },
+      });
+      stores.push(watcher);
+      expect(await watcher.get()).toBeNull();
+      const state = await registerAccountRetirement(
+        watcher,
+        "successor",
+        undefined,
+      );
+      const removal = vi.fn();
+      const change = vi.fn();
+      const path = credentialsPath();
+      const lockPath = path + ".lock";
+      const read = Promise.withResolvers<void>();
+      const publish = Promise.withResolvers<void>();
+      let readJournal = false;
+      diskWriteFault.beforeRead = (file) => {
+        if (file === credentialsRetirementsPath(path)) readJournal = true;
+      };
+      diskWriteFault.afterUnlink = async (file) => {
+        if (!readJournal || file !== lockPath) return;
+        diskWriteFault.afterUnlink = null;
+        diskWriteFault.beforeRead = null;
+        read.resolve();
+        await publish.promise;
+      };
+      try {
+        (await notify.promise)();
+        await read.promise;
+        watcher.onCredentialRemoved(removal);
+        await writer.signIn(
+          { token: "successor", refreshToken: "fixture-refresh" },
+          IDENTITY,
+        );
+        const lock = await acquireCredentialsLock({
+          lockPath,
+          reason: "defer retirement evidence",
+          waitMs: 2_000,
+          pollIntervalMs: 50,
+          signal: null,
+        });
+        if (!lock.acquired) throw new Error("Credential lock was not acquired");
+        try {
+          expect((await watcher.get())?.token).toBe("successor");
+        } finally {
+          await lock.handle.release();
+        }
+        // A cold signed-out notice is valid until the newer get serves its identity.
+        watcher.subscribe(change);
+        publish.resolve();
+        expect((await watcher.getSettledSignIn())?.token).toBe("successor");
+        expect(removal).not.toHaveBeenCalled();
+        expect(change).not.toHaveBeenCalledWith(
+          expect.objectContaining({ present: false }),
+        );
+        expect((await state.readAccount())?.records[state.key]?.value).toEqual(
+          state.picks,
+        );
+      } finally {
+        diskWriteFault.afterUnlink = null;
+        diskWriteFault.beforeRead = null;
+        publish.resolve();
+        await state.dispose();
+      }
+    });
+
     it.each([
       "undone",
       "signed out during a transient journal read error",
+      "signed out during a transient journal rename error",
     ] as const)(
       "does not retire the previous account when an unseen successor is %s",
       async (removal) => {
@@ -4482,13 +4570,25 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
           } else {
             const path = credentialsRetirementsPath(credentialsPath());
             let journalReads = 0;
-            diskWriteFault.beforeRead = (file) => {
-              // Skip the recovery preamble and fault the named prepare's first read.
-              if (file === path && ++journalReads === 2)
-                throw Object.assign(new Error("transient journal read error"), {
-                  code: "EIO",
-                });
-            };
+            let journalRenames = 0;
+            const ioError = Object.assign(
+              new Error("transient journal error"),
+              {
+                code: "EIO",
+              },
+            );
+            if (
+              removal === "signed out during a transient journal read error"
+            ) {
+              diskWriteFault.beforeRead = (file) => {
+                // Skip the recovery preamble and fault the named prepare's first read.
+                if (file === path && ++journalReads === 2) throw ioError;
+              };
+            } else {
+              diskWriteFault.beforeRename = (file) => {
+                if (file === path && ++journalRenames === 1) throw ioError;
+              };
+            }
             try {
               expect(
                 await writer.deleteIfAccount("other-user", "successor"),
@@ -4498,8 +4598,10 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
               });
             } finally {
               diskWriteFault.beforeRead = null;
+              diskWriteFault.beforeRename = null;
             }
-            expect(journalReads).toBeGreaterThan(2);
+            if (removal === "signed out during a transient journal read error")
+              expect(journalReads).toBeGreaterThan(2);
             expect(JSON.parse(readFileSync(path, "utf8"))).toMatchObject({
               receipts: [{ accountHash: credentialAccountHash("other-user") }],
               pending: null,

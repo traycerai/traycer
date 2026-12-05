@@ -499,6 +499,10 @@ export class FileTokenStore {
       }
     }
     const previous = this.fileIdentity;
+    const superseded =
+      revision < this.latestObservation &&
+      (observation.file?.token !== previous?.token ||
+        observation.file?.user.id !== previous?.accountId);
     if (
       observation.kind !== "unavailable" &&
       this.rememberFile(observation.file, revision)
@@ -517,11 +521,14 @@ export class FileTokenStore {
           for (const listener of this.absenceListeners) listener(previous);
         }
       }
+    }
+    if (observation.kind !== "unavailable") {
       if (observation.retirementReadDeferred)
         this.scheduleWatchReadRetry("retirement");
-      else
+      else if (!superseded || observation.retirementHistory !== undefined)
         this.publishAccountRetirements(observation.retirementHistory, revision);
     }
+    if (superseded) return;
     const file = observation.served;
     this.revision += 1;
     const change: TokenStoreChange = {
@@ -562,10 +569,10 @@ export class FileTokenStore {
       }
       if (observation.kind === "present") {
         if (observation.retirementHistory === undefined) {
-          // Keep the identity we serve on a cold read without overtaking a
-          // watch observation that has retirement evidence.
-          if (this.fileIdentity === null && revision > this.latestObservation)
-            this.fileIdentity = this.identityOf(observation.file);
+          // A previously unknown identity can be served without retirement
+          // evidence. Older observations may still publish proved receipts.
+          if (this.fileIdentity === null)
+            this.rememberFile(observation.file, revision);
           if (!observation.retirementReadDeferred)
             this.publishAccountRetirements(undefined, revision);
         } else if (this.rememberFile(observation.file, revision)) {
