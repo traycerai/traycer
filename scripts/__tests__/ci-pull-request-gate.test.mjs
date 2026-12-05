@@ -401,7 +401,7 @@ describe("a job that narrows a push run compares against the last green push", (
     }
   }
 
-  it("finds the seven jobs that narrow today", () => {
+  it("finds the eight jobs that narrow today", () => {
     expect(
       narrowing.map(({ file, jobId }) => `${file}/${jobId}`).sort(),
     ).toEqual([
@@ -412,6 +412,7 @@ describe("a job that narrows a push run compares against the last green push", (
       "protocol-compat.yml/changes",
       "real-supervisor.yml/changes",
       "test.yml/macos-packaging-changes",
+      "test.yml/windows-credentials-changes",
     ]);
   });
 
@@ -674,13 +675,14 @@ describe("every path list a CI decision reads from git diff", () => {
     }
   }
 
-  it("finds the five that decide a workflow's scope today", () => {
+  it("finds the six that decide a workflow's scope today", () => {
     expect(sites.map(({ where }) => where).sort()).toEqual([
       "browser-regressions.yml/changes",
       "formal-regressions.yml/changes",
       "protocol-compat.yml/guarded-files-tripwire",
       "scripts/ci-push-scope.sh",
       "test.yml/macos-packaging-changes",
+      "test.yml/windows-credentials-changes",
     ]);
   });
 
