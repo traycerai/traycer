@@ -586,31 +586,27 @@ describe("Move save failure boundaries", () => {
     expect(toast.getToasts()).toEqual([]);
   });
 
-  it.each([
-    {
-      save: "a definition no longer on the computer",
-      fixture: { ...BOUNDARY, definitions: [] },
-    },
-    {
-      save: "a conflict with no current row",
-      fixture: {
-        ...BOUNDARY,
-        answerPut: () => Promise.resolve(setupConflict(null)),
-      },
-    },
-  ])(
-    "posts no acceptance and shows the start failure for $save",
-    async ({ fixture }) => {
-      const run = moveWithSaves(fixture);
-      await act(async () => {
-        await expect(
-          run.press(ONE_SCRIPT_AND_DEFINITION),
-        ).rejects.toBeDefined();
-      });
-      expect(run.events).toEqual(["stage", "put:setup_script"]);
-      expect(startFailedToastShown()).toBe(true);
-    },
-  );
+  it("saves nothing when a moving definition is no longer on the computer", async () => {
+    const run = moveWithSaves({ ...BOUNDARY, definitions: [] });
+    await act(async () => {
+      await expect(run.press(ONE_SCRIPT_AND_DEFINITION)).rejects.toBeDefined();
+    });
+    expect(run.events).toEqual(["stage"]);
+    expect(run.puts).toEqual([]);
+    expect(startFailedToastShown()).toBe(true);
+  });
+
+  it("posts no acceptance and shows the start failure for a conflict with no current row", async () => {
+    const run = moveWithSaves({
+      ...BOUNDARY,
+      answerPut: () => Promise.resolve(setupConflict(null)),
+    });
+    await act(async () => {
+      await expect(run.press(ONE_SCRIPT_AND_DEFINITION)).rejects.toBeDefined();
+    });
+    expect(run.events).toEqual(["stage", "put:setup_script"]);
+    expect(startFailedToastShown()).toBe(true);
+  });
 
   it("posts no acceptance when a save fails, and a second press goes through", async () => {
     const run = moveWithSaves({

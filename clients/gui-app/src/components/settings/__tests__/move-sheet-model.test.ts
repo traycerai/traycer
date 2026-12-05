@@ -20,6 +20,7 @@ describe("movesSummary", () => {
         moving("fallback_policy", "x"),
       ]),
     ).toBe("1 variable · 2 API keys · Model routing");
+    expect(movesSummary([moving("agent_memory", "memory")])).toBe("Memories");
   });
 
   it("counts moving setup scripts", () => {
