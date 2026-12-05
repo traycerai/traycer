@@ -2,13 +2,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ExternalAction } from "@traycer/protocol/config/data-migration-contracts";
 import { serviceLabelFor } from "../../../service/label";
 import { isExternalActionConflictError } from "../ledger";
-import { reconcileExternalAction } from "../reconcile";
+import { reconcileExternalAction as reconcileWithRoots } from "../reconcile";
 import {
   applyWindowsUserPath,
   planWindowsUserPathRelocation,
   setWindowsUserPathDepsForTests,
   type UserPathValue,
 } from "../windows-user-path-action";
+
+const reconcileExternalAction = reconcileWithRoots.bind(null, []);
 
 const roots = vi.hoisted(() => ({
   source: "C:\\Users\\Zoë Q\\.traycer",

@@ -1,4 +1,4 @@
-import type { ListChatRecordsResponseV17 } from "@traycer/protocol/host/epic/chat-records";
+import type { ListChatRecordsResponseV18 } from "@traycer/protocol/host/epic/chat-records";
 import { UNARY_RESPONSE_TIMEOUT_MS } from "@traycer/protocol/host-transport/remote/config";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import {
@@ -1340,7 +1340,7 @@ it.each([
       chats: [],
       publicationRedirectRevision: null,
     };
-    const late = Promise.withResolvers<ListChatRecordsResponseV17>();
+    const late = Promise.withResolvers<ListChatRecordsResponseV18>();
     const readySibling = timing === "with a dialable sibling";
     const refusedReturn = timing === "after an unavailable return";
     const twoWindows = [
@@ -1352,7 +1352,7 @@ it.each([
       "with a dialable sibling",
     ].includes(timing);
     const list = vi.fn(
-      (): ListChatRecordsResponseV17 | Promise<ListChatRecordsResponseV17> => {
+      (): ListChatRecordsResponseV18 | Promise<ListChatRecordsResponseV18> => {
         if (
           timing === "after a slow reply" ||
           timing === "after a transport timeout"
@@ -1364,6 +1364,7 @@ it.each([
           chats: [
             {
               chatId: destination.chatId,
+              publicId: null,
               ownerUserId: target.accountId,
               originHostId: target.hostId,
               title: "",

@@ -773,6 +773,9 @@ jobs:
       - name: Update-recovery reader, real Windows open flags
         working-directory: clients/traycer-cli
         run: bunx vitest run src/host/__tests__/update-recovery-evidence-flag-fallback-real-platform.test.ts
+      - name: Data folder migration, real Windows links
+        working-directory: clients/traycer-cli
+        run: bunx vitest run src/data-migration/engine/__tests__/copy-engine.test.ts
       # The only Windows run of the settings lock (`config.json.lock`) against
       # the real filesystem: the lock's create, a peer's release and the
       # rename over `config.json`, with several processes changing settings
