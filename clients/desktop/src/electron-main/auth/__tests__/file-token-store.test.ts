@@ -4406,6 +4406,8 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
             });
             // The watcher still can't classify the absence. A separate
             // account admission can read the committed receipt and clear its files.
+            // Its real lock may wait for the writer's reserve replenishment.
+            vi.useRealTimers();
             const retired = await fixture.readAccount();
             expect(retired?.records[fixture.key]?.value).toBeNull();
             expect(retired?.retiredKeys).toContain(fixture.key);

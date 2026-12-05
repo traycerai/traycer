@@ -228,7 +228,8 @@ describe("credentials mutation store", () => {
 
   it.each([
     ["journal", false],
-    ["prepare", false],
+    ["prepare-replacement", false],
+    ["prepare-rotation", false],
     ["unlink", true],
     ["finalize", true],
     ["promotion", true],
@@ -238,7 +239,7 @@ describe("credentials mutation store", () => {
     async (phase, completed) => {
       const store = makeStore(refreshStub(rotateOk).fn);
       await seedSignedIn(store);
-      if (phase === "prepare") {
+      if (phase === "prepare-replacement") {
         const core = await readSidecar(metaPath);
         if (core.kind !== "present") throw new Error("Missing core WAL");
         await writeSidecarState(metaPath, {
@@ -250,7 +251,9 @@ describe("credentials mutation store", () => {
       retirementFault.metaPath = metaPath;
       retirementFault.journalPath = credentialsRetirementsPath(credentialsPath);
       retirementFault.journalRenames = 0;
-      retirementFault.phase = phase;
+      const prepareFailed =
+        phase === "prepare-replacement" || phase === "prepare-rotation";
+      retirementFault.phase = prepareFailed ? "prepare" : phase;
       try {
         const result = await store.signOut(null, undefined);
         const expected = { "": "deleted", unlink: "commit-failed" };
@@ -263,7 +266,7 @@ describe("credentials mutation store", () => {
       const hasStage = readdirSync(workDir).some((name) =>
         name.includes(".retirement-"),
       );
-      expect(hasStage).toBe(phase === "journal" || phase === "prepare");
+      expect(hasStage).toBe(phase === "journal" || prepareFailed);
       if (phase === "unlink") {
         await expect(store.readAccountRetirements(500)).rejects.toThrow(
           "unresolved",
@@ -273,8 +276,11 @@ describe("credentials mutation store", () => {
       const successor = { ...CREDS, token: "released-successor" };
       // A failed prepare must stay unproved even when the released replacement
       // advances the core past the intended sign-out epoch.
-      await releasedWrite(successor, phase !== "journal");
-      if (phase === "prepare") await releasedWrite(successor, true);
+      await releasedWrite(
+        successor,
+        phase !== "journal" && phase !== "prepare-rotation",
+      );
+      if (phase === "prepare-replacement") await releasedWrite(successor, true);
       const restarted = makeStore(refreshStub(rotateOk).fn);
       expect(await restarted.readAccountRetirements(500)).toEqual({
         receipts: completed
