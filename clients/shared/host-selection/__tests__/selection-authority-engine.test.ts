@@ -5204,6 +5204,68 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
     }
   });
 
+  it("keeps a returned computer through later remote evidence", () => {
+    const clock = createFakeAuthorityClock(0);
+    const options = {
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: null,
+        hosts: ["a", "b", "c"].map((id) => fleetHost(id, "remote")),
+      },
+      initialIdentityKey: "account",
+      clock,
+      poolConfigured: true,
+    };
+    const authority = createTestAuthority(options);
+    try {
+      const window = attachReporter(authority.engine, "window");
+      const ready = (id: string, session: string) =>
+        authority.engine.ingestEvidence("window", window, {
+          ...sessionEvidence(id, session, "established", clock.now()),
+          hostInstanceId: session,
+        });
+      for (const id of ["a", "b", "c"]) ready(id, id);
+      for (const id of ["a", "b"]) {
+        authority.engine.ingestEvidence(
+          "window",
+          window,
+          sessionEvidence(id, id, "lost", clock.now()),
+        );
+        killHostWithRefusals(authority.engine, "window", window, id);
+      }
+      ready("a", "a-return");
+      ready("b", "b-return");
+      clock.advance(RETURN_TO_TARGET_STABILITY_MS);
+      const assertReturned = () => {
+        expect(authority.engine.snapshot()).toMatchObject({
+          effectiveHostId: "a",
+          servingPeer: { kind: "computer", hostId: "a" },
+        });
+      };
+      assertReturned();
+      for (const [id, session] of [
+        ["c", "c-later"],
+        ["b", "b-later"],
+        ["c", "c-last"],
+      ]) {
+        authority.engine.ingestEvidence(
+          "window",
+          window,
+          dialOutcome(id, session, "success", clock.now()),
+        );
+        assertReturned();
+      }
+      expect(
+        authority.events.filter(
+          (event) =>
+            event.kind === "selection" && event.change.returnedToDepartedHost,
+        ),
+      ).toHaveLength(1);
+    } finally {
+      authority.dispose();
+    }
+  });
+
   it("returns to the ready local computer after a cold ensure and failed retry", async () => {
     const clock = createFakeAuthorityClock(0);
     const ensure = createDeferredEnsure();

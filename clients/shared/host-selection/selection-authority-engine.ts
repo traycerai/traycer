@@ -3986,6 +3986,9 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       const previousEffectiveHostId = this.selection.effectiveHostId;
       this.selection = selection;
       this.noteEffective(selection.effectiveHostId);
+      if (returning !== null && this.failoverRemoteOrder !== null) {
+        this.failoverRemoteOrder = [...this.mruEffectiveHostIds];
+      }
       if (selection.effectiveHostId !== previousEffectiveHostId) {
         this.restartPostSessionCeilingOnReselect(
           selection.effectiveHostId,
