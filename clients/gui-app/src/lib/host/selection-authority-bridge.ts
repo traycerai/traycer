@@ -129,6 +129,10 @@ export function mountSelectionAuthorityBridge(
       return;
     }
     pendingNarration = null;
+    if (pending.change.returnedToLeftHost === true) {
+      if (pending.revision <= narratedReturnRevision) return;
+      narratedReturnRevision = pending.revision;
+    }
     narrate(pending.change, options.hostLabels);
   };
 

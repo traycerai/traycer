@@ -1775,6 +1775,13 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       }
       this.preferredHostId = hostId;
     } else if (
+      this.selection.effectiveHostId === hostId &&
+      lease?.status === "ready" &&
+      this.departures.length > 0
+    ) {
+      this.commit("activate", undefined);
+      return Promise.resolve({ ok: true });
+    } else if (
       this.selection.effectiveHostId === hostId ||
       (this.evidence.get(hostId)?.silenceDead !== true &&
         !this.isUsable(hostId, this.leases))
@@ -2634,12 +2641,13 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     }
     if (snapshot.revision <= this.appliedFleetRevision) return;
     const dueContext = this.dueWindowContext();
+    const now = this.options.clock.now();
     if (
       source === "published" &&
       !this.settleDueWindow(
-        this.hasFleetAnswer && sameFleetFacts(this.fleet, snapshot),
+        this.canReconcileFleet(snapshot, now),
         false,
-        this.options.clock.now(),
+        now,
         dueContext,
       )
     )
@@ -2650,6 +2658,10 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     )
       return;
     const previous = this.fleet;
+    if (previous.localHostId !== snapshot.localHostId) {
+      this.localEnsureFailedUntil = null;
+      this.localEnsureRetryHoldUntil = null;
+    }
     this.appliedFleetRevision = snapshot.revision;
     this.fleet = snapshot;
     if (source === "published" || snapshot.hosts.length > 0) {
@@ -3222,6 +3234,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
         incumbent.hostId === this.fleet.localHostId ||
         this.allowsAutomaticFallback(incumbent.hostId)) &&
       effective?.status === "connecting" &&
+      this.leaseFor(targetHostId, leases)?.status !== "ready" &&
+      this.leaseFor(this.fleet.localHostId, leases)?.status !== "ready" &&
       this.evidence.get(effective.hostId)?.effectiveSessionLostAt != null
     ) {
       this.returnReady = null;
@@ -4196,16 +4210,11 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     this.scheduledDeadline = null;
   }
 
-  /** Make an already-due timer visible before a simultaneous observation. */
-  private settleDueWindow(
-    deferDelivery: boolean,
-    allowGone: boolean,
+  private capturePriorWindowFacts(
     now: number,
-    context: DueWindowContext | null,
-  ): boolean {
-    const deadline = this.scheduledDeadline;
-    if (deadline === null || deadline > now) return !this.disposed;
-    const facts: PriorWindowFacts = {
+    allowGone: boolean,
+  ): PriorWindowFacts {
+    return {
       window: this.captureWindowFacts([], "failover", now),
       leases: this.fleet.hosts.map((entry) =>
         this.captureLeaseFacts(
@@ -4220,6 +4229,95 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       ensureHostId: this.localEnsureToken?.hostId ?? null,
       allowGone,
     };
+  }
+
+  private canReconcileFleet(snapshot: HostFleetSnapshot, now: number): boolean {
+    if (!this.hasFleetAnswer) return false;
+    if (sameFleetFacts(this.fleet, snapshot)) return true;
+    if (
+      snapshot.identityGeneration !== this.fleet.identityGeneration ||
+      snapshot.localHostId !== this.fleet.localHostId
+    )
+      return false;
+    // A real removal, ownership change, or direct-route park retirement must
+    // keep the prior-fleet delivery fence. New unobserved remote rows can be
+    // compared with the same pure decision as existing rows.
+    if (
+      !this.fleet.hosts.every((host) => {
+        const next = snapshot.hosts.find((item) => item.hostId === host.hostId);
+        if (
+          next === undefined ||
+          host.kind !== next.kind ||
+          host.teamOwned !== next.teamOwned
+        )
+          return false;
+        if (host.route === next.route) return true;
+        if (host.route === "direct" || next.route === "direct") return false;
+        return (
+          this.leaseFor(host.hostId, this.leases)?.status !== "ready" ||
+          host.hostId === this.selection.effectiveHostId
+        );
+      })
+    )
+      return false;
+    if (
+      !snapshot.hosts.every(
+        (host) =>
+          this.fleet.hosts.some((old) => old.hostId === host.hostId) ||
+          (host.kind === "remote" &&
+            !this.evidence.has(host.hostId) &&
+            !this.hasLiveSession(host.hostId)),
+      )
+    )
+      return false;
+    const facts = this.capturePriorWindowFacts(now, false);
+    const current = decidePriorWindow(facts);
+    const automatic = [...snapshot.hosts]
+      .sort(compareAutomaticCandidates)
+      .filter(
+        (entry) =>
+          entry.kind !== "sandbox" &&
+          this.ownershipAllowsAppWideSelection(entry) &&
+          !this.isAbsentBeforeServing(entry.hostId),
+      )
+      .map((entry) => entry.hostId);
+    const next = decidePriorWindow({
+      ...facts,
+      leases: snapshot.hosts.map((entry) =>
+        this.captureLeaseFacts(
+          entry.hostId,
+          entry.kind === "local",
+          now,
+          "failover",
+        ),
+      ),
+      window: {
+        ...facts.window,
+        automatic,
+        appWideEligible: snapshot.hosts
+          .filter((entry) => this.ownershipAllowsAppWideSelection(entry))
+          .map((entry) => entry.hostId),
+      },
+    });
+    return (
+      current.shouldSettle === next.shouldSettle &&
+      current.window.effective === next.window.effective &&
+      current.window.deadline === next.window.deadline &&
+      current.window.coldHold?.hostId === next.window.coldHold?.hostId &&
+      current.window.coldHold?.startedAt === next.window.coldHold?.startedAt
+    );
+  }
+
+  /** Make an already-due timer visible before a simultaneous observation. */
+  private settleDueWindow(
+    deferDelivery: boolean,
+    allowGone: boolean,
+    now: number,
+    context: DueWindowContext | null,
+  ): boolean {
+    const deadline = this.scheduledDeadline;
+    if (deadline === null || deadline > now) return !this.disposed;
+    const facts = this.capturePriorWindowFacts(now, allowGone);
     const decision = decidePriorWindow(facts);
     const leases = decision.leases;
     const desired = decision.window;

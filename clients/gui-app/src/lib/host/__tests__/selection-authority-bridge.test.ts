@@ -231,6 +231,65 @@ afterEach(() => {
 });
 
 describe("mountSelectionAuthorityBridge", () => {
+  it("narrates a marked return once when the raw listener runs before the kernel", async () => {
+    const listeners: Array<
+      (event: SelectionRevisioned<SelectionChange>) => void
+    > = [];
+    const noSub: SelectionSubscription = { dispose: () => undefined };
+    const client: SelectionAuthorityClient = {
+      attach: () =>
+        Promise.resolve({
+          ok: true,
+          incarnationId: "inc",
+          snapshot: {
+            contractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+            revision: 0,
+            preferredHostId: null,
+            targetHostId: null,
+            effectiveHostId: "b",
+            servingPeer: { kind: "computer", hostId: "b" },
+            noPeerPresentation: null,
+            awaitedHostIds: [],
+            leases: [],
+          },
+        }),
+      reportEvidence: () => Promise.resolve(),
+      activate: () => Promise.resolve({ ok: false, reason: "not-attached" }),
+      onSelectionChanged: (listener) => {
+        listeners.push(listener);
+        return noSub;
+      },
+      onLeasesChanged: () => noSub,
+      onReattachRequired: () => noSub,
+    };
+    const kernel = await startKernel(client);
+    const bridge = mountBridge({ client, kernel });
+    const toastSpy = vi.spyOn(toast, "info");
+    const trackSpy = vi.spyOn(Analytics.getInstance(), "track");
+    const resets: unknown[] = [];
+    const stop = subscribeFollowingSurfaceReset((event) => resets.push(event));
+    const event: SelectionRevisioned<SelectionChange> = {
+      revision: 1,
+      change: {
+        preferredHostId: null,
+        targetHostId: null,
+        previousEffectiveHostId: "b",
+        effectiveHostId: "a",
+        servingPeer: { kind: "computer", hostId: "a" },
+        noPeerPresentation: null,
+        awaitedHostIds: [],
+        cause: "recovery",
+        returnedToLeftHost: true,
+      },
+    };
+    for (const listener of [...listeners].reverse()) listener(event);
+    expect(toastSpy).toHaveBeenCalledExactlyOnceWith("Switched to a");
+    expect(trackSpy).toHaveBeenCalledTimes(1);
+    expect(resets).toHaveLength(1);
+    stop();
+    bridge.dispose();
+    kernel.dispose();
+  });
   it.each(["ready-first", "deadline-first"] as const)(
     "emits one return toast after readiness and proof in %s order",
     async (order) => {
