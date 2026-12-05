@@ -111,28 +111,37 @@ function readFeedFloor(name) {
 const hostFeedFloor = readFeedFloor("host-feed-floor");
 const cliFeedFloor = readFeedFloor("cli-feed-floor");
 
-// The ML-DSA-65 public keys a released CLI requires a second signature under,
-// from the target stamp's `mldsaPublicKeys` (standard base64 of each raw
-// 1952-byte key). A staging or production build without a valid, non-empty
-// list is refused: it would look for no second signature at all.
-// `--without-mldsa-keys` is the npm package's interim exception: that package
-// runs on the user's own Node, which may predate ML-DSA, and until that is
-// ruled on it bakes no key and checks exactly what it checks today.
+// The ML-DSA-65 public keys a released CLI requires a second signature under
+// (standard base64 of each raw 1952-byte key), from exactly one source: the
+// target stamp's `mldsaPublicKeys`, or `--mldsa-public-keys=<key>[,<key>...]`
+// for a build with no target stamp (the npm package, from the release's
+// provenance). A staging or production build without a valid, non-empty list
+// is refused: it would look for no second signature at all.
 const MLDSA_PUBLIC_KEY_BYTES = 1952;
+const MLDSA_PUBLIC_KEYS_FLAG = "--mldsa-public-keys=";
 
 function readMldsaPublicKeys() {
   const releaseTarget = target === "production" || target === "staging";
   if (process.argv.includes("--restore") || !releaseTarget) return [];
-  if (process.argv.includes("--without-mldsa-keys")) return [];
   const refuse = (detail) => {
     console.error(
-      `[set-deploy-target] MLDSA_PUBLIC_KEYS_REQUIRED: ${detail}. A ${target} CLI takes its ML-DSA-65 public keys from --target-input=<client stamp> ("mldsaPublicKeys": base64 of each raw ${MLDSA_PUBLIC_KEY_BYTES}-byte key).`,
+      `[set-deploy-target] MLDSA_PUBLIC_KEYS_REQUIRED: ${detail}. A ${target} CLI takes its ML-DSA-65 public keys (base64 of each raw ${MLDSA_PUBLIC_KEY_BYTES}-byte key) from the --target-input stamp's "mldsaPublicKeys" or from ${MLDSA_PUBLIC_KEYS_FLAG}<key>[,<key>...], never both.`,
     );
     process.exit(2);
   };
-  const keys = targetInput?.mldsaPublicKeys;
+  const flag = process.argv.find((arg) =>
+    arg.startsWith(MLDSA_PUBLIC_KEYS_FLAG),
+  );
+  const stampKeys = targetInput?.mldsaPublicKeys;
+  if (flag !== undefined && stampKeys !== undefined) {
+    refuse("both the target stamp and the flag name ML-DSA public keys");
+  }
+  const keys =
+    flag === undefined
+      ? stampKeys
+      : flag.slice(MLDSA_PUBLIC_KEYS_FLAG.length).split(",");
   if (!Array.isArray(keys) || keys.length === 0) {
-    refuse("the target stamp carries no ML-DSA public key");
+    refuse("no ML-DSA public key was given");
   }
   for (const [index, key] of keys.entries()) {
     const decoded = typeof key === "string" ? Buffer.from(key, "base64") : null;

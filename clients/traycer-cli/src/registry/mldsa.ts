@@ -1,15 +1,16 @@
-import {
-  createHash,
-  createPublicKey,
-  verify,
-  type KeyObject,
-} from "node:crypto";
+import { createHash } from "node:crypto";
 import { open, type FileHandle } from "node:fs/promises";
-import { CLI_ERROR_CODES, cliError, isErrnoException } from "../runner/errors";
+import {
+  CLI_ERROR_CODES,
+  CliError,
+  cliError,
+  isErrnoException,
+} from "../runner/errors";
+import { verifyMldsa65 } from "./mldsa65-verify";
 
 // ML-DSA-65 (FIPS 204) countersignature required beside every minisign
-// signature when this build bakes at least one ML-DSA key. Node's built-in
-// crypto verifies it; nothing else is trusted for it.
+// signature when this build bakes at least one ML-DSA key. `verifyMldsa65`
+// is the one place it is verified.
 //
 // A file signature travels as a sidecar at the minisign signature's own path
 // or URL plus `.mldsa`; a signed feed envelope carries the same object in its
@@ -27,12 +28,6 @@ import { CLI_ERROR_CODES, cliError, isErrnoException } from "../runner/errors";
 // swapped under a valid post-quantum one.
 
 const PUBLIC_KEY_BYTES = 1952;
-// SubjectPublicKeyInfo envelope (id-ml-dsa-65, 2.16.840.1.101.3.4.3.18)
-// around the raw key, so Node imports it as DER.
-const MLDSA_65_SPKI_PREFIX = Buffer.from(
-  "308207b2300b0609608648016503040312038207a100",
-  "hex",
-);
 const SIGNATURE_BYTES = 3309;
 const MESSAGE_PREFIX = Buffer.from("traycer-release-pq-v1\0", "ascii");
 const SIGNATURE_KEYS = ["alg", "keyId", "sig", "v"];
@@ -44,7 +39,8 @@ export const MLDSA_SIDECAR_MAX_BYTES = 16 * 1024;
 export interface ParsedMldsaPublicKey {
   // First 8 bytes of SHA-256 over the raw public key, lowercase hex.
   readonly keyId: string;
-  readonly publicKey: KeyObject;
+  // The raw 1952-byte public key.
+  readonly publicKey: Buffer;
 }
 
 // `raw` is standard base64 of the raw 1952-byte ML-DSA-65 public key.
@@ -61,32 +57,13 @@ export function parseMldsaPublicKey(
       exitCode: 1,
     });
   }
-  let publicKey: KeyObject;
-  try {
-    publicKey = createPublicKey({
-      key: Buffer.concat([MLDSA_65_SPKI_PREFIX, decoded]),
-      format: "der",
-      type: "spki",
-    });
-  } catch (err) {
-    throw cliError({
-      code: CLI_ERROR_CODES.HOST_VERIFY_FAILED,
-      message: `host trusted ML-DSA key (${sourceLabel}): this runtime (Node ${process.version}) cannot load ML-DSA-65 keys, so downloads cannot be verified; Node 24.6 or newer is required`,
-      details: {
-        sourceLabel,
-        nodeVersion: process.version,
-        error: err instanceof Error ? err.message : String(err),
-      },
-      exitCode: 1,
-    });
-  }
   return {
     keyId: createHash("sha256")
       .update(decoded)
       .digest()
       .subarray(0, 8)
       .toString("hex"),
-    publicKey,
+    publicKey: decoded,
   };
 }
 
@@ -167,8 +144,9 @@ export function verifyMldsaCountersignature(
   ]);
   let verified: boolean;
   try {
-    verified = verify(null, message, key.publicKey, parsed.signature);
-  } catch {
+    verified = verifyMldsa65(key.publicKey, message, parsed.signature);
+  } catch (err) {
+    if (err instanceof CliError) throw err;
     verified = false;
   }
   if (!verified) {

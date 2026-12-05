@@ -69,9 +69,8 @@ const bakedConfig = {
   // ML-DSA-65 public keys (standard base64 of the raw 1952-byte key), one of
   // which must countersign every minisign signature this build trusts. Empty
   // in source, so source and dev builds look for no countersignature; the
-  // deploy script bakes the staging / production keys from the target stamp
-  // and refuses those targets without one (the npm package alone opts out,
-  // see the script). The ~/.traycer/cli/host-trusted-mldsa-pubkeys
+  // deploy script bakes the staging / production keys and refuses those
+  // targets without one. The ~/.traycer/cli/host-trusted-mldsa-pubkeys
   // overlay can ADD keys to a build that bakes at least one.
   hostTrustedMldsaPubkeys: [] as readonly string[],
 };

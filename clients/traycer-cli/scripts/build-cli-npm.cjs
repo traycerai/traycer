@@ -127,6 +127,9 @@ function main() {
     // the value and break version resolution.
     `--define:process.env.TRAYCER_CLI_VERSION=${JSON.stringify(cliVersion)}`,
     `--define:process.env.TRAYCER_CLI_SENTRY_DSN=${JSON.stringify(cliSentryDsn)}`,
+    // The npm bin runs on the user's own Node, which may have no ML-DSA, so
+    // it keeps the pure-JavaScript verifier (`src/registry/mldsa65-verify.ts`).
+    `--define:process.env.TRAYCER_CLI_MLDSA_JS_FALLBACK=${JSON.stringify("1")}`,
   ];
   execFileSync(resolveEsbuildBin(), args, {
     cwd: workspaceRoot,

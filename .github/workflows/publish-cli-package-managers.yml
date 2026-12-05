@@ -64,6 +64,9 @@ jobs:
       dist_tag: ${{ steps.compute.outputs.dist_tag }}
       oss_ref: ${{ steps.provenance.outputs.oss_ref }}
       supported_host_version: ${{ steps.provenance.outputs.supported_host_version }}
+      host_feed_floor: ${{ steps.provenance.outputs.host_feed_floor }}
+      cli_feed_floor: ${{ steps.provenance.outputs.cli_feed_floor }}
+      mldsa_public_keys: ${{ steps.provenance.outputs.mldsa_public_keys }}
     env:
       RELEASE_REPO: ${{ github.repository }}
     steps:
@@ -147,9 +150,40 @@ jobs:
             echo "::error::No supported host version available: release-provenance.json for '$TAG' predates the supportedHostVersion field. Re-run with the supported_host_version input set."
             exit 1
           fi
-          echo "oss_ref=$oss_ref" >> "$GITHUB_OUTPUT"
-          echo "supported_host_version=$supported_host_version" >> "$GITHUB_OUTPUT"
-          echo "OSS source ref: $oss_ref ; supported host version: $supported_host_version"
+          # The values the release's own CLI was stamped with: both feed floors
+          # (each a positive policyRevision the release read from its signed
+          # feed) and the ML-DSA-65 public keys. None has an override input, so
+          # a value no verified read produced can never be baked.
+          host_feed_floor="$(jq -r '.hostFeedFloor // empty' "$tmp/release-provenance.json")"
+          cli_feed_floor="$(jq -r '.cliFeedFloor // empty' "$tmp/release-provenance.json")"
+          mldsa_public_keys="$(jq -r 'if (.mldsaPublicKeys | type) == "array" and (.mldsaPublicKeys | length) > 0 and all(.mldsaPublicKeys[]; type == "string") then .mldsaPublicKeys | join(",") else empty end' "$tmp/release-provenance.json")"
+          if [ -z "$host_feed_floor" ] || [ -z "$cli_feed_floor" ] || [ -z "$mldsa_public_keys" ]; then
+            echo "::error::release-provenance.json for '$TAG' lacks hostFeedFloor, cliFeedFloor or a non-empty mldsaPublicKeys list; the npm CLI cannot be stamped without them."
+            exit 1
+          fi
+          # Shape checks keep a value from carrying a second output line; the
+          # stamper validates the values themselves. `oss_ref` is written last
+          # so no earlier line can override it.
+          if ! [[ "$host_feed_floor" =~ ^[1-9][0-9]*$ && "$cli_feed_floor" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::release-provenance.json for '$TAG' has a feed floor that is not a positive integer."
+            exit 1
+          fi
+          if ! [[ "$mldsa_public_keys" =~ ^[A-Za-z0-9+/=]+(,[A-Za-z0-9+/=]+)*$ ]]; then
+            echo "::error::release-provenance.json for '$TAG' has an mldsaPublicKeys entry that is not base64."
+            exit 1
+          fi
+          if [[ "$supported_host_version" == *$'\n'* ]]; then
+            echo "::error::The supported host version for '$TAG' spans more than one line."
+            exit 1
+          fi
+          {
+            echo "supported_host_version=$supported_host_version"
+            echo "host_feed_floor=$host_feed_floor"
+            echo "cli_feed_floor=$cli_feed_floor"
+            echo "mldsa_public_keys=$mldsa_public_keys"
+            echo "oss_ref=$oss_ref"
+          } >> "$GITHUB_OUTPUT"
+          echo "OSS source ref: $oss_ref ; supported host version: $supported_host_version ; feed floors: host $host_feed_floor, cli $cli_feed_floor"
 
   publish-npm:
     name: Publish @traycerai/cli to npm
@@ -196,14 +230,18 @@ jobs:
           node-version: "24.20.0"
       - name: Install workspace dependencies
         run: bun install --frozen-lockfile
-      # `--without-mldsa-keys`: this package runs on the user's own Node, which
-      # may predate ML-DSA, so until that is ruled on it bakes no ML-DSA key and
-      # checks exactly what it checks today.
       - name: Stamp CLI production deploy target
         env:
           TRAYCER_SUPPORTED_HOST_VERSION: ${{ needs.resolve.outputs.supported_host_version }}
           TRAYCER_RELEASE_REPO: ${{ env.RELEASE_REPO }}
-        run: bun clients/traycer-cli/scripts/set-deploy-target.cjs --target=production --without-mldsa-keys
+          HOST_FEED_FLOOR: ${{ needs.resolve.outputs.host_feed_floor }}
+          CLI_FEED_FLOOR: ${{ needs.resolve.outputs.cli_feed_floor }}
+          MLDSA_PUBLIC_KEYS: ${{ needs.resolve.outputs.mldsa_public_keys }}
+        run: >-
+          bun clients/traycer-cli/scripts/set-deploy-target.cjs --target=production
+          "--host-feed-floor=$HOST_FEED_FLOOR"
+          "--cli-feed-floor=$CLI_FEED_FLOOR"
+          "--mldsa-public-keys=$MLDSA_PUBLIC_KEYS"
       - name: Build npm package
         env:
           TRAYCER_CLI_SENTRY_DSN: ${{ secrets.TRAYCER_CLI_SENTRY_DSN }}
