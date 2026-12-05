@@ -2517,14 +2517,14 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         { token: "a-token-again", refreshToken: "a-refresh" },
         IDENTITY,
       );
-      // A writer that predates the watermark keeps the receipts, not it.
+      // A released writer rebuilds only the core fields.
       const metaPath = `${credentialsPath()}.meta.json`;
       const sidecar: unknown = JSON.parse(readFileSync(metaPath, "utf8"));
       if (sidecar === null || typeof sidecar !== "object")
         throw new Error("no credentials WAL");
       const olderWrite = Object.fromEntries(
-        Object.entries(sidecar).filter(
-          ([field]) => field !== "retirementsEvictedThrough",
+        Object.entries(sidecar).filter(([field]) =>
+          ["epoch", "lastMutation", "mtimeFloorMs", "pending"].includes(field),
         ),
       );
       writeFileSync(metaPath, JSON.stringify(olderWrite));

@@ -32,12 +32,10 @@ import {
 import { isDiskFullSignInError } from "@traycer-clients/shared/auth/sign-in-storage";
 import {
   credentialAccountHash,
-  readSidecar,
-  EMPTY_RETIREMENT_HISTORY,
-  retirementHistoryOf,
   runInitGate,
   type CredentialRetirementHistory,
 } from "@traycer/protocol/config/credentials-wal";
+import { credentialsRetirementsPath } from "@traycer/protocol/config/credentials-retirements";
 import { isCredentialsReserveComplete } from "@traycer/protocol/config/credentials-reserve";
 import { bearerFingerprint } from "./bearer-fingerprint";
 import { runLegacyCredentialsMigration } from "./credentials-migration";
@@ -62,8 +60,8 @@ import { describeLogError, log } from "../app/logger";
  *
  * §4 owns the file watcher: directory watch + basename filter, debounced
  * revisioned `TokenStoreChange` fan-out (external writes AND self-writes).
- * Reconcile never writes/spends, so self-write echoes are fine (sibling
- * windows adopt; origin re-reads to the same state).
+ * Reconciliation can settle retirement evidence. It never changes or spends
+ * the credential, so self-write echoes re-read the same session.
  */
 /**
  * The directory-watch factory `installWatcher` uses. Injected because the
@@ -302,7 +300,9 @@ export class FileTokenStore {
           }
           if (
             typeof filename === "string" &&
-            filename === this.credentialsBasename
+            (filename === this.credentialsBasename ||
+              filename ===
+                basename(credentialsRetirementsPath(this.credentialsPath)))
           ) {
             this.scheduleWatchUpdate(true);
           } else if (
@@ -504,7 +504,9 @@ export class FileTokenStore {
           for (const listener of this.absenceListeners) listener(previous);
         }
       }
-      this.publishAccountRetirements(observation.retirementHistory, revision);
+      if (observation.retirementReadDeferred) this.scheduleWatchReadRetry();
+      else
+        this.publishAccountRetirements(observation.retirementHistory, revision);
     }
     const file = observation.served;
     this.revision += 1;
@@ -548,7 +550,12 @@ export class FileTokenStore {
         observation.kind === "present" &&
         this.rememberFile(observation.file, revision)
       ) {
-        this.publishAccountRetirements(observation.retirementHistory, revision);
+        if (observation.retirementReadDeferred) this.scheduleWatchReadRetry();
+        else
+          this.publishAccountRetirements(
+            observation.retirementHistory,
+            revision,
+          );
       }
       return observation.served;
     });
@@ -833,44 +840,9 @@ export class FileTokenStore {
     this.publishAccountRetirements(history, revision);
   }
 
-  /** Credential WAL evidence for preference cutoffs this directory may still owe. */
   async readAccountRetirements(): Promise<CredentialRetirementHistory> {
     await this.recoveryGate;
-    const sidecar = await readSidecar(`${this.credentialsPath}.meta.json`);
-    if (sidecar.kind === "missing") return EMPTY_RETIREMENT_HISTORY;
-    if (sidecar.kind === "malformed")
-      throw new Error("credentials WAL could not be read");
-    const history = retirementHistoryOf(sidecar.state);
-    const pending = sidecar.state.pending?.accountRetirement;
-    if (pending === undefined) return history;
-
-    // A deferred init gate may still leave the intent on disk. Observe the
-    // unlink within the same WAL revision before calling it a removal.
-    const observed = await this.store.observe(null);
-    const after = await readSidecar(`${this.credentialsPath}.meta.json`);
-    if (
-      after.kind === "present" &&
-      after.state.accountRetirements?.some(
-        (receipt) => receipt.id === pending.id,
-      )
-    ) {
-      return retirementHistoryOf(after.state);
-    }
-    if (
-      observed.kind !== "absent" ||
-      after.kind !== "present" ||
-      after.state.pending?.accountRetirement?.id !== pending.id
-    )
-      throw new Error("credentials sign-out is still pending");
-    return {
-      ...history,
-      receipts: [
-        ...history.receipts.filter(
-          (receipt) => receipt.accountHash !== pending.accountHash,
-        ),
-        pending,
-      ],
-    };
+    return this.store.readAccountRetirements(INIT_GATE_WAIT_MS);
   }
 
   onCredentialRemoved(listener: RemovalListener): () => void {
