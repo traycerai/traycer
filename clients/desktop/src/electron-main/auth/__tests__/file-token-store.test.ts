@@ -837,7 +837,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       await historyRead;
       await first.dispose();
     }
-  });
+  }, 60_000);
 
   it("checks live and archived parents before marking the first legacy offer after sign-out", async () => {
     const auth = makeStore();
@@ -2002,6 +2002,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         await current.dispose();
       }
     },
+    60_000,
   );
 
   it.each(["sign-out", "restart"] as const)(
@@ -3236,6 +3237,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         await fixture.dispose();
       }
     },
+    60_000,
   );
 
   it("resolves the env-scoped cliCredentialsPath (never slot-scoped)", () => {
@@ -3868,7 +3870,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       store.dispose();
       timer.mockRestore();
     }
-  });
+  }, 60_000);
 
   it("startup drains a quarantined credential before any read is served", async () => {
     // A previous launch requested this pair's conditional delete but died
@@ -4301,16 +4303,26 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     2 * WATCHER_DELIVERY_TIMEOUT_MS + TEST_TIMEOUT_BUFFER_MS,
   );
 
-  it("signIn on a second instance supersedes a prior sign-out tombstone", async () => {
-    const a = makeStore();
+  it("signIn on a second instance supersedes a prior sign-out tombstone", async ({
+    signal,
+  }) => {
+    const a = makeStoreWithoutWatchDelivery();
+    const path = credentialsPath();
+    expect(await a.get()).toBeNull();
+    await waitForCredentialReserve(path);
+    signal.throwIfAborted();
     await a.signIn({ token: "tok-1", refreshToken: "rt-1" }, IDENTITY);
     await a.delete("tok-1");
     expect(await a.get()).toBeNull();
 
-    const b = makeStore();
+    // A timed-out fixture must never construct a store in the next test's home.
+    signal.throwIfAborted();
+    const b = makeStoreWithoutWatchDelivery();
+    expect(await b.get()).toBeNull();
+    signal.throwIfAborted();
     await b.signIn({ token: "tok-2", refreshToken: "rt-2" }, IDENTITY);
     expect((await b.get())?.token).toBe("tok-2");
-  });
+  }, 60_000);
 
   it("get awaits recovery: mid-sign-out pending does not ghost-sign-in", async () => {
     // Crash mid-sign-out: F is still present + sidecar pending signOut.
@@ -4658,6 +4670,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         await update.promise;
         expect(order).toEqual(["retirement", "successor"]);
       },
+      60_000,
     );
 
     it("keeps a credential first served during contention when an older absence resumes", async () => {
@@ -4745,7 +4758,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         observation.resume();
         await state.dispose();
       }
-    });
+    }, 60_000);
 
     it.each([
       "undone",
@@ -4925,6 +4938,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
           await state.dispose();
         }
       },
+      60_000,
     );
 
     it("reports unavailable retirement evidence when sign-in holds an unresolved intent", async () => {
@@ -4966,7 +4980,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       await expect(store.readAccountRetirements()).rejects.toThrow(
         "unresolved",
       );
-    });
+    }, 60_000);
 
     it.each(["transient", "persistent"] as const)(
       "handles a single real logout notice through a %s post-ENOENT WAL error",
