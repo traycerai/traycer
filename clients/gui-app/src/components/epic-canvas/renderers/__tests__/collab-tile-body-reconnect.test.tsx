@@ -1487,6 +1487,62 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     };
   }
 
+  it("retains the composer when the successor updates before prop adoption", async () => {
+    const args = await prepareBoundDraft("quoted words");
+    const seed = makeBodySeed("synthetic-before-props", "quoted words");
+    const receiving = rigUnderTestWithSeeds(new Map([[NODE_A.id, seed]]));
+    await receiving.announceEpoch("editor");
+    const release = receiving.handle.store
+      .getState()
+      .acquireArtifactBodyLease(NODE_A.id);
+    try {
+      await settleLeaseAttach(receiving.handle);
+      await receiving.seedDoc(NODE_A.id, seed.docGuid, false);
+      const fragment = receiving.handle.store
+        .getState()
+        .getArtifactFragment(NODE_A.id);
+      const awareness = receiving.handle.store
+        .getState()
+        .getArtifactBodyAwareness(NODE_A.id);
+      const doc = fragment?.doc ?? null;
+      const handoff = args.handoff.current;
+      if (
+        doc === null ||
+        fragment === null ||
+        awareness === null ||
+        handoff === null
+      )
+        throw new Error("Missing successor");
+      const composer = composerEditorAt(0);
+      const prepared = handoff.prepareInstall({ doc, fragment, awareness });
+      if (prepared === null) throw new Error("Successor refused");
+      act(() => {
+        prepared.install();
+        expect(
+          useCommentThreadsStore.getState().draftByEpicId[EPIC_ID],
+        ).not.toBeNull();
+        const peer = new Y.XmlElement("paragraph");
+        peer.insert(0, [new Y.XmlText("Synthetic peer addition")]);
+        fragment.push([peer]);
+        expect(
+          useCommentThreadsStore.getState().draftByEpicId[EPIC_ID],
+        ).not.toBeNull();
+      });
+      expect(composerEditorAt(0)).toBe(composer);
+      act(() => {
+        args.view.rerender(
+          <QueryClientProvider client={args.queryClient}>
+            {tileElement(receiving.handle, COMMENT_NODE_A, args.client)}
+          </QueryClientProvider>,
+        );
+      });
+      expect(composerEditorAt(0)).toBe(composer);
+      expect(composer.getText()).toBe("Unsent words stay attached");
+    } finally {
+      release();
+    }
+  });
+
   it("retained handoff never reanchors a deleted duplicate quote onto the other occurrence", async () => {
     const args = await prepareBoundDraft("quoted words, then quoted words");
     const seed = makeBodySeed(

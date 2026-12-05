@@ -20,6 +20,7 @@ import {
   type CollabUser,
 } from "@/editor-core";
 import { AUTOMATIC_BODY_EDIT_META } from "@/editor-core/automatic-body-edit";
+import { editorYjsBinding } from "@/editor-core/yjs-editor-positions";
 import { useActivateCommentThread } from "@/hooks/comments/use-activate-comment-thread";
 import {
   useCommentThreadsReadScope,
@@ -511,12 +512,16 @@ function useOwnedDraftForBody(args: {
     epicId,
     tileId,
     artifactId,
-    doc,
+    doc: propDoc,
     editor,
     bodyReadOnly,
     commentsUnavailable,
     hasPositiveLoss,
   } = args;
+  const doc =
+    editor === null || editor.isDestroyed
+      ? propDoc
+      : (editorYjsBinding(editor)?.doc ?? propDoc);
   const draft = useDraftRange(epicId);
   const unresolvedHandoff = useRef<{
     draftId: string;

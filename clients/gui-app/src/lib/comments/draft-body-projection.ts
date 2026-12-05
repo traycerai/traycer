@@ -193,7 +193,46 @@ export function remapDraftAnchor(
 
   if (transaction.getMeta(ySyncPluginKey) !== undefined) {
     const binding = editorYjsBinding(editor);
-    return binding === null ? null : resolveDraftAnchor(editor, binding, draft);
+    if (binding === null) return null;
+    const resolved = resolveDraftAnchor(editor, binding, draft);
+    if (resolved !== null) return resolved;
+    // y-prosemirror can reject a valid relative position at the start of the
+    // document. Recover only when both original Yjs endpoints still identify
+    // the independently mapped quote, rather than selecting a matching twin.
+    if (
+      binding.doc !== draft.bodyDoc ||
+      draft.bodyRelativeRange === null ||
+      draft.bodyRelativeRange === undefined
+    )
+      return null;
+    const candidate = carryDraftQuote(
+      transaction.before,
+      transaction.doc,
+      draft,
+    );
+    if (candidate === null) return null;
+    const matchesEndpoint = (relative: Y.RelativePosition, pos: number) => {
+      const saved = Y.createAbsolutePositionFromRelativePosition(
+        relative,
+        binding.doc,
+      );
+      const mapped = Y.createAbsolutePositionFromRelativePosition(
+        editorAbsoluteToRelativePosition(pos, binding),
+        binding.doc,
+      );
+      return (
+        saved !== null &&
+        mapped !== null &&
+        saved.type === mapped.type &&
+        saved.index === mapped.index
+      );
+    };
+    if (
+      !matchesEndpoint(draft.bodyRelativeRange.from, candidate.from) ||
+      !matchesEndpoint(draft.bodyRelativeRange.to, candidate.to)
+    )
+      return null;
+    return { ...draft, ...candidate };
   }
 
   const from = transaction.mapping.map(draft.from, 1);
