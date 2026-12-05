@@ -62,6 +62,7 @@ const mocks = vi.hoisted(() => ({
   // `undefined` is a list that has not answered; `null` the suite's older
   // "no list" stand-in, which the frame reads the same way as no row.
   list: null as { sandboxes: readonly SandboxSummary[] } | null | undefined,
+  listSentAt: null as number | null,
   listError: false,
   listFetching: false,
   listRefetch: vi.fn(),
@@ -86,7 +87,11 @@ vi.mock("@/hooks/host/use-host-directory-entry", () => ({
     return mocks.entry;
   },
 }));
-vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
+vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/sandboxes/use-sandbox-list-query")
+  >()),
+  sandboxListReadSentAt: () => mocks.listSentAt,
   useSandboxList: () => ({
     data: mocks.list,
     isError: mocks.listError,
@@ -276,6 +281,7 @@ beforeEach(() => {
   vi.mocked(toastFromAuthError).mockClear();
   mocks.entry = null;
   mocks.list = null;
+  mocks.listSentAt = null;
   mocks.listError = false;
   mocks.listFetching = false;
   mocks.entryReads.mockClear();
@@ -651,6 +657,38 @@ describe("<SandboxTileStateFrame />", () => {
         expect.any(Number),
       );
     });
+  });
+
+  it("does not offer a second Resume when the list reports awake before the directory catches up", async () => {
+    setSandboxEntry("suspended", false);
+    let finishResume: (value: SandboxLifecycleVerbFetchResult) => void = () =>
+      undefined;
+    mocks.binding?.auth.runSandboxVerb.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finishResume = resolve;
+        }),
+    );
+    const { rerenderFrame } = renderFrame(false);
+    fireEvent.click(screen.getByTestId("sandbox-tile-overlay-wake"));
+    await waitFor(() =>
+      expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledTimes(1),
+    );
+
+    mocks.list = {
+      sandboxes: [
+        sandboxSummaryFixture({ id: "sbx_1", hostId: HOST_ID, state: "awake" }),
+      ],
+    };
+    mocks.listSentAt = Date.now() + 1;
+    rerenderFrame();
+    const wake = screen.queryByTestId("sandbox-tile-overlay-wake");
+    if (wake !== null) {
+      expect((wake as HTMLButtonElement).disabled).toBe(true);
+      fireEvent.click(wake);
+    }
+    expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+    finishResume({ kind: "ok", settled: true, state: "awake" });
   });
 
   it("offers no button while the control plane's row for this host has not answered", () => {

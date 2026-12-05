@@ -39,6 +39,8 @@ import { useSandboxDestroy } from "@/hooks/sandboxes/use-sandbox-destroy-mutatio
 import {
   sandboxOperationShown,
   useSandboxControlOperation,
+  useSandboxOperation,
+  controlActionBusy,
   type SandboxRowVerb,
 } from "@/hooks/sandboxes/use-sandbox-operation";
 import { useSandboxPatch } from "@/hooks/sandboxes/use-sandbox-patch-mutation";
@@ -156,6 +158,7 @@ function SandboxLifecycleRowActions(
   const verb = useSandboxVerb(summary.id);
   const destroy = useSandboxDestroy(summary);
   const operation = useSandboxControlOperation(summary.id);
+  const rawOperation = useSandboxOperation(summary.id);
   const pendingVerb = operation?.kind === "pending" ? operation.verb : null;
   const patch = useSandboxPatch(summary.id);
   const repair = useSandboxRepairGuestConfigurationOnHost(summary.hostId);
@@ -198,7 +201,7 @@ function SandboxLifecycleRowActions(
   const [dialog, setDialog] = useRowDialog(offered);
   const shownOperation = sandboxOperationShown(operation, offered);
   const busy =
-    pendingVerb !== null ||
+    controlActionBusy(pendingVerb, actions.primary, rawOperation) ||
     patch.isPending ||
     repair.isPending ||
     repairGuestSetup.isPending ||

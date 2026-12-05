@@ -55,6 +55,8 @@ import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import {
   sandboxOperationShown,
   useSandboxControlOperation,
+  useSandboxOperation,
+  resumeActionBlocked,
 } from "@/hooks/sandboxes/use-sandbox-operation";
 import { formatRelativeTimestamp, useSampledNow } from "@/lib/relative-time";
 import {
@@ -1147,6 +1149,7 @@ function SandboxHeaderActionSet(props: {
     (action) => actions.includes(action),
   );
   const pendingVerb = operation?.kind === "pending" ? operation.verb : null;
+  const rawOperation = useSandboxOperation(summary.id);
   const verb = useSandboxVerb(summary.id);
   const destroy = useSandboxDestroy(summary);
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -1184,7 +1187,9 @@ function SandboxHeaderActionSet(props: {
       <Button
         type="button"
         size="sm"
-        disabled={pendingVerb !== null}
+        disabled={
+          pendingVerb !== null || resumeActionBlocked(primary, rawOperation)
+        }
         data-testid={`sandbox-card-${primary}`}
         onClick={() => run(primary)}
       >
@@ -1218,7 +1223,7 @@ function SandboxHeaderActionSet(props: {
         disabled={
           action === "destroy"
             ? pendingVerb === "destroy"
-            : pendingVerb !== null
+            : pendingVerb !== null || resumeActionBlocked(action, rawOperation)
         }
         data-testid={`sandbox-card-${action}`}
         onSelect={() => run(action)}
