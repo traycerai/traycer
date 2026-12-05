@@ -64,8 +64,7 @@
       "protocol/src/config/__tests__/store-concurrent-writes.test.ts": 1,
       "protocol/src/config/__tests__/store-lock-breakers.test.ts": 1,
       "protocol/src/config/__tests__/store-lock-processes.test.ts": 1,
-      "protocol/src/config/cli-config-lock.ts": 1,
-      "protocol/src/config/credentials-wal.ts": 1
+      "protocol/src/config/cli-config-lock.ts": 1
     },
     "isRecord": {
       "clients/desktop/src/electron-main/app/__tests__/updater.test.ts": 1,
