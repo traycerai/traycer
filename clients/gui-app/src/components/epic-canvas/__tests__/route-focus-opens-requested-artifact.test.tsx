@@ -96,6 +96,7 @@ const recordsStore = vi.hoisted(() => {
 });
 
 const openEpicHandleState = vi.hoisted(() => ({
+  chats: { byId: {} },
   setLastFocusedArtifactId: vi.fn(),
   setLastFocusedThreadId: vi.fn(),
 }));
