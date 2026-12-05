@@ -3050,6 +3050,13 @@ export function sweepAbsentCloudDraftMirrors(
     if (cloudDraftFenceSeq(draft.id, draft.ownerHostId) > fenceSeq) {
       return false;
     }
+    // A cloud omission cannot decide what the incoming owner's host holds.
+    if (
+      draft.outgoingCloudMirror !== undefined &&
+      draft.ownerHostId !== null &&
+      sessions.has(draft.ownerHostId)
+    )
+      return false;
     if (draft.origin === "replica" || draft.outgoingCloudMirror === "replica")
       return true;
     // A row with no recorded publication state is treated as unpublished.

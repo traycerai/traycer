@@ -3001,11 +3001,16 @@ export function landingDraftIsDirty(draftId: string): boolean {
 
 function outgoingCloudMirrorOf(
   draft: LandingDraftTab,
+  saved: Pick<
+    DesktopPerWindowLandingDraft,
+    "localContentEdit" | "localContentEditId" | "retainedEdit"
+  >,
 ): LandingDraftTab["outgoingCloudMirror"] {
   if (
     draft.adoption.state !== "adopted" ||
-    draft.generation > draft.syncedGeneration ||
-    draft.retainedContentEditId !== undefined
+    saved.localContentEdit === true ||
+    saved.localContentEditId !== undefined ||
+    saved.retainedEdit === true
   )
     return undefined;
   if (draft.origin === "replica") return "replica";
@@ -3027,18 +3032,21 @@ export function restoreLandingMirrorsAfterAccountChange(
   applyingDesktopProjection = true;
   try {
     useLandingDraftStore.setState((state) => ({
-      drafts: state.drafts.map((draft) => ({
-        ...draft,
-        ...restoreDesktopLandingMirrorFields({
+      drafts: state.drafts.map((draft) => {
+        const saved = {
           ...projectLandingMirrorState(draft),
           ...(draft.retainedContentEditId === undefined
             ? {}
-            : { retainedEdit: true }),
-        }),
-        outgoingCloudMirror: liveSwitch
-          ? outgoingCloudMirrorOf(draft)
-          : undefined,
-      })),
+            : { retainedEdit: true as const }),
+        };
+        return {
+          ...draft,
+          ...restoreDesktopLandingMirrorFields(saved),
+          outgoingCloudMirror: liveSwitch
+            ? outgoingCloudMirrorOf(draft, saved)
+            : undefined,
+        };
+      }),
     }));
   } finally {
     applyingDesktopProjection = wasApplyingProjection;
