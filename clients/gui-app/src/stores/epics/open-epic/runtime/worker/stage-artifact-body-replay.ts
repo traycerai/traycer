@@ -1,6 +1,5 @@
 import {
   placeAuthoredBodyChanges,
-  type ProvedBodyPlacement,
   type ReplayBody,
 } from "@/lib/editor/place-uncovered-body-changes";
 import { completeUpdatesEqual, type OwedBodyWork } from "./owed-body-work";
@@ -134,16 +133,6 @@ export function stageArtifactBodyReplay(
     base.destroy();
     local.destroy();
   }
-}
-
-/** Stage a carry whose source coverage was proved by the held-window rule. */
-export function stageProvedBodyReplay(
-  artifactId: string,
-  fresh: Y.Doc,
-  source: ArtifactBodyReplaySource,
-  _placement: ProvedBodyPlacement,
-): ArtifactBodyReplayPlacement {
-  return stageArtifactBodyReplay(artifactId, fresh, source, []);
 }
 
 function groupRendererEdits(

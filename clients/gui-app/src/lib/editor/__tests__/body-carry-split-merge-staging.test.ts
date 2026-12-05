@@ -1,7 +1,7 @@
 import { describe, expect, it, onTestFinished } from "vitest";
 import * as Y from "yjs";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
-import { stageProvedBodyReplay } from "@/stores/epics/open-epic/runtime/worker/stage-artifact-body-replay";
+import { stageArtifactBodyReplay } from "@/stores/epics/open-epic/runtime/worker/stage-artifact-body-replay";
 
 const ARTIFACT_ID = "spec-split-peer";
 const BODY = artifactBodyFragmentName(ARTIFACT_ID);
@@ -65,7 +65,7 @@ describe("staging edits to two changed seed paragraphs", () => {
     paragraph(peer, 1).text.insert(0, "key ");
     const peerUpdate = Y.encodeStateAsUpdate(peer, peerVector);
 
-    const result = stageProvedBodyReplay(
+    const result = stageArtifactBodyReplay(
       ARTIFACT_ID,
       seed,
       {
@@ -74,7 +74,7 @@ describe("staging edits to two changed seed paragraphs", () => {
         localUpdate,
         includedLocalSequence: 1,
       },
-      "by-word",
+      [],
     );
     if (result.kind !== "placed" || result.update === null)
       throw new Error("expected staged paragraphs");

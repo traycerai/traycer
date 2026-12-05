@@ -643,7 +643,7 @@ describe("named body custody in the app", () => {
     worker.queueMaterialize({
       docGuid: "guid-body-obligation",
       attachment: "attachment-2",
-      update: bodyUpdateWithText(ARTIFACT_ID, "base"),
+      update: baseUpdate,
       sources: [
         {
           cutId: "cut-refused-edit",
@@ -680,7 +680,7 @@ describe("named body custody in the app", () => {
     worker.queueMaterialize({
       docGuid: "guid-body-obligation",
       attachment: "attachment-2",
-      update: bodyUpdateWithText(ARTIFACT_ID, "base"),
+      update: baseUpdate,
       sources: [
         {
           cutId: "cut-refused-edit",
@@ -756,7 +756,7 @@ describe("named body custody in the app", () => {
     worker.queueMaterialize({
       docGuid: "guid-body-obligation",
       attachment: "attachment-2",
-      update: bodyUpdateWithText(ARTIFACT_ID, "base"),
+      update: baseUpdate,
       sources: [
         {
           cutId: "cut-nonready-refusal",
@@ -833,7 +833,7 @@ describe("named body custody in the app", () => {
     worker.queueMaterialize({
       docGuid: "guid-body-obligation",
       attachment: "attachment-2",
-      update: bodyUpdateWithText(ARTIFACT_ID, "base"),
+      update: baseUpdate,
       sources: [
         {
           cutId: "cut-later-sequence-refusal",

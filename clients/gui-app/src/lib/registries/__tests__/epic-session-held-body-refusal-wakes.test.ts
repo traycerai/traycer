@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, onTestFinished } from "vitest";
+import * as Y from "yjs";
 import type { HeldArtifactBody } from "@/stores/epics/open-epic/session-registry";
 import type {
   BodyEditorBinding,
@@ -14,6 +15,7 @@ import {
 import {
   edits,
   openReleaseRig,
+  makeBodyFromUpdate,
   prepareHeldBodyReleaseWorld,
   type ReleaseRig,
 } from "@/lib/registries/test-support/epic-session-held-body-release-rig";
@@ -313,7 +315,7 @@ function registerFirstPrepareRefusal(
   };
 }
 
-async function openEqualityRig(name: string): Promise<ReleaseRig> {
+async function openEqualityRig(name: string) {
   const rig = await openReleaseRig({
     name,
     paragraphs: ["synthetic base"],
@@ -325,8 +327,18 @@ async function openEqualityRig(name: string): Promise<ReleaseRig> {
   await rig.type(edits.append(0, "synthetic acknowledged"));
   await rig.poolAnswers(72, undefined);
   await rig.poolLeaves();
+  const current = __getOpenEpicRegistryForTests().peek(`epic-${name}`);
+  assertTestFixture(current, "expected the source session");
+  const fragment = current.store.getState().getArtifactFragment(rig.artifactId);
+  assertTestFixture(fragment, "expected the source body fragment");
+  assertTestFixture(fragment.doc, "expected the source body document");
+  const beforeLocal = Y.encodeStateVector(fragment.doc);
   rig.typeWithoutSending(edits.append(0, "synthetic local"));
-  return rig;
+  const authored = Y.encodeStateAsUpdate(fragment.doc, beforeLocal);
+  const makeBody = makeBodyFromUpdate(
+    Y.mergeUpdates([rig.poolSavedUpdate(), authored]),
+  );
+  return { rig, makeBody };
 }
 
 async function heldSource(rig: ReleaseRig, name: string) {
@@ -357,13 +369,14 @@ async function heldSource(rig: ReleaseRig, name: string) {
 
 it("wakes a refused reserved equality from editor input settlement", async () => {
   const name = "refusal-wakes-equality-preflight";
-  const rig = await openEqualityRig(name);
+  const { rig, makeBody } = await openEqualityRig(name);
   const prepare = holdNullPrepareReply();
   const seeding = rig.computerSeeds({
     paragraphs: [
       "synthetic base synthetic peer synthetic acknowledged synthetic local",
     ],
     position: 72,
+    makeBody,
   });
   const { held } = await heldSource(rig, name);
   const handoff = registerFirstPrepareRefusal(held.source, rig.artifactId);
@@ -403,13 +416,14 @@ it("wakes a refused reserved equality from editor input settlement", async () =>
 
 it("keeps a null-update cut owed after false worker coverage and retries on same-target authority coverage", async () => {
   const name = "refusal-wakes-false-null-coverage";
-  const rig = await openEqualityRig(name);
+  const { rig, makeBody } = await openEqualityRig(name);
   const coverage = falsifyNextNullCommitCoverage();
   const seeding = rig.computerSeeds({
     paragraphs: [
       "synthetic base synthetic peer synthetic acknowledged synthetic local",
     ],
     position: 72,
+    makeBody,
   });
   const { held } = await heldSource(rig, name);
   const handoff = registerRecordingBodyEditorHandoff(

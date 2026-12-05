@@ -13,7 +13,7 @@ import { artifactReplaySchema } from "@/stores/epics/open-epic/runtime/worker/ar
 import {
   readMarkdownBodyProof,
   stageArtifactBodyReplay,
-  stageProvedBodyReplay,
+  stageBodyObligation,
 } from "@/stores/epics/open-epic/runtime/worker/stage-artifact-body-replay";
 import { OwedBodyWork } from "@/stores/epics/open-epic/runtime/worker/owed-body-work";
 import { stageBodyCarries } from "@/stores/epics/open-epic/runtime/worker/stage-body-carries";
@@ -78,7 +78,7 @@ function stage(
   seed: Y.XmlFragment,
   baseUpdate: Uint8Array,
   local: Y.XmlFragment,
-  mode: "uncovered" | "by-block" | "by-word",
+  mode: "direct" | "held" | "named",
 ): Uint8Array {
   const source = {
     sourceDocGuid: "source",
@@ -86,13 +86,29 @@ function stage(
     localUpdate: snapshot(local),
     includedLocalSequence: 1,
   };
-  const placed =
-    mode === "uncovered"
-      ? stageArtifactBodyReplay(artifactId, documentOf(seed), source, [])
-      : stageProvedBodyReplay(artifactId, documentOf(seed), source, mode);
-  if (placed.kind !== "placed" || placed.update === null)
+  const fresh = documentOf(seed);
+  function stageUpdate() {
+    if (mode === "direct") {
+      const placed = stageArtifactBodyReplay(artifactId, fresh, source, []);
+      return placed.kind === "placed" ? placed.update : null;
+    }
+    const work = new OwedBodyWork();
+    if (mode === "held")
+      return stageBodyCarries(artifactId, fresh, [{ source, work }]).update;
+    return stageBodyObligation({
+      key: artifactId,
+      target: { docGuid: fresh.guid, attachment: "destination", hold: "grant" },
+      work,
+      fresh,
+      sources: [{ ...source, cutId: "cut" }],
+      edits: [],
+      previous: null,
+    })?.update;
+  }
+  const update = stageUpdate();
+  if (update === null || update === undefined || update.length === 0)
     throw new Error("expected the production planner to stage a write");
-  return placed.update;
+  return update;
 }
 
 function peerInsert(
@@ -182,7 +198,7 @@ it("matches a live stock editor when removing a hard break concurrent with a pee
   Y.applyUpdate(documentOf(control), before);
   const stock = editWithEditor(control, [(state) => state.tr.delete(5, 6)]);
   editWithEditor(local, [(state) => state.tr.delete(5, 6)]);
-  const carry = stage(seed, base, local, "uncovered");
+  const carry = stage(seed, base, local, "direct");
 
   for (const update of [stock, carry]) {
     expect(deleted(update, originalRight)).toBe(true);
@@ -239,7 +255,7 @@ it("keeps the same inline text leaf and peer key as a live stock prefix deletion
   const want = { paragraph, leaf: keep, text: "kPEEReep", peerDeletes: [] };
   expect(outcomes(stock)).toEqual([want, want]);
 
-  const carry = stage(seed, base, local, "uncovered");
+  const carry = stage(seed, base, local, "direct");
   expect({
     deletedLeaves: [drop, keep].map((id) => deleted(carry, id)),
     outcomes: outcomes(carry),
@@ -267,7 +283,7 @@ it("preserves nested container and child identities through production replay", 
   leafAt(blockAt(localQuote, 1), 0).insert(5, " local-b");
   local.insert(0, [paragraph("lead")]);
 
-  const carry = stage(seed, base, local, "uncovered");
+  const carry = stage(seed, base, local, "direct");
   for (const replica of applyInBothOrders(before, carry, peer)) {
     const placed = blockAt(replica, 1);
     expect([
@@ -302,7 +318,7 @@ it("preserves the authored survivor and its peer key when a recreated paragraph 
   expect(itemId(blockAt(local, 1))).toEqual(sourceAlpha);
   expect(itemId(blockAt(local, 0))).not.toEqual(sourceBravo);
 
-  const carry = stage(seed, base, local, "uncovered");
+  const carry = stage(seed, base, local, "direct");
   const replicas = applyInBothOrders(before, carry, peer).map((replica) => {
     const whole = snapshot(replica);
     return {
@@ -343,7 +359,7 @@ it("retains an edited neighbor when an equal-count replacement has no reorder", 
   local.insert(1, [paragraph("replacement")]);
   leafAt(blockAt(local, 0), 0).insert(5, " local");
 
-  const carry = stage(seed, base, local, "uncovered");
+  const carry = stage(seed, base, local, "direct");
   expect(deleted(carry, replaced)).toBe(true);
   for (const replica of applyInBothOrders(before, carry, peer)) {
     expect(itemId(blockAt(replica, 0))).toEqual(alpha);
@@ -364,7 +380,7 @@ it("keeps a peer edit on the second duplicate when production replay edits the f
     leafAt(blockAt(copy, 2), 0).insert(1, "PEER"),
   );
   leafAt(blockAt(local, 1), 0).insert(9, " local");
-  const carry = stage(seed, base, local, "by-word");
+  const carry = stage(seed, base, local, "named");
   for (const replica of applyInBothOrders(before, carry, peer)) {
     expect([1, 2].map((index) => itemId(blockAt(replica, index)))).toEqual(ids);
     expect(replica.toJSON()).toBe(
@@ -398,12 +414,12 @@ function siblings(doc: Y.XmlFragment, nested: boolean): Y.XmlFragment {
 }
 
 it.each([
-  { mode: "by-block", nested: false },
-  { mode: "by-word", nested: false },
-  { mode: "by-block", nested: true },
-  { mode: "by-word", nested: true },
+  { mode: "held", nested: false },
+  { mode: "named", nested: false },
+  { mode: "held", nested: true },
+  { mode: "named", nested: true },
 ] as const)(
-  "retains both IDs of an edited authored survivor across a proved $mode split (nested=$nested)",
+  "retains both IDs of an edited authored survivor across a split through $mode staging (nested=$nested)",
   ({ nested, mode }) => {
     const local = siblingRun(701, ["alpha", "bravo"], nested);
     const base = snapshot(local);
@@ -470,7 +486,7 @@ it.each([false, true])(
 
     localRun.delete(0, 1);
     expect(paragraphIds(blockAt(localRun, 0))).toEqual(sourceSecond);
-    const carry = stage(seed, base, local, "by-word");
+    const carry = stage(seed, base, local, "named");
 
     const results = applyInBothOrders(before, carry, peer).map((replica) => ({
       retained: paragraphIds(blockAt(siblings(replica, nested), 0)),
@@ -496,18 +512,17 @@ it.each([false, true])(
   },
 );
 
-const exactCases = (["uncovered", "by-block", "by-word"] as const).flatMap(
-  (mode) =>
-    [false, true].flatMap((nested) =>
-      [false, true].flatMap((duplicates) =>
-        [1, 2, 3, 4, 5, 6, 7].map((mask) => ({
-          mode,
-          nested,
-          duplicates,
-          mask,
-        })),
-      ),
+const exactCases = (["direct", "held", "named"] as const).flatMap((mode) =>
+  [false, true].flatMap((nested) =>
+    [false, true].flatMap((duplicates) =>
+      [1, 2, 3, 4, 5, 6, 7].map((mask) => ({
+        mode,
+        nested,
+        duplicates,
+        mask,
+      })),
     ),
+  ),
 );
 
 it.each(exactCases)(
@@ -609,7 +624,7 @@ it.each([false, true])(
     localRun.delete(1, 1);
     localRun.insert(1, [paragraph("local insertion")]);
 
-    const carry = stage(seed, base, local, "uncovered");
+    const carry = stage(seed, base, local, "direct");
     const oldPositions = nested ? [0, 1, 2] : [0, 1, 3];
     const outcomes = applyInBothOrders(before, carry, peer).map((replica) => {
       const run = siblings(replica, nested);
@@ -734,7 +749,7 @@ it.each(inlineEditorCases)(
     Y.applyUpdate(documentOf(control), before);
     const stock = editWithEditor(control, changes);
     editWithEditor(local, changes);
-    const carry = stage(seed, base, local, "uncovered");
+    const carry = stage(seed, base, local, "direct");
 
     const outcomes = (update: Uint8Array) =>
       applyInBothOrders(before, update, peer).map((replica) => {
@@ -800,7 +815,7 @@ it("preserves a concurrent table resize while carrying text typed outside the ta
     ]);
     expect(cellAt(copy).getAttribute("colwidth")).toEqual([200]);
   });
-  const carry = stage(seed, base, local, "uncovered");
+  const carry = stage(seed, base, local, "direct");
   const widthWrites = Y.decodeUpdate(carry).structs.filter(
     (item) => item instanceof Y.Item && item.parentSub === "colwidth",
   );
@@ -856,7 +871,7 @@ it("preserves peer unbold when carrying text after a schema-equivalent scalar bo
   const direct = Y.encodeStateAsUpdate(directDoc, vector);
 
   leafAt(blockAt(local, 0), 0).insert(9, "!");
-  const carry = stage(seed, base, local, "uncovered");
+  const carry = stage(seed, base, local, "direct");
   const outcomes = (update: Uint8Array) =>
     applyInBothOrders(before, update, peer).map((replica) => {
       const p = blockAt(replica, 0);

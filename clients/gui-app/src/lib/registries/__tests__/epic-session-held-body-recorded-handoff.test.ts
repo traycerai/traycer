@@ -9,8 +9,10 @@ import {
 import {
   edits,
   openReleaseRig,
+  makeBodyFromUpdate,
   prepareHeldBodyReleaseWorld,
   type ReleaseRig,
+  type SeedOptions,
 } from "@/lib/registries/test-support/epic-session-held-body-release-rig";
 import { assertTestFixture } from "@/lib/registries/test-support/epic-session-pool-test-support";
 import {
@@ -250,8 +252,7 @@ async function heldSource(rig: ReleaseRig, name: string) {
   return { held, fragment };
 }
 
-it("installs the recorded successor binding with the late real-store cut", async () => {
-  const name = "recorded-handoff-late-key";
+async function openRecordedRelease(name: string) {
   const rig = await openReleaseRig({
     name,
     paragraphs: ["published words"],
@@ -260,14 +261,33 @@ it("installs the recorded successor binding with the late real-store cut", async
     minors: { pool: 5, computer: 5 },
   });
   rig.otherWindowTypesOnPool("vn2a");
+  const lagging = rig.poolSavedUpdate();
   await rig.type(edits.append(0, "vn2b"));
   await rig.poolAnswers(72, undefined);
+  const saved = rig.poolSavedUpdate();
   await rig.poolLeaves();
-  const prepare = holdNextPrepareReply();
-  await rig.computerSeeds({
+
+  const laggingSeed: SeedOptions = {
     paragraphs: ["published words vn2a"],
     position: 71,
+    makeBody: makeBodyFromUpdate(lagging),
+  };
+  const savedSeed = (additional: Uint8Array): SeedOptions => ({
+    paragraphs: ["published words vn2a vn2b"],
+    position: 72,
+    receipt: "pool-document",
+    makeBody: makeBodyFromUpdate(Y.mergeUpdates([saved, additional])),
   });
+  const deliverSaved = () =>
+    rig.computerEdits(edits.applyUpdate(saved), 72, "now");
+  return { rig, laggingSeed, savedSeed, deliverSaved };
+}
+
+it("installs the recorded successor binding with the late real-store cut", async () => {
+  const name = "recorded-handoff-late-key";
+  const { rig, laggingSeed, deliverSaved } = await openRecordedRelease(name);
+  const prepare = holdNextPrepareReply();
+  await rig.computerSeeds(laggingSeed);
   await rig.type(edits.append(0, "vn2c"));
 
   const { held, fragment } = await heldSource(rig, name);
@@ -281,11 +301,7 @@ it("installs the recorded successor binding with the late real-store cut", async
   const before = held.source.readOwedBodyCuts?.(rig.artifactId) ?? [];
   expect(before).toHaveLength(1);
 
-  const move = rig.computerEdits(
-    edits.after(0, "published words vn2a", "vn2b"),
-    72,
-    "now",
-  );
+  const move = deliverSaved();
   await prepare.ready;
   insertText(fragment, "late-tail");
   const after = held.source.readOwedBodyCuts?.(rig.artifactId) ?? [];
@@ -313,22 +329,9 @@ it("installs the recorded successor binding with the late real-store cut", async
 
 it("wakes a source retirement pin when the editor installs the successor", async () => {
   const name = "recorded-handoff-retirement-wake";
-  const rig = await openReleaseRig({
-    name,
-    paragraphs: ["published words"],
-    staysOnComputer: false,
-    recordMountedEditor: false,
-    minors: { pool: 5, computer: 5 },
-  });
-  rig.otherWindowTypesOnPool("vn2a");
-  await rig.type(edits.append(0, "vn2b"));
-  await rig.poolAnswers(72, undefined);
-  await rig.poolLeaves();
+  const { rig, laggingSeed, deliverSaved } = await openRecordedRelease(name);
   const prepare = holdNextPrepareReply();
-  await rig.computerSeeds({
-    paragraphs: ["published words vn2a"],
-    position: 71,
-  });
+  await rig.computerSeeds(laggingSeed);
   await rig.type(edits.append(0, "vn2c"));
   const { held } = await heldSource(rig, name);
   const handoff = prepareRecordingHandoff(
@@ -352,11 +355,7 @@ it("wakes a source retirement pin when the editor installs the successor", async
   });
   await Promise.resolve();
   expect(resolved).toBe(false);
-  const move = rig.computerEdits(
-    edits.after(0, "published words vn2a", "vn2b"),
-    72,
-    "now",
-  );
+  const move = deliverSaved();
   await prepare.ready;
   prepare.release();
   await move;
@@ -367,29 +366,12 @@ it("wakes a source retirement pin when the editor installs the successor", async
 
 it("retries a mounted handoff when its editor registers after preparation", async () => {
   const name = "recorded-handoff-late-registration";
-  const rig = await openReleaseRig({
-    name,
-    paragraphs: ["published words"],
-    staysOnComputer: false,
-    recordMountedEditor: false,
-    minors: { pool: 5, computer: 5 },
-  });
-  rig.otherWindowTypesOnPool("vn2a");
-  await rig.type(edits.append(0, "vn2b"));
-  await rig.poolAnswers(72, undefined);
-  await rig.poolLeaves();
+  const { rig, laggingSeed, deliverSaved } = await openRecordedRelease(name);
   const prepare = holdNextPrepareReply();
-  await rig.computerSeeds({
-    paragraphs: ["published words vn2a"],
-    position: 71,
-  });
+  await rig.computerSeeds(laggingSeed);
   await rig.type(edits.append(0, "vn2c"));
   const { held } = await heldSource(rig, name);
-  const move = rig.computerEdits(
-    edits.after(0, "published words vn2a", "vn2b"),
-    72,
-    "now",
-  );
+  const move = deliverSaved();
   await prepare.ready;
   prepare.release();
   await prepare.cancelled;
@@ -415,29 +397,12 @@ it("retries a mounted handoff when its editor registers after preparation", asyn
 
 it("retries when a mounted tile closes before its handoff registers", async () => {
   const name = "recorded-handoff-close-before-registration";
-  const rig = await openReleaseRig({
-    name,
-    paragraphs: ["published words"],
-    staysOnComputer: false,
-    recordMountedEditor: false,
-    minors: { pool: 5, computer: 5 },
-  });
-  rig.otherWindowTypesOnPool("vn2a");
-  await rig.type(edits.append(0, "vn2b"));
-  await rig.poolAnswers(72, undefined);
-  await rig.poolLeaves();
+  const { rig, laggingSeed, deliverSaved } = await openRecordedRelease(name);
   const prepare = holdNextPrepareReply();
-  await rig.computerSeeds({
-    paragraphs: ["published words vn2a"],
-    position: 71,
-  });
+  await rig.computerSeeds(laggingSeed);
   await rig.type(edits.append(0, "vn2c"));
   const { held } = await heldSource(rig, name);
-  const move = rig.computerEdits(
-    edits.after(0, "published words vn2a", "vn2b"),
-    72,
-    "now",
-  );
+  const move = deliverSaved();
   await prepare.ready;
   prepare.release();
   await prepare.cancelled;
@@ -459,22 +424,9 @@ it("retries when a mounted tile closes before its handoff registers", async () =
 
 it("retries a refused prepare when the successor becomes writable", async () => {
   const name = "recorded-handoff-admission-wake";
-  const rig = await openReleaseRig({
-    name,
-    paragraphs: ["published words"],
-    staysOnComputer: false,
-    recordMountedEditor: false,
-    minors: { pool: 5, computer: 5 },
-  });
-  rig.otherWindowTypesOnPool("vn2a");
-  await rig.type(edits.append(0, "vn2b"));
-  await rig.poolAnswers(72, undefined);
-  await rig.poolLeaves();
+  const { rig, laggingSeed, deliverSaved } = await openRecordedRelease(name);
   const prepare = holdNextPrepareReply();
-  await rig.computerSeeds({
-    paragraphs: ["published words vn2a"],
-    position: 71,
-  });
+  await rig.computerSeeds(laggingSeed);
   await rig.type(edits.append(0, "vn2c"));
   const { held } = await heldSource(rig, name);
   const handoff = prepareRecordingHandoff(
@@ -496,11 +448,7 @@ it("retries a refused prepare when the successor becomes writable", async () => 
         artifactRooms: { ...state.artifactRooms, readOnlyByArtifactId },
       };
     });
-  const move = rig.computerEdits(
-    edits.after(0, "published words vn2a", "vn2b"),
-    72,
-    "now",
-  );
+  const move = deliverSaved();
   await prepare.ready;
   setReadOnly(true);
   prepare.release();
@@ -523,22 +471,9 @@ it("retries a refused prepare when the successor becomes writable", async () => 
 
 it("keeps the outgoing cut when the prepared successor reconnects and retries when it returns", async () => {
   const name = "recorded-handoff-stale-room";
-  const rig = await openReleaseRig({
-    name,
-    paragraphs: ["published words"],
-    staysOnComputer: false,
-    recordMountedEditor: false,
-    minors: { pool: 5, computer: 5 },
-  });
-  rig.otherWindowTypesOnPool("vn2a");
-  await rig.type(edits.append(0, "vn2b"));
-  await rig.poolAnswers(72, undefined);
-  await rig.poolLeaves();
+  const { rig, laggingSeed, deliverSaved } = await openRecordedRelease(name);
   const prepare = holdNextPrepareReply();
-  await rig.computerSeeds({
-    paragraphs: ["published words vn2a"],
-    position: 71,
-  });
+  await rig.computerSeeds(laggingSeed);
   await rig.type(edits.append(0, "vn2c"));
   const { held, fragment } = await heldSource(rig, name);
   const handoff = prepareRecordingHandoff(
@@ -547,11 +482,7 @@ it("keeps the outgoing cut when the prepared successor reconnects and retries wh
     undefined,
   );
   onTestFinished(handoff.unregister);
-  const move = rig.computerEdits(
-    edits.after(0, "published words vn2a", "vn2b"),
-    72,
-    "now",
-  );
+  const move = deliverSaved();
   await prepare.ready;
   insertText(fragment, "late-tail");
   rig.computerAway();
@@ -580,22 +511,9 @@ it("keeps the outgoing cut when the prepared successor reconnects and retries wh
 
 it("leaves the outgoing body unchanged on editor preparation refusal and retries on settlement", async () => {
   const name = "recorded-handoff-prepare-refusal";
-  const rig = await openReleaseRig({
-    name,
-    paragraphs: ["published words"],
-    staysOnComputer: false,
-    recordMountedEditor: false,
-    minors: { pool: 5, computer: 5 },
-  });
-  rig.otherWindowTypesOnPool("vn2a");
-  await rig.type(edits.append(0, "vn2b"));
-  await rig.poolAnswers(72, undefined);
-  await rig.poolLeaves();
+  const { rig, laggingSeed, deliverSaved } = await openRecordedRelease(name);
   const prepare = holdNextPrepareReply();
-  await rig.computerSeeds({
-    paragraphs: ["published words vn2a"],
-    position: 71,
-  });
+  await rig.computerSeeds(laggingSeed);
   await rig.type(edits.append(0, "vn2c"));
   const { held, fragment } = await heldSource(rig, name);
   const firstEditor = prepareRecordingHandoff(
@@ -608,11 +526,7 @@ it("leaves the outgoing body unchanged on editor preparation refusal and retries
     blockPrepare: true,
   });
   onTestFinished(handoff.unregister);
-  const move = rig.computerEdits(
-    edits.after(0, "published words vn2a", "vn2b"),
-    72,
-    "now",
-  );
+  const move = deliverSaved();
   await prepare.ready;
   insertText(fragment, "late-tail");
   prepare.release();
@@ -643,33 +557,16 @@ it("leaves the outgoing body unchanged on editor preparation refusal and retries
 
 it("retains all edits on the successor after an editor install fault", async () => {
   const name = "recorded-handoff-install-fault";
-  const rig = await openReleaseRig({
-    name,
-    paragraphs: ["published words"],
-    staysOnComputer: false,
-    recordMountedEditor: false,
-    minors: { pool: 5, computer: 5 },
-  });
-  rig.otherWindowTypesOnPool("vn2a");
-  await rig.type(edits.append(0, "vn2b"));
-  await rig.poolAnswers(72, undefined);
-  await rig.poolLeaves();
+  const { rig, laggingSeed, deliverSaved } = await openRecordedRelease(name);
   const prepare = holdNextPrepareReply();
-  await rig.computerSeeds({
-    paragraphs: ["published words vn2a"],
-    position: 71,
-  });
+  await rig.computerSeeds(laggingSeed);
   await rig.type(edits.append(0, "vn2c"));
   const { held, fragment } = await heldSource(rig, name);
   const handoff = prepareRecordingHandoff(held.source, rig.artifactId, {
     failInstall: true,
   });
   onTestFinished(handoff.unregister);
-  const move = rig.computerEdits(
-    edits.after(0, "published words vn2a", "vn2b"),
-    72,
-    "now",
-  );
+  const move = deliverSaved();
   await prepare.ready;
   insertText(fragment, "late-tail");
   prepare.release();
@@ -687,22 +584,9 @@ it("retains all edits on the successor after an editor install fault", async () 
 
 it("keeps the accepted successor and its edits when a registry subscriber throws", async () => {
   const name = "recorded-handoff-publication-fault";
-  const rig = await openReleaseRig({
-    name,
-    paragraphs: ["published words"],
-    staysOnComputer: false,
-    recordMountedEditor: false,
-    minors: { pool: 5, computer: 5 },
-  });
-  rig.otherWindowTypesOnPool("vn2a");
-  await rig.type(edits.append(0, "vn2b"));
-  await rig.poolAnswers(72, undefined);
-  await rig.poolLeaves();
+  const { rig, laggingSeed, deliverSaved } = await openRecordedRelease(name);
   const prepare = holdNextPrepareReply();
-  await rig.computerSeeds({
-    paragraphs: ["published words vn2a"],
-    position: 71,
-  });
+  await rig.computerSeeds(laggingSeed);
   await rig.type(edits.append(0, "vn2c"));
   const { held, fragment } = await heldSource(rig, name);
   const handoff = prepareRecordingHandoff(
@@ -711,11 +595,7 @@ it("keeps the accepted successor and its edits when a registry subscriber throws
     undefined,
   );
   onTestFinished(handoff.unregister);
-  const move = rig.computerEdits(
-    edits.after(0, "published words vn2a", "vn2b"),
-    72,
-    "now",
-  );
+  const move = deliverSaved();
   await prepare.ready;
   insertText(fragment, "late-tail");
   const registry = __getOpenEpicRegistryForTests();
@@ -741,22 +621,9 @@ it("keeps the accepted successor and its edits when a registry subscriber throws
 
 it("retries a refused drain on settlement without requiring another body cut", async () => {
   const name = "recorded-handoff-drain-settlement";
-  const rig = await openReleaseRig({
-    name,
-    paragraphs: ["published words"],
-    staysOnComputer: false,
-    recordMountedEditor: false,
-    minors: { pool: 5, computer: 5 },
-  });
-  rig.otherWindowTypesOnPool("vn2a");
-  await rig.type(edits.append(0, "vn2b"));
-  await rig.poolAnswers(72, undefined);
-  await rig.poolLeaves();
+  const { rig, laggingSeed, deliverSaved } = await openRecordedRelease(name);
   const prepare = holdNextPrepareReply();
-  await rig.computerSeeds({
-    paragraphs: ["published words vn2a"],
-    position: 71,
-  });
+  await rig.computerSeeds(laggingSeed);
   await rig.type(edits.append(0, "vn2c"));
   const { held } = await heldSource(rig, name);
   const handoff = prepareRecordingHandoff(held.source, rig.artifactId, {
@@ -764,11 +631,7 @@ it("retries a refused drain on settlement without requiring another body cut", a
   });
   onTestFinished(handoff.unregister);
 
-  const move = rig.computerEdits(
-    edits.after(0, "published words vn2a", "vn2b"),
-    72,
-    "now",
-  );
+  const move = deliverSaved();
   await prepare.ready;
   prepare.release();
   await expect(handoff.firstDrain).resolves.toBe(false);
@@ -800,37 +663,35 @@ it("retries a refused drain on settlement without requiring another body cut", a
   expect(JSON.stringify(installed.fragment.toJSON())).toContain("vn2c");
 });
 
-it("keeps the resident binding when a reserved equality needs no write", async () => {
-  const name = "recorded-handoff-equality-resident";
-  const rig = await openReleaseRig({
-    name,
-    paragraphs: ["published words"],
-    staysOnComputer: false,
-    recordMountedEditor: false,
-    minors: { pool: 5, computer: 5 },
-  });
-  rig.otherWindowTypesOnPool("vn2a");
-  await rig.type(edits.append(0, "vn2b"));
-  await rig.poolAnswers(72, undefined);
-  await rig.poolLeaves();
+/** Stage a real authored insert/delete which reaches the successor before its receipt. */
+function makeOwedNetZeroCut(rig: ReleaseRig): Uint8Array {
+  let written: Uint8Array | undefined;
   rig.typeWithoutSending((fragment) => {
+    const doc = fragment.doc;
+    assertTestFixture(doc, "expected the outgoing editor’s Y.Doc");
     const paragraph = fragment.get(0);
     if (!(paragraph instanceof Y.XmlElement))
       throw new Error("expected source paragraph");
     const text = paragraph.get(0);
     if (!(text instanceof Y.XmlText))
       throw new Error("expected source paragraph text");
+    const before = Y.encodeStateVector(doc);
     const at = text.length;
     text.insert(at, " x");
     text.delete(at, 2);
+    written = Y.encodeStateAsUpdate(doc, before);
   });
+  assertTestFixture(written, "expected the actual insert/delete bytes");
+  return written;
+}
+
+it("keeps the resident binding when a reserved equality needs no write", async () => {
+  const name = "recorded-handoff-equality-resident";
+  const { rig, savedSeed } = await openRecordedRelease(name);
+  const netZero = makeOwedNetZeroCut(rig);
   await rig.send();
   const prepare = holdNextPrepareReply();
-  const seeding = rig.computerSeeds({
-    paragraphs: ["published words vn2a vn2b"],
-    position: 72,
-    receipt: "pool-document",
-  });
+  const seeding = rig.computerSeeds(savedSeed(netZero));
   const { held } = await heldSource(rig, name);
   const handoff = prepareRecordingHandoff(
     held.source,
@@ -839,7 +700,10 @@ it("keeps the resident binding when a reserved equality needs no write", async (
   );
   onTestFinished(handoff.unregister);
   await prepare.ready;
+  await seeding;
   expect(prepare.requestUpdate()).toBeNull();
+  // Installing an authority seed can reconcile its existing delete ranges.
+  const writesBeforeCommit = rig.snapshot().computerWrites;
   const successor = __getOpenEpicRegistryForTests().peek(`epic-${name}`);
   assertTestFixture(successor, "expected the successor store");
   const resident = successor.store
@@ -847,7 +711,6 @@ it("keeps the resident binding when a reserved equality needs no write", async (
     .getArtifactFragment(rig.artifactId);
   assertTestFixture(resident, "expected the successor resident fragment");
   prepare.release();
-  await seeding;
   await rig.reaches({
     text: ["published words vn2a vn2b"],
     order: "exact",
@@ -856,40 +719,16 @@ it("keeps the resident binding when a reserved equality needs no write", async (
   expect(successor.store.getState().getArtifactFragment(rig.artifactId)).toBe(
     resident,
   );
-  expect(rig.snapshot().computerWrites).toBe(0);
+  expect(rig.snapshot().computerWrites).toBe(writesBeforeCommit);
 });
 
 it("recaptures a late tail after an equality-only prepare is cancelled", async () => {
   const name = "recorded-handoff-equality-late-tail";
-  const rig = await openReleaseRig({
-    name,
-    paragraphs: ["published words"],
-    staysOnComputer: false,
-    recordMountedEditor: false,
-    minors: { pool: 5, computer: 5 },
-  });
-  rig.otherWindowTypesOnPool("vn2a");
-  await rig.type(edits.append(0, "vn2b"));
-  await rig.poolAnswers(72, undefined);
-  await rig.poolLeaves();
-  rig.typeWithoutSending((fragment) => {
-    const paragraph = fragment.get(0);
-    if (!(paragraph instanceof Y.XmlElement))
-      throw new Error("expected source paragraph");
-    const text = paragraph.get(0);
-    if (!(text instanceof Y.XmlText))
-      throw new Error("expected source paragraph text");
-    const at = text.length;
-    text.insert(at, " x");
-    text.delete(at, 2);
-  });
+  const { rig, savedSeed } = await openRecordedRelease(name);
+  const netZero = makeOwedNetZeroCut(rig);
   await rig.send();
   const prepare = holdNextPrepareReply();
-  const seeding = rig.computerSeeds({
-    paragraphs: ["published words vn2a vn2b"],
-    position: 72,
-    receipt: "pool-document",
-  });
+  const seeding = rig.computerSeeds(savedSeed(netZero));
   const { held, fragment } = await heldSource(rig, name);
   const handoff = prepareRecordingHandoff(
     held.source,
@@ -901,7 +740,10 @@ it("recaptures a late tail after an equality-only prepare is cancelled", async (
   expect(before).toHaveLength(2);
 
   await prepare.ready;
+  await seeding;
   expect(prepare.requestUpdate()).toBeNull();
+  // Installing an authority seed can reconcile its existing delete ranges.
+  const writesBeforeCommit = rig.snapshot().computerWrites;
   insertText(fragment, "late-tail");
   expect(held.source.readOwedBodyCuts?.(rig.artifactId)).toHaveLength(3);
 
@@ -909,7 +751,6 @@ it("recaptures a late tail after an equality-only prepare is cancelled", async (
   await prepare.cancelled;
   expect(held.source.readOwedBodyCuts?.(rig.artifactId)).toHaveLength(3);
   await rig.computerEdits(() => {}, 73, "now");
-  await seeding;
   await rig.reaches({
     text: ["published words vn2a vn2b late-tail"],
     order: "exact",
@@ -920,5 +761,5 @@ it("recaptures a late tail after an equality-only prepare is cancelled", async (
     "expected recaptured equality reservation to install",
   );
   expect(JSON.stringify(installed.fragment.toJSON())).toContain("late-tail");
-  expect(rig.snapshot().computerWrites).toBe(1);
+  expect(rig.snapshot().computerWrites).toBe(writesBeforeCommit + 1);
 });

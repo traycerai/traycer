@@ -1,8 +1,8 @@
 /**
  * A window that still owes work when the task
- * returns from the pool to the person's computer takes the computer's copy once
- * every word the pool answered is on it, and its never-sent typing goes in on
- * that copy once, where it was typed.
+ * returns from the pool to the person's computer takes its copy once the
+ * confirmed boundary is covered. The carry uses a proved counterpart or
+ * preserves the authority paragraph beside the authored paragraph.
  *
  * Servers' frames are scripted (see `epic-session-held-body-release-rig.ts`); the registry,
  * controller, stores and workers are real. Every test checks three things: what
@@ -10,15 +10,21 @@
  * end.
  */
 import { waitFor } from "@testing-library/react";
+import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import * as Y from "yjs";
 import {
   edits,
+  makeBodyFromUpdate,
   occurrences,
+  paragraphBodyDoc,
   type BodyEdit,
   openReleaseRig,
   prepareHeldBodyReleaseWorld,
   type ReleaseRig,
+  type SeedOptions,
 } from "@/lib/registries/test-support/epic-session-held-body-release-rig";
+import { assertTestFixture } from "@/lib/registries/test-support/epic-session-pool-test-support";
 
 /** Every server agrees on the current minor of `artifact.subscribe`. */
 const CURRENT_MINORS = { pool: 5, computer: 5 };
@@ -26,6 +32,7 @@ const CURRENT_MINORS = { pool: 5, computer: 5 };
 const A = "vn2a";
 const B = "vn2b";
 const BASE = "published words";
+const POOL_EDITOR_ACTOR = 4_001;
 
 let restoreWorld: (() => void) | null = null;
 let serial = 0;
@@ -49,10 +56,17 @@ function nextName(): string {
   return `release-${String(serial)}`;
 }
 
-/**
- * The pool answered w2's word b (at 72) before it left; the other window's
- * word a is on the pool's document, which w2 never received.
- */
+type SeedLineage = "copied history" | "independent history";
+
+function typeOnPool(rig: ReleaseRig, edit: BodyEdit): Promise<void> {
+  return rig.type((fragment) => {
+    assertTestFixture(fragment.doc, "expected the pool renderer replica");
+    // The source editor sorts after the peer for concurrent appends at one anchor.
+    fragment.doc.clientID = POOL_EDITOR_ACTOR;
+    edit(fragment);
+  });
+}
+
 async function poolAnsweredBThenLeft(
   rig: ReleaseRig,
   position: number | undefined,
@@ -61,6 +75,142 @@ async function poolAnsweredBThenLeft(
   await rig.type(edits.append(0, B));
   await rig.poolAnswers(position, undefined);
   await rig.poolLeaves();
+}
+
+function protectSeedParagraph(index: number) {
+  let before: Uint8Array | undefined;
+  return {
+    capture: (doc: Y.Doc) => {
+      before = Y.encodeStateAsUpdate(doc);
+    },
+    expectIntact: (rig: ReleaseRig) => {
+      assertTestFixture(before, "expected the authority seed before carry");
+      const saved = rig.computerSavedUpdate();
+      const signature = (bytes: Uint8Array) => {
+        const doc = new Y.Doc();
+        try {
+          Y.applyUpdate(doc, bytes);
+          const body = doc.getXmlFragment(
+            artifactBodyFragmentName(rig.artifactId),
+          );
+          const paragraph = body.get(index);
+          expect(paragraph).toBeInstanceOf(Y.XmlElement);
+          if (!(paragraph instanceof Y.XmlElement))
+            throw new Error("expected a paragraph");
+          const leaf = paragraph.get(0);
+          if (!(leaf instanceof Y.XmlText))
+            throw new Error("expected a text leaf");
+          const spans = Array.from(doc.store.clients.values()).flatMap(
+            (items) =>
+              items.flatMap((item) =>
+                item instanceof Y.Item &&
+                (item.parent === paragraph || item.parent === leaf)
+                  ? [
+                      {
+                        id: item.id,
+                        origin: item.origin,
+                        rightOrigin: item.rightOrigin,
+                        length: item.length,
+                        deleted: item.deleted,
+                        attribute: item.parentSub,
+                      },
+                    ]
+                  : [],
+              ),
+          );
+          const text: unknown = leaf.toDelta();
+          return {
+            paragraph: Y.createRelativePositionFromTypeIndex(paragraph, 0, -1)
+              .type,
+            leaf: Y.createRelativePositionFromTypeIndex(leaf, 0, -1).type,
+            attributes: paragraph.getAttributes(),
+            text,
+            spans,
+          };
+        } finally {
+          doc.destroy();
+        }
+      };
+      expect(signature(saved)).toEqual(signature(before));
+      const afterSeed = Y.diffUpdate(
+        saved,
+        Y.encodeStateVectorFromUpdate(before),
+      );
+      expect(Y.decodeUpdate(afterSeed).ds.clients.size).toBe(0);
+    },
+  };
+}
+
+/** The pool saves b. The held replica never received the other window's a. */
+async function openAnsweredRelease(
+  lineage: SeedLineage,
+  position: number | undefined,
+) {
+  const rig = await openReleaseRig({
+    name: nextName(),
+    paragraphs: line(),
+    minors: CURRENT_MINORS,
+    staysOnComputer: false,
+  });
+  rig.otherWindowTypesOnPool(A);
+  const beforeB = rig.poolSavedUpdate();
+  await typeOnPool(rig, edits.append(0, B));
+  await rig.poolAnswers(position, undefined);
+  const withB = rig.poolSavedUpdate();
+  const savedB = Y.diffUpdate(withB, Y.encodeStateVectorFromUpdate(beforeB));
+  await rig.poolLeaves();
+
+  const target = protectSeedParagraph(0);
+  const copied = lineage === "copied history";
+  return {
+    rig,
+    seedBeforeB: async () => {
+      await rig.computerSeeds({
+        paragraphs: line(A),
+        position: 71,
+        ...(copied ? { makeBody: makeBodyFromUpdate(beforeB) } : {}),
+      });
+      expect(rig.snapshot()).toMatchObject({ held: "pool", computerWrites: 0 });
+    },
+    seedWithB: (seed: SeedOptions) =>
+      rig.computerSeeds({
+        ...seed,
+        makeBody: copied
+          ? makeBodyFromUpdate(withB)
+          : (artifactId, paragraphs, clientId) => {
+              const doc = paragraphBodyDoc(artifactId, paragraphs, clientId);
+              target.capture(doc);
+              return doc;
+            },
+      }),
+    refreshWithB: (delivery: "now" | "frame-only") =>
+      rig.computerEdits(
+        copied
+          ? edits.applyUpdate(savedB)
+          : (fragment) => {
+              edits.after(0, `${BASE} ${A}`, B)(fragment);
+              assertTestFixture(
+                fragment.doc,
+                "expected a computer authority replica",
+              );
+              target.capture(fragment.doc);
+            },
+        72,
+        delivery,
+      ),
+    reaches: async (
+      native: readonly string[],
+      divergent: readonly string[],
+      computerWrites: number,
+    ) => {
+      await rig.reaches({
+        text: copied ? native : [...line(A, B), ...divergent],
+        order: "exact",
+      });
+      expect(rig.snapshot()).toMatchObject({ poolWrites: 1, computerWrites });
+      if (!copied) target.expectIntact(rig);
+    },
+  };
 }
 
 /** Every word is on the computer once, and the pool was not written to again. */
@@ -77,153 +227,107 @@ function expectEachOnce(
   expect(end.poolWrites, "the pool was sent b and nothing else").toBe(1);
 }
 
-describe("a held window takes the computer's copy and places its never-sent typing", () => {
-  // n2-lost-word, "pool acknowledged b at 72, c before the refresh": the pool
-  // answered b at 72, the seed is at 71 (a), the refresh at 72 brings b.
-  it.each([
-    {
-      label: "a word at the end of the line",
-      typed: edits.append(0, "vn2c"),
-      expected: line(A, B, "vn2c"),
-    },
-    {
-      label: "a word in the middle of the line",
-      typed: edits.after(0, "published", "vn2c"),
-      expected: [`published vn2c words ${A} ${B}`],
-    },
-  ])(
-    "positions: $label, typed before the refresh, lands once where it was typed",
-    async ({ typed, expected }) => {
-      const rig = await openReleaseRig({
-        name: nextName(),
-        paragraphs: line(),
-        minors: CURRENT_MINORS,
-        staysOnComputer: false,
-      });
-      await poolAnsweredBThenLeft(rig, 72);
-      await rig.computerSeeds({ paragraphs: line(A), position: 71 });
-      await rig.type(typed);
-      await rig.computerEdits(edits.after(0, `${BASE} ${A}`, B), 72, "now");
+describe.each(["copied history", "independent history"] as const)(
+  "a held window places its never-sent typing from %s",
+  (lineage) => {
+    it.each([
+      {
+        label: "an insertion at the end",
+        typed: [edits.append(0, "vn2c")],
+        native: line(A, B, "vn2c"),
+        divergent: line(B, "vn2c"),
+      },
+      {
+        label: "an insertion in the middle",
+        typed: [edits.after(0, "published", "vn2c")],
+        native: [`published vn2c words ${A} ${B}`],
+        divergent: [`published vn2c words ${B}`],
+      },
+      {
+        label: "a correction of a confirmed word",
+        typed: [edits.replace(0, B, "vn2B")],
+        native: line(A, "vn2B"),
+        divergent: line("vn2B"),
+      },
+      {
+        label: "a deletion of a confirmed word",
+        typed: [edits.remove(0, B)],
+        native: line(A),
+        divergent: line(),
+      },
+      {
+        label: "a replacement of an unsent word",
+        typed: [edits.append(0, "vn2c"), edits.replace(0, "vn2c", "vn2d")],
+        native: line(A, B, "vn2d"),
+        divergent: line(B, "vn2d"),
+      },
+    ])(
+      "positions: $label reaches the authority after the saved refresh",
+      async ({ typed, native, divergent }) => {
+        const { rig, seedBeforeB, refreshWithB, reaches } =
+          await openAnsweredRelease(lineage, 72);
+        await seedBeforeB();
+        for (const edit of typed) await rig.type(edit);
+        await refreshWithB("now");
 
-      await rig.reaches({ text: expected, order: "exact" });
-      expectEachOnce(rig, [A, B, "vn2c"], []);
-    },
-    20_000,
-  );
-
-  it("positions: a confirmed word the person corrected is corrected on the computer's copy", async () => {
-    const rig = await openReleaseRig({
-      name: nextName(),
-      paragraphs: line(),
-      minors: CURRENT_MINORS,
-      staysOnComputer: false,
-    });
-    await poolAnsweredBThenLeft(rig, 72);
-    await rig.computerSeeds({ paragraphs: line(A), position: 71 });
-    await rig.type(edits.replace(0, B, "vn2B"));
-    await rig.computerEdits(edits.after(0, `${BASE} ${A}`, B), 72, "now");
-
-    await rig.reaches({ text: line(A, "vn2B"), order: "exact" });
-    expectEachOnce(rig, [A, "vn2B"], [B]);
-  }, 20_000);
-
-  it("positions: an unsent word the person changed their mind about never reaches the computer", async () => {
-    const rig = await openReleaseRig({
-      name: nextName(),
-      paragraphs: line(),
-      minors: CURRENT_MINORS,
-      staysOnComputer: false,
-    });
-    await poolAnsweredBThenLeft(rig, 72);
-    await rig.computerSeeds({ paragraphs: line(A), position: 71 });
-    await rig.type(edits.append(0, "vn2c"));
-    await rig.type(edits.replace(0, "vn2c", "vn2d"));
-    await rig.computerEdits(edits.after(0, `${BASE} ${A}`, B), 72, "now");
-
-    await rig.reaches({ text: line(A, B, "vn2d"), order: "exact" });
-    expectEachOnce(rig, [A, B, "vn2d"], ["vn2c"]);
-  }, 20_000);
-
-  it("positions: a confirmed word the person deleted does not come back", async () => {
-    const rig = await openReleaseRig({
-      name: nextName(),
-      paragraphs: line(),
-      minors: CURRENT_MINORS,
-      staysOnComputer: false,
-    });
-    await poolAnsweredBThenLeft(rig, 72);
-    await rig.computerSeeds({ paragraphs: line(A), position: 71 });
-    await rig.type(edits.remove(0, B));
-    await rig.computerEdits(edits.after(0, `${BASE} ${A}`, B), 72, "now");
-
-    await rig.reaches({ text: line(A), order: "exact" });
-    expectEachOnce(rig, [A], [B]);
-  }, 20_000);
-
-  it("positions: typing before, during and after the refresh is placed once each, in order", async () => {
-    const rig = await openReleaseRig({
-      name: nextName(),
-      paragraphs: line(),
-      minors: CURRENT_MINORS,
-      staysOnComputer: false,
-    });
-    await poolAnsweredBThenLeft(rig, 72);
-    await rig.computerSeeds({ paragraphs: line(A), position: 71 });
-    await rig.type(edits.append(0, "vn2c"));
-    // The refresh frame has arrived and the worker has not processed it when
-    // the next key lands.
-    await rig.computerEdits(
-      edits.after(0, `${BASE} ${A}`, B),
-      72,
-      "frame-only",
+        await reaches(native, divergent, 1);
+      },
+      20_000,
     );
-    await rig.type(edits.append(0, "vn2d"));
-    await rig.reaches({ text: line(A, B, "vn2c", "vn2d"), order: "exact" });
-    await rig.type(edits.append(0, "vn2e"));
 
-    await rig.reaches({
-      text: line(A, B, "vn2c", "vn2d", "vn2e"),
-      order: "exact",
-    });
-    expectEachOnce(rig, [A, B, "vn2c", "vn2d", "vn2e"], []);
-  }, 20_000);
+    it("positions: typing before, during and after refresh reaches the authored line in order", async () => {
+      const { rig, seedBeforeB, refreshWithB, reaches } =
+        await openAnsweredRelease(lineage, 72);
+      await seedBeforeB();
+      await rig.type(edits.append(0, "vn2c"));
+      // The refresh frame arrives before the worker processes it and the next key lands.
+      await refreshWithB("frame-only");
+      await rig.type(edits.append(0, "vn2d"));
+      await reaches(line(A, B, "vn2c", "vn2d"), line(B, "vn2c", "vn2d"), 1);
 
-  it("positions: a seed that already holds the answered word takes the typing made before it", async () => {
-    const rig = await openReleaseRig({
-      name: nextName(),
-      paragraphs: line(),
-      minors: CURRENT_MINORS,
-      staysOnComputer: false,
-    });
-    await poolAnsweredBThenLeft(rig, 72);
-    await rig.computerSeeds({
-      paragraphs: line(A, B),
-      position: 72,
-      typedBeforeSeed: edits.append(0, "vn2c"),
-    });
+      const writesBeforeE = rig.snapshot().computerWrites;
+      await rig.type(edits.append(0, "vn2e"));
+      await rig.reaches({
+        text:
+          lineage === "copied history"
+            ? line(A, B, "vn2c", "vn2d", "vn2e")
+            : [...line(A, B, "vn2e"), ...line(B, "vn2c", "vn2d")],
+        order: "exact",
+      });
+      expect(rig.snapshot()).toMatchObject({
+        poolWrites: 1,
+        computerWrites: writesBeforeE + 1,
+      });
+    }, 20_000);
 
-    await rig.reaches({ text: line(A, B, "vn2c"), order: "exact" });
-    expectEachOnce(rig, [A, B, "vn2c"], []);
-  }, 20_000);
+    it("positions: a seed that already holds the answered word takes the typing made before it", async () => {
+      const { seedWithB, reaches } = await openAnsweredRelease(lineage, 72);
+      await seedWithB({
+        paragraphs: line(A, B),
+        position: 72,
+        typedBeforeSeed: edits.append(0, "vn2c"),
+      });
 
-  it("no position, the seed names the pool's document: the typing made before it is placed once", async () => {
-    const rig = await openReleaseRig({
-      name: nextName(),
-      paragraphs: line(),
-      minors: CURRENT_MINORS,
-      staysOnComputer: false,
-    });
-    await poolAnsweredBThenLeft(rig, undefined);
-    await rig.computerSeeds({
-      paragraphs: line(A, B),
-      receipt: "pool-document",
-      typedBeforeSeed: edits.append(0, "vn2c"),
-    });
+      await reaches(line(A, B, "vn2c"), line(B, "vn2c"), 1);
+    }, 20_000);
 
-    await rig.reaches({ text: line(A, B, "vn2c"), order: "exact" });
-    expectEachOnce(rig, [A, B, "vn2c"], []);
-  }, 20_000);
+    it("no position, the seed names the pool's document: the typing made before it is placed once", async () => {
+      const { seedWithB, reaches } = await openAnsweredRelease(
+        lineage,
+        undefined,
+      );
+      await seedWithB({
+        paragraphs: line(A, B),
+        receipt: "pool-document",
+        typedBeforeSeed: edits.append(0, "vn2c"),
+      });
 
+      await reaches(line(A, B, "vn2c"), line(B, "vn2c"), 1);
+    }, 20_000);
+  },
+);
+
+describe("a held window takes a structurally equal computer copy", () => {
   it("no position, the texts are equal: the typing made before the seed is placed once", async () => {
     const rig = await openReleaseRig({
       name: nextName(),
@@ -354,6 +458,7 @@ describe("another person changed the paragraph the typing is in", () => {
     seeded: string,
     typed: BodyEdit,
     sending: "never-sent" | "sent-not-answered",
+    lineage: SeedLineage,
   ) {
     const rig = await openReleaseRig({
       name: nextName(),
@@ -361,41 +466,93 @@ describe("another person changed the paragraph the typing is in", () => {
       minors: CURRENT_MINORS,
       staysOnComputer: false,
     });
-    await rig.type(edits.append(2, "vda"));
+    const beforeVda = rig.poolSavedUpdate();
+    await typeOnPool(rig, edits.append(2, "vda"));
     await rig.poolAnswers(72, undefined);
+    const savedVda = Y.diffUpdate(
+      rig.poolSavedUpdate(),
+      Y.encodeStateVectorFromUpdate(beforeVda),
+    );
     if (sending === "sent-not-answered") await rig.type(typed);
     await rig.poolLeaves();
+    const target = protectSeedParagraph(1);
+    const copied = lineage === "copied history";
     await rig.computerSeeds({
       paragraphs: ["one", seeded, "two"],
       position: 71,
+      ...(copied
+        ? {
+            makeBody: (
+              artifactId: string,
+              paragraphs: readonly string[],
+              clientId: number,
+            ) => {
+              const doc = makeBodyFromUpdate(beforeVda)(
+                artifactId,
+                paragraphs,
+                clientId,
+              );
+              doc.clientID = 1;
+              edits.append(
+                1,
+                "x",
+              )(doc.getXmlFragment(artifactBodyFragmentName(artifactId)));
+              return doc;
+            },
+          }
+        : {}),
     });
     if (sending === "never-sent") await rig.type(typed);
-    await rig.computerEdits(edits.append(2, "vda"), 72, "now");
-    return rig;
+    await rig.computerEdits(
+      copied
+        ? edits.applyUpdate(savedVda)
+        : (fragment) => {
+            edits.append(2, "vda")(fragment);
+            assertTestFixture(
+              fragment.doc,
+              "expected a computer authority replica",
+            );
+            target.capture(fragment.doc);
+          },
+      72,
+      "now",
+    );
+    return { rig, target };
   }
 
-  // The saved insertion first, then the window's, as the servers' merge
-  // orders two insertions at one place.
-  it("positions: never-sent typing at the same place as another person's is one line", async () => {
-    const rig = await typedBesideOther(
-      "word old x",
-      edits.append(1, "vdb"),
-      "never-sent",
-    );
-    await rig.reaches({
-      text: ["one", "word old x vdb", "two vda"],
-      order: "exact",
-    });
-    expect(rig.snapshot().poolWrites, "the pool was sent vda only").toBe(1);
-  }, 20_000);
+  it.each(["copied history", "independent history"] as const)(
+    "positions: never-sent typing at the peer's insertion point on %s",
+    async (lineage) => {
+      const { rig, target } = await typedBesideOther(
+        "word old x",
+        edits.append(1, "vdb"),
+        "never-sent",
+        lineage,
+      );
+      const copied = lineage === "copied history";
+      await rig.reaches({
+        text: copied
+          ? ["one", "word old x vdb", "two vda"]
+          : ["one", "word old x", "word old vdb", "two vda"],
+        order: "exact",
+      });
+      expect(rig.snapshot()).toMatchObject({
+        poolWrites: 1,
+        computerWrites: 1,
+      });
+      if (!copied) target.expectIntact(rig);
+    },
+    20_000,
+  );
 
   // The pool may hold the typing or not, so the window takes the computer's
   // copy and keeps both lines.
   it("positions: the same typing, sent to the pool and not answered, is its own line", async () => {
-    const rig = await typedBesideOther(
+    const { rig } = await typedBesideOther(
       "word old x",
       edits.append(1, "vdb"),
       "sent-not-answered",
+      "independent history",
     );
     await rig.reaches({
       text: ["one", "word old x", "word old vdb", "two vda"],
@@ -407,10 +564,11 @@ describe("another person changed the paragraph the typing is in", () => {
   }, 20_000);
 
   it("positions: both replaced the same words with different text, both lines are kept", async () => {
-    const rig = await typedBesideOther(
+    const { rig } = await typedBesideOther(
       "word new",
       edits.replace(1, "old", "mine"),
       "never-sent",
+      "independent history",
     );
     await rig.reaches({
       text: ["one", "word new", "word mine", "two vda"],
@@ -454,8 +612,39 @@ describe("the pool never answered the window's last typing", () => {
   }, 20_000);
 
   it("a deletion the computer's copy has too ends as one line", async () => {
-    const rig = await sentAndLeft(edits.remove(0, "words"));
-    await rig.computerSeeds({ paragraphs: ["published"], position: 72 });
+    const rig = await openReleaseRig({
+      name: nextName(),
+      paragraphs: line(),
+      minors: CURRENT_MINORS,
+      staysOnComputer: false,
+    });
+    let deletion: Uint8Array | undefined;
+    await rig.type((fragment) => {
+      const doc = fragment.doc;
+      assertTestFixture(doc, "expected the pool renderer replica");
+      const capture = (update: Uint8Array) => {
+        deletion = update;
+      };
+      doc.on("update", capture);
+      try {
+        edits.remove(0, "words")(fragment);
+      } finally {
+        doc.off("update", capture);
+      }
+    });
+    assertTestFixture(deletion, "expected the renderer's deletion");
+    const deleteFrame = deletion;
+    expect(Y.decodeUpdate(deleteFrame).ds.clients.size).toBeGreaterThan(0);
+    expect(rig.snapshot().poolWrites).toBe(1);
+    expect(rig.poolDelivery().inFlight).toBe(true);
+    await rig.poolLeaves();
+    await rig.computerSeeds({
+      paragraphs: ["published"],
+      position: 72,
+      makeBody: makeBodyFromUpdate(
+        Y.mergeUpdates([rig.poolSavedUpdate(), deleteFrame]),
+      ),
+    });
 
     await rig.reaches({ text: ["published"], order: "exact" });
   }, 20_000);
@@ -658,6 +847,7 @@ describe("a paragraph sent to a computer that never answered is not placed twice
   async function movedToAPoolAgain(
     tile: "closed" | "open",
     poolCopy: readonly string[],
+    peerEdit: BodyEdit | undefined,
   ) {
     const rig = await openReleaseRig({
       name: nextName(),
@@ -677,15 +867,26 @@ describe("a paragraph sent to a computer that never answered is not placed twice
     await waitFor(() => expect(rig.snapshot().computerWrites).toBe(1));
     expect(rig.computerSaved()).toEqual(WITH_NEW);
 
+    const copySaved = makeBodyFromUpdate(rig.computerSavedUpdate());
     rig.computerAway();
     if (tile === "closed") rig.closeTile();
-    await rig.secondPoolSeeds(poolCopy, 73);
+    await rig.secondPoolSeeds(
+      {
+        paragraphs: poolCopy,
+        makeBody: (artifactId, paragraphs, clientId) => {
+          const doc = copySaved(artifactId, paragraphs, clientId);
+          peerEdit?.(doc.getXmlFragment(artifactBodyFragmentName(artifactId)));
+          return doc;
+        },
+      },
+      73,
+    );
     if (tile === "closed") await rig.openTile();
     return rig;
   }
 
   it("positions: with the tile closed, the paragraph is in the document once and on the window once", async () => {
-    const rig = await movedToAPoolAgain("closed", WITH_NEW);
+    const rig = await movedToAPoolAgain("closed", WITH_NEW, undefined);
     await rig.reaches({ text: WITH_NEW, order: "exact" });
     const end = rig.snapshot();
     expect(occurrences(end.computer, NEW)).toBe(1);
@@ -696,7 +897,7 @@ describe("a paragraph sent to a computer that never answered is not placed twice
     "positions: the paragraph is kept once beside another person's word, tile %s",
     async (tile) => {
       const copy = [`${BASE} ${B} other`, NEW];
-      const rig = await movedToAPoolAgain(tile, copy);
+      const rig = await movedToAPoolAgain(tile, copy, edits.append(0, "other"));
       await rig.reaches({ text: copy, order: "exact" });
     },
     20_000,
@@ -708,7 +909,7 @@ describe("a paragraph sent to a computer that never answered is not placed twice
   // because something was sent and not answered, this test is the one that
   // changes.
   it("positions: with the tile open, the base shows the paragraph once and reads synced", async () => {
-    const rig = await movedToAPoolAgain("open", WITH_NEW);
+    const rig = await movedToAPoolAgain("open", WITH_NEW, undefined);
     await rig.drive();
     expect(rig.snapshot()).toMatchObject({
       shown: WITH_NEW,

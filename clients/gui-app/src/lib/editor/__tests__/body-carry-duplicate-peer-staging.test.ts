@@ -1,7 +1,7 @@
 import { expect, it, onTestFinished } from "vitest";
 import * as Y from "yjs";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
-import { stageProvedBodyReplay } from "@/stores/epics/open-epic/runtime/worker/stage-artifact-body-replay";
+import { stageArtifactBodyReplay } from "@/stores/epics/open-epic/runtime/worker/stage-artifact-body-replay";
 
 const ARTIFACT_ID = "duplicate-peer-body";
 const BODY = artifactBodyFragmentName(ARTIFACT_ID);
@@ -62,7 +62,7 @@ it("preserves both duplicate seed blocks and a peer key on the second", () => {
   const vector = Y.encodeStateVector(peer);
   paragraph(peer, 2).text.insert(1, "PEER");
   const peerUpdate = Y.encodeStateAsUpdate(peer, vector);
-  const staged = stageProvedBodyReplay(
+  const staged = stageArtifactBodyReplay(
     ARTIFACT_ID,
     seed,
     {
@@ -71,7 +71,7 @@ it("preserves both duplicate seed blocks and a peer key on the second", () => {
       localUpdate,
       includedLocalSequence: 1,
     },
-    "by-word",
+    [],
   );
   if (staged.kind !== "placed" || staged.update === null)
     throw new Error("expected staged placement");
