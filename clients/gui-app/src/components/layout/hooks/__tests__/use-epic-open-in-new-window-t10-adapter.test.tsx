@@ -335,6 +335,35 @@ function placeAdmittedMember(tab: TabRef, epicId: string): AdmittedMember {
   };
 }
 
+function canvasTileIds(canvas: unknown): string[] {
+  return Object.keys(parseEpicCanvasState(canvas)?.tilesByInstanceId ?? {});
+}
+
+function expectDestinationLayout(
+  tiles: readonly string[] | null,
+  extra: boolean,
+): void {
+  expect(tiles?.toSorted()).toEqual(extra ? ["inst-a", "inst-b"] : ["inst-a"]);
+}
+
+function expectPartnerWithout(
+  admitted: AdmittedMember,
+  published: DesktopPerWindowStatePatch | undefined,
+): void {
+  const displayed = useEpicCanvasStore.getState().canvasByTabId[PARTNER.id];
+  const projected = parseEpicCanvasState(
+    published?.canvasByTabId?.[PARTNER.id],
+  );
+  expect(displayed).toBeDefined();
+  expect(projected).not.toBeNull();
+  expect(Object.keys(displayed?.tilesByInstanceId ?? {})).not.toContain(
+    admitted.instanceId,
+  );
+  expect(Object.keys(projected?.tilesByInstanceId ?? {})).not.toContain(
+    admitted.instanceId,
+  );
+}
+
 let flowRef: EpicNewWindowFlow | null = null;
 
 function FlowHarness(): ReactNode {
@@ -641,12 +670,10 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
       const saved: Record<string, unknown> = {};
       const savedAtMove: { tiles: string[] | null } = { tiles: null };
       const published: DesktopPerWindowStatePatch[] = [];
-      const tilesOf = (canvas: unknown): string[] =>
-        Object.keys(parseEpicCanvasState(canvas)?.tilesByInstanceId ?? {});
       setDesktopEpicOwnershipBridge({
         ...windows.bridge,
         requestOpenEpicInNewWindow: (epicId, title, tabId) => {
-          savedAtMove.tiles = tilesOf(saved[MOVING.id]);
+          savedAtMove.tiles = canvasTileIds(saved[MOVING.id]);
           moved.resolve();
           return windows.bridge.requestOpenEpicInNewWindow(
             epicId,
@@ -721,7 +748,7 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
         store.closeCanvasTab(MOVING.id, pane.id, "inst-b");
       }
       await projection.flush();
-      expect(tilesOf(saved[MOVING.id])).toContain("inst-a");
+      expect(canvasTileIds(saved[MOVING.id])).toContain("inst-a");
 
       // Locally: C is queued, B (if any) is refused, leaving [A, C] queued.
       store.openTileInTab(MOVING.id, SPEC_C);
@@ -756,23 +783,20 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
         await moved.promise;
       });
 
-      // D, when the inbound carried it, survived to the destination.
-      expect(savedAtMove.tiles?.includes("inst-b")).toBe(extra);
-      // The queued C is absent whatever happened to B.
-      expect(savedAtMove.tiles).not.toContain("inst-c");
+      expectDestinationLayout(savedAtMove.tiles, extra);
       expect(savedAtMove.tiles).toEqual(displayed);
-      if (admitted !== null) {
-        expect(savedAtMove.tiles).not.toContain(admitted.instanceId);
-      }
 
       // The ordinary rename published every displayed open canvas.
       expect(renamed).toHaveLength(1);
       expect(Object.keys(renamed[0]?.canvasByTabId ?? {}).sort()).toEqual(
         [MOVING.id, PARTNER.id].sort(),
       );
-      expect(tilesOf(renamed[0]?.canvasByTabId?.[MOVING.id])).toEqual(
+      expect(canvasTileIds(renamed[0]?.canvasByTabId?.[MOVING.id])).toEqual(
         displayed,
       );
+      if (memberIn === "partner" && admitted !== null) {
+        expectPartnerWithout(admitted, renamed[0]);
+      }
     });
   });
 

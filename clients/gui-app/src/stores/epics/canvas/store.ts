@@ -4423,8 +4423,8 @@ export function applyEpicCanvasDesktopProjection(
 
 useEpicCanvasStore.subscribe((state, previous) => {
   if (applyingDesktopProjection || desktopProjectionBridge === null) return;
-  // Even a metadata update can supersede a queued canvas after inbound state
-  // changes what is displayed. Removed canvases still need explicit nulls.
+  // Local writes queue the displayed open canvases. A silent inbound apply
+  // leaves queued patches intact. Removed retained canvases need explicit nulls.
   const canvasByTabId = { ...projectCanvasByTabIdForDesktop(state) };
   for (const [tabId, canvas] of Object.entries(previous.canvasByTabId)) {
     if (canvas !== undefined && state.canvasByTabId[tabId] === undefined) {

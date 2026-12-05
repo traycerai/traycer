@@ -786,12 +786,15 @@ describe("QuitInterceptBridge", () => {
     const handle = buildHandle("eDirty", "Dirty epic");
     __getOpenEpicRegistryForTests().acquire("eDirty", () => handle);
     handle.setDirty(true, 2);
-    const rejected = Promise.withResolvers<void>();
+    // The desktop's answer to the write is held: the test decides when it
+    // refuses, and announces when the write has reached IPC.
+    const refusal = Promise.withResolvers<never>();
+    const writeStarted = Promise.withResolvers<void>();
     const bridge = createDebouncedDesktopPerWindowProjectionBridge(
       {
         update: () => {
-          rejected.resolve();
-          return Promise.reject(new Error("the desktop refused the write"));
+          writeStarted.resolve();
+          return refusal.promise;
         },
       },
       100,
@@ -820,7 +823,17 @@ describe("QuitInterceptBridge", () => {
     act(() => {
       fake.emitFreshQuery({ requestId: "req-rejected-write" });
     });
-    await rejected.promise;
+    await writeStarted.promise;
+
+    try {
+      // Let the other quit barriers settle while the projection is held.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(fake.respondFreshUnsyncedSnapshot).not.toHaveBeenCalled();
+    } finally {
+      refusal.reject(new Error("the desktop refused the write"));
+    }
 
     const first = await Promise.race([
       replied.promise.then(() => "reply" as const),
