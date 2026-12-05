@@ -21232,7 +21232,6 @@ describe("EpicSessionController: a clean display held through the swap is releas
         ]);
         // The editor still bound to the outgoing body is typeable: nothing
         // sealed it.
-        expect(pool.handle.isBodyWriterSealed?.(rig.artifactId)).not.toBe(true);
         expect(suspensions).not.toContain(true);
         appendArtifactParagraph(poolFragment, word);
         await pool.worker.flush();
@@ -22138,9 +22137,6 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
         expect(rig.registry.bodyCarrySources(rig.epicId)).toContain(
           rig.sourceHandle,
         );
-        expect(rig.sourceHandle.isBodyWriterSealed?.(rig.artifactId)).not.toBe(
-          true,
-        );
         expect(writer.suspensions).not.toContain(true);
         appendArtifactParagraph(fragment, word);
         const sourceWorker = rig.spy.workers.at(0);
@@ -22313,9 +22309,6 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
             rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
           ).toBeNull(),
         );
-        expect(rig.sourceHandle.isBodyWriterSealed?.(rig.artifactId)).not.toBe(
-          true,
-        );
         expect(writer.suspensions).not.toContain(true);
         writer.stop();
         await flushSource(rig);
@@ -22351,9 +22344,6 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
           ).toBeNull(),
         );
         await flushSuccessor(pool);
-        expect(rig.sourceHandle.isBodyWriterSealed?.(rig.artifactId)).not.toBe(
-          true,
-        );
         expect(writer.suspensions).not.toContain(true);
         appendArtifactParagraph(sourceFragment(rig), word);
         await flushSource(rig);
@@ -22629,9 +22619,6 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
               rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
             ).toBeNull(),
           );
-          expect(
-            rig.sourceHandle.isBodyWriterSealed?.(rig.artifactId),
-          ).not.toBe(true);
           expect(writer.suspensions).not.toContain(true);
           writer.stop();
           await flushSource(rig);
@@ -22658,9 +22645,6 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
             rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
           ).not.toBeNull();
           await flushSuccessor(pool);
-          expect(
-            rig.sourceHandle.isBodyWriterSealed?.(rig.artifactId),
-          ).not.toBe(true);
           expect(writer.suspensions).not.toContain(true);
           await flushSource(rig);
           writer.stop();
@@ -22734,9 +22718,6 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
           );
           expect(seen.writerOpenPins).toBeGreaterThanOrEqual(1);
           expect(seen.staleReads).toBeGreaterThanOrEqual(1);
-          expect(
-            rig.sourceHandle.isBodyWriterSealed?.(rig.artifactId),
-          ).not.toBe(true);
           expect(writer.suspensions).not.toContain(true);
           expect(sentOnLane(pool, guid)).toHaveLength(0);
           writer.stop();
@@ -22771,9 +22752,6 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
           ).not.toBeNull();
           expect(seen.staleReads).toBeGreaterThanOrEqual(1);
           await flushSuccessor(pool);
-          expect(
-            rig.sourceHandle.isBodyWriterSealed?.(rig.artifactId),
-          ).not.toBe(true);
           expect(writer.suspensions).not.toContain(true);
           await flushSource(rig);
           writer.stop();

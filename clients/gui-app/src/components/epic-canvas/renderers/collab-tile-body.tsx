@@ -981,11 +981,6 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
   }, [canDraftComment, doc, epicId, viewTabId, tileId, node.id, setDraft]);
 
   const hasChildren = useChildIdsOf(node.id).length > 0;
-  const isBodyWriterSealed = bodyHandle.isBodyWriterSealed;
-  const isWriteSealed = useCallback(
-    () => isBodyWriterSealed?.(node.id) === true,
-    [isBodyWriterSealed, node.id],
-  );
   const installHandle: OpenEpicStoreHandle & {
     readonly registerBodyEditorInstall?: (
       artifactId: string,
@@ -1002,7 +997,6 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     fragment,
     awareness,
     editable,
-    isWriteSealed,
     user,
     onCommentShortcut,
     anchorScope:
@@ -1350,7 +1344,6 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
                     editor={editor}
                     handover={focusHandover}
                     available={focusAvailable}
-                    isWriteSealed={isWriteSealed}
                   >
                     <EditorContent editor={editor} />
                   </EditorFocusBoundary>

@@ -1,10 +1,4 @@
-import {
-  act,
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-} from "@testing-library/react";
+import { act, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createContext, use, useSyncExternalStore } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -277,9 +271,14 @@ describe("focus in a collaborative document tile", () => {
   );
 
   it("keeps the editor and caret through a read-only flip", async () => {
-    const { update } = await mountTile("focus-permission");
+    const { rig, update } = await mountTile("focus-permission");
     const oldEditor = placeCaret();
     projection.viewer = true;
+    act(() => {
+      rig.poolHandle.store.setState({
+        displayedWriterByArtifactId: { [rig.documents[0].artifactId]: "lost" },
+      });
+    });
     update(false);
     const readOnlyEditor = editorRoot();
     expect(readOnlyEditor).toBe(oldEditor);
@@ -287,51 +286,15 @@ describe("focus in a collaborative document tile", () => {
     expect(document.activeElement).toBe(readOnlyEditor);
 
     projection.viewer = false;
+    act(() => {
+      rig.poolHandle.store.setState({
+        displayedWriterByArtifactId: {
+          [rig.documents[0].artifactId]: "writable",
+        },
+      });
+    });
     update(false);
     expect(editorRoot().getAttribute("contenteditable")).toBe("true");
-    expectCaret();
-  });
-
-  it.each(["no interaction", "a click elsewhere", "focus elsewhere"])(
-    "handles %s during the writer seal",
-    async (interaction) => {
-      const { rig } = await mountTile("focus-seal");
-      const editor = placeCaret();
-      const seal = rig.poolHandle.sealBodyWriter;
-      if (seal === undefined) throw new Error("Expected a body writer seal");
-      const release = seal(rig.documents[0].artifactId);
-      expect(editor.getAttribute("contenteditable")).toBe("false");
-      // jsdom keeps DOM focus when contenteditable is removed.
-      act(() => editor.blur());
-      if (interaction === "a click elsewhere") {
-        fireEvent.pointerDown(screen.getByTestId("outside"));
-      }
-      if (interaction === "focus elsewhere") {
-        const input = screen.getByRole("textbox", { name: "Chat input" });
-        act(() => {
-          input.focus();
-          input.blur();
-        });
-      }
-      act(release);
-      expect(editor.getAttribute("contenteditable")).toBe("true");
-      if (interaction === "no interaction") expectCaret();
-      else expect(document.activeElement).toBe(document.body);
-    },
-  );
-
-  it("keeps the caret when a sealed view remains mounted", async () => {
-    const { rig, update } = await mountTile("focus-sealed-rebuild");
-    const oldEditor = placeCaret();
-    const seal = rig.poolHandle.sealBodyWriter;
-    if (seal === undefined) throw new Error("Expected a body writer seal");
-    const release = seal(rig.documents[0].artifactId);
-    expect(oldEditor.getAttribute("contenteditable")).toBe("false");
-    expect(document.activeElement).toBe(oldEditor);
-    projection.commentsUnavailable = true;
-    update(false);
-    expect(editorRoot()).toBe(oldEditor);
-    act(release);
     expectCaret();
   });
 

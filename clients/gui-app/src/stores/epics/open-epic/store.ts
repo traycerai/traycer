@@ -1587,8 +1587,6 @@ export interface OpenEpicStoreHandle {
   readonly undeliveredBodyIds?: () => readonly string[];
   /** Called when an answer of the two reads above can have changed. */
   readonly observeBodyDelivery?: (listener: () => void) => () => void;
-  readonly isBodyWriterSealed?: (artifactId: string) => boolean;
-  readonly sealBodyWriter?: (artifactId: string) => () => void;
   readonly pinBodyCarry?: (
     signal: AbortSignal,
     scope: OpenEpicBodyCarryScope | undefined,

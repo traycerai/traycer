@@ -175,7 +175,6 @@ function rebuildEditor(
 }
 
 function createEditorCallbackBridge(initial: {
-  readonly isWriteSealed: (() => boolean) | undefined;
   readonly onCommentShortcut: ((editor: Editor) => boolean) | null;
   readonly placeholderText: string;
   readonly titlePlaceholderText: string;
@@ -185,7 +184,6 @@ function createEditorCallbackBridge(initial: {
     update: (next: typeof initial) => {
       current = next;
     },
-    isWriteSealed: () => current.isWriteSealed?.() === true,
     comment: (editor: Editor) => current.onCommentShortcut?.(editor) ?? false,
     placeholder: () => current.placeholderText,
     titlePlaceholder: () => current.titlePlaceholderText,
@@ -197,7 +195,6 @@ interface UseCollabTileEditorParams {
   readonly fragment: Y.XmlFragment;
   readonly awareness: Awareness;
   readonly editable: boolean;
-  readonly isWriteSealed?: () => boolean;
   /**
    * Caret identity for CollaborationCaret. Resolved by the consumer from
    * the auth store so two tabs on the same machine logged into different
@@ -253,7 +250,6 @@ export function useCollabTileEditor(
     fragment,
     awareness,
     editable,
-    isWriteSealed,
     user,
     onCommentShortcut,
     anchorScope,
@@ -265,7 +261,6 @@ export function useCollabTileEditor(
   } = params;
   const [latest] = useState(() =>
     createEditorCallbackBridge({
-      isWriteSealed,
       onCommentShortcut,
       placeholderText,
       titlePlaceholderText,
@@ -273,18 +268,11 @@ export function useCollabTileEditor(
   );
   useLayoutEffect(() => {
     latest.update({
-      isWriteSealed,
       onCommentShortcut,
       placeholderText,
       titlePlaceholderText,
     });
-  }, [
-    isWriteSealed,
-    latest,
-    onCommentShortcut,
-    placeholderText,
-    titlePlaceholderText,
-  ]);
+  }, [latest, onCommentShortcut, placeholderText, titlePlaceholderText]);
   const [generation, setGeneration] = useState(0);
   const [fallbackBinding, setFallbackBinding] =
     useState<CollaborationBinding | null>(null);
