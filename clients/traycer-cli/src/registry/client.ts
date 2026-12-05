@@ -651,15 +651,14 @@ function isOriginUnavailable(err: unknown): boolean {
 }
 
 // The countersignature is the signature resource's sibling: the suffix goes
-// on the URL's path, never into its host, query or fragment. A URL with
-// neither a query nor a fragment keeps its exact bytes.
+// on the URL's path, never into its host, query or fragment. Appending the
+// suffix to the URL's own bytes is kept whenever it names exactly that
+// sibling, so a URL ending in its path is requested byte for byte as before.
 function mldsaSidecarUrl(signatureUrl: string): string {
-  if (!/[?#]/.test(signatureUrl)) {
-    return `${signatureUrl}${MLDSA_SIDECAR_SUFFIX}`;
-  }
-  const url = new URL(signatureUrl);
-  url.pathname = `${url.pathname}${MLDSA_SIDECAR_SUFFIX}`;
-  return url.toString();
+  const sibling = new URL(signatureUrl);
+  sibling.pathname = `${sibling.pathname}${MLDSA_SIDECAR_SUFFIX}`;
+  const appended = `${signatureUrl}${MLDSA_SIDECAR_SUFFIX}`;
+  return URL.parse(appended)?.href === sibling.href ? appended : sibling.href;
 }
 
 function archiveBasenameFromUrl(url: string): string {

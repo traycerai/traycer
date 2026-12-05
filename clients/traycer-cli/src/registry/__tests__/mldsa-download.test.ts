@@ -113,12 +113,18 @@ function minisign(prehashed: boolean, trustedComment: string): string {
   });
 }
 
+// The primary's signature URL, written over the test origin.
+type SignatureUrlAt = (baseUrl: string) => string;
+
+const SIBLING_SIGNATURE: SignatureUrlAt = (baseUrl) =>
+  `${baseUrl}/archive.minisig`;
+
 // The feed envelope carries its own countersignature, so a baked build
 // accepts the manifest and the verdict under test is the archive's.
 function manifest(
   baseUrl: string,
   mirrors: readonly ArchiveMirror[],
-  signaturePath: string,
+  signatureUrlAt: SignatureUrlAt,
 ): string {
   const envelope: { readonly payload: string; readonly signature: string } =
     JSON.parse(
@@ -126,8 +132,10 @@ function manifest(
         JSON.parse(
           JSON.stringify(
             archiveManifestData(baseUrl, minisignKey.keyId, mirrors),
-          ) // What follows the origin in the primary's signature URL.
-            .replace('/archive.minisig"', `${signaturePath}"`),
+          ).replace(
+            `${baseUrl}/archive.minisig"`,
+            `${signatureUrlAt(baseUrl)}"`,
+          ),
         ),
         minisignKey,
       ),
@@ -163,7 +171,7 @@ interface Download {
 async function downloadFrom(
   primary: Origin,
   mirror: Origin | null,
-  signaturePath: string,
+  signatureUrlAt: SignatureUrlAt,
 ): Promise<Download> {
   const requested: string[] = [];
   let baseUrl = "";
@@ -183,7 +191,7 @@ async function downloadFrom(
             ];
       send(response, {
         status: 200,
-        body: manifest(baseUrl, mirrors, signaturePath),
+        body: manifest(baseUrl, mirrors, signatureUrlAt),
       });
     } else if (path.endsWith("/archive")) {
       send(response, { status: 200, body: ARCHIVE });
@@ -213,7 +221,7 @@ function download(
   signature: string | Buffer,
   sidecar: Reply,
 ): Promise<Download> {
-  return downloadFrom({ signature, sidecar }, null, "/archive.minisig");
+  return downloadFrom({ signature, sidecar }, null, SIBLING_SIGNATURE);
 }
 
 // The cached archive's name is private to the cache, so look for its bytes.
@@ -324,7 +332,7 @@ describe("downloaded archive countersignature", () => {
       const { result, requested } = await downloadFrom(
         { signature, sidecar: { status: primaryStatus, body: "" } },
         { signature, sidecar: { status: mirrorStatus, body: "" } },
-        "/archive.minisig",
+        SIBLING_SIGNATURE,
       );
 
       await expect(result).rejects.toMatchObject({
@@ -348,7 +356,7 @@ describe("downloaded archive countersignature", () => {
         signature: mirrored,
         sidecar: { status: 200, body: validSidecar(mirrored) },
       },
-      "/archive.minisig",
+      SIBLING_SIGNATURE,
     );
 
     await expect(result).resolves.toMatchObject({
@@ -384,7 +392,7 @@ describe("downloaded archive countersignature", () => {
         const { result } = await downloadFrom(
           origin,
           origin,
-          "/archive.minisig",
+          SIBLING_SIGNATURE,
         );
 
         await expect(result).rejects.toMatchObject({ code: "E_UNEXPECTED" });
@@ -401,7 +409,7 @@ describe("downloaded archive countersignature", () => {
     const { result, requested } = await downloadFrom(
       { signature, sidecar: { status: 200, body: validSidecar(signature) } },
       null,
-      "/archive.minisig?download=1",
+      (baseUrl) => `${baseUrl}/archive.minisig?download=1`,
     );
 
     await expect(result).resolves.toMatchObject({
@@ -413,34 +421,47 @@ describe("downloaded archive countersignature", () => {
     ]);
   });
 
-  it("keeps the host of a signature URL that has a query and no path", async () => {
-    const signature = minisign(true, "archive");
-    const fetched = vi.spyOn(globalThis, "fetch");
+  it.each<readonly [string, SignatureUrlAt, string]>([
+    ["a query and no path", (base) => `${base}?download=1`, "?download=1"],
+    ["neither a path nor a query", (base) => base, ""],
+    [
+      "an extra slash after its scheme",
+      (base) => base.replace("//", "///"),
+      "",
+    ],
+  ])(
+    "keeps the host of a signature URL with %s",
+    async (_n, signatureUrlAt, query) => {
+      const signature = minisign(true, "archive");
+      const fetched = vi.spyOn(globalThis, "fetch");
 
-    try {
-      const { result, requested } = await downloadFrom(
-        { signature, sidecar: { status: 200, body: validSidecar(signature) } },
-        null,
-        "?download=1",
-      );
+      try {
+        const { result, requested } = await downloadFrom(
+          {
+            signature,
+            sidecar: { status: 200, body: validSidecar(signature) },
+          },
+          null,
+          signatureUrlAt,
+        );
 
-      await expect(result).resolves.toMatchObject({
-        archiveSha256: sha256(ARCHIVE),
-      });
-      expect(requested.filter((path) => path.includes("download="))).toEqual([
-        "/?download=1",
-        "/.mldsa?download=1",
-      ]);
-      const { host } = new URL(state.manifestUrl);
-      expect([
-        ...new Set(
-          fetched.mock.calls.map(([url]) => new URL(String(url)).host),
-        ),
-      ]).toEqual([host]);
-    } finally {
-      fetched.mockRestore();
-    }
-  });
+        await expect(result).resolves.toMatchObject({
+          archiveSha256: sha256(ARCHIVE),
+        });
+        expect(
+          requested.filter((path) => /^\/(\.mldsa)?(\?|$)/.test(path)),
+        ).toEqual([`/${query}`, `/.mldsa${query}`]);
+        const { host } = new URL(state.manifestUrl);
+        expect([
+          ...new Set(
+            fetched.mock.calls.map(([url]) => new URL(String(url)).host),
+          ),
+        ]).toEqual([host]);
+      } finally {
+        fetched.mockRestore();
+      }
+    },
+  );
 
   it("requests no sidecar in a build that bakes no ML-DSA key", async () => {
     config.hostTrustedMldsaPubkeys = [];
