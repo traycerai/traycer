@@ -597,9 +597,14 @@ it("treats a saved caret move as clean when the incoming account lists drafts", 
   expect(warm.rows().map(({ id }) => id)).toEqual(
     cold.rows().map(({ id }) => id),
   );
-  expect(warm.writes().map(({ draft }) => draft.draftId)).not.toContain(
-    "outgoing-clean",
-  );
+  // The outgoing lease may already have written the caret while the snapshot
+  // was flushing. The incoming session must treat the saved row as clean.
+  expect(
+    warm
+      .writes()
+      .filter(({ owner }) => owner === incoming)
+      .map(({ draft }) => draft.draftId),
+  ).not.toContain("outgoing-clean");
 });
 
 const replicaOwner = "replica-owner";
@@ -965,4 +970,41 @@ it.each([
     mirrorHostId: host.hostId,
   });
   expect(acknowledged?.localContentEdit).toBeUndefined();
+});
+
+it("saves a browser install that exactly fits the existing storage quota", async () => {
+  const browser = await openWindow(
+    previous,
+    { ...savedProjection, landingDrafts: [] },
+    () => [],
+    null,
+  );
+  const { LANDING_DRAFT_PERSIST_KEY, resetLandingDraftsForTests } =
+    await import("@/stores/home/landing-draft-store");
+  const id = "browser-install";
+  browser.installDraft(id);
+  const payload = browser.storedBrowserDrafts();
+  if (payload === null) throw new Error("expected the saved browser draft");
+  const previousShape: unknown = JSON.parse(
+    payload,
+    (key: string, value: unknown) =>
+      key === "localContentGeneration" ? undefined : value,
+  );
+  const expected = JSON.stringify(previousShape);
+
+  act(() => resetLandingDraftsForTests());
+  localStorage.clear();
+  const quota = 5_000_000;
+  const paddingKey = "quota-padding";
+  const available = expected.length + LANDING_DRAFT_PERSIST_KEY.length;
+  localStorage.setItem(
+    paddingKey,
+    "x".repeat(quota - paddingKey.length - available),
+  );
+  try {
+    browser.installDraft(id);
+    expect(browser.storedBrowserDrafts()).toBe(expected);
+  } finally {
+    localStorage.removeItem(paddingKey);
+  }
 });

@@ -1411,10 +1411,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
           workspace: input.workspace,
           workspaceSeedPending: input.workspaceSeedPending ?? false,
           ...freshLandingMirrorState(),
-          // Publish the installed body on the next sweep. An editor edit id
-          // would block main from upgrading an installed recovery's images.
-          generation: 1,
-          localContentGeneration: 1,
+          ...installedLandingContent(),
           closed: input.closed,
           returnedSandbox:
             input.returnedSandbox === null
@@ -2203,6 +2200,17 @@ export function legacyStashLandingRow(input: {
     returnedSandbox: null,
     namedHostId: null,
   });
+}
+
+function installedLandingContent(): Pick<
+  LandingDraftTab,
+  "generation" | "localContentGeneration"
+> {
+  // Desktop keeps the pending generation across a switch or restart. An
+  // editor edit id would block main from upgrading a recovery's images.
+  return landingDraftsUseDesktopProjection()
+    ? { generation: 1, localContentGeneration: 1 }
+    : { generation: 1 };
 }
 
 function landingContentEdit(
