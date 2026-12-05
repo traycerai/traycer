@@ -1,3 +1,4 @@
+import { useSettingsDefaultHostId } from "@/components/settings/settings-default-host";
 import { useEnvironmentStatusPlacementLists } from "@/hooks/environment/use-environment-status-lifecycle";
 import { refreshEnvironmentHostLists } from "@/hooks/environment/environment-host-list-key";
 import { useEffect, useState, type ReactNode } from "react";
@@ -119,6 +120,7 @@ function useEnvironmentPickerModel(scope: HostScope): {
   const setDefaultPick = useSettingsEnvironmentPickStore(
     (state) => state.setDefaultPick,
   );
+  const pageHostId = useSettingsDefaultHostId(scope.activeHostId);
   const statuses = model.statuses;
   const shown = pick ?? shownDefault;
   const moved =
@@ -138,8 +140,8 @@ function useEnvironmentPickerModel(scope: HostScope): {
   // pages that do not mount this hook.
   useEffect(() => {
     if (defaultMoved) return;
-    setDefaultPick(defaultPick, scope.activeHostId);
-  }, [defaultMoved, defaultPick, setDefaultPick, scope.activeHostId]);
+    setDefaultPick(defaultPick, pageHostId);
+  }, [defaultMoved, defaultPick, setDefaultPick, pageHostId]);
   // Only the pick this render found stale: a newer pick is left alone.
   useEffect(() => {
     if (staleHostId === null) return;

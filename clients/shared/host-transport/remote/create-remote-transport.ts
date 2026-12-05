@@ -852,7 +852,7 @@ export function readReadyDurablePoolHandshake(
 const authEpochLabels = new WeakMap<OpenFrameBearerSource, string>();
 let nextAuthEpoch = 0;
 
-function authEpochFor(source: OpenFrameBearerSource): string {
+export function authEpochFor(source: OpenFrameBearerSource): string {
   const existing = authEpochLabels.get(source);
   if (existing !== undefined) {
     return existing;
