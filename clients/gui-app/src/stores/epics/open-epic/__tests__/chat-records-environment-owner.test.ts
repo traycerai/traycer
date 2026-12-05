@@ -308,6 +308,221 @@ describe("an environment-owned `own` row, through the record table", () => {
     expect(Object.hasOwn(store.getState().chats.byId, "env-chat")).toBe(true);
     handle.dispose();
   });
+
+  it("projects the viewer-scoped foreign summary as own only for its creator", () => {
+    signedInAs("user-b");
+    const handle = newSession();
+    try {
+      handle.store.getState().applyChatRecords(
+        [
+          envRecord({
+            chatId: "private-started-here",
+            origin: "own",
+          }),
+          envRecord({
+            chatId: "private-started-by-someone-else",
+            origin: "foreign",
+          }),
+        ],
+        null,
+      );
+
+      const chats = handle.store.getState().chats;
+      expect(chats.allIds).toEqual(["private-started-here"]);
+      expect(chats.byId["private-started-here"].userId).toBe(ENV);
+      expect(chats.byId["private-started-here"].ownedByViewer).toBe(true);
+      expect(chats.byId["private-started-by-someone-else"]).toBeUndefined();
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it("applies a same-revision creator stamp without replacing the held summary", () => {
+    signedInAs("user-b");
+    const handle = newSession();
+    try {
+      handle.store.getState().applyChatRecords(
+        [
+          envRecord({
+            chatId: "creator-chat",
+            origin: "foreign",
+            revision: 7,
+            title: "held title",
+          }),
+        ],
+        null,
+      );
+      handle.store.getState().applyChatRecordDelta({
+        kind: "upsert",
+        epicId: "epic-test",
+        record: envRecord({
+          chatId: "creator-chat",
+          origin: "own",
+          revision: 7,
+          title: "stale stream title",
+        }),
+      });
+
+      const creator = handle.store.getState().chats.byId["creator-chat"];
+      expect(creator).toMatchObject({
+        id: "creator-chat",
+        userId: ENV,
+        title: "held title",
+      });
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it("keeps the personal-owner row when its chat id collides with a creator's environment row", () => {
+    signedInAs("user-b");
+    const handle = newSession();
+    try {
+      handle.store.getState().applyChatRecords(
+        [
+          envRecord({
+            chatId: "shared-id",
+            origin: "foreign",
+            revision: 1,
+            title: "Environment chat",
+          }),
+          record({
+            chatId: "shared-id",
+            ownerUserId: "user-b",
+            origin: "own",
+            revision: 1,
+            title: "Personal chat",
+          }),
+        ],
+        null,
+      );
+
+      const collision = handle.store.getState().chats.byId["shared-id"];
+      expect(collision).toMatchObject({
+        userId: "user-b",
+        title: "Personal chat",
+      });
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it("keeps the personal row when a delayed same-revision creator stamp follows the collision snapshot", () => {
+    signedInAs("user-b");
+    const handle = newSession();
+    try {
+      handle.store.getState().applyChatRecords(
+        [
+          envRecord({
+            chatId: "shared-id",
+            origin: "foreign",
+            revision: 9,
+            title: "Environment chat",
+          }),
+          record({
+            chatId: "shared-id",
+            ownerUserId: "user-b",
+            origin: "own",
+            revision: 9,
+            title: "Personal chat",
+          }),
+        ],
+        null,
+      );
+      handle.store.getState().applyChatRecordDelta({
+        kind: "upsert",
+        epicId: "epic-test",
+        record: envRecord({
+          chatId: "shared-id",
+          origin: "own",
+          revision: 9,
+          title: "Environment chat",
+        }),
+      });
+
+      const chats = handle.store.getState().chats;
+      expect(chats.allIds).toEqual(["shared-id"]);
+      expect(chats.byId["shared-id"]).toMatchObject({
+        userId: "user-b",
+        title: "Personal chat",
+      });
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it("keeps the personal row when the creator stamp arrives before the collision snapshot", () => {
+    signedInAs("user-b");
+    const handle = newSession();
+    try {
+      handle.store.getState().applyChatRecordDelta({
+        kind: "upsert",
+        epicId: "epic-test",
+        record: envRecord({
+          chatId: "shared-id",
+          origin: "own",
+          revision: 9,
+          title: "Environment chat",
+        }),
+      });
+      handle.store.getState().applyChatRecords(
+        [
+          envRecord({
+            chatId: "shared-id",
+            origin: "foreign",
+            revision: 9,
+            title: "Environment chat",
+          }),
+          record({
+            chatId: "shared-id",
+            ownerUserId: "user-b",
+            origin: "own",
+            revision: 9,
+            title: "Personal chat",
+          }),
+        ],
+        null,
+      );
+
+      const chats = handle.store.getState().chats;
+      expect(chats.allIds).toEqual(["shared-id"]);
+      expect(chats.byId["shared-id"]).toMatchObject({
+        userId: "user-b",
+        title: "Personal chat",
+      });
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it("hides a same-viewer environment row after its same-revision summary becomes foreign", () => {
+    signedInAs("user-b");
+    const handle = newSession();
+    try {
+      handle.store
+        .getState()
+        .applyChatRecords(
+          [envRecord({ chatId: "creator-chat", origin: "own", revision: 9 })],
+          null,
+        );
+      expect(handle.store.getState().chats.allIds).toEqual(["creator-chat"]);
+
+      handle.store.getState().applyChatRecordDelta({
+        kind: "upsert",
+        epicId: "epic-test",
+        record: envRecord({
+          chatId: "creator-chat",
+          origin: "foreign",
+          revision: 9,
+          title: "Current noncreator summary",
+        }),
+      });
+
+      expect(handle.store.getState().chats.allIds).toEqual([]);
+    } finally {
+      handle.dispose();
+    }
+  });
 });
 
 describe("an account switch on a table that has only seen deltas", () => {
@@ -336,6 +551,82 @@ describe("an account switch on a table that has only seen deltas", () => {
     expect(store.getState().chats.allIds).toEqual([]);
     handle.dispose();
   });
+
+  it("keeps a prior creator stamp hidden after the next viewer's snapshot", () => {
+    signedInAs("user-a");
+    const handle = newSession();
+    const store = handle.store;
+    store.getState().applyChatRecords(
+      [
+        envRecord({
+          chatId: "shared-environment-chat",
+          origin: "own",
+          revision: 4,
+        }),
+      ],
+      null,
+    );
+    expect(store.getState().chats.allIds).toEqual(["shared-environment-chat"]);
+
+    signedInAs("user-b");
+    expect(store.getState().chats.allIds).toEqual([]);
+    store.getState().applyChatRecords(
+      [
+        envRecord({
+          chatId: "shared-environment-chat",
+          origin: "foreign",
+          revision: 4,
+        }),
+      ],
+      null,
+    );
+    expect(store.getState().chats.allIds).toEqual([]);
+    handle.dispose();
+  });
+
+  it.each(["foreign carry", "omission"] as const)(
+    "keeps a post-dispatch B row hidden after the B snapshot %s",
+    (snapshotKind) => {
+      signedInAs("user-a");
+      const handle = newSession();
+      const store = handle.store;
+      store.getState().applyChatRecords(
+        [
+          envRecord({
+            chatId: "shared-environment-chat",
+            origin: "own",
+            revision: 4,
+          }),
+        ],
+        null,
+      );
+      expect(store.getState().chats.allIds).toEqual([
+        "shared-environment-chat",
+      ]);
+
+      signedInAs("user-b");
+      const dispatchFence = store.getState().peekChatIngestSeq();
+      const bForeign = envRecord({
+        chatId: "shared-environment-chat",
+        origin: "foreign",
+        revision: 5,
+      });
+      store.getState().applyChatRecordDelta({
+        kind: "upsert",
+        epicId: "epic-test",
+        record: bForeign,
+      });
+      store
+        .getState()
+        .applyChatRecords(
+          snapshotKind === "foreign carry" ? [bForeign] : [],
+          dispatchFence,
+        );
+
+      expect(store.getState().chats.allIds).toEqual([]);
+      handle.dispose();
+    },
+  );
 });
 
 describe("a pre-P11 row with no environment owner", () => {
