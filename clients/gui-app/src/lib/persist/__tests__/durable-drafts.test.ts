@@ -1,5 +1,6 @@
 import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
+import { JSDOM } from "jsdom";
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -381,6 +382,33 @@ function draftKeysInLocalStorage(): string[] {
       key,
     ),
   );
+}
+
+/** Import an earlier browser's fixture before opening the upgraded window. */
+async function openLegacyComposerWindow(
+  main: DesktopStateTestMain,
+  windowId: string,
+  seed: Readonly<Record<string, string>>,
+): Promise<DraftWindow> {
+  const { importLegacyLocalStorage } =
+    await import("@/lib/persist/desktop-draft-import");
+  // After a test restarts a renderer, older asynchronous work still has
+  // access to Vitest's shared window. Give this legacy fixture its own storage.
+  const legacyWindow = new JSDOM("", { url: window.location.href }).window;
+  try {
+    for (const [key, value] of Object.entries(seed)) {
+      legacyWindow.localStorage.setItem(key, value);
+    }
+    await importLegacyLocalStorage(main.bridge, legacyWindow.localStorage);
+    expect(legacyWindow.localStorage.length).toBe(0);
+  } finally {
+    legacyWindow.close();
+  }
+  const draftWindow = await openDraftWindow(main, windowId);
+  const { whenDraftRecordServed } =
+    await import("@/lib/persist/desktop-drafts");
+  await whenDraftRecordServed(COMPOSER_KEY);
+  return draftWindow;
 }
 
 function composerText(
@@ -979,9 +1007,9 @@ describe("durable chat composer drafts", () => {
   it("removes a fence it moved to its new id once that fence completes", async () => {
     const legacyId = `${LEGACY_COMPOSER_DRAFT_ID_PREFIX}chat-legacy`;
     const derivedId = migratedLegacyComposerDraftId(legacyId);
-    window.localStorage.setItem(
-      COMPOSER_KEY,
-      JSON.stringify({
+    const main = await launchMain();
+    const first = await openLegacyComposerWindow(main, "w1", {
+      [COMPOSER_KEY]: JSON.stringify({
         state: {
           drafts: {},
           pendingSubmittedDraftDeletes: {
@@ -990,9 +1018,7 @@ describe("durable chat composer drafts", () => {
         },
         version: 1,
       }),
-    );
-    const main = await launchMain();
-    const first = await openDraftWindow(main, "w1");
+    });
     expect(
       Object.keys(
         first.composer.useComposerDraftStore.getState()
@@ -1029,32 +1055,42 @@ describe("durable chat composer drafts", () => {
   });
 
   it("removes one window's canvas annotation and keeps another window's for the same chat", async () => {
-    window.localStorage.setItem(
-      "traycer-gui-app:composer-canvas-annotations-by-task:w1",
-      JSON.stringify({
-        [chatDraftKey(ADDRESS)]: [canvasAnnotation("c1", null)],
-      }),
-    );
-    window.localStorage.setItem(
-      "traycer-gui-app:composer-canvas-annotations-by-task:w2",
-      JSON.stringify({
-        [chatDraftKey(ADDRESS)]: [canvasAnnotation("c2", null)],
-      }),
+    const annotationByWindow = Object.fromEntries(
+      [
+        ["w1", "c1"],
+        ["w2", "c2"],
+      ].map(([windowId, annotationId]) => [
+        `traycer-gui-app:composer-canvas-annotations-by-task:${windowId}`,
+        JSON.stringify({
+          [chatDraftKey(ADDRESS)]: [canvasAnnotation(annotationId, null)],
+        }),
+      ]),
     );
     const main = await launchMain();
-    const w1 = await openDraftWindow(main, "w1");
-    w1.composer.useComposerDraftStore
-      .getState()
-      .removeBrowserAnnotation(ADDRESS, "c1");
+    const w1 = await openLegacyComposerWindow(main, "w1", annotationByWindow);
+    const w1Drafts = w1.composer.useComposerDraftStore;
+    expect(
+      w1Drafts
+        .getState()
+        .drafts[chatDraftKey(ADDRESS)]?.browserAnnotations.map(
+          (record) => record.annotationId,
+        ),
+    ).toEqual(["c1"]);
+    w1Drafts.getState().removeBrowserAnnotation(ADDRESS, "c1");
     await main.flush();
 
     const relaunched = await relaunchAfterChromiumLoss(main, "w1");
+    const { whenDraftRecordServed } =
+      await import("@/lib/persist/desktop-drafts");
+    await whenDraftRecordServed(COMPOSER_KEY);
     expect(
       relaunched.window.composer.useComposerDraftStore.getState().drafts[
         chatDraftKey(ADDRESS)
       ]?.browserAnnotations ?? [],
     ).toEqual([]);
     const w2 = await openDraftWindow(relaunched.main, "w2");
+    const sibling = await import("@/lib/persist/desktop-drafts");
+    await sibling.whenDraftRecordServed(COMPOSER_KEY);
     expect(
       w2.composer.useComposerDraftStore
         .getState()
@@ -2800,10 +2836,13 @@ describe("Clear local app state", () => {
     await images.store.clearCompleted();
     expect((await images.store.get(hash)).bytes).toBeNull();
     await typeInline(open, "after the clear");
+    const recordPath = join(main.directory, "bot-box-drafts-by-account.json");
     await vi.waitFor(async () => {
-      expect((await images.store.get(hash)).bytes).not.toBeNull();
+      await main.flush();
+      const persisted = await readFile(recordPath, "utf8");
+      expect(persisted).toContain(hash);
+      expect(persisted).toContain("after the clear");
     });
-    await main.flush();
     images.store.dispose();
 
     await main.quit();

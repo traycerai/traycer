@@ -269,27 +269,21 @@ describe("named preference operations across windows", () => {
     const first = await import("@/stores/settings/feature-announcements-store");
     const bridge = main.bridge;
     const answered = bridge.saveConfirmed;
-    let sends = 0;
-    vi.spyOn(bridge, "saveConfirmed").mockImplementation(async (request) => {
-      sends += 1;
-      const answer = await answered(request);
-      // Main applied the claim; the answer never reached the window.
-      if (sends === 1) throw new Error("the answer was lost");
-      return answer;
-    });
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.spyOn(bridge, "saveConfirmed").mockImplementationOnce(
+      async (request) => {
+        await answered(request);
+        // Main applied the claim; the answer never reached the window.
+        throw new Error("the answer was lost");
+      },
+    );
 
-    const claimed = first.useFeatureAnnouncementsStore
-      .getState()
-      .claim("login-import");
-    await vi.waitFor(() => {
-      expect(sends).toBe(1);
-    });
-    await vi.advanceTimersByTimeAsync(250);
-
-    expect(await claimed).toBe(true);
-    expect(sends).toBe(2);
-    vi.useRealTimers();
+    expect(
+      await first.useFeatureAnnouncementsStore.getState().claim("login-import"),
+    ).toBe(true);
+    expect(bridge.confirmedSaves).toMatchObject([
+      { saved: true },
+      { saved: true },
+    ]);
     await openWindow(main, "window-2");
     const second =
       await import("@/stores/settings/feature-announcements-store");
