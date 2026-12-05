@@ -1744,15 +1744,15 @@ export function createArtifactRoomTier(
 
   function holdsBody(key: string): boolean {
     const entry = replicas.get(key);
-    if (entry !== undefined)
-      return (
-        leaseCountOf(key) > 0 ||
-        entry.carryAdmission !== null ||
-        hasLocalWork(entry)
-      );
     const archives = replacedBodies.get(key);
-    if (archives === undefined) return false;
+    if (entry === undefined && archives === undefined) return false;
     if (leaseCountOf(key) > 0) return true;
+    if (
+      entry !== undefined &&
+      (entry.carryAdmission !== null || hasLocalWork(entry))
+    )
+      return true;
+    if (archives === undefined) return false;
     for (const archive of archives.values()) {
       if (hasArchivedWork(archive) || archive.entry.carryAdmission !== null)
         return true;
@@ -3037,6 +3037,9 @@ export function createArtifactRoomTier(
     holdsNamedBody() {
       for (const key of docGuidByRoom.keys()) {
         if (holdsBody(key)) return true;
+      }
+      for (const key of replacedBodies.keys()) {
+        if (!docGuidByRoom.has(key) && holdsBody(key)) return true;
       }
       return false;
     },

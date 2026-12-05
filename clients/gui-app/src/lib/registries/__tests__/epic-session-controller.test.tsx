@@ -16007,6 +16007,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       const updateGate: { current: OrdinaryBodyUpdateCallGate | null } = {
         current: null,
       };
+      const sourceFault: { exit: (() => void) | null } = { exit: null };
       const rig = await openDirtyComputerBodyRig({
         epicId: "epic-progress-witness-" + seed,
         tabId: "tab-progress-witness-" + seed,
@@ -16018,7 +16019,13 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         mountedSourceHold,
         wrapSourceWorker: (worker) => {
           updateGate.current = gateNextOrdinaryBodyUpdateCall(worker);
-          return worker;
+          return {
+            ...worker,
+            onWorkerFault: (listener) => {
+              sourceFault.exit = () =>
+                listener("source worker exited after refusal");
+            },
+          };
         },
       });
       const sourceFragment = rig.sourceHandle.store
@@ -16113,6 +16120,13 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         sourceSession,
         "expected the original source session",
       );
+      const refusedCut = rig.sourceHandle
+        .readOwedBodyCuts?.(rig.artifactId)
+        .find((cut) => cut.attachment === sourceBodyTarget.attachment);
+      assertTestFixture(
+        refusedCut,
+        "expected the renderer cut from the refused ordinary edit",
+      );
       const assertOwedOwner = (
         at: string,
         current: OpenEpicStoreHandle,
@@ -16123,6 +16137,17 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
               detail(at) +
               " invariant=current registry handle changed before owner inspection",
           );
+        }
+        if (!mountedSourceHold && current !== rig.sourceHandle) {
+          expect(
+            rig.registry.hasBodyProgress(rig.epicId, rig.artifactId),
+            detail(at),
+          ).toBe(true);
+          expect(refusedCut.isOwed(), detail(at)).toBe(true);
+          expect(refusedCut.capture()?.rawUpdate, detail(at)).toEqual(
+            owedBytes,
+          );
+          return;
         }
         const held = rig.registry.heldArtifactBody(rig.epicId, rig.artifactId);
         const carriedSources = rig.registry.bodyCarrySources(rig.epicId);
@@ -16246,6 +16271,12 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
             "last source view lease released before supersession",
             rig.sourceHandle,
           );
+          assertTestFixture(
+            sourceFault.exit,
+            "expected the source worker fault listener",
+          );
+          act(sourceFault.exit);
+          expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(true);
         }
       };
       await refuseSourceUpdateAfterProofWithdrawal(heldUpdate);
@@ -16318,16 +16349,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       ).toBe(placementBaseline);
       await pool.worker.flush();
       const placements = pool.firstLane.updates.slice(placementBaseline);
-      if (
-        placements.length === 0 ||
-        placements.some((placement) => placement.docGuid !== poolGuid)
-      ) {
-        throw new Error(
-          "[progress witness] " +
-            detail("genuine pool frame delivered") +
-            " invariant=current host frame produced no exact-GUID outgoing placement for the refused source edit",
-        );
-      }
+      expect(
+        placements.map((placement) => placement.docGuid),
+        detail("one current attachment write"),
+      ).toEqual([poolGuid]);
       const currentPoolTarget = pool.handle.getBodyTarget?.(rig.artifactId);
       assertTestFixture(
         currentPoolTarget,
@@ -16424,6 +16449,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         detail("current pool ACK attributed to placement"),
       ).toBe(false);
 
+      expect(
+        refusedCut.isOwed(),
+        detail("current ACK retires the renderer cut"),
+      ).toBe(false);
       const placementCountsAfterCurrentAck = new Map(
         allBodyLanes().map((lane) => [lane, lane.updates.length] as const),
       );
@@ -18045,7 +18074,15 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       B_ONLY_TEXT,
     );
     const bOnlyUpdate = Y.encodeStateAsUpdate(bWorkerUpdateDoc, bBeforeEdit);
-    const bUpdatesBeforeUnary = b.firstLane.updates.length;
+    expect(b.firstLane.updates).toHaveLength(1);
+    const firstWrite = b.firstLane.updates.at(0);
+    assertTestFixture(firstWrite, "expected A's unacknowledged carry on B");
+    Y.applyUpdate(bSeed, firstWrite.update);
+    expect(
+      artifactParagraphTexts(
+        bSeed.getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID)),
+      ),
+    ).toEqual(["published words", "A renderer-owned edit"]);
     const bUpdateReply = await postBodyUpdateToWorker(
       bBridgeGate.worker,
       () => b.worker.flush(),
@@ -18065,14 +18102,14 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     );
     expect(bUpdateReply.admission.kind).toBe("worker-owned");
     await b.worker.flush();
-    await waitFor(() =>
-      expect(b.firstLane.updates.length).toBeGreaterThan(bUpdatesBeforeUnary),
-    );
+    expect(b.firstLane.updates).toHaveLength(1);
 
     const bPinController = new AbortController();
     onTestFinished(() => bPinController.abort());
     const bPin = b.handle.pinBodyCarry?.(bPinController.signal, {
       artifactId: ARTIFACT_ID,
+      cuts: [],
+      heldPrefix: true,
     });
     assertTestFixture(bPin, "expected B's worker-only pin");
     const bManifest = await bPin.manifest;
@@ -18094,12 +18131,15 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
 
     // Install C as the destination and observe/gate its real takeover-seed
     // calls. Both managed and legacy watches must use this successor worker.
-    const cCarryAdmissionGatePromise = gateNextRuntimeWorkerBodyCarryAdmission(
-      rig.spy,
-      "reply",
-      "commit",
-      C_GUID,
-    );
+    const cCarryAdmissionGatePromise =
+      gateNextRuntimeWorkerBodyCarryAdmissionSequence(rig.spy, [
+        {
+          point: "reply",
+          admission: undefined,
+          docGuidFilter: C_GUID,
+          matches: (request) => request.update !== null,
+        },
+      ]);
     const cLifecycleGatePromise = gateNextRuntimeWorkerBodyLifecycle(
       rig.spy,
       [],
@@ -18250,7 +18290,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     );
     await cWorker.flush();
     const cCoveredCommit = await cCarryAdmissionGate.waitUntilHeld(0);
-    expect(cCoveredCommit.admission).toBe("commit");
+    expect(cCoveredCommit.update).toEqual(bAttributedWrite.update);
     expect(cCoveredCommit.docGuid).toBe(C_GUID);
     const cTargetAtAck = cHandle.getBodyTarget?.(ARTIFACT_ID);
     const cBindingAtAck = cHandle.getBodyWriteBinding?.();
@@ -18266,6 +18306,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     onTestFinished(() => bPostAckPinController.abort());
     const bPostAckPin = b.handle.pinBodyCarry?.(bPostAckPinController.signal, {
       artifactId: ARTIFACT_ID,
+      cuts: [],
     });
     assertTestFixture(bPostAckPin, "expected B's post-ACK full pin");
     const bPostAckManifest = await bPostAckPin.manifest;

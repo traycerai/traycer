@@ -2178,6 +2178,7 @@ describe("atomic named body admission", () => {
           expect(tier.hasDivergence()).toBe(false);
         } else {
           tier.destroyAll(true);
+          expect(tier.holdsNamedBody()).toBe(true);
           reseed();
           const rotated = tier
             .readOwedSources(room)
