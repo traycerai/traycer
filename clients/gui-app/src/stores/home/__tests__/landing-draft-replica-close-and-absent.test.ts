@@ -237,7 +237,7 @@ describe("landing draft store: setDraftSelection origin behavior", () => {
     expect(notified).toEqual([]);
   });
 
-  it("setting selection on an own row bumps generation and notifies local-edit", () => {
+  it("setting selection on an own row updates selection and lastTouchedAt without bumping generation or notifying local-edit", () => {
     const notified: string[] = [];
     setDraftLocalEditListener((id) => notified.push(id));
 
@@ -261,9 +261,9 @@ describe("landing draft store: setDraftSelection origin behavior", () => {
       .drafts.find((d) => d.id === "own-1");
     expect(after).toBeDefined();
     expect(after?.selection).toEqual({ from: 1, to: 2 });
-    expect(after?.generation).toBe(4);
+    expect(after?.generation).toBe(3);
     expect(after?.lastTouchedAt).toBeGreaterThan(0);
-    expect(notified).toEqual(["own-1"]);
+    expect(notified).toEqual([]);
   });
 });
 
@@ -1217,36 +1217,6 @@ describe("landing draft store: own row adopted on a host the landing placement h
     expect(after?.generation).toBe(3);
     expect(after?.lastTouchedAt).toBeGreaterThan(0);
     expect(notified).toEqual([]);
-  });
-
-  it("contrast: setDraftSelection bumps generation and notifies local-edit when the placement is still host-a", () => {
-    setLandingPlacementHostReader(() => "host-a");
-    const notified: string[] = [];
-    setDraftLocalEditListener((id) => notified.push(id));
-
-    const draft = baseDraft("own-current-placement-sel", {
-      origin: "own",
-      adoption: { state: "adopted", hostId: "host-a" },
-      ownerHostId: "host-a",
-      generation: 3,
-      syncedGeneration: 3,
-      selection: null,
-      lastTouchedAt: 0,
-    });
-    useLandingDraftStore.setState({ drafts: [draft], activeDraftId: draft.id });
-
-    useLandingDraftStore
-      .getState()
-      .setDraftSelection("own-current-placement-sel", { from: 1, to: 2 });
-
-    const after = useLandingDraftStore
-      .getState()
-      .drafts.find((d) => d.id === "own-current-placement-sel");
-    expect(after).toBeDefined();
-    expect(after?.selection).toEqual({ from: 1, to: 2 });
-    expect(after?.generation).toBe(4);
-    expect(after?.lastTouchedAt).toBeGreaterThan(0);
-    expect(notified).toEqual(["own-current-placement-sel"]);
   });
 
   it("closeDraft on an own row adopted on host-a with placement host-b keeps generation unchanged and does not notify, and a subsequent openDraft likewise", () => {

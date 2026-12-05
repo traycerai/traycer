@@ -314,18 +314,10 @@ export const useNewConversationModalStore = create<NewConversationModalStore>()(
       // draft identity and bumps `generation`, so an unchanged value applied
       // anyway makes a modal the user never touched dirty and publishes it.
       setSelection: (epicId, selection) => {
-        const current = get().draftPatchesByEpicId[epicId] ?? EMPTY_DRAFT_PATCH;
-        if (sameNewChatSelection(current.selection, selection)) return;
-        notifyDraftLocalEdit(
-          applyNewChatLocalPatch(epicId, { selection }, false),
-        );
+        placeNewChatCaret(epicId, selection);
       },
       clearSelection: (epicId) => {
-        const current = get().draftPatchesByEpicId[epicId] ?? EMPTY_DRAFT_PATCH;
-        if (current.selection === null) return;
-        notifyDraftLocalEdit(
-          applyNewChatLocalPatch(epicId, { selection: null }, false),
-        );
+        placeNewChatCaret(epicId, null);
       },
       setSettings: (epicId, settings) => {
         const current = get().draftPatchesByEpicId[epicId] ?? EMPTY_DRAFT_PATCH;
@@ -710,6 +702,27 @@ function sameNewChatSelection(
 ): boolean {
   if (left === null || right === null) return left === right;
   return left.from === right.from && left.to === right.to;
+}
+
+/**
+ * A caret move is not an edit: it mints no identity and never dirties the
+ * draft, so it cannot outrank the host's later documents and deletes. The
+ * caret reaches the host with the next content edit.
+ */
+function placeNewChatCaret(
+  epicId: string,
+  selection: NewConversationModalDraftPatch["selection"],
+): void {
+  useNewConversationModalStore.setState((state) => {
+    const current = state.draftPatchesByEpicId[epicId] ?? EMPTY_DRAFT_PATCH;
+    if (sameNewChatSelection(current.selection, selection)) return state;
+    return {
+      draftPatchesByEpicId: {
+        ...state.draftPatchesByEpicId,
+        [epicId]: { ...current, selection, lastTouchedAt: Date.now() },
+      },
+    };
+  });
 }
 
 function applyNewChatLocalPatch(

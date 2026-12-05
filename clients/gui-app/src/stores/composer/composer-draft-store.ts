@@ -168,12 +168,13 @@ interface ComposerDraftStore {
     selection: DraftSelection | null,
   ) => void;
   /**
-   * Persists a caret move alone. Never touches `revision` - a selection-only
-   * change is not a content edit - and never compares/serializes `content`.
-   * `tabHostId` is the host the composer's tab is bound to: on a row that
-   * host does not own (`composerDraftRowIsForeign`) the caret stays local,
-   * since a caret move is not an edit and must neither fork the row nor
-   * queue an upsert through the old identity.
+   * Persists a caret move alone, on this device. A caret move is not an edit:
+   * it never compares or serializes `content`, mints no identity, and never
+   * dirties the row, so it can neither fork a row nor outrank the host's
+   * later documents and deletes. The caret reaches the host with the next
+   * content edit. `tabHostId` is the host the composer's tab is bound to: on
+   * a row that host owns (not `composerDraftRowIsForeign`) the move also
+   * counts as a touch.
    */
   readonly setSelection: (
     address: ChatDraftAddress,
@@ -465,24 +466,18 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         ) {
           return;
         }
-        // A caret move on a row the tab's host does not own stays local: it
-        // is not an edit, must not fork, and must not queue an upsert through
-        // the stale identity - the same predicate the fork rule reads, so an
-        // own row adopted on another host is not bumped dirty and collected
-        // under its old id before any edit forks it.
-        if (composerDraftRowIsForeign(current, tabHostId)) {
-          set((state) => ({
-            drafts: { ...state.drafts, [key]: { ...current, selection } },
-          }));
-          return;
-        }
-        const draftId = touchLocalComposerDraft(key, {
-          content: current.content,
-          selection,
-          bumpRevision: false,
-          bumpResetEpoch: false,
-        });
-        notifyDraftLocalEdit(draftId);
+        // Never dirty: a dirty row outranks the host's later documents and
+        // deletes, so a caret click would bring back a draft deleted
+        // elsewhere.
+        const touched = composerDraftRowIsForeign(current, tabHostId)
+          ? {}
+          : { lastTouchedAt: Date.now() };
+        set((state) => ({
+          drafts: {
+            ...state.drafts,
+            [key]: { ...current, selection, ...touched },
+          },
+        }));
       },
       replaceDraft: (address, content, selection) => {
         const key = writableChatDraftKey(address);
