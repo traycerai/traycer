@@ -257,6 +257,7 @@ export const ENVIRONMENT_REDESIGN_RPC_METHODS = {
         3: {
           contract: environmentMoveStopV13,
           upgradeFromPreviousVersion: environmentMoveStopUpgradeV12ToV13,
+          responseGrowthProjectionGated: true,
         },
       },
       downgradePathsFromLatest: {},
