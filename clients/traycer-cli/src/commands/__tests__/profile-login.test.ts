@@ -4339,9 +4339,22 @@ describe("profile login outcomes", () => {
     scenario.listState = listState(NO_PROFILES);
     scenario.startAnswers = [startAnswer({ profileId: null })];
 
-    for (const profileOutcome of [
-      { kind: "target-refused", reason: "target-unavailable" },
-      { kind: "staged-for-leave", profileId: "prof_work" },
+    for (const { profileOutcome, data } of [
+      {
+        profileOutcome: {
+          kind: "target-refused",
+          reason: "target-unavailable",
+        },
+        data: {
+          providerId: "claude-code",
+          status: "target-refused",
+          reason: "target-unavailable",
+        },
+      },
+      {
+        profileOutcome: { kind: "staged-for-leave", profileId: "prof_work" },
+        data: { providerId: "claude-code", status: "not-completed" },
+      },
     ] as const) {
       dispatchMock.mockClear();
       startIndex = 0;
@@ -4362,10 +4375,7 @@ describe("profile login outcomes", () => {
 
       expect(result.human).toBe("The sign-in did not complete.");
       expect(result.exitCode).toBe(1);
-      expect(result.data).toEqual({
-        providerId: "claude-code",
-        status: "not-completed",
-      });
+      expect(result.data).toEqual(data);
       expectOutcomeCalls([
         "providers.list",
         "providers.startLogin",
