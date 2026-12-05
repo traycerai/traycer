@@ -601,6 +601,73 @@ it("at the retention limit evicts the oldest eligible retirement and protects re
   store.dispose();
 });
 
+it("numbers a landed draft's delete above every acknowledged delivery when the directory sync holds the store", async () => {
+  const clock = new FakeClock(1_000);
+  const options = {
+    directory,
+    routes: DESKTOP_STATE_ROUTES,
+    fs: nodeDesktopStateFs,
+    clock,
+    logger: new LinesLogger(),
+  };
+  service = new DesktopStateService(options);
+  await service.load();
+  const fs = new DeniedReadFs();
+  const store = new LandingSendStore({ ...options, fs, ledger: service });
+  store.load();
+  store.attachWindows(() => ["w1", "w2"]);
+  /** Stamp the draft's Send; the answer confirms its landing. */
+  const stampSend = (draftId: string) => {
+    const stamp = {
+      epicId: `epic-${draftId}`,
+      hostId: "host-a",
+      accountId: "account-a",
+      sentAt: 1_000,
+      fingerprint: "sent",
+    };
+    expect(
+      store.call({ kind: "stamp", draftId, stamp }, "w1", {
+        fingerprint: () => stamp.fingerprint,
+      }).response.kind,
+    ).toBe("stamped");
+    return () =>
+      store.call(
+        {
+          kind: "settle",
+          draftId,
+          epicId: stamp.epicId,
+          sentAt: stamp.sentAt,
+          outcome: "landed",
+        },
+        "w1",
+        NO_COPIES,
+      ).response.kind;
+  };
+  for (const draftId of ["first", "second", "third"])
+    expect(stampSend(draftId)()).toBe("settled");
+  const acknowledged = store.view()?.deliveryRevision ?? 0;
+  expect(acknowledged).toBeGreaterThan(1);
+  for (const windowId of ["w1", "w2"])
+    store.call({ kind: "ack", revision: acknowledged }, windowId, NO_COPIES);
+
+  // The retirement's rename lands; only its directory sync fails.
+  const land = stampSend("held");
+  fs.deniedSync = true;
+  expect(land()).toBe("unavailable");
+  fs.deniedSync = false;
+
+  const pending = () =>
+    store.view()?.deliveries.find(({ draftId }) => draftId === "held");
+  const revision = pending()?.revision ?? 0;
+  expect(revision).toBeGreaterThan(acknowledged);
+  expect(pending()?.final).toBe(false);
+  store.call({ kind: "ack", revision }, "w1", NO_COPIES);
+  expect(pending()?.final).toBe(false);
+  store.call({ kind: "ack", revision }, "w2", NO_COPIES);
+  expect(pending()?.final).toBe(true);
+  store.dispose();
+});
+
 it("holds an ambiguous retirement until the directory sync makes it durable", async () => {
   const clock = new FakeClock(1_000);
   const options = {
