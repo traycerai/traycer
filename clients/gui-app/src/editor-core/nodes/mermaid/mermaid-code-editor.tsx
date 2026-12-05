@@ -1,12 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import CodeMirror, {
   type ReactCodeMirrorRef,
+  basicSetup,
   EditorView,
   keymap,
 } from "@uiw/react-codemirror";
 import { Prec } from "@codemirror/state";
 import { useCodeMirrorTheme } from "@/editor-core/use-code-mirror-theme";
 import { mermaidStreamLanguage } from "./mermaid-simple-mode";
+
+const sourceSetupExtensions = basicSetup({
+  lineNumbers: false,
+  foldGutter: false,
+  highlightActiveLine: false,
+  highlightActiveLineGutter: false,
+  autocompletion: false,
+  indentOnInput: false,
+});
 
 export interface MermaidCodeEditorProps {
   readonly value: string;
@@ -22,6 +32,8 @@ export interface MermaidCodeEditorProps {
    */
   readonly focusOnMount: boolean;
   readonly placeholder: string;
+  readonly onSourceView: (view: EditorView | null) => void;
+  readonly onSourceUpdate: () => void;
 }
 
 /**
@@ -48,6 +60,14 @@ export function MermaidCodeEditor(props: MermaidCodeEditorProps) {
     props;
 
   const ref = useRef<ReactCodeMirrorRef>(null);
+  const { onSourceView } = props;
+  const onCreateEditor = useCallback(
+    (view: EditorView) => {
+      onSourceView(view);
+    },
+    [onSourceView],
+  );
+  useEffect(() => () => onSourceView(null), [onSourceView]);
   const latestValueRef = useRef(value);
   useEffect(() => {
     latestValueRef.current = value;
@@ -76,6 +96,7 @@ export function MermaidCodeEditor(props: MermaidCodeEditorProps) {
   // Precedence-high keymap so our bindings win over CodeMirror defaults.
   const extensions = useMemo(
     () => [
+      sourceSetupExtensions,
       mermaidStreamLanguage,
       EditorView.lineWrapping,
       Prec.high(
@@ -114,18 +135,13 @@ export function MermaidCodeEditor(props: MermaidCodeEditorProps) {
     <div className="tc-node-mermaid__codemirror">
       <CodeMirror
         ref={ref}
+        onCreateEditor={onCreateEditor}
+        onUpdate={props.onSourceUpdate}
         value={value}
         height="100%"
         theme={cmTheme}
         placeholder={placeholder}
-        basicSetup={{
-          lineNumbers: false,
-          foldGutter: false,
-          highlightActiveLine: false,
-          highlightActiveLineGutter: false,
-          autocompletion: false,
-          indentOnInput: false,
-        }}
+        basicSetup={false}
         extensions={extensions}
         onChange={updateCode}
       />
