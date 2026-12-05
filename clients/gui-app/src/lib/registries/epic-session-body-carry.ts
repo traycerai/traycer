@@ -160,25 +160,25 @@ export function reserveEpicSessionBodyCarry(
   const hasInheritedSources = registry
     .bodyCarrySources(epicId)
     .some((source) => source.userId === userId);
-  const ownsOutgoing = outgoing !== null && outgoing.userId === userId;
-  const crossesPool =
-    ownsOutgoing &&
-    (outgoing.hostId === POOL_HOST_ID || successor.hostId === POOL_HOST_ID);
-  const heldBodies =
-    ownsOutgoing && (crossesPool || hasInheritedSources)
-      ? holdMountedBodies(
-          outgoing,
-          new Set(
-            registry.heldArtifactBodies(epicId).map((body) => body.artifactId),
-          ),
-        )
-      : [];
+  const carriesBodies =
+    outgoing?.userId === userId &&
+    (hasInheritedSources ||
+      outgoing.hostId === successor.hostId ||
+      outgoing.hostId === POOL_HOST_ID ||
+      successor.hostId === POOL_HOST_ID);
+  const heldBodies = carriesBodies
+    ? holdMountedBodies(
+        outgoing,
+        new Set(
+          registry.heldArtifactBodies(epicId).map((body) => body.artifactId),
+        ),
+      )
+    : [];
   const keepsOutgoing =
-    ownsOutgoing &&
+    carriesBodies &&
     (heldBodies.length > 0 ||
-      ((crossesPool || hasInheritedSources) &&
-        (liveHandleHasUnsyncedEdits(outgoing.store.getState()) ||
-          outgoing.hasAcknowledgedBodyCarry?.() === true)));
+      liveHandleHasUnsyncedEdits(outgoing.store.getState()) ||
+      outgoing.hasAcknowledgedBodyCarry?.() === true);
   if (!keepsOutgoing && !hasInheritedSources) return null;
   return {
     keepsOutgoing,

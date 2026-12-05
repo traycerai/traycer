@@ -683,20 +683,15 @@ export function createEpicRoomsReplica(
     const current = availabilityByRoom.get(artifactRoomId);
     const clearedSync =
       availability !== "ready" && bodySyncingByRoom.has(artifactRoomId);
-    if (
-      retryingNamedBody &&
-      current === "ready" &&
-      tier.hasDirtyBody(artifactRoomId)
-    ) {
-      // Keep the dirty resident body available to its editor during a retry.
-      // The attachment proof remains pending until the host reseeds it.
-      return;
-    }
+    // A subscription can end between a renderer install and the worker commit.
+    // Keep that resident for the commit, even if the host ends this socket.
+    const retain = retryingNamedBody && tier.holdsBody(artifactRoomId);
+    if (retain && current === "ready" && availability === "retrying") return;
     if (availability !== "ready") {
       // Unconditional, even when availability is unchanged: the local replica
       // is invalid the moment the host says the room is not ready, and the next
       // snapshot rebuilds it.
-      tier.invalidate(artifactRoomId, retryingNamedBody);
+      if (!retain) tier.invalidate(artifactRoomId, retryingNamedBody);
       // The sync state describes a served body; there is none now.
       bodySyncingByRoom.delete(artifactRoomId);
       readOnlyByRoom.delete(artifactRoomId);

@@ -1627,7 +1627,7 @@ export function createNamedBodyObligations(options: Options) {
       return (
         room !== undefined &&
         room.displayed !== null &&
-        usableDisplay(room) === null
+        (room.installing !== null || usableDisplay(room) === null)
       );
     },
     hasOwedWork(): boolean {
