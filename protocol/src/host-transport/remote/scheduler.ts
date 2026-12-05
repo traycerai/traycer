@@ -170,9 +170,10 @@ export class PriorityScheduler {
    * WHAT ENDS THE PAUSE DEPENDS ON WHETHER THE SESSION NEGOTIATED RESUME. With
    * it, the session keeps its Noise channel and {@link resumeAfterResend} ends
    * the pause. Without it, `host_attached` is proof the responder is gone:
-   * `onHostAttached` rebuilds through `handleConnectionLost`, which calls
-   * {@link stop}, and the held frames are dropped for the higher layer to
-   * re-drive after the handshake, the contract {@link stop} states. Before
+   * `onHostAttached` rebuilds through `rebuildForAttachedHost`, whose
+   * teardown calls {@link stop}, and the held frames are dropped for the
+   * higher layer to re-drive after the handshake, the contract {@link stop}
+   * states. Before
    * the leg's attach is acknowledged there is no responder to lose, and a
    * `host_attached` ends the pause with {@link resume}.
    */
