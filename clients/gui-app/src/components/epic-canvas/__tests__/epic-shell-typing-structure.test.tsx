@@ -4,6 +4,7 @@ import {
   render,
   waitFor,
   within,
+  type RenderResult,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { Editor } from "@tiptap/core";
@@ -31,6 +32,7 @@ import {
   EpicSessionPresentationContext,
 } from "@/lib/registries/epic-session-registry";
 import {
+  documentParagraphs,
   useWaitRigHooks,
   type WaitRig,
   WAIT_RIG_BASE_TEXT,
@@ -40,6 +42,7 @@ import {
   assertPoolTaskLanes,
   poolStatusLaneSnapshot,
 } from "@/lib/registries/test-support/epic-session-pool-test-support";
+import { seedLanes } from "@/lib/registries/test-support/pool-task-tab-fixture";
 import { ESTABLISHING_DEADLINE_MS } from "@/lib/host/bounded-load-budgets";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
@@ -49,6 +52,14 @@ import {
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 
 const noop = (): void => undefined;
+const SLOW_POOL_DELAYS: Readonly<Record<string, number>> = {
+  "slow-pool-worker-fatal": 5_000,
+  "slow-pool-14s": 14_000,
+  "slow-pool-16s": 16_000,
+  "slow-pool-outgoing-worker-fatal": 16_000,
+  "slow-pool-outgoing-worker-fatal-retarget": 16_000,
+  "slow-pool-40s": 40_000,
+};
 const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
   new MockHostMessenger({
     registry,
@@ -93,170 +104,309 @@ function SessionSurface({ rig }: { readonly rig: WaitRig }) {
   );
 }
 
+async function mountMovingDocument(loss: string) {
+  const name = `structural-move-${loss}`;
+  const rig = await openAllOnPool(name, 1);
+  const docId = rig.documents[0].artifactId;
+  assertPoolTaskLanes(rig.poolSession, "Expected the pool status lane");
+  const cloudStatus = epicStatusSubscribeServerFrameSchemaV11.parse({
+    kind: "cloudSyncStatus",
+    hasBinaryPayload: false,
+    authorityEpoch: `${name}-pool`,
+    status: "connected",
+    durability: "cloud",
+  });
+  if (cloudStatus.kind !== "cloudSyncStatus")
+    throw new Error("Expected cloud status");
+  const statusLane = rig.poolSession.status;
+  act(() => statusLane.onTransition(cloudStatus, true));
+  await rig.flush();
+  const documentTile = {
+    type: "spec" as const,
+    id: docId,
+    instanceId: "document-instance",
+    name: "Document",
+    hostId: "host-a",
+  };
+  const otherTile = {
+    type: "blank" as const,
+    id: "blank",
+    instanceId: "blank-instance",
+    name: "New tab",
+    hostId: "host-a",
+  };
+  useEpicCanvasStore.setState({
+    tabsById: {
+      [rig.tabId]: {
+        tabId: rig.tabId,
+        epicId: rig.epicId,
+        name: "Example",
+      },
+    },
+    canvasByTabId: {
+      [rig.tabId]: {
+        root: group("root", "horizontal", [
+          pane("document-pane", [documentTile.instanceId]),
+          pane("other-pane", [otherTile.instanceId]),
+        ]),
+        activePaneId: "document-pane",
+        tilesByInstanceId: {
+          [documentTile.instanceId]: documentTile,
+          [otherTile.instanceId]: otherTile,
+        },
+        sizesByGroupId: {},
+      },
+    },
+    openTabOrder: [rig.tabId],
+    activeTabId: rig.tabId,
+  });
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  });
+  const runnerHost = new MockRunnerHost({
+    signInUrl: "https://example.com",
+    authnBaseUrl: "https://example.com",
+    localHost: null,
+    hosts: [],
+    workspaceFolderPickerPaths: undefined,
+    hasLocalHost: undefined,
+    traycerCli: undefined,
+  });
+  const result = render(
+    <TestRouterProvider>
+      <QueryClientProvider client={client}>
+        <RunnerHostProvider runnerHost={runnerHost}>
+          <HostRuntimeProvider
+            registry={hostRpcRegistry}
+            messengerFactory={messengerFactory}
+            invalidator={null}
+            requestId={null}
+            remoteFetcher={() =>
+              Promise.resolve({ kind: "hosts", entries: [] })
+            }
+            fallback={null}
+          >
+            <TooltipProvider>
+              <CommandPaletteRouterContext.Provider value={router}>
+                <SessionSurface rig={rig} />
+              </CommandPaletteRouterContext.Provider>
+            </TooltipProvider>
+          </HostRuntimeProvider>
+        </RunnerHostProvider>
+      </QueryClientProvider>
+    </TestRouterProvider>,
+  );
+  const editor = () => {
+    const element = result.container.querySelector<HTMLElement>(
+      "[data-artifact-editor]",
+    );
+    if (element === null) throw new Error("Expected the real document editor");
+    return element;
+  };
+  await waitFor(() => expect(editor().textContent).toBe(WAIT_RIG_BASE_TEXT));
+  const documentPane = result.container.querySelector<HTMLElement>(
+    '[data-group-id="document-pane"]',
+  );
+  const otherPane = result.container.querySelector<HTMLElement>(
+    '[data-group-id="other-pane"]',
+  );
+  if (documentPane === null || otherPane === null)
+    throw new Error("Expected both real panes");
+  const docTab = within(documentPane).getByTestId("tab-item-document-instance");
+  const otherTab = within(otherPane).getByTestId("tab-item-blank-instance");
+  const resize = within(result.container).getByTestId("split-resize-handle");
+  const otherBody = otherPane.querySelector<HTMLElement>(
+    '[data-tab-instance-id="blank-instance"]',
+  );
+  if (otherBody === null) throw new Error("Expected the other tile body");
+  const expectFence = (active: boolean) => {
+    expect(editor().closest("[inert]")).toBeNull();
+    expect(docTab.closest("[inert]") !== null).toBe(active);
+    expect(otherTab.closest("[inert]") !== null).toBe(active);
+    expect(otherBody.closest("[inert]") !== null).toBe(active);
+    expect(resize.closest("[inert]") !== null).toBe(active);
+  };
+  expectFence(false);
+  const selectAndComment = () => {
+    const instance = (editor() as HTMLElement & { editor: Editor }).editor;
+    act(() => {
+      instance.commands.focus();
+      instance.commands.setTextSelection({ from: 1, to: 5 });
+      instance.commands.keyboardShortcut("Mod-Alt-m");
+    });
+  };
+  expect(rig.poolHandle.store.getState().permissionRole).toBe("owner");
+  expect(rig.poolHandle.store.getState().hostTransportStatus).toBe("open");
+  selectAndComment();
+  await waitFor(() =>
+    expect(
+      useCommentThreadsStore.getState().draftByEpicId[rig.epicId],
+    ).toBeTruthy(),
+  );
+  const originalDraft =
+    useCommentThreadsStore.getState().draftByEpicId[rig.epicId];
+  if (!originalDraft) {
+    throw new Error("Expected the comment draft before the move");
+  }
+  const expectOriginalDraft = () => {
+    expect(
+      useCommentThreadsStore.getState().draftByEpicId[rig.epicId]?.draftId,
+    ).toBe(originalDraft.draftId);
+  };
+  return {
+    name,
+    rig,
+    docId,
+    statusLane,
+    result,
+    editor,
+    expectFence,
+    expectOriginalDraft,
+    selectAndComment,
+  };
+}
+
+async function exerciseSlowPoolFallback(options: {
+  readonly rig: WaitRig;
+  readonly result: RenderResult;
+  readonly editor: () => HTMLElement;
+  readonly expectFence: (active: boolean) => void;
+  readonly docId: string;
+  readonly loss: string;
+}): Promise<void> {
+  const { rig, result, editor, expectFence, docId, loss } = options;
+  const held = editor();
+  const instance = (held as HTMLElement & { editor: Editor }).editor;
+  act(() => {
+    instance.commands.focus("end");
+    instance.commands.insertContent(" first key");
+  });
+  expect(rig.spy.sessions).toHaveLength(4);
+
+  const answerDelay = SLOW_POOL_DELAYS[loss];
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(answerDelay);
+  });
+  if (loss === "slow-pool-worker-fatal") {
+    rig.computerDies(rig.candidateAt(3));
+    await rig.flush();
+    expect(rig.spy.sessions).toHaveLength(5);
+  }
+  if (answerDelay > ESTABLISHING_DEADLINE_MS) {
+    expect(rig.spy.sessions).toHaveLength(5);
+    expect(
+      (result.getByRole("button", { name: "Retry" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+  }
+  if (loss.startsWith("slow-pool-outgoing-worker-fatal")) {
+    const outgoing = rig.registry.peek(rig.epicId);
+    expect(outgoing?.hostId).toBe("host-a");
+    expect(rig.presentation()).toMatchObject({
+      kind: "failed",
+      successorPending: true,
+      retryAtCapacity: true,
+    });
+    rig.computerDies(rig.candidateAt(2));
+    await rig.flush();
+    expect(rig.spy.sessions).toHaveLength(5);
+    expect(
+      (result.getByRole("button", { name: "Retry" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    expect(result.getByText(/two attempts are still connecting/i)).toBeTruthy();
+    const first = rig.candidateAt(3).session;
+    const second = rig.candidateAt(4).session;
+    act(() => rig.republishSelection());
+    await rig.flush();
+    expect(rig.spy.sessions).toHaveLength(5);
+    expect([first, second]).toEqual([
+      expect.objectContaining({ statusClosed: false, stateClosed: false }),
+      expect.objectContaining({ statusClosed: false, stateClosed: false }),
+    ]);
+    if (loss.endsWith("-retarget")) {
+      act(() => rig.controller.openOnOriginalHost(rig.epicId));
+      await rig.flush();
+      expect(first.statusClosed && first.stateClosed).toBe(true);
+      expect(second.statusClosed && second.stateClosed).toBe(true);
+      expect(rig.presentation().targetHostId).toBe("host-a");
+    } else {
+      await rig.poolServesAgain(3);
+      expect(rig.presentation().kind).toBe("ready");
+      expect(second.statusClosed && second.stateClosed).toBe(true);
+      expect(rig.spy.sessions).toHaveLength(5);
+    }
+    return;
+  }
+  expect(result.queryByTestId("epic-repoint-failure")).toBeNull();
+  expectFence(true);
+  expect(editor()).toBe(held);
+  expect(held.contains(document.activeElement)).toBe(true);
+  expect(held.getAttribute("contenteditable")).toBe("true");
+  await act(async () => {
+    instance.commands.insertContent(" deadline key");
+    await Promise.resolve();
+  });
+  expect(held.textContent).toBe(WAIT_RIG_BASE_TEXT + " first key deadline key");
+  const winner =
+    loss === "slow-pool-40s" || loss === "slow-pool-worker-fatal" ? 4 : 3;
+  const outgoing = rig.registry.peek(rig.epicId);
+  const installs = new Set();
+  const unsubscribe = rig.registry.subscribe(() => {
+    const handle = rig.registry.peek(rig.epicId);
+    if (handle && handle !== outgoing) installs.add(handle);
+  });
+  try {
+    await rig.poolServesAgain(winner);
+    if (answerDelay > ESTABLISHING_DEADLINE_MS) {
+      const loser = rig.candidateAt(winner === 3 ? 4 : 3);
+      const mounted = editor();
+      seedLanes(loser.session, "late-epoch", "Late reply");
+      await rig.flush();
+      expect(editor()).toBe(mounted);
+      expect(mounted.contains(document.activeElement)).toBe(true);
+    }
+    expect(installs.size).toBe(1);
+  } finally {
+    unsubscribe();
+  }
+  await rig.poolSettles(docId);
+  expect(documentParagraphs(docId, rig.doc(docId).poolDoc)).toEqual([
+    WAIT_RIG_BASE_TEXT + " first key deadline key",
+  ]);
+  expect(rig.presentation().kind).toBe("ready");
+}
+
 describe("canvas structure during a server move", () => {
   useWaitRigHooks();
 
-  it.each(["viewer", "deletion", "pool-fenced-deadline"])(
+  it.each([
+    "viewer",
+    "deletion",
+    "pool-fenced-deadline",
+    "slow-pool-14s",
+    "slow-pool-16s",
+    "slow-pool-outgoing-worker-fatal",
+    "slow-pool-outgoing-worker-fatal-retarget",
+    "slow-pool-40s",
+    "slow-pool-worker-fatal",
+  ])(
     "keeps the real document mounted during a move with the expected gate for %s",
     async (loss) => {
-      if (loss === "pool-fenced-deadline") {
+      if (loss === "pool-fenced-deadline" || loss.startsWith("slow-pool-")) {
         vi.useFakeTimers({ shouldAdvanceTime: true });
       }
-      const name = `structural-move-${loss}`;
-      const rig = await openAllOnPool(name, 1);
-      const docId = rig.documents[0].artifactId;
-      assertPoolTaskLanes(rig.poolSession, "Expected the pool status lane");
-      const cloudStatus = epicStatusSubscribeServerFrameSchemaV11.parse({
-        kind: "cloudSyncStatus",
-        hasBinaryPayload: false,
-        authorityEpoch: `${name}-pool`,
-        status: "connected",
-        durability: "cloud",
-      });
-      if (cloudStatus.kind !== "cloudSyncStatus")
-        throw new Error("Expected cloud status");
-      const statusLane = rig.poolSession.status;
-      act(() => statusLane.onTransition(cloudStatus, true));
-      await rig.flush();
-      const documentTile = {
-        type: "spec" as const,
-        id: docId,
-        instanceId: "document-instance",
-        name: "Document",
-        hostId: "host-a",
-      };
-      const otherTile = {
-        type: "blank" as const,
-        id: "blank",
-        instanceId: "blank-instance",
-        name: "New tab",
-        hostId: "host-a",
-      };
-      useEpicCanvasStore.setState({
-        tabsById: {
-          [rig.tabId]: {
-            tabId: rig.tabId,
-            epicId: rig.epicId,
-            name: "Example",
-          },
-        },
-        canvasByTabId: {
-          [rig.tabId]: {
-            root: group("root", "horizontal", [
-              pane("document-pane", [documentTile.instanceId]),
-              pane("other-pane", [otherTile.instanceId]),
-            ]),
-            activePaneId: "document-pane",
-            tilesByInstanceId: {
-              [documentTile.instanceId]: documentTile,
-              [otherTile.instanceId]: otherTile,
-            },
-            sizesByGroupId: {},
-          },
-        },
-        openTabOrder: [rig.tabId],
-        activeTabId: rig.tabId,
-      });
-      const client = new QueryClient({
-        defaultOptions: { queries: { retry: false, gcTime: 0 } },
-      });
-      const runnerHost = new MockRunnerHost({
-        signInUrl: "https://example.com",
-        authnBaseUrl: "https://example.com",
-        localHost: null,
-        hosts: [],
-        workspaceFolderPickerPaths: undefined,
-        hasLocalHost: undefined,
-        traycerCli: undefined,
-      });
-      const result = render(
-        <TestRouterProvider>
-          <QueryClientProvider client={client}>
-            <RunnerHostProvider runnerHost={runnerHost}>
-              <HostRuntimeProvider
-                registry={hostRpcRegistry}
-                messengerFactory={messengerFactory}
-                invalidator={null}
-                requestId={null}
-                remoteFetcher={() =>
-                  Promise.resolve({ kind: "hosts", entries: [] })
-                }
-                fallback={null}
-              >
-                <TooltipProvider>
-                  <CommandPaletteRouterContext.Provider value={router}>
-                    <SessionSurface rig={rig} />
-                  </CommandPaletteRouterContext.Provider>
-                </TooltipProvider>
-              </HostRuntimeProvider>
-            </RunnerHostProvider>
-          </QueryClientProvider>
-        </TestRouterProvider>,
-      );
-      const editor = () => {
-        const element = result.container.querySelector<HTMLElement>(
-          "[data-artifact-editor]",
-        );
-        if (element === null)
-          throw new Error("Expected the real document editor");
-        return element;
-      };
-      await waitFor(() =>
-        expect(editor().textContent).toBe(WAIT_RIG_BASE_TEXT),
-      );
-      const documentPane = result.container.querySelector<HTMLElement>(
-        '[data-group-id="document-pane"]',
-      );
-      const otherPane = result.container.querySelector<HTMLElement>(
-        '[data-group-id="other-pane"]',
-      );
-      if (documentPane === null || otherPane === null)
-        throw new Error("Expected both real panes");
-      const docTab = within(documentPane).getByTestId(
-        "tab-item-document-instance",
-      );
-      const otherTab = within(otherPane).getByTestId("tab-item-blank-instance");
-      const resize = within(result.container).getByTestId(
-        "split-resize-handle",
-      );
-      const otherBody = otherPane.querySelector<HTMLElement>(
-        '[data-tab-instance-id="blank-instance"]',
-      );
-      if (otherBody === null) throw new Error("Expected the other tile body");
-      const expectFence = (active: boolean) => {
-        expect(editor().closest("[inert]")).toBeNull();
-        expect(docTab.closest("[inert]") !== null).toBe(active);
-        expect(otherTab.closest("[inert]") !== null).toBe(active);
-        expect(otherBody.closest("[inert]") !== null).toBe(active);
-        expect(resize.closest("[inert]") !== null).toBe(active);
-      };
-      expectFence(false);
-      const selectAndComment = () => {
-        const instance = (editor() as HTMLElement & { editor: Editor }).editor;
-        act(() => {
-          instance.commands.focus();
-          instance.commands.setTextSelection({ from: 1, to: 5 });
-          instance.commands.keyboardShortcut("Mod-Alt-m");
-        });
-      };
-      expect(rig.poolHandle.store.getState().permissionRole).toBe("owner");
-      expect(rig.poolHandle.store.getState().hostTransportStatus).toBe("open");
-      selectAndComment();
-      await waitFor(() =>
-        expect(
-          useCommentThreadsStore.getState().draftByEpicId[rig.epicId],
-        ).toBeTruthy(),
-      );
-      const originalDraft =
-        useCommentThreadsStore.getState().draftByEpicId[rig.epicId];
-      if (!originalDraft) {
-        throw new Error("Expected the comment draft before the move");
-      }
-      const expectOriginalDraft = () => {
-        expect(
-          useCommentThreadsStore.getState().draftByEpicId[rig.epicId]?.draftId,
-        ).toBe(originalDraft.draftId);
-      };
+      const {
+        name,
+        rig,
+        docId,
+        statusLane,
+        result,
+        editor,
+        expectFence,
+        expectOriginalDraft,
+        selectAndComment,
+      } = await mountMovingDocument(loss);
       const computer = await rig.beginReturn({
         sessionIndex: 2,
         explicit: false,
@@ -319,6 +469,17 @@ describe("canvas structure during a server move", () => {
       act(() => rig.computerGoesAway());
       await waitFor(() => expect(rig.presentation().kind).toBe("establishing"));
       expectFence(true);
+      if (loss.startsWith("slow-pool-")) {
+        await exerciseSlowPoolFallback({
+          rig,
+          result,
+          editor,
+          expectFence,
+          docId,
+          loss,
+        });
+        return;
+      }
       expectOriginalDraft();
       selectAndComment();
       expectOriginalDraft();

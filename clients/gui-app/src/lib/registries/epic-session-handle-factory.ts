@@ -561,7 +561,11 @@ export function createEpicSessionHandle(
       spec.onAuthError();
     });
     const noteSessionHealth = (state: OpenEpicState): void => {
-      if (!state.snapshotLoaded || state.hostTransportStatus !== "open") {
+      if (
+        !state.snapshotLoaded ||
+        state.hostTransportStatus !== "open" ||
+        (hostId === POOL_HOST_ID && state.poolTaskStatus !== "status-ready")
+      ) {
         return;
       }
       // Only a loaded replica on an open transport proves that a previous

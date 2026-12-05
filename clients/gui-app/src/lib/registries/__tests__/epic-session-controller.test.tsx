@@ -7288,8 +7288,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         ?.toJSON(),
     ).toBe("original body + local draft");
 
+    // Both live attempts retain their subscriptions. Retry cannot evict one.
+    expect(spy.sessions).toHaveLength(3);
     controller.retry(EPIC_ID);
-    await waitFor(() => expect(spy.sessions).toHaveLength(3));
+    expect(spy.sessions).toHaveLength(3);
     const retrySession = spy.sessions.at(2);
     assertPoolTaskLanes(retrySession, "expected the same-epoch retry lanes");
     act(() => {
