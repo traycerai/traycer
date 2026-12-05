@@ -129,7 +129,7 @@ export function ConfigurationProfiles(props: {
     <section className="flex min-w-0 flex-col gap-2">
       <h2 className="text-ui-sm font-medium">Profiles</h2>
       <ProfileDropdown
-          unresolvedTriggerProfile={null}
+        unresolvedTriggerProfile={null}
         providerLabel={props.providerLabel}
         profiles={profiles}
         pin={resolveProfilePin(profiles, NO_REMOVED_PROFILES, selected.key)}

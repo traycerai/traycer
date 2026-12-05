@@ -88,7 +88,7 @@ export function CloneProfileRecovery(props: {
       {profiles.length > 0 ? (
         <div className="w-full max-w-64">
           <ProfileDropdown
-          unresolvedTriggerProfile={null}
+            unresolvedTriggerProfile={null}
             providerLabel={providerDisplayName(props.resolution.providerId)}
             profiles={profiles}
             pin={resolveProfilePin(

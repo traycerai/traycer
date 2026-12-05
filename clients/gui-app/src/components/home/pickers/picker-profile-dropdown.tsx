@@ -244,7 +244,7 @@ function PickerProfileDropdownRows({
 }) {
   return (
     <ProfileDropdown
-          unresolvedTriggerProfile={null}
+      unresolvedTriggerProfile={null}
       providerLabel={props.providerLabel}
       profiles={props.profiles}
       pin={resolveProfilePin(

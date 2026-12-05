@@ -179,7 +179,7 @@ function renderDropdown(
 ) {
   return render(
     <ProfileDropdown
-          unresolvedTriggerProfile={null}
+      unresolvedTriggerProfile={null}
       providerLabel="Codex"
       profiles={input.profiles}
       pin={resolveProfilePin(input.profiles, [], input.activeProfileId)}

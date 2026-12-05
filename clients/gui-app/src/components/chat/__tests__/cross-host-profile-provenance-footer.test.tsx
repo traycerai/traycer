@@ -139,7 +139,17 @@ function plainUserMessage(sessionAnchor: ChatSessionAnchor): ChatMessageModel {
 function renderAnchoredMessage(anchorHostId: string, removed: boolean) {
   return render(
     <TombstonedProfileProvider
-      removedProfiles={removed ? [removedEntry({ providerId: "claude-code", profileId: "removed-uuid", aliases: [] })] : []}
+      removedProfiles={
+        removed
+          ? [
+              removedEntry({
+                providerId: "claude-code",
+                profileId: "removed-uuid",
+                aliases: [],
+              }),
+            ]
+          : []
+      }
       providers={[claudeStateWithoutProfile()]}
       hostId={THIS_HOST}
     >

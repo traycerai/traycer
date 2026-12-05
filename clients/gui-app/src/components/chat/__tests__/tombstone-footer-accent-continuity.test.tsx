@@ -133,7 +133,13 @@ function plainUserMessage(sessionAnchor: ChatSessionAnchor): ChatMessageModel {
 function renderTombstoned(accentColor: string | null) {
   return render(
     <TombstonedProfileProvider
-      removedProfiles={[removedEntry({ providerId: "claude-code", profileId: "removed-uuid", aliases: [] })]}
+      removedProfiles={[
+        removedEntry({
+          providerId: "claude-code",
+          profileId: "removed-uuid",
+          aliases: [],
+        }),
+      ]}
       providers={[claudeStateWithoutProfile()]}
       hostId="host-1"
     >
