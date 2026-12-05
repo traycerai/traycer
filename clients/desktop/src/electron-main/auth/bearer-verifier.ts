@@ -157,8 +157,11 @@ export function createDesktopBearerVerifier(
       if (!key.success || key.data.traycer_class !== BEARER_SIGNING_CLASS) {
         continue;
       }
-      const publicKey = Buffer.from(key.data.pub, "base64url");
-      if (publicKey.length !== ML_DSA_65_PUBLIC_KEY_BYTES) {
+      const publicKey = decodeCanonicalBase64url(key.data.pub);
+      if (
+        publicKey === null ||
+        publicKey.length !== ML_DSA_65_PUBLIC_KEY_BYTES
+      ) {
         continue;
       }
       // Guarded per key rather than per response: a runtime that cannot
@@ -278,20 +281,32 @@ export function createDesktopBearerVerifier(
       if (claims === null) {
         return "malformed-token";
       }
-      const signature = Buffer.from(signaturePart, "base64url");
-      if (signature.length !== ML_DSA_65_SIGNATURE_BYTES) {
+      // The header and payload need no such check: the signature covers their
+      // literal bytes, so any other spelling of them fails it.
+      const signature = decodeCanonicalBase64url(signaturePart);
+      if (
+        signature === null ||
+        signature.length !== ML_DSA_65_SIGNATURE_BYTES
+      ) {
         return "malformed-token";
       }
       const key = await resolveKey(header.kid);
       if (typeof key === "string") {
         return key;
       }
-      const authentic = verifySignature(
-        null,
-        Buffer.from(`${headerPart}.${payloadPart}`, "utf8"),
-        key,
-        signature,
-      );
+      let authentic: boolean;
+      try {
+        authentic = verifySignature(
+          null,
+          Buffer.from(`${headerPart}.${payloadPart}`, "utf8"),
+          key,
+          signature,
+        );
+      } catch {
+        // A verification the runtime cannot set up is a verdict against the
+        // token, not a rejected IPC call.
+        authentic = false;
+      }
       if (!authentic) {
         return "bad-signature";
       }
@@ -329,6 +344,19 @@ export function readBearerExpiryMs(token: string): number | null {
   if (parts.length !== 3) return null;
   const claims = decodeSegment(parts[1], expiryClaimSchema);
   return claims === null ? null : claims.exp * 1_000;
+}
+
+/**
+ * The bytes `encoded` spells when it is canonical unpadded base64url
+ * (RFC 7515 §2), else `null`. `Buffer.from(…, "base64url")` also takes
+ * padding, whitespace, the standard alphabet and stray characters, and ignores
+ * the tail bits of a partial group, so one byte string has many spellings.
+ * Revocation is remembered by the literal token string, so a second spelling
+ * of a revoked bearer must not verify.
+ */
+function decodeCanonicalBase64url(encoded: string): Buffer | null {
+  const bytes = Buffer.from(encoded, "base64url");
+  return bytes.toString("base64url") === encoded ? bytes : null;
 }
 
 function decodeSegment<T>(segment: string, schema: z.ZodType<T>): T | null {
