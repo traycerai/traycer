@@ -32,6 +32,81 @@ vi.mock("../mermaid-service", () => ({
 
 afterEach(cleanup);
 
+async function openMermaidSources(codes: string[]) {
+  const user = { name: "Synthetic", color: "#112233" };
+  const doc = new Y.Doc();
+  const fragment = doc.getXmlFragment("default");
+  const awareness = new Awareness(doc);
+  const blocks = codes.map((code) => {
+    const block = new Y.XmlElement("mermaidBlock");
+    block.setAttribute("code", code);
+    return block;
+  });
+  const paragraph = new Y.XmlElement("paragraph");
+  paragraph.insert(0, [new Y.XmlText("Synthetic replacement paragraph")]);
+  fragment.insert(0, [...blocks, paragraph]);
+  const handoff: { current: EditorHandoff | null } = { current: null };
+  const hook = renderHook(() =>
+    useCollabTileEditor({
+      doc,
+      fragment,
+      awareness,
+      editable: true,
+      user,
+      onCommentShortcut: null,
+      anchorScope: null,
+      placeholderText: "Start",
+      titlePlaceholderText: "Title",
+      registerHandoff: (value) => {
+        handoff.current = value;
+        return () => {
+          handoff.current = null;
+        };
+      },
+    }),
+  );
+  await waitFor(() => expect(hook.result.current).not.toBeNull());
+  const editor = hook.result.current;
+  if (editor === null || handoff.current === null)
+    throw new Error("Expected editor handoff");
+  const rendered = render(
+    <QueryClientProvider client={new QueryClient()}>
+      <EditorContext.Provider value={{ editor }}>
+        <EditorContent editor={editor} />
+      </EditorContext.Provider>
+    </QueryClientProvider>,
+  );
+  for (const button of await rendered.findAllByRole("button", {
+    name: "Edit source",
+  })) {
+    fireEvent.click(button);
+  }
+  let sources: EditorView[] = [];
+  await waitFor(() => {
+    sources = Array.from(
+      rendered.container.querySelectorAll<HTMLElement>(".cm-content"),
+    ).flatMap((content) => {
+      const source = EditorView.findFromDOM(content);
+      return source === null ? [] : [source];
+    });
+    expect(sources).toHaveLength(codes.length);
+  });
+  return {
+    doc,
+    fragment,
+    awareness,
+    editor,
+    handoff: handoff.current,
+    sources,
+    destroy: () => {
+      rendered.unmount();
+      hook.unmount();
+      awareness.destroy();
+      doc.destroy();
+    },
+  };
+}
+
 describe("Mermaid handoff drain", () => {
   const editSourceDom = (source: EditorView) => {
     const line = source.contentDOM.querySelector(".cm-line");
@@ -619,6 +694,9 @@ describe("Mermaid handoff drain", () => {
       const writesAfterPeer = writes;
       expect(handoff.current.drain()).toBe(true);
       expect(settled).toBeGreaterThan(0);
+      const wakesAfterSettlement = settled;
+      expect(handoff.current.drain()).toBe(true);
+      expect(settled).toBe(wakesAfterSettlement);
       await act(async () => {
         await vi.advanceTimersByTimeAsync(1000);
       });
@@ -632,6 +710,71 @@ describe("Mermaid handoff drain", () => {
       peer.destroy();
       awareness.destroy();
       doc.destroy();
+    }
+  });
+
+  it("allows an idle source after a peer changes its live node without waking settlement", async () => {
+    const { doc, fragment, editor, handoff, sources, destroy } =
+      await openMermaidSources(["graph TD"]);
+    const peer = new Y.Doc();
+    Y.applyUpdate(peer, Y.encodeStateAsUpdate(doc));
+    const peerBlock = peer.getXmlFragment("default").get(0);
+    if (!(peerBlock instanceof Y.XmlElement))
+      throw new Error("Expected peer Mermaid block");
+    const basis = Y.encodeStateVector(doc);
+    peerBlock.setAttribute("code", "graph TD\nA-->B");
+    let wakes = 0;
+    const stopListening = handoff.onInputSettled(() => {
+      wakes += 1;
+    });
+    let writes = 0;
+    doc.on("update", () => {
+      writes += 1;
+    });
+    try {
+      act(() => {
+        Y.applyUpdate(doc, Y.encodeStateAsUpdate(peer, basis));
+      });
+      expect(editor.state.doc.firstChild?.attrs.code).toBe("graph TD\nA-->B");
+      expect(sources[0]?.state.doc.toString()).toBe("graph TD");
+      const writesAfterPeer = writes;
+      expect(handoff.drain()).toBe(true);
+      expect(handoff.drain()).toBe(true);
+      expect(wakes).toBe(0);
+      expect(writes).toBe(writesAfterPeer);
+      const current = fragment.get(0);
+      if (!(current instanceof Y.XmlElement))
+        throw new Error("Expected current Mermaid block");
+      expect(current.getAttribute("code")).toBe("graph TD\nA-->B");
+    } finally {
+      stopListening();
+      destroy();
+      peer.destroy();
+    }
+  });
+
+  it("does not wake while another open Mermaid source is composing", async () => {
+    const { handoff, sources, destroy } = await openMermaidSources([
+      "graph TD",
+      "graph LR",
+    ]);
+    const composing = sources.at(1);
+    if (composing === undefined) throw new Error("Expected second source");
+    const wake = vi.fn();
+    act(() => {
+      composing.contentDOM.dispatchEvent(
+        new CompositionEvent("compositionstart", { bubbles: true }),
+      );
+    });
+    expect(composing.compositionStarted).toBe(true);
+    const stopListening = handoff.onInputSettled(wake);
+    try {
+      expect(handoff.drain()).toBe(false);
+      expect(handoff.drain()).toBe(false);
+      expect(wake).not.toHaveBeenCalled();
+    } finally {
+      stopListening();
+      destroy();
     }
   });
 

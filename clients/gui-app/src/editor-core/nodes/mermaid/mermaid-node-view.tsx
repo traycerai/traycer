@@ -180,6 +180,7 @@ export function MermaidNodeView(props: NodeViewProps) {
           return false;
         const timer = attrTimerRef.current;
         if (timer === null) {
+          if (!pendingDraftRef.current) return true;
           if (current.attrs.code !== draftRef.current) return false;
           pendingDraftRef.current = false;
           setPendingDraft(false);
