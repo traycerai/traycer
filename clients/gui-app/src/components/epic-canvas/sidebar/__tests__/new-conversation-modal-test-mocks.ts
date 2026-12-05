@@ -29,6 +29,7 @@ export const testState = {
     vi.fn<(files: ReadonlyArray<File>) => Promise<string[]>>(),
   /** The editor the modal's body was given to mount. */
   editorRef: null as RefObject<ComposerPromptEditorHandle | null> | null,
+  editorReady: null as (() => void) | null,
   /** The body's Send. */
   bodySubmit: null as (() => void) | null,
   submits: new WeakMap<
@@ -76,6 +77,11 @@ vi.mock("@/components/composer/use-staged-sandbox-send", () => ({
   useStagedSandboxSend: () => ({ intercept: () => false, line: null }),
   useStagedSandboxHandoff: () => undefined,
 }));
+vi.mock("@/components/composer/pool-composer-actions", () => ({
+  PoolComposerActions: () => {
+    throw new Error("the modal fixture requires a reachable computer");
+  },
+}));
 
 // The real body, so the real editor is mounted with the modal's own paste
 // handlers; the shell's frame and the toolbar are not what this file is about.
@@ -90,12 +96,29 @@ vi.mock("@/components/home/composer/composer-body", async (importOriginal) => {
       testState.editorRef = props.editorRef;
       testState.bodySubmit = props.onSubmit;
       testState.submits.set(props.editorRef, props.onSubmit);
-      return React.createElement(actual.ComposerBody, props);
+      const ready = testState.editorReady;
+      return React.createElement(actual.ComposerBody, {
+        ...props,
+        onEditorReady: () => {
+          props.onEditorReady?.();
+          ready?.();
+        },
+      });
     },
   };
 });
 vi.mock("@/components/home/composer/composer-shell", () => ({
   ComposerShell: (props: { readonly editor: ReactNode }) => props.editor,
+}));
+vi.mock("@/components/home/toolbar/composer-toolbar", () => ({
+  ComposerToolbar: () => {
+    throw new Error("the modal fixture's shell renders only the editor");
+  },
+}));
+vi.mock("@/components/home/mobile/composer-mobile-toolbar", () => ({
+  ComposerMobileToolbar: () => {
+    throw new Error("the modal fixture's shell renders only the editor");
+  },
 }));
 
 vi.mock("@/hooks/host/use-composer-placement", () => ({
