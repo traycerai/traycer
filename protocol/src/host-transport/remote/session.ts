@@ -1706,14 +1706,23 @@ export class RemoteSession<
   observeRelayPark(listener: (parked: boolean) => void): () => void {
     this.parkObserver = listener;
     const leg = this.connection;
-    listener(
+    const parked =
       leg !== null &&
-        !leg.hostAttached &&
-        !leg.relinking &&
-        leg.socket.hasOpened(),
-    );
+      !leg.hostAttached &&
+      !leg.relinking &&
+      leg.socket.hasOpened();
+    if (parked) this.clearStandingTimer();
+    listener(parked);
     return () => {
       this.parkObserver = null;
+      if (
+        this.phase === "ready" &&
+        this.connection !== null &&
+        !this.connection.hostAttached &&
+        !this.connection.relinking &&
+        this.connection.socket.hasOpened()
+      )
+        this.armStandingTimer();
     };
   }
 
@@ -5053,7 +5062,14 @@ export class RemoteSession<
       return;
     }
     const connection = this.connection;
-    if (connection !== null && !connection.relinking) this.parkObserver?.(true);
+    if (
+      connection !== null &&
+      !connection.relinking &&
+      this.parkObserver !== null
+    ) {
+      this.clearStandingTimer();
+      this.parkObserver(true);
+    }
     if (
       connection !== null &&
       connection.resumeNegotiated &&
