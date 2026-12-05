@@ -357,6 +357,7 @@ function Window(props: {
   return (
     <QueryClientProvider client={props.queryClient}>
       <WindowDefault hostId={props.defaultHostId}>
+        <ProvidersChangedDefaultHostMount />
         <ProvidersChangedStreamMount />
         {props.children}
       </WindowDefault>
@@ -522,6 +523,59 @@ describe(
 
       expect(seen.slug).toBe("model-after");
       expect(seen.label).toBe("B after");
+    });
+
+    it("subscribes to a nondefault computer for a model-only reader", async () => {
+      const queryClient = createAppQueryClient();
+      const b = createComputer(COMPUTER_B, queryClient);
+      const seen = newSeen();
+      renderWindow(queryClient, <ModelsReader computer={b} seen={seen} />);
+
+      expect(streamsFor(COMPUTER_A.hostId)).toHaveLength(1);
+      expect(streamsFor(COMPUTER_B.hostId)).toHaveLength(1);
+      await b.asked("agent.gui.listModels", 1);
+      await b.answerModels(1, "model-before");
+      await until(seen, () => seen.slug === "model-before");
+
+      await inAct(() => {
+        liveStreamFor(COMPUTER_B.hostId).emitChanged("claude-code");
+      });
+      await b.asked("agent.gui.listModels", 2);
+      await b.answerModels(2, "model-after");
+      await until(seen, () => seen.slug === "model-after");
+
+      expect(seen.slug).toBe("model-after");
+    });
+
+    it("does not cancel an inactive explicit providers.list read on change", async () => {
+      const queryClient = createAppQueryClient();
+      const explicitKey = [
+        ...hostQueryKeys.methodScope(COMPUTER_A.hostId, "providers.list"),
+        "post-ensure",
+        1,
+      ];
+      let resolveRead: ((value: string) => void) | undefined;
+      let wasCancelled = false;
+      const explicitRead = queryClient.fetchQuery({
+        queryKey: explicitKey,
+        queryFn: ({ signal }) =>
+          new Promise<string>((resolve, reject) => {
+            resolveRead = resolve;
+            signal.addEventListener("abort", () => {
+              wasCancelled = true;
+              reject(new Error("Explicit read cancelled"));
+            });
+          }),
+      });
+      renderWindow(queryClient, null);
+
+      await inAct(() => {
+        liveStreamFor(COMPUTER_A.hostId).emitChanged("claude-code");
+      });
+      await inAct(() => resolveRead?.("explicit result"));
+
+      await expect(explicitRead).resolves.toBe("explicit result");
+      expect(wasCancelled).toBe(false);
     });
   },
 );

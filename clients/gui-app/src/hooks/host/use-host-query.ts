@@ -423,7 +423,8 @@ export function useHostQueryWithResponseMap<
     hostRpcRouteOf(method) === "account-wide";
   const baseOptions = args.options ?? {};
   useProvidersChangedHost(
-    (method === "agent.gui.listModels" || method === "agent.gui.listCommands") &&
+    (method === "agent.gui.listModels" ||
+      method === "agent.gui.listCommands") &&
       baseOptions.enabled !== false &&
       baseOptions.subscribed !== false
       ? servingHostId

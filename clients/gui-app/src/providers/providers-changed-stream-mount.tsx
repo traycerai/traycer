@@ -62,11 +62,7 @@ function ProvidersChangedSubscription(): ReactNode {
   const queryClient = useQueryClient();
 
   useEffect(() => {
-    if (
-      wsStreamClient === null ||
-      hostId === null ||
-      unsupported
-    ) {
+    if (wsStreamClient === null || hostId === null || unsupported) {
       return;
     }
     const hostConnection = acquireHostConnection(hostId);

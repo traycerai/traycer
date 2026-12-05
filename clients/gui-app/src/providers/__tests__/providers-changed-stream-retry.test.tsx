@@ -1,6 +1,6 @@
 import { act, cleanup, render } from "@testing-library/react";
 import { useContext } from "react";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { expect, it, vi } from "vitest";
 import { buildStreamManifest } from "@traycer/protocol/framework/stream-compat";
 import { SERVES_EVERY_INSTALLED_MAJOR } from "@traycer/protocol/framework/capability-manifest";
@@ -18,6 +18,7 @@ import {
 } from "@traycer-clients/shared/host-transport/__testing__/stub-stream-socket";
 import { StreamRuntimeContext } from "@/lib/host/stream-runtime-context";
 import { createAppQueryClient } from "@/lib/query-client";
+import { hostQueryKeys } from "@/lib/query-keys";
 vi.mock("@/hooks/host/use-surface-host-stream-binding", () => ({
   useSurfaceHostStreamBinding: () => useContext(StreamRuntimeContext),
 }));
@@ -25,6 +26,47 @@ import {
   ProvidersChangedDefaultHostMount,
   ProvidersChangedStreamMount,
 } from "@/providers/providers-changed-stream-mount";
+
+it("keeps one subscription after a cold compatible handshake and catches up once", async () => {
+  vi.useFakeTimers();
+  const { factory, sockets } = makeStubSocketFactory();
+  const client = makeStubSocketStreamClient(factory);
+  const { hostId } = mockLocalHostEntry;
+  const queryClient = createAppQueryClient();
+  const readProviders = vi.fn(() => ({ providers: [], native: null }));
+  const observer = new QueryObserver(queryClient, {
+    queryKey: hostQueryKeys.methodScope(hostId, "providers.list"),
+    queryFn: readProviders,
+  });
+  const unsubscribe = observer.subscribe(() => undefined);
+
+  try {
+    render(
+      <QueryClientProvider client={queryClient}>
+        <StreamRuntimeContext
+          value={{ wsStreamClient: client, hostId, retain: null }}
+        >
+          <ProvidersChangedDefaultHostMount />
+          <ProvidersChangedStreamMount />
+        </StreamRuntimeContext>
+      </QueryClientProvider>,
+    );
+    await vi.waitFor(() => expect(sockets).toHaveLength(1));
+    completeHandshake(sockets[0]);
+    await vi.waitFor(() => expect(readProviders).toHaveBeenCalledTimes(1));
+    expect(subscribeFrame(sockets[0])).toMatchObject({
+      kind: "subscribe",
+      method: "providers.changed",
+    });
+    expect(sockets).toHaveLength(1);
+  } finally {
+    unsubscribe();
+    cleanup();
+    client.close("test-done");
+    resetHostConnectionRegistryForTest();
+    vi.useRealTimers();
+  }
+});
 
 it("retries a refused providers stream on a host version change while its sibling stays open", async () => {
   vi.useFakeTimers();
