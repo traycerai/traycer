@@ -1023,7 +1023,7 @@ it("treats an expired refusal record as unknown", async () => {
   expect(result.human).toContain("whether it is serving is unknown");
 });
 
-it("does not rely on a personal bearer inside its expiry safety window", async () => {
+it("keeps an enrolled personal bearer current until its expiry", async () => {
   const metadata = {
     ...runningPidMetadata,
     processStartIdentity: "linux:test 123",
@@ -1045,5 +1045,6 @@ it("does not rely on a personal bearer inside its expiry safety window", async (
     }),
   );
   const result = await hostStatusCommand(makeCtx(makeRuntime({})));
-  expect(result.human).toContain("whether it is serving is unknown");
+  expect(result.human).toContain("Traycer host is running");
+  expect(result.human).not.toContain("whether it is serving is unknown");
 });
