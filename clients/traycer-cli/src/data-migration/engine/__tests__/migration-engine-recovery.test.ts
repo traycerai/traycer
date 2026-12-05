@@ -12,7 +12,11 @@ import type { MigrationEngineDeps } from "../engine-deps";
 import type { EngineResult } from "../engine-types";
 import { cliLogPath } from "../../../store/paths";
 import { setWindowsTaskActionDepsForTests } from "../../external-actions/windows-task-actions";
-import { windowsServiceRelocationPort } from "../service-port";
+import {
+  windowsServiceRelocationPort,
+  type ServiceRelocationPort,
+} from "../service-port";
+import { readMoveReason } from "../move-reason";
 import {
   resumeMigration,
   rollbackMigration,
@@ -22,9 +26,11 @@ import {
   assertDone,
   assertStopped,
   blockerCodes,
-  CrashError,
   crashAtCheckpoint,
   expectCompleted,
+  expectCrash,
+  expectLandedOnSource,
+  expectNextMoveCompletes,
   expectRolledBack,
   harnessScope,
   ownedWindowsMigrationTask,
@@ -35,17 +41,17 @@ import {
   recordingCheckpoint,
   STATE_DISABLED,
   sweepPoints,
-  type CrashingCheckpoint,
   type EngineHarness,
+  type StoppedResult,
 } from "./engine-fixtures";
 
 /**
- * Crash and recovery. A crash is an exception thrown from the engine's
- * `checkpoint` hook, which sits on both sides of every durable effect: the
- * journal write, each external action, the pointer switch and restore, the
- * receipt mirror, each copied file and each cleanup delete. The recovery is
- * then run by a FRESH set of deps against the same bootstrap folder and
- * filesystem, exactly as another process would.
+ * Crash and recovery. A crash is injected at the engine's `checkpoint` hook,
+ * which sits on both sides of every durable effect: the journal write, each
+ * external action, the pointer switch and restore, the receipt mirror, each
+ * copied file and each cleanup delete. `expectCrash` leaves what a dead
+ * coordinator would. The recovery is then run by a FRESH set of deps against the
+ * same bootstrap folder and filesystem, exactly as another process would.
  *
  * Checkpoint names are normalized (a ledger action id becomes its role) so a
  * recording from one fixture describes every other. Each sweep crashes at the
@@ -78,20 +84,6 @@ function rollback(
   overrides: Partial<MigrationEngineDeps>,
 ): Promise<EngineResult> {
   return rollbackMigration(harness.makeDeps(overrides));
-}
-
-/** Runs `run` and requires that the injected crash is what ended it. */
-async function expectCrash(
-  run: Promise<unknown>,
-  crash: CrashingCheckpoint,
-): Promise<void> {
-  try {
-    await run;
-  } catch (error) {
-    if (error instanceof CrashError && crash.fired()) return;
-    throw error;
-  }
-  throw new Error("the injected crash was never reached");
 }
 
 async function labelled(
@@ -130,6 +122,7 @@ describe.skipIf(process.platform === "win32")(
         normalize: harness.normalizeCheckpoint,
       });
       await expectCrash(
+        harness,
         start(harness, { checkpoint: crash.checkpoint }),
         crash,
       );
@@ -145,6 +138,7 @@ describe.skipIf(process.platform === "win32")(
         normalize: harness.normalizeCheckpoint,
       });
       await expectCrash(
+        harness,
         start(harness, { checkpoint: crash.checkpoint }),
         crash,
       );
@@ -196,6 +190,7 @@ describe.skipIf(process.platform === "win32")(
               normalize: harness.normalizeCheckpoint,
             });
             await expectCrash(
+              harness,
               start(harness, { checkpoint: crash.checkpoint }),
               crash,
             );
@@ -223,13 +218,22 @@ describe.skipIf(process.platform === "win32")(
           const log = cliLogPath(task.label.environment);
           await mkdir(join(harness.sourceRoot, "cli"), { recursive: true });
           await symlink(logTarget, log);
-          const services = windowsServiceRelocationPort();
+          const starts: { root: string; actions: number }[] = [];
+          const services: ServiceRelocationPort = {
+            ...windowsServiceRelocationPort(),
+            startHosts: (root, actions, verify) => {
+              verify();
+              starts.push({ root, actions: actions.length });
+              return Promise.resolve([]);
+            },
+          };
           const crash = crashAtCheckpoint({
             target: "after-journal:quiescing",
             occurrence: 1,
             normalize: harness.normalizeCheckpoint,
           });
           await expectCrash(
+            harness,
             start(harness, { services, checkpoint: crash.checkpoint }),
             crash,
           );
@@ -240,6 +244,7 @@ describe.skipIf(process.platform === "win32")(
             "abandoned",
           ]);
           expect(harness.gate()).toEqual({ kind: "open", generation: null });
+          expect(starts).toEqual([{ root: harness.sourceRoot, actions: 1 }]);
           expect(await readlink(log)).toBe(logTarget);
           expect(await readFile(logTarget, "utf8")).toBe("external log");
         } finally {
@@ -319,6 +324,7 @@ describe.skipIf(process.platform === "win32")(
               normalize: harness.normalizeCheckpoint,
             });
             await expectCrash(
+              harness,
               rollback(harness, { checkpoint: crash.checkpoint }),
               crash,
             );
@@ -343,6 +349,7 @@ describe.skipIf(process.platform === "win32")(
           normalize: harness.normalizeCheckpoint,
         });
         await expectCrash(
+          harness,
           rollback(harness, { checkpoint: crash.checkpoint }),
           crash,
         );
@@ -376,7 +383,27 @@ describe.skipIf(process.platform === "win32")(
     });
 
     describe("a third party changes what the migration owns", () => {
-      it("stops conflict, overwriting nothing, when the pointer holds a value that is neither old nor new (switching)", async () => {
+      /** A forward run and its rollback both refused: the barrier stays, the rollback's refusal is kept, nothing starts. */
+      function expectFailedClosed(
+        harness: EngineHarness,
+        result: StoppedResult,
+        [cause, refusal]: readonly [string, string],
+      ): void {
+        expect(result.reason).toBe("conflict");
+        expect(blockerCodes(result)).toEqual([cause, refusal]);
+        const journal = readActiveJournal(harness.bootstrapDir);
+        expect(result.journal).toEqual(journal);
+        expect(journal.phase).toBe("rollback-requested");
+        expect(readMoveReason(harness.bootstrapDir, journal.id)).toEqual({
+          code: refusal,
+          message: result.blockers[1]?.message,
+          digest: null,
+        });
+        expect(harness.services.starts).toEqual([]);
+        expect(harness.gate().kind).toBe("blocked");
+      }
+
+      it("fails closed, overwriting nothing, when the pointer holds a value that is neither old nor new (switching)", async () => {
         const harness = await haltedAtPoint("before-pointer-switch");
         expect(readActiveJournal(harness.bootstrapDir).phase).toBe("switching");
         const elsewhere = join(harness.base, "elsewhere");
@@ -386,20 +413,23 @@ describe.skipIf(process.platform === "win32")(
         await writeFile(locationPath, thirdValue);
 
         const result = assertStopped(await resume(harness, {}));
-        expect(result.reason).toBe("conflict");
-        expect(blockerCodes(result)).toEqual(["pointer-conflict"]);
-        expect(result.journal?.phase).toBe("switching");
+        expectFailedClosed(harness, result, [
+          "pointer-conflict",
+          "pointer-conflict",
+        ]);
+        expect(result.journal?.rollbackFromPhase).toBe("switching");
         expect(await readText(locationPath)).toBe(thirdValue);
-        expect(harness.gate().kind).toBe("blocked");
 
-        // Rollback does not overwrite it either.
+        // A requested rollback does not overwrite it either.
         const rolled = assertStopped(await rollback(harness, {}));
         expect(rolled.reason).toBe("conflict");
         expect(blockerCodes(rolled)).toEqual(["pointer-conflict"]);
+        expect(rolled.journal?.phase).toBe("rollback-requested");
         expect(await readText(locationPath)).toBe(thirdValue);
+        expect(harness.services.starts).toEqual([]);
       });
 
-      it("stops conflict when the pointer changes after the switch (switched)", async () => {
+      it("fails closed when the pointer changes after the switch (switched)", async () => {
         const harness = await haltedAt("switched");
         const elsewhere = join(harness.base, "elsewhere");
         await mkdir(elsewhere);
@@ -408,63 +438,71 @@ describe.skipIf(process.platform === "win32")(
         await writeFile(locationPath, thirdValue);
 
         const result = assertStopped(await resume(harness, {}));
-        expect(result.reason).toBe("conflict");
-        expect(blockerCodes(result)).toEqual(["pointer-conflict"]);
-        expect(result.journal?.phase).toBe("switched");
+        expectFailedClosed(harness, result, [
+          "pointer-conflict",
+          "pointer-conflict",
+        ]);
+        expect(result.journal?.rollbackFromPhase).toBe("switched");
         expect(await readText(locationPath)).toBe(thirdValue);
       });
 
-      it("stops conflict naming a registration someone else edited, leaving it exactly as they wrote it", async () => {
+      it("fails closed naming a registration someone else edited, leaving it exactly as they wrote it", async () => {
         const harness = await haltedAt("preparing-external");
         const theirs = "someone else rewrote this task definition\n";
         await writeFile(harness.services.definitionPath, theirs);
 
         const result = assertStopped(await resume(harness, {}));
-        expect(result.reason).toBe("conflict");
-        expect(blockerCodes(result)).toEqual(["external-conflict"]);
-        expect(result.blockers[0]?.object).toBe(
+        expectFailedClosed(harness, result, [
+          "external-conflict",
+          "external-conflict",
+        ]);
+        expect(result.blockers.map((blocker) => blocker.object)).toEqual([
           harness.services.definitionPath,
-        );
-        expect(result.journal?.phase).toBe("preparing-external");
+          harness.services.definitionPath,
+        ]);
         expect(await readText(harness.services.definitionPath)).toBe(theirs);
         expect(readLocation(harness.bootstrapDir)).toBeNull();
-        expect(harness.gate().kind).toBe("blocked");
 
-        // Rollback stops at the same object and does not touch it.
+        // A requested rollback stops at the same object and does not touch it.
         const rolled = assertStopped(await rollback(harness, {}));
         expect(rolled.reason).toBe("conflict");
         expect(rolled.blockers[0]?.object).toBe(
           harness.services.definitionPath,
         );
         expect(await readText(harness.services.definitionPath)).toBe(theirs);
+        expect(harness.services.starts).toEqual([]);
       });
 
-      it("stops conflict for a registration changed after it was quiesced", async () => {
+      it("fails closed for a registration changed after it was quiesced", async () => {
         const harness = await haltedAt("copying");
         expect(await harness.readTaskState()).toBe(STATE_DISABLED);
         await writeFile(harness.services.statePath, "re-enabled by hand\n");
         const result = assertStopped(await resume(harness, {}));
-        expect(result.reason).toBe("conflict");
+        expectFailedClosed(harness, result, [
+          "external-state-mismatch",
+          "external-conflict",
+        ]);
         expect(await harness.readTaskState()).toBe("re-enabled by hand\n");
       });
     });
 
     describe("the host's maintenance role changes underneath the migration", () => {
-      it("fails when the installed build is not the one that started the migration, and finishes once it is back", async () => {
+      it("rolls back when the installed build is not the one that started the migration, and a new move finishes", async () => {
         const harness = await haltedAt("copying");
         harness.maintenance.build = "a-newer-build";
         const result = assertStopped(await resume(harness, {}));
         expect(result.reason).toBe("failed");
         expect(blockerCodes(result)).toEqual(["maintenance-build-changed"]);
-        expect(result.journal?.phase).toBe("repairing");
-        expect(harness.gate().kind).toBe("blocked");
+        await expectLandedOnSource(harness, result, "repairing", {
+          code: "maintenance-build-changed",
+          digest: null,
+        });
 
         harness.maintenance.build = "test-host";
-        const journal = assertDone(await resume(harness, {}));
-        await expectCompleted(harness, journal, harness.initial);
+        await expectNextMoveCompletes(harness);
       });
 
-      it("stops conflict when a repair receipt differs from the one the journal mirrored, and finishes once it agrees", async () => {
+      it("rolls back when a repair receipt differs from the one the journal mirrored, and a new move finishes", async () => {
         const harness = await haltedAtPoint("after-receipt-mirror");
         expect(
           readActiveJournal(harness.bootstrapDir).adapterReceipts,
@@ -473,43 +511,27 @@ describe.skipIf(process.platform === "win32")(
         const result = assertStopped(await resume(harness, {}));
         expect(result.reason).toBe("conflict");
         expect(blockerCodes(result)).toEqual(["receipt-mismatch"]);
+        await expectLandedOnSource(harness, result, "repairing", {
+          code: "receipt-mismatch",
+          digest: null,
+        });
 
         harness.maintenance.receiptSalt = "a";
-        const journal = assertDone(await resume(harness, {}));
-        await expectCompleted(harness, journal, harness.initial);
+        await expectNextMoveCompletes(harness);
       });
     });
 
     describe("the coordinator lock", () => {
-      async function writeLock(
-        harness: EngineHarness,
-        pid: number,
-      ): Promise<void> {
-        const holder = {
-          version: 1,
-          purpose: "coordinator",
-          pid,
-          startIdentity: "recorded-start",
-          nonce: "stale-nonce",
-          acquiredAt: Date.now(),
-        };
-        await writeFile(
-          join(harness.bootstrapDir, MIGRATION_COORDINATOR_LOCK_FILENAME),
-          JSON.stringify(holder),
-          { mode: 0o600 },
-        );
-      }
-
       it("is taken over from a coordinator proven gone, and the migration finishes", async () => {
         const harness = await haltedAt("ready");
-        await writeLock(harness, 999_991);
+        await harness.writeCoordinatorLock(999_991);
         const journal = assertDone(await resume(harness, {}));
         await expectCompleted(harness, journal, harness.initial);
       });
 
       it("is never taken over from a coordinator whose liveness cannot be proven", async () => {
         const harness = await haltedAt("ready");
-        await writeLock(harness, 999_992);
+        await harness.writeCoordinatorLock(999_992);
         harness.probe.indeterminate.add(999_992);
         const result = assertStopped(await resume(harness, {}));
         expect(result.reason).toBe("blocked");
@@ -519,7 +541,7 @@ describe.skipIf(process.platform === "win32")(
 
       it("is never taken over while its holder is alive, nor when it is unreadable", async () => {
         const harness = await haltedAt("ready");
-        await writeLock(harness, 999_993);
+        await harness.writeCoordinatorLock(999_993);
         harness.probe.alive.add(999_993);
         const held = assertStopped(await resume(harness, {}));
         expect(blockerCodes(held)).toEqual(["coordinator-held"]);

@@ -1,7 +1,12 @@
+import { withDataRootPaths } from "@traycer/protocol/config/data-root";
 import type { RestartTargetHost } from "@traycer-clients/shared/host-lock/restart-target";
 import { platform as osPlatform } from "node:os";
 import { config } from "../config";
 import { createCliLogger } from "../logger";
+import {
+  verifyServiceMutationAuthority,
+  withServiceMutationAuthority,
+} from "./mutation-authority";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import type { CliInvocation } from "./cli-binary";
 import type { ServiceLabel } from "./label";
@@ -284,7 +289,8 @@ export interface ServiceController {
   uninstall(options: UninstallServiceOptions): Promise<void>;
   status(label: ServiceLabel): Promise<ServiceStatus>;
   stop(label: ServiceLabel, options: StopServiceOptions): Promise<void>;
-  start(label: ServiceLabel): Promise<void>;
+  /** Windows uses dataRoot to recognize the task and verify the start. */
+  start(label: ServiceLabel, dataRoot: string): Promise<void>;
   restart(label: ServiceLabel): Promise<void>;
   /**
    * The identity that the OS service manager will actually launch for this
@@ -809,9 +815,9 @@ function withHomeBoundRegistration(
       if (!runsThisHome()) return { kind: "not-applicable" };
       return controller.retireCompetingRegistration(label);
     },
-    start: async (label) => {
+    start: async (label, dataRoot) => {
       if (!runsThisHome()) throw runsAnotherHome("service start", label);
-      return controller.start(label);
+      return controller.start(label, dataRoot);
     },
     restart: async (label) => {
       if (!runsThisHome()) throw runsAnotherHome("service restart", label);
@@ -936,6 +942,31 @@ export function createServiceController():
     details: { platform },
     exitCode: 1,
   });
+}
+
+/** Demand a start while the migration still owns the verified data location. */
+export async function startRelocatedHost(
+  label: ServiceLabel,
+  dataRoot: string,
+  verify: () => void,
+): Promise<boolean> {
+  return withDataRootPaths(dataRoot, () =>
+    withServiceMutationAuthority(
+      () => {
+        verify();
+        return Promise.resolve();
+      },
+      async () => {
+        const controller = createServiceController();
+        const status = await controller.status(label).catch(() => null);
+        await verifyServiceMutationAuthority();
+        if (status?.state === "running") return true;
+        await controller.start(label, dataRoot);
+        const started = await controller.status(label).catch(() => null);
+        return started?.state === "running";
+      },
+    ),
+  );
 }
 
 /**
