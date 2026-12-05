@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PROVIDER_PROFILE_ACCENT_COLORS } from "@traycer/protocol/host/provider-schemas";
 import {
   configurationItem,
+  deferTeamProfileItemWrite,
+  deferTeamProfileRecordAnswer,
   teamAwaitLoginOutcomeAnswer,
   teamProfileRecord,
   teamProfileRecordHttpBoundary,
@@ -20,6 +22,7 @@ import {
 } from "./team-provider-sign-in-test-support";
 
 const PICKED_COLOR = PROVIDER_PROFILE_ACCENT_COLORS[2];
+const WRITE_COLOR = PROVIDER_PROFILE_ACCENT_COLORS[3];
 
 const ACCOUNT_A = teamProfileRecord({
   profileId: "team-account-a",
@@ -156,7 +159,6 @@ describe("a team account whose editor is open when the list changes", () => {
         name: "Draft name",
       },
     };
-
     showList(aFoldedIntoB());
     revision = "11";
     await advance(POLL_MS);
@@ -184,6 +186,64 @@ describe("a team account whose editor is open when the list changes", () => {
       new RegExp(`/profile-records/${ACCOUNT_B.profileId}/name$`),
     );
     expect(httpWrites()[0]?.body).toContain("Draft name");
+  });
+
+  it("does not start the color write when the rename refresh records removal", async () => {
+    const { dialog } = await openEditorOnA();
+    teamProfileRecordHttpBoundary.action = {
+      status: 200,
+      body: {
+        profileId: ACCOUNT_A.profileId,
+        harnessId: "claude",
+        recordRevision: "2",
+        name: "Draft name",
+      },
+    };
+    teamProfileRecordHttpBoundary.items = {
+      status: 200,
+      body: {
+        items: [
+          configurationItem({
+            kind: "managed_profile",
+            key: `claude:${ACCOUNT_A.profileId}`,
+            value: {
+              name: ACCOUNT_A.name,
+              color: null,
+              harnessId: "claude",
+              accountIdentity: null,
+              needsLink: false,
+              enabled: true,
+            },
+            revision: 1,
+          }),
+        ],
+      },
+    };
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: `Use color ${WRITE_COLOR}` }),
+    );
+    const heldAction = deferTeamProfileRecordAnswer();
+    teamProfileRecordHttpBoundary.nextActionAnswer = heldAction;
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Save changes" }),
+    );
+
+    await waitFor(() => {
+      expect(teamProfileRecordHttpBoundary.nextActionAnswer).toBeNull();
+    });
+    const removalRead = deferTeamProfileRecordAnswer();
+    teamProfileRecordHttpBoundary.nextListAnswer = removalRead;
+    heldAction.resolve({ status: 200, body: teamProfileRecordHttpBoundary.action.body });
+    await waitFor(() => {
+      expect(teamProfileRecordHttpBoundary.nextListAnswer).toBeNull();
+    });
+    removalRead.resolve({ status: 200, body: aRemoved() });
+
+    expect(await screen.findByText("Was removed")).toBeTruthy();
+    const removedDialog = screen.getByRole("dialog", { name: "Edit profile" });
+    expect(within(removedDialog).getByRole("button", { name: "Done" })).toBeTruthy();
+    expect(httpWrites().map((call) => call.method)).toEqual(["POST"]);
+    expect(colourWrites()).toEqual([]);
   });
 });
 
@@ -264,6 +324,31 @@ describe("a team sign-in result that names an account the list says was removed"
     expect(within(dialog).getByRole("button", { name: "Done" })).toBeTruthy();
   });
 
+  it("uses the later removal read even when the computer clock moves backward", async () => {
+    vi.setSystemTime(new Date("2026-12-05T12:00:00.000Z"));
+    await mountSignInThatReads(
+      { kind: "already-signed-in", profileId: ACCOUNT_B.profileId },
+      teamProfileRecordsBodyWithHistory([ACCOUNT_A, ACCOUNT_B], {
+        removed: [],
+        aliases: [],
+      }),
+    );
+    await userEvent.click(await screen.findByRole("button", { name: "Manage" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Switch account" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add a profile" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Sign in" }));
+    expect(await within(dialog).findByRole("button", { name: "Use" })).toBeTruthy();
+
+    vi.setSystemTime(new Date("2026-12-05T11:00:00.000Z"));
+    showList(bRemoved());
+    revision = "11";
+    await advance(POLL_MS);
+
+    expect(await within(dialog).findByText("Was removed")).toBeTruthy();
+    expect(within(dialog).queryByRole("button", { name: "Use" })).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Done" })).toBeTruthy();
+  });
+
   it("shows Was removed when the first fresh read already records the account as removed", async () => {
     await mountSignInThatReads(
       { kind: "already-signed-in", profileId: ACCOUNT_B.profileId },
@@ -282,6 +367,59 @@ describe("a team sign-in result that names an account the list says was removed"
 
     expect(await within(dialog).findByText("Was removed")).toBeTruthy();
     expect(within(dialog).queryByRole("button", { name: "Use" })).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Done" })).toBeTruthy();
+  });
+
+  it("keeps the removed result open when a held successful color write completes after removal", async () => {
+    await mountSignInThatReads(
+      { kind: "signed-in", profileId: ACCOUNT_A.profileId },
+      teamProfileRecordsBodyWithHistory([ACCOUNT_A, ACCOUNT_B], {
+        removed: [],
+        aliases: [],
+      }),
+    );
+    teamProfileRecordHttpBoundary.items = {
+      status: 200,
+      body: {
+        items: [
+          configurationItem({
+            kind: "managed_profile",
+            key: `claude:${ACCOUNT_A.profileId}`,
+            value: {
+              name: ACCOUNT_A.name,
+              color: null,
+              harnessId: "claude",
+              accountIdentity: null,
+              needsLink: false,
+              enabled: true,
+            },
+            revision: 1,
+          }),
+        ],
+      },
+    };
+    const heldWrite = deferTeamProfileItemWrite();
+    teamProfileRecordHttpBoundary.deferredItemWrite = heldWrite;
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Add a profile" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Add a profile" });
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: `Use color ${WRITE_COLOR}` }),
+    );
+    await userEvent.click(within(dialog).getByRole("button", { name: "Sign in" }));
+    await waitFor(() => expect(colourWrites()).toHaveLength(1));
+
+    showList(aRemoved());
+    revision = "11";
+    await advance(POLL_MS);
+    expect(await within(dialog).findByText("Was removed")).toBeTruthy();
+
+    // The response is resolved by the boundary after the tombstone is visible.
+    heldWrite.resolve(200);
+    await advance(0);
+
+    expect(screen.getByRole("dialog", { name: "Add a profile" })).toBe(dialog);
     expect(within(dialog).getByRole("button", { name: "Done" })).toBeTruthy();
   });
 });

@@ -95,6 +95,25 @@ export interface DeferredTeamProfileRecordAnswer {
   readonly resolve: (answer: TeamProfileRecordHttpAnswer) => void;
 }
 
+export interface DeferredTeamProfileItemWrite {
+  readonly promise: Promise<number>;
+  readonly resolve: (status: number) => void;
+}
+
+export function deferTeamProfileItemWrite(): DeferredTeamProfileItemWrite {
+  let resolveWrite: ((status: number) => void) | null = null;
+  const promise = new Promise<number>((resolve) => {
+    resolveWrite = resolve;
+  });
+  return {
+    promise,
+    resolve: (status) => {
+      if (resolveWrite === null) throw new Error("item write was not initialized");
+      resolveWrite(status);
+    },
+  };
+}
+
 export function deferTeamProfileRecordAnswer(): DeferredTeamProfileRecordAnswer {
   let resolveAnswer: ((answer: TeamProfileRecordHttpAnswer) => void) | null =
     null;
@@ -287,6 +306,7 @@ const DEFAULT_TEAM_PROFILE_ITEMS: TeamProfileRecordHttpAnswer = {
 export const teamProfileRecordHttpBoundary: {
   list: TeamProfileRecordHttpAnswer;
   nextListAnswer: DeferredTeamProfileRecordAnswer | null;
+  nextActionAnswer: DeferredTeamProfileRecordAnswer | null;
   items: TeamProfileRecordHttpAnswer;
   action: TeamProfileRecordHttpAnswer;
   keyAction: TeamProfileRecordHttpAnswer;
@@ -294,11 +314,13 @@ export const teamProfileRecordHttpBoundary: {
   replaceKey: TeamProfileRecordHttpAnswer;
   signInIntent: TeamProfileRecordHttpAnswer;
   itemWriteStatus: number;
+  deferredItemWrite: DeferredTeamProfileItemWrite | null;
   keyCanaryForwarded: boolean;
   calls: TeamProfileRecordHttpRequest[];
 } = {
   list: { status: 200, body: { enabled: false } },
   nextListAnswer: null,
+  nextActionAnswer: null,
   items: DEFAULT_TEAM_PROFILE_ITEMS,
   action: {
     status: 200,
@@ -339,6 +361,7 @@ export const teamProfileRecordHttpBoundary: {
     body: { operationId: TEAM_SIGN_IN_OPERATION_ID, endsAt: 1 },
   },
   itemWriteStatus: 200,
+  deferredItemWrite: null,
   keyCanaryForwarded: false,
   calls: [],
 };
@@ -880,8 +903,13 @@ function teamAuthnResponse(url: URL): Promise<Response> | null {
   }
   if (url.pathname.endsWith("/profile-records/intents"))
     return teamHttpResponse(teamProfileRecordHttpBoundary.signInIntent);
-  if (url.pathname.includes("/profile-records/"))
+  if (url.pathname.includes("/profile-records/")) {
+    const nextActionAnswer = teamProfileRecordHttpBoundary.nextActionAnswer;
+    teamProfileRecordHttpBoundary.nextActionAnswer = null;
+    if (nextActionAnswer !== null)
+      return nextActionAnswer.promise.then(teamHttpResponse);
     return teamHttpResponse(teamProfileRecordHttpBoundary.action);
+  }
   if (url.pathname.endsWith("/provider-keys/cursor"))
     return teamHttpResponse(teamProfileRecordHttpBoundary.keyAction);
   if (
@@ -898,6 +926,20 @@ function teamAuthnResponse(url: URL): Promise<Response> | null {
 }
 
 function teamItemsResponse(url: URL): Promise<Response> | null {
+  if (
+    url.pathname.endsWith("/items/managed_profile") &&
+    (verifiedSettingsTransport === null ||
+      teamProfileRecordHttpBoundary.items !== DEFAULT_TEAM_PROFILE_ITEMS ||
+      teamProfileRecordHttpBoundary.itemWriteStatus !== 200 ||
+      teamProfileRecordHttpBoundary.deferredItemWrite !== null)
+  )
+    if (teamProfileRecordHttpBoundary.deferredItemWrite !== null) {
+      const deferred = teamProfileRecordHttpBoundary.deferredItemWrite;
+      teamProfileRecordHttpBoundary.deferredItemWrite = null;
+      return deferred.promise.then(
+        (status) => new Response(null, { status }),
+      );
+    }
   if (
     url.pathname.endsWith("/items/managed_profile") &&
     (verifiedSettingsTransport === null ||
@@ -1842,6 +1884,8 @@ export function resetTeamPageHarness(): void {
     body: { operationId: TEAM_SIGN_IN_OPERATION_ID, endsAt: 1 },
   };
   teamProfileRecordHttpBoundary.itemWriteStatus = 200;
+  teamProfileRecordHttpBoundary.deferredItemWrite = null;
+  teamProfileRecordHttpBoundary.nextActionAnswer = null;
   teamProfileRecordHttpBoundary.keyCanaryForwarded = false;
   teamProfileRecordHttpBoundary.calls.length = 0;
   teamProviderKeyHttpBoundary.status = 200;
