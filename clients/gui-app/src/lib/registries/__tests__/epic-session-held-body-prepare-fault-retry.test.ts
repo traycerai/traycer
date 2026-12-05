@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { act } from "@testing-library/react";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import {
   __setEpicRuntimeWorkerFactoryForTests,
@@ -64,7 +65,7 @@ async function holdPrepareReplies(name: string, count: number) {
   const commits: string[] = [];
   const replies: {
     readonly call: PrepareCall;
-    readonly deliver: (result: PrepareResult) => void;
+    readonly deliver: (result: PrepareResult) => Promise<void>;
     readonly result: PrepareResult;
   }[] = [];
 
@@ -109,7 +110,12 @@ async function holdPrepareReplies(name: string, count: number) {
               replies.push({
                 call,
                 result: frame.result,
-                deliver: (result) => listener({ data: { ...frame, result } }),
+                deliver: async (result) => {
+                  await act(async () => {
+                    listener({ data: { ...frame, result } });
+                    await Promise.resolve();
+                  });
+                },
               });
               return;
             }
@@ -129,7 +135,7 @@ async function holdPrepareReplies(name: string, count: number) {
   };
   const registry = __getOpenEpicRegistryForTests();
   const epicId = `epic-${name}`;
-  const seeding = rig.computerSeeds({
+  await rig.computerSeeds({
     paragraphs: [],
     makeBody: makeBodyFromUpdate(rig.poolSavedUpdate()),
     position: 72,
@@ -150,7 +156,6 @@ async function holdPrepareReplies(name: string, count: number) {
   onTestFinished(() => handoff.unregister());
 
   const settled = async (text: string) => {
-    await seeding;
     await rig.reaches({ text: [text], order: "exact" });
     expect(owed.isOwed()).toBe(false);
     expect(rig.snapshot().computerWrites).toBe(1);
@@ -179,7 +184,7 @@ const savedText =
 
 it("retries a thrown worker prepare with a fresh token and commits without new input", async () => {
   const t = await holdPrepareReplies("held-body-worker-prepare-fault-retry", 1);
-  t.first.deliver({
+  await t.first.deliver({
     outcome: "error",
     name: "SyntheticPrepareFault",
     message: "synthetic worker prepare fault",
@@ -195,7 +200,7 @@ it("retries a thrown worker prepare with a fresh token and commits without new i
 
 it("parks a factual worker refusal until same-target coverage", async () => {
   const t = await holdPrepareReplies("held-body-worker-factual-no", 1);
-  t.first.deliver({ outcome: "ok", value: { covered: false } });
+  await t.first.deliver({ outcome: "ok", value: { covered: false } });
   await vi.waitFor(() =>
     expect(t.cancellations).toEqual([t.first.call.attemptId]),
   );
@@ -229,14 +234,14 @@ it("discards a late prepare after its target attachment and generation change", 
   expect(fresh.call.target.attachment).not.toBe(t.first.call.target.attachment);
   expect(fresh.call.generation).not.toBe(t.first.call.generation);
   expect(fresh.call.attemptId).not.toBe(t.first.call.attemptId);
-  t.first.deliver(t.first.result);
+  await t.first.deliver(t.first.result);
   await vi.waitFor(() =>
     expect(t.cancellations).toContain(t.first.call.attemptId),
   );
   expect(t.owed.isOwed()).toBe(true);
   expect(t.handoff.installed()).toBeNull();
   expect(t.commits).toHaveLength(0);
-  fresh.deliver(fresh.result);
+  await fresh.deliver(fresh.result);
   await t.settled(savedText);
   expect(t.commits).toEqual([fresh.call.attemptId]);
 });
@@ -248,9 +253,9 @@ it("recovers a lost prepare reply with the same reservation and ignores its late
   expect(recovered.call.attemptId).toBe(t.first.call.attemptId);
   expect(t.owed.isOwed()).toBe(true);
   expect(t.commits).toHaveLength(0);
-  recovered.deliver(recovered.result);
+  await recovered.deliver(recovered.result);
   await t.settled(savedText);
-  t.first.deliver(t.first.result);
+  await t.first.deliver(t.first.result);
   await t.rig.flushComputerWorker();
   expect(t.prepares).toHaveLength(2);
   expect(t.cancellations).toHaveLength(0);
