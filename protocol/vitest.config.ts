@@ -45,10 +45,12 @@ const FRESH_MODULE_FILES = [
   "**/src/config/__tests__/store-lock-multiprocess.test.ts",
   "**/src/config/__tests__/store-lock-processes.test.ts",
   "**/src/config/__tests__/store-moved-data-root.test.ts",
+  "**/src/crypto/noise/__tests__/noise-hybrid-keygen-failure.test.ts",
   "**/src/framework/__tests__/lazy-schema-force-all.test.ts",
   "**/src/framework/__tests__/lazy-schema-import-builds-nothing.test.ts",
   "**/src/framework/__tests__/registry-import-no-schema-walk.test.ts",
   "**/src/host-transport/__tests__/chunking.test.ts",
+  "**/src/host-transport/remote/__tests__/noise-channel-single-leg.test.ts",
 ];
 
 // In-process lock waits. Child-process files stay on the real clock: a child
@@ -65,9 +67,9 @@ const freshIsolateFiles = FRESH_MODULE_FILES.filter(
 const lockClockFiles = FRESH_MODULE_FILES.filter((file) =>
   LOCK_CLOCK_FILES.has(file),
 );
-if (freshIsolateFiles.length !== 19 || lockClockFiles.length !== 3) {
+if (freshIsolateFiles.length !== 21 || lockClockFiles.length !== 3) {
   throw new Error(
-    `protocol vitest projects expected 19 fresh-isolate files and 3 lock-clock files, got ${freshIsolateFiles.length} and ${lockClockFiles.length}`,
+    `protocol vitest projects expected 21 fresh-isolate files and 3 lock-clock files, got ${freshIsolateFiles.length} and ${lockClockFiles.length}`,
   );
 }
 

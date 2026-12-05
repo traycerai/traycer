@@ -93,6 +93,7 @@ function countingSession(label: string): CountingSession {
     getMethodSupport: () => "unknown",
     getMethodSchemaVersion: () => null,
     subscribeMethodSupport: () => () => undefined,
+    noiseSuite: () => null,
     terminalFatal: () => null,
     close: () => {
       closeCalls += 1;

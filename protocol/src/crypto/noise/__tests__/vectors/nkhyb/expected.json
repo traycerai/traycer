@@ -1,0 +1,7 @@
+{
+  "handshakeHash": "128c5f45fe2eef200bff6c99f0bce6ec575116a3d987cd33e37cff3ac7bd7c66",
+  "initiatorSendKey": "e66d610fd6a6c153af7fd8547a82aeafb2a62e857cda09112eea52ccd7b92fe9",
+  "message0Sha256": "a5afee5476e1b9e25180c24344ad383147922c56df0b38c0773c7f6e806ef7d6",
+  "message1Sha256": "8f4e78acd0e0aa1f683d6de8481285a172cc99f15cbf4e86a95eb726e27087b3",
+  "responderSendKey": "410d9659b72461faa30988d21a4cb87ab2b8b7d30a8e8d3cc4f3d418ec0d9aef"
+}

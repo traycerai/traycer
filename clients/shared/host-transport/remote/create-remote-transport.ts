@@ -501,6 +501,9 @@ export function createRemoteHostTransport<
         hostId: options.hostId,
         attachBaseUrl: options.relayAttachUrl,
         hostStaticPublicKey,
+        hostStaticPqPublicKey: null,
+        // Nothing to record here yet; the session still ends before `open`.
+        onHostPqKeyDigest: () => undefined,
         grantProvider,
         takeOpenHostToken: (grant) => {
           const opening = openingTokens.get(grant) ?? null;

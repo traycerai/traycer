@@ -91,6 +91,8 @@ function startRelayCleanup(relay: FakeRelayHost): {
     showsNobodySignedIn: false,
     attachBaseUrl: "wss://relay.test/attach",
     hostStaticPublicKey: relay.hostStaticPublicKey,
+    hostStaticPqPublicKey: null,
+    onHostPqKeyDigest: () => undefined,
     grantProvider: () =>
       Promise.resolve({
         kind: "ok",

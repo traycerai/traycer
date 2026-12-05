@@ -115,6 +115,7 @@ function fakeSession(): FakeSession {
         methodSupportListeners.delete(listener);
       };
     },
+    noiseSuite: () => null,
     terminalFatal: () => null,
     close: () => {
       closeCalls += 1;

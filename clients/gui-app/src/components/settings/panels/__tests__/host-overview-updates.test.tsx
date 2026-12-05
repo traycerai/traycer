@@ -632,6 +632,8 @@ function buildRestartRefusingRemoteSession(
     hostId: "host-a",
     attachBaseUrl: "wss://relay.invalid/attach",
     hostStaticPublicKey: relay.hostStaticPublicKey,
+    hostStaticPqPublicKey: null,
+    onHostPqKeyDigest: () => undefined,
     grantProvider: () =>
       Promise.resolve({
         kind: "ok",

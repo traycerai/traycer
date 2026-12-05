@@ -31,7 +31,9 @@ import {
  *
  * The AES-GCM CryptoKey is imported once and cached as a promise (so concurrent
  * stateless callers share a single import); the raw key bytes are retained only
- * for `rekey()` and are dropped by `wipe()`.
+ * for `rekey()`. The cipher owns the raw key it is given: it zeroes that key when
+ * `initializeKey`, `rekey()` or `wipe()` replaces it, so a caller hands over a
+ * buffer nothing else reads.
  */
 export class CipherState {
   private key: Uint8Array | null;
@@ -44,6 +46,9 @@ export class CipherState {
 
   /** (Re)initialise with a key and reset the nonce to zero (Noise InitializeKey). */
   initializeKey(key: Uint8Array): void {
+    if (this.key !== null && this.key !== key) {
+      this.key.fill(0);
+    }
     this.key = key;
     this.keyPromise = null;
     this.nonce = 0n;
@@ -183,7 +188,8 @@ export class CipherState {
    * NOT reset — Rekey ratchets the key without rewinding the counter.
    */
   async rekey(): Promise<void> {
-    if (this.key === null) {
+    const previous = this.key;
+    if (previous === null) {
       throw new NoiseNonceError("cannot rekey a cipher without a key");
     }
     const cryptoKey = await this.cryptoKeyFor();
@@ -193,7 +199,15 @@ export class CipherState {
       new Uint8Array(0),
       new Uint8Array(KEY_LEN),
     );
-    this.key = sealed.slice(0, KEY_LEN);
+    const next = sealed.slice(0, KEY_LEN);
+    sealed.fill(0);
+    // A wipe or re-initialisation during the seal owns the key now.
+    if (this.key !== previous) {
+      next.fill(0);
+      throw new NoiseNonceError("cipher key was replaced during rekey");
+    }
+    previous.fill(0);
+    this.key = next;
     this.keyPromise = null;
   }
 

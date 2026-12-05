@@ -1,5 +1,5 @@
 /**
- * Suite constants for the Noise_NK_25519_AESGCM_SHA256 implementation.
+ * Suite constants for the NK and hybrid NK handshakes.
  *
  * These are the only place the wire-level magic numbers live, so a security
  * reviewer can check the suite parameters against the Noise spec in one glance.
@@ -39,6 +39,33 @@ export const MAX_NONCE = 2n ** 64n - 1n;
  * cipher, or hash) allocates a new value here without ambiguity on the wire.
  */
 export const NOISE_SUITE_V1 = 1;
+
+/**
+ * The hybrid suite: NK plus `skem` (an X-Wing encapsulation to the
+ * responder's static key `K`, pre-message `<- skey`) and `e1`/`ekem1` (a
+ * one-time ML-KEM-768 exchange). The name is longer than HASHLEN, so
+ * InitializeSymmetric hashes it.
+ */
+export const NOISE_PROTOCOL_NAME_V2 =
+  "Noise_NKhyb_25519+XWing+MLKEM768_AESGCM_SHA256";
+
+/** `v === 2` denotes the hybrid suite. */
+export const NOISE_SUITE_V2 = 2;
+
+/** A transport suite version, as carried in a frame's `v` byte. */
+export type NoiseSuite = typeof NOISE_SUITE_V1 | typeof NOISE_SUITE_V2;
+
+/** NK message 0 with an empty payload: `e` (32) and the payload tag (16). */
+export const NOISE_V1_MESSAGE0_BYTES = 48;
+
+/**
+ * Hybrid message 0 with an empty payload: `e` (32), `skem` (1,120 + 16),
+ * `e1` (1,184 + 16) and the payload tag (16).
+ */
+export const NOISE_V2_MESSAGE0_BYTES = 2384;
+
+/** Hybrid message 1 with an empty payload: `e` (32), `ekem1` (1,088 + 16) and the payload tag (16). */
+export const NOISE_V2_MESSAGE1_BYTES = 1152;
 
 /**
  * Transport frame header layout: `[v:1][counter:8 big-endian]`.

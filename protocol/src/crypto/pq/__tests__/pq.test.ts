@@ -323,6 +323,19 @@ describe("low-order X25519 point", () => {
       expect(() => xwingEncapsulate(publicKey)).toThrow(PqKeyError);
     },
   );
+
+  it.each(lowOrderX25519Cases)(
+    "makes an X-Wing public key unusable: $name",
+    ({ publicKey }) => {
+      expect(() => assertXWingPublicKey(publicKey)).toThrow(PqKeyError);
+    },
+  );
+
+  it("leaves the draft vector's public key usable", () => {
+    expect(() =>
+      assertXWingPublicKey(fromHex(draftVectors[0].pk)),
+    ).not.toThrow();
+  });
 });
 
 describe("secret key check refusal", () => {

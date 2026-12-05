@@ -206,6 +206,8 @@ function sessionAnswering(
     showsNobodySignedIn: false,
     attachBaseUrl: "wss://relay.test/attach",
     hostStaticPublicKey: relay.hostStaticPublicKey,
+    hostStaticPqPublicKey: null,
+    onHostPqKeyDigest: () => undefined,
     grantProvider: () => {
       dialAt.push(Date.now());
       return Promise.resolve(grant);

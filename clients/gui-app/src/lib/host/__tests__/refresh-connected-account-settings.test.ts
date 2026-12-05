@@ -127,6 +127,7 @@ function readyRemoteSession(): FakeRemoteSession {
     getMethodSupport: () => "supported",
     getMethodSchemaVersion: () => ({ major: 1, minor: 0 }),
     subscribeMethodSupport: () => () => undefined,
+    noiseSuite: () => null,
     terminalFatal: () => null,
     close: () => {
       closeCalls += 1;

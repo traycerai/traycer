@@ -998,6 +998,8 @@ async function openFixture(
     showsNobodySignedIn: false,
     attachBaseUrl: ATTACH_URL,
     hostStaticPublicKey: host.publicKey,
+    hostStaticPqPublicKey: null,
+    onHostPqKeyDigest: () => undefined,
     grantProvider: grants,
     auth: config.auth,
     clock: null,
