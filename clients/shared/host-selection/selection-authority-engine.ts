@@ -3772,6 +3772,15 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
         eligible.push(id);
       }
     }
+    const local = this.fleet.localHostId;
+    if (
+      preferred === null &&
+      local !== null &&
+      this.departures.has(local) &&
+      !eligible.includes(local) &&
+      this.leaseFor(local, leases)?.status === "ready"
+    )
+      eligible.length = 0;
     const admitted = leases.filter(
       (lease) =>
         !this.departures.has(lease.hostId) ||
@@ -3948,17 +3957,12 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     const derived = this.deriveSelection(returning, admitted, cause, now);
     const previous = this.selection;
     const served = previous.servingPeer;
-    for (const hostId of [
-      previous.effectiveHostId,
-      served?.kind === "computer" ? served.hostId : null,
-    ]) {
-      if (
-        hostId === null ||
-        hostId === derived.effectiveHostId ||
-        (derived.servingPeer?.kind === "computer" &&
-          derived.servingPeer.hostId === hostId)
-      )
-        continue;
+    if (
+      served?.kind === "computer" &&
+      (derived.servingPeer?.kind !== "computer" ||
+        derived.servingPeer.hostId !== served.hostId)
+    ) {
+      const hostId = served.hostId;
       const lease = this.leaseFor(hostId, leases);
       if (
         lease?.dead?.reason === "offline" &&
