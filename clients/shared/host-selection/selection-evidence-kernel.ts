@@ -680,11 +680,18 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
       ...this.retainedRestartReports(),
       ...this.pendingFinalStops,
     ].sort((left, right) => left.at - right.at);
-    const attaching = this.options.client.attach(
-      SELECTION_AUTHORITY_CONTRACT_VERSION,
-      this.inventory(),
-      retained,
-    );
+    const inventory = this.inventory();
+    const attaching =
+      retained.length === 0
+        ? this.options.client.attach(
+            SELECTION_AUTHORITY_CONTRACT_VERSION,
+            inventory,
+          )
+        : this.options.client.attach(
+            SELECTION_AUTHORITY_CONTRACT_VERSION,
+            inventory,
+            retained,
+          );
     // Replay as well for an older same-major authority that ignores the new
     // attach field. Current authorities deduplicate these lifecycle reports.
     for (const report of retained)

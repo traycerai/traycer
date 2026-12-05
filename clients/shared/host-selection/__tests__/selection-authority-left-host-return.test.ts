@@ -150,6 +150,39 @@ function computer(hostId: string): { kind: "computer"; hostId: string } {
 }
 
 describe("return admission during other decisions", () => {
+  it("starts the replacement local ensure when a listener supersedes an unstarted reservation", () => {
+    const clock = createFakeAuthorityClock(0);
+    const requests: Array<string | null> = [];
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: null,
+        hosts: [fleetHost("a", "remote")],
+      },
+      initialIdentityKey: "acct",
+      clock,
+      poolConfigured: true,
+      localHostEnsure: {
+        ensureReady: () => {
+          requests.push(authority.fleet.snapshot().localHostId);
+          return new Promise(() => {});
+        },
+      },
+    });
+    authority.engine.onSelectionChanged(({ change }) => {
+      if (change.targetHostId === "l")
+        authority.fleet.publish(0, "m", [
+          fleetHost("a", "remote"),
+          fleetHost("m", "local"),
+        ]);
+    });
+    authority.fleet.publish(0, "l", [
+      fleetHost("a", "remote"),
+      fleetHost("l", "local"),
+    ]);
+    expect(requests).toEqual(["m"]);
+    authority.dispose();
+  });
   it.each(["timer-first", "outage-first"] as const)(
     "applies local outage before an undelivered return in %s order",
     async (order) => {
@@ -2996,9 +3029,18 @@ describe("return admission during other decisions", () => {
       expiresAt: null,
       at: s.clock.now(),
     });
-    s.clock.advance(41_000);
+    s.clock.advance(40_000);
     s.drop("a");
     s.refuse("a");
+    s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+      kind: "dial",
+      hostId: "b",
+      attemptId: "b-proof",
+      outcome: "success",
+      absentParkId: null,
+      transportKind: "remote-relay",
+      at: s.clock.now(),
+    });
     s.engine.ingestEvidence(WINDOW, s.incarnationId, {
       kind: "dial",
       hostId: "a",
@@ -3008,17 +3050,26 @@ describe("return admission during other decisions", () => {
       transportKind: "remote-relay",
       at: s.clock.now(),
     });
-    s.clock.advance(15_000);
+    s.clock.advance(16_000);
     s.answer("b");
     expect(s.effective()).toBe("b");
     expect(s.servingPeer()).toEqual({ kind: "pool" });
     const before = selectionChanges(s.authority).length;
     s.clock.elapseWithoutFiring(4_000);
     s.answer("a"); // The unrelated restart ceiling is due, but B's pool credit is not.
-    expect(selectionChanges(s.authority).slice(before)).toEqual([]);
+    expect(
+      selectionChanges(s.authority)
+        .slice(before)
+        .map((change) => [
+          change.previousEffectiveHostId,
+          change.effectiveHostId,
+          change.servingPeer,
+          change.returnedToLeftHost === true,
+        ]),
+    ).toEqual([["b", "a", { kind: "pool" }, true]]);
     expect(s.servingPeer()).toEqual({ kind: "pool" });
     s.clock.elapseWithoutFiring(1_000);
-    s.drop("b"); // The incoming loss cancels B's otherwise mature pool credit.
+    s.drop("b"); // B's loss arrives at its former credit boundary.
     s.clock.advance(0);
     expect(
       selectionChanges(s.authority)

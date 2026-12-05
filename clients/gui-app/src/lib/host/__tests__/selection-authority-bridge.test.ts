@@ -20,6 +20,8 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
 import {
   SELECTION_AUTHORITY_CONTRACT_VERSION,
   type HostFleetEntry,
+  type LiveSessionAnnouncement,
+  type SelectionAttachResult,
   type SelectionAuthorityClient,
   type SelectionChange,
   type SelectionRevisioned,
@@ -94,11 +96,20 @@ function reportAttachLifecycle(
   if (scenario === "restart-after-snapshot")
     kernel.reportRestartIntent("a", "restart-a", null);
   else if (
-    ["during-attach", "after-snapshot", "old-instance"].includes(scenario)
+    [
+      "during-attach",
+      "after-snapshot",
+      "old-instance",
+      "stop-after-covered",
+      "stale-stop-after-snapshot",
+      "replacement-after-stop",
+    ].includes(scenario)
   )
     kernel.reportFinalStop(
       "a",
-      scenario === "old-instance" ? "old-process" : "a-process",
+      ["old-instance", "stale-stop-after-snapshot"].includes(scenario)
+        ? "old-process"
+        : "a-process",
     );
 }
 
@@ -380,6 +391,58 @@ describe("mountSelectionAuthorityBridge", () => {
       expect(toastSpy).toHaveBeenCalledExactlyOnceWith("Switched to a");
     },
   );
+
+  it("replays retained stop evidence when the desktop-v1.5.4 preload ignores the third attach argument", async () => {
+    const downstream = vi
+      .fn<
+        (
+          version: number,
+          sessions: readonly LiveSessionAnnouncement[],
+        ) => Promise<SelectionAttachResult>
+      >()
+      .mockResolvedValue({
+        ok: true,
+        incarnationId: "old",
+        snapshot: {
+          contractVersion: 1,
+          revision: 0,
+          preferredHostId: null,
+          targetHostId: null,
+          effectiveHostId: null,
+          servingPeer: null,
+          noPeerPresentation: null,
+          awaitedHostIds: [],
+          leases: [],
+        },
+      });
+    // This two-argument forwarding shape is from desktop-v1.5.4's preload.
+    const client = {
+      attach: (version: number, sessions: readonly LiveSessionAnnouncement[]) =>
+        downstream(version, sessions),
+      reportEvidence: vi.fn().mockResolvedValue(undefined),
+      activate: vi
+        .fn()
+        .mockResolvedValue({ ok: false, reason: "unrecognized" }),
+      onSelectionChanged: () => ({ dispose() {} }),
+      onLeasesChanged: () => ({ dispose() {} }),
+      onReattachRequired: () => ({ dispose() {} }),
+    } satisfies SelectionAuthorityClient;
+    const kernel = new SelectionEvidenceKernel({
+      client,
+      now: () => 7,
+      log: silentAuthorityLog,
+    });
+    kernel.reportFinalStop("a", "instance");
+    await kernel.start();
+    expect(downstream).toHaveBeenCalledExactlyOnceWith(1, []);
+    expect(client.reportEvidence).toHaveBeenCalledExactlyOnceWith({
+      kind: "final-stop",
+      hostId: "a",
+      hostInstanceId: "instance",
+      at: 7,
+    });
+    kernel.dispose();
+  });
 
   it("keeps a desktop-v1.5.4 attach and event usable by the serving decision", async () => {
     const selectionListeners: Array<
@@ -1282,12 +1345,17 @@ describe("mountSelectionAuthorityBridge", () => {
     "restart-after-snapshot",
     "attach-due",
     "restart-attach-due",
+    "activate-after-snapshot",
+    "restart-during-replay",
+    "stop-after-covered",
+    "stale-stop-after-snapshot",
+    "replacement-after-stop",
   ] as const)(
     "applies a final stop queued %s before narrating a covered return",
     async (when) => {
       const authority = buildAuthority({
         localHostId: null,
-        hosts: ["a", "b"].map((hostId) => ({
+        hosts: ["a", "b", "c"].map((hostId) => ({
           hostId,
           kind: "remote" as const,
           teamOwned: false,
@@ -1328,10 +1396,17 @@ describe("mountSelectionAuthorityBridge", () => {
           allocateAttachSeq: () => engine.allocateAttachSeq("observer"),
           attach: (request) =>
             new Promise((resolve) => {
-              const captured =
-                when === "after-snapshot" || when === "restart-after-snapshot"
-                  ? engine.attach("observer", request)
-                  : null;
+              const captured = [
+                "after-snapshot",
+                "restart-after-snapshot",
+                "activate-after-snapshot",
+                "restart-during-replay",
+                "stop-after-covered",
+                "stale-stop-after-snapshot",
+                "replacement-after-stop",
+              ].includes(when)
+                ? engine.attach("observer", request)
+                : null;
               finishAttach = () =>
                 resolve(captured ?? engine.attach("observer", request));
             }),
@@ -1363,14 +1438,45 @@ describe("mountSelectionAuthorityBridge", () => {
           change.effectiveHostId,
         ]),
       );
-      if (["attach-due", "restart-attach-due"].includes(when)) {
+      if (
+        [
+          "attach-due",
+          "restart-attach-due",
+          "restart-during-replay",
+          "stop-after-covered",
+        ].includes(when)
+      ) {
         authority.clock.elapseWithoutFiring(RETURN_TO_TARGET_STABILITY_MS);
       }
       reportAttachLifecycle(kernel, when, "before");
       const attached = kernel.start();
       reportAttachLifecycle(kernel, when, "during");
-      if (!["attach-due", "restart-attach-due"].includes(when))
+      if (when === "replacement-after-stop")
+        kernel.sessionEstablished("a", "a3", "remote-relay", "new-process");
+      if (when === "restart-during-replay") {
+        client.onLeasesChanged(({ change }) => {
+          if (
+            change.some(
+              (lease) => lease.hostId === "c" && lease.status === "ready",
+            )
+          )
+            kernel.reportRestartIntent("a", "during-replay", null);
+        });
+        session("c", "c1", "established");
+      }
+      if (
+        ![
+          "attach-due",
+          "restart-attach-due",
+          "restart-during-replay",
+          "stop-after-covered",
+        ].includes(when)
+      )
         authority.clock.advance(RETURN_TO_TARGET_STABILITY_MS);
+      if (when === "activate-after-snapshot")
+        expect(
+          await engine.activate("source", first.incarnationId, "a"),
+        ).toEqual({ ok: true });
       if (finishAttach === undefined) throw new Error("attach not started");
       finishAttach();
       await attached;
@@ -1381,9 +1487,15 @@ describe("mountSelectionAuthorityBridge", () => {
         ).toBe("restarting-expected");
       } else
         expect(engine.snapshot().effectiveHostId).toBe(
-          when === "old-instance" ? "a" : "b",
+          [
+            "old-instance",
+            "activate-after-snapshot",
+            "stale-stop-after-snapshot",
+          ].includes(when)
+            ? "a"
+            : "b",
         );
-      if (when === "old-instance")
+      if (["old-instance", "stale-stop-after-snapshot"].includes(when))
         expect(toastSpy).toHaveBeenCalledExactlyOnceWith("Switched to a");
       else
         expect(toastSpy.mock.calls.map(([text]) => text)).not.toContain(
@@ -1392,7 +1504,15 @@ describe("mountSelectionAuthorityBridge", () => {
       if (["attach-due", "restart-attach-due"].includes(when))
         expect(globalSelections).toEqual([]);
       if (
-        ["attach-due", "restart-attach-due", "after-snapshot"].includes(when)
+        [
+          "attach-due",
+          "restart-attach-due",
+          "after-snapshot",
+          "activate-after-snapshot",
+          "restart-during-replay",
+          "stop-after-covered",
+          "replacement-after-stop",
+        ].includes(when)
       ) {
         expect(toastSpy).not.toHaveBeenCalled();
         expect(trackSpy).not.toHaveBeenCalled();

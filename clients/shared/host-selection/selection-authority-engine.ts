@@ -1051,6 +1051,7 @@ interface LocalEnsureToken {
    * `completeLocalEnsure`.
    */
   readonly proofGeneration: number;
+  started: boolean;
 }
 
 /** The selection tuple the engine currently holds. */
@@ -2609,6 +2610,10 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     const servingBefore = this.captureServingContext();
     const previous = this.fleet;
     if (previous.localHostId !== snapshot.localHostId) {
+      if (this.localEnsureToken !== null && !this.localEnsureToken.started) {
+        this.localEnsureToken = null;
+        this.localEnsureExpiresAt = null;
+      }
       this.localEnsureFailedUntil = null;
       this.localEnsureRetryHoldUntil = null;
       this.localEnsureGaveUp = false;
@@ -3669,6 +3674,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       generation: this.identityGeneration,
       hostId: localHostId,
       proofGeneration: this.localProofGeneration,
+      started: false,
     };
     this.localEnsureToken = token;
     this.localEnsureExpiresAt = now + LOCAL_ENSURE_IN_FLIGHT_CEILING_MS;
@@ -3679,6 +3685,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
         this.fleet.localHostId !== token.hostId
       )
         return;
+      token.started = true;
       void this.options.localHostEnsure.ensureReady().then(
         (outcome) => {
           if (outcome.ok) {

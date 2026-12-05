@@ -119,6 +119,10 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
   /** Evidence produced while the attach claim is in flight; see reportEvidence. */
   private pendingEvidence: SelectionEvidenceReport[] = [];
   private readonly pendingRestartOrStopHosts = new Set<string>();
+  private readonly invalidatedNoticeHosts = new Set<string>();
+  private replayedSelection: SelectionRevisioned<SelectionChange> | null = null;
+  private replayedLeases: readonly HostLeaseSnapshot[] | null = null;
+  private replayedActivateRevision = -1;
 
   private readonly subscriptions: SelectionSubscription[] = [];
   private readonly selectionListeners = new Set<
@@ -241,11 +245,28 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
             ? selection.event
             : undefined;
         const epoch = this.reattachEpoch;
-        await this.install(result.incarnationId, result.snapshot.revision);
+        await this.install(result.incarnationId, result.snapshot);
         if (this.isDisposed()) {
           return { ok: false, kind: "superseded" } as SelectionAttachResult;
         }
-        return notice === undefined || this.reattachEpoch !== epoch
+        const later = this.replayedSelection;
+        const noticeHost = notice?.change.effectiveHostId;
+        const invalidated =
+          noticeHost != null &&
+          (this.invalidatedNoticeHosts.has(noticeHost) ||
+            (this.pendingRestartOrStopHosts.has(noticeHost) &&
+              (this.replayedLeases ?? result.snapshot.leases).find(
+                (lease) => lease.hostId === noticeHost,
+              )?.status !== "ready"));
+        this.pendingRestartOrStopHosts.clear();
+        return notice === undefined ||
+          this.reattachEpoch !== epoch ||
+          invalidated ||
+          this.replayedActivateRevision > notice.revision ||
+          (later !== null &&
+            later.revision > notice.revision &&
+            (later.change.cause === "activate" ||
+              later.change.effectiveHostId !== noticeHost))
           ? result
           : { ...result, returnNotice: notice };
       })
@@ -416,17 +437,19 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
    */
   private async install(
     incarnationId: string,
-    snapshotRevision: number,
+    snapshot: SelectionAuthoritySnapshot,
   ): Promise<void> {
     this.incarnationId = incarnationId;
-    this.highWaterRevision = snapshotRevision;
+    this.highWaterRevision = snapshot.revision;
     for (;;) {
       await this.flushPendingEvidence(incarnationId);
       if (this.phase === "disposed") return;
+      this.reconcileStoppedReturns(snapshot);
       const pending = this.takePending();
       if (pending.length === 0 && this.pendingEvidence.length === 0) break;
-      for (const entry of pending) {
-        if (entry.revision <= this.highWaterRevision) continue;
+      const [entry, ...remaining] = pending;
+      this.buffer.push(...remaining);
+      if (entry !== undefined && entry.revision > this.highWaterRevision) {
         this.highWaterRevision = entry.revision;
         this.deliver(entry);
       }
@@ -436,12 +459,10 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
     // Going live afterwards would resurrect a retired generation - listeners
     // re-armed on an instance nobody owns.
     this.phase = "live";
-    this.pendingRestartOrStopHosts.clear();
   }
 
   /** Do not replay a return invalidated by restart or stop evidence held during this claim. */
   private reconcileStoppedReturns(snapshot: SelectionAuthoritySnapshot): void {
-    if (this.pendingRestartOrStopHosts.size === 0) return;
     const ordered = [...this.buffer].sort((a, b) => a.revision - b.revision);
     const latestLeases = ordered.findLast(
       (entry) => entry.kind === "leases" && entry.revision > snapshot.revision,
@@ -449,14 +470,17 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
     const leases =
       latestLeases?.kind === "leases"
         ? latestLeases.event.change
-        : snapshot.leases;
+        : (this.replayedLeases ?? snapshot.leases);
     const invalid = new Set(
       [...this.pendingRestartOrStopHosts].filter(
         (hostId) =>
           leases.find((lease) => lease.hostId === hostId)?.status !== "ready",
       ),
     );
-    let previous = snapshot.effectiveHostId;
+    let previous =
+      this.replayedSelection === null
+        ? snapshot.effectiveHostId
+        : this.replayedSelection.change.effectiveHostId;
     let skipped = false;
     this.buffer = ordered.flatMap<BufferedEvent>((entry) => {
       if (entry.kind !== "selection") return [entry];
@@ -464,15 +488,28 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
       if (
         entry.event.change.returnedToLeftHost === true &&
         host !== null &&
-        invalid.has(host)
+        (invalid.has(host) ||
+          ordered.some(
+            (later) =>
+              later.revision > entry.revision &&
+              ((later.kind === "selection" &&
+                later.event.change.cause === "activate") ||
+                (this.pendingRestartOrStopHosts.has(host) &&
+                  later.kind === "leases" &&
+                  later.event.change.find((lease) => lease.hostId === host)
+                    ?.status !== "ready")),
+          ))
       ) {
-        if (entry.revision > snapshot.revision) skipped = true;
+        skipped = true;
+        if (entry.revision <= snapshot.revision)
+          previous = entry.event.change.previousEffectiveHostId;
         return [];
       }
       if (entry.revision <= snapshot.revision) return [entry];
-      const change = skipped
-        ? { ...entry.event.change, previousEffectiveHostId: previous }
-        : entry.event.change;
+      const change =
+        skipped && entry.event.change.cause !== "activate"
+          ? { ...entry.event.change, previousEffectiveHostId: previous }
+          : entry.event.change;
       previous = change.effectiveHostId;
       return [{ ...entry, event: { ...entry.event, change } }];
     });
@@ -492,12 +529,23 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
 
   private deliver(entry: BufferedEvent): void {
     if (entry.kind === "selection") {
+      this.replayedSelection = entry.event;
+      if (entry.event.change.cause === "activate")
+        this.replayedActivateRevision = entry.revision;
       for (const listener of Array.from(this.selectionListeners)) {
         this.safely(() => listener(entry.event));
       }
       return;
     }
     if (entry.kind === "leases") {
+      this.replayedLeases = entry.event.change;
+      for (const host of this.pendingRestartOrStopHosts) {
+        if (
+          entry.event.change.find((lease) => lease.hostId === host)?.status !==
+          "ready"
+        )
+          this.invalidatedNoticeHosts.add(host);
+      }
       for (const listener of Array.from(this.leaseListeners)) {
         this.safely(() => listener(entry.event));
       }
