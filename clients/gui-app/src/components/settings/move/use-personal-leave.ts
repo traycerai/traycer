@@ -170,6 +170,26 @@ export function usePersonalLeaveAccounts(
   return {
     states,
     change,
+    forgetStale: (
+      stale: readonly { readonly providerId: EnvironmentMovePersonalProfile["providerId"]; readonly profileId: string; readonly admissionId: string }[],
+    ): void => {
+      const matched = new Map<string, string>();
+      for (const entry of stale) {
+        const address = personalLeaveAddress(entry);
+        const state = states.get(address);
+        if (state?.kind !== "signed-in" || state.admissionId !== entry.admissionId) continue;
+        held.current.delete(address);
+        matched.set(address, entry.admissionId);
+      }
+      setStates((current) => {
+        const next = new Map(current);
+        for (const [address, admissionId] of matched) {
+          const state = current.get(address);
+          if (state?.kind === "signed-in" && state.admissionId === admissionId) next.delete(address);
+        }
+        return next;
+      });
+    },
     /**
      * Hands each staged sign-in to the Stop's result for its folder. One the
      * Stop used is the host's now; one it did not use (`skipped`, or no

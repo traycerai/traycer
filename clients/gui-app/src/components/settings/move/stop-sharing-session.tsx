@@ -258,6 +258,10 @@ function OpenStopSharingSession(
             void preview.refetch();
             return;
           }
+          if (data.outcome === "sign-ins-stale") {
+            accounts.forgetStale(data.staleSignIns);
+            return;
+          }
           announceUnkeptSignIns(data, personalProfiles ?? [], accounts.states);
           props.onPending(
             (personalProfiles ?? []).flatMap((row) => {
