@@ -424,16 +424,32 @@ describe("<ProviderProfileScopedSection /> profile summary email reveal", () => 
     expect(summaryColumn(badge)?.querySelector("p")).toBeNull();
   });
 
-  it("keeps the whole revoking notice on the detail line beside the status badge", () => {
+  it("badges a revoking row by its disconnect sentence with no detail line", () => {
     renderProfile({
       ...managedProfile(),
       presence: { kind: "revoking", cause: "signed-out-by-person" },
     });
 
-    expect(screen.getByText("Signed in").getAttribute("data-slot")).toBe(
-      "badge",
-    );
-    expect(screen.getByText("Disconnecting: signed out.")).toBeTruthy();
+    const badge = screen.getByText("Disconnecting: signed out.");
+    expect(badge.getAttribute("data-slot")).toBe("badge");
+    expect(screen.queryByText("Signed in")).toBeNull();
+    expect(summaryColumn(badge)?.querySelector("p")).toBeNull();
+  });
+
+  it("badges an unreadable row and puts its reason on the only detail line", () => {
+    renderProfile({
+      ...managedProfile(),
+      readability: { kind: "unreadable", reason: "bad row" },
+    });
+
+    const badge = screen.getByText("Unreadable profile");
+    expect(badge.getAttribute("data-slot")).toBe("badge");
+    expect(
+      [...(summaryColumn(badge)?.querySelectorAll("p") ?? [])].map(
+        (line) => line.textContent,
+      ),
+    ).toEqual(["Unreadable profile: bad row"]);
+    expect(screen.queryByText("Signed in")).toBeNull();
   });
 
   it("carries the inventory attributes without displaying the cause", () => {
@@ -466,7 +482,6 @@ describe("<ProviderProfileScopedSection /> profile summary email reveal", () => 
 
   it.each([
     [{ kind: "admitted", bindingVersion: 1 }, []],
-    [{ kind: "no-home" }, ["Not on this device yet"]],
     [
       { kind: "placeholder-only" },
       ["Used from the environment. Nothing is kept on this sandbox."],
@@ -498,6 +513,29 @@ describe("<ProviderProfileScopedSection /> profile summary email reveal", () => 
       expect(rendered).toEqual(lines);
     },
   );
+
+  it("badges a signed-out profile with no home by the missing home alone and still offers Sign in", () => {
+    renderProfile({
+      ...managedProfile(),
+      auth: {
+        status: "unauthenticated",
+        badgeText: null,
+        label: null,
+        detail: null,
+      },
+      presence: { kind: "no-home" },
+    });
+
+    const badge = screen.getByText("Not on this device yet");
+    expect(badge.getAttribute("data-slot")).toBe("badge");
+    expect(screen.queryByText("Signed out")).toBeNull();
+    expect(summaryColumn(badge)?.querySelector("p")).toBeNull();
+    expect(
+      screen
+        .getByRole("button", { name: "Sign in" })
+        .getAttribute("data-variant"),
+    ).toBe("secondary");
+  });
 
   it("shows the no-home presence without the unknown credential cause", () => {
     renderProfile({

@@ -573,6 +573,28 @@ describe("traycer profile list 10.11 keys", () => {
               personNotice: "waiting",
               presence: { kind: "no-home" },
             },
+            {
+              ...base,
+              profileId: "missing-home",
+              auth: { ...base.auth, status: "unknown" },
+              presence: { kind: "no-home" },
+            },
+            {
+              ...base,
+              profileId: "unanswered",
+              credentialHome: {
+                ...home,
+                standing: {
+                  ...home.standing,
+                  material: null,
+                  cause: "install-incomparable",
+                  observation: {
+                    ...home.standing.observation,
+                    status: "unknown" as const,
+                  },
+                },
+              },
+            },
             { ...base, profileId: "healthy" },
           ],
         },
@@ -585,6 +607,8 @@ describe("traycer profile list 10.11 keys", () => {
       ["refused", "Refused by provider"],
       ["signed-out", "Signed out"],
       ["waiting", "Not ready yet"],
+      ["missing-home", "Not on this device yet"],
+      ["unanswered", "Unknown"],
       ["healthy", "authenticated"],
     ] as const) {
       expect(
@@ -592,6 +616,37 @@ describe("traycer profile list 10.11 keys", () => {
       ).toContain(word);
     }
     expect(result.human).not.toContain("signed-out-by-person");
+    expect(result.human).not.toContain("install-incomparable");
+  });
+
+  it("says where a missing home is when the list offers sign-ins", async () => {
+    const answer = listedResponse([
+      { providerId: "claude-code", profiles: TEN_ELEVEN_ROWS },
+    ]);
+    const original = answer.providers[0];
+    const base = original.profiles[0];
+    rpcMock.mockResolvedValue({
+      ...answer,
+      offersSignIns: true,
+      providers: [
+        {
+          ...original,
+          profiles: [
+            {
+              ...base,
+              profileId: "missing-home",
+              auth: { ...base.auth, status: "unknown" },
+              presence: { kind: "no-home" },
+            },
+          ],
+        },
+      ],
+    });
+    const result = await buildProfileListCommand({ provider: null })(makeCtx());
+    const line = (result.human ?? "")
+      .split("\n")
+      .find((row) => row.trimStart().startsWith("missing-home"));
+    expect(line ?? "").toContain("Not on this computer yet");
   });
 
   it("prints each person notice in place of the sign-in word, the terminal line, and only the sparse json keys", async () => {

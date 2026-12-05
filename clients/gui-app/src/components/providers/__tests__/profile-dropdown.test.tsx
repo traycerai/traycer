@@ -166,6 +166,7 @@ interface RenderDropdownInput {
     profileId: string | null,
     enabled: boolean,
   ) => void;
+  readonly offersSignIns: boolean;
   readonly admissionByProfileId: ReadonlyMap<
     string | null,
     { readonly disabled: boolean; readonly reason: string | null }
@@ -203,6 +204,7 @@ function renderDropdown(
       admissionByProfileId={input.admissionByProfileId}
       showTerminalBadge={showTerminalBadge}
       terminalComputerName={null}
+      offersSignIns={input.offersSignIns}
     />,
   );
 }
@@ -232,6 +234,7 @@ function baseDropdownInput(
     profileEnablementDisabledReason:
       overrides.profileEnablementDisabledReason ?? (() => null),
     onSetProfileEnabled: overrides.onSetProfileEnabled ?? vi.fn(),
+    offersSignIns: overrides.offersSignIns ?? false,
     admissionByProfileId:
       overrides.admissionByProfileId === undefined
         ? null
@@ -303,6 +306,58 @@ describe("<ProfileDropdown />", () => {
       "Healthy",
     );
   });
+
+  it.each([
+    [true, "Not on this computer yet"],
+    [false, "Not on this device yet"],
+  ] as const)(
+    "names a missing home by where the list offers sign-ins (offersSignIns %s) and an unanswered standing as Unknown",
+    (offersSignIns, missingHome) => {
+      const base = profile("record", "Record", "authenticated", true);
+      const rows: ProviderProfile[] = [
+        {
+          ...base,
+          profileId: "missing-home",
+          label: "Missing home",
+          auth: { ...base.auth, status: "unknown" },
+          presence: { kind: "no-home" },
+        },
+        {
+          ...profileWithStanding(
+            {
+              cause: "install-incomparable",
+              observation: {
+                source: "custodian",
+                status: "unknown",
+                capturedAt: 1,
+              },
+            },
+            {},
+          ),
+          profileId: "unanswered",
+          label: "Unanswered",
+        },
+      ];
+      renderDropdown(
+        baseDropdownInput({
+          profiles: rows,
+          offersSignIns,
+          shortcutHintForIndex: noShortcutHint,
+        }),
+        false,
+      );
+      const missing = screen.getByRole("menuitem", { name: /Missing home/ });
+      expect(missing.textContent).toContain(missingHome);
+      expect(missing.getAttribute("aria-label")).toContain(missingHome);
+      const unanswered = screen.getByRole("menuitem", { name: /Unanswered/ });
+      expect(unanswered.textContent).toContain("Unknown");
+      expect(unanswered.getAttribute("aria-label")).toContain("Unknown");
+      expect(unanswered.textContent).not.toContain("install-incomparable");
+      expect(unanswered.getAttribute("aria-label")).not.toContain(
+        "install-incomparable",
+      );
+    },
+  );
 
   afterEach(() => cleanup());
 

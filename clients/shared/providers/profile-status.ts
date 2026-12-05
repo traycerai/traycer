@@ -70,7 +70,8 @@ export function profileAccountStatusText(
   profile: ProfileStatusSource,
 ): string | null {
   const notice = profile.personNotice;
-  if (notice !== null && notice !== undefined) return PERSON_NOTICE_TEXT[notice];
+  if (notice !== null && notice !== undefined)
+    return PERSON_NOTICE_TEXT[notice];
   if (profile.readability?.kind === "unreadable") return "Unreadable profile";
   if (profile.presence?.kind === "revoking") {
     return profileRevocationText(profile.presence.cause);
