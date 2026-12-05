@@ -3,7 +3,10 @@ import type {
   HostStreamRpcRegistry,
 } from "@traycer/protocol/host/registry";
 import type { PROFILE_SYNC_LINK_RPC_METHODS } from "@traycer/protocol/host/profile-sync-link-contracts";
-import type { RpcErrorCode } from "@traycer/protocol/framework/index";
+import type {
+  RpcErrorCode,
+  SchemaVersion,
+} from "@traycer/protocol/framework/index";
 import {
   isPoolHostDirectoryEntry,
   POOL_HOST_ID,
@@ -11,6 +14,7 @@ import {
   type PoolHostDirectoryEntry,
 } from "./host-directory";
 import { isRemoteHostDirectoryEntry } from "./remote-fetcher";
+import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-stream-version-registry";
 
 /**
  * Which peer serves each RPC method: the routing rule as code.
@@ -34,10 +38,10 @@ import { isRemoteHostDirectoryEntry } from "./remote-fetcher";
  *   the person's own selected single-tenant host, whatever the caller's
  *   target is. Never a sandbox and never the pool, so audio and on-device
  *   models never leave the person's machines.
- * - `account-wide` - the 56 account-wide methods a computer could answer:
+ * - `account-wide` - methods a computer could answer:
  *   History (`epic.listTasks`), the title a reference to a chat is drawn with
  *   (`epic.getChatTitle`), the notification cloud feed
- *   (`host.notifications.cloudFeed.*`), `environment.list` and
+ *   (`host.notifications.cloudFeed.subscribe`), `environment.list` and
  *   `environment.binding.read`, `organization.*` and `autoPolicy.*`, a
  *   configuration's own cloud state (its records, secrets, members, host
  *   list, history and plans, and the skills and guide its room holds: what
@@ -48,6 +52,9 @@ import { isRemoteHostDirectoryEntry } from "./remote-fetcher";
  *   its authority covers the call ({@link accountWideAnswerer}), the pool
  *   otherwise; before that computer's first handshake, the pool. A refusal
  *   is the caller's error and is never replayed on the other peer.
+ * - `account-wide-stream` - unary operations on a stream-owned projection.
+ *   These follow the compatible `<namespace>.subscribe` stream's peer, so
+ *   a command and the view reporting its result share an authority.
  * - `pool-only` - what no host serves: the environment arm
  *   (`environment.chats.subscribe`, `.plainTerminals.subscribe`,
  *   `.communicationGraph.subscribe`) and the chat serving witness
@@ -56,7 +63,8 @@ import { isRemoteHostDirectoryEntry } from "./remote-fetcher";
  * - `addressed-peer` - requests go to the named peer. A computer negotiates
  *   method support on its connection. An addressed pool needs to advertise
  *   the method, except for the session-floor methods `host.status` and
- *   `host.getRuntimeCapabilities`.
+ *   `host.getRuntimeCapabilities`. Cloud-feed mutations use this route to
+ *   follow the peer selected for their stream.
  * - `target-host-live-pool-at-rest` - a chat's transcript: its host serves
  *   it while it is live, the pool at rest (a team sandbox that is not awake,
  *   or a machine that dropped the chat's records). Which one is the caller's
@@ -86,6 +94,7 @@ export type HostRpcRoute =
   | "sender-host"
   | "selected-host"
   | "account-wide"
+  | "account-wide-stream"
   | "pool-only"
   | "addressed-peer"
   | "target-host-live-pool-at-rest";
@@ -169,6 +178,8 @@ export interface HostServingDecision {
    * `null` before its first one.
    */
   readonly servingPeerMethods: ReadonlySet<string> | null;
+  /** Latest compatible stream handshake, when held by a reactive consumer. */
+  readonly servingPeerStreamMethods?: ReadonlyMap<string, SchemaVersion> | null;
   /**
    * The environment a TEAM serving computer serves, or `null` when it is not
    * known. A team computer acts on its own credential inside that environment
@@ -247,6 +258,24 @@ export function accountWideAnswerer(
     : "pool";
 }
 
+/** Unary operations in a stream family are answered by its subscription peer. */
+function streamFamilyAnswerer(
+  method: string,
+  serving: HostServingDecision,
+): "computer" | "pool" {
+  const streamMethod = `${method.slice(0, method.lastIndexOf("."))}.subscribe`;
+  const peer = serving.servingPeer;
+  const supported =
+    peer !== null &&
+    (serving.servingPeerStreamMethods === undefined
+      ? getNegotiatedStreamMethodVersion(peer.hostId, streamMethod) !== null
+      : serving.servingPeerStreamMethods?.has(streamMethod) === true);
+  return accountWideAnswerer(streamMethod, null, {
+    ...serving,
+    servingPeerMethods: supported ? new Set([streamMethod]) : null,
+  });
+}
+
 /**
  * Where one unary call of `method` goes. `target` is the host the caller's
  * requester names, or `null` for a requester bound to no host (the app served
@@ -266,6 +295,17 @@ export function decideHostRpcDispatch(
   callEnvironmentId: string | null,
 ): HostRpcDispatchDecision {
   switch (route) {
+    case "account-wide-stream": {
+      if (plan.pool === null) return dispatchToTarget(target);
+      const peer = serving.servingPeer;
+      return {
+        kind: "dispatch",
+        entry:
+          peer !== null && streamFamilyAnswerer(method, serving) === "computer"
+            ? peer
+            : plan.pool,
+      };
+    }
     case "account-wide": {
       if (plan.pool === null) return dispatchToTarget(target);
       const peer = serving.servingPeer;
@@ -385,6 +425,12 @@ export function hostRpcServingTierHostId(
   const route = hostRpcRouteOf(method);
   if (plan.pool !== null && route === "pool-only") {
     return POOL_HOST_ID;
+  }
+  if (plan.pool !== null && route === "account-wide-stream") {
+    const peer = serving.servingPeer;
+    return peer !== null && streamFamilyAnswerer(method, serving) === "computer"
+      ? peer.hostId
+      : POOL_HOST_ID;
   }
   if (plan.pool !== null && route === "account-wide") {
     const peer = serving.servingPeer;
@@ -841,11 +887,11 @@ export const HOST_UNARY_RPC_ROUTES = {
   "host.notificationHooks.status": "target-host",
   "host.notificationHooks.test": "target-host",
   "host.notifications.clearAll": "target-host",
-  "host.notifications.cloudFeed.clear": "account-wide",
-  "host.notifications.cloudFeed.clearAll": "account-wide",
-  "host.notifications.cloudFeed.markAllRead": "account-wide",
-  "host.notifications.cloudFeed.markRead": "account-wide",
-  "host.notifications.cloudFeed.resolve": "account-wide",
+  "host.notifications.cloudFeed.clear": "addressed-peer",
+  "host.notifications.cloudFeed.clearAll": "addressed-peer",
+  "host.notifications.cloudFeed.markAllRead": "addressed-peer",
+  "host.notifications.cloudFeed.markRead": "addressed-peer",
+  "host.notifications.cloudFeed.resolve": "addressed-peer",
   "host.notifications.getConfig": "target-host",
   "host.notifications.indicatorState": "target-host",
   "host.notifications.list": "target-host",
@@ -889,10 +935,10 @@ export const HOST_UNARY_RPC_ROUTES = {
   "managedCommand.view": "target-host",
   "mention.githubCatalog": "target-host",
   "mention.githubSearch": "target-host",
-  "organization.command": "account-wide",
+  "organization.command": "account-wide-stream",
   "organization.history": "account-wide",
-  "organization.read": "account-wide",
-  "organization.refresh": "account-wide",
+  "organization.read": "account-wide-stream",
+  "organization.refresh": "account-wide-stream",
   "phase.migrateToEpic": "target-host",
   "portForward.cutLease": "target-host",
   "portForward.listForHost": "target-host",

@@ -419,7 +419,8 @@ export function useHostQueryWithResponseMap<
   });
   const checkAnswerer =
     readProcessHostRpcTierPlan().pool !== null &&
-    hostRpcRouteOf(method) === "account-wide";
+    (hostRpcRouteOf(method) === "account-wide" ||
+      hostRpcRouteOf(method) === "account-wide-stream");
   const baseOptions = args.options ?? {};
   const { meta, poll, select, ...queryOptionsWithoutReservedFields } =
     baseOptions;
