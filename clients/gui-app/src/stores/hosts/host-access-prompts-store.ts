@@ -1,5 +1,7 @@
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 
 /**
@@ -18,7 +20,7 @@ interface HostAccessPromptsStore {
 }
 
 export const useHostAccessPromptsStore = create<HostAccessPromptsStore>()(
-  persist(
+  persistRouted(
     (set) => ({
       remoteAccessAnswered: {},
       movedNoticeDismissed: {},
@@ -41,6 +43,7 @@ export const useHostAccessPromptsStore = create<HostAccessPromptsStore>()(
     }),
     {
       ...basePersistOptions(persistKey(STORE_KEYS.hostAccessPrompts)),
+      storage: createJSONStorage(() => preferenceStorage),
       partialize: (state) => ({
         remoteAccessAnswered: state.remoteAccessAnswered,
         movedNoticeDismissed: state.movedNoticeDismissed,

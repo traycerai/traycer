@@ -23,7 +23,7 @@ function signalSource(): {
 } {
   let era: AuthEra = { identity: "viewer", credentialGeneration: 1 };
   const changes = new Set<RequestContextListener>();
-  const bearerRotations = new Set<() => void>();
+  const bearerRotations = new Set<(bearerChanged: boolean) => void>();
   const verifications = new Set<(nextEra: AuthEra) => void>();
   return {
     auth: {
@@ -51,7 +51,7 @@ function signalSource(): {
       if (signal === "change") {
         for (const listener of [...changes]) listener(null, era);
       } else if (signal === "bearer") {
-        for (const listener of [...bearerRotations]) listener();
+        for (const listener of [...bearerRotations]) listener(true);
       } else {
         for (const listener of [...verifications]) listener(era);
       }

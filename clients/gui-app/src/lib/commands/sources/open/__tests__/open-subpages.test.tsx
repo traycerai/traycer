@@ -27,7 +27,10 @@ import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
-import { hostListItemToDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import {
+  hostListItemToDirectoryEntry,
+  type RemoteHostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { BrowserSessionsLifecycle } from "@traycer-clients/shared/platform/browser-view";
 import {
   fakePrepareOpenTab,
@@ -46,6 +49,8 @@ import type { KeybindingRouter } from "@/lib/keybindings/dispatch";
 import type { OpenTileIntoTargetGroupArgs } from "@/lib/commands/actions/open-into-target";
 import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
+import type { RetainingChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
 import {
   EMPTY_PROJECTED_SLICES,
   type ArtifactProjection,
@@ -482,6 +487,7 @@ function cloudChat(args: {
   readonly ownerHostId: string;
   readonly title: string | null;
   readonly publishedAt: number | null;
+  readonly creatorUserId?: string | null;
 }): CloudChatSummary {
   return {
     identity: {
@@ -502,6 +508,7 @@ function cloudChat(args: {
     publishedAt: args.publishedAt,
     throughRecordSeq: null,
     isOwnedByViewer: args.ownerUserId === "user-test",
+    creatorUserId: args.creatorUserId ?? null,
   };
 }
 vi.mock("@/lib/commands/sources/open/use-active-epic-projection", () => ({
@@ -927,6 +934,27 @@ function renderItems(
     .current;
 }
 
+const poolServingWitness: RetainingChatServingWitness = {
+  verdictFor: () => "unknown",
+  subscribe: () => () => undefined,
+  retain: () => () => undefined,
+  reopen: () => undefined,
+  servingFor: () => null,
+};
+
+function renderItemsWithPoolServingWitness(
+  hook: (ctx: CommandContext) => ReadonlyArray<CommandItem>,
+): ReadonlyArray<CommandItem> {
+  return renderHook(() => hook(CTX), {
+    wrapper: ({ children }) =>
+      createElement(
+        ChatServingWitnessContext.Provider,
+        { value: poolServingWitness },
+        children,
+      ),
+  }).result.current;
+}
+
 function renderBrowserItems(
   items: ReadonlyArray<BrowserSessionInfo>,
 ): ReadonlyArray<CommandItem> {
@@ -1140,6 +1168,56 @@ describe("Agents opener sub-page", () => {
       id: "older-remote",
       type: "chat",
       hostId: "chat-host",
+    });
+  });
+
+  it("opens the creator's environment-owned cloud summary on its sleeping team sandbox with the owner key", () => {
+    const owner: RemoteHostDirectoryEntry = {
+      hostId: "team-sandbox",
+      label: "Team sandbox",
+      kind: "remote",
+      websocketUrl: null,
+      version: null,
+      transportDialability: "not-dialable",
+      owner: null,
+      publicKey: "team-key",
+      relayFuseGrace: false,
+      remoteStatus: {
+        connectivity: "offline",
+        viewerReachability: "ok",
+        clientCloud: "ok",
+        updateState: "current",
+        appVersion: null,
+        lastSeenAt: null,
+      },
+      sandbox: {
+        state: "suspended",
+        frozen: false,
+        profile: null,
+        ownerTeamName: "Platform",
+        ownerTeamId: "team-1",
+      },
+    };
+    directoryRowsMock.current[owner.hostId] = owner;
+    cloudChatsMock.current = [
+      cloudChat({
+        chatId: "creator-sandbox-chat",
+        ownerUserId: "env_team",
+        creatorUserId: "user-test",
+        ownerHostId: owner.hostId,
+        title: "Creator chat",
+        publishedAt: 10,
+      }),
+    ];
+    const items = renderItemsWithPoolServingWitness(useAgentsOpenerItems);
+
+    runById(items, "open:chats:cloud:env_team:creator-sandbox-chat");
+
+    expect(lastTileOpen().ref).toMatchObject({
+      id: "creator-sandbox-chat",
+      type: "chat",
+      hostId: owner.hostId,
+      ownerUserId: "env_team",
     });
   });
 

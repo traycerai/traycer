@@ -27,7 +27,7 @@ import {
   hostRpcRegistry,
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
-import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV18 } from "@traycer/protocol/host/epic/chat-records";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import type {
@@ -118,9 +118,9 @@ interface MutationCall {
 interface RoutingFixture {
   readonly queryClient: QueryClient;
   readonly handle: OpenedStoreForTest;
-  readonly localRecords: ChatRecordSummaryV17[];
-  readonly remoteRecords: ChatRecordSummaryV17[];
-  readonly viewerForeign: ChatRecordSummaryV17[];
+  readonly localRecords: ChatRecordSummaryV18[];
+  readonly remoteRecords: ChatRecordSummaryV18[];
+  readonly viewerForeign: ChatRecordSummaryV18[];
   readonly renameChatCalls: MutationCall[];
   readonly deleteChatCalls: MutationCall[];
   readonly selfDeletedAtChatDelete: Record<string, boolean>;
@@ -139,8 +139,8 @@ interface RoutingFixture {
 }
 
 function record(
-  overrides: Partial<ChatRecordSummaryV17>,
-): ChatRecordSummaryV17 {
+  overrides: Partial<ChatRecordSummaryV18>,
+): ChatRecordSummaryV18 {
   return {
     chatId: "chat-1",
     ownerUserId: VIEWER_ID,
@@ -158,6 +158,7 @@ function record(
     origin: "own",
     docResident: false,
     evicted: false,
+    publicId: null,
     pendingMove: false,
     ...overrides,
   };
@@ -237,9 +238,9 @@ function createRoutingFixture(): RoutingFixture {
       mutations: { retry: false },
     },
   });
-  const localRecords: ChatRecordSummaryV17[] = [];
-  const remoteRecords: ChatRecordSummaryV17[] = [];
-  const viewerForeign: ChatRecordSummaryV17[] = [];
+  const localRecords: ChatRecordSummaryV18[] = [];
+  const remoteRecords: ChatRecordSummaryV18[] = [];
+  const viewerForeign: ChatRecordSummaryV18[] = [];
   const renameChatCalls: MutationCall[] = [];
   const deleteChatCalls: MutationCall[] = [];
   const selfDeletedAtChatDelete: Record<string, boolean> = {};

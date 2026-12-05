@@ -379,6 +379,26 @@ describe("buildServiceInstallCommand - takeover over a foreground run", () => {
     );
   });
 
+  it("desktop takeover refuses a live foreground supervisor before its host answers", async () => {
+    await writeLiveForegroundRun();
+    mocks.findLiveIncumbentHostMock.mockResolvedValue(null);
+
+    const { buildServiceInstallCommand } = await import("../service-install");
+    const caught: unknown = await buildServiceInstallCommand(
+      baseArgs({ takeover: true, lifecycleOrigin: "desktop" }),
+    )(fakeCtx()).then(
+      () => null,
+      (err: unknown) => err,
+    );
+
+    expect(mocks.takeoverMock).not.toHaveBeenCalled();
+    expect(mocks.installMock).not.toHaveBeenCalled();
+    expect(caught).toMatchObject({
+      code: CLI_ERROR_CODES.HOST_NOT_SERVICE_RUN,
+      details: { supervisorPid: process.pid, hostPid: null },
+    });
+  });
+
   // Test 2 (control, GREEN): the same live foreground run, but
   // `lifecycleOrigin: "terminal"` - the ruling's guard is specific to the
   // desktop mode, so a terminal-origin takeover proceeds exactly as today.

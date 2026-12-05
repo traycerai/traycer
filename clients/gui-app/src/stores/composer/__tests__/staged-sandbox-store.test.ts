@@ -309,7 +309,7 @@ describe("staged sandbox store", () => {
     const clientRequestId = store.begin(SURFACE, false, 1_000, false);
     const key = pendingSendSurfaceKey("send-1");
 
-    store.adopt(SURFACE, key);
+    store.adopt(SURFACE, key, null);
 
     expect(readStagedSandbox(SURFACE)).toBeNull();
     expect(readStagedSandbox(key)).toMatchObject({

@@ -626,15 +626,15 @@ describe("OnboardingPage", () => {
     });
   });
 
-  it("consumes the login import announcement when first-run onboarding mounts", () => {
+  it("consumes the login import announcement when first-run onboarding mounts", async () => {
     renderPage();
 
     expect(
       useFeatureAnnouncementsStore.getState().consumed["login-import"],
     ).toEqual(expect.any(Number));
-    expect(useFeatureAnnouncementsStore.getState().claim("login-import")).toBe(
-      false,
-    );
+    expect(
+      await useFeatureAnnouncementsStore.getState().claim("login-import"),
+    ).toBe(false);
   });
 
   it("spends the import announcement only once the import act is on screen", async () => {

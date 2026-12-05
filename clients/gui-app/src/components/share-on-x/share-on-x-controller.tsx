@@ -166,24 +166,31 @@ export function ShareOnXController(): ReactNode {
     const matchKey = matchGratitude(message.text);
     if (matchKey === null) return;
     const store = useShareOnXNudgeStore.getState();
-    if (!store.claimShowing(Date.now())) return;
+    // Held for the claim, so a second message meanwhile does not claim again.
     const showing = { settled: false };
     showingRef.current = showing;
-    Analytics.getInstance().track(AnalyticsEvent.SharePromptShown, {
-      trigger: "gratitude",
-      match_key: matchKey,
-      showing: store.countedShowings + 1,
+    void store.claimShowing(Date.now()).then((won) => {
+      if (showingRef.current !== showing) return;
+      if (!won || showing.settled) {
+        showingRef.current = null;
+        return;
+      }
+      Analytics.getInstance().track(AnalyticsEvent.SharePromptShown, {
+        trigger: "gratitude",
+        match_key: matchKey,
+        showing: useShareOnXNudgeStore.getState().countedShowings + 1,
+      });
+      toast(
+        <ShareNudgeToastContent
+          onChoose={(choice) => settle(showing, choice, message)}
+        />,
+        {
+          id: SHARE_NUDGE_TOAST_ID,
+          duration: Infinity,
+          onDismiss: () => settle(showing, "close", message),
+        },
+      );
     });
-    toast(
-      <ShareNudgeToastContent
-        onChoose={(choice) => settle(showing, choice, message)}
-      />,
-      {
-        id: SHARE_NUDGE_TOAST_ID,
-        duration: Infinity,
-        onDismiss: () => settle(showing, "close", message),
-      },
-    );
   });
 
   useEffect(() => subscribeSentChatMessages(onSentMessage), []);

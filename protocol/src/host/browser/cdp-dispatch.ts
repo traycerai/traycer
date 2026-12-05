@@ -16,12 +16,60 @@ import {
   type BrowserCdpFrameInfo,
   type BrowserCdpResult,
 } from "@traycer/protocol/host/browser/contracts";
+import type { BrowserCompositionOperation } from "./composition";
 
 /** One raw CDP call: method, params, and the transport's unvalidated reply. */
 export type CuratedCdpSend = (
   method: string,
   params: Record<string, unknown>,
 ) => Promise<unknown>;
+
+/**
+ * Isolated-world source for the shared expected-empty and focused-resume policy.
+ * Each observer owns its own document identity, watch and report ordering.
+ */
+export const MARKED_COMPOSITION_WATCH_POLICY_SOURCE = `(() => {
+  function activeEditable() {
+    const active = document.activeElement;
+    if (!active?.isConnected || active.ownerDocument !== document) return null;
+    if (active instanceof HTMLInputElement) {
+      if (!["text", "search", "url", "tel", "email", "password"].includes(active.type)) return null;
+    } else if (!(active instanceof HTMLTextAreaElement)) {
+      return active instanceof HTMLElement && active.isContentEditable ? active : null;
+    }
+    return active.readOnly || active.matches(":disabled") ? null : active;
+  }
+  return {
+    activeEditable,
+    canResume: (target) => activeEditable() === target,
+    observesEnd: (target, paused, event) =>
+      !paused && target.isConnected && target.ownerDocument === document &&
+      event.composedPath()[0] === target,
+  };
+})()`;
+
+/**
+ * Send a validated operation to Chromium's focused widget on the caller's
+ * ordered input lane. An empty snapshot and cancellation use the same command.
+ */
+export async function dispatchMarkedComposition(
+  send: CuratedCdpSend,
+  operation: BrowserCompositionOperation,
+): Promise<void> {
+  if (operation.kind === "commit") {
+    await send("Input.insertText", { text: operation.text });
+    return;
+  }
+  const params =
+    operation.kind === "update"
+      ? {
+          text: operation.text,
+          selectionStart: operation.selectionStart,
+          selectionEnd: operation.selectionEnd,
+        }
+      : { text: "", selectionStart: 0, selectionEnd: 0 };
+  await send("Input.imeSetComposition", params);
+}
 
 /**
  * Rejects (never resolves `ok: false`) when the transport rejects or the reply

@@ -1,8 +1,9 @@
+import { loggableError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import { randomUUID } from "node:crypto";
 import { basename, extname, join } from "node:path";
 import type { BrowserViewDownloadState } from "@traycer-clients/shared/platform/browser-view";
 import type { MainConfirmation } from "../app/confirm-destructive";
-import { describeLogError, log } from "../app/logger";
+import { log } from "../app/logger";
 import { CHROMIUM_DANGEROUS_DOWNLOAD_EXTENSIONS } from "./chromium-download-file-types";
 
 /**
@@ -242,7 +243,7 @@ export class BrowserViewDownloads {
         this.files.removeSync(held.heldPath);
       } catch (error) {
         log.warn("[browser-view] held download discard failed", {
-          error: describeLogError(error),
+          error: loggableError(error),
         });
       }
     }
@@ -370,7 +371,7 @@ export class BrowserViewDownloads {
       confirmLabel: "Save anyway",
     }).then(answerQuestion, (error: unknown) => {
       log.warn("[browser-view] download confirmation failed", {
-        error: describeLogError(error),
+        error: loggableError(error),
       });
       answerQuestion(false);
     });
@@ -421,7 +422,7 @@ export class BrowserViewDownloads {
         );
       } catch (error) {
         log.warn("[browser-view] completed download could not be saved", {
-          error: describeLogError(error),
+          error: loggableError(error),
         });
         held.settlement = "removing";
         await this.removeHeld(held);
@@ -483,7 +484,7 @@ export class BrowserViewDownloads {
       await this.files.remove(held.heldPath);
     } catch (error) {
       log.warn("[browser-view] held download could not be removed", {
-        error: describeLogError(error),
+        error: loggableError(error),
       });
     }
   }
@@ -493,7 +494,7 @@ export class BrowserViewDownloads {
       return this.downloadsDirectory();
     } catch (error) {
       log.warn("[browser-view] download refused: no Downloads folder", {
-        error: describeLogError(error),
+        error: loggableError(error),
       });
       return null;
     }

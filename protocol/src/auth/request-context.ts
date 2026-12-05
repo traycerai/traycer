@@ -106,7 +106,11 @@ export interface CredentialLease {
    * lease identity, and `CredentialLeaseReleasedError` if the lease has
    * already been released.
    */
-  rotateBearerToken(args: { userId: string; bearerToken: string }): void;
+  /** Returns false when the live lease already holds these bytes. */
+  rotateBearerToken(args: {
+    userId: string;
+    bearerToken: string;
+  }): boolean | void;
   /**
    * Idempotent. Clears retained bearer material so cleanup paths can
    * surrender credentials without leaking them past the operation.
@@ -293,7 +297,7 @@ class CredentialLeaseImpl implements CredentialLease {
     return this.retainedBearer;
   }
 
-  rotateBearerToken(args: { userId: string; bearerToken: string }): void {
+  rotateBearerToken(args: { userId: string; bearerToken: string }): boolean {
     if (this.released) {
       throw new CredentialLeaseReleasedError(
         "Cannot rotate credentials on a released lease",
@@ -304,7 +308,9 @@ class CredentialLeaseImpl implements CredentialLease {
         "Refusing to rotate credentials: the supplied userId does not match the lease identity",
       );
     }
+    if (this.retainedBearer === args.bearerToken) return false;
     this.retainedBearer = args.bearerToken;
+    return true;
   }
 
   release(): void {

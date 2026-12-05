@@ -85,7 +85,7 @@ import {
   HOST_POST_OPEN_ATTESTATION_WINDOW_MS,
   WsRpcClient,
 } from "../../../shared/host-transport/ws-rpc-client";
-import { createWhatwgWebSocketFactory } from "../../../shared/host-transport/whatwg-ws-factory";
+import { createCliWebSocketFactory } from "./cli-websocket";
 import type { IWebSocketFactory } from "../../../shared/host-transport/ws-factory";
 import {
   isProfileLifecycleRejection,
@@ -578,11 +578,11 @@ async function callHostRpcAtExplicitEndpoint<
 }
 
 /**
- * The errors that left `requestAtEndpoint` while no request frame of the call
- * had been written: an open frame at most. Only errors go in. The mark is
+ * Errors from a request path known not to have written its request frame:
+ * an open frame at most. Only errors go in. The mark is
  * positive evidence on the marked exits alone. An error that left elsewhere,
  * such as a session that could not be acquired before the call's observer
- * existed, or a pre-send abort, is not marked. An unmarked error is an unknown
+ * existed, is not necessarily marked. An unmarked error is an unknown
  * predicate result, not an outcome of the caller's: `hostRpcWroteNoRequest`
  * returning false says nothing either way about whether a request was
  * written. A caller may attest no dispatch by another route, as task create's
@@ -600,7 +600,7 @@ export function hostRpcWroteNoRequest(error: unknown): boolean {
   );
 }
 
-function markWroteNoRequest<Failure>(error: Failure): Failure {
+export function markWroteNoRequest<Failure>(error: Failure): Failure {
   if (typeof error === "object" && error !== null) wroteNoRequest.add(error);
   return error;
 }
@@ -876,7 +876,7 @@ interface LocalHostDoor {
  * sends to the door before sending it, and sends it as it would have.
  */
 function recordingSocketFactory(localDoor: LocalHostDoor): IWebSocketFactory {
-  const inner = createWhatwgWebSocketFactory();
+  const inner = createCliWebSocketFactory();
   return {
     create: (url, priority) => {
       const socket = inner.create(url, priority);
@@ -905,7 +905,11 @@ async function requestWithManagedHostAuth<
   dispatch: HostRpcDispatch,
 ): Promise<ResponseOfMethod<HostRpcRegistry, Method>> {
   if (!managedMethods.has(method)) throw managedSignInRefusal();
-  if (endpoint.websocketUrl === null) throw managedHostStopped();
+  if (
+    endpoint.websocketUrl === null ||
+    !isValidLocalHostWebsocketUrl(endpoint.websocketUrl)
+  )
+    throw managedHostStopped();
   const stored = await readManagedHostCredential(endpoint, dispatch.signal);
   const url = new URL(endpoint.websocketUrl);
   url.pathname = MANAGED_CLI_RPC_PATH;
@@ -1007,7 +1011,7 @@ function createLocalRpcClient(
     requestId: () => randomUUID(),
     webSocketFactory:
       localDoor === null
-        ? createWhatwgWebSocketFactory()
+        ? createCliWebSocketFactory()
         : recordingSocketFactory(localDoor),
     dialTimeoutMs: DEFAULT_DIAL_TIMEOUT_MS,
     frameTimeoutMs: FRAME_TIMEOUT_MS,
@@ -1681,6 +1685,21 @@ function mapHostRpcError(err: HostRpcError): CliError {
   if (err.code === "PROVIDER_DISABLED") {
     return cliError({
       code: CLI_ERROR_CODES.PROVIDER_DISABLED,
+      message: err.message,
+      details: null,
+      exitCode: 1,
+    });
+  }
+  // Released hosts send this catalog setup refusal under the generic wire
+  // code. The method and fixed reply identify it on those hosts.
+  if (
+    err.method === "agent.listHarnessModels" &&
+    err.code === "RPC_ERROR" &&
+    err.message ===
+      "Cursor needs an API key. Add one in Settings → Providers, or export CURSOR_API_KEY in your shell."
+  ) {
+    return cliError({
+      code: CLI_ERROR_CODES.PROVIDER_CREDENTIAL_REQUIRED,
       message: err.message,
       details: null,
       exitCode: 1,

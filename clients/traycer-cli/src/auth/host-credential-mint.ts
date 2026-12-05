@@ -61,6 +61,7 @@ export function createCliHostCredentialMintFlow(
     if (result.kind === "ok") {
       return provisionedFrom(result.response);
     }
+    if (options.signal?.aborted === true) return { kind: "unavailable" };
     if (result.kind === "unauthorized" && options.onUnauthorized !== null) {
       options.onUnauthorized();
     }

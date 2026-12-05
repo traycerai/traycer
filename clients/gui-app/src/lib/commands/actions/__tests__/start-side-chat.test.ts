@@ -288,7 +288,7 @@ describe("startSideChat", () => {
 
       // The tile unmounted while the create was still in flight. Without this
       // the handoff outlives it and a late answer still opens + sends.
-      cancel();
+      cancel?.();
       recorder.calls[0].onSuccess({ chatId: "forked-chat" });
 
       const handoff = selectInitialChatHandoff(

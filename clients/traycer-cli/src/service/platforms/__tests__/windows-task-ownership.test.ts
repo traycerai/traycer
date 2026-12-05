@@ -1,3 +1,4 @@
+import { traycerDataRoot } from "@traycer/protocol/config/data-root";
 import {
   chmodSync,
   mkdirSync,
@@ -490,7 +491,10 @@ describe("a task that is not the caller's: start refuses another account's and s
     const { runner, calls } = recordingRunner([]);
     await expect(
       runWithLeaseAtServiceSpawnEdge(publish, () =>
-        createWindowsController(runner, noTimingDeps).start(label),
+        createWindowsController(runner, noTimingDeps).start(
+          label,
+          traycerDataRoot(),
+        ),
       ),
     ).rejects.toMatchObject({
       code: CLI_ERROR_CODES.SERVICE_TASK_NOT_OWNED,
@@ -511,7 +515,10 @@ describe("a task that is not the caller's: start refuses another account's and s
     const publish = vi.fn(async (): Promise<null> => null);
     const { runner, calls } = recordingRunner([]);
     await runWithLeaseAtServiceSpawnEdge(publish, () =>
-      createWindowsController(runner, noTimingDeps).start(label),
+      createWindowsController(runner, noTimingDeps).start(
+        label,
+        traycerDataRoot(),
+      ),
     );
     expect(verbCalls(calls, "/Run")).toHaveLength(1);
     expect(publish).toHaveBeenCalledTimes(1);
@@ -534,7 +541,10 @@ describe("a task that is not the caller's: start refuses another account's and s
     registered = { kind: "xml", xml: taskXml(CALLER_SID, "true") };
     stageEvidenceForImmediateStart();
     const { runner, calls } = recordingRunner([]);
-    await createWindowsController(runner, noTimingDeps).start(label);
+    await createWindowsController(runner, noTimingDeps).start(
+      label,
+      traycerDataRoot(),
+    );
     expect(verbCalls(calls, "/Run")).toHaveLength(1);
     expect(queryCount).toBe(1);
   });
@@ -553,7 +563,10 @@ describe("a task that is not the caller's: start refuses another account's and s
       };
       stageEvidenceForImmediateStart();
       const { runner, calls } = recordingRunner([]);
-      await createWindowsController(runner, noTimingDeps).start(label);
+      await createWindowsController(runner, noTimingDeps).start(
+        label,
+        traycerDataRoot(),
+      );
       expect(verbCalls(calls, "/Run")).toHaveLength(1);
     },
   );
@@ -570,7 +583,10 @@ describe("a task that is not the caller's: start refuses another account's and s
     stageEvidenceForImmediateStart();
     const { runner, calls } = recordingRunner([]);
 
-    await createWindowsController(runner, noTimingDeps).start(label);
+    await createWindowsController(runner, noTimingDeps).start(
+      label,
+      traycerDataRoot(),
+    );
 
     expect(verbCalls(calls, "/Run")).toHaveLength(1);
     expect(mutatingVerbs(calls)).toEqual(["/Run"]);
@@ -591,7 +607,10 @@ describe("a task that is not the caller's: start refuses another account's and s
     stageEvidenceForImmediateStart();
     const { runner, calls } = recordingRunner([]);
     await expect(
-      createWindowsController(runner, noTimingDeps).start(label),
+      createWindowsController(runner, noTimingDeps).start(
+        label,
+        traycerDataRoot(),
+      ),
     ).rejects.toMatchObject({ code: CLI_ERROR_CODES.SERVICE_TASK_NOT_OWNED });
     expect(calls).toEqual([]);
   });
@@ -611,7 +630,10 @@ describe("a task that is not the caller's: start refuses another account's and s
     stageEvidenceForImmediateStart();
     const { runner, calls } = recordingRunner([]);
     await expect(
-      createWindowsController(runner, noTimingDeps).start(label),
+      createWindowsController(runner, noTimingDeps).start(
+        label,
+        traycerDataRoot(),
+      ),
     ).rejects.toMatchObject({ code: CLI_ERROR_CODES.SERVICE_TASK_NOT_OWNED });
     expect(calls).toEqual([]);
   });
@@ -629,7 +651,10 @@ describe("a task that is not the caller's: start refuses another account's and s
     });
     const { runner, calls } = recordingRunner([]);
     await expect(
-      createWindowsController(runner, noTimingDeps).start(label),
+      createWindowsController(runner, noTimingDeps).start(
+        label,
+        traycerDataRoot(),
+      ),
     ).rejects.toMatchObject({ code: CLI_ERROR_CODES.SERVICE_TASK_NOT_OWNED });
     expect(calls).toEqual([]);
     expect(baseline).not.toHaveBeenCalled();

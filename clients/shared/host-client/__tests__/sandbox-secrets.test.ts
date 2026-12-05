@@ -899,7 +899,7 @@ describe("fetchTeamEnvironmentViaHttp", () => {
     stubFetch(() => jsonResponse(401, { error: "bad token" }));
     await expect(
       fetchTeamEnvironmentViaHttp(BASE, BEARER, TEAM_ID),
-    ).resolves.toEqual({ kind: "unauthorized" });
+    ).resolves.toEqual({ kind: "unauthorized", status: 401 });
 
     stubFetch(() => jsonResponse(403, { error: "forbidden" }));
     await expect(

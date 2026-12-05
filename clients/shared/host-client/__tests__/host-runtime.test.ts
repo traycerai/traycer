@@ -572,6 +572,41 @@ describe("HostRuntime context-change refresh is stamped with the era the emissio
   });
 });
 
+describe("HostRuntime cloud-verdict wiring", () => {
+  it("forwards a cloud-verdict change and a new bearer without resending a held bearer", () => {
+    const { runtime, provider } = buildRuntime({
+      initialSignedIn: { userId: "user-1", bearer: "tok-1" },
+    });
+    const events: Array<"bearer" | "verdict"> = [];
+    const stopBearer = runtime.hostClient.onBearerRotated(() => {
+      events.push("bearer");
+    });
+    const stopVerdict = runtime.hostClient.onCloudVerdictChanged(() => {
+      events.push("verdict");
+    });
+
+    try {
+      runtime.start();
+      provider.rotateCurrentBearer({
+        userId: "user-1",
+        bearerToken: "tok-1",
+      });
+      expect(events).toEqual([]);
+
+      provider.announceCloudVerdictChanged();
+      provider.rotateCurrentBearer({
+        userId: "user-1",
+        bearerToken: "tok-2",
+      });
+      expect(events).toEqual(["verdict", "bearer"]);
+    } finally {
+      stopBearer();
+      stopVerdict();
+      runtime.dispose();
+    }
+  });
+});
+
 describe("HostRuntime session-verified wiring", () => {
   // `onSessionVerified` is the third subscription `start()` installs (besides
   // `onChange` and `onBearerRotated`), and it is DRIVEN BY THE AUTH BOUNDARY
@@ -763,6 +798,9 @@ describe("HostRuntime host-token era lifecycle", () => {
         throw new Error("not exercised");
       }),
       subscribeWithParamsProvider: vi.fn(() => {
+        throw new Error("not exercised");
+      }),
+      subscribeWithParamsProviderAtVersion: vi.fn(() => {
         throw new Error("not exercised");
       }),
       notifyBearerRotated: vi.fn(),

@@ -1,4 +1,4 @@
-import { ipcRenderer } from "electron";
+import { invokeRunnerHost } from "./runner-host-invoke";
 import type {
   DesktopAppUpdateCheckIntent,
   DesktopAppUpdateChannelChange,
@@ -34,29 +34,29 @@ export function buildAppUpdateBridge(): AppUpdateBridgeSurface {
   return {
     appUpdates: {
       getSnapshot: () =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.appUpdateGetSnapshot,
         ) as Promise<DesktopAppUpdateSnapshot>,
       checkForUpdates: (intent) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.appUpdateCheck,
           intent,
         ) as Promise<DesktopAppUpdateSnapshot>,
       setAllowPrerelease: (allowPrerelease) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.appUpdateSetAllowPrerelease,
           allowPrerelease,
         ) as Promise<DesktopAppUpdateChannelChange>,
       downloadUpdate: () =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.appUpdateDownload,
         ) as Promise<DesktopAppUpdateSnapshot>,
       installUpdate: () =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.appUpdateInstall,
         ) as Promise<DesktopAppUpdateSnapshot>,
       resolveCompatRecovery: (request) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.appUpdateResolveCompatRecovery,
           request,
         ) as Promise<DesktopCompatRecoveryPlan>,

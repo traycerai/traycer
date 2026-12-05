@@ -1520,8 +1520,8 @@ describe("an unsaved variable's sign-in when its row unmounts", () => {
     await screen.findByRole("region", { name: "NODE_ENV" });
     await editVariable("typed-before-sign-out");
 
-    act(() => {
-      harness.auth.applyExternalSession({ status: "signed-out" });
+    await act(async () => {
+      await harness.auth.signOut();
     });
     await waitFor(() => {
       expect(screen.queryByRole("region", { name: "NODE_ENV" })).toBeNull();

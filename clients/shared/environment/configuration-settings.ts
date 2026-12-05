@@ -89,26 +89,53 @@ export async function readConfigurationItems(
   cloud: EnvironmentCloud,
   environmentId: string,
 ): Promise<EnvironmentConfigurationItemsResponse> {
-  const pages = await Promise.all(
-    ITEM_ROUTE_KINDS.map(async (kind) => {
-      const answer = await sendSettings(
-        cloud,
-        "GET",
-        `${environmentPath(environmentId)}/items?kind=${encodeURIComponent(kind)}`,
-        null,
-      );
-      // An older authn has no route for a newer kind: that kind has no rows, and every
-      // other kind still reads.
-      if (
-        answer.status === 400 &&
-        errorBodyCode(answer.body) === "kind_not_item_route"
-      ) {
-        return { items: [] };
-      }
-      return parseSettings(answer, authnItemsResponseSchema);
-    }),
+  return readConfigurationItemsWithSettlement(cloud, environmentId, false);
+}
+
+export async function readConfigurationItemsSettled(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+): Promise<EnvironmentConfigurationItemsResponse> {
+  return readConfigurationItemsWithSettlement(cloud, environmentId, true);
+}
+
+async function readConfigurationItemsWithSettlement(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  settleAll: boolean,
+): Promise<EnvironmentConfigurationItemsResponse> {
+  const reads = ITEM_ROUTE_KINDS.map(async (kind) => {
+    const answer = await sendSettings(
+      cloud,
+      "GET",
+      `${environmentPath(environmentId)}/items?kind=${encodeURIComponent(kind)}`,
+      null,
+    );
+    // An older authn has no route for a newer kind: that kind has no rows, and every
+    // other kind still reads.
+    if (
+      answer.status === 400 &&
+      errorBodyCode(answer.body) === "kind_not_item_route"
+    ) {
+      return { items: [] };
+    }
+    return parseSettings(answer, authnItemsResponseSchema);
+  });
+  if (!settleAll) {
+    const pages = await Promise.all(reads);
+    return { items: pages.flatMap((page) => page.items) };
+  }
+  const results = await Promise.allSettled(reads);
+  const failures = results.flatMap((result) =>
+    result.status === "rejected" ? [result.reason] : [],
   );
-  return { items: pages.flatMap((page) => page.items) };
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) throw new AggregateError(failures);
+  return {
+    items: results.flatMap((result) =>
+      result.status === "fulfilled" ? result.value.items : [],
+    ),
+  };
 }
 
 async function itemWriteOutcome(

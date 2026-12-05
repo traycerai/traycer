@@ -151,6 +151,7 @@ describe("runner Sentry capture", () => {
     code: "RPC_ERROR" | "VERB_NOT_ALLOWED" | "removed-by-person",
     message: string,
     json: boolean,
+    method: string,
   ): Promise<void> {
     const { HostRpcError } =
       await import("../../../../shared/host-transport/host-messenger");
@@ -160,7 +161,7 @@ describe("runner Sentry capture", () => {
       code,
       message,
       requestId: "r1",
-      method: "agent.list",
+      method,
       fatalDetails: null,
     });
 
@@ -175,7 +176,7 @@ describe("runner Sentry capture", () => {
   it("maps the EntityMemoryManager shutdown refusal to expected host-busy output", async () => {
     const message = "EntityMemoryManager is shutting down";
 
-    await runMappedHostRpcError("RPC_ERROR", message, true);
+    await runMappedHostRpcError("RPC_ERROR", message, true, "agent.list");
 
     expect(sentryMocks.captureException).not.toHaveBeenCalled();
     expect(sentryMocks.addBreadcrumb).toHaveBeenCalledTimes(1);
@@ -196,7 +197,7 @@ describe("runner Sentry capture", () => {
   ])(
     "captures RPC_ERROR message %j and leaves no expected-code breadcrumb",
     async (message) => {
-      await runMappedHostRpcError("RPC_ERROR", message, true);
+      await runMappedHostRpcError("RPC_ERROR", message, true, "agent.list");
 
       expect(sentryMocks.captureException).toHaveBeenCalledTimes(1);
       expect(sentryMocks.addBreadcrumb).not.toHaveBeenCalled();
@@ -210,7 +211,12 @@ describe("runner Sentry capture", () => {
   it("captures the shutdown message when the wire code is unrelated", async () => {
     const message = "EntityMemoryManager is shutting down";
 
-    await runMappedHostRpcError("VERB_NOT_ALLOWED", message, true);
+    await runMappedHostRpcError(
+      "VERB_NOT_ALLOWED",
+      message,
+      true,
+      "agent.list",
+    );
 
     expect(sentryMocks.captureException).toHaveBeenCalledTimes(1);
     expect(sentryMocks.captureException.mock.calls[0][0]).toMatchObject({
@@ -222,6 +228,51 @@ describe("runner Sentry capture", () => {
     expect(reported.message).toBe(message);
     expect(process.exitCode).toBe(1);
   });
+
+  const cursorKeyRefusal =
+    "Cursor needs an API key. Add one in Settings → Providers, or export CURSOR_API_KEY in your shell.";
+
+  // Listing Cursor's models without a key is the person's own setup, and the
+  // message names the remedy, so it is answered and not reported.
+  it("answers the Cursor API-key refusal as E_PROVIDER_CREDENTIAL_REQUIRED without capturing it", async () => {
+    await runMappedHostRpcError(
+      "RPC_ERROR",
+      cursorKeyRefusal,
+      true,
+      "agent.listHarnessModels",
+    );
+
+    expect(sentryMocks.captureException).not.toHaveBeenCalled();
+    expect(sentryMocks.addBreadcrumb).toHaveBeenCalledTimes(1);
+    const crumb = sentryMocks.addBreadcrumb.mock.calls[0][0] as Breadcrumb;
+    expect(crumb.data.code).toBe("E_PROVIDER_CREDENTIAL_REQUIRED");
+    const terminal = terminalEnvelope();
+    expect(terminal?.status).toBe("error");
+    const reported = terminal?.error as Record<string, unknown>;
+    expect(reported.code).toBe("E_PROVIDER_CREDENTIAL_REQUIRED");
+    expect(reported.message).toBe(cursorKeyRefusal);
+    expect(process.exitCode).toBe(1);
+  });
+
+  it.each([
+    { method: "agent.list", message: cursorKeyRefusal },
+    {
+      method: "agent.listHarnessModels",
+      message: "Cursor model listing failed",
+    },
+  ])(
+    "captures RPC_ERROR $message from $method as E_UNEXPECTED",
+    async ({ method, message }) => {
+      await runMappedHostRpcError("RPC_ERROR", message, true, method);
+
+      expect(sentryMocks.captureException).toHaveBeenCalledTimes(1);
+      expect(sentryMocks.addBreadcrumb).not.toHaveBeenCalled();
+      const reported = terminalEnvelope()?.error as Record<string, unknown>;
+      expect(reported.code).toBe("E_UNEXPECTED");
+      expect(reported.message).toBe(message);
+      expect(process.exitCode).toBe(1);
+    },
+  );
 
   it("does not capture an expected code, and still answers the caller", async () => {
     const { CLI_ERROR_CODES, CliError } = await import("../errors");
@@ -313,6 +364,12 @@ describe("runner Sentry capture", () => {
       expected: "E_HOST_UPDATE_RESTART_REQUIRED",
       message:
         "host update: 1.5.4 is installed, but the running host was not restarted because no Traycer host service is registered.",
+    },
+    {
+      key: "SERVICE_RUNS_ANOTHER_HOME" as const,
+      expected: "E_SERVICE_RUNS_ANOTHER_HOME",
+      message:
+        "service install: the Traycer host service on this computer runs another home.",
     },
   ])(
     "does not capture the user-controlled refusal $expected",
@@ -710,6 +767,7 @@ describe("runner Sentry capture", () => {
         testCase.wireCode,
         message,
         testCase.kind === "json",
+        "agent.list",
       );
 
       expect(process.exitCode).toBe(1);
@@ -744,7 +802,12 @@ describe("runner Sentry capture", () => {
       configurable: true,
     });
 
-    await runMappedHostRpcError("removed-by-person", message, false);
+    await runMappedHostRpcError(
+      "removed-by-person",
+      message,
+      false,
+      "agent.list",
+    );
 
     expect(stderrChunks.join("")).toBe(
       `error: ${message} [code=E_UNEXPECTED]\n`,

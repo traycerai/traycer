@@ -11,6 +11,7 @@ import {
 } from "vitest";
 import {
   edits,
+  makeBodyFromUpdate,
   occurrences,
   prepareHeldBodyReleaseWorld,
 } from "@/lib/registries/test-support/epic-session-held-body-release-rig";
@@ -463,11 +464,13 @@ describe("the document stays typeable while the window moves from the pool to th
   it("a key while the pool's document still shows under the computer's session, and one after the computer's takes over", async () => {
     const rig = await open([BASE], undefined);
     rig.servers.otherWindowTypesOnPool("vn2a");
+    const lagging = rig.servers.poolSavedUpdate();
     await rig.clickInto(0, BASE.length);
     await typedAndAnswered(rig, " vn2b");
     await rig.servers.computerSeeds({
       paragraphs: [`${BASE} vn2a`],
       position: 71,
+      makeBody: makeBodyFromUpdate(lagging),
     });
     expect(
       rig.servers.snapshot().held,
@@ -477,7 +480,7 @@ describe("the document stays typeable while the window moves from the pool to th
     expectInTheEditor(rig);
     await rig.press(" vdc");
     await rig.servers.computerEdits(
-      edits.after(0, `${BASE} vn2a`, "vn2b"),
+      edits.applyUpdate(rig.servers.poolSavedUpdate()),
       72,
       "now",
     );

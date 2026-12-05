@@ -56,14 +56,20 @@ describe("scrubSupportText", () => {
     ).toBe("unc path <path-1> end");
   });
 
-  it("leaves API-route-looking text alone (not a recognized filesystem root)", () => {
+  it("leaves an HTTP request route intact", () => {
     const input = "GET /api/v1/host/status 200";
     expect(scrubSupportText(input)).toBe(input);
   });
 
-  it("does not partially replace words that merely begin with a POSIX root name", () => {
+  it("scrubs arbitrary absolute roots and directory names", () => {
     const input = "notes /homework/notes.txt and /dataset stay intact";
-    expect(scrubSupportText(input)).toBe(input);
+    expect(scrubSupportText(input)).toBe("notes <path-1> and <path-2>");
+  });
+
+  it("preserves a semicolon separating a path from prose", () => {
+    expect(scrubSupportText("open /mnt/archive; then verify it")).toBe(
+      "open <path-1>; then verify it",
+    );
   });
 
   it("reuses the same path pseudonym for identical paths within one call", () => {

@@ -1,4 +1,5 @@
 import type {
+  AccountCredentialDeletion,
   CredentialsMigrationOutcome,
   StoredAuthTokens,
   StoredCredentials,
@@ -11,12 +12,17 @@ import type { IpcAuthTokenStore } from "../runner-ipc-bridge";
 export class FakeAuthTokenStore implements IpcAuthTokenStore {
   private readonly listeners = new Set<(change: TokenStoreChange) => void>();
   readCount = 0;
+  readSettledCount = 0;
 
   constructor(private readonly read: () => Promise<StoredCredentials | null>) {}
 
-  get(): Promise<StoredCredentials | null> {
+  async get(): Promise<StoredCredentials | null> {
     this.readCount += 1;
-    return this.read();
+    try {
+      return await this.read();
+    } finally {
+      this.readSettledCount += 1;
+    }
   }
 
   getSignInStorageLow(): boolean {
@@ -52,6 +58,10 @@ export class FakeAuthTokenStore implements IpcAuthTokenStore {
 
   async deleteIfToken(_expectedToken: string): Promise<"deleted" | "kept"> {
     return "kept";
+  }
+
+  deleteIfAccount(): Promise<AccountCredentialDeletion> {
+    return Promise.resolve({ kind: "absent" });
   }
 
   subscribe(listener: (change: TokenStoreChange) => void): () => void {

@@ -1,4 +1,7 @@
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostRpcError,
+  isTransientHostRpcFailure,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRequestDispatchOptions } from "@traycer-clients/shared/host-client/host-client";
 
 const releasedDraftDispatchOptions = {
@@ -22,4 +25,18 @@ export const RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS = {
 
 export function isDraftsCapabilityMissing(error: unknown): boolean {
   return error instanceof HostRpcError && error.code === "E_HOST_UNSUPPORTED";
+}
+
+// The released delete's false result is the usual absence proof. Some hosts
+// send the same answer as an RPC error.
+export function isDraftDeleteAbsent(error: unknown): boolean {
+  return (
+    error instanceof HostRpcError &&
+    error.method === "drafts.delete" &&
+    error.code === "RPC_ERROR" &&
+    !isTransientHostRpcFailure(error) &&
+    /^(?:no such (?:row|draft)|(?:(?:row|draft) )?not found)[.!]?$/i.test(
+      error.message.trim(),
+    )
+  );
 }

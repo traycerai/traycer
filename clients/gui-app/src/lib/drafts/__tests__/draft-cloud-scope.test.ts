@@ -11,6 +11,7 @@ import {
   cloudDraftIngestSeq,
   draftsCloudScopeId,
   flushAbsentOwnCloudDrafts,
+  captureDraftMirrorApplyLifetime,
   ingestCloudDraftSummary,
   releaseDraftMirrorSession,
   reserveCloudDraftIngestFence,
@@ -799,7 +800,7 @@ describe("a fence reservation while a landing apply awaits its blob read", () =>
       hostId: INGEST_HOST_ID,
       summary: cloudSummaryOf(document),
       document,
-      readOwner: null,
+      readIsCurrent: captureDraftMirrorApplyLifetime(),
     });
     await vi.waitFor(() => {
       expect(owner.blobReadRequested()).toBe(true);

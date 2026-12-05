@@ -1,4 +1,4 @@
-import { ipcRenderer } from "electron";
+import { invokeRunnerHost } from "./runner-host-invoke";
 import { RunnerHostInvoke } from "../ipc-contracts/ipc-channels";
 
 export interface ServiceBridgeSurface {
@@ -17,23 +17,22 @@ export interface ServiceBridgeSurface {
 export function buildServiceBridge(): ServiceBridgeSurface {
   return {
     install: () =>
-      ipcRenderer.invoke(RunnerHostInvoke.serviceInstall) as Promise<void>,
+      invokeRunnerHost(RunnerHostInvoke.serviceInstall) as Promise<void>,
     uninstall: (purge) =>
-      ipcRenderer.invoke(RunnerHostInvoke.serviceUninstall, {
+      invokeRunnerHost(RunnerHostInvoke.serviceUninstall, {
         purge,
       }) as Promise<void>,
     start: () =>
-      ipcRenderer.invoke(RunnerHostInvoke.serviceStart) as Promise<void>,
-    stop: () =>
-      ipcRenderer.invoke(RunnerHostInvoke.serviceStop) as Promise<void>,
+      invokeRunnerHost(RunnerHostInvoke.serviceStart) as Promise<void>,
+    stop: () => invokeRunnerHost(RunnerHostInvoke.serviceStop) as Promise<void>,
     restart: () =>
-      ipcRenderer.invoke(RunnerHostInvoke.serviceRestart) as Promise<void>,
+      invokeRunnerHost(RunnerHostInvoke.serviceRestart) as Promise<void>,
     upgrade: () =>
-      ipcRenderer.invoke(RunnerHostInvoke.serviceUpgrade) as Promise<void>,
+      invokeRunnerHost(RunnerHostInvoke.serviceUpgrade) as Promise<void>,
     enableLinger: () =>
-      ipcRenderer.invoke(RunnerHostInvoke.serviceEnableLinger) as Promise<void>,
+      invokeRunnerHost(RunnerHostInvoke.serviceEnableLinger) as Promise<void>,
     getLogTail: (maxLines) =>
-      ipcRenderer.invoke(RunnerHostInvoke.serviceGetLogTail, {
+      invokeRunnerHost(RunnerHostInvoke.serviceGetLogTail, {
         maxLines,
       }) as Promise<string | null>,
   };
