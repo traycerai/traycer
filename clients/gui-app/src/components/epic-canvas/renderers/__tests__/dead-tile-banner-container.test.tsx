@@ -19,6 +19,13 @@ import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-ru
 import { ChatDeadTileBannerContainer } from "@/components/epic-canvas/renderers/chat-tile";
 import type { ChatDeadTileBannerReason } from "@/components/epic-canvas/renderers/dead-tile-banner";
 import { TestEpicSessionWrapper } from "@/components/epic-canvas/__tests__/test-epic-session";
+import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
+import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import {
+  openStoreForTest,
+  type OpenedStoreForTest,
+} from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import {
   createEpicSessionTestHarness,
   type TestEpicHarness,
@@ -41,9 +48,11 @@ import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import {
   __getOpenEpicRegistryForTests,
+  EpicSessionContext,
   EpicSessionHostClientContext,
 } from "@/lib/registries/epic-session-registry";
 import type { EnvironmentListResponse } from "@traycer/protocol/host/environment/contracts";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 import type { ChatContinueHereResponse } from "@traycer/protocol/host/chat-serving/index";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
 import {
@@ -383,6 +392,7 @@ let taskOnPool: {
 // `collaboratorEntries`; absent unless a case installs it.
 let collaboratorClient: HostClient<HostRpcRegistry> | null = null;
 let collaboratorEntries: CollaboratorEntry[] = [];
+let accountSwitchSession: OpenedStoreForTest | null = null;
 
 /** Installs a REAL client over a recording messenger as the session's. */
 function installCollaboratorClient(queryClient: QueryClient): void {
@@ -412,6 +422,7 @@ function installCollaboratorClient(queryClient: QueryClient): void {
 }
 
 function renderContainer(input: {
+  readonly epicId?: string;
   readonly ownerUserId: string;
   /**
    * The owner the mounting surface carries, mirroring the real foreign
@@ -425,6 +436,7 @@ function renderContainer(input: {
   readonly providedOwnerUserId: string | undefined;
   readonly showsPublishedCopy: boolean;
   readonly reason: ChatDeadTileBannerReason;
+  readonly session?: OpenedStoreForTest;
 }) {
   if (!hasActiveTestSelectionAuthority()) {
     mountTestSelectionAuthority({
@@ -433,25 +445,58 @@ function renderContainer(input: {
       pool: "disabled",
     });
   }
-  const epicId = `epic-banner-container-${++epicSeq}`;
+  const epicId = input.epicId ?? `epic-banner-container-${++epicSeq}`;
   const servesFromPool =
     useSelectionAuthorityStore.getState().servingPeer?.kind === "pool";
-  if (servesFromPool) {
-    const previousWorker = getEpicRuntimeWorkerFactoryOverride();
-    taskOnPool = {
-      epicId,
-      transport: installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST),
-    };
-    onTestFinished(() => __setEpicRuntimeWorkerFactoryForTests(previousWorker));
-  } else {
-    activeHarness = createEpicSessionTestHarness(epicId);
-    activeHarness.install(seedChatOwnedBy(input.ownerUserId), "editor");
+  if (input.session === undefined) {
+    if (servesFromPool) {
+      const previousWorker = getEpicRuntimeWorkerFactoryOverride();
+      taskOnPool = {
+        epicId,
+        transport: installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST),
+      };
+      onTestFinished(() =>
+        __setEpicRuntimeWorkerFactoryForTests(previousWorker),
+      );
+    } else {
+      activeHarness = createEpicSessionTestHarness(epicId);
+      activeHarness.install(seedChatOwnedBy(input.ownerUserId), "editor");
+    }
   }
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
   if (collaboratorEntries.length > 0) installCollaboratorClient(queryClient);
-  return render(
+  const container = (
+    <EpicSessionHostClientContext
+      value={collaboratorClient?.createRequesterForHostId("host-test") ?? null}
+    >
+      <ChatDeadTileBannerContainer
+        epicId={epicId}
+        tabId="tab-1"
+        chatId={CHAT_ID}
+        sourceHostId="owner-host-1"
+        hostLabel="owner-host-1"
+        reason={input.reason}
+        showsPublishedCopy={input.showsPublishedCopy}
+        testId="banner-under-test"
+        sourceOwnerUserId={
+          servesFromPool
+            ? (input.providedOwnerUserId ?? input.ownerUserId)
+            : input.providedOwnerUserId
+        }
+      />
+    </EpicSessionHostClientContext>
+  );
+  const sessionSurface =
+    input.session === undefined ? (
+      <TestEpicSessionWrapper epicId={epicId}>
+        {container}
+      </TestEpicSessionWrapper>
+    ) : (
+      <EpicSessionContext value={input.session}>{container}</EpicSessionContext>
+    );
+  const rendered = render(
     <TestRouterProvider>
       <QueryClientProvider client={queryClient}>
         <RunnerHostProvider
@@ -467,34 +512,12 @@ function renderContainer(input: {
             })
           }
         >
-          <TestEpicSessionWrapper epicId={epicId}>
-            <EpicSessionHostClientContext
-              value={
-                collaboratorClient?.createRequesterForHostId("host-test") ??
-                null
-              }
-            >
-              <ChatDeadTileBannerContainer
-                epicId={epicId}
-                tabId="tab-1"
-                chatId={CHAT_ID}
-                sourceHostId="owner-host-1"
-                hostLabel="owner-host-1"
-                reason={input.reason}
-                showsPublishedCopy={input.showsPublishedCopy}
-                testId="banner-under-test"
-                sourceOwnerUserId={
-                  servesFromPool
-                    ? (input.providedOwnerUserId ?? input.ownerUserId)
-                    : input.providedOwnerUserId
-                }
-              />
-            </EpicSessionHostClientContext>
-          </TestEpicSessionWrapper>
+          {sessionSurface}
         </RunnerHostProvider>
       </QueryClientProvider>
     </TestRouterProvider>,
   );
+  return rendered;
 }
 
 /** The harness delivers its snapshot on a `setTimeout(0)`; flush it so the
@@ -570,6 +593,8 @@ afterEach(() => {
   activeHarness?.teardown();
   activeHarness = null;
   taskOnPool = null;
+  accountSwitchSession?.dispose();
+  accountSwitchSession = null;
   __getOpenEpicRegistryForTests().disposeAll();
   environments.pool = false;
   environments.list = undefined;
@@ -816,6 +841,123 @@ describe("ChatDeadTileBannerContainer - pooled team Continue action", () => {
 });
 
 describe("ChatDeadTileBannerContainer - ownership resolution", () => {
+  it("keeps Clone after an account switch hides the creator row from the real epic table", async () => {
+    const epicId = `epic-account-switch-${++epicSeq}`;
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: {
+        userId: VIEWER_USER_ID,
+        userName: "Viewer",
+        email: "viewer@example.com",
+      },
+      contextMetadata: { userId: VIEWER_USER_ID, username: "Viewer" },
+    });
+    const capturedCallbacks: { value: EpicStreamCallbacks | null } = {
+      value: null,
+    };
+    const streamClientFactory: EpicStreamClientFactory = (_id, value) => {
+      capturedCallbacks.value = value;
+      return {
+        applyUpdate: () => undefined,
+        awareness: () => undefined,
+        applyArtifactRoomUpdate: () => undefined,
+        artifactRoomAwareness: () => undefined,
+        retryMigration: () => undefined,
+        close: () => undefined,
+      };
+    };
+    accountSwitchSession = openStoreForTest({
+      epicId,
+      userId: null,
+      factories: { streamClientFactory, laneSelection: null },
+      writeCommand: null,
+    });
+    if (capturedCallbacks.value === null)
+      throw new Error("expected the epic stream client");
+    const snapshotMeta: SnapshotMetaEpic = {
+      schemaVersion: "1.0",
+      epicLight: {
+        id: epicId,
+        title: "Ownership epic",
+        initialUserPrompt: "",
+        ticketCount: 0,
+        specCount: 0,
+        storyCount: 0,
+        reviewCount: 0,
+        status: "open",
+        createdAt: 0,
+        updatedAt: 0,
+        createdBy: "viewer-user",
+        version: "1",
+      },
+      permissionRole: "editor",
+      repos: [],
+      workspaces: [],
+      repoMapping: [],
+      workspaceFolders: [],
+      unresolvedRepos: [],
+      hostStateVectorBase64: "AA==",
+    };
+    capturedCallbacks.value.onSnapshot(
+      snapshotMeta,
+      Y.encodeStateAsUpdate(new Y.Doc()),
+    );
+    const creatorRow: ChatRecordSummaryV17 = {
+      chatId: CHAT_ID,
+      ownerUserId: "team-env",
+      originHostId: "owner-host-1",
+      title: "Owned chat",
+      isTitleEditedByUser: false,
+      parentChatId: null,
+      createdAt: 0,
+      updatedAt: 0,
+      archived: false,
+      archivedAt: null,
+      runSettingsSummary: null,
+      revision: 7,
+      visibility: "task",
+      origin: "own",
+      docResident: false,
+      evicted: false,
+      pendingMove: false,
+      initialPermissionMode: null,
+    };
+    accountSwitchSession.store.getState().applyChatRecords([creatorRow], null);
+    expect(
+      accountSwitchSession.store.getState().chats.byId[CHAT_ID],
+    ).toMatchObject({
+      userId: "team-env",
+      ownedByViewer: true,
+    });
+    renderContainer({
+      epicId,
+      ownerUserId: "team-env",
+      providedOwnerUserId: "team-env",
+      showsPublishedCopy: true,
+      reason: "host-offline",
+      session: accountSwitchSession,
+    });
+    await settleEpicSession();
+
+    act(() => {
+      useAuthStore.setState({
+        status: "signed-in",
+        profile: {
+          userId: COLLABORATOR_USER_ID,
+          userName: "Collaborator",
+          email: "collaborator@example.com",
+        },
+        contextMetadata: {
+          userId: COLLABORATOR_USER_ID,
+          username: "Collaborator",
+        },
+      });
+    });
+
+    expect(accountSwitchSession.store.getState().chats.allIds).toEqual([]);
+    expect(screen.getByRole("button", { name: "Clone agent" })).toBeTruthy();
+  });
+
   it("resolves a collaborator's chat to the foreign copy and keeps Clone", async () => {
     renderContainer({
       ownerUserId: COLLABORATOR_USER_ID,

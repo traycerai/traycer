@@ -39,6 +39,7 @@ import {
   contentTree,
   CrashError,
   crashAtCheckpoint,
+  expectCrash,
   expectRolledBack,
   factTree,
   harnessScope,
@@ -196,13 +197,15 @@ describe.skipIf(process.platform === "win32")(
             occurrence: 1,
             normalize: harness.normalizeCheckpoint,
           });
-          await expect(
+          await expectCrash(
+            harness,
             startMigration(harness.makeDeps({ checkpoint: crash.checkpoint }), {
               destination: harness.destinationRoot,
               acceptedSessionImpactDigest: null,
               reviewImpact: false,
             }),
-          ).rejects.toBeInstanceOf(CrashError);
+            crash,
+          );
           const journal = readActiveJournal(harness.bootstrapDir);
           const early = assertStopped(
             await cleanupSource(harness.makeDestinationDeps({}), {
@@ -500,13 +503,15 @@ describe.skipIf(process.platform === "win32")(
           occurrence: 1,
           normalize: harness.normalizeCheckpoint,
         });
-        await expect(
+        await expectCrash(
+          harness,
           startMigration(harness.makeDeps({ checkpoint: crash.checkpoint }), {
             destination: harness.destinationRoot,
             acceptedSessionImpactDigest: null,
             reviewImpact: false,
           }),
-        ).rejects.toBeInstanceOf(CrashError);
+          crash,
+        );
         const journal = assertDone(
           await rollbackMigration(harness.makeDeps({})),
         );
@@ -525,13 +530,15 @@ describe.skipIf(process.platform === "win32")(
           occurrence: 2,
           normalize: harness.normalizeCheckpoint,
         });
-        await expect(
+        await expectCrash(
+          harness,
           startMigration(harness.makeDeps({ checkpoint: crash.checkpoint }), {
             destination: harness.destinationRoot,
             acceptedSessionImpactDigest: null,
             reviewImpact: false,
           }),
-        ).rejects.toBeInstanceOf(CrashError);
+          crash,
+        );
         const journal = assertDone(
           await rollbackMigration(harness.makeDeps({})),
         );
@@ -611,13 +618,15 @@ describe.skipIf(process.platform === "win32")(
           occurrence: 1,
           normalize: harness.normalizeCheckpoint,
         });
-        await expect(
+        await expectCrash(
+          harness,
           startMigration(harness.makeDeps({ checkpoint: crash.checkpoint }), {
             destination: harness.destinationRoot,
             acceptedSessionImpactDigest: null,
             reviewImpact: false,
           }),
-        ).rejects.toBeInstanceOf(CrashError);
+          crash,
+        );
         const journal = assertDone(
           await rollbackMigration(harness.makeDeps({})),
         );
@@ -921,13 +930,15 @@ describe.skipIf(process.platform === "win32")(
           occurrence: 1,
           normalize: harness.normalizeCheckpoint,
         });
-        await expect(
+        await expectCrash(
+          harness,
           startMigration(harness.makeDeps({ checkpoint: crash.checkpoint }), {
             destination: harness.destinationRoot,
             acceptedSessionImpactDigest: null,
             reviewImpact: false,
           }),
-        ).rejects.toBeInstanceOf(CrashError);
+          crash,
+        );
         const journal = assertDone(
           await rollbackMigration(harness.makeDeps({})),
         );
@@ -1045,13 +1056,15 @@ describe.skipIf(process.platform === "win32")(
           occurrence: 2,
           normalize: harness.normalizeCheckpoint,
         });
-        await expect(
+        await expectCrash(
+          harness,
           startMigration(harness.makeDeps({ checkpoint: crash.checkpoint }), {
             destination: harness.destinationRoot,
             acceptedSessionImpactDigest: null,
             reviewImpact: false,
           }),
-        ).rejects.toBeInstanceOf(CrashError);
+          crash,
+        );
         const journal = assertDone(
           await rollbackMigration(harness.makeDeps({})),
         );
