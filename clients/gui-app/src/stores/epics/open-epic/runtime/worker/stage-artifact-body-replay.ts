@@ -572,6 +572,100 @@ export function readArtifactBodyReplayProof(
   return { body: body?.doc ?? null, canvas, snapshot: Y.snapshot(doc) };
 }
 
+type ReorderSource = {
+  readonly doc: ProseMirrorNode;
+  readonly fragment: Y.XmlFragment;
+};
+
+/** A position must still name the same Yjs node, with only Mermaid code edited. */
+function mermaidSourceBlocks(
+  original: ReorderSource,
+  edited: ReorderSource,
+): readonly ProseMirrorNode[] | null {
+  const count = original.doc.childCount;
+  if (
+    count === 0 ||
+    edited.doc.childCount !== count ||
+    original.fragment.length !== count ||
+    edited.fragment.length !== count ||
+    !original.doc.sameMarkup(edited.doc)
+  )
+    return null;
+  const blocks: ProseMirrorNode[] = [];
+  let changed = false;
+  for (let index = 0; index < count; index += 1) {
+    const before = original.doc.child(index);
+    const after = edited.doc.child(index);
+    const sameNode = Y.compareRelativePositions(
+      Y.createRelativePositionFromTypeIndex(original.fragment, index),
+      Y.createRelativePositionFromTypeIndex(edited.fragment, index),
+    );
+    if (!sameNode) return null;
+    if (!before.eq(after)) {
+      if (before.type.name !== "mermaidBlock" || before.type !== after.type)
+        return null;
+      const code: unknown = after.attrs.code;
+      if (typeof code !== "string") return null;
+      const updated = before.type.create(
+        { ...before.attrs, code },
+        before.content,
+        before.marks,
+      );
+      if (!updated.eq(after)) return null;
+      changed = true;
+    }
+    blocks.push(before);
+  }
+  return changed ? blocks : null;
+}
+
+/** Map edited Mermaid source onto uniquely identified, reordered base blocks. */
+function reorderedMermaidBody(
+  original: ReorderSource,
+  edited: ReorderSource,
+  seed: { readonly doc: ProseMirrorNode },
+): ProseMirrorNode | null {
+  const sourceBlocks = mermaidSourceBlocks(original, edited);
+  if (
+    sourceBlocks === null ||
+    seed.doc.childCount !== sourceBlocks.length ||
+    !original.doc.sameMarkup(seed.doc)
+  )
+    return null;
+  const byBlock = new Map<string, number>();
+  for (const [index, block] of sourceBlocks.entries()) {
+    const key = JSON.stringify(block.toJSON());
+    if (byBlock.has(key)) return null;
+    byBlock.set(key, index);
+  }
+  const seen = new Set<number>();
+  const reordered: ProseMirrorNode[] = [];
+  let moved = false;
+  for (let index = 0; index < sourceBlocks.length; index += 1) {
+    const candidate = seed.doc.child(index);
+    const sourceIndex = byBlock.get(JSON.stringify(candidate.toJSON()));
+    if (
+      sourceIndex === undefined ||
+      seen.has(sourceIndex) ||
+      !sourceBlocks[sourceIndex].eq(candidate)
+    )
+      return null;
+    seen.add(sourceIndex);
+    moved ||= sourceIndex !== index;
+    reordered.push(edited.doc.child(sourceIndex));
+  }
+  if (!moved) return null;
+  try {
+    return seed.doc.type.createChecked(
+      seed.doc.attrs,
+      reordered,
+      seed.doc.marks,
+    );
+  } catch {
+    return null;
+  }
+}
+
 function prepareMarkdownPlacement({
   base,
   local,
@@ -589,6 +683,10 @@ function prepareMarkdownPlacement({
   const edited = readReplayBody(local, bodyName, artifactReplaySchema);
   const seed = readReplayBody(fresh, bodyName, artifactReplaySchema);
   if (original === null || edited === null || seed === null) return null;
+  const reordered =
+    proved === null ? null : reorderedMermaidBody(original, edited, seed);
+  if (reordered !== null)
+    return () => updateYFragment(fresh, seed.fragment, reordered, seed.meta);
   const placement =
     proved === null
       ? placeUncoveredBodyChanges(original.doc, edited.doc, seed.doc)
