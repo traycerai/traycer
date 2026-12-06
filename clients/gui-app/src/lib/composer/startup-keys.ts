@@ -1,4 +1,5 @@
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
+import { isMac } from "@/lib/keybindings/platform";
 
 /**
  * Text typed while the window is starting, kept for the restored chat's
@@ -8,7 +9,15 @@ import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
  *   into a focused field goes there as it always did and ends keeping.
  * - A kept key is one that produces one printable character with no Ctrl or
  *   Meta: Space, shifted letters and AltGr characters included. Bare Shift,
- *   CapsLock and AltGraph presses neither keep nor end anything.
+ *   CapsLock and AltGraph presses neither keep nor end anything, nor does a
+ *   bare Control press: Windows sends one ahead of every AltGr character.
+ *   Control with a character is still a shortcut and ends keeping.
+ * - On a Mac, Option is how most non-US layouts type characters such as
+ *   `@ [ ] { } | \ ~`: a bare Option press neither keeps nor ends anything,
+ *   and Option with one printable character is text, except Option with a
+ *   digit key, the app's own shortcut (`epic.switch.byDigit`), which ends
+ *   keeping. It is told by the physical key, since the character differs by
+ *   layout.
  * - Any other key (a shortcut, paste, Enter, Escape, Tab, Backspace, Delete,
  *   arrows, Home/End, PageUp/PageDown, function keys), a pointer press, a
  *   composition start or a dead key ends keeping. That key is not kept and
@@ -40,7 +49,14 @@ const PART_OF_TYPING: ReadonlySet<string> = new Set([
   "Shift",
   "CapsLock",
   "AltGraph",
+  "Control",
 ]);
+
+function isPartOfTyping(event: KeyboardEvent): boolean {
+  return PART_OF_TYPING.has(event.key) || (event.key === "Alt" && isMac());
+}
+
+const DIGIT_KEY_CODE = /^Digit\d$/;
 
 type Binding =
   | { readonly kind: "unbound" }
@@ -59,6 +75,11 @@ interface Keeper {
    * still down. Their auto-repeats are swallowed once it has finished.
    */
   readonly held: Set<string>;
+  /**
+   * The held keys pressed while Meta was down. macOS sends no keyup for a key
+   * released while Meta is down, so these are let go when Meta is.
+   */
+  readonly heldUnderMeta: Set<string>;
   readonly stopKeeping: () => void;
   readonly stopGuarding: () => void;
 }
@@ -75,6 +96,7 @@ function nothingFocused(doc: Document): boolean {
 function isTextKey(event: KeyboardEvent): boolean {
   if ([...event.key].length !== 1) return false;
   if (event.metaKey) return false;
+  if (event.altKey && isMac() && DIGIT_KEY_CODE.test(event.code)) return false;
   // AltGr reaches Windows and Linux as Ctrl+Alt; the character it produces is text.
   return !event.ctrlKey || event.getModifierState("AltGraph");
 }
@@ -99,7 +121,7 @@ export function keepStartupKeys(win: Window): void {
     if (event.isComposing || event.key === "Process" || event.key === "Dead") {
       return endKeeping(current);
     }
-    if (PART_OF_TYPING.has(event.key)) return;
+    if (isPartOfTyping(event)) return;
     if (!isTextKey(event)) return endKeeping(current);
     current.text += event.key;
     current.held.delete(event.code);
@@ -116,7 +138,11 @@ export function keepStartupKeys(win: Window): void {
     const current = keeper;
     if (current === null) return;
     if (!current.finished) {
-      if (!PART_OF_TYPING.has(event.key)) current.held.add(event.code);
+      if (isPartOfTyping(event)) return;
+      current.held.add(event.code);
+      if (event.metaKey && event.key !== "Meta") {
+        current.heldUnderMeta.add(event.code);
+      }
       return;
     }
     if (!event.repeat || !current.held.has(event.code)) return;
@@ -127,6 +153,11 @@ export function keepStartupKeys(win: Window): void {
     const current = keeper;
     if (current === null) return;
     current.held.delete(event.code);
+    current.heldUnderMeta.delete(event.code);
+    if (event.key === "Meta") {
+      for (const code of current.heldUnderMeta) current.held.delete(code);
+      current.heldUnderMeta.clear();
+    }
     if (current.finished && current.held.size === 0) current.stopGuarding();
   };
   // A key released while the window is in the background sends no keyup here.
@@ -134,6 +165,7 @@ export function keepStartupKeys(win: Window): void {
     const current = keeper;
     if (current === null) return;
     current.held.clear();
+    current.heldUnderMeta.clear();
     if (current.finished) current.stopGuarding();
   };
   win.addEventListener("keydown", onGuardKeyDown, { capture: true });
@@ -149,6 +181,7 @@ export function keepStartupKeys(win: Window): void {
     binding: { kind: "unbound" },
     userId: null,
     held: new Set(),
+    heldUnderMeta: new Set(),
     stopKeeping: () => {
       win.removeEventListener("keydown", onKeyDown, { capture: true });
       win.removeEventListener("pointerdown", onEnd, { capture: true });

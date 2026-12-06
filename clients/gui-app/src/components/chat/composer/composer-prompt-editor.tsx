@@ -454,6 +454,8 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   const interceptKeyDownRef = useRef(interceptKeyDown);
   const initialSelectionRef = useRef(normalizedInitial.selection);
   const initialAutofocusSelectionPreparedRef = useRef(false);
+  /** A caret came from the draft: the restore at mount or an applied draft. */
+  const caretPlacedRef = useRef(false);
   const startupText = use(ComposerStartupTextContext);
   const startupTextRef = useRef(startupText);
   useEffect(() => {
@@ -617,6 +619,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
     if (editor === null) return;
     const selection = initialSelectionRef.current;
     if (selection === null) return;
+    caretPlacedRef.current = true;
     withEditorGuard(projectingContentRef, () =>
       editor.commands.setTextSelection({
         from: selection.from,
@@ -625,12 +628,14 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
     );
   }, [editor]);
 
-  // Text typed while the window was starting lands at the draft's caret, in
-  // the same task as the editor becoming ready and before its deferred
-  // autofocus, so no later key can reach the editor ahead of it. `take` first
-  // brings the editor to the draft as it is now. The insert is the person's
-  // own edit, typed into a focused composer, and one undo step of its own;
-  // the next key typed starts another.
+  // Text typed while the window was starting lands where typing after the
+  // start would: at the draft's caret, at its end when the draft keeps no
+  // caret, and after a restored selection rather than over it. It runs in the
+  // same task as the editor becoming ready and before its deferred autofocus,
+  // so no later key can reach the editor ahead of it. `take` first brings the
+  // editor to the draft as it is now. The insert is the person's own edit,
+  // typed into a focused composer, and one undo step of its own; the next key
+  // typed starts another.
   useEffect(() => {
     if (editor === null) return;
     const text = startupTextRef.current?.take() ?? null;
@@ -641,6 +646,11 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       editor
         .chain()
         .command(({ tr }) => {
+          tr.setSelection(
+            caretPlacedRef.current
+              ? Selection.near(tr.doc.resolve(tr.selection.to), -1)
+              : Selection.atEnd(tr.doc),
+          );
           closeHistory(tr.insertText(text));
           return true;
         })
@@ -804,6 +814,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       withEditorGuard(applyingContentRef, () =>
         editor.commands.setContent(normalized.content, { emitUpdate }),
       );
+      caretPlacedRef.current = true;
       if (normalized.selection !== null) {
         editor.commands.setTextSelection({
           from: normalized.selection.from,

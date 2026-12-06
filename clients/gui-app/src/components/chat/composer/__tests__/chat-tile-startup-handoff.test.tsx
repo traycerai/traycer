@@ -683,3 +683,60 @@ describe("a draft that arrives while the editor is being built", () => {
     expect(savedText()).not.toContain("older");
   });
 });
+
+describe("a saved draft present when the text is delivered", () => {
+  function savedDraft(
+    text: string,
+    selection: { readonly from: number; readonly to: number } | null,
+  ): void {
+    draftStore.useComposerDraftStore.setState((state) => ({
+      drafts: {
+        ...state.drafts,
+        [chatDraftKey(address)]: {
+          ...draftStore.EMPTY_COMPOSER_DRAFT,
+          content: {
+            type: "doc",
+            content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+          },
+          selection,
+          resetEpoch: 1,
+          revision: 1,
+        },
+      },
+    }));
+  }
+
+  it("takes the text at its end when the draft stored no caret", async () => {
+    const user = userEvent.setup();
+    savedDraft("hello", null);
+    const view = render(tileUi(TILE, false));
+    await user.keyboard("abc");
+
+    view.rerender(tileUi(TILE, true));
+    const editor = await screen.findByRole("textbox");
+
+    await waitFor(() => {
+      expect(editor.textContent).toBe("helloabc");
+    });
+    await waitFor(() => {
+      expect(savedText()).toContain("helloabc");
+    });
+  });
+
+  it("keeps a restored selected range: the text follows it, and one undo leaves the draft", async () => {
+    const user = userEvent.setup();
+    savedDraft("hello", { from: 1, to: 6 });
+    const view = render(tileUi(TILE, false));
+    await user.keyboard("abc");
+
+    view.rerender(tileUi(TILE, true));
+    const editor = await screen.findByRole("textbox");
+
+    await waitFor(() => {
+      expect(editor.textContent).toBe("helloabc");
+    });
+    editor.dispatchEvent(keyEvent("keydown", "z", { ctrlKey: true }));
+
+    expect(composerText()).toBe("hello");
+  });
+});

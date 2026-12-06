@@ -7,10 +7,17 @@ import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
+import { isMac } from "@/lib/keybindings/platform";
 import { ComposerPromptEditor } from "../composer-prompt-editor";
 import type { ComposerPromptEditorHandle } from "../composer-prompt-editor";
 import { ComposerStartupTextContext } from "../composer-startup-text-context";
 import { createComposerPickerStore } from "../picker/composer-picker-store";
+
+// The keeper asks the platform on every key: each test says which one it is on.
+vi.mock("@/lib/keybindings/platform", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/keybindings/platform")>()),
+  isMac: vi.fn(() => false),
+}));
 
 // The keeper, the bridge and the stores they read keep module state: all are
 // imported fresh per test so each test starts with a keeper of its own.
@@ -63,6 +70,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  vi.mocked(isMac).mockReturnValue(false);
   cleanup();
   keys.dropStartupKeys();
   window.removeEventListener("keydown", noteKey);
@@ -318,6 +326,125 @@ describe("text typed while the window starts", () => {
     });
   });
 
+  describe("Control and AltGraph", () => {
+    it("keeps every character around a Windows AltGr sequence, in order", () => {
+      bindRestoredChat();
+      press("a", {});
+      press("Control", { ctrlKey: true });
+      press("AltGraph", { ctrlKey: true, altKey: true });
+      press("@", { ctrlKey: true, altKey: true, modifierAltGraph: true });
+      press("b", {});
+
+      expect(seen.map((event) => event.key)).toEqual(["Control", "AltGraph"]);
+      expect(textOf(mountRestored("").handle().getJSON())).toBe("a@b");
+    });
+
+    it("ends keeping on Control with a letter after an AltGr character", () => {
+      bindRestoredChat();
+      press("a", {});
+      press("Control", { ctrlKey: true });
+      press("AltGraph", { ctrlKey: true, altKey: true });
+      press("@", { ctrlKey: true, altKey: true, modifierAltGraph: true });
+      press("Control", { ctrlKey: true });
+      const shortcut = press("k", { ctrlKey: true });
+      const after = press("b", {});
+
+      expect(shortcut.defaultPrevented).toBe(false);
+      expect(after.defaultPrevented).toBe(false);
+      expect(textOf(mountRestored("").handle().getJSON())).toBe("a@");
+      for (const key of ["Control", "k", "b"]) {
+        window.dispatchEvent(
+          new KeyboardEvent("keyup", { key, code: key, bubbles: true }),
+        );
+      }
+    });
+
+    it("ends keeping on Control with a letter that is not AltGraph", () => {
+      bindRestoredChat();
+      typeText("ab");
+      press("Control", { ctrlKey: true });
+      const shortcut = press("k", { ctrlKey: true });
+      typeText("cd");
+
+      expect(shortcut.defaultPrevented).toBe(false);
+      expect(seen.map((event) => event.key)).toEqual([
+        "Control",
+        "k",
+        "c",
+        "d",
+      ]);
+      expect(textOf(mountRestored("").handle().getJSON())).toBe("ab");
+      // Release what is held so no guard outlives the test.
+      for (const key of ["Control", "k"]) {
+        window.dispatchEvent(
+          new KeyboardEvent("keyup", { key, code: key, bubbles: true }),
+        );
+      }
+    });
+  });
+
+  describe("on a Mac, where Option types characters", () => {
+    beforeEach(() => {
+      vi.mocked(isMac).mockReturnValue(true);
+    });
+
+    function releaseKeys(...codes: string[]): void {
+      for (const code of codes) {
+        window.dispatchEvent(
+          new KeyboardEvent("keyup", { key: code, code, bubbles: true }),
+        );
+      }
+    }
+
+    it("keeps an Option character, and a bare Option press neither keeps nor ends", () => {
+      bindRestoredChat();
+      press("a", {});
+      press("Alt", { code: "AltLeft", altKey: true });
+      press("@", { code: "KeyL", altKey: true });
+      releaseKeys("AltLeft");
+      press("b", {});
+
+      expect(seen.map((event) => event.key)).toEqual(["Alt"]);
+      expect(textOf(mountRestored("").handle().getJSON())).toBe("a@b");
+    });
+
+    it("ends keeping on Option with a digit key, which the app uses as a shortcut", () => {
+      bindRestoredChat();
+      press("a", {});
+      const shortcut = press("¡", { code: "Digit1", altKey: true });
+      press("b", {});
+
+      expect(shortcut.defaultPrevented).toBe(false);
+      expect(seen).toContain(shortcut);
+      expect(textOf(mountRestored("").handle().getJSON())).toBe("a");
+      releaseKeys("Digit1", "b");
+    });
+
+    it("ends keeping on a dead key", () => {
+      bindRestoredChat();
+      press("a", {});
+      press("Dead", { code: "KeyE", altKey: true });
+      press("b", {});
+
+      expect(textOf(mountRestored("").handle().getJSON())).toBe("a");
+      releaseKeys("KeyE", "b");
+    });
+  });
+
+  it("ends keeping on a bare Alt press when not on a Mac", () => {
+    bindRestoredChat();
+    press("a", {});
+    const alt = press("Alt", { code: "AltLeft", altKey: true });
+    press("b", {});
+
+    expect(alt.defaultPrevented).toBe(false);
+    expect(seen).toContain(alt);
+    expect(textOf(mountRestored("").handle().getJSON())).toBe("a");
+    window.dispatchEvent(
+      new KeyboardEvent("keyup", { key: "Alt", code: "AltLeft" }),
+    );
+  });
+
   it("is not kept when typed into a focused field, and ends keeping", () => {
     bindRestoredChat();
     typeText("ab");
@@ -445,6 +572,43 @@ describe("text typed while the window starts", () => {
 
       expect(repeat.defaultPrevented).toBe(false);
       expect(seen).toEqual([repeat]);
+    });
+
+    function releaseOnly(key: string, init: KeyboardEventInit): void {
+      window.dispatchEvent(
+        new KeyboardEvent("keyup", { key, code: key, bubbles: true, ...init }),
+      );
+    }
+
+    it("lets go of a key pressed with Meta down when Meta is released, as macOS sends no keyup for it", () => {
+      bindRestoredChat();
+      typeText("ab");
+      press("Meta", { metaKey: true });
+      press("k", { metaKey: true });
+      releaseOnly("Meta", {});
+      const mounted = mountRestored("");
+      const dom = editorOf(mounted);
+      seen = [];
+
+      const repeat = pressAt(dom, "k", { repeat: true });
+
+      expect(repeat.defaultPrevented).toBe(false);
+      expect(seen).toEqual([repeat]);
+    });
+
+    it("still swallows a plain held key after a Meta release", () => {
+      bindRestoredChat();
+      typeText("ab");
+      press("Enter", {});
+      press("Meta", { metaKey: true });
+      press("k", { metaKey: true });
+      releaseOnly("Meta", {});
+      const mounted = mountRestored("");
+      const dom = editorOf(mounted);
+
+      const repeat = pressAt(dom, "Enter", { repeat: true });
+
+      expect(repeat.defaultPrevented).toBe(true);
     });
 
     it("is forgotten when the window loses focus, whose key releases it never sees", () => {
