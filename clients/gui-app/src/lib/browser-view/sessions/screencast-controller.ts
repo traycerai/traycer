@@ -46,6 +46,7 @@ import { wheelDeltaToPixels } from "@/lib/wheel-delta-to-pixels";
 import { isTextHistoryShortcut } from "@traycer-clients/shared/keybindings/text-history-shortcut";
 import { isMac } from "@/lib/keybindings/platform";
 import { endNativeComposition } from "@/lib/native-composition";
+import { isMobileApp } from "@/lib/mobile-app";
 
 const WHEEL_LINE_HEIGHT_PX = 16;
 
@@ -255,6 +256,7 @@ export interface ScreencastController {
    */
   readonly noteStreamLost: (redials: boolean) => void;
   readonly noteCompositionCapability: (frame: CompositionCapability) => void;
+  readonly noteTextFocus: (frame: TextFocus) => void;
   readonly noteCompositionEnded: (frame: CompositionEnded) => void;
   readonly noteArmed: (armEpoch: number) => void;
   /**
@@ -387,6 +389,8 @@ interface CapturedPointer {
 }
 
 type PointerPress = Omit<PointerClickCount, "count">;
+
+type TextFocus = Extract<BrowserScreencastServerFrame, { kind: "textFocus" }>;
 
 type PressImeFocus = "current" | (() => void) | null;
 
@@ -698,6 +702,11 @@ export function createScreencastController(options: {
   let spentMirroredInput: HTMLInputElement | null = null;
   let mirroredImeHandoffFrom: HTMLInputElement | null = null;
   let compositionCapability: CompositionCapability | null = null;
+  let textFocusDocument: number | null = null;
+  let nextFocusTap = 0;
+  let pendingFocusTap: number | null = null;
+  let followsTextFocus = false;
+  let deferredTextBlur = false;
   let nextCompositionId = 0;
   /** Which hidden input typing goes to: the one of the two that last took focus. */
   let spareInputHasKeys = false;
@@ -1054,6 +1063,9 @@ export function createScreencastController(options: {
     lastMuxInputSeq = null;
     unconsumedReliableSeq = null;
     gestureArmed = false;
+    pendingFocusTap = null;
+    followsTextFocus = false;
+    deferredTextBlur = false;
     // The card answers only the current dialog, so dropping it takes the card
     // down: left up, it could never be answered, and the host's settle for it
     // would find nothing here to match.
@@ -1199,6 +1211,8 @@ export function createScreencastController(options: {
   ): boolean => {
     const aimed = pressStillAimed(entry.surface);
     logTap(aimed ? "sent-on-arm" : "stale-on-arm", entry.surface.token);
+    if (!aimed && pendingFocusTap === entry.up.focusTapId)
+      pendingFocusTap = null;
     if (dropsStalePress(aimed)) return false;
     sendPointerClick(entry.down, entry.up, entry.press);
     return aimed;
@@ -1444,6 +1458,52 @@ export function createScreencastController(options: {
     target !== null &&
     (target === refs.imeInputRef.current ||
       target === refs.imeSpareInputRef.current);
+
+  const closeTextKeyboard = (): void => {
+    if (openComposition !== null || composing) {
+      deferredTextBlur = true;
+      return;
+    }
+    deferredTextBlur = false;
+    const focused = keyInput()?.ownerDocument.activeElement;
+    if (focused instanceof HTMLElement && isKeyInput(focused)) focused.blur();
+  };
+
+  const noteTextFocusDocument = (revision: number): boolean => {
+    if (textFocusDocument === revision) return true;
+    if (textFocusDocument !== null) {
+      if (revision < textFocusDocument) return false;
+      pendingFocusTap = null;
+      if (followsTextFocus) closeTextKeyboard();
+    }
+    textFocusDocument = revision;
+    return true;
+  };
+
+  const openTextKeyboard = (): void => {
+    if (!visible || activeDialog !== null) return;
+    const input = keyInput();
+    if (input === null) return;
+    const { activeElement, body } = input.ownerDocument;
+    if (activeElement === body || isKeyInput(activeElement)) input.focus();
+  };
+
+  const noteTextFocus = (frame: TextFocus): void => {
+    if (frame.armEpoch !== null && frame.armEpoch !== activeArmEpoch) return;
+    if (
+      !noteTextFocusDocument(frame.documentRevision) ||
+      frame.armEpoch === null
+    )
+      return;
+    if (frame.settledTapId !== null) {
+      if (frame.settledTapId !== pendingFocusTap) return;
+      pendingFocusTap = null;
+      if (frame.editable === true) openTextKeyboard();
+    }
+    if (!followsTextFocus || pendingFocusTap !== null) return;
+    if (frame.editable === false) closeTextKeyboard();
+    else if (frame.editable === true) deferredTextBlur = false;
+  };
 
   const focusOtherImeInput = (input: HTMLInputElement): void => {
     const other =
@@ -1833,7 +1893,12 @@ export function createScreencastController(options: {
     }
   };
 
-  const releaseForwardedPageKeys = (): void => releaseForwardedKeys(false);
+  const releaseForwardedPageKeys = (): void => {
+    pendingFocusTap = null;
+    followsTextFocus = false;
+    deferredTextBlur = false;
+    releaseForwardedKeys(false);
+  };
 
   /**
    * The window left, so the rest of a keystroke may never come: it blurred,
@@ -2031,6 +2096,9 @@ export function createScreencastController(options: {
     let focusIme: PressImeFocus = null;
     let surface: PressSurface | null = null;
     if (!chorded) {
+      pendingFocusTap = null;
+      followsTextFocus = false;
+      deferredTextBlur = false;
       event.preventDefault();
       focusIme = commitCompositionForPress();
       // A new primary pointer proves that the previous one of this type lifted.
@@ -2333,6 +2401,25 @@ export function createScreencastController(options: {
     return aimed ? "button-held" : "stale-frame";
   };
 
+  const touchFocusTap = (
+    focus: PressImeFocus,
+    aimed: boolean,
+  ): Pick<ScreencastPointerInput, "focusTapId"> => {
+    if (!aimed) return {};
+    if (focus === null || textFocusDocument === null) {
+      focusImeAfterPress(focus, true);
+      return {};
+    }
+    const focusTapId = ++nextFocusTap;
+    pendingFocusTap = focusTapId;
+    followsTextFocus = true;
+    deferredTextBlur = false;
+    // Mobile web needs the gesture. The composition handoff also uses its
+    // existing gesture path so the keyboard can finish the marked word.
+    if (!isMobileApp() || focus !== "current") focusImeAfterPress(focus, true);
+    return { focusTapId };
+  };
+
   const onTouchPointerUp = (
     event: ReactPointerEvent<HTMLButtonElement>,
   ): void => {
@@ -2378,26 +2465,18 @@ export function createScreencastController(options: {
       noteLostPress();
       return;
     }
-    // A tap is a click, and a click is where typing goes - so the hidden IME
-    // input takes focus, raising the phone's keyboard. It happens HERE, after
-    // the checks above, and only for a tap still aimed: focusing for any other
-    // raises the keyboard over a tap the page never receives, leaving it
-    // covering the screen. Still inside the pointer-up handler, so it is still
-    // the user gesture iOS requires. Nothing has to undo it: only a deliberate
-    // release disarms, so focus leaving the IME input later costs the tile
-    // nothing.
     const released: ScreencastPointerInput = {
       ...pressed,
       type: "up",
       buttons: 0,
       modifiers: inputModifiers(event),
+      ...touchFocusTap(focusIme, aimed),
     };
     const press = pointerPress({
       button: 0,
       clientX: touch.startX,
       clientY: touch.startY,
     });
-    if (aimed) focusImeAfterPress(focusIme, true);
     if (activeArmEpoch !== null) {
       logTap(aimed ? "sent" : "stale-frame", downSequence);
       sendPointerClick(pressed, released, press);
@@ -2692,6 +2771,7 @@ export function createScreencastController(options: {
       compositionCapability = frame;
       if (targetChanged) retireMirroredComposition();
     },
+    noteTextFocus,
     noteCompositionEnded: (frame) => {
       pendingInput = pendingInput.filter(
         (entry) =>
@@ -2713,6 +2793,7 @@ export function createScreencastController(options: {
     },
     noteStreamLost: (redials) => {
       compositionCapability = null;
+      textFocusDocument = null;
       retireMirroredComposition();
       navUrl = null;
       navLoading = false;
@@ -3047,6 +3128,10 @@ export function createScreencastController(options: {
         if (openComposition !== null) openComposition.input.value = "";
         openComposition = null;
         event.currentTarget.value = "";
+        if (deferredTextBlur)
+          queueMicrotask(() => {
+            if (deferredTextBlur) closeTextKeyboard();
+          });
         if (!ownComposition) return;
         if (open?.mirror) {
           finishMirroredComposition(open.mirror, event.data);

@@ -83,6 +83,9 @@ export function openNativeCaptureStream(
     if (status === "open") {
       if (ended || opened) return;
       opened = true;
+      const version = session.getNegotiatedSchemaVersion();
+      if (version?.major === 1 && version.minor >= 1)
+        handlers.onTextFocusEnabled?.();
       handlers.onOpened();
       return;
     }
@@ -98,6 +101,19 @@ export function openNativeCaptureStream(
       session.sendClientFrame(
         { kind: "frame", hasBinaryPayload: true, ...header },
         jpeg,
+      );
+    },
+    sendTextFocus: (observation) => {
+      const version = session.getNegotiatedSchemaVersion();
+      if (ended || version?.major !== 1 || version.minor < 1) return;
+      session.sendClientFrame(
+        {
+          kind: "textFocus",
+          hasBinaryPayload: false,
+          captureGeneration: start.captureGeneration,
+          observation,
+        },
+        null,
       );
     },
     sendDrawState: (report) => {

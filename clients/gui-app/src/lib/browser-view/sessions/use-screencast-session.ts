@@ -862,11 +862,30 @@ export function useScreencastSession(
       }));
     };
 
+    const onKeyboardStateFrame = (
+      frame: BrowserScreencastServerFrame,
+    ): boolean => {
+      switch (frame.kind) {
+        case "compositionCapability":
+          controller.noteCompositionCapability(frame);
+          return true;
+        case "textFocus":
+          controller.noteTextFocus(frame);
+          return true;
+        case "compositionEnded":
+          controller.noteCompositionEnded(frame);
+          return true;
+        default:
+          return false;
+      }
+    };
+
     const onServerFrame = (
       frame: BrowserScreencastServerFrame,
       binaryPayload: Uint8Array | null,
     ): void => {
       if (stream !== null && !isCurrent()) return;
+      if (onKeyboardStateFrame(frame)) return;
       // A fresh capture the client has not presented yet: the ack-tracking
       // sequence resets so the ended plane's stale one cannot linger.
       if (PRESENTED_SEQUENCE_RESET_KINDS.has(frame.kind)) {
@@ -891,10 +910,6 @@ export function useScreencastSession(
         hostSilence.noteProbe(frame.probeId);
       } else if (frame.kind === "inputAck") {
         controller.noteInputAck(frame.armEpoch, frame.lastSeq);
-      } else if (frame.kind === "compositionCapability") {
-        controller.noteCompositionCapability(frame);
-      } else if (frame.kind === "compositionEnded") {
-        controller.noteCompositionEnded(frame);
       } else if (frame.kind === "captureMode") {
         onCaptureMode(frame.mode);
       } else if (frame.kind === "sdpOffer") {
