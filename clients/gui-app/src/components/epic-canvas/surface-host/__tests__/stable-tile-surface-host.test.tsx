@@ -1,4 +1,4 @@
-import { StrictMode } from "react";
+import { StrictMode, use, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -26,6 +26,7 @@ import {
   resetTileSurfaceEnvironmentRegistryForTesting,
 } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
 import { resetTileSurfaceGeometryCoordinatorForTesting } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
+import { ConcealmentKeepsBoxContext } from "@/components/epic-canvas/surface-host/concealment-keeps-box-context";
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
 import {
   HOSTED_TILE_INSTANCE_ID_ATTRIBUTE,
@@ -1226,6 +1227,49 @@ describe("StableTileSurfaceHost geometry retention while hidden (confirmed scrol
     expect(readFirst).not.toHaveBeenCalled();
     expect(readSecond).not.toHaveBeenCalled();
     for (const { slot } of slots) slot.remove();
+  });
+
+  it("a hosted body's concealment getter answers whether the record's applied rect has an area", () => {
+    seedOneChat();
+    const slot = document.createElement("div");
+    document.body.appendChild(slot);
+    stubElementRect(slot, { left: 0, top: 0, width: 0, height: 0 });
+    const getters: Array<(() => boolean) | null> = [];
+    function ContextProbe(): ReactNode {
+      getters.push(use(ConcealmentKeepsBoxContext));
+      return null;
+    }
+    render(<StableTileSurfaceHost renderRecordBody={() => <ContextProbe />} />);
+    act(() => {
+      publishWithAnchor("chat-1", slot, {
+        topLevelVisible: true,
+        topLevelFocused: false,
+      });
+    });
+    const getter = getters.at(-1);
+    if (getter === undefined || getter === null) {
+      throw new Error("expected the hosted body to receive a getter");
+    }
+    expect(getter()).toBe(false);
+
+    act(() => {
+      stubElementRect(slot, { left: 10, top: 20, width: 300, height: 200 });
+      deliverResize(slot);
+    });
+    expect(getter()).toBe(true);
+
+    act(() => {
+      publishWithAnchor("chat-1", slot, {
+        topLevelVisible: false,
+        topLevelFocused: false,
+      });
+    });
+    act(() => {
+      stubElementRect(slot, { left: 10, top: 20, width: 0, height: 0 });
+      deliverResize(slot);
+    });
+    expect(getter()).toBe(true);
+    slot.remove();
   });
 });
 
