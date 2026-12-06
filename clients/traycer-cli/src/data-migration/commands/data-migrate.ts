@@ -10,12 +10,24 @@ import {
   resolveDataRoot,
 } from "@traycer/protocol/config/data-root";
 import { parseSetupDataRootInput } from "@traycer/protocol/config/data-root-setup-input";
-import { CLI_ERROR_CODES, isErrnoException } from "../../runner/errors";
-import type { MigrationEngineDeps } from "../engine/engine-deps";
+import {
+  CLI_ERROR_CODES,
+  isErrnoException,
+  toCliError,
+} from "../../runner/errors";
+import type {
+  WindowsHandoffOutcome,
+  WindowsHandoffRequest,
+} from "../../service/windows-handoff-record";
+import {
+  productionMigrationEngineDeps,
+  type MigrationEngineDeps,
+} from "../engine/engine-deps";
 import type { EngineProgress, EngineResult } from "../engine/engine-types";
 import {
   inspectMigrationReadonly,
   presentImpact,
+  resumeHandedOffMigration,
   resumeMigration,
   rollbackMigration,
   startMigration,
@@ -288,7 +300,38 @@ export async function settleMigrationRun(
 ): Promise<DataCommandOutcome> {
   let result = first;
   for (;;) {
-    if (result.kind === "done") return doneOutcome(result);
+    if (result.kind === "done") {
+      if (result.handoff === undefined) return doneOutcome(result);
+      if (result.handoff.wait === null) {
+        return ok({ migrationId: result.journal.id, handedOff: true }, [
+          "Traycer will move your data. This terminal will close, and Traycer will start again. Check the result with `traycer data status`.",
+        ]);
+      }
+      let outcome: WindowsHandoffOutcome;
+      try {
+        outcome = await result.handoff.wait();
+      } catch (error) {
+        const failure = toCliError(error);
+        return failed(
+          failure.code,
+          failure.message,
+          { migrationId: result.journal.id },
+          [],
+        );
+      }
+      const data =
+        typeof outcome.data === "object" && outcome.data !== null
+          ? { ...outcome.data }
+          : {};
+      return outcome.error === null
+        ? ok(data, outcome.text)
+        : failed(
+            outcome.error.code,
+            outcome.error.message,
+            outcome.error.details,
+            outcome.text,
+          );
+    }
     const journal = result.journal;
     if (
       result.reason === "acceptance-required" &&
@@ -344,6 +387,40 @@ export async function settleMigrationRun(
     }
     return stoppedOutcome(result, []);
   }
+}
+
+export async function runHandedOffDataMove(
+  request: Extract<WindowsHandoffRequest, { kind: "move" }>,
+): Promise<WindowsHandoffOutcome> {
+  const signal = new AbortController().signal;
+  const deps = {
+    ...productionMigrationEngineDeps({ signal, progress: () => undefined }),
+    handoffMove: () => Promise.resolve(null),
+  };
+  const deadline = performance.now() + 10_000;
+  let result = await resumeHandedOffMigration(deps, request);
+  while (
+    result.kind === "stopped" &&
+    result.blockers[0]?.code === "coordinator-held" &&
+    performance.now() < deadline
+  ) {
+    await deps.waitForRetry(100);
+    result = await resumeHandedOffMigration(deps, request);
+  }
+  const outcome =
+    result.kind === "done" ? doneOutcome(result) : stoppedOutcome(result, []);
+  return outcome.status === "ok"
+    ? { exitCode: 0, error: null, data: outcome.data, text: [...outcome.text] }
+    : {
+        exitCode: 1,
+        error: {
+          code: outcome.code,
+          message: outcome.message,
+          details: outcome.details,
+        },
+        data: outcome.details,
+        text: [...outcome.text],
+      };
 }
 
 /**

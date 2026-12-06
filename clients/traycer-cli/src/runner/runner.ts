@@ -76,6 +76,14 @@ export async function runCommand(
   fn: CommandFn,
   flags: RawRunnerFlags,
 ): Promise<void> {
+  await runCommandWithExit(fn, flags, finishAndExit);
+}
+
+export async function runCommandWithExit(
+  fn: CommandFn,
+  flags: RawRunnerFlags,
+  finish: (code: number) => Promise<void>,
+): Promise<void> {
   const runtime = resolveRuntimeContext(flags, readonlyEnv());
   if (runtime.json) {
     keepConsoleOffStdout();
@@ -155,7 +163,7 @@ export async function runCommand(
     // Sentry client is still live. `finishAndExit` flushes the first and shuts
     // down the second before letting the loop end - see exit.ts for why the
     // process no longer tears itself down here.
-    await finishAndExit(cliErr.exitCode);
+    await finish(cliErr.exitCode);
     return;
   }
   markCommandSettled();
@@ -190,7 +198,7 @@ export async function runCommand(
       "the CLI process failed while this command was running",
       { commandExitCode: result.exitCode, commandResult: result.data },
     );
-    await finishAndExit(1);
+    await finish(1);
     return;
   }
   runtime.logger.info("CLI command completed", {
@@ -207,7 +215,7 @@ export async function runCommand(
   // first - that is the flush the `host available --include-pre-releases`
   // truncation turned on, and it is unrelated to the teardown abort the rest
   // of that helper addresses. See std-write.ts and exit.ts.
-  await finishAndExit(result.exitCode);
+  await finish(result.exitCode);
 }
 
 // Reports a failure the classification above let through, once per kind per

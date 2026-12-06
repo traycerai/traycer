@@ -15,7 +15,11 @@ import {
   supervisorLockPath,
 } from "../../host/supervisor-lock";
 import { stopHostServiceWithAttempt } from "../../host/update-mutation";
-import { isErrnoException } from "../../runner/errors";
+import {
+  CLI_ERROR_CODES,
+  CliError,
+  isErrnoException,
+} from "../../runner/errors";
 import {
   createServiceController,
   startRelocatedHost,
@@ -249,7 +253,9 @@ async function stopHosts(
         engineBlocker(
           "host-stop-refused",
           label.id,
-          `a running Traycer host could not be stopped (${error instanceof Error ? error.message : String(error)}); finish or stop its work, then retry`,
+          error instanceof CliError && error.code === CLI_ERROR_CODES.HOST_BUSY
+            ? "The host has work in progress. Finish or stop that work, then run the move again."
+            : `a running Traycer host could not be stopped (${error instanceof Error ? error.message : String(error)}); finish or stop its work, then retry`,
         ),
       );
     }

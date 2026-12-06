@@ -4,6 +4,7 @@ import type {
   SessionImpactReport,
   Sha256Digest,
 } from "@traycer/protocol/config/data-migration-contracts";
+import type { WindowsHostStopHandoff } from "../../service/platforms/windows-handoff";
 
 /**
  * Shared vocabulary of the data-root migration engine (issue 718, ticket 6).
@@ -40,6 +41,7 @@ export type EngineResult = (
   | {
       readonly kind: "done";
       readonly journal: MigrationJournal;
+      readonly handoff?: WindowsHostStopHandoff;
     }
   | {
       readonly kind: "stopped";

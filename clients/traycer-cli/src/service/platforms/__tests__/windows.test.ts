@@ -674,6 +674,7 @@ describe("Windows service stale host cleanup", () => {
         claimedParentProcessId: 1,
         created: 1000,
         slot: true,
+        callerStartIdentity: null,
       },
       {
         processId: 200,
@@ -681,6 +682,7 @@ describe("Windows service stale host cleanup", () => {
         claimedParentProcessId: 100,
         created: 2000,
         slot: false,
+        callerStartIdentity: null,
       },
     ]);
     // Windows PowerShell 5.1 emits a bare object for a single row.
@@ -695,6 +697,7 @@ describe("Windows service stale host cleanup", () => {
         claimedParentProcessId: 1,
         created: 1000,
         slot: true,
+        callerStartIdentity: null,
       },
     ]);
     // A row whose ProcessId equals this test process's own pid parses fine -
@@ -710,6 +713,7 @@ describe("Windows service stale host cleanup", () => {
         claimedParentProcessId: 1,
         created: 1000,
         slot: false,
+        callerStartIdentity: null,
       },
     ]);
     // The System Idle Process is pid 0 with parent 0, and `Get-CimInstance
@@ -729,6 +733,7 @@ describe("Windows service stale host cleanup", () => {
         claimedParentProcessId: 0,
         created: 0,
         slot: false,
+        callerStartIdentity: null,
       },
       {
         processId: 100,
@@ -736,6 +741,7 @@ describe("Windows service stale host cleanup", () => {
         claimedParentProcessId: 0,
         created: 0,
         slot: true,
+        callerStartIdentity: null,
       },
     ]);
     // Negative ids are still malformed, `ClaimedParentProcessId` and
@@ -826,6 +832,7 @@ describe("Windows service stale host cleanup", () => {
   it("builds a table scan with the slot's install\\ prefix, ParentProcessId, and Slot fields, and no $excluded/$PID", () => {
     const script = buildWindowsSlotProcessTableScanScript(
       "C:\\Users\\Traycer Dev\\.traycer\\host\\staging",
+      null,
     );
     expect(script).toContain("ParentProcessId = $parentId");
     expect(script).toContain("Slot = $hostMatch");
@@ -845,6 +852,7 @@ describe("Windows service stale host cleanup", () => {
     (quoteChar: string) => {
       const script = buildWindowsSlotProcessTableScanScript(
         `C:\\Users\\O${quoteChar}Brien\\.traycer\\host\\staging`,
+        null,
       );
       expect(script).toContain(`${quoteChar}${quoteChar}`);
     },
@@ -863,6 +871,7 @@ describe("Windows service stale host cleanup", () => {
     // which the fixtures below cover.
     const script = buildWindowsSlotProcessTableScanScript(
       "C:\\Users\\Traycer Dev\\.traycer\\host",
+      null,
     );
     // One read, materialised, so the ages compared come from the same
     // snapshot as the matches.
@@ -926,6 +935,7 @@ describe("Windows service stale host cleanup", () => {
   it("does not use broad production roots as process-match prefixes", () => {
     const script = buildWindowsSlotProcessTableScanScript(
       "C:\\Users\\Traycer Dev\\.traycer\\host",
+      null,
     );
     expect(script).toContain(
       "c:\\users\\traycer dev\\.traycer\\host\\install\\",
@@ -947,6 +957,7 @@ describe("Windows service stale host cleanup", () => {
     // must contain the identical shared slot-match block, verbatim.
     const tableScan = buildWindowsSlotProcessTableScanScript(
       "C:\\Users\\Traycer Dev\\.traycer\\host",
+      null,
     );
     const sharedBlock = [
       "    $exe = ([string]$_.ExecutablePath).ToLowerInvariant().Replace('/', '\\')",
@@ -4303,6 +4314,7 @@ describe("handle-bound kill script", () => {
     const epoch = ".ToUniversalTime() - [datetime]'1970-01-01').Ticks";
     const scan = buildWindowsSlotProcessTableScanScript(
       "C:\\Users\\me\\.traycer\\host",
+      null,
     );
     const kill = buildWindowsHandleBoundKillScript(
       [{ processId: 1, created: 1 }],

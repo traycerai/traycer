@@ -11,6 +11,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   resolveHostAuthMock: vi.fn(),
   runDeviceAuthFlowMock: vi.fn(),
+  authMode: {
+    value: "interactive" as "interactive" | "managed" | "unreadable",
+  },
 }));
 
 vi.mock("../../internal/host-auth", () => ({
@@ -21,7 +24,17 @@ vi.mock("../../auth/login-flow", () => ({
   runDeviceAuthFlow: mocks.runDeviceAuthFlowMock,
 }));
 
+vi.mock("../../internal/managed-host-auth", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../internal/managed-host-auth")>();
+  return {
+    ...actual,
+    currentCliAuthMode: () => mocks.authMode.value,
+  };
+});
+
 import { runSignInPreflight } from "../install-auth";
+import { asWindowsHostStopWorker } from "../windows-host-stop-handoff";
 import { CLI_ERROR_CODES, CliError, cliError } from "../../runner/errors";
 import type { CommandContext } from "../../runner/runner";
 
@@ -89,6 +102,7 @@ describe("runSignInPreflight policy", () => {
 
   beforeEach(() => {
     vi.resetAllMocks();
+    mocks.authMode.value = "interactive";
     setStdoutIsTTY(true);
   });
 
@@ -253,6 +267,100 @@ describe("runSignInPreflight policy", () => {
         reason: "sign-in-incomplete",
       });
       expect(context.runtime.logger.warn).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("in a handed-off command's worker", () => {
+    it.each(["exit", "wait"] as const)(
+      "%s: a signed-out install is refused instead of prompting, whatever the terminal",
+      async (mode) => {
+        mocks.resolveHostAuthMock.mockResolvedValue(null);
+
+        await expect(
+          asWindowsHostStopWorker(mode, () =>
+            runSignInPreflight(fakeCtx(INTERACTIVE), false),
+          ),
+        ).rejects.toMatchObject({
+          code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+          message:
+            "This command needs input and must be run from a terminal outside Traycer.",
+        });
+        expect(mocks.runDeviceAuthFlowMock).not.toHaveBeenCalled();
+      },
+    );
+
+    it("a signed-in install proceeds as it always does", async () => {
+      mocks.resolveHostAuthMock.mockResolvedValue(storedAuth());
+
+      await expect(
+        asWindowsHostStopWorker("exit", () =>
+          runSignInPreflight(fakeCtx(INTERACTIVE), false),
+        ),
+      ).resolves.toEqual({ state: "signed-in", reason: null });
+    });
+
+    it("a credential that vanished after the foreground check refuses before anything is staged", async () => {
+      // The foreground saw a credential; by the worker's preflight it is gone.
+      mocks.resolveHostAuthMock
+        .mockResolvedValueOnce(null)
+        .mockResolvedValue(storedAuth());
+
+      await expect(
+        asWindowsHostStopWorker("exit", () =>
+          runSignInPreflight(fakeCtx(INTERACTIVE), false),
+        ),
+      ).rejects.toMatchObject({ code: CLI_ERROR_CODES.INVALID_ARGUMENT });
+      expect(mocks.runDeviceAuthFlowMock).not.toHaveBeenCalled();
+    });
+
+    it.each(["exit", "wait"] as const)(
+      "%s: an account mode that cannot be read refuses instead of continuing unconfirmed",
+      async (mode) => {
+        mocks.authMode.value = "unreadable";
+
+        await expect(
+          asWindowsHostStopWorker(mode, () =>
+            runSignInPreflight(fakeCtx(INTERACTIVE), false),
+          ),
+        ).rejects.toMatchObject({
+          code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+          message:
+            "This command needs input and must be run from a terminal outside Traycer.",
+        });
+        expect(mocks.resolveHostAuthMock).not.toHaveBeenCalled();
+      },
+    );
+
+    it("a managed slot needs no credential in the worker", async () => {
+      mocks.authMode.value = "managed";
+
+      await expect(
+        asWindowsHostStopWorker("exit", () =>
+          runSignInPreflight(fakeCtx(INTERACTIVE), false),
+        ),
+      ).resolves.toEqual({ state: "managed", reason: null });
+    });
+
+    it("outside the worker an unreadable account mode still continues unconfirmed", async () => {
+      mocks.authMode.value = "unreadable";
+
+      await expect(
+        runSignInPreflight(fakeCtx(INTERACTIVE), false),
+      ).resolves.toEqual({
+        state: "not-checked",
+        reason: "account-unconfirmed",
+      });
+    });
+
+    it("outside the worker the same signed-out install still prompts", async () => {
+      mocks.resolveHostAuthMock.mockResolvedValue(null);
+      mocks.runDeviceAuthFlowMock.mockResolvedValue(undefined);
+
+      await runSignInPreflight(fakeCtx(INTERACTIVE), false).catch(
+        () => undefined,
+      );
+
+      expect(mocks.runDeviceAuthFlowMock).toHaveBeenCalledTimes(1);
     });
   });
 });

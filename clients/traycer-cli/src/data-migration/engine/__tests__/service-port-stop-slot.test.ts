@@ -22,6 +22,7 @@ import type {
 } from "../../../service";
 import type { ServiceLabel } from "../../../service/label";
 import { DEV_DESKTOP_SLOT_ENV } from "../../../store/dev-desktop-slot";
+import { CLI_ERROR_CODES, cliError } from "../../../runner/errors";
 import { cliLockPath } from "../../../store/paths";
 import { labelHostHomeDir, posixServiceRelocationPort } from "../service-port";
 
@@ -283,6 +284,64 @@ describe("posixServiceRelocationPort.stopRunningHosts slot handling", () => {
       },
     ]);
     expect(process.env[DEV_DESKTOP_SLOT_ENV]).toBe("other");
+  });
+
+  describe("when the host refuses the stop", () => {
+    class RefusingController extends FakeServiceController {
+      constructor(private readonly failure: Error) {
+        super(() => {
+          throw new Error("never observed");
+        });
+      }
+
+      override stop(): Promise<void> {
+        return Promise.reject(this.failure);
+      }
+    }
+
+    it("says the host has work in progress and to run the move again, without advising a flag the move does not have", async () => {
+      const controller = new RefusingController(
+        cliError({
+          code: CLI_ERROR_CODES.HOST_BUSY,
+          message: "Host has work in progress. Use --force to stop it anyway.",
+          details: null,
+          exitCode: 1,
+        }),
+      );
+
+      const blockers = await portFor(controller).stopRunningHosts({
+        sourceRoot: root,
+        destinationRoot,
+      });
+
+      expect(blockers).toEqual([
+        {
+          code: "host-stop-refused",
+          object: UNSLOTTED_DEV.id,
+          message:
+            "The host has work in progress. Finish or stop that work, then run the move again.",
+        },
+      ]);
+      expect(blockers[0]?.message).not.toContain("--force");
+    });
+
+    it("keeps the cause for any other refusal", async () => {
+      const controller = new RefusingController(new Error("access denied"));
+
+      const blockers = await portFor(controller).stopRunningHosts({
+        sourceRoot: root,
+        destinationRoot,
+      });
+
+      expect(blockers).toEqual([
+        {
+          code: "host-stop-refused",
+          object: UNSLOTTED_DEV.id,
+          message:
+            "a running Traycer host could not be stopped (access denied); finish or stop its work, then retry",
+        },
+      ]);
+    });
   });
 
   it("reads the attempt record of the label's host home, not the coordinator's slot", async () => {

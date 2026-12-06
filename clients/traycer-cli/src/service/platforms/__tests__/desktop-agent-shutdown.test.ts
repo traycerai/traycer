@@ -10,6 +10,7 @@ import {
   vi,
 } from "vitest";
 import {
+  type CooperativeShutdownOutcome,
   forceStopHostProcess,
   forceStopExactTeardownProcess,
   forceStopHostProcessReporting,
@@ -17,6 +18,7 @@ import {
   requestCooperativeShutdownReporting,
   requestStrictCooperativeShutdown,
 } from "../desktop-agent-shutdown";
+import { asWindowsHostStopWorker } from "../../../host/windows-host-stop-handoff";
 import { ownProcessStartIdentity } from "../../../store/process-identity";
 import { hostHomeDir, hostStopIntentPath } from "../../../store/paths";
 import {
@@ -533,6 +535,92 @@ describe("requestCooperativeShutdown", () => {
 
     expect(outcome).toEqual({ kind: "busy" });
     expect(MOCKS.callHostRpcAtEndpoint).toHaveBeenCalledTimes(1);
+  });
+
+  describe("in a handed-off command's worker, where the caller's own terminal may still be settling", () => {
+    beforeEach(() => {
+      MOCKS.readHostPidMetadata.mockResolvedValue(LIVE_METADATA);
+    });
+
+    const inWorker = (): Promise<CooperativeShutdownOutcome> =>
+      asWindowsHostStopWorker("exit", () =>
+        requestCooperativeShutdown("production", "stop", "shutdown"),
+      );
+
+    it("asks again after a denied claim, and commits only the claim the host granted", async () => {
+      MOCKS.verifyProcessIdentityAsync
+        .mockResolvedValueOnce("alive-same")
+        .mockResolvedValue("dead");
+      MOCKS.callHostRpcAtEndpoint
+        .mockResolvedValueOnce({ denied: "busy" })
+        .mockResolvedValueOnce({ granted: { token: "claim-token" } })
+        .mockResolvedValue({ committed: true });
+
+      await expect(inWorker()).resolves.toEqual({ kind: "stopped" });
+
+      expect(
+        MOCKS.callHostRpcAtEndpoint.mock.calls.map((call) => call[0]),
+      ).toEqual([
+        "lifecycle.claimShutdown",
+        "lifecycle.claimShutdown",
+        "lifecycle.commitShutdown",
+      ]);
+      expect(MOCKS.callHostRpcAtEndpoint.mock.calls[2]?.[1]).toMatchObject({
+        token: "claim-token",
+      });
+    });
+
+    it("leaves a claim denied past the settle window as busy, committing and stopping nothing", async () => {
+      const start = performance.now();
+      let asked = false;
+      // The host answers, and by the time the answer is read the window is over.
+      vi.spyOn(performance, "now").mockImplementation(() =>
+        asked ? start + 20_000 : start,
+      );
+      MOCKS.callHostRpcAtEndpoint.mockImplementation(async () => {
+        asked = true;
+        return { denied: "busy" };
+      });
+
+      await expect(inWorker()).resolves.toEqual({ kind: "busy" });
+
+      expect(
+        MOCKS.callHostRpcAtEndpoint.mock.calls.map((call) => call[0]),
+      ).toEqual(["lifecycle.claimShutdown"]);
+      vi.restoreAllMocks();
+    });
+
+    it("a worker whose caller waits for its result takes a denied claim as final", async () => {
+      MOCKS.callHostRpcAtEndpoint.mockResolvedValue({ denied: "busy" });
+
+      await expect(
+        asWindowsHostStopWorker("wait", () =>
+          requestCooperativeShutdown("production", "stop", "shutdown"),
+        ),
+      ).resolves.toEqual({ kind: "busy" });
+      expect(MOCKS.callHostRpcAtEndpoint).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not re-ask a claim that failed, only one that was denied", async () => {
+      MOCKS.callHostRpcAtEndpoint.mockRejectedValue(new Error("dial timeout"));
+
+      await expect(inWorker()).resolves.toEqual({
+        kind: "unreachable",
+        cause: "dial timeout",
+      });
+      expect(MOCKS.callHostRpcAtEndpoint).toHaveBeenCalledTimes(1);
+    });
+
+    it("outside the worker the same denial is final after one ask", async () => {
+      MOCKS.callHostRpcAtEndpoint
+        .mockResolvedValueOnce({ denied: "busy" })
+        .mockResolvedValue({ granted: { token: "claim-token" } });
+
+      await expect(
+        requestCooperativeShutdown("production", "stop", "shutdown"),
+      ).resolves.toEqual({ kind: "busy" });
+      expect(MOCKS.callHostRpcAtEndpoint).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("maps an RPC failure to unreachable with the cause, never to stopped", async () => {
