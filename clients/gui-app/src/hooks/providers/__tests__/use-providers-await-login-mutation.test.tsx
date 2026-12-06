@@ -321,7 +321,7 @@ describe("useProvidersAwaitLogin overlay merge", () => {
     mocks.requestContext.current = null;
   });
 
-  it("keeps the cached authenticated target when the awaited echo is unauthenticated", async () => {
+  it("keeps cached auth while applying fresh target metadata from the awaited echo", async () => {
     const { queryClient, wrapper } = makeWrapper();
     const listKey = hostQueryKeys.method<HostRpcRegistry, "providers.list">(
       HOST_ID,
@@ -345,6 +345,7 @@ describe("useProvidersAwaitLogin overlay merge", () => {
         profiles: [
           {
             ...legacyV21Profile(),
+            label: "Renamed on host",
             auth: { ...legacyV21Profile().auth, status: "unauthenticated" },
           },
         ],
@@ -366,6 +367,7 @@ describe("useProvidersAwaitLogin overlay merge", () => {
     expect(cached?.providers[0]?.profiles[0]?.auth.status).toBe(
       "authenticated",
     );
+    expect(cached?.providers[0]?.profiles[0]?.label).toBe("Renamed on host");
   });
 
   it("clears the previous ambient account after a successful reconnect before a timeout", async () => {

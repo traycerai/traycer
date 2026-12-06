@@ -174,4 +174,46 @@ describe("a team sign-in answered by an older host", () => {
     expect(within(dialog).queryByText(/Signed in as/)).toBeNull();
     expect(within(dialog).queryByText(/Already signed in as/)).toBeNull();
   });
+
+  it("restarts after a rejected code and holds the distinct fresh attempt at the host boundary", async () => {
+    let releaseSecondAwait!: (answer: TeamAwaitLoginWireAnswer) => void;
+    const secondAwait = new Promise<TeamAwaitLoginWireAnswer>((resolve) => {
+      releaseSecondAwait = resolve;
+    });
+    const harness = await mountTeamProviders({
+      records: [OLD_ACCOUNT],
+      revision: () => "10",
+      answerAfterRequest: () => legacyAnswer({
+        refusal: null,
+        codeRejected: true,
+        state: {
+          ...claudeLoginProviderRow(),
+          profiles: [teamProviderProfile({
+            profileId: MINTED_PROFILE_ID,
+            label: "Old account",
+            authStatus: "authenticated",
+            personNotice: null,
+            apiKeyConfigured: false,
+          })],
+        },
+      }),
+      startAnswerAt: (startIndex) => ({
+        ...teamLoginStartedAnswer(),
+        url: startIndex === 1 ? "https://auth.example/first" : "https://auth.example/fresh",
+        userCode: startIndex === 2 ? "FRESH-42" : null,
+      }),
+      answerAfterStart: () => secondAwait,
+    });
+
+    await userEvent.click(await screen.findByRole("button", { name: "Add a profile" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add a profile" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Sign in" }));
+    await waitFor(() => expect(harness.paramsOf("providers.startLogin")).toHaveLength(2));
+
+    expect(harness.paramsOf("providers.startLogin")).toHaveLength(2);
+    expect(within(dialog).getByText("FRESH-42")).toBeTruthy();
+    expect(within(dialog).queryByText(/Signed in as/)).toBeNull();
+    expect(within(dialog).queryByText(/Already signed in as/)).toBeNull();
+    releaseSecondAwait(teamAwaitLoginSignInRequestAnswer());
+  });
 });

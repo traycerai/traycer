@@ -45,8 +45,8 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe("a team sign-in that closes before its row is listed", () => {
-  it("lists the row on the configuration revision's own poll, with no focus, and writes the picked colour", async () => {
+describe("a team sign-in whose row is not listed yet", () => {
+  it("waits for the row before selecting it and writing the picked colour", async () => {
     let revision = "10";
     const harness = await mountTeamProviders({
       records: [],
@@ -68,10 +68,8 @@ describe("a team sign-in that closes before its row is listed", () => {
       within(dialog).getByRole("button", { name: "Sign in" }),
     );
 
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).toBeNull();
-    });
-    expect(harness.paramsOf("providers.cancelLogin")).toEqual([]);
+    expect(await within(dialog).findByText("Couldn't confirm sign-in.")).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(colourWrites()).toEqual([]);
 
     // The record lands in the cloud and moves the environment's revision.
@@ -216,21 +214,20 @@ async function startSwitchBeforeDestinationIsListed(
 }
 
 describe("a team Switch account whose destination is not listed yet", () => {
-  it("closes on a new sign-in and selects the switched profile when its row arrives", async () => {
-    const { harness, showDestination } =
+  it("keeps an unresolved Switch open without selecting or writing a color", async () => {
+    const { harness } =
       await startSwitchBeforeDestinationIsListed("signed-in");
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).toBeNull();
-    });
+    const dialog = screen.getByRole("dialog", { name: "Add a profile" });
+    expect(await within(dialog).findByText("Couldn't confirm sign-in.")).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Claude Code profile: Team login profile", hidden: true })).toBeTruthy();
+    expect(colourWrites()).toEqual([]);
     expect(harness.paramsOf("providers.cancelLogin")).toEqual([]);
 
-    await showDestination();
-
-    expect(
-      await screen.findByRole("button", {
-        name: "Claude Code profile: Zelda's team account",
-      }),
-    ).toBeTruthy();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Done" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("button", { name: "Claude Code profile: Team login profile" })).toBeTruthy();
+    expect(colourWrites()).toEqual([]);
   });
 
   it("waits for the confirmed existing account and lets the person use it", async () => {
@@ -241,7 +238,8 @@ describe("a team Switch account whose destination is not listed yet", () => {
     });
     await advance(REASK_MS);
     expect(screen.getByRole("dialog", { name: "Add a profile" })).toBeTruthy();
-    expect(screen.queryByText(/Sign-in did not finish/)).toBeNull();
+    expect(screen.getByText("Couldn't confirm sign-in.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Use$/ })).toBeNull();
 
     await showDestination();
@@ -297,74 +295,4 @@ describe("a team Switch account whose destination is not listed yet", () => {
     ).toBeTruthy();
   });
 
-  it("saves both colors when two switched profiles arrive after sign-in", async () => {
-    let revision = "10";
-    let profileId = SWITCHED.profileId;
-    const other = {
-      ...SWITCHED,
-      profileId: "second-team-profile",
-      name: "Second team account",
-    };
-    const otherColor = PROVIDER_PROFILE_ACCENT_COLORS[3];
-    await mountTeamProviders({
-      records: [EXISTING],
-      revision: () => revision,
-      answerAfterRequest: () =>
-        teamAwaitLoginOutcomeAnswer({ kind: "signed-in", profileId }),
-    });
-
-    await submitTeamSwitch(PICKED_COLOR);
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).toBeNull();
-    });
-    profileId = other.profileId;
-    await submitTeamSwitch(otherColor);
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).toBeNull();
-    });
-    expect(colourWrites()).toEqual([]);
-
-    const planned = [
-      [SWITCHED, PICKED_COLOR],
-      [other, otherColor],
-    ] as const;
-    teamProfileRecordHttpBoundary.items = {
-      status: 200,
-      body: {
-        items: planned.map(([profile]) =>
-          configurationItem({
-            kind: "managed_profile",
-            key: `claude:${profile.profileId}`,
-            value: {
-              name: profile.name,
-              color: null,
-              harnessId: "claude",
-              accountIdentity: null,
-              needsLink: false,
-              enabled: true,
-            },
-            revision: 1,
-          }),
-        ),
-      },
-    };
-    teamProfileRecordHttpBoundary.list = {
-      status: 200,
-      body: teamProfileRecordsBody([EXISTING, SWITCHED, other]),
-    };
-    revision = "11";
-    await advance(POLL_MS);
-
-    await waitFor(() => {
-      expect(colourWrites()).toHaveLength(2);
-    });
-    const written = colourWrites().map((write) => write.body);
-    for (const [profile, color] of planned) {
-      expect(written).toContainEqual(
-        expect.stringMatching(
-          new RegExp(`"key":"claude:${profile.profileId}".*"color":"${color}"`),
-        ),
-      );
-    }
-  });
 });

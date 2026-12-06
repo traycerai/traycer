@@ -395,7 +395,7 @@ function MissingTeamLoginProfile(props: {
   readonly onClose: () => void;
   readonly onRetry: () => void;
 }): ReactNode {
-  if (props.unknown)
+  if (props.unknown && !props.liveReadFailed)
     return (
       <ResultFooter
         message="Couldn't confirm sign-in."
@@ -405,7 +405,7 @@ function MissingTeamLoginProfile(props: {
     );
   const isExistingAccountSwitch =
     props.already && props.switchSourceProfileId !== null;
-  if (props.readFailed || (isExistingAccountSwitch && props.liveReadFailed))
+  if (props.readFailed || props.liveReadFailed)
     return (
       <ResultFooter
         message={PROVIDER_STATE_UNREADABLE_COPY}
