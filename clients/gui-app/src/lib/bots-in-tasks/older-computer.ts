@@ -1,4 +1,6 @@
 import { useSyncExternalStore } from "react";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { getEpicSessionHostId } from "@/lib/registries/epic-session-registry";
 import {
   getNegotiatedHostMethods,
   subscribeNegotiatedManifests,
@@ -41,6 +43,37 @@ export function useHostRunsOlderTraycer(hostId: string): boolean {
  */
 export const OLDER_TASK_COMPUTER_NOTICE =
   "This task's computer runs an older Traycer. Update Traycer there to work in this task from here.";
+
+/**
+ * A chat this app would not start on its task's own computer, which runs an
+ * older Traycer. Raised before anything is sent, so nothing was created.
+ */
+export class OlderTaskComputerError extends HostRpcError {
+  constructor() {
+    super({
+      code: "RPC_ERROR",
+      message: OLDER_TASK_COMPUTER_NOTICE,
+      requestId: "client-preflight",
+      method: "epic.createChat",
+      fatalDetails: null,
+    });
+    this.name = "OlderTaskComputerError";
+  }
+}
+
+/**
+ * Throws {@link OlderTaskComputerError} for a chat to be started on `hostId`
+ * in the task `epicId` while that host is the task's own and runs an older
+ * Traycer: nothing is started there from here until it updates. Every
+ * `epic.createChat` this app sends calls it first.
+ */
+export function refuseChatOnOlderTaskComputer(
+  epicId: string,
+  hostId: string,
+): void {
+  if (getEpicSessionHostId(epicId) === hostId && hostRunsOlderTraycer(hostId))
+    throw new OlderTaskComputerError();
+}
 
 /** What a chat on such a host says in place of its message box. */
 export function olderComputerNotice(computerName: string | null): string {

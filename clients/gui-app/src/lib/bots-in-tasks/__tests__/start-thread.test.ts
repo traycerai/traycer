@@ -11,6 +11,7 @@ import type {
   SetChatArchivedRequest,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
+import { OLDER_TASK_COMPUTER_NOTICE } from "@/lib/bots-in-tasks/older-computer";
 
 vi.mock("sonner", () => ({
   toast: {
@@ -113,6 +114,8 @@ interface App {
   /** Resolves every held `epic.createChat`, each with the chat id it asked for. */
   readonly answerCreates: () => void;
   readonly createTaskBot: () => void;
+  /** The task's own computer shakes hands as a Traycer that labels no chats. */
+  readonly runOlderTraycerOnTaskHost: () => void;
   readonly startFreshThread: () => void;
   /** The person branches a thread from the bot's message with `text`. */
   readonly startThreadFrom: (messageId: string, text: string) => void;
@@ -333,6 +336,12 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
     archiveRequests,
     answerCreates: () => {
       for (const answer of heldCreates.splice(0)) answer();
+    },
+    runOlderTraycerOnTaskHost: () => {
+      manifests.recordNegotiatedHostManifest(hostId, {
+        "epic.createChat": { major: 1, minor: 6, supportedMajors: [1] },
+        "epic.status.subscribe": { major: 1, minor: 0, supportedMajors: [1] },
+      });
     },
     createTaskBot: () => {
       startThread.createTaskBot(TASK_ID);
@@ -717,6 +726,27 @@ describe("a thread the host refuses to make", () => {
       expect(app.createChatRequests).toHaveLength(2);
     },
   );
+});
+
+describe("a bot or thread on a task whose own computer runs an older Traycer", () => {
+  it("sends no create and says why, for Add a bot and for a thread", async () => {
+    const app = await boot("held");
+    app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
+    app.runOlderTraycerOnTaskHost();
+    const { toast } = await import("sonner");
+    vi.mocked(toast.error).mockClear();
+
+    app.createTaskBot();
+    app.startFreshThread();
+    await settle();
+
+    expect(app.createChatRequests).toEqual([]);
+    expect(vi.mocked(toast.error).mock.calls.map(([text]) => text)).toEqual([
+      OLDER_TASK_COMPUTER_NOTICE,
+      OLDER_TASK_COMPUTER_NOTICE,
+    ]);
+    expect(app.taskChatIds()).toEqual([BOT_ID]);
+  });
 });
 
 describe("the toast for a task whose chats are still being updated", () => {

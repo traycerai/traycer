@@ -60,7 +60,11 @@ import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messen
 import { toast } from "sonner";
 import { CHAT_NOT_CHECKED_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
 import { CHAT_POWERS_NOTICE } from "@/lib/bots-in-tasks/chat-powers";
-import { olderComputerNotice } from "@/lib/bots-in-tasks/older-computer";
+import {
+  OLDER_TASK_COMPUTER_NOTICE,
+  OlderTaskComputerError,
+  olderComputerNotice,
+} from "@/lib/bots-in-tasks/older-computer";
 import { AGENT_CHAT_NOTICE } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -3883,6 +3887,38 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     } finally {
       restoreLocks();
     }
+  });
+});
+
+describe("a new agent's message on its task's own computer, which runs an older Traycer", () => {
+  it("is refused for good, not held as uncertain: it says why, and the message waits as Not sent until Cancel gives it back", async () => {
+    const error = vi.spyOn(toast, "error");
+    onTestFinished(() => error.mockRestore());
+    const restoreLocks = installImmediateExclusiveLocks();
+    onTestFinished(restoreLocks);
+    seed(SEEDED);
+    mocks.createChatError = new OlderTaskComputerError();
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mount();
+
+    const line = await screen.findByTestId("sandbox-refusal-line");
+    expect(error).toHaveBeenCalledWith(OLDER_TASK_COMPUTER_NOTICE);
+    expect(usePendingSandboxSendStore.getState().sends[SEND_ID]).toMatchObject({
+      dispatch: null,
+      delivery: null,
+    });
+    expect(createChatCalls()).toHaveLength(1);
+
+    fireEvent.click(
+      within(line).getByRole("button", { name: "Cancel the message" }),
+    );
+
+    await waitFor(() => {
+      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+    });
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
+    ).toMatchObject({ content: MESSAGE_CONTENT });
   });
 });
 

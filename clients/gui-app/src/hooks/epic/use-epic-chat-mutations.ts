@@ -38,14 +38,8 @@ import {
   recordOwnerHostLabel,
   toastRequestedRecordWrite,
 } from "@/lib/epics/record-write-outcome-toast";
-import {
-  getEpicSessionHostId,
-  getOpenEpicRegistry,
-} from "@/lib/registries/epic-session-registry";
-import {
-  hostRunsOlderTraycer,
-  OLDER_TASK_COMPUTER_NOTICE,
-} from "@/lib/bots-in-tasks/older-computer";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { refuseChatOnOlderTaskComputer } from "@/lib/bots-in-tasks/older-computer";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { epicMutationKeys } from "@/lib/query-keys";
@@ -320,20 +314,7 @@ function useCreateChatForClient(
         });
       }
       const clientHostId = client?.getActiveHostId() ?? null;
-      // The task's own computer runs an older Traycer: no chat is started
-      // there from here until it updates.
-      if (
-        getEpicSessionHostId(params.epicId) === params.hostId &&
-        hostRunsOlderTraycer(params.hostId)
-      ) {
-        throw new HostRpcError({
-          code: "RPC_ERROR",
-          message: OLDER_TASK_COMPUTER_NOTICE,
-          requestId: "client-pre-flight",
-          method: "epic.createChat",
-          fatalDetails: null,
-        });
-      }
+      refuseChatOnOlderTaskComputer(params.epicId, params.hostId);
       if (clientHostId !== params.hostId) {
         throw new HostRpcError({
           code: "RPC_ERROR",

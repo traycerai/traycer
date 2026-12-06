@@ -202,6 +202,8 @@ import { CHAT_NOT_CHECKED_CODE } from "@traycer/protocol/host/agent/gui/subscrib
 import { AGENT_CHAT_NOTICE } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
 import {
   hostRunsOlderTraycer,
+  OLDER_TASK_COMPUTER_NOTICE,
+  OlderTaskComputerError,
   olderComputerNotice,
 } from "@/lib/bots-in-tasks/older-computer";
 import { toastFromHostError } from "@/lib/host-error-toast";
@@ -1990,7 +1992,16 @@ function sayChatRefusal(state: ChatSessionState, clientActionId: string): void {
   const notice = state.errorNotices.find(
     (candidate) => candidate.clientActionId === clientActionId,
   );
-  switch (notice?.code) {
+  if (notice !== undefined) sayChatClosed(notice.code);
+}
+
+/**
+ * Says a refusal of a chat closed to people as its tile says it: an agent's
+ * chat, one being updated, or one its host could not check, which also offers
+ * Report.
+ */
+function sayChatClosed(code: string): void {
+  switch (code) {
     case CHAT_NOT_CHECKED_CODE:
       reportableWarningToast(
         CHAT_POWERS_NOTICE.unchecked,
@@ -2279,6 +2290,17 @@ async function createSandboxChat(
   return response;
 }
 
+/**
+ * A chat's host refuses a create's first message with these when the chat is
+ * closed to people: definite, never uncertain, so the message waits in its
+ * Not sent line, where Cancel gives it back.
+ */
+const CHAT_CLOSED_CODES: ReadonlySet<string> = new Set([
+  "AGENT_CHAT_READ_ONLY",
+  "CHAT_BEING_UPDATED",
+  CHAT_NOT_CHECKED_CODE,
+]);
+
 /** A refusal is definite; every other failed response may have accepted the create. */
 async function runPendingDispatch(
   send: PendingSandboxSend,
@@ -2339,7 +2361,18 @@ async function runPendingDispatch(
     useStagedSandboxStore.getState().clear(pendingSendSurfaceKey(send.id));
     finishDispatchUi(send, dispatch, response, navigateNestedFocus);
   } catch (error: unknown) {
-    if (
+    if (error instanceof OlderTaskComputerError) {
+      // Nothing was sent, and the task's own computer takes no chat from here
+      // until it updates.
+      refusePendingDispatch(send, dispatch);
+      toast.error(OLDER_TASK_COMPUTER_NOTICE);
+    } else if (
+      error instanceof HostRpcError &&
+      CHAT_CLOSED_CODES.has(error.code)
+    ) {
+      refusePendingDispatch(send, dispatch);
+      sayChatClosed(error.code);
+    } else if (
       error instanceof HostRpcError &&
       error.code === "E_FORK_BOUNDARY_NOT_PUBLISHED"
     ) {

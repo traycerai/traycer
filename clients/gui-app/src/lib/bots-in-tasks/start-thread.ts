@@ -54,6 +54,11 @@ import {
   taskChatTileRef,
 } from "./open-task-pane";
 import { readChatUse, whenChatUseKnown } from "./unused-chat";
+import {
+  OLDER_TASK_COMPUTER_NOTICE,
+  OlderTaskComputerError,
+  refuseChatOnOlderTaskComputer,
+} from "./older-computer";
 import { TASK_UPDATING_MESSAGE } from "@/lib/chats/task-updating-copy";
 
 /** The bot message a thread is branched from. */
@@ -414,12 +419,13 @@ function sendTaskChatCreate(input: {
       ? Promise.resolve(null)
       : input.workspaceMode(client);
   workspaceMode
-    .then((mode) =>
-      client.request(
+    .then((mode) => {
+      refuseChatOnOlderTaskComputer(taskId, hostId);
+      return client.request(
         "epic.createChat",
         mode === null ? request : { ...request, workspaceMode: mode },
-      ),
-    )
+      );
+    })
     .then((response) => {
       if (response.refusal !== undefined) {
         release();
@@ -443,6 +449,10 @@ function sendTaskChatCreate(input: {
       release();
       input.failed();
       clearPendingChatCreation(taskId, chatId);
+      if (error instanceof OlderTaskComputerError) {
+        toast.error(OLDER_TASK_COMPUTER_NOTICE);
+        return;
+      }
       const hostError = toHostRpcError(error, "epic.createChat");
       // Only a thread meets it: the host refuses a thread origin its store
       // has no column for, and writes nothing. Expected, so nothing to report.
