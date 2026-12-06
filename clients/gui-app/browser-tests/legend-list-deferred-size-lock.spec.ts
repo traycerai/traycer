@@ -18,7 +18,9 @@ type Release =
   | "cancel-pending-scroll"
   | "unmount"
   | "replace-all"
-  | "remove-anchor-row";
+  | "remove-anchor-row"
+  | "after-deferred-frame"
+  | "two-reports";
 
 interface ArmPlan {
   readonly rowIndex: number;
@@ -34,6 +36,11 @@ interface ListView {
 declare global {
   interface Window {
     __structural?: () => void;
+    __structuralPrepend?: () => void;
+    __scrollTops?: number[];
+    __lockAtReader?: ListView | null;
+    __scrollToIndex?: (index: number) => void;
+    __commandInFlight?: () => boolean;
     __contentCommit?: () => void;
     __resizeRow?: (index: number, height: number) => void;
     __arm?: (plan: ArmPlan) => void;
@@ -301,7 +308,7 @@ test.describe("a reader leaving the row an anchor lock holds", () => {
   }) => {
     await open(page);
     // One task, so the lock's lifetime cannot lapse between the steps.
-    const lockAfterScroll = await page.evaluate(async (delta) => {
+    const locks = await page.evaluate(async (delta) => {
       if (
         window.__structural === undefined ||
         window.__readerScroll === undefined ||
@@ -311,12 +318,15 @@ test.describe("a reader leaving the row an anchor lock holds", () => {
         throw new Error("no fixture");
       }
       window.__structural();
+      // Live when the reader scrolls, so its release is the scroll's.
+      const before = window.__listView()?.lock?.id ?? null;
       await window.__readerScroll(delta);
-      const lock = window.__listView()?.lock ?? null;
+      const after = window.__listView()?.lock?.id ?? null;
       // Below the reader's row, above the old lock row.
       window.__resizeRow(28, 250);
-      return lock;
+      return { before, after };
     }, LEFT_BEHIND);
+    expect(locks.before).toBe(ANCHOR);
     await page.waitForFunction(
       () =>
         document.querySelector<HTMLElement>('[data-row="row-28"]')
@@ -325,7 +335,7 @@ test.describe("a reader leaving the row an anchor lock holds", () => {
     );
     await nextFrames(page, 3);
     await expectRowTopAt(page, READ, 0);
-    expect(lockAfterScroll).toBeNull();
+    expect(locks.after).toBeNull();
   });
 
   test("a deferred size pass does not place the row a reader has just left", async ({
@@ -479,5 +489,384 @@ test.describe("the element the view's top edge holds across a list adjust", () =
 
     await reflow(page, 100, 300);
     await expectRowTopAt(page, HELD_ROW, -SCROLLED_DOWN);
+  });
+});
+
+// The reader's scroll reaches the list as a report, and what the list does
+// with the lock it holds depends on which writes that report carries.
+test.describe("reports the lock's release reads", () => {
+  /** Row-27 is the row the reader's view top is in after a 300px scroll up
+   *  from row-30, and the one this block reads. */
+  const READ = "row-27";
+
+  async function startAt(page: Page): Promise<void> {
+    await open(page);
+  }
+
+  test("a list write and the reader's scroll in one report still release the lock", async ({
+    page,
+  }) => {
+    await startAt(page);
+    await page.evaluate(() => {
+      const scroller = document.querySelector<HTMLElement>(
+        '[data-testid="list"]',
+      );
+      if (
+        scroller === null ||
+        window.__structural === undefined ||
+        window.__arm === undefined ||
+        window.__resizeRow === undefined
+      ) {
+        throw new Error("no fixture");
+      }
+      const tops: number[] = [];
+      window.__scrollTops = tops;
+      // After the list's own listener has taken the report: the growth
+      // beneath the reader, in the task that handled it.
+      scroller.addEventListener("scroll", () => {
+        tops.push(scroller.scrollTop);
+        if (tops.length === 1) window.__resizeRow?.(28, 250);
+      });
+      window.__structural();
+      window.__arm({
+        rowIndex: 29,
+        readerDelta: 300,
+        release: "after-deferred-frame",
+      });
+      // Above the view: the list writes +60 in its deferred frame.
+      window.__resizeRow(29, 160);
+    });
+    await settle(page);
+    await page.waitForFunction(
+      () =>
+        document.querySelector<HTMLElement>('[data-row="row-28"]')
+          ?.offsetHeight === 250 &&
+        window.__listView?.()?.framePending === false,
+    );
+    await nextFrames(page, 4);
+    // The lock was live when the reader scrolled, in the frame after the
+    // list's own write.
+    expect(
+      (await page.evaluate(() => window.__lockAtReader ?? null))?.lock,
+    ).toEqual({ id: ANCHOR });
+    // One report carried the list's +60 and the reader's -300.
+    expect(
+      (await page.evaluate(() => window.__scrollTops ?? [])).slice(0, 1),
+    ).toEqual([30 * ROW + 60 - 300]);
+    // The view top is 60px into row-27; growth below it moves nothing.
+    await expectRowTopAt(page, READ, -60);
+  });
+
+  test("two reports before the deferred pass compensate keep the growth above the reader's new top row", async ({
+    page,
+  }) => {
+    await startAt(page);
+    await page.evaluate(() => {
+      if (
+        window.__structural === undefined ||
+        window.__arm === undefined ||
+        window.__resizeRow === undefined
+      ) {
+        throw new Error("no fixture");
+      }
+      window.__structural();
+      window.__arm({ rowIndex: 26, readerDelta: 300, release: "two-reports" });
+      // Above the reader's final top row.
+      window.__resizeRow(26, 150);
+    });
+    await settle(page);
+    await expectDeferredUnderLock(page);
+    await page.waitForFunction(
+      () =>
+        document.querySelector<HTMLElement>('[data-row="row-26"]')
+          ?.offsetHeight === 150,
+    );
+    await nextFrames(page, 4);
+    // Row-27 starts the view the reader ended on: the 50px growth above it
+    // is compensated, not carried into the view.
+    await expectRowTopAt(page, READ, 0);
+  });
+
+  test("a view top inside the final row holds that row, not the one the reader left", async ({
+    page,
+  }) => {
+    await open(page);
+    await page.evaluate(async () => {
+      const scroller = document.querySelector<HTMLElement>(
+        '[data-testid="list"]',
+      );
+      if (scroller === null || window.__resizeRow === undefined) {
+        throw new Error("no fixture");
+      }
+      scroller.scrollTop = scroller.scrollHeight;
+      await new Promise<void>((resolve) => {
+        const check = (): void => {
+          if (document.querySelector('[data-row="row-59"]') !== null) {
+            resolve();
+          } else requestAnimationFrame(check);
+        };
+        check();
+      });
+      window.__resizeRow(59, 900);
+    });
+    await page.waitForFunction(
+      () =>
+        document.querySelector<HTMLElement>('[data-row="row-59"]')
+          ?.offsetHeight === 900 &&
+        window.__listView?.()?.framePending === false,
+    );
+    await nextFrames(page, 4);
+    // The view top at row-58: the row the structural commit locks.
+    await page.evaluate(
+      ([selector, top]) => {
+        const scroller = document.querySelector<HTMLElement>(selector);
+        if (scroller === null) throw new Error("no scroller");
+        scroller.scrollTop = top;
+      },
+      [SCROLLER, 58 * ROW] as const,
+    );
+    await expect.poll(() => rowTop(page, "row-58")).toBe(0);
+    await nextFrames(page, 4);
+    await page.evaluate(() => {
+      if (
+        window.__structuralPrepend === undefined ||
+        window.__arm === undefined ||
+        window.__resizeRow === undefined
+      ) {
+        throw new Error("no fixture");
+      }
+      window.__structuralPrepend();
+      // The reader scrolls 200px down, into the final row, while the pass
+      // for the growth above the view waits.
+      window.__arm({ rowIndex: 57, readerDelta: -200, release: "none" });
+      window.__resizeRow(57, 250);
+    });
+    await settle(page);
+    // A lock is live, on a row above the final one, when the reader scrolls.
+    const armed = await page.evaluate(() => window.__armed ?? null);
+    expect(armed?.framePending).toBe(true);
+    expect(armed?.lock).not.toBeNull();
+    expect(armed?.lock?.id).not.toBe("row-59");
+    await nextFrames(page, 4);
+    // Row-59 started 100px below the view top, and the reader moved 200px
+    // down: its top is 100px above the view's.
+    await expectRowTopAt(page, "row-59", -100);
+  });
+
+  test("a view top inside a tall row that fills the view holds that row, not the row below the view", async ({
+    page,
+  }) => {
+    await open(page);
+    await page.evaluate(async () => {
+      const scroller = document.querySelector<HTMLElement>(
+        '[data-testid="list"]',
+      );
+      if (scroller === null || window.__resizeRow === undefined) {
+        throw new Error("no fixture");
+      }
+      scroller.scrollTop = 40 * 100;
+      await new Promise<void>((resolve) => {
+        const check = (): void => {
+          if (document.querySelector('[data-row="row-40"]') !== null) {
+            resolve();
+          } else requestAnimationFrame(check);
+        };
+        check();
+      });
+      window.__resizeRow(40, 900);
+    });
+    await page.waitForFunction(
+      () =>
+        document.querySelector<HTMLElement>('[data-row="row-40"]')
+          ?.offsetHeight === 900 &&
+        window.__listView?.()?.framePending === false,
+    );
+    // The view top 100px into row-40: the 400px view ends inside it, and
+    // row-41 starts 400px past the view's bottom.
+    await page.evaluate(
+      ([selector, top]) => {
+        const scroller = document.querySelector<HTMLElement>(selector);
+        if (scroller === null) throw new Error("no scroller");
+        scroller.scrollTop = top;
+      },
+      [SCROLLER, 40 * ROW + 100] as const,
+    );
+    await expect.poll(() => rowTop(page, "row-40")).toBe(-100);
+    await nextFrames(page, 4);
+    await page.evaluate(() => {
+      if (
+        window.__structural === undefined ||
+        window.__arm === undefined ||
+        window.__resizeRow === undefined
+      ) {
+        throw new Error("no fixture");
+      }
+      window.__structural();
+      // The reader scrolls 50px down inside the row while the pass for its
+      // growth waits.
+      window.__arm({ rowIndex: 40, readerDelta: -50, release: "none" });
+      window.__resizeRow(40, 1000);
+    });
+    await settle(page);
+    expect(await page.evaluate(() => window.__armed ?? null)).toEqual({
+      lock: { id: "row-40" },
+      framePending: true,
+    });
+    await nextFrames(page, 4);
+    // The row grew below the reader: nothing under them moves.
+    await expectRowTopAt(page, "row-40", -150);
+  });
+
+  /** The list's landing report for `scrollToIndex`, then optionally a reader's
+   *  scroll before the command completes; both reports are read once the list
+   *  has taken them. */
+  async function commandThenReader(
+    page: Page,
+    readerDelta: number,
+  ): Promise<{
+    readonly landing: string | null;
+    readonly afterReader: string | null;
+    readonly commandAtReader: boolean;
+  }> {
+    return page.evaluate(async (delta) => {
+      const scroller = document.querySelector<HTMLElement>(
+        '[data-testid="list"]',
+      );
+      if (
+        scroller === null ||
+        window.__structural === undefined ||
+        window.__scrollToIndex === undefined ||
+        window.__listView === undefined ||
+        window.__commandInFlight === undefined
+      ) {
+        throw new Error("no fixture");
+      }
+      const lock = (): string | null => window.__listView?.()?.lock?.id ?? null;
+      const inFlight = window.__commandInFlight;
+      const nextScroll = (): Promise<void> =>
+        new Promise((resolve) => {
+          scroller.addEventListener("scroll", () => resolve(), { once: true });
+        });
+      window.__structural();
+      const landed = nextScroll();
+      window.__scrollToIndex(20);
+      await landed;
+      const landing = lock();
+      if (delta === 0)
+        return { landing, afterReader: landing, commandAtReader: false };
+      const reported = nextScroll();
+      scroller.scrollTop -= delta;
+      await reported;
+      return { landing, afterReader: lock(), commandAtReader: inFlight() };
+    }, readerDelta);
+  }
+
+  test("a command's own landing report does not release the lock", async ({
+    page,
+  }) => {
+    await open(page);
+    const seen = await commandThenReader(page, 0);
+    expect(seen.landing).toBe(ANCHOR);
+  });
+
+  test("a reader's scroll away from a placed command's target releases the lock before the command completes", async ({
+    page,
+  }) => {
+    await open(page);
+    const seen = await commandThenReader(page, 150);
+    // The command's own landing left the lock; the reader's report, with the
+    // command still in flight, is what released it.
+    expect(seen).toEqual({
+      landing: ANCHOR,
+      afterReader: null,
+      commandAtReader: true,
+    });
+  });
+
+  test("the list's own clamp after an end pad leaves the held row where the reader has it through its reflows", async ({
+    page,
+  }) => {
+    await open(page);
+    const frames = (count: number): Promise<void> => nextFrames(page, count);
+    const toEnd = (): Promise<void> =>
+      page.evaluate(
+        ([selector]) => {
+          const scroller = document.querySelector<HTMLElement>(selector);
+          if (scroller === null) throw new Error("no scroller");
+          scroller.scrollTop = scroller.scrollHeight;
+        },
+        [SCROLLER] as const,
+      );
+    await toEnd();
+    await expect
+      .poll(() => page.locator('[data-row="row-59"]').count())
+      .toBe(1);
+    await frames(8);
+    await toEnd();
+    await frames(8);
+    // Row-56 gets two blocks and 200px of its own below them: at the end the
+    // view top is 300px into it, past both blocks, and the edge is the row.
+    await page.evaluate(() => {
+      const row = document.querySelector<HTMLElement>('[data-row="row-56"]');
+      if (row === null) throw new Error("row-56 is not mounted");
+      for (const name of ["1", "2"]) {
+        const block = document.createElement("div");
+        block.dataset.block = name;
+        block.style.height = "100px";
+        row.appendChild(block);
+      }
+      row.style.height = "400px";
+    });
+    await frames(8);
+    await toEnd();
+    await frames(8);
+    await expectRowTopAt(page, "row-56", -300);
+
+    // Row-52 above the view grows while a row in the view shrinks by less:
+    // the list pads the end for its +60 write, and taking the pad off clamps
+    // the view by 50.
+    const before = await scrollTop(page);
+    await page.evaluate(() => {
+      if (window.__resizeRow === undefined) throw new Error("no fixture");
+      window.__resizeRow(52, 160);
+      window.__resizeRow(58, 50);
+    });
+    await expect
+      .poll(async () => (await scrollTop(page)) === (before ?? 0) + 10)
+      .toBe(true);
+    await frames(8);
+    const resting = await rowTop(page, "row-56");
+    if (resting === null) throw new Error("row-56 is not mounted");
+    expect(resting).toBeCloseTo(-250, 0);
+
+    const reflow = async (block: number, row: number): Promise<void> => {
+      await page.evaluate(
+        ([blockHeight, rowHeight]) => {
+          const rowElement = document.querySelector<HTMLElement>(
+            '[data-row="row-56"]',
+          );
+          const first =
+            rowElement?.querySelector<HTMLElement>('[data-block="1"]');
+          if (rowElement === null || first === null || first === undefined) {
+            throw new Error("no blocks");
+          }
+          first.style.height = `${String(blockHeight)}px`;
+          rowElement.style.height = `${String(rowHeight)}px`;
+        },
+        [block, row] as const,
+      );
+      await page.waitForFunction(
+        (height) =>
+          document.querySelector<HTMLElement>('[data-row="row-56"]')
+            ?.offsetHeight === height &&
+          window.__listView?.()?.framePending === false,
+        row,
+      );
+      await frames(8);
+    };
+    await reflow(150, 450);
+    await expectRowTopAt(page, "row-56", resting);
+    await reflow(100, 400);
+    await expectRowTopAt(page, "row-56", resting);
   });
 });

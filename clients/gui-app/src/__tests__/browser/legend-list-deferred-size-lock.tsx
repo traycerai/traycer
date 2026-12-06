@@ -28,6 +28,16 @@ import { isRecord } from "@/lib/editor/prosemirror-json";
  * the deferral and its frame without a timer: the measured row's
  * `onItemSizeChanged` queues a microtask, which runs once the measure has
  * deferred its pass and before the frame.
+ *
+ * Two releases put the reader's scroll later than that microtask:
+ * `after-deferred-frame` scrolls in a frame callback registered after the
+ * list's own, so the list's write for the size change and the reader's scroll
+ * reach the list as one scroll report, and `two-reports` scrolls twice and
+ * sends a scroll event after each, as two reports ahead of the deferred
+ * frame (the browser sends one scroll event per frame). `__structuralPrepend`
+ * is a structural commit that appends no row, for a list whose last row must
+ * stay last. `__scrollToIndex` is a non-animated `scrollToIndex` on the list,
+ * and `__commandInFlight` says whether the list still holds that command.
  */
 
 /** What an armed run does once the measure has deferred its pass. */
@@ -38,12 +48,15 @@ type Release =
   | "cancel-pending-scroll"
   | "unmount"
   | "replace-all"
-  | "remove-anchor-row";
+  | "remove-anchor-row"
+  | "after-deferred-frame"
+  | "two-reports";
 
 interface ArmPlan {
   /** The row whose size change starts the sequence. */
   readonly rowIndex: number;
-  /** How far the reader scrolls up after the release; 0 for no scroll. */
+  /** How far the reader scrolls up after the release (down when negative);
+   *  0 for no scroll. */
   readonly readerDelta: number;
   readonly release: Release;
 }
@@ -59,6 +72,9 @@ declare global {
   interface Window {
     /** One structural commit: a row appended below the view. Arms the lock. */
     __structural?: () => void;
+    /** One structural commit: a row added above every other. Arms the lock
+     *  and appends nothing. */
+    __structuralPrepend?: () => void;
     /** One content-only commit: the last row's label changes, keys unchanged. */
     __contentCommit?: () => void;
     /** Sets one row's height on its element, with no React commit. */
@@ -69,8 +85,15 @@ declare global {
     __readerScroll?: (delta: number) => Promise<void>;
     /** The lock and the deferred frame now; null when the list is gone. */
     __listView?: () => ListView | null;
+    /** Non-animated `scrollToIndex` on the list. */
+    __scrollToIndex?: (index: number) => void;
+    /** Whether the list still holds a scroll command (`scrollingTo`). */
+    __commandInFlight?: () => boolean;
     /** `__listView()` when the armed sequence started, after the deferral. */
     __armed?: ListView | null;
+    /** `__listView()` just before the reader's scroll of an
+     *  `after-deferred-frame` release. */
+    __lockAtReader?: ListView | null;
     /** True once the armed sequence has run its release. */
     __released?: boolean;
   }
@@ -153,6 +176,34 @@ function expireLock(node: HTMLElement): void {
   Reflect.set(lock, "expiresAt", 0);
 }
 
+/** Scrolls in a frame callback registered after the list's own deferred
+ *  frame, so the list's write for the size change and the reader's scroll
+ *  reach the list as one scroll report. */
+function scrollAfterDeferredFrame(node: HTMLElement, delta: number): void {
+  requestAnimationFrame(() => {
+    window.__lockAtReader = readListView();
+    node.scrollTop -= delta;
+    window.__released = true;
+  });
+}
+
+/** Scrolls twice and sends a scroll event after each: the reports the browser
+ *  would send one per frame, as two ahead of the deferred frame. */
+function scrollInTwoReports(node: HTMLElement, delta: number): void {
+  node.scrollTop -= delta / 2;
+  node.dispatchEvent(new Event("scroll"));
+  node.scrollTop -= delta / 2;
+  node.dispatchEvent(new Event("scroll"));
+  window.__released = true;
+}
+
+/** What every release but the late-scrolling ones ends with: the reader's
+ *  scroll, and the release marked done unless a commit still owes it. */
+function finishArmed(node: HTMLElement, armed: ArmPlan): void {
+  if (armed.readerDelta !== 0) node.scrollTop -= armed.readerDelta;
+  if (armed.release !== "content-commit") window.__released = true;
+}
+
 let root: Root | null = null;
 
 export function Harness() {
@@ -226,13 +277,18 @@ export function Harness() {
           );
           break;
         }
+        case "after-deferred-frame":
+          scrollAfterDeferredFrame(node, armed.readerDelta);
+          return;
+        case "two-reports":
+          scrollInTwoReports(node, armed.readerDelta);
+          return;
         case "unmount":
           root?.unmount();
           root = null;
           break;
       }
-      if (armed.readerDelta > 0) node.scrollTop -= armed.readerDelta;
-      if (armed.release !== "content-commit") window.__released = true;
+      finishArmed(node, armed);
     };
     window.__structural = () => {
       replaceRows((current) => {
@@ -240,6 +296,25 @@ export function Harness() {
         nextId.current += 1;
         return [...current, { id, height: 100, label: id }];
       });
+    };
+    window.__structuralPrepend = () => {
+      replaceRows((current) => {
+        const id = `row-${String(nextId.current)}`;
+        nextId.current += 1;
+        return [{ id, height: 100, label: id }, ...current];
+      });
+    };
+    window.__scrollToIndex = (index) => {
+      void listRef.current?.scrollToIndex({ index, animated: false });
+    };
+    window.__commandInFlight = () => {
+      const node = scrollerNode();
+      const state = node === null ? null : listState(node);
+      return (
+        state !== null &&
+        state.scrollingTo !== undefined &&
+        state.scrollingTo !== null
+      );
     };
     window.__contentCommit = contentCommit;
     window.__resizeRow = (index, height) => {
