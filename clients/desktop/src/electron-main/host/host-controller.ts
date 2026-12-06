@@ -4764,7 +4764,12 @@ export class HostController {
       try {
         const args =
           explicitVersion !== null
-            ? ["host", "download", explicitVersion]
+            ? [
+                "host",
+                "download",
+                explicitVersion,
+                ...this.descriptorEligibilityArgs(),
+              ]
             : [
                 "host",
                 "download",
