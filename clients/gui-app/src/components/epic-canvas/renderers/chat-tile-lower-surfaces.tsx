@@ -996,6 +996,8 @@ function useCourierQuestionCard(model: ComposerSurfaceModel): ReactNode {
     return null;
   }
   const { onAnswer, onSkip } = model.interview;
+  // The same rule as the full card: closed with the message box.
+  const answerable = interviewAnswerable(model.access);
   return (
     <CourierQuestionCard
       key={`${model.composer.nodeId}:${pending.blockId}`}
@@ -1003,14 +1005,14 @@ function useCourierQuestionCard(model: ComposerSurfaceModel): ReactNode {
       question={pending.questions[0]}
       isBusy={model.interview.isBusy}
       onAnswer={
-        model.access.canAct
+        answerable
           ? (answers) => {
               onAnswer(pending.blockId, answers);
             }
           : null
       }
       onSkip={
-        model.access.canAct
+        answerable
           ? () => {
               // An explicit Skip carries its settlement envelope, empty here
               // because the simple card holds no drafts.
