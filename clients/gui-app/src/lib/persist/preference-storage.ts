@@ -1466,57 +1466,40 @@ interface AccountLoad {
 }
 
 /**
- * A record as this window holds it: the Local Storage string a store reads
- * and the JSON value an edit applies to. Each form is made from the other
- * once, when first asked for, so an edit applied to the value and a record
- * main served as a value are not serialized unless something reads them as
- * a string. Neither form is ever changed in place.
+ * A record as this window holds it: the JSON value an edit applies to, and
+ * the Local Storage string a store reads, made from the value once when first
+ * asked for. An edit applied to the value and a record main served as a value
+ * are not serialized unless something reads them as a string. The value is
+ * never changed in place.
  */
 class RecordForm {
-  private constructor(
-    private textForm: string | undefined,
-    private jsonForm: PreferenceJson | undefined,
-  ) {}
-
-  static ofText(text: string): RecordForm {
-    return new RecordForm(text, undefined);
-  }
+  private textForm: string | undefined = undefined;
 
   /** `json` must already be what `JSON.parse` would give back: no `undefined` member. */
-  static ofJson(json: PreferenceJson): RecordForm {
-    return new RecordForm(undefined, json);
-  }
+  constructor(private readonly jsonForm: PreferenceJson) {}
 
   text(): string {
     this.textForm ??= JSON.stringify(this.jsonForm);
     return this.textForm;
   }
 
-  /** `undefined` when the string is not JSON. */
-  json(): PreferenceJson | undefined {
-    if (this.jsonForm === undefined && this.textForm !== undefined)
-      this.jsonForm = parsePreferenceJson(this.textForm);
+  json(): PreferenceJson {
     return this.jsonForm;
   }
 
   record(): PreferenceRecordValue | null {
-    const json = this.json();
-    return json === undefined ? null : asObject(json);
+    return asObject(this.jsonForm);
   }
 }
 
 /**
- * Whether two forms hold the same record. Strings compare as strings, as
- * Local Storage values would; a form known only as a value compares by value,
- * so a served record equal to the copy is not shown again.
+ * Whether two forms hold the same record, compared by value so a served
+ * record equal to the copy is not shown again.
  */
 function sameRecord(a: RecordForm | null, b: RecordForm | null): boolean {
   if (a === b) return true;
   if (a === null || b === null) return false;
-  const aJson = a.json();
-  const bJson = b.json();
-  if (aJson === undefined || bJson === undefined) return a.text() === b.text();
-  return jsonEqual(aJson, bJson);
+  return jsonEqual(a.json(), b.json());
 }
 
 function jsonEqual(a: PreferenceJson, b: PreferenceJson): boolean {
@@ -3109,11 +3092,10 @@ function withEdit(
   edit: PreferenceEdit | undefined,
   whole: PreferenceRecordValue | null,
 ): RecordForm | null {
-  if (edit === undefined)
-    return whole === null ? value : RecordForm.ofJson(whole);
+  if (edit === undefined) return whole === null ? value : new RecordForm(whole);
   const current = value === null ? null : value.record();
   const outcome = preferenceEditOutcome(current, edit);
-  return outcome.kind === "applied" ? RecordForm.ofJson(outcome.record) : value;
+  return outcome.kind === "applied" ? new RecordForm(outcome.record) : value;
 }
 
 function newCopy(value: RecordForm | null, revision: number): PreferenceCopy {
@@ -3146,7 +3128,7 @@ function newRequestId(): string {
 }
 
 function formOf(value: PreferenceJson | null): RecordForm | null {
-  return value === null ? null : RecordForm.ofJson(value);
+  return value === null ? null : new RecordForm(value);
 }
 
 /** `value` with one member change applied, or `value` when it changes nothing. */
@@ -3154,13 +3136,13 @@ function withMember(
   value: RecordForm | null,
   change: (record: PreferenceJson | null) => PreferenceJson | null,
 ): RecordForm | null {
-  const current = value === null ? null : (value.json() ?? null);
+  const current = value === null ? null : value.json();
   const next = change(current);
-  return next === null ? value : RecordForm.ofJson(next);
+  return next === null ? value : new RecordForm(next);
 }
 
 function parseCopy(copy: PreferenceCopy): PreferenceJson | null {
-  return copy.value === null ? null : (copy.value.json() ?? null);
+  return copy.value === null ? null : copy.value.json();
 }
 
 /**
