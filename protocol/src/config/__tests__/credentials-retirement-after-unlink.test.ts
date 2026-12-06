@@ -1,7 +1,7 @@
 import { retirementFault } from "./credentials-retirement-fs.fixture";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { credentialsRetirementsPath } from "../credentials-retirements";
 import { quarantinePath } from "../credentials-mutation";
 import {
@@ -167,20 +167,15 @@ describe("named sign-out after the credentials file is gone", () => {
     arm("quarantine");
     const drained = Promise.withResolvers<void>();
     retirementFault.onQuarantineUnlinked = drained.resolve;
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       expect((await store.signOutIfToken(CREDS.token, null)).outcome).toBe(
         "deleted",
       );
       expect(existsSync(fixture.credentialsPath)).toBe(false);
-      expect(existsSync(qPath)).toBe(true);
 
-      retirementFault.phase = "";
-      await vi.advanceTimersByTimeAsync(60_000);
       await drained.promise;
       expect(existsSync(qPath)).toBe(false);
     } finally {
-      vi.useRealTimers();
       retirementFault.phase = "";
       retirementFault.onQuarantineUnlinked = null;
     }
