@@ -38,6 +38,15 @@ import { isRecord } from "@/lib/editor/prosemirror-json";
  * is a structural commit that appends no row, for a list whose last row must
  * stay last. `__scrollToIndex` is a non-animated `scrollToIndex` on the list,
  * and `__commandInFlight` says whether the list still holds that command.
+ *
+ * `structural-first` runs a structural commit in that microtask, before the
+ * reader's scroll, so an anchored pass compensates the size change ahead of
+ * the deferred frame. `__lateResize` is a row resized in the frame callback
+ * of an `after-deferred-frame` release, once the reader has scrolled.
+ * `__scrollLocks` is the anchor lock sampled at every scroll event's
+ * delivery, in the capture phase, before the list has taken the report.
+ * `?height=` and `?draw=` set the scroller's height and the list's
+ * `drawDistance`.
  */
 
 /** What an armed run does once the measure has deferred its pass. */
@@ -50,7 +59,8 @@ type Release =
   | "replace-all"
   | "remove-anchor-row"
   | "after-deferred-frame"
-  | "two-reports";
+  | "two-reports"
+  | "structural-first";
 
 interface ArmPlan {
   /** The row whose size change starts the sequence. */
@@ -94,9 +104,26 @@ declare global {
     /** `__listView()` just before the reader's scroll of an
      *  `after-deferred-frame` release. */
     __lockAtReader?: ListView | null;
+    /** One-shot: a row resized in the frame callback of an
+     *  `after-deferred-frame` release, after the reader's scroll. */
+    __lateResize?: LateResize | null;
+    /** The anchor lock at each scroll event's delivery, before the list has
+     *  taken the report: its row and the time it has left. */
+    __scrollLocks?: LockSample[];
     /** True once the armed sequence has run its release. */
     __released?: boolean;
   }
+}
+
+interface LateResize {
+  readonly index: number;
+  readonly height: number;
+}
+
+interface LockSample {
+  readonly id: string | null;
+  /** Milliseconds until the lock's lifetime ends; null with no lock. */
+  readonly ttl: number | null;
 }
 
 interface Row {
@@ -116,6 +143,12 @@ const INITIAL_ROWS: readonly Row[] = Array.from({ length: 60 }, (_, index) => ({
   height: 100,
   label: `row ${String(index)}`,
 }));
+
+const searchParams = new URLSearchParams(window.location.search);
+/** `?height=` and `?draw=` set the scroller's height and the list's
+ *  `drawDistance` (400 and 500 by default). */
+const SCROLLER_HEIGHT = Number(searchParams.get("height") ?? "400");
+const DRAW_DISTANCE = Number(searchParams.get("draw") ?? "500");
 
 const MVCP_WITH_DATA: MaintainVisibleContentPositionConfig<Row> = {
   data: true,
@@ -169,6 +202,21 @@ function readListView(): ListView | null {
   };
 }
 
+/** The lock's row and what is left of its lifetime, now. */
+function readLockSample(): LockSample {
+  const node = scrollerNode();
+  const state = node === null ? null : listState(node);
+  const lock: unknown = state?.mvcpAnchorLock;
+  if (
+    !isRecord(lock) ||
+    typeof lock.id !== "string" ||
+    typeof lock.expiresAt !== "number"
+  ) {
+    return { id: null, ttl: null };
+  }
+  return { id: lock.id, ttl: lock.expiresAt - Date.now() };
+}
+
 /** Ends the lock's lifetime now, as if it had not been refreshed for 300 ms. */
 function expireLock(node: HTMLElement): void {
   const lock: unknown = listState(node)?.mvcpAnchorLock;
@@ -183,6 +231,11 @@ function scrollAfterDeferredFrame(node: HTMLElement, delta: number): void {
   requestAnimationFrame(() => {
     window.__lockAtReader = readListView();
     node.scrollTop -= delta;
+    const late = window.__lateResize;
+    window.__lateResize = null;
+    if (late !== undefined && late !== null) {
+      window.__resizeRow?.(late.index, late.height);
+    }
     window.__released = true;
   });
 }
@@ -236,13 +289,31 @@ export function Harness() {
         setRows((current) => ({ rows: next(current.rows), structural: true }));
       });
     };
+    const appendRow = (): void => {
+      replaceRows((current) => {
+        const id = `row-${String(nextId.current)}`;
+        nextId.current += 1;
+        return [...current, { id, height: 100, label: id }];
+      });
+    };
+    const scroller = scrollerNode();
+    window.__scrollLocks = [];
+    // Capture phase: the list's own listener has not yet taken the report.
+    scroller?.addEventListener(
+      "scroll",
+      () => {
+        window.__scrollLocks?.push(readLockSample());
+      },
+      { capture: true },
+    );
     afterMeasure.current = (armed) => {
       const node = scrollerNode();
       if (node === null) throw new Error("no scroller");
       const view = readListView();
       window.__armed = view;
       switch (armed.release) {
-        case "none":
+        case "structural-first":
+          appendRow();
           break;
         case "content-commit":
           // Registered after the list's own scroll listener, so the commit
@@ -290,13 +361,7 @@ export function Harness() {
       }
       finishArmed(node, armed);
     };
-    window.__structural = () => {
-      replaceRows((current) => {
-        const id = `row-${String(nextId.current)}`;
-        nextId.current += 1;
-        return [...current, { id, height: 100, label: id }];
-      });
-    };
+    window.__structural = appendRow;
     window.__structuralPrepend = () => {
       replaceRows((current) => {
         const id = `row-${String(nextId.current)}`;
@@ -361,7 +426,7 @@ export function Harness() {
         </div>
       )}
       estimatedItemSize={100}
-      drawDistance={500}
+      drawDistance={DRAW_DISTANCE}
       maintainVisibleContentPosition={
         structural ? MVCP_WITH_DATA : MVCP_SIZE_ONLY
       }
@@ -376,7 +441,7 @@ export function Harness() {
         plan.current = null;
         queueMicrotask(() => afterMeasure.current?.(armed));
       }}
-      style={{ height: 400 }}
+      style={{ height: SCROLLER_HEIGHT }}
       data-testid="list"
     />
   );
