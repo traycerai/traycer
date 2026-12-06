@@ -734,6 +734,7 @@ function ThreadBody(props: {
           systemOverlayActive={false}
           scrollRequest={null}
           onScrollRequestSettled={null}
+          layoutHandleRef={null}
           composerOverlayHeight={130}
           onReaderMoved={null}
           subagentDrillIn={subagentDrillIn}

@@ -282,6 +282,7 @@ export function Channel(): ReactElement {
           scrollRequest={null}
           onScrollRequestSettled={() => undefined}
           onReaderMoved={null}
+          layoutHandleRef={null}
           composerOverlayHeight={0}
           subagentDrillIn={subagentDrillIn}
         />

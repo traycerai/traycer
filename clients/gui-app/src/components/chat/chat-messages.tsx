@@ -197,18 +197,20 @@ import type {
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { BackgroundItem } from "@traycer/protocol/host/agent/gui/subscribe";
-import type { LegendListRef } from "@legendapp/list/react";
+import type { LegendListRef, LegendListState } from "@legendapp/list/react";
 import {
   use,
   useCallback,
   useEffect,
   useEffectEvent,
+  useImperativeHandle,
   useLayoutEffect,
   useInsertionEffect,
   useMemo,
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
+  type RefObject,
 } from "react";
 
 interface ChatMessagesProps {
@@ -307,6 +309,59 @@ interface ChatMessagesProps {
    * parent chat's composer as that subagent's.
    */
   subagentDrillIn: SubagentDrillIn;
+  /** Where this transcript publishes its `ChatTranscriptLayoutHandle`, or
+   *  `null` for an owner that never asks. */
+  layoutHandleRef: RefObject<ChatTranscriptLayoutHandle | null> | null;
+}
+
+/**
+ * How a `whenLaidOut` wait ended. `laid-out`: the rows stand where the reader
+ * will see them. `hidden`: the transcript was hidden or unmounted first.
+ * `unsettled`: they were still not laid out `LAYOUT_WAIT_MAX_FRAMES` frames
+ * after that wait asked.
+ */
+export type ChatTranscriptLayoutOutcome = "laid-out" | "hidden" | "unsettled";
+
+export interface ChatTranscriptLayoutHandle {
+  /**
+   * Answers once the rows this transcript holds stand where the reader will
+   * see them. That means every row in the list's rendered window has been
+   * measured, the list has no adjust left to write, no end correction, restore
+   * or navigation is still landing, and a follower is at the strict end. It
+   * checks from the frame after the call, so a list that is already laid out
+   * answers in that frame. Hidden, it answers `hidden` at once; a hide or
+   * unmount answers every wait still open.
+   */
+  readonly whenLaidOut: () => Promise<ChatTranscriptLayoutOutcome>;
+}
+
+/** Ends a `whenLaidOut` wait that never settles, so its per-frame check
+ *  cannot run for as long as the transcript stays shown. About 2 s at 60 Hz. */
+const LAYOUT_WAIT_MAX_FRAMES = 120;
+
+interface LayoutWaiter {
+  readonly answer: (outcome: ChatTranscriptLayoutOutcome) => void;
+  /** How many frames had been checked when this wait asked. */
+  readonly askedAtFrame: number;
+}
+
+/**
+ * The list's rendered window as a check sees it. The list reports no window as
+ * -1 before its first layout, and as `null` (whatever its typing says) when no
+ * row meets the viewport: between two layouts, or at rest when an end inset
+ * covers the whole viewport.
+ */
+type RenderedWindow = "unmeasured" | "measured" | "empty";
+
+function renderedWindow(state: LegendListState): RenderedWindow {
+  const start = state.startBuffered;
+  const end = state.endBuffered;
+  if (!Number.isInteger(start) || !Number.isInteger(end)) return "empty";
+  if (start < 0 || end < start) return "unmeasured";
+  for (let index = start; index <= end; index += 1) {
+    if (state.sizeAtIndex(index) === undefined) return "unmeasured";
+  }
+  return "measured";
 }
 
 export type ChatScrollRequestOutcome = "landed" | "exhausted" | "cancelled";
@@ -2229,6 +2284,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     hostId,
     identity,
     instanceId,
+    layoutHandleRef,
     messages,
     nextStepActions,
     onFindReadOrdinalChange,
@@ -4539,12 +4595,115 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         )),
     [identity],
   );
+  // `whenLaidOut`'s open waits, the frames checked so far, and the frame that
+  // checks next. A frame is requested only while someone waits.
+  const layoutWaitersRef = useRef<LayoutWaiter[]>([]);
+  const layoutCheckFramesRef = useRef(0);
+  const layoutCheckFrameRef = useRef<number | null>(null);
+  // Whether the previous check found the list's window empty; any check that
+  // stops before reading the window leaves it false.
+  const emptyWindowCheckedRef = useRef(false);
+  const answerLayoutWaiters = useCallback(
+    (outcome: ChatTranscriptLayoutOutcome): void => {
+      const frame = layoutCheckFrameRef.current;
+      if (frame !== null) cancelAnimationFrame(frame);
+      layoutCheckFrameRef.current = null;
+      const waiters = layoutWaitersRef.current;
+      layoutWaitersRef.current = [];
+      for (const waiter of waiters) waiter.answer(outcome);
+    },
+    [],
+  );
+  // Cheapest first: the scroll geometry read is last, and only a follower
+  // gets that far. A restore parked until its anchor's rows arrive moves
+  // nothing before they do, so it holds nothing back; one still landing does.
+  const transcriptLaidOut = useCallback((): boolean => {
+    const emptyBefore = emptyWindowCheckedRef.current;
+    emptyWindowCheckedRef.current = false;
+    const restoreLanding =
+      restorePersistencePendingRef.current &&
+      pendingHydrationRestoreAnchorIdRef.current === null;
+    if (restoreLanding || inFlightNavigationSettleRef.current !== null) {
+      return false;
+    }
+    const list = chatTimelineRef.current;
+    if (list === null) return true;
+    const state = list.getState();
+    if (state.scrollAdjustPending !== 0) return false;
+    const rendered = renderedWindow(state);
+    // A window with no row is at rest only once a second check in a row
+    // finds it so; the first may fall between two layouts.
+    emptyWindowCheckedRef.current = rendered === "empty";
+    if (rendered === "unmeasured" || (rendered === "empty" && !emptyBefore)) {
+      return false;
+    }
+    const latch = followLatchRef.current;
+    if (latch === null) return true;
+    if (latch.hasPendingEndCorrection()) return false;
+    return (
+      timelineScrollModeRef.current !== "following-end" || latch.isAtStrictEnd()
+    );
+  }, []);
+  const checkLayoutWaiters = useCallback(
+    function checkLayoutWaitersOnFrame(): void {
+      layoutCheckFrameRef.current = null;
+      layoutCheckFramesRef.current += 1;
+      if (transcriptLaidOut()) {
+        answerLayoutWaiters("laid-out");
+        return;
+      }
+      const frame = layoutCheckFramesRef.current;
+      const waiting: LayoutWaiter[] = [];
+      for (const waiter of layoutWaitersRef.current) {
+        if (frame - waiter.askedAtFrame < LAYOUT_WAIT_MAX_FRAMES) {
+          waiting.push(waiter);
+          continue;
+        }
+        appLogger.debug(
+          "[transcript] rows never laid out for a waiting owner",
+          { epicId, chatId: taskId, frames: LAYOUT_WAIT_MAX_FRAMES },
+        );
+        waiter.answer("unsettled");
+      }
+      layoutWaitersRef.current = waiting;
+      if (waiting.length === 0) return;
+      layoutCheckFrameRef.current = requestAnimationFrame(
+        checkLayoutWaitersOnFrame,
+      );
+    },
+    [answerLayoutWaiters, epicId, taskId, transcriptLaidOut],
+  );
+  useImperativeHandle(
+    layoutHandleRef,
+    (): ChatTranscriptLayoutHandle => ({
+      whenLaidOut: () => {
+        if (!wasSurfaceVisibleRef.current) return Promise.resolve("hidden");
+        return new Promise<ChatTranscriptLayoutOutcome>((answer) => {
+          layoutWaitersRef.current.push({
+            answer,
+            askedAtFrame: layoutCheckFramesRef.current,
+          });
+          if (layoutCheckFrameRef.current !== null) return;
+          emptyWindowCheckedRef.current = false;
+          layoutCheckFrameRef.current =
+            requestAnimationFrame(checkLayoutWaiters);
+        });
+      },
+    }),
+    [checkLayoutWaiters],
+  );
+  useLayoutEffect(
+    () => () => answerLayoutWaiters("hidden"),
+    [answerLayoutWaiters],
+  );
+
   useLayoutEffect(() => {
     const wasVisible = wasSurfaceVisibleRef.current;
     wasSurfaceVisibleRef.current = visible;
     if (visible === wasVisible) return;
 
     if (!visible) {
+      answerLayoutWaiters("hidden");
       const concealed = concealScrollGeometry();
       concealedScrollGeometryRef.current = concealed;
       // A null read is already the precondition the calls below need: it says
@@ -4656,6 +4815,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     );
     if (!issued) acceptFailedReplayLanding();
   }, [
+    answerLayoutWaiters,
     clearNavigationHighlight,
     closeKeptConcealment,
     concealScrollGeometry,
