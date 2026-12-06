@@ -1,6 +1,6 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -22,6 +22,25 @@ import {
   useProviderProfileEnablementPending,
   useProvidersSetProfileEnabledForClient,
 } from "@/hooks/providers/use-providers-set-profile-enabled-mutation";
+
+const auth = vi.hoisted(() => ({
+  setProfileRecordEnabled:
+    vi.fn<
+      (
+        environmentId: string,
+        harnessId: string,
+        request: { readonly profileId: string; readonly enabled: boolean },
+        callerSignal: AbortSignal | null,
+      ) => Promise<{ readonly kind: "ok" }>
+    >(),
+}));
+
+// The gate's Enable profile writes a shared account's record through the
+// person's session.
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useAuthService: () => auth,
+}));
 
 const HOST_A: HostDirectoryEntry = {
   hostId: "host-A",
@@ -101,6 +120,23 @@ function providerState(enabled: boolean): ProviderCliState {
 
 function providersList(enabled: boolean): ProvidersListResponse {
   return { providers: [providerState(enabled)], native: null };
+}
+
+/** The same list, its profile a shared account's record. */
+function recordProvidersList(enabled: boolean): ProvidersListResponse {
+  const current = providersList(enabled);
+  return {
+    ...current,
+    profileRecordsEnvironmentId: "record-environment",
+    providers: current.providers.map((provider) => ({
+      ...provider,
+      profiles: provider.profiles.map((candidate) => ({
+        ...candidate,
+        aliases: [],
+        environmentProfileId: candidate.profileId,
+      })),
+    })),
+  };
 }
 
 function providersListWithPersonalProfile(
@@ -523,6 +559,67 @@ describe("useProvidersSetProfileEnabledForClient host-scoped mutation", () => {
 
     serverEnabled = true;
     act(() => resolveEnable({ profileId: "work", enabled: true }));
+    await waitFor(() => {
+      expect(gate.result.current.enablePending).toBe(false);
+      expect(gate.result.current.disabled).toBe(false);
+    });
+  });
+
+  it("keeps an enabled shared profile unavailable through its real gate until its record write settles", async () => {
+    const queryClient = createAppQueryClient();
+    let resolveRecord: (value: { readonly kind: "ok" }) => void = () =>
+      undefined;
+    auth.setProfileRecordEnabled.mockReset();
+    auth.setProfileRecordEnabled.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveRecord = resolve;
+        }),
+    );
+    let serverEnabled = false;
+    const spine = new HostClient<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      invalidator: createHostQueryInvalidator(queryClient),
+      findHostById: findTestHost,
+      messenger: new MockHostMessenger<HostRpcRegistry>({
+        registry: hostRpcRegistry,
+        requestId: () => "req-record-enable-gate",
+        handlers: {
+          "providers.list": () => recordProvidersList(serverEnabled),
+        },
+      }),
+    });
+    spine.setRequestContext(
+      createRequestContextFixture({
+        origin: "renderer",
+        bearerToken: "tok-record-enable-gate",
+      }),
+    );
+    const clientA = spine.createRequester(HOST_A);
+    queryClient.setQueryData(
+      hostQueryKeys.method<HostRpcRegistry, "providers.list">(
+        HOST_A.hostId,
+        "providers.list",
+        { native: null },
+      ),
+      recordProvidersList(false),
+    );
+
+    const gate = renderHook(
+      () => useProfileEligibilityGate(clientA, "claude", "work", true),
+      { wrapper: wrapperFor(queryClient) },
+    );
+    expect(gate.result.current.disabled).toBe(true);
+
+    act(() => gate.result.current.enableProfile());
+    await waitFor(() => {
+      expect(gate.result.current.enablePending).toBe(true);
+      expect(gate.result.current.disabled).toBe(true);
+    });
+    expect(auth.setProfileRecordEnabled).toHaveBeenCalledTimes(1);
+
+    serverEnabled = true;
+    act(() => resolveRecord({ kind: "ok" }));
     await waitFor(() => {
       expect(gate.result.current.enablePending).toBe(false);
       expect(gate.result.current.disabled).toBe(false);
