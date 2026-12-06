@@ -20,9 +20,16 @@ import {
   useStreamMethodSupport,
   useWsStreamClient,
 } from "@/lib/host/stream-runtime-context";
+import { observeProfileUsageRetirements } from "@/lib/rate-limits/observe-profile-usage-retirements";
 import { hostQueryKeys } from "@/lib/query-keys";
 
 const HEALTHY_SESSION_RESET_MS = 30_000;
+
+export function ProfileUsageRetirementsMount(): ReactNode {
+  const queryClient = useQueryClient();
+  useEffect(() => observeProfileUsageRetirements(queryClient), [queryClient]);
+  return null;
+}
 
 /**
  * The window's default computer keeps its subscription with no list on

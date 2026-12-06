@@ -206,6 +206,7 @@ export function teamLoginStartedAnswer(): TeamStartLoginWireAnswer {
     pending: null,
     pack: null,
     targetRefusal: null,
+    acceptsCode: null,
   };
 }
 

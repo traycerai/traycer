@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { toast } from "sonner";
 import type {
   ProviderId,
   ProviderProfile,
@@ -30,7 +31,10 @@ import {
   classifyProfileAwaitResult,
   type ProviderTargetLoginResult,
 } from "@/components/settings/panels/use-provider-profile-login-flow";
-import type { ProfilePinResolution } from "@/components/providers/provider-profile-model";
+import {
+  profileDisplayLabel,
+  type ProfilePinResolution,
+} from "@/components/providers/provider-profile-model";
 import {
   resolveTeamProfile,
   useTeamProviderRecords,
@@ -97,6 +101,9 @@ export function TeamProfileLoginResult(
           {...props}
           profileId={outcome.profileId}
           already={outcome.kind === "already-signed-in"}
+          restored={
+            outcome.kind === "signed-in" && outcome.restoredExisting === true
+          }
           legacy={false}
         />
       );
@@ -193,6 +200,7 @@ function TeamLegacyLoginResult(
           props.entryProfile === null &&
           legacy.payload.existingProfileId !== null
         }
+        restored={false}
         legacy
       />
     );
@@ -233,6 +241,7 @@ function ResultFooter(props: {
 function TeamNamedLoginResult(props: {
   readonly profileId: string;
   readonly already: boolean;
+  readonly restored: boolean;
   readonly legacy: boolean;
   readonly switchSourceProfileId: string | null;
   readonly controls: ProviderTargetLoginControls | null;
@@ -266,6 +275,7 @@ function TeamNamedLoginResult(props: {
     unlisted:
       target !== null && target.kind !== "row" && target.kind !== "removed",
     already: props.already,
+    restored: props.restored,
     controls: props.controls,
     profileId,
     onCompletedUnlisted: props.onCompletedUnlisted,
@@ -288,7 +298,10 @@ function TeamNamedLoginResult(props: {
   // Use, and a sign-in whose color is settled, close on a live row only; a
   // removed account stays on "Was removed" until Done.
   const confirmLive = (): void => {
-    if (selectLive()) props.onClose();
+    if (!selectLive()) return;
+    if (props.restored && profile !== null)
+      toast.success(`Signed in to ${profileDisplayLabel(profile)}`);
+    props.onClose();
   };
   const finish = (): void => {
     if (!mounted.current) return;
@@ -298,7 +311,12 @@ function TeamNamedLoginResult(props: {
   const saveColor = async (): Promise<void> => {
     if (profile === null || saving) return;
     const color = props.controls?.accentColor;
-    if (props.already || color === undefined || profile.accentColor === color) {
+    if (
+      props.already ||
+      props.restored ||
+      color === undefined ||
+      profile.accentColor === color
+    ) {
       confirmLive();
       return;
     }
@@ -413,14 +431,15 @@ function MissingTeamLoginProfile(props: {
         action={null}
       />
     );
-  // A switch to an existing account waits for its row to show the Use confirmation.
+  // A switch to an existing account waits for its row to show the Use confirmation; a restored profile waits for its row to select it.
   return <MutedAgentSpinner />;
 }
 
-/** A confirmed sign-in can close before its row arrives. The picked color is saved when the row appears. */
+/** A new confirmed sign-in can close before its row arrives; the picked color is saved when the row appears. A restored profile keeps its color and waits for its row. */
 function useUnlistedTeamSignIn(args: {
   readonly unlisted: boolean;
   readonly already: boolean;
+  readonly restored: boolean;
   readonly controls: ProviderTargetLoginControls | null;
   readonly profileId: string;
   readonly onCompletedUnlisted: TeamLoginResultOptions["onCompletedUnlisted"];
@@ -429,7 +448,8 @@ function useUnlistedTeamSignIn(args: {
 }): void {
   const completed = useRef(false);
   useEffect(() => {
-    if (!args.unlisted || args.already || completed.current) return;
+    if (!args.unlisted || args.already || args.restored || completed.current)
+      return;
     completed.current = true;
     args.onCompletedUnlisted(args.profileId, args.controls?.accentColor);
     args.onSelect(args.profileId);
