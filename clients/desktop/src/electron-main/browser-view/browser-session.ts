@@ -437,7 +437,7 @@ function installBrowserViewSessionPolicy(
   if (installedPolicySessions.has(target)) return;
   installedPolicySessions.add(target);
 
-  // `dist/main/index.js` → `dist/preload/guest-prompt.js`.
+  // `dist/main/main.js` → `dist/preload/guest-prompt.js`.
   target.registerPreloadScript({
     type: "frame",
     filePath: join(__dirname, "..", "preload", "guest-prompt.js"),

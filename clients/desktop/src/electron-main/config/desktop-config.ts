@@ -29,7 +29,7 @@ export function resolveDesktopConfig(): DesktopConfig {
     environment: config.environment,
     isDev: isDevBuild,
     // Every slot co-locates the preload next to the main bundle:
-    // `dist/main/index.js` → `dist/preload/index.js`.
+    // `dist/main/main.js` → `dist/preload/index.js`.
     preloadPath: join(__dirname, "..", "preload", "index.js"),
     iconPath: resolveAppIconPath(),
     authnBaseUrl: config.authnBaseUrl,

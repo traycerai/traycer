@@ -12,13 +12,18 @@ const workspaceRoot = path.resolve(__dirname, "..");
  * desktop root, `output` from `dist/`. Output layout matches what
  * `main-process.ts:resolvePreloadPath`,
  * `first-launch-setup.ts:resolveSplashPreloadPath`, and `package.json:main`
- * expect.
+ * (the boot entry, which loads `main/main.js`) expect.
  */
 const desktopBundles = [
   {
+    label: "electron-main-boot",
+    entry: "src/electron-main/main-boot.ts",
+    output: "main/index.js",
+  },
+  {
     label: "electron-main",
     entry: "src/electron-main/main-process.ts",
-    output: "main/index.js",
+    output: "main/main.js",
   },
   {
     label: "electron-preload",

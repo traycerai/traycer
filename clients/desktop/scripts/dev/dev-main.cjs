@@ -14,7 +14,7 @@ const {
 } = require("./dev-desktop-display-name.cjs");
 
 const workspaceRoot = path.resolve(__dirname, "..", "..");
-const bundledMainPath = path.resolve(workspaceRoot, "dist", "main", "index.js");
+const bundledMainPath = path.resolve(workspaceRoot, "dist", "main", "main.js");
 const bundledPreloadPath = path.resolve(
   workspaceRoot,
   "dist",
@@ -23,7 +23,8 @@ const bundledPreloadPath = path.resolve(
 );
 
 // `build:main` (esbuild) produces these two self-contained CommonJS bundles
-// before this script is invoked. Both dev and production now load the same
+// (and `dist/main/index.js`, the boot entry that loads the main one) before
+// this script is invoked. Both dev and production now load the same
 // bundles - dropping the prior tsx-shim path means we lose hot-reload for
 // the main process, but main edits already required an Electron restart
 // to take effect, and the renderer keeps Vite HMR independently.

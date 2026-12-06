@@ -279,7 +279,7 @@ function createResolutionChildEnv(env) {
 }
 
 function ensureBuiltDesktop() {
-  const mainPath = path.join(workspaceRoot, "dist", "main", "index.js");
+  const mainPath = path.join(workspaceRoot, "dist", "main", "main.js");
   const preloadPath = path.join(workspaceRoot, "dist", "preload", "index.js");
   const rendererPath = path.join(
     workspaceRoot,

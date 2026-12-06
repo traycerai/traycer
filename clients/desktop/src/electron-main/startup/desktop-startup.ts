@@ -16,6 +16,7 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { initLogger, log } from "../app/logger";
+import { flushMainCompileCache } from "../app/main-compile-cache";
 import {
   DRAFT_IMAGES_DIRECTORY_NAME,
   DraftImageStore,
@@ -1474,6 +1475,9 @@ let lastHostRegistryResumeCheckMs = 0;
 // point. The generic boundary keeps the production types intact while letting
 // the startup composition test drive the entry point with a focused fake.
 function runDeferredBackground(state: BootState, services: AppServices): void {
+  // Write what startup compiled now: Node otherwise writes the cache only at
+  // exit, which a crashed or killed app never reaches.
+  void timed("deferred", "main-compile-cache", () => flushMainCompileCache());
   startRendererMemorySampler();
   // Everything that exists only for a LOCAL host, behind one gate: a desktop
   // booted in `none` mode starts none of it (see `local-host-lanes.ts`).
