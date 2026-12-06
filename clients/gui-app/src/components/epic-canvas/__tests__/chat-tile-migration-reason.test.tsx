@@ -299,6 +299,34 @@ describe("a chat made on a held file, which the lane names exempt", () => {
   );
 });
 
+describe("a chat with no stated kind on the task's own team computer", () => {
+  it("stays closed while its host holds an update's state, and opens once that clears", async () => {
+    renderChatTile();
+    await waitForOpenConversation();
+    publishKindlessRecord();
+
+    setResult({ sortsChats: false, kindlessAreUpdating: true });
+    expect(screen.getByText(UPDATING_NOTICE)).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+
+    setResult({ sortsChats: false });
+    expect(screen.queryByText(UPDATING_NOTICE)).toBeNull();
+    expect(screen.getByRole("button", { name: "Send" })).not.toBeNull();
+  });
+
+  it("keeps a stated agent read-only throughout", async () => {
+    renderChatTile();
+    await waitForOpenConversation();
+    publishRecord("agent");
+
+    setResult({ sortsChats: false, kindlessAreUpdating: true });
+    expect(screen.getByText(AGENT_NOTICE)).not.toBeNull();
+    setResult({ sortsChats: false });
+    expect(screen.getByText(AGENT_NOTICE)).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+  });
+});
+
 describe("a chat of the same id on another host", () => {
   it("that states an agent leaves this host's chat open", async () => {
     renderChatTile();

@@ -101,7 +101,11 @@ export function readChatPowersFacts(
   };
 }
 
-/** {@link chatPowersIn} for a chat of the surrounding task, as it changes. */
+/**
+ * {@link chatPowersIn} for a chat of the surrounding task, as it changes. With
+ * no task open nothing says the chat is open, so it is `unknown`, unless this
+ * window made it.
+ */
 export function useChatPowers(
   chatId: string,
   hostId: string | null,
@@ -110,14 +114,27 @@ export function useChatPowers(
   const createdHere = useChatCreatedHere(chatId);
   const hostRunsOlder = useHostRunsOlderTraycer(hostId ?? "");
   const laneHostRunsOlder = useHostRunsOlderTraycer(laneHostId ?? "");
+  const facts: ChatPowersFacts = {
+    createdHere,
+    hostRunsOlder: hostId !== null && hostRunsOlder,
+    laneHostRunsOlder: laneHostId !== null && laneHostRunsOlder,
+  };
   return useMaybeEpicStore(
-    (state) =>
-      chatPowersIn(state, { chatId, hostId }, laneHostId, {
-        createdHere,
-        hostRunsOlder: hostId !== null && hostRunsOlder,
-        laneHostRunsOlder: laneHostId !== null && laneHostRunsOlder,
-      }),
-    "full",
+    (state) => chatPowersIn(state, { chatId, hostId }, laneHostId, facts),
+    chatPowersWithNoTask(chatId, hostId, facts),
+  );
+}
+
+/** {@link chatPowersIn} with no task open: no row, no lane, no result. */
+export function chatPowersWithNoTask(
+  chatId: string,
+  hostId: string | null,
+  facts: ChatPowersFacts,
+): ChatPowers {
+  return chatPowers(
+    { chatId, hostId, record: null },
+    { laneHostId: null, result: null },
+    facts,
   );
 }
 

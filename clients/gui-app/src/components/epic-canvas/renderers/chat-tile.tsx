@@ -1,7 +1,9 @@
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { CHAT_POWERS_NOTICE } from "@/lib/bots-in-tasks/chat-powers";
 import {
+  chatPowersWithNoTask,
   readChatPowers,
+  readChatPowersFacts,
   statedKindOn,
   useChatPowers,
 } from "@/lib/bots-in-tasks/use-chat-powers";
@@ -2794,7 +2796,11 @@ function useChatTileSessionViewModel(
   const migrationPowersNow = useCallback(
     () =>
       openEpic === null
-        ? "full"
+        ? chatPowersWithNoTask(
+            node.id,
+            chatHostId,
+            readChatPowersFacts(node.id, chatHostId, null),
+          )
         : readChatPowers(openEpic, node.id, chatHostId),
     [chatHostId, node.id, openEpic],
   );

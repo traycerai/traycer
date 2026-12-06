@@ -75,8 +75,10 @@ describe("a chat with no stated kind", () => {
     expect(viewOf({ parentId: BOT, threadOf: BOT })).toBe("conversation");
   });
 
-  it("opens as a conversation when a team computer owns it, as it did before", () => {
-    expect(viewOf({ userId: "env_team" })).toBe("conversation");
+  it("opens as a conversation when a team computer owns it on another computer, as it did before", () => {
+    expect(viewOf({ userId: "env_team", hostId: "host-b" })).toBe(
+      "conversation",
+    );
   });
 
   it("opens as a conversation when its row states a thread kind, on another computer too", () => {

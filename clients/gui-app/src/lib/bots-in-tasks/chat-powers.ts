@@ -52,8 +52,10 @@ export type ChatPowers =
   | "set-aside";
 
 /**
- * A kind-less chat owned by an environment lives on a team computer or team
- * sandbox, which does not update its chats: it keeps the powers it had.
+ * A kind-less chat of a team computer or team sandbox, which does not update
+ * its chats, keeps the powers it had. On the task's own computer that is when
+ * its host says it never sorts its chats and holds nothing of an update; on
+ * another computer, when an environment owns the chat.
  */
 export const TEAM_COMPUTER_CHAT_POWERS: ChatPowers = "full";
 
@@ -119,12 +121,16 @@ export function isReadOnlyChatPowers(
  *    lane): `older`, whatever kind it states, since that host refuses no
  *    person's message;
  * 4. a stated kind or thread origin: open;
- *    (owned by an environment: {@link TEAM_COMPUTER_CHAT_POWERS});
- * 5. on the lane's host: as that host's result says, `unknown` with none yet,
- *    `unchecked` after a run that could not finish, and `updating` for a chat
- *    it neither names nor exempts (the host refuses that chat as being
- *    updated, and opening it starts its run);
- * 6. on another host, with no lane, or on no known host: `unknown`.
+ * 5. on the lane's host: as that host's result says, `unknown` with none yet
+ *    or one no run has written,
+ *    `unchecked` after a run that could not finish,
+ *    {@link TEAM_COMPUTER_CHAT_POWERS} on a host that never sorts its chats
+ *    and holds nothing of an update, and `updating` for any other chat it
+ *    neither names nor exempts (the host refuses that chat as being updated,
+ *    and opening it starts its run);
+ * 6. on another host, owned by an environment:
+ *    {@link TEAM_COMPUTER_CHAT_POWERS}; there, with no lane, or on no known
+ *    host otherwise: `unknown`.
  *
  * `hostId` is the host the chat is read on; `record` is its row there, if any.
  */
@@ -154,8 +160,8 @@ export function chatPowers(
     : hostId !== null && laneHostId !== null && facts.hostRunsOlder;
   if (runsOlder) return "older";
   if (statesRole(record)) return "full";
-  if (isEnvironmentOwner(owner)) return TEAM_COMPUTER_CHAT_POWERS;
-  return onLane ? lanePowers(chatId, owner, result) : "unknown";
+  if (onLane) return lanePowers(chatId, owner, result);
+  return isEnvironmentOwner(owner) ? TEAM_COMPUTER_CHAT_POWERS : "unknown";
 }
 
 /** A kind-less chat of the lane's host, as that host's result says. */
@@ -170,23 +176,68 @@ function lanePowers(
   // A run that stopped early labelled none it had not reached, and no update
   // of them is under way: they could not be checked, with Try again.
   if (result.outcome === "could-not-finish") return "unchecked";
+  if (keepsEarlierPowers(result, chatId, owner))
+    return TEAM_COMPUTER_CHAT_POWERS;
+  // No run has said anything yet, and no host said it never sorts: nothing
+  // says an update is under way, so nothing says it will finish.
+  if (saysNothingYet(result)) return "unknown";
   return "updating";
+}
+
+/** A result no run has written: done, run 0, naming no chat, nothing held. */
+function saysNothingYet(result: ChatMigrationResult): boolean {
+  return (
+    result.runId === 0 &&
+    result.outcome === "done" &&
+    !result.kindlessAreUpdating &&
+    result.exemptChatIds.length === 0 &&
+    result.uncheckedChatIds.length === 0 &&
+    result.setAsideChatIds.length === 0
+  );
+}
+
+/**
+ * Whether the lane's host keeps its kind-less chat `chatId`'s earlier powers:
+ * it never sorts its chats, and nothing of an update is left on it or under
+ * way, nor does it name the chat unchecked. A computer handed to a team
+ * without a restart can still hold an update's state, by which its host
+ * refuses a person's write.
+ */
+function keepsEarlierPowers(
+  result: ChatMigrationResult,
+  chatId: string,
+  ownerUserId: string | null,
+): boolean {
+  return (
+    result.sortsChats === false &&
+    result.outcome === "done" &&
+    !result.kindlessAreUpdating &&
+    !names(result.uncheckedChatIds, chatId, ownerUserId)
+  );
 }
 
 /**
  * Whether a chat may have what only a stated bot or thread has, such as the
  * conversation view: it states a kind or a thread origin, or this window made
- * it, or it is a team computer's, which keeps it as before. Its
- * position alone decides only where it is listed.
+ * it, or it is a team computer's, which keeps it as before
+ * ({@link TEAM_COMPUTER_CHAT_POWERS}'s rule). Its position alone decides only
+ * where it is listed. `lane` says whether the chat is on the status lane's
+ * host, and that lane's result.
  */
 export function hasStatedOrKeptRole(
   record: ChatPowersRecord | null,
   createdHere: boolean,
+  lane: {
+    readonly onLane: boolean;
+    readonly result: ChatMigrationResult | null;
+  },
 ): boolean {
+  if (statesRole(record) || createdHere) return true;
+  if (record === null) return false;
+  if (!lane.onLane) return isEnvironmentOwner(record.ownerUserId);
   return (
-    statesRole(record) ||
-    createdHere ||
-    isEnvironmentOwner(record?.ownerUserId ?? null)
+    lane.result !== null &&
+    keepsEarlierPowers(lane.result, record.chatId, record.ownerUserId)
   );
 }
 

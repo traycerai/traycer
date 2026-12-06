@@ -90,13 +90,13 @@ describe("chatPowers", () => {
     expect(powers({ hostId: OTHER, facts: createdHere })).toBe("full");
   });
 
-  it("keeps the earlier powers of a chat a team computer's environment owns", () => {
-    expect(powers({ record: { ownerUserId: "env_team" }, result: null })).toBe(
+  it("keeps the earlier powers of a chat an environment owns on another host, and on the lane's only as its host says", () => {
+    const team = { ownerUserId: "env_team" };
+    expect(powers({ record: team, hostId: OTHER })).toBe(
       TEAM_COMPUTER_CHAT_POWERS,
     );
-    expect(powers({ record: { ownerUserId: "env_team" }, hostId: OTHER })).toBe(
-      TEAM_COMPUTER_CHAT_POWERS,
-    );
+    expect(powers({ record: team, result: null })).toBe("unknown");
+    expect(powers({ record: team })).toBe("updating");
   });
 
   describe("a kind-less chat of the lane's host", () => {
@@ -190,22 +190,80 @@ describe("a chat on a computer that runs an older Traycer", () => {
   });
 });
 
-describe("hasStatedOrKeptRole", () => {
-  it("is true for a stated kind or thread origin, and false for a kind-less chat by position alone", () => {
-    expect(hasStatedOrKeptRole({ ...KINDLESS, chatKind: "bot" }, false)).toBe(
-      true,
-    );
-    expect(hasStatedOrKeptRole({ ...KINDLESS, threadOf: "bot-1" }, false)).toBe(
-      true,
-    );
-    expect(hasStatedOrKeptRole(KINDLESS, false)).toBe(false);
-    expect(hasStatedOrKeptRole(null, false)).toBe(false);
+describe("a kind-less chat of a team computer that is the task's own", () => {
+  const NEVER_SORTS = { sortsChats: false };
+
+  it("keeps its earlier powers, whoever owns it, once its host says it never sorts its chats", () => {
+    expect(powers({ result: NEVER_SORTS })).toBe(TEAM_COMPUTER_CHAT_POWERS);
+    expect(
+      powers({ record: { ownerUserId: "env_team" }, result: NEVER_SORTS }),
+    ).toBe(TEAM_COMPUTER_CHAT_POWERS);
   });
 
-  it("keeps the role of a chat this window made, or a team computer's chat as before", () => {
-    expect(hasStatedOrKeptRole(KINDLESS, true)).toBe(true);
+  it("stays closed while that host holds an update's state, and opens once it clears", () => {
     expect(
-      hasStatedOrKeptRole({ ...KINDLESS, ownerUserId: "env_team" }, false),
+      powers({ result: { ...NEVER_SORTS, kindlessAreUpdating: true } }),
+    ).toBe("updating");
+    expect(
+      powers({ result: { ...NEVER_SORTS, outcome: "could-not-finish" } }),
+    ).toBe("unchecked");
+    expect(
+      powers({ result: { ...NEVER_SORTS, uncheckedChatIds: NAMED } }),
+    ).toBe("unchecked");
+    expect(powers({ result: { ...NEVER_SORTS, setAsideChatIds: NAMED } })).toBe(
+      "set-aside",
+    );
+    expect(powers({ result: NEVER_SORTS })).toBe(TEAM_COMPUTER_CHAT_POWERS);
+  });
+
+  it("is older while its host runs an older Traycer", () => {
+    expect(
+      powers({ result: NEVER_SORTS, facts: { laneHostRunsOlder: true } }),
+    ).toBe("older");
+  });
+
+  it("is as today when the host says it sorts its chats, or says nothing", () => {
+    expect(powers({ result: { sortsChats: true } })).toBe("updating");
+    expect(powers({})).toBe("updating");
+  });
+
+  it("is unknown, not being updated, while no run has written its host's result", () => {
+    expect(powers({ result: { runId: 0 } })).toBe("unknown");
+    expect(powers({ result: { runId: 0, sortsChats: true } })).toBe("unknown");
+  });
+});
+
+describe("hasStatedOrKeptRole", () => {
+  const ON_LANE = { onLane: true, result: DONE };
+  const ELSEWHERE = { onLane: false, result: DONE };
+
+  it("is true for a stated kind or thread origin, and false for a kind-less chat by position alone", () => {
+    expect(
+      hasStatedOrKeptRole({ ...KINDLESS, chatKind: "bot" }, false, ON_LANE),
     ).toBe(true);
+    expect(
+      hasStatedOrKeptRole({ ...KINDLESS, threadOf: "bot-1" }, false, ON_LANE),
+    ).toBe(true);
+    expect(hasStatedOrKeptRole(KINDLESS, false, ON_LANE)).toBe(false);
+    expect(hasStatedOrKeptRole(null, false, ON_LANE)).toBe(false);
+  });
+
+  it("keeps the role of a chat this window made, and a team computer's chat as before", () => {
+    const team = { ...KINDLESS, ownerUserId: "env_team" };
+    expect(hasStatedOrKeptRole(KINDLESS, true, ON_LANE)).toBe(true);
+    expect(hasStatedOrKeptRole(team, false, ELSEWHERE)).toBe(true);
+    expect(hasStatedOrKeptRole(team, false, ON_LANE)).toBe(false);
+    expect(
+      hasStatedOrKeptRole(KINDLESS, false, {
+        onLane: true,
+        result: { ...DONE, sortsChats: false },
+      }),
+    ).toBe(true);
+    expect(
+      hasStatedOrKeptRole(KINDLESS, false, {
+        onLane: true,
+        result: { ...DONE, sortsChats: false, kindlessAreUpdating: true },
+      }),
+    ).toBe(false);
   });
 });

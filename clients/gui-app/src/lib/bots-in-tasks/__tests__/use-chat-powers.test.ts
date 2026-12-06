@@ -1,8 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { renderHook } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  forgetChatCreatedHere,
+  noteChatCreatedHere,
+} from "@/lib/bots-in-tasks/created-here";
 import {
   chatPowersIn,
   statedKindOn,
+  useChatPowers,
 } from "@/lib/bots-in-tasks/use-chat-powers";
 
 const LANE_HOST = "host-a";
@@ -137,5 +143,25 @@ describe("statedKindOn", () => {
     expect(
       statedKindOn(exemptAgent, { chatId: CHAT, hostId: "host-b" }, LANE_HOST),
     ).toBeNull();
+  });
+});
+
+describe("useChatPowers with no task open", () => {
+  afterEach(() => {
+    forgetChatCreatedHere(CHAT);
+  });
+
+  it("is unknown, since nothing says the chat is open", () => {
+    const { result } = renderHook(() => useChatPowers(CHAT, LANE_HOST));
+
+    expect(result.current).toBe("unknown");
+  });
+
+  it("is open for a chat this window made", () => {
+    noteChatCreatedHere(CHAT);
+
+    const { result } = renderHook(() => useChatPowers(CHAT, LANE_HOST));
+
+    expect(result.current).toBe("full");
   });
 });

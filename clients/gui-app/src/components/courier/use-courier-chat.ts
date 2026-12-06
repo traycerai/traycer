@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { hasStatedOrKeptRole } from "@/lib/bots-in-tasks/chat-powers";
 import { useChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
 import {
@@ -52,6 +53,7 @@ function taskChatRoleOf(s: OpenEpicState, chatId: string): TaskChatRole | null {
  */
 export function useIsCourierChat(chatId: string): boolean {
   const createdHere = useChatCreatedHere(chatId);
+  const laneHostId = useEpicSessionHostId();
   return useMaybeEpicStore((s) => {
     const role = taskChatRoleOf(s, chatId);
     if (role !== "bot" && role !== "thread") return false;
@@ -68,6 +70,11 @@ export function useIsCourierChat(chatId: string): boolean {
             threadOf: chat.threadOf ?? null,
           },
       createdHere,
+      {
+        onLane:
+          chat !== null && laneHostId !== null && chat.hostId === laneHostId,
+        result: s.chatMigration.result,
+      },
     );
   }, false);
 }

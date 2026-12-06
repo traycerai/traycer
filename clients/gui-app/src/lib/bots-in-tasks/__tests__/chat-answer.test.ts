@@ -214,11 +214,19 @@ describe("the task's own computer and a team's", () => {
     ).toBe("older");
   });
 
-  it("row 20: a team computer's chat keeps the powers it had, owned by an environment", () => {
-    expect(answer({ row: { userId: "env_team" }, result: "none" })).toBe(
-      "full",
-    );
-    expect(answer({ row: { userId: "env_team" } })).toBe("full");
+  it("row 20: a team computer's chat keeps the powers it had, on the task's own once its host says it never sorts its chats, and elsewhere when an environment owns it", () => {
+    expect(answer({ result: { sortsChats: false } })).toBe("full");
+    expect(
+      answer({ row: { userId: "env_team" }, result: { sortsChats: false } }),
+    ).toBe("full");
+    expect(answer({ row: { userId: "env_team" } })).toBe("updating");
+    expect(
+      answer({
+        row: { userId: "env_team" },
+        hostId: ELSEWHERE,
+        result: "none",
+      }),
+    ).toBe("full");
   });
 });
 
@@ -238,7 +246,9 @@ describe("what a row's position alone decides", () => {
       chatKind: null,
       threadOf: null,
     } as const;
-    expect(hasStatedOrKeptRole(record, false)).toBe(false);
+    expect(
+      hasStatedOrKeptRole(record, false, { onLane: true, result: DONE }),
+    ).toBe(false);
     expect(answer({ row: { parentId: null } })).toBe("updating");
     expect(answer({ row: { parentId: "bot-1" } })).toBe("updating");
   });
