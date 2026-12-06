@@ -112,7 +112,6 @@ type AwaitLoginProviderState = NonNullable<AwaitLoginResponse["state"]>;
 function withoutLoginCapability(
   state: AwaitLoginProviderState,
   cachedProfiles: readonly ProviderProfile[],
-  awaitedProfileId: string | null,
 ) {
   const { loginCapability: _dropped, ...rest } = state;
   return {
@@ -127,12 +126,6 @@ function withoutLoginCapability(
         : {
             ...cached,
             ...parsed,
-            auth:
-              parsed.kind === "managed" &&
-              parsed.profileId === awaitedProfileId &&
-              parsed.auth.status !== "authenticated"
-                ? cached.auth
-                : parsed.auth,
             enabled: cached.enabled,
             launchCommand: cached.launchCommand,
           };
@@ -647,11 +640,7 @@ function useProvidersAwaitLoginCore(
                     // `providers.list` may set it.
                     {
                       ...p,
-                      ...withoutLoginCapability(
-                        next,
-                        p.profiles,
-                        variables.request.profileId,
-                      ),
+                      ...withoutLoginCapability(next, p.profiles),
                       ...(prev.profileRecordsEnvironmentId === undefined
                         ? {}
                         : { profiles: p.profiles }),

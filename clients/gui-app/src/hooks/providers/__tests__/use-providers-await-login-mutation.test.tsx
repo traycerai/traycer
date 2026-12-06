@@ -321,55 +321,6 @@ describe("useProvidersAwaitLogin overlay merge", () => {
     mocks.requestContext.current = null;
   });
 
-  it("keeps cached auth while applying fresh target metadata from the awaited echo", async () => {
-    const { queryClient, wrapper } = makeWrapper();
-    const listKey = hostQueryKeys.method<HostRpcRegistry, "providers.list">(
-      HOST_ID,
-      "providers.list",
-      { native: null },
-    );
-    const cachedProfile = {
-      ...legacyV21Profile(),
-      enabled: true,
-      auth: { ...legacyV21Profile().auth, status: "authenticated" as const },
-    };
-    queryClient.setQueryData<ProvidersListResponse>(listKey, {
-      ...seededProvidersList(),
-      providers: seededProvidersList().providers.map((entry) => ({
-        ...entry,
-        profiles: [cachedProfile],
-      })),
-    });
-    mocks.requestWithOptions.mockResolvedValue({
-      state: v21Echo({
-        profiles: [
-          {
-            ...legacyV21Profile(),
-            label: "Renamed on host",
-            auth: { ...legacyV21Profile().auth, status: "unauthenticated" },
-          },
-        ],
-      }),
-      existingProfileId: null,
-      codeRejected: true,
-    });
-
-    const { result } = renderHook(() => useProvidersAwaitLogin(), { wrapper });
-    await act(async () => {
-      await result.current.mutateAsync({
-        request: { providerId: "copilot", profileId: "managed-1" },
-        signal: new AbortController().signal,
-        readsProfileOutcome: false,
-      });
-    });
-
-    const cached = queryClient.getQueryData<ProvidersListResponse>(listKey);
-    expect(cached?.providers[0]?.profiles[0]?.auth.status).toBe(
-      "authenticated",
-    );
-    expect(cached?.providers[0]?.profiles[0]?.label).toBe("Renamed on host");
-  });
-
   it("clears the previous ambient account after a successful reconnect before a timeout", async () => {
     recordNegotiatedHostManifest(HOST_ID, {
       "host.getRateLimitUsage": { major: 6, minor: 1 },
