@@ -264,6 +264,18 @@ describe("a chat with a reason while the task's chats are updated", () => {
   });
 });
 
+describe("a chat of the same id on another host", () => {
+  it("that states an agent leaves this host's chat open", async () => {
+    renderChatTile();
+    await waitForOpenConversation();
+
+    publishRecordOn("agent", "host-b");
+
+    expect(screen.queryByText(AGENT_NOTICE)).toBeNull();
+    expect(screen.getByRole("button", { name: "Send" })).not.toBeNull();
+  });
+});
+
 describe("a pending question drawn in full", () => {
   afterEach(() => {
     setCourierDetailedView(CHAT_ARTIFACT.id, false);

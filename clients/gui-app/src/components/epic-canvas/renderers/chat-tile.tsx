@@ -1,8 +1,8 @@
-import { chatRow } from "@/components/task-bots/chat-rows";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { CHAT_POWERS_NOTICE } from "@/lib/bots-in-tasks/chat-powers";
 import {
   readChatPowers,
+  statedKindOn,
   useChatPowers,
 } from "@/lib/bots-in-tasks/use-chat-powers";
 import {
@@ -2735,11 +2735,16 @@ function useChatTileSessionViewModel(
 ) {
   const { handle, node, viewTabId, tileId, isActive, currentEpicId } = props;
   const isCopy = !props.isLiveSession;
+  // The chat's own host, which a published copy names apart from the host
+  // serving it: its row there says its kind, and its reasons are that host's.
+  const viewModelHostId = useTabHostId();
+  const chatHostId = props.ownerHostId ?? viewModelHostId;
   // A chat whose STATED kind is agent takes no person's message, from anyone
   // (its record's kind, never its position under a bot). It switches in place
-  // when the record is labelled.
+  // when the record is labelled. A chat of the same id on another host is not
+  // this chat.
   const statedAgent = useMaybeEpicStore(
-    (state) => chatRow(state.chats.byId, node.id)?.chatKind === "agent",
+    (state) => statedKindOn(state, node.id, chatHostId) === "agent",
     false,
   );
   // The same, read from the record at the moment of a dispatch: what every
@@ -2748,16 +2753,12 @@ function useChatTileSessionViewModel(
   const statedAgentNow = useCallback(
     (): boolean =>
       openEpic !== null &&
-      chatRow(openEpic.store.getState().chats.byId, node.id)?.chatKind ===
-        "agent",
-    [node.id, openEpic],
+      statedKindOn(openEpic.store.getState(), node.id, chatHostId) === "agent",
+    [chatHostId, node.id, openEpic],
   );
   // A chat with a reason, or one its own host has not said is open, takes no
   // person's message either, read the same two ways and closed at the same
-  // points. A stated kind never carries one. The reason is the chat's own
-  // host's, which a published copy names apart from the host serving it.
-  const viewModelHostId = useTabHostId();
-  const chatHostId = props.ownerHostId ?? viewModelHostId;
+  // points. A stated kind never carries one.
   const migrationPowers = useChatPowers(node.id, chatHostId);
   const laneHostId = useEpicSessionHostId();
   const mayActOnChat = useStore(

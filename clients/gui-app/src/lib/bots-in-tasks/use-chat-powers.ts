@@ -14,10 +14,12 @@ import {
   useHostRunsOlderTraycer,
 } from "@/lib/bots-in-tasks/older-computer";
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
+import type { ChatKind } from "@traycer/protocol/host/epic/chat-records";
 import type {
   OpenEpicState,
   OpenEpicStoreHandle,
 } from "@/stores/epics/open-epic/store";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 /**
  * The powers of the task's chat `chatId` on `hostId`, the host the caller
@@ -36,22 +38,45 @@ export function chatPowersIn(
   facts: ChatPowersFacts,
 ): ChatPowers {
   const { chatId, hostId } = chat;
-  const chats = state.chats.byId;
-  const row = Object.hasOwn(chats, chatId) ? chats[chatId] : null;
+  const row = chatRowOn(state, chatId, hostId);
   const record =
-    row !== null && (row.hostId === hostId || row.hostId === null)
-      ? {
+    row === null
+      ? null
+      : {
           chatId,
           ownerUserId: row.userId,
           chatKind: row.chatKind ?? null,
           threadOf: row.threadOf ?? null,
-        }
-      : null;
+        };
   return chatPowers(
     { chatId, hostId, record },
     { laneHostId, result: state.chatMigration.result },
     facts,
   );
+}
+
+/**
+ * The task's row of `chatId` as the chat on `hostId`: a row on that host, or
+ * one with no host. A chat with the same id on another host is not this chat.
+ */
+function chatRowOn(
+  state: Pick<OpenEpicState, "chats">,
+  chatId: string,
+  hostId: string | null,
+): ChatProjection | null {
+  const chats = state.chats.byId;
+  if (!Object.hasOwn(chats, chatId)) return null;
+  const row = chats[chatId];
+  return row.hostId === hostId || row.hostId === null ? row : null;
+}
+
+/** The kind the chat on `hostId` states, `null` when it states none. */
+export function statedKindOn(
+  state: Pick<OpenEpicState, "chats">,
+  chatId: string,
+  hostId: string | null,
+): ChatKind | null {
+  return chatRowOn(state, chatId, hostId)?.chatKind ?? null;
 }
 
 /** The facts {@link chatPowersIn} takes, read now. */
