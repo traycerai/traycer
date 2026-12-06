@@ -11,7 +11,7 @@ import { readStagedWorktreeIntent } from "@/stores/worktree/worktree-intent-stag
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import type {
   ChatRecordSummaryV17,
-  ChatRecordSummaryV18,
+  ChatRecordSummaryV110,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   selectorCapture,
@@ -53,7 +53,7 @@ afterEach(cleanUpQueueEditTileTest);
 
 /** The chat's record, labelled an agent's, as the migration publishes it. */
 function labelAgent(): void {
-  const record: ChatRecordSummaryV17 & Pick<ChatRecordSummaryV18, "chatKind"> =
+  const record: ChatRecordSummaryV17 & Pick<ChatRecordSummaryV110, "chatKind"> =
     {
       chatId: CHAT_ARTIFACT.id,
       ownerUserId: "owner-1",

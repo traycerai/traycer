@@ -61,7 +61,7 @@ import {
   resetDraftBlobTransportForTests,
   type DraftBlobClient,
 } from "@/lib/drafts/draft-blob-transport";
-import { putImage } from "@/lib/composer/landing-image-store";
+import { startImageWrite } from "@/lib/composer/landing-image-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { appLogger } from "@/lib/logger";
 import {
@@ -245,8 +245,8 @@ function createRpc(handlers: {
 function queueThroughApply(
   applyUpsert: DraftMirrorSink["applyUpsert"],
 ): DraftMirrorSink["queueUpsert"] {
-  return async (document) => {
-    const installed = applyUpsert(document);
+  return async (document, stillCurrent) => {
+    const installed = applyUpsert(document, stillCurrent);
     await installed.then(undefined, () => undefined);
     return { installed };
   };
@@ -2538,7 +2538,7 @@ describe("DraftMirrorSession", () => {
     // Real bytes, a real upload dispatched, `close()` called while it is
     // still on the wire, and only THEN the response resolves.
     const bytes = new Uint8Array([1, 2, 3, 4]);
-    const hash = await putImage(bytes);
+    const hash = await startImageWrite().put(bytes);
     let releaseUpload: () => void = () => undefined;
     const gate = new Promise<void>((resolve) => {
       releaseUpload = resolve;
@@ -2589,7 +2589,7 @@ describe("DraftMirrorSession", () => {
     // without re-acquiring, so a host that GAINED `drafts.putBlob` stayed
     // short-circuited until the whole tile hierarchy unmounted.
     const host = "host-rebootstrap-capability";
-    const hash = await putImage(new Uint8Array([13, 14, 15, 16]));
+    const hash = await startImageWrite().put(new Uint8Array([13, 14, 15, 16]));
 
     // The host answers "I do not have these methods" once.
     let withholds = true;
@@ -2641,7 +2641,7 @@ describe("DraftMirrorSession", () => {
     // retired conversation would let the LRU discard the only copy of the
     // image. This asserts the value at the boundary the eviction gate reads.
     const bytes = new Uint8Array([9, 10, 11, 12]);
-    const hash = await putImage(bytes);
+    const hash = await startImageWrite().put(bytes);
     let releaseUpload: () => void = () => undefined;
     const gate = new Promise<void>((resolve) => {
       releaseUpload = resolve;
@@ -2683,7 +2683,7 @@ describe("DraftMirrorSession", () => {
 
   it("F6 positive control: without close(), the identical sequence DOES confirm", async () => {
     const bytes = new Uint8Array([5, 6, 7, 8]);
-    const hash = await putImage(bytes);
+    const hash = await startImageWrite().put(bytes);
     let releaseUpload: () => void = () => undefined;
     const gate = new Promise<void>((resolve) => {
       releaseUpload = resolve;

@@ -1,3 +1,7 @@
+import {
+  guardHostDispatch,
+  hostDispatchIsCurrent,
+} from "@traycer/protocol/host-transport/dispatch-lifetime";
 import type {
   InstalledSchemaVersion,
   SchemaVersion,
@@ -17,7 +21,10 @@ import type {
   RequiredHostMethodVersion,
   ResponseOfMethod,
 } from "../host-transport/host-messenger";
-import { HostRpcError as HostRpcErrorCtor } from "../host-transport/host-messenger";
+import {
+  HostRequestAbortedError,
+  HostRpcError as HostRpcErrorCtor,
+} from "../host-transport/host-messenger";
 import { recordHostOfFailedCall } from "../host-transport/host-failure-peer";
 import { getNegotiatedHostMethods } from "../host-transport/negotiated-manifest-registry";
 import {
@@ -142,6 +149,8 @@ export interface HostRequestDispatchOptions {
    * have always passed; the version-floor one threads a real signal.
    */
   readonly signal: AbortSignal | undefined;
+  /** Cancels dispatch and transport retries, including work queued in FIFO. */
+  readonly dispatchSignal?: AbortSignal;
 }
 
 export interface HostClientChangeEvent {
@@ -1072,18 +1081,40 @@ export class HostClient<
         );
       }
     }
+    let schedulingContract: HostCallerContract | undefined;
+    if (callerContract !== undefined)
+      schedulingContract = { ...callerContract, requiredHostMethodVersion };
+    else if (requiredHostMethodVersion !== null)
+      schedulingContract = { requiredHostMethodVersion };
     return this.scheduleRequest(
       entry,
       method,
       params,
       options.signal,
-      callerContract === undefined
-        ? undefined
-        : { ...callerContract, requiredHostMethodVersion },
+      schedulingContract,
       (authority) => {
+        const abortSignal =
+          options.dispatchSignal === undefined
+            ? authority.abortSignal
+            : anyAbortSignal([authority.abortSignal, options.dispatchSignal]);
+        const lifetime = options.dispatchSignal;
+        if (lifetime !== undefined) {
+          if (abortSignal.aborted) return Promise.reject(abortSignal.reason);
+          if (!hostDispatchIsCurrent(lifetime))
+            return Promise.reject(
+              new HostRequestAbortedError({
+                message: "Host write lifetime ended",
+                requestId: "",
+                method,
+                mayHaveDispatched: false,
+              }),
+            );
+          guardHostDispatch(abortSignal, () => hostDispatchIsCurrent(lifetime));
+        }
+
         const requestOptions = {
           idempotencyKey,
-          authority,
+          authority: { ...authority, abortSignal },
           ...(callerContract === undefined ? {} : { callerContract }),
           // Every dispatch this client originates is a caller's FIRST attempt.
           // The replay requirement is raised one layer down, by

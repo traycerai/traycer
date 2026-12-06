@@ -43,6 +43,7 @@ import {
   type ChatMigrationResult,
   type ChatMigrationSlice,
 } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { getCurrentNestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import {
@@ -150,7 +151,7 @@ interface TestState {
   openEpicState: {
     readonly setLastFocusedArtifactId: Mock;
     readonly setLastFocusedThreadId: Mock;
-    readonly chats: { readonly byId: object; readonly allIds: string[] };
+    chats: OpenEpicState["chats"];
     readonly artifacts: { readonly byId: object; readonly allIds: string[] };
     readonly deletedArtifacts: {
       readonly byId: object;
@@ -2240,6 +2241,53 @@ describe("useEpicRouteSynchronization", () => {
     });
   });
 
+  it("opens the projected environment-owned team sandbox record with its environment owner key", async () => {
+    await withRealCanvas("Team sandbox record", async ({ tabId, mount }) => {
+      const owner = remoteEntry("team-sandbox", {
+        ...sandboxFacts("team-1"),
+        state: "suspended",
+      });
+      testState.useRealResolver = true;
+      testState.records = [
+        { ...landingRecord("environment-chat", "chat"), hostId: owner.hostId },
+      ];
+      testState.hostDirectory = { [owner.hostId]: owner };
+      testState.openEpicState.chats = {
+        allIds: ["environment-chat"],
+        byId: {
+          "environment-chat": {
+            id: "environment-chat",
+            title: "Environment chat",
+            parentId: null,
+            createdAt: 1,
+            updatedAt: 2,
+            userId: "env_team",
+            ownedByViewer: true,
+            hostId: owner.hostId,
+            isTitleEditedByUser: false,
+            docResident: false,
+            pendingMove: false,
+            archivedAt: null,
+            settings: null,
+          },
+        },
+      } satisfies OpenEpicState["chats"];
+
+      mount(routeIntent(tabId, undefined, undefined));
+
+      await waitFor(() => {
+        expect(openedTileRefs()).toMatchObject([
+          {
+            id: "environment-chat",
+            type: "chat",
+            hostId: owner.hostId,
+            ownerUserId: "env_team",
+          },
+        ]);
+      });
+    });
+  });
+
   describe("a task whose chats only the cloud lists", () => {
     const REACHABLE_OWNER: HostDirectoryEntry = {
       hostId: "owner-host",
@@ -2553,8 +2601,9 @@ describe("useEpicRouteSynchronization", () => {
               identity: {
                 taskId: EPIC_ID,
                 chatId: "team-chat",
-                ownerUserId: "team-1",
+                ownerUserId: "env_team",
               },
+              creatorUserId: "user-test",
               visibility: "private",
               metadataUpdatedAt: 2,
             },
@@ -2564,7 +2613,12 @@ describe("useEpicRouteSynchronization", () => {
 
           await waitFor(() => {
             expect(openedTileRefs()).toMatchObject([
-              { id: "team-chat", type: "chat", hostId: owner.hostId },
+              {
+                id: "team-chat",
+                type: "chat",
+                hostId: owner.hostId,
+                ownerUserId: "env_team",
+              },
             ]);
           });
         },

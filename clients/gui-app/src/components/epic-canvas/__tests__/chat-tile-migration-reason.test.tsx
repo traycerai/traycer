@@ -10,7 +10,7 @@ import {
 import type {
   ChatKind,
   ChatRecordSummaryV17,
-  ChatRecordSummaryV18,
+  ChatRecordSummaryV110,
 } from "@traycer/protocol/host/epic/chat-records";
 import type { ChatStreamClientHandle } from "@/stores/chats/chat-session-store";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
@@ -99,7 +99,7 @@ function publishRecord(chatKind: ChatKind | null): void {
   const handle = liveHandle();
   const laneHostId = getEpicSessionHandleHostId(handle);
   if (laneHostId === null) throw new Error("expected the session's host");
-  const record: ChatRecordSummaryV17 & Pick<ChatRecordSummaryV18, "chatKind"> =
+  const record: ChatRecordSummaryV17 & Pick<ChatRecordSummaryV110, "chatKind"> =
     {
       chatId: CHAT_ARTIFACT.id,
       ownerUserId: "owner-1",

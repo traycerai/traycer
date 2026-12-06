@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorktreeFolderIntent } from "@traycer/protocol/host/worktree-schemas";
 import {
   anyHostHasStagedWorktreeIntent,
@@ -391,6 +391,28 @@ describe("worktree-intent-staging-store", () => {
     );
   });
 
+  it("persists script edits on the targeted staged worktree", () => {
+    const store = useWorktreeIntentStagingStore.getState();
+    store.stageEntry(LANDING_KEY, worktreeEntry("/worktree"));
+    const empty = { default: "", macos: null, windows: null, linux: null };
+    const scripts = {
+      setup: { ...empty, default: "bun install" },
+      teardown: empty,
+    };
+    store.stageScripts(LANDING_KEY, "/worktree", scripts);
+
+    const stored = window.localStorage.getItem(worktreeIntentStagingKey(null));
+    expect(JSON.parse(stored ?? "null")).toMatchObject({
+      state: {
+        intentByKey: {
+          [worktreeStagingKeyString(LANDING_KEY)]: {
+            entries: [{ ...worktreeEntry("/worktree"), scripts }],
+          },
+        },
+      },
+    });
+  });
+
   it("clear removes only the targeted key", () => {
     const store = useWorktreeIntentStagingStore.getState();
     store.stageEntry(LANDING_KEY, localEntry("/a", true));
@@ -514,6 +536,22 @@ describe("worktree-intent-staging-store", () => {
     expect(keys).toContain(worktreeStagingKeyString(LANDING_KEY));
     expect(keys).not.toContain(worktreeStagingKeyString(scratch));
     expect(readStagedWorktreeIntent(scratch)).not.toBeNull();
+  });
+
+  it("narrates a release of a pick kept in local storage once it is gone", async () => {
+    const store = useWorktreeIntentStagingStore.getState();
+    store.stageEntry(LANDING_KEY, localEntry("/b", true));
+    const narrated: string[] = [];
+    store.releaseRepointedLandingDraft(LANDING_KEY, HOST_B, () =>
+      narrated.push("released"),
+    );
+    await vi.waitFor(() => {
+      expect(narrated).toEqual(["released"]);
+    });
+    expect(readStagedWorktreeIntent(LANDING_KEY)).toBeNull();
+    expect(
+      window.localStorage.getItem(worktreeIntentStagingKey(null)),
+    ).not.toContain("/b");
   });
 
   it("restores a persisted pending pick on rehydrate", async () => {

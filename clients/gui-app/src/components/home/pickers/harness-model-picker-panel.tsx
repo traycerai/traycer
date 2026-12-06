@@ -18,6 +18,10 @@ import {
 import { PickerProfileDropdown } from "@/components/home/pickers/picker-profile-dropdown";
 import { TerminalAccountFirstMention } from "@/components/home/pickers/terminal-account-first-mention";
 import { isProfileUsageSidecarTarget } from "@/components/providers/profile-usage-sidecar-target";
+import {
+  applyAccountWrite,
+  captureAccountWriteLifetime,
+} from "@/lib/persist/preference-storage";
 import { useProviderProfileAddFlowStore } from "@/stores/settings/provider-profile-add-flow-store";
 import { pickerProfileShortcutHintForIndex } from "@/components/home/pickers/harness-model-picker-shortcut-hint";
 import type {
@@ -389,15 +393,16 @@ export function HarnessModelPickerPanelBody(
           className="flex min-h-0 min-w-0 flex-col overflow-hidden"
         >
           {/* The dropdown is the picker's second interaction level: only when
-              `profileDropdownShown` (a removed pin, one row of a provider
-              that can have profiles, two rows of any other), and
+              `profileDropdownShown` (a removed pin, a pin the answered list
+              does not resolve, one row of a provider that can have
+              profiles, two rows of any other), and
               it persists while typing - search stays scoped to the active
               provider+profile pair. Otherwise the same slot carries the
               ambient-auth line instead, so account identity has one home
               either way. */}
           {profileDropdownShown(
             guiHarnessIdToProviderId(resolvedActiveProviderId),
-            activeProviderProfiles,
+            profilesByHarnessId.get(resolvedActiveProviderId),
             activeRemovedProfiles,
             activeProfileId,
           ) ? (
@@ -413,11 +418,16 @@ export function HarnessModelPickerPanelBody(
                   }
                   onCreateProfile={() => {
                     onClosePicker();
+                    // The sign-in can outlast a Clear or an account switch.
+                    const lifetime = captureAccountWriteLifetime();
                     openAddProfile(
                       resolvedActiveProviderId,
                       createProfileHostId,
-                      (profileId) =>
-                        onProfileChange(resolvedActiveProviderId, profileId),
+                      (profileId) => {
+                        applyAccountWrite(lifetime, () =>
+                          onProfileChange(resolvedActiveProviderId, profileId),
+                        );
+                      },
                     );
                   }}
                   createProfileDisabled={createProfileDisabled}

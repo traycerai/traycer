@@ -60,6 +60,7 @@ interface ChatComposerEditorSlotProps {
   readonly isActive: boolean;
   readonly disabled: boolean;
   readonly onUserInput?: (wasEmpty: boolean) => void;
+  readonly onAuthoredDocumentChange?: (() => void) | undefined;
   readonly onDocumentChange: (
     content: JsonContent,
     selection: { from: number; to: number },
@@ -112,6 +113,7 @@ export function ChatComposerEditorSlot(props: ChatComposerEditorSlotProps) {
     isActive,
     disabled,
     onDocumentChange,
+    onAuthoredDocumentChange,
     onUserInput,
     onSelectionChange,
     onSubmit,
@@ -226,6 +228,7 @@ export function ChatComposerEditorSlot(props: ChatComposerEditorSlotProps) {
         )}
         stabilizeImageAttachmentCaret
         onDocumentChange={onDocumentChange}
+        onAuthoredDocumentChange={onAuthoredDocumentChange}
         onUserInput={onUserInput}
         onSelectionChange={onSelectionChange}
         onSubmit={onSubmit}

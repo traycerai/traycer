@@ -5,9 +5,10 @@ import { hostStreamRpcRegistry } from "@traycer/protocol/host/index";
 import {
   chatRecordSummaryStreamV16Schema,
   chatRecordSummaryStreamV17Schema,
+  chatRecordSummaryStreamV19Schema,
   hostChatRecordsSubscribeServerFrameSchemaV16,
   hostChatRecordsSubscribeV16,
-  hostChatRecordsSubscribeV17,
+  hostChatRecordsSubscribeV19,
 } from "@traycer/protocol/host/epic/chat-records";
 
 const METHOD = "host.chatRecords.subscribe";
@@ -40,13 +41,13 @@ describe("host.chatRecords.subscribe@1.6", () => {
       major: 1,
       minor: 6,
     });
-    // The manifest names the newest installed minor: @1.7, whose chat row
-    // adds the bot facts to @1.6's.
+    // The manifest names the newest installed minor: @1.9, whose chat row
+    // adds the bot facts to @1.8's; @1.6 to @1.8 remain installed.
     expect(
       buildStreamManifest(hostStreamRpcRegistry, SERVES_EVERY_INSTALLED_MAJOR)[
         METHOD
       ],
-    ).toEqual({ major: 1, minor: 7 });
+    ).toEqual({ major: 1, minor: 9 });
   });
 
   it("carries pending chat rows on upsert with the list revision", () => {
@@ -111,7 +112,7 @@ describe("host.chatRecords.subscribe@1.6", () => {
   });
 });
 
-describe("host.chatRecords.subscribe@1.7", () => {
+describe("host.chatRecords.subscribe@1.9", () => {
   const botFacts = {
     threadOf: "chat-bot",
     anchorMessageId: "message-1",
@@ -119,16 +120,17 @@ describe("host.chatRecords.subscribe@1.7", () => {
     chatKind: "thread",
   } as const;
 
-  it("installs the bot-facts minor above @1.6", () => {
-    expect(hostChatRecordsSubscribeV17.schemaVersion).toEqual({
+  it("installs the bot-facts minor above @1.8", () => {
+    expect(hostChatRecordsSubscribeV19.schemaVersion).toEqual({
       major: 1,
-      minor: 7,
+      minor: 9,
     });
   });
 
-  it("carries the bot facts on the chat row, which a @1.6 subscriber's schema strips", () => {
-    const row = { ...streamRow, ...botFacts };
-    expect(chatRecordSummaryStreamV17Schema.parse(row)).toEqual(row);
-    expect(chatRecordSummaryStreamV16Schema.parse(row)).toEqual(streamRow);
+  it("carries the bot facts on the chat row, which a @1.8 subscriber's schema strips", () => {
+    const publicIdRow = { ...streamRow, publicId: null };
+    const row = { ...publicIdRow, ...botFacts };
+    expect(chatRecordSummaryStreamV19Schema.parse(row)).toEqual(row);
+    expect(chatRecordSummaryStreamV17Schema.parse(row)).toEqual(publicIdRow);
   });
 });

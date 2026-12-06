@@ -1,3 +1,4 @@
+import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
 import { closeNewConversationSandboxStage } from "@/lib/sandboxes/staged-sandbox-close";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import { tabSurfaceKey } from "@/stores/host/surface-host-selection-store";
@@ -33,7 +34,7 @@ import {
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import { isMobileApp } from "@/lib/mobile-app";
-import { landingDraftIsRetired } from "@/lib/drafts/landing-draft-retirement";
+import { landingDraftMayRestore } from "@/lib/drafts/landing-draft-retirement";
 import { tabSurfaceDescriptor } from "@/stores/tabs/registry";
 import { isRegisteredTabKind } from "@/stores/tabs/tab-kind-policy";
 import {
@@ -147,6 +148,7 @@ export interface PairTabsCommand extends PairLayoutArgs {
 
 export interface ReplaceDraftWithEpicCommand {
   readonly draftId: string;
+  readonly pendingLaunch?: true;
   readonly epicId: string;
   readonly epicTabId: string;
   readonly epicName: string | undefined;
@@ -958,7 +960,7 @@ export class TabCommandCoordinator {
   }
 
   createDraftForSplit(command: CreateDraftForSplitCommand): TabRef | null {
-    const ref: TabRef = { kind: "draft", id: uuidv4() };
+    const ref: TabRef = { kind: "draft", id: allocateLandingDraftId() };
     const layout = currentLayoutForFillableSplit(command);
     const next = replaceFillableSide(
       layout,
@@ -1213,8 +1215,13 @@ export class TabCommandCoordinator {
     const draftId =
       target.draftId ??
       mobileStableDraftId ??
-      (target.create ? uuidv4() : null);
-    if (draftId === null || landingDraftIsRetired(draftId)) return null;
+      (target.create ? allocateLandingDraftId() : null);
+    if (draftId === null) return null;
+    if (
+      (target.draftId !== null || mobileStableDraftId !== null) &&
+      !landingDraftMayRestore(draftId)
+    )
+      return null;
     const drafts = useLandingDraftStore.getState().drafts;
     const present = drafts.some((draft) => draft.id === draftId);
     const open = drafts.some(
@@ -1420,7 +1427,13 @@ export class TabCommandCoordinator {
       },
       applyRemovals: () => {
         this.applyExpectedSourceMutation(() => {
-          useLandingDraftStore.getState().deleteDraft(command.draftId);
+          useLandingDraftStore
+            .getState()
+            .deleteDraft(
+              command.pendingLaunch === true
+                ? { pendingLaunchId: command.draftId }
+                : command.draftId,
+            );
         });
       },
     });
@@ -1450,7 +1463,7 @@ export class TabCommandCoordinator {
     if (
       !drafts.some((draft) => draft.id === command.previousDraftId) ||
       drafts.some((draft) => draft.id === command.nextDraftId) ||
-      landingDraftIsRetired(command.nextDraftId)
+      !landingDraftMayRestore(command.nextDraftId)
     ) {
       return null;
     }
@@ -1507,7 +1520,7 @@ export class TabCommandCoordinator {
     if (
       !drafts.some((draft) => draft.id === command.previousDraftId) ||
       drafts.some((draft) => draft.id === command.nextDraftId) ||
-      landingDraftIsRetired(command.nextDraftId)
+      !landingDraftMayRestore(command.nextDraftId)
     ) {
       return null;
     }
@@ -1627,7 +1640,7 @@ export class TabCommandCoordinator {
     // Another window can retire a retained row before its storage event
     // removes the local recovery entry. Do not reserve or place that ID.
     const items = requestedItems.filter(
-      (item) => item.kind !== "draft" || !landingDraftIsRetired(item.draftId),
+      (item) => item.kind !== "draft" || landingDraftMayRestore(item.draftId),
     );
     if (items.length === 0) return;
     const previousLayout = currentLayout();

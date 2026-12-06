@@ -328,7 +328,7 @@ describe("runSandboxVerbViaHttp", () => {
         null,
         VERB_TIMEOUT_MS,
       ),
-    ).toEqual({ kind: "unauthorized" });
+    ).toEqual({ kind: "unauthorized", status: 401 });
   });
 
   it.each([
@@ -1251,9 +1251,11 @@ describe("getSandboxAutomationViaHttp", () => {
       stubFetch(async () => jsonResponse(status, {}));
       expect(
         await getSandboxAutomationViaHttp(BASE, BEARER, null, null),
-      ).toEqual({
-        kind: "unauthorized",
-      });
+      ).toEqual(
+        status === 401
+          ? { kind: "unauthorized", status: 401 }
+          : { kind: "unauthorized" },
+      );
     }
   });
 

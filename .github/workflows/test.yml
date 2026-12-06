@@ -858,9 +858,8 @@ jobs:
       # and every script the pack runs; the pack copies a README out of it, so
       # not even Markdown there is free), the release-target stamp those
       # scripts read (`clients/scripts/`), `@traycer-clients/shared` and the
-      # parts of `@traycer/protocol` the darwin-only files import (not that
-      # package's own tests, which no file here runs), the Electron
-      # and electron-builder pins and everything else that can move them
+      # protocol and GUI preference modules the darwin-only files import,
+      # the Electron and electron-builder pins and everything that can move them
       # (`package.json`, `bun.lock`), the one patch in the pack's own toolchain
       # (`app-builder-lib`), and this workflow.
       # `clients/desktop/scripts/__tests__/macos-ci-job.test.ts` holds the
@@ -870,8 +869,8 @@ jobs:
       # old path and its new one, so a file moved out of a listed path still
       # counts.
       #
-      # The rest of `protocol/`, `clients/gui-app/` and the other patches are
-      # deliberately absent. The pack bundles them, and the only thing this job
+      # Add only imports of the named tests when extending the protocol and
+      # GUI patterns. The pack bundles the other sources, and the only thing this job
       # asserts about them is that the bundle builds; the `build` lane of
       # `pre-commit.yml` builds the desktop app on Linux whenever one of them
       # changes, so a bundle that no longer builds is caught there. The rest of
@@ -906,7 +905,29 @@ jobs:
             /^protocol\/.*\/__tests__\// { next }
             /^clients\/desktop\// || /^clients\/scripts\// ||
             /^clients\/shared\// ||
+            /^clients\/gui-app\/src\/components\/home\/host-workspace-selector\/worktree-intent-merge\.ts$/ ||
+            /^clients\/gui-app\/src\/lib\/(bounded-record|context-usage-rows|order-merge|rate-limit-providers|theme-presets)\.ts$/ ||
+            /^clients\/gui-app\/src\/lib\/(editor\/prosemirror-json|providers\/provider-ambient-auth|workspace\/workspace-file-list-tree|worktree\/(removed-worktree-refs|resolve-primary-path))\.ts$/ ||
+            /^clients\/gui-app\/src\/lib\/layout\/(arrangement-persist|layout-arrangement|layout-presets|layout-values(-persist)?|rail)\.ts$/ ||
+            /^clients\/gui-app\/src\/lib\/persist\/(apply-(account-|device-)?preference-operation|device-preference-lists|layout-record-versions|persist-options|preference-migrations)\.ts$/ ||
+            /^clients\/gui-app\/src\/lib\/themes\/(builtin-palettes|theme-definition|theme-library(-operations)?)\.ts$/ ||
+            /^clients\/gui-app\/src\/stores\/(composer\/composer-(harness-memory|run-settings)|epics\/(git-panel|left-panel|pr-panel)|layout\/layout|onboarding\/onboarding|workspace\/workspace-folders|worktree\/worktree-intent-(memory|staging))-persisted\.ts$/ ||
+            /^clients\/gui-app\/src\/stores\/(file-tree\/file-tree-expansion|onboarding\/setup-guides|settings\/(feature-announcements|share-on-x-nudge)-record|workspace\/workspace-folders-operations)\.ts$/ ||
             /^protocol\/src\/(auth|config|framework)\// ||
+            /^protocol\/src\/common\/_internal\/schemas\.ts$/ ||
+            /^protocol\/src\/common\/(opencode-line|registry|schemas|workspace-association)\.ts$/ ||
+            /^protocol\/src\/persistence\/chat-sync\/(json|version)\.ts$/ ||
+            /^protocol\/src\/persistence\/chat-transcript\/(event-metadata|interview-answerability|locate-row|provider-auth-failure|row-context|row-skeleton|setup-interruption)\.ts$/ ||
+            /^protocol\/src\/persistence\/chat-transcript\/skeleton-resume\.ts$/ ||
+            /^protocol\/src\/persistence\/epic\/(artifacts|chat-events|chat|checkpoint-manifests|content-blocks|foundation|images)\.ts$/ ||
+            /^protocol\/src\/persistence\/epic\/(markdown-revision|messages|open-harness-records|role-claims|schemas|senders|tui-agents)\.ts$/ ||
+            /^protocol\/src\/host\/agent\/gui\/(agent-runtime|message-delivery|open-harness-pre-mcp-app|open-harness-wire|subscribe-windowed|subscribe)\.ts$/ ||
+            /^protocol\/src\/host\/agent\/shared\.ts$/ ||
+            /^protocol\/src\/host\/auto-mode\/contracts\.ts$/ ||
+            /^protocol\/src\/host\/bot\/(colors|schemas)\.ts$/ ||
+            /^protocol\/src\/host\/managed-command\/unary-schemas\.ts$/ ||
+            /^protocol\/src\/host\/rate-limit\/(contracts|index|schemas|semantics)\.ts$/ ||
+            /^protocol\/src\/host\/(agent-session-state|frozen-line-projection|host-status|last-known-connectivity|port-forward|provider-(credential-home-schemas|ids|native-schemas|profile-inheritance|schemas)|released-executable-write-grant|sandbox-(control|secrets|setup)|slack-app|worktree-schemas)\.ts$/ ||
             /^protocol\/src\/host-transport\/remote\/rpc-types\.ts$/ ||
             /^protocol\/src\/host\/(browser\/|lifecycle|resource-scope|version-order)/ ||
             /^protocol\/utils\/text\// ||

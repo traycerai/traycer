@@ -3,16 +3,18 @@ import {
   type BrowserSearchEngine,
 } from "@/lib/browser-view/browser-search";
 import { create } from "zustand";
-// Imported for its module-load side effect, and for that reason only: the
-// layout store's shipped-key carry (L-49, L-61) reads THIS store's record raw,
-// and zustand's `persist` rewrites that record through the current
-// `partialize` - which no longer carries the minimap side, the pinned
-// breakdown or the resource-monitor switch - the moment `create()` runs below.
-// Capturing it first has to be strictly earlier than this module's body, which
-// an import is and a bootstrap call is not.
-import "@/lib/layout/legacy-layout-records";
+import { retainLegacyLayoutFields } from "@/lib/layout/legacy-layout-records";
 import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
-import { persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
+import {
+  preferenceStorage,
+  withPreferenceOperation,
+} from "@/lib/persist/preference-storage";
+import {
+  addToDeviceList,
+  removeFromDeviceList,
+} from "@/lib/persist/device-preference-lists";
 import {
   basePersistOptions,
   installCrossWindowRehydrate,
@@ -541,6 +543,7 @@ function clampSoundtrackVolume(value: number): number {
 
 function partializeSettingsState(state: SettingsState): PersistedSettingsState {
   return {
+    ...retainLegacyLayoutFields("settings"),
     startPageWallpaper: state.startPageWallpaper,
     showGreeting: state.showGreeting,
     showRecentHistory: state.showRecentHistory,
@@ -592,7 +595,7 @@ function partializeSettingsState(state: SettingsState): PersistedSettingsState {
 }
 
 export const useSettingsStore = create<SettingsState>()(
-  persist(
+  persistRouted(
     (set) => ({
       startPageWallpaper: null,
       showGreeting: true,
@@ -646,8 +649,12 @@ export const useSettingsStore = create<SettingsState>()(
       soundtrackPaused: false,
       setTheme: makeSetter(set, "theme"),
       setThemePreset: (themePreset) => {
-        if (useThemeLibraryStore.getState().clearSelection())
-          set({ themePreset });
+        void useThemeLibraryStore
+          .getState()
+          .clearSelection()
+          .then((cleared) => {
+            if (cleared) set({ themePreset });
+          });
       },
       setDefaultPermission: makeSetter(set, "defaultPermission"),
       setPreventSleepWhileRunning: makeSetter(set, "preventSleepWhileRunning"),
@@ -723,22 +730,37 @@ export const useSettingsStore = create<SettingsState>()(
         set((s) => ({ linkOpen: { ...s.linkOpen, ...patch } }));
       },
       addBrowserDevOrigin: (origin) => {
-        set((s) => {
-          if (s.browserDevOrigins.includes(origin)) return s;
-          return {
-            browserDevOrigins: [...s.browserDevOrigins, origin].slice(-50),
-          };
-        });
+        withPreferenceOperation(
+          { kind: "list-add", list: "browser-dev-origins", item: origin },
+          () => {
+            set((s) => {
+              const added = addToDeviceList(
+                s.browserDevOrigins,
+                origin,
+                "browser-dev-origins",
+              );
+              return added.kind === "applied"
+                ? { browserDevOrigins: added.list }
+                : s;
+            });
+          },
+        );
       },
       removeBrowserDevOrigin: (origin) => {
-        set((s) => {
-          const browserDevOrigins = s.browserDevOrigins.filter(
-            (candidate) => candidate !== origin,
-          );
-          return browserDevOrigins.length === s.browserDevOrigins.length
-            ? s
-            : { browserDevOrigins };
-        });
+        withPreferenceOperation(
+          { kind: "list-remove", list: "browser-dev-origins", item: origin },
+          () => {
+            set((s) => {
+              const browserDevOrigins = removeFromDeviceList(
+                s.browserDevOrigins,
+                origin,
+              );
+              return browserDevOrigins === s.browserDevOrigins
+                ? s
+                : { browserDevOrigins };
+            });
+          },
+        );
       },
       setTilePlacement: (patch) => {
         set((s) => ({ tilePlacement: { ...s.tilePlacement, ...patch } }));
@@ -818,6 +840,7 @@ export const useSettingsStore = create<SettingsState>()(
     }),
     {
       ...basePersistOptions(persistKey(STORE_KEYS.settings)),
+      storage: createJSONStorage(() => preferenceStorage),
       partialize: partializeSettingsState,
       // Defensive re-derivation of `worktreeBranchPrefix` on every rehydration
       // (mirrors `workspace-folders-store.ts`'s `merge`): a hand-edited or

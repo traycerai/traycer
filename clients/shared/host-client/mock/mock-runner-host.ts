@@ -1,3 +1,4 @@
+import type { AccountCacheAuthority } from "../../auth/account-caches";
 import {
   createSandboxSetupBuildCalls,
   type SandboxSetupBuildCalls,
@@ -1133,6 +1134,8 @@ export class MockRunnerHost implements IRunnerHost {
     };
   }
 
+  /** A test wires main's authority here to run desktop account caches. */
+  accountCaches: AccountCacheAuthority | null = null;
   readonly secureStorage: ISecureStorage = {
     get: async (key: string): Promise<string | null> => {
       const value = this.secureStorageEntries.get(key);
@@ -1288,6 +1291,26 @@ export class MockRunnerHost implements IRunnerHost {
       this.tokenStoreQuarantinedTokens.delete(expectedToken);
       this.notifyTokenStoreChangedAfterMutation();
       return "deleted";
+    },
+    deleteIfAccount: async (accountId, expectedToken) => {
+      const stored = this.tokenStoreEntries.get(MOCK_TOKEN_STORE_KEY) ?? null;
+      if (
+        expectedToken !== undefined &&
+        (stored?.token ?? null) !== expectedToken
+      )
+        return { kind: "kept", credentials: stored };
+      if (stored === null) return { kind: "absent" as const };
+      if (stored.user.id !== accountId) {
+        return { kind: "kept" as const, credentials: stored };
+      }
+      this.tokenStoreEntries.delete(MOCK_TOKEN_STORE_KEY);
+      this.notifyTokenStoreChangedAfterMutation();
+      return {
+        kind: "deleted" as const,
+        accountId: stored.user.id,
+        token: stored.token,
+        refreshToken: stored.refreshToken,
+      };
     },
     subscribe: (listener: (change: TokenStoreChange) => void): Disposable => {
       this.tokenStoreChangeListeners.add(listener);

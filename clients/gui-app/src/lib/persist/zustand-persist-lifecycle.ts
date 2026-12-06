@@ -1,4 +1,4 @@
-interface PersistLifecycleStore<State> {
+export interface PersistLifecycleStore<State> {
   readonly persist: {
     readonly setOptions: (options: { readonly name: string }) => void;
     readonly clearStorage: () => void;
@@ -66,6 +66,11 @@ export function adoptLegacyPersistedKey(
   if (legacy === null) return;
   window.localStorage.setItem(name, legacy);
   window.localStorage.removeItem(legacyName);
+}
+
+/** Remove one named bucket. The mounted store is left as it is. */
+export function deleteNamedPersistedBucket(name: string): void {
+  window.localStorage.removeItem(name);
 }
 
 export function clearAndResetPersistedStore<State>(input: {

@@ -54,6 +54,7 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostRpcRegistry } from "@/lib/host";
 import { displayTitle } from "@/lib/display-title";
+import { teamSandboxOwnerIdentity } from "@/lib/chats/team-sandbox-owner-identity";
 import { managedCommandTitle } from "@/lib/managed-commands/managed-command-copy";
 import { useManagedCommandOnHost } from "@/stores/managed-commands/managed-commands-for-chat";
 import {
@@ -1195,12 +1196,18 @@ export function epicNodeRefForNodeId(
 ): EpicNodeRef | null {
   const record = epicTreeRecordForNodeId(state, nodeId, fallbackHostId);
   if (record === null || !isOpenableEpicNodeKind(record.type)) return null;
+  const chat = record.type === "chat" ? state.chats.byId[nodeId] : null;
+  const ownerUserId =
+    chat === null
+      ? undefined
+      : teamSandboxOwnerIdentity(chat.hostId, chat.userId);
   return {
     id: record.id,
     instanceId: uuidv4(),
     type: record.type,
     name: record.name,
     hostId: record.hostId,
+    ...(ownerUserId === undefined ? {} : { ownerUserId }),
   };
 }
 

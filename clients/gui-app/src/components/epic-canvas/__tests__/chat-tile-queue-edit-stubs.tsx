@@ -7,13 +7,13 @@
 import { vi } from "vitest";
 import type { ComponentProps } from "react";
 import type { CreateChatMutationInput } from "@/hooks/epic/use-epic-chat-mutations";
+import type { CreateChatResponseV12 } from "@traycer/protocol/host/epic/unary-schemas";
 import {
   selectorCapture,
   submitCapture,
   createChatCapture,
   tileSlashLookups,
 } from "./chat-tile-queue-edit-captures";
-import type { CreateChatCallbacksCapture } from "./chat-tile-queue-edit-captures";
 
 vi.mock(
   "@/components/home/host-workspace-selector/host-workspace-selector",
@@ -85,11 +85,10 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importActual) => ({
     typeof import("@/hooks/epic/use-epic-chat-mutations")
   >()),
   useEpicCreateChatForHost: () => ({
-    mutate: (
-      request: CreateChatMutationInput,
-      callbacks: CreateChatCallbacksCapture,
-    ) => {
-      createChatCapture.calls.push({ request, callbacks });
+    mutateAsync: (request: CreateChatMutationInput) => {
+      const reply = Promise.withResolvers<CreateChatResponseV12>();
+      createChatCapture.calls.push({ request, reply });
+      return reply.promise;
     },
     isPending: false,
   }),

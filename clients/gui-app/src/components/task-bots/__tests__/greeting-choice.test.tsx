@@ -8,7 +8,7 @@ import {
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
 import type { RenameChatRequest } from "@traycer/protocol/host/epic/unary-schemas";
-import type { ChatRecordSummaryV18 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV110 } from "@traycer/protocol/host/epic/chat-records";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
@@ -186,8 +186,8 @@ interface Options {
 
 function chatRow(
   hostId: string,
-  overrides: Partial<ChatRecordSummaryV18>,
-): ChatRecordSummaryV18 {
+  overrides: Partial<ChatRecordSummaryV110>,
+): ChatRecordSummaryV110 {
   return {
     chatId: BOT_ID,
     ownerUserId: OWNER_ID,
@@ -206,6 +206,7 @@ function chatRow(
     docResident: false,
     evicted: false,
     pendingMove: false,
+    publicId: null,
     ...overrides,
   };
 }

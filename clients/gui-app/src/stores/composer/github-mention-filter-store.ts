@@ -1,5 +1,7 @@
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
+import { accountPreferenceStorage } from "@/lib/persist/preference-storage";
 
 import type {
   GithubMentionSection,
@@ -63,7 +65,7 @@ function isLandingKey(key: string): boolean {
 }
 
 export const useGithubMentionFilterStore = create<GithubMentionFilterStore>()(
-  persist(
+  persistRouted(
     (set) => ({
       filtersByKey: {},
       setFilter: ({ epicId, section, filter }) => {
@@ -89,9 +91,10 @@ export const useGithubMentionFilterStore = create<GithubMentionFilterStore>()(
       },
     }),
     {
-      // Anonymous bucket until the lifecycle bridge retargets to the
-      // signed-in identity; see GithubMentionFiltersPersistLifecycleBridge.
+      // Anonymous bucket until the account preference edge retargets to the
+      // signed-in identity; see `account-preference-edge.ts`.
       ...basePersistOptions(githubMentionFiltersKey(null)),
+      storage: createJSONStorage(() => accountPreferenceStorage),
       // Task-keyed rows persist; the landing composer's do not. Its filter is
       // adjustable for as long as that composer is on screen and starts from
       // defaults on the next launch - stickiness is keyed to the task, and

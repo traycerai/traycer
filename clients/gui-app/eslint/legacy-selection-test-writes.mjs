@@ -3,6 +3,8 @@
 export const legacySelectionTestWrites = [
   // Seeds the host for nested-focus interaction fixtures.
   "src/__tests__/nested-focus-interaction-fixtures.test.tsx",
+  // Publishes an incomplete fleet's membership, which the fixture does not model.
+  "src/components/auth/__tests__/user-menu-host-section.test.tsx",
   // Seeds the Tracy tab's host for the channel sidebar.
   "src/components/bots/__tests__/bot-channel-sidebar.test.tsx",
   // Drives the bot card's host and attachment transitions.
@@ -45,6 +47,8 @@ export const legacySelectionTestWrites = [
   "src/components/epic-tabs/__tests__/epic-surface-isolation.test.tsx",
   // Seeds the host used by the access-check notice.
   "src/components/home/__tests__/access-check-notice.test.tsx",
+  // Seeds the effective host, as home-page.test.tsx does, for a heard Clear.
+  "src/components/home/__tests__/home-page-heard-clear.test.tsx",
   // Seeds and clears the Home page host.
   "src/components/home/__tests__/home-page.test.tsx",
   // Seeds the access-check host for a landing draft.
@@ -145,6 +149,9 @@ export const legacySelectionTestWrites = [
   "src/hooks/host/__tests__/use-host-lease-value-selection.test.tsx",
   // Supplies answering-peer transitions to the host query hook.
   "src/hooks/host/__tests__/use-host-query-answering-peer.test.tsx",
+  // Drives leases and fleet membership across an account switch and a
+  // fleet that completes, which the fixture does not model.
+  "src/hooks/host/__tests__/use-surface-host-pin.test.tsx",
   // Projects the app host alongside a fixed tab host.
   "src/hooks/host/__tests__/use-tab-host-client.test.tsx",
   // Seeds the live host for notification activation.
@@ -179,6 +186,8 @@ export const legacySelectionTestWrites = [
   "src/lib/notifications/__tests__/bot-notification-navigation-lifetime.test.tsx",
   // Sets the effective host independently of the notification origin.
   "src/lib/notifications/__tests__/bot-notification-routing.test.ts",
+  // Seeds the effective host of a desktop draft window running real main stores.
+  "src/lib/persist/__tests__/durable-drafts.test.ts",
   // Projects individual leases for session registry tests.
   "src/lib/registries/__tests__/chat-session-registry.test.tsx",
   // Moves one task between the pool and a computer through the controller projection.

@@ -1,3 +1,16 @@
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import {
+  createFakeAuthorityClock,
+  createTestAuthority,
+} from "../../host-selection/__tests__/selection-authority-harness";
+import { createInProcessSelectionAuthorityClient } from "../../host-selection/in-process-selection-authority";
+import { SelectionEvidenceKernel } from "../../host-selection/selection-evidence-kernel";
+import {
+  CONFIRMED_DEATH_REFUSAL_STREAK,
+  RETURN_TO_TARGET_STABILITY_MS,
+  silentAuthorityLog,
+} from "../../host-selection/selection-authority-engine";
+import { POOL_HOST_ID } from "../../host-client/host-directory";
 import {
   NO_TRANSPORT_EVIDENCE,
   type TransportEvidenceReporter,
@@ -431,6 +444,7 @@ function makeReleasedUnaryRig(input: {
     doorRefusals: () => doorRefusals,
     mintAttempts: mutable.mintAttempts,
     setCurrent: mutable.setCurrent,
+    callerSignal: callerLifetime.signal,
     abortCaller: () => callerLifetime.abort(),
     start: async (responseTimeoutMs: number | undefined) => {
       const previousCount = sockets.length;
@@ -1103,6 +1117,51 @@ describe("WsRpcClient", () => {
         RELEASED_TEST_SIGN_IN,
       ]);
     });
+
+    it.each([
+      ["on its own socket", []],
+      ["on an adopted session", [UNARY_CAPABILITY_PERSISTENT_SESSION]],
+    ])(
+      "sends nothing %s for a write a Clear ended while the computer was registering",
+      async (_path, capabilities) => {
+        const rig = makeReleasedUnaryRig({
+          row: { owner: { kind: "user", id: RELEASED_TEST_USER } },
+          initialToken: null,
+          outcomes: [unavailable, unavailable],
+        });
+        let cleared = false;
+        guardHostDispatch(rig.callerSignal, () => !cleared);
+
+        const first = await rig.start(undefined);
+        const outcome = first.pending.catch((error: unknown) => error);
+        first.socket.fireMessage(
+          doorFatal(
+            "registering",
+            "This computer does not know its owner yet",
+            true,
+          ),
+        );
+        const second = await socketAfter(rig.sockets, 1);
+        await openRecordedSocket(second);
+        second.socket.fireMessage(
+          doorFatal("owner_sign_in", "sign-in invited", false),
+        );
+        const invited = await socketAfter(rig.sockets, 2);
+        await openRecordedSocket(invited);
+        const nextFrame = invited.socket.nextSend();
+        cleared = true;
+        invited.socket.fireMessage(
+          openAckWithOptionalHostEchoAndCapabilities(
+            { major: 1, minor: 0 },
+            capabilities,
+          ),
+        );
+
+        await Promise.race([outcome, nextFrame]);
+        expect(invited.sent.map(({ kind }) => kind)).toEqual(["open"]);
+        expect(await outcome).toBeInstanceOf(HostRequestAbortedError);
+      },
+    );
 
     it("returns the existing no-token error when registering lasts through a unary response deadline", async () => {
       vi.useFakeTimers();
@@ -6736,3 +6795,133 @@ describe("WsRpcClient negotiated-manifest publication", () => {
     await expect(pending).resolves.toEqual({ echoed: "HI" });
   });
 });
+
+it.each([
+  [false, false],
+  [true, false],
+  [true, true],
+])(
+  "returns to a departed local computer; second identified channel: %s, managed stop: %s",
+  async (withStream, managedStop) => {
+    const hostId = mockLocalHostEntry.hostId;
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: hostId,
+        hosts: [{ hostId, kind: "local", teamOwned: false, route: "relay" }],
+      },
+      initialIdentityKey: "local-rpc-return",
+      localHostEnsure: {
+        ensureReady: () =>
+          managedStop
+            ? new Promise<{ ok: true }>(() => undefined)
+            : Promise.resolve({ ok: true }),
+      },
+      poolConfigured: true,
+      clock,
+    });
+    const authorityClient = createInProcessSelectionAuthorityClient(
+      authority.engine,
+      silentAuthorityLog,
+    );
+    const kernel = new SelectionEvidenceKernel({
+      client: authorityClient,
+      now: clock.now,
+      log: silentAuthorityLog,
+    });
+    await kernel.start();
+    kernel.sessionEstablished(POOL_HOST_ID, "pool", "pool-direct", undefined);
+    const { factory, sockets } = makeFactory();
+    const rpc = new WsRpcClient<typeof testRegistry>({
+      clientIdentity: TEST_CLIENT_IDENTITY,
+      registry: testRegistry,
+      requestId: () => "local-rpc-return",
+      webSocketFactory: factory,
+      dialTimeoutMs: 1000,
+      frameTimeoutMs: 1000,
+      hostAttestationWindowMs: 0,
+      evidence: kernel,
+    });
+    const firstAbort = new AbortController();
+    const secondAbort = new AbortController();
+    const first = rpc
+      .request(
+        "host.echo",
+        { message: "hello" },
+        {
+          replayMustBeKeyed: false,
+          requiredHostMethodVersion: null,
+          idempotencyKey: null,
+          authority: {
+            ...authorityForToken("token"),
+            abortSignal: firstAbort.signal,
+          },
+        },
+      )
+      .catch(() => null);
+    try {
+      await flush();
+      expect(sockets).toHaveLength(1);
+      sockets[0].socket.fireOpen();
+      await flush();
+      expect(authority.engine.snapshot().servingPeer).toEqual({
+        kind: "computer",
+        hostId,
+      });
+      sockets[0].socket.fireClose(1006, "lost", false);
+      firstAbort.abort();
+      await first;
+      clock.advance(90_000);
+      for (let n = 0; n < CONFIRMED_DEATH_REFUSAL_STREAK; n += 1)
+        kernel.reportDialRefusal(hostId, `refusal-${n}`, "local-ws");
+      if (managedStop) kernel.reportFinalStop(hostId, "old-instance");
+      expect(authority.engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+      const second = rpc
+        .request(
+          "host.echo",
+          { message: "hello" },
+          {
+            replayMustBeKeyed: false,
+            requiredHostMethodVersion: null,
+            idempotencyKey: null,
+            authority: {
+              ...authorityForToken("token"),
+              abortSignal: secondAbort.signal,
+            },
+          },
+        )
+        .catch(() => null);
+      await flush();
+      expect(sockets).toHaveLength(2);
+      sockets[1].socket.fireOpen();
+      await flush();
+      clock.advance(10_000);
+      if (managedStop) {
+        expect(authority.engine.snapshot().leases[0]?.status).toBe("dead");
+      }
+      if (withStream)
+        kernel.sessionEstablished(
+          hostId,
+          "identified-stream",
+          "local-ws",
+          "instance-new",
+        );
+      clock.advance(RETURN_TO_TARGET_STABILITY_MS - (managedStop ? 1 : 10_001));
+      expect(authority.engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+      clock.advance(1);
+      expect(authority.engine.snapshot().servingPeer).toEqual({
+        kind: "computer",
+        hostId,
+      });
+      secondAbort.abort();
+      await second;
+    } finally {
+      firstAbort.abort();
+      secondAbort.abort();
+      kernel.dispose();
+      authority.dispose();
+      authorityClient.dispose();
+    }
+  },
+);

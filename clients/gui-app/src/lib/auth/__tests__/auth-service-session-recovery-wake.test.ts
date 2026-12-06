@@ -26,7 +26,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
  * and no-op).
  *
  * This file exercises exactly that seam with `vi.useFakeTimers()`, reusing
- * the timer-driving idiom from the sibling `auth-service.test.ts` (repeated
+ * the timer-driving idiom from `auth-service-lifecycle.fixture.ts` (repeated
  * `vi.advanceTimersByTimeAsync(...)` steps mirroring the auth boundary's own
  * per-attempt retry backoff, never a `vi.waitFor` poll on a spy count).
  */
@@ -274,7 +274,7 @@ describe("AuthService terminal verdicts and the recovery loop", () => {
     expect(useAuthStore.getState().status).toBe("signed-in");
   }
 
-  /** The `/api/v3/user` body startup validation accepts (auth-service.test.ts's shape). */
+  /** The `/api/v3/user` body from `okWithProfile` in `auth-service-lifecycle.fixture.ts`. */
   function okUser(): Promise<Response> {
     return Promise.resolve(
       new Response(
@@ -385,7 +385,8 @@ describe("AuthService terminal verdicts and the recovery loop", () => {
     await start;
     expect(useAuthStore.getState().status).toBe("unverified");
 
-    host.tokenStore.delete = (): Promise<void> =>
+    // Sign-out of a known account removes it with the account-scoped delete.
+    host.tokenStore.deleteIfAccount = (): Promise<never> =>
       Promise.reject(new Error("EACCES: credentials locked"));
     await service.signOut();
     expect(useAuthStore.getState().status).toBe("unverified");
@@ -416,7 +417,8 @@ describe("AuthService terminal verdicts and the recovery loop", () => {
     await service.start();
     expect(useAuthStore.getState().status).toBe("unverified");
 
-    host.tokenStore.delete = (): Promise<void> =>
+    // Sign-out of a known account removes it with the account-scoped delete.
+    host.tokenStore.deleteIfAccount = (): Promise<never> =>
       Promise.reject(new Error("EACCES: credentials locked"));
     await service.signOut();
     expect(useAuthStore.getState().status).toBe("unverified");

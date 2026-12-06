@@ -1,3 +1,4 @@
+import { captureAccountWriteLifetime } from "@/lib/persist/preference-storage";
 import { useUltracodeCarrierSupported } from "@/components/home/data/model-ultracode";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
@@ -67,6 +68,7 @@ import { fallbackSeedSource } from "@/lib/composer/composer-seed-source";
 import { openCreatedChatWhenProjectedWithNavigation } from "@/lib/commands/actions/new-chat";
 import {
   pendingForkChatStagingKey,
+  applyWorktreeStagingWrite,
   type WorktreeStagingKey,
   useWorktreeIntentStagingStore,
   worktreeStagingKeyString,
@@ -636,6 +638,17 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
   // the dialog says so.
   const forkHarnessId = useStore(toolbarStore, (s) => s.selection.harnessId);
   const forkProfileId = useStore(toolbarStore, (s) => s.selection.profileId);
+  const accountValidationHostId = useStore(
+    toolbarStore,
+    (s) => s.accountValidationHostId,
+  );
+  const accountValidationPending = useStore(
+    toolbarStore,
+    (s) => s.accountValidationPending,
+  );
+  const forkAccountUnresolved =
+    forkProfileId !== null &&
+    (accountValidationHostId !== selectedHostId || accountValidationPending);
   const forkProfileRemoved = useProfilePinRemoved(
     selectedHostClient,
     forkHarnessId,
@@ -813,6 +826,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
     hostClientResolved: selectedHostClient !== null,
     teamSandboxHarnessBlocked,
     forkProfileRemoved,
+    forkAccountUnresolved,
     // Not a host-build fact any more, and the name says so. This one boolean
     // now carries the SOURCE CHAT's publication too - a frozen publication and
     // a boundary the published head does not cover both hold Fork shut, the
@@ -910,6 +924,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
     (staged: StagedSandbox, target: ChatForkDialogTarget): Promise<void> => {
       if (stagedSubmitAttempt.current !== null) return Promise.resolve();
       const attempt = Symbol();
+      const lifetime = captureAccountWriteLifetime();
       stagedSubmitAttempt.current = attempt;
       const account = signedInUserId();
       // The sign-in taken at the press.
@@ -966,7 +981,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
               now: Date.now(),
             });
             if (handed === null) return;
-            clearForkWorkspaces();
+            applyWorktreeStagingWrite(lifetime, () => clearForkWorkspaces());
             onOpenChange(false);
           };
           const stagedTeamId = stagedTeamToAttach(
@@ -1013,6 +1028,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
   );
 
   const submit = useCallback(() => {
+    const lifetime = captureAccountWriteLifetime();
     if (!canSubmit || target === null) return;
     // The sign-in taken at the press.
     const operation = takeOperation === null ? null : takeOperation();
@@ -1114,7 +1130,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
                 { epicId, chatId: target.sourceChatId },
                 { epicId, chatId: result.chatId },
               );
-            clearForkWorkspaces();
+            applyWorktreeStagingWrite(lifetime, () => clearForkWorkspaces());
             const cancel = openCreatedChatWhenProjectedWithNavigation({
               intent: {
                 epicId,
@@ -1573,6 +1589,7 @@ function canSubmitFork(input: {
   /** The selected host is a team sandbox that does not offer the harness. */
   readonly teamSandboxHarnessBlocked: boolean;
   readonly forkProfileRemoved: boolean;
+  readonly forkAccountUnresolved: boolean;
   /**
    * The combined Layer-1 verdict allows a submit - see `chat-fork-target`. It
    * spans BOTH subjects the dialog gates on: the selected host's build, and the
@@ -1588,7 +1605,7 @@ function canSubmitFork(input: {
   if (input.createPending) return false;
   if (!input.hostClientResolved) return false;
   if (input.teamSandboxHarnessBlocked) return false;
-  if (input.forkProfileRemoved) return false;
+  if (input.forkProfileRemoved || input.forkAccountUnresolved) return false;
   if (!input.verdictAllowsSubmit) return false;
   if (input.requiresStagedPreselection && !input.hasStagedPreselection) {
     return false;

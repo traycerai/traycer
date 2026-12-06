@@ -18,6 +18,7 @@ import type {
   ProviderRateLimitEnvelope,
   RateLimitUsageResponse,
 } from "@/lib/rate-limits/rate-limit-envelope";
+import { buildProviderRateLimitEnvelope } from "@/lib/rate-limits/rate-limit-envelope";
 import {
   RATE_LIMIT_READ_FOLLOW_UP_DELAY_MS,
   RATE_LIMIT_USAGE_RESPONSE_TIMEOUT_MS,
@@ -33,6 +34,7 @@ import {
   type ProviderRateLimitFetchScope,
   type ProviderRateLimitRequestFn,
 } from "@/lib/rate-limits/provider-rate-limit-fetch";
+import { retireProfileUsage } from "@/lib/rate-limits/retire-profile-usage";
 
 const HOST_ID = "host-1";
 
@@ -767,6 +769,60 @@ describe("fetchProviderRateLimits", () => {
     await flush();
 
     await Promise.all([stale, fresh]);
+  });
+
+  it("retires one signed-out profile before an immediate re-sign-in read; timeout and late old completion cannot restore its cache", async () => {
+    const queryClient = newQueryClient();
+    const { request, settlers } = makeControllableRequest();
+    const scope = scopeFor(HOST_ID, queryClient, request);
+    const profileKey = keyFor("codex", "same-row");
+    const otherProfileKey = keyFor("codex", "other-row");
+    const previousData = buildProviderRateLimitEnvelope(
+      undefined,
+      unavailableResponse("connection_failed"),
+      Date.now(),
+    );
+    queryClient.setQueryData(profileKey, previousData);
+    const otherProfileData = queryClient.setQueryData(
+      otherProfileKey,
+      buildProviderRateLimitEnvelope(
+        undefined,
+        unavailableResponse("connection_failed"),
+        Date.now(),
+      ),
+    );
+
+    const oldRead = fetchProviderRateLimits(
+      scope,
+      target("codex", "same-row"),
+      { force: true },
+    );
+    await flush();
+    expect(request).toHaveBeenCalledTimes(1);
+
+    retireProfileUsage(queryClient, HOST_ID, "codex", "same-row");
+    const newRead = fetchProviderRateLimits(
+      scope,
+      target("codex", "same-row"),
+      { force: true },
+    );
+    await flush();
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(queryClient.getQueryData(profileKey)).toBeUndefined();
+    expect(queryClient.getQueryData(otherProfileKey)).toBe(otherProfileData);
+
+    settlers[1]?.okWith(unavailableResponse("timeout"));
+    await flush();
+    expect(
+      queryClient.getQueryData<ProviderRateLimitEnvelope>(profileKey)?.latest,
+    ).toMatchObject({ reason: "timeout" });
+    settlers[0]?.okWith(unavailableResponse("connection_failed"));
+    await flush();
+    expect(
+      queryClient.getQueryData<ProviderRateLimitEnvelope>(profileKey)?.latest,
+    ).toMatchObject({ reason: "timeout" });
+    expect(queryClient.getQueryData(otherProfileKey)).toBe(otherProfileData);
+    await Promise.all([oldRead, newRead]);
   });
 
   it("fetches under the production QueryClient's global staleTime default - fetchQuery's own staleTime: 0 always overrides it", async () => {

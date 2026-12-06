@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cleanup, render, waitFor } from "@testing-library/react";
-import { SurfaceHostSelectionPersistLifecycleBridge } from "@/providers/surface-host-selection-persist-lifecycle-bridge";
+import { AccountPreferencesGate } from "@/providers/account-preferences-gate";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
 import { surfaceHostSelectionKey } from "@/lib/persist";
+import { bindAccountPreferences } from "@/lib/persist/preference-storage";
 
 /**
  * The nine sibling bridges the invariant census found
@@ -58,9 +59,9 @@ function persistPins(key: string, tabId: string, hostId: string): void {
 
 function renderBridge(): void {
   render(
-    <SurfaceHostSelectionPersistLifecycleBridge>
+    <AccountPreferencesGate>
       <div />
-    </SurfaceHostSelectionPersistLifecycleBridge>,
+    </AccountPreferencesGate>,
   );
 }
 
@@ -68,6 +69,7 @@ describe("persisted account scoping keys on the canonical user id", () => {
   beforeEach(() => {
     window.localStorage.clear();
     signOut();
+    bindAccountPreferences(null);
     useSurfaceHostSelectionStore.persist.setOptions({
       name: surfaceHostSelectionKey(null),
     });
@@ -77,6 +79,7 @@ describe("persisted account scoping keys on the canonical user id", () => {
     cleanup();
     window.localStorage.clear();
     signOut();
+    bindAccountPreferences(null);
   });
 
   it("gives two accounts sharing one email SEPARATE buckets", async () => {

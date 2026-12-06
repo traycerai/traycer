@@ -304,16 +304,20 @@ vi.mock(
   },
 );
 
-vi.mock("../../../../shared/host-transport/whatwg-stream-ws-factory", () => ({
-  createWhatwgStreamWebSocketFactory: () => ({
+vi.mock("../../../../shared/host-transport/whatwg-stream-ws-factory", () => {
+  const factory = () => ({
     create: () => {
       const socket = new harness.ScriptSocket();
       harness.sockets.push(socket);
       harness.state.onSocketCreated?.(socket);
       return socket;
     },
-  }),
-}));
+  });
+  return {
+    createWhatwgStreamWebSocketFactory: factory,
+    createWhatwgStreamWebSocketFactoryWith: () => factory(),
+  };
+});
 
 vi.mock("../../runner/std-write", async (importOriginal) => {
   const actual =

@@ -33,6 +33,16 @@ export function draftPathname(draftId: string): string {
   return `/draft/${draftId}`;
 }
 
+export function readDraftIdFromPath(pathname: string): string | null {
+  const match = /^\/draft\/([^/]+)\/?$/.exec(pathname);
+  if (match === null || match[1] === "new") return null;
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return null;
+  }
+}
+
 const DEFAULT_EPIC_SEARCH = {
   focusedAt: undefined,
   focusArtifactId: undefined,

@@ -33,7 +33,7 @@ import {
   mintPendingIngestHolderId,
   releasePendingIngestImageHashes,
 } from "@/lib/composer/pending-ingest-image-roots";
-import { putImage } from "@/lib/composer/landing-image-store";
+import { startImageWrite } from "@/lib/composer/landing-image-store";
 import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
 import {
   LANDING_IMAGE_MAX_BYTES_PER_IMAGE,
@@ -84,6 +84,15 @@ import type { UseMutationResult } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { DraftsPutBlobResponseV12 } from "@traycer/protocol/host/drafts/schemas";
 import { usePutFileBlob } from "@/hooks/drafts/use-drafts-put-file-blob-mutation";
+import {
+  appliedClearCount,
+  subscribeAppliedClear,
+} from "@/lib/persist/preference-storage";
+
+import {
+  draftMirrorWriteIsCurrent,
+  draftMirrorWriteSignal,
+} from "@/lib/drafts/draft-mirror-write-lifetime";
 
 export const IMAGE_MIME_PREFIX = "image/";
 /**
@@ -114,7 +123,7 @@ export const FILE_PATH_RESOLUTION_TIMEOUT_MS = 20_000;
  * dropped two guarantees that reader had: a 15-second deadline, and a rejection
  * that fires the MOMENT the signal aborts rather than whenever the underlying
  * promise gets round to settling. Without them a stalled `arrayBuffer()` or
- * `putImage()` leaves `pendingImageCount` positive forever - Send disabled, the
+ * `LandingImageWrite.put` leaves `pendingImageCount` positive forever - Send disabled, the
  * budget reservation charged, and cancelling or unmounting unable to settle it.
  *
  * The underlying promise is NOT cancellable, so a late completion still
@@ -352,7 +361,9 @@ async function runImageIngest<Attrs>(
     const result = await imageIngest.convert(files, signal);
     release = result.release;
     const converted = result.attrs;
-    if (converted.length === 0) return;
+    // An ended job places nothing it read: a clear may have emptied the
+    // draft it was filling meanwhile.
+    if (converted.length === 0 || signal.aborted) return;
     const acceptedCount = Math.min(
       converted.length,
       Math.max(0, insertion.insert(converted)),
@@ -710,6 +721,7 @@ async function resolveAndInsertFilePaths(input: {
   readonly fileUrlPaths: ReadonlyArray<string>;
   readonly filePaths: ComposerFilePathIngestArgs;
   readonly commit: PathInsertionCommit;
+  readonly writeSignal: AbortSignal;
   readonly attachUnresolved: ((files: ReadonlyArray<File>) => void) | null;
   /** Whether the composer's target is still this machine when paths answer. */
   readonly stillReaches: () => boolean;
@@ -722,6 +734,7 @@ async function resolveAndInsertFilePaths(input: {
     fileUrlPaths,
     filePaths.fileDrops,
   );
+  if (!draftMirrorWriteIsCurrent(input.writeSignal)) return;
   const uploadable =
     attachUnresolved === null
       ? []
@@ -964,6 +977,22 @@ export function useComposerPasteEvents<Attrs>(args: {
     };
   }, []);
 
+  // A clear in any window removed the draft every image job here was
+  // filling: each ends at once, so none places what it read into the draft
+  // that replaced it. The window's preferences opening is no clear, and
+  // leaves them.
+  const clearsRef = useRef(appliedClearCount());
+  useEffect(
+    () =>
+      subscribeAppliedClear(() => {
+        const clears = appliedClearCount();
+        if (clears === clearsRef.current) return;
+        clearsRef.current = clears;
+        controllersRef.current.forEach((controller) => controller.abort());
+      }),
+    [],
+  );
+
   const trackPendingImageJob = useCallback(
     (job: (signal: AbortSignal) => Promise<void>) => {
       const controller = new AbortController();
@@ -1037,8 +1066,9 @@ export function useComposerPasteEvents<Attrs>(args: {
       files: ReadonlyArray<File>,
       insert: FileInsertion,
       route: ComposerFileAttachArgs,
+      writeSignal: AbortSignal,
     ) => {
-      if (files.length === 0) return;
+      if (files.length === 0 || !draftMirrorWriteIsCurrent(writeSignal)) return;
       const admitted: File[] = [];
       let hostRefusal: "no-host" | "host-outdated" | null = null;
       for (const file of files) {
@@ -1058,6 +1088,7 @@ export function useComposerPasteEvents<Attrs>(args: {
         // In pick order, so the chips land in the order the files were
         // chosen, and so only one file's bytes are read for hashing at once.
         for (const file of admitted) {
+          if (!draftMirrorWriteIsCurrent(writeSignal)) return;
           try {
             const placed = await attachFileAttachment({
               file,
@@ -1065,6 +1096,7 @@ export function useComposerPasteEvents<Attrs>(args: {
               put: route.put,
               insert,
               settle: route.settle,
+              writeSignal,
             });
             if (placed === "over-cap") overCap.push(file.name);
           } catch {
@@ -1080,7 +1112,8 @@ export function useComposerPasteEvents<Attrs>(args: {
             );
           }
         }
-        showTooManyFilesToast(overCap);
+        if (draftMirrorWriteIsCurrent(writeSignal))
+          showTooManyFilesToast(overCap);
       })().finally(() => {
         if (!activeRef.current) return;
         setPendingFileCount((count) => Math.max(0, count - 1));
@@ -1097,7 +1130,7 @@ export function useComposerPasteEvents<Attrs>(args: {
       // switch must not land in whatever draft holds the editor then.
       const insert = fileAttach.beginInsertion();
       if (insert === null) return;
-      attachFencedFiles(files, insert, fileAttach);
+      attachFencedFiles(files, insert, fileAttach, draftMirrorWriteSignal());
     },
     [attachFencedFiles, fileAttach],
   );
@@ -1124,15 +1157,18 @@ export function useComposerPasteEvents<Attrs>(args: {
       upload: {
         readonly route: ComposerFileAttachArgs | null;
         readonly fence: () => FileInsertion | null;
+        readonly writeSignal: AbortSignal;
       },
     ) => {
       if (files.length === 0 && fileUrlPaths.length === 0) return;
-      const { route } = upload;
+      const { route, writeSignal } = upload;
+      if (!draftMirrorWriteIsCurrent(writeSignal)) return;
       const sendable =
         route === null ? [] : files.filter((file) => !folders.has(file));
       if (route !== null && sendable.length > 0) {
         const insert = upload.fence();
-        if (insert !== null) attachFencedFiles(sendable, insert, route);
+        if (insert !== null)
+          attachFencedFiles(sendable, insert, route, writeSignal);
       }
       refuseUntypedEntries([
         ...files
@@ -1158,17 +1194,19 @@ export function useComposerPasteEvents<Attrs>(args: {
       // to whatever draft the editor holds once resolution answers.
       const route = fileAttach;
       const fileInsert = route?.beginInsertion() ?? null;
+      const writeSignal = draftMirrorWriteSignal();
       setPendingPathCount((count) => count + 1);
       void resolveAndInsertFilePaths({
         files,
         fileUrlPaths,
         filePaths,
         commit,
+        writeSignal,
         attachUnresolved:
           route === null || fileInsert === null
             ? null
             : (unresolved) => {
-                attachFencedFiles(unresolved, fileInsert, route);
+                attachFencedFiles(unresolved, fileInsert, route, writeSignal);
               },
         stillReaches: () => pathsReachRef.current,
         // The target moved to another machine while the paths resolved: the
@@ -1178,6 +1216,7 @@ export function useComposerPasteEvents<Attrs>(args: {
           attachWithoutPaths(files, fileUrlPaths, folders, {
             route: fileAttachRef.current,
             fence: () => fileInsert,
+            writeSignal,
           });
         },
       }).finally(() => {
@@ -1215,6 +1254,7 @@ export function useComposerPasteEvents<Attrs>(args: {
         attachWithoutPaths(nonImageFiles, fileUrlPaths, folders, {
           route: fileAttach,
           fence: () => fileAttach?.beginInsertion() ?? null,
+          writeSignal: draftMirrorWriteSignal(),
         });
       }
     },
@@ -1358,6 +1398,7 @@ async function hashImageAttrsFromFiles(
   signal: AbortSignal,
   session: ImagePreparationSession,
 ): Promise<ComposerImageConversionResult> {
+  const write = startImageWrite();
   const trackRejected = (): void => {
     Analytics.getInstance().track(AnalyticsEvent.AttachmentRejected, {
       kind: "image",
@@ -1370,12 +1411,12 @@ async function hashImageAttrsFromFiles(
   const storable = accepted.filter(hostStorableImage);
   // Reserved BEFORE any bytes are written, against this partition's live roots
   // plus every other outstanding reservation, exactly as landing does. The hash
-  // is unknown until `putImage` hashes the bytes, so each candidate reserves
+  // is unknown until `LandingImageWrite.put` hashes the bytes, so each candidate reserves
   // anonymously.
   //
   // The charge is the SOURCE size capped at the per-image ceiling, because the
   // bytes this path can actually store are bounded by that ceiling and not by
-  // the file: preparation runs below and every arm that reaches `putImage` -
+  // the file: preparation runs below and every arm that reaches `LandingImageWrite.put` -
   // the re-encode and the fallback alike - has already refused anything over
   // `PREPARED_IMAGE_MAX_BYTES`. Uncapped, a 30 MB photo reserved 30 MB of a
   // 64 MiB budget to store at most 3.75 MiB, and two of them refused the batch
@@ -1451,7 +1492,7 @@ async function hashImageAttrsFromFiles(
         // batch handle releases it with the rest.
         if (prepared === null) return null;
         const bytes = prepared.bytes;
-        // Checked BEFORE `putImage` is called, not after it settles. The
+        // Checked BEFORE `LandingImageWrite.put` is called, not after it settles. The
         // argument to `withAbortableDeadline` is evaluated eagerly, so a
         // cancellation landing in the gap between the read finishing and this
         // line would otherwise still start a store write - work for a batch
@@ -1459,7 +1500,7 @@ async function hashImageAttrsFromFiles(
         signal.throwIfAborted();
         // Hoisted so the WRITE can be observed independently of the WAIT. The
         // deadline below ends this batch's wait; it cannot cancel an IndexedDB
-        // write already issued, so a stalled `putImage` that later succeeds
+        // write already issued, so a stalled `LandingImageWrite.put` that later succeeds
         // seeds the session cache and the store with bytes no node references.
         // The timeout path schedules a reconcile, but that sweep can run
         // BEFORE the late write lands - and nothing scheduled another, so the
@@ -1469,7 +1510,7 @@ async function hashImageAttrsFromFiles(
         // sweep is debounced and root-aware, so an on-time write (already
         // rooted by `holdPendingIngestImageHash` by the time it runs) costs a
         // coalesced no-op, and a rejection is nothing to reconcile.
-        const storing = putImage(bytes);
+        const storing = write.put(bytes);
         void storing.then(
           () => {
             scheduleLandingImageReconcile();
@@ -1533,7 +1574,7 @@ async function hashImageAttrsFromFiles(
   );
   if (rejected !== undefined) {
     // Every started read/write has settled by now - `allSettled`, not `all` -
-    // so releasing here cannot strand a slower sibling `putImage` landing bytes
+    // so releasing here cannot strand a slower sibling `LandingImageWrite.put` landing bytes
     // nothing will ever reference. The hash hold goes too: nothing is being
     // inserted, so those bytes are exactly what the sweep should reclaim.
     reservation?.release();

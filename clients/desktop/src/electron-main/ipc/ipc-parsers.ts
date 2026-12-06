@@ -1,9 +1,12 @@
+import { displacedDraftRecoverySchema } from "@traycer-clients/shared/landing-send-operations";
+
+import { landingDraftLineageEditSchema } from "@traycer-clients/shared/landing-draft-lineage";
 import {
   ARTIFACT_OBJECT_SPAN_BYTES,
   type SandboxArtifactReply,
 } from "../../ipc-contracts/sandbox-artifact-types";
-import type { IpcMainEvent, IpcMainInvokeEvent } from "electron";
 import { log } from "../app/logger";
+import type { DraftImagePrepareReply } from "../../ipc-contracts/draft-image-types";
 import type {
   DesktopTrayEpic,
   DesktopTrayIndicatorState,
@@ -24,6 +27,7 @@ import type {
 import {
   parseJsonRecord,
   parseJsonValue,
+  parseLandingDraft,
   parseLandingDrafts,
 } from "../../ipc-contracts/window-state-parsers";
 import type {
@@ -356,6 +360,19 @@ export function parsePerWindowStatePatch(value: unknown): PerWindowStatePatch {
       canvasByTabId: parseJsonRecord(obj.canvasByTabId),
     });
   }
+  if (Array.isArray(obj.landingDraftEdits)) {
+    Object.assign(patch, {
+      landingDraftEdits: parseLandingDraftEdits(obj.landingDraftEdits),
+    });
+  }
+  if (Array.isArray(obj.landingLineageEdits)) {
+    Object.assign(patch, {
+      landingLineageEdits: obj.landingLineageEdits.flatMap((item) => {
+        const parsed = landingDraftLineageEditSchema.safeParse(item);
+        return parsed.success ? [parsed.data] : [];
+      }),
+    });
+  }
   if ("landingDrafts" in obj) {
     Object.assign(patch, {
       landingDrafts: parseLandingDrafts(obj.landingDrafts),
@@ -372,6 +389,10 @@ export function parsePerWindowStatePatch(value: unknown): PerWindowStatePatch {
   if ("tabStripLayout" in obj) {
     Object.assign(patch, {
       tabStripLayout: parseJsonValue(obj.tabStripLayout) ?? null,
+      ...(typeof obj.organizationLayoutRevision === "number" &&
+      Number.isSafeInteger(obj.organizationLayoutRevision)
+        ? { organizationLayoutRevision: obj.organizationLayoutRevision }
+        : {}),
     });
   }
   if ("activeRoute" in obj) {
@@ -380,6 +401,61 @@ export function parsePerWindowStatePatch(value: unknown): PerWindowStatePatch {
     });
   }
   return patch;
+}
+
+function parseLandingDraftEdits(
+  values: readonly unknown[],
+): NonNullable<PerWindowStatePatch["landingDraftEdits"]> {
+  return values.flatMap<
+    NonNullable<PerWindowStatePatch["landingDraftEdits"]>[number]
+  >((value) => {
+    if (value === null || typeof value !== "object") return [];
+    // An edit that names no clear is from before any: a clear refuses it.
+    const clearRevision =
+      "clearRevision" in value && typeof value.clearRevision === "number"
+        ? value.clearRevision
+        : 0;
+    if ("kind" in value && value.kind === "create" && "draft" in value) {
+      const draft = parseLandingDraft(value.draft);
+      if (draft === null) return [];
+      if (!("recovery" in value))
+        return [{ kind: "create", draft, clearRevision }];
+      const recovery = displacedDraftRecoverySchema.safeParse(value.recovery);
+      return recovery.success
+        ? [{ kind: "create", draft, clearRevision, recovery: recovery.data }]
+        : [];
+    }
+    if ("kind" in value && value.kind === "confirm-recovery") {
+      return "draftId" in value &&
+        typeof value.draftId === "string" &&
+        "token" in value &&
+        typeof value.token === "string"
+        ? [
+            {
+              kind: "confirm-recovery",
+              draftId: value.draftId,
+              token: value.token,
+              clearRevision,
+            },
+          ]
+        : [];
+    }
+    if (
+      !("kind" in value) ||
+      !("draftId" in value) ||
+      typeof value.draftId !== "string" ||
+      !("ownershipEpoch" in value) ||
+      (value.ownershipEpoch !== null &&
+        typeof value.ownershipEpoch !== "string")
+    )
+      return [];
+    const { draftId, ownershipEpoch } = value;
+    if (value.kind === "remove")
+      return [{ kind: "remove", draftId, ownershipEpoch }];
+    if (value.kind !== "set" || !("fields" in value)) return [];
+    const fields = parseJsonRecord(value.fields);
+    return [{ kind: "set", draftId, ownershipEpoch, fields, clearRevision }];
+  });
 }
 
 export function parsePerWindowEpicTabs(
@@ -446,6 +522,7 @@ export function parseDesktopAuthSession(
       status: "signed-out",
       token: null,
       profile: null,
+      credentialVersion: 0,
     });
   }
   const obj = value as Record<string, unknown>;
@@ -472,6 +549,12 @@ export function parseDesktopAuthSession(
             email: profile.email,
           }
         : null,
+    credentialVersion:
+      typeof obj.credentialVersion === "number" &&
+      Number.isInteger(obj.credentialVersion) &&
+      obj.credentialVersion > 0
+        ? obj.credentialVersion
+        : 0,
   });
 }
 
@@ -745,11 +828,10 @@ export function parseSandboxVerbGesture(
   );
 }
 
-export function readSenderWebContentsId(
-  event: IpcMainInvokeEvent | IpcMainEvent,
-): number | null {
-  const sender = (event as { readonly sender?: { readonly id?: unknown } })
-    .sender;
+export function readSenderWebContentsId(event: {
+  readonly sender?: { readonly id?: unknown };
+}): number | null {
+  const { sender } = event;
   if (sender === undefined || typeof sender.id !== "number") {
     return null;
   }
@@ -836,4 +918,36 @@ export function parseSandboxArtifactReply(
     totalBytes: record.totalBytes,
     mediaType: record.mediaType,
   };
+}
+
+/** A renderer's draft image bytes; the store checks their size and hash. */
+export function parseDraftImageBytes(value: unknown): Uint8Array {
+  if (
+    !ArrayBuffer.isView(value) ||
+    Object.prototype.toString.call(value) !== "[object Uint8Array]"
+  ) {
+    throw new Error("draft image bytes must be a Uint8Array");
+  }
+  return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+}
+
+/** A window's answer to a collection poll. Anything unreadable is "unknown". */
+export function parseDraftImagePrepareReply(
+  value: unknown,
+): DraftImagePrepareReply {
+  if (value === null || typeof value !== "object") {
+    throw new Error("draft image answer must be an object");
+  }
+  const id: unknown = Reflect.get(value, "id");
+  const rooted: unknown = Reflect.get(value, "rooted");
+  if (typeof id !== "number" || !Number.isSafeInteger(id)) {
+    throw new Error("draft image answer has no poll id");
+  }
+  if (
+    Array.isArray(rooted) &&
+    rooted.every((hash): hash is string => typeof hash === "string")
+  ) {
+    return { id, rooted };
+  }
+  return { id, rooted: null };
 }

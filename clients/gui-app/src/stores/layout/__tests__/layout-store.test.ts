@@ -758,7 +758,6 @@ describe("migrating a version-1 launch (the shipped desktop-v1.4.0-rc.1 record)"
               cursor: { automatic: true, limitKeys: ["5h"] },
               // Automatic with no keys: no entry at all.
               grok: { automatic: true, limitKeys: [] },
-              antigravity: { automatic: false, limitKeys: ["weekly"] },
             },
             shownProfiles: { "host-1": { codex: ["profile-a", null] } },
             percentMode: "remaining",

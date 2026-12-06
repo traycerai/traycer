@@ -1717,7 +1717,7 @@ export const CHAT_SUBSCRIBE_CHECKPOINT_ARTIFACT_KINDS_MINOR = 33;
  * answers (`tool_call.quotedPersonMessage`), on rows and on
  * `tool_call.completed`; the host deletes the key below it.
  */
-export const CHAT_SUBSCRIBE_QUOTED_PERSON_MESSAGE_MINOR = 49;
+export const CHAT_SUBSCRIBE_QUOTED_PERSON_MESSAGE_MINOR = 50;
 
 export const CHAT_SUBSCRIBE_ULTRACODE_MINOR = 41;
 

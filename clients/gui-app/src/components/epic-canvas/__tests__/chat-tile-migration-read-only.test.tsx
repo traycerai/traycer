@@ -9,7 +9,7 @@ import {
 } from "@testing-library/react";
 import type {
   ChatRecordSummaryV17,
-  ChatRecordSummaryV18,
+  ChatRecordSummaryV110,
 } from "@traycer/protocol/host/epic/chat-records";
 import type { ChatSubscribeClientFrame } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
@@ -102,7 +102,7 @@ function publishRecord(kind: "agent" | null, revision: number): void {
   const handle = liveHandle();
   const laneHostId = getEpicSessionHandleHostId(handle);
   if (laneHostId === null) throw new Error("expected the session's host");
-  const record: ChatRecordSummaryV17 & Pick<ChatRecordSummaryV18, "chatKind"> =
+  const record: ChatRecordSummaryV17 & Pick<ChatRecordSummaryV110, "chatKind"> =
     {
       chatId: CHAT_ARTIFACT.id,
       ownerUserId: "owner-1",

@@ -1175,7 +1175,7 @@ export const toolCallBlockSchema = lazySchema(() =>
   toolCallBlockSchemaPreQuotedPerson.extend({
     /**
      * The person's message this send to them answers
-     * (`chat.subscribe@1.49`). Absent for every other call.
+     * (`chat.subscribe@1.50`). Absent for every other call.
      */
     quotedPersonMessage: toolCallQuotedPersonMessageSchema.optional(),
   }),

@@ -1,4 +1,9 @@
-import { useCallback, useMemo, useSyncExternalStore } from "react";
+import {
+  useSettingsDefaultHostCapture,
+  useSettingsDefaultHostId,
+} from "@/components/settings/settings-default-host";
+import { loggableIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import type { HostIdentityGetResponse } from "@traycer/protocol/host/identity/schemas";
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import { hostMaintenanceMutationKeys } from "@/lib/query-keys";
@@ -497,7 +502,10 @@ function useHostScopeWithOptions(
   const runnerHost = useRunnerHost();
   const { hosts, activeHostId, listsResolved, listsFailed, nowMs } = options;
 
-  const { scopedHostId, setScopedHostId, defaultsToFirstHost } = selection;
+  const { setScopedHostId, defaultsToFirstHost } = selection;
+  const pageHostId = useSettingsDefaultHostId(null);
+  const captureDefaultHost = useSettingsDefaultHostCapture();
+  const scopedHostId = selection.scopedHostId ?? pageHostId;
   const { makeActive, isActivating } = useMakeActiveHost(hosts);
 
   // Still loading is not the same as gone, and a list that FAILED cannot prove
@@ -525,6 +533,10 @@ function useHostScopeWithOptions(
   );
 
   const host = resolved.host;
+  useEffect(() => {
+    if (selection.scopedHostId === null && host !== null)
+      captureDefaultHost?.(host.hostId);
+  }, [captureDefaultHost, host, selection.scopedHostId]);
   const isFollowing =
     resolved.vanishedHostId === null &&
     host !== null &&
@@ -882,7 +894,7 @@ async function requestActivation(
     // `unrecognized` makes no claim about which machine is active.
     appLogger.warn("[host-scope] activate request failed", {
       hostId,
-      error: String(error),
+      error: loggableIpcError(error),
     });
     toast.error(
       activateRefusalMessage("unrecognized", option?.name ?? "that machine"),

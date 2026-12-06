@@ -289,6 +289,58 @@ export type ChatSubscribeOpenRequestV119 = z.infer<
   typeof chatSubscribeOpenRequestSchemaV119
 >;
 
+/**
+ * What an open states it expects the chat to be (`chat.subscribe@1.49`): the
+ * owner key and the public id an `agent.resolveReference` answer named.
+ * `publicId` is null only on the open of a not-cloud-confirmed answer, which
+ * the client guarantees; the serving host cannot tell why it is missing.
+ *
+ * `ownerUserId` is an account identifier: the host never logs it above DEBUG.
+ */
+export const chatOpenExpectationSchema = lazySchema(() =>
+  z.object({
+    ownerUserId: z.string().min(1),
+    publicId: z.string().min(1).nullable(),
+  }),
+);
+export type ChatOpenExpectation = z.infer<typeof chatOpenExpectationSchema>;
+
+/**
+ * `1.49` and later require an explicit nullable `expected`; `null` is an open
+ * that expects nothing, as every open before it. The serving host checks the
+ * expectation only after its visibility check passes, so a caller with no
+ * access gets `CHAT_NOT_VISIBLE` whatever it sends. Then a different owner or
+ * public id closes {@link CHAT_EXPECTATION_MISMATCH_CODE}, and a public id the
+ * host cannot prove for its chat closes
+ * {@link CHAT_EXPECTATION_UNCONFIRMED_CODE}. A peer below 1.49 (an older host,
+ * or the server pool, which does not check it) strips the key, so a client
+ * pins its first open with an expectation at this minor. Only after a 1.49
+ * peer has accepted one may a resubscribe on a peer below go without it.
+ */
+export const chatSubscribeOpenRequestSchemaV149 = lazySchema(() =>
+  chatSubscribeOpenRequestSchemaV119.extend({
+    expected: chatOpenExpectationSchema.nullable(),
+  }),
+);
+export type ChatSubscribeOpenRequestV149 = z.infer<
+  typeof chatSubscribeOpenRequestSchemaV149
+>;
+
+/** The first `chat.subscribe` minor that carries an open's expectation. */
+export const CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR = 49;
+
+/**
+ * Fatal close: the chat this host holds is not the one the open expected (its
+ * owner or its public id differs). The message echoes neither.
+ */
+export const CHAT_EXPECTATION_MISMATCH_CODE = "CHAT_EXPECTATION_MISMATCH";
+
+/**
+ * Fatal close: the open expected a public id this host could not prove for its
+ * chat, after one attempt when the cloud was reachable.
+ */
+export const CHAT_EXPECTATION_UNCONFIRMED_CODE = "CHAT_EXPECTATION_UNCONFIRMED";
+
 // Frozen action set of the RELEASED `chat.subscribe@≤1.5` lines. `actionAck`
 // echoes the action kind back, so a new action literal is a host→client
 // surface change and must not reach a released line - the frozen bundles below
@@ -9305,8 +9357,8 @@ const openChatSubscribeWindowedServerFrameSchemaV148 = lazySchema(() =>
     runtimeEvent: openRuntimeEventSchemaPreQuotedPerson,
   }),
 );
-/** The open server frame `chat.subscribe@1.49` ships: 1.48's frames with a tool call's quoted person message. */
-const openChatSubscribeWindowedServerFrameSchemaV149 = lazySchema(() =>
+/** The open server frame `chat.subscribe@1.50` ships: 1.49's frames with a tool call's quoted person message. */
+const openChatSubscribeWindowedServerFrameSchemaV150 = lazySchema(() =>
   composeOpenChatWindowedServerFrameSchema({
     snapshot: openChatWindowedSnapshotSchemaV147.extend({
       tail: openChatTranscriptWindowSchema,
@@ -9626,21 +9678,35 @@ export const chatSubscribeV148 = defineStreamRpcContract({
 });
 
 /**
- * 1.49: a tool call's `quotedPersonMessage`, the person's message a send to
- * them answers, on rows in snapshots, tails and ranges and on
- * `tool_call.completed`. Optional and reader-only.
- *
- * `1.48` and every older line bind the frozen tool block and completed event.
- * The host strips the key below 1.49 and for a peer that has not negotiated
- * yet (`CHAT_SUBSCRIBE_QUOTED_PERSON_MESSAGE_MINOR`); a client reading an
- * older host simply never sees it.
+ * 1.49: the open request's `expected` (see
+ * {@link chatSubscribeOpenRequestSchemaV149}). Frames are 1.48's. The two
+ * expectation closes are sent only in reply to an expectation, which only a
+ * client on 1.49 or later sends.
  */
 export const chatSubscribeV149 = defineStreamRpcContract({
   method: "chat.subscribe",
   schemaVersion: { major: 1, minor: 49 } as const,
-  openRequestSchema: chatSubscribeV148.openRequestSchema,
-  serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV149,
+  openRequestSchema: chatSubscribeOpenRequestSchemaV149,
+  serverFrameSchema: chatSubscribeV148.serverFrameSchema,
   clientFrameSchema: chatSubscribeV148.clientFrameSchema,
+});
+
+/**
+ * 1.50: a tool call's `quotedPersonMessage`, the person's message a send to
+ * them answers, on rows in snapshots, tails and ranges and on
+ * `tool_call.completed`. Optional and reader-only. The open request is 1.49's.
+ *
+ * `1.49` and every older line bind the frozen tool block and completed event.
+ * The host strips the key below 1.50 and for a peer that has not negotiated
+ * yet (`CHAT_SUBSCRIBE_QUOTED_PERSON_MESSAGE_MINOR`); a client reading an
+ * older host simply never sees it.
+ */
+export const chatSubscribeV150 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: { major: 1, minor: 50 } as const,
+  openRequestSchema: chatSubscribeV149.openRequestSchema,
+  serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV150,
+  clientFrameSchema: chatSubscribeV149.clientFrameSchema,
 });
 
 const chatSubscribeCommonServerFrameSchemasV141 =

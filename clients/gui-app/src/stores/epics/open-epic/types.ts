@@ -24,7 +24,7 @@ import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schema
 import type {
   ChatKind,
   ChatRecordSummary,
-  ChatRecordSummaryV18,
+  ChatRecordSummaryV110,
 } from "@traycer/protocol/host/epic/chat-records";
 
 import type {
@@ -195,7 +195,7 @@ export interface HeldChatRecordRow
   extends
     ChatRecordSummary,
     Pick<
-      ChatRecordSummaryV18,
+      ChatRecordSummaryV110,
       "appearance" | "threadOf" | "anchorMessageId" | "anchorAt" | "chatKind"
     > {
   readonly docResident: boolean | null;

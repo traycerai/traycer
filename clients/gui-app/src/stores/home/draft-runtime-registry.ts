@@ -1,3 +1,4 @@
+import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { v4 as uuidv4 } from "uuid";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -61,6 +62,7 @@ export interface DraftRuntimeState {
   readonly content: JsonContent;
   readonly selection: DraftSelection | null;
   readonly contentRevision: number;
+  readonly recoveryRevision?: number;
   readonly attachmentRoots: ReadonlySet<string>;
   readonly isSubmitting: boolean;
 }
@@ -104,6 +106,7 @@ export class DraftRuntime {
   private timer: number | null = null;
   private attempt: DraftSubmissionAttempt | null = null;
   private attachmentCount = 0;
+  private confirmRecovery: (() => void) | null = null;
   private closed = false;
 
   constructor(
@@ -128,6 +131,8 @@ export class DraftRuntime {
   detach(): void {
     this.flush();
     this.attachmentCount = Math.max(0, this.attachmentCount - 1);
+    if (!this.attached())
+      this.confirmRecoveryUpgrade(this.store.getState().contentRevision);
   }
 
   attached(): boolean {
@@ -144,6 +149,7 @@ export class DraftRuntime {
    */
   setSnapshot(content: JsonContent, selection: DraftSelection | null): void {
     const current = this.store.getState();
+    this.confirmRecovery = null;
     this.pending = { kind: "document", content, selection };
     this.scheduleFlush();
     this.store.setState({
@@ -172,6 +178,36 @@ export class DraftRuntime {
         : { kind: "selection", selection };
     this.scheduleFlush();
     this.store.setState({ selection });
+  }
+
+  applyRecoveryUpgrade(
+    previousFingerprint: string,
+    content: JsonContent,
+    onApplied: () => void,
+  ): boolean {
+    const current = this.store.getState();
+    if (
+      this.pending?.kind === "document" ||
+      landingDraftContentFingerprint(current.content) !== previousFingerprint
+    )
+      return false;
+    const revision = current.contentRevision + 1;
+    this.confirmRecovery = onApplied;
+    this.store.setState({
+      content,
+      contentRevision: revision,
+      recoveryRevision: revision,
+      attachmentRoots: imageHashes(content),
+    });
+    if (!this.attached()) this.confirmRecoveryUpgrade(revision);
+    return true;
+  }
+
+  confirmRecoveryUpgrade(revision: number): void {
+    if (this.store.getState().contentRevision !== revision) return;
+    const confirm = this.confirmRecovery;
+    this.confirmRecovery = null;
+    confirm?.();
   }
 
   private scheduleFlush(): void {
@@ -291,6 +327,22 @@ export class DraftRuntime {
     return !this.attached() && this.attempt === null;
   }
 
+  /**
+   * Ends this runtime for a clear that removed its draft: the write it was
+   * waiting to make is dropped, not made, and a send that had not begun
+   * creating is ended as `close()` ends one. Answers whether a send that
+   * began creating still holds it, until that send settles.
+   */
+  clearedAway(): boolean {
+    if (this.timer !== null) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    this.pending = null;
+    this.close();
+    return this.attempt !== null;
+  }
+
   roots(): ReadonlySet<string> {
     const roots = new Set(this.store.getState().attachmentRoots);
     // A pending selection-only write carries no content of its own - the
@@ -375,6 +427,23 @@ export class DraftRuntimeRegistry {
     for (const runtime of this.runtimes.values()) runtime.flush();
   }
 
+  applyRecoveryUpgrade(
+    draftId: string,
+    previousFingerprint: string,
+    content: JsonContent,
+    onApplied: () => void,
+  ): boolean {
+    const runtime = this.runtimes.get(draftId);
+    if (runtime !== undefined)
+      return runtime.applyRecoveryUpgrade(
+        previousFingerprint,
+        content,
+        onApplied,
+      );
+    onApplied();
+    return true;
+  }
+
   reopen(draftId: string): void {
     this.runtimes.get(draftId)?.reopen();
   }
@@ -408,6 +477,22 @@ export class DraftRuntimeRegistry {
         candidate.ownsAttempt(attempt),
       ) ?? null
     );
+  }
+
+  /**
+   * A clear in any window removed every landing draft: each runtime goes with
+   * its draft, writing nothing it held, so the next mount reads the emptied
+   * store afresh and no image it held stays a live root. Only a send already
+   * creating is kept, retired, until it settles. Called where the landing
+   * store empties for a clear, once per clear, whether its projection or its
+   * notice reaches the window first.
+   */
+  clearAll(): void {
+    this.generation += 1;
+    for (const runtime of this.runtimes.values()) {
+      if (runtime.clearedAway()) this.retiredRuntimes.add(runtime);
+    }
+    this.runtimes.clear();
   }
 
   teardown(): void {

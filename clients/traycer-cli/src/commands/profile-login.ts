@@ -9,7 +9,10 @@ import {
   type ProviderId,
   type ProviderLoginProfileOutcome,
   type ProviderLoginRefusal,
+  type ProviderLoginTargetRefusal,
+  type ProvidersListResponse,
 } from "@traycer/protocol/host/provider-schemas";
+import { PROFILE_RECORD_FAILURE_COPY } from "@traycer-clients/shared/host-client/profile-record-actions";
 import type { HostRpcRegistry } from "@traycer/protocol/host/registry";
 import type {
   RequestOfMethod,
@@ -35,6 +38,7 @@ import {
   describeProvider,
   findProfileByIdOrAlias,
   isAmbientProfileId,
+  isProfileRemoved,
   parseProfileArgument,
   parseProviderArgument,
   printable,
@@ -297,7 +301,11 @@ export function buildProfileLoginCommand(
     if (typed.profileId !== null && row === null) {
       throw cliError({
         code: CLI_ERROR_CODES.NOT_FOUND,
-        message: `traycer: ${describeProvider(providerId)} has no profile '${printable(typed.profileId)}' - run 'traycer profile list ${printable(opts.provider)}' to see them.`,
+        message: noSuchProfileMessage(
+          providerId,
+          opts.provider,
+          typed.profileId,
+        ),
         details: null,
         exitCode: 1,
       });
@@ -323,6 +331,7 @@ export function buildProfileLoginCommand(
       ? {
           create: { label: null },
           profileId: null,
+          named: null,
           switchHint: null,
         }
       : target;
@@ -330,6 +339,7 @@ export function buildProfileLoginCommand(
       ctx,
       io,
       providerId,
+      (profileId) => noSuchProfileMessage(providerId, opts.provider, profileId),
       loginTarget,
       state,
       list.offersSignIns === true,
@@ -345,6 +355,8 @@ interface ResolvedTarget {
   readonly create: { readonly label: string | null } | null;
   /** The existing row to sign in; null for a create and for ambient. */
   readonly profileId: string | null;
+  /** The profile as the person typed it; null for a create and for ambient. */
+  readonly named: string | null;
 }
 
 function resolveTarget(
@@ -357,17 +369,29 @@ function resolveTarget(
         label: target.label === null ? null : parseProfileLabel(target.label),
       },
       profileId: null,
+      named: null,
       switchHint: null,
     };
   }
   const profileId = parseProfileArgument(target.profile);
   // The login methods address ambient as "no profile override", not by the
   // row sentinel the profile mutations take.
+  const named = isAmbientProfileId(profileId) ? null : profileId;
   return {
     create: null,
     switchHint: switchAccountHint(providerArgument, target.profile),
-    profileId: isAmbientProfileId(profileId) ? null : profileId,
+    profileId: named,
+    named,
   };
+}
+
+/** The sentence for a profile id this provider does not have. */
+function noSuchProfileMessage(
+  providerId: ProviderId,
+  providerArgument: string,
+  profileId: string,
+): string {
+  return `traycer: ${describeProvider(providerId)} has no profile '${printable(profileId)}' - run 'traycer profile list ${printable(providerArgument)}' to see them.`;
 }
 
 function switchAccountHint(
@@ -439,6 +463,7 @@ async function runLogin(
   ctx: CommandContext,
   io: ProfileLoginIo,
   providerId: ProviderId,
+  noSuchProfile: (profileId: string) => string,
   target: ResolvedTarget,
   state: ProviderListState,
   offersSignIns: boolean,
@@ -512,6 +537,16 @@ async function runLogin(
       if (holdsLogin) await release();
       return resultOf(providerId, { status: "cancelled" });
     }
+    const targetRefusal = answer.targetRefusal ?? null;
+    if (targetRefusal !== null) {
+      if (holdsLogin) await release();
+      return targetRefusedResult(
+        providerId,
+        targetRefusal,
+        target.named === null ? null : noSuchProfile(target.named),
+        NOT_STARTED,
+      );
+    }
     const notStarted = notStartedMessage(
       answer,
       target.create !== null && heldProfileId === null,
@@ -544,18 +579,24 @@ async function runLogin(
       if (keepalive !== null) clearInterval(keepalive);
       touches.abort();
     };
+    // The profile this sign-in is for. A wait for running readers moves the
+    // await and its release to the admission handle; the final answer still
+    // describes this profile.
+    const signingInProfileId = target.profileId ?? heldProfileId;
     try {
-      const result = await awaitUntilSettled(
+      const settled = await awaitUntilSettled(
         io,
         providerId,
         heldProfileId,
-        target.create !== null,
         abort.signal,
+        (admissionId) => {
+          heldProfileId = admissionId;
+        },
       ).finally(() => {
         stopKeepalive();
         stopPaste?.();
       });
-      if (result === null) {
+      if (settled === null) {
         await release();
         return resultOf(providerId, { status: "cancelled" });
       }
@@ -567,21 +608,30 @@ async function runLogin(
       const profileResult = await profileResultOf(
         ctx,
         providerId,
+        noSuchProfile,
         target,
         state,
-        result,
+        settled,
         offersSignIns,
       );
       if (profileResult !== null) return profileResult;
-      return resultOf(
+      const outcome = await outcomeOf(
         providerId,
-        await outcomeOf(
-          providerId,
-          target,
-          target.profileId ?? heldProfileId,
-          result,
-        ),
+        target,
+        signingInProfileId,
+        settled.result,
       );
+      // "No profile was added" is an Add's sentence; a sign-in to an existing
+      // profile names the one that already holds the account.
+      if (outcome.status === "already-exists" && target.create === null) {
+        return namedProfileResult(
+          providerId,
+          "already-signed-in",
+          outcome.profile,
+          false,
+        );
+      }
+      return resultOf(providerId, outcome);
     } finally {
       stopKeepalive();
     }
@@ -696,6 +746,7 @@ async function startUntilSettled(
 }
 
 const NOT_STARTED = "The sign-in did not start.";
+const NOT_COMPLETED = "The sign-in did not complete.";
 
 /** Why a final answer is not a started sign-in, or null when it is one. */
 function notStartedMessage(
@@ -834,16 +885,24 @@ function acceptPastedCode(
  * answer carrying `signInRequest` is recorded at authn and asked again with
  * `recordedOperationId`; a recording that ends returns that answer, which
  * reads as "did not complete".
+ *
+ * Two answers are never the end. `waiting-for-profile` is the host still
+ * settling which account the sign-in belongs to: it is asked again after the
+ * re-poll delay until it names one. A wait for running readers is asked again
+ * at once under its admission handle with the count it reported, which the
+ * host holds until the count changes; `onAdmission` moves the release there.
  */
 async function awaitUntilSettled(
   io: ProfileLoginIo,
   providerId: ProviderId,
-  profileId: string | null,
-  creatingProfile: boolean,
+  initialProfileId: string | null,
   signal: AbortSignal,
-): Promise<AwaitLoginResult | null> {
+  onAdmission: (admissionId: string) => void,
+): Promise<SettledAnswer | null> {
   const recorded = new Set<string>();
   let recordedOperationId: string | null = null;
+  let profileId = initialProfileId;
+  let lastSeenReaderCount: number | null = null;
   let repolls = 0;
   for (;;) {
     let result: AwaitLoginResult;
@@ -851,9 +910,12 @@ async function awaitUntilSettled(
       result = await toAgentCliError(
         callHostRpcWithDispatch(
           "providers.awaitLogin",
-          recordedOperationId === null
-            ? { providerId, profileId }
-            : { providerId, profileId, recordedOperationId },
+          {
+            providerId,
+            profileId,
+            ...(lastSeenReaderCount === null ? {} : { lastSeenReaderCount }),
+            ...(recordedOperationId === null ? {} : { recordedOperationId }),
+          },
           { ...AWAIT_LOGIN_DISPATCH, signal },
         ),
       );
@@ -862,8 +924,20 @@ async function awaitUntilSettled(
       throw error;
     }
     if (signal.aborted) return null;
-    if (readProfileOutcome(result.profileOutcome, creatingProfile) !== null)
-      return result;
+    const outcome = readProfileOutcome(result.profileOutcome);
+    if (outcome !== null && outcome.kind === "waiting-for-profile") {
+      await io.wait(AMBIENT_AUTH_PENDING_REPOLL_DELAY_MS, signal);
+      if (signal.aborted) return null;
+      continue;
+    }
+    if (outcome !== null) return { result, outcome };
+    const installation = result.installation ?? null;
+    if (installation !== null) {
+      profileId = installation.admissionId;
+      lastSeenReaderCount = installation.count;
+      onAdmission(installation.admissionId);
+      continue;
+    }
     // A final outcome is the answer whatever else it carries, including one
     // this command does not read as settled.
     const signInRequest =
@@ -878,7 +952,7 @@ async function awaitUntilSettled(
         signal,
       );
       if (signal.aborted) return null;
-      if (recording.kind !== "recorded") return result;
+      if (recording.kind !== "recorded") return { result, outcome: null };
       recordedOperationId = recording.recordedOperationId;
       continue;
     }
@@ -891,21 +965,28 @@ async function awaitUntilSettled(
       isAmbientAuthVerdictPending(result.state) &&
       !isProviderAmbientAuthenticated(result.state) &&
       !isProviderAmbientSignedOut(result.state);
-    if (!pending || repolls >= AMBIENT_AUTH_PENDING_REPOLL_CAP) return result;
+    if (!pending || repolls >= AMBIENT_AUTH_PENDING_REPOLL_CAP)
+      return { result, outcome: null };
     repolls += 1;
     await io.wait(AMBIENT_AUTH_PENDING_REPOLL_DELAY_MS, signal);
     if (signal.aborted) return null;
   }
 }
 
+/** A final answer, with the outcome it names; null for an answer that names none. */
+interface SettledAnswer {
+  readonly result: AwaitLoginResult;
+  readonly outcome: Exclude<
+    ProviderLoginProfileOutcome,
+    { readonly kind: "waiting-for-profile" }
+  > | null;
+}
+
 function readProfileOutcome(
   value: unknown,
-  creatingProfile: boolean,
 ): ProviderLoginProfileOutcome | null {
   const parsed = providerLoginProfileOutcomeSchema.safeParse(value);
-  if (!parsed.success) return null;
-  if (parsed.data.kind === "already-signed-in" && !creatingProfile) return null;
-  return parsed.data;
+  return parsed.success ? parsed.data : null;
 }
 
 function unusableProfileOutcomeResult(providerId: ProviderId): CommandResult {
@@ -920,63 +1001,143 @@ function waitingForProfileResult(providerId: ProviderId): CommandResult {
   };
 }
 
+/**
+ * A refusal of the profile this command named, by its typed reason. A target
+ * that was removed is the profile no longer existing, said as the command
+ * says it for an id it does not know; a create names no profile, so it reads
+ * `otherwise` like every reason without a next step of its own.
+ */
+function targetRefusedResult(
+  providerId: ProviderId,
+  reason:
+    | ProviderLoginTargetRefusal
+    | Extract<
+        ProviderLoginProfileOutcome,
+        { readonly kind: "target-refused" }
+      >["reason"],
+  removedMessage: string | null,
+  otherwise: string,
+): CommandResult {
+  let human = otherwise;
+  if (reason === "not-authorized")
+    human = PROFILE_RECORD_FAILURE_COPY.forbidden;
+  if (reason === "target-removed" && removedMessage !== null)
+    human = removedMessage;
+  return {
+    data: { providerId, status: "target-refused", reason },
+    human,
+    exitCode: 1,
+  };
+}
+
+function namedProfileResult(
+  providerId: ProviderId,
+  kind: "signed-in" | "already-signed-in",
+  profile: ProfileListRow,
+  created: boolean,
+): CommandResult {
+  return {
+    data: {
+      providerId,
+      status: kind === "signed-in" ? "signed-in" : "already-exists",
+      profile,
+      created,
+    },
+    human: `${kind === "signed-in" ? "Signed in" : "Already signed in"} as ${printable(profile.label)}`,
+    exitCode: 0,
+  };
+}
+
+type NamedProfile =
+  | { readonly kind: "row"; readonly profile: ProfileListRow }
+  | { readonly kind: "removed" }
+  | { readonly kind: "unlisted" };
+
+/**
+ * The account a named result names, by id or alias: from the answer's own
+ * echo, else from a fresh list. The id is scoped to the outcome's
+ * environment, so a list from another environment says nothing about it,
+ * neither a row nor a removal. An older host names no environment, and its
+ * list is read as it comes.
+ */
+async function readNamedProfile(
+  ctx: CommandContext,
+  providerId: ProviderId,
+  result: AwaitLoginResult,
+  profileId: string,
+): Promise<NamedProfile> {
+  const echoed = findProfileByIdOrAlias(
+    result.state?.profiles ?? [],
+    profileId,
+  );
+  if (echoed !== null)
+    return { kind: "row", profile: summarizeProfile(echoed) };
+  let list: ProvidersListResponse;
+  try {
+    list = await readProvidersList();
+  } catch (error) {
+    ctx.output.humanRequired(signedInProviderLine(providerId));
+    throw error;
+  }
+  const environmentId = result.profileOutcomeEnvironmentId;
+  if (
+    environmentId !== undefined &&
+    list.profileRecordsEnvironmentId !== environmentId
+  )
+    return { kind: "unlisted" };
+  const listed = findProfileByIdOrAlias(
+    list.providers.find((provider) => provider.providerId === providerId)
+      ?.profiles ?? [],
+    profileId,
+  );
+  if (listed !== null)
+    return { kind: "row", profile: summarizeProfile(listed) };
+  return isProfileRemoved(list, providerId, profileId)
+    ? { kind: "removed" }
+    : { kind: "unlisted" };
+}
+
 async function profileResultOf(
   ctx: CommandContext,
   providerId: ProviderId,
+  noSuchProfile: (profileId: string) => string,
   target: ResolvedTarget,
   state: ProviderListState,
-  result: AwaitLoginResult,
+  { result, outcome }: SettledAnswer,
   offersSignIns: boolean,
 ): Promise<CommandResult | null> {
-  const outcome = readProfileOutcome(
-    result.profileOutcome,
-    target.create !== null,
-  );
   if (outcome === null) return null;
   switch (outcome.kind) {
     case "target-refused":
+      return targetRefusedResult(
+        providerId,
+        outcome.reason,
+        target.named === null ? null : noSuchProfile(target.named),
+        NOT_COMPLETED,
+      );
     case "staged-for-leave":
       return unusableProfileOutcomeResult(providerId);
-    case "waiting-for-profile":
-      return waitingForProfileResult(providerId);
     case "signed-in":
     case "already-signed-in": {
-      const echoed = (result.state?.profiles ?? []).map(summarizeProfile);
-      let profile =
-        echoed.find((row) => row.profileId === outcome.profileId) ?? null;
-      if (profile === null) {
-        let providers: readonly ProviderListState[];
-        try {
-          providers = await readProviderStates();
-        } catch (error) {
-          ctx.output.humanRequired(signedInProviderLine(providerId));
-          throw error;
-        }
-        const listed = providers
-          .find((provider) => provider.providerId === providerId)
-          ?.profiles.find((row) => row.profileId === outcome.profileId);
-        profile = listed === undefined ? null : summarizeProfile(listed);
+      const named = await readNamedProfile(
+        ctx,
+        providerId,
+        result,
+        outcome.profileId,
+      );
+      if (named.kind === "unlisted") return waitingForProfileResult(providerId);
+      if (named.kind === "removed") {
+        return {
+          data: { providerId, status: "removed", profileId: outcome.profileId },
+          human: noSuchProfile(outcome.profileId),
+          exitCode: 1,
+        };
       }
-      if (profile === null) return waitingForProfileResult(providerId);
       const created = outcome.kind === "signed-in" && target.create !== null;
-      if (created) {
-        profile = await nameNewProfile(
-          providerId,
-          profile,
-          target.create.label,
-        );
-      }
-      const signInLine = `${outcome.kind === "signed-in" ? "Signed in" : "Already signed in"} as ${printable(profile.label)}`;
-      return {
-        data: {
-          providerId,
-          status: outcome.kind === "signed-in" ? "signed-in" : "already-exists",
-          profile,
-          created,
-        },
-        human: signInLine,
-        exitCode: 0,
-      };
+      const profile = created
+        ? await nameNewProfile(providerId, named.profile, target.create.label)
+        : named.profile;
+      return namedProfileResult(providerId, outcome.kind, profile, created);
     }
     case "account-mismatch":
     case "account-unproven": {
@@ -1008,6 +1169,10 @@ async function outcomeOf(
   if (result.refusal !== null) {
     return { status: "refused", refusal: result.refusal };
   }
+  // The attempt's own verdict comes before any account's auth: a rejected
+  // code leaves the old account signed in, and its row (or the ambient one)
+  // can still read authenticated in the echo.
+  if (result.codeRejected) return { status: "code-rejected" };
   const echoed = (result.state?.profiles ?? []).map(summarizeProfile);
   if (result.existingProfileId !== null) {
     const existing = await findProfileRow(
@@ -1027,15 +1192,15 @@ async function outcomeOf(
     // signed-in on either counts.
     return result.state !== null && isProviderAmbientAuthenticated(result.state)
       ? { status: "signed-in", profile: null, created: false }
-      : failedOutcome(result);
+      : { status: "not-completed" };
   }
   // A null state is the host saying the sign-in did not complete. The row is
   // not looked up elsewhere then: a profile that was already signed in would
   // still list as authenticated and read as this sign-in's success.
-  if (result.state === null) return failedOutcome(result);
+  if (result.state === null) return { status: "not-completed" };
   const row = await findProfileRow(providerId, echoed, heldProfileId);
   if (row === null || row.authStatus !== "authenticated") {
-    return failedOutcome(result);
+    return { status: "not-completed" };
   }
   if (target.create === null) {
     return { status: "signed-in", profile: row, created: false };
@@ -1067,12 +1232,6 @@ async function findProfileRow(
   } catch {
     return null;
   }
-}
-
-function failedOutcome(result: AwaitLoginResult): LoginOutcome {
-  return result.codeRejected
-    ? { status: "code-rejected" }
-    : { status: "not-completed" };
 }
 
 /**
@@ -1158,7 +1317,7 @@ function resultOf(
         exitCode: 1,
       };
     case "not-completed":
-      return { data, human: "The sign-in did not complete.", exitCode: 1 };
+      return { data, human: NOT_COMPLETED, exitCode: 1 };
     case "not-started":
       return { data, human: outcome.message, exitCode: 1 };
     case "cancelled":

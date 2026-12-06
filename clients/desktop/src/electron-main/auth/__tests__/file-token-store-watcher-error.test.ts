@@ -11,8 +11,8 @@
  * forever.
  */
 import { chmodSync, mkdtempSync, rmSync, watch, type FSWatcher } from "node:fs";
-import { basename, dirname, join } from "node:path";
-import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { homedir, tmpdir } from "node:os";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cliCredentialsPath } from "@traycer/protocol/config/paths";
 import { writeCredentialsFile } from "@traycer/protocol/config/credentials";
@@ -20,11 +20,14 @@ import type { TokenStoreChange } from "@traycer-clients/shared/platform/runner-h
 import { sandboxHome } from "../../__tests__/sandbox-home";
 import { FileTokenStore } from "../file-token-store";
 import { log } from "../../app/logger";
+import {
+  advanceCredentialWatchRetry,
+  waitForCredentialReserve,
+} from "./credential-watch-test-support";
 
 vi.mock("electron", () => ({
   app: {
-    getPath: (): string =>
-      join(tmpdir(), "traycer-file-token-store-watcher-userdata"),
+    getPath: (): string => join(homedir(), "desktop-userdata"),
   },
 }));
 
@@ -55,25 +58,19 @@ describe("FileTokenStore watcher self-healing (synthetic stream errors)", () => 
   beforeEach(() => {
     homeDir = mkdtempSync(join(tmpdir(), "traycer-watcher-error-test-"));
     sandboxHome(homeDir);
-    vi.useFakeTimers();
   });
 
   afterEach(() => {
     for (const store of stores) store.dispose();
     stores.length = 0;
     vi.useRealTimers();
-    // A test may have left a directory unreadable to force a read fault.
-    try {
-      chmodSync(dirname(cliCredentialsPath("development")), 0o700);
-    } catch {
-      // never created - nothing to restore
-    }
     rmSync(homeDir, { recursive: true, force: true });
     for (const dir of decoyDirs) rmSync(dir, { recursive: true, force: true });
     decoyDirs.length = 0;
   });
 
   it("closes into a doubling backoff while unstable, resetting only after a stable run", async () => {
+    vi.useFakeTimers();
     // Real watchers on the real sandbox dir; the injection only RECORDS them
     // so the test can drive the `error` event the OS will not produce on cue.
     const created: FSWatcher[] = [];
@@ -121,14 +118,22 @@ describe("FileTokenStore watcher self-healing (synthetic stream errors)", () => 
       },
     });
     stores.push(store);
+    expect(await store.get()).toBeNull();
+    const credsPath = cliCredentialsPath("development");
+    await waitForCredentialReserve(credsPath);
     const changes: TokenStoreChange[] = [];
-    store.subscribe((change) => changes.push(change));
+    const delivered = Promise.withResolvers<TokenStoreChange>();
+    store.subscribe((change) => {
+      changes.push(change);
+      delivered.resolve(change);
+    });
 
     // The stream dies: the watcher is closed, so the write below produces NO
     // filesystem event for this process.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     created[0].emit("error", new Error("stream reset"));
     await writeCredentialsFile(
-      cliCredentialsPath("development"),
+      credsPath,
       {
         token: "written-while-blind",
         refreshToken: "rt",
@@ -139,14 +144,9 @@ describe("FileTokenStore watcher self-healing (synthetic stream errors)", () => 
     );
     expect(changes).toHaveLength(0);
 
-    // Reinstall, then the debounced catch-up read: the missed write surfaces.
-    // `waitFor` (not a bare advance) because the read itself is real async fs
-    // I/O - fake timers fire the debounce but do not wait for the syscall.
-    await vi.advanceTimersByTimeAsync(1_000);
+    await advanceCredentialWatchRetry(1_000);
     expect(created).toHaveLength(2);
-    await vi.waitFor(() => {
-      expect(changes.at(-1)?.present).toBe(true);
-    });
+    expect((await delivered.promise).present).toBe(true);
   });
 
   it.runIf(canForceReadFailure).each(["stream reinstall", "credentials event"])(
@@ -185,36 +185,49 @@ describe("FileTokenStore watcher self-healing (synthetic stream errors)", () => 
         },
       });
       stores.push(store);
+      expect((await store.get())?.token).toBe("written-while-blind");
+      await waitForCredentialReserve(credsPath);
       const changes: TokenStoreChange[] = [];
-      store.subscribe((change) => changes.push(change));
+      const delivered = Promise.withResolvers<TokenStoreChange>();
+      store.subscribe((change) => {
+        changes.push(change);
+        delivered.resolve(change);
+      });
 
-      const warn = vi.spyOn(log, "warn");
-      // Only the synthetic signal reaches the watcher on the decoy directory.
-      chmodSync(credsPath, 0o000);
-      if (source === "stream reinstall") {
-        created[0].emit("error", new Error("stream reset"));
-        await vi.advanceTimersByTimeAsync(1_000);
-        expect(created).toHaveLength(2);
-      } else {
-        created[0].emit("change", "rename", basename(credsPath));
-      }
-      await vi.waitFor(() => {
+      const readFailed = Promise.withResolvers<void>();
+      const warn = vi.spyOn(log, "warn").mockImplementation((message) => {
+        if (
+          message ===
+          "[file-token-store] credentials read after watch event failed"
+        )
+          readFailed.resolve();
+      });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        // Only the synthetic signal reaches the watcher on the decoy directory.
+        chmodSync(credsPath, 0o000);
+        if (source === "stream reinstall") {
+          created[0].emit("error", new Error("stream reset"));
+          await advanceCredentialWatchRetry(1_000);
+          expect(created).toHaveLength(2);
+        } else {
+          created[0].emit("change", "rename", basename(credsPath));
+          await vi.advanceTimersByTimeAsync(50);
+        }
+        await readFailed.promise;
         expect(warn).toHaveBeenCalledWith(
           "[file-token-store] credentials read after watch event failed",
           expect.any(Object),
         );
-      });
-      warn.mockRestore();
-      expect(changes).toHaveLength(0);
+        expect(changes).toHaveLength(0);
 
-      // Heal it. The retry - not a filesystem event, there is none - is what
-      // finally delivers the snapshot.
-      chmodSync(credsPath, 0o600);
-      await vi.advanceTimersByTimeAsync(1_000); // catch-up retry timer
-      await vi.advanceTimersByTimeAsync(100); // its debounced read
-      await vi.waitFor(() => {
-        expect(changes.at(-1)?.present).toBe(true);
-      });
+        chmodSync(credsPath, 0o600);
+        await advanceCredentialWatchRetry(1_000);
+        expect((await delivered.promise).present).toBe(true);
+      } finally {
+        chmodSync(credsPath, 0o600);
+        warn.mockRestore();
+      }
     },
   );
 });

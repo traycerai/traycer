@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { CancelledError } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import {
@@ -21,6 +22,7 @@ interface ModelCatalogQuery {
   readonly isFetching: boolean;
   readonly refetch: (options: {
     readonly cancelRefetch: boolean;
+    readonly throwOnError: boolean;
   }) => Promise<Pick<ModelCatalogQuery, "data">>;
 }
 
@@ -101,12 +103,25 @@ function useSandboxModelRefetch(
       setCompleted(identity);
     };
     const read = async (): Promise<void> => {
-      const answer = await refetchAccount({ cancelRefetch: false }).catch(
-        () => null,
-      );
+      // A provider change cancels a first catalog read this joined and
+      // replaces it with a read sent after the change: that read, not the
+      // harness-wide catalog, answers for the account. Only a cancel made from
+      // outside the read is asked again: the silent ones a read raises itself
+      // (a host below the minimum, the request coordinator) recur on every
+      // read.
+      const readAccount = (): Promise<Pick<ModelCatalogQuery, "data"> | null> =>
+        refetchAccount({ cancelRefetch: false, throwOnError: true }).catch(
+          (error: unknown) =>
+            error instanceof CancelledError &&
+            error.silent !== true &&
+            reading.current === request
+              ? readAccount()
+              : null,
+        );
+      const answer = await readAccount();
       if (reading.current !== request) return;
       if (refetchHarness !== null && !answer?.data?.models.length) {
-        await refetchHarness({ cancelRefetch: false });
+        await refetchHarness({ cancelRefetch: false, throwOnError: false });
       }
     };
     const request = { identity, promise: read().then(finish, finish) };

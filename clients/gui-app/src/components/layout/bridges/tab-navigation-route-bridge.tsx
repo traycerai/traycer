@@ -13,6 +13,8 @@ import {
   updateDesktopTabsActiveRoute,
 } from "@/stores/tabs/desktop-tabs-persistence";
 
+import { usePendingLandingDraftRoute } from "@/lib/drafts/use-pending-landing-draft-route";
+
 export interface TabNavigationHistoryEvent {
   readonly location: {
     readonly pathname: string;
@@ -56,9 +58,22 @@ export interface TabNavigationHistoryEvent {
 export function TabNavigationRouteBridge(): null {
   const router = useRouter();
   const hydrationReady = useWindowsBridgeHydrated();
+  const pendingDraftRoute = usePendingLandingDraftRoute();
+  const previousPendingDraft = useRef(pendingDraftRoute);
   const hydrationReadyRef = useRef(hydrationReady);
   const startupIntentBeforeHydrationRef = useRef(false);
   const skipRestoredRouteObservationRef = useRef(false);
+
+  useEffect(() => {
+    const previous = previousPendingDraft.current;
+    previousPendingDraft.current = pendingDraftRoute;
+    if (
+      previous !== null &&
+      pendingDraftRoute === null &&
+      router.state.location.pathname === previous
+    )
+      tabNavigationController.synchronizeInitialLocation();
+  }, [pendingDraftRoute, router]);
 
   useEffect(() => {
     hydrationReadyRef.current = hydrationReady;

@@ -1083,6 +1083,8 @@ export function useChatMessageActions(
           interviewDeliveryRetry,
         };
       }
+      if (message.statusLabel === "Pending")
+        return DELIVERING_USER_MESSAGE_ACTIONS.pending;
       const persistentMessageId = editablePersistentMessageId(message);
       if (persistentMessageId === null) return null;
       // Ahead of every gate below: the status shows whatever else is going on,

@@ -1,7 +1,9 @@
-import type { ProviderRateLimitWindow } from "@traycer/protocol/host";
+import type {
+  ProviderRateLimits,
+  ProviderRateLimitWindow,
+} from "@traycer/protocol/host";
 import { sampleUsageReading } from "./sample-workspace-scene";
 import type { RateLimitProviderId } from "@/lib/rate-limit-providers";
-import type { AvailableProviderRateLimits } from "@/lib/rate-limits/rate-limit-envelope";
 
 const MINUTE_MS = 60_000;
 const FIVE_HOURS = 5 * 60;
@@ -26,7 +28,7 @@ export function sampleProviderRateLimits(
   providerId: RateLimitProviderId,
   slot: number,
   now: number,
-): AvailableProviderRateLimits | null {
+): ProviderRateLimits | null {
   const window = (offset: number, durationMinutes: number) =>
     sampleWindow(slot + offset, durationMinutes, now);
   switch (providerId) {
@@ -110,6 +112,42 @@ export function sampleProviderRateLimits(
         fiveHour: window(0, FIVE_HOURS),
         weekly: window(1, WEEK),
         monthly: window(2, MONTH),
+      };
+    case "antigravity":
+      return {
+        provider: "antigravity",
+        available: true,
+        planName: null,
+        groups: [
+          {
+            displayName: "Gemini",
+            description: null,
+            windows: [
+              {
+                ...window(0, FIVE_HOURS),
+                bucketId: "gemini-5h",
+                windowKind: "5h",
+              },
+              {
+                ...window(1, WEEK),
+                bucketId: "gemini-weekly",
+                windowKind: "weekly",
+              },
+            ],
+          },
+          {
+            displayName: "Claude/GPT",
+            description: null,
+            windows: [
+              { ...window(2, FIVE_HOURS), bucketId: "3p-5h", windowKind: "5h" },
+              {
+                ...window(3, WEEK),
+                bucketId: "3p-weekly",
+                windowKind: "weekly",
+              },
+            ],
+          },
+        ],
       };
     case "openrouter":
     case "kilocode":

@@ -588,7 +588,7 @@ export type ChatKind = z.infer<typeof chatKindSchema>;
 
 /**
  * What a chat says about itself as a bot, on both row forks from
- * `epic.listChatRecords@1.8` and `host.chatRecords.subscribe@1.7`. Every key is
+ * `epic.listChatRecords@1.10` and `host.chatRecords.subscribe@1.9`. Every key is
  * optional and absent on a chat that never set it, on a row from an older host
  * and on a foreign replica the cloud has not told about it.
  *
@@ -608,12 +608,31 @@ const chatRecordBotFactsShape = {
   chatKind: lazySchema(() => chatKindSchema.optional()),
 } as const;
 
-// `epic.listChatRecords@1.8`: the `@1.7` row plus the bot facts, optional
-// added keys a `@1.7` peer's schema strips, so its rows upgrade unchanged.
+/**
+ * The chat's public id as the host knows it, so the app can match typed text
+ * against its own list without asking. Filled only on a row the viewer may
+ * see, from the host's confirmed binding for its own row or the authenticated
+ * list for a held copy; never the storage id echoed back (compared with letter
+ * case folded), never a sender's, and null on a document-projection row. A
+ * change to it moves the viewer's list stamp for that task, so an `unchanged`
+ * answer never hides one.
+ *
+ * Required at this minor: null when the host knows no public id for the row.
+ * A host before it sends no key; the list's upgrade path fills null for it, so
+ * a client that must tell "an older host" from "no known public id" reads the
+ * negotiated minor ({@link CHAT_RECORD_PUBLIC_ID_LIST_MINOR}), not the value.
+ * A stream frame below the minor parses at its own minor and keeps no key.
+ */
+const chatRecordPublicIdSchema = lazySchema(() => z.string().min(1).nullable());
 
-/** The `@1.8` row: the `@1.7` row plus the bot facts. */
+/** The first `epic.listChatRecords` minor whose rows state `publicId`. */
+export const CHAT_RECORD_PUBLIC_ID_LIST_MINOR = 8;
+
+/** The `@1.8` row: the `@1.7` row plus `publicId`. */
 export const chatRecordSummaryV18Schema = lazySchema(() =>
-  chatRecordSummaryV17Schema.extend(chatRecordBotFactsShape),
+  chatRecordSummaryV17Schema.extend({
+    publicId: chatRecordPublicIdSchema,
+  }),
 );
 export type ChatRecordSummaryV18 = z.infer<typeof chatRecordSummaryV18Schema>;
 
@@ -636,6 +655,36 @@ export const listChatRecordsResponseV18Schema = lazySchema(() =>
 );
 export type ListChatRecordsResponseV18 = z.infer<
   typeof listChatRecordsResponseV18Schema
+>;
+
+// `epic.listChatRecords@1.10`: the `@1.8` row plus the bot facts, optional
+// added keys a `@1.9` peer's schema strips, so its rows upgrade unchanged.
+
+/** The `@1.10` row: the `@1.8` row plus the bot facts. */
+export const chatRecordSummaryV110Schema = lazySchema(() =>
+  chatRecordSummaryV18Schema.extend(chatRecordBotFactsShape),
+);
+export type ChatRecordSummaryV110 = z.infer<typeof chatRecordSummaryV110Schema>;
+
+/** The `@1.8` response with `@1.10` rows on the `snapshot` arm. */
+export const listChatRecordsResponseV110Schema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("snapshot"),
+      listStamp: recordListStampSchema.nullable(),
+      chats: z.array(chatRecordSummaryV110Schema),
+      publicationRedirectRevision: z.string().nullable(),
+    }),
+    z.object({
+      kind: z.literal("unchanged"),
+      listStamp: recordListStampSchema,
+      touched: z.array(recordListRecencyPatchSchema),
+      publicationRedirectRevision: z.string().nullable(),
+    }),
+  ]),
+);
+export type ListChatRecordsResponseV110 = z.infer<
+  typeof listChatRecordsResponseV110Schema
 >;
 
 /**
@@ -696,12 +745,22 @@ export type ChatRecordSummaryStreamV16 = z.infer<
   typeof chatRecordSummaryStreamV16Schema
 >;
 
-/** The `@1.6` stream row plus the bot facts, as on the `@1.8` list row. */
+/** The `@1.6` stream row plus `publicId`, as on the `@1.8` list row. */
 export const chatRecordSummaryStreamV17Schema = lazySchema(() =>
-  chatRecordSummaryStreamV16Schema.extend(chatRecordBotFactsShape),
+  chatRecordSummaryStreamV16Schema.extend({
+    publicId: chatRecordPublicIdSchema,
+  }),
 );
 export type ChatRecordSummaryStreamV17 = z.infer<
   typeof chatRecordSummaryStreamV17Schema
+>;
+
+/** The `@1.7` stream row plus the bot facts, as on the `@1.10` list row. */
+export const chatRecordSummaryStreamV19Schema = lazySchema(() =>
+  chatRecordSummaryStreamV17Schema.extend(chatRecordBotFactsShape),
+);
+export type ChatRecordSummaryStreamV19 = z.infer<
+  typeof chatRecordSummaryStreamV19Schema
 >;
 
 /**
@@ -1193,9 +1252,8 @@ export type HostChatRecordsSubscribeServerFrameV16 = z.infer<
   typeof hostChatRecordsSubscribeServerFrameSchemaV16
 >;
 
-// `host.chatRecords.subscribe@1.7`: the `@1.6` chat row gains the bot facts,
-// optional added keys a `@1.6` subscriber's schema strips; every `@1.6` arm
-// restated beside it.
+// `host.chatRecords.subscribe@1.7`: the `@1.6` frames, the chat row stating
+// its `publicId`.
 export const hostChatRecordsSubscribeServerFrameSchemaV17 = lazySchema(() =>
   z
     .discriminatedUnion("kind", [
@@ -1252,6 +1310,57 @@ export const hostChatRecordsSubscribeV17 = defineStreamRpcContract({
   schemaVersion: { major: 1, minor: 7 } as const,
   openRequestSchema: hostChatRecordsSubscribeOpenRequestSchemaV10,
   serverFrameSchema: hostChatRecordsSubscribeServerFrameSchemaV17,
+  clientFrameSchema: hostChatRecordsSubscribeClientFrameSchemaV10,
+});
+
+// Same frames as 1.7; the client re-evaluates creator-scoped origin on viewer changes.
+export const hostChatRecordsSubscribeV18 = defineStreamRpcContract({
+  method: "host.chatRecords.subscribe",
+  schemaVersion: { major: 1, minor: 8 } as const,
+  openRequestSchema: hostChatRecordsSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: hostChatRecordsSubscribeServerFrameSchemaV17,
+  clientFrameSchema: hostChatRecordsSubscribeClientFrameSchemaV10,
+});
+
+// `host.chatRecords.subscribe@1.9`: the `@1.7` chat row gains the bot facts,
+// optional added keys a `@1.8` subscriber's schema strips; every `@1.7` arm
+// restated beside it.
+export const hostChatRecordsSubscribeServerFrameSchemaV19 = lazySchema(() =>
+  z
+    .discriminatedUnion("kind", [
+      z.object({
+        kind: z.literal("upsert"),
+        ...textFrameFields,
+        epicId: z.string().min(1),
+        chatId: z.string().min(1),
+        revision: z.number().int().nonnegative(),
+        listRevision: recordListRevisionSchema,
+        record: chatRecordSummaryStreamV19Schema,
+      }),
+      z.object({
+        kind: z.literal("remove"),
+        ...textFrameFields,
+        epicId: z.string().min(1),
+        chatId: z.string().min(1),
+        listRevision: recordListRevisionSchema,
+        reason: chatRecordRemovalReasonSchema,
+      }),
+      z.object({
+        kind: z.literal("pong"),
+        ...textFrameFields,
+      }),
+    ])
+    .superRefine(refineChatUpsertEnvelope),
+);
+export type HostChatRecordsSubscribeServerFrameV19 = z.infer<
+  typeof hostChatRecordsSubscribeServerFrameSchemaV19
+>;
+
+export const hostChatRecordsSubscribeV19 = defineStreamRpcContract({
+  method: "host.chatRecords.subscribe",
+  schemaVersion: { major: 1, minor: 9 } as const,
+  openRequestSchema: hostChatRecordsSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: hostChatRecordsSubscribeServerFrameSchemaV19,
   clientFrameSchema: hostChatRecordsSubscribeClientFrameSchemaV10,
 });
 

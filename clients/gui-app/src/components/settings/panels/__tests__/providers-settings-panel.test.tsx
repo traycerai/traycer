@@ -279,6 +279,17 @@ vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => ({
   useStreamHostId: () => providersChangedMock.hostId,
 }));
 
+// The providers stream opens one subscription per computer the window reads,
+// each on that computer's own stream binding; this harness has no host
+// runtime to build one, so each computer gets the stub stream above.
+vi.mock("@/hooks/host/use-surface-host-stream-binding", () => ({
+  useSurfaceHostStreamBinding: (hostId: string | null) => ({
+    wsStreamClient: providersChangedStreamStub,
+    hostId,
+    retain: null,
+  }),
+}));
+
 // The `providers.list` envelope as this harness serves it. The flag is the
 // `providers.list@10.5` key a sandbox host sets; every other host omits it.
 interface ProvidersListEnvelope {
@@ -360,6 +371,7 @@ const providerMocks = vi.hoisted(() => {
     openLink: vi.fn(),
     /** What `useHostCredentialRefusal` answers; `null` is a host that takes sign-ins. */
     credentialRefusal: null as string | null,
+    probeUsageGate: false,
   };
 });
 
@@ -1119,6 +1131,33 @@ vi.mock("@/hooks/host/use-host-rate-limit-usage-query", () => ({
 vi.mock("@/hooks/host/use-refresh-rate-limit-usage-on-traycer-turn", () => ({
   useRefreshRateLimitUsageOnTraycerTurn: () => {},
 }));
+
+vi.mock(
+  "@/components/settings/panels/provider-rate-limit-section",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/components/settings/panels/provider-rate-limit-section")
+      >();
+    return {
+      ...actual,
+      ProviderRateLimitForProvider: (
+        props: Parameters<typeof actual.ProviderRateLimitForProvider>[0],
+      ) =>
+        providerMocks.probeUsageGate ? (
+          <button
+            type="button"
+            disabled={props.onSignIn === null || props.onSignIn === undefined}
+            onClick={props.onSignIn ?? undefined}
+          >
+            Sign in to see usage
+          </button>
+        ) : (
+          <actual.ProviderRateLimitForProvider {...props} />
+        ),
+    };
+  },
+);
 
 // Provider rate-limit query + its refresh hook (ProviderRateLimitForProvider,
 // mounted for every codex/claude-code provider row). Same reason: no host
@@ -1899,6 +1938,7 @@ function codePasteReauthProviderState(): ProviderCliState {
 function pendingAmbientAwaitResponse(): unknown {
   return {
     codeRejected: false,
+    signInRecordingEnded: null,
     existingProfileId: null,
     state: {
       authPending: true,
@@ -2697,6 +2737,7 @@ describe("<ProvidersSettingsPanel />", () => {
           pending: null,
           pack: null,
           targetRefusal: null,
+          acceptsCode: null,
         }),
       },
     });
@@ -2852,6 +2893,7 @@ describe("<ProvidersSettingsPanel />", () => {
     providerMocks.refreshedHostIds.length = 0;
     providerMocks.ambientBinding = null;
     providerMocks.credentialRefusal = null;
+    providerMocks.probeUsageGate = false;
     hostScopeMocks.client = null;
     providersChangedMock.onChanged = null;
     providersChangedMock.hostId = "host-panel-notification";
@@ -2859,7 +2901,7 @@ describe("<ProvidersSettingsPanel />", () => {
     resetHostConnectionRegistryForTest();
   });
 
-  it("shows the page read error after a sign-in echo has no row, then renders the profile after Retry", async () => {
+  async function openAddThatSignsInButCannotReadTheList(listFailure: Error) {
     let listCalls = 0;
     const signedInProfile = pinProfile({
       profileId: "managed-profile",
@@ -2946,7 +2988,7 @@ describe("<ProvidersSettingsPanel />", () => {
       handlers: {
         "providers.list": () => {
           listCalls += 1;
-          if (listCalls === 2) throw new Error("list read failed");
+          if (listCalls === 2) throw listFailure;
           return listResponse(
             listCalls >= 3
               ? [existingProfile, signedInProfile]
@@ -2957,6 +2999,7 @@ describe("<ProvidersSettingsPanel />", () => {
           state: emptyEcho,
           existingProfileId: null,
           codeRejected: false,
+          signInRecordingEnded: null,
           refusal: null,
           installation: null,
           profileOutcome: {
@@ -3001,6 +3044,95 @@ describe("<ProvidersSettingsPanel />", () => {
     fireEvent.click(addProfile);
     await screen.findByRole("dialog", { name: "Add a profile" });
     fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
+    return {
+      listCalls: () => listCalls,
+      pageQueryClient,
+      signedInProfile,
+      existingProfile,
+    };
+  }
+
+  const LIST_READ_FAILURES: readonly (readonly [string, () => Error])[] = [
+    [
+      "an RPC error",
+      () =>
+        new HostRpcError({
+          code: "RPC_ERROR",
+          message: "providers.list failed",
+          requestId: "req-list-after-named-result",
+          method: "providers.list",
+          fatalDetails: null,
+        }),
+    ],
+    [
+      "the host going away",
+      () =>
+        new HostRpcError({
+          code: "RPC_ERROR",
+          message: "The host is restarting.",
+          requestId: "req-list-after-named-result-restart",
+          method: "providers.list",
+          fatalDetails: {
+            code: HOST_RESTARTING_FATAL_CODE,
+            reason: "The host is restarting.",
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+            retryable: true,
+          },
+        }),
+    ],
+  ];
+
+  it.each(LIST_READ_FAILURES)(
+    "keeps the Add dialog with Retry after %s reads the list after a named sign-in, and Retry settles the same attempt",
+    async (_shape, makeFailure) => {
+      const scenario =
+        await openAddThatSignsInButCannotReadTheList(makeFailure());
+      const dialog = await screen.findByRole("dialog", {
+        name: "Add a profile",
+      });
+      const retry = await within(dialog).findByRole("button", {
+        name: "Retry",
+      });
+      expect(
+        within(dialog).getByText("Couldn't load provider state."),
+      ).toBeTruthy();
+      expect(scenario.listCalls()).toBe(2);
+      fireEvent.click(retry);
+      expect(await within(dialog).findByText("Signed in as Work")).toBeTruthy();
+      expect(scenario.listCalls()).toBe(3);
+      expect(providerMocks.startLoginMutate).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText("Couldn't load provider state.")).toBeNull();
+      const listKey = hostQueryKeys.method<HostRpcRegistry, "providers.list">(
+        "host-1",
+        "providers.list",
+        { native: null },
+      );
+      expect(
+        scenario.pageQueryClient
+          .getQueryData<ResponseOfMethod<HostRpcRegistry, "providers.list">>(
+            listKey,
+          )
+          ?.providers.flatMap((state) =>
+            state.profiles.map((row) => row.profileId),
+          ),
+      ).toEqual([
+        scenario.existingProfile.profileId,
+        scenario.signedInProfile.profileId,
+      ]);
+    },
+  );
+
+  it("shows the page read error once the Add dialog is closed while the list cannot be read", async () => {
+    const failure = LIST_READ_FAILURES.at(0);
+    if (failure === undefined) throw new Error("No list failure is defined");
+    const makeFailure = failure[1];
+    await openAddThatSignsInButCannotReadTheList(makeFailure());
+    const dialog = await screen.findByRole("dialog", {
+      name: "Add a profile",
+    });
+    await within(dialog).findByRole("button", { name: "Retry" });
+    fireEvent.keyDown(document, { key: "Escape" });
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
@@ -3008,35 +3140,11 @@ describe("<ProvidersSettingsPanel />", () => {
       "Couldn't load provider state.",
     );
     expect(unreadable).toHaveLength(1);
-    expect(listCalls).toBe(2);
-    const pageError = unreadable.at(0);
-    if (pageError === undefined) throw new Error("Page error is missing");
-    expect(pageError.closest('[role="dialog"]')).toBeNull();
-    const pageErrorCard = pageError.parentElement;
-    if (pageErrorCard === null) throw new Error("Page error card is missing");
-    fireEvent.click(
-      within(pageErrorCard).getByRole("button", { name: "Retry" }),
-    );
-    const listKey = hostQueryKeys.method<HostRpcRegistry, "providers.list">(
-      "host-1",
-      "providers.list",
-      { native: null },
-    );
-    await waitFor(() => {
-      expect(
-        pageQueryClient
-          .getQueryData<ResponseOfMethod<HostRpcRegistry, "providers.list">>(
-            listKey,
-          )
-          ?.providers.flatMap((state) =>
-            state.profiles.map((profile) => profile.profileId),
-          ),
-      ).toEqual([existingProfile.profileId, signedInProfile.profileId]);
-    });
-    expect(listCalls).toBe(3);
+    expect(unreadable[0]?.closest('[role="dialog"]')).toBeNull();
+    expect(providerMocks.startLoginMutate).toHaveBeenCalledTimes(1);
   });
 
-  it("shows the page read error after Sign in again cannot read the named profile, then keeps the editor closed", async () => {
+  it("keeps the editor with Retry after Sign in again cannot read the named profile, and Retry settles the same attempt", async () => {
     let listCalls = 0;
     let awaitCalls = 0;
     const existingProfile = profile({
@@ -3126,7 +3234,7 @@ describe("<ProvidersSettingsPanel />", () => {
       availabilityPending: false,
       profiles: [...profiles],
     });
-    const { client, messenger } = buildEnvironmentClient({
+    const { client } = buildEnvironmentClient({
       hostId: "host-reauth-page",
       handlers: {
         "providers.list": () => {
@@ -3143,6 +3251,7 @@ describe("<ProvidersSettingsPanel />", () => {
                 state: echoState([updatedProfile]),
                 existingProfileId: null,
                 codeRejected: false,
+                signInRecordingEnded: null,
                 refusal: null,
                 installation: null,
                 profileOutcome: null,
@@ -3151,6 +3260,7 @@ describe("<ProvidersSettingsPanel />", () => {
                 state: echoState([updatedProfile]),
                 existingProfileId: null,
                 codeRejected: false,
+                signInRecordingEnded: null,
                 refusal: null,
                 installation: null,
                 profileOutcome: {
@@ -3198,11 +3308,6 @@ describe("<ProvidersSettingsPanel />", () => {
         mutations: { retry: false },
       },
     });
-    const listKey = hostQueryKeys.method<HostRpcRegistry, "providers.list">(
-      "host-reauth-page",
-      "providers.list",
-      { native: null },
-    );
     rtlRender(
       <QueryClientProvider client={queryClient}>
         <TooltipProvider>
@@ -3224,45 +3329,21 @@ describe("<ProvidersSettingsPanel />", () => {
       expect(awaitCalls).toBe(2);
       expect(listCalls).toBe(3);
     });
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).toBeNull();
+    const editor = await screen.findByRole("dialog", {
+      name: "Sign in again",
     });
-    const unreadable = await screen.findAllByText(
-      "Couldn't load provider state.",
-    );
-    expect(unreadable).toHaveLength(1);
+    const retry = await within(editor).findByRole("button", { name: "Retry" });
+    expect(
+      within(editor).getByText("Couldn't load provider state."),
+    ).toBeTruthy();
     expect(listCalls).toBe(3);
+    fireEvent.click(retry);
     expect(
-      messenger.calls.filter((call) => call.method === "providers.list"),
-    ).toHaveLength(3);
-    expect(
-      queryClient
-        .getQueryData<ResponseOfMethod<HostRpcRegistry, "providers.list">>(
-          listKey,
-        )
-        ?.providers[0]?.profiles.map((row) => row.profileId),
-    ).toEqual([existingProfile.profileId]);
-    const pageError = unreadable.at(0);
-    if (pageError === undefined) throw new Error("Page error is missing");
-    expect(pageError.closest('[role="dialog"]')).toBeNull();
-    const pageErrorCard = pageError.parentElement;
-    if (pageErrorCard === null) throw new Error("Page error card is missing");
-    fireEvent.click(
-      within(pageErrorCard).getByRole("button", { name: "Retry" }),
-    );
-    await waitFor(() => {
-      expect(listCalls).toBe(4);
-      expect(
-        queryClient
-          .getQueryData<ResponseOfMethod<HostRpcRegistry, "providers.list">>(
-            listKey,
-          )
-          ?.providers.flatMap((state) =>
-            state.profiles.map((row) => row.profileId),
-          ),
-      ).toEqual([updatedProfile.profileId, signedInProfile.profileId]);
-    });
-    expect(screen.queryAllByRole("dialog")).toHaveLength(0);
+      await within(editor).findByRole("button", { name: "Keep new account" }),
+    ).toBeTruthy();
+    expect(listCalls).toBe(4);
+    expect(providerMocks.startLoginMutate).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText("Couldn't load provider state.")).toBeNull();
   });
 
   afterEach(() => {
@@ -7504,6 +7585,60 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(typeof awaitOptions.onSuccess).toBe("function");
   });
 
+  it.each([
+    [true, null],
+    [false, "Sandboxes don't take sign-ins"],
+  ] as const)(
+    "zero-profile usage sign-in follows credential permission (%s)",
+    (allowed, refusal) => {
+      providerMocks.probeUsageGate = true;
+      providerMocks.credentialRefusal = refusal;
+      providerMocks.listResult.data = {
+        providers: [
+          {
+            ...providerState({
+              providerId: "antigravity",
+              selected: { kind: "bundled" },
+              candidates: [
+                {
+                  kind: "bundled",
+                  path: "/agy",
+                  version: "1",
+                  available: true,
+                  versionPending: false,
+                },
+              ],
+              envOverrides: [],
+              profiles: [],
+            }),
+            loginCapability: {
+              oauthArgs: [],
+              token: null,
+              codePaste: {},
+              terminalLogin: null,
+              remoteSafe: null,
+              selfOpensBrowser: null,
+            },
+          },
+        ],
+      };
+      render(
+        <TooltipProvider>
+          <ProvidersSettingsPanel />
+        </TooltipProvider>,
+      );
+      selectTab("Profiles");
+      const button = screen.getByRole("button", {
+        name: "Sign in to see usage",
+      });
+      expect(button.hasAttribute("disabled")).toBe(!allowed);
+      if (allowed) {
+        fireEvent.click(button);
+        expect(screen.getByRole("dialog")).toBeTruthy();
+      }
+    },
+  );
+
   it("disables Sign in and shows the refusal in the Add profile dialog when the host takes no credentials, and starts no login", () => {
     providerMocks.listResult.data = {
       providers: [
@@ -7645,7 +7780,10 @@ describe("<ProvidersSettingsPanel />", () => {
     // remounted (key-changed) field would still show the previous attempt's
     // stale error/pending state off the shared mutation.
     act(() => {
-      awaitOptions.onSuccess({ codeRejected: true });
+      awaitOptions.onSuccess({
+        codeRejected: true,
+        signInRecordingEnded: null,
+      });
     });
 
     await waitFor(() => {
@@ -7835,6 +7973,7 @@ describe("<ProvidersSettingsPanel />", () => {
     // the profile signed in - it must win over the earlier `noActiveLogin`.
     act(() => {
       awaitOptions.onSuccess({
+        signInRecordingEnded: null,
         state: {
           profiles: [
             profile({
@@ -7858,7 +7997,103 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(providerMocks.startLoginMutate).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps an authenticated profile result terminal even when awaitLogin also reports codeRejected", async () => {
+  it("shows Was removed when a Personal sign-in target is removed without a listed reader", async () => {
+    providerMocks.listResult.data = {
+      providers: [codePasteReauthProviderState()],
+    };
+    render(
+      <TooltipProvider>
+        <ProvidersSettingsPanel />
+      </TooltipProvider>,
+    );
+    openProfilesTab();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Work" }));
+    fireEvent.click(screen.getByRole("button", { name: "Manage profile" }));
+    fireEvent.click(screen.getByRole("button", { name: "Switch account" }));
+    await waitFor(() =>
+      expect(providerMocks.startLoginMutate).toHaveBeenCalledTimes(1),
+    );
+    const [, start] = firstStartLoginCall();
+    await act(() => {
+      start.onSuccess({
+        url: "https://login.example.test",
+        started: true,
+        profileId: "managed-1",
+      });
+      return Promise.resolve();
+    });
+    const [, answer] = firstAwaitLoginCall();
+    act(() =>
+      answer.onSuccess({
+        codeRejected: false,
+        signInRecordingEnded: null,
+        state: null,
+        profileOutcome: { kind: "target-refused", reason: "target-removed" },
+      }),
+    );
+    expect(await screen.findByText("Was removed")).toBeDefined();
+    expect(screen.getByRole("button", { name: "Done" })).toBeDefined();
+    expect(screen.queryByText("Signed in as")).toBeNull();
+  });
+
+  it.each(["submit-first", "recording-first"] as const)(
+    "does not restart a refused recording when noActiveLogin arrives %s",
+    async (order) => {
+      providerMocks.listResult.data = {
+        providers: [codePasteReauthProviderState()],
+      };
+      render(
+        <TooltipProvider>
+          <ProvidersSettingsPanel />
+        </TooltipProvider>,
+      );
+      openProfilesTab();
+      fireEvent.click(screen.getByRole("menuitem", { name: "Work" }));
+      fireEvent.click(screen.getByRole("button", { name: "Manage profile" }));
+      fireEvent.click(screen.getByRole("button", { name: "Switch account" }));
+      await waitFor(() =>
+        expect(providerMocks.startLoginMutate).toHaveBeenCalledTimes(1),
+      );
+      const [, start] = firstStartLoginCall();
+      await act(() => {
+        start.onSuccess({
+          url: "https://login.example.test",
+          started: true,
+          profileId: "managed-1",
+        });
+        return Promise.resolve();
+      });
+      fireEvent.paste(screen.getByLabelText("Paste the code"), {
+        clipboardData: { getData: () => "abc123#xyz789" },
+      });
+      const [, submit] = firstSubmitLoginCodeCall();
+      const [, answer] = firstAwaitLoginCall();
+      const finishSubmit = () => submit.onSuccess({ outcome: "noActiveLogin" });
+      const finishRecording = () =>
+        answer.onSuccess({
+          codeRejected: false,
+          signInRecordingEnded: "forbidden",
+          state: null,
+        });
+      act(() => {
+        if (order === "submit-first") {
+          finishSubmit();
+          finishRecording();
+        } else {
+          finishRecording();
+          finishSubmit();
+        }
+      });
+      expect(
+        await screen.findByText("Sign-in did not finish. Try again."),
+      ).toBeDefined();
+      expect(providerMocks.startLoginMutate).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText(/sign-in link expired/i)).toBeNull();
+      expect(screen.queryByText("Signed in as")).toBeNull();
+    },
+  );
+
+  it("restarts when awaitLogin reports codeRejected over an authenticated profile", async () => {
     providerMocks.listResult.data = {
       providers: [codePasteReauthProviderState()],
     };
@@ -7895,10 +8130,12 @@ describe("<ProvidersSettingsPanel />", () => {
     const [, submitOptions] = firstSubmitLoginCodeCall();
     const [, awaitOptions] = firstAwaitLoginCall();
 
-    // `awaitLogin` resolves successfully first.
+    // The legacy answer still has the old authenticated row, but the rejected
+    // code determines this attempt's result.
     act(() => {
       awaitOptions.onSuccess({
         codeRejected: true,
+        signInRecordingEnded: null,
         state: {
           profiles: [
             profile({
@@ -7915,14 +8152,16 @@ describe("<ProvidersSettingsPanel />", () => {
         },
       });
     });
-    expect(screen.getByText("Signed in as")).toBeDefined();
+    await waitFor(() => {
+      expect(providerMocks.startLoginMutate).toHaveBeenCalledTimes(2);
+    });
+    expect(screen.queryByText("Signed in as")).toBeNull();
 
-    // A late submit result cannot undo the already-terminal authenticated
-    // verdict either.
+    // A late submit result must not restore the rejected attempt's identity.
     act(() => submitOptions.onSuccess({ outcome: "noActiveLogin" }));
 
-    expect(screen.getByText("Signed in as")).toBeDefined();
-    expect(providerMocks.startLoginMutate).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText("Signed in as")).toBeNull();
+    expect(providerMocks.startLoginMutate).toHaveBeenCalledTimes(2);
   });
   it("re-polls awaitLogin instead of failing when the ambient row is still authPending after the login completes (terminal-account switch)", async () => {
     providerMocks.listResult.data = {
@@ -8001,6 +8240,7 @@ describe("<ProvidersSettingsPanel />", () => {
     act(() => {
       repollCall[1].onSuccess({
         codeRejected: false,
+        signInRecordingEnded: null,
         existingProfileId: null,
         state: {
           authPending: false,
@@ -8264,7 +8504,10 @@ describe("<ProvidersSettingsPanel />", () => {
     // generic failure, and with the session-expired notice, not the
     // rejected-code one.
     act(() => {
-      awaitOptions.onSuccess({ state: { profiles: [] } });
+      awaitOptions.onSuccess({
+        signInRecordingEnded: null,
+        state: { profiles: [] },
+      });
     });
 
     await waitFor(() => {
@@ -8366,6 +8609,7 @@ describe("<ProvidersSettingsPanel />", () => {
     // authenticated, so presence alone must not resolve to identity.
     act(() => {
       awaitOptions.onSuccess({
+        signInRecordingEnded: null,
         state: {
           profiles: [
             profile({
@@ -8482,6 +8726,7 @@ describe("<ProvidersSettingsPanel />", () => {
           state: null,
           existingProfileId: null,
           codeRejected: false,
+          signInRecordingEnded: null,
           refusal: null,
           profileOutcome: { kind: "signed-in", profileId: "new-profile" },
         }),
@@ -8657,6 +8902,7 @@ describe("<ProvidersSettingsPanel />", () => {
     };
     act(() => {
       retryAwait[1].onSuccess({
+        signInRecordingEnded: null,
         state: { profiles: [createdProfile] },
       });
     });
@@ -9237,6 +9483,7 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(awaitVariables.signal).toBeInstanceOf(AbortSignal);
     act(() => {
       awaitOptions.onSuccess({
+        signInRecordingEnded: null,
         state: {
           profiles: [
             profile({
@@ -9396,6 +9643,7 @@ describe("<ProvidersSettingsPanel />", () => {
     const [, awaitOptions] = firstAwaitLoginCall();
     act(() => {
       awaitOptions.onSuccess({
+        signInRecordingEnded: null,
         state: {
           profiles: [
             profile({
@@ -9485,6 +9733,7 @@ describe("<ProvidersSettingsPanel />", () => {
 
     act(() => {
       awaitOptions.onSuccess({
+        signInRecordingEnded: null,
         state: { profiles: [workProfileSignedInAs("personal@example.test")] },
       });
     });
@@ -9545,6 +9794,7 @@ describe("<ProvidersSettingsPanel />", () => {
     const [, awaitOptions] = firstAwaitLoginCall();
     act(() => {
       awaitOptions.onSuccess({
+        signInRecordingEnded: null,
         state: { profiles: [workProfileSignedInAs("personal@example.test")] },
       });
     });
@@ -9648,6 +9898,7 @@ describe("<ProvidersSettingsPanel />", () => {
     const [, awaitOptions] = firstAwaitLoginCall();
     act(() => {
       awaitOptions.onSuccess({
+        signInRecordingEnded: null,
         state: {
           profiles: [
             profile({
@@ -9767,6 +10018,7 @@ describe("<ProvidersSettingsPanel />", () => {
     // the inline flow's unmount.
     act(() => {
       awaitOptions.onSuccess({
+        signInRecordingEnded: null,
         state: {
           profiles: [
             profile({
@@ -10051,6 +10303,7 @@ describe("<ProvidersSettingsPanel />", () => {
     const [, awaitOptions] = firstAwaitLoginCall();
     act(() => {
       awaitOptions.onSuccess({
+        signInRecordingEnded: null,
         state: { profiles: [ambient, created] },
         existingProfileId: null,
       });
@@ -10566,6 +10819,7 @@ describe("<ProvidersSettingsPanel />", () => {
     const [, awaitOptions] = firstAwaitLoginCall();
     act(() => {
       awaitOptions.onSuccess({
+        signInRecordingEnded: null,
         state: {
           profiles: [
             profile({
@@ -10671,6 +10925,7 @@ describe("<ProvidersSettingsPanel />", () => {
     const [, awaitOptions] = firstAwaitLoginCall();
     act(() => {
       awaitOptions.onSuccess({
+        signInRecordingEnded: null,
         state: {
           profiles: [
             profileWithAccent(

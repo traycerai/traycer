@@ -9,6 +9,7 @@ import {
   useChatPowers,
 } from "@/lib/bots-in-tasks/use-chat-powers";
 import { ChatReadOnlyReasonContext } from "./chat-read-only-reason-context";
+import { isTeamSandboxHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { useChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
 import { SandboxSetupTaskTranscript } from "@/components/sandbox-setup/sandbox-setup-task-transcript";
 import type { ChatCatchingUpReason } from "@traycer/protocol/host/chat-serving/index";
@@ -679,6 +680,9 @@ function useChatTileTranscript(
 ) {
   const { hostId, chatId } = servingKey;
   const ownerUserId = node.type === "chat" ? node.ownerUserId : undefined;
+  const ownerEntry = useHostDirectoryEntry(hostId);
+  const ownerIsTeamSandbox =
+    ownerEntry !== null && isTeamSandboxHostDirectoryEntry(ownerEntry);
   const ownerPoolState = useChatOwnerPoolState(
     ownerUserId === undefined ? null : hostId,
   );
@@ -686,7 +690,10 @@ function useChatTileTranscript(
   const handle = useChatSessionHandle(chatId, hostId, {
     enabled,
     instanceId: node.instanceId,
-    ownerUserId: ownerPoolState === "legacy" ? undefined : ownerUserId,
+    ownerUserId:
+      ownerPoolState === "legacy" && !ownerUserId?.startsWith("env_")
+        ? undefined
+        : ownerUserId,
     ownerPoolState,
   });
   // The selected live binding alone can adopt an open recovery attempt.
@@ -701,7 +708,10 @@ function useChatTileTranscript(
     (ownerPoolState === "ready" ? hostId : witnessedHost);
   const eviction = useChatEvictionServing({
     ...servingKey,
-    offlineOwner: ownerUserId !== undefined && servingHostId === POOL_HOST_ID,
+    offlineOwner:
+      ownerUserId !== undefined &&
+      !ownerIsTeamSandbox &&
+      servingHostId === POOL_HOST_ID,
     activeServingHostId: servingHostId,
   });
   const snapshotLoaded = useSyncExternalStore(
@@ -4297,9 +4307,16 @@ function useChatTileSessionViewModel(
     recordedStarter !== SYSTEM_ACTOR_ID &&
     recordedStarter === profile?.userId;
   const canParkCreatorMessage =
-    !readOnlyPool &&
     isAtRest &&
     profile !== null &&
+    (!readOnlyPool ||
+      (props.restingSandbox?.configuration.kind === "team" &&
+        handle.poolOwnerUserId !== undefined &&
+        handle.poolOwnerUserId === state.chat?.userId &&
+        (heldCreatorMatchesViewer ||
+          (cloudChat !== undefined &&
+            cloudChat.identity.ownerUserId === handle.poolOwnerUserId &&
+            cloudChat.creatorUserId === profile.userId)))) &&
     (cloudChat === undefined
       ? heldCreatorMatchesViewer ||
         (props.restingSandbox?.configuration.kind === "personal" &&
@@ -4478,6 +4495,9 @@ function useChatTileSessionViewModel(
         command: input.command,
         content: input.content,
         settings: input.settings,
+        ...(input.draftDeliveries === undefined
+          ? {}
+          : { draftDeliveries: input.draftDeliveries }),
         accountContext: useAccountContextStore.getState().accountContext,
         // The source's visible workspace - its binding overlaid with any unsent
         // staged pick, or, while a queued message is edited, with that
@@ -4490,18 +4510,19 @@ function useChatTileSessionViewModel(
             : queueEditWorkspace.worktreeIntent,
         ),
         placement: sideChatPlacementForTile(viewTabId, node.id),
-        createChat: (request, callbacks) =>
-          createSideChat.mutate(request, {
-            ...callbacks,
-            onSuccess: (result) => {
-              // Consume the captured queue edit only after the fork exists;
-              // a failed create must leave the original queued prompt intact.
-              if (activeEditingQueueItemId !== null) {
-                chatActions.queueCancel(activeEditingQueueItemId);
-              }
-              callbacks.onSuccess(result);
-            },
-          }),
+        createChat: (request, callbacks) => {
+          void createSideChat.mutateAsync(request).then((result) => {
+            // Consume the captured queue edit only after the fork exists;
+            // a failed create must leave the original queued prompt intact.
+            if (
+              result.refusal === undefined &&
+              activeEditingQueueItemId !== null
+            ) {
+              chatActions.queueCancel(activeEditingQueueItemId);
+            }
+            callbacks.onSuccess(result);
+          }, callbacks.onError);
+        },
         onHistoryUnavailable: (reason) => {
           toast(
             reason === "no-checkpoint"
@@ -4510,6 +4531,10 @@ function useChatTileSessionViewModel(
           );
         },
       });
+      if (cancel === null) {
+        toast.error("Couldn't start the side chat. Try again.");
+        return false;
+      }
       sideChatCancelsRef.current.add(cancel);
       // The composer clears its accepted draft immediately. End that edit
       // now too, so a delayed create cannot clear a subsequent queue edit.

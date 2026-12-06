@@ -725,6 +725,21 @@ export function chatRecordsSlice(
       currentUserId,
       answeredForViewer,
     );
+    const existing = byId[projected.id];
+    if (currentUserId !== null && Object.hasOwn(byId, projected.id)) {
+      if (
+        existing.userId === currentUserId &&
+        projected.userId?.startsWith("env_")
+      )
+        continue;
+      if (
+        projected.userId === currentUserId &&
+        existing.userId?.startsWith("env_")
+      ) {
+        byId[projected.id] = projected;
+        continue;
+      }
+    }
     byId[projected.id] = projected;
     allIds.push(projected.id);
   }
@@ -812,6 +827,7 @@ export function unionChatsSlice(
       continue;
     }
     const doc = byId[id];
+    if (doc.userId !== null && doc.userId !== record.userId) continue;
     const merged: ChatProjection = { ...record, settings: doc.settings };
     // Preserve the previous reference when nothing actually differs, so a chat
     // present in BOTH sources does not churn its `byId` entry on every poll.

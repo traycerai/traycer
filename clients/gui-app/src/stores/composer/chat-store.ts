@@ -221,7 +221,7 @@ export interface ToolSegment {
   feedbackDraft: ToolCallFeedbackDraftStamp | null;
   readonly sandboxSetupProposal?: ToolCallSandboxSetupProposalStamp;
   // The person's message a send to them answers, as the host read it from the
-  // conversation when it accepted the send (`chat.subscribe@1.49`). Absent for
+  // conversation when it accepted the send (`chat.subscribe@1.50`). Absent for
   // every other call and from an older host.
   quotedPersonMessage?: ToolCallQuotedPersonMessage;
 }

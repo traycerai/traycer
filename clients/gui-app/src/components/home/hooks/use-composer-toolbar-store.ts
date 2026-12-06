@@ -1,3 +1,4 @@
+import { boundAccountPreferences } from "@/lib/persist/preference-storage";
 import {
   useCallback,
   useEffect,
@@ -27,6 +28,7 @@ import {
   type ComposerToolbarStore,
   type ComposerToolbarStoreState,
   type ComposerToolbarValues,
+  type SelectionOnList,
 } from "@/stores/composer/composer-toolbar-store";
 import { commitSelection } from "@/stores/composer/commit-selection";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
@@ -38,6 +40,9 @@ import { useRegisterFocusedComposerControls } from "@/hooks/command-palette/use-
 import { useResolvedSeededProfileId } from "@/hooks/providers/use-resolved-seeded-profile-id";
 import type { FocusedComposerKind } from "@/lib/commands/types";
 import type { ComposerSeedSource } from "@/lib/composer/composer-seed-source";
+import { accountOnList } from "@/lib/composer/resolve-seeded-profile-id";
+import { providerCliIdForHarness } from "@/lib/provider-ordering";
+import { removedProfilesForProvider } from "@/components/providers/provider-profile-model";
 import {
   permissionFromChatRunSettings,
   reasoningFromChatRunSettings,
@@ -112,6 +117,8 @@ export interface ComposerToolbarCatalogScope {
    * own pick, as it does for a staged sandbox.
    */
   readonly sendsToRestingSandbox: boolean;
+  /** A mounted landing toolbar must reseed when a different account takes it. */
+  readonly seedAccountId?: string | null | undefined;
   /** This composer lets an unchosen account follow the new-agent default. */
   readonly defaultsSignedOutAccount?: boolean;
 }
@@ -176,6 +183,7 @@ export function useComposerToolbarStore(
     ultracodeCarried,
     stagedSurfaceKey,
     sendsToRestingSandbox,
+    seedAccountId,
     defaultsSignedOutAccount,
   } = catalog;
   const activityEnabled = useSurfaceActivity();
@@ -203,7 +211,14 @@ export function useComposerToolbarStore(
       ? settingsSeed
       : { ...settingsSeed, profileId: effectiveSeedProfileId };
   }, [settingsSeed, effectiveSeedProfileId]);
-  const seedKey = chatRunSettingsSeedKey(resolvedSettingsSeed);
+  // The seed's identity is the seed as given. The list's correction of its
+  // account is not a new seed: it reaches the store through
+  // `followSeedProfile`, never by replacing what the person picked since.
+  const settingsKey = chatRunSettingsSeedKey(settingsSeed);
+  const seedKey =
+    seedAccountId === undefined
+      ? settingsKey
+      : JSON.stringify([seedAccountId, settingsKey]);
   const seededValues = useMemo(
     () =>
       valuesFromSettingsSeed(resolvedSettingsSeed, {
@@ -247,6 +262,11 @@ export function useComposerToolbarStore(
   // written. `record()` also self-guards an empty model.
   const recordingOnSettingsChange = useCallback(
     (settings: ChatRunSettings) => {
+      if (
+        seedAccountId !== undefined &&
+        (boundAccountPreferences()?.accountId ?? null) !== seedAccountId
+      )
+        return;
       // Precondition: every store emit site `set()`s the derived state BEFORE
       // invoking `onSettingsChange`, so `getState().selectionCatalogConfirmed`
       // here reflects the very settings being emitted - the write gate does not
@@ -268,23 +288,38 @@ export function useComposerToolbarStore(
         state.selection.profileId,
       );
     },
-    [store, onSettingsChange],
+    [store, onSettingsChange, seedAccountId],
   );
   useEffect(() => {
     store.getState().setOnSettingsChange(recordingOnSettingsChange);
   }, [store, recordingOnSettingsChange]);
   // Re-seed when the seed identity changes (applySeed no-ops on a matching
   // key, so default-value churn never clobbers user edits). A LAYOUT effect,
-  // not a passive one: the transition-window gap - a seed
-  // whose `profileId` flips (e.g. `resolveSeededProfileId` clearing a stale
-  // pin once `providers.list` settles) must land in the store before the
-  // browser paints, so a submit triggered by the very next user interaction
-  // can never read a stale committed `selection` through a passive-effect
-  // scheduling gap. `applySeed`'s no-op-on-matching-key guard keeps this
-  // synchronous timing side-effect-free for every other render.
+  // not a passive one: the transition-window gap - a seed account the list
+  // corrects (e.g. `resolveSeededProfileId` clearing a stale pin once
+  // `providers.list` settles) must land in the store before the browser
+  // paints, so a submit triggered by the very next user interaction can never
+  // read a stale committed `selection` through a passive-effect scheduling
+  // gap. `applySeed`'s no-op-on-matching-key guard and `followSeedProfile`'s
+  // no-op on an unchanged account and host keep this synchronous timing
+  // side-effect-free for every other render.
+  const seeded = settingsSeed !== null;
+  const selectionOnList = useSelectionOnList(
+    store,
+    hostClient,
+    activityEnabled,
+  );
   useLayoutEffect(() => {
-    store.getState().applySeed(seedKey, seededValues);
-  }, [store, seedKey, seededValues]);
+    const state = store.getState();
+    state.applySeed(seedKey, seededValues);
+    if (seeded)
+      state.followSeedProfile(
+        seedKey,
+        hostId,
+        seededValues.selection.profileId,
+        selectionOnList,
+      );
+  }, [store, seedKey, seededValues, seeded, hostId, selectionOnList]);
 
   // Feed the catalog. The models query follows the store's RESOLVED harness
   // (availability rerouting included); `modelsHarnessId` rides along so a
@@ -414,6 +449,41 @@ export function useComposerToolbarStore(
   );
 
   return store;
+}
+
+/**
+ * The selection's own account, and what this composer's computer's providers
+ * list says about it. The store checks an account held off the seed's
+ * against a new computer with it (`followSeedProfile`).
+ */
+function useSelectionOnList(
+  store: ComposerToolbarStore,
+  hostClient: HostClient<HostRpcRegistry> | null,
+  activityEnabled: boolean,
+): SelectionOnList {
+  const harnessId = useStore(store, (s) => s.values.selection.harnessId);
+  const profileId = useStore(store, (s) => s.values.selection.profileId);
+  const list = useProvidersListForClient(hostClient, {
+    enabled: activityEnabled,
+    subscribed: activityEnabled,
+  }).data;
+  return useMemo(() => {
+    const providerId = providerCliIdForHarness(harnessId);
+    const profiles =
+      providerId === null
+        ? undefined
+        : list?.providers.find((provider) => provider.providerId === providerId)
+            ?.profiles;
+    return {
+      account: { harnessId, profileId },
+      onList: accountOnList(
+        profileId,
+        profiles,
+        removedProfilesForProvider(list, providerId),
+        providerId !== null && list !== undefined,
+      ),
+    };
+  }, [harnessId, profileId, list]);
 }
 
 interface ComposerToolbarDefaults {

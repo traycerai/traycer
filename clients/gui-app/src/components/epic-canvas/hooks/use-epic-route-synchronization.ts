@@ -1,3 +1,4 @@
+import { teamSandboxOwnerIdentity } from "@/lib/chats/team-sandbox-owner-identity";
 import { pruneRecoveryTiles } from "@/lib/tab-recovery/history";
 import {
   use,
@@ -1494,12 +1495,22 @@ function landingTileRef(
 ): EpicCanvasTileRef {
   if (landing.kind === "record") {
     const { record } = landing;
-    return (
-      poolChatLandingTileRef(record, session) ?? {
-        ...record,
-        instanceId: uuidv4(),
-      }
-    );
+    const poolTile = poolChatLandingTileRef(record, session);
+    if (poolTile !== null) return poolTile;
+    const projected = Object.hasOwn(session.chats.byId, record.id)
+      ? session.chats.byId[record.id]
+      : null;
+    const sandboxOwner =
+      record.type === "chat" &&
+      projected !== null &&
+      projected.hostId === record.hostId
+        ? teamSandboxOwnerIdentity(record.hostId, projected.userId)
+        : undefined;
+    return {
+      ...record,
+      instanceId: uuidv4(),
+      ...(sandboxOwner === undefined ? {} : { ownerUserId: sandboxOwner }),
+    };
   }
   const { chat } = landing;
   return makeCloudChatOpenTileRef({

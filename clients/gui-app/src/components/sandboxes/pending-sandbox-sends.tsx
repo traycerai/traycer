@@ -1,4 +1,8 @@
 import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
+import {
+  settleDesktopChatDraftSend,
+  trackDesktopChatDraftSend,
+} from "@/lib/persist/landing-sends-port";
 import { SandboxRetryApplyingButton } from "@/components/sandboxes/sandbox-retry-applying-button";
 import { SandboxOperationFailure } from "@/components/hosts/sandbox-operation-failure";
 import { unnamedTeamCreditsRanOut } from "@/components/hosts/sandbox-card-model";
@@ -214,7 +218,10 @@ import {
 import { Button } from "@/components/ui/button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
+import {
+  registerInitialChatHandoff,
+  useInitialChatHandoffStore,
+} from "@/stores/epics/initial-chat-handoff-store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import { newConversationSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import { useEpicSessionHostIdForEpic } from "@/lib/registries/epic-session-registry";
@@ -1960,6 +1967,7 @@ function sendPendingMessage(
   if (send.request.kind !== "message") return false;
   return (
     state.sendSeededUserMessage({
+      draftDeliveries: send.draftDeliveries,
       messageId: message.messageId,
       clientActionId: message.clientActionId,
       content: message.content,
@@ -2154,6 +2162,47 @@ function usePendingDispatchLifecycle(
   };
 }
 
+async function createSandboxChat(
+  send: PendingSandboxSend,
+  input: CreateChatMutationInput,
+  createChat: CreateChatAsync,
+): Promise<CreateChatResponseV12> {
+  const { initialMessage, hostId, epicId, chatId } = input;
+  const accountId = send.userId;
+  const drafts = send.draftDeliveries;
+  if (
+    drafts === undefined ||
+    initialMessage === undefined ||
+    initialMessage === null
+  )
+    return createChat(input);
+  const scope =
+    accountId === null ? null : { hostId, epicId, chatId, accountId };
+  const { messageId } = initialMessage;
+  if (
+    !trackDesktopChatDraftSend(scope, messageId, drafts, {
+      ...initialMessage,
+      settings: input.settings ?? null,
+      worktreeIntent:
+        send.request.kind === "message"
+          ? send.request.worktreeIntent
+          : input.worktreeIntent,
+      deliveryPolicy:
+        send.request.kind === "message"
+          ? send.request.deliveryPolicy
+          : undefined,
+    })
+  )
+    throw new Error("Draft send association was not saved");
+
+  const response = await createChat(input);
+  if (response.refusal !== undefined)
+    settleDesktopChatDraftSend(scope, messageId, false);
+  else if (response.initialTurnStarted === true)
+    settleDesktopChatDraftSend(scope, messageId, true);
+  return response;
+}
+
 /** A refusal is definite; every other failed response may have accepted the create. */
 async function runPendingDispatch(
   send: PendingSandboxSend,
@@ -2181,7 +2230,7 @@ async function runPendingDispatch(
     return;
   dispatchesInFlight.add(send.id);
   try {
-    const response = await createChat(dispatch.input);
+    const response = await createSandboxChat(send, dispatch.input, createChat);
     if (response.refusal !== undefined) {
       refusePendingDispatch(send, dispatch);
       return;
@@ -2243,16 +2292,22 @@ function registerDispatchHandoff(
   if (send.request.kind !== "chat") return;
   const { initialMessage } = dispatch.input;
   if (initialMessage === undefined || initialMessage === null) return;
-  useInitialChatHandoffStore.getState().register({
+  // The host accepted the create: the send's own record keeps the message,
+  // so a handoff that was not saved only loses the eager tile open.
+  registerInitialChatHandoff({
     hostId: dispatch.input.hostId,
     userId: send.userId,
     epicId: send.epicId,
     chatId: dispatch.input.chatId,
     content: initialMessage.content,
+    accountContext: initialMessage.accountContext,
     settings: dispatch.input.settings,
     worktreeIntent: null,
     placement: send.request.placement,
     opensNewTask: false,
+    ...(send.draftDeliveries === undefined
+      ? {}
+      : { draftDeliveries: send.draftDeliveries }),
     messageId: initialMessage.messageId,
     clientActionId: initialMessage.clientActionId,
     createdAt: Date.now(),

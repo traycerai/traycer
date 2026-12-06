@@ -367,8 +367,12 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
     toastState.reset();
     useOnboardingStore.getState().reset();
     useFirstTaskGuideStore.getState().prepare();
+    // The launch default: a sign-out that names no account, so a name a
+    // previous case's retirement left does not carry into this one.
     useAuthStore.setState({
       status: "signed-out",
+      signedOutCause: "unclassified",
+      namedRetirementAccountId: null,
       profile: null,
       contextMetadata: null,
     });
@@ -839,12 +843,10 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
       act(() => hideGuide());
       expect(toastState.dismiss).not.toHaveBeenCalled();
 
+      // A sign-out retires only the account it names; `setSignedOut` names
+      // the profile's account.
       act(() => {
-        useAuthStore.setState({
-          status: "signed-out",
-          profile: null,
-          contextMetadata: null,
-        });
+        useAuthStore.getState().setSignedOut();
       });
       await waitFor(() =>
         expect(toastState.dismiss).toHaveBeenCalledWith(
@@ -881,12 +883,10 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
       });
       const { view } = mountGuideWithLifecycleBridge();
       await expectMoveInvitation();
+      // A sign-out retires only the account it names; `setSignedOut` names
+      // the profile's account.
       act(() => {
-        useAuthStore.setState({
-          status: "signed-out",
-          profile: null,
-          contextMetadata: null,
-        });
+        useAuthStore.getState().setSignedOut();
       });
       await waitFor(() =>
         expect(toastState.dismiss).toHaveBeenCalledWith(

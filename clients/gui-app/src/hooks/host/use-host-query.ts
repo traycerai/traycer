@@ -46,6 +46,7 @@ import {
   withHostMutationErrorBoundary,
 } from "@/lib/query/host-query-error-boundary";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
+import { useProvidersChangedHost } from "@/hooks/providers/use-providers-changed-host";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import {
   readServingTierHostId,
@@ -421,6 +422,14 @@ export function useHostQueryWithResponseMap<
     readProcessHostRpcTierPlan().pool !== null &&
     hostRpcRouteOf(method) === "account-wide";
   const baseOptions = args.options ?? {};
+  useProvidersChangedHost(
+    (method === "agent.gui.listModels" ||
+      method === "agent.gui.listCommands") &&
+      baseOptions.enabled !== false &&
+      baseOptions.subscribed !== false
+      ? servingHostId
+      : null,
+  );
   const { meta, poll, select, ...queryOptionsWithoutReservedFields } =
     baseOptions;
   const tablePollingOptions = conditionPollCoordinator.pollOptionsFor(
@@ -875,6 +884,9 @@ export function useHostMutationWithResponseTimeout<
 >(
   args: UseHostMutationOptions<Registry, Method, TContext, TVariables> & {
     readonly responseTimeoutMs: number;
+    readonly dispatchSignalFor?: (
+      variables: TVariables,
+    ) => AbortSignal | undefined;
     readonly signalFor:
       | ((variables: TVariables) => AbortSignal | undefined)
       | null;
@@ -906,10 +918,12 @@ export function useHostMutationWithResponseTimeout<
         }
         const signal =
           args.signalFor === null ? undefined : args.signalFor(variables);
+        const dispatchSignal = args.dispatchSignalFor?.(variables);
         const idempotencyKey = args.idempotencyKey?.(variables) ?? null;
         const requirement = args.requiredHostMethodVersion?.(variables) ?? null;
         const response =
           signal === undefined &&
+          dispatchSignal === undefined &&
           idempotencyKey === null &&
           requirement === null
             ? await client.requestWithResponseTimeout(
@@ -925,6 +939,7 @@ export function useHostMutationWithResponseTimeout<
                   idempotencyKey,
                   requiredHostMethodVersion: requirement,
                   signal,
+                  ...(dispatchSignal === undefined ? {} : { dispatchSignal }),
                 },
               );
         args.onResponse?.(response, variables);

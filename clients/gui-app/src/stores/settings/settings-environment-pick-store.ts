@@ -1,3 +1,4 @@
+import { useSettingsDefaultHostId } from "@/components/settings/settings-default-host";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { create } from "zustand";
 import {
@@ -69,7 +70,7 @@ export const useSettingsEnvironmentPickStore =
 
 /** The configuration the Environment group shows in this window. */
 export function useEnvironmentPick(): EnvironmentPick {
-  const hostId = useEffectiveHostId();
+  const hostId = useSettingsDefaultHostId(useEffectiveHostId());
   return useSettingsEnvironmentPickStore(
     (state) =>
       state.pick ??

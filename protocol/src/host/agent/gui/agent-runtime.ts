@@ -606,7 +606,7 @@ export const toolCallCompletedEventSchemaPreQuotedPerson = lazySchema(() =>
 export const toolCallCompletedEventSchema = lazySchema(() =>
   toolCallCompletedEventSchemaPreQuotedPerson.extend({
     // The person's message a send to them answers, host-stamped like
-    // `artifact` (`chat.subscribe@1.49`). Optional for the same reason.
+    // `artifact` (`chat.subscribe@1.50`). Optional for the same reason.
     quotedPersonMessage: toolCallQuotedPersonMessageSchema.optional(),
   }),
 );

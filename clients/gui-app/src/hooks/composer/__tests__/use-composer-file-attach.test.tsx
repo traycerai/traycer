@@ -83,7 +83,9 @@ vi.mock("@/lib/composer/landing-image-store", async (importOriginal) => {
     await importOriginal<typeof import("@/lib/composer/landing-image-store")>();
   return {
     ...actual,
-    putImage: vi.fn(() => Promise.resolve("file-attach-image-hash")),
+    startImageWrite: () => ({
+      put: vi.fn(() => Promise.resolve("file-attach-image-hash")),
+    }),
   };
 });
 

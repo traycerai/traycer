@@ -1,3 +1,4 @@
+import { loggableDesktopStateIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import {
   prepareLandingDraftSandboxMove,
   type LandingDraftSandboxMove,
@@ -6,7 +7,7 @@ import { withoutTabRecovery } from "@/lib/tab-recovery/history";
 import { useCallback, useMemo } from "react";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import { LANDING_ROUTE, draftPathname } from "@/lib/routes";
-import { appLogger, describeLogError } from "@/lib/logger";
+import { appLogger } from "@/lib/logger";
 import {
   discardDraftImageHandoff,
   draftHasIngestingImages,
@@ -41,7 +42,7 @@ export interface DraftNewWindowFlow {
 
 /**
  * A pasted image reaches the store as a hash roughly a debounce after
- * `putImage` settles, so the barrier is bounded by that plus the write itself,
+ * `LandingImageWrite.put` settles, so the barrier is bounded by that plus the write itself,
  * not by anything a user waits on. The cap only exists so a node that never
  * resolves (a store failure whose reclaim already dropped it) cannot wedge the
  * gesture forever.
@@ -233,7 +234,7 @@ export function useDraftOpenInNewWindowFlow(
         .catch((error: unknown) => {
           appLogger.warn("[windows] open draft in new window failed", {
             draftId,
-            error: describeLogError(error),
+            error: loggableDesktopStateIpcError(error),
           });
           // The refusal returns above each clean up their own staging; a THROW
           // is the one path that would otherwise strand the staged bytes in a
@@ -243,7 +244,7 @@ export function useDraftOpenInNewWindowFlow(
             (cleanupError: unknown) => {
               appLogger.warn("[windows] draft-move handoff cleanup failed", {
                 draftId,
-                error: describeLogError(cleanupError),
+                error: loggableDesktopStateIpcError(cleanupError),
               });
             },
           );

@@ -456,6 +456,7 @@ export async function applyHost(
     executablePath: join(stagedDir, staged.executablePath),
     version: staged.version,
     runtimeVersion: staged.runtimeVersion,
+    acquiredFromLocalSource: false,
     source: staged.source,
     archiveSha256: staged.archiveSha256,
     signatureVerifiedAt: staged.signatureVerifiedAt,

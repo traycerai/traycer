@@ -3,6 +3,7 @@ import {
   updateShutdownDeferred,
 } from "./required-cooperative-stop";
 import { WINDOWS_EXACT_RUNNING_TASK_INSTANCES } from "./windows-task-instances";
+import { withDataRootPaths } from "@traycer/protocol/config/data-root";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { windowsSystemPath } from "../windows-system-path";
@@ -237,7 +238,8 @@ export function createWindowsController(
         onHostAddressed: options.onHostAddressed ?? null,
       });
     },
-    start: (label) => startService(label, run, null),
+    start: (label, dataRoot) =>
+      withDataRootPaths(dataRoot, () => startService(label, run, null)),
     startForWindowsRecovery: (label, canRun) =>
       startService(
         label,
@@ -3036,7 +3038,7 @@ function describeCause(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
-function windowsFailureClass(cause: unknown): string {
+export function windowsFailureClass(cause: unknown): string {
   if (cause instanceof ProcessRunError) {
     return /access is denied\b|0x80070005\b/iu.test(
       `${cause.stderr}\n${cause.stdout}`,
@@ -4375,9 +4377,80 @@ function buildTaskXmlForUser(
   // platforms/macos.ts (that one landed in two steps - Background->Standard,
   // then Standard->Interactive once `Standard` turned out to be launchd's
   // throttled default rather than an unthrottled middle band).
-  const action = buildTaskAction(options.label);
-  const runLevel = options.windowsBootRunLevel ?? "LeastPrivilege";
-  const startsAtBoot = options.windowsBootRunLevel !== null;
+  return buildTaskDefinition({
+    action: buildTaskAction(options.label),
+    description: options.label.displayName,
+    userId,
+    settingsEnabled,
+    runLevel: options.windowsBootRunLevel ?? "LeastPrivilege",
+    startsAtBoot: options.windowsBootRunLevel !== null,
+    restartOnFailure: true,
+  });
+}
+
+export function buildWindowsMoveLauncherBytes(
+  executable: string,
+  fallback: string | null,
+  migrationId: string,
+): Buffer {
+  const argumentsLine = ["data", "recover", "--automatic", migrationId]
+    .map(quoteWindowsArg)
+    .join(" ");
+  const commandLine = (path: string): string =>
+    quoteVbsString(`${quoteWindowsArg(path)} ${argumentsLine}`);
+  const lines = [
+    "Option Explicit",
+    "Dim shell, commandLine",
+    'Set shell = CreateObject("WScript.Shell")',
+    `commandLine = ${commandLine(executable)}`,
+  ];
+  if (fallback !== null) {
+    lines.push(
+      "Dim files",
+      'Set files = CreateObject("Scripting.FileSystemObject")',
+      `If Not files.FileExists(${quoteVbsString(executable)}) Then`,
+      `  commandLine = ${commandLine(fallback)}`,
+      "End If",
+    );
+  }
+  lines.push("WScript.Quit shell.Run(commandLine, 0, True)", "");
+  return Buffer.from(`\uFEFF${lines.join("\r\n")}`, "utf16le");
+}
+
+export function buildWindowsMoveTaskXml(input: {
+  readonly launcher: string;
+  readonly userId: string;
+  readonly startsAtBoot: boolean;
+  readonly runLevel: NonNullable<InstallServiceOptions["windowsBootRunLevel"]>;
+}): string {
+  return buildTaskDefinition({
+    action: buildTaskActionForLauncher(input.launcher),
+    description: "Traycer data move recovery",
+    userId: input.userId,
+    settingsEnabled: true,
+    runLevel: input.runLevel,
+    startsAtBoot: input.startsAtBoot,
+    restartOnFailure: false,
+  });
+}
+
+function buildTaskDefinition(input: {
+  readonly action: TaskExecAction;
+  readonly description: string;
+  readonly userId: string;
+  readonly settingsEnabled: boolean;
+  readonly runLevel: NonNullable<InstallServiceOptions["windowsBootRunLevel"]>;
+  readonly startsAtBoot: boolean;
+  readonly restartOnFailure: boolean;
+}): string {
+  const {
+    action,
+    description,
+    userId,
+    settingsEnabled,
+    runLevel,
+    startsAtBoot,
+  } = input;
   // Task Scheduler requires the principal's SID in the definition for both
   // logon and boot tasks. The definition is not a log.
   const trigger = startsAtBoot
@@ -4392,7 +4465,7 @@ function buildTaskXmlForUser(
 <Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
     <Author>Traycer</Author>
-    <Description>${escapeXml(options.label.displayName)}</Description>
+    <Description>${escapeXml(description)}</Description>
   </RegistrationInfo>
   <Triggers>
 ${trigger}
@@ -4423,11 +4496,15 @@ ${trigger}
     <UseUnifiedSchedulingEngine>true</UseUnifiedSchedulingEngine>
     <WakeToRun>false</WakeToRun>
     <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
-    <Priority>4</Priority>
+    <Priority>4</Priority>${
+      input.restartOnFailure
+        ? `
     <RestartOnFailure>
       <Interval>PT1M</Interval>
       <Count>3</Count>
-    </RestartOnFailure>
+    </RestartOnFailure>`
+        : ""
+    }
   </Settings>
   <Actions Context="Author">
     <Exec>

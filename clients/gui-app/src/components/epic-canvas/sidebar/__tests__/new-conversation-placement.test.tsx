@@ -328,6 +328,7 @@ function editorHandle(): ComposerPromptEditorHandle {
     clear: () => undefined,
     setContent: () => undefined,
     syncContent: () => undefined,
+    resetContent: () => undefined,
     insertFileAttachment: () => false,
     settleFileAttachment: () => false,
     insertImageAttachments: () => undefined,
@@ -925,6 +926,9 @@ vi.mock("@/stores/epics/canvas/store", async (importOriginal) => {
   };
 });
 vi.mock("@/stores/epics/initial-chat-handoff-store", () => ({
+  // Saved, as the web always answers when the write does not throw.
+  registerInitialChatHandoff: () => true,
+  registerFirstMessageHandoff: () => true,
   useInitialChatHandoffStore: {
     getState: () => ({
       register: vi.fn(),
@@ -1456,9 +1460,13 @@ describe("new-conversation modal shares the composer's placement semantics", () 
     const defaultHostId = "computer-row";
     const effectiveHostId = "current-computer";
     const sandboxHostId = "personal-sandbox";
+    const fallbackHostId = "fallback-computer";
     const surfaceKey = newConversationSurfaceKey("epic-1");
     const authority = prepareRealPoolPlacement({
-      hosts: [{ hostId: effectiveHostId, kind: "remote", teamOwned: false }],
+      hosts: [
+        { hostId: effectiveHostId, kind: "remote", teamOwned: false },
+        { hostId: fallbackHostId, kind: "remote", teamOwned: false },
+      ],
       sessionHostId: defaultHostId,
       hasTeam: false,
       readyComputers: [effectiveHostId],
@@ -1494,7 +1502,11 @@ describe("new-conversation modal shares the composer's placement semantics", () 
       authority.succeedDial(effectiveHostId);
     });
     expect(authority.snapshot().servingPeer).toEqual({ kind: "pool" });
-    expect(authority.snapshot().effectiveHostId).toBe(effectiveHostId);
+    expect(authority.snapshot().effectiveHostId).toBe(fallbackHostId);
+    act(() => {
+      authority.connectComputer(fallbackHostId);
+    });
+    expect(authority.snapshot().effectiveHostId).toBe(fallbackHostId);
     act(() => {
       authority.publishFleet(
         [

@@ -1,6 +1,11 @@
 import { createHash, randomBytes } from "node:crypto";
 import { readFile, unlink } from "node:fs/promises";
-import { readCredentialsFile, type StoredCredentials } from "./credentials";
+import { isDeepStrictEqual } from "node:util";
+import {
+  inspectCredentialsFile,
+  readCredentialsFile,
+  type StoredCredentials,
+} from "./credentials";
 import {
   credentialsWrite,
   errorCode,
@@ -17,15 +22,39 @@ import {
   withCredentialsLock,
 } from "./credentials-lock";
 import {
+  completedRetirementHistory,
+  coreLostRetirementProof,
+  reconcileRetirements,
+  RetirementJournalReadError,
+} from "./credentials-retirements";
+import {
   commitMutation,
+  credentialAccountHash,
   defaultSidecarState,
   digestCredentials,
   hasTombstone,
   readSidecar,
-  recoverPending,
+  recoverCredentialsCore,
   type CommitPaths,
+  type CredentialAccountRetirement,
+  type CredentialRetirementHistory,
+  type SidecarReadResult,
   type SidecarState,
 } from "./credentials-wal";
+
+function retirementHashes(file: StoredCredentials | null): {
+  readonly retirementAccountHash?: string;
+  readonly retirementEmailHash?: string;
+} {
+  if (file === null) return {};
+  const { id, email } = file.user;
+  return {
+    retirementAccountHash: credentialAccountHash(id),
+    ...(email.length === 0
+      ? {}
+      : { retirementEmailHash: credentialAccountHash(email) }),
+  };
+}
 
 /**
  * The cross-process credentials mutation store (credentials-file token-store
@@ -161,6 +190,7 @@ interface MutationBodyResult {
  * here rather than running away.
  */
 const QUARANTINE_RETRY_MAX_MS = 30_000;
+const WATCH_OBSERVATION_ATTEMPTS = 3;
 
 export interface CredentialsMutationStoreOptions {
   /** Also reports saves landed by the background continuation. */
@@ -224,6 +254,15 @@ export interface CredentialsMutationStore {
     signal: AbortSignal | null,
   ): Promise<MutationResult>;
   /**
+   * Explicit sign-out of one account. Inside the lock: deletes when the file
+   * holds `accountId` and matches the captured credential when supplied;
+   * keeps a replacement. A pending cancellation only discards its own
+   * bearer and never retires the account.
+   */
+  signOutIfAccount(
+    options: AccountSignOutOptions,
+  ): Promise<AccountSignOutResult>;
+  /**
    * Completes any pending quarantined conditional deletes (see
    * {@link quarantinePath}): if the durable pair is quarantined, delete it;
    * residue digests whose pair is no longer durable are dropped. `true`
@@ -271,6 +310,90 @@ export interface CredentialsMutationStore {
   /** Stop the background continuation retry timer. */
   dispose(): void;
 }
+
+export interface CredentialsStoreObservation {
+  readonly kind:
+    | "absent"
+    | "undo-absent"
+    | "unresolved-absence"
+    | "present"
+    | "unavailable";
+  readonly file: StoredCredentials | null;
+  readonly served: StoredCredentials | null;
+  readonly accountRetirement?: CredentialAccountRetirement;
+  readonly retirementHistory?: CredentialRetirementHistory;
+  readonly retirementReadDeferred?: true;
+}
+
+export interface SignInFileChange {
+  readonly saved: StoredCredentials;
+  readonly displaced: StoredCredentials | null;
+  readonly retirementHistory: CredentialRetirementHistory | undefined;
+}
+
+export interface ObservableCredentialsMutationStore extends CredentialsMutationStore {
+  observe(precedingToken: string | null): Promise<CredentialsStoreObservation>;
+  readAccountRetirements(waitMs: number): Promise<CredentialRetirementHistory>;
+  hasCredentialUndo(token: string): Promise<boolean>;
+  signOutIfTokenObserved(
+    expectedToken: string,
+    readPending: () => PendingSignInOwnership,
+    onUndo: (removed: RemovedAccountCredentials) => void,
+  ): Promise<MutationResult>;
+  signInObserved(
+    credentials: StoredCredentials,
+    onSaved: (change: SignInFileChange) => void,
+  ): Promise<MutationResult>;
+}
+
+interface PendingSignInOwnership {
+  readonly owner: RemovedAccountCredentials | null;
+  readonly save: SignInFileChange | null;
+}
+
+function ownsPendingCredential(
+  pending: PendingSignInOwnership,
+  file: StoredCredentials | null,
+): boolean {
+  const { owner, save } = pending;
+  return (
+    owner !== null &&
+    file !== null &&
+    file.user.id === owner.accountId &&
+    file.token === owner.token &&
+    (save === null || digestCredentials(file) === digestCredentials(save.saved))
+  );
+}
+
+interface AccountSignOutOptions {
+  readonly accountId: string | null;
+  readonly expectedToken: string | null | undefined;
+  readonly cancellation: (() => PendingSignInOwnership) | null;
+  readonly signal: AbortSignal | null;
+  readonly onRemoved: (removed: RemovedAccountCredentials) => void;
+  readonly onDiscarded: (removed: RemovedAccountCredentials) => void;
+}
+
+export interface RemovedAccountCredentials {
+  readonly accountId: string;
+  readonly token: string;
+  readonly legacyEmail: string;
+  readonly accountRetirement?: CredentialAccountRetirement;
+}
+
+/**
+ * Explicit sign-out of one account, decided inside the file lock.
+ * `failed` is a commit that did not land; the file is unchanged.
+ */
+export type AccountSignOutResult =
+  | ({
+      readonly kind: "deleted";
+      /** The removed pair's refresh token: its server session is this one. */
+      readonly refreshToken: string;
+    } & RemovedAccountCredentials)
+  | { readonly kind: "kept"; readonly credentials: StoredCredentials | null }
+  | { readonly kind: "absent" }
+  | { readonly kind: "failed" };
 
 /** Thrown when the store cannot be trusted (malformed sidecar on an automatic mutation, or an I/O fault). Callers map it to store-unavailable. */
 export class CredentialsStoreUnavailableError extends Error {
@@ -569,7 +692,7 @@ async function clearSpentBaseMarker(credentialsPath: string): Promise<void> {
 
 export function createCredentialsMutationStore(
   options: CredentialsMutationStoreOptions,
-): CredentialsMutationStore {
+): ObservableCredentialsMutationStore {
   const { paths, refresh } = options;
   const reserve = new CredentialsReserve(
     paths.credentialsPath,
@@ -673,7 +796,11 @@ export function createCredentialsMutationStore(
   }
 
   async function loadState(interactive: boolean): Promise<SidecarState> {
-    const read = await readSidecar(paths.metaPath);
+    const read = await recoverCredentialsCore(
+      commitPaths,
+      await readSidecar(paths.metaPath),
+      "mutation",
+    );
     if (read.kind === "missing") {
       return defaultSidecarState(
         await fileMtimeMsOrZero(paths.credentialsPath),
@@ -691,9 +818,6 @@ export function createCredentialsMutationStore(
         "credentials sidecar is malformed",
         null,
       );
-    }
-    if (read.state.pending !== null) {
-      return recoverPending({ paths: commitPaths, state: read.state });
     }
     return read.state;
   }
@@ -872,16 +996,10 @@ export function createCredentialsMutationStore(
                   rejection: null,
                 };
               }
-              let file = await readCredentialsFile(paths.credentialsPath);
-              if (!servesQuarantined && file !== null) {
-                const quarantined = await readQuarantinedDigests(qPath);
-                if (quarantined.has(digestToken(file.token))) {
-                  file = null;
-                }
-              }
+              const file = await readCredentialsFile(paths.credentialsPath);
               return body({
                 state,
-                file,
+                file: servesQuarantined ? file : await withoutQuarantine(file),
                 assertPreflight: () => {
                   if (preflightError !== null) throw preflightError;
                 },
@@ -935,19 +1053,184 @@ export function createCredentialsMutationStore(
   }
 
   async function read(): Promise<StoredCredentials | null> {
-    const result = await readWithOverlay();
-    if (result === null) return null;
-    // Quarantine suppression: a pair whose conditional delete was requested
-    // but has not provably landed is NEVER served — to this process or,
-    // because every renderer read routes here, to any window. The delete
-    // itself is completed by drainQuarantine (startup + retry cadence).
-    const quarantined = await readQuarantinedDigests(qPath);
-    if (quarantined.has(digestToken(result.token))) return null;
-    return result;
+    const result = await readWithOverlay(
+      await readCredentialsFile(paths.credentialsPath),
+    );
+    return withoutQuarantine(result);
   }
 
-  async function readWithOverlay(): Promise<StoredCredentials | null> {
-    const file = await readCredentialsFile(paths.credentialsPath);
+  // A conditional delete can still be pending across startup or a retry.
+  async function withoutQuarantine(
+    credentials: StoredCredentials | null,
+  ): Promise<StoredCredentials | null> {
+    if (credentials === null) return null;
+    const quarantined = await readQuarantinedDigests(qPath);
+    return quarantined.has(digestToken(credentials.token)) ? null : credentials;
+  }
+
+  async function hasCredentialUndo(token: string): Promise<boolean> {
+    const digest = digestToken(token);
+    const [quarantined, sidecar] = await Promise.all([
+      readQuarantinedDigests(qPath),
+      readSidecar(paths.metaPath),
+    ]);
+    return (
+      quarantined.has(digest) ||
+      (sidecar.kind === "present" &&
+        (sidecar.state.pending?.undoTokenDigest === digest ||
+          sidecar.state.undoTokenDigest === digest))
+    );
+  }
+
+  async function readAccountRetirements(
+    waitMs: number,
+  ): Promise<CredentialRetirementHistory> {
+    const result = await withCredentialsLock(
+      {
+        lockPath: paths.lockPath,
+        reason: "retirements-read",
+        waitMs,
+        pollIntervalMs: options.lockPollIntervalMs,
+        signal: null,
+      },
+      async () => {
+        const core = await readSidecar(paths.metaPath);
+        const journal = await reconcileRetirements(commitPaths, core);
+        const history = completedRetirementHistory(journal);
+        if (history === undefined || core.kind === "malformed")
+          throw new Error("Credential retirement evidence is unresolved");
+        return history;
+      },
+    );
+    if (!result.acquired) throw new Error("Credential retirement lock is busy");
+    return result.value;
+  }
+
+  async function observe(
+    precedingToken: string | null,
+  ): Promise<CredentialsStoreObservation> {
+    let before = await readSidecar(paths.metaPath).catch(() => null);
+    for (let attempt = 0; attempt < WATCH_OBSERVATION_ATTEMPTS; attempt += 1) {
+      const observed = await observeFile(precedingToken, before);
+      if (observed.kind === "unavailable") return observed;
+      const absence =
+        observed.kind === "absent" || observed.kind === "undo-absent";
+      const after =
+        absence && precedingToken !== null
+          ? await readSidecar(paths.metaPath)
+          : await readSidecar(paths.metaPath).catch(() => null);
+      if (isDeepStrictEqual(before, after)) {
+        if (after !== null && after.kind !== "malformed") {
+          const attached = await attachRetirementEvidence(observed, after);
+          if (
+            attached !== null &&
+            !(
+              observed.kind === "absent" &&
+              precedingToken !== null &&
+              attached.retirementReadDeferred
+            )
+          )
+            return attached;
+          if (observed.kind !== "absent" || precedingToken === null)
+            return observed;
+        } else if (!absence || precedingToken === null) {
+          return observed;
+        }
+        break;
+      }
+      if (attempt === WATCH_OBSERVATION_ATTEMPTS - 1 && !absence)
+        return observed;
+      before = after;
+    }
+    return { kind: "unresolved-absence", file: null, served: null };
+  }
+
+  async function attachRetirementEvidence(
+    observed: CredentialsStoreObservation,
+    core: SidecarReadResult,
+  ): Promise<CredentialsStoreObservation | null> {
+    const result = await withCredentialsLock(
+      {
+        lockPath: paths.lockPath,
+        reason: "retirements-observe",
+        waitMs: 0,
+        pollIntervalMs: options.lockPollIntervalMs,
+        signal: null,
+      },
+      async () => {
+        if (!isDeepStrictEqual(core, await readSidecar(paths.metaPath)))
+          return { ...observed, retirementReadDeferred: true as const };
+        const journal = await reconcileRetirements(commitPaths, core);
+        if (journal.pending !== null) {
+          return journal.pending.unavailable ||
+            coreLostRetirementProof(core, journal.pending)
+            ? null
+            : { ...observed, retirementReadDeferred: true as const };
+        }
+        const history = completedRetirementHistory(journal);
+        const state = core.kind === "present" ? core.state : null;
+        let epoch: number | undefined;
+        if (observed.kind === "absent") {
+          if (state?.pending?.op === "signOut") epoch = state.pending.nextEpoch;
+          else if (state?.lastMutation === "signOut") epoch = state.epoch;
+        }
+        const receipt = journal.receipts.find((entry) => entry.epoch === epoch);
+        return {
+          ...observed,
+          ...(history === undefined ? {} : { retirementHistory: history }),
+          ...(receipt === undefined ? {} : { accountRetirement: receipt }),
+        };
+      },
+    ).catch((error: unknown) =>
+      error instanceof RetirementJournalReadError
+        ? null
+        : {
+            acquired: true as const,
+            value: { ...observed, retirementReadDeferred: true as const },
+          },
+    );
+    if (result === null) return null;
+    return result.acquired
+      ? result.value
+      : { ...observed, retirementReadDeferred: true };
+  }
+
+  async function observeFile(
+    precedingToken: string | null,
+    meta: SidecarReadResult | null,
+  ): Promise<CredentialsStoreObservation> {
+    const contents = await inspectCredentialsFile(paths.credentialsPath);
+    if (contents.kind === "malformed") {
+      return { kind: "unavailable", file: null, served: null };
+    }
+    const file = contents.kind === "present" ? contents.credentials : null;
+    const served = await readWithOverlay(file);
+    const quarantined = await readQuarantinedDigests(qPath);
+    if (
+      (file !== null && quarantined.has(digestToken(file.token))) ||
+      (served !== null && quarantined.has(digestToken(served.token)))
+    ) {
+      return { kind: "unavailable", file: null, served: null };
+    }
+    if (contents.kind === "absent" && precedingToken !== null) {
+      const digest = digestToken(precedingToken);
+      const state = meta?.kind === "present" ? meta.state : null;
+      const undoDigest =
+        state?.pending?.op === "signOut"
+          ? state.pending.undoTokenDigest
+          : state?.undoTokenDigest;
+      // A conditional undo may remove a successor this observer never adopted.
+      // Its absence still carries no authority to retire the preceding account.
+      if (undoDigest !== undefined || quarantined.has(digest)) {
+        return { kind: "undo-absent", file: null, served };
+      }
+    }
+    return { kind: contents.kind, file, served };
+  }
+
+  async function readWithOverlay(
+    file: StoredCredentials | null,
+  ): Promise<StoredCredentials | null> {
     const p = pending;
     if (p === null) return file;
     if (p.kind === "pair") {
@@ -1113,10 +1396,11 @@ export function createCredentialsMutationStore(
     );
   }
 
-  async function signIn(
+  async function writeSignIn(
     credentials: StoredCredentials,
     preserveRefreshTokenIfBlank: boolean,
     signal: AbortSignal | null,
+    onSaved: ((change: SignInFileChange) => void) | null,
   ): Promise<MutationResult> {
     return runMutation(
       signal,
@@ -1137,6 +1421,8 @@ export function createCredentialsMutationStore(
           file.user.id !== credentials.user.id
             ? credentials
             : { ...credentials, refreshToken: file.refreshToken };
+        const displaced =
+          onSaved === null ? null : await restorableDisplacedPair(file);
         const commit = await commitMutation({
           paths: commitPaths,
           op: "signIn",
@@ -1149,6 +1435,16 @@ export function createCredentialsMutationStore(
         // session wholesale, so any spent-base marker is an orphan - clear it
         // rather than leave it to lazy cleanup.
         if (commit.kind === "committed") {
+          onSaved?.({
+            saved: resolved,
+            displaced,
+            retirementHistory: await reconcileRetirements(commitPaths, {
+              kind: "present",
+              state: commit.state,
+            })
+              .then(completedRetirementHistory)
+              .catch(() => undefined),
+          });
           await clearSpentBaseMarker(paths.credentialsPath);
           return { outcome: "applied", credentials: resolved, rejection: null };
         }
@@ -1159,6 +1455,15 @@ export function createCredentialsMutationStore(
         };
       },
     );
+  }
+
+  async function restorableDisplacedPair(
+    file: StoredCredentials | null,
+  ): Promise<StoredCredentials | null> {
+    if (file === null) return null;
+    const marker = await readSpentBaseMarker(paths.credentialsPath);
+    if (marker?.spentTokenDigest === digestToken(file.token)) return null;
+    return file;
   }
 
   async function signOut(
@@ -1179,7 +1484,10 @@ export function createCredentialsMutationStore(
         const commit = await commitMutation({
           paths: commitPaths,
           op: "signOut",
-          target: { kind: "delete" },
+          target: {
+            kind: "delete",
+            ...retirementHashes(file),
+          },
           currentState: state,
         });
         // A failed explicit sign-out must surface and stay signed in (§5), never
@@ -1197,6 +1505,8 @@ export function createCredentialsMutationStore(
   async function signOutIfToken(
     expectedToken: string,
     signal: AbortSignal | null,
+    readPending: (() => PendingSignInOwnership) | null,
+    onUndo: ((removed: RemovedAccountCredentials) => void) | null,
   ): Promise<MutationResult> {
     return runMutation(
       signal,
@@ -1206,28 +1516,41 @@ export function createCredentialsMutationStore(
       true,
       false,
       async ({ state, file }): Promise<MutationBodyResult> => {
-        // QUARANTINE FIRST, inside this same lock, before any attempt: from
-        // this write on, no read anywhere serves the pair, a crash leaves
-        // the intent durable for the next launch's drain, and a failed
-        // commit below leaves it armed for the retry cadence.
         const digest = digestToken(expectedToken);
         const quarantined = await readQuarantinedDigests(qPath);
+        if (file === null || file.token !== expectedToken) {
+          if (quarantined.delete(digest))
+            await writeQuarantinedDigests(qPath, quarantined);
+          return {
+            outcome: "superseded",
+            credentials: await withoutQuarantine(file),
+            rejection: null,
+          };
+        }
         if (!quarantined.has(digest)) {
+          if (
+            readPending !== null &&
+            !ownsPendingCredential(readPending(), file)
+          )
+            return {
+              outcome: "superseded",
+              credentials: file,
+              rejection: null,
+            };
+          // The durable undo intent authorizes retries after onUndo clears
+          // the in-memory ownership, including after restart.
           quarantined.add(digest);
           await writeQuarantinedDigests(qPath, quarantined);
         }
-        // The comparison lives under the same lock as the delete below: a
-        // sign-in that landed since the caller captured `expectedToken` is
-        // observed here and kept, never destroyed by the stale undo.
-        if (file === null || file.token !== expectedToken) {
-          quarantined.delete(digest);
-          await writeQuarantinedDigests(qPath, quarantined);
-          return { outcome: "superseded", credentials: file, rejection: null };
-        }
+        onUndo?.({
+          accountId: file.user.id,
+          token: file.token,
+          legacyEmail: file.user.email,
+        });
         const commit = await commitMutation({
           paths: commitPaths,
           op: "signOut",
-          target: { kind: "delete" },
+          target: { kind: "delete", undoTokenDigest: digest },
           currentState: state,
         });
         // Same interactive-intent contract as `signOut`: a failed conditional
@@ -1237,13 +1560,141 @@ export function createCredentialsMutationStore(
         if (commit.kind === "committed") {
           await clearSpentBaseMarker(paths.credentialsPath);
           quarantined.delete(digest);
-          await writeQuarantinedDigests(qPath, quarantined);
+          try {
+            await writeQuarantinedDigests(qPath, quarantined);
+          } catch (error) {
+            if (errorCode(error) === null) throw error;
+            // The pair is gone; the drain drops its digest as residue.
+            scheduleQuarantineRetry();
+          }
           return { outcome: "deleted", credentials: null, rejection: null };
         }
         scheduleQuarantineRetry();
         return { outcome: "commit-failed", credentials: null, rejection: null };
       },
     );
+  }
+
+  async function signOutIfAccount(
+    options: AccountSignOutOptions,
+  ): Promise<AccountSignOutResult> {
+    const {
+      accountId,
+      expectedToken,
+      cancellation,
+      signal,
+      onRemoved,
+      onDiscarded,
+    } = options;
+    const captured: { decision: AccountSignOutResult | null } = {
+      decision: null,
+    };
+    const result = await runMutation(
+      signal,
+      true,
+      // The explicit operation must be able to remove a quarantined pair.
+      true,
+      false,
+      async ({ state, file }): Promise<MutationBodyResult> => {
+        const pendingCancel = cancellation?.();
+        const cancelled = pendingCancel?.owner ?? null;
+        const save = pendingCancel?.save ?? null;
+        if (
+          expectedToken !== undefined &&
+          (file?.token ?? null) !== expectedToken
+        ) {
+          const served = await withoutQuarantine(file);
+          captured.decision = { kind: "kept", credentials: served };
+          return {
+            outcome: "superseded",
+            credentials: served,
+            rejection: null,
+          };
+        }
+        if (
+          (accountId !== null && file?.user.id !== accountId) ||
+          (pendingCancel !== undefined &&
+            !ownsPendingCredential(pendingCancel, file))
+        ) {
+          if (cancelled !== null && file?.token !== cancelled.token)
+            onDiscarded(cancelled);
+          if (file === null) {
+            captured.decision = { kind: "absent" };
+            return { outcome: "deleted", credentials: null, rejection: null };
+          }
+          const served = await withoutQuarantine(file);
+          if (served === null) {
+            captured.decision = { kind: "failed" };
+            return {
+              outcome: "commit-failed",
+              credentials: null,
+              rejection: null,
+            };
+          }
+          captured.decision = { kind: "kept", credentials: served };
+          return {
+            outcome: "superseded",
+            credentials: served,
+            rejection: null,
+          };
+        }
+        // The displaced session can belong to the same account.
+        const restored = await withoutQuarantine(save?.displaced ?? null);
+        const commit = await commitMutation({
+          paths: commitPaths,
+          op: restored === null ? "signOut" : "signIn",
+          target:
+            restored === null
+              ? {
+                  kind: "delete",
+                  ...(cancelled === null
+                    ? retirementHashes(file)
+                    : { undoTokenDigest: digestToken(cancelled.token) }),
+                }
+              : { kind: "write", credentials: restored },
+          currentState: state,
+        });
+        if (commit.kind !== "committed") {
+          captured.decision = { kind: "failed" };
+          return {
+            outcome: "commit-failed",
+            credentials: null,
+            rejection: null,
+          };
+        }
+        if (file === null) {
+          captured.decision = { kind: "absent" };
+        } else {
+          const { accountRetirement } = commit;
+          const removed: RemovedAccountCredentials = {
+            accountId: file.user.id,
+            token: file.token,
+            legacyEmail: file.user.email,
+            ...(accountRetirement === undefined ? {} : { accountRetirement }),
+          };
+          if (restored === null) {
+            captured.decision = {
+              kind: "deleted",
+              ...removed,
+              refreshToken: file.refreshToken,
+            };
+            if (cancelled === null) onRemoved(removed);
+          } else {
+            captured.decision = { kind: "kept", credentials: restored };
+          }
+          if (cancelled !== null) onDiscarded(removed);
+        }
+        await clearSpentBaseMarker(paths.credentialsPath);
+        return {
+          outcome: restored === null ? "deleted" : "applied",
+          credentials: restored,
+          rejection: null,
+        };
+      },
+    );
+    if (captured.decision !== null) return captured.decision;
+    if (result.outcome === "deleted") return { kind: "absent" };
+    return { kind: "failed" };
   }
 
   async function drainQuarantine(signal: AbortSignal | null): Promise<boolean> {
@@ -1270,7 +1721,7 @@ export function createCredentialsMutationStore(
         const commit = await commitMutation({
           paths: commitPaths,
           op: "signOut",
-          target: { kind: "delete" },
+          target: { kind: "delete", undoTokenDigest: digestToken(file.token) },
           currentState: state,
         });
         if (commit.kind === "committed") {
@@ -1528,10 +1979,20 @@ export function createCredentialsMutationStore(
 
   return {
     read,
+    observe,
+    readAccountRetirements,
+    hasCredentialUndo,
     rotate,
-    signIn,
+    signIn: (credentials, preserveRefreshTokenIfBlank, signal) =>
+      writeSignIn(credentials, preserveRefreshTokenIfBlank, signal, null),
+    signInObserved: (credentials, onSaved) =>
+      writeSignIn(credentials, false, null, onSaved),
     signOut,
-    signOutIfToken,
+    signOutIfToken: (expectedToken, signal) =>
+      signOutIfToken(expectedToken, signal, null, null),
+    signOutIfTokenObserved: (expectedToken, readPending, onUndo) =>
+      signOutIfToken(expectedToken, null, readPending, onUndo),
+    signOutIfAccount,
     drainQuarantine,
     updateProfile,
     guardedSignIn,

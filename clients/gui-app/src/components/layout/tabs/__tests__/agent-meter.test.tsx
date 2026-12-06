@@ -157,7 +157,7 @@ describe("SideTabMeter", () => {
   });
 
   it("breathes turn pips only while motion is enabled", () => {
-    useThemeLibraryStore.getState().setAppearancePreference({
+    useThemeLibraryStore.setState({
       panelAnimations: false,
     });
     render(

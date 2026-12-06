@@ -1,4 +1,4 @@
-import { ipcRenderer } from "electron";
+import { invokeRunnerHost } from "./runner-host-invoke";
 import {
   RunnerHostEvent,
   RunnerHostInvoke,
@@ -19,17 +19,17 @@ export interface OwnershipBridgeSurface {
 export function buildOwnershipBridge(): OwnershipBridgeSurface {
   return {
     snapshot: () =>
-      ipcRenderer.invoke(RunnerHostInvoke.ownershipSnapshot) as Promise<
+      invokeRunnerHost(RunnerHostInvoke.ownershipSnapshot) as Promise<
         readonly OwnershipEntry[]
       >,
     claim: (tabId, epicId) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.ownershipClaim,
         tabId,
         epicId,
       ) as Promise<OwnershipClaimResult>,
     release: (tabId) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.ownershipRelease,
         tabId,
       ) as Promise<void>,

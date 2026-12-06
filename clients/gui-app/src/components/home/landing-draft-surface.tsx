@@ -1,7 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { FirstTaskLandingGuide } from "@/components/onboarding/first-task-guide";
 import { useRouterState } from "@tanstack/react-router";
-import { v4 as uuidv4 } from "uuid";
+import {
+  allocateLandingDraftId,
+  useLandingDraftRetirements,
+} from "@/lib/persist/landing-sends-port";
+import { landingDraftPresentation } from "@/lib/drafts/landing-draft-retirement";
 import { HomeHero } from "@/components/home/home-hero";
 import { IntroDraftHero } from "@/components/task-bots/intro-conversation";
 import { useIntroDraft } from "@/components/task-bots/intro-drafts";
@@ -43,7 +47,13 @@ import { MobileDrawerTaskPaintReporter } from "@/components/layout/shell/mobile-
  * boundary; this surface only supplies a keyed shell for the top-level host.
  */
 export function LandingDraftSurface() {
-  const draftId = useDraftSurfaceId();
+  const boundDraftId = useDraftSurfaceId();
+  const draftId = useLandingDraftRetirements(() =>
+    boundDraftId !== null &&
+    landingDraftPresentation(boundDraftId, undefined) === "allowed"
+      ? boundDraftId
+      : null,
+  );
   const { workspaceFolders, settings } = useLandingDraftShell(draftId);
   const activity = useTabSurfaceActivity();
   const showGreeting = useSettingsStore((state) => state.showGreeting);
@@ -282,12 +292,12 @@ function usePendingDraftId(draftId: string | null): string {
   // the retired draft id (a stale interactive editor). Adjusting here
   // re-renders synchronously before commit, so the new pending id is the first
   // key after the transition - exactly one remount, no stale frame.
-  const [pendingDraftId, setPendingDraftId] = useState(() => uuidv4());
+  const [pendingDraftId, setPendingDraftId] = useState(allocateLandingDraftId);
   const [prevDraftId, setPrevDraftId] = useState<string | null>(draftId);
   if (draftId !== prevDraftId) {
     setPrevDraftId(draftId);
     if (draftId === null) {
-      setPendingDraftId(uuidv4());
+      setPendingDraftId(allocateLandingDraftId());
     }
   }
   return pendingDraftId;

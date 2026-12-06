@@ -30,8 +30,8 @@ import { rollbackMigration, startMigration } from "../migration-engine";
 import {
   assertDone,
   captureSource,
-  CrashError,
   crashAtCheckpoint,
+  expectCrash,
   expectCompleted,
   expectRolledBack,
   harnessScope,
@@ -303,13 +303,15 @@ describe.skipIf(process.platform === "win32" || !gitSupportsRepair())(
           occurrence: 1,
           normalize: harness.normalizeCheckpoint,
         });
-        await expect(
+        await expectCrash(
+          harness,
           startMigration(harness.makeDeps({ checkpoint: crash.checkpoint }), {
             destination: harness.destinationRoot,
             acceptedSessionImpactDigest: null,
             reviewImpact: false,
           }),
-        ).rejects.toBeInstanceOf(CrashError);
+          crash,
+        );
         expect(readActiveJournal(harness.bootstrapDir).phase).toBe(phase);
         // The git action was applied before the halt: the admin entry names the destination.
         expect(await readFile(fixture.adminGitdir)).not.toEqual(gitdirBefore);

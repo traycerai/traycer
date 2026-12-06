@@ -22,6 +22,9 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 vi.mock("@/hooks/sandboxes/use-sandbox-control-unavailable-reason", () => ({
   useSandboxControlUnavailableReason: () => null,
 }));
+vi.mock("@/providers/use-runner-host", () => ({
+  useRunnerHost: () => ({ refreshHostFleet: vi.fn() }),
+}));
 
 import {
   sandboxListReadSentAt,

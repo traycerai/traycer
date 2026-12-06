@@ -36,7 +36,33 @@ const logger = vi.hoisted(() => ({
   error: vi.fn(),
 }));
 const exitCalls = vi.hoisted(() => ({ values: [] as number[] }));
-const osHome = vi.hoisted(() => ({ current: "" }));
+const osHome = vi.hoisted(() => ({ base: "", current: "" }));
+const useRecordingWebSocket = vi.hoisted(() => ({ current: false }));
+const rejectWebSocketDial = vi.hoisted(() => ({ current: false }));
+const webSocketFactoryCalls = vi.hoisted(() => ({ count: 0 }));
+vi.mock(
+  "@traycer-clients/shared/host-transport/whatwg-ws-factory",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@traycer-clients/shared/host-transport/whatwg-ws-factory")
+      >();
+    return {
+      ...actual,
+      createWhatwgWebSocketFactoryWith: (
+        makeSocket: (url: string) => WebSocket,
+      ) =>
+        actual.createWhatwgWebSocketFactoryWith((url: string) => {
+          webSocketFactoryCalls.count += 1;
+          if (rejectWebSocketDial.current)
+            throw new Error("unexpected WebSocket");
+          return useRecordingWebSocket.current
+            ? new WebSocket(url)
+            : makeSocket(url);
+        }),
+    };
+  },
+);
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return { ...actual, readFile: vi.fn(actual.readFile) };
@@ -45,10 +71,12 @@ vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
   const { mkdtempSync } = await import("node:fs");
   const { join: joinPath } = await import("node:path");
-  if (osHome.current === "")
-    osHome.current = mkdtempSync(
+  if (osHome.base === "") {
+    osHome.base = mkdtempSync(
       joinPath(actual.tmpdir(), "managed-cli-command-home-"),
     );
+    osHome.current = osHome.base;
+  }
   return { ...actual, homedir: () => osHome.current };
 });
 vi.mock("../../logger", () => ({
@@ -168,7 +196,7 @@ async function runCli(args: string[]) {
 
 beforeEach(async () => {
   exitCalls.values.length = 0;
-  root = join(osHome.current, randomUUID());
+  root = join(osHome.base, randomUUID());
   await mkdir(root, { recursive: true });
   osHome.current = root;
   await installManagedMarker();
@@ -419,10 +447,8 @@ describe("managed machine CLI authentication command handlers", () => {
       const network = vi
         .spyOn(globalThis, "fetch")
         .mockRejectedValue(new Error("unexpected network call"));
-      const socket = vi.fn(() => {
-        throw new Error("unexpected WebSocket");
-      });
-      vi.stubGlobal("WebSocket", socket);
+      webSocketFactoryCalls.count = 0;
+      rejectWebSocketDial.current = true;
       const tty = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
       Object.defineProperty(process.stdin, "isTTY", {
         value: true,
@@ -453,6 +479,7 @@ describe("managed machine CLI authentication command handlers", () => {
           );
         }
       } finally {
+        rejectWebSocketDial.current = false;
         if (tty === undefined) Reflect.deleteProperty(process.stdin, "isTTY");
         else Object.defineProperty(process.stdin, "isTTY", tty);
       }
@@ -460,7 +487,7 @@ describe("managed machine CLI authentication command handlers", () => {
         personalPath,
       );
       expect(network).not.toHaveBeenCalled();
-      expect(socket).not.toHaveBeenCalled();
+      expect(webSocketFactoryCalls.count).toBe(0);
       expect(loginFlow.runDeviceAuthFlow).not.toHaveBeenCalled();
       expect(await readFile(personalPath, "utf8")).toBe(
         JSON.stringify(planted),
@@ -586,12 +613,20 @@ describe("managed machine CLI authentication command handlers", () => {
         }
       }
       vi.stubGlobal("WebSocket", RecordingPeer);
-      const result = await runCli(["workspace", "list", "--json"]);
-      expect(result.exitCode).toBe(0);
-      expect(requests).toEqual([
-        { method: "worktree.listBindingsForEpic", params: { epicId: taskId } },
-      ]);
-      expect(opens).toEqual([{ token, taskCapability: capability || null }]);
+      useRecordingWebSocket.current = true;
+      try {
+        const result = await runCli(["workspace", "list", "--json"]);
+        expect(result.exitCode).toBe(0);
+        expect(requests).toEqual([
+          {
+            method: "worktree.listBindingsForEpic",
+            params: { epicId: taskId },
+          },
+        ]);
+        expect(opens).toEqual([{ token, taskCapability: capability || null }]);
+      } finally {
+        useRecordingWebSocket.current = false;
+      }
     },
   );
 

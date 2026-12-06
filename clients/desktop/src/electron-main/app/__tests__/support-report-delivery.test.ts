@@ -427,7 +427,12 @@ function buildService(
         const email =
           typeof signedInEmail === "function" ? signedInEmail() : signedInEmail;
         return email === null
-          ? { status: "signed-out", token: null, profile: null }
+          ? {
+              status: "signed-out",
+              token: null,
+              profile: null,
+              credentialVersion: 0,
+            }
           : {
               status: "signed-in",
               token: "token",
@@ -436,6 +441,7 @@ function buildService(
                 userName: "Test User",
                 email,
               },
+              credentialVersion: 0,
             };
       },
     },
@@ -2110,7 +2116,7 @@ describe("DesktopSupportService - fingerprint sightings on freeze", () => {
   });
 
   it("records ONE sighting across StrictMode freeze → discard → freeze of the same key", async () => {
-    // Real renderer mounts under <StrictMode> (renderer-shell/main.tsx):
+    // Real renderer mounts under <StrictMode> (renderer-shell/renderer-app.tsx):
     // setup freezes, cleanup discards, setup freezes again with the SAME
     // draftId/key. The live freeze-map alone is not enough - discard clears
     // it between the two setups. A short-TTL recentSightingKeys set must

@@ -1,8 +1,12 @@
+import type { AccountCacheAuthority } from "@traycer-clients/shared/auth/account-caches";
 import { type SandboxSetupBuildCalls } from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import { fetchEnvironmentTransport } from "@traycer-clients/shared/environment/environment-cloud";
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
 import type { HostTokenSource } from "@traycer-clients/shared/auth/host-token-source";
 import type { HostTokensBridgeSurface } from "../ipc-contracts/host-token-types";
+import type { DesktopStateBridge } from "../electron-preload/desktop-state-bridge";
+import type { UndeliveredSendsBridge } from "../electron-preload/undelivered-sends-bridge";
+import type { LandingSendsBridge } from "../electron-preload/landing-sends-bridge";
 import { createDesktopHostTokenSource } from "./desktop-host-tokens";
 import type { TeamComputersResult } from "@traycer-clients/shared/host-client/team-computers";
 import type { TeamComputerInstallTokenResult } from "@traycer-clients/shared/host-client/team-computer-install";
@@ -478,6 +482,12 @@ export interface DesktopPreloadBridge {
   menu: DesktopMenuBridge;
   appUpdates: DesktopAppUpdatesBridge;
   globalShortcuts: DesktopGlobalShortcutsBridge;
+  /** Read by `main.tsx` before the app loads; nothing in the host uses it. */
+  desktopState: DesktopStateBridge;
+  /** Read by `main.tsx` before the app loads; nothing in the host uses it. */
+  undeliveredSends: UndeliveredSendsBridge;
+  /** Read by `main.tsx` before the app loads; nothing in the host uses it. */
+  landingSends: LandingSendsBridge;
   support: DesktopSupportBridge;
   windows: DesktopWindowsBridge;
   service: DesktopServiceBridge;
@@ -938,6 +948,8 @@ export interface DesktopWindowsBridge {
     onChange(handler: (snapshot: DesktopAuthSessionSnapshot) => void): {
       dispose: () => void;
     };
+    /** See `AuthSessionBridgeSurface.accountCaches` in the preload. */
+    readonly accountCaches: AccountCacheAuthority;
   };
 }
 
@@ -977,6 +989,7 @@ export class DesktopRunnerHost implements IRunnerHost {
   readonly canCopyImages: boolean = true;
 
   readonly secureStorage: ISecureStorage;
+  readonly accountCaches: AccountCacheAuthority;
   readonly tokenStore: ITokenStore;
   readonly hostTokens: HostTokenSource;
   readonly notifications: INotificationHost;
@@ -1040,6 +1053,7 @@ export class DesktopRunnerHost implements IRunnerHost {
     this.poolBaseUrl = options.bridge.poolBaseUrl ?? "";
     this.hasLocalHost = options.bridge.localHostCapability !== "none";
     this.windows = options.bridge.windows;
+    this.accountCaches = options.bridge.windows.authSession.accountCaches;
     this.menu = options.bridge.menu;
     this.appUpdates = options.bridge.appUpdates;
     this.globalShortcuts = options.bridge.globalShortcuts;

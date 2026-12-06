@@ -1,3 +1,4 @@
+import { loggableIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import { appLogger } from "@/lib/logger";
 
 /**
@@ -57,7 +58,7 @@ export function createBoundedRetry(
       .catch((error: unknown) => {
         if (superseded()) return;
         appLogger.warn(`[epic-visibility] ${label} failed`, {
-          error: error instanceof Error ? error.message : "unknown error",
+          error: loggableIpcError(error),
           attempt: failures,
         });
         if (failures >= RETRY_DELAYS_MS.length) return;

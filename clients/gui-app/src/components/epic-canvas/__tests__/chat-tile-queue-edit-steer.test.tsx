@@ -305,11 +305,13 @@ describe("chat-tile queue-edit /btw side chat cancellation (decision 14 refineme
       false,
     );
 
-    act(() => {
-      createChatCapture.calls[0].callbacks.onSuccess({
+    await act(async () => {
+      const { reply } = createChatCapture.calls[0];
+      reply.resolve({
         chatId: "side-chat-1",
         initialTurnStarted: false,
       });
+      await reply.promise;
     });
 
     expect(chatHarness.sent).toContainEqual(
@@ -348,11 +350,13 @@ describe("chat-tile queue-edit /btw side chat cancellation (decision 14 refineme
 
     expect(createChatCapture.calls).toHaveLength(1);
 
-    act(() => {
-      createChatCapture.calls[0].callbacks.onSuccess({
+    await act(async () => {
+      const { reply } = createChatCapture.calls[0];
+      reply.resolve({
         chatId: "side-chat-2",
         initialTurnStarted: false,
       });
+      await reply.promise;
     });
 
     expect(chatHarness.sent.some((frame) => frame.kind === "queueCancel")).toBe(
@@ -399,8 +403,10 @@ describe("chat-tile queue-edit /btw side chat cancellation (decision 14 refineme
     expect(screen.queryByTestId("queue-edit-draft-pill")).toBeNull();
 
     expect(createChatCapture.calls).toHaveLength(1);
-    act(() => {
-      createChatCapture.calls[0].callbacks.onError(unrelatedCreateChatError());
+    await act(async () => {
+      const { reply } = createChatCapture.calls[0];
+      reply.reject(unrelatedCreateChatError());
+      await reply.promise.catch(() => undefined);
     });
 
     expect(chatHarness.sent.some((frame) => frame.kind === "queueCancel")).toBe(
@@ -457,11 +463,13 @@ describe("chat-tile queue-edit /btw side chat cancellation (decision 14 refineme
       expect(editingPillQueueItemId()).toBe("queue-b");
     });
 
-    act(() => {
-      createChatCapture.calls[0].callbacks.onSuccess({
+    await act(async () => {
+      const { reply } = createChatCapture.calls[0];
+      reply.resolve({
         chatId: "side-chat-a",
         initialTurnStarted: false,
       });
+      await reply.promise;
     });
 
     // Only the CAPTURED item (A) is cancelled - B, the live edit, is untouched.

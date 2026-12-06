@@ -91,15 +91,16 @@ import { ProviderMcpTab } from "./provider-mcp-tab";
 import { ProviderModelProvidersTab } from "./provider-model-providers-tab";
 import { ProviderPluginsTab } from "./provider-plugins-tab";
 import { ProviderSkillsTab } from "./provider-skills-tab";
-import {
-  isProviderUsageAllowed,
-  resolveRateLimitFetchEligibility,
-} from "@/lib/rate-limit-providers";
+import { resolveRateLimitFetchEligibility } from "@/lib/rate-limit-providers";
 import {
   AddProviderProfileDialog,
   type FailedProviderProfileAttempt,
 } from "./add-provider-profile-dialog";
 import { ProviderProfileScopedSection } from "./provider-profile-scoped-section";
+import {
+  ProvidersPageSignInHoldProvider,
+  useProvidersPageSignInHolds,
+} from "./providers-page-sign-in-hold";
 import { FallbackCrossLinkRow } from "./fallback/fallback-cross-link-row";
 import { ProviderUsageLimitsSection } from "./provider-usage-limits-section";
 import {
@@ -389,8 +390,7 @@ const PROVIDER_DESCRIPTIONS: Record<ProviderId, string> = {
   omp: "Oh My Pi - can1357's coding CLI via your linked provider subscriptions.",
   reasonix:
     "Reasonix - a coding CLI you point at your own model provider; keys live in Reasonix's own store, set up from its terminal wizard.",
-  antigravity:
-    "Antigravity - Google's agent server via your Google account; Traycer can sign the terminal account in or switch its Google account, but never signs it out.",
+  antigravity: "Antigravity agent via your Google account.",
   commandcode:
     "Command Code - a coding CLI via your Command Code account; install it yourself and sign in from a terminal.",
 };
@@ -742,6 +742,7 @@ function ProvidersPanelBody({
   const { canReset, wholeFileUnreadable, unreadableProviderIds } =
     useProviderSettingsFileResets(hostId);
   const signInWaiting = useSignInWaitingOnHost(hostId);
+  const signInHolds = useProvidersPageSignInHolds();
   if (query.isPending) {
     return (
       <div className="flex items-center gap-2 px-6 py-8 text-ui-sm text-muted-foreground">
@@ -751,7 +752,7 @@ function ProvidersPanelBody({
   }
   let list: ProvidersListResponse;
   if (query.isError) {
-    const kept = listKeptForWaitingSignIn(query, signInWaiting);
+    const kept = listKeptForSignIn(query, signInWaiting, signInHolds.held);
     if (kept === undefined) {
       // A PRE-SEND transport failure says nothing about the RPC or the host's
       // version - the request was never put on the wire. On a remote host this
@@ -921,12 +922,14 @@ function ProvidersPanelBody({
     );
   }
   const rail = (
-    <ProvidersRailLayout
-      providers={providers}
-      profileRecordsEnvironmentId={list.profileRecordsEnvironmentId}
-      hostId={hostId}
-      isSelectedHostLocal={isSelectedHostLocal}
-    />
+    <ProvidersPageSignInHoldProvider value={signInHolds.hold}>
+      <ProvidersRailLayout
+        providers={providers}
+        profileRecordsEnvironmentId={list.profileRecordsEnvironmentId}
+        hostId={hostId}
+        isSelectedHostLocal={isSelectedHostLocal}
+      />
+    </ProvidersPageSignInHoldProvider>
   );
   if (!canReset || !wholeFileUnreadable) {
     return (
@@ -954,19 +957,23 @@ function ProvidersPanelBody({
 }
 
 /**
- * The last list, kept through a failed read while a sign-in waits on this
- * page's host. That wait outlasts the host going away (it is asked again once
- * the host is back), and its dialog is part of this page: a read the host's
+ * The last list, kept through a failed read while a sign-in still needs this
+ * page. A sign-in dialog of this page that holds an attempt keeps it through
+ * any failed read: the dialog lives in the page, the read that failed can be
+ * the one its named result waits on, and the dialog offers that read again.
+ * A wait out on this page's host from anywhere else outlasts the host going
+ * away (it is asked again once the host is back), so a read the host's
  * absence failed (unreachable, or closed by its own restart) keeps the page
- * and its dialog as they were. With no wait out on this host, or any other
- * failure, there is nothing to keep.
+ * as it was. Otherwise there is nothing to keep.
  */
-function listKeptForWaitingSignIn(
+function listKeptForSignIn(
   query: ProvidersListQuery,
   signInWaiting: boolean,
+  signInHeld: boolean,
 ): ProvidersListResponse | undefined {
-  if (!signInWaiting || !query.isError) return undefined;
-  return lostWithHost(query.error) ? query.data : undefined;
+  if (!query.isError) return undefined;
+  if (signInHeld) return query.data;
+  return signInWaiting && lostWithHost(query.error) ? query.data : undefined;
 }
 
 const NO_UNREADABLE_PROVIDER_IDS: readonly string[] = [];
@@ -1612,12 +1619,13 @@ function ProviderDetail({
     useContext(ProvidersPanelViewContext),
   );
   const tabLabel = (tab: ProviderTabKey): string =>
-    tab === "usage" && !isProviderUsageAllowed(providerId)
+    tab === "usage" && providerId === "antigravity"
       ? "Profiles"
       : PROVIDER_TAB_LABELS[tab];
   // Bundled once here (rather than threaded as eight separate props) since
   // only the "usage" ("Profiles & Limits") tab body needs the profile-
   // management surface - the other tabs never see it.
+  const openAddProfile = (): void => setAddProfileOpen(true);
   const profileTab: ProviderProfileTabProps = {
     profileRecordsEnvironmentId,
     hostId,
@@ -1626,7 +1634,8 @@ function ProviderDetail({
     credentialRefusal,
     startInReauth: shouldStartInReauth,
     failedAttempt: failedProfileAttempt,
-    onAddProfile: () => setAddProfileOpen(true),
+    onAddProfile: openAddProfile,
+    onUsageSignIn: canAddProfile ? openAddProfile : null,
     onDismissFailedAttempt: () => setFailedProfileAttempt(null),
     selectedProfileId,
     onSelectedProfileIdChange: setSelectedProfileId,
@@ -1854,6 +1863,7 @@ interface ProviderProfileTabProps {
   readonly hostId: string | null;
   readonly isSelectedHostLocal: boolean;
   readonly canAddProfile: boolean;
+  readonly onUsageSignIn: (() => void) | null;
   /** `useHostCredentialRefusal` for the scoped host; see `canAddProfile`. */
   readonly credentialRefusal: string | null;
   readonly startInReauth: boolean;
@@ -2049,6 +2059,7 @@ function ProviderTabBody({
             {state.profiles.length === 0 ? (
               <ProviderRateLimitForProvider
                 providerId={state.providerId}
+                onSignIn={profileTab.onUsageSignIn}
                 profileId={null}
                 usageUpdatedAt={null}
                 fetchEligible={resolveRateLimitFetchEligibility(state).ambient}

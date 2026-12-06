@@ -1,3 +1,4 @@
+import { loggableError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import {
   BrowserWindow,
   type Event,
@@ -199,21 +200,11 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
     appIconBadgeWindows.shown(options.windowId);
   });
 
-  window.webContents.on(
-    "did-fail-load",
-    (_event, errorCode, errorDescription, validatedURL) => {
-      log.error("[window] did-fail-load", {
-        errorCode,
-        errorDescription,
-        validatedURL,
-      });
-    },
-  );
-  window.webContents.on("preload-error", (_event, preloadPath, error) => {
-    log.error("[window] preload-error", {
-      preloadPath,
-      error,
-    });
+  window.webContents.on("did-fail-load", (_event, errorCode) => {
+    log.error("[window] did-fail-load", { errorCode });
+  });
+  window.webContents.on("preload-error", (_event, _preloadPath, error) => {
+    log.error("[window] preload-error", { error: loggableError(error) });
   });
 
   // Pipe the renderer (web) console into the desktop log. The renderer console

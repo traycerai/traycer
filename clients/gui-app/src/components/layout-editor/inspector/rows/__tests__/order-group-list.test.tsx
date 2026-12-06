@@ -224,6 +224,7 @@ describe("reordering the visible providers preserves the omitted ones' own slots
       "huggingface",
       "opencode",
       "cursor",
+      "antigravity",
       "kimi",
     ]);
     // openrouter's INDEX, specifically - not merely "still present" - is
@@ -235,6 +236,7 @@ describe("reordering the visible providers preserves the omitted ones' own slots
       "huggingface",
       "opencode",
       "cursor",
+      "antigravity",
       "kimi",
     ]);
 

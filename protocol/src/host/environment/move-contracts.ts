@@ -912,3 +912,44 @@ export const environmentMoveStopUpgradeV11ToV12 = defineUpgradePath<
   }),
   upgradeResponse: (response) => response,
 });
+
+export const environmentMoveStaleSignInSchema = lazySchema(() =>
+  z.object({
+    providerId: providerIdSchema,
+    profileId: z.string().min(1),
+    admissionId: z.string().min(1),
+  }),
+);
+
+export const environmentMoveStopResponseSchemaV13 = lazySchema(() =>
+  z.discriminatedUnion("outcome", [
+    environmentMoveStopResponseSchemaV11.extend({
+      staleSignIns: z.null().optional(),
+    }),
+    z.object({
+      outcome: z.literal("sign-ins-stale"),
+      profileResults: z.null().optional(),
+      staleSignIns: z.array(environmentMoveStaleSignInSchema),
+    }),
+  ]),
+);
+export type EnvironmentMoveStopResponseV13 = z.infer<
+  typeof environmentMoveStopResponseSchemaV13
+>;
+
+export const environmentMoveStopV13 = defineRpcContract({
+  method: "environment.move.stop",
+  schemaVersion: { major: 1, minor: 3 } as const,
+  requestSchema: environmentMoveStopRequestSchemaV12,
+  responseSchema: environmentMoveStopResponseSchemaV13,
+});
+
+export const environmentMoveStopUpgradeV12ToV13 = defineUpgradePath<
+  typeof environmentMoveStopV12,
+  typeof environmentMoveStopV13
+>({
+  from: { major: 1, minor: 2 },
+  to: { major: 1, minor: 3 },
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => ({ ...response, staleSignIns: null }),
+});

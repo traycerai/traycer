@@ -123,10 +123,11 @@ const CLAUDE_PARITY_MINOR = 20;
 // its channel row's projection (pinned below), and `1.46` adds account-wait
 // state to windowed snapshots and turn-state frames. `1.47` adds a queued
 // prompt's own `worktreeIntent` to its row and to `queueEdit`. `1.48` adds
-// the sandbox setup proposal stamp to a tool call, and `1.49` a tool call's
-// `quotedPersonMessage`. Every earlier threshold still reads `>=` against the
+// the sandbox setup proposal stamp to a tool call, `1.49` the open request's
+// `expected`, and `1.50` a tool call's `quotedPersonMessage`. Every earlier
+// threshold still reads `>=` against the
 // live line.
-const LIVE_MINOR = 49;
+const LIVE_MINOR = 50;
 // `1.40`: `queueSteerNow.restartConfirmed` on the client frames and
 // `actionAck.steerRestartReasons` on the server frames.
 const STEER_RESTART_CONFIRM_MINOR = 40;

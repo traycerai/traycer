@@ -6,7 +6,7 @@
 import { describe, expect, it } from "vitest";
 import type {
   ChatRecordSummaryV17,
-  ChatRecordSummaryV18,
+  ChatRecordSummaryV110,
 } from "@traycer/protocol/host/epic/chat-records";
 import type { EpicStatusTransitionFrame } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
 import type { ChatPowers } from "@/lib/bots-in-tasks/chat-powers";
@@ -20,7 +20,7 @@ type ChatMigrationResultFrame = Extract<
 >;
 
 type KindedRecord = ChatRecordSummaryV17 &
-  Pick<ChatRecordSummaryV18, "chatKind">;
+  Pick<ChatRecordSummaryV110, "chatKind">;
 
 const HOST = "host-of-the-lane";
 const OWNER = "owner-1";

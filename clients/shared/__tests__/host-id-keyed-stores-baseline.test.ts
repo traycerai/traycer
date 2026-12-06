@@ -86,6 +86,12 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     reason:
       "This window's count of failures still to follow sessions that outlived its sleep; each is used by the next failure and the host's next session clears it",
   },
+  "desktop/src/electron-main/account-caches/account-cache-authority.ts::named":
+    {
+      class: "NOT-AN-ANSWER",
+      reason:
+        "Local cache bucket names with live desktop leases during a sweep",
+    },
   "desktop/src/electron-main/app/support.ts::frozenEvidenceByKey": {
     class: "NOT-AN-ANSWER",
     reason:
@@ -164,6 +170,36 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
       class: "NOT-AN-ANSWER",
       reason:
         "Electron browser-view bookkeeping (partitions, windows, requests), not a host or mint answer",
+    },
+  "desktop/src/electron-main/desktop-state/desktop-state-service.ts::recordCutoffs":
+    {
+      class: "NOT-AN-ANSWER",
+      reason: "Clear generations by local desktop record retirement key",
+    },
+  "desktop/src/electron-main/desktop-state/desktop-state-service.ts::admittedDraftEdits":
+    {
+      class: "NOT-AN-ANSWER",
+      reason: "Latest authored edit sequence per desktop editor and draft slot",
+    },
+  "desktop/src/electron-main/desktop-state/desktop-state-service.ts::records": {
+    class: "NOT-AN-ANSWER",
+    reason: "Main-owned desktop preference records keyed by their file stem",
+  },
+  "desktop/src/electron-main/desktop-state/landing-send-store.ts::unreadRefusals":
+    {
+      class: "NOT-AN-ANSWER",
+      reason:
+        "Refusal notices for individual chat sends waiting for their local send records to become readable",
+    },
+  "desktop/src/electron-main/desktop-state/landing-send-store.ts::admittedComposerIds":
+    {
+      class: "NOT-AN-ANSWER",
+      reason: "Local composer draft IDs whose edits main has admitted",
+    },
+  "desktop/src/electron-main/desktop-state/undelivered-sends-store.ts::tombstones":
+    {
+      class: "NOT-AN-ANSWER",
+      reason: "Local send-store deletion versions keyed by send record key",
     },
   "desktop/src/electron-main/host/host-controller.ts::inFlightMutations": {
     class: "NOT-AN-ANSWER",
@@ -304,6 +340,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     reason:
       "Liveness evidence keyed by session inside the host id; a restart is itself an evidence event, so the per-host lifetime is the design",
     ref: "desktop-v1.5.4:clients/shared/host-selection/selection-authority-engine.ts:762",
+  },
+  "shared/host-selection/selection-authority-engine.ts::departures": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "Selection history tracks departed computers and their return stability, not host answers",
   },
   "shared/host-selection/selection-authority-engine.ts::dialStalls": {
     class: "HOST-ID-LIFETIME",

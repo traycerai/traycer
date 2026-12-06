@@ -1,4 +1,13 @@
+import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
+import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
+import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
+import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
+import {
+  profileCommitId,
+  profileSignInWithheld,
+} from "@/components/providers/provider-profile-model";
 import { useMemo, useState } from "react";
+import { useHostEnvironmentBindings } from "@/hooks/environment/use-host-environment-bindings-query";
 import type {
   ProviderId,
   ProviderProfile,
@@ -48,6 +57,21 @@ export function useProfileUsagePresentation({
     providerId,
     profiles,
   });
+  const ambient = comparison.entries.get(null);
+  const needsAmbientSignIn =
+    providerId === "antigravity" &&
+    comparison.hostId !== null &&
+    ambient?.detail.kind === "unavailable" &&
+    ambient.detail.usage.reason === "not_signed_in";
+  const hostBindings = useHostEnvironmentBindings(
+    needsAmbientSignIn ? [comparison.hostId] : [],
+    needsAmbientSignIn,
+  );
+  const ambientCanSignIn =
+    comparison.hostId !== null &&
+    (hostBindings.ownSettingsHostIds.includes(comparison.hostId) ||
+      hostBindings.byHostId.get(comparison.hostId)?.explicit === false);
+  const { openSettings } = useSystemTabModalActions();
   const now = useSampledNow();
   const [pendingRefreshKeys, setPendingRefreshKeys] = useState<
     ReadonlySet<string>
@@ -71,23 +95,75 @@ export function useProfileUsagePresentation({
           });
         });
       };
-      projected.set(
-        profileId,
-        projectComparisonEntry(
-          {
-            ...entry,
-            refreshStatus: scopeProfileUsageRefreshStatus(
-              entry.refreshStatus,
-              pendingRefreshKeys.has(refreshKey),
-            ),
-            refresh,
-          },
-          now,
-        ),
+      const presentation = projectComparisonEntry(
+        {
+          ...entry,
+          refreshStatus: scopeProfileUsageRefreshStatus(
+            entry.refreshStatus,
+            pendingRefreshKeys.has(refreshKey),
+          ),
+          refresh,
+        },
+        now,
       );
+      const profile = profiles.find(
+        (candidate) => profileCommitId(candidate) === profileId,
+      );
+      if (
+        providerId === "antigravity" &&
+        presentation.projection.kind === "unavailable" &&
+        presentation.projection.reason === "not_signed_in"
+      ) {
+        const hostId = comparison.hostId;
+        const canSignIn =
+          hostId !== null &&
+          profile !== undefined &&
+          !profileSignInWithheld(profile) &&
+          (profile.kind !== "ambient" || ambientCanSignIn) &&
+          profile.readability?.kind !== "unreadable" &&
+          profile.presence?.kind !== "revoking";
+        projected.set(profileId, {
+          ...presentation,
+          fetchEligible: false,
+          requiresSignIn: true,
+          ...(canSignIn
+            ? {
+                onSignIn: () => {
+                  const focus = useProvidersFocusStore.getState();
+                  focus.setProfileFocus({
+                    harnessId: providerIdToGuiHarnessId(providerId),
+                    hostId,
+                    profileId: profileId ?? "ambient",
+                    startSignIn: true,
+                  });
+                  focus.setFocusTab("usage");
+                  carryViewedHostIntoSettingsScope(hostId);
+                  openSettings({
+                    section: "providers",
+                    resetToGeneral: false,
+                    tab: null,
+                    draft: null,
+                    hostId: null,
+                  });
+                },
+              }
+            : {}),
+        });
+      } else {
+        projected.set(profileId, presentation);
+      }
     });
     return projected;
-  }, [comparison.entries, now, pendingRefreshKeys, providerId]);
+  }, [
+    comparison.entries,
+    comparison.hostId,
+    ambientCanSignIn,
+    now,
+    openSettings,
+    pendingRefreshKeys,
+    profiles,
+    providerId,
+  ]);
 
   return useMemo<ProfileDropdownUsagePresentation>(
     () => ({ isHostReady: comparison.isReady, entries }),

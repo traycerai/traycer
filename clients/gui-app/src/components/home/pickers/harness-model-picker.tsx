@@ -38,7 +38,6 @@ import {
 } from "@/stores/composer/composer-toolbar-store";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
 import {
-  applyProfileSelection,
   commitProfileSelection,
   commitSelection,
 } from "@/stores/composer/commit-selection";
@@ -107,7 +106,7 @@ import {
   resolveProfilePin,
   type RemovedProviderProfile,
 } from "@/components/providers/provider-profile-model";
-import { REMOVED_PROFILE_PIN_TEXT } from "@/components/providers/profile-sync-copy";
+import { unlistedProfilePinText } from "@/components/providers/profile-sync-copy";
 import { usePickerLeaderScope } from "@/components/home/pickers/use-picker-leader-scope";
 import { handleHarnessModelPickerKeyDown } from "@/components/home/pickers/harness-model-picker-keyboard";
 import {
@@ -972,10 +971,6 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     return resolveActiveProfileForHarness({
       harnessId: resolvedActiveProviderId,
       profiles: profilesByHarnessId.get(resolvedActiveProviderId) ?? [],
-      removedProfiles: removedProfilesForHarness(
-        removedProfilesByHarnessId,
-        resolvedActiveProviderId,
-      ),
       browsedProfileId:
         activeProviderId === resolvedActiveProviderId
           ? activeProfileId
@@ -992,7 +987,6 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     profilesByHarnessId,
     providersQuery.data,
     rememberedDefaultProfile,
-    removedProfilesByHarnessId,
     resolvedActiveProviderId,
     selection.harnessId,
     selection.profileId,
@@ -1245,10 +1239,9 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     (providerId: ProviderId) => {
       // The rail only ever targets a PROVIDER now (profile switching lives in
       // the strip) - resolve which profile browsing this provider should
-      // land on: the reducer's already-browsed profile if it's still this
-      // provider's (a same-provider re-click / no-op), else the committed
-      // selection's profile if this provider is already selected, else the
-      // provider's first selectable profile.
+      // land on: the committed selection's profile if this provider is
+      // already selected, else the reducer's already-browsed profile if it's
+      // still this provider's, else the provider's first selectable profile.
       const browsedProfileId =
         providerId === activeProviderId ? activeProfileId : undefined;
       const profiles = profilesByHarnessId.get(providerId) ?? [];
@@ -1275,10 +1268,6 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         const resolvedProfileId = resolveActiveProfileForHarness({
           harnessId: providerId,
           profiles,
-          removedProfiles: removedProfilesForHarness(
-            removedProfilesByHarnessId,
-            providerId,
-          ),
           browsedProfileId,
           selectedProfileId:
             providerId === selection.harnessId
@@ -1287,9 +1276,8 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         });
         // A rail click in a new composer chooses a provider. Only a profile
         // row click chooses its account.
-        const state = store.getState();
         const profileId = profileForModelCommit(
-          state,
+          store.getState(),
           providerId,
           resolvedProfileId,
         );
@@ -1305,11 +1293,6 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
             providerSwitchSlug(embedding, providerId),
             profileId,
           );
-        } else if (
-          !state.catalog.defaultsSignedOutAccount &&
-          resolvedProfileId !== selection.profileId
-        ) {
-          applyProfileSelection(store, resolvedProfileId);
         }
         setActiveRailEntry(providerId, resolvedProfileId);
         return;
@@ -1323,7 +1306,6 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       onTeamSandbox,
       profilesByHarnessId,
       railEntries,
-      removedProfilesByHarnessId,
       selection.harnessId,
       selection.modelSlug,
       selection.profileId,
@@ -1362,6 +1344,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
           providerSwitchSlug(embedding, providerId),
           profileId,
         );
+        store.getState().recordAccountPick();
         if (store.getState().catalog.hostId !== null) {
           useComposerHarnessMemoryStore
             .getState()
@@ -1501,7 +1484,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       maxModeLabel={maxModeLabel(presentation.maxModeRequired)}
       profileLabel={profileTooltipLabel(
         selection.harnessId,
-        profilesByHarnessId.get(selection.harnessId) ?? [],
+        profilesByHarnessId.get(selection.harnessId),
         removedProfilesForHarness(
           removedProfilesByHarnessId,
           selection.harnessId,
@@ -1635,15 +1618,19 @@ function pickerFace(
   return embedding === null ? composerFace : embedding.trigger;
 }
 
+/**
+ * The account a model or provider click commits. On the selected provider it
+ * is the committed account as the store holds it at the click, never one the
+ * picker browsed when it opened: the list may have moved the committed one
+ * since.
+ */
 function profileForModelCommit(
   state: ComposerToolbarStoreState,
   harnessId: ProviderId,
   browsedProfileId: string | null,
 ): string | null | undefined {
-  if (!state.catalog.defaultsSignedOutAccount) return browsedProfileId;
-  return harnessId === state.selection.harnessId
-    ? state.selection.profileId
-    : undefined;
+  if (harnessId === state.selection.harnessId) return state.selection.profileId;
+  return state.catalog.defaultsSignedOutAccount ? undefined : browsedProfileId;
 }
 
 /**
@@ -1958,7 +1945,7 @@ function serviceTierTooltip(
 
 function profileTooltipLabel(
   harnessId: GuiHarnessId,
-  profiles: ReadonlyArray<ProviderProfile>,
+  profiles: ReadonlyArray<ProviderProfile> | undefined,
   removedProfiles: readonly RemovedProviderProfile[],
   selectedProfileId: string | null,
 ): string | null {
@@ -1971,12 +1958,13 @@ function profileTooltipLabel(
     )
   )
     return null;
-  const pin = resolveProfilePin(profiles, removedProfiles, selectedProfileId);
-  if (pin.kind === "removed") return REMOVED_PROFILE_PIN_TEXT;
-  if (pin.kind === "terminal") return "Terminal account";
-  const activeProfile = pin.kind === "row" ? pin.profile : profiles.at(0);
-  if (activeProfile === undefined) return null;
-  return profileDisplayLabel(activeProfile);
+  const pin = resolveProfilePin(
+    profiles ?? [],
+    removedProfiles,
+    selectedProfileId,
+  );
+  if (pin.kind === "row") return profileDisplayLabel(pin.profile);
+  return unlistedProfilePinText(pin.kind);
 }
 
 // Short current-selection summary for the palette's "Change model…" subtitle.
