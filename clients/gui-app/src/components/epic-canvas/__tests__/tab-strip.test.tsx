@@ -1,13 +1,19 @@
-vi.mock("@/hooks/notifications/use-host-notification-indicators-query", () => ({
-  useHostNotificationIndicators: () => ({
-    data: { epics: {}, chats: {} },
-    copy: { kind: "released" as const },
-    isPending: false,
-    isFetching: false,
-    error: null,
-    refetch: () => Promise.resolve(),
+vi.mock(
+  "@/hooks/notifications/use-host-notification-indicators-query",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/notifications/use-host-notification-indicators-query")
+    >()),
+    useHostNotificationIndicators: () => ({
+      data: { epics: {}, chats: {} },
+      copy: { kind: "released" as const },
+      isPending: false,
+      isFetching: false,
+      error: null,
+      refetch: () => Promise.resolve(),
+    }),
   }),
-}));
+);
 
 vi.mock("@/components/chat/chat-progress-icon", () => ({
   ChatProgressIcon: () => <span data-testid="chat-progress-icon" />,

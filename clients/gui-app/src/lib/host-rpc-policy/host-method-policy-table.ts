@@ -662,6 +662,12 @@ export const HOST_METHOD_POLL_TABLE = {
     poll: null,
   },
   "host.accountSettings.refresh": { ...LATEST_SCHEDULING, poll: null },
+  "host.previousAccount.read": { ...LATEST_SCHEDULING, poll: null },
+  "host.previousAccount.remove": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   "host.notifications.getConfig": { ...LATEST_SCHEDULING, poll: null },
   // Setting notification configuration persists user intent.
   "host.notifications.setConfig": {
@@ -2520,6 +2526,13 @@ export const HOST_METHOD_POLL_TABLE = {
     poll: null,
   },
   "environment.setup.put": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  // Asks for a read begun after the save it follows: one already sent, which
+  // the other modes may answer it with, could have begun before that save.
+  "environment.readNow": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,

@@ -55,7 +55,7 @@ export type ShippedMobileEnvironment = keyof typeof SHIPPED_ENVIRONMENTS;
 /** The baked config of a shipped (staging or production) bundle. */
 export function shippedConfig(
   environment: ShippedMobileEnvironment,
-  sentryDsn: string,
+  crashReporting: Pick<TraycerMobileBakedConfig, "sentryDsn" | "buildCommit">,
 ): TraycerMobileBakedConfig {
   const backends = SHIPPED_ENVIRONMENTS[environment];
   return {
@@ -68,7 +68,8 @@ export function shippedConfig(
     // Authn shows this on the device-flow approval page as who is asking.
     hostLabel: "Traycer Mobile",
     returnScheme: SHIPPED_RETURN_SCHEMES[environment],
-    sentryDsn,
+    sentryDsn: crashReporting.sentryDsn,
+    buildCommit: crashReporting.buildCommit,
     // No loopback host to dial: the shipped client discovers hosts through
     // the registry (`remoteFetcher={null}` → gui-app's default fetcher).
     devHost: null,

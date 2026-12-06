@@ -100,6 +100,18 @@ export const githubMentionFiltersKey = (identity: string | null): string =>
 export const settingsSaveMemoryKey = (identity: string | null): string =>
   scopedPersistKey(STORE_KEYS.settingsSaveMemory, scopeBucket(identity));
 
+// The configuration Settings ▸ Environment shows in one window, for one
+// account: a pick names that account's computers and teams. Wiped on sign-out.
+export const settingsEnvironmentPickKey = (
+  identity: string | null,
+  windowId: string,
+): string =>
+  scopedPersistKey(
+    STORE_KEYS.settingsEnvironmentPick,
+    scopeBucket(identity),
+    encodeURIComponent(windowId),
+  );
+
 // The hostId this machine's OWN local host last published. Unscoped and
 // identity-free like the picker memory: it is a fact about this machine, not
 // about who is signed in. The directory uses it to keep the machine's own
@@ -295,6 +307,11 @@ export const PERSIST_STORES = [
   {
     camelName: "settingsSaveMemory",
     leaf: "settings-save-memory",
+    kind: "scoped",
+  },
+  {
+    camelName: "settingsEnvironmentPick",
+    leaf: "settings-environment-pick",
     kind: "scoped",
   },
 

@@ -64,6 +64,12 @@ vi.mock("../../store/paths", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../store/paths")>();
   return { ...actual, hostHomeDir: () => state.home };
 });
+// The service controller and its admission are fixture-owned.
+vi.mock("../cgroup-relocation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../cgroup-relocation")>()),
+  assertNotInsideHostUnit: async () => undefined,
+}));
+
 vi.mock("../stop-intent", () => ({
   writeStopIntent: async (_environment: string, reason: string) => {
     state.announced.push(reason);

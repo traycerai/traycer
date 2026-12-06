@@ -30,6 +30,7 @@ export {
   persistKey,
   scopeBucket,
   scopedPersistKey,
+  settingsEnvironmentPickKey,
   settingsSaveMemoryKey,
   surfaceHostSelectionKey,
   worktreeActivityCacheKey,

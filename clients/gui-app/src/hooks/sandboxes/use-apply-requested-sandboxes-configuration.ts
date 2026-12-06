@@ -31,17 +31,22 @@ function environmentPickFor(
 /**
  * Moves the Environment group's pick, which the page shows, to the
  * configuration a caller opened the page on, once that team's environment is
- * known. A team that never resolves leaves the pick where it is.
+ * known, as the act that opened it (`followPick`): a pick the person made
+ * meanwhile stays. A team that never resolves leaves the pick where it is.
  */
 export function useApplyRequestedSandboxesConfiguration(): void {
   const { configurations, complete } = useSandboxConfigurations();
   const requested = useSandboxesPageStore((s) => s.requestedConfiguration);
   useEffect(() => {
-    if (requested === null) return;
+    // The request and its act from one snapshot: a later opening published
+    // since this render is the next effect's.
+    const { requestedConfiguration, requestedAct } =
+      useSandboxesPageStore.getState();
+    if (requested === null || requestedConfiguration !== requested) return;
     const pick = environmentPickFor(requested, configurations);
     if (pick === null && !complete) return;
     if (pick !== null) {
-      useSettingsEnvironmentPickStore.getState().setPick(pick);
+      useSettingsEnvironmentPickStore.getState().followPick(requestedAct, pick);
     }
     clearRequestedSandboxesConfiguration();
   }, [complete, configurations, requested]);

@@ -471,6 +471,7 @@ describe("host method poll policy table", () => {
             state: "running",
             attemptId: "8f0c2a4e-5b1d-4c3e-9a7f-1e2d3c4b5a60",
             acceptanceId: "c3d4e5f6-0718-4a29-8b3c-4d5e6f708192",
+            target: { kind: "personal" },
           },
         }),
       ),

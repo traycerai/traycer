@@ -847,12 +847,9 @@ route returns. Unresolved picks ignore Personal membership results, including
 cached hosts.
 
 The Environment dropdown uses `useEnvironmentPick()`, and `PersonalPageFrame`
-decides each Environment page's source, one rule per pick. A team reads the
-cloud. A Local row reads that computer's own host pages. Personal reads the
-cloud unless the window's host runs Personal by the dropdown's own rule
-(`hostRunsPersonal`: it reports Personal and has no Local row), when that
-host's pages stay; while that host's status is unknown the page shows
-loading. A cloud-read page mounts `ConfigurationSourceBoundary` before it,
+decides each Environment page's source, one rule per pick. A team and
+Personal read and write the cloud. A Local row reads that computer's own host
+pages. A cloud-read page mounts `ConfigurationSourceBoundary` before it,
 resolves its descriptor through `environment.list@1.1` (the team's row, or
 the `ownerKind: "user"` row for Personal), and provides
 `ConfigurationSourceContext` with the environment id, room id, provider
@@ -1095,8 +1092,8 @@ paragraph says so and names the team. While that reader list is loading the
 notice is withheld.
 
 MCP servers (`mcp-servers`) and Skills (`skills`) are pages of the
-configuration, read from the cloud on Personal and on a team alike, whatever the
-window's host runs (`CLOUD_ONLY_SECTIONS` in `PersonalPageFrame`). In a pool
+configuration, read from the cloud on Personal and on a team alike, as every
+Personal and team page is (`PersonalPageFrame`). In a pool
 build, configuration read families use the pool requester's readiness,
 capabilities and cache identity even with no selected computer. This includes
 running computers, items, MCP servers, plans, secrets and member dialogs;
@@ -1155,8 +1152,8 @@ text.
 
 Variables and shells, on Personal and on a team (`team-text-items.tsx`),
 keeps a saved row as the name, the value, and Remove. The value is labelled
-"Value for {name}" and commits on blur. A saved name does not rename: a change
-to it snaps back to the stored name. **Add a variable** reveals a row whose
+"Value for {name}" and commits on blur. A saved name is read-only: a saved row
+does not rename. **Add a variable** reveals a row whose
 value is labelled "New variable value", with Apply and Discard. A Local host's
 own variables (`EnvOverrideEditor`) stay the name, Set or Unset, the value, and
 a trash control. Shell path and arguments stay editable
@@ -1286,52 +1283,73 @@ planes read, and the retrospective sheet lists what is still on it without
 `N commands from {host} are on hold until you choose · Review them` line
 (`1 command … is on hold until you choose · Review it`) opens the same sheet
 for that host's held rows, where Approve and Discard answer one row through
-the app's own call to authn on the person's sign-in. Stop using Personal opens the preview
+the app's own call to authn on the person's sign-in. The sheet tells an upload
+as one nobody asked for only while that host's planes read
+`shared_unrecorded`, dated by that host's own record of it; for any other
+host, one that cannot be read included, the line opens Personal's review
+(Team ▸ Review) instead. Stop using Personal opens the preview
 (`environment.move.stopPreview`) and confirm (`environment.move.stop`) after
 every needs-choice row has Keep locally, Remove from this computer, or
 Resolve.
 
 **Team ▸ Review** (`move/team-environment-review-session.tsx`).
-The named team's page lists held changes for the page's item kinds; Secrets
-can open the complete review. Review addresses that environment on the
-person's sign-in, even with no computer connected. Admins and Editors may
+A page read from the sign-in service, a team's or Personal's, lists the configuration's held
+changes for the page's held kinds; Secrets can open the complete review.
+Review addresses that environment on the person's sign-in, even with no
+computer connected. A team's Admins and Editors, and Personal's owner, may
 Approve or Discard; Viewers may read, and an unknown or failed role grants no
-verbs. Apply sends the hold and displayed live revisions; Discard sends the
+verbs. While the window's computer is a team's, or its ownership is unread,
+Personal's page shows its held rows with Review inert, and the review refuses
+Personal's choices, whichever way they are sent. Every held kind has a readable
+value: a page's one switch (Memories, Permissions ▸ Browser) reads as that
+row's label with On or Off. Apply sends the hold and displayed live revisions; Discard sends the
 hold revision. The list displays both the proposed and current validated,
 masked value, and a removal when the current item is absent. A conflict
 requires a successful reread and a fresh explicit press before applying the
-newer revision. No shown value is sent back as a write. Personal's host-owned
-evidence, historical upload sheet and actions are unchanged. Skills, the guide
+newer revision. No shown value is sent back as a write. Through a computer
+that runs Personal, its host-owned evidence, historical upload sheet and
+actions are unchanged. Skills, the guide
 and shared notes have no review workflow. Mount, window focus and this app's
 own settlement refresh review; no new poll or proposal push is promised.
 
 **Personal ▸ Notices and "needs you"** (`personal/personal-page-notices.tsx`).
 In a Personal page's header, for the item kinds the
-page edits: each convergence notice from `environment.notices`
+page edits (Memories edits `agent_memory`): each convergence notice from `environment.notices`
 ("LOG_LEVEL from dev-box now applies everywhere.", or "from the dashboard")
 with Undo (`environment.undo`, with the grant) while `undoAvailable`, and each
 "needs you" row from `environment.review` ("LOG_LEVEL is waiting for you:
-runs a command / was changed without your confirmation.") with Review, which
-opens Secrets. A variable is saved as typed, whatever its name or value, on
+runs a command / was changed without your confirmation.") with Review. The
+rows are for the page's held kinds: the kinds it edits, and on Permissions its
+Browser tab's `browser_agent_access`. Through a computer that runs Personal,
+Review opens that computer's retrospective sheet while an earlier version's
+upload is on record there (a plane `shared_unrecorded`), else Personal's review
+(Team ▸ Review), or Secrets with no computer to read; on a page read from the
+sign-in service it opens Personal's review. A variable is saved as typed, whatever its name or value, on
 Variables and on a provider's Env tab, on every host a sandbox included,
 whether or not a secret declares the same name. A value
 already saved that looks like a key (`classifyCredential`) shows as dots with
 Remove, never in a field, on every Variables and Env list (Personal, a team, a
-Local row). On the host a variable or
+Local row). On the host a
 provider-variable notice came from, "Keep dev-box's value on dev-box" writes
 the value that host has now as its own (`config.env.localOverride.set`, the
-value read as the page reads it: `config.env.list` or `providers.list`) and
+value read as the page reads it: `providers.list`) and
 then undoes the change everywhere; an undo that is refused leaves the kept
-value, equal to the current one, and the row says why. A Variables or
+value, equal to the current one, and the row says why. A
 provider-variable row this host keeps its own value for shows the shared
 value with "dev-box uses: error · Use everywhere" beneath (dots for a value
 that looks like a key), and its Set and Remove change
 the shared value only. Use everywhere saves the host's value as the shared one
 and then clears the host's own (`config.env.localOverride.clear`); the host's
 own value is otherwise changed under Access and setup ▸ This host's own
-values. A team's host shows no
+values. A variable has no own value on a computer in an environment: every
+computer uses the environment's, so a variable notice offers no Keep and a
+Variables row shows only Pending. A team's host shows no
 notices: its Personal pages are read-only (`inert`) under the team line,
-like a host whose version predates these settings.
+like a host whose version predates these settings. That covers every page that
+saves an item kind through the computer, Memories included, and on Permissions
+the Browser tab alone (`PersonalReadOnlyRegion`): the rest of that page saves no
+item kind. Such a host would save the change to the environment it serves,
+which on a team's computer is the team's.
 
 **Two sections are both called "Diagnostics"**, one per group, and the group
 heading above each is what distinguishes them - the same way the rail already
@@ -1480,7 +1498,18 @@ non-persisted `settings-host-scope-store`. `useHostScope()` filters the global
 host options through `useHostsRunningConfiguration` membership (or the one
 Local host), defaulting to the first member only when no selection exists.
 An explicit selection that leaves membership stays vanished, with its picked
-name and a Forget control; loading or failed membership selects nothing.
+name and a Forget control; loading or failed membership selects nothing. On a
+team it is never vanished and never replaced by another member while
+unconfirmed: the page holds ("connecting", or the lists-failed notice with
+Retry when the team's list cannot be read) until the team's list, asked again,
+answers. Only the content of a successful answer given after the page asked
+decides: one without it drops the selection, live or restored after a reload,
+and the page shows the team's first member, or none; one with it shows it
+again. A cached answer, a read in flight from before, a failure and a refusal
+of the person's access leave the selection as it is (`EnvironmentPickUpkeep`,
+`leavesWithConfiguration`). A
+selection the account's host lists no longer name is dropped on every
+configuration.
 Named entry points share `carryViewedHostIntoSettingsScope`: hold the target
 pending, resolve its Local row or confirm Personal/team membership, then set
 the environment pick and its host selection. This never activates a host.
@@ -6822,8 +6851,8 @@ set-state-in-effect` forbids the effect form, and an effect would also
        computer form otherwise, on both personal and team computers, with a switch over
        `providers.setProfileEnabled` (`profileId: "ambient"`). No rename: no
        wire method renames a profile.
-    5. **This host's own values** (`environment.localOverrides`): each value
-       kept on this host only, with Edit (`config.env.localOverride.set`, with
+    5. **This host's own values** (`environment.localOverrides`): each
+       provider variable kept on this host only, with Edit (`config.env.localOverride.set`, with
        the executable-write grant) and Clear, under "Agents started after a
        change use the new value; restart the host for the host itself to
        pick it up."
@@ -6893,7 +6922,14 @@ set-state-in-effect` forbids the effect form, and an effect would also
        The settings source (`panels/host-overview-settings-card.tsx`) uses the
        existing personal/local choices, move sheet and stop-sharing confirmation.
        Progress replaces the description while a move runs or has stopped, with
-       the select disabled. Details retains dates and the sharing history. A team
+       the select disabled. A give to a team does the same in every window
+       that shows the computer: "Giving this computer to <team>", from
+       `status.move`'s target and the environment list's name for it. One that
+       stopped leaves the row as it was, with "Giving this computer to <team>
+       was not finished." under it until the status shows another attempt. A
+       give dialog open in a window that did not start the give is replaced by
+       `GiveUnderWayDialog`, which closes by itself once an owner read names
+       the team. Details retains dates and the sharing history. A team
        source stays visible in the disabled select and the row says "Runs <label>", the same label the select shows, as "Runs Personal" does. Transfer choices appear only
        when a host supports them. A sandbox retains its known source in the same
        disabled control while its host is unreachable, with "Runs <label>" when the source is a team.

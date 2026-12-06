@@ -148,6 +148,7 @@ beforeEach(() => {
   scopeOverrides.current = {};
   carryMock.mockReset();
   carryForwards.current = true;
+  useSettingsEnvironmentPickStore.setState({ pick: null, acts: 0 });
   judgeRenderedUnder.current = [];
   rulesProps.current = [];
   useSettingsHostScopeStore.getState().reset();
@@ -383,6 +384,16 @@ describe("PermissionsSettingsPanel", () => {
       expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
     });
 
+    it("does not carry the named host once a pick was made after the open", () => {
+      armIntent({ tab: "judge", draft: null, hostId: "host-b" });
+      useSettingsEnvironmentPickStore.getState().setPick(PERSONAL_PICK);
+      render(<PermissionsSettingsPanel />);
+
+      expect(carryMock).not.toHaveBeenCalledWith("host-b");
+      expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
+      expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
+    });
+
     it("does not carry a host when the intent names none", () => {
       armIntent({ tab: "judge", draft: null, hostId: null });
       render(<PermissionsSettingsPanel />);
@@ -508,6 +519,16 @@ describe("PermissionsSettingsPanel", () => {
       expect(activeTabTestId()).toBe("permissions-tab-judge");
       expect(screen.getByTestId("judge-body")).not.toBeNull();
       expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
+    });
+
+    it("keeps a team picked after the open that named a machine", () => {
+      const later = { kind: "team", environmentId: "env-c" } as const;
+      armIntent({ tab: "judge", draft: null, hostId: "host-b" });
+      useSettingsEnvironmentPickStore.getState().setPick(later);
+      renderPicked();
+
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(later);
+      expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
     });
 
     it("opens this window's own machine on its default row", () => {

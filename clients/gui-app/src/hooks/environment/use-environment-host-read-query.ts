@@ -1,3 +1,4 @@
+import { useEnvironmentStatusQuery } from "@/hooks/environment/use-environment-status-lifecycle";
 import { useMemo } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type {
@@ -142,11 +143,8 @@ function useHostStatusAnswer(
   enabled: boolean,
 ): { readonly answer: HostStatusAnswer; readonly retry: () => void } {
   const supported = useHostMethodSupport(hostId, "environment.status");
-  const status = useHostQuery<HostRpcRegistry, "environment.status">({
-    cacheKeyIdentity: undefined,
+  const status = useEnvironmentStatusQuery(hostId, {
     client,
-    method: "environment.status",
-    params: EMPTY_PARAMS,
     options: {
       enabled: enabled && supported === true,
       refetchOnWindowFocus: false,

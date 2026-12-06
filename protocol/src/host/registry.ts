@@ -1,6 +1,10 @@
 import { epicSetTaskKindV10 } from "./epic/task-kind";
 import { hostAccountSettingsRefreshV10 } from "@traycer/protocol/host/account-settings/contracts";
 import {
+  hostPreviousAccountReadV10,
+  hostPreviousAccountRemoveV10,
+} from "@traycer/protocol/host/previous-account";
+import {
   epicCreateV14,
   epicCreateUpgradeV13ToV14,
   epicCreateV15,
@@ -8194,6 +8198,32 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       versions: {
         0: {
           contract: hostAccountSettingsRefreshV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.previousAccount.read": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostPreviousAccountReadV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.previousAccount.remove": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostPreviousAccountRemoveV10,
           upgradeFromPreviousVersion: null,
         },
       },

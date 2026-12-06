@@ -1446,17 +1446,41 @@ describe("callHostRpc", () => {
     },
   );
 
-  const unknownProfileCodes: ReadonlyArray<"RPC_ERROR" | "removed-by-person"> =
-    ["RPC_ERROR", "removed-by-person"];
-  it.each(unknownProfileCodes)(
-    "maps the unknown-profile refusal under %s to INVALID_ARGUMENT",
-    async (wire) => {
-      const message =
-        'No profile "work" is registered for provider "claude-code".';
+  it("maps an older host's unknown-profile refusal under RPC_ERROR to INVALID_ARGUMENT", async () => {
+    const message =
+      'No profile "work" is registered for provider "claude-code".';
+    const mapped = await toAgentCliError(
+      Promise.reject(
+        new HostRpcError({
+          code: "RPC_ERROR",
+          message,
+          requestId: "r1",
+          method: "agent.sendMessage",
+          fatalDetails: null,
+        }),
+      ),
+    ).catch((error: unknown) => error);
+
+    expect(mapped).toMatchObject({
+      code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+      message: `traycer: ${message}`,
+      details: null,
+      exitCode: 1,
+    });
+  });
+
+  // The host names the removed account's id in its sentence; the CLI prints
+  // the missing-profile sentence instead, whatever the host said.
+  it.each([
+    'No profile "work" is registered for provider "claude-code".',
+    "The provider request was refused for another reason.",
+  ])(
+    "maps removed-by-person to the missing-profile sentence (%s)",
+    async (message) => {
       const mapped = await toAgentCliError(
         Promise.reject(
           new HostRpcError({
-            code: wire,
+            code: "removed-by-person",
             message,
             requestId: "r1",
             method: "agent.sendMessage",
@@ -1467,7 +1491,7 @@ describe("callHostRpc", () => {
 
       expect(mapped).toMatchObject({
         code: CLI_ERROR_CODES.INVALID_ARGUMENT,
-        message: `traycer: ${message}`,
+        message: "traycer: That profile no longer exists. Choose a profile.",
         details: null,
         exitCode: 1,
       });

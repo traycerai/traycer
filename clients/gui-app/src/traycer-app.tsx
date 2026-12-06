@@ -42,6 +42,7 @@ import { MobileStripFormScope } from "@/components/layout/tabs/mobile-strip-form
 import { CommandPaletteProvider } from "@/providers/command-palette-provider";
 import { HostCredentialProvisionProvider } from "@/providers/host-credential-provision-provider";
 import { SettingsSaveCoordinatorProvider } from "@/providers/settings-save-coordinator-provider";
+import { SettingsEnvironmentPickPersistLifecycleBridge } from "@/providers/settings-environment-pick-persist-lifecycle-bridge";
 import { AccountPreferencesGate } from "@/providers/account-preferences-gate";
 import { EpicCanvasPersistLifecycleBridge } from "@/providers/epic-canvas-persist-lifecycle-bridge";
 import { ViewReplicaLifecycleMount } from "@/providers/view-replica-lifecycle-mount";
@@ -299,6 +300,7 @@ function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
           <HostCredentialProvisionProvider>
             <EpicSessionLifecycleBridge>
               <SettingsSaveCoordinatorProvider>
+                <SettingsEnvironmentPickPersistLifecycleBridge />
                 <EpicCanvasPersistLifecycleBridge>
                   <LandingTerminalPersistLifecycleBridge>
                     <LandingTerminalTombstoneRecoveryBridge />

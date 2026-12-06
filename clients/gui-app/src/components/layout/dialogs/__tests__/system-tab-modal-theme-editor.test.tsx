@@ -135,6 +135,12 @@ vi.mock("@/components/settings/host-scope/use-host-scope", () => {
 // History content is outside this regression's modal-lock boundary and needs
 // the full host runtime. Keep the actual system modal shell while isolating
 // that unrelated surface.
+vi.mock("@/components/settings/host-scope/use-host-options", async () => {
+  const { hostOptionsFixture } =
+    await import("@/components/settings/host-scope/host-scope-fixture");
+  const options = hostOptionsFixture({});
+  return { useHostOptions: () => options };
+});
 vi.mock("@/components/epics/history-modal-content", () => ({
   HistoryModalContent: () => null,
 }));

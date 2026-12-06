@@ -741,7 +741,7 @@ describe("<ProfileEditDialog /> sign-out gate", () => {
       expect(fixture.auth.signOutProfileRecord).toHaveBeenCalledTimes(1),
     );
     expect(fixture.auth.signOutProfileRecord).toHaveBeenCalledWith(
-      "listed-environment",
+      expect.objectContaining({ environmentId: "listed-environment" }),
       "claude-code",
       "profile-work",
       null,

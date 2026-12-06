@@ -11,6 +11,7 @@ import {
 import { profileUsesRecord } from "@/components/providers/provider-profile-model";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
+import { expectedHostOf } from "@/lib/host/expected-host";
 import {
   HOST_UNSUPPORTED_MESSAGE,
   toastFromHostError,
@@ -52,11 +53,11 @@ export function useAccountProfileSetEnabledForClient(
         throw enablementError("E_HOST_UNSUPPORTED");
       if (hostId === null || client === null || auth === null)
         throw enablementError("RPC_ERROR");
-      const context =
-        resolveNamedHostClient(
-          { hostClient: client },
-          hostId,
-        )?.getRequestContext() ?? null;
+      const pinnedClient = resolveNamedHostClient(
+        { hostClient: client },
+        hostId,
+      );
+      const context = pinnedClient?.getRequestContext() ?? null;
       if (
         context === null ||
         context.abortSignal.aborted ||
@@ -68,7 +69,10 @@ export function useAccountProfileSetEnabledForClient(
           (entry) => entry[1] === variables.providerId,
         )?.[0] ?? variables.providerId;
       const result = await auth.setProfileRecordEnabled(
-        variables.environmentId,
+        {
+          environmentId: variables.environmentId,
+          expectedHost: expectedHostOf(pinnedClient, hostId, queryClient),
+        },
         harnessId,
         { profileId: variables.profileId, enabled: variables.enabled },
         context.abortSignal,

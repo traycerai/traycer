@@ -24,6 +24,7 @@ import { HostOverviewOperationCard } from "@/components/settings/panels/host-ove
  * props of the component that draws it, or `null` where the page withholds it.
  */
 export interface HostOverviewNoticesProps {
+  readonly previousAccount?: ReactNode;
   /**
    * The offline notice's sentence, or `null`. Set only while the host can't be
    * reached for a reason other than a restart, and then it is the strip's only
@@ -60,6 +61,7 @@ export function HostOverviewNotices(
   props: HostOverviewNoticesProps,
 ): ReactNode {
   if (
+    !props.previousAccount &&
     props.offlineNotice === null &&
     props.offlineRetry === null &&
     props.operation === null &&
@@ -97,6 +99,7 @@ export function HostOverviewNotices(
       className="flex shrink-0 flex-col gap-2 px-5 pb-3"
       data-testid="host-overview-notices"
     >
+      {props.previousAccount}
       {props.offlineNotice === null ? (
         retry
       ) : (

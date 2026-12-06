@@ -21,6 +21,7 @@ const RESULT_COPY: Record<
   string
 > = {
   "binding-changed": "This connection changed. Refresh and try again.",
+  "host-not-bound": "Couldn't save the API key.",
   "malformed-key": "Couldn't save the API key.",
   unauthorized: "Please sign in again.",
   forbidden: "You don't have permission to do that.",
@@ -56,6 +57,8 @@ export function TeamProfileApiKeyForm(props: {
           profileId: props.profile.profileId,
           harnessId,
           key,
+          // A team page names its environment; no computer's placement chose it.
+          expectedHostId: null,
         });
       } catch {
         return { kind: "failed" };

@@ -1,5 +1,4 @@
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
-import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { useCallback, useMemo } from "react";
 import {
   queryOptions,
@@ -8,12 +7,14 @@ import {
 } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type {
-  EnvironmentHostListResponseV12,
-  EnvironmentHostRecordV11,
-} from "@traycer/protocol/host/environment/contracts";
+  ConfigurationHostAnswer,
+  ShownConfigurationHostList,
+} from "@traycer-clients/shared/environment/configuration-hosts";
+import type { EnvironmentHostRecordV11 } from "@traycer/protocol/host/environment/contracts";
+import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import {
-  beginEnvironmentCloudOperation,
-  environmentCloudQueryKey,
+  beginEnvironmentCloudAnswers,
+  environmentCloudQuery,
   useEnvironmentCloud,
 } from "@/hooks/environment/use-environment-cloud";
 import {
@@ -58,6 +59,7 @@ export function useEnvironmentHostLists(
 ): EnvironmentHostLists {
   const cloud = useEnvironmentCloud();
   const viewerUserId = useCloudChatViewerId();
+  const ownHostId = useReactiveLocalHostId();
   const authorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
@@ -70,9 +72,7 @@ export function useEnvironmentHostLists(
   // answer moves rather than new ones every render.
   const combine = useCallback(
     (
-      results: Array<
-        UseQueryResult<EnvironmentHostListResponseV12, HostRpcError>
-      >,
+      results: Array<UseQueryResult<ShownConfigurationHostList, HostRpcError>>,
     ): EnvironmentHostLists => {
       const hostsByEnvironmentId = new Map<
         string,
@@ -102,21 +102,26 @@ export function useEnvironmentHostLists(
     },
     [ids],
   );
+  // The cache keeps authn's whole answer, read through its `shown` with this
+  // app's computer as it is now.
+  const select = useCallback(
+    (answer: ConfigurationHostAnswer) => answer.shown(ownHostId),
+    [ownHostId],
+  );
   return useQueries({
     queries: ids.map((environmentId) =>
-      // `cloud` is the sign-in of the viewer the key already names; adding it
-      // would refetch on its identity alone.
-      // eslint-disable-next-line @tanstack/query/exhaustive-deps
-      queryOptions<EnvironmentHostListResponseV12, HostRpcError>({
-        queryKey: environmentCloudQueryKey(
-          METHOD,
-          { environmentId },
-          viewerUserId,
-          [],
-        ),
-        meta: signInReadMeta(viewerUserId, null),
+      queryOptions<
+        ConfigurationHostAnswer,
+        HostRpcError,
+        ShownConfigurationHostList
+        // `cloud` is the sign-in of the viewer the key already names; adding
+        // it would refetch on its identity alone.
+        // eslint-disable-next-line @tanstack/query/exhaustive-deps
+      >({
+        ...environmentCloudQuery(METHOD, { environmentId }, viewerUserId, []),
         queryFn: () =>
-          beginEnvironmentCloudOperation(cloud)(METHOD, { environmentId }),
+          beginEnvironmentCloudAnswers(cloud).hostList(environmentId),
+        select,
         enabled:
           enabled && cloud !== null && viewerUserId.length > 0 && authorized,
         refetchOnWindowFocus: false,

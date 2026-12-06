@@ -1,18 +1,14 @@
+import { refreshComputerPlacementReads } from "@/hooks/environment/environment-host-list-key";
 import {
   queryOptions,
   useMutation,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { readServingTierHostId } from "@/lib/host/app-serving-decision";
 import type { TeamComputerFailure } from "@traycer-clients/shared/host-client/team-computers";
 import { useHostBinding } from "@/lib/host";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
-import {
-  authMutationKeys,
-  authQueryKeys,
-  hostQueryKeys,
-} from "@/lib/query-keys";
+import { authMutationKeys, authQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { noteOwnClaim } from "@/stores/hosts/claimed-computer-notice-store";
 import { useRunnerHost } from "@/providers/use-runner-host";
@@ -118,13 +114,7 @@ export function useTeamComputerClaim(
           queryKey: hostEnvironmentBindingQueryKey(hostId, userId),
         });
       }
-      void queryClient.invalidateQueries({
-        queryKey: hostQueryKeys.methodScope(
-          readServingTierHostId("environment.status", hostId, null, null),
-          "environment.status",
-        ),
-      });
-      void invalidateEnvironmentReads(queryClient, ["environment.host.list"]);
+      refreshComputerPlacementReads(queryClient, hostId);
       void binding?.directory.refresh();
       requestFleetRefresh(runnerHost);
     },

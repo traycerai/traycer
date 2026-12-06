@@ -1289,6 +1289,7 @@ function RateLimitHostPickerRow({
         disabled={false}
         isLoading={scope.isLoading}
         listsFailed={scope.listsFailed}
+        accountHasHost={false}
         onRetryLists={scope.retryLists}
         updateViewForHost={null}
         composer={null}

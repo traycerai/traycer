@@ -12,7 +12,7 @@ import { useConfigurationSource } from "@/components/settings/environment/config
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
-import { useEnvironmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
+import { useConfigurationHostListQuery } from "@/hooks/environment/use-configuration-host-list-query";
 import type { HostRpcRegistry } from "@/lib/host";
 import {
   authorizesCloudCapability,
@@ -79,11 +79,8 @@ export function useTeamViewingHost(): TeamViewingHost {
     authorizesCloudCapability(state.status),
   );
   const environmentId = source.kind === "pool" ? source.environmentId : "";
-  const hosts = useEnvironmentCloudQuery({
-    method: "environment.host.list",
-    params: { environmentId },
-    cacheKeyIdentity: [],
-    mapResponse: (response): EnvironmentHostListResponseV11 => response,
+  const hosts = useConfigurationHostListQuery({
+    environmentId,
     enabled: source.kind === "pool",
     poll: true,
   });

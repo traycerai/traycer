@@ -34,6 +34,7 @@ import {
 import {
   CLIENT_CAPABILITY_FINAL_STOP,
   CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1,
+  CLIENT_CAPABILITY_PROFILE_REFUSAL_CODES_V1,
 } from "@traycer/protocol/framework/ws-protocol";
 import {
   defineStreamRpcContract,
@@ -11861,6 +11862,47 @@ describe("RemoteSession own-delete-verdict declaration", () => {
               : expect.not.arrayContaining(ownDeleteVerdict),
           );
         }
+      } finally {
+        session.close();
+      }
+    },
+    TEST_BUDGET_MS,
+  );
+});
+
+describe("RemoteSession profile refusal codes declaration", () => {
+  it.each([
+    {
+      label: "lists the name when the client reads the codes",
+      options: { readsProfileRefusalCodes: true },
+      lists: true,
+    },
+    { label: "omits it when the option is absent", options: {}, lists: false },
+    {
+      label: "omits it when the option is false",
+      options: { readsProfileRefusalCodes: false },
+      lists: false,
+    },
+  ])(
+    "$label",
+    async ({ options, lists }) => {
+      const relay = new FakeRelayHost();
+      const lease = new MutableBearerLease("valid-token", "user-1");
+      const session = new RemoteSession({
+        ...buildSessionOptions(relay, lease, null),
+        ...options,
+      });
+      try {
+        session.start();
+        await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
+
+        const listed = relay.openCapabilities[0];
+        const code = [CLIENT_CAPABILITY_PROFILE_REFUSAL_CODES_V1];
+        expect(listed).toEqual(
+          lists
+            ? expect.arrayContaining(code)
+            : expect.not.arrayContaining(code),
+        );
       } finally {
         session.close();
       }

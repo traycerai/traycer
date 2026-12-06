@@ -1327,6 +1327,7 @@ describe("DesktopRunnerHost.replaceEnvironmentApiKey", () => {
       profileId: "profile-1",
       harnessId: "claude",
       key: "fixture-key",
+      expectedHostId: null,
     };
 
     await expect(
