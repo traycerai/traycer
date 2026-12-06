@@ -25,6 +25,7 @@ import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope
 export function useSettingsHostEntry(): {
   readonly failed: boolean;
   readonly refusalCount: number;
+  readonly refusalIdentity: string | null;
   readonly retryStatus: (() => void) | null;
   readonly retry: () => void;
   /**
@@ -92,13 +93,14 @@ export function useSettingsHostEntry(): {
     binding?.explicit === true
       ? { kind: "team", environmentId: binding.environment.environmentId }
       : { kind: "personal" };
-  const { membership, refusalCount } = useHostsRunningConfigurationForEntry(
-    candidate,
-    targetHostId !== null &&
-      local === undefined &&
-      !unread &&
-      binding !== undefined,
-  );
+  const { membership, refusalCount, refusalIdentity } =
+    useHostsRunningConfigurationForEntry(
+      candidate,
+      targetHostId !== null &&
+        local === undefined &&
+        !unread &&
+        binding !== undefined,
+    );
   const resolved = resolveSettingsHostEntry({
     targetHostId,
     targetMissing:
@@ -140,6 +142,7 @@ export function useSettingsHostEntry(): {
   return {
     retryStatus: statusState === "failed" ? retryStatus : null,
     refusalCount,
+    refusalIdentity,
     failed:
       targetHostId !== null &&
       (bindings.failedHostIds.includes(targetHostId) ||

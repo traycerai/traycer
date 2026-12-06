@@ -21,6 +21,7 @@ import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-envi
 
 const fixture = vi.hoisted(() => ({
   local: false,
+  teamId: "team-a",
   listCalls: 0,
   statusReads: 0,
   deferred: null as {
@@ -69,7 +70,7 @@ vi.mock("@/hooks/bots/use-host-environment-bindings-query", () => ({
       : new Map([
           [
             "host-a",
-            { explicit: true, environment: { environmentId: "team-a" } },
+            { explicit: true, environment: { environmentId: fixture.teamId } },
           ],
         ]),
     failedHostIds: [],
@@ -91,25 +92,31 @@ vi.mock("@/components/settings/personal/use-personal-computers", () => ({
     participants: [],
   }),
 }));
-vi.mock("@/hooks/environment/use-environment-cloud", () => ({
-  useEnvironmentCloudQuery: (args: {
-    params: { environmentId: string };
-    enabled: boolean;
-  }) =>
-    useQuery(
-      queryOptions({
-        queryKey: ["membership-test", args.params.environmentId],
-        queryFn: async () => {
-          fixture.listCalls += 1;
-          if (fixture.deferred !== null) return fixture.deferred.promise;
-          throw refusal();
-        },
-        enabled: args.enabled,
-        retry: false,
-        staleTime: Infinity,
-      }),
-    ),
-}));
+vi.mock(
+  "@/hooks/environment/use-environment-cloud",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/environment/use-environment-cloud")
+    >()),
+    useEnvironmentCloudQuery: (args: {
+      params: { environmentId: string };
+      enabled: boolean;
+    }) =>
+      useQuery(
+        queryOptions({
+          queryKey: ["membership-test", args.params.environmentId],
+          queryFn: async () => {
+            fixture.listCalls += 1;
+            if (fixture.deferred !== null) return fixture.deferred.promise;
+            throw refusal();
+          },
+          enabled: args.enabled,
+          retry: false,
+          staleTime: Infinity,
+        }),
+      ),
+  }),
+);
 vi.mock("@/hooks/host/use-host-negotiated-method-version", () => ({
   useHostNegotiatedMethodVersions: () => new Map([["host-a", true]]),
 }));
@@ -119,6 +126,7 @@ vi.mock("@/lib/host/session-connectivity", () => ({
 
 beforeEach(() => {
   fixture.local = false;
+  fixture.teamId = "team-a";
   fixture.listCalls = 0;
   fixture.statusReads = 0;
   fixture.deferred = null;
@@ -225,4 +233,59 @@ it("keeps a Local link when a disabled membership observer has a cached refusal"
     }),
   );
   expect(fixture.statusReads).toBe(2);
+});
+
+it("keeps waiting for the current membership read when the binding changes", async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  for (const [id, count] of [
+    ["team-a", 1],
+    ["team-b", 2],
+  ] as const) {
+    const key = ["membership-test", id];
+    client.setQueryData(key, { hosts: [] });
+    for (let read = 0; read < count; read++) {
+      await client
+        .fetchQuery(
+          queryOptions({
+            queryKey: key,
+            queryFn: () => Promise.reject(refusal()),
+            retry: false,
+            staleTime: 0,
+          }),
+        )
+        .catch(() => undefined);
+    }
+  }
+  const pending = Promise.withResolvers<never>();
+  fixture.deferred = pending;
+  useProvidersFocusStore
+    .getState()
+    .setProfileFocus({
+      harnessId: "codex",
+      hostId: "host-a",
+      profileId: "work",
+      startSignIn: true,
+    });
+  const page = () => (
+    <QueryClientProvider client={client}>
+      <ProvidersDeepLink shownHostId={null}>
+        <div>Remembered page</div>
+      </ProvidersDeepLink>
+    </QueryClientProvider>
+  );
+  const control = render(page());
+  await waitFor(() => expect(fixture.listCalls).toBeGreaterThan(0));
+  expect(screen.queryByText("Remembered page")).toBeNull();
+  fixture.teamId = "team-b";
+  control.rerender(page());
+  expect(screen.queryByText("Remembered page")).toBeNull();
+  expect(useSettingsHostScopeStore.getState().pendingHostId).toBe("host-a");
+  await waitFor(() => expect(fixture.listCalls).toBeGreaterThan(1));
+  await act(async () => {
+    pending.reject(refusal());
+    await pending.promise.catch(() => undefined);
+  });
+  expect(await screen.findByText("Remembered page")).toBeTruthy();
 });

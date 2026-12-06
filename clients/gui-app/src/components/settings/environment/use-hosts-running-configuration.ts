@@ -1,7 +1,11 @@
 import { useCallback } from "react";
 import { environmentReadData } from "@/hooks/environment/environment-read-data";
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
-import { useEnvironmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
+import {
+  environmentCloudQueryKey,
+  useEnvironmentCloudQuery,
+} from "@/hooks/environment/use-environment-cloud";
+import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { localPickerRow } from "@/components/settings/environment/environment-picker-model";
 import {
   hostsRunningConfiguration,
@@ -62,7 +66,9 @@ export function useHostsRunningConfigurationForEntry(
 ): {
   readonly membership: HostsRunningConfiguration;
   readonly refusalCount: number;
+  readonly refusalIdentity: string | null;
 } {
+  const viewerId = useCloudChatViewerId();
   const personalTarget = target.kind === "personal";
   const personal = usePersonalEnvironment(personalTarget);
   const environmentId =
@@ -133,6 +139,7 @@ export function useHostsRunningConfigurationForEntry(
       state,
       retry,
     },
+    refusalIdentity: membershipQueryIdentity(enabled, environmentId, viewerId),
     refusalCount:
       enabled &&
       environmentId !== null &&
@@ -141,6 +148,22 @@ export function useHostsRunningConfigurationForEntry(
         ? list.errorUpdateCount
         : 0,
   };
+}
+
+function membershipQueryIdentity(
+  enabled: boolean,
+  environmentId: string | null,
+  viewerId: string,
+): string | null {
+  if (!enabled || environmentId === null) return null;
+  return JSON.stringify(
+    environmentCloudQueryKey(
+      "environment.host.list",
+      { environmentId },
+      viewerId,
+      [],
+    ),
+  );
 }
 
 /**
