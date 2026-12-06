@@ -174,9 +174,7 @@ export async function requestCooperativeShutdown(
   if (outcome.kind === "commit-denied") {
     return { kind: "unreachable", cause: "commit denied (expired-or-unknown)" };
   }
-  return outcome.kind === "update-refused"
-    ? foldUpdateRefusal(environment, operation, outcome)
-    : outcome;
+  return outcome;
 }
 
 /**
@@ -227,25 +225,8 @@ export async function requestCooperativeShutdownReportingWithCause(
       exitCode: 1,
     });
   }
-  if (outcome.kind === "update-refused" && restartCause === "update")
-    throw updateRefused(outcome);
-  return outcome.kind === "update-refused"
-    ? foldUpdateRefusal(environment, operation, outcome)
-    : outcome;
-}
-
-// A host that refuses a claim without the update cause as an update has
-// broken its promise. `busy` escalates nothing, and the line finds that host.
-function foldUpdateRefusal(
-  environment: Environment,
-  operation: string,
-  refused: UpdateRefusedOutcome,
-): { readonly kind: "busy" } {
-  createCliLogger(environment).warn(
-    "The host refused a claim without the update cause as an update; read as busy",
-    { lane: operation, denied: refused.denied },
-  );
-  return { kind: "busy" };
+  if (outcome.kind === "update-refused") throw updateRefused(outcome);
+  return outcome;
 }
 
 type ShutdownCommitOutcome =
@@ -286,6 +267,26 @@ export async function requestStrictCooperativeShutdown(
   return outcome.kind === "commit-denied" ? { kind: "busy" } : outcome;
 }
 
+async function claimAndCommitShutdown(
+  environment: Environment,
+  operation: string,
+  intent: ShutdownClaimIntent,
+  onHostAddressed: (() => void) | null,
+  requireExact: boolean,
+  beforeCommit: BeforeCooperativeCommit | undefined,
+  expectedHost: RestartTargetHost | undefined,
+  restartCause: undefined,
+): Promise<CooperativeShutdownOutcome | { readonly kind: "commit-denied" }>;
+async function claimAndCommitShutdown(
+  environment: Environment,
+  operation: string,
+  intent: ShutdownClaimIntent,
+  onHostAddressed: (() => void) | null,
+  requireExact: boolean,
+  beforeCommit: BeforeCooperativeCommit | undefined,
+  expectedHost: RestartTargetHost | undefined,
+  restartCause: "update" | undefined,
+): Promise<ShutdownCommitOutcome>;
 async function claimAndCommitShutdown(
   environment: Environment,
   operation: string,
@@ -380,13 +381,32 @@ export async function requestShutdownClaimReportingWithCause(
     undefined,
     restartCause,
   );
-  if (claim.kind === "update-refused" && restartCause === "update")
-    throw updateRefused(claim);
-  return claim.kind === "update-refused"
-    ? foldUpdateRefusal(environment, operation, claim)
-    : claim;
+  if (claim.kind === "update-refused") throw updateRefused(claim);
+  return claim;
 }
 
+async function beginShutdownClaim(
+  environment: Environment,
+  operation: string,
+  intent: ShutdownClaimIntent,
+  onHostAddressed: (() => void) | null,
+  ttlMs: number,
+  requireExact: boolean,
+  beforeCommit: BeforeCooperativeCommit | undefined,
+  expectedHost: RestartTargetHost | undefined,
+  restartCause: undefined,
+): Promise<Exclude<PendingShutdownClaim, UpdateRefusedOutcome>>;
+async function beginShutdownClaim(
+  environment: Environment,
+  operation: string,
+  intent: ShutdownClaimIntent,
+  onHostAddressed: (() => void) | null,
+  ttlMs: number,
+  requireExact: boolean,
+  beforeCommit: BeforeCooperativeCommit | undefined,
+  expectedHost: RestartTargetHost | undefined,
+  restartCause: "update" | undefined,
+): Promise<PendingShutdownClaim>;
 async function beginShutdownClaim(
   environment: Environment,
   operation: string,
@@ -527,9 +547,19 @@ async function beginShutdownClaim(
           );
     if (gate !== undefined) gate.answered = true;
     if ("denied" in claimed) {
-      return claimed.denied === "busy"
-        ? { kind: "busy" }
-        : { kind: "update-refused", denied: claimed.denied };
+      if (
+        claimed.denied === "update-unverified" ||
+        claimed.denied === "update-unchecked"
+      ) {
+        if (restartCause === "update") {
+          return { kind: "update-refused", denied: claimed.denied };
+        }
+        logger.warn(
+          "The host refused a claim without the update cause as an update; read as busy",
+          { lane: operation, denied: claimed.denied },
+        );
+      }
+      return { kind: "busy" };
     }
     const { token } = claimed.granted;
     const releaseClaim = async (): Promise<boolean> => {
