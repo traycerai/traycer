@@ -324,6 +324,7 @@ function makeFakeListRef(node: HTMLDivElement): FakeListRef {
         rowSizes,
       }),
     reportContentInset: notImplemented,
+    retireReaderAnchor: notImplemented,
     scrollIndexIntoView: notImplemented,
     scrollItemIntoView: notImplemented,
     scrollToEnd,

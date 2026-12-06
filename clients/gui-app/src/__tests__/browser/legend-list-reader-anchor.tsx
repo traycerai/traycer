@@ -1,0 +1,394 @@
+import {
+  LegendList,
+  type LegendListReaderAnchor,
+  type LegendListReaderAnchorCandidate,
+  type LegendListReaderAnchorHeld,
+  type LegendListRef,
+  type MaintainVisibleContentPositionConfig,
+} from "@legendapp/list/react";
+import { useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
+import { createRoot } from "react-dom/client";
+
+import { isRecord } from "@/lib/editor/prosemirror-json";
+
+/**
+ * The chat transcript's list (`LegendList`) holding a reader anchor set by
+ * hand: the page stands in for the app that captures what a reader away from
+ * the end is looking at and passes it as `readerAnchor`, so the list's hold is
+ * driven on its own, before any app code supplies one.
+ *
+ * Sixty rows of content `c0` to `c59`, each a media block, a paragraph and a
+ * tail block. The paragraph is the reading element
+ * (`[data-reading=<content id>]`); its text reflows with the pane's width
+ * (`[data-testid=pane]`, 600x700 at load). `__resizeBlock` sets a media or
+ * tail block's height on its element with no React commit, so the list's
+ * ResizeObserver is the only one to hear of it, and keeps that height for the
+ * row's later renders. `__reindex` gives every row a new list key for the same
+ * content, as the transcript's window does on a re-index, and remaps the
+ * anchor's candidates to the new keys in the same commit.
+ *
+ * The scroller is `[data-testid=list]`. Every hold the list reports
+ * (`legend-list-reader-anchor-held`), every write it announces
+ * (`legend-list-scroller-moved`), every scroll event and every wheel event is
+ * logged with the animation frame it arrived in (`__log`). `__wheelPlan` is
+ * what the page, as the app, does about the next wheel: retire the anchor in
+ * the wheel's own handler or not, and resize a block on the first scroll event
+ * after it. Scroll events run before the frame's ResizeObserver delivery, so
+ * the list's size pass for that block runs in the frame the wheel scrolled in,
+ * after the scroll.
+ */
+
+type Block = "media" | "tail";
+
+interface BlockResize {
+  readonly contentId: string;
+  readonly block: Block;
+  readonly height: number;
+}
+
+interface AnchorSpec {
+  readonly generation: number;
+  /** Content ids, in the order the list tries them. */
+  readonly contentIds: readonly string[];
+  /** Whether each candidate names its reading element, or only its offset. */
+  readonly withNode: boolean;
+}
+
+interface WheelPlan {
+  readonly retire: boolean;
+  readonly resize: BlockResize | null;
+}
+
+interface ScrollerMetrics {
+  readonly scrollTop: number;
+  readonly scrollHeight: number;
+  readonly clientHeight: number;
+}
+
+type LogEntry =
+  | {
+      readonly kind: "held";
+      readonly frame: number;
+      readonly scrollTop: number;
+      readonly detail: LegendListReaderAnchorHeld;
+    }
+  | {
+      readonly kind: "moved";
+      readonly frame: number;
+      readonly scrollTop: number;
+      readonly from: number;
+      readonly to: number;
+      readonly cause: string;
+    }
+  | {
+      readonly kind: "scroll" | "wheel";
+      readonly frame: number;
+      readonly scrollTop: number;
+    };
+
+declare global {
+  interface Window {
+    /** Sets the anchor from where each content's reading element stands now. */
+    __capture?: (spec: AnchorSpec) => LegendListReaderAnchor;
+    /** Stops supplying an anchor. */
+    __clearAnchor?: () => void;
+    /** `retireReaderAnchor()` on the list. */
+    __retire?: () => boolean;
+    __resizeBlock?: (resize: BlockResize) => void;
+    /** New list keys for every row, the anchor remapped in the same commit. */
+    __reindex?: () => void;
+    /** Sets the pane's width on its element, with no React commit. */
+    __setPaneWidth?: (width: number) => void;
+    /** The reading element's offset from the scroller's top; null unmounted. */
+    __reading?: (contentId: string) => number | null;
+    __metrics?: () => ScrollerMetrics;
+    __log?: LogEntry[];
+    __frame?: number;
+    /** One-shot: what the page does about the next wheel. */
+    __wheelPlan?: WheelPlan | null;
+  }
+}
+
+interface Row {
+  readonly key: string;
+  readonly contentId: string;
+  readonly text: string;
+}
+
+const ROW_COUNT = 60;
+const MVCP: MaintainVisibleContentPositionConfig<Row> = {
+  data: true,
+  size: true,
+};
+const LOREM =
+  "The reader is somewhere in the middle of this paragraph and expects it to stay where it is while the list lays out rows above and around it. ";
+
+const blockHeights = new Map<string, { media: number; tail: number }>(
+  Array.from({ length: ROW_COUNT }, (_, index) => [
+    `c${String(index)}`,
+    { media: index % 3 === 0 ? 80 : 0, tail: 200 },
+  ]),
+);
+
+function rowsFor(generation: number): Row[] {
+  return Array.from({ length: ROW_COUNT }, (_, index) => ({
+    key: `g${String(generation)}-${String(index)}`,
+    contentId: `c${String(index)}`,
+    text: LOREM.repeat(1 + ((index * 7) % 5)),
+  }));
+}
+
+function blockHeight(contentId: string, block: Block): number {
+  const heights = blockHeights.get(contentId);
+  if (heights === undefined) throw new Error(`no content ${contentId}`);
+  return heights[block];
+}
+
+function readingElement(contentId: string): HTMLElement | null {
+  return document.querySelector<HTMLElement>(`[data-reading="${contentId}"]`);
+}
+
+function readHeld(detail: unknown): LegendListReaderAnchorHeld | null {
+  if (!isRecord(detail)) return null;
+  const { generation, candidate, key, remainder, pending } = detail;
+  if (
+    typeof generation !== "number" ||
+    typeof candidate !== "number" ||
+    (typeof key !== "string" && key !== null) ||
+    typeof remainder !== "number" ||
+    typeof pending !== "boolean"
+  ) {
+    return null;
+  }
+  return { generation, candidate, key, remainder, pending };
+}
+
+function TranscriptRow({ row }: { readonly row: Row }) {
+  return (
+    <div
+      data-row={row.key}
+      style={{
+        boxSizing: "border-box",
+        borderBottom: "1px solid #ccc",
+        padding: 8,
+      }}
+    >
+      <div
+        data-media={row.contentId}
+        style={{
+          height: blockHeight(row.contentId, "media"),
+          background: "#eef",
+        }}
+      />
+      <p data-reading={row.contentId} style={{ margin: 0 }}>
+        {row.contentId}: {row.text}
+      </p>
+      <div
+        data-tail={row.contentId}
+        style={{ height: blockHeight(row.contentId, "tail") }}
+      />
+    </div>
+  );
+}
+
+export function Harness() {
+  const [{ rows, anchor }, setView] = useState<{
+    rows: readonly Row[];
+    anchor: LegendListReaderAnchor | undefined;
+  }>({ rows: rowsFor(0), anchor: undefined });
+  const listRef = useRef<LegendListRef>(null);
+  const keyGeneration = useRef(0);
+
+  useEffect(() => {
+    const list = listRef.current;
+    if (list === null) throw new Error("no list");
+    const scroller = list.getScrollableNode();
+    const log: LogEntry[] = [];
+    window.__log = log;
+    window.__frame = 0;
+    let frameHandle = requestAnimationFrame(function tick() {
+      window.__frame = (window.__frame ?? 0) + 1;
+      frameHandle = requestAnimationFrame(tick);
+    });
+    const frame = (): number => window.__frame ?? 0;
+    const resizeBlock = ({ contentId, block, height }: BlockResize): void => {
+      const heights = blockHeights.get(contentId);
+      if (heights === undefined) throw new Error(`no content ${contentId}`);
+      heights[block] = height;
+      const element = document.querySelector<HTMLElement>(
+        `[data-${block}="${contentId}"]`,
+      );
+      if (element !== null) element.style.height = `${String(height)}px`;
+    };
+    const onHeld = (event: Event): void => {
+      const detail =
+        event instanceof CustomEvent ? readHeld(event.detail) : null;
+      if (detail === null) throw new Error("unreadable held report");
+      log.push({
+        kind: "held",
+        frame: frame(),
+        scrollTop: scroller.scrollTop,
+        detail,
+      });
+    };
+    const onMoved = (event: Event): void => {
+      const detail: unknown =
+        event instanceof CustomEvent ? event.detail : null;
+      if (!isRecord(detail)) return;
+      const { from, to, cause } = detail;
+      if (
+        typeof from !== "number" ||
+        typeof to !== "number" ||
+        typeof cause !== "string"
+      ) {
+        return;
+      }
+      log.push({
+        kind: "moved",
+        frame: frame(),
+        scrollTop: scroller.scrollTop,
+        from,
+        to,
+        cause,
+      });
+    };
+    let resizeOnScroll: BlockResize | null = null;
+    const onScroll = (): void => {
+      log.push({
+        kind: "scroll",
+        frame: frame(),
+        scrollTop: scroller.scrollTop,
+      });
+      if (resizeOnScroll !== null) {
+        resizeBlock(resizeOnScroll);
+        resizeOnScroll = null;
+      }
+    };
+    // Not passive: the wheel reaches this handler before the scroller moves,
+    // as an app's own wheel listener does.
+    const onWheel = (): void => {
+      log.push({
+        kind: "wheel",
+        frame: frame(),
+        scrollTop: scroller.scrollTop,
+      });
+      const plan = window.__wheelPlan;
+      if (plan === undefined || plan === null) return;
+      window.__wheelPlan = null;
+      if (plan.retire) listRef.current?.retireReaderAnchor();
+      resizeOnScroll = plan.resize;
+    };
+    scroller.addEventListener("legend-list-reader-anchor-held", onHeld);
+    scroller.addEventListener("legend-list-scroller-moved", onMoved);
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    scroller.addEventListener("wheel", onWheel, { passive: false });
+
+    window.__capture = ({ generation, contentIds, withNode }) => {
+      const top = scroller.getBoundingClientRect().top;
+      const candidates: LegendListReaderAnchorCandidate[] = [];
+      for (const contentId of contentIds) {
+        const reading = readingElement(contentId);
+        const row = reading?.closest<HTMLElement>("[data-row]");
+        const key = row?.dataset.row;
+        if (
+          reading === null ||
+          row === null ||
+          row === undefined ||
+          key === undefined
+        ) {
+          throw new Error(`${contentId} is not mounted`);
+        }
+        const readingTop = reading.getBoundingClientRect().top;
+        candidates.push({
+          key,
+          node: withNode ? () => readingElement(contentId) : null,
+          offsetInRow: readingTop - row.getBoundingClientRect().top,
+          screenOffset: readingTop - top,
+        });
+      }
+      const captured: LegendListReaderAnchor = { generation, candidates };
+      flushSync(() => {
+        setView((current) => ({ ...current, anchor: captured }));
+      });
+      return captured;
+    };
+    window.__clearAnchor = () => {
+      flushSync(() => {
+        setView((current) => ({ ...current, anchor: undefined }));
+      });
+    };
+    window.__retire = () => listRef.current?.retireReaderAnchor() ?? false;
+    window.__resizeBlock = resizeBlock;
+    window.__reindex = () => {
+      keyGeneration.current += 1;
+      const next = rowsFor(keyGeneration.current);
+      flushSync(() => {
+        setView((current) => {
+          const remapped =
+            current.anchor === undefined
+              ? undefined
+              : {
+                  generation: current.anchor.generation,
+                  candidates: current.anchor.candidates.map((candidate) => {
+                    const index = current.rows.findIndex(
+                      (row) => row.key === candidate.key,
+                    );
+                    if (index === -1)
+                      throw new Error(`no row for ${candidate.key}`);
+                    return { ...candidate, key: next[index].key };
+                  }),
+                };
+          return { rows: next, anchor: remapped };
+        });
+      });
+    };
+    window.__setPaneWidth = (width) => {
+      const pane = document.querySelector<HTMLElement>('[data-testid="pane"]');
+      if (pane === null) throw new Error("no pane");
+      pane.style.width = `${String(width)}px`;
+    };
+    window.__reading = (contentId) => {
+      const reading = readingElement(contentId);
+      return reading === null
+        ? null
+        : reading.getBoundingClientRect().top -
+            scroller.getBoundingClientRect().top;
+    };
+    window.__metrics = () => ({
+      scrollTop: scroller.scrollTop,
+      scrollHeight: scroller.scrollHeight,
+      clientHeight: scroller.clientHeight,
+    });
+    window.__wheelPlan = null;
+    return () => {
+      cancelAnimationFrame(frameHandle);
+      scroller.removeEventListener("legend-list-reader-anchor-held", onHeld);
+      scroller.removeEventListener("legend-list-scroller-moved", onMoved);
+      scroller.removeEventListener("scroll", onScroll);
+      scroller.removeEventListener("wheel", onWheel);
+    };
+  }, []);
+
+  return (
+    <div data-testid="pane" style={{ width: 600, height: 700 }}>
+      <LegendList<Row>
+        ref={listRef}
+        data={rows}
+        keyExtractor={(row) => row.key}
+        renderItem={({ item }) => <TranscriptRow row={item} />}
+        estimatedItemSize={300}
+        drawDistance={500}
+        maintainVisibleContentPosition={MVCP}
+        readerAnchor={anchor}
+        style={{ height: "100%" }}
+        data-testid="list"
+      />
+    </div>
+  );
+}
+
+const container = document.getElementById("root");
+if (container !== null) {
+  createRoot(container).render(<Harness />);
+}

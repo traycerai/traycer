@@ -1,8 +1,46 @@
 diff --git a/react-native.web.d.ts b/react-native.web.d.ts
-index b6c7481..26bd686 100644
+index b6c7481..ca2760a 100644
 --- a/react-native.web.d.ts
 +++ b/react-native.web.d.ts
-@@ -32,7 +32,7 @@ interface MaintainVisibleContentPositionNormalized<ItemT = any> {
+@@ -25,6 +25,37 @@ interface ScrollViewMethods {
+     }): void;
+ }
+
++/** Patched: one place a reader may be reading, as the list tries to hold it. */
++interface LegendListReaderAnchorCandidate {
++    /** The list key of the row the reading point is in. */
++    key: string;
++    /** The reading element inside that row, or a function that finds it, read each time the anchor is held. */
++    node: Element | (() => Element | null) | null;
++    /** The reading point's offset from the top of its row, used while `node` is not inside that row. */
++    offsetInRow: number;
++    /** Where the reading point stands, down from the top of the scroller's viewport. */
++    screenOffset: number;
++}
++/**
++ * Patched: what a reader away from the end is looking at, candidates in the
++ * order the list tries them, under the generation of the view's ownership it
++ * was captured in.
++ */
++interface LegendListReaderAnchor {
++    generation: number;
++    candidates: readonly LegendListReaderAnchorCandidate[];
++}
++/** Patched: the detail of `legend-list-reader-anchor-held`. */
++interface LegendListReaderAnchorHeld {
++    generation: number;
++    /** Index of the candidate held, or -1 when the pass could place none and anchored as the list does without a reader anchor. */
++    candidate: number;
++    key: string | null;
++    /** How far the scroller would have to move beyond what it can reach to put the held reading point at its screen offset: positive past the end, negative before the start, 0 when it stands there. */
++    remainder: number;
++    /** A write for this hold is still owed - the end pad's frame, or a correction a touch scroll holds - and is reported again when it lands. */
++    pending: boolean;
++}
+ interface MaintainVisibleContentPositionNormalized<ItemT = any> {
+     data: boolean;
+     size: boolean;
+@@ -32,7 +63,7 @@ interface MaintainVisibleContentPositionNormalized<ItemT = any> {
  }
 
  type ListenerType = "activeStickyIndex" | "alignItemsAtEndPadding" | "anchoredEndSpaceSize" | "containerLayoutEpoch" | "debugComputedScroll" | "debugRawScroll" | "extraData" | "footerSize" | "headerSize" | "lastItemKeys" | "lastPositionUpdate" | "maintainVisibleContentPosition" | "numColumns" | "numContainers" | "numContainersPooled" | "otherAxisSize" | "readyToRender" | "scrollAdjust" | "scrollAdjustPending" | "scrollAdjustUserOffset" | "scrollSize" | "snapToOffsets" | "stylePaddingTop" | "totalSize" | "isAtEnd" | "isAtStart" | "isNearEnd" | "isNearStart" | "isWithinMaintainScrollAtEndThreshold" | "adaptiveRender" | `containerColumn${number}` | `containerSpan${number}` | `containerItemData${number}` | `containerItemIndex${number}` | `containerItemKey${number}` | `containerPosition${number}` | `containerSticky${number}`;
@@ -11,7 +49,25 @@ index b6c7481..26bd686 100644
  type ListenerTypeValueMap = {
      activeStickyIndex: number;
      alignItemsAtEndPadding: number;
-@@ -348,6 +348,20 @@ interface LegendListSpecificProps<ItemT, TItemType extends string | undefined> {
+@@ -307,6 +338,17 @@ interface LegendListSpecificProps<ItemT, TItemType extends string | undefined> {
+      * - true enables both behaviors; false disables both.
+      */
+     maintainVisibleContentPosition?: boolean | MaintainVisibleContentPositionConfig<ItemT>;
++    /**
++     * Patched: what a reader away from the end is looking at. While it is
++     * supplied, its generation is not retired (`retireReaderAnchor`) and no
++     * scroll command or first-paint scroll owns the scroller, each layout pass
++     * that can place a candidate holds that candidate's reading point at its
++     * screen offset in place of the list's own anchor, takes no anchor lock,
++     * and dispatches `legend-list-reader-anchor-held` on the scroller with a
++     * `LegendListReaderAnchorHeld` detail. Lists without `keyExtractor` and
++     * horizontal lists hold no reader anchor.
++     */
++    readerAnchor?: LegendListReaderAnchor | undefined;
+     /**
+      * Keeps an item visually anchored to the start by adding trailing space when the content below it underflows.
+      */
+@@ -348,6 +390,20 @@ interface LegendListSpecificProps<ItemT, TItemType extends string | undefined> {
          itemKey: string;
          itemData: ItemT;
      }) => void;
@@ -32,7 +88,7 @@ index b6c7481..26bd686 100644
      /**
       * Called after the initial render work completes.
       */
-@@ -562,14 +576,26 @@ type LegendListState$1 = {
+@@ -562,14 +618,26 @@ type LegendListState$1 = {
      isWithinMaintainScrollAtEndThreshold: boolean;
      getAverageItemSizes: () => Record<string, LegendListAverageItemSize>;
      indexByKey: (key: string) => number | undefined;
@@ -61,7 +117,7 @@ index b6c7481..26bd686 100644
      sizes: Map<string, number>;
      start: number;
      startBuffered: number;
-@@ -683,6 +709,12 @@ type LegendListRef$1 = {
+@@ -683,6 +751,19 @@ type LegendListRef$1 = {
       * @param size - The measured item size.
       */
      setItemSize(itemKey: string, size: Pick<LayoutRectangle, "height" | "width">): void;
@@ -71,11 +127,24 @@ index b6c7481..26bd686 100644
 +     * Returns whether one was held.
 +     */
 +    cancelPendingScroll(): boolean;
++    /**
++     * Patched: stops holding the reader anchor in force from this call on and
++     * retires the scroll command the list holds with it, as
++     * `cancelPendingScroll` does. An anchor supplied later under another
++     * generation is held. Returns whether a command was retired.
++     */
++    retireReaderAnchor(): boolean;
      /**
       * Sets whether scroll processing is enabled.
       * @param enabled - If true, scroll processing is enabled.
+@@ -844,4 +925,4 @@ declare function useSyncLayout(): () => void;
+
+ declare const LegendList: LegendListComponent;
+
+-export { type AdaptiveRender, type AdaptiveRenderChangeReason, type AdaptiveRenderConfig, type AlwaysRenderConfig, type AnchoredEndSpaceConfig, type ColumnWrapperStyle, type Insets, type LayoutRectangle, LegendList, type LegendListAverageItemSize, type LegendListComponent, type LegendListMetrics, type LegendListProps, type LegendListRecyclingState, type LegendListRef, type LegendListRenderItemProps, type LegendListState, type MaintainScrollAtEndOnOptions, type MaintainScrollAtEndOptions, type MaintainVisibleContentPositionConfig, type NativeScrollEvent, type NativeSyntheticEvent, type OnViewableItemsChanged, type OnViewableItemsChangedInfo, type ScrollIndexWithOffset, type ScrollIndexWithOffsetAndContentOffset, type ScrollIndexWithOffsetPosition, type StickyHeaderConfig, type StyleProp, type ViewAmountToken, type ViewStyle, type ViewToken, type ViewabilityAmountCallback, type ViewabilityCallback, type ViewabilityConfig, type ViewabilityConfigCallbackPair, type ViewabilityConfigCallbackPairs, useAdaptiveRender, useAdaptiveRenderChange, useIsLastItem, useListScrollSize, useRecyclingEffect, useRecyclingState, useSyncLayout, useViewability, useViewabilityAmount };
++export { type AdaptiveRender, type AdaptiveRenderChangeReason, type AdaptiveRenderConfig, type AlwaysRenderConfig, type AnchoredEndSpaceConfig, type ColumnWrapperStyle, type Insets, type LayoutRectangle, LegendList, type LegendListAverageItemSize, type LegendListComponent, type LegendListMetrics, type LegendListProps, type LegendListReaderAnchor, type LegendListReaderAnchorCandidate, type LegendListReaderAnchorHeld, type LegendListRecyclingState, type LegendListRef, type LegendListRenderItemProps, type LegendListState, type MaintainScrollAtEndOnOptions, type MaintainScrollAtEndOptions, type MaintainVisibleContentPositionConfig, type NativeScrollEvent, type NativeSyntheticEvent, type OnViewableItemsChanged, type OnViewableItemsChangedInfo, type ScrollIndexWithOffset, type ScrollIndexWithOffsetAndContentOffset, type ScrollIndexWithOffsetPosition, type StickyHeaderConfig, type StyleProp, type ViewAmountToken, type ViewStyle, type ViewToken, type ViewabilityAmountCallback, type ViewabilityCallback, type ViewabilityConfig, type ViewabilityConfigCallbackPair, type ViewabilityConfigCallbackPairs, useAdaptiveRender, useAdaptiveRenderChange, useIsLastItem, useListScrollSize, useRecyclingEffect, useRecyclingState, useSyncLayout, useViewability, useViewabilityAmount };
 diff --git a/react-native.web.js b/react-native.web.js
-index ea03488..6b83597 100644
+index ea03488..7b6426c 100644
 --- a/react-native.web.js
 +++ b/react-native.web.js
 @@ -789,7 +789,15 @@ function recalculateSettledScroll(ctx) {
@@ -160,7 +229,7 @@ index ea03488..6b83597 100644
      const doit = () => {
        {
          state.scrollAdjustHandler.requestAdjust(positionDiff);
-@@ -1639,9 +1693,129 @@ function resolvePendingNativeMVCPAdjust(ctx, newScroll) {
+@@ -1639,9 +1693,309 @@ function resolvePendingNativeMVCPAdjust(ctx, newScroll) {
    }
    return false;
  }
@@ -281,6 +350,186 @@ index ea03488..6b83597 100644
 +  anchor.offset = offset;
 +  return shift;
 +}
++// Patched: the reader anchor. A consumer whose reader is away from the end
++// names what that reader is looking at: list keys in order of preference, each
++// with the reading element inside its row and the distance from the top of
++// the scroller's viewport at which that element must stand. The list holds
++// the first candidate it can place there as an absolute coordinate, not as a
++// row's change of position: a browser clamp moves no row, and a row that
++// leaves the data and comes back has no earlier position to difference
++// against. The anchor is in force while its generation is not retired
++// (`retireReaderAnchor`) and no scroll command, queued or in flight, and no
++// first-paint scroll owns the scroller.
++function getReaderAnchor(ctx) {
++  const state = ctx.state;
++  const anchor = state.props.readerAnchor;
++  if (anchor == null || anchor.generation === state.readerAnchorRetired || state.props.horizontal) {
++    return void 0;
++  }
++  if (state.scrollingTo !== void 0 || state.pendingScrollToEnd !== void 0 || state.scheduledWork.has("imperativeScrollReady") || hasActiveInitialScroll(state)) {
++    return void 0;
++  }
++  if (state.adjustingFromInitialMount || !peek$(ctx, "readyToRender")) {
++    return void 0;
++  }
++  return anchor;
++}
++// Patched: whether a candidate's key is in the data the pass lays out. A data
++// change rebuilds `indexByKey` only as it recalculates the positions, after
++// the pass has chosen how it anchors, so the new data is read instead.
++function hasReaderAnchorCandidate(ctx, anchor, dataChanged) {
++  const state = ctx.state;
++  if (!dataChanged) {
++    return anchor.candidates.some((candidate) => state.indexByKey.has(candidate.key));
++  }
++  const keys = new Set(anchor.candidates.map((candidate) => candidate.key));
++  const { data, keyExtractor } = state.props;
++  for (let i = 0; i < data.length; i++) {
++    if (keys.has(keyExtractor ? keyExtractor(data[i], i) : i)) {
++      return true;
++    }
++  }
++  return false;
++}
++function getReaderAnchorScroller(ctx) {
++  const scroller = ctx.state.refScroller.current;
++  const node = scroller && typeof scroller.getScrollableNode === "function" ? scroller.getScrollableNode() : void 0;
++  return node && typeof node.scrollTop === "number" ? node : void 0;
++}
++// Patched: read when the anchor is held, not when it was supplied: growth
++// above the reading element inside its row moves that element with no render
++// to carry a new number. While the element is not inside the row the list has
++// mounted for the key, the candidate's own offset stands in for it.
++function getReaderAnchorOffsetInRow(ctx, candidate) {
++  const node = typeof candidate.node === "function" ? candidate.node() : candidate.node;
++  const containerId = ctx.state.containerItemKeys.get(candidate.key);
++  const ref = containerId === void 0 ? void 0 : ctx.viewRefs.get(containerId);
++  const el = ref == null ? void 0 : ref.current;
++  if (!node || !el || !node.isConnected || typeof el.contains !== "function" || !el.contains(node)) {
++    return candidate.offsetInRow;
++  }
++  return node.getBoundingClientRect().top - el.getBoundingClientRect().top;
++}
++function getReaderAnchorSizeKey(ctx) {
++  return getContentSize(ctx) + ":" + ctx.state.scrollLength;
++}
++// Patched: what a hold did, dispatched on the scroller once its write has
++// landed or been deferred. `remainder` is how far the reading point stands
++// from its screen offset because the scroller cannot reach further. `pending`
++// is set while a write is still owed - the end pad a write needed waits for
++// its frame, or a touch scroll holds the correction in the layout - and the
++// hold is reported again when it lands (`settleScrollAdjustPad`,
++// `reportReaderAnchorSettled`).
++function reportReaderAnchorHeld(ctx, node, hold) {
++  if (!announcesScrollerMoves(node)) {
++    return;
++  }
++  const pendingAdjust = peek$(ctx, "scrollAdjustPending") || 0;
++  const held = hold.candidate !== -1;
++  const remainder = held ? hold.wanted - node.scrollTop - pendingAdjust : 0;
++  node.dispatchEvent(new CustomEvent("legend-list-reader-anchor-held", {
++    detail: {
++      candidate: hold.candidate,
++      generation: hold.generation,
++      key: hold.key,
++      pending: held && (ctx.state.scrollAdjustPad !== void 0 || pendingAdjust !== 0),
++      remainder: Math.abs(remainder) <= 1 ? 0 : remainder
++    }
++  }));
++}
++// Patched: a correction a touch scroll held in the layout for a hold has been
++// committed. The last hold is reported again from where the scroller now
++// stands, while its anchor is still in force.
++function reportReaderAnchorSettled(ctx) {
++  const hold = ctx.state.readerAnchorHold;
++  if (hold === void 0) {
++    return;
++  }
++  const anchor = getReaderAnchor(ctx);
++  const node = getReaderAnchorScroller(ctx);
++  if (anchor !== void 0 && anchor.generation === hold.generation && node) {
++    reportReaderAnchorHeld(ctx, node, hold);
++  }
++}
++// Patched: the end pad a write needed is gone. Where removing it clamped the
++// view after a hold wrote into it, the scroller cannot reach what that hold
++// wanted at this content and viewport size. The reader anchor in force is held
++// again from where the scroller now stands, and reported.
++function settleScrollAdjustPad(ctx, clamped) {
++  const state = ctx.state;
++  const pad = state.scrollAdjustPad;
++  state.scrollAdjustPad = void 0;
++  if (pad !== void 0 && pad.reader && clamped) {
++    state.readerAnchorUnreachable = getReaderAnchorSizeKey(ctx);
++  }
++  const anchor = getReaderAnchor(ctx);
++  if (anchor !== void 0 && hasReaderAnchorCandidate(ctx, anchor, false)) {
++    holdReaderAnchor(ctx, anchor);
++  }
++}
++// Patched: holds the reader anchor once the positions are recalculated. The
++// offset wanted is in the scroller's coordinate - a position lies below the
++// header, the top padding and the align-at-end pad - and the offset it is
++// compared with is the scroller's live one plus the correction waiting in the
++// layout (`scrollAdjustPending`): the list's own record trails the scroller
++// after a browser clamp until the scroll event arrives, and leaves that
++// correction out under a touch. It is clamped to what the content this pass
++// laid out can reach. The DOM takes that content a commit later, and the end
++// pad the writer adds lets the write land before then, though not always all
++// the way: the pad is sized from the content node's scroll height, which
++// already counts rows laid out past the content's end. A write that lands
++// short, or that removing the pad clamps short (`settleScrollAdjustPad`),
++// shows what the scroller can reach at that content and viewport size
++// (`readerAnchorUnreachable`), and its live range bounds the hold until one of
++// them changes, or every pass would pad, write, unpad and clamp again. The pad
++// removal holds again, against the committed range.
++function holdReaderAnchor(ctx, anchor) {
++  const state = ctx.state;
++  const node = getReaderAnchorScroller(ctx);
++  if (!node) {
++    return;
++  }
++  state.readerAnchorHold = void 0;
++  let hold = { candidate: -1, generation: anchor.generation, key: null, wanted: 0 };
++  for (let i = 0; i < anchor.candidates.length; i++) {
++    const candidate = anchor.candidates[i];
++    const index = state.indexByKey.get(candidate.key);
++    const position = index === void 0 ? void 0 : state.positions[index];
++    if (position === void 0) {
++      continue;
++    }
++    hold = {
++      candidate: i,
++      generation: anchor.generation,
++      key: candidate.key,
++      wanted: position + getStartOffsetAdjustment(ctx) + getReaderAnchorOffsetInRow(ctx, candidate) - candidate.screenOffset
++    };
++    state.readerAnchorHold = hold;
++    const reach = state.readerAnchorUnreachable === getReaderAnchorSizeKey(ctx) ? node.scrollHeight - node.clientHeight : getContentSize(ctx) - state.scrollLength;
++    const target = Math.max(0, Math.min(hold.wanted, reach));
++    const live = node.scrollTop;
++    const diff = target - live - (peek$(ctx, "scrollAdjustPending") || 0);
++    if (Math.abs(diff) > 1) {
++      state.scroll = live;
++      state.scrollPending = live;
++      state.readerAnchorWrite = true;
++      try {
++        requestAdjust(ctx, diff);
++      } finally {
++        state.readerAnchorWrite = void 0;
++      }
++      const pendingAdjust = peek$(ctx, "scrollAdjustPending") || 0;
++      if (Math.abs(node.scrollTop + pendingAdjust - target) > 1) {
++        state.readerAnchorUnreachable = getReaderAnchorSizeKey(ctx);
++      }
++      if (pendingAdjust !== 0) {
++        state.readerAnchorTouchOwed = true;
++      }
++    }
++    break;
++  }
++  reportReaderAnchorHeld(ctx, node, hold);
++}
  function prepareMVCP(ctx, dataChanged) {
    const state = ctx.state;
    const { idsInView, positions, props } = state;
@@ -290,7 +539,7 @@ index ea03488..6b83597 100644
    const {
      maintainVisibleContentPosition: { data: mvcpData, size: mvcpScroll, shouldRestorePosition }
    } = props;
-@@ -1656,8 +1830,18 @@ function prepareMVCP(ctx, dataChanged) {
+@@ -1656,8 +2010,18 @@ function prepareMVCP(ctx, dataChanged) {
    let prevPosition;
    let targetId;
    const idsInViewWithPositions = [];
@@ -311,7 +560,7 @@ index ea03488..6b83597 100644
    const isEndAnchoredScrollTarget = scrollTarget !== void 0 && state.props.data.length > 0 && scrollTarget >= state.props.data.length - 1 && (scrollingToViewPosition != null ? scrollingToViewPosition : 0) > 0;
    const shouldMVCP = dataChanged ? mvcpData : mvcpScroll;
    const indexByKey = state.indexByKey;
-@@ -1670,7 +1854,11 @@ function prepareMVCP(ctx, dataChanged) {
+@@ -1670,7 +2034,11 @@ function prepareMVCP(ctx, dataChanged) {
      } else if (scrollTarget !== void 0) {
        targetId = getId(state, scrollTarget);
      } else if (idsInView.length > 0 && state.didContainersLayout && !dataChanged) {
@@ -324,7 +573,7 @@ index ea03488..6b83597 100644
      }
      if (dataChanged && idsInView.length > 0 && state.didContainersLayout) {
        for (let i = 0; i < idsInView.length; i++) {
-@@ -1744,6 +1932,16 @@ function prepareMVCP(ctx, dataChanged) {
+@@ -1744,6 +2112,16 @@ function prepareMVCP(ctx, dataChanged) {
                diff = Math.max(0, totalSize - state.scroll - state.scrollLength);
              } else {
                const maxScroll = Math.max(0, totalSize - state.scrollLength);
@@ -341,7 +590,7 @@ index ea03488..6b83597 100644
                state.scroll = maxScroll;
                state.scrollPending = maxScroll;
                diff = 0;
-@@ -1752,15 +1950,29 @@ function prepareMVCP(ctx, dataChanged) {
+@@ -1752,15 +2130,29 @@ function prepareMVCP(ctx, dataChanged) {
            positionDiff = diff;
            anchorIdForLock = targetId;
            anchorPositionForLock = newPosition;
@@ -375,7 +624,7 @@ index ea03488..6b83597 100644
              scrollingTo.itemSize = newSize;
            }
          }
-@@ -2535,7 +2747,13 @@ function getPreservedEndAnchorOffsetDiff(ctx) {
+@@ -2535,7 +2927,13 @@ function getPreservedEndAnchorOffsetDiff(ctx) {
      return;
    }
    const currentOffset = typeof state.lastNativeScroll === "number" && Number.isFinite(state.lastNativeScroll) ? state.lastNativeScroll : getObservedBootstrapInitialScrollOffset(state);
@@ -390,7 +639,75 @@ index ea03488..6b83597 100644
  }
  function schedulePreservedEndAnchorCorrection(ctx) {
    if (getPreservedEndAnchorOffsetDiff(ctx) === void 0) {
-@@ -4803,6 +5021,81 @@ function updateItemSizesBatch(ctx, measurements) {
+@@ -4196,6 +4594,12 @@ function updateViewabilityForCachedRange(ctx, viewabilityConfigCallbackPairs, sc
+ }
+ function calculateItemsInView(ctx, params = {}) {
+   const state = ctx.state;
++  // Patched: a hold whose correction a touch scroll held in the layout has
++  // landed once that correction is committed, which this pass follows.
++  if (state.readerAnchorTouchOwed && !peek$(ctx, "scrollAdjustPending")) {
++    state.readerAnchorTouchOwed = void 0;
++    reportReaderAnchorSettled(ctx);
++  }
+   batchedUpdates(() => {
+     var _a3, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n, _o, _p, _q, _r, _s, _t, _u;
+     const {
+@@ -4318,7 +4722,20 @@ function calculateItemsInView(ctx, params = {}) {
+         }
+       }
+     }
+-    const checkMVCP = doMVCP && !suppressInitialScrollSideEffects ? prepareMVCP(ctx, dataChanged) : void 0;
++    // Patched: a pass that can place a candidate of the reader anchor in force
++    // holds it once the positions are recalculated (`holdReaderAnchor`), in
++    // place of the list's own anchor, and takes no anchor lock. A lock already
++    // held is released with the frame a size change was deferred to, since
++    // this pass lays that change out. A pass that can place no candidate
++    // anchors as the list does without a reader anchor.
++    const readerAnchor = doMVCP && !suppressInitialScrollSideEffects ? getReaderAnchor(ctx) : void 0;
++    const holdsReaderAnchor = readerAnchor !== void 0 && hasReaderAnchorCandidate(ctx, readerAnchor, !!dataChanged);
++    if (holdsReaderAnchor) {
++      state.mvcpAnchorLock = void 0;
++      state.scheduledWork.cancel("mvcpRecalculate");
++      state.remeasuredKeys = void 0;
++    }
++    const checkMVCP = doMVCP && !suppressInitialScrollSideEffects && !holdsReaderAnchor ? prepareMVCP(ctx, dataChanged) : void 0;
+     if (dataChanged) {
+       resetLayoutCachesForDataChange(state);
+     }
+@@ -4350,7 +4767,10 @@ function calculateItemsInView(ctx, params = {}) {
+     const scrollBeforeMVCP = state.scroll;
+     const scrollAdjustPendingBeforeMVCP = (_f = peek$(ctx, "scrollAdjustPending")) != null ? _f : 0;
+     checkMVCP == null ? void 0 : checkMVCP();
+-    const didMVCPAdjustScroll = !!checkMVCP && (state.scroll !== scrollBeforeMVCP || ((_g = peek$(ctx, "scrollAdjustPending")) != null ? _g : 0) !== scrollAdjustPendingBeforeMVCP);
++    if (readerAnchor !== void 0) {
++      holdReaderAnchor(ctx, readerAnchor);
++    }
++    const didMVCPAdjustScroll = (!!checkMVCP || holdsReaderAnchor) && (state.scroll !== scrollBeforeMVCP || ((_g = peek$(ctx, "scrollAdjustPending")) != null ? _g : 0) !== scrollAdjustPendingBeforeMVCP);
+     if (didMVCPAdjustScroll) {
+       updateScroll2(state.scroll);
+       updateScrollRange();
+@@ -4713,6 +5133,20 @@ function maybeUpdateAnchoredEndSpace(ctx) {
+ function runOrScheduleMVCPRecalculate(ctx) {
+   var _a3;
+   const state = ctx.state;
++  // Patched: a size change under a reader anchor the list can place is held
++  // in a pass now. The reset a long scroll leaves runs its passes unanchored
++  // until the rows it mounted are measured, and a browser clamp after rows
++  // collapse is such a scroll; a lock defers the pass to a frame. Neither
++  // applies to a hold of an absolute coordinate.
++  const readerAnchor = getReaderAnchor(ctx);
++  if (readerAnchor !== void 0 && hasReaderAnchorCandidate(ctx, readerAnchor, false)) {
++    state.scheduledWork.cancel("mvcpRecalculate");
++    calculateItemsInView(ctx, { doMVCP: true });
++    if (state.userScrollAnchorReset !== void 0 && state.userScrollAnchorReset.keys.size === 0) {
++      state.userScrollAnchorReset = void 0;
++    }
++    return;
++  }
+   if (state.userScrollAnchorReset !== void 0) {
+     calculateItemsInView(ctx);
+     if (((_a3 = state.userScrollAnchorReset) == null ? void 0 : _a3.keys.size) === 0) {
+@@ -4803,6 +5237,81 @@ function updateItemSizesBatch(ctx, measurements) {
    }
    flushItemSizeUpdates(ctx, result);
  }
@@ -472,7 +789,7 @@ index ea03488..6b83597 100644
  function applyItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
    var _a3, _b;
    const state = ctx.state;
-@@ -4841,9 +5134,16 @@ function applyItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
+@@ -4841,9 +5350,16 @@ function applyItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
    let shouldMaintainScrollAtEnd = false;
    let minIndexSizeChanged;
    const prevSizeKnown = state.sizesKnown.get(itemKey);
@@ -489,7 +806,7 @@ index ea03488..6b83597 100644
      minIndexSizeChanged = minIndexSizeChanged !== void 0 ? Math.min(minIndexSizeChanged, index) : index;
      const { startBuffered, endBuffered } = state;
      needsRecalculate || (needsRecalculate = index >= startBuffered && index <= endBuffered);
-@@ -4886,6 +5186,7 @@ function updateOneItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
+@@ -4886,6 +5402,7 @@ function updateOneItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
      indexByKey,
      sizesKnown,
      averageSizes,
@@ -497,7 +814,7 @@ index ea03488..6b83597 100644
      props: { data, horizontal, getItemType, getFixedItemSize }
    } = state;
    if (!data) return 0;
-@@ -4909,6 +5210,22 @@ function updateOneItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
+@@ -4909,6 +5426,22 @@ function updateOneItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
    sizesKnown.set(itemKey, size);
    if (fixedItemSize === void 0 && size > 0) {
      itemType != null ? itemType : itemType = getItemType ? (_b = getItemType(itemData, index)) != null ? _b : "" : "";
@@ -520,7 +837,7 @@ index ea03488..6b83597 100644
      let averages = averageSizes[itemType];
      if (!averages) {
        averages = averageSizes[itemType] = { avg: 0, num: 0 };
-@@ -4916,12 +5233,13 @@ function updateOneItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
+@@ -4916,12 +5449,13 @@ function updateOneItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
      if (averages.num === 0) {
        averages.avg = size;
        averages.num++;
@@ -536,7 +853,7 @@ index ea03488..6b83597 100644
    }
    if (!prevSize || Math.abs(prevSize - size) > 0.1) {
      setSize(ctx, itemKey, size);
-@@ -5637,6 +5955,11 @@ var ContainerSlot = typedMemo(function ContainerSlot2(props) {
+@@ -5637,6 +6171,11 @@ var ContainerSlot = typedMemo(function ContainerSlot2(props) {
  function sortDOMElements(container, indexByElement) {
    const elements = Array.from(container.children);
    if (elements.length <= 1) return elements;
@@ -548,7 +865,7 @@ index ea03488..6b83597 100644
    const items = elements.map((element) => {
      var _a3;
      return [element, (_a3 = indexByElement.get(element)) != null ? _a3 : null];
-@@ -5672,7 +5995,9 @@ function sortDOMElements(container, indexByElement) {
+@@ -5672,7 +6211,9 @@ function sortDOMElements(container, indexByElement) {
            break;
          }
        }
@@ -559,7 +876,7 @@ index ea03488..6b83597 100644
          container.insertBefore(element, nextStableElement);
        } else {
          container.appendChild(element);
-@@ -6106,7 +6431,9 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
+@@ -6106,7 +6647,9 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
        } else {
          options.top = clampedOffset;
        }
@@ -570,7 +887,7 @@ index ea03488..6b83597 100644
      },
      [getMaxScrollOffset, getScrollTarget, horizontal, isWindowScroll]
    );
-@@ -6123,10 +6450,16 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
+@@ -6123,10 +6666,16 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
        isWindowScroll: () => isWindowScroll,
        scrollBy: (x, y) => {
          const target = getScrollTarget();
@@ -589,7 +906,7 @@ index ea03488..6b83597 100644
        },
        scrollTo: (options) => {
          const { x = 0, y = 0, animated = true } = options;
-@@ -6170,6 +6503,38 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
+@@ -6170,6 +6719,38 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
      onScroll2(scrollEvent);
    }, [getCurrentScrollOffset, horizontal, isWindowScroll, onScroll2]);
    const scrollEventCoalescer = useRafCoalescer(emitScroll);
@@ -628,7 +945,7 @@ index ea03488..6b83597 100644
    const scrollEndFallbackRef = React3.useRef(void 0);
    const emitScrollEnd = React3.useCallback(() => {
      const timeout = scrollEndFallbackRef.current;
-@@ -6179,13 +6544,41 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
+@@ -6179,13 +6760,41 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
      }
      scrollEventCoalescer.flush();
      onInternalScrollEnd == null ? void 0 : onInternalScrollEnd();
@@ -671,7 +988,7 @@ index ea03488..6b83597 100644
        const shouldFlushImmediately = !!(state == null ? void 0 : state.scrollingTo) || !!(state == null ? void 0 : state.initialScrollSession) && !state.didFinishInitialScroll || !!(state == null ? void 0 : state.initialScroll) && !state.didFinishInitialScroll || !!state && isInMVCPActiveMode(state);
        if (shouldFlushImmediately) {
          scrollEventCoalescer.flush();
-@@ -6200,7 +6593,7 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
+@@ -6200,7 +6809,7 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
          scrollEndFallbackRef.current = setTimeout(emitScrollEnd, SCROLL_END_FALLBACK_MS);
        }
      },
@@ -680,7 +997,7 @@ index ea03488..6b83597 100644
    );
    React3.useLayoutEffect(() => {
      const target = getScrollTarget();
-@@ -6209,19 +6602,52 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
+@@ -6209,19 +6818,52 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
      if ("onscrollend" in target) {
        target.addEventListener("scrollend", emitScrollEnd);
      }
@@ -734,7 +1051,7 @@ index ea03488..6b83597 100644
    React3.useEffect(() => {
      const doScroll = () => {
        if (contentOffset) {
-@@ -6389,8 +6815,68 @@ function getScrollAdjustTarget(ctx, contentNode) {
+@@ -6389,8 +7031,68 @@ function getScrollAdjustTarget(ctx, contentNode) {
    }
    return scrollElement ? { contentNode: resolvedContentNode, scrollElement } : null;
  }
@@ -804,7 +1121,7 @@ index ea03488..6b83597 100644
  }
  function ScrollAdjust() {
    const ctx = useStateContext();
-@@ -6426,7 +6912,10 @@ function ScrollAdjust() {
+@@ -6426,17 +7128,35 @@ function ScrollAdjust() {
            if (needsTemporaryPadding) {
              const previousPaddingEnd = (_a3 = resetPaddingBaselineRef.current) != null ? _a3 : contentNode.style[axis.paddingEndProp];
              resetPaddingBaselineRef.current = previousPaddingEnd;
@@ -816,11 +1133,22 @@ index ea03488..6b83597 100644
              contentNode.style[axis.paddingEndProp] = `${pad}px`;
              void contentNode.offsetHeight;
              scrollBy();
-@@ -6436,7 +6925,13 @@ function ScrollAdjust() {
+             if (resetPaddingRafRef.current !== void 0) {
+               cancelAnimationFrame(resetPaddingRafRef.current);
+             }
++            // Patched: the pad stands until this frame, for every write that
++            // needs it before then, a reader anchor's hold among them
++            // (`settleScrollAdjustPad`).
++            const padRecord = ctx.state.scrollAdjustPad || (ctx.state.scrollAdjustPad = { reader: false });
++            padRecord.reader = padRecord.reader || !!ctx.state.readerAnchorWrite;
              resetPaddingRafRef.current = requestAnimationFrame(() => {
                resetPaddingRafRef.current = void 0;
                resetPaddingBaselineRef.current = void 0;
 -              contentNode.style[axis.paddingEndProp] = previousPaddingEnd;
++              // Patched: settled once the restore below has landed, as
++              // this callback returns (`settleScrollAdjustPad`).
++              const offsetBeforeUnpad = el.scrollTop;
++              queueMicrotask(() => settleScrollAdjustPad(ctx, el.scrollTop !== offsetBeforeUnpad));
 +              moveScrollerByRangeAnnounced(el, () => {
 +                contentNode.style[axis.paddingEndProp] = previousPaddingEnd;
 +                // Lands the clamp in this frame, as the pad's own growth above
@@ -831,7 +1159,7 @@ index ea03488..6b83597 100644
              });
            } else {
              scrollBy();
-@@ -6757,6 +7252,7 @@ function checkResetContainers(ctx, dataProp, { didColumnsChange = false } = {})
+@@ -6757,6 +7477,7 @@ function checkResetContainers(ctx, dataProp, { didColumnsChange = false } = {})
      for (const key in state.averageSizes) {
        delete state.averageSizes[key];
      }
@@ -839,7 +1167,7 @@ index ea03488..6b83597 100644
      state.minIndexSizeChanged = 0;
      state.scrollForNextCalculateItemsInView = void 0;
    }
-@@ -7001,6 +7497,7 @@ function onScroll(ctx, event) {
+@@ -7001,6 +7722,7 @@ function onScroll(ctx, event) {
    }
    state.scrollPending = newScroll;
    updateScroll(ctx, newScroll, insetChanged, { fromNativeScrollEvent: true });
@@ -847,7 +1175,7 @@ index ea03488..6b83597 100644
    trackInitialScrollNativeProgress(state, newScroll);
    clearFinishedBootstrapInitialScrollTargetIfMovedAway(ctx);
    if (state.scrollingTo) {
-@@ -7069,6 +7566,32 @@ var ScheduledWork = class {
+@@ -7069,6 +7791,32 @@ var ScheduledWork = class {
  };
 
  // src/core/ScrollAdjustHandler.ts
@@ -880,7 +1208,7 @@ index ea03488..6b83597 100644
  var ScrollAdjustHandler = class {
    constructor(ctx) {
      this.appliedAdjust = 0;
-@@ -7080,6 +7603,22 @@ var ScrollAdjustHandler = class {
+@@ -7080,6 +7828,22 @@ var ScrollAdjustHandler = class {
      if ((scrollingTo == null ? void 0 : scrollingTo.animated) && !scrollingTo.isInitialScroll) {
        this.pendingAdjust += add;
        set$(this.ctx, "scrollAdjustPending", this.pendingAdjust);
@@ -903,7 +1231,7 @@ index ea03488..6b83597 100644
      } else {
        this.appliedAdjust += add;
        set$(this.ctx, "scrollAdjust", this.appliedAdjust);
-@@ -7103,7 +7642,15 @@ var ScrollAdjustHandler = class {
+@@ -7103,7 +7867,15 @@ var ScrollAdjustHandler = class {
            targetScroll = calculateOffsetWithOffsetPosition(this.ctx, currentOffset, scrollTarget);
            targetScroll = clampScrollOffset(this.ctx, targetScroll, scrollTarget);
          } else {
@@ -920,7 +1248,18 @@ index ea03488..6b83597 100644
          }
          const adjustment = targetScroll - state.scroll;
          if (Math.abs(adjustment) > 0.1 || Math.abs(pending) > 0.1) {
-@@ -7283,6 +7830,12 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7129,7 +7901,9 @@ function updateContentInsetEndAdjustment(ctx, previousContentInsetEndAdjustment)
+     const wasWithinEndThreshold = !!peek$(ctx, "isWithinMaintainScrollAtEndThreshold");
+     updateScroll(ctx, state.scroll, true, { markHasScrolled: false });
+     const didRetargetInitialScroll = retargetActiveInitialScrollAtEnd(ctx);
+-    if (!didRetargetInitialScroll && wasWithinEndThreshold && (insetDiff > 0)) {
++    // Patched: under a reader anchor in force the view is held where the
++    // reader is, not at the end, so growth of the end inset is not followed.
++    if (!didRetargetInitialScroll && wasWithinEndThreshold && (insetDiff > 0) && getReaderAnchor(ctx) === void 0) {
+       requestAdjust(ctx, insetDiff);
+     }
+   }
+@@ -7283,6 +8057,12 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
      }
    };
    const startImperativeScroll = (resolve) => {
@@ -933,7 +1272,7 @@ index ea03488..6b83597 100644
      state.scheduledWork.cancel("imperativeScrollReady");
      const token = ++imperativeScrollToken;
      settlePendingImperativeScroll(state);
-@@ -7333,6 +7886,7 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7333,6 +8113,7 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
      for (const key in state.averageSizes) {
        delete state.averageSizes[key];
      }
@@ -941,7 +1280,16 @@ index ea03488..6b83597 100644
      state.minIndexSizeChanged = 0;
      state.scrollForNextCalculateItemsInView = void 0;
      state.pendingTotalSize = void 0;
-@@ -7370,6 +7924,8 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7348,7 +8129,7 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+     triggerMountedContainerLayouts(ctx);
+     (_b = state.triggerCalculateItemsInView) == null ? void 0 : _b.call(state, { forceFullItemPositions: true });
+   };
+-  return {
++  const handle = {
+     clearCaches,
+     flashScrollIndicators: () => refScroller.current.flashScrollIndicators(),
+     getAnimatableRef: () => {
+@@ -7370,6 +8151,8 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
        endBuffered: state.endBuffered,
        getAverageItemSizes: () => getAverageItemSizes(state),
        indexByKey: (key) => state.indexByKey.get(key),
@@ -950,7 +1298,7 @@ index ea03488..6b83597 100644
        isAtEnd: peek$(ctx, "isAtEnd"),
        isAtStart: peek$(ctx, "isAtStart"),
        isEndReached: state.isEndReached,
-@@ -7385,6 +7941,13 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7385,6 +8168,13 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
          return index === void 0 ? void 0 : state.positions[index];
        },
        scroll: state.scroll,
@@ -964,7 +1312,7 @@ index ea03488..6b83597 100644
        scrollLength: state.scrollLength,
        scrollVelocity: getScrollVelocity(state),
        sizeAtIndex: (index) => state.sizesKnown.get(getId(state, index)),
-@@ -7448,6 +8011,35 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7448,14 +8238,56 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
      setItemSize: (itemKey, size) => {
        updateItemSizes(ctx, { itemKey, size });
      },
@@ -1000,7 +1348,34 @@ index ea03488..6b83597 100644
      setScrollProcessingEnabled: (enabled) => {
        state.scrollProcessingEnabled = enabled;
      },
-@@ -7720,6 +8312,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
++    // Patched: the reader anchor in force is not held from this call on, and
++    // the scroll command the list holds, queued or in flight, is retired with
++    // it. A reader's input is not a render, so a size pass in its frame would
++    // otherwise still hold the anchor that input has just left and write the
++    // reader back. An anchor supplied later under another generation is held.
++    retireReaderAnchor: () => {
++      const anchor = state.props.readerAnchor;
++      if (anchor != null) {
++        state.readerAnchorRetired = anchor.generation;
++      }
++      return handle.cancelPendingScroll();
++    },
+     setVisibleContentAnchorOffset: (value) => {
+       const val = isFunction(value) ? value(peek$(ctx, "scrollAdjustUserOffset") || 0) : value;
+       set$(ctx, "scrollAdjustUserOffset", val);
+     }
+   };
++  return handle;
+ }
+
+ // src/utils/getAlwaysRenderIndices.ts
+@@ -7715,11 +8547,13 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+     maintainScrollAtEnd = false,
+     maintainScrollAtEndThreshold = 0.1,
+     maintainVisibleContentPosition: maintainVisibleContentPositionProp,
++    readerAnchor,
+     numColumns: numColumnsProp = 1,
+     overrideItemLayout,
      onEndReached,
      onEndReachedThreshold = 0.5,
      onItemSizeChanged,
@@ -1008,7 +1383,7 @@ index ea03488..6b83597 100644
      onMetricsChange,
      onLayout: onLayoutProp,
      onLoad,
-@@ -7845,6 +8438,9 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7845,6 +8679,9 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
        ctx.values.set("adaptiveRender", (_m = experimental_adaptiveRender == null ? void 0 : experimental_adaptiveRender.initialMode) != null ? _m : "normal");
        ctx.state = {
          averageSizes: {},
@@ -1018,7 +1393,13 @@ index ea03488..6b83597 100644
          columnSpans: [],
          columns: [],
          containerItemGenerations: [],
-@@ -7978,6 +8574,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7973,11 +8810,13 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+     maintainScrollAtEnd: maintainScrollAtEndConfig,
+     maintainScrollAtEndThreshold,
+     maintainVisibleContentPosition: maintainVisibleContentPositionConfig,
++    readerAnchor,
+     numColumns: numColumnsProp,
+     onEndReached,
      onEndReachedThreshold,
      onFirstVisibleItemChanged,
      onItemSizeChanged,
@@ -1027,7 +1408,7 @@ index ea03488..6b83597 100644
      onMomentumScrollEnd,
      onScroll: throttleScrollFn,
 diff --git a/react-native.web.mjs b/react-native.web.mjs
-index c96345b..5f2c1a1 100644
+index c96345b..6611604 100644
 --- a/react-native.web.mjs
 +++ b/react-native.web.mjs
 @@ -768,7 +768,15 @@ function recalculateSettledScroll(ctx) {
@@ -1112,7 +1493,7 @@ index c96345b..5f2c1a1 100644
      const doit = () => {
        {
          state.scrollAdjustHandler.requestAdjust(positionDiff);
-@@ -1618,9 +1672,129 @@ function resolvePendingNativeMVCPAdjust(ctx, newScroll) {
+@@ -1618,9 +1672,309 @@ function resolvePendingNativeMVCPAdjust(ctx, newScroll) {
    }
    return false;
  }
@@ -1233,6 +1614,186 @@ index c96345b..5f2c1a1 100644
 +  anchor.offset = offset;
 +  return shift;
 +}
++// Patched: the reader anchor. A consumer whose reader is away from the end
++// names what that reader is looking at: list keys in order of preference, each
++// with the reading element inside its row and the distance from the top of
++// the scroller's viewport at which that element must stand. The list holds
++// the first candidate it can place there as an absolute coordinate, not as a
++// row's change of position: a browser clamp moves no row, and a row that
++// leaves the data and comes back has no earlier position to difference
++// against. The anchor is in force while its generation is not retired
++// (`retireReaderAnchor`) and no scroll command, queued or in flight, and no
++// first-paint scroll owns the scroller.
++function getReaderAnchor(ctx) {
++  const state = ctx.state;
++  const anchor = state.props.readerAnchor;
++  if (anchor == null || anchor.generation === state.readerAnchorRetired || state.props.horizontal) {
++    return void 0;
++  }
++  if (state.scrollingTo !== void 0 || state.pendingScrollToEnd !== void 0 || state.scheduledWork.has("imperativeScrollReady") || hasActiveInitialScroll(state)) {
++    return void 0;
++  }
++  if (state.adjustingFromInitialMount || !peek$(ctx, "readyToRender")) {
++    return void 0;
++  }
++  return anchor;
++}
++// Patched: whether a candidate's key is in the data the pass lays out. A data
++// change rebuilds `indexByKey` only as it recalculates the positions, after
++// the pass has chosen how it anchors, so the new data is read instead.
++function hasReaderAnchorCandidate(ctx, anchor, dataChanged) {
++  const state = ctx.state;
++  if (!dataChanged) {
++    return anchor.candidates.some((candidate) => state.indexByKey.has(candidate.key));
++  }
++  const keys = new Set(anchor.candidates.map((candidate) => candidate.key));
++  const { data, keyExtractor } = state.props;
++  for (let i = 0; i < data.length; i++) {
++    if (keys.has(keyExtractor ? keyExtractor(data[i], i) : i)) {
++      return true;
++    }
++  }
++  return false;
++}
++function getReaderAnchorScroller(ctx) {
++  const scroller = ctx.state.refScroller.current;
++  const node = scroller && typeof scroller.getScrollableNode === "function" ? scroller.getScrollableNode() : void 0;
++  return node && typeof node.scrollTop === "number" ? node : void 0;
++}
++// Patched: read when the anchor is held, not when it was supplied: growth
++// above the reading element inside its row moves that element with no render
++// to carry a new number. While the element is not inside the row the list has
++// mounted for the key, the candidate's own offset stands in for it.
++function getReaderAnchorOffsetInRow(ctx, candidate) {
++  const node = typeof candidate.node === "function" ? candidate.node() : candidate.node;
++  const containerId = ctx.state.containerItemKeys.get(candidate.key);
++  const ref = containerId === void 0 ? void 0 : ctx.viewRefs.get(containerId);
++  const el = ref == null ? void 0 : ref.current;
++  if (!node || !el || !node.isConnected || typeof el.contains !== "function" || !el.contains(node)) {
++    return candidate.offsetInRow;
++  }
++  return node.getBoundingClientRect().top - el.getBoundingClientRect().top;
++}
++function getReaderAnchorSizeKey(ctx) {
++  return getContentSize(ctx) + ":" + ctx.state.scrollLength;
++}
++// Patched: what a hold did, dispatched on the scroller once its write has
++// landed or been deferred. `remainder` is how far the reading point stands
++// from its screen offset because the scroller cannot reach further. `pending`
++// is set while a write is still owed - the end pad a write needed waits for
++// its frame, or a touch scroll holds the correction in the layout - and the
++// hold is reported again when it lands (`settleScrollAdjustPad`,
++// `reportReaderAnchorSettled`).
++function reportReaderAnchorHeld(ctx, node, hold) {
++  if (!announcesScrollerMoves(node)) {
++    return;
++  }
++  const pendingAdjust = peek$(ctx, "scrollAdjustPending") || 0;
++  const held = hold.candidate !== -1;
++  const remainder = held ? hold.wanted - node.scrollTop - pendingAdjust : 0;
++  node.dispatchEvent(new CustomEvent("legend-list-reader-anchor-held", {
++    detail: {
++      candidate: hold.candidate,
++      generation: hold.generation,
++      key: hold.key,
++      pending: held && (ctx.state.scrollAdjustPad !== void 0 || pendingAdjust !== 0),
++      remainder: Math.abs(remainder) <= 1 ? 0 : remainder
++    }
++  }));
++}
++// Patched: a correction a touch scroll held in the layout for a hold has been
++// committed. The last hold is reported again from where the scroller now
++// stands, while its anchor is still in force.
++function reportReaderAnchorSettled(ctx) {
++  const hold = ctx.state.readerAnchorHold;
++  if (hold === void 0) {
++    return;
++  }
++  const anchor = getReaderAnchor(ctx);
++  const node = getReaderAnchorScroller(ctx);
++  if (anchor !== void 0 && anchor.generation === hold.generation && node) {
++    reportReaderAnchorHeld(ctx, node, hold);
++  }
++}
++// Patched: the end pad a write needed is gone. Where removing it clamped the
++// view after a hold wrote into it, the scroller cannot reach what that hold
++// wanted at this content and viewport size. The reader anchor in force is held
++// again from where the scroller now stands, and reported.
++function settleScrollAdjustPad(ctx, clamped) {
++  const state = ctx.state;
++  const pad = state.scrollAdjustPad;
++  state.scrollAdjustPad = void 0;
++  if (pad !== void 0 && pad.reader && clamped) {
++    state.readerAnchorUnreachable = getReaderAnchorSizeKey(ctx);
++  }
++  const anchor = getReaderAnchor(ctx);
++  if (anchor !== void 0 && hasReaderAnchorCandidate(ctx, anchor, false)) {
++    holdReaderAnchor(ctx, anchor);
++  }
++}
++// Patched: holds the reader anchor once the positions are recalculated. The
++// offset wanted is in the scroller's coordinate - a position lies below the
++// header, the top padding and the align-at-end pad - and the offset it is
++// compared with is the scroller's live one plus the correction waiting in the
++// layout (`scrollAdjustPending`): the list's own record trails the scroller
++// after a browser clamp until the scroll event arrives, and leaves that
++// correction out under a touch. It is clamped to what the content this pass
++// laid out can reach. The DOM takes that content a commit later, and the end
++// pad the writer adds lets the write land before then, though not always all
++// the way: the pad is sized from the content node's scroll height, which
++// already counts rows laid out past the content's end. A write that lands
++// short, or that removing the pad clamps short (`settleScrollAdjustPad`),
++// shows what the scroller can reach at that content and viewport size
++// (`readerAnchorUnreachable`), and its live range bounds the hold until one of
++// them changes, or every pass would pad, write, unpad and clamp again. The pad
++// removal holds again, against the committed range.
++function holdReaderAnchor(ctx, anchor) {
++  const state = ctx.state;
++  const node = getReaderAnchorScroller(ctx);
++  if (!node) {
++    return;
++  }
++  state.readerAnchorHold = void 0;
++  let hold = { candidate: -1, generation: anchor.generation, key: null, wanted: 0 };
++  for (let i = 0; i < anchor.candidates.length; i++) {
++    const candidate = anchor.candidates[i];
++    const index = state.indexByKey.get(candidate.key);
++    const position = index === void 0 ? void 0 : state.positions[index];
++    if (position === void 0) {
++      continue;
++    }
++    hold = {
++      candidate: i,
++      generation: anchor.generation,
++      key: candidate.key,
++      wanted: position + getStartOffsetAdjustment(ctx) + getReaderAnchorOffsetInRow(ctx, candidate) - candidate.screenOffset
++    };
++    state.readerAnchorHold = hold;
++    const reach = state.readerAnchorUnreachable === getReaderAnchorSizeKey(ctx) ? node.scrollHeight - node.clientHeight : getContentSize(ctx) - state.scrollLength;
++    const target = Math.max(0, Math.min(hold.wanted, reach));
++    const live = node.scrollTop;
++    const diff = target - live - (peek$(ctx, "scrollAdjustPending") || 0);
++    if (Math.abs(diff) > 1) {
++      state.scroll = live;
++      state.scrollPending = live;
++      state.readerAnchorWrite = true;
++      try {
++        requestAdjust(ctx, diff);
++      } finally {
++        state.readerAnchorWrite = void 0;
++      }
++      const pendingAdjust = peek$(ctx, "scrollAdjustPending") || 0;
++      if (Math.abs(node.scrollTop + pendingAdjust - target) > 1) {
++        state.readerAnchorUnreachable = getReaderAnchorSizeKey(ctx);
++      }
++      if (pendingAdjust !== 0) {
++        state.readerAnchorTouchOwed = true;
++      }
++    }
++    break;
++  }
++  reportReaderAnchorHeld(ctx, node, hold);
++}
  function prepareMVCP(ctx, dataChanged) {
    const state = ctx.state;
    const { idsInView, positions, props } = state;
@@ -1242,7 +1803,7 @@ index c96345b..5f2c1a1 100644
    const {
      maintainVisibleContentPosition: { data: mvcpData, size: mvcpScroll, shouldRestorePosition }
    } = props;
-@@ -1635,8 +1809,18 @@ function prepareMVCP(ctx, dataChanged) {
+@@ -1635,8 +1989,18 @@ function prepareMVCP(ctx, dataChanged) {
    let prevPosition;
    let targetId;
    const idsInViewWithPositions = [];
@@ -1263,7 +1824,7 @@ index c96345b..5f2c1a1 100644
    const isEndAnchoredScrollTarget = scrollTarget !== void 0 && state.props.data.length > 0 && scrollTarget >= state.props.data.length - 1 && (scrollingToViewPosition != null ? scrollingToViewPosition : 0) > 0;
    const shouldMVCP = dataChanged ? mvcpData : mvcpScroll;
    const indexByKey = state.indexByKey;
-@@ -1649,7 +1833,11 @@ function prepareMVCP(ctx, dataChanged) {
+@@ -1649,7 +2013,11 @@ function prepareMVCP(ctx, dataChanged) {
      } else if (scrollTarget !== void 0) {
        targetId = getId(state, scrollTarget);
      } else if (idsInView.length > 0 && state.didContainersLayout && !dataChanged) {
@@ -1276,7 +1837,7 @@ index c96345b..5f2c1a1 100644
      }
      if (dataChanged && idsInView.length > 0 && state.didContainersLayout) {
        for (let i = 0; i < idsInView.length; i++) {
-@@ -1723,6 +1911,16 @@ function prepareMVCP(ctx, dataChanged) {
+@@ -1723,6 +2091,16 @@ function prepareMVCP(ctx, dataChanged) {
                diff = Math.max(0, totalSize - state.scroll - state.scrollLength);
              } else {
                const maxScroll = Math.max(0, totalSize - state.scrollLength);
@@ -1293,7 +1854,7 @@ index c96345b..5f2c1a1 100644
                state.scroll = maxScroll;
                state.scrollPending = maxScroll;
                diff = 0;
-@@ -1731,15 +1929,29 @@ function prepareMVCP(ctx, dataChanged) {
+@@ -1731,15 +2109,29 @@ function prepareMVCP(ctx, dataChanged) {
            positionDiff = diff;
            anchorIdForLock = targetId;
            anchorPositionForLock = newPosition;
@@ -1327,7 +1888,7 @@ index c96345b..5f2c1a1 100644
              scrollingTo.itemSize = newSize;
            }
          }
-@@ -2514,7 +2726,13 @@ function getPreservedEndAnchorOffsetDiff(ctx) {
+@@ -2514,7 +2906,13 @@ function getPreservedEndAnchorOffsetDiff(ctx) {
      return;
    }
    const currentOffset = typeof state.lastNativeScroll === "number" && Number.isFinite(state.lastNativeScroll) ? state.lastNativeScroll : getObservedBootstrapInitialScrollOffset(state);
@@ -1342,7 +1903,75 @@ index c96345b..5f2c1a1 100644
  }
  function schedulePreservedEndAnchorCorrection(ctx) {
    if (getPreservedEndAnchorOffsetDiff(ctx) === void 0) {
-@@ -4782,6 +5000,81 @@ function updateItemSizesBatch(ctx, measurements) {
+@@ -4175,6 +4573,12 @@ function updateViewabilityForCachedRange(ctx, viewabilityConfigCallbackPairs, sc
+ }
+ function calculateItemsInView(ctx, params = {}) {
+   const state = ctx.state;
++  // Patched: a hold whose correction a touch scroll held in the layout has
++  // landed once that correction is committed, which this pass follows.
++  if (state.readerAnchorTouchOwed && !peek$(ctx, "scrollAdjustPending")) {
++    state.readerAnchorTouchOwed = void 0;
++    reportReaderAnchorSettled(ctx);
++  }
+   batchedUpdates(() => {
+     var _a3, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n, _o, _p, _q, _r, _s, _t, _u;
+     const {
+@@ -4297,7 +4701,20 @@ function calculateItemsInView(ctx, params = {}) {
+         }
+       }
+     }
+-    const checkMVCP = doMVCP && !suppressInitialScrollSideEffects ? prepareMVCP(ctx, dataChanged) : void 0;
++    // Patched: a pass that can place a candidate of the reader anchor in force
++    // holds it once the positions are recalculated (`holdReaderAnchor`), in
++    // place of the list's own anchor, and takes no anchor lock. A lock already
++    // held is released with the frame a size change was deferred to, since
++    // this pass lays that change out. A pass that can place no candidate
++    // anchors as the list does without a reader anchor.
++    const readerAnchor = doMVCP && !suppressInitialScrollSideEffects ? getReaderAnchor(ctx) : void 0;
++    const holdsReaderAnchor = readerAnchor !== void 0 && hasReaderAnchorCandidate(ctx, readerAnchor, !!dataChanged);
++    if (holdsReaderAnchor) {
++      state.mvcpAnchorLock = void 0;
++      state.scheduledWork.cancel("mvcpRecalculate");
++      state.remeasuredKeys = void 0;
++    }
++    const checkMVCP = doMVCP && !suppressInitialScrollSideEffects && !holdsReaderAnchor ? prepareMVCP(ctx, dataChanged) : void 0;
+     if (dataChanged) {
+       resetLayoutCachesForDataChange(state);
+     }
+@@ -4329,7 +4746,10 @@ function calculateItemsInView(ctx, params = {}) {
+     const scrollBeforeMVCP = state.scroll;
+     const scrollAdjustPendingBeforeMVCP = (_f = peek$(ctx, "scrollAdjustPending")) != null ? _f : 0;
+     checkMVCP == null ? void 0 : checkMVCP();
+-    const didMVCPAdjustScroll = !!checkMVCP && (state.scroll !== scrollBeforeMVCP || ((_g = peek$(ctx, "scrollAdjustPending")) != null ? _g : 0) !== scrollAdjustPendingBeforeMVCP);
++    if (readerAnchor !== void 0) {
++      holdReaderAnchor(ctx, readerAnchor);
++    }
++    const didMVCPAdjustScroll = (!!checkMVCP || holdsReaderAnchor) && (state.scroll !== scrollBeforeMVCP || ((_g = peek$(ctx, "scrollAdjustPending")) != null ? _g : 0) !== scrollAdjustPendingBeforeMVCP);
+     if (didMVCPAdjustScroll) {
+       updateScroll2(state.scroll);
+       updateScrollRange();
+@@ -4692,6 +5112,20 @@ function maybeUpdateAnchoredEndSpace(ctx) {
+ function runOrScheduleMVCPRecalculate(ctx) {
+   var _a3;
+   const state = ctx.state;
++  // Patched: a size change under a reader anchor the list can place is held
++  // in a pass now. The reset a long scroll leaves runs its passes unanchored
++  // until the rows it mounted are measured, and a browser clamp after rows
++  // collapse is such a scroll; a lock defers the pass to a frame. Neither
++  // applies to a hold of an absolute coordinate.
++  const readerAnchor = getReaderAnchor(ctx);
++  if (readerAnchor !== void 0 && hasReaderAnchorCandidate(ctx, readerAnchor, false)) {
++    state.scheduledWork.cancel("mvcpRecalculate");
++    calculateItemsInView(ctx, { doMVCP: true });
++    if (state.userScrollAnchorReset !== void 0 && state.userScrollAnchorReset.keys.size === 0) {
++      state.userScrollAnchorReset = void 0;
++    }
++    return;
++  }
+   if (state.userScrollAnchorReset !== void 0) {
+     calculateItemsInView(ctx);
+     if (((_a3 = state.userScrollAnchorReset) == null ? void 0 : _a3.keys.size) === 0) {
+@@ -4782,6 +5216,81 @@ function updateItemSizesBatch(ctx, measurements) {
    }
    flushItemSizeUpdates(ctx, result);
  }
@@ -1424,7 +2053,7 @@ index c96345b..5f2c1a1 100644
  function applyItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
    var _a3, _b;
    const state = ctx.state;
-@@ -4820,9 +5113,16 @@ function applyItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
+@@ -4820,9 +5329,16 @@ function applyItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
    let shouldMaintainScrollAtEnd = false;
    let minIndexSizeChanged;
    const prevSizeKnown = state.sizesKnown.get(itemKey);
@@ -1441,7 +2070,7 @@ index c96345b..5f2c1a1 100644
      minIndexSizeChanged = minIndexSizeChanged !== void 0 ? Math.min(minIndexSizeChanged, index) : index;
      const { startBuffered, endBuffered } = state;
      needsRecalculate || (needsRecalculate = index >= startBuffered && index <= endBuffered);
-@@ -4865,6 +5165,7 @@ function updateOneItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
+@@ -4865,6 +5381,7 @@ function updateOneItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
      indexByKey,
      sizesKnown,
      averageSizes,
@@ -1449,7 +2078,7 @@ index c96345b..5f2c1a1 100644
      props: { data, horizontal, getItemType, getFixedItemSize }
    } = state;
    if (!data) return 0;
-@@ -4888,6 +5189,22 @@ function updateOneItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
+@@ -4888,6 +5405,22 @@ function updateOneItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
    sizesKnown.set(itemKey, size);
    if (fixedItemSize === void 0 && size > 0) {
      itemType != null ? itemType : itemType = getItemType ? (_b = getItemType(itemData, index)) != null ? _b : "" : "";
@@ -1472,7 +2101,7 @@ index c96345b..5f2c1a1 100644
      let averages = averageSizes[itemType];
      if (!averages) {
        averages = averageSizes[itemType] = { avg: 0, num: 0 };
-@@ -4895,12 +5212,13 @@ function updateOneItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
+@@ -4895,12 +5428,13 @@ function updateOneItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
      if (averages.num === 0) {
        averages.avg = size;
        averages.num++;
@@ -1488,7 +2117,7 @@ index c96345b..5f2c1a1 100644
    }
    if (!prevSize || Math.abs(prevSize - size) > 0.1) {
      setSize(ctx, itemKey, size);
-@@ -5616,6 +5934,11 @@ var ContainerSlot = typedMemo(function ContainerSlot2(props) {
+@@ -5616,6 +6150,11 @@ var ContainerSlot = typedMemo(function ContainerSlot2(props) {
  function sortDOMElements(container, indexByElement) {
    const elements = Array.from(container.children);
    if (elements.length <= 1) return elements;
@@ -1500,7 +2129,7 @@ index c96345b..5f2c1a1 100644
    const items = elements.map((element) => {
      var _a3;
      return [element, (_a3 = indexByElement.get(element)) != null ? _a3 : null];
-@@ -5651,7 +5974,9 @@ function sortDOMElements(container, indexByElement) {
+@@ -5651,7 +6190,9 @@ function sortDOMElements(container, indexByElement) {
            break;
          }
        }
@@ -1511,7 +2140,7 @@ index c96345b..5f2c1a1 100644
          container.insertBefore(element, nextStableElement);
        } else {
          container.appendChild(element);
-@@ -6085,7 +6410,9 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
+@@ -6085,7 +6626,9 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
        } else {
          options.top = clampedOffset;
        }
@@ -1522,7 +2151,7 @@ index c96345b..5f2c1a1 100644
      },
      [getMaxScrollOffset, getScrollTarget, horizontal, isWindowScroll]
    );
-@@ -6102,10 +6429,16 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
+@@ -6102,10 +6645,16 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
        isWindowScroll: () => isWindowScroll,
        scrollBy: (x, y) => {
          const target = getScrollTarget();
@@ -1541,7 +2170,7 @@ index c96345b..5f2c1a1 100644
        },
        scrollTo: (options) => {
          const { x = 0, y = 0, animated = true } = options;
-@@ -6149,6 +6482,38 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
+@@ -6149,6 +6698,38 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
      onScroll2(scrollEvent);
    }, [getCurrentScrollOffset, horizontal, isWindowScroll, onScroll2]);
    const scrollEventCoalescer = useRafCoalescer(emitScroll);
@@ -1580,7 +2209,7 @@ index c96345b..5f2c1a1 100644
    const scrollEndFallbackRef = useRef(void 0);
    const emitScrollEnd = useCallback(() => {
      const timeout = scrollEndFallbackRef.current;
-@@ -6158,13 +6523,41 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
+@@ -6158,13 +6739,41 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
      }
      scrollEventCoalescer.flush();
      onInternalScrollEnd == null ? void 0 : onInternalScrollEnd();
@@ -1623,7 +2252,7 @@ index c96345b..5f2c1a1 100644
        const shouldFlushImmediately = !!(state == null ? void 0 : state.scrollingTo) || !!(state == null ? void 0 : state.initialScrollSession) && !state.didFinishInitialScroll || !!(state == null ? void 0 : state.initialScroll) && !state.didFinishInitialScroll || !!state && isInMVCPActiveMode(state);
        if (shouldFlushImmediately) {
          scrollEventCoalescer.flush();
-@@ -6179,7 +6572,7 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
+@@ -6179,7 +6788,7 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
          scrollEndFallbackRef.current = setTimeout(emitScrollEnd, SCROLL_END_FALLBACK_MS);
        }
      },
@@ -1632,7 +2261,7 @@ index c96345b..5f2c1a1 100644
    );
    useLayoutEffect(() => {
      const target = getScrollTarget();
-@@ -6188,19 +6581,52 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
+@@ -6188,19 +6797,52 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
      if ("onscrollend" in target) {
        target.addEventListener("scrollend", emitScrollEnd);
      }
@@ -1686,7 +2315,7 @@ index c96345b..5f2c1a1 100644
    useEffect(() => {
      const doScroll = () => {
        if (contentOffset) {
-@@ -6368,8 +6794,68 @@ function getScrollAdjustTarget(ctx, contentNode) {
+@@ -6368,8 +7010,68 @@ function getScrollAdjustTarget(ctx, contentNode) {
    }
    return scrollElement ? { contentNode: resolvedContentNode, scrollElement } : null;
  }
@@ -1756,7 +2385,7 @@ index c96345b..5f2c1a1 100644
  }
  function ScrollAdjust() {
    const ctx = useStateContext();
-@@ -6405,7 +6891,10 @@ function ScrollAdjust() {
+@@ -6405,17 +7107,35 @@ function ScrollAdjust() {
            if (needsTemporaryPadding) {
              const previousPaddingEnd = (_a3 = resetPaddingBaselineRef.current) != null ? _a3 : contentNode.style[axis.paddingEndProp];
              resetPaddingBaselineRef.current = previousPaddingEnd;
@@ -1768,11 +2397,22 @@ index c96345b..5f2c1a1 100644
              contentNode.style[axis.paddingEndProp] = `${pad}px`;
              void contentNode.offsetHeight;
              scrollBy();
-@@ -6415,7 +6904,13 @@ function ScrollAdjust() {
+             if (resetPaddingRafRef.current !== void 0) {
+               cancelAnimationFrame(resetPaddingRafRef.current);
+             }
++            // Patched: the pad stands until this frame, for every write that
++            // needs it before then, a reader anchor's hold among them
++            // (`settleScrollAdjustPad`).
++            const padRecord = ctx.state.scrollAdjustPad || (ctx.state.scrollAdjustPad = { reader: false });
++            padRecord.reader = padRecord.reader || !!ctx.state.readerAnchorWrite;
              resetPaddingRafRef.current = requestAnimationFrame(() => {
                resetPaddingRafRef.current = void 0;
                resetPaddingBaselineRef.current = void 0;
 -              contentNode.style[axis.paddingEndProp] = previousPaddingEnd;
++              // Patched: settled once the restore below has landed, as
++              // this callback returns (`settleScrollAdjustPad`).
++              const offsetBeforeUnpad = el.scrollTop;
++              queueMicrotask(() => settleScrollAdjustPad(ctx, el.scrollTop !== offsetBeforeUnpad));
 +              moveScrollerByRangeAnnounced(el, () => {
 +                contentNode.style[axis.paddingEndProp] = previousPaddingEnd;
 +                // Lands the clamp in this frame, as the pad's own growth above
@@ -1783,7 +2423,7 @@ index c96345b..5f2c1a1 100644
              });
            } else {
              scrollBy();
-@@ -6736,6 +7231,7 @@ function checkResetContainers(ctx, dataProp, { didColumnsChange = false } = {})
+@@ -6736,6 +7456,7 @@ function checkResetContainers(ctx, dataProp, { didColumnsChange = false } = {})
      for (const key in state.averageSizes) {
        delete state.averageSizes[key];
      }
@@ -1791,7 +2431,7 @@ index c96345b..5f2c1a1 100644
      state.minIndexSizeChanged = 0;
      state.scrollForNextCalculateItemsInView = void 0;
    }
-@@ -6980,6 +7476,7 @@ function onScroll(ctx, event) {
+@@ -6980,6 +7701,7 @@ function onScroll(ctx, event) {
    }
    state.scrollPending = newScroll;
    updateScroll(ctx, newScroll, insetChanged, { fromNativeScrollEvent: true });
@@ -1799,7 +2439,7 @@ index c96345b..5f2c1a1 100644
    trackInitialScrollNativeProgress(state, newScroll);
    clearFinishedBootstrapInitialScrollTargetIfMovedAway(ctx);
    if (state.scrollingTo) {
-@@ -7048,6 +7545,32 @@ var ScheduledWork = class {
+@@ -7048,6 +7770,32 @@ var ScheduledWork = class {
  };
 
  // src/core/ScrollAdjustHandler.ts
@@ -1832,7 +2472,7 @@ index c96345b..5f2c1a1 100644
  var ScrollAdjustHandler = class {
    constructor(ctx) {
      this.appliedAdjust = 0;
-@@ -7059,6 +7582,22 @@ var ScrollAdjustHandler = class {
+@@ -7059,6 +7807,22 @@ var ScrollAdjustHandler = class {
      if ((scrollingTo == null ? void 0 : scrollingTo.animated) && !scrollingTo.isInitialScroll) {
        this.pendingAdjust += add;
        set$(this.ctx, "scrollAdjustPending", this.pendingAdjust);
@@ -1855,7 +2495,7 @@ index c96345b..5f2c1a1 100644
      } else {
        this.appliedAdjust += add;
        set$(this.ctx, "scrollAdjust", this.appliedAdjust);
-@@ -7082,7 +7621,15 @@ var ScrollAdjustHandler = class {
+@@ -7082,7 +7846,15 @@ var ScrollAdjustHandler = class {
            targetScroll = calculateOffsetWithOffsetPosition(this.ctx, currentOffset, scrollTarget);
            targetScroll = clampScrollOffset(this.ctx, targetScroll, scrollTarget);
          } else {
@@ -1872,7 +2512,18 @@ index c96345b..5f2c1a1 100644
          }
          const adjustment = targetScroll - state.scroll;
          if (Math.abs(adjustment) > 0.1 || Math.abs(pending) > 0.1) {
-@@ -7262,6 +7809,12 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7108,7 +7880,9 @@ function updateContentInsetEndAdjustment(ctx, previousContentInsetEndAdjustment)
+     const wasWithinEndThreshold = !!peek$(ctx, "isWithinMaintainScrollAtEndThreshold");
+     updateScroll(ctx, state.scroll, true, { markHasScrolled: false });
+     const didRetargetInitialScroll = retargetActiveInitialScrollAtEnd(ctx);
+-    if (!didRetargetInitialScroll && wasWithinEndThreshold && (insetDiff > 0)) {
++    // Patched: under a reader anchor in force the view is held where the
++    // reader is, not at the end, so growth of the end inset is not followed.
++    if (!didRetargetInitialScroll && wasWithinEndThreshold && (insetDiff > 0) && getReaderAnchor(ctx) === void 0) {
+       requestAdjust(ctx, insetDiff);
+     }
+   }
+@@ -7262,6 +8036,12 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
      }
    };
    const startImperativeScroll = (resolve) => {
@@ -1885,7 +2536,7 @@ index c96345b..5f2c1a1 100644
      state.scheduledWork.cancel("imperativeScrollReady");
      const token = ++imperativeScrollToken;
      settlePendingImperativeScroll(state);
-@@ -7312,6 +7865,7 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7312,6 +8092,7 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
      for (const key in state.averageSizes) {
        delete state.averageSizes[key];
      }
@@ -1893,7 +2544,16 @@ index c96345b..5f2c1a1 100644
      state.minIndexSizeChanged = 0;
      state.scrollForNextCalculateItemsInView = void 0;
      state.pendingTotalSize = void 0;
-@@ -7349,6 +7903,8 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7327,7 +8108,7 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+     triggerMountedContainerLayouts(ctx);
+     (_b = state.triggerCalculateItemsInView) == null ? void 0 : _b.call(state, { forceFullItemPositions: true });
+   };
+-  return {
++  const handle = {
+     clearCaches,
+     flashScrollIndicators: () => refScroller.current.flashScrollIndicators(),
+     getAnimatableRef: () => {
+@@ -7349,6 +8130,8 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
        endBuffered: state.endBuffered,
        getAverageItemSizes: () => getAverageItemSizes(state),
        indexByKey: (key) => state.indexByKey.get(key),
@@ -1902,7 +2562,7 @@ index c96345b..5f2c1a1 100644
        isAtEnd: peek$(ctx, "isAtEnd"),
        isAtStart: peek$(ctx, "isAtStart"),
        isEndReached: state.isEndReached,
-@@ -7364,6 +7920,13 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7364,6 +8147,13 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
          return index === void 0 ? void 0 : state.positions[index];
        },
        scroll: state.scroll,
@@ -1916,7 +2576,7 @@ index c96345b..5f2c1a1 100644
        scrollLength: state.scrollLength,
        scrollVelocity: getScrollVelocity(state),
        sizeAtIndex: (index) => state.sizesKnown.get(getId(state, index)),
-@@ -7427,6 +7990,35 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7427,14 +8217,56 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
      setItemSize: (itemKey, size) => {
        updateItemSizes(ctx, { itemKey, size });
      },
@@ -1952,7 +2612,34 @@ index c96345b..5f2c1a1 100644
      setScrollProcessingEnabled: (enabled) => {
        state.scrollProcessingEnabled = enabled;
      },
-@@ -7699,6 +8291,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
++    // Patched: the reader anchor in force is not held from this call on, and
++    // the scroll command the list holds, queued or in flight, is retired with
++    // it. A reader's input is not a render, so a size pass in its frame would
++    // otherwise still hold the anchor that input has just left and write the
++    // reader back. An anchor supplied later under another generation is held.
++    retireReaderAnchor: () => {
++      const anchor = state.props.readerAnchor;
++      if (anchor != null) {
++        state.readerAnchorRetired = anchor.generation;
++      }
++      return handle.cancelPendingScroll();
++    },
+     setVisibleContentAnchorOffset: (value) => {
+       const val = isFunction(value) ? value(peek$(ctx, "scrollAdjustUserOffset") || 0) : value;
+       set$(ctx, "scrollAdjustUserOffset", val);
+     }
+   };
++  return handle;
+ }
+
+ // src/utils/getAlwaysRenderIndices.ts
+@@ -7694,11 +8526,13 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+     maintainScrollAtEnd = false,
+     maintainScrollAtEndThreshold = 0.1,
+     maintainVisibleContentPosition: maintainVisibleContentPositionProp,
++    readerAnchor,
+     numColumns: numColumnsProp = 1,
+     overrideItemLayout,
      onEndReached,
      onEndReachedThreshold = 0.5,
      onItemSizeChanged,
@@ -1960,7 +2647,7 @@ index c96345b..5f2c1a1 100644
      onMetricsChange,
      onLayout: onLayoutProp,
      onLoad,
-@@ -7824,6 +8417,9 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7824,6 +8658,9 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
        ctx.values.set("adaptiveRender", (_m = experimental_adaptiveRender == null ? void 0 : experimental_adaptiveRender.initialMode) != null ? _m : "normal");
        ctx.state = {
          averageSizes: {},
@@ -1970,7 +2657,13 @@ index c96345b..5f2c1a1 100644
          columnSpans: [],
          columns: [],
          containerItemGenerations: [],
-@@ -7957,6 +8553,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7952,11 +8789,13 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+     maintainScrollAtEnd: maintainScrollAtEndConfig,
+     maintainScrollAtEndThreshold,
+     maintainVisibleContentPosition: maintainVisibleContentPositionConfig,
++    readerAnchor,
+     numColumns: numColumnsProp,
+     onEndReached,
      onEndReachedThreshold,
      onFirstVisibleItemChanged,
      onItemSizeChanged,
@@ -1979,10 +2672,48 @@ index c96345b..5f2c1a1 100644
      onMomentumScrollEnd,
      onScroll: throttleScrollFn,
 diff --git a/react.d.ts b/react.d.ts
-index b6c7481..26bd686 100644
+index b6c7481..ca2760a 100644
 --- a/react.d.ts
 +++ b/react.d.ts
-@@ -32,7 +32,7 @@ interface MaintainVisibleContentPositionNormalized<ItemT = any> {
+@@ -25,6 +25,37 @@ interface ScrollViewMethods {
+     }): void;
+ }
+
++/** Patched: one place a reader may be reading, as the list tries to hold it. */
++interface LegendListReaderAnchorCandidate {
++    /** The list key of the row the reading point is in. */
++    key: string;
++    /** The reading element inside that row, or a function that finds it, read each time the anchor is held. */
++    node: Element | (() => Element | null) | null;
++    /** The reading point's offset from the top of its row, used while `node` is not inside that row. */
++    offsetInRow: number;
++    /** Where the reading point stands, down from the top of the scroller's viewport. */
++    screenOffset: number;
++}
++/**
++ * Patched: what a reader away from the end is looking at, candidates in the
++ * order the list tries them, under the generation of the view's ownership it
++ * was captured in.
++ */
++interface LegendListReaderAnchor {
++    generation: number;
++    candidates: readonly LegendListReaderAnchorCandidate[];
++}
++/** Patched: the detail of `legend-list-reader-anchor-held`. */
++interface LegendListReaderAnchorHeld {
++    generation: number;
++    /** Index of the candidate held, or -1 when the pass could place none and anchored as the list does without a reader anchor. */
++    candidate: number;
++    key: string | null;
++    /** How far the scroller would have to move beyond what it can reach to put the held reading point at its screen offset: positive past the end, negative before the start, 0 when it stands there. */
++    remainder: number;
++    /** A write for this hold is still owed - the end pad's frame, or a correction a touch scroll holds - and is reported again when it lands. */
++    pending: boolean;
++}
+ interface MaintainVisibleContentPositionNormalized<ItemT = any> {
+     data: boolean;
+     size: boolean;
+@@ -32,7 +63,7 @@ interface MaintainVisibleContentPositionNormalized<ItemT = any> {
  }
 
  type ListenerType = "activeStickyIndex" | "alignItemsAtEndPadding" | "anchoredEndSpaceSize" | "containerLayoutEpoch" | "debugComputedScroll" | "debugRawScroll" | "extraData" | "footerSize" | "headerSize" | "lastItemKeys" | "lastPositionUpdate" | "maintainVisibleContentPosition" | "numColumns" | "numContainers" | "numContainersPooled" | "otherAxisSize" | "readyToRender" | "scrollAdjust" | "scrollAdjustPending" | "scrollAdjustUserOffset" | "scrollSize" | "snapToOffsets" | "stylePaddingTop" | "totalSize" | "isAtEnd" | "isAtStart" | "isNearEnd" | "isNearStart" | "isWithinMaintainScrollAtEndThreshold" | "adaptiveRender" | `containerColumn${number}` | `containerSpan${number}` | `containerItemData${number}` | `containerItemIndex${number}` | `containerItemKey${number}` | `containerPosition${number}` | `containerSticky${number}`;
@@ -1991,7 +2722,25 @@ index b6c7481..26bd686 100644
  type ListenerTypeValueMap = {
      activeStickyIndex: number;
      alignItemsAtEndPadding: number;
-@@ -348,6 +348,20 @@ interface LegendListSpecificProps<ItemT, TItemType extends string | undefined> {
+@@ -307,6 +338,17 @@ interface LegendListSpecificProps<ItemT, TItemType extends string | undefined> {
+      * - true enables both behaviors; false disables both.
+      */
+     maintainVisibleContentPosition?: boolean | MaintainVisibleContentPositionConfig<ItemT>;
++    /**
++     * Patched: what a reader away from the end is looking at. While it is
++     * supplied, its generation is not retired (`retireReaderAnchor`) and no
++     * scroll command or first-paint scroll owns the scroller, each layout pass
++     * that can place a candidate holds that candidate's reading point at its
++     * screen offset in place of the list's own anchor, takes no anchor lock,
++     * and dispatches `legend-list-reader-anchor-held` on the scroller with a
++     * `LegendListReaderAnchorHeld` detail. Lists without `keyExtractor` and
++     * horizontal lists hold no reader anchor.
++     */
++    readerAnchor?: LegendListReaderAnchor | undefined;
+     /**
+      * Keeps an item visually anchored to the start by adding trailing space when the content below it underflows.
+      */
+@@ -348,6 +390,20 @@ interface LegendListSpecificProps<ItemT, TItemType extends string | undefined> {
          itemKey: string;
          itemData: ItemT;
      }) => void;
@@ -2012,7 +2761,7 @@ index b6c7481..26bd686 100644
      /**
       * Called after the initial render work completes.
       */
-@@ -562,14 +576,26 @@ type LegendListState$1 = {
+@@ -562,14 +618,26 @@ type LegendListState$1 = {
      isWithinMaintainScrollAtEndThreshold: boolean;
      getAverageItemSizes: () => Record<string, LegendListAverageItemSize>;
      indexByKey: (key: string) => number | undefined;
@@ -2041,7 +2790,7 @@ index b6c7481..26bd686 100644
      sizes: Map<string, number>;
      start: number;
      startBuffered: number;
-@@ -683,6 +709,12 @@ type LegendListRef$1 = {
+@@ -683,6 +751,19 @@ type LegendListRef$1 = {
       * @param size - The measured item size.
       */
      setItemSize(itemKey: string, size: Pick<LayoutRectangle, "height" | "width">): void;
@@ -2051,11 +2800,24 @@ index b6c7481..26bd686 100644
 +     * Returns whether one was held.
 +     */
 +    cancelPendingScroll(): boolean;
++    /**
++     * Patched: stops holding the reader anchor in force from this call on and
++     * retires the scroll command the list holds with it, as
++     * `cancelPendingScroll` does. An anchor supplied later under another
++     * generation is held. Returns whether a command was retired.
++     */
++    retireReaderAnchor(): boolean;
      /**
       * Sets whether scroll processing is enabled.
       * @param enabled - If true, scroll processing is enabled.
+@@ -844,4 +925,4 @@ declare function useSyncLayout(): () => void;
+
+ declare const LegendList: LegendListComponent;
+
+-export { type AdaptiveRender, type AdaptiveRenderChangeReason, type AdaptiveRenderConfig, type AlwaysRenderConfig, type AnchoredEndSpaceConfig, type ColumnWrapperStyle, type Insets, type LayoutRectangle, LegendList, type LegendListAverageItemSize, type LegendListComponent, type LegendListMetrics, type LegendListProps, type LegendListRecyclingState, type LegendListRef, type LegendListRenderItemProps, type LegendListState, type MaintainScrollAtEndOnOptions, type MaintainScrollAtEndOptions, type MaintainVisibleContentPositionConfig, type NativeScrollEvent, type NativeSyntheticEvent, type OnViewableItemsChanged, type OnViewableItemsChangedInfo, type ScrollIndexWithOffset, type ScrollIndexWithOffsetAndContentOffset, type ScrollIndexWithOffsetPosition, type StickyHeaderConfig, type StyleProp, type ViewAmountToken, type ViewStyle, type ViewToken, type ViewabilityAmountCallback, type ViewabilityCallback, type ViewabilityConfig, type ViewabilityConfigCallbackPair, type ViewabilityConfigCallbackPairs, useAdaptiveRender, useAdaptiveRenderChange, useIsLastItem, useListScrollSize, useRecyclingEffect, useRecyclingState, useSyncLayout, useViewability, useViewabilityAmount };
++export { type AdaptiveRender, type AdaptiveRenderChangeReason, type AdaptiveRenderConfig, type AlwaysRenderConfig, type AnchoredEndSpaceConfig, type ColumnWrapperStyle, type Insets, type LayoutRectangle, LegendList, type LegendListAverageItemSize, type LegendListComponent, type LegendListMetrics, type LegendListProps, type LegendListReaderAnchor, type LegendListReaderAnchorCandidate, type LegendListReaderAnchorHeld, type LegendListRecyclingState, type LegendListRef, type LegendListRenderItemProps, type LegendListState, type MaintainScrollAtEndOnOptions, type MaintainScrollAtEndOptions, type MaintainVisibleContentPositionConfig, type NativeScrollEvent, type NativeSyntheticEvent, type OnViewableItemsChanged, type OnViewableItemsChangedInfo, type ScrollIndexWithOffset, type ScrollIndexWithOffsetAndContentOffset, type ScrollIndexWithOffsetPosition, type StickyHeaderConfig, type StyleProp, type ViewAmountToken, type ViewStyle, type ViewToken, type ViewabilityAmountCallback, type ViewabilityCallback, type ViewabilityConfig, type ViewabilityConfigCallbackPair, type ViewabilityConfigCallbackPairs, useAdaptiveRender, useAdaptiveRenderChange, useIsLastItem, useListScrollSize, useRecyclingEffect, useRecyclingState, useSyncLayout, useViewability, useViewabilityAmount };
 diff --git a/react.js b/react.js
-index ea03488..cdf05cf 100644
+index ea03488..2928eb6 100644
 --- a/react.js
 +++ b/react.js
 @@ -785,11 +785,31 @@ function checkThresholds(ctx, allowedEdge) {
@@ -2253,7 +3015,7 @@ index ea03488..cdf05cf 100644
      return void 0;
    }
    return lock;
-@@ -1639,9 +1738,129 @@ function resolvePendingNativeMVCPAdjust(ctx, newScroll) {
+@@ -1639,9 +1738,309 @@ function resolvePendingNativeMVCPAdjust(ctx, newScroll) {
    }
    return false;
  }
@@ -2374,6 +3136,186 @@ index ea03488..cdf05cf 100644
 +  anchor.offset = offset;
 +  return shift;
 +}
++// Patched: the reader anchor. A consumer whose reader is away from the end
++// names what that reader is looking at: list keys in order of preference, each
++// with the reading element inside its row and the distance from the top of
++// the scroller's viewport at which that element must stand. The list holds
++// the first candidate it can place there as an absolute coordinate, not as a
++// row's change of position: a browser clamp moves no row, and a row that
++// leaves the data and comes back has no earlier position to difference
++// against. The anchor is in force while its generation is not retired
++// (`retireReaderAnchor`) and no scroll command, queued or in flight, and no
++// first-paint scroll owns the scroller.
++function getReaderAnchor(ctx) {
++  const state = ctx.state;
++  const anchor = state.props.readerAnchor;
++  if (anchor == null || anchor.generation === state.readerAnchorRetired || state.props.horizontal) {
++    return void 0;
++  }
++  if (state.scrollingTo !== void 0 || state.pendingScrollToEnd !== void 0 || state.scheduledWork.has("imperativeScrollReady") || hasActiveInitialScroll(state)) {
++    return void 0;
++  }
++  if (state.adjustingFromInitialMount || !peek$(ctx, "readyToRender")) {
++    return void 0;
++  }
++  return anchor;
++}
++// Patched: whether a candidate's key is in the data the pass lays out. A data
++// change rebuilds `indexByKey` only as it recalculates the positions, after
++// the pass has chosen how it anchors, so the new data is read instead.
++function hasReaderAnchorCandidate(ctx, anchor, dataChanged) {
++  const state = ctx.state;
++  if (!dataChanged) {
++    return anchor.candidates.some((candidate) => state.indexByKey.has(candidate.key));
++  }
++  const keys = new Set(anchor.candidates.map((candidate) => candidate.key));
++  const { data, keyExtractor } = state.props;
++  for (let i = 0; i < data.length; i++) {
++    if (keys.has(keyExtractor ? keyExtractor(data[i], i) : i)) {
++      return true;
++    }
++  }
++  return false;
++}
++function getReaderAnchorScroller(ctx) {
++  const scroller = ctx.state.refScroller.current;
++  const node = scroller && typeof scroller.getScrollableNode === "function" ? scroller.getScrollableNode() : void 0;
++  return node && typeof node.scrollTop === "number" ? node : void 0;
++}
++// Patched: read when the anchor is held, not when it was supplied: growth
++// above the reading element inside its row moves that element with no render
++// to carry a new number. While the element is not inside the row the list has
++// mounted for the key, the candidate's own offset stands in for it.
++function getReaderAnchorOffsetInRow(ctx, candidate) {
++  const node = typeof candidate.node === "function" ? candidate.node() : candidate.node;
++  const containerId = ctx.state.containerItemKeys.get(candidate.key);
++  const ref = containerId === void 0 ? void 0 : ctx.viewRefs.get(containerId);
++  const el = ref == null ? void 0 : ref.current;
++  if (!node || !el || !node.isConnected || typeof el.contains !== "function" || !el.contains(node)) {
++    return candidate.offsetInRow;
++  }
++  return node.getBoundingClientRect().top - el.getBoundingClientRect().top;
++}
++function getReaderAnchorSizeKey(ctx) {
++  return getContentSize(ctx) + ":" + ctx.state.scrollLength;
++}
++// Patched: what a hold did, dispatched on the scroller once its write has
++// landed or been deferred. `remainder` is how far the reading point stands
++// from its screen offset because the scroller cannot reach further. `pending`
++// is set while a write is still owed - the end pad a write needed waits for
++// its frame, or a touch scroll holds the correction in the layout - and the
++// hold is reported again when it lands (`settleScrollAdjustPad`,
++// `reportReaderAnchorSettled`).
++function reportReaderAnchorHeld(ctx, node, hold) {
++  if (!announcesScrollerMoves(node)) {
++    return;
++  }
++  const pendingAdjust = peek$(ctx, "scrollAdjustPending") || 0;
++  const held = hold.candidate !== -1;
++  const remainder = held ? hold.wanted - node.scrollTop - pendingAdjust : 0;
++  node.dispatchEvent(new CustomEvent("legend-list-reader-anchor-held", {
++    detail: {
++      candidate: hold.candidate,
++      generation: hold.generation,
++      key: hold.key,
++      pending: held && (ctx.state.scrollAdjustPad !== void 0 || pendingAdjust !== 0),
++      remainder: Math.abs(remainder) <= 1 ? 0 : remainder
++    }
++  }));
++}
++// Patched: a correction a touch scroll held in the layout for a hold has been
++// committed. The last hold is reported again from where the scroller now
++// stands, while its anchor is still in force.
++function reportReaderAnchorSettled(ctx) {
++  const hold = ctx.state.readerAnchorHold;
++  if (hold === void 0) {
++    return;
++  }
++  const anchor = getReaderAnchor(ctx);
++  const node = getReaderAnchorScroller(ctx);
++  if (anchor !== void 0 && anchor.generation === hold.generation && node) {
++    reportReaderAnchorHeld(ctx, node, hold);
++  }
++}
++// Patched: the end pad a write needed is gone. Where removing it clamped the
++// view after a hold wrote into it, the scroller cannot reach what that hold
++// wanted at this content and viewport size. The reader anchor in force is held
++// again from where the scroller now stands, and reported.
++function settleScrollAdjustPad(ctx, clamped) {
++  const state = ctx.state;
++  const pad = state.scrollAdjustPad;
++  state.scrollAdjustPad = void 0;
++  if (pad !== void 0 && pad.reader && clamped) {
++    state.readerAnchorUnreachable = getReaderAnchorSizeKey(ctx);
++  }
++  const anchor = getReaderAnchor(ctx);
++  if (anchor !== void 0 && hasReaderAnchorCandidate(ctx, anchor, false)) {
++    holdReaderAnchor(ctx, anchor);
++  }
++}
++// Patched: holds the reader anchor once the positions are recalculated. The
++// offset wanted is in the scroller's coordinate - a position lies below the
++// header, the top padding and the align-at-end pad - and the offset it is
++// compared with is the scroller's live one plus the correction waiting in the
++// layout (`scrollAdjustPending`): the list's own record trails the scroller
++// after a browser clamp until the scroll event arrives, and leaves that
++// correction out under a touch. It is clamped to what the content this pass
++// laid out can reach. The DOM takes that content a commit later, and the end
++// pad the writer adds lets the write land before then, though not always all
++// the way: the pad is sized from the content node's scroll height, which
++// already counts rows laid out past the content's end. A write that lands
++// short, or that removing the pad clamps short (`settleScrollAdjustPad`),
++// shows what the scroller can reach at that content and viewport size
++// (`readerAnchorUnreachable`), and its live range bounds the hold until one of
++// them changes, or every pass would pad, write, unpad and clamp again. The pad
++// removal holds again, against the committed range.
++function holdReaderAnchor(ctx, anchor) {
++  const state = ctx.state;
++  const node = getReaderAnchorScroller(ctx);
++  if (!node) {
++    return;
++  }
++  state.readerAnchorHold = void 0;
++  let hold = { candidate: -1, generation: anchor.generation, key: null, wanted: 0 };
++  for (let i = 0; i < anchor.candidates.length; i++) {
++    const candidate = anchor.candidates[i];
++    const index = state.indexByKey.get(candidate.key);
++    const position = index === void 0 ? void 0 : state.positions[index];
++    if (position === void 0) {
++      continue;
++    }
++    hold = {
++      candidate: i,
++      generation: anchor.generation,
++      key: candidate.key,
++      wanted: position + getStartOffsetAdjustment(ctx) + getReaderAnchorOffsetInRow(ctx, candidate) - candidate.screenOffset
++    };
++    state.readerAnchorHold = hold;
++    const reach = state.readerAnchorUnreachable === getReaderAnchorSizeKey(ctx) ? node.scrollHeight - node.clientHeight : getContentSize(ctx) - state.scrollLength;
++    const target = Math.max(0, Math.min(hold.wanted, reach));
++    const live = node.scrollTop;
++    const diff = target - live - (peek$(ctx, "scrollAdjustPending") || 0);
++    if (Math.abs(diff) > 1) {
++      state.scroll = live;
++      state.scrollPending = live;
++      state.readerAnchorWrite = true;
++      try {
++        requestAdjust(ctx, diff);
++      } finally {
++        state.readerAnchorWrite = void 0;
++      }
++      const pendingAdjust = peek$(ctx, "scrollAdjustPending") || 0;
++      if (Math.abs(node.scrollTop + pendingAdjust - target) > 1) {
++        state.readerAnchorUnreachable = getReaderAnchorSizeKey(ctx);
++      }
++      if (pendingAdjust !== 0) {
++        state.readerAnchorTouchOwed = true;
++      }
++    }
++    break;
++  }
++  reportReaderAnchorHeld(ctx, node, hold);
++}
  function prepareMVCP(ctx, dataChanged) {
    const state = ctx.state;
    const { idsInView, positions, props } = state;
@@ -2383,7 +3325,7 @@ index ea03488..cdf05cf 100644
    const {
      maintainVisibleContentPosition: { data: mvcpData, size: mvcpScroll, shouldRestorePosition }
    } = props;
-@@ -1656,8 +1875,18 @@ function prepareMVCP(ctx, dataChanged) {
+@@ -1656,8 +2055,18 @@ function prepareMVCP(ctx, dataChanged) {
    let prevPosition;
    let targetId;
    const idsInViewWithPositions = [];
@@ -2404,7 +3346,7 @@ index ea03488..cdf05cf 100644
    const isEndAnchoredScrollTarget = scrollTarget !== void 0 && state.props.data.length > 0 && scrollTarget >= state.props.data.length - 1 && (scrollingToViewPosition != null ? scrollingToViewPosition : 0) > 0;
    const shouldMVCP = dataChanged ? mvcpData : mvcpScroll;
    const indexByKey = state.indexByKey;
-@@ -1670,7 +1899,11 @@ function prepareMVCP(ctx, dataChanged) {
+@@ -1670,7 +2079,11 @@ function prepareMVCP(ctx, dataChanged) {
      } else if (scrollTarget !== void 0) {
        targetId = getId(state, scrollTarget);
      } else if (idsInView.length > 0 && state.didContainersLayout && !dataChanged) {
@@ -2417,7 +3359,7 @@ index ea03488..cdf05cf 100644
      }
      if (dataChanged && idsInView.length > 0 && state.didContainersLayout) {
        for (let i = 0; i < idsInView.length; i++) {
-@@ -1690,6 +1923,16 @@ function prepareMVCP(ctx, dataChanged) {
+@@ -1690,6 +2103,16 @@ function prepareMVCP(ctx, dataChanged) {
          prevPosition = positions[targetIndex];
        }
      }
@@ -2434,7 +3376,7 @@ index ea03488..cdf05cf 100644
      return () => {
        let positionDiff = 0;
        let anchorIdForLock = anchorLock == null ? void 0 : anchorLock.id;
-@@ -1744,6 +1987,16 @@ function prepareMVCP(ctx, dataChanged) {
+@@ -1744,6 +2167,16 @@ function prepareMVCP(ctx, dataChanged) {
                diff = Math.max(0, totalSize - state.scroll - state.scrollLength);
              } else {
                const maxScroll = Math.max(0, totalSize - state.scrollLength);
@@ -2451,7 +3393,7 @@ index ea03488..cdf05cf 100644
                state.scroll = maxScroll;
                state.scrollPending = maxScroll;
                diff = 0;
-@@ -1752,15 +2005,29 @@ function prepareMVCP(ctx, dataChanged) {
+@@ -1752,15 +2185,29 @@ function prepareMVCP(ctx, dataChanged) {
            positionDiff = diff;
            anchorIdForLock = targetId;
            anchorPositionForLock = newPosition;
@@ -2485,7 +3427,7 @@ index ea03488..cdf05cf 100644
              scrollingTo.itemSize = newSize;
            }
          }
-@@ -1842,6 +2109,13 @@ function hasActiveMVCPAnchorLock(state) {
+@@ -1842,6 +2289,13 @@ function hasActiveMVCPAnchorLock(state) {
      return false;
    }
    if (Date.now() > lock.expiresAt) {
@@ -2499,7 +3441,7 @@ index ea03488..cdf05cf 100644
      state.mvcpAnchorLock = void 0;
      return false;
    }
-@@ -1891,6 +2165,17 @@ function updateScroll(ctx, newScroll, forceUpdate, options) {
+@@ -1891,6 +2345,17 @@ function updateScroll(ctx, newScroll, forceUpdate, options) {
    state.scrollTime = currentTime;
    const scrollDelta = Math.abs(newScroll - prevScroll);
    const isUserScrollEvent = !!(options == null ? void 0 : options.fromNativeScrollEvent) && scrollDelta > 0.1 && !adjustChanged && scrollingTo === void 0 && !state.pendingNativeMVCPAdjust;
@@ -2517,7 +3459,7 @@ index ea03488..cdf05cf 100644
    const allowedEdge = isUserScrollEvent ? beginReachedEdgeUserScroll(ctx, newScroll - prevScroll) : void 0;
    const didResolvePendingNativeMVCPAdjust = resolvePendingNativeMVCPAdjust(ctx, newScroll);
    const scrollLength = state.scrollLength;
-@@ -2535,7 +2820,13 @@ function getPreservedEndAnchorOffsetDiff(ctx) {
+@@ -2535,7 +3000,13 @@ function getPreservedEndAnchorOffsetDiff(ctx) {
      return;
    }
    const currentOffset = typeof state.lastNativeScroll === "number" && Number.isFinite(state.lastNativeScroll) ? state.lastNativeScroll : getObservedBootstrapInitialScrollOffset(state);
@@ -2532,7 +3474,7 @@ index ea03488..cdf05cf 100644
  }
  function schedulePreservedEndAnchorCorrection(ctx) {
    if (getPreservedEndAnchorOffsetDiff(ctx) === void 0) {
-@@ -3437,6 +3728,7 @@ function updateSnapToOffsets(ctx) {
+@@ -3437,6 +3908,7 @@ function updateSnapToOffsets(ctx) {
  // src/core/updateItemPositions.ts
  function updateItemPositions(ctx, dataChanged, {
    doMVCP,
@@ -2540,7 +3482,7 @@ index ea03488..cdf05cf 100644
    forceFullUpdate = false,
    optimizeForVisibleWindow = false,
    scrollBottomBuffered,
-@@ -3444,6 +3736,7 @@ function updateItemPositions(ctx, dataChanged, {
+@@ -3444,6 +3916,7 @@ function updateItemPositions(ctx, dataChanged, {
    startIndex
  } = {
    doMVCP: false,
@@ -2548,7 +3490,7 @@ index ea03488..cdf05cf 100644
    forceFullUpdate: false,
    optimizeForVisibleWindow: false,
    scrollBottomBuffered: -1,
-@@ -3474,6 +3767,12 @@ function updateItemPositions(ctx, dataChanged, {
+@@ -3474,6 +3947,12 @@ function updateItemPositions(ctx, dataChanged, {
    const maxVisibleArea = scrollBottomBuffered + 1e3;
    const useAverageSize = true;
    const preferCachedSize = !doMVCP || dataChanged || state.scrollAdjustHandler.getAdjust() !== 0 || ((_b = peek$(ctx, "scrollAdjustPending")) != null ? _b : 0) !== 0;
@@ -2561,7 +3503,7 @@ index ea03488..cdf05cf 100644
    const notifyTotalSizeWhileCachingSizes = false;
    let currentRowTop = 0;
    let column = 1;
-@@ -3508,7 +3807,7 @@ function updateItemPositions(ctx, dataChanged, {
+@@ -3508,7 +3987,7 @@ function updateItemPositions(ctx, dataChanged, {
          prevIndex,
          data[prevIndex],
          useAverageSize,
@@ -2570,7 +3512,7 @@ index ea03488..cdf05cf 100644
          notifyTotalSizeWhileCachingSizes
        );
        currentRowTop = prevPosition + prevSize;
-@@ -3543,7 +3842,7 @@ function updateItemPositions(ctx, dataChanged, {
+@@ -3543,7 +4022,7 @@ function updateItemPositions(ctx, dataChanged, {
        maxSizeInRow = 0;
      }
      const knownSize = sizesKnown.get(id);
@@ -2579,7 +3521,20 @@ index ea03488..cdf05cf 100644
      if (IS_DEV && needsIndexByKey) {
        if (indexByKeyForChecking.has(id)) {
          console.error(
-@@ -4318,14 +4617,38 @@ function calculateItemsInView(ctx, params = {}) {
+@@ -4196,6 +4675,12 @@ function updateViewabilityForCachedRange(ctx, viewabilityConfigCallbackPairs, sc
+ }
+ function calculateItemsInView(ctx, params = {}) {
+   const state = ctx.state;
++  // Patched: a hold whose correction a touch scroll held in the layout has
++  // landed once that correction is committed, which this pass follows.
++  if (state.readerAnchorTouchOwed && !peek$(ctx, "scrollAdjustPending")) {
++    state.readerAnchorTouchOwed = void 0;
++    reportReaderAnchorSettled(ctx);
++  }
+   batchedUpdates(() => {
+     var _a3, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n, _o, _p, _q, _r, _s, _t, _u;
+     const {
+@@ -4318,14 +4803,51 @@ function calculateItemsInView(ctx, params = {}) {
          }
        }
      }
@@ -2587,7 +3542,20 @@ index ea03488..cdf05cf 100644
 +    // Same-key data updates may still re-estimate unmeasured row heights.
 +    // Use size compensation without acquiring the streaming data anchor lock.
 +    const sizeOnlyDataUpdate = doMVCP && dataChanged && !state.props.maintainVisibleContentPosition.data && state.props.maintainVisibleContentPosition.size && indexByKey.size === data.length && data.every((item, index) => indexByKey.get(keyExtractor ? keyExtractor(item, index) : index) === index);
-+    const checkMVCP = doMVCP && !suppressInitialScrollSideEffects ? prepareMVCP(ctx, sizeOnlyDataUpdate ? false : dataChanged) : void 0;
++    // Patched: a pass that can place a candidate of the reader anchor in force
++    // holds it once the positions are recalculated (`holdReaderAnchor`), in
++    // place of the list's own anchor, and takes no anchor lock. A lock already
++    // held is released with the frame a size change was deferred to, since
++    // this pass lays that change out. A pass that can place no candidate
++    // anchors as the list does without a reader anchor.
++    const readerAnchor = doMVCP && !suppressInitialScrollSideEffects ? getReaderAnchor(ctx) : void 0;
++    const holdsReaderAnchor = readerAnchor !== void 0 && hasReaderAnchorCandidate(ctx, readerAnchor, !!dataChanged);
++    if (holdsReaderAnchor) {
++      state.mvcpAnchorLock = void 0;
++      state.scheduledWork.cancel("mvcpRecalculate");
++      state.remeasuredKeys = void 0;
++    }
++    const checkMVCP = doMVCP && !suppressInitialScrollSideEffects && !holdsReaderAnchor ? prepareMVCP(ctx, sizeOnlyDataUpdate ? false : dataChanged) : void 0;
      if (dataChanged) {
        resetLayoutCachesForDataChange(state);
      }
@@ -2612,14 +3580,47 @@ index ea03488..cdf05cf 100644
 +    // the view, which the reader does not see move, and every row of a list
 +    // that never maintains the position, refresh in any pass.
 +    const mvcpConfig = state.props.maintainVisibleContentPosition;
-+    const holdCachedEstimatesAbove = checkMVCP === void 0 && (mvcpConfig.data || mvcpConfig.size) && !params.refreshEstimatesAtEnd ? state.scroll + state.scrollLength : void 0;
++    const holdCachedEstimatesAbove = checkMVCP === void 0 && !holdsReaderAnchor && (mvcpConfig.data || mvcpConfig.size) && !params.refreshEstimatesAtEnd ? state.scroll + state.scrollLength : void 0;
      updateItemPositions(ctx, dataChanged, {
        doMVCP,
 +      holdCachedEstimatesAbove,
        forceFullUpdate: !!forceFullItemPositions,
        optimizeForVisibleWindow,
        scrollBottomBuffered,
-@@ -4723,7 +5046,16 @@ function runOrScheduleMVCPRecalculate(ctx) {
+@@ -4350,7 +4872,10 @@ function calculateItemsInView(ctx, params = {}) {
+     const scrollBeforeMVCP = state.scroll;
+     const scrollAdjustPendingBeforeMVCP = (_f = peek$(ctx, "scrollAdjustPending")) != null ? _f : 0;
+     checkMVCP == null ? void 0 : checkMVCP();
+-    const didMVCPAdjustScroll = !!checkMVCP && (state.scroll !== scrollBeforeMVCP || ((_g = peek$(ctx, "scrollAdjustPending")) != null ? _g : 0) !== scrollAdjustPendingBeforeMVCP);
++    if (readerAnchor !== void 0) {
++      holdReaderAnchor(ctx, readerAnchor);
++    }
++    const didMVCPAdjustScroll = (!!checkMVCP || holdsReaderAnchor) && (state.scroll !== scrollBeforeMVCP || ((_g = peek$(ctx, "scrollAdjustPending")) != null ? _g : 0) !== scrollAdjustPendingBeforeMVCP);
+     if (didMVCPAdjustScroll) {
+       updateScroll2(state.scroll);
+       updateScrollRange();
+@@ -4713,6 +5238,20 @@ function maybeUpdateAnchoredEndSpace(ctx) {
+ function runOrScheduleMVCPRecalculate(ctx) {
+   var _a3;
+   const state = ctx.state;
++  // Patched: a size change under a reader anchor the list can place is held
++  // in a pass now. The reset a long scroll leaves runs its passes unanchored
++  // until the rows it mounted are measured, and a browser clamp after rows
++  // collapse is such a scroll; a lock defers the pass to a frame. Neither
++  // applies to a hold of an absolute coordinate.
++  const readerAnchor = getReaderAnchor(ctx);
++  if (readerAnchor !== void 0 && hasReaderAnchorCandidate(ctx, readerAnchor, false)) {
++    state.scheduledWork.cancel("mvcpRecalculate");
++    calculateItemsInView(ctx, { doMVCP: true });
++    if (state.userScrollAnchorReset !== void 0 && state.userScrollAnchorReset.keys.size === 0) {
++      state.userScrollAnchorReset = void 0;
++    }
++    return;
++  }
+   if (state.userScrollAnchorReset !== void 0) {
+     calculateItemsInView(ctx);
+     if (((_a3 = state.userScrollAnchorReset) == null ? void 0 : _a3.keys.size) === 0) {
+@@ -4723,7 +5262,16 @@ function runOrScheduleMVCPRecalculate(ctx) {
        state.scheduledWork.cancel("mvcpRecalculate");
        calculateItemsInView(ctx, { doMVCP: true });
      } else if (!state.scheduledWork.has("mvcpRecalculate")) {
@@ -2637,7 +3638,7 @@ index ea03488..cdf05cf 100644
      }
    }
  }
-@@ -4803,9 +5135,89 @@ function updateItemSizesBatch(ctx, measurements) {
+@@ -4803,9 +5351,89 @@ function updateItemSizesBatch(ctx, measurements) {
    }
    flushItemSizeUpdates(ctx, result);
  }
@@ -2727,7 +3728,7 @@ index ea03488..cdf05cf 100644
    const userScrollAnchorReset = state.userScrollAnchorReset;
    const didMeasureUserScrollAnchorResetItem = !!(userScrollAnchorReset == null ? void 0 : userScrollAnchorReset.keys.delete(itemKey));
    const {
-@@ -4841,9 +5253,16 @@ function applyItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
+@@ -4841,9 +5469,16 @@ function applyItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
    let shouldMaintainScrollAtEnd = false;
    let minIndexSizeChanged;
    const prevSizeKnown = state.sizesKnown.get(itemKey);
@@ -2744,7 +3745,7 @@ index ea03488..cdf05cf 100644
      minIndexSizeChanged = minIndexSizeChanged !== void 0 ? Math.min(minIndexSizeChanged, index) : index;
      const { startBuffered, endBuffered } = state;
      needsRecalculate || (needsRecalculate = index >= startBuffered && index <= endBuffered);
-@@ -4886,6 +5305,7 @@ function updateOneItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
+@@ -4886,6 +5521,7 @@ function updateOneItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
      indexByKey,
      sizesKnown,
      averageSizes,
@@ -2752,7 +3753,7 @@ index ea03488..cdf05cf 100644
      props: { data, horizontal, getItemType, getFixedItemSize }
    } = state;
    if (!data) return 0;
-@@ -4909,6 +5329,22 @@ function updateOneItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
+@@ -4909,6 +5545,22 @@ function updateOneItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
    sizesKnown.set(itemKey, size);
    if (fixedItemSize === void 0 && size > 0) {
      itemType != null ? itemType : itemType = getItemType ? (_b = getItemType(itemData, index)) != null ? _b : "" : "";
@@ -2775,7 +3776,7 @@ index ea03488..cdf05cf 100644
      let averages = averageSizes[itemType];
      if (!averages) {
        averages = averageSizes[itemType] = { avg: 0, num: 0 };
-@@ -4916,12 +5352,13 @@ function updateOneItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
+@@ -4916,12 +5568,13 @@ function updateOneItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
      if (averages.num === 0) {
        averages.avg = size;
        averages.num++;
@@ -2791,7 +3792,7 @@ index ea03488..cdf05cf 100644
    }
    if (!prevSize || Math.abs(prevSize - size) > 0.1) {
      setSize(ctx, itemKey, size);
-@@ -5637,6 +6074,11 @@ var ContainerSlot = typedMemo(function ContainerSlot2(props) {
+@@ -5637,6 +6290,11 @@ var ContainerSlot = typedMemo(function ContainerSlot2(props) {
  function sortDOMElements(container, indexByElement) {
    const elements = Array.from(container.children);
    if (elements.length <= 1) return elements;
@@ -2803,7 +3804,7 @@ index ea03488..cdf05cf 100644
    const items = elements.map((element) => {
      var _a3;
      return [element, (_a3 = indexByElement.get(element)) != null ? _a3 : null];
-@@ -5672,7 +6114,9 @@ function sortDOMElements(container, indexByElement) {
+@@ -5672,7 +6330,9 @@ function sortDOMElements(container, indexByElement) {
            break;
          }
        }
@@ -2814,7 +3815,7 @@ index ea03488..cdf05cf 100644
          container.insertBefore(element, nextStableElement);
        } else {
          container.appendChild(element);
-@@ -6106,7 +6550,9 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
+@@ -6106,7 +6766,9 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
        } else {
          options.top = clampedOffset;
        }
@@ -2825,7 +3826,7 @@ index ea03488..cdf05cf 100644
      },
      [getMaxScrollOffset, getScrollTarget, horizontal, isWindowScroll]
    );
-@@ -6123,10 +6569,16 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
+@@ -6123,10 +6785,16 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
        isWindowScroll: () => isWindowScroll,
        scrollBy: (x, y) => {
          const target = getScrollTarget();
@@ -2844,7 +3845,7 @@ index ea03488..cdf05cf 100644
        },
        scrollTo: (options) => {
          const { x = 0, y = 0, animated = true } = options;
-@@ -6170,6 +6622,38 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
+@@ -6170,6 +6838,38 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
      onScroll2(scrollEvent);
    }, [getCurrentScrollOffset, horizontal, isWindowScroll, onScroll2]);
    const scrollEventCoalescer = useRafCoalescer(emitScroll);
@@ -2883,7 +3884,7 @@ index ea03488..cdf05cf 100644
    const scrollEndFallbackRef = React3.useRef(void 0);
    const emitScrollEnd = React3.useCallback(() => {
      const timeout = scrollEndFallbackRef.current;
-@@ -6179,13 +6663,41 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
+@@ -6179,13 +6879,41 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
      }
      scrollEventCoalescer.flush();
      onInternalScrollEnd == null ? void 0 : onInternalScrollEnd();
@@ -2926,7 +3927,7 @@ index ea03488..cdf05cf 100644
        const shouldFlushImmediately = !!(state == null ? void 0 : state.scrollingTo) || !!(state == null ? void 0 : state.initialScrollSession) && !state.didFinishInitialScroll || !!(state == null ? void 0 : state.initialScroll) && !state.didFinishInitialScroll || !!state && isInMVCPActiveMode(state);
        if (shouldFlushImmediately) {
          scrollEventCoalescer.flush();
-@@ -6200,7 +6712,7 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
+@@ -6200,7 +6928,7 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
          scrollEndFallbackRef.current = setTimeout(emitScrollEnd, SCROLL_END_FALLBACK_MS);
        }
      },
@@ -2935,7 +3936,7 @@ index ea03488..cdf05cf 100644
    );
    React3.useLayoutEffect(() => {
      const target = getScrollTarget();
-@@ -6209,19 +6721,52 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
+@@ -6209,19 +6937,52 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
      if ("onscrollend" in target) {
        target.addEventListener("scrollend", emitScrollEnd);
      }
@@ -2989,7 +3990,7 @@ index ea03488..cdf05cf 100644
    React3.useEffect(() => {
      const doScroll = () => {
        if (contentOffset) {
-@@ -6389,8 +6934,68 @@ function getScrollAdjustTarget(ctx, contentNode) {
+@@ -6389,8 +7150,68 @@ function getScrollAdjustTarget(ctx, contentNode) {
    }
    return scrollElement ? { contentNode: resolvedContentNode, scrollElement } : null;
  }
@@ -3059,7 +4060,7 @@ index ea03488..cdf05cf 100644
  }
  function ScrollAdjust() {
    const ctx = useStateContext();
-@@ -6426,7 +7031,10 @@ function ScrollAdjust() {
+@@ -6426,17 +7247,35 @@ function ScrollAdjust() {
            if (needsTemporaryPadding) {
              const previousPaddingEnd = (_a3 = resetPaddingBaselineRef.current) != null ? _a3 : contentNode.style[axis.paddingEndProp];
              resetPaddingBaselineRef.current = previousPaddingEnd;
@@ -3071,11 +4072,22 @@ index ea03488..cdf05cf 100644
              contentNode.style[axis.paddingEndProp] = `${pad}px`;
              void contentNode.offsetHeight;
              scrollBy();
-@@ -6436,7 +7044,13 @@ function ScrollAdjust() {
+             if (resetPaddingRafRef.current !== void 0) {
+               cancelAnimationFrame(resetPaddingRafRef.current);
+             }
++            // Patched: the pad stands until this frame, for every write that
++            // needs it before then, a reader anchor's hold among them
++            // (`settleScrollAdjustPad`).
++            const padRecord = ctx.state.scrollAdjustPad || (ctx.state.scrollAdjustPad = { reader: false });
++            padRecord.reader = padRecord.reader || !!ctx.state.readerAnchorWrite;
              resetPaddingRafRef.current = requestAnimationFrame(() => {
                resetPaddingRafRef.current = void 0;
                resetPaddingBaselineRef.current = void 0;
 -              contentNode.style[axis.paddingEndProp] = previousPaddingEnd;
++              // Patched: settled once the restore below has landed, as
++              // this callback returns (`settleScrollAdjustPad`).
++              const offsetBeforeUnpad = el.scrollTop;
++              queueMicrotask(() => settleScrollAdjustPad(ctx, el.scrollTop !== offsetBeforeUnpad));
 +              moveScrollerByRangeAnnounced(el, () => {
 +                contentNode.style[axis.paddingEndProp] = previousPaddingEnd;
 +                // Lands the clamp in this frame, as the pad's own growth above
@@ -3086,7 +4098,7 @@ index ea03488..cdf05cf 100644
              });
            } else {
              scrollBy();
-@@ -6757,6 +7371,7 @@ function checkResetContainers(ctx, dataProp, { didColumnsChange = false } = {})
+@@ -6757,6 +7596,7 @@ function checkResetContainers(ctx, dataProp, { didColumnsChange = false } = {})
      for (const key in state.averageSizes) {
        delete state.averageSizes[key];
      }
@@ -3094,7 +4106,7 @@ index ea03488..cdf05cf 100644
      state.minIndexSizeChanged = 0;
      state.scrollForNextCalculateItemsInView = void 0;
    }
-@@ -7001,6 +7616,7 @@ function onScroll(ctx, event) {
+@@ -7001,6 +7841,7 @@ function onScroll(ctx, event) {
    }
    state.scrollPending = newScroll;
    updateScroll(ctx, newScroll, insetChanged, { fromNativeScrollEvent: true });
@@ -3102,7 +4114,7 @@ index ea03488..cdf05cf 100644
    trackInitialScrollNativeProgress(state, newScroll);
    clearFinishedBootstrapInitialScrollTargetIfMovedAway(ctx);
    if (state.scrollingTo) {
-@@ -7054,7 +7670,8 @@ var ScheduledWork = class {
+@@ -7054,7 +7895,8 @@ var ScheduledWork = class {
      const work = this.work.get(key);
      if (work) {
        this.work.delete(key);
@@ -3112,7 +4124,7 @@ index ea03488..cdf05cf 100644
      }
    }
    has(key) {
-@@ -7069,6 +7686,32 @@ var ScheduledWork = class {
+@@ -7069,6 +7911,32 @@ var ScheduledWork = class {
  };
 
  // src/core/ScrollAdjustHandler.ts
@@ -3145,7 +4157,7 @@ index ea03488..cdf05cf 100644
  var ScrollAdjustHandler = class {
    constructor(ctx) {
      this.appliedAdjust = 0;
-@@ -7080,6 +7723,22 @@ var ScrollAdjustHandler = class {
+@@ -7080,6 +7948,22 @@ var ScrollAdjustHandler = class {
      if ((scrollingTo == null ? void 0 : scrollingTo.animated) && !scrollingTo.isInitialScroll) {
        this.pendingAdjust += add;
        set$(this.ctx, "scrollAdjustPending", this.pendingAdjust);
@@ -3168,7 +4180,7 @@ index ea03488..cdf05cf 100644
      } else {
        this.appliedAdjust += add;
        set$(this.ctx, "scrollAdjust", this.appliedAdjust);
-@@ -7103,7 +7762,15 @@ var ScrollAdjustHandler = class {
+@@ -7103,7 +7987,15 @@ var ScrollAdjustHandler = class {
            targetScroll = calculateOffsetWithOffsetPosition(this.ctx, currentOffset, scrollTarget);
            targetScroll = clampScrollOffset(this.ctx, targetScroll, scrollTarget);
          } else {
@@ -3185,7 +4197,18 @@ index ea03488..cdf05cf 100644
          }
          const adjustment = targetScroll - state.scroll;
          if (Math.abs(adjustment) > 0.1 || Math.abs(pending) > 0.1) {
-@@ -7283,6 +7950,12 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7129,7 +8021,9 @@ function updateContentInsetEndAdjustment(ctx, previousContentInsetEndAdjustment)
+     const wasWithinEndThreshold = !!peek$(ctx, "isWithinMaintainScrollAtEndThreshold");
+     updateScroll(ctx, state.scroll, true, { markHasScrolled: false });
+     const didRetargetInitialScroll = retargetActiveInitialScrollAtEnd(ctx);
+-    if (!didRetargetInitialScroll && wasWithinEndThreshold && (insetDiff > 0)) {
++    // Patched: under a reader anchor in force the view is held where the
++    // reader is, not at the end, so growth of the end inset is not followed.
++    if (!didRetargetInitialScroll && wasWithinEndThreshold && (insetDiff > 0) && getReaderAnchor(ctx) === void 0) {
+       requestAdjust(ctx, insetDiff);
+     }
+   }
+@@ -7283,6 +8177,12 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
      }
    };
    const startImperativeScroll = (resolve) => {
@@ -3198,7 +4221,7 @@ index ea03488..cdf05cf 100644
      state.scheduledWork.cancel("imperativeScrollReady");
      const token = ++imperativeScrollToken;
      settlePendingImperativeScroll(state);
-@@ -7333,6 +8006,7 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7333,6 +8233,7 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
      for (const key in state.averageSizes) {
        delete state.averageSizes[key];
      }
@@ -3206,7 +4229,16 @@ index ea03488..cdf05cf 100644
      state.minIndexSizeChanged = 0;
      state.scrollForNextCalculateItemsInView = void 0;
      state.pendingTotalSize = void 0;
-@@ -7370,6 +8044,8 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7348,7 +8249,7 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+     triggerMountedContainerLayouts(ctx);
+     (_b = state.triggerCalculateItemsInView) == null ? void 0 : _b.call(state, { forceFullItemPositions: true });
+   };
+-  return {
++  const handle = {
+     clearCaches,
+     flashScrollIndicators: () => refScroller.current.flashScrollIndicators(),
+     getAnimatableRef: () => {
+@@ -7370,6 +8271,8 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
        endBuffered: state.endBuffered,
        getAverageItemSizes: () => getAverageItemSizes(state),
        indexByKey: (key) => state.indexByKey.get(key),
@@ -3215,7 +4247,7 @@ index ea03488..cdf05cf 100644
        isAtEnd: peek$(ctx, "isAtEnd"),
        isAtStart: peek$(ctx, "isAtStart"),
        isEndReached: state.isEndReached,
-@@ -7385,6 +8061,13 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7385,6 +8288,13 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
          return index === void 0 ? void 0 : state.positions[index];
        },
        scroll: state.scroll,
@@ -3229,7 +4261,7 @@ index ea03488..cdf05cf 100644
        scrollLength: state.scrollLength,
        scrollVelocity: getScrollVelocity(state),
        sizeAtIndex: (index) => state.sizesKnown.get(getId(state, index)),
-@@ -7448,6 +8131,42 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7448,14 +8358,63 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
      setItemSize: (itemKey, size) => {
        updateItemSizes(ctx, { itemKey, size });
      },
@@ -3272,7 +4304,34 @@ index ea03488..cdf05cf 100644
      setScrollProcessingEnabled: (enabled) => {
        state.scrollProcessingEnabled = enabled;
      },
-@@ -7720,6 +8439,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
++    // Patched: the reader anchor in force is not held from this call on, and
++    // the scroll command the list holds, queued or in flight, is retired with
++    // it. A reader's input is not a render, so a size pass in its frame would
++    // otherwise still hold the anchor that input has just left and write the
++    // reader back. An anchor supplied later under another generation is held.
++    retireReaderAnchor: () => {
++      const anchor = state.props.readerAnchor;
++      if (anchor != null) {
++        state.readerAnchorRetired = anchor.generation;
++      }
++      return handle.cancelPendingScroll();
++    },
+     setVisibleContentAnchorOffset: (value) => {
+       const val = isFunction(value) ? value(peek$(ctx, "scrollAdjustUserOffset") || 0) : value;
+       set$(ctx, "scrollAdjustUserOffset", val);
+     }
+   };
++  return handle;
+ }
+
+ // src/utils/getAlwaysRenderIndices.ts
+@@ -7715,11 +8674,13 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+     maintainScrollAtEnd = false,
+     maintainScrollAtEndThreshold = 0.1,
+     maintainVisibleContentPosition: maintainVisibleContentPositionProp,
++    readerAnchor,
+     numColumns: numColumnsProp = 1,
+     overrideItemLayout,
      onEndReached,
      onEndReachedThreshold = 0.5,
      onItemSizeChanged,
@@ -3280,7 +4339,7 @@ index ea03488..cdf05cf 100644
      onMetricsChange,
      onLayout: onLayoutProp,
      onLoad,
-@@ -7845,6 +8565,9 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7845,6 +8806,9 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
        ctx.values.set("adaptiveRender", (_m = experimental_adaptiveRender == null ? void 0 : experimental_adaptiveRender.initialMode) != null ? _m : "normal");
        ctx.state = {
          averageSizes: {},
@@ -3290,7 +4349,13 @@ index ea03488..cdf05cf 100644
          columnSpans: [],
          columns: [],
          containerItemGenerations: [],
-@@ -7978,6 +8701,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7973,11 +8937,13 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+     maintainScrollAtEnd: maintainScrollAtEndConfig,
+     maintainScrollAtEndThreshold,
+     maintainVisibleContentPosition: maintainVisibleContentPositionConfig,
++    readerAnchor,
+     numColumns: numColumnsProp,
+     onEndReached,
      onEndReachedThreshold,
      onFirstVisibleItemChanged,
      onItemSizeChanged,
@@ -3299,7 +4364,7 @@ index ea03488..cdf05cf 100644
      onMomentumScrollEnd,
      onScroll: throttleScrollFn,
 diff --git a/react.mjs b/react.mjs
-index c96345b..4e1ccbe 100644
+index c96345b..5796ed9 100644
 --- a/react.mjs
 +++ b/react.mjs
 @@ -764,11 +764,31 @@ function checkThresholds(ctx, allowedEdge) {
@@ -3497,7 +4562,7 @@ index c96345b..4e1ccbe 100644
      return void 0;
    }
    return lock;
-@@ -1618,9 +1717,129 @@ function resolvePendingNativeMVCPAdjust(ctx, newScroll) {
+@@ -1618,9 +1717,309 @@ function resolvePendingNativeMVCPAdjust(ctx, newScroll) {
    }
    return false;
  }
@@ -3618,6 +4683,186 @@ index c96345b..4e1ccbe 100644
 +  anchor.offset = offset;
 +  return shift;
 +}
++// Patched: the reader anchor. A consumer whose reader is away from the end
++// names what that reader is looking at: list keys in order of preference, each
++// with the reading element inside its row and the distance from the top of
++// the scroller's viewport at which that element must stand. The list holds
++// the first candidate it can place there as an absolute coordinate, not as a
++// row's change of position: a browser clamp moves no row, and a row that
++// leaves the data and comes back has no earlier position to difference
++// against. The anchor is in force while its generation is not retired
++// (`retireReaderAnchor`) and no scroll command, queued or in flight, and no
++// first-paint scroll owns the scroller.
++function getReaderAnchor(ctx) {
++  const state = ctx.state;
++  const anchor = state.props.readerAnchor;
++  if (anchor == null || anchor.generation === state.readerAnchorRetired || state.props.horizontal) {
++    return void 0;
++  }
++  if (state.scrollingTo !== void 0 || state.pendingScrollToEnd !== void 0 || state.scheduledWork.has("imperativeScrollReady") || hasActiveInitialScroll(state)) {
++    return void 0;
++  }
++  if (state.adjustingFromInitialMount || !peek$(ctx, "readyToRender")) {
++    return void 0;
++  }
++  return anchor;
++}
++// Patched: whether a candidate's key is in the data the pass lays out. A data
++// change rebuilds `indexByKey` only as it recalculates the positions, after
++// the pass has chosen how it anchors, so the new data is read instead.
++function hasReaderAnchorCandidate(ctx, anchor, dataChanged) {
++  const state = ctx.state;
++  if (!dataChanged) {
++    return anchor.candidates.some((candidate) => state.indexByKey.has(candidate.key));
++  }
++  const keys = new Set(anchor.candidates.map((candidate) => candidate.key));
++  const { data, keyExtractor } = state.props;
++  for (let i = 0; i < data.length; i++) {
++    if (keys.has(keyExtractor ? keyExtractor(data[i], i) : i)) {
++      return true;
++    }
++  }
++  return false;
++}
++function getReaderAnchorScroller(ctx) {
++  const scroller = ctx.state.refScroller.current;
++  const node = scroller && typeof scroller.getScrollableNode === "function" ? scroller.getScrollableNode() : void 0;
++  return node && typeof node.scrollTop === "number" ? node : void 0;
++}
++// Patched: read when the anchor is held, not when it was supplied: growth
++// above the reading element inside its row moves that element with no render
++// to carry a new number. While the element is not inside the row the list has
++// mounted for the key, the candidate's own offset stands in for it.
++function getReaderAnchorOffsetInRow(ctx, candidate) {
++  const node = typeof candidate.node === "function" ? candidate.node() : candidate.node;
++  const containerId = ctx.state.containerItemKeys.get(candidate.key);
++  const ref = containerId === void 0 ? void 0 : ctx.viewRefs.get(containerId);
++  const el = ref == null ? void 0 : ref.current;
++  if (!node || !el || !node.isConnected || typeof el.contains !== "function" || !el.contains(node)) {
++    return candidate.offsetInRow;
++  }
++  return node.getBoundingClientRect().top - el.getBoundingClientRect().top;
++}
++function getReaderAnchorSizeKey(ctx) {
++  return getContentSize(ctx) + ":" + ctx.state.scrollLength;
++}
++// Patched: what a hold did, dispatched on the scroller once its write has
++// landed or been deferred. `remainder` is how far the reading point stands
++// from its screen offset because the scroller cannot reach further. `pending`
++// is set while a write is still owed - the end pad a write needed waits for
++// its frame, or a touch scroll holds the correction in the layout - and the
++// hold is reported again when it lands (`settleScrollAdjustPad`,
++// `reportReaderAnchorSettled`).
++function reportReaderAnchorHeld(ctx, node, hold) {
++  if (!announcesScrollerMoves(node)) {
++    return;
++  }
++  const pendingAdjust = peek$(ctx, "scrollAdjustPending") || 0;
++  const held = hold.candidate !== -1;
++  const remainder = held ? hold.wanted - node.scrollTop - pendingAdjust : 0;
++  node.dispatchEvent(new CustomEvent("legend-list-reader-anchor-held", {
++    detail: {
++      candidate: hold.candidate,
++      generation: hold.generation,
++      key: hold.key,
++      pending: held && (ctx.state.scrollAdjustPad !== void 0 || pendingAdjust !== 0),
++      remainder: Math.abs(remainder) <= 1 ? 0 : remainder
++    }
++  }));
++}
++// Patched: a correction a touch scroll held in the layout for a hold has been
++// committed. The last hold is reported again from where the scroller now
++// stands, while its anchor is still in force.
++function reportReaderAnchorSettled(ctx) {
++  const hold = ctx.state.readerAnchorHold;
++  if (hold === void 0) {
++    return;
++  }
++  const anchor = getReaderAnchor(ctx);
++  const node = getReaderAnchorScroller(ctx);
++  if (anchor !== void 0 && anchor.generation === hold.generation && node) {
++    reportReaderAnchorHeld(ctx, node, hold);
++  }
++}
++// Patched: the end pad a write needed is gone. Where removing it clamped the
++// view after a hold wrote into it, the scroller cannot reach what that hold
++// wanted at this content and viewport size. The reader anchor in force is held
++// again from where the scroller now stands, and reported.
++function settleScrollAdjustPad(ctx, clamped) {
++  const state = ctx.state;
++  const pad = state.scrollAdjustPad;
++  state.scrollAdjustPad = void 0;
++  if (pad !== void 0 && pad.reader && clamped) {
++    state.readerAnchorUnreachable = getReaderAnchorSizeKey(ctx);
++  }
++  const anchor = getReaderAnchor(ctx);
++  if (anchor !== void 0 && hasReaderAnchorCandidate(ctx, anchor, false)) {
++    holdReaderAnchor(ctx, anchor);
++  }
++}
++// Patched: holds the reader anchor once the positions are recalculated. The
++// offset wanted is in the scroller's coordinate - a position lies below the
++// header, the top padding and the align-at-end pad - and the offset it is
++// compared with is the scroller's live one plus the correction waiting in the
++// layout (`scrollAdjustPending`): the list's own record trails the scroller
++// after a browser clamp until the scroll event arrives, and leaves that
++// correction out under a touch. It is clamped to what the content this pass
++// laid out can reach. The DOM takes that content a commit later, and the end
++// pad the writer adds lets the write land before then, though not always all
++// the way: the pad is sized from the content node's scroll height, which
++// already counts rows laid out past the content's end. A write that lands
++// short, or that removing the pad clamps short (`settleScrollAdjustPad`),
++// shows what the scroller can reach at that content and viewport size
++// (`readerAnchorUnreachable`), and its live range bounds the hold until one of
++// them changes, or every pass would pad, write, unpad and clamp again. The pad
++// removal holds again, against the committed range.
++function holdReaderAnchor(ctx, anchor) {
++  const state = ctx.state;
++  const node = getReaderAnchorScroller(ctx);
++  if (!node) {
++    return;
++  }
++  state.readerAnchorHold = void 0;
++  let hold = { candidate: -1, generation: anchor.generation, key: null, wanted: 0 };
++  for (let i = 0; i < anchor.candidates.length; i++) {
++    const candidate = anchor.candidates[i];
++    const index = state.indexByKey.get(candidate.key);
++    const position = index === void 0 ? void 0 : state.positions[index];
++    if (position === void 0) {
++      continue;
++    }
++    hold = {
++      candidate: i,
++      generation: anchor.generation,
++      key: candidate.key,
++      wanted: position + getStartOffsetAdjustment(ctx) + getReaderAnchorOffsetInRow(ctx, candidate) - candidate.screenOffset
++    };
++    state.readerAnchorHold = hold;
++    const reach = state.readerAnchorUnreachable === getReaderAnchorSizeKey(ctx) ? node.scrollHeight - node.clientHeight : getContentSize(ctx) - state.scrollLength;
++    const target = Math.max(0, Math.min(hold.wanted, reach));
++    const live = node.scrollTop;
++    const diff = target - live - (peek$(ctx, "scrollAdjustPending") || 0);
++    if (Math.abs(diff) > 1) {
++      state.scroll = live;
++      state.scrollPending = live;
++      state.readerAnchorWrite = true;
++      try {
++        requestAdjust(ctx, diff);
++      } finally {
++        state.readerAnchorWrite = void 0;
++      }
++      const pendingAdjust = peek$(ctx, "scrollAdjustPending") || 0;
++      if (Math.abs(node.scrollTop + pendingAdjust - target) > 1) {
++        state.readerAnchorUnreachable = getReaderAnchorSizeKey(ctx);
++      }
++      if (pendingAdjust !== 0) {
++        state.readerAnchorTouchOwed = true;
++      }
++    }
++    break;
++  }
++  reportReaderAnchorHeld(ctx, node, hold);
++}
  function prepareMVCP(ctx, dataChanged) {
    const state = ctx.state;
    const { idsInView, positions, props } = state;
@@ -3627,7 +4872,7 @@ index c96345b..4e1ccbe 100644
    const {
      maintainVisibleContentPosition: { data: mvcpData, size: mvcpScroll, shouldRestorePosition }
    } = props;
-@@ -1635,8 +1854,18 @@ function prepareMVCP(ctx, dataChanged) {
+@@ -1635,8 +2034,18 @@ function prepareMVCP(ctx, dataChanged) {
    let prevPosition;
    let targetId;
    const idsInViewWithPositions = [];
@@ -3648,7 +4893,7 @@ index c96345b..4e1ccbe 100644
    const isEndAnchoredScrollTarget = scrollTarget !== void 0 && state.props.data.length > 0 && scrollTarget >= state.props.data.length - 1 && (scrollingToViewPosition != null ? scrollingToViewPosition : 0) > 0;
    const shouldMVCP = dataChanged ? mvcpData : mvcpScroll;
    const indexByKey = state.indexByKey;
-@@ -1649,7 +1878,11 @@ function prepareMVCP(ctx, dataChanged) {
+@@ -1649,7 +2058,11 @@ function prepareMVCP(ctx, dataChanged) {
      } else if (scrollTarget !== void 0) {
        targetId = getId(state, scrollTarget);
      } else if (idsInView.length > 0 && state.didContainersLayout && !dataChanged) {
@@ -3661,7 +4906,7 @@ index c96345b..4e1ccbe 100644
      }
      if (dataChanged && idsInView.length > 0 && state.didContainersLayout) {
        for (let i = 0; i < idsInView.length; i++) {
-@@ -1669,6 +1902,16 @@ function prepareMVCP(ctx, dataChanged) {
+@@ -1669,6 +2082,16 @@ function prepareMVCP(ctx, dataChanged) {
          prevPosition = positions[targetIndex];
        }
      }
@@ -3678,7 +4923,7 @@ index c96345b..4e1ccbe 100644
      return () => {
        let positionDiff = 0;
        let anchorIdForLock = anchorLock == null ? void 0 : anchorLock.id;
-@@ -1723,6 +1966,16 @@ function prepareMVCP(ctx, dataChanged) {
+@@ -1723,6 +2146,16 @@ function prepareMVCP(ctx, dataChanged) {
                diff = Math.max(0, totalSize - state.scroll - state.scrollLength);
              } else {
                const maxScroll = Math.max(0, totalSize - state.scrollLength);
@@ -3695,7 +4940,7 @@ index c96345b..4e1ccbe 100644
                state.scroll = maxScroll;
                state.scrollPending = maxScroll;
                diff = 0;
-@@ -1731,15 +1984,29 @@ function prepareMVCP(ctx, dataChanged) {
+@@ -1731,15 +2164,29 @@ function prepareMVCP(ctx, dataChanged) {
            positionDiff = diff;
            anchorIdForLock = targetId;
            anchorPositionForLock = newPosition;
@@ -3729,7 +4974,7 @@ index c96345b..4e1ccbe 100644
              scrollingTo.itemSize = newSize;
            }
          }
-@@ -1821,6 +2088,13 @@ function hasActiveMVCPAnchorLock(state) {
+@@ -1821,6 +2268,13 @@ function hasActiveMVCPAnchorLock(state) {
      return false;
    }
    if (Date.now() > lock.expiresAt) {
@@ -3743,7 +4988,7 @@ index c96345b..4e1ccbe 100644
      state.mvcpAnchorLock = void 0;
      return false;
    }
-@@ -1870,6 +2144,17 @@ function updateScroll(ctx, newScroll, forceUpdate, options) {
+@@ -1870,6 +2324,17 @@ function updateScroll(ctx, newScroll, forceUpdate, options) {
    state.scrollTime = currentTime;
    const scrollDelta = Math.abs(newScroll - prevScroll);
    const isUserScrollEvent = !!(options == null ? void 0 : options.fromNativeScrollEvent) && scrollDelta > 0.1 && !adjustChanged && scrollingTo === void 0 && !state.pendingNativeMVCPAdjust;
@@ -3761,7 +5006,7 @@ index c96345b..4e1ccbe 100644
    const allowedEdge = isUserScrollEvent ? beginReachedEdgeUserScroll(ctx, newScroll - prevScroll) : void 0;
    const didResolvePendingNativeMVCPAdjust = resolvePendingNativeMVCPAdjust(ctx, newScroll);
    const scrollLength = state.scrollLength;
-@@ -2514,7 +2799,13 @@ function getPreservedEndAnchorOffsetDiff(ctx) {
+@@ -2514,7 +2979,13 @@ function getPreservedEndAnchorOffsetDiff(ctx) {
      return;
    }
    const currentOffset = typeof state.lastNativeScroll === "number" && Number.isFinite(state.lastNativeScroll) ? state.lastNativeScroll : getObservedBootstrapInitialScrollOffset(state);
@@ -3776,7 +5021,7 @@ index c96345b..4e1ccbe 100644
  }
  function schedulePreservedEndAnchorCorrection(ctx) {
    if (getPreservedEndAnchorOffsetDiff(ctx) === void 0) {
-@@ -3416,6 +3707,7 @@ function updateSnapToOffsets(ctx) {
+@@ -3416,6 +3887,7 @@ function updateSnapToOffsets(ctx) {
  // src/core/updateItemPositions.ts
  function updateItemPositions(ctx, dataChanged, {
    doMVCP,
@@ -3784,7 +5029,7 @@ index c96345b..4e1ccbe 100644
    forceFullUpdate = false,
    optimizeForVisibleWindow = false,
    scrollBottomBuffered,
-@@ -3423,6 +3715,7 @@ function updateItemPositions(ctx, dataChanged, {
+@@ -3423,6 +3895,7 @@ function updateItemPositions(ctx, dataChanged, {
    startIndex
  } = {
    doMVCP: false,
@@ -3792,7 +5037,7 @@ index c96345b..4e1ccbe 100644
    forceFullUpdate: false,
    optimizeForVisibleWindow: false,
    scrollBottomBuffered: -1,
-@@ -3453,6 +3746,12 @@ function updateItemPositions(ctx, dataChanged, {
+@@ -3453,6 +3926,12 @@ function updateItemPositions(ctx, dataChanged, {
    const maxVisibleArea = scrollBottomBuffered + 1e3;
    const useAverageSize = true;
    const preferCachedSize = !doMVCP || dataChanged || state.scrollAdjustHandler.getAdjust() !== 0 || ((_b = peek$(ctx, "scrollAdjustPending")) != null ? _b : 0) !== 0;
@@ -3805,7 +5050,7 @@ index c96345b..4e1ccbe 100644
    const notifyTotalSizeWhileCachingSizes = false;
    let currentRowTop = 0;
    let column = 1;
-@@ -3487,7 +3786,7 @@ function updateItemPositions(ctx, dataChanged, {
+@@ -3487,7 +3966,7 @@ function updateItemPositions(ctx, dataChanged, {
          prevIndex,
          data[prevIndex],
          useAverageSize,
@@ -3814,7 +5059,7 @@ index c96345b..4e1ccbe 100644
          notifyTotalSizeWhileCachingSizes
        );
        currentRowTop = prevPosition + prevSize;
-@@ -3522,7 +3821,7 @@ function updateItemPositions(ctx, dataChanged, {
+@@ -3522,7 +4001,7 @@ function updateItemPositions(ctx, dataChanged, {
        maxSizeInRow = 0;
      }
      const knownSize = sizesKnown.get(id);
@@ -3823,7 +5068,20 @@ index c96345b..4e1ccbe 100644
      if (IS_DEV && needsIndexByKey) {
        if (indexByKeyForChecking.has(id)) {
          console.error(
-@@ -4297,14 +4596,38 @@ function calculateItemsInView(ctx, params = {}) {
+@@ -4175,6 +4654,12 @@ function updateViewabilityForCachedRange(ctx, viewabilityConfigCallbackPairs, sc
+ }
+ function calculateItemsInView(ctx, params = {}) {
+   const state = ctx.state;
++  // Patched: a hold whose correction a touch scroll held in the layout has
++  // landed once that correction is committed, which this pass follows.
++  if (state.readerAnchorTouchOwed && !peek$(ctx, "scrollAdjustPending")) {
++    state.readerAnchorTouchOwed = void 0;
++    reportReaderAnchorSettled(ctx);
++  }
+   batchedUpdates(() => {
+     var _a3, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n, _o, _p, _q, _r, _s, _t, _u;
+     const {
+@@ -4297,14 +4782,51 @@ function calculateItemsInView(ctx, params = {}) {
          }
        }
      }
@@ -3831,7 +5089,20 @@ index c96345b..4e1ccbe 100644
 +    // Same-key data updates may still re-estimate unmeasured row heights.
 +    // Use size compensation without acquiring the streaming data anchor lock.
 +    const sizeOnlyDataUpdate = doMVCP && dataChanged && !state.props.maintainVisibleContentPosition.data && state.props.maintainVisibleContentPosition.size && indexByKey.size === data.length && data.every((item, index) => indexByKey.get(keyExtractor ? keyExtractor(item, index) : index) === index);
-+    const checkMVCP = doMVCP && !suppressInitialScrollSideEffects ? prepareMVCP(ctx, sizeOnlyDataUpdate ? false : dataChanged) : void 0;
++    // Patched: a pass that can place a candidate of the reader anchor in force
++    // holds it once the positions are recalculated (`holdReaderAnchor`), in
++    // place of the list's own anchor, and takes no anchor lock. A lock already
++    // held is released with the frame a size change was deferred to, since
++    // this pass lays that change out. A pass that can place no candidate
++    // anchors as the list does without a reader anchor.
++    const readerAnchor = doMVCP && !suppressInitialScrollSideEffects ? getReaderAnchor(ctx) : void 0;
++    const holdsReaderAnchor = readerAnchor !== void 0 && hasReaderAnchorCandidate(ctx, readerAnchor, !!dataChanged);
++    if (holdsReaderAnchor) {
++      state.mvcpAnchorLock = void 0;
++      state.scheduledWork.cancel("mvcpRecalculate");
++      state.remeasuredKeys = void 0;
++    }
++    const checkMVCP = doMVCP && !suppressInitialScrollSideEffects && !holdsReaderAnchor ? prepareMVCP(ctx, sizeOnlyDataUpdate ? false : dataChanged) : void 0;
      if (dataChanged) {
        resetLayoutCachesForDataChange(state);
      }
@@ -3856,14 +5127,47 @@ index c96345b..4e1ccbe 100644
 +    // the view, which the reader does not see move, and every row of a list
 +    // that never maintains the position, refresh in any pass.
 +    const mvcpConfig = state.props.maintainVisibleContentPosition;
-+    const holdCachedEstimatesAbove = checkMVCP === void 0 && (mvcpConfig.data || mvcpConfig.size) && !params.refreshEstimatesAtEnd ? state.scroll + state.scrollLength : void 0;
++    const holdCachedEstimatesAbove = checkMVCP === void 0 && !holdsReaderAnchor && (mvcpConfig.data || mvcpConfig.size) && !params.refreshEstimatesAtEnd ? state.scroll + state.scrollLength : void 0;
      updateItemPositions(ctx, dataChanged, {
        doMVCP,
 +      holdCachedEstimatesAbove,
        forceFullUpdate: !!forceFullItemPositions,
        optimizeForVisibleWindow,
        scrollBottomBuffered,
-@@ -4702,7 +5025,16 @@ function runOrScheduleMVCPRecalculate(ctx) {
+@@ -4329,7 +4851,10 @@ function calculateItemsInView(ctx, params = {}) {
+     const scrollBeforeMVCP = state.scroll;
+     const scrollAdjustPendingBeforeMVCP = (_f = peek$(ctx, "scrollAdjustPending")) != null ? _f : 0;
+     checkMVCP == null ? void 0 : checkMVCP();
+-    const didMVCPAdjustScroll = !!checkMVCP && (state.scroll !== scrollBeforeMVCP || ((_g = peek$(ctx, "scrollAdjustPending")) != null ? _g : 0) !== scrollAdjustPendingBeforeMVCP);
++    if (readerAnchor !== void 0) {
++      holdReaderAnchor(ctx, readerAnchor);
++    }
++    const didMVCPAdjustScroll = (!!checkMVCP || holdsReaderAnchor) && (state.scroll !== scrollBeforeMVCP || ((_g = peek$(ctx, "scrollAdjustPending")) != null ? _g : 0) !== scrollAdjustPendingBeforeMVCP);
+     if (didMVCPAdjustScroll) {
+       updateScroll2(state.scroll);
+       updateScrollRange();
+@@ -4692,6 +5217,20 @@ function maybeUpdateAnchoredEndSpace(ctx) {
+ function runOrScheduleMVCPRecalculate(ctx) {
+   var _a3;
+   const state = ctx.state;
++  // Patched: a size change under a reader anchor the list can place is held
++  // in a pass now. The reset a long scroll leaves runs its passes unanchored
++  // until the rows it mounted are measured, and a browser clamp after rows
++  // collapse is such a scroll; a lock defers the pass to a frame. Neither
++  // applies to a hold of an absolute coordinate.
++  const readerAnchor = getReaderAnchor(ctx);
++  if (readerAnchor !== void 0 && hasReaderAnchorCandidate(ctx, readerAnchor, false)) {
++    state.scheduledWork.cancel("mvcpRecalculate");
++    calculateItemsInView(ctx, { doMVCP: true });
++    if (state.userScrollAnchorReset !== void 0 && state.userScrollAnchorReset.keys.size === 0) {
++      state.userScrollAnchorReset = void 0;
++    }
++    return;
++  }
+   if (state.userScrollAnchorReset !== void 0) {
+     calculateItemsInView(ctx);
+     if (((_a3 = state.userScrollAnchorReset) == null ? void 0 : _a3.keys.size) === 0) {
+@@ -4702,7 +5241,16 @@ function runOrScheduleMVCPRecalculate(ctx) {
        state.scheduledWork.cancel("mvcpRecalculate");
        calculateItemsInView(ctx, { doMVCP: true });
      } else if (!state.scheduledWork.has("mvcpRecalculate")) {
@@ -3881,7 +5185,7 @@ index c96345b..4e1ccbe 100644
      }
    }
  }
-@@ -4782,9 +5114,89 @@ function updateItemSizesBatch(ctx, measurements) {
+@@ -4782,9 +5330,89 @@ function updateItemSizesBatch(ctx, measurements) {
    }
    flushItemSizeUpdates(ctx, result);
  }
@@ -3971,7 +5275,7 @@ index c96345b..4e1ccbe 100644
    const userScrollAnchorReset = state.userScrollAnchorReset;
    const didMeasureUserScrollAnchorResetItem = !!(userScrollAnchorReset == null ? void 0 : userScrollAnchorReset.keys.delete(itemKey));
    const {
-@@ -4820,9 +5232,16 @@ function applyItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
+@@ -4820,9 +5448,16 @@ function applyItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
    let shouldMaintainScrollAtEnd = false;
    let minIndexSizeChanged;
    const prevSizeKnown = state.sizesKnown.get(itemKey);
@@ -3988,7 +5292,7 @@ index c96345b..4e1ccbe 100644
      minIndexSizeChanged = minIndexSizeChanged !== void 0 ? Math.min(minIndexSizeChanged, index) : index;
      const { startBuffered, endBuffered } = state;
      needsRecalculate || (needsRecalculate = index >= startBuffered && index <= endBuffered);
-@@ -4865,6 +5284,7 @@ function updateOneItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
+@@ -4865,6 +5500,7 @@ function updateOneItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
      indexByKey,
      sizesKnown,
      averageSizes,
@@ -3996,7 +5300,7 @@ index c96345b..4e1ccbe 100644
      props: { data, horizontal, getItemType, getFixedItemSize }
    } = state;
    if (!data) return 0;
-@@ -4888,6 +5308,22 @@ function updateOneItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
+@@ -4888,6 +5524,22 @@ function updateOneItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
    sizesKnown.set(itemKey, size);
    if (fixedItemSize === void 0 && size > 0) {
      itemType != null ? itemType : itemType = getItemType ? (_b = getItemType(itemData, index)) != null ? _b : "" : "";
@@ -4019,7 +5323,7 @@ index c96345b..4e1ccbe 100644
      let averages = averageSizes[itemType];
      if (!averages) {
        averages = averageSizes[itemType] = { avg: 0, num: 0 };
-@@ -4895,12 +5331,13 @@ function updateOneItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
+@@ -4895,12 +5547,13 @@ function updateOneItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
      if (averages.num === 0) {
        averages.avg = size;
        averages.num++;
@@ -4035,7 +5339,7 @@ index c96345b..4e1ccbe 100644
    }
    if (!prevSize || Math.abs(prevSize - size) > 0.1) {
      setSize(ctx, itemKey, size);
-@@ -5616,6 +6053,11 @@ var ContainerSlot = typedMemo(function ContainerSlot2(props) {
+@@ -5616,6 +6269,11 @@ var ContainerSlot = typedMemo(function ContainerSlot2(props) {
  function sortDOMElements(container, indexByElement) {
    const elements = Array.from(container.children);
    if (elements.length <= 1) return elements;
@@ -4047,7 +5351,7 @@ index c96345b..4e1ccbe 100644
    const items = elements.map((element) => {
      var _a3;
      return [element, (_a3 = indexByElement.get(element)) != null ? _a3 : null];
-@@ -5651,7 +6093,9 @@ function sortDOMElements(container, indexByElement) {
+@@ -5651,7 +6309,9 @@ function sortDOMElements(container, indexByElement) {
            break;
          }
        }
@@ -4058,7 +5362,7 @@ index c96345b..4e1ccbe 100644
          container.insertBefore(element, nextStableElement);
        } else {
          container.appendChild(element);
-@@ -6085,7 +6529,9 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
+@@ -6085,7 +6745,9 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
        } else {
          options.top = clampedOffset;
        }
@@ -4069,7 +5373,7 @@ index c96345b..4e1ccbe 100644
      },
      [getMaxScrollOffset, getScrollTarget, horizontal, isWindowScroll]
    );
-@@ -6102,10 +6548,16 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
+@@ -6102,10 +6764,16 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
        isWindowScroll: () => isWindowScroll,
        scrollBy: (x, y) => {
          const target = getScrollTarget();
@@ -4088,7 +5392,7 @@ index c96345b..4e1ccbe 100644
        },
        scrollTo: (options) => {
          const { x = 0, y = 0, animated = true } = options;
-@@ -6149,6 +6601,38 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
+@@ -6149,6 +6817,38 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
      onScroll2(scrollEvent);
    }, [getCurrentScrollOffset, horizontal, isWindowScroll, onScroll2]);
    const scrollEventCoalescer = useRafCoalescer(emitScroll);
@@ -4127,7 +5431,7 @@ index c96345b..4e1ccbe 100644
    const scrollEndFallbackRef = useRef(void 0);
    const emitScrollEnd = useCallback(() => {
      const timeout = scrollEndFallbackRef.current;
-@@ -6158,13 +6642,41 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
+@@ -6158,13 +6858,41 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
      }
      scrollEventCoalescer.flush();
      onInternalScrollEnd == null ? void 0 : onInternalScrollEnd();
@@ -4170,7 +5474,7 @@ index c96345b..4e1ccbe 100644
        const shouldFlushImmediately = !!(state == null ? void 0 : state.scrollingTo) || !!(state == null ? void 0 : state.initialScrollSession) && !state.didFinishInitialScroll || !!(state == null ? void 0 : state.initialScroll) && !state.didFinishInitialScroll || !!state && isInMVCPActiveMode(state);
        if (shouldFlushImmediately) {
          scrollEventCoalescer.flush();
-@@ -6179,7 +6691,7 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
+@@ -6179,7 +6907,7 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
          scrollEndFallbackRef.current = setTimeout(emitScrollEnd, SCROLL_END_FALLBACK_MS);
        }
      },
@@ -4179,7 +5483,7 @@ index c96345b..4e1ccbe 100644
    );
    useLayoutEffect(() => {
      const target = getScrollTarget();
-@@ -6188,19 +6700,52 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
+@@ -6188,19 +6916,52 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
      if ("onscrollend" in target) {
        target.addEventListener("scrollend", emitScrollEnd);
      }
@@ -4233,7 +5537,7 @@ index c96345b..4e1ccbe 100644
    useEffect(() => {
      const doScroll = () => {
        if (contentOffset) {
-@@ -6368,8 +6913,68 @@ function getScrollAdjustTarget(ctx, contentNode) {
+@@ -6368,8 +7129,68 @@ function getScrollAdjustTarget(ctx, contentNode) {
    }
    return scrollElement ? { contentNode: resolvedContentNode, scrollElement } : null;
  }
@@ -4303,7 +5607,7 @@ index c96345b..4e1ccbe 100644
  }
  function ScrollAdjust() {
    const ctx = useStateContext();
-@@ -6405,7 +7010,10 @@ function ScrollAdjust() {
+@@ -6405,17 +7226,35 @@ function ScrollAdjust() {
            if (needsTemporaryPadding) {
              const previousPaddingEnd = (_a3 = resetPaddingBaselineRef.current) != null ? _a3 : contentNode.style[axis.paddingEndProp];
              resetPaddingBaselineRef.current = previousPaddingEnd;
@@ -4315,11 +5619,22 @@ index c96345b..4e1ccbe 100644
              contentNode.style[axis.paddingEndProp] = `${pad}px`;
              void contentNode.offsetHeight;
              scrollBy();
-@@ -6415,7 +7023,13 @@ function ScrollAdjust() {
+             if (resetPaddingRafRef.current !== void 0) {
+               cancelAnimationFrame(resetPaddingRafRef.current);
+             }
++            // Patched: the pad stands until this frame, for every write that
++            // needs it before then, a reader anchor's hold among them
++            // (`settleScrollAdjustPad`).
++            const padRecord = ctx.state.scrollAdjustPad || (ctx.state.scrollAdjustPad = { reader: false });
++            padRecord.reader = padRecord.reader || !!ctx.state.readerAnchorWrite;
              resetPaddingRafRef.current = requestAnimationFrame(() => {
                resetPaddingRafRef.current = void 0;
                resetPaddingBaselineRef.current = void 0;
 -              contentNode.style[axis.paddingEndProp] = previousPaddingEnd;
++              // Patched: settled once the restore below has landed, as
++              // this callback returns (`settleScrollAdjustPad`).
++              const offsetBeforeUnpad = el.scrollTop;
++              queueMicrotask(() => settleScrollAdjustPad(ctx, el.scrollTop !== offsetBeforeUnpad));
 +              moveScrollerByRangeAnnounced(el, () => {
 +                contentNode.style[axis.paddingEndProp] = previousPaddingEnd;
 +                // Lands the clamp in this frame, as the pad's own growth above
@@ -4330,7 +5645,7 @@ index c96345b..4e1ccbe 100644
              });
            } else {
              scrollBy();
-@@ -6736,6 +7350,7 @@ function checkResetContainers(ctx, dataProp, { didColumnsChange = false } = {})
+@@ -6736,6 +7575,7 @@ function checkResetContainers(ctx, dataProp, { didColumnsChange = false } = {})
      for (const key in state.averageSizes) {
        delete state.averageSizes[key];
      }
@@ -4338,7 +5653,7 @@ index c96345b..4e1ccbe 100644
      state.minIndexSizeChanged = 0;
      state.scrollForNextCalculateItemsInView = void 0;
    }
-@@ -6980,6 +7595,7 @@ function onScroll(ctx, event) {
+@@ -6980,6 +7820,7 @@ function onScroll(ctx, event) {
    }
    state.scrollPending = newScroll;
    updateScroll(ctx, newScroll, insetChanged, { fromNativeScrollEvent: true });
@@ -4346,7 +5661,7 @@ index c96345b..4e1ccbe 100644
    trackInitialScrollNativeProgress(state, newScroll);
    clearFinishedBootstrapInitialScrollTargetIfMovedAway(ctx);
    if (state.scrollingTo) {
-@@ -7033,7 +7649,8 @@ var ScheduledWork = class {
+@@ -7033,7 +7874,8 @@ var ScheduledWork = class {
      const work = this.work.get(key);
      if (work) {
        this.work.delete(key);
@@ -4356,7 +5671,7 @@ index c96345b..4e1ccbe 100644
      }
    }
    has(key) {
-@@ -7048,6 +7665,32 @@ var ScheduledWork = class {
+@@ -7048,6 +7890,32 @@ var ScheduledWork = class {
  };
 
  // src/core/ScrollAdjustHandler.ts
@@ -4389,7 +5704,7 @@ index c96345b..4e1ccbe 100644
  var ScrollAdjustHandler = class {
    constructor(ctx) {
      this.appliedAdjust = 0;
-@@ -7059,6 +7702,22 @@ var ScrollAdjustHandler = class {
+@@ -7059,6 +7927,22 @@ var ScrollAdjustHandler = class {
      if ((scrollingTo == null ? void 0 : scrollingTo.animated) && !scrollingTo.isInitialScroll) {
        this.pendingAdjust += add;
        set$(this.ctx, "scrollAdjustPending", this.pendingAdjust);
@@ -4412,7 +5727,7 @@ index c96345b..4e1ccbe 100644
      } else {
        this.appliedAdjust += add;
        set$(this.ctx, "scrollAdjust", this.appliedAdjust);
-@@ -7082,7 +7741,15 @@ var ScrollAdjustHandler = class {
+@@ -7082,7 +7966,15 @@ var ScrollAdjustHandler = class {
            targetScroll = calculateOffsetWithOffsetPosition(this.ctx, currentOffset, scrollTarget);
            targetScroll = clampScrollOffset(this.ctx, targetScroll, scrollTarget);
          } else {
@@ -4429,7 +5744,18 @@ index c96345b..4e1ccbe 100644
          }
          const adjustment = targetScroll - state.scroll;
          if (Math.abs(adjustment) > 0.1 || Math.abs(pending) > 0.1) {
-@@ -7262,6 +7929,12 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7108,7 +8000,9 @@ function updateContentInsetEndAdjustment(ctx, previousContentInsetEndAdjustment)
+     const wasWithinEndThreshold = !!peek$(ctx, "isWithinMaintainScrollAtEndThreshold");
+     updateScroll(ctx, state.scroll, true, { markHasScrolled: false });
+     const didRetargetInitialScroll = retargetActiveInitialScrollAtEnd(ctx);
+-    if (!didRetargetInitialScroll && wasWithinEndThreshold && (insetDiff > 0)) {
++    // Patched: under a reader anchor in force the view is held where the
++    // reader is, not at the end, so growth of the end inset is not followed.
++    if (!didRetargetInitialScroll && wasWithinEndThreshold && (insetDiff > 0) && getReaderAnchor(ctx) === void 0) {
+       requestAdjust(ctx, insetDiff);
+     }
+   }
+@@ -7262,6 +8156,12 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
      }
    };
    const startImperativeScroll = (resolve) => {
@@ -4442,7 +5768,7 @@ index c96345b..4e1ccbe 100644
      state.scheduledWork.cancel("imperativeScrollReady");
      const token = ++imperativeScrollToken;
      settlePendingImperativeScroll(state);
-@@ -7312,6 +7985,7 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7312,6 +8212,7 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
      for (const key in state.averageSizes) {
        delete state.averageSizes[key];
      }
@@ -4450,7 +5776,16 @@ index c96345b..4e1ccbe 100644
      state.minIndexSizeChanged = 0;
      state.scrollForNextCalculateItemsInView = void 0;
      state.pendingTotalSize = void 0;
-@@ -7349,6 +8023,8 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7327,7 +8228,7 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+     triggerMountedContainerLayouts(ctx);
+     (_b = state.triggerCalculateItemsInView) == null ? void 0 : _b.call(state, { forceFullItemPositions: true });
+   };
+-  return {
++  const handle = {
+     clearCaches,
+     flashScrollIndicators: () => refScroller.current.flashScrollIndicators(),
+     getAnimatableRef: () => {
+@@ -7349,6 +8250,8 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
        endBuffered: state.endBuffered,
        getAverageItemSizes: () => getAverageItemSizes(state),
        indexByKey: (key) => state.indexByKey.get(key),
@@ -4459,7 +5794,7 @@ index c96345b..4e1ccbe 100644
        isAtEnd: peek$(ctx, "isAtEnd"),
        isAtStart: peek$(ctx, "isAtStart"),
        isEndReached: state.isEndReached,
-@@ -7364,6 +8040,13 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7364,6 +8267,13 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
          return index === void 0 ? void 0 : state.positions[index];
        },
        scroll: state.scroll,
@@ -4473,7 +5808,7 @@ index c96345b..4e1ccbe 100644
        scrollLength: state.scrollLength,
        scrollVelocity: getScrollVelocity(state),
        sizeAtIndex: (index) => state.sizesKnown.get(getId(state, index)),
-@@ -7427,6 +8110,42 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7427,14 +8337,63 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
      setItemSize: (itemKey, size) => {
        updateItemSizes(ctx, { itemKey, size });
      },
@@ -4516,7 +5851,34 @@ index c96345b..4e1ccbe 100644
      setScrollProcessingEnabled: (enabled) => {
        state.scrollProcessingEnabled = enabled;
      },
-@@ -7699,6 +8418,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
++    // Patched: the reader anchor in force is not held from this call on, and
++    // the scroll command the list holds, queued or in flight, is retired with
++    // it. A reader's input is not a render, so a size pass in its frame would
++    // otherwise still hold the anchor that input has just left and write the
++    // reader back. An anchor supplied later under another generation is held.
++    retireReaderAnchor: () => {
++      const anchor = state.props.readerAnchor;
++      if (anchor != null) {
++        state.readerAnchorRetired = anchor.generation;
++      }
++      return handle.cancelPendingScroll();
++    },
+     setVisibleContentAnchorOffset: (value) => {
+       const val = isFunction(value) ? value(peek$(ctx, "scrollAdjustUserOffset") || 0) : value;
+       set$(ctx, "scrollAdjustUserOffset", val);
+     }
+   };
++  return handle;
+ }
+
+ // src/utils/getAlwaysRenderIndices.ts
+@@ -7694,11 +8653,13 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+     maintainScrollAtEnd = false,
+     maintainScrollAtEndThreshold = 0.1,
+     maintainVisibleContentPosition: maintainVisibleContentPositionProp,
++    readerAnchor,
+     numColumns: numColumnsProp = 1,
+     overrideItemLayout,
      onEndReached,
      onEndReachedThreshold = 0.5,
      onItemSizeChanged,
@@ -4524,7 +5886,7 @@ index c96345b..4e1ccbe 100644
      onMetricsChange,
      onLayout: onLayoutProp,
      onLoad,
-@@ -7824,6 +8544,9 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7824,6 +8785,9 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
        ctx.values.set("adaptiveRender", (_m = experimental_adaptiveRender == null ? void 0 : experimental_adaptiveRender.initialMode) != null ? _m : "normal");
        ctx.state = {
          averageSizes: {},
@@ -4534,7 +5896,13 @@ index c96345b..4e1ccbe 100644
          columnSpans: [],
          columns: [],
          containerItemGenerations: [],
-@@ -7957,6 +8680,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7952,11 +8916,13 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+     maintainScrollAtEnd: maintainScrollAtEndConfig,
+     maintainScrollAtEndThreshold,
+     maintainVisibleContentPosition: maintainVisibleContentPositionConfig,
++    readerAnchor,
+     numColumns: numColumnsProp,
+     onEndReached,
      onEndReachedThreshold,
      onFirstVisibleItemChanged,
      onItemSizeChanged,
