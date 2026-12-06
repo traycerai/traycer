@@ -430,15 +430,16 @@ export function pruneRecoveryTiles(
     }),
   );
 }
-/** Permanent deletion must not be undone by a later reopen command. */
 /**
- * The draft ids `entries` holds, built once per `entries` array: a write
- * replaces the array, so the set can never describe another one. A drafts
- * listing asks once per tombstone, so asking costs no pass over the history.
+ * The draft ids an `entries` array holds, built once for it: a write replaces
+ * the array, so a set can never describe another one. A drafts listing asks
+ * once per tombstone, so asking costs no pass over the history; a prune hands
+ * the set on to the array it made (`pruneRecoveryDraft`), so asking after one
+ * costs none either.
  */
 const draftIdsOfEntries = new WeakMap<
   readonly TabRecoveryEntry[],
-  ReadonlySet<string>
+  Set<string>
 >();
 
 function heldDraftIds(
@@ -456,21 +457,30 @@ function heldDraftIds(
   return draftIds;
 }
 
+/** Permanent deletion must not be undone by a later reopen command. */
 export function pruneRecoveryDraft(draftId: string): void {
   const { ready, entries } = useTabRecoveryHistory.getState();
   if (!ready) pendingDraftPrunes.add(draftId);
   // A replace writes the whole history to IndexedDB, and a drafts listing
   // calls this once per tombstone: an id no entry holds writes nothing.
   if (!heldDraftIds(entries).has(draftId)) return;
-  replaceEntries(
-    entries.flatMap<TabRecoveryEntry>((entry) => {
-      const items = entry.items.filter(
-        (item) => item.kind !== "draft" || item.draftId !== draftId,
-      );
-      if (items.length === entry.items.length) return [entry];
-      return items.length === 0 ? [] : [{ ...entry, items }];
-    }),
-  );
+  const pruned = entries.flatMap<TabRecoveryEntry>((entry) => {
+    const items = entry.items.filter(
+      (item) => item.kind !== "draft" || item.draftId !== draftId,
+    );
+    if (items.length === entry.items.length) return [entry];
+    return items.length === 0 ? [] : [{ ...entry, items }];
+  });
+  replaceEntries(pruned);
+  // `bounded` only ever removes entries, so an equal count means it kept
+  // every entry the prune left, and the held ids are the old ones without
+  // this one.
+  const stored = useTabRecoveryHistory.getState().entries;
+  const draftIds = draftIdsOfEntries.get(entries);
+  if (draftIds === undefined || stored.length !== pruned.length) return;
+  draftIdsOfEntries.delete(entries);
+  draftIds.delete(draftId);
+  draftIdsOfEntries.set(stored, draftIds);
 }
 
 export function recoveryEpicIds(

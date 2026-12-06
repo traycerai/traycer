@@ -29,6 +29,8 @@ import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import {
   configureTabRecoveryHistory,
+  pruneRecoveryDraft,
+  recoveryDraftIds,
   resetTabRecoveryHistory,
   useTabRecoveryHistory,
 } from "@/lib/tab-recovery/history";
@@ -347,11 +349,32 @@ describe("drafts listing cost against the tab-recovery history", () => {
     seedRecoveryHistory(RECOVERY_TABS);
     await timeTombstoneListing();
     resetStores();
+    // An array the history has not been asked about, so the timed listing
+    // builds the held-id set itself.
+    seedRecoveryHistory(RECOVERY_TABS);
 
     const elapsedMs = await timeTombstoneListing();
 
     expect(recoveryItemCount()).toBe(RECOVERY_TABS);
     expect(elapsedMs).toBeLessThan(RECOVERY_BUDGET_MS);
+  }, 60_000);
+});
+
+describe("a lookup after a tab-recovery prune", () => {
+  it(`after a prune that removed an id, takes ${String(WRITES)} lookups within ${String(LOOKUP_BUDGET_MS)} ms over ${String(RECOVERY_TABS)} closed draft tabs`, () => {
+    seedRecoveryHistory(RECOVERY_TABS);
+    recoveryDraftIds();
+
+    let lookupMs = 0;
+    for (let write = 0; write < WRITES; write += 1) {
+      pruneRecoveryDraft(`closed-${String(write)}`);
+      const startedAt = performance.now();
+      recoveryDraftIds().has("held-by-no-tab");
+      lookupMs += performance.now() - startedAt;
+    }
+
+    expect(recoveryItemCount()).toBe(RECOVERY_TABS - WRITES);
+    expect(lookupMs).toBeLessThan(LOOKUP_BUDGET_MS);
   }, 60_000);
 });
 

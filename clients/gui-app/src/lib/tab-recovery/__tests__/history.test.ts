@@ -19,6 +19,7 @@ import {
   pruneRecoveryDraft,
   pruneRecoveryEpics,
   pruneRecoveryTiles,
+  recoveryDraftIds,
   recordClosedHeaderTab,
   flushTabRecoveryHistory,
   resetTabRecoveryHistory,
@@ -534,6 +535,30 @@ describe("tab recovery history", () => {
       .entries.flatMap((entry) => entry.items);
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({ kind: "draft", draftId: "draft-to-keep" });
+  });
+
+  it("keeps the held draft ids exact across two prunes of one bulk-close entry", () => {
+    const tabs = ["a", "b", "c"].map(draft);
+    batchHeaderTabRecovery(
+      () => {
+        for (const tab of tabs) recordClosedHeaderTab(tab);
+      },
+      layoutForRefs(tabs.map((tab) => ({ kind: "draft", id: tab.draftId }))),
+    );
+    const remaining = () =>
+      useTabRecoveryHistory
+        .getState()
+        .entries.flatMap((entry) => entry.items)
+        .map((item) => (item.kind === "draft" ? item.draftId : ""));
+    expect(recoveryDraftIds()).toEqual(new Set(["a", "b", "c"]));
+
+    pruneRecoveryDraft("a");
+    expect(recoveryDraftIds()).toEqual(new Set(["b", "c"]));
+    expect(remaining()).toEqual(["b", "c"]);
+
+    pruneRecoveryDraft("b");
+    expect(recoveryDraftIds()).toEqual(new Set(["c"]));
+    expect(remaining()).toEqual(["c"]);
   });
 
   it("closes peer connections on database deletion and drops stale queued writes", async () => {
