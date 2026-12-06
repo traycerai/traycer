@@ -1,5 +1,5 @@
 import { useEffect, type ReactNode } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueryClient, type QueryKey } from "@tanstack/react-query";
 import { ProvidersChangedStreamClient } from "@traycer-clients/shared/host-transport/providers-changed-stream-client";
 import { acquireHostConnection } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { isReopenableHostStreamClose } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
@@ -78,29 +78,35 @@ function ProvidersChangedSubscription(): ReactNode {
     // command catalogs are refetched (a cold `listModels` can spawn its
     // server); the catch-up on open names none and refreshes every harness's,
     // since any provider may have changed during the disconnect.
-    const invalidateProviderQueries = (changed: ProviderId | null): void => {
-      for (const method of PROVIDER_INVALIDATIONS) {
-        void queryClient.invalidateQueries({
-          queryKey: hostQueryKeys.methodScope(hostId, method),
-        });
-      }
+    const refreshProviderQueries = (changed: ProviderId | null): void => {
+      const queryKeys: Array<QueryKey> = PROVIDER_INVALIDATIONS.map((method) =>
+        hostQueryKeys.methodScope(hostId, method),
+      );
       for (const method of PROVIDER_CATALOG_INVALIDATIONS) {
         const scope = hostQueryKeys.methodScope(hostId, method);
-        const filters = {
-          queryKey:
-            changed === null
-              ? scope
-              : [...scope, { harnessId: providerIdToGuiHarnessId(changed) }],
-        };
-        if (method === "agent.gui.listCommands") {
-          // Invalidation alone joins a first fetch with no cached data. Its
-          // old response may still be in transit when the change arrives.
-          void queryClient.cancelQueries(filters).then(() => {
-            if (!disposed) return queryClient.invalidateQueries(filters);
-          });
-        } else {
-          void queryClient.invalidateQueries(filters);
-        }
+        queryKeys.push(
+          changed === null
+            ? scope
+            : [...scope, { harnessId: providerIdToGuiHarnessId(changed) }],
+        );
+      }
+      for (const queryKey of queryKeys) {
+        // Invalidation alone joins a first fetch with no cached data, whose
+        // answer may predate the change. Cancelling first makes the refetch a
+        // read sent after it. Only observed reads are cancelled, as only they
+        // are refetched; a caller that must keep its own answer reads under a
+        // key of its own. A read that already holds data is left to the
+        // invalidation, whose own cancel hands anyone awaiting it the
+        // replacement's answer rather than the data it held. The refetch is
+        // not fenced by `disposed`: the cancel has already dropped that first
+        // fetch, and only it replaces it.
+        void queryClient
+          .cancelQueries({
+            queryKey,
+            type: "active",
+            predicate: (query) => query.state.data === undefined,
+          })
+          .then(() => queryClient.invalidateQueries({ queryKey }));
       }
     };
 
@@ -113,7 +119,7 @@ function ProvidersChangedSubscription(): ReactNode {
         onChanged: (providerId) => {
           if (currentClient !== client) return;
           reopenScheduler.resetBackoff();
-          invalidateProviderQueries(providerId);
+          refreshProviderQueries(providerId);
         },
         onConnectionStatus: (status, reason) => {
           if (currentClient !== client) return;
@@ -121,7 +127,7 @@ function ProvidersChangedSubscription(): ReactNode {
             openedAtMs = Date.now();
             // Catch up after any disconnect window even when the host emitted
             // no later provider event to wake this renderer.
-            invalidateProviderQueries(null);
+            refreshProviderQueries(null);
             return;
           }
           if (status !== "closed") return;
