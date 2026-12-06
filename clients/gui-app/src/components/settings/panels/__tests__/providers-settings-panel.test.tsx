@@ -9598,6 +9598,105 @@ describe("<ProvidersSettingsPanel />", () => {
     });
   });
 
+  it("opens a deep link for an account that reads waiting on that account without starting its sign-in", () => {
+    providerMocks.listResult.data = {
+      providers: [
+        providerState({
+          providerId: "codex",
+          selected: { kind: "bundled" },
+          candidates: [
+            {
+              kind: "bundled",
+              path: "/opt/traycer/bin/codex",
+              version: "1.0.0",
+              available: true,
+              versionPending: false,
+            },
+          ],
+          envOverrides: [],
+        }),
+        {
+          ...providerState({
+            providerId: "claude-code",
+            selected: { kind: "bundled" },
+            candidates: [
+              {
+                kind: "bundled",
+                path: "/opt/traycer/bin/codex",
+                version: "1.0.0",
+                available: true,
+                versionPending: false,
+              },
+            ],
+            envOverrides: [],
+            profiles: [
+              profile({
+                profileId: "ambient",
+                kind: "ambient",
+                label: "Terminal account",
+                email: "ambient@example.test",
+                tier: null,
+                authStatus: "authenticated",
+                duplicateOfProfileId: null,
+                ambientDriftNotice: null,
+              }),
+              {
+                ...profile({
+                  profileId: "work-profile",
+                  kind: "managed",
+                  label: "Work",
+                  email: "work@example.test",
+                  tier: "Pro",
+                  authStatus: "unauthenticated",
+                  duplicateOfProfileId: null,
+                  ambientDriftNotice: null,
+                }),
+                personNotice: "waiting",
+              },
+            ],
+          }),
+          loginCapability: {
+            oauthArgs: ["auth", "login"],
+            token: null,
+            codePaste: null,
+            terminalLogin: null,
+            remoteSafe: null,
+            selfOpensBrowser: null,
+          },
+        },
+      ],
+    };
+    useProvidersFocusStore.getState().setProfileFocus({
+      harnessId: "claude",
+      hostId: "local",
+      profileId: "work-profile",
+      startSignIn: true,
+    });
+    // The link names the computer on screen: the rail consumes a profile
+    // intent only when the host on screen IS the intent's target (the
+    // foreign-host case is covered separately).
+    hostScopeMocks.hostId = "local";
+
+    render(
+      <TooltipProvider>
+        <ProvidersSettingsPanel />
+      </TooltipProvider>,
+    );
+
+    expect(
+      railProviderRow(/^Claude Code/, true).getAttribute("aria-current"),
+    ).toBe("true");
+    expect(
+      screen
+        .getByRole("menuitem", { name: /^Work/, hidden: true })
+        .getAttribute("aria-current"),
+    ).toBe("true");
+    expect(
+      screen.queryByRole("dialog", { name: "Sign in to Work" }),
+    ).toBeNull();
+    expect(providerMocks.startLoginMutate).not.toHaveBeenCalled();
+  });
+
   it("opens a signed-out Terminal-account deep link and starts sign-in", async () => {
     providerMocks.listResult.data = {
       providers: [

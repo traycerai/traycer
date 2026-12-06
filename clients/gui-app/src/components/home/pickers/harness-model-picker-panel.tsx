@@ -36,6 +36,7 @@ import type {
 } from "@traycer/protocol/host/provider-schemas";
 import {
   profileDropdownShown,
+  profileSignInWithheld,
   resolvedProfileRow,
   type ProfileRowAdmission,
   type RemovedProviderProfile,
@@ -370,6 +371,11 @@ export function HarnessModelPickerPanelBody(
     activeRemovedProfiles,
     activeProfileId,
   );
+  const browsedProfileRow = resolvedProfileRow(
+    activeProviderProfiles,
+    activeRemovedProfiles,
+    activeProfileId,
+  );
 
   return (
     <>
@@ -458,11 +464,7 @@ export function HarnessModelPickerPanelBody(
                 />
               </div>
               <PickerTerminalSetupGuidance
-                selectedProfile={resolvedProfileRow(
-                  activeProviderProfiles,
-                  activeRemovedProfiles,
-                  activeProfileId,
-                )}
+                selectedProfile={browsedProfileRow}
                 state={activeProviderState}
                 harness={activeProvider}
                 terminalLoginSurface={terminalLoginSurface}
@@ -516,7 +518,14 @@ export function HarnessModelPickerPanelBody(
               terminalLoginSurface={terminalLoginSurface}
               runTargetHostId={runTargetHostId}
               onClosePicker={onClosePicker}
-              onSignInProfile={onSignInProfile}
+              // The model list's refusal and the account row are separate
+              // reads: a row that now reads waiting withholds the sign-in.
+              onSignInProfile={
+                browsedProfileRow !== null &&
+                profileSignInWithheld(browsedProfileRow)
+                  ? null
+                  : onSignInProfile
+              }
               onChooseAccount={
                 showsProfileDropdown
                   ? () => profileDropdown.current?.open()

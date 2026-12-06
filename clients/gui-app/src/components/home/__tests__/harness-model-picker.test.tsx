@@ -8,6 +8,7 @@ import {
   type Mock,
 } from "vitest";
 import { userEvent } from "@testing-library/user-event";
+import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { resetPaneActivationFocusIntentsForTests } from "@/components/epic-canvas/pane-activation";
 
@@ -4500,6 +4501,67 @@ describe("<HarnessModelPicker />", () => {
       draft: null,
       hostId: null,
     });
+  });
+
+  it("withholds Sign in once the account's row reads waiting, before any models refetch", async () => {
+    const sentence = "Needs a sign-in";
+    const workProfiles = (notice: "waiting" | null) =>
+      claudeProfilesForDropdown().map((profile) =>
+        profile.profileId === "work-profile"
+          ? { ...profile, personNotice: notice }
+          : profile,
+      );
+    queryMock.providerStates = [
+      providerCliStateWithProfiles({
+        providerId: "claude-code",
+        profiles: workProfiles(null),
+      }),
+    ];
+    queryMock.refusedModelSlots.set(
+      "claude:work-profile",
+      new HostRpcError({
+        code: "signed-out-by-person",
+        message: sentence,
+        requestId: "req-refused",
+        method: "agent.gui.listModels",
+        fatalDetails: null,
+      }),
+    );
+    useDesktopDialogStore.setState({ reportIssueAvailable: true });
+    try {
+      const harness = pickerHarness({
+        selection: {
+          harnessId: "claude",
+          modelSlug: "claude-opus-4-7",
+          profileId: "work-profile",
+        },
+        createProfileHostId: "host-b",
+      });
+      const { rerender } = render(harness.element(false, undefined));
+      await openPickerByTriggerName("Select model, Work");
+      screen.getByText(sentence);
+      screen.getByRole("button", { name: "Sign in" });
+      const refetchesBefore = queryMock.calls.modelRefetches.length;
+
+      // The providers list answers again with the account waiting; the models
+      // slot is still refused and nothing has refetched it.
+      queryMock.providerStates = [
+        providerCliStateWithProfiles({
+          providerId: "claude-code",
+          profiles: workProfiles("waiting"),
+        }),
+      ];
+      rerender(harness.element(false, undefined));
+
+      await waitFor(() => {
+        expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
+      });
+      expect(screen.getByText(sentence)).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Report issue" })).toBeNull();
+      expect(queryMock.calls.modelRefetches.length).toBe(refetchesBefore);
+    } finally {
+      useDesktopDialogStore.setState({ reportIssueAvailable: false });
+    }
   });
 
   it("opens Settings on the concrete default host behind a following picker", async () => {
