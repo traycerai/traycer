@@ -438,7 +438,7 @@ describe("undelivered sends on the desktop", () => {
     expect(stored(relaunched, SENDS, id)).toMatchObject({ dispatch: null });
   });
 
-  it("sends no create for a first message whose save main could neither prove nor put back", async () => {
+  it("refuses a first message's handoff when main can neither prove its save nor put it back", async () => {
     // The next folder sync fails after its rename landed, and so does the
     // rollback's write; every later call works.
     let fault: "idle" | "sync" | "rollback" = "idle";

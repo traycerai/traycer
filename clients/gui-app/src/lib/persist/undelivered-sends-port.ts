@@ -9,8 +9,8 @@ import {
 /**
  * The desktop main process's store of messages sent before they were
  * delivered (`window.runnerHost.undeliveredSends`). Every call is
- * synchronous and is answered once the change is on disk, so a claim read
- * back from it is durable.
+ * synchronous. A write answered `written` is on disk; after an `undecided`
+ * answer, a value read back is not proof that it was saved.
  */
 export interface UndeliveredSendsBridge {
   call(request: UndeliveredSendsRequest): UndeliveredSendsResponse;
@@ -28,9 +28,9 @@ export class UndeliveredSendsUnavailableError extends Error {
 }
 
 /**
- * Main could neither prove the change saved nor put it back. As with any
- * unavailable answer, nothing is built on it; unlike one, it may still be
- * on disk after a restart, and the store is reloaded from main then.
+ * Main could neither prove the change saved nor put it back. Unlike any
+ * other unavailable answer, the change is on disk: main serves it and tells
+ * every window, and the store is reloaded from main.
  */
 export class UndeliveredSendsUndecidedError extends UndeliveredSendsUnavailableError {
   constructor(reason: string) {
