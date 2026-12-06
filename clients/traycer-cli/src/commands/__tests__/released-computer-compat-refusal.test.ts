@@ -1,7 +1,20 @@
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
-import { join, sep } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import {
   checkCompatibility,
   connectionManifestSchema,
@@ -941,7 +954,230 @@ describe("a staged update whose running host refuses the claim", () => {
       expect(JSON.stringify(status.data)).not.toContain("--force");
     },
   );
+
+  describe("a second process reading that refused apply", () => {
+    const testDir = dirname(fileURLToPath(import.meta.url));
+    const cliDir = resolve(testDir, "../../..");
+    let scratch = "";
+    let bundlePath = "";
+
+    beforeAll(async () => {
+      scratch = await mkdtemp(join(tmpdir(), "traycer-host-status-"));
+      bundlePath = join(scratch, "traycer");
+      await build({
+        entryPoints: [join(cliDir, "src/index.ts")],
+        outfile: bundlePath,
+        bundle: true,
+        platform: "node",
+        format: "cjs",
+        target: "node22",
+        tsconfig: join(cliDir, "tsconfig.json"),
+        external: ["bun:sqlite"],
+        define: {
+          "process.env.TRAYCER_CLI_VERSION": '"0.0.0-test"',
+          "process.env.TRAYCER_CLI_SENTRY_DSN": '""',
+        },
+      });
+    }, 60_000);
+
+    afterAll(async () => {
+      if (scratch.length > 0) {
+        await rm(scratch, { recursive: true, force: true });
+      }
+    });
+
+    it(
+      "reports both refused applies from host status with their code and sentence and names no --force",
+      async () => {
+        for (let index = 0; index < refusals.length; index += 1) {
+          const refusal = refusals[index];
+          if (refusal === undefined) throw new Error("expected a refusal");
+          if (index > 0) {
+            await world.close();
+            world = await openWorld(home, null);
+            computer.live = true;
+            computer.busy = false;
+            computer.relaunch.mockReset();
+          }
+          const homePath = home.path;
+          if (homePath === null) throw new Error("expected the temporary home");
+          const { denied, code, message } = refusal;
+          computerAt(TODAYS_LIST);
+          const incumbent = door;
+          serveUpdateCalls(incumbent, "restart", { denied });
+          const base = await installedUpdate(config.environment, false);
+          const { environment } = base;
+          const hostHome = hostHomeDir(environment);
+          const stage = hostStagedDir(environment);
+          const target = "2.1.0";
+          const executable = "verified staged bytes";
+          await mkdir(stage, { recursive: true });
+          await writeFile(join(stage, "traycer-host"), executable, {
+            mode: 0o755,
+          });
+          await writeHostStagedRecordAt(stage, {
+            schemaVersion: HOST_STAGED_RECORD_SCHEMA_VERSION,
+            stageId: "refused-update-stage",
+            version: target,
+            runtimeVersion: target,
+            platform: currentInstallPlatform(),
+            arch: currentInstallArch(),
+            source: { kind: "registry", value: target },
+            signatureVerifiedAt: "2026-01-01T00:00:00.000Z",
+            signatureKeyId: "fixture-key",
+            archiveSha256: "c".repeat(64),
+            sizeBytes: executable.length,
+            executablePath: "traycer-host",
+            executableSha256: createHash("sha256")
+              .update(executable)
+              .digest("hex"),
+          });
+          await installManagedAuth(hostHome);
+          const unexpectedTransfer = async (): Promise<never> => {
+            throw new Error("the staged update should need no transfer");
+          };
+          const args: HostUpdateRunArgs = {
+            ...base,
+            versionRequest: target,
+            registryClient: {
+              fetchManifest: async () => ({
+                schemaVersion: 1,
+                generatedAt: "2026-01-01T00:00:00.000Z",
+                latest: target,
+                versions: [],
+              }),
+              resolveAsset: unexpectedTransfer,
+              downloadAndVerify: unexpectedTransfer,
+            },
+          };
+
+          await expect(
+            runHostUpdate(args, { TRAYCER_HOST_UPDATE_TRIGGER: "automatic" }),
+          ).rejects.toMatchObject({ code, message });
+
+          const reported = await readHostStatusProcess(homePath, bundlePath);
+          expect(reported.code, reported.stderr.slice(0, 500)).toBe(0);
+          expect(reported.stdout.includes("--force")).toBe(false);
+          expect(lastUpdateFromStatus(reported.stdout)).toEqual({
+            outcome: "failed",
+            code,
+            message,
+          });
+        }
+      },
+      40_000,
+    );
+  });
 });
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// The child does not see this file's homedir mock. HOME is the apply's
+// temporary home. A dev slot, when this process has one, is what moves the
+// host directory under that home, so the child must be given that same slot.
+function statusProcessEnv(homePath: string): { [key: string]: string } {
+  const env: { [key: string]: string } = {
+    HOME: homePath,
+    USERPROFILE: homePath,
+    PATH: process.env.PATH ?? "/usr/bin:/bin",
+  };
+  const slot = process.env.DEV_DESKTOP_SLOT;
+  if (typeof slot === "string" && slot.length > 0) {
+    env.DEV_DESKTOP_SLOT = slot;
+  }
+  return env;
+}
+
+function lastUpdateFromStatus(stdout: string): {
+  readonly outcome: string;
+  readonly code: string | null;
+  readonly message: string | null;
+} {
+  for (const line of stdout.split("\n")) {
+    if (!line.startsWith("{")) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (
+      !isRecord(parsed) ||
+      parsed.type !== "result" ||
+      parsed.status !== "ok" ||
+      !isRecord(parsed.data)
+    ) {
+      continue;
+    }
+    const attempt = parsed.data.lastUpdateAttempt;
+    if (!isRecord(attempt)) {
+      throw new Error("host status result has no last update");
+    }
+    const { outcome, code, message } = attempt;
+    if (typeof outcome !== "string") {
+      throw new Error("host status outcome is not text");
+    }
+    if (typeof code !== "string" && code !== null) {
+      throw new Error("host status code is not text");
+    }
+    if (typeof message !== "string" && message !== null) {
+      throw new Error("host status message is not text");
+    }
+    return { outcome, code, message };
+  }
+  throw new Error("host status printed no result");
+}
+
+function readHostStatusProcess(
+  homePath: string,
+  cliBundle: string,
+): Promise<{
+  readonly code: number | null;
+  readonly stdout: string;
+  readonly stderr: string;
+}> {
+  return new Promise((resolveResult, reject) => {
+    const child = spawn(
+      process.execPath,
+      [cliBundle, "host", "status", "--json"],
+      {
+        env: statusProcessEnv(homePath),
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    const deadline = setTimeout(() => {
+      child.kill("SIGKILL");
+    }, 15_000);
+    const finish = (code: number | null): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadline);
+      resolveResult({ code, stdout, stderr });
+    };
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      stdout += chunk;
+    });
+    child.stderr.on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+    child.once("error", (error: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadline);
+      reject(error);
+    });
+    child.once("close", (code) => {
+      finish(code);
+    });
+  });
+}
 
 afterEach(async () => {
   liveUnary.door = null;
