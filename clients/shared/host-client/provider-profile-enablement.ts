@@ -2,6 +2,13 @@ import { z } from "zod";
 import type { ProviderProfileAccentColor } from "@traycer/protocol/host/provider-schemas";
 import { composeRequestAbort, untilAborted } from "../auth/request-abort";
 import { PATH_ID_PATTERN } from "./path-id";
+import {
+  expectedHostHeaders,
+  isHostNotBound,
+  writeForExpectedHost,
+  type EnvironmentWriteTarget,
+  type ExpectedHost,
+} from "../environment/expected-host";
 
 type ProfileRecordEnablementFailure =
   | { readonly kind: "forbidden" }
@@ -20,7 +27,7 @@ type ProfileRecordItemWriteResult =
 
 export interface ProfileRecordEnablementClient {
   setProfileRecordEnabled(
-    environmentId: string,
+    target: EnvironmentWriteTarget,
     harnessId: string,
     change: ProfileRecordEnabledChange,
     callerSignal: AbortSignal | null,
@@ -34,7 +41,7 @@ export interface ProfileRecordColorChange {
 
 export interface ProfileRecordColorClient {
   setProfileRecordColor(
-    environmentId: string,
+    target: EnvironmentWriteTarget,
     harnessId: string,
     change: ProfileRecordColorChange,
     callerSignal: AbortSignal | null,
@@ -63,7 +70,10 @@ const writtenEnablementSchema = z.object({
   }),
 });
 
-/** A revision-checked edit on the person's session; no retry or local write. */
+/**
+ * A revision-checked edit on the person's session, with no local write. The only
+ * retry is the one a `host_not_bound` refusal earns.
+ */
 export function setProfileRecordEnabledViaHttp(
   authnBaseUrl: string,
   bearerToken: string,
@@ -71,6 +81,7 @@ export function setProfileRecordEnabledViaHttp(
   harnessId: string,
   profileId: string,
   enabled: boolean,
+  expectedHost: ExpectedHost | null,
   callerSignal: AbortSignal | null,
 ): Promise<ProfileRecordItemWriteResult> {
   return writeProfileRecordItem({
@@ -80,6 +91,7 @@ export function setProfileRecordEnabledViaHttp(
     harnessId,
     profileId,
     patch: { enabled },
+    expectedHost,
     callerSignal,
   });
 }
@@ -90,6 +102,7 @@ export async function setProfileRecordColorViaHttp(
   environmentId: string,
   harnessId: string,
   change: ProfileRecordColorChange,
+  expectedHost: ExpectedHost | null,
   callerSignal: AbortSignal | null,
 ): Promise<ProfileRecordEnablementResult> {
   const result = await writeProfileRecordItem({
@@ -99,6 +112,7 @@ export async function setProfileRecordColorViaHttp(
     harnessId,
     profileId: change.profileId,
     patch: { color: change.color },
+    expectedHost,
     callerSignal,
   });
   if (result.kind === "unauthorized" || result.kind === "not-found")
@@ -106,8 +120,7 @@ export async function setProfileRecordColorViaHttp(
   return result.kind === "ok" ? { kind: "ok" } : result;
 }
 
-/** Both edits read the exact record's item and preserve every other value. */
-async function writeProfileRecordItem(input: {
+interface ProfileRecordItemWrite {
   readonly authnBaseUrl: string;
   readonly bearerToken: string;
   readonly environmentId: string;
@@ -116,8 +129,31 @@ async function writeProfileRecordItem(input: {
   readonly patch:
     | { readonly enabled: boolean }
     | { readonly color: ProviderProfileAccentColor };
+  readonly expectedHost: ExpectedHost | null;
   readonly callerSignal: AbortSignal | null;
-}): Promise<ProfileRecordItemWriteResult> {
+}
+
+/**
+ * Both edits read the exact record's item and preserve every other value. A
+ * retry after `host_not_bound` reads the item again; a refusal that stands
+ * answers as any other 409 does.
+ */
+async function writeProfileRecordItem(
+  input: ProfileRecordItemWrite,
+): Promise<ProfileRecordItemWriteResult> {
+  const answer = await writeForExpectedHost(
+    input.environmentId,
+    input.expectedHost,
+    (hostId) => writeProfileRecordItemIn(input, hostId),
+    (written) => written.kind === "host-not-bound",
+  );
+  return answer.kind === "host-not-bound" ? { kind: "conflict" } : answer;
+}
+
+async function writeProfileRecordItemIn(
+  input: ProfileRecordItemWrite,
+  hostId: string | null,
+): Promise<ProfileRecordItemWriteResult | { readonly kind: "host-not-bound" }> {
   const {
     authnBaseUrl,
     bearerToken,
@@ -171,7 +207,7 @@ async function writeProfileRecordItem(input: {
     const written = await untilAborted(
       fetch(new URL(`${itemsUrl.pathname}/managed_profile`, base), {
         method: "PUT",
-        headers,
+        headers: { ...headers, ...expectedHostHeaders(hostId) },
         body: JSON.stringify({
           key,
           os: null,
@@ -187,7 +223,17 @@ async function writeProfileRecordItem(input: {
     if (written.status === 401) return { kind: "unauthorized" };
     if (written.status === 403) return { kind: "forbidden" };
     if (written.status === 404) return { kind: "not-found" };
-    if (written.status === 409) return { kind: "conflict" };
+    if (written.status === 409) {
+      let refusal: unknown = null;
+      try {
+        refusal = JSON.parse(await untilAborted(written.text(), abort.signal));
+      } catch {
+        /* A conflict without a JSON body is still a conflict. */
+      }
+      return isHostNotBound(written.status, refusal)
+        ? { kind: "host-not-bound" }
+        : { kind: "conflict" };
+    }
     if (!written.ok) return { kind: "failed" };
     if ("color" in patch || written.status === 204)
       return { kind: "ok", enabled: null };

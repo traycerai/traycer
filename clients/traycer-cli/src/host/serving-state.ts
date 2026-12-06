@@ -20,7 +20,11 @@ export type ServingState =
     }
   | {
       readonly state: "not_serving";
-      readonly reason: "owner_change" | "owner_unconfirmed" | "restarting";
+      readonly reason:
+        | "owner_change"
+        | "owner_unconfirmed"
+        | "restarting"
+        | "previous_account_settings";
       readonly since: string;
     };
 
@@ -101,7 +105,8 @@ export async function readServingState(
     data.state !== "not_serving" ||
     (data.reason !== "owner_change" &&
       data.reason !== "owner_unconfirmed" &&
-      data.reason !== "restarting")
+      data.reason !== "restarting" &&
+      data.reason !== "previous_account_settings")
   )
     return UNKNOWN;
   return { state: "not_serving", reason: data.reason, since: data.since };
@@ -118,5 +123,7 @@ export function servingStateMessage(
       return `This computer has not been serving since ${since} because its owner could not be confirmed. Check this computer in the app, then run \`traycer host restart\`.`;
     case "restarting":
       return `This computer has not been serving since ${since} because it is restarting. Check again shortly.`;
+    case "previous_account_settings":
+      return `This computer has not been serving since ${since} because the previous account's settings are still here. Remove them in the app, or run \`traycer host remove-previous\`.`;
   }
 }

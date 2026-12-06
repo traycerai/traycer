@@ -21,6 +21,24 @@ export const authQueryKeys = {
     hostId,
     attemptId,
   ],
+  // A give's owner, read after a status answer that no longer shows its attempt.
+  hostOwnershipAfterGiveStatus: (read: {
+    readonly give: {
+      readonly auth: object | null;
+      readonly userId: string | null;
+      readonly hostId: string | null;
+    } | null;
+    readonly attemptKey: string;
+    readonly statusAnsweredAt: number | null;
+  }): readonly unknown[] => [
+    "auth",
+    "host-ownership-after-give-status",
+    read.give?.auth ?? null,
+    read.give?.userId ?? null,
+    read.give?.hostId ?? null,
+    read.attemptKey,
+    read.statusAnsweredAt,
+  ],
   hostOwnershipAll: (): readonly unknown[] => ["auth", "host-ownership"],
   teamComputers: (
     auth: object | null,

@@ -55,7 +55,7 @@ import { cliCredentialsPath, hostEnrollmentRecordPath } from "../store/paths";
 import type { Environment } from "../runner/environment";
 import {
   AUTHN_UNREACHABLE_MESSAGE,
-  HOST_OWNERSHIP_UNCONFIRMED_MESSAGE,
+  ownershipUnconfirmedCliError,
   signedOutCliError,
   storedCredentialRejectedCliError,
   UNWORDED_MINT_REFUSAL_MESSAGE,
@@ -817,16 +817,6 @@ async function attendedTeamInstallAfterSignIn(
   }
 }
 
-/** Whose this computer is was not confirmed: the team transfer's line. */
-function ownershipUnconfirmedCliError(): CliError {
-  return cliError({
-    code: CLI_ERROR_CODES.CLOUD_UNREACHABLE,
-    message: HOST_OWNERSHIP_UNCONFIRMED_MESSAGE,
-    details: null,
-    exitCode: 1,
-  });
-}
-
 /** authn refused the team install-token mint; nothing it sent is printed. */
 function unwordedMintRefusalCliError(): CliError {
   return cliError({
@@ -1233,7 +1223,7 @@ async function giveInstalledHostToTeam(
   planHash: string,
   startedAt: number,
 ): Promise<EnvironmentHostBinding> {
-  const { cloud, signInRejected } = createCliEnvironmentCloud(auth, false);
+  const { cloud, signInRefusal } = createCliEnvironmentCloud(auth, false);
   const give: GiveInFlight = {
     hostId: endpoint.hostId,
     auth,
@@ -1286,13 +1276,19 @@ async function giveInstalledHostToTeam(
   };
   let attemptId: string | null;
   try {
-    const result = await runEnvironmentMove(host, cloud, {
-      hostId: endpoint.hostId,
-      target: moveTarget,
-      planHash,
-      keyChoices: [],
-      personal: null,
-    });
+    // A give saves nothing of this computer's into the team before it is accepted.
+    const result = await runEnvironmentMove(
+      host,
+      cloud,
+      {
+        hostId: endpoint.hostId,
+        target: moveTarget,
+        planHash,
+        keyChoices: [],
+        personal: null,
+      },
+      async () => undefined,
+    );
     // The move flow reports a refreshed token as a changed sign-in. For the
     // same person it is not one: what the start did stands.
     const refreshedOnly =
@@ -1316,7 +1312,7 @@ async function giveInstalledHostToTeam(
     if (sent.attemptId === null) {
       if (error instanceof CliError) throw error;
       if (error instanceof EnvironmentCloudError)
-        throw acceptanceFailure(error, signInRejected());
+        throw acceptanceFailure(error, signInRefusal() === "rejected");
       throw hostRpcToCliError(error);
     }
     const token = giveSignInToken(give);
@@ -1339,7 +1335,7 @@ async function giveInstalledHostToTeam(
     if (!give.cloudConfirmed) {
       if (error instanceof CliError) throw error;
       if (error instanceof EnvironmentCloudError)
-        throw acceptanceFailure(error, signInRejected());
+        throw acceptanceFailure(error, signInRefusal() === "rejected");
       if (sent.start.kind !== "lost") throw hostRpcToCliError(error);
       // A row already at a later tenure: the wait cannot confirm this give.
       if (

@@ -18,6 +18,13 @@ import type {
   RequestOfMethod,
   ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  readConfigurationHistoryAnswer,
+  readConfigurationHostAnswer,
+  type ConfigurationHistoryAnswer,
+  type ConfigurationHostAnswer,
+} from "@traycer-clients/shared/environment/configuration-hosts";
+import type { EnvironmentHistoryRequest } from "@traycer/protocol/host/environment/configuration-contracts";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import type { HostScopedMutationContext } from "@/hooks/host/use-host-scoped-mutation";
 import {
@@ -25,9 +32,15 @@ import {
   environmentCloudHostError,
   type EnvironmentCloudMethod,
   type EnvironmentCloudSend,
+  type EnvironmentHandOver,
 } from "@/lib/environment/environment-cloud-calls";
+import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
+import {
+  resolveNamedHostClient,
+  resolveSubtreeHostClient,
+} from "@/lib/host/binding-host-client";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
@@ -46,22 +59,42 @@ import {
  */
 export const ENVIRONMENT_CLOUD_QUERY_SCOPE = "authn";
 
-/** The one place its key is built, so a caller that names the entry reads the page's own. */
-export function environmentCloudQueryKey<Method extends EnvironmentCloudMethod>(
+interface EnvironmentCloudQueryIdentity<
+  Method extends keyof HostRpcRegistry & string,
+> {
+  readonly queryKey: QueryKey;
+  readonly meta: Record<string, unknown> & { readonly hostRpcMethod: Method };
+}
+
+/**
+ * The one place its key is built, so a caller that names the entry reads the
+ * page's own. The key comes with its method stamp: TanStack keeps the options
+ * of whichever reader wrote last, and the poll coordinator reads the method
+ * from them, so every reader of the entry carries it.
+ */
+export function environmentCloudQuery<
+  Method extends keyof HostRpcRegistry & string,
+>(
   method: Method,
   params: RequestOfMethod<HostRpcRegistry, Method>,
   viewerId: string,
   cacheKeyIdentity: ReadonlyArray<unknown>,
-): QueryKey {
-  return [
-    ...hostQueryKeys.method<HostRpcRegistry, Method>(
-      ENVIRONMENT_CLOUD_QUERY_SCOPE,
-      method,
-      params,
-    ),
-    viewerId,
-    ...cacheKeyIdentity,
-  ];
+): EnvironmentCloudQueryIdentity<Method> {
+  return {
+    queryKey: [
+      ...hostQueryKeys.method<HostRpcRegistry, Method>(
+        ENVIRONMENT_CLOUD_QUERY_SCOPE,
+        method,
+        params,
+      ),
+      viewerId,
+      ...cacheKeyIdentity,
+    ],
+    meta: {
+      ...stampHostRpcMethod(undefined, method),
+      ...signInReadMeta(viewerId, null),
+    },
+  };
 }
 
 /** One per operation, bound to the sign-in it begins on. */
@@ -85,22 +118,112 @@ export function invalidateEnvironmentReads(
   });
 }
 
+/** `read` on the operation's sign-in, failing as the host fails the same `method`. */
+function readOnOperation<T>(
+  cloud: EnvironmentCloud | null,
+  method: keyof HostRpcRegistry & string,
+  read: (cloud: EnvironmentCloud) => Promise<T>,
+): Promise<T> {
+  return withHostQueryErrorBoundary(method, async () => {
+    cloudVerdictPreflight(method)();
+    if (cloud === null) throw hostClientUnavailableError(method);
+    try {
+      return await read(cloud);
+    } catch (error) {
+      throw environmentCloudHostError(method, error);
+    }
+  });
+}
+
+/**
+ * Where a write the app made is handed over: the host this surface is scoped
+ * to and, when it is another computer, the app's active one, the computer a
+ * person launches on next. Each answers once a read it began after the call
+ * is applied, at once when it serves another environment, and a host that is
+ * older, unreachable or out of time leaves the write as today.
+ */
+export function useEnvironmentHandOver(): EnvironmentHandOver {
+  const binding = useHostBinding();
+  const activeHostId = useEffectiveHostId();
+  return useCallback(
+    async (environmentId) => {
+      const scoped = resolveSubtreeHostClient(binding, activeHostId);
+      const scopedHostId =
+        typeof binding?.hostId === "string" ? binding.hostId : activeHostId;
+      const active =
+        activeHostId === null || activeHostId === scopedHostId
+          ? null
+          : resolveNamedHostClient(binding, activeHostId);
+      await Promise.all(
+        [scoped, active].map(async (client) => {
+          if (client === null) return;
+          try {
+            await client.request("environment.readNow", { environmentId });
+          } catch {
+            // The write stands; the host's bell brings it.
+          }
+        }),
+      );
+    },
+    [binding, activeHostId],
+  );
+}
+
 /** Call it once at the operation's start and send every request of the operation through its answer. */
 export function beginEnvironmentCloudOperation(
   source: EnvironmentCloudSource | null,
+  handOver: EnvironmentHandOver,
 ): EnvironmentCloudSend {
   const cloud = source === null ? null : source();
   return (method, request) =>
-    withHostQueryErrorBoundary(method, async () => {
-      cloudVerdictPreflight(method)();
-      if (cloud === null) throw hostClientUnavailableError(method);
-      return callEnvironmentCloud(cloud, method, request);
-    });
+    readOnOperation(cloud, method, (bound) =>
+      callEnvironmentCloud(bound, method, request, handOver),
+    );
+}
+
+/**
+ * An environment's host list and history: authn's whole answers, each read
+ * only through its `shown`, since a computer with Remote access off is named
+ * only in the app running on it. Begun once per operation, as
+ * {@link beginEnvironmentCloudOperation}.
+ */
+export interface EnvironmentCloudAnswers {
+  readonly hostList: (
+    environmentId: string,
+  ) => Promise<ConfigurationHostAnswer>;
+  readonly history: (
+    request: EnvironmentHistoryRequest,
+  ) => Promise<ConfigurationHistoryAnswer>;
+}
+
+export function beginEnvironmentCloudAnswers(
+  source: EnvironmentCloudSource | null,
+): EnvironmentCloudAnswers {
+  const cloud = source === null ? null : source();
+  return {
+    hostList: (environmentId) =>
+      readOnOperation(cloud, "environment.host.list", (bound) =>
+        readConfigurationHostAnswer(bound, environmentId),
+      ),
+    history: (request) =>
+      readOnOperation(cloud, "environment.history", (bound) =>
+        readConfigurationHistoryAnswer(bound, request),
+      ),
+  };
+}
+
+export function useEnvironmentCloudAnswers(): () => EnvironmentCloudAnswers {
+  const source = useEnvironmentCloud();
+  return useCallback(() => beginEnvironmentCloudAnswers(source), [source]);
 }
 
 export function useEnvironmentCloudOperation(): () => EnvironmentCloudSend {
   const source = useEnvironmentCloud();
-  return useCallback(() => beginEnvironmentCloudOperation(source), [source]);
+  const handOver = useEnvironmentHandOver();
+  return useCallback(
+    () => beginEnvironmentCloudOperation(source, handOver),
+    [source, handOver],
+  );
 }
 
 interface UseEnvironmentCloudQueryArgs<
@@ -135,23 +258,11 @@ export function useEnvironmentCloudQuery<
   const tablePolling = getConditionPollEpisodeCoordinator(
     queryClient,
   ).pollOptionsFor(method, args.poll);
-  const queryKey = environmentCloudQueryKey(
-    method,
-    params,
-    viewerId,
-    args.cacheKeyIdentity,
-  );
   return useQuery<TData, HostRpcError, TData>(
     queryOptions<TData, HostRpcError, TData>({
       ...tablePolling,
-      queryKey,
+      ...environmentCloudQuery(method, params, viewerId, args.cacheKeyIdentity),
       queryFn: async () => mapResponse(await begin()(method, params)),
-      // Keyed where a host read of `method` would be, so the poll coordinator
-      // reads its method from the same stamp `useHostQuery` writes.
-      meta: {
-        ...stampHostRpcMethod(undefined, method),
-        ...signInReadMeta(viewerId, null),
-      },
       enabled:
         args.enabled && cloud !== null && viewerId.length > 0 && authorized,
     }),
@@ -246,6 +357,7 @@ export function useEnvironmentCloudMutation<
 > {
   const { method } = args;
   const begin = useEnvironmentCloudOperation();
+  const handOver = useEnvironmentHandOver();
   const queryClient = useQueryClient();
   return useMutation<
     ResponseOfMethod<HostRpcRegistry, Method>,
@@ -259,7 +371,7 @@ export function useEnvironmentCloudMutation<
       const send =
         origin === null
           ? begin()
-          : beginEnvironmentCloudOperation(() => origin);
+          : beginEnvironmentCloudOperation(() => origin, handOver);
       return send(method, request);
     },
     onMutate: (variables) => ({

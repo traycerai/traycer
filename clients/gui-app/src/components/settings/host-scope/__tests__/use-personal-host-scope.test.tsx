@@ -123,7 +123,7 @@ vi.mock("@/hooks/environment/use-environment-invitations", () => ({
   }),
 }));
 vi.mock("@/hooks/bots/use-environment-list-query", () => ({
-  useEnvironmentListQuery: () => ({ data: { environments: [] } }),
+  useEnvironmentListQuery: () => ({ data: { environments: [] }, error: null }),
 }));
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";

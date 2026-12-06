@@ -3,7 +3,8 @@ import type { EnvironmentHostRecordV12 } from "@traycer/protocol/host/environmen
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { environmentCloudQueryKey } from "@/hooks/environment/use-environment-cloud";
+import { ConfigurationHostAnswer } from "@traycer-clients/shared/environment/configuration-hosts";
+import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import { TeamProviders } from "@/components/settings/environment/team-providers";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
@@ -364,17 +365,20 @@ it("routes the named account after refreshing an older Team host list", async ()
     hostLabel: "Studio",
   };
   const harness = await mountTeamAntigravity("editor", [reachableHost, target]);
-  const key = environmentCloudQueryKey(
+  const key = environmentCloudQuery(
     "environment.host.list",
     { environmentId: "env-a" },
     "user-me",
     [],
-  );
+  ).queryKey;
   // Keep the prior listing available across the settings page's mounting.
   harness.queryClient.setQueryDefaults(key, { gcTime: 60_000 });
   harness.queryClient.setQueryData(
     key,
-    { hosts: [reachableHost, { ...target, reachable: false }] },
+    new ConfigurationHostAnswer([
+      { ...reachableHost, remoteAccess: null },
+      { ...target, reachable: false, remoteAccess: null },
+    ]),
     { updatedAt: Date.now() - 61_000 },
   );
   useProvidersFocusStore.getState().setProfileFocus({
@@ -392,8 +396,9 @@ it("routes the named account after refreshing an older Team host list", async ()
     () => {
       expect(
         harness.queryClient
-          .getQueryData<{ hosts: EnvironmentHostRecordV12[] }>(key)
-          ?.hosts.find((host) => host.hostId === target.hostId)?.reachable,
+          .getQueryData<ConfigurationHostAnswer>(key)
+          ?.shown(null)
+          .hosts.find((host) => host.hostId === target.hostId)?.reachable,
       ).toBe(true);
     },
     { timeout: 5000 },

@@ -384,7 +384,7 @@ describe("<ProfileEditDialog /> remove gate by profile kind", () => {
       expect(fixture.auth.removeProfileRecord).toHaveBeenCalledTimes(1),
     );
     expect(fixture.auth.removeProfileRecord).toHaveBeenCalledWith(
-      "listed-environment",
+      expect.objectContaining({ environmentId: "listed-environment" }),
       "opencode",
       "profile-managed",
       null,

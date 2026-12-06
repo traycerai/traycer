@@ -295,7 +295,11 @@ export const environmentStatusUpgradeV12ToV13 = defineUpgradePath<
   from: environmentStatusV12.schemaVersion,
   to: environmentStatusV13.schemaVersion,
   upgradeRequest: (request) => request,
-  upgradeResponse: (response) => ({ ...response, move: null }),
+  upgradeResponse: (response) => ({
+    ...response,
+    move: null,
+    stopResults: null,
+  }),
 });
 
 /** `host.remoteAccess.set@1.0`: On and Off, through the host. */
@@ -925,6 +929,24 @@ export const ENVIRONMENT_RPC_METHODS = {
             schemaVersion: { major: 1, minor: 0 },
             requestSchema: schemas.environmentReachDiagnosticsRequestSchema,
             responseSchema: schemas.environmentReachDiagnosticsResponseSchema,
+          }),
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "environment.readNow": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: defineRpcContract({
+            method: "environment.readNow",
+            schemaVersion: { major: 1, minor: 0 },
+            requestSchema: schemas.environmentReadNowRequestSchema,
+            responseSchema: schemas.environmentReadNowResponseSchema,
           }),
           upgradeFromPreviousVersion: null,
         },

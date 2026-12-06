@@ -66,7 +66,8 @@ export function TeamSyncedProviderProfiles(props: {
       readonly enabled: boolean;
     }) => {
       const result = await auth.setProfileRecordEnabled(
-        request.environmentId,
+        // A team page names its environment; no computer's placement chose it.
+        { environmentId: request.environmentId, expectedHost: null },
         providerIdToGuiHarnessId(props.providerId),
         { profileId: request.profileId, enabled: request.enabled },
         null,

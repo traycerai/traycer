@@ -45,6 +45,10 @@ vi.mock("@/lib/host", async (importOriginal) => {
   };
 });
 
+vi.mock("@/hooks/host/use-host-previous-account", () => ({
+  useHostPreviousAccount: () => null,
+}));
+
 function incompatibility(
   overrides: Partial<SelectionIncompatibility>,
 ): SelectionIncompatibility {
@@ -1415,6 +1419,33 @@ describe("useWindowNarration door states through the real stores", () => {
     expect(result.current.narration).toEqual({
       kind: "narrating",
       cause: "no-usable-host",
+      variant: { kind: "offline" },
+    });
+  });
+
+  it("shows the current stopped card over a stale held answer", () => {
+    const state = deriveWindowNarration(
+      baseInput({
+        attached: true,
+        effectiveHostId: WINDOW_NARRATION_HOST_ID,
+        targetHostId: WINDOW_NARRATION_HOST_ID,
+        doorState: {
+          hostId: WINDOW_NARRATION_HOST_ID,
+          kind: "local-record-stalled",
+          detail: null,
+        },
+        previousAccount: {
+          held: true,
+          planRef: "old-plan",
+          settings: [],
+          signIns: 0,
+        },
+      }),
+    );
+
+    expect(state).toEqual({
+      kind: "narrating",
+      cause: "local-record-stalled",
       variant: { kind: "offline" },
     });
   });

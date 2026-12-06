@@ -210,6 +210,10 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/resources/resource-monitor-popover.tsx": 6,
   "gui-app/src/components/sandbox/sandbox-frame.tsx": 1,
   "gui-app/src/components/settings/controls/chord-capture-core.tsx": 2,
+  // Enter on a variable's name or value field commits a saved row through its
+  // blur. A named key on a focused field, not a registered chord.
+  "gui-app/src/components/settings/environment/team-text-items.tsx": 1,
+  "gui-app/src/components/settings/panels/env-override-editor.tsx": 2,
   "gui-app/src/components/worktree/worktree-pr-state-icons.tsx": 2,
   "gui-app/src/editor-core/links/artifact-link-popover.tsx": 3,
   // Track the named Control modifier to distinguish held Ctrl+wheel from a

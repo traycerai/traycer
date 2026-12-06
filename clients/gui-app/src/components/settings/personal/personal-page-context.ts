@@ -68,8 +68,9 @@ export function usePersonalPageHost(): {
 
 /**
  * What a row says beside its name: `pending` while an edit made offline
- * waits for its receipt; `own` where this host keeps a value of its own,
- * which the row shows as "dev-box uses: error" with Use everywhere.
+ * waits for its receipt; `own` where this host keeps a provider variable of
+ * its own, which the row shows as "dev-box uses: error" with Use everywhere.
+ * A variable has no own value: the environment's is used.
  */
 export type PersonalRowNote =
   | { readonly kind: "pending" }
@@ -102,10 +103,9 @@ export function usePersonalRowNotes(
   for (const override of value.localOverrides) {
     const own = override.target;
     if (
-      own.kind === target.kind &&
-      (own.kind === "variable" ||
-        (target.kind === "env_override" &&
-          own.providerId === target.providerId))
+      own.kind === "env_override" &&
+      target.kind === "env_override" &&
+      own.providerId === target.providerId
     ) {
       notes.set(own.key, { kind: "own", hostName, value: override.value });
     }

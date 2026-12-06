@@ -118,3 +118,36 @@ export function configurationReadMatches(
     )
   );
 }
+
+function matchesPlacementList(queryKey: readonly unknown[]): boolean {
+  return [ENVIRONMENT_LIST_METHOD, HOST_LIST_METHOD].some((method) =>
+    hostQueryKeys.matchesMethodOnAnyHost(queryKey, method),
+  );
+}
+
+/** Re-ask placement on opening while mounted readers keep showing the answer. */
+export function refreshEnvironmentHostLists(queryClient: QueryClient): void {
+  void queryClient.invalidateQueries(
+    {
+      predicate: (query) => matchesPlacementList(query.queryKey),
+    },
+    { cancelRefetch: true },
+  );
+}
+
+/** Owner and placement writes move both reads, including when the reply was lost. */
+export function refreshComputerPlacementReads(
+  queryClient: QueryClient,
+  hostId: string | null,
+): void {
+  void queryClient.invalidateQueries({
+    predicate: (query) =>
+      matchesPlacementList(query.queryKey) ||
+      (hostId !== null &&
+        query.queryKey[1] === hostId &&
+        hostQueryKeys.matchesMethodOnAnyHost(
+          query.queryKey,
+          "environment.status",
+        )),
+  });
+}
