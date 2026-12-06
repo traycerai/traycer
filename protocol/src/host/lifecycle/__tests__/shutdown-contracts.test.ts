@@ -183,7 +183,7 @@ describe("shutdown lifecycle contracts", () => {
       ).toBe(false);
     });
 
-    it("projects a @1.2 claim through the registry onto @1.3 unchanged, and the installed @1.2 contract rejects both update refusals", () => {
+    it("projects a @1.2 claim through the registry onto @1.3 unchanged", () => {
       const entry = hostRpcRegistry["lifecycle.claimShutdown"];
       const withCause = {
         transitionId: "transition-update",
