@@ -88,8 +88,8 @@ export function ChatMigrationRowView(props: {
       {copy.report === null ? null : (
         <ReportIssueAction
           context={copy.report}
-          presentation="icon"
-          variant="warning-ghost"
+          presentation="text"
+          variant="outline"
           className="shrink-0"
         />
       )}

@@ -44,9 +44,14 @@ interface ReportIssueActionProps {
    * status variant instead of tinting the button from outside.
    *
    * `link` presentation ignores it: that one renders inside a sentence and
-   * takes the colour of the text around it.
+   * takes the colour of the text around it. `outline` is for a row whose
+   * other actions are outlined buttons, so Report reads as one of them.
    */
-  readonly variant?: "muted" | "warning-ghost" | "destructive-ghost";
+  readonly variant?:
+    | "muted"
+    | "warning-ghost"
+    | "destructive-ghost"
+    | "outline";
   readonly className: string | undefined;
 }
 

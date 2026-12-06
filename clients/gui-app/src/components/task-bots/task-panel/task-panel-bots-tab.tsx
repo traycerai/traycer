@@ -372,6 +372,8 @@ function TaskBotRow(props: {
   const { epicId, bot, line, startsThreads, revealed } = props;
   const title = displayTitle(bot.chat.title, "bot");
   const powers = useChatPowers(bot.chat.id, bot.chat.hostId);
+  // A set-aside row offers Report and nothing else, so it is always shown.
+  const controlsShown = revealed || powers === "set-aside";
   const {
     setNodeRef: dragRef,
     onPointerDown,
@@ -409,7 +411,7 @@ function TaskBotRow(props: {
       <div
         className={cn(
           "flex min-w-0 flex-1 flex-col gap-px",
-          botControlsInset(startsThreads, revealed),
+          botControlsInset(startsThreads, controlsShown),
         )}
       >
         <div className="flex min-w-0 items-center gap-1.5">
@@ -446,7 +448,7 @@ function TaskBotRow(props: {
       <span
         className={cn(
           "absolute end-1.5 top-1/2 flex -translate-y-1/2 items-center gap-0.5",
-          revealed
+          controlsShown
             ? "opacity-100"
             : "opacity-0 group-focus-within/bot:opacity-100 group-hover/bot:opacity-100",
         )}
