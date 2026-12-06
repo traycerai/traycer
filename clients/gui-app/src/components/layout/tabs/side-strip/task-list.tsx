@@ -604,10 +604,7 @@ function TaskListSectionRows(props: {
   if (props.heading === null) return rows;
   return (
     <>
-      <TaskListSectionHeading
-        heading={props.heading}
-        hostId={section.hostId}
-      />
+      <TaskListSectionHeading heading={props.heading} hostId={section.hostId} />
       {/* Under its heading, so the guide says whose rows these are. */}
       <div data-strip-section className={TASK_LIST_ENVIRONMENT_ROWS_CLASS}>
         {rows}

@@ -128,8 +128,7 @@ export function useHostTaskListRead(
     enabled && !isFetching && failedInRound && shownAsked !== asking;
   useEffect(() => {
     if (!waitsToRetry) return undefined;
-    const delay =
-      RETRY_DELAYS_MS[Math.min(round, RETRY_DELAYS_MS.length - 1)];
+    const delay = RETRY_DELAYS_MS[Math.min(round, RETRY_DELAYS_MS.length - 1)];
     const timer = setTimeout(() => {
       setRetry({ asking, round: round + 1 });
     }, delay);
