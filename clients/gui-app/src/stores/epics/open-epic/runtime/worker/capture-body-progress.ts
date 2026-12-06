@@ -13,10 +13,16 @@ import {
   isUncoveredBodyCarry,
   markBodyCarryCovered,
 } from "./body-carry-coverage";
-import { authoredBodyCut, type RendererBodyCutRef } from "./renderer-body-cut";
+import {
+  authoredBodyCut,
+  type CapturedBodyCarryManifest,
+  type CapturedRendererBodyCut,
+  type RendererBodyCutRef,
+} from "./renderer-body-cut";
 import type { AcknowledgedBodyCarry } from "./named-body-obligations";
 
 type CaptureSource = Pick<OpenEpicStoreHandle, "pinBodyCarry">;
+type CapturedCarryBody = CapturedBodyCarryManifest["bodies"][number];
 type SourceBindings = Map<WriteBinding, RendererBodyCutRef[]>;
 
 interface CaptureBodyProgress<Origin extends CaptureSource> {
@@ -52,6 +58,15 @@ export interface ProgressCapture {
   readonly priorCuts: readonly RendererBodyCutRef[];
   readonly isCurrent: () => boolean;
   readonly covered: () => void;
+  /**
+   * Placements for cuts the held display gained after this capture, owned,
+   * covered and settled with it, or null when any of them cannot be: then
+   * none is placed and they stay owed for the next capture.
+   */
+  readonly extend?: (
+    cuts: readonly RendererBodyCutRef[],
+    capture: (cut: RendererBodyCutRef) => CapturedRendererBodyCut | null,
+  ) => OpenEpicBodyCarryPlacement[] | null;
 }
 
 type CaptureResult = BodyProgressResult | ProgressCapture;
@@ -118,6 +133,14 @@ export async function captureBodyProgress<Origin extends CaptureSource>(
   const prefixCuts = new Set<RendererBodyCutRef>();
   const priorCuts = new Set<RendererBodyCutRef>();
   const isAborted = () => signal.aborted;
+  let held: {
+    readonly binding: WriteBinding;
+    readonly origin: Origin;
+    readonly placementFor: (
+      capture: CapturedCarryBody,
+      attributed: readonly RendererBodyCutRef[] | undefined,
+    ) => OpenEpicBodyCarryPlacement | null;
+  } | null = null;
 
   // eslint-disable-next-line complexity -- Validate ownership and attribute each captured cut.
   async function captureGroup(
@@ -150,26 +173,10 @@ export async function captureBodyProgress<Origin extends CaptureSource>(
           rendererSequences: [...rendererSequences],
         });
     });
-    for (const capture of manifest.bodies) {
-      const attributed = capture.rendererCuts?.filter((cut) =>
-        input.heldSource === origin
-          ? input.getOrigin(cut) === origin
-          : selected?.includes(cut) === true,
-      );
-      if (
-        input.heldSource === origin &&
-        attributed?.length !== capture.rendererCuts?.length
-      )
-        return { kind: "wait", for: "capture" };
-      for (const cut of attributed ?? []) {
-        if (
-          input.heldSource === origin &&
-          pin.heldAttachment !== undefined &&
-          cut.attachment !== pin.heldAttachment
-        )
-          priorCuts.add(cut);
-        else prefixCuts.add(cut);
-      }
+    const placementFor = (
+      capture: CapturedCarryBody,
+      attributed: readonly RendererBodyCutRef[] | undefined,
+    ): OpenEpicBodyCarryPlacement | null => {
       const creditOwner = () => {
         if (
           capture.cutId !== undefined &&
@@ -201,9 +208,9 @@ export async function captureBodyProgress<Origin extends CaptureSource>(
       };
       if (!isUncoveredBodyCarry(work, pin.binding, capture)) {
         creditOwner();
-        continue;
+        return null;
       }
-      placements.push({
+      return {
         work,
         sourceBinding: pin.binding,
         artifactId,
@@ -219,8 +226,33 @@ export async function captureBodyProgress<Origin extends CaptureSource>(
           markBodyCarryCovered(work, pin.binding, capture);
           creditOwner();
         },
-      });
+      };
+    };
+    for (const capture of manifest.bodies) {
+      const attributed = capture.rendererCuts?.filter((cut) =>
+        input.heldSource === origin
+          ? input.getOrigin(cut) === origin
+          : selected?.includes(cut) === true,
+      );
+      if (
+        input.heldSource === origin &&
+        attributed?.length !== capture.rendererCuts?.length
+      )
+        return { kind: "wait", for: "capture" };
+      for (const cut of attributed ?? []) {
+        if (
+          input.heldSource === origin &&
+          pin.heldAttachment !== undefined &&
+          cut.attachment !== pin.heldAttachment
+        )
+          priorCuts.add(cut);
+        else prefixCuts.add(cut);
+      }
+      const placement = placementFor(capture, attributed);
+      if (placement !== null) placements.push(placement);
     }
+    if (input.heldSource === origin && pin.heldAttachment !== undefined)
+      held = { binding: pin.binding, origin, placementFor };
     return null;
   }
 
@@ -234,6 +266,34 @@ export async function captureBodyProgress<Origin extends CaptureSource>(
   }
 
   const isCurrent = () => pins.every((read) => read());
+  const extend: ProgressCapture["extend"] = (cuts, capture) => {
+    const group = held;
+    if (group === null) return null;
+    const bodies: CapturedCarryBody[] = [];
+    for (const cut of cuts) {
+      if (
+        cut.archived === true ||
+        cut.artifactId !== artifactId ||
+        cut.binding !== group.binding ||
+        input.getOrigin(cut) !== group.origin
+      )
+        return null;
+      const source = capture(cut);
+      if (source === null) return null;
+      const body = {
+        artifactId,
+        cutId: cut.cutId,
+        source,
+        rendererCuts: [cut],
+      };
+      if (!isUncoveredBodyCarry(work, group.binding, body)) return null;
+      bodies.push(body);
+    }
+    return bodies.flatMap((body) => {
+      const placement = group.placementFor(body, body.rendererCuts);
+      return placement === null ? [] : [placement];
+    });
+  };
   const covered = () => {
     for (const settle of settleSources) settle();
     for (const source of retainedSources) retireCoveredSource(source);
@@ -246,5 +306,6 @@ export async function captureBodyProgress<Origin extends CaptureSource>(
     priorCuts: [...priorCuts],
     isCurrent,
     covered,
+    extend,
   };
 }
