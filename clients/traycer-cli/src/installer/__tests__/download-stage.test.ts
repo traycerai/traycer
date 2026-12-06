@@ -145,6 +145,7 @@ import * as descriptorEligibility from "../../registry/descriptor-eligibility";
 import type { HostDescriptorBinding } from "@traycer-clients/shared/release-verify/descriptor";
 import { makeMldsaKey } from "../../registry/__tests__/mldsa-test-helpers";
 import { CLI_ERROR_CODES, CliError } from "../../runner/errors";
+import type { ProgressInfo } from "../../runner/output";
 import { acquireCliLock } from "../../store/cli-lock";
 import {
   decideHostDownloadPromotion,
@@ -414,6 +415,21 @@ async function writeInstall(
 function noopProgress(): void {
   // Progress events aren't asserted in most tests - a no-op sink keeps
   // call sites terse.
+}
+
+function purgeFacts(
+  events: readonly ProgressInfo[],
+): Array<{ readonly version: string; readonly reason: "yanked" | "absent" }> {
+  const facts: Array<{
+    readonly version: string;
+    readonly reason: "yanked" | "absent";
+  }> = [];
+  for (const info of events) {
+    if ("purge" in info && info.stage === "purge") {
+      facts.push({ version: info.purge.version, reason: info.purge.reason });
+    }
+  }
+  return facts;
 }
 
 function attemptRecord(
@@ -821,6 +837,163 @@ describe("downloadAndStageHost", () => {
       expect((await readHostStagedRecord(ENV))?.stageId).toBe(
         stageBefore.stageId,
       );
+    } finally {
+      fetchSpy.mockRestore();
+      statusSpy.mockRestore();
+    }
+  });
+
+  it("positional automatic download purges a yanked stage before the keep check", async () => {
+    await writeInstall("1.0.0", {});
+    await downloadAndStageHost({
+      environment: ENV,
+      versionRequest: "1.2.0",
+      automatic: false,
+      onProgress: noopProgress,
+      registryClient: fakeRegistryClient({
+        latest: "1.2.0",
+        versions: [{ version: "1.2.0", yanked: false }],
+        downloadGate: null,
+        onDownloadStart: null,
+      }),
+      onWillDownload: null,
+      beforeExtract: async () => {},
+      ownAttempt: null,
+    });
+    const binding = {
+      version: "1.5.0",
+      platformKey: currentHostPlatformKey(),
+      sha256:
+        "9ad0d77a44a03734f32932599b987b350f0c670e435a02d116257c401c18968f",
+      sizeBytes: Buffer.byteLength("fake host binary"),
+    };
+    const fetchSpy = vi
+      .spyOn(descriptorEligibility, "fetchVerifiedDescriptorEvidence")
+      .mockResolvedValue({
+        binding,
+        evidence: { descriptor: "ZmFrZQ==", minisign: "fake", mldsa: "fake" },
+      });
+    const marks: string[] = [];
+    const statusSpy = vi
+      .spyOn(descriptorEligibility, "descriptorEvidenceStatus")
+      .mockImplementation(async (_dir, _stageId, evidenceBinding) => {
+        if (evidenceBinding.version === "1.2.0") marks.push("status");
+        return "eligible";
+      });
+    const events: ProgressInfo[] = [];
+    try {
+      const outcome = await downloadAndStageHost({
+        environment: ENV,
+        versionRequest: "1.5.0",
+        automatic: true,
+        onProgress: (info) => {
+          if ("purge" in info && info.stage === "purge") marks.push("purge");
+          events.push(info);
+        },
+        registryClient: fakeRegistryClient({
+          latest: "1.5.0",
+          versions: [
+            { version: "1.0.0", yanked: false },
+            { version: "1.2.0", yanked: true },
+            { version: "1.5.0", yanked: false },
+          ],
+          archiveSha256: binding.sha256,
+          downloadGate: null,
+          onDownloadStart: null,
+        }),
+        onWillDownload: null,
+        beforeExtract: async () => {},
+        ownAttempt: null,
+        expectedBinding: binding,
+      });
+      expect(marks).toEqual(["status", "purge"]);
+      expect(purgeFacts(events)).toEqual([
+        { version: "1.2.0", reason: "yanked" },
+      ]);
+      const purgeIndex = events.findIndex(
+        (info) => "purge" in info && info.stage === "purge",
+      );
+      const downloadIndex = events.findIndex(
+        (info) => info.stage === "download",
+      );
+      expect(downloadIndex).toBeGreaterThan(purgeIndex);
+      expect(outcome).toEqual({
+        outcome: "promoted",
+        stagedVersion: "1.5.0",
+        installedVersion: "1.0.0",
+      });
+      expect((await readHostStagedRecord(ENV))?.version).toBe("1.5.0");
+    } finally {
+      fetchSpy.mockRestore();
+      statusSpy.mockRestore();
+    }
+  });
+
+  it("latest automatic download purges a yanked stage without a purge event", async () => {
+    await writeInstall("1.0.0", {});
+    await downloadAndStageHost({
+      environment: ENV,
+      versionRequest: "1.5.0",
+      automatic: false,
+      onProgress: noopProgress,
+      registryClient: fakeRegistryClient({
+        latest: "1.5.0",
+        versions: [{ version: "1.5.0", yanked: false }],
+        downloadGate: null,
+        onDownloadStart: null,
+      }),
+      onWillDownload: null,
+      beforeExtract: async () => {},
+      ownAttempt: null,
+    });
+    const binding = {
+      version: "1.2.0",
+      platformKey: currentHostPlatformKey(),
+      sha256:
+        "9ad0d77a44a03734f32932599b987b350f0c670e435a02d116257c401c18968f",
+      sizeBytes: Buffer.byteLength("fake host binary"),
+    };
+    const fetchSpy = vi
+      .spyOn(descriptorEligibility, "fetchVerifiedDescriptorEvidence")
+      .mockResolvedValue({
+        binding,
+        evidence: { descriptor: "ZmFrZQ==", minisign: "fake", mldsa: "fake" },
+      });
+    const statusSpy = vi
+      .spyOn(descriptorEligibility, "descriptorEvidenceStatus")
+      .mockResolvedValue("eligible");
+    const events: ProgressInfo[] = [];
+    try {
+      const outcome = await downloadAndStageHost({
+        environment: ENV,
+        versionRequest: null,
+        automatic: true,
+        onProgress: (info) => {
+          events.push(info);
+        },
+        registryClient: fakeRegistryClient({
+          latest: "1.2.0",
+          versions: [
+            { version: "1.0.0", yanked: false },
+            { version: "1.2.0", yanked: false },
+            { version: "1.5.0", yanked: true },
+          ],
+          archiveSha256: binding.sha256,
+          downloadGate: null,
+          onDownloadStart: null,
+        }),
+        onWillDownload: null,
+        beforeExtract: async () => {},
+        ownAttempt: null,
+        expectedBinding: binding,
+      });
+      expect(purgeFacts(events)).toEqual([]);
+      expect(outcome).toEqual({
+        outcome: "promoted",
+        stagedVersion: "1.2.0",
+        installedVersion: "1.0.0",
+      });
+      expect((await readHostStagedRecord(ENV))?.version).toBe("1.2.0");
     } finally {
       fetchSpy.mockRestore();
       statusSpy.mockRestore();
