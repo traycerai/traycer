@@ -68,6 +68,8 @@ const BOT_ID = "bot-start-thread";
 const OWNER_ID = "viewer-start-thread";
 const SCOPE_KEY = "start-thread-test";
 const SETTLE_MS = 1_000;
+/** A computer other than the one the task's session is served by. */
+const OTHER_HOST_ID = "other-host";
 
 function chatRow(
   chatId: string,
@@ -143,6 +145,13 @@ interface App {
   readonly closeChatTab: (chatId: string) => void;
   readonly isTaskOpen: () => boolean;
   readonly isTaskActive: () => boolean;
+  /**
+   * The task's status lane reports the chat update as `outcome`, as its
+   * `chatMigrationResult` frame does: the store's `chatMigration.result`.
+   */
+  readonly reportChatMigration: (
+    outcome: "waiting-for-next-open" | "done",
+  ) => void;
   /** The chat shown in front in the bots pane, or null when none is. */
   readonly botsPaneFrontChatId: () => string | null;
   readonly mountWatcher: () => void;
@@ -170,6 +179,16 @@ const REFUSAL_CODES = {
   "store-not-ready": "CHAT_STORE_FEATURE_UNAVAILABLE",
   "task-updating": "TASK_UPDATING",
 } as const;
+
+/** The task's host and `OTHER_HOST_ID`, the two computers this rig knows. */
+function hostEntryFor<Entry extends { readonly hostId: string }>(
+  id: string,
+  sessionHost: Entry,
+): Entry | null {
+  if (id === sessionHost.hostId) return sessionHost;
+  if (id === OTHER_HOST_ID) return { ...sessionHost, hostId: OTHER_HOST_ID };
+  return null;
+}
 
 async function bootApp(createChat: CreateChatAnswer): Promise<App> {
   vi.resetModules();
@@ -278,7 +297,7 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
   const spine = new HostClientClass<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: createHostQueryInvalidator(queryClient),
-    findHostById: (id) => (id === hostId ? hostEntry : null),
+    findHostById: (id) => hostEntryFor(id, hostEntry),
     messenger,
   });
   spine.setRequestContext(
@@ -288,10 +307,12 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
     }),
   );
   spineRef.value = spine;
-  manifests.recordNegotiatedHostManifest(hostId, {
-    "epic.createChat": { major: 1, minor: 6, supportedMajors: [1] },
-    "epic.setChatArchived": { major: 1, minor: 1, supportedMajors: [1] },
-  });
+  for (const negotiatedHostId of [hostId, OTHER_HOST_ID]) {
+    manifests.recordNegotiatedHostManifest(negotiatedHostId, {
+      "epic.createChat": { major: 1, minor: 6, supportedMajors: [1] },
+      "epic.setChatArchived": { major: 1, minor: 1, supportedMajors: [1] },
+    });
+  }
   useAuthStore
     .getState()
     .setSignedIn(
@@ -478,6 +499,30 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
     isTaskOpen: () =>
       useEpicCanvasStore.getState().openTabOrder.includes(tabId),
     isTaskActive: () => useEpicCanvasStore.getState().activeTabId === tabId,
+    reportChatMigration: (outcome) => {
+      const held = epic.store.getState().chatMigration;
+      const result = {
+        runId: 1,
+        quiet: false,
+        outcome,
+        reason: null,
+        kindlessAreUpdating: false,
+        exemptChatIds: [],
+        uncheckedChatIds: [],
+        setAsideChatIds: [],
+        counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
+      };
+      act(() => {
+        epic.store.setState({
+          chatMigration: {
+            generation: "generation-1",
+            seq: (held.seq ?? 0) + 1,
+            result,
+            lastFinished: outcome === "done" ? result : held.lastFinished,
+          },
+        });
+      });
+    },
     botsPaneFrontChatId: () => {
       const tabCanvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
       if (tabCanvas === undefined) return null;
@@ -660,7 +705,9 @@ describe("a thread the host refuses to make", () => {
       await settle();
 
       expect(app.createChatRequests).toHaveLength(1);
-      expect(vi.mocked(toast.error).mock.calls).toEqual([[message]]);
+      expect(vi.mocked(toast.error).mock.calls.map(([text]) => text)).toEqual([
+        message,
+      ]);
       expect(app.chatTabIds()).toEqual([]);
       expect(app.taskChatIds()).toEqual([BOT_ID]);
 
@@ -670,6 +717,75 @@ describe("a thread the host refuses to make", () => {
       expect(app.createChatRequests).toHaveLength(2);
     },
   );
+});
+
+describe("the toast for a task whose chats are still being updated", () => {
+  const MESSAGE =
+    "This task's chats are still being updated. Try again after Traycer restarts on its computer.";
+
+  /** The id the toast was raised under, which a dismissal must name. */
+  async function raisedToastId(): Promise<string | number | undefined> {
+    const { toast } = await import("sonner");
+    const raised = vi
+      .mocked(toast.error)
+      .mock.calls.filter(([text]) => text === MESSAGE);
+    expect(raised).toHaveLength(1);
+    const options: unknown = raised[0][1];
+    if (typeof options !== "object" || options === null) return undefined;
+    const id: unknown = Reflect.get(options, "id");
+    return typeof id === "string" || typeof id === "number" ? id : undefined;
+  }
+
+  async function dismissedIds(): Promise<unknown[]> {
+    const { toast } = await import("sonner");
+    return vi.mocked(toast.dismiss).mock.calls.map(([id]) => id);
+  }
+
+  async function refusedOn(hostId: string): Promise<App> {
+    const app = await boot("task-updating");
+    app.putRows([() => chatRow(BOT_ID, {}, hostId)]);
+    const { toast } = await import("sonner");
+    vi.mocked(toast.error).mockClear();
+    vi.mocked(toast.dismiss).mockClear();
+    app.startFreshThread();
+    await settle();
+    expect(app.createChatRequests.map((request) => request.hostId)).toEqual([
+      hostId,
+    ]);
+    return app;
+  }
+
+  it("closes when the task reports the chat update finished", async () => {
+    const app = await refusedOn("test-host");
+    const id = await raisedToastId();
+    expect(id).toBeDefined();
+    expect(await dismissedIds()).toEqual([]);
+
+    app.reportChatMigration("done");
+    await settle();
+
+    expect(await dismissedIds()).toEqual([id]);
+  });
+
+  it("stays while the task still reports the file in its old format", async () => {
+    const app = await refusedOn("test-host");
+    expect(await raisedToastId()).toBeDefined();
+
+    app.reportChatMigration("waiting-for-next-open");
+    await settle();
+
+    expect(await dismissedIds()).toEqual([]);
+  });
+
+  it("is not closed by the update of a task's file on another computer", async () => {
+    const app = await refusedOn(OTHER_HOST_ID);
+    expect(await raisedToastId()).toBeDefined();
+
+    app.reportChatMigration("done");
+    await settle();
+
+    expect(await dismissedIds()).toEqual([]);
+  });
 });
 
 describe("Add a bot", () => {

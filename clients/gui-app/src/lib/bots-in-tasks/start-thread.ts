@@ -453,11 +453,50 @@ function sendTaskChatCreate(input: {
       // The task's chat file is still in its old format: the host makes no
       // thread or nested chat in it until it is updated, and writes nothing.
       if (hostError.code === "TASK_UPDATING") {
-        toast.error(TASK_UPDATING_MESSAGE);
+        showTaskUpdatingToast(handle, hostId);
         return;
       }
       toastFromHostErrorWithDetail(hostError, input.failure);
     });
+}
+
+/** The open watch of each task-updating toast still up, by the toast's id. */
+const taskUpdatingToastWatches = new Map<string, () => void>();
+
+/**
+ * The refusal for a task whose chats are still being updated: one toast per
+ * task and host, a repeat raising the same one. It closes as soon as the
+ * task's status lane says the update is over, so it never outlives the
+ * restart it asks for. That lane speaks only for its own host's file, so a
+ * refusal from another host keeps the toast's own lifetime.
+ */
+function showTaskUpdatingToast(
+  handle: OpenEpicStoreHandle,
+  hostId: string,
+): void {
+  const id = `task-updating:${hostId}:${handle.epicId}`;
+  const stopWatching = (): void => {
+    taskUpdatingToastWatches.get(id)?.();
+    taskUpdatingToastWatches.delete(id);
+  };
+  stopWatching();
+  toast.error(TASK_UPDATING_MESSAGE, {
+    id,
+    onDismiss: stopWatching,
+    onAutoClose: stopWatching,
+  });
+  if (hostId !== handle.hostId) return;
+  taskUpdatingToastWatches.set(
+    id,
+    handle.store.subscribe((state) => {
+      const result = state.chatMigration.result;
+      if (result === null || result.outcome === "waiting-for-next-open") {
+        return;
+      }
+      stopWatching();
+      toast.dismiss(id);
+    }),
+  );
 }
 
 function releaseOnceProjected(
