@@ -23,6 +23,7 @@ import {
 import {
   providerProfileLoginProgress,
   providerLoginDestinationSupported,
+  resultWithoutRow,
   useProviderDestinationLoginFlow,
   type ProviderTargetLoginResult,
 } from "@/components/settings/panels/use-provider-profile-login-flow";
@@ -317,10 +318,14 @@ function TeamProfileReauthDialog(
     }
   }, [flow]);
   const completed = flow.state.kind === "completed";
+  // The computer has the sign-in and has not named its profile yet: closing
+  // leaves it there, it does not cancel it.
+  const pendingSentence = resultWithoutRow(flow.state);
   const settled =
     flow.state.kind === "target-refused" ||
     flow.state.kind === "target-outcome" ||
     flow.state.kind === "failed" ||
+    pendingSentence !== null ||
     completed;
   const close = (): void => {
     if (!settled) flow.cancel();
@@ -344,6 +349,15 @@ function TeamProfileReauthDialog(
         controls={null}
         entryProfile={props.profile}
       />
+    );
+  } else if (pendingSentence !== null) {
+    body = (
+      <>
+        <p role="status">{pendingSentence}</p>
+        <Button type="button" onClick={close}>
+          Done
+        </Button>
+      </>
     );
   } else if (flow.state.kind === "failed") {
     body = (
