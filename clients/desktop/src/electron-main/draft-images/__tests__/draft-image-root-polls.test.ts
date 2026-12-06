@@ -48,6 +48,7 @@ describe("DraftImageRootPolls", () => {
 
     const { id, result } = polls.open(candidates);
     expect(sent.get("w1")).toEqual([{ id, candidates: ["a", "b", "c"] }]);
+    expect(sent.get("w2")).toEqual([{ id, candidates: ["a", "b", "c"] }]);
     polls.answer("w1", { id, rooted: ["a"] });
     polls.answer("w2", { id, rooted: ["c"] });
 
@@ -75,9 +76,10 @@ describe("DraftImageRootPolls", () => {
   });
 
   it("holds when a window answers unknown", async () => {
-    const { polls } = harness(["w1", "w2"]);
+    const { polls, sent } = harness(["w1", "w2"]);
 
     const { id, result } = polls.open(candidates);
+    expect(sent.get("w2")).toEqual([{ id, candidates: ["a", "b", "c"] }]);
     polls.answer("w1", { id, rooted: [] });
     polls.answer("w2", { id, rooted: null });
 

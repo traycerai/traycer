@@ -1430,8 +1430,7 @@ describe("RunnerIpcBridge", () => {
       });
       const beforeStaleEnd = presentationPayloads(windowA).length;
 
-      windowA.setDestroyed(true);
-      eventA.sender.destroy();
+      // A live window that no longer owns the attempt cannot end B's.
       await cancel(eventA, attemptA);
       expect(presentationPayloads(windowA)).toHaveLength(beforeStaleEnd);
       expect(latestPresentation(windowB)).toMatchObject({
