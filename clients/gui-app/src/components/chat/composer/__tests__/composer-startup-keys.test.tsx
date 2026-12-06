@@ -1,0 +1,441 @@
+/**
+ * Text typed while the window starts: real key events at the window, the real
+ * keeper, and the real composer editor taking the text once it is ready.
+ */
+import { useState } from "react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+
+import { ComposerPromptEditor } from "../composer-prompt-editor";
+import type { ComposerPromptEditorHandle } from "../composer-prompt-editor";
+import { ComposerStartupTextContext } from "../composer-startup-text-context";
+import { createComposerPickerStore } from "../picker/composer-picker-store";
+
+// The keeper, the bridge and the stores they read keep module state: all are
+// imported fresh per test so each test starts with a keeper of its own.
+type StartupKeys = typeof import("@/lib/composer/startup-keys");
+type Bridge = typeof import("@/components/layout/bridges/startup-keys-bridge");
+type CanvasStoreModule = typeof import("@/stores/epics/canvas/store");
+type TabsStoreModule = typeof import("@/stores/tabs/store");
+
+const CHAT = { epicId: "epic-1", chatId: "chat-1" };
+const OTHER_CHAT = { epicId: "epic-1", chatId: "chat-2" };
+const USER = "user-1";
+
+let keys: StartupKeys;
+let StartupKeysBridge: Bridge["StartupKeysBridge"];
+let useEpicCanvasStore: CanvasStoreModule["useEpicCanvasStore"];
+let useTabsStore: TabsStoreModule["useTabsStore"];
+let seen: KeyboardEvent[] = [];
+const noteKey = (event: KeyboardEvent): void => {
+  seen.push(event);
+};
+
+beforeEach(async () => {
+  vi.resetModules();
+  keys = await import("@/lib/composer/startup-keys");
+  ({ StartupKeysBridge } =
+    await import("@/components/layout/bridges/startup-keys-bridge"));
+  ({ useEpicCanvasStore } = await import("@/stores/epics/canvas/store"));
+  ({ useTabsStore } = await import("@/stores/tabs/store"));
+  keys.keepStartupKeys(window);
+  seen = [];
+  // Registered after the keeper's own, so it sees only what the keeper lets by.
+  window.addEventListener("keydown", noteKey);
+});
+
+afterEach(() => {
+  cleanup();
+  keys.dropStartupKeys();
+  window.removeEventListener("keydown", noteKey);
+});
+
+function pressAt(
+  target: EventTarget,
+  key: string,
+  init: KeyboardEventInit,
+): KeyboardEvent {
+  const event = new KeyboardEvent("keydown", {
+    key,
+    bubbles: true,
+    cancelable: true,
+    ...init,
+  });
+  target.dispatchEvent(event);
+  return event;
+}
+
+function press(key: string, init: KeyboardEventInit): KeyboardEvent {
+  return pressAt(document.body, key, init);
+}
+
+function typeText(text: string): void {
+  for (const character of text) press(character, {});
+}
+
+function docWith(text: string): JsonContent {
+  return {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: text.length === 0 ? [] : [{ type: "text", text }],
+      },
+    ],
+  };
+}
+
+function textOf(content: JsonContent): string {
+  const own = typeof content.text === "string" ? content.text : "";
+  return own + (content.content ?? []).map((child) => textOf(child)).join("");
+}
+
+interface Mounted {
+  readonly handle: () => ComposerPromptEditorHandle;
+  readonly changes: JsonContent[];
+  readonly container: HTMLElement;
+}
+
+function Harness(props: {
+  readonly draft: string;
+  readonly address: { readonly epicId: string; readonly chatId: string };
+  readonly userId: string | null;
+  readonly handleRef: { current: ComposerPromptEditorHandle | null };
+  readonly onChange: (content: JsonContent) => void;
+}) {
+  const { draft, address, userId, handleRef, onChange } = props;
+  const [pickerStore] = useState(() => createComposerPickerStore());
+  const [startupText] = useState(() => ({
+    take: () => keys.takeStartupKeys(address, userId),
+  }));
+  return (
+    <ComposerStartupTextContext value={startupText}>
+      <ComposerPromptEditor
+        ref={(instance) => {
+          handleRef.current = instance;
+        }}
+        initialContent={docWith(draft)}
+        initialSelection={null}
+        pickerStore={pickerStore}
+        placeholder="startup-keys"
+        editorClassName={undefined}
+        isActive={false}
+        disabled={false}
+        slashProviderId="claude"
+        hasPastedImageBytes={null}
+        ingestPastedComposerImages={null}
+        stabilizeImageAttachmentCaret={false}
+        onDocumentChange={onChange}
+        onSelectionChange={() => undefined}
+        onSubmit={() => undefined}
+        onPaste={() => undefined}
+        onDragOver={() => undefined}
+        onDrop={() => undefined}
+        onKeyDown={undefined}
+        interceptKeyDown={null}
+        onFocus={() => undefined}
+        onBlur={() => undefined}
+        onEditorReady={null}
+      />
+    </ComposerStartupTextContext>
+  );
+}
+
+function mountComposer(options: {
+  readonly draft: string;
+  readonly address: { readonly epicId: string; readonly chatId: string };
+  readonly userId: string | null;
+}): Mounted {
+  const handleRef: { current: ComposerPromptEditorHandle | null } = {
+    current: null,
+  };
+  const changes: JsonContent[] = [];
+  const view = render(
+    <Harness
+      draft={options.draft}
+      address={options.address}
+      userId={options.userId}
+      handleRef={handleRef}
+      onChange={(content) => changes.push(content)}
+    />,
+  );
+  return {
+    container: view.container,
+    changes,
+    handle: () => {
+      const handle = handleRef.current;
+      if (handle === null || !handle.isReady()) {
+        throw new Error("editor never became ready");
+      }
+      return handle;
+    },
+  };
+}
+
+function bindRestoredChat(): void {
+  keys.bindStartupKeysToChat(CHAT);
+  keys.bindStartupKeysToAccount(USER);
+}
+
+function mountRestored(draft: string): Mounted {
+  return mountComposer({ draft, address: CHAT, userId: USER });
+}
+
+describe("text typed while the window starts", () => {
+  it("is delivered in order, and no other key listener sees a kept key", () => {
+    bindRestoredChat();
+    typeText("hello world");
+
+    expect(seen).toEqual([]);
+    const mounted = mountRestored("");
+    expect(textOf(mounted.handle().getJSON())).toBe("hello world");
+
+    const later = pressAt(document.activeElement ?? document.body, "x", {});
+    expect(seen).toEqual([later]);
+    expect(textOf(mounted.handle().getJSON())).toBe("hello world");
+  });
+
+  it("is delivered as the editor's own edit, reported like typed text", () => {
+    bindRestoredChat();
+    typeText("abc");
+
+    const mounted = mountRestored("");
+
+    expect(mounted.changes.map(textOf)).toEqual(["abc"]);
+  });
+
+  it("is delivered once: a second composer for the chat gets nothing", () => {
+    bindRestoredChat();
+    typeText("abc");
+
+    mountRestored("");
+    cleanup();
+    const second = mountRestored("");
+
+    expect(textOf(second.handle().getJSON())).toBe("");
+  });
+
+  it("is undone, alone, by one undo", () => {
+    bindRestoredChat();
+    typeText("abc");
+    const mounted = mountRestored("draft");
+    expect(textOf(mounted.handle().getJSON())).toContain("abc");
+    expect(textOf(mounted.handle().getJSON())).toContain("draft");
+
+    const editorDom = mounted.container.querySelector("[contenteditable]");
+    if (editorDom === null) throw new Error("editor dom missing");
+    fireEvent.keyDown(editorDom, { key: "z", ctrlKey: true });
+
+    expect(textOf(mounted.handle().getJSON())).toBe("draft");
+    expect(textOf(mounted.changes[mounted.changes.length - 1])).toBe("draft");
+  });
+
+  describe("keys that end keeping", () => {
+    const stops: ReadonlyArray<readonly [string, KeyboardEventInit]> = [
+      ["Enter", {}],
+      ["Escape", {}],
+      ["Tab", {}],
+      ["Backspace", {}],
+      ["Delete", {}],
+      ["ArrowLeft", {}],
+      ["Home", {}],
+      ["End", {}],
+      ["PageUp", {}],
+      ["F5", {}],
+      ["v", { ctrlKey: true }],
+      ["v", { metaKey: true }],
+      ["Dead", {}],
+    ];
+
+    it.each(stops)(
+      "%s keeps what came before, is not replayed and reaches the page",
+      (key, init) => {
+        bindRestoredChat();
+        typeText("ab");
+        const stop = press(key, init);
+        typeText("cd");
+
+        expect(stop.defaultPrevented).toBe(false);
+        expect(seen.map((event) => event.key)).toEqual([key, "c", "d"]);
+        expect(textOf(mountRestored("").handle().getJSON())).toBe("ab");
+      },
+    );
+
+    it.each([
+      [
+        "a pointer press",
+        () => new PointerEvent("pointerdown", { bubbles: true }),
+      ],
+      [
+        "a composition start",
+        () => new CompositionEvent("compositionstart", { bubbles: true }),
+      ],
+    ])("%s", (_name, makeEvent) => {
+      bindRestoredChat();
+      typeText("ab");
+      document.body.dispatchEvent(makeEvent());
+      typeText("cd");
+
+      expect(seen.map((event) => event.key)).toEqual(["c", "d"]);
+      expect(textOf(mountRestored("").handle().getJSON())).toBe("ab");
+    });
+
+    it("does not end for bare Shift, CapsLock or AltGraph, and keeps Space and an AltGr character", () => {
+      bindRestoredChat();
+      press("a", {});
+      press("Shift", { shiftKey: true });
+      press("CapsLock", {});
+      press("AltGraph", {});
+      press("B", { shiftKey: true });
+      press(" ", {});
+      press("€", { ctrlKey: true, altKey: true, modifierAltGraph: true });
+
+      expect(seen.map((event) => event.key)).toEqual([
+        "Shift",
+        "CapsLock",
+        "AltGraph",
+      ]);
+      expect(textOf(mountRestored("").handle().getJSON())).toBe("aB €");
+    });
+  });
+
+  it("is not kept when typed into a focused field, and ends keeping", () => {
+    bindRestoredChat();
+    typeText("ab");
+    const field = document.createElement("input");
+    document.body.append(field);
+    field.focus();
+    const inField = pressAt(field, "c", {});
+    field.blur();
+    typeText("d");
+
+    expect(inField.defaultPrevented).toBe(false);
+    expect(seen.map((event) => event.key)).toEqual(["c", "d"]);
+    expect(textOf(mountRestored("").handle().getJSON())).toBe("ab");
+  });
+
+  describe("dropped", () => {
+    const drops: ReadonlyArray<readonly [string, () => void]> = [
+      [
+        "the restored tab is not a chat",
+        () => keys.bindStartupKeysToChat(null),
+      ],
+      [
+        "the focused chat changes",
+        () => keys.dropStartupKeysUnless(OTHER_CHAT),
+      ],
+      ["the focus leaves chats", () => keys.dropStartupKeysUnless(null)],
+      ["the chat shows no composer", () => keys.dropStartupKeysFor(CHAT)],
+      [
+        "another account signs in",
+        () => keys.bindStartupKeysToAccount("user-2"),
+      ],
+      ["the window signs out", () => keys.dropStartupKeys()],
+    ];
+
+    it.each(drops)("when %s: nothing is shown, now or later", (_name, drop) => {
+      const restoredTabIsChat = _name !== "the restored tab is not a chat";
+      if (restoredTabIsChat) keys.bindStartupKeysToChat(CHAT);
+      keys.bindStartupKeysToAccount(USER);
+      typeText("abc");
+      drop();
+      const afterDrop = press("z", {});
+
+      const mounted = mountRestored("draft");
+      expect(textOf(mounted.handle().getJSON())).toBe("draft");
+      expect(mounted.changes).toEqual([]);
+      expect(afterDrop.defaultPrevented).toBe(false);
+      expect(keys.takeStartupKeys(CHAT, USER)).toBeNull();
+    });
+
+    it("when the composer belongs to another account", () => {
+      bindRestoredChat();
+      typeText("abc");
+
+      const mounted = mountComposer({
+        draft: "draft",
+        address: CHAT,
+        userId: "user-2",
+      });
+
+      expect(textOf(mounted.handle().getJSON())).toBe("draft");
+      expect(keys.takeStartupKeys(CHAT, USER)).toBeNull();
+    });
+
+    it("leaves the text for the restored chat when another chat's composer mounts", () => {
+      bindRestoredChat();
+      typeText("abc");
+
+      const other = mountComposer({
+        draft: "",
+        address: OTHER_CHAT,
+        userId: USER,
+      });
+      expect(textOf(other.handle().getJSON())).toBe("");
+      cleanup();
+
+      expect(textOf(mountRestored("").handle().getJSON())).toBe("abc");
+    });
+  });
+
+  describe("StartupKeysBridge with the real tab and canvas stores", () => {
+    function openChat(chatId: string): void {
+      const canvas = useEpicCanvasStore.getState();
+      const tabId = canvas.openEpicTab(CHAT.epicId, "Task");
+      canvas.openTileInTab(tabId, {
+        type: "chat",
+        id: chatId,
+        instanceId: `${chatId}-instance`,
+        name: chatId,
+        hostId: "host-1",
+      });
+      useTabsStore.getState().setStripOrder([{ kind: "epic", id: tabId }]);
+      useTabsStore.getState().focusRef({ kind: "epic", id: tabId });
+    }
+
+    it("keeps the text while the restored chat stays focused", () => {
+      openChat(CHAT.chatId);
+      bindRestoredChat();
+      render(<StartupKeysBridge admitted />);
+      typeText("abc");
+
+      act(() => {
+        useEpicCanvasStore.setState({});
+      });
+
+      expect(textOf(mountRestored("").handle().getJSON())).toBe("abc");
+    });
+
+    it("drops the text when the window focuses another chat", () => {
+      openChat(CHAT.chatId);
+      bindRestoredChat();
+      render(<StartupKeysBridge admitted />);
+      typeText("abc");
+
+      act(() => {
+        const canvas = useEpicCanvasStore.getState();
+        const tabId = canvas.activeTabId;
+        if (tabId === null) throw new Error("no active tab");
+        canvas.openTileInTab(tabId, {
+          type: "chat",
+          id: OTHER_CHAT.chatId,
+          instanceId: "chat-2-instance",
+          name: "chat-2",
+          hostId: "host-1",
+        });
+      });
+
+      expect(textOf(mountRestored("").handle().getJSON())).toBe("");
+    });
+
+    it("drops the text when the window is not admitted", () => {
+      bindRestoredChat();
+      typeText("abc");
+
+      render(<StartupKeysBridge admitted={false} />);
+
+      expect(textOf(mountRestored("").handle().getJSON())).toBe("");
+    });
+  });
+});

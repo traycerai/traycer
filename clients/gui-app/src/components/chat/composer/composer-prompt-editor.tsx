@@ -1,5 +1,6 @@
 import {
   memo,
+  use,
   useCallback,
   useEffect,
   useId,
@@ -15,6 +16,7 @@ import {
 } from "react";
 import { isAndroid, isiOS, isSafari, type Editor } from "@tiptap/core";
 import { EditorContent, useEditor } from "@tiptap/react";
+import { closeHistory } from "@tiptap/pm/history";
 import { EditorState, Selection, type Transaction } from "@tiptap/pm/state";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
@@ -40,6 +42,7 @@ import { usePaneActivationFocusIntent } from "@/components/epic-canvas/pane-acti
 import { usePaneFocusProbe } from "@/components/epic-tabs/pane-visibility-context";
 
 import { buildComposerExtensions } from "./editor/editor-config";
+import { ComposerStartupTextContext } from "./composer-startup-text-context";
 import { useComposerChipSelection } from "@/lib/composer/composer-chip-selection";
 import type {
   PastedComposerImage,
@@ -450,6 +453,8 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   const interceptKeyDownRef = useRef(interceptKeyDown);
   const initialSelectionRef = useRef(normalizedInitial.selection);
   const initialAutofocusSelectionPreparedRef = useRef(false);
+  const startupText = use(ComposerStartupTextContext);
+  const startupTextRef = useRef(startupText);
   useEffect(() => {
     onSubmitRef.current = onSubmit;
     onDocumentChangeRef.current = onDocumentChange;
@@ -458,6 +463,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
     onSelectionChangeRef.current = onSelectionChange;
     onEditorReadyRef.current = onEditorReady;
     interceptKeyDownRef.current = interceptKeyDown;
+    startupTextRef.current = startupText;
   });
 
   const [stableSubmitHolder] = useState<{
@@ -610,6 +616,26 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       from: selection.from,
       to: selection.to,
     });
+  }, [editor]);
+
+  // Text typed while the window was starting lands at the restored caret, in
+  // the same task as the editor becoming ready and before its deferred
+  // autofocus, so no later key can reach the editor ahead of it. It is one
+  // undo step of its own, and the next key typed starts another.
+  useEffect(() => {
+    if (editor === null) return;
+    const text = startupTextRef.current?.take() ?? null;
+    if (text === null) return;
+    editor
+      .chain()
+      .command(({ tr }) => {
+        closeHistory(tr.insertText(text));
+        return true;
+      })
+      .run();
+    editor.view.dispatch(closeHistory(editor.state.tr));
+    const active = document.activeElement;
+    if (active === null || active === document.body) editor.view.focus();
   }, [editor]);
 
   useEffect(() => {

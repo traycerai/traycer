@@ -8,6 +8,7 @@ import type { Environment } from "../runner/environment";
 import { createCliLogger, errorFromUnknown, type ILogger } from "../logger";
 import { rotateHostLogForPurgeWithVerifier } from "../host/host-log-rotation";
 import {
+  hostCompileCacheRoot,
   hostHomeDir,
   hostInstallDir,
   hostPidMetadataPath,
@@ -162,6 +163,22 @@ export async function uninstallHost(
     logger,
     verify,
   );
+
+  // The compile cache is derived from the install just removed. Best-effort,
+  // like the removals above: what survives is litter the next start prunes.
+  await verify();
+  try {
+    await rm(hostCompileCacheRoot(opts.environment), {
+      recursive: true,
+      force: true,
+    });
+  } catch (err) {
+    logger.warn("Host uninstall failed to remove compile cache", {
+      environment: opts.environment,
+      errorName: errorFromUnknown(err).name,
+      errorMessage: errorFromUnknown(err).message,
+    });
+  }
 
   // The schema-v2 attempt record (`update-attempt.json`) describes an update
   // OF the install just removed, and it is the one piece of install-scoped

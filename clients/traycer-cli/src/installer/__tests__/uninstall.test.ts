@@ -100,6 +100,8 @@ vi.mock("../../store/paths", async () => {
     ...actual,
     hostHomeDir: (environment: Environment) => hostHomeFor(environment),
     hostInstallDir: (environment: Environment) => installDirFor(environment),
+    hostCompileCacheRoot: (environment: Environment) =>
+      join(hostHomeFor(environment), "compile-cache"),
     hostInstallRecordPath: (environment: Environment) =>
       join(installDirFor(environment), "install.json"),
     hostStagedDir: (environment: Environment) => stagedDirFor(environment),
@@ -179,6 +181,26 @@ describe("uninstallHost", () => {
     });
 
     expect(existsSync(recordPath)).toBe(false);
+  });
+
+  it("removes the compile cache root and leaves user data beside it", async () => {
+    const { uninstallHost } = await import("../uninstall");
+    mkdirSync(installDirFor(ENV), { recursive: true });
+    const cacheRoot = join(hostHomeFor(ENV), "compile-cache");
+    mkdirSync(join(cacheRoot, "install-1.0.0"), { recursive: true });
+    writeFileSync(join(cacheRoot, "install-1.0.0", "blob"), "x");
+    const userData = join(hostHomeFor(ENV), "user-data.json");
+    writeFileSync(userData, "{}");
+
+    await uninstallHost({
+      environment: ENV,
+      purgeChannelRuntime: false,
+      verifyMutationCapability: testMutationVerifier,
+      discardAttemptRecord: null,
+    });
+
+    expect(existsSync(cacheRoot)).toBe(false);
+    expect(existsSync(userData)).toBe(true);
   });
 
   it("removes staged/ under --all too (purgeChannelRuntime does not gate staged-dir removal)", async () => {

@@ -597,6 +597,11 @@ export function hostInstallDir(environment: Environment): string {
 export function hostStagingRoot(environment: Environment): string {
   return join(hostHomeDir(environment), HOST_STAGING_SUBDIR);
 }
+// Node's compile cache for the installed host's bundles: derived from the
+// install, so it goes with it (`service/host-compile-cache.ts`).
+export function hostCompileCacheRoot(environment: Environment): string {
+  return join(hostHomeDir(environment), "compile-cache");
+}
 export function hostInstallRecordPath(environment: Environment): string {
   return sharedHostInstallRecordPath(environment);
 }

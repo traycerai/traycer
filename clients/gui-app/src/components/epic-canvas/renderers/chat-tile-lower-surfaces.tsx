@@ -1,3 +1,4 @@
+import { dropStartupKeysFor } from "@/lib/composer/startup-keys";
 import { PoolComposerActions } from "@/components/composer/pool-composer-actions";
 import { usePoolComputerUnavailable } from "@/hooks/host/use-pool-computer-unavailable";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -11,6 +12,7 @@ import {
   memo,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useState,
   type ReactNode,
@@ -899,6 +901,10 @@ function ComposerSurface(props: {
     hideComposer,
     stateLine,
   );
+  useStartupKeysDropUnlessComposer(
+    model,
+    !hideComposer && stateLine === null && !showPoolActions,
+  );
   if (hideComposer) return null;
   if (stateLine !== null) {
     return (
@@ -996,6 +1002,29 @@ function ComposerSurface(props: {
       />
     </>
   );
+}
+
+/**
+ * Text typed while the window started is for this chat's composer only: once
+ * the chat has loaded, anything else in the composer's place drops it.
+ * `slotOpen` is whether the slot is neither hidden nor taken by a state line
+ * or pool actions; the rest of the composer's substitutes are read here.
+ */
+function useStartupKeysDropUnlessComposer(
+  model: ComposerSurfaceModel,
+  slotOpen: boolean,
+): void {
+  const showsComposer =
+    slotOpen &&
+    !model.access.isViewer &&
+    model.interview.pending === null &&
+    model.subagentView === null;
+  const loaded = model.runtime.snapshotLoaded;
+  const epicId = model.composer.currentEpicId;
+  const chatId = model.composer.nodeId;
+  useEffect(() => {
+    if (loaded && !showsComposer) dropStartupKeysFor({ epicId, chatId });
+  }, [loaded, showsComposer, epicId, chatId]);
 }
 
 function composerSlotHidden(
