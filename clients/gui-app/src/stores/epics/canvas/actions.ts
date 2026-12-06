@@ -67,6 +67,7 @@ import {
   findPaneByRole,
   firstPaneId,
   insertPaneAtEdge,
+  insertPaneRightOfPanes,
   removePaneFromTree,
   replacePane,
 } from "./tile-tree";
@@ -715,9 +716,12 @@ function fillEmptyRootPane(
  *
  * An id already open in any pane is focused there and not moved. Otherwise
  * the tile joins the threads pane, or a new one split to the right of the
- * bots pane (or of the first pane, when the canvas has no bots pane). An
- * empty canvas, or its one empty pane, becomes a threads pane, which is the
- * full width. A split the depth cap refuses leaves the canvas unchanged.
+ * bots pane (or of the first pane, when the canvas has no bots pane). A
+ * layout saved before roles can hold bots in more than one pane: the new pane
+ * then goes to the right of all of them, or, where the depth cap refuses
+ * that, of the last. An empty canvas, or its one empty pane, becomes a
+ * threads pane, which is the full width. A split the depth cap refuses
+ * leaves the canvas unchanged.
  */
 export function openTileInSidePane(
   state: EpicCanvasState,
@@ -737,14 +741,59 @@ export function openTileInSidePane(
   if (threadsPane !== null) {
     return insertTileInPane(state, threadsPane, node, false);
   }
-  const botsPane = findPaneByRole(state.root, "bots");
-  const anchorId = botsPane === null ? firstPaneId(state.root) : botsPane.id;
+  const botsPanes = collectPanes(state.root).filter(
+    (pane) => pane.role === "bots",
+  );
+  if (botsPanes.length > 1) {
+    const beside = threadsPaneRightOf(
+      state,
+      state.root,
+      botsPanes.map((pane) => pane.id),
+      node,
+    );
+    if (beside !== null) return beside;
+  }
+  const lastBotsPane = botsPanes.at(-1);
+  const anchorId =
+    lastBotsPane === undefined ? firstPaneId(state.root) : lastBotsPane.id;
   const split = splitPaneAtEdge(state, anchorId, "right", {
     kind: "node",
     node,
   });
   if (split === state || split.activePaneId === null) return split;
   return withPaneRole(split, split.activePaneId, "threads");
+}
+
+/**
+ * `node` in a new threads pane to the right of every pane in `paneIds`
+ * ({@link insertPaneRightOfPanes}), made the active pane; `null` when the
+ * depth cap refuses it.
+ */
+function threadsPaneRightOf(
+  state: EpicCanvasState,
+  root: TileLayoutNode,
+  paneIds: ReadonlyArray<string>,
+  node: EpicCanvasTileRef,
+): EpicCanvasState | null {
+  const pane = createPaneWithTab(node, false);
+  const insertion = insertPaneRightOfPanes({
+    state: { root, sizesByGroupId: state.sizesByGroupId },
+    paneIds,
+    newPane: pane,
+    createGroupId: uuidv4,
+  });
+  if (insertion === null) return null;
+  return withPaneRole(
+    {
+      ...state,
+      tilesByInstanceId: withTile(state.tilesByInstanceId, node),
+      root: insertion.root,
+      sizesByGroupId: insertion.sizesByGroupId,
+      activePaneId: pane.id,
+    },
+    pane.id,
+    "threads",
+  );
 }
 
 /**
