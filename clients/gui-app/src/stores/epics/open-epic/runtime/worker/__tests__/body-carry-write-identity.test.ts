@@ -1002,3 +1002,99 @@ it("resends a missing native prefix when a retry still contains the cut's basis"
   Y.applyUpdate(host, firstWrite);
   expect(Y.equalSnapshots(Y.snapshot(host), final)).toBe(true);
 });
+
+it.each(["named", "held"] as const)(
+  "preserves native history of dependent cuts on a %s successor",
+  (route) => {
+    for (const count of [1, 2, 3, 5]) {
+      for (const peerEdit of ["none", "insert", "delete"] as const) {
+        const source = replica(101, ["base", "tail"]);
+        const basis = Y.encodeStateAsUpdate(source);
+        const authority = replica(201, basis);
+        // The second cut sees a peer change to the other paragraph. Its basis
+        // includes the first key, but the two cuts cannot collapse into one.
+        const ambient = changes(authority, () =>
+          leaf(authority, 1).insert(0, "other "),
+        );
+        const peer = leaf(authority, 0);
+        if (peerEdit === "insert") peer.insert(1, "peer");
+        if (peerEdit === "delete") peer.delete(1, 1);
+        const seed = Y.encodeStateAsUpdate(authority);
+        const native = replica(301, seed);
+        const candidate = replica(401, seed);
+        const edits = Array.from({ length: count }, (_, index) => {
+          if (index === 1) Y.applyUpdate(source, ambient);
+          const sequence = index + 1;
+          const base = Y.encodeStateAsUpdate(source);
+          const text = leaf(source, 0);
+          const raw = transactionUpdate(source, () =>
+            text.insert(text.length, String(sequence)),
+          );
+          Y.applyUpdate(native, raw);
+          const cut: RendererBodyCutRef = {
+            artifactId,
+            binding: "binding",
+            attachment: "old",
+            cutId: String(sequence),
+            sequence,
+            capture: () =>
+              captureRendererBodyCut(
+                history,
+                sequence,
+                { previous: null, update: base },
+                raw,
+              ),
+            state: () => "recoverable",
+            isOwed: () => true,
+            workerAttachment: () => null,
+            retire: () => {},
+          };
+          return {
+            source: { docGuid: history, attachment: cut.attachment },
+            sequence,
+            update: raw,
+            cut,
+          };
+        });
+        const work = new OwedBodyWork();
+        const staged =
+          route === "held"
+            ? stageBodyCarries(
+                artifactId,
+                {
+                  candidate,
+                  authority: Y.snapshot(authority),
+                  attempt: new BodyCarryAttempt(),
+                },
+                edits.map(({ cut }) => {
+                  const captured = cut.capture();
+                  if (!captured) throw new Error("expected renderer cut");
+                  return { work, sourceBinding: cut.binding, source: captured };
+                }),
+              )
+            : stageBodyObligation({
+                key: artifactId,
+                fresh: candidate,
+                work,
+                sources: [],
+                edits,
+                target: {
+                  docGuid: history,
+                  attachment: "fresh",
+                  hold: "fresh-hold",
+                },
+                previous: null,
+              });
+        Y.applyUpdate(authority, requireWrite(staged?.update ?? noWrite));
+        for (const doc of [candidate, authority]) {
+          expect(doc.getXmlFragment(bodyName).toJSON()).toBe(
+            native.getXmlFragment(bodyName).toJSON(),
+          );
+          expect(Y.equalSnapshots(Y.snapshot(doc), Y.snapshot(native))).toBe(
+            true,
+          );
+        }
+      }
+    }
+  },
+);

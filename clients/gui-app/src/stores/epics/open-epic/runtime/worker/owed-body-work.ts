@@ -418,19 +418,26 @@ export class OwedBodyWork {
     const pendingWrites = new Set(
       pending.flatMap(({ proof }) => (proof.kind === "write" ? [proof] : [])),
     );
-    const prior = [...(owner?.writes ?? []), ...pendingWrites].filter(
-      (write) => {
-        if (write.sourceGuid !== source.sourceDocGuid) return false;
-        const available = pendingWrites.has(write) ? seed : authority;
-        if (available === null) return false;
-        if (write.native)
-          return snapshotContainsSnapshot(available, write.before);
-        return (
-          snapshotContainsBodyProof(available, write.proof) ||
-          snapshotContainsSnapshot(available, write.destination)
-        );
-      },
-    );
+    const prior: BodyWrite[] = [];
+    let nativeBasis = authority;
+    // Only native writes applied from this binding can extend the lineage
+    // used to classify a later cut. Coverage still requires the served seed.
+    const includeNativeInterval = (from: Y.Snapshot, to: Y.Snapshot) => {
+      if (
+        nativeBasis === null ||
+        !snapshotContainsSnapshot(nativeBasis, from) ||
+        snapshotContainsSnapshot(nativeBasis, to)
+      )
+        return;
+      const clocks = new Map(nativeBasis.sv);
+      for (const [client, clock] of to.sv) {
+        clocks.set(client, Math.max(clock, clocks.get(client) ?? 0));
+      }
+      nativeBasis = Y.createSnapshot(
+        Y.mergeDeleteSets([nativeBasis.ds, to.ds]),
+        clocks,
+      );
+    };
     const account = (bytes: Uint8Array, proof: BodyBatchProof) => {
       if (authority !== null && snapshotContainsBodyProof(authority, proof))
         evidence.push(bytes);
@@ -454,6 +461,7 @@ export class OwedBodyWork {
         if (doc.store.pendingStructs !== null || doc.store.pendingDs !== null)
           return false;
       }
+      if (write.native) includeNativeInterval(write.before, write.after);
       account(bytes, proof);
       return true;
     };
@@ -464,7 +472,9 @@ export class OwedBodyWork {
       to: Y.Snapshot,
     ): boolean => {
       const native =
-        authority !== null && snapshotContainsSnapshot(authority, from);
+        authority !== null &&
+        nativeBasis !== null &&
+        snapshotContainsSnapshot(nativeBasis, from);
       let bytes: Uint8Array | null;
       let blocks: BodyBlockTargets | undefined;
       if (native) {
@@ -526,6 +536,7 @@ export class OwedBodyWork {
             blocks: matches,
           });
       }
+      if (native) includeNativeInterval(from, to);
       if (bytes !== null) {
         const coverage = readBodyBatchProof(bytes);
         plan.reserved.push({
@@ -571,7 +582,21 @@ export class OwedBodyWork {
       }
       return writeInterval(start, from, end, to);
     };
-    for (const write of prior) {
+    const canReuse = (write: BodyWrite): boolean => {
+      if (write.sourceGuid !== source.sourceDocGuid) return false;
+      const saved = write.native ? nativeBasis : authority;
+      const available = pendingWrites.has(write) ? seed : saved;
+      if (available === null) return false;
+      if (write.native)
+        return snapshotContainsSnapshot(available, write.before);
+      return (
+        snapshotContainsBodyProof(available, write.proof) ||
+        snapshotContainsSnapshot(available, write.destination)
+      );
+    };
+    for (const write of [...(owner?.writes ?? []), ...pendingWrites]) {
+      if (!canReuse(write)) continue;
+      prior.push(write);
       if (
         Y.equalSnapshots(
           cutWithinInterval(before, write.before, write.after),
