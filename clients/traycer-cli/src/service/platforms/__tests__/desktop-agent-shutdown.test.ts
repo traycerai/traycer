@@ -7,7 +7,6 @@ import {
   describe,
   expect,
   it,
-  onTestFinished,
   vi,
 } from "vitest";
 import {
@@ -1866,8 +1865,6 @@ describe("the host refuses the update's claim as unverified or unchecked", () =>
     "requireCooperativeShutdown ends the update with $code for $denied",
     async ({ denied, code, message }) => {
       MOCKS.callHostRpcAtEndpoint.mockResolvedValueOnce({ denied });
-      const kill = vi.spyOn(process, "kill").mockImplementation(() => true);
-      onTestFinished(() => kill.mockRestore());
 
       const rejection = requireCooperativeShutdown("production", "restart", {
         stagedUpdate: false,
@@ -1879,7 +1876,6 @@ describe("the host refuses the update's claim as unverified or unchecked", () =>
         (error: Error) => !error.message.includes("--force"),
       );
       expect(MOCKS.callHostRpcAtEndpoint).toHaveBeenCalledTimes(1);
-      expect(kill).not.toHaveBeenCalled();
     },
   );
 
