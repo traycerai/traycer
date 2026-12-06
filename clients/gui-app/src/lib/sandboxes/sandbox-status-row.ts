@@ -142,7 +142,7 @@ export function sandboxStatusQuiet(state: HostSandboxState): boolean {
   return state === "destroyed" || state === "failed";
 }
 
-interface SandboxOpenStopOffer {
+export interface SandboxOpenStopOffer {
   readonly open: boolean;
   readonly stop: boolean;
 }
