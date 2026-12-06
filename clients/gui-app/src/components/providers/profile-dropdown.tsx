@@ -654,7 +654,7 @@ function ProfileSelectionContents(props: {
         />
       </span>
       {state.statusSuffix !== null ? (
-        <span className="shrink-0 text-muted-foreground">
+        <span className="min-w-0 max-w-1/3 truncate text-muted-foreground">
           {state.statusSuffix}
         </span>
       ) : null}

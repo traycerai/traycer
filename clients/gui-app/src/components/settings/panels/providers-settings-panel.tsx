@@ -156,6 +156,7 @@ import {
   EnvironmentSkillsPage,
 } from "@/components/settings/environment/environment-skills";
 import { ConfigurationSourceBoundary } from "@/components/settings/environment/configuration-source-boundary";
+import { ProvidersDeepLink } from "./providers-deep-link";
 
 type ProviderProfile = ProviderCliState["profiles"][number];
 type ProvidersListResponse = ResponseOfMethod<
@@ -459,52 +460,17 @@ export function ProvidersSettingsPanel() {
   if (source.kind === "pool") {
     if (view === "mcp-servers") return <EnvironmentMcpServersPage />;
     if (view === "skills") return <EnvironmentSkillsPage />;
-    return <TeamProviders />;
+    return (
+      <ProvidersDeepLink shownHostId={null}>
+        <TeamProviders />
+      </ProvidersDeepLink>
+    );
   }
   return <HostProvidersSettingsPanel />;
 }
 
 function HostProvidersSettingsPanel() {
   const scope = usePersonalHostScope();
-  const setHostId = scope.setHostId;
-  // A deep link that already knows which machine needs attention — the
-  // composer's provider re-auth banner knows exactly whose profile expired —
-  // hands its host to the SHARED scope rather than to a picker private to
-  // this panel.
-  //
-  // Cleared HERE, at the point of use. It used to be cleared only inside the
-  // provider rail, which is host-scoped and therefore never rendered when the
-  // deep-linked host was unreachable — so the intent survived, and every later
-  // visit to Providers yanked the scope back to a host the user had already
-  // moved on from.
-  //
-  // READ LIVE from the store — never captured at mount, which is the part
-  // each narrower fix got wrong in turn. Two constraints meet here:
-  //
-  //   - NOTHING BELOW MOUNTS until the switch has landed. The rail is a
-  //     descendant, its mount effect consumes and clears the provider/profile
-  //     half of the intent, and child passive effects run BEFORE the
-  //     parent's — so children mounted for host A would consume the intent
-  //     there (in the worst case starting a re-auth sign-in against A) one
-  //     commit before the scope could move to B. The hold below removes that
-  //     race rather than trying to outrun it.
-  //   - The panel OUTLIVES its mount. The top-level keep-alive host retains
-  //     this component while its tab is hidden, so a re-auth banner click
-  //     that arms a new intent finds no fresh mount to capture it — a
-  //     mount-time snapshot stayed stale, `pending` never rose, and the Sign
-  //     in action appeared to do nothing. Deriving pending from the live
-  //     subscription reacts to every newly armed intent, whenever it arms.
-  //
-  // Applying the intent clears `focusHostId`, this subscription re-renders,
-  // and the hold releases — no setState inside the effect.
-  const liveFocusHostId = useProvidersFocusStore((s) => s.focusHostId);
-  const deepLinkPending = liveFocusHostId !== null;
-  useEffect(() => {
-    if (liveFocusHostId === null) return;
-    setHostId(liveFocusHostId);
-    useProvidersFocusStore.getState().clearFocusHostId();
-  }, [liveFocusHostId, setHostId]);
-
   // Scope the whole panel (list + refresh + every provider mutation) to the
   // host this page is showing by re-providing the runtime client for this
   // subtree; the provider hooks all read `useHostClient()`, so none need a
@@ -517,20 +483,24 @@ function HostProvidersSettingsPanel() {
   // statuses re-provide and why.
   const scopedBinding = useScopedHostBinding(scope);
 
-  // The hold that makes the deep link atomic: one frame of placeholder while
-  // the effect above moves the scope. Children — including the rail that
-  // consumes the rest of the intent — first mount already pointed at the
-  // deep-linked host.
-  if (deepLinkPending) {
-    return (
-      <div
-        className="flex-1"
-        data-testid="providers-deep-link-pending"
-        aria-hidden
-      />
-    );
-  }
-
+  // A deep link that already knows which machine needs attention — the
+  // composer's provider re-auth banner knows exactly whose profile expired —
+  // moves Settings to that machine's configuration before anything below
+  // mounts, so the rail that consumes the rest of the intent first mounts
+  // already pointed at it. The hold is READ LIVE from the store, never
+  // captured at mount:
+  //
+  //   - The rail's mount effect consumes and clears the provider/profile half
+  //     of the intent, and child passive effects run BEFORE the parent's — so
+  //     a rail mounted for host A would consume the intent there (in the worst
+  //     case starting a re-auth sign-in against A) one commit before Settings
+  //     could move to B. The hold removes that race rather than outrunning it.
+  //   - The panel OUTLIVES its mount. The top-level keep-alive host retains
+  //     this component while its tab is hidden, so a re-auth banner click
+  //     arms a new intent with no fresh mount to capture it.
+  //
+  // The hold sits outside the re-provided binding: it reads Settings' own
+  // scope, never the page's host.
   const inner = (
     <ProvidersSettingsPanelInner
       scope={scope}
@@ -538,11 +508,16 @@ function HostProvidersSettingsPanel() {
       isSelectedHostLocal={scope.host?.isLocalMachine ?? false}
     />
   );
-  if (scopedBinding === null) return inner;
   return (
-    <HostRuntimeContext.Provider value={scopedBinding}>
-      {inner}
-    </HostRuntimeContext.Provider>
+    <ProvidersDeepLink shownHostId={scope.hostId}>
+      {scopedBinding === null ? (
+        inner
+      ) : (
+        <HostRuntimeContext.Provider value={scopedBinding}>
+          {inner}
+        </HostRuntimeContext.Provider>
+      )}
+    </ProvidersDeepLink>
   );
 }
 

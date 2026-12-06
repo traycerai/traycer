@@ -61,7 +61,7 @@ export interface CachedProviderProfilesReader {
 /** `listedProfiles` is called when `awaitLogin` settles, after that mutation's own re-read. */
 export function useCachedProviderProfilesReader(
   client: HostClient<HostRpcRegistry> | null,
-  providerId: string,
+  providerId: string | null,
 ): CachedProviderProfilesReader {
   const queryClient = useQueryClient();
   return useMemo(

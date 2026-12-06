@@ -1,5 +1,10 @@
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useState,
+  type ReactNode,
+} from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { EnvironmentProfileRecords } from "@traycer-clients/shared/host-client/profile-record-actions";
@@ -33,10 +38,12 @@ import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { useBoundedRead } from "@/hooks/environment/team/use-bounded-read";
 import {
   ORDERED_PROVIDERS,
+  guiHarnessIdToProviderId,
   providerDisplayName,
   providerIdToGuiHarnessId,
   providerCliIdForHarness,
 } from "@/lib/provider-ordering";
+import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { useConfigurationProviderItemsQuery } from "@/hooks/environment/team/use-provider-items-query";
 import { useConfigurationPlansQuery } from "@/hooks/environment/team/use-plans-query";
 import { useEnvironmentSecretsQuery } from "@/hooks/environment/team/use-secrets-query";
@@ -198,6 +205,12 @@ export function TeamProviders(): ReactNode {
     setProviderId(next);
     setActiveTab("plans");
   };
+  useProvidersDeepLinkSelection({
+    providerId,
+    userPicked,
+    selectProvider,
+    scope,
+  });
   const harness = providerIdToGuiHarnessId(providerId);
   const profiles = items.filter(
     (item) =>
@@ -234,7 +247,12 @@ export function TeamProviders(): ReactNode {
         onRetry={read.retry}
         ready={query.data !== undefined}
         rows={rows}
-        onSelect={selectProvider}
+        onSelect={(next) => {
+          const focus = useProvidersFocusStore.getState();
+          focus.clearFocusHarnessId();
+          focus.clearFocusTab();
+          selectProvider(next);
+        }}
         profiles={profiles}
         packIds={packIds}
         packs={packs}
@@ -250,6 +268,42 @@ export function TeamProviders(): ReactNode {
       />
     </TeamProviderRecordsContext.Provider>
   );
+}
+
+/**
+ * Select the provider for a link that lands here. An eligible Team sign-in
+ * is consumed by useTeamSignInIntent; other links are spent on this page.
+ */
+function useProvidersDeepLinkSelection(input: {
+  readonly providerId: ProviderId;
+  readonly userPicked: boolean;
+  readonly selectProvider: (providerId: ProviderId) => void;
+  readonly scope: TeamViewingHost;
+}): void {
+  const focusHarnessId = useProvidersFocusStore((s) => s.focusHarnessId);
+  const focused =
+    focusHarnessId === null ? null : guiHarnessIdToProviderId(focusHarnessId);
+  if (focused !== null && (focused !== input.providerId || !input.userPicked)) {
+    input.selectProvider(focused);
+  }
+  useLayoutEffect(() => {
+    if (focusHarnessId === null) return;
+    const focus = useProvidersFocusStore.getState();
+    const target = focus.focusTargetHostId;
+    if (
+      focus.startSignIn &&
+      focus.focusProfileId !== null &&
+      target !== null &&
+      providerCliIdForHarness(focusHarnessId) !== null &&
+      (!input.scope.hosts.isFetchedAfterMount ||
+        input.scope.hosts.isFetching ||
+        input.scope.viewingHost?.hostId === target ||
+        input.scope.canSelectHost(target))
+    )
+      return;
+    focus.clearFocusHarnessId();
+    focus.clearFocusTab();
+  }, [focusHarnessId, input.scope]);
 }
 
 function TeamProvidersView(props: {
