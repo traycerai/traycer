@@ -81,6 +81,7 @@ import {
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import type {
   DesktopJsonValue,
+  DesktopPerWindowLandingDraft,
   DesktopPerWindowSnapshot,
   DesktopPerWindowStatePatch,
 } from "@/lib/windows/types";
@@ -467,13 +468,34 @@ describe("useLandingDraftStore", () => {
         const id = useLandingDraftStore.getState().createDraft(null);
         useLandingDraftStore.getState().setDraftContent(id, TYPED, null);
         useLandingDraftStore.getState().setDraftIntro(id, INTRO);
-        const outbound = patches.at(-1)?.landingDrafts ?? [];
+        // The row as this device's other windows build it from the edits:
+        // the draft's create, then each set's content and device-only part.
+        const edits = patches.flatMap((p) => p.landingDraftEdits ?? []);
+        const created = edits.find(
+          (edit) => edit.kind === "create" && edit.draft.id === id,
+        );
+        if (created?.kind !== "create") {
+          throw new Error("the draft was not projected");
+        }
+        let projected: DesktopPerWindowLandingDraft = created.draft;
+        for (const edit of edits) {
+          if (edit.kind !== "set" || edit.draftId !== id) continue;
+          const { content, deviceOnly } = edit.fields;
+          projected = {
+            ...projected,
+            ...(content === undefined ? {} : { content }),
+            ...(deviceOnly === undefined || deviceOnly === null
+              ? {}
+              : { deviceOnly }),
+          };
+        }
         // No content of its own: a reader that predates it (main's window
         // store, an older renderer) drops the row whole.
-        expect(outbound.find((draft) => draft.id === id)).toMatchObject({
+        expect(projected).toMatchObject({
           content: null,
           deviceOnly: { content: TYPED, intro: INTRO },
         });
+        const outbound = [projected];
 
         useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
         applyLandingDraftDesktopProjection({
