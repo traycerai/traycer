@@ -128,6 +128,9 @@ function humanSummary(outcome: HostDownloadOutcome): string {
     if (outcome.reason === "install-record-vanished") {
       return `discarded download ${outcome.targetVersion}: host was uninstalled during download`;
     }
+    if (outcome.reason === "automatic-existing-stage") {
+      return `discarded download ${outcome.targetVersion}: another eligible host is already staged`;
+    }
     return `discarded download ${outcome.targetVersion}: no longer newer than the current install/stage`;
   }
   return `staged host ${outcome.stagedVersion} (installed: ${outcome.installedVersion})`;
