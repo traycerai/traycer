@@ -682,6 +682,10 @@ export function createNamedBodyObligations(options: Options) {
                     held.basis,
                     held.update,
                   ),
+            captureWith: (reader) =>
+              held === undefined
+                ? null
+                : reader.capture(docGuid, sequence, held.basis, held.update),
             isOwed: () => held !== undefined,
             state: (): RendererBodyCutState => {
               if (held === undefined) return "retired";

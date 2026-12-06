@@ -1,5 +1,9 @@
+import type { BodyCarryInterval } from "./body-carry-source-reader";
 import * as Y from "yjs";
-import type { CapturedRendererBodyCut } from "./renderer-body-cut";
+import {
+  SequentialRendererCut,
+  type CapturedRendererBodyCut,
+} from "./renderer-body-cut";
 import type {
   BodyBlockTarget,
   BodyBlockTargets,
@@ -238,6 +242,7 @@ function placedBlocks(input: {
 }
 
 interface PlacementTarget {
+  readonly staging?: BodyCarryStaging;
   readonly attempt?: BodyCarryAttempt | undefined;
   readonly readSource: ReadSnapshot;
   readonly raw: Uint8Array | undefined;
@@ -297,6 +302,47 @@ export class BodyCarryAttempt {
     for (const [binding, placements] of this.pending)
       for (const placement of placements) retainPlacement(binding, placement);
     this.pending.clear();
+  }
+}
+
+// A fresh struct beyond both the destination and the cut's base distinguishes
+// this edit from an already-placed update with the same deletion set.
+function addsNewStruct(
+  before: Y.Snapshot,
+  after: Y.Snapshot,
+  resident: Y.Snapshot,
+): boolean {
+  for (const [client, clock] of after.sv) {
+    if (
+      clock > Math.max(before.sv.get(client) ?? 0, resident.sv.get(client) ?? 0)
+    )
+      return true;
+  }
+  return false;
+}
+
+/** Scratch and source history belong to one synchronous pass over one destination. */
+export class BodyCarryStaging {
+  private scratch: Y.Doc | null = null;
+  constructor(
+    readonly destination: Y.Doc,
+    readonly intervals: ReadonlyMap<
+      ArtifactBodyReplaySource,
+      BodyCarryInterval
+    >,
+  ) {}
+
+  candidate(): Y.Doc {
+    if (this.scratch === null) {
+      this.scratch = new Y.Doc({ guid: this.destination.guid });
+      Y.applyUpdate(this.scratch, Y.encodeStateAsUpdate(this.destination));
+    }
+    return this.scratch;
+  }
+
+  discardCandidate(): void {
+    this.scratch?.destroy();
+    this.scratch = null;
   }
 }
 
@@ -377,6 +423,78 @@ export class OwedBodyWork {
     }
   }
 
+  /** Adjacent native edits form one wire delta but retain their individual replay proofs. */
+  placeNativeSequence(
+    sources: readonly SequentialRendererCut[],
+    staging: BodyCarryStaging,
+    {
+      authority,
+      attempt,
+      binding,
+    }: {
+      authority: Y.Snapshot;
+      attempt: BodyCarryAttempt;
+      binding: string | undefined;
+    },
+  ): Uint8Array | null {
+    const owner = this.bindings.get(binding);
+    if (
+      sources.length === 0 ||
+      owner?.writes.length ||
+      attempt.placements(owner).length
+    )
+      return null;
+    const resident = Y.snapshot(staging.destination);
+    if (!snapshotContainsSnapshot(resident, authority)) return null;
+    const writes: BodyWrite[] = [];
+    const vector = Y.encodeStateVector(authority.sv);
+    for (const source of sources) {
+      const interval = staging.intervals.get(source);
+      if (interval === undefined) return null;
+      const { before, after } = interval;
+      if (
+        before === null ||
+        after === null ||
+        !snapshotContainsSnapshot(after, before) ||
+        (writes.length === 0
+          ? !snapshotContainsSnapshot(authority, before)
+          : !Y.equalSnapshots(writes[writes.length - 1].after, before))
+      )
+        return null;
+      if (!addsNewStruct(before, after, resident)) return null;
+      let bytes: Uint8Array | undefined;
+      let proof: BodyBatchProof | undefined;
+      writes.push({
+        kind: "write",
+        sequence: source.includedLocalSequence,
+        sourceGuid: source.sourceDocGuid,
+        before,
+        after,
+        start: source.baseUpdate,
+        endpoint: source.localUpdate,
+        native: true,
+        destination: authority,
+        get bytes() {
+          return (bytes ??= Y.equalSnapshots(authority, before)
+            ? source.rawUpdate
+            : Y.diffUpdate(source.localUpdate, vector));
+        },
+        get proof() {
+          return (proof ??= readBodyBatchProof(this.bytes));
+        },
+      });
+    }
+    const update = writes[writes.length - 1].bytes;
+    // The last endpoint contains every intervening cut, including its delete set.
+    // Apply it once. Each cut keeps the same authority-relative bytes if reoffered.
+    Y.applyUpdate(staging.destination, update);
+    staging.discardCandidate();
+    const owned = this.retainBinding(binding);
+    for (const proof of writes)
+      attempt.reserve(owned, { proof, blocks: undefined });
+    return update;
+  }
+
   place(
     doc: Y.Doc,
     source: ArtifactBodyReplaySource,
@@ -385,17 +503,26 @@ export class OwedBodyWork {
   ): Placement {
     if (doc.store.pendingStructs !== null || doc.store.pendingDs !== null)
       return { kind: "unplaced" };
-    const scratch = new Y.Doc({ guid: target.destinationGuid });
+    const scratch =
+      target.staging?.candidate() ??
+      new Y.Doc({ guid: target.destinationGuid });
+    const updates: Uint8Array[] = [];
+    const record = (bytes: Uint8Array) => {
+      updates.push(bytes);
+    };
     const reserved: PlannedPlacement[] = [];
     try {
-      Y.applyUpdate(scratch, Y.encodeStateAsUpdate(doc));
-      const updates: Uint8Array[] = [];
-      scratch.on("update", (update: Uint8Array) => updates.push(update));
+      if (target.staging === undefined)
+        Y.applyUpdate(scratch, Y.encodeStateAsUpdate(doc));
+      scratch.on("update", record);
       const placed = this.placeOnCandidate(scratch, source, translate, {
         target,
         reserved,
       });
-      if (placed.kind === "unplaced") return placed;
+      if (placed.kind === "unplaced") {
+        target.staging?.discardCandidate();
+        return placed;
+      }
       if (updates.length > 0) Y.applyUpdate(doc, Y.mergeUpdates(updates));
       if (reserved.length > 0) {
         const binding = this.retainBinding(target.binding);
@@ -411,7 +538,8 @@ export class OwedBodyWork {
       }
       return placed;
     } finally {
-      scratch.destroy();
+      scratch.off("update", record);
+      if (target.staging === undefined) scratch.destroy();
     }
   }
 
@@ -423,8 +551,10 @@ export class OwedBodyWork {
   ): Placement {
     const { raw, authority, binding } = plan.target;
     const seed = Y.snapshot(doc);
-    const before = readSnapshot(source.baseUpdate, plan.target.readSource);
-    const after = readSnapshot(source.localUpdate, plan.target.readSource);
+    const { before, after } = plan.target.staging?.intervals.get(source) ?? {
+      before: readSnapshot(source.baseUpdate, plan.target.readSource),
+      after: readSnapshot(source.localUpdate, plan.target.readSource),
+    };
     if (
       before === null ||
       after === null ||
