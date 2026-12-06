@@ -27,7 +27,10 @@ import {
   useNewConversationModalStore,
   type NewConversationModalDraftPatch,
 } from "@/stores/epics/new-conversation-modal-store";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import {
+  MAX_LOCAL_ADOPTED_LANDING_MIRRORS,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
 
 const ACCOUNT_ID = "id-index-account";
 const OWNER_HOST_ID = "host-owner";
@@ -262,7 +265,6 @@ afterEach(() => {
   });
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   useInterviewDraftStore.setState({ draftsByAddress: {} });
-  useNewConversationModalStore.setState({ draftPatchesByEpicId: {} });
   useNewConversationModalStore.getState().resetForTests();
   resetLandingDraftRetirementsForTests();
   vi.restoreAllMocks();
@@ -541,5 +543,55 @@ describe("a listing that adds or removes rows", () => {
 
     await listDrafts([], ["landing-2"]);
     expect(landingIds()).not.toContain("landing-2");
+  });
+});
+
+describe("a listing whose writes reorder or evict rows", () => {
+  it("interview: after a removal moves a chat behind another, a shared id still clears the first row in record order", async () => {
+    const chatA = chatDraftKey({ epicId: "epic-o", chatId: "chat-a" });
+    const chatB = chatDraftKey({ epicId: "epic-o", chatId: "chat-b" });
+    useInterviewDraftStore.setState({
+      draftsByAddress: {
+        [chatA]: {
+          a1: storedInterview("iv-x", 1),
+          a2: storedInterview("iv-shared", 1),
+        },
+        [chatB]: { b1: storedInterview("iv-shared", 1) },
+      },
+    });
+    await primeIndexes();
+
+    await listDrafts([], ["iv-x"]);
+    expect(
+      Object.keys(useInterviewDraftStore.getState().draftsByAddress),
+    ).toEqual([chatB, chatA]);
+
+    await listDrafts([], ["iv-shared"]);
+    const drafts = useInterviewDraftStore.getState().draftsByAddress;
+    expect(drafts[chatB]?.b1).toBeUndefined();
+    expect(drafts[chatA]?.a1).toBeUndefined();
+    expect(drafts[chatA]?.a2?.draftId).toBe("iv-shared");
+  });
+
+  it("landing: after an install evicts the oldest mirror, a surviving row is deleted by its id", async () => {
+    const ids = Array.from(
+      { length: MAX_LOCAL_ADOPTED_LANDING_MIRRORS + 1 },
+      (_, index) => `landing-m-${String(index)}`,
+    );
+    await primeIndexes();
+
+    await listDrafts(
+      ids.map((id, index) => ({
+        ...landingDocument(id, 1),
+        lastTouchedAt: index + 1,
+      })),
+      [],
+    );
+    const landingIds = () =>
+      useLandingDraftStore.getState().drafts.map((draft) => draft.id);
+    expect(landingIds()).toEqual(ids.slice(1));
+
+    await listDrafts([], [ids[1] ?? ""]);
+    expect(landingIds()).toEqual(ids.slice(2));
   });
 });

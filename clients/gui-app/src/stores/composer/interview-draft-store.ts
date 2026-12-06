@@ -445,12 +445,13 @@ export const useInterviewDraftStore = create<InterviewDraftStore>()((set) => ({
               ...otherChatEntries,
               [addressKey, Object.fromEntries(nextChatEntries)],
             ]);
-      interviewIndex.carry(
-        state.draftsByAddress,
-        draftsByAddress,
-        ownValue(chatDrafts, blockId)?.draftId ?? null,
-        null,
-      );
+      const removed = ownValue(chatDrafts, blockId)?.draftId;
+      // A chat left with other interviews moves to the end of the record.
+      interviewIndex.carry(state.draftsByAddress, draftsByAddress, {
+        left: removed === undefined ? [] : [removed],
+        arrived: null,
+        reordered: nextChatEntries.length > 0,
+      });
       return { draftsByAddress };
     });
   },
@@ -579,22 +580,26 @@ function withStoredDraft(
       ? null
       : (ownValue(chatDrafts, blockId)?.draftId ?? null);
   if (left === draft.draftId) {
-    interviewIndex.carry(draftsByAddress, next, null, null);
+    interviewIndex.carry(draftsByAddress, next, {
+      left: [],
+      arrived: null,
+      reordered: false,
+    });
     return next;
   }
   // The index holds only rows whose key reads back as an address.
   const indexed = chatDraftAddressFromKey(addressKey);
-  interviewIndex.carry(
-    draftsByAddress,
-    next,
-    left,
-    indexed === null
-      ? null
-      : {
-          draftId: draft.draftId,
-          location: { addressKey, address: indexed, blockId },
-        },
-  );
+  interviewIndex.carry(draftsByAddress, next, {
+    left: left === null ? [] : [left],
+    arrived:
+      indexed === null
+        ? null
+        : {
+            draftId: draft.draftId,
+            location: { addressKey, address: indexed, blockId },
+          },
+    reordered: false,
+  });
   return next;
 }
 
@@ -789,6 +794,9 @@ const interviewIndex = new DraftIdIndex<
         add(draft.draftId, { addressKey, address, blockId });
     }
   }
+});
+useInterviewDraftStore.subscribe((state) => {
+  interviewIndex.release(state.draftsByAddress);
 });
 
 export function findInterviewByDraftId(

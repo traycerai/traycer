@@ -950,12 +950,12 @@ export function applyNewChatHostDelete(draftId: string): void {
   useNewConversationModalStore.setState((state) => {
     const { [found.epicId]: removed, ...draftPatchesByEpicId } =
       state.draftPatchesByEpicId;
-    epicIndex.carry(
-      state.draftPatchesByEpicId,
-      draftPatchesByEpicId,
-      removed?.draftId ?? null,
-      null,
-    );
+    const left = removed?.draftId ?? null;
+    epicIndex.carry(state.draftPatchesByEpicId, draftPatchesByEpicId, {
+      left: left === null ? [] : [left],
+      arrived: null,
+      reordered: false,
+    });
     return { draftPatchesByEpicId };
   });
   sendDraftRemoval(found.epicId);
@@ -1044,6 +1044,9 @@ const epicIndex = new DraftIdIndex<
       add(patch.draftId, epicId);
   }
 });
+useNewConversationModalStore.subscribe((state) => {
+  epicIndex.release(state.draftPatchesByEpicId);
+});
 
 /**
  * `patches` with `patch` for `epicId`, telling the id index which id the
@@ -1056,16 +1059,20 @@ function withPatchAt(
 ): NewConversationModalStore["draftPatchesByEpicId"] {
   const next = { ...patches, [epicId]: patch };
   const left = patches[epicId]?.draftId ?? null;
-  if (left === patch.draftId) epicIndex.carry(patches, next, null, null);
-  else
-    epicIndex.carry(
-      patches,
-      next,
-      left,
-      patch.draftId === null
-        ? null
-        : { draftId: patch.draftId, location: epicId },
-    );
+  epicIndex.carry(
+    patches,
+    next,
+    left === patch.draftId
+      ? { left: [], arrived: null, reordered: false }
+      : {
+          left: left === null ? [] : [left],
+          arrived:
+            patch.draftId === null
+              ? null
+              : { draftId: patch.draftId, location: epicId },
+          reordered: false,
+        },
+  );
   return next;
 }
 

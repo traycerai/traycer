@@ -9,6 +9,12 @@
  * here. The budget sits an order of magnitude above the indexed cost and far
  * below the scanning one, so a loaded machine does not turn it red while a
  * lookup that grows with the stored drafts does, everywhere.
+ *
+ * A listing also writes as it goes, and the lookup budgets hold the same
+ * contract across its writes: a write that told the index which ids it moved
+ * leaves the lookup after it costing no pass over the stored drafts. A hundred
+ * such lookups take under a millisecond here; an index rebuilt after every
+ * write makes them hundreds of ms. Each budget sits between the two.
  */
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -46,6 +52,8 @@ import {
 } from "@/stores/epics/new-conversation-modal-store";
 import {
   useLandingDraftStore,
+  landingDraftIsDirty,
+  rememberLandingBlobsOnHost,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
 
@@ -55,6 +63,9 @@ const STORED_DRAFTS = 10_000;
 const TOMBSTONES = 1_000;
 const BUDGET_MS = 250;
 const WRITES = 100;
+// The persisted landing store lives in Local Storage, whose 5 MB quota 10,000
+// rows overflow.
+const LANDING_ROWS = 5_000;
 const LOOKUP_BUDGET_MS = 30;
 
 function typed(text: string): JsonContent {
@@ -116,12 +127,7 @@ function seedInterviewRows(count: number): void {
   useInterviewDraftStore.setState({ draftsByAddress: interviews });
 }
 
-/** `STORED_DRAFTS` split over the four stores; every id is `<store>-<n>`. */
-function seedStores(): void {
-  const perStore = STORED_DRAFTS / 4;
-
-  seedComposerRows(perStore);
-
+function seedLandingRows(count: number): void {
   const landingId = useLandingDraftStore.getState().createDraft(null);
   const landingSeed = useLandingDraftStore
     .getState()
@@ -129,10 +135,19 @@ function seedStores(): void {
   if (landingSeed === undefined)
     throw new Error("createDraft installed no row");
   const landingRows: LandingDraftTab[] = [];
-  for (let n = 0; n < perStore; n += 1) {
+  for (let n = 0; n < count; n += 1) {
     landingRows.push({ ...landingSeed, id: `landing-${String(n)}` });
   }
   useLandingDraftStore.setState({ drafts: landingRows, activeDraftId: null });
+}
+
+/** `STORED_DRAFTS` split over the four stores; every id is `<store>-<n>`. */
+function seedStores(): void {
+  const perStore = STORED_DRAFTS / 4;
+
+  seedComposerRows(perStore);
+
+  seedLandingRows(perStore);
 
   seedInterviewRows(perStore);
 
@@ -307,6 +322,23 @@ describe("a lookup after a write to the stored drafts", () => {
       applyInterviewHostDelete(`interview-${String(write)}`);
       const startedAt = performance.now();
       interviewDraftIsDirty("held-by-no-row");
+      lookupMs += performance.now() - startedAt;
+    }
+
+    expect(lookupMs).toBeLessThan(LOOKUP_BUDGET_MS);
+  }, 60_000);
+
+  it(`after a landing write, takes ${String(WRITES)} lookups within ${String(LOOKUP_BUDGET_MS)} ms over ${String(LANDING_ROWS)} stored landing rows`, () => {
+    seedLandingRows(LANDING_ROWS);
+    landingDraftIsDirty("held-by-no-row");
+
+    let lookupMs = 0;
+    for (let write = 0; write < WRITES; write += 1) {
+      rememberLandingBlobsOnHost("landing-0", [
+        write.toString(16).padStart(64, "0"),
+      ]);
+      const startedAt = performance.now();
+      landingDraftIsDirty("held-by-no-row");
       lookupMs += performance.now() - startedAt;
     }
 

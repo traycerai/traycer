@@ -1432,6 +1432,9 @@ const rowKeyIndex = new DraftIdIndex<
     if (draft !== undefined && draft.draftId !== null) add(draft.draftId, key);
   }
 });
+useComposerDraftStore.subscribe((state) => {
+  rowKeyIndex.release(state.drafts);
+});
 
 /**
  * `drafts` with `row` at `key`, telling the id index which id the write moved
@@ -1444,14 +1447,20 @@ function withRowAt(
 ): Partial<Record<string, DraftState>> {
   const next = { ...drafts, [key]: row };
   const left = drafts[key]?.draftId ?? null;
-  if (left === row.draftId) rowKeyIndex.carry(drafts, next, null, null);
-  else
-    rowKeyIndex.carry(
-      drafts,
-      next,
-      left,
-      row.draftId === null ? null : { draftId: row.draftId, location: key },
-    );
+  rowKeyIndex.carry(
+    drafts,
+    next,
+    left === row.draftId
+      ? { left: [], arrived: null, reordered: false }
+      : {
+          left: left === null ? [] : [left],
+          arrived:
+            row.draftId === null
+              ? null
+              : { draftId: row.draftId, location: key },
+          reordered: false,
+        },
+  );
   return next;
 }
 

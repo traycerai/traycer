@@ -1168,7 +1168,7 @@ function destroyLandingDraft(
     notifyDraftLocalDelete(id);
   }
   set({
-    drafts: withoutLandingDraft(drafts, id),
+    drafts: withoutLandingDrafts(drafts, new Set([id])),
     activeDraftId: activeDraftId === id ? null : activeDraftId,
   });
   scheduleLandingImageReconcile();
@@ -1431,13 +1431,24 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
         };
         if (input.displacedRecovery !== undefined)
           return projectDisplacedRecovery(next, input.displacedRecovery);
-        if (get().drafts.some((draft) => draft.id === input.id)) return false;
+        if (findLandingDraftById(get().drafts, input.id) !== undefined)
+          return false;
         const before = get().drafts;
         try {
           // Partial set: `activeDraftId` is deliberately left where it is.
-          set((state) => ({
-            drafts: [...uniqueLandingDrafts(state.drafts), next],
-          }));
+          set((state) => {
+            const unique = uniqueLandingDrafts(state.drafts);
+            const drafts = [...unique, next];
+            // Rows the dedupe removed are not told to the index, which the
+            // next lookup then builds.
+            if (unique.length === state.drafts.length)
+              landingIndex.carry(state.drafts, drafts, {
+                left: [],
+                arrived: { draftId: next.id, location: next },
+                reordered: false,
+              });
+            return { drafts };
+          });
         } catch (error: unknown) {
           // persist sets memory first, then writes storage, and a refused
           // write throws out of `set` with the row already in memory. For a
@@ -1591,7 +1602,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
         }
         draftRuntimeRegistry.close(id);
         set({
-          drafts: withoutLandingDraft(drafts, id),
+          drafts: withoutLandingDrafts(drafts, new Set([id])),
           activeDraftId: activeDraftId === id ? null : activeDraftId,
         });
         scheduleLandingImageReconcile();
@@ -2987,6 +2998,9 @@ const landingIndex = new DraftIdIndex<
 >((drafts, add) => {
   for (const draft of drafts) add(draft.id, draft);
 });
+useLandingDraftStore.subscribe((state) => {
+  landingIndex.release(state.drafts);
+});
 
 /** The row `drafts` holds for `draftId`, the first where two carry it. */
 export function findLandingDraftById(
@@ -2997,13 +3011,14 @@ export function findLandingDraftById(
 }
 
 /**
- * `drafts` with `fields` written onto the row carrying `draftId`, telling the
- * id index about the row it replaced so a lookup after it builds nothing.
+ * `drafts` with `update`'s fields written onto each row carrying `draftId`,
+ * telling the id index about the row it replaced so a lookup after it builds
+ * nothing.
  */
-function withLandingDraftFields(
+function withLandingDraftUpdated(
   drafts: ReadonlyArray<LandingDraftTab>,
   draftId: string,
-  fields: Omit<Partial<LandingDraftTab>, "id">,
+  update: (draft: LandingDraftTab) => Omit<Partial<LandingDraftTab>, "id">,
 ): ReadonlyArray<LandingDraftTab> {
   const next: LandingDraftTab[] = [];
   let first: LandingDraftTab | null = null;
@@ -3012,13 +3027,30 @@ function withLandingDraftFields(
       next.push(draft);
       continue;
     }
-    const row = { ...draft, ...fields };
+    const row = { ...draft, ...update(draft) };
     first ??= row;
     next.push(row);
   }
-  if (first === null) landingIndex.carry(drafts, next, null, null);
-  else landingIndex.carry(drafts, next, draftId, { draftId, location: first });
+  landingIndex.carry(
+    drafts,
+    next,
+    first === null
+      ? { left: [], arrived: null, reordered: false }
+      : {
+          left: [draftId],
+          arrived: { draftId, location: first },
+          reordered: false,
+        },
+  );
   return next;
+}
+
+function withLandingDraftFields(
+  drafts: ReadonlyArray<LandingDraftTab>,
+  draftId: string,
+  fields: Omit<Partial<LandingDraftTab>, "id">,
+): ReadonlyArray<LandingDraftTab> {
+  return withLandingDraftUpdated(drafts, draftId, () => fields);
 }
 
 /** `drafts` with `row` last, in place of any row carrying its id. */
@@ -3027,17 +3059,25 @@ function withLandingDraftLast(
   row: LandingDraftTab,
 ): ReadonlyArray<LandingDraftTab> {
   const next = [...drafts.filter((draft) => draft.id !== row.id), row];
-  landingIndex.carry(drafts, next, row.id, { draftId: row.id, location: row });
+  landingIndex.carry(drafts, next, {
+    left: [row.id],
+    arrived: { draftId: row.id, location: row },
+    reordered: false,
+  });
   return next;
 }
 
-/** `drafts` without the row carrying `draftId`. */
-function withoutLandingDraft(
+/** `drafts` without the rows carrying `draftIds`. */
+function withoutLandingDrafts(
   drafts: ReadonlyArray<LandingDraftTab>,
-  draftId: string,
+  draftIds: ReadonlySet<string>,
 ): ReadonlyArray<LandingDraftTab> {
-  const next = drafts.filter((draft) => draft.id !== draftId);
-  landingIndex.carry(drafts, next, draftId, null);
+  const next = drafts.filter((draft) => !draftIds.has(draft.id));
+  landingIndex.carry(drafts, next, {
+    left: [...draftIds],
+    arrived: null,
+    reordered: false,
+  });
   return next;
 }
 
@@ -3216,9 +3256,7 @@ export function reopenLandingDraftView(draftId: string): void {
     return;
   }
   useLandingDraftStore.setState((state) => ({
-    drafts: state.drafts.map((d) =>
-      d.id === draftId ? { ...d, closed: false } : d,
-    ),
+    drafts: withLandingDraftFields(state.drafts, draftId, { closed: false }),
   }));
 }
 
@@ -3645,11 +3683,10 @@ export function rememberLandingBlobsOnHost(
 ): void {
   if (hashes.length === 0) return;
   useLandingDraftStore.setState((state) => ({
-    drafts: state.drafts.map((draft) => {
-      if (draft.id !== draftId) return draft;
+    drafts: withLandingDraftUpdated(state.drafts, draftId, (draft) => {
       const next = new Set(draft.confirmedHostBlobHashes);
       for (const hash of hashes) next.add(hash);
-      return { ...draft, confirmedHostBlobHashes: [...next] };
+      return { confirmedHostBlobHashes: [...next] };
     }),
   }));
 }
@@ -3680,7 +3717,7 @@ function evictAdoptedLandingMirrors(
       .slice(0, overflow)
       .map((draft) => draft.id),
   );
-  return drafts.filter((draft) => !evictIds.has(draft.id));
+  return withoutLandingDrafts(drafts, evictIds);
 }
 
 /**
