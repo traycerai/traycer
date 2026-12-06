@@ -97,6 +97,10 @@ import {
   type FailedProviderProfileAttempt,
 } from "./add-provider-profile-dialog";
 import { ProviderProfileScopedSection } from "./provider-profile-scoped-section";
+import {
+  ProvidersPageSignInHoldProvider,
+  useProvidersPageSignInHolds,
+} from "./providers-page-sign-in-hold";
 import { FallbackCrossLinkRow } from "./fallback/fallback-cross-link-row";
 import { ProviderUsageLimitsSection } from "./provider-usage-limits-section";
 import {
@@ -738,6 +742,7 @@ function ProvidersPanelBody({
   const { canReset, wholeFileUnreadable, unreadableProviderIds } =
     useProviderSettingsFileResets(hostId);
   const signInWaiting = useSignInWaitingOnHost(hostId);
+  const signInHolds = useProvidersPageSignInHolds();
   if (query.isPending) {
     return (
       <div className="flex items-center gap-2 px-6 py-8 text-ui-sm text-muted-foreground">
@@ -747,7 +752,7 @@ function ProvidersPanelBody({
   }
   let list: ProvidersListResponse;
   if (query.isError) {
-    const kept = listKeptForWaitingSignIn(query, signInWaiting);
+    const kept = listKeptForSignIn(query, signInWaiting, signInHolds.held);
     if (kept === undefined) {
       // A PRE-SEND transport failure says nothing about the RPC or the host's
       // version - the request was never put on the wire. On a remote host this
@@ -917,12 +922,14 @@ function ProvidersPanelBody({
     );
   }
   const rail = (
-    <ProvidersRailLayout
-      providers={providers}
-      profileRecordsEnvironmentId={list.profileRecordsEnvironmentId}
-      hostId={hostId}
-      isSelectedHostLocal={isSelectedHostLocal}
-    />
+    <ProvidersPageSignInHoldProvider value={signInHolds.hold}>
+      <ProvidersRailLayout
+        providers={providers}
+        profileRecordsEnvironmentId={list.profileRecordsEnvironmentId}
+        hostId={hostId}
+        isSelectedHostLocal={isSelectedHostLocal}
+      />
+    </ProvidersPageSignInHoldProvider>
   );
   if (!canReset || !wholeFileUnreadable) {
     return (
@@ -950,19 +957,23 @@ function ProvidersPanelBody({
 }
 
 /**
- * The last list, kept through a failed read while a sign-in waits on this
- * page's host. That wait outlasts the host going away (it is asked again once
- * the host is back), and its dialog is part of this page: a read the host's
+ * The last list, kept through a failed read while a sign-in still needs this
+ * page. A sign-in dialog of this page that holds an attempt keeps it through
+ * any failed read: the dialog lives in the page, the read that failed can be
+ * the one its named result waits on, and the dialog offers that read again.
+ * A wait out on this page's host from anywhere else outlasts the host going
+ * away (it is asked again once the host is back), so a read the host's
  * absence failed (unreachable, or closed by its own restart) keeps the page
- * and its dialog as they were. With no wait out on this host, or any other
- * failure, there is nothing to keep.
+ * as it was. Otherwise there is nothing to keep.
  */
-function listKeptForWaitingSignIn(
+function listKeptForSignIn(
   query: ProvidersListQuery,
   signInWaiting: boolean,
+  signInHeld: boolean,
 ): ProvidersListResponse | undefined {
-  if (!signInWaiting || !query.isError) return undefined;
-  return lostWithHost(query.error) ? query.data : undefined;
+  if (!query.isError) return undefined;
+  if (signInHeld) return query.data;
+  return signInWaiting && lostWithHost(query.error) ? query.data : undefined;
 }
 
 const NO_UNREADABLE_PROVIDER_IDS: readonly string[] = [];

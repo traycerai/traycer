@@ -2900,7 +2900,7 @@ describe("<ProvidersSettingsPanel />", () => {
     resetHostConnectionRegistryForTest();
   });
 
-  it("shows the page read error after a sign-in echo has no row, then renders the profile after Retry", async () => {
+  async function openAddThatSignsInButCannotReadTheList(listFailure: Error) {
     let listCalls = 0;
     const signedInProfile = pinProfile({
       profileId: "managed-profile",
@@ -2987,7 +2987,7 @@ describe("<ProvidersSettingsPanel />", () => {
       handlers: {
         "providers.list": () => {
           listCalls += 1;
-          if (listCalls === 2) throw new Error("list read failed");
+          if (listCalls === 2) throw listFailure;
           return listResponse(
             listCalls >= 3
               ? [existingProfile, signedInProfile]
@@ -3042,6 +3042,95 @@ describe("<ProvidersSettingsPanel />", () => {
     fireEvent.click(addProfile);
     await screen.findByRole("dialog", { name: "Add a profile" });
     fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
+    return {
+      listCalls: () => listCalls,
+      pageQueryClient,
+      signedInProfile,
+      existingProfile,
+    };
+  }
+
+  const LIST_READ_FAILURES: readonly (readonly [string, () => Error])[] = [
+    [
+      "an RPC error",
+      () =>
+        new HostRpcError({
+          code: "RPC_ERROR",
+          message: "providers.list failed",
+          requestId: "req-list-after-named-result",
+          method: "providers.list",
+          fatalDetails: null,
+        }),
+    ],
+    [
+      "the host going away",
+      () =>
+        new HostRpcError({
+          code: "RPC_ERROR",
+          message: "The host is restarting.",
+          requestId: "req-list-after-named-result-restart",
+          method: "providers.list",
+          fatalDetails: {
+            code: HOST_RESTARTING_FATAL_CODE,
+            reason: "The host is restarting.",
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+            retryable: true,
+          },
+        }),
+    ],
+  ];
+
+  it.each(LIST_READ_FAILURES)(
+    "keeps the Add dialog with Retry after %s reads the list after a named sign-in, and Retry settles the same attempt",
+    async (_shape, makeFailure) => {
+      const scenario =
+        await openAddThatSignsInButCannotReadTheList(makeFailure());
+      const dialog = await screen.findByRole("dialog", {
+        name: "Add a profile",
+      });
+      const retry = await within(dialog).findByRole("button", {
+        name: "Retry",
+      });
+      expect(
+        within(dialog).getByText("Couldn't load provider state."),
+      ).toBeTruthy();
+      expect(scenario.listCalls()).toBe(2);
+      fireEvent.click(retry);
+      expect(await within(dialog).findByText("Signed in as Work")).toBeTruthy();
+      expect(scenario.listCalls()).toBe(3);
+      expect(providerMocks.startLoginMutate).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText("Couldn't load provider state.")).toBeNull();
+      const listKey = hostQueryKeys.method<HostRpcRegistry, "providers.list">(
+        "host-1",
+        "providers.list",
+        { native: null },
+      );
+      expect(
+        scenario.pageQueryClient
+          .getQueryData<ResponseOfMethod<HostRpcRegistry, "providers.list">>(
+            listKey,
+          )
+          ?.providers.flatMap((state) =>
+            state.profiles.map((row) => row.profileId),
+          ),
+      ).toEqual([
+        scenario.existingProfile.profileId,
+        scenario.signedInProfile.profileId,
+      ]);
+    },
+  );
+
+  it("shows the page read error once the Add dialog is closed while the list cannot be read", async () => {
+    const failure = LIST_READ_FAILURES.at(0);
+    if (failure === undefined) throw new Error("No list failure is defined");
+    const makeFailure = failure[1];
+    await openAddThatSignsInButCannotReadTheList(makeFailure());
+    const dialog = await screen.findByRole("dialog", {
+      name: "Add a profile",
+    });
+    await within(dialog).findByRole("button", { name: "Retry" });
+    fireEvent.keyDown(document, { key: "Escape" });
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
@@ -3049,35 +3138,11 @@ describe("<ProvidersSettingsPanel />", () => {
       "Couldn't load provider state.",
     );
     expect(unreadable).toHaveLength(1);
-    expect(listCalls).toBe(2);
-    const pageError = unreadable.at(0);
-    if (pageError === undefined) throw new Error("Page error is missing");
-    expect(pageError.closest('[role="dialog"]')).toBeNull();
-    const pageErrorCard = pageError.parentElement;
-    if (pageErrorCard === null) throw new Error("Page error card is missing");
-    fireEvent.click(
-      within(pageErrorCard).getByRole("button", { name: "Retry" }),
-    );
-    const listKey = hostQueryKeys.method<HostRpcRegistry, "providers.list">(
-      "host-1",
-      "providers.list",
-      { native: null },
-    );
-    await waitFor(() => {
-      expect(
-        pageQueryClient
-          .getQueryData<ResponseOfMethod<HostRpcRegistry, "providers.list">>(
-            listKey,
-          )
-          ?.providers.flatMap((state) =>
-            state.profiles.map((profile) => profile.profileId),
-          ),
-      ).toEqual([existingProfile.profileId, signedInProfile.profileId]);
-    });
-    expect(listCalls).toBe(3);
+    expect(unreadable[0]?.closest('[role="dialog"]')).toBeNull();
+    expect(providerMocks.startLoginMutate).toHaveBeenCalledTimes(1);
   });
 
-  it("shows the page read error after Sign in again cannot read the named profile, then keeps the editor closed", async () => {
+  it("keeps the editor with Retry after Sign in again cannot read the named profile, and Retry settles the same attempt", async () => {
     let listCalls = 0;
     let awaitCalls = 0;
     const existingProfile = profile({
@@ -3167,7 +3232,7 @@ describe("<ProvidersSettingsPanel />", () => {
       availabilityPending: false,
       profiles: [...profiles],
     });
-    const { client, messenger } = buildEnvironmentClient({
+    const { client } = buildEnvironmentClient({
       hostId: "host-reauth-page",
       handlers: {
         "providers.list": () => {
@@ -3239,11 +3304,6 @@ describe("<ProvidersSettingsPanel />", () => {
         mutations: { retry: false },
       },
     });
-    const listKey = hostQueryKeys.method<HostRpcRegistry, "providers.list">(
-      "host-reauth-page",
-      "providers.list",
-      { native: null },
-    );
     rtlRender(
       <QueryClientProvider client={queryClient}>
         <TooltipProvider>
@@ -3265,45 +3325,21 @@ describe("<ProvidersSettingsPanel />", () => {
       expect(awaitCalls).toBe(2);
       expect(listCalls).toBe(3);
     });
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).toBeNull();
+    const editor = await screen.findByRole("dialog", {
+      name: "Sign in again",
     });
-    const unreadable = await screen.findAllByText(
-      "Couldn't load provider state.",
-    );
-    expect(unreadable).toHaveLength(1);
+    const retry = await within(editor).findByRole("button", { name: "Retry" });
+    expect(
+      within(editor).getByText("Couldn't load provider state."),
+    ).toBeTruthy();
     expect(listCalls).toBe(3);
+    fireEvent.click(retry);
     expect(
-      messenger.calls.filter((call) => call.method === "providers.list"),
-    ).toHaveLength(3);
-    expect(
-      queryClient
-        .getQueryData<ResponseOfMethod<HostRpcRegistry, "providers.list">>(
-          listKey,
-        )
-        ?.providers[0]?.profiles.map((row) => row.profileId),
-    ).toEqual([existingProfile.profileId]);
-    const pageError = unreadable.at(0);
-    if (pageError === undefined) throw new Error("Page error is missing");
-    expect(pageError.closest('[role="dialog"]')).toBeNull();
-    const pageErrorCard = pageError.parentElement;
-    if (pageErrorCard === null) throw new Error("Page error card is missing");
-    fireEvent.click(
-      within(pageErrorCard).getByRole("button", { name: "Retry" }),
-    );
-    await waitFor(() => {
-      expect(listCalls).toBe(4);
-      expect(
-        queryClient
-          .getQueryData<ResponseOfMethod<HostRpcRegistry, "providers.list">>(
-            listKey,
-          )
-          ?.providers.flatMap((state) =>
-            state.profiles.map((row) => row.profileId),
-          ),
-      ).toEqual([updatedProfile.profileId, signedInProfile.profileId]);
-    });
-    expect(screen.queryAllByRole("dialog")).toHaveLength(0);
+      await within(editor).findByRole("button", { name: "Keep new account" }),
+    ).toBeTruthy();
+    expect(listCalls).toBe(4);
+    expect(providerMocks.startLoginMutate).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText("Couldn't load provider state.")).toBeNull();
   });
 
   afterEach(() => {

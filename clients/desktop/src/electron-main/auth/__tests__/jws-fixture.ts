@@ -1,7 +1,7 @@
-import { createSign, generateKeyPairSync, type KeyObject } from "node:crypto";
+import { generateKeyPairSync, sign } from "node:crypto";
 
 /**
- * A real RS256 signing key plus the JWK authn-v3 would publish for it, so the
+ * A real ML-DSA-65 signing key plus the JWK authn-v3 would publish for it, so the
  * bearer-verification suites drive the actual crypto rather than a stubbed
  * "is valid" answer. Shared with the auth-IPC arms in `runner-ipc.test.ts`.
  */
@@ -10,32 +10,49 @@ export interface BearerSigningKey {
   /** The published public JWK, tagged with its signing class. */
   readonly publicJwk: Record<string, unknown>;
   sign(payload: Record<string, unknown>): string;
+  /** Signs the given encoded segments as they are spelled and joins them. */
+  signSegments(headerSegment: string, payloadSegment: string): string;
 }
+
+const ML_DSA_65_PUBLIC_KEY_BYTES = 1_952;
 
 export function createSigningKey(
   kid: string,
   signingClass: string,
 ): BearerSigningKey {
-  const { publicKey, privateKey } = generateKeyPairSync("rsa", {
-    modulusLength: 2048,
-  });
+  const { publicKey, privateKey } = generateKeyPairSync("ml-dsa-65");
+  // The raw key is the tail of the runtime's own SPKI export, so the verifier's
+  // fixed SPKI prefix is checked against what the runtime itself encodes.
+  const spki = publicKey.export({ format: "der", type: "spki" });
+  const pub = spki.subarray(spki.length - ML_DSA_65_PUBLIC_KEY_BYTES);
+  const signSegments = (
+    headerSegment: string,
+    payloadSegment: string,
+  ): string => {
+    const signingInput = `${headerSegment}.${payloadSegment}`;
+    const signature = sign(
+      null,
+      Buffer.from(signingInput, "utf8"),
+      privateKey,
+    ).toString("base64url");
+    return `${signingInput}.${signature}`;
+  };
   return {
     kid,
     publicJwk: {
-      ...exportJwk(publicKey),
+      kty: "AKP",
+      alg: "ML-DSA-65",
+      pub: pub.toString("base64url"),
       kid,
-      alg: "RS256",
       use: "sig",
       traycer_class: signingClass,
     },
-    sign(payload) {
-      const signingInput = `${encodeSegment({ alg: "RS256", typ: "JWT", kid })}.${encodeSegment(payload)}`;
-      const signature = createSign("RSA-SHA256")
-        .update(signingInput)
-        .sign(privateKey)
-        .toString("base64url");
-      return `${signingInput}.${signature}`;
-    },
+    sign: (payload) =>
+      signSegments(
+        encodeSegment({ alg: "ML-DSA-65", kid }),
+        encodeSegment(payload),
+      ),
+    signSegments,
   };
 }
 
@@ -66,9 +83,4 @@ export function jwksResponse(
     status: 200,
     headers: { "content-type": "application/json" },
   });
-}
-
-function exportJwk(key: KeyObject): Record<string, unknown> {
-  const jwk = key.export({ format: "jwk" });
-  return { kty: jwk.kty, n: jwk.n, e: jwk.e };
 }
