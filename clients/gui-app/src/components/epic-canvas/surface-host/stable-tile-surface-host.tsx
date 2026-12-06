@@ -223,9 +223,9 @@ function TileSurfaceRecord(props: {
   }, [instanceId, slotElement]);
 
   // Showing a record moves nothing by itself, so a show reads no layout: the
-  // slot either still has the rect this record holds, or the coordinator's
-  // next pass - after this frame's layout, before its paint - delivers the
-  // new one, including a slot that stayed 0x0. A body that has never mounted
+  // slot either still has the rect this record holds, or the coordinator reads
+  // it in its next delivery - after this frame's layout, before its paint -
+  // and delivers the new one, including a slot that stayed 0x0. A body that has never mounted
   // is the exception: its mount latch opens on a rect read now, so it mounts
   // in this commit. Only records born hidden wait for usable geometry; once
   // mounted, the body stays mounted.
@@ -234,7 +234,7 @@ function TileSurfaceRecord(props: {
     const wasVisible = wasVisibleRef.current;
     wasVisibleRef.current = visible;
     if (!visible || wasVisible) return;
-    if (canMountBody) requestTileSurfaceGeometryPass();
+    if (canMountBody) requestTileSurfaceGeometryPass(instanceId);
     else remeasureTileSurfaceGeometrySlot(instanceId);
   }, [canMountBody, instanceId, visible]);
 
