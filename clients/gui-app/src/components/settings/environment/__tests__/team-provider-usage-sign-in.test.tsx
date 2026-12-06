@@ -215,6 +215,50 @@ describe("team Providers usage sign-in", () => {
     expect(loginHostIds).toEqual([]);
   });
 
+  it("consumes a focus sign-in request for a team account that reads waiting, and starts none when its row later turns signed out", async () => {
+    const recordWith = (readerLabel: "waiting" | "needs-sign-in") =>
+      teamProfileRecordsBody([
+        teamProfileRecord({
+          profileId: TEAM_PROFILE_ID,
+          harnessId: "antigravity",
+          name: "Team Antigravity",
+          readerLabel,
+          kind: "oauth_code",
+        }),
+      ]);
+    const harness = await mountTeamAntigravity("editor", [reachableHost]);
+    teamProfileRecordHttpBoundary.list = {
+      status: 200,
+      body: recordWith("waiting"),
+    };
+    armUsageSignInFocus(TEAM_PROFILE_ID);
+    render(<TeamProviders />, { wrapper: harness.Wrapper });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_001);
+    });
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(harness.paramsOf("providers.startLogin")).toEqual([]);
+    expect(loginHostIds).toEqual([]);
+    // The request is consumed, not held for later.
+    expect(useProvidersFocusStore.getState().startSignIn).toBe(false);
+
+    // The records answer again, now signed out: the consumed request must not
+    // start anything.
+    teamProfileRecordHttpBoundary.list = {
+      status: 200,
+      body: recordWith("needs-sign-in"),
+    };
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_001);
+    });
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(harness.paramsOf("providers.startLogin")).toEqual([]);
+    expect(loginHostIds).toEqual([]);
+  });
+
   it("gives a viewer a disabled quota line and no dialog, for the line and for a focus request", async () => {
     const harness = await mountTeamAntigravity("viewer", [reachableHost]);
     armUsageSignInFocus(TEAM_PROFILE_ID);
