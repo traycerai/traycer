@@ -299,14 +299,16 @@ export interface ComposerPromptEditorProps {
    */
   readonly onUserInput?: (wasEmpty: boolean) => void;
   /**
-   * Caret/selection moved with no document mutation. Deliberately carries no
-   * `content` - a selection-only event must never serialize the document (it
-   * can carry multi-megabyte inline images), so this never calls `getJSON()`.
+   * Caret/selection moved. Deliberately carries no `content` - a
+   * selection-only event must never serialize the document (it can carry
+   * multi-megabyte inline images), so this never calls `getJSON()`.
+   * `documentChanged`: the same transaction changed the document, and
+   * `onDocumentChange` follows with this selection.
    */
-  readonly onSelectionChange: (selection: {
-    readonly from: number;
-    readonly to: number;
-  }) => void;
+  readonly onSelectionChange: (
+    selection: { readonly from: number; readonly to: number },
+    documentChanged: boolean,
+  ) => void;
   readonly onSubmit: (source: ChatComposerSubmitSource) => void;
   readonly onPaste: ClipboardEventHandler<HTMLElement>;
   readonly onDragOver: DragEventHandler<HTMLElement>;
@@ -575,15 +577,21 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
         });
         if (authored) onAuthoredDocumentChangeRef.current?.();
       },
-      onSelectionUpdate({ editor: updatedEditor }) {
+      onSelectionUpdate({ editor: updatedEditor, transaction }) {
         if (projectingContentRef.current) return;
         // Never call `getJSON()` here - a selection-only event must not
         // serialize the document, which can carry multi-megabyte inline
-        // images.
-        onSelectionChangeRef.current({
-          from: updatedEditor.state.selection.from,
-          to: updatedEditor.state.selection.to,
-        });
+        // images. Tiptap emits this before `update`, which it emits for the
+        // same transaction exactly when the document changed and the
+        // transaction did not set `preventUpdate`.
+        onSelectionChangeRef.current(
+          {
+            from: updatedEditor.state.selection.from,
+            to: updatedEditor.state.selection.to,
+          },
+          transaction.getMeta("preventUpdate") !== true &&
+            !transaction.before.eq(updatedEditor.state.doc),
+        );
       },
     },
     [],
@@ -792,7 +800,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       );
       if (selection === null) {
         const { from, to } = editor.state.selection;
-        onSelectionChangeRef.current({ from, to });
+        onSelectionChangeRef.current({ from, to }, false);
       }
     },
     [applyContent, editor],

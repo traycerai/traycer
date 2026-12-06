@@ -440,6 +440,24 @@ function isDraftSelection(value: unknown): value is DraftSelection {
   );
 }
 
+/**
+ * The saved form of each row, kept per row value: `partialize` prepares only
+ * the rows a write changed (strip, serialize), while the record itself is
+ * still serialized whole. Rows are never mutated, so a value's saved form
+ * never changes.
+ */
+const savedRows = new WeakMap<DraftState, DraftState | string>();
+
+/** `draft` as the record keeps it: a string on the desktop, a row elsewhere. */
+function savedRow(draft: DraftState): DraftState | string {
+  const saved = savedRows.get(draft);
+  if (saved !== undefined) return saved;
+  const row = persistedDraftRow(draft);
+  const next = draftHome.kind === "desktop" ? JSON.stringify(row) : row;
+  savedRows.set(draft, next);
+  return next;
+}
+
 export const useComposerDraftStore = create<ComposerDraftStore>()(
   persistRouted(
     (set, get) => ({
@@ -757,14 +775,10 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           ...(canvasByWindow === undefined ? {} : { canvasByWindow }),
           pendingSubmittedDraftDeletes: state.pendingSubmittedDraftDeletes,
           drafts: Object.fromEntries(
-            Object.entries(state.drafts).map(([key, draft]) => {
-              if (draft === undefined) return [key, draft];
-              const row = persistedDraftRow(draft);
-              return [
-                key,
-                draftHome.kind === "desktop" ? JSON.stringify(row) : row,
-              ];
-            }),
+            Object.entries(state.drafts).map(([key, draft]) => [
+              key,
+              draft === undefined ? draft : savedRow(draft),
+            ]),
           ),
         };
       },
@@ -867,7 +881,7 @@ function rowsServedAsHeld(
     const saved = persistedState.drafts[key];
     if (
       serializeUnstampedMirroredDraft(saved) ===
-      serializeUnstampedMirroredDraft(JSON.stringify(persistedDraftRow(draft)))
+      serializeUnstampedMirroredDraft(savedRow(draft))
     )
       kept[key] = draft;
   }

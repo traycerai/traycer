@@ -61,7 +61,10 @@ interface ChatComposerEditorSlotProps {
     content: JsonContent,
     selection: { from: number; to: number },
   ) => void;
-  readonly onSelectionChange: (selection: { from: number; to: number }) => void;
+  readonly onSelectionChange: (
+    selection: { from: number; to: number },
+    documentChanged: boolean,
+  ) => void;
   readonly onSubmit: (source: ChatComposerSubmitSource) => void;
   /** True while a Cmd+Enter here would steer the running turn (decision 8 hint). */
   readonly steerHintActive: boolean;

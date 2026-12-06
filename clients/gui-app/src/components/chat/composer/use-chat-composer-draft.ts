@@ -1,7 +1,6 @@
 import {
   useCallback,
   useEffect,
-  useMemo,
   useRef,
   useState,
   type RefObject,
@@ -21,10 +20,15 @@ import {
   bindComposerDraftHost,
   unbindComposerDraftHost,
 } from "@/lib/drafts/draft-mirror-coordinator";
+import {
+  containsFileAttachments,
+  containsPendingFileAttachment,
+} from "@/lib/composer/file-attachments";
 import { containsImageAtoms } from "@/lib/composer/image-atoms";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 
 import type { ComposerPromptEditorHandle } from "./composer-prompt-editor";
+import { isSuggestionPlaceholderDocument } from "./prompt-suggestion";
 
 interface UseChatComposerDraftArgs {
   /** The chat in its task: the draft's key, so it never meets another task's. */
@@ -70,29 +74,24 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
       ? initialDraft.content
       : EMPTY_COMPOSER_DRAFT.content;
 
-  const draftContent = useComposerDraftStore(
-    (state) =>
-      selectComposerDraft(state.drafts, args.address)?.content ??
-      EMPTY_COMPOSER_DRAFT.content,
-  );
   const draftResetEpoch = useComposerDraftStore(
     (state) =>
       selectComposerDraft(state.drafts, args.address)?.resetEpoch ?? -1,
   );
-  const draftHasText = useMemo(
-    () =>
-      extractPlainTextFromComposerJSONContent(draftContent).trim().length > 0,
-    [draftContent],
-  );
+  // What the composer reads of the document is booleans, so a keystroke
+  // re-renders it only when one of them flips: the editor already shows the
+  // text, and the attachment strip reads the document itself.
+  const draftHasText = useDraftContentFact(args.address, hasText);
+  const draftHasImageAtoms = useDraftContentFact(args.address, hasImageAtoms);
+  const draftHasFiles = useDraftContentFact(args.address, hasFiles);
+  const draftHasPendingFile = useDraftContentFact(args.address, hasPendingFile);
+  const draftIsPlaceholder = useDraftContentFact(args.address, isPlaceholder);
   const draftAnnotationCount = useComposerDraftStore(
     (state) =>
       selectComposerDraft(state.drafts, args.address)?.browserAnnotations
         .length ?? 0,
   );
-  const draftHasImages = useMemo(
-    () => containsImageAtoms(draftContent) || draftAnnotationCount > 0,
-    [draftContent, draftAnnotationCount],
-  );
+  const draftHasImages = draftHasImageAtoms || draftAnnotationCount > 0;
 
   const handleDocumentChange = useCallback(
     (content: JsonContent, selection: { from: number; to: number }) => {
@@ -101,8 +100,12 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
     [args.address, setSnapshotInStore],
   );
 
+  // A caret moved by a document change is saved with that change, which
+  // `handleDocumentChange` receives next: saving it here first would write
+  // the row once more, with the old document under the new caret.
   const handleSelectionChange = useCallback(
-    (selection: { from: number; to: number }) => {
+    (selection: { from: number; to: number }, documentChanged: boolean) => {
+      if (documentChanged) return;
       setSelectionInStore(args.address, selection, args.hostId);
     },
     [args.address, args.hostId, setSelectionInStore],
@@ -203,10 +206,52 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   return {
     initialContent,
     initialSelection,
-    draftContent,
     draftHasText,
     draftHasImages,
+    draftHasFiles,
+    draftHasPendingFile,
+    draftIsPlaceholder,
     handleDocumentChange,
     handleSelectionChange,
   };
+}
+
+/**
+ * `fact` of a document, computed once per document value. Every composer's
+ * selectors run on every draft store change, any chat's included, and a
+ * document they did not see change is answered from here.
+ */
+function factPerDocument(
+  fact: (content: JsonContent) => boolean,
+): (content: JsonContent) => boolean {
+  const known = new WeakMap<JsonContent, boolean>();
+  return (content) => {
+    const cached = known.get(content);
+    if (cached !== undefined) return cached;
+    const answer = fact(content);
+    known.set(content, answer);
+    return answer;
+  };
+}
+
+const hasText = factPerDocument(
+  (content) =>
+    extractPlainTextFromComposerJSONContent(content).trim().length > 0,
+);
+const hasImageAtoms = factPerDocument(containsImageAtoms);
+const hasFiles = factPerDocument(containsFileAttachments);
+const hasPendingFile = factPerDocument(containsPendingFileAttachment);
+const isPlaceholder = factPerDocument(isSuggestionPlaceholderDocument);
+
+/** `fact` of the document saved at `address`, the empty document when none. */
+function useDraftContentFact(
+  address: ChatDraftAddress,
+  fact: (content: JsonContent) => boolean,
+): boolean {
+  return useComposerDraftStore((state) =>
+    fact(
+      selectComposerDraft(state.drafts, address)?.content ??
+        EMPTY_COMPOSER_DRAFT.content,
+    ),
+  );
 }

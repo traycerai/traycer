@@ -1,3 +1,4 @@
+import { Profiler } from "react";
 import {
   act,
   cleanup,
@@ -5,10 +6,19 @@ import {
   renderHook,
   screen,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
-import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import {
+  readComposerDraftSnapshot,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
+import { editorOf } from "@/components/bots/__tests__/bot-box-test-support";
+import {
+  docOfFileNodes,
+  fileNodeAttrs,
+} from "@/lib/composer/__tests__/file-attachment-fixtures";
+import { appendImageAttachmentAtoms } from "@/lib/composer/image-atoms";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import { STUB_ANNOTATION_ELEMENT } from "@/lib/browser-view/annotation/__tests__/browser-annotation-fixtures";
 import {
@@ -21,6 +31,17 @@ import type { ComposerPromptEditorHandle } from "../composer-prompt-editor";
 import { createFakeComposerPromptEditorHandle } from "./composer-prompt-editor-handle-fixtures";
 import { ComposerDraftEditorHarness } from "./composer-draft-test-support";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
+
+vi.mock("@/lib/composer/tiptap-json-content", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/composer/tiptap-json-content")>();
+  return {
+    ...actual,
+    extractPlainTextFromComposerJSONContent: vi.fn(
+      actual.extractPlainTextFromComposerJSONContent,
+    ),
+  };
+});
 
 afterEach(() => {
   cleanup();
@@ -502,5 +523,225 @@ describe("useChatComposerDraft browser annotation image gating", () => {
         .removeBrowserAnnotation(epic1Chat(taskId), "ann-remove");
     });
     expect(result.current.draftHasImages).toBe(false);
+  });
+});
+
+function editableOf(container: HTMLElement): HTMLElement {
+  const input = container.querySelector<HTMLElement>("[contenteditable]");
+  if (input === null) throw new Error("editor view missing");
+  return input;
+}
+
+describe("useChatComposerDraft typing", () => {
+  it("saves a typed change's content with the caret after it, and a later caret-only move saves the caret", async () => {
+    const taskId = "task-typing";
+    const editorRef: { current: ComposerPromptEditorHandle | null } = {
+      current: null,
+    };
+    const selectionRef: {
+      current: { readonly from: number; readonly to: number } | null;
+    } = { current: null };
+    const ready = Promise.withResolvers<void>();
+    const { container } = render(
+      <ComposerDraftEditorHarness
+        chatId={taskId}
+        epicId="epic-1"
+        hostId="host-1"
+        editorRef={editorRef}
+        selectionRef={selectionRef}
+        onReady={ready.resolve}
+      />,
+    );
+    await ready.promise;
+    const handle = editorRef.current;
+    if (handle === null) throw new Error("editor handle missing");
+
+    act(() => {
+      handle.insertDictatedText("typed");
+    });
+
+    const typedRow = readComposerDraftSnapshot(epic1Chat(taskId));
+    expect(typedRow.content).toEqual(handle.getJSON());
+    expect(JSON.stringify(typedRow.content)).toContain("typed");
+    const editor = editorOf(editableOf(container));
+    const { from, to } = editor.state.selection;
+    expect(typedRow.selection).toEqual({ from, to });
+    expect(from).toBeGreaterThan(1);
+
+    act(() => {
+      editor.commands.setTextSelection(2);
+    });
+
+    const movedRow = readComposerDraftSnapshot(epic1Chat(taskId));
+    expect(movedRow.selection).toEqual({ from: 2, to: 2 });
+    expect(movedRow.content).toEqual(typedRow.content);
+  });
+});
+
+describe("useChatComposerDraft render count", () => {
+  function renderCounted() {
+    const taskId = "task-render-count";
+    const { handle } = fakeHandle(true);
+    const editorRef = { current: handle as ComposerPromptEditorHandle | null };
+    let commits = 0;
+    const view = renderHook(
+      () =>
+        useChatComposerDraft({
+          address: epic1Chat(taskId),
+          hostId: "host-1",
+          editorRef,
+          editorReadyTick: 1,
+          chatTitle: null,
+          epicTitle: null,
+        }),
+      {
+        wrapper: ({ children }) => (
+          <Profiler
+            id="host"
+            onRender={() => {
+              commits += 1;
+            }}
+          >
+            {children}
+          </Profiler>
+        ),
+      },
+    );
+    const type = (content: JsonContent, caret: number) => {
+      act(() => {
+        view.result.current.handleDocumentChange(content, {
+          from: caret,
+          to: caret,
+        });
+      });
+    };
+    return { view, type, commits: () => commits };
+  }
+
+  it("re-renders the host only when the draft gains its first text or loses its last, not on later keystrokes", () => {
+    const { view, type, commits } = renderCounted();
+    expect(view.result.current.draftHasText).toBe(false);
+
+    const first = commits();
+    type(doc("a"), 2);
+    expect(commits()).toBe(first + 1);
+    expect(view.result.current.draftHasText).toBe(true);
+
+    const afterFirst = commits();
+    type(doc("ab"), 3);
+    type(doc("abc"), 4);
+    expect(commits()).toBe(afterFirst);
+    expect(view.result.current.draftHasText).toBe(true);
+
+    type(EMPTY_DOC, 1);
+    expect(commits()).toBe(afterFirst + 1);
+    expect(view.result.current.draftHasText).toBe(false);
+  });
+
+  it("reads each fact from the document: text, an image atom, a file attachment, a pending file, the empty paragraph", () => {
+    const { view, type } = renderCounted();
+    const facts = () => {
+      const {
+        draftHasText,
+        draftHasImages,
+        draftHasFiles,
+        draftHasPendingFile,
+      } = view.result.current;
+      return {
+        draftHasText,
+        draftHasImages,
+        draftHasFiles,
+        draftHasPendingFile,
+      };
+    };
+    const none = {
+      draftHasText: false,
+      draftHasImages: false,
+      draftHasFiles: false,
+      draftHasPendingFile: false,
+    };
+    expect(facts()).toEqual(none);
+    expect(view.result.current.draftIsPlaceholder).toBe(true);
+
+    type(doc("text"), 5);
+    expect(facts()).toEqual({ ...none, draftHasText: true });
+    expect(view.result.current.draftIsPlaceholder).toBe(false);
+
+    type(
+      appendImageAttachmentAtoms(EMPTY_DOC, [
+        {
+          id: "img-1",
+          fileName: "a.png",
+          mimeType: "image/png",
+          size: 1,
+          b64content: "AA==",
+          hash: "h",
+        },
+      ]),
+      2,
+    );
+    expect(facts()).toEqual({ ...none, draftHasImages: true });
+
+    type(docOfFileNodes([fileNodeAttrs({})]), 2);
+    expect(facts()).toEqual({ ...none, draftHasFiles: true });
+
+    type(docOfFileNodes([fileNodeAttrs({ uploadState: "pending" })]), 2);
+    expect(facts()).toEqual({
+      ...none,
+      draftHasFiles: true,
+      draftHasPendingFile: true,
+    });
+
+    type(EMPTY_DOC, 1);
+    expect(facts()).toEqual(none);
+    expect(view.result.current.draftIsPlaceholder).toBe(true);
+  });
+});
+
+describe("useChatComposerDraft facts across chats", () => {
+  it("reads another chat's document once, however often a different chat's draft changes", async () => {
+    const { extractPlainTextFromComposerJSONContent } =
+      await import("@/lib/composer/tiptap-json-content");
+    const walked = vi.mocked(extractPlainTextFromComposerJSONContent);
+    const chatA = epic1Chat("facts-chat-a");
+    const chatB = epic1Chat("facts-chat-b");
+    const { handle } = fakeHandle(true);
+    const editorRef = { current: handle as ComposerPromptEditorHandle | null };
+    act(() => {
+      useComposerDraftStore
+        .getState()
+        .setSnapshot(chatB, doc("b has text"), EMPTY_SELECTION);
+    });
+    const mountFor = (address: typeof chatA) =>
+      renderHook(() =>
+        useChatComposerDraft({
+          address,
+          hostId: "host-1",
+          editorRef,
+          editorReadyTick: 1,
+          chatTitle: null,
+          epicTitle: null,
+        }),
+      );
+    const a = mountFor(chatA);
+    const b = mountFor(chatB);
+    const documentOfB = readComposerDraftSnapshot(chatB).content;
+    expect(b.result.current.draftHasText).toBe(true);
+    walked.mockClear();
+
+    for (const text of ["a", "ab", "abc"]) {
+      act(() => {
+        a.result.current.handleDocumentChange(doc(text), { from: 1, to: 1 });
+      });
+    }
+
+    expect(a.result.current.draftHasText).toBe(true);
+    expect(walked.mock.calls.length).toBeGreaterThan(0);
+    expect(walked.mock.calls.map(([content]) => content)).not.toContain(
+      documentOfB,
+    );
+    expect(b.result.current.draftHasText).toBe(true);
+    expect(b.result.current.draftHasImages).toBe(false);
+    expect(b.result.current.draftIsPlaceholder).toBe(false);
   });
 });
