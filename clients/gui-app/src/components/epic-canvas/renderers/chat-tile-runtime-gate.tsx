@@ -1,3 +1,4 @@
+import { CHAT_SET_ASIDE_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
 import { useContext, type ReactNode } from "react";
 import { AlertTriangle } from "lucide-react";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
@@ -153,11 +154,9 @@ export function ChatTilePreContent(props: {
   if (frame.sandboxFooter) {
     return <div data-testid={props.testId} className="min-h-0 flex-1" />;
   }
-  // A sandbox a member destroyed is not a failed open: the pane's own line
-  // says who destroyed it, and there is nothing to try again.
-  if (ended !== null && session !== null && session.fatalClose !== null) {
-    return null;
-  }
+  const closed = closedNotFailed(session, ended !== null);
+  if (closed === "sandbox-ended") return null;
+  if (closed === "set-aside") return <ChatTileSetAside testId={props.testId} />;
   const view = describeChatPreContent(input);
   const onTryAgain =
     session === null || !view.offersTryAgain
@@ -192,6 +191,23 @@ export function ChatTilePreContent(props: {
       actions={actions}
     />
   );
+}
+
+/**
+ * A fatal close that is not a failed open, or `null`. A sandbox a member
+ * destroyed: the pane's own line says who destroyed it, and there is nothing
+ * to try again. A chat its own host set aside: its data could not be
+ * converted, so it shows the set-aside card, with Report and no Try again,
+ * whatever host serves it.
+ */
+function closedNotFailed(
+  session: ChatTilePreContentSession | null,
+  sandboxEnded: boolean,
+): "sandbox-ended" | "set-aside" | null {
+  const fatalClose = session?.fatalClose ?? null;
+  if (fatalClose === null) return null;
+  if (sandboxEnded) return "sandbox-ended";
+  return fatalClose.code === CHAT_SET_ASIDE_CODE ? "set-aside" : null;
 }
 
 /**

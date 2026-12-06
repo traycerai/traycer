@@ -331,6 +331,7 @@ import type {
   PendingReturn,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
+  CHAT_SET_ASIDE_CODE,
   QUEUE_STEER_RESTART_UNCONFIRMED_CODE,
   type ChatPersonWriteRefusal,
 } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -9168,6 +9169,19 @@ export function createChatSessionStoreWithNotificationDependencies(
         : {};
     }
 
+    /**
+     * Whether a close is said where it happens, so no notification repeats
+     * it: a pool index close, or a chat its host set aside, whose card says
+     * so with Report.
+     */
+    function closeExplainsItself(reason: StreamCloseReason | null): boolean {
+      return (
+        poolIndexCloseCode(reason) !== null ||
+        (reason?.kind === "fatalError" &&
+          reason.details.code === CHAT_SET_ASIDE_CODE)
+      );
+    }
+
     function poolIndexCloseCode(
       reason: StreamCloseReason | null,
     ): string | null {
@@ -11413,7 +11427,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           if (
             attempt.mayNotify &&
             options.fatalCloseNotification !== "silent" &&
-            poolIndexCloseCode(reason) === null &&
+            !closeExplainsItself(reason) &&
             endedSandboxHost(options.hostId) === null
           ) {
             notificationDependencies.appLocalNotifications
