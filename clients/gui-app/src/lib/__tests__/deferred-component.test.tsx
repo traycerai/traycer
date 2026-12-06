@@ -40,26 +40,16 @@ class Boundary extends ReactComponent<
 function controlledLoad(): {
   readonly load: () => Promise<typeof Hello>;
   readonly resolve: () => void;
-  readonly reject: (error: Error) => void;
-  /** Settles after the load's promise has, and after what the primitive hung on it. */
-  readonly settled: Promise<void>;
 } {
   let resolve: (component: typeof Hello) => void = () => undefined;
-  let reject: (error: Error) => void = () => undefined;
-  const pending = new Promise<typeof Hello>((res, rej) => {
+  const pending = new Promise<typeof Hello>((res) => {
     resolve = res;
-    reject = rej;
   });
   return {
     load: vi.fn(() => pending),
     resolve: () => {
       resolve(Hello);
     },
-    reject,
-    settled: pending.then(
-      () => undefined,
-      () => undefined,
-    ),
   };
 }
 
@@ -184,9 +174,13 @@ describe("deferredComponent", () => {
       expect(screen.getByText(/Failed/)).toBeTruthy();
       cleanup();
 
+      // Nothing signals that the primitive has taken the late success in: poll
+      // for what it shows, `preload()` no longer returning the rejected promise.
       await act(async () => {
         controlled.resolve();
-        await controlled.settled;
+        await vi.waitFor(async () => {
+          await preload();
+        });
       });
       render(
         <Boundary>
