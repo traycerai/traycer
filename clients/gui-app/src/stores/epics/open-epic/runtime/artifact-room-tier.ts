@@ -1373,6 +1373,52 @@ export function createArtifactRoomTier(
     return entry !== undefined && coveredSeedMatches(entry, seedSnapshot);
   }
 
+  function settleCarryUpdate(
+    artifactId: string,
+    target: ArtifactRoomReplicaEntry,
+    update: Uint8Array,
+    admission: AcceptCarryRequest["admission"],
+  ): Promise<boolean> {
+    if (
+      target.coveredDoc !== null &&
+      Y.snapshotContainsUpdate(Y.snapshot(target.coveredDoc), update)
+    ) {
+      return Promise.resolve(true);
+    }
+    if (admission === "coverage") {
+      if (!Y.snapshotContainsUpdate(Y.snapshot(target.doc), update))
+        return Promise.resolve(false);
+      return new Promise((resolve) => target.carryWaiters.set(resolve, update));
+    }
+    const apply = () => {
+      if (Y.snapshotContainsUpdate(Y.snapshot(target.doc), update)) {
+        // A commit parked during a same-GUID reset may have arrived after
+        // the new attachment's first flush. Its exact retry can drain it.
+        flushPending(artifactId);
+        return;
+      }
+      recordCarryPlacement(target, update);
+      Y.applyUpdate(target.doc, update, BIN_AWARENESS_RELAYED_LOCAL_ORIGIN);
+    };
+    if (admission === "apply") {
+      if (!canApplyCompleteBodyUpdate(target.doc, update))
+        return Promise.resolve(false);
+      apply();
+      return Promise.resolve(true);
+    }
+    return new Promise((resolve, reject) => {
+      target.carryWaiters.set(resolve, update);
+      try {
+        apply();
+      } catch (cause: unknown) {
+        target.carryWaiters.delete(resolve);
+        reject(
+          new Error("Could not apply the carried artifact edit", { cause }),
+        );
+      }
+    });
+  }
+
   function reserveCarryAdmission(
     target: ArtifactRoomReplicaEntry,
     input: RuntimeWorkerCallRequest<"body/accept-carry"> & BodyCarryAdmission,
@@ -3671,33 +3717,7 @@ export function createArtifactRoomTier(
         if (admission === "commit") return Promise.resolve(false);
         return waitForCoveredCarrySeed(target, input, isCurrent);
       }
-      if (
-        target.coveredDoc !== null &&
-        Y.snapshotContainsUpdate(Y.snapshot(target.coveredDoc), update)
-      ) {
-        return Promise.resolve(true);
-      }
-      const apply = () => {
-        if (Y.snapshotContainsUpdate(Y.snapshot(target.doc), update)) {
-          // A commit parked during a same-GUID reset may have arrived after
-          // the new attachment's first flush. Its exact retry can drain it.
-          flushPending(artifactId);
-          return;
-        }
-        recordCarryPlacement(target, update);
-        Y.applyUpdate(target.doc, update, BIN_AWARENESS_RELAYED_LOCAL_ORIGIN);
-      };
-      return new Promise((resolve, reject) => {
-        target.carryWaiters.set(resolve, update);
-        try {
-          apply();
-        } catch (cause: unknown) {
-          target.carryWaiters.delete(resolve);
-          reject(
-            new Error("Could not apply the carried artifact edit", { cause }),
-          );
-        }
-      });
+      return settleCarryUpdate(artifactId, target, update, admission);
     },
 
     settleReplay(artifactRoomId, settlement) {

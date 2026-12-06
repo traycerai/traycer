@@ -300,6 +300,7 @@ export class BodyCarryAttempt {
 
 /** Owned by the body's registry custody record while its sources can be reoffered. */
 export class OwedBodyWork {
+  pendingApplication: Promise<void> | null = null;
   private readonly bindings = new Map<string | undefined, BindingWork>();
 
   private retainBinding(binding: string | undefined) {
