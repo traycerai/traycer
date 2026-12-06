@@ -85,6 +85,7 @@ function setHostHealthFor(
       cloudSyncStatus: null,
       byEpic: new Map(),
       stateFrameSeenThisEpoch: false,
+      settled: false,
     };
     const next = new Map(state.byHost);
     next.set(hostId, { ...current, ...patch });
