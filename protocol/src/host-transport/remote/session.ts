@@ -385,11 +385,6 @@ function relayKillProvenance(
     : "not-host-evidence";
 }
 
-// A cache can keep observing readiness while no consumer owns its session.
-type RecoveryListener = (() => void) & {
-  readonly needsAttachment?: () => boolean;
-};
-
 /**
  * Which kind of leg a session's evidence speaks for: a host reached through
  * the relay, or the server pool dialed directly. Typed per session shape
@@ -614,6 +609,8 @@ export interface RemoteSessionOptions<
   readonly attachBaseUrl: string;
   /** Host static X25519 public key for the NK handshake (registry-published). */
   readonly hostStaticPublicKey: Uint8Array;
+  /** The owning cache can distinguish a held observer from its own passive listeners. */
+  readonly hasObserver?: () => boolean;
   /** Mints a fresh single-use `role:"client"` attach grant per attach + reauth. */
   readonly grantProvider: AttemptGrantProvider;
   /** Supplies the encrypted in-channel identity proof and recovery policy. */
@@ -940,7 +937,7 @@ export interface IRemoteSession<
    * already cooldown-coalesce (`wireAvailabilityRecovery`), so the extra
    * emission is at most one host-scope invalidation per session build.
    */
-  subscribeAvailabilityRecovered(listener: RecoveryListener): () => void;
+  subscribeAvailabilityRecovered(listener: () => void): () => void;
   /**
    * The DOWN edge: this session was ready and no longer is.
    *
@@ -986,7 +983,6 @@ export interface IRemoteSession<
 
 type SessionPhase =
   | "idle"
-  | "resting"
   | "connecting"
   | "handshaking"
   | "opening"
@@ -1282,9 +1278,6 @@ export class RemoteSession<
   private readonly clientIdentity: ClientHandshakeIdentity;
 
   private phase: SessionPhase = "idle";
-  // A client grant can be issued while the guest is stopped. Only a live
-  // authenticated channel invalidates the relay's observation of rest.
-  private peerSuspended = false;
   private connectGeneration = 0;
   private reconnectAttempt = 0;
   /**
@@ -1424,7 +1417,7 @@ export class RemoteSession<
    */
   private readonly terminalStreamIds = new Set<number>();
   private readonly closedListeners = new Set<() => void>();
-  private readonly availabilityRecoveredListeners = new Set<RecoveryListener>();
+  private readonly availabilityRecoveredListeners = new Set<() => void>();
   private readonly readinessLostListeners = new Set<() => void>();
   private readonly methodSupportListeners = new Set<() => void>();
   /**
@@ -1703,9 +1696,9 @@ export class RemoteSession<
     return accounting === null ? null : accounting.snapshot.bind(accounting);
   }
 
-  /** Starts one attachment on demand, including after a sandbox rest. */
+  /** Kicks off the first connect if the session is idle. Idempotent. */
   start(): void {
-    if (this.phase === "idle" || this.phase === "resting") {
+    if (this.phase === "idle") {
       this.beginConnectGuarded();
     }
   }
@@ -1722,7 +1715,6 @@ export class RemoteSession<
       leg.socket.hasOpened();
     if (parked) this.clearStandingTimer();
     listener(parked);
-    if (this.phase === "resting") this.start();
     return () => {
       this.parkObserver = null;
       if (
@@ -1941,13 +1933,10 @@ export class RemoteSession<
     const requiredHostMethodVersion = selectedCaller
       ? versionSelection.requiredHostMethodVersion
       : versionSelection;
+    this.start();
     const requestId = this.options.requestId();
     if (abortSignal !== null && abortSignal.aborted) {
       throw abortedRequestError(requestId, method);
-    }
-    this.start();
-    if (this.peerSuspended && !this.isClosed()) {
-      throw this.notReadyRejection(requestId, method);
     }
     if (this.phase !== "ready" || this.connection === null) {
       // Throws on a terminal session, a failed attach, or the caller's
@@ -2252,13 +2241,6 @@ export class RemoteSession<
     requestId: string,
     method: string,
   ): HostTransportFailureError {
-    if (this.peerSuspended && !this.isClosed()) {
-      return unsentUnaryFailure(
-        requestId,
-        method,
-        "Remote sandbox is suspended or stopped",
-      );
-    }
     const fatalDetails = this.isClosed() ? this.terminalFatalDetails : null;
     const notReady = {
       code: remoteTerminalRpcErrorCode(fatalDetails?.code),
@@ -2630,10 +2612,6 @@ export class RemoteSession<
 
   /** See {@link IRemoteSession.forceReconnect}. */
   forceReconnect(reason: string): void {
-    if (this.phase === "resting") {
-      this.start();
-      return;
-    }
     if (this.phase === "closed" || this.phase === "idle") {
       return;
     }
@@ -2698,13 +2676,11 @@ export class RemoteSession<
   }
 
   /** See {@link IRemoteSession.subscribeAvailabilityRecovered}. */
-  subscribeAvailabilityRecovered(listener: RecoveryListener): () => void {
+  subscribeAvailabilityRecovered(listener: () => void): () => void {
     if (this.phase === "closed") {
       return () => undefined;
     }
     this.availabilityRecoveredListeners.add(listener);
-    if (this.phase === "resting" && (listener.needsAttachment?.() ?? true))
-      this.start();
     return () => {
       this.availabilityRecoveredListeners.delete(listener);
     };
@@ -5615,66 +5591,47 @@ export class RemoteSession<
       `[remote-session] remote session (host ${this.options.hostId}) rebuilding on relay host_attached ` +
         `(interrupted phase ${this.phase})`,
     );
-    this.rebuildForAttachedHost(generation);
+    this.rebuildAfterRelayChange(generation, "host-reattached");
   }
 
   /**
-   * The rebuild a `host_attached` asks for: the connection goes the way every
-   * loss does, and the next dial starts now, on the rung the session already
-   * stands on.
-   *
-   * Not the loss funnel, whose redial waits out the next backoff rung: nothing
-   * failed here. The frame is the relay saying the host's leg is there, so a
-   * wait could only delay the attach it announces, and a rung spent on it
-   * would charge the outage the frame ends to the next real failure. The dial
-   * this starts is an ordinary attach: if it fails, its failure arms the rung
-   * as any other.
-   *
-   * The same in every phase that reaches it. Whether the relay's "no host"
-   * answer to this dial's attach landed before the host came back (a park) or
-   * the host came back first (a handshake it interrupts) is a race on the
-   * relay, and the host is there either way.
-   *
-   * Reported `not-host-evidence`, as the funnel would: the frame says the host
-   * is ATTACHED, and the redial's own outcome is what speaks about the host -
-   * a handshake timeout is a refusal, a ready boundary clears the streak.
+   * The relay announced a new host leg or closed this leg for Suspend/Stop.
+   * Both invalidate the handshake. An ordinary failure of the replacement
+   * attach still takes its usual backoff rung.
    */
-  private rebuildForAttachedHost(generation: number): void {
+  private rebuildAfterRelayChange(
+    generation: number,
+    cause: "host-reattached" | "peer-gone:suspended",
+  ): void {
     const lostAttempt = `${this.dialAttemptId(generation)}-lost`;
     const endedPark = this.takeReportedPark();
-    this.dropConnection("host-reattached", null, false, null);
+    this.dropConnection(cause, null, false, null);
     this.syncReadinessLatch();
     this.reportEvidenceOutcome(lostAttempt, "indeterminate");
     this.endPark(endedPark);
-    // `beginConnect` returns at once for a session either report above closed.
+    if (this.isClosed() || generation !== this.connectGeneration) return;
+    if (cause === "peer-gone:suspended") {
+      const observed =
+        "hasObserver" in this.options && this.options.hasObserver !== undefined
+          ? this.options.hasObserver()
+          : this.availabilityRecoveredListeners.size > 0;
+      if (
+        !observed &&
+        this.subscriptions.size === 0 &&
+        this.pendingUnary.size === 0 &&
+        this.readyWaiters.size === 0 &&
+        this.pendingForceGeneration !== generation
+      ) {
+        // The killed socket cannot receive host_attached. The next start gets a fresh leg.
+        this.phase = "idle";
+        return;
+      }
+    }
     this.beginConnectGuarded();
   }
 
   private onPeerGone(generation: number, reason: RelayKillReason): void {
     if (!this.isCurrent(generation)) {
-      return;
-    }
-    if (reason === "suspended") {
-      this.peerSuspended = true;
-      this.dropConnection("peer-gone:suspended", null, false, null);
-      this.reportEvidenceOutcome(
-        `${this.dialAttemptId(generation)}-lost`,
-        "indeterminate",
-      );
-      if (this.isClosed() || generation !== this.connectGeneration) return;
-      this.phase = "resting";
-      // An observer needs a new client leg to receive host_attached when
-      // somebody else wakes the guest. A cached, unused session can wait.
-      if (
-        this.subscriptions.size > 0 ||
-        this.pendingForceGeneration === generation ||
-        Array.from(this.availabilityRecoveredListeners).some(
-          (listener) => listener.needsAttachment?.() ?? true,
-        ) ||
-        this.parkObserver !== null
-      ) {
-        this.start();
-      }
       return;
     }
     if (reason === "revoked") {
@@ -5684,6 +5641,10 @@ export class RemoteSession<
         incompatibleMethods: null,
         upgradeGuidance: null,
       });
+      return;
+    }
+    if (reason === "suspended") {
+      this.rebuildAfterRelayChange(generation, "peer-gone:suspended");
       return;
     }
     const provenance = relayKillProvenance(reason);
@@ -7710,7 +7671,6 @@ export class RemoteSession<
       return;
     }
     this.readyBoundaryGeneration = this.connectGeneration;
-    this.peerSuspended = false;
     // A force recorded against this generation is satisfied by reaching
     // ready: a fresh attach is everything it could have bought. Consumed
     // unspent, so it cannot leak onto a later, unrelated loss.

@@ -85,11 +85,7 @@ import {
 import type { AttachGrantProvider, AttachGrantProvision } from "../grant";
 import { NoiseChannel } from "../noise-channel";
 import * as relaySocketModule from "../relay-socket";
-import {
-  HostTransportFailureError,
-  mayHaveReachedHost,
-  RetryableTransportError,
-} from "../rpc-types";
+import { HostTransportFailureError } from "../rpc-types";
 import { RemoteSession, type RemoteSessionEvidence } from "../session";
 import { countWebCrypto, settleNoise } from "./web-crypto-completion-fixture";
 
@@ -754,11 +750,20 @@ interface Fixture {
   readonly retryCauses: (FatalErrorDetails | null)[];
   readonly readinessLost: Mock<() => void>;
   readonly recovered: Mock<() => void>;
-  readonly removeRecoveryObserver: () => void;
   readonly setOpenBearer: (bearer: string) => void;
 }
 
 const opened: Session[] = [];
+
+function nextAvailabilityRecovery(session: Session): Promise<void> {
+  return new Promise((resolve) => {
+    let unsubscribe = (): void => undefined;
+    unsubscribe = session.subscribeAvailabilityRecovered(() => {
+      unsubscribe();
+      resolve();
+    });
+  });
+}
 
 async function until(condition: () => boolean): Promise<void> {
   await settleNoise();
@@ -847,8 +852,7 @@ async function readyFixture(config: FixtureConfig): Promise<Fixture> {
   const readinessLost = vi.fn<() => void>();
   const recovered = vi.fn<() => void>();
   session.subscribeReadinessLost(readinessLost);
-  const removeRecoveryObserver =
-    session.subscribeAvailabilityRecovered(recovered);
+  session.subscribeAvailabilityRecovered(recovered);
   return {
     relay,
     session,
@@ -860,7 +864,6 @@ async function readyFixture(config: FixtureConfig): Promise<Fixture> {
     retryCauses,
     readinessLost,
     recovered,
-    removeRecoveryObserver,
     setOpenBearer: (bearer) => {
       openBearer = bearer;
     },
@@ -993,6 +996,86 @@ const OK_GRANT: AttachGrantProvision = {
 };
 
 describe("RemoteSession relink on an own-leg loss", () => {
+  it("immediately replaces each suspended current leg for a held observer and parks while the host is away", async () => {
+    const fixture = await readyFixture(LIVE);
+    const { relay, session, spies, statuses } = fixture;
+    relay.host().hostAway = true;
+    relay.expireRows = true;
+
+    for (let replacement = 1; replacement <= 2; replacement += 1) {
+      const absentBefore = spies.reportDialHostAbsent.mock.calls.length;
+      relay.onFreshAck = (leg) => {
+        relay.host().hostAway = true;
+        leg.deliverControl("host_detached");
+      };
+      const killedAt = Date.now();
+      relay.currentLeg().deliverKilled("suspended");
+
+      await until(
+        () => spies.reportDialHostAbsent.mock.calls.length === absentBefore + 1,
+      );
+      expect(relay.dialTimes.at(-1)).toBe(killedAt);
+      expect(session.isReady()).toBe(false);
+      expect(relay.legs).toHaveLength(replacement + 1);
+    }
+
+    const lastParkedLeg = relay.currentLeg();
+    await step(RECONNECT_MAX_BACKOFF_MS + 1);
+    expect(relay.currentLeg()).toBe(lastParkedLeg);
+    relay.onFreshAck = null;
+    relay.hostAttach();
+    await until(() => session.isReady() && statuses.at(-1)?.status === "open");
+    expect(relay.requestStreamIds).toHaveLength(0);
+  });
+
+  it("ignores a suspended kill delivered by a retired leg after the replacement is ready", async () => {
+    const fixture = await readyFixture(LIVE);
+    const { relay, session, grants } = fixture;
+    const retiredLeg = relay.currentLeg();
+    const recovery = nextAvailabilityRecovery(session);
+
+    retiredLeg.deliverKilled("suspended");
+    await recovery;
+    await until(() => session.isReady());
+    const grantsAfterRecovery = grants.mock.calls.length;
+
+    const readinessLosses = fixture.readinessLost.mock.calls.length;
+    retiredLeg.deliverKilled("suspended");
+    await settleNoise();
+
+    expect(session.isReady()).toBe(true);
+    expect(fixture.readinessLost).toHaveBeenCalledTimes(readinessLosses);
+    expect(grants).toHaveBeenCalledTimes(grantsAfterRecovery);
+    expect(relay.legs).toHaveLength(2);
+  });
+
+  it.each(["policy_violation", "future-kill-reason"])(
+    "keeps %s behind the full 15-second retry floor",
+    async (reason) => {
+      const fixture = await readyFixture(LIVE);
+      const { relay, session, grants } = fixture;
+      const recovery = nextAvailabilityRecovery(session);
+      const killedAt = Date.now();
+      relay.currentLeg().deliverKilled(reason);
+      const grantsBeforeDelay = grants.mock.calls.length;
+
+      await step(RECONNECT_MAX_BACKOFF_MS / 2 - 1);
+      expect(relay.legs).toHaveLength(1);
+      expect(grants).toHaveBeenCalledTimes(grantsBeforeDelay);
+
+      await advanceUntil(
+        () => session.isReady(),
+        RECONNECT_MAX_BACKOFF_MS + 1_000,
+      );
+      await recovery;
+      expect(relay.legs).toHaveLength(2);
+      expect(grants).toHaveBeenCalledTimes(grantsBeforeDelay + 1);
+      expect(
+        (relay.dialTimes[1] ?? killedAt) - killedAt,
+      ).toBeGreaterThanOrEqual(RECONNECT_MAX_BACKOFF_MS / 2);
+    },
+  );
+
   beforeEach(() => {
     vi.useFakeTimers();
     countWebCrypto();
@@ -1973,107 +2056,6 @@ describe("RemoteSession relink on an own-leg loss", () => {
       expect(new Set(attempts).size).toBe(attempts.length);
       expect(spies.sessionLost).toHaveBeenCalledTimes(1);
     });
-  });
-
-  describe("the explicit suspension kill", () => {
-    it("keeps the active stream resting until the host returns, fails queued work, and permits a safe retry after readiness", async () => {
-      const fixture = await readyFixture(LIVE);
-      const { relay, session } = fixture;
-      relay.holdUnary = true;
-      const written = track(callStatus(session));
-      await until(() => relay.pendingRequests.length === 1);
-
-      relay.onFreshAck = (leg) => {
-        relay.host().hostAway = true;
-        leg.deliverControl("host_detached");
-      };
-      relay.host().hostAway = true;
-      relay.currentLeg().deliverKilled("suspended");
-      await until(() => written.settled);
-      expect(written.error).toBeInstanceOf(HostTransportFailureError);
-      expect(mayHaveReachedHost(written.error)).toBe(true);
-      expect(relay.legs).toHaveLength(2);
-      expect(fixture.grants).toHaveBeenCalledTimes(2);
-
-      const rejected = track(callStatus(session));
-      await step(0);
-      expect(rejected.settled).toBe(true);
-      expect(rejected.error).toBeInstanceOf(RetryableTransportError);
-      expect(
-        rejected.error instanceof RetryableTransportError
-          ? rejected.error.message
-          : "",
-      ).toContain("suspended");
-      expect(relay.requestStreamIds).toHaveLength(1);
-      const grantsAtRest = fixture.grants.mock.calls.length;
-      await step(60_000);
-      expect(relay.legs).toHaveLength(2);
-      expect(fixture.grants).toHaveBeenCalledTimes(grantsAtRest);
-      expect(relay.requestStreamIds).toHaveLength(1);
-
-      relay.onFreshAck = null;
-      relay.hostAttach();
-      await until(() => session.isReady());
-      await until(() => fixture.ticks.length === 2);
-
-      const retry = track(callStatus(session));
-      await until(() => relay.pendingRequests.length === 2);
-      const pending = relay.pendingRequests.at(-1);
-      if (pending === undefined) {
-        throw new Error("the caller retry did not reach the awake host");
-      }
-      await relay.respondTo(pending);
-      await until(() => retry.settled);
-
-      expect(retry.value).toEqual({ ready: true });
-      expect(relay.subscribedStreams).toHaveLength(2);
-      expect(fixture.grants).toHaveBeenCalledTimes(3);
-    });
-  });
-
-  it("honors synchronous forceReconnect from the readiness-lost callback with one replacement attach", async () => {
-    const fixture = await readyFixture(LIVE);
-    const {
-      relay,
-      session,
-      readinessLost,
-      stream,
-      removeRecoveryObserver,
-      grants,
-    } = fixture;
-    stream.close();
-    removeRecoveryObserver();
-    readinessLost.mockImplementation(() =>
-      session.forceReconnect("user-retry"),
-    );
-    relay.host().hostAway = true;
-
-    relay.currentLeg().deliverKilled("suspended");
-    await advanceUntil(() => relay.legs.length === 2, 10_000);
-
-    expect(readinessLost).toHaveBeenCalledTimes(1);
-    expect(grants).toHaveBeenCalledTimes(2);
-    expect(relay.legs).toHaveLength(2);
-  });
-
-  describe("relay kills outside suspension", () => {
-    it.each(["policy_violation", "future-kill-reason"])(
-      "keeps the capped retry delay for %s",
-      async (reason) => {
-        const fixture = await readyFixture(LIVE);
-        const { relay } = fixture;
-        relay.currentLeg().deliverKilled(reason);
-
-        await step(5_000);
-        expect(relay.legs).toHaveLength(1);
-        await advanceUntil(
-          () => relay.legs.length === 2,
-          RECONNECT_MAX_BACKOFF_MS + 10_000,
-        );
-        await until(() => fixture.session.isReady());
-        expect(relay.legs).toHaveLength(2);
-      },
-    );
   });
 
   describe("the wake path", () => {

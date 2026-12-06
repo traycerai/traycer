@@ -74,12 +74,7 @@ import {
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
 import type { PoolHostDirectoryEntry } from "../../../host-client/host-directory";
-import {
-  acquireRemoteSession,
-  remoteSessionRefCountForTest,
-  retireAllRemoteSessions,
-  type RemoteSessionIdentity,
-} from "../active-remote-sessions";
+import { retireAllRemoteSessions } from "../active-remote-sessions";
 import {
   createPoolHostTransport,
   createRemoteHostTransport,
@@ -287,18 +282,6 @@ class FakeRelay {
       throw new Error("no live host session");
     }
     return session;
-  }
-
-  /** The relay kills the current client leg with a control frame. */
-  killCurrent(reason: string): void {
-    const leg = this.host().leg;
-    if (leg === null) {
-      throw new Error("the session has no leg");
-    }
-    leg.onmessage?.({
-      type: "text",
-      data: JSON.stringify({ type: "killed", reason }),
-    });
   }
 
   /** The relay drops the current leg from its side. */
@@ -934,55 +917,38 @@ describe("RemoteSession attach-ack budget and the dial gate", () => {
     vi.restoreAllMocks();
   });
 
-  it("keeps a zero-reference cached RemoteSession at rest until reacquired demand", async () => {
-    const hostId = "host-cache-rest";
-    const identity: RemoteSessionIdentity = {
-      hostId,
-      userId: "user-cache-rest",
-      hostPublicKey: Buffer.from(relay.publicKey).toString("hex"),
-      relayAttachUrl: ATTACH_URL,
-      authRecovery: "terminal",
-      authEpoch: "test-epoch",
-      openAuth: "session-grant-or-sign-in",
-    };
-    const { session, grants } = buildRelayFixture(hostId, 0);
-    const createSession = vi.fn(() => session);
-    const first = acquireRemoteSession(
-      identity,
-      { proactiveWakeEligible: true },
-      createSession,
-    );
-    views.push(first);
+  it("lets a killed, unheld cache entry stay idle until the next authenticated acquire", async () => {
+    const provider = newProvider();
+    signIn(provider, USER_A, "token-a");
+    stubGrantEndpoint();
+    const bearer = liveBearer(provider);
+    const acquire = () => buildHostTransport("cache-rest", bearer, () => true);
+    const first = acquire();
     first.start();
     await advanceUntil(() => first.isReady(), 10_000);
-    expect(grants.count).toBe(1);
-    expect(relay.legs).toHaveLength(1);
-
+    const oldLeg = relay.host().leg;
+    if (oldLeg === null) throw new Error("expected an admitted client leg");
+    // A lingering messenger may still have a passive listener at zero references.
+    const unsubscribe = first.subscribeAvailabilityRecovered(() => undefined);
+    const mints = mintAuthorizations.length;
+    const legs = relay.legs.length;
     first.close();
-    expect(remoteSessionRefCountForTest(identity)).toBe(0);
-    relay.killCurrent("suspended");
-    await step(0);
+    for (let push = 0; push < 3; push++) {
+      oldLeg.onmessage?.({
+        type: "text",
+        data: JSON.stringify({ type: "killed", reason: "suspended" }),
+      });
+    }
+    await step(30_001);
+    expect(mintAuthorizations).toHaveLength(mints);
+    expect(relay.legs).toHaveLength(legs);
 
-    expect(grants.count).toBe(1);
-    expect(relay.legs).toHaveLength(1);
-
-    const reacquired = acquireRemoteSession(
-      identity,
-      { proactiveWakeEligible: true },
-      createSession,
-    );
-    views.push(reacquired);
-    expect(createSession).toHaveBeenCalledTimes(1);
-    expect(remoteSessionRefCountForTest(identity)).toBe(1);
-    reacquired.start();
-    await advanceUntil(
-      () => grants.count === 2 && relay.legs.length === 2,
-      10_000,
-    );
-    await step(0);
-
-    expect(grants.count).toBe(2);
-    expect(relay.legs).toHaveLength(2);
+    const next = acquire();
+    next.start();
+    await advanceUntil(() => next.isReady(), 10_000);
+    expect(mintAuthorizations).toHaveLength(mints + 1);
+    expect(relay.legs).toHaveLength(legs + 1);
+    unsubscribe();
   });
 
   it("does not count time queued for a dial slot against an initial relay attach", async () => {

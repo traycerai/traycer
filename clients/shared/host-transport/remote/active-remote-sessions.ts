@@ -371,7 +371,9 @@ export function acquireRemoteSession<
 >(
   identity: RemoteSessionIdentity,
   policy: RemoteSessionAcquirePolicy,
-  createSession: () => IRemoteSession<RpcRegistry, StreamRegistry>,
+  createSession: (
+    hasObserver: () => boolean,
+  ) => IRemoteSession<RpcRegistry, StreamRegistry>,
 ): IRemoteSession<RpcRegistry, StreamRegistry> {
   const key = remoteSessionCacheKey(identity);
   let entry = entriesByKey.get(key);
@@ -405,7 +407,9 @@ export function acquireRemoteSession<
     notifyReadinessChanged();
   }
   if (entry === undefined) {
-    const session = createSession();
+    const session = createSession(
+      () => entry !== undefined && !entry.superseded && entry.refCount > 0,
+    );
     const created: CacheEntry = {
       parkRetained: false,
       endParkObservation: null,
@@ -426,9 +430,7 @@ export function acquireRemoteSession<
     // fire listeners synchronously - an entry that could be closed before it
     // was wired would never report its own death.
     const offRecovered = session.subscribeAvailabilityRecovered(
-      Object.assign(() => notifyReadinessChanged(), {
-        needsAttachment: () => created.refCount > 0,
-      }),
+      notifyReadinessChanged,
     );
     const offClosed = session.onClosed(() => {
       created.closeAfterPark?.();
