@@ -773,7 +773,7 @@ jobs:
   # distinction keeps registry flakiness from turning this red.
   #
   # Deliberately NOT path-filtered to `clients/traycer-cli/**`, even though the
-  # SEA build eats much of the ten-minute job cap: the exit path's behaviour
+  # SEA build eats much of the job's time: the exit path's behaviour
   # depends on dependencies it does not own — undici's global dispatcher and the
   # Sentry client are the two handles the teardown races against — so a
   # `bun.lock` bump is exactly a change that could reintroduce this while
@@ -798,6 +798,9 @@ jobs:
       )
       && !cancelled()
     runs-on: windows-latest
+    # About four and a half minutes, and a minute and a half more when the
+    # credential steps run.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
