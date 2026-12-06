@@ -7,7 +7,7 @@ import {
   type KeyObject,
 } from "node:crypto";
 import type { ParsedMinisignPublicKey, ParsedMldsaPublicKey } from "../keys";
-import { parseMldsaPublicKey } from "../keys";
+import { parseMldsaPublicKey, parseMinisignPublicKey } from "../keys";
 
 const MESSAGE_PREFIX = Buffer.from("traycer-release-pq-v1\0", "ascii");
 
@@ -19,14 +19,17 @@ export interface MinisignSigner {
 
 export function makeMinisignSigner(): MinisignSigner {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
-  const rawKey = publicKey.export({ format: "der", type: "spki" }).subarray(12);
   const keyIdBuf = randomBytes(8);
+  const raw = Buffer.concat([
+    Buffer.from("Ed", "ascii"),
+    keyIdBuf,
+    Buffer.from(publicKey.export({ format: "der", type: "spki" }).subarray(12)),
+  ]).toString("base64");
   return {
-    trusted: {
-      raw: "",
-      keyId: keyIdBuf.toString("hex"),
-      publicKey: new Uint8Array(rawKey),
-    },
+    trusted: parseMinisignPublicKey(
+      `untrusted comment: fixture\n${raw}`,
+      "test",
+    ),
     keyIdBuf,
     privateKey,
   };
@@ -63,6 +66,7 @@ export function minisignSignatureText(opts: {
 
 export interface MldsaSigner {
   readonly trusted: ParsedMldsaPublicKey;
+  readonly publicKey: KeyObject;
   readonly privateKey: KeyObject;
 }
 
@@ -71,6 +75,7 @@ export function makeMldsaSigner(): MldsaSigner {
   const raw = publicKey.export({ format: "der", type: "spki" }).subarray(-1952);
   return {
     trusted: parseMldsaPublicKey(Buffer.from(raw).toString("base64"), "test"),
+    publicKey,
     privateKey,
   };
 }
