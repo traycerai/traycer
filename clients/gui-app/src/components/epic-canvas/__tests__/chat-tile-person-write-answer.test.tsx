@@ -1,6 +1,6 @@
 import "./chat-tile-queue-edit-stubs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import type {
   ChatKind,
   ChatRecordSummaryV17,
@@ -18,14 +18,22 @@ import {
 import { forgetChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
+import { submitCapture } from "./chat-tile-queue-edit-captures";
 import {
   CHAT_ARTIFACT,
   chatHarness,
   cleanUpQueueEditTileTest,
+  editRow,
   EPIC_ID,
   hostState,
+  LOCAL_PICK,
+  pickInEdit,
+  queueEditFrames,
   renderChatTile,
   resetQueueEditTileTest,
+  saveEdit,
+  SHELL_UNDER_A,
+  toastTitles,
 } from "./chat-tile-queue-edit-harness";
 
 // What a chat's own host says of a person's write on its stream
@@ -302,5 +310,56 @@ describe("a chat the task's host set aside", () => {
       screen.getByTestId(`chat-tile-set-aside-${CHAT_ARTIFACT.id}`),
     ).not.toBeNull();
     expect(sendBox()).toBeNull();
+  });
+});
+
+describe("a write armed before the host's answer changed", () => {
+  /**
+   * A queued message's save waits on the folder dialog, armed while the chat
+   * took a write. The answer then changes, and the click that confirms is
+   * the write.
+   */
+  async function armedSave(): Promise<void> {
+    hostState.turnRunning = true;
+    await editRow(null, [SHELL_UNDER_A]);
+    pickInEdit(LOCAL_PICK);
+    hostSays("bot", null);
+    void saveEdit(submitCapture.onSubmitMessage);
+    await screen.findByTestId("teardown-commit-dialog");
+  }
+
+  it("a send handler taken before CHAT_BEING_UPDATED arrived sends nothing, and nothing is saved from the dialog; the being-updated sentence is said", async () => {
+    await armedSave();
+    const toastsBefore = toastTitles().length;
+
+    hostSays(null, BEING_UPDATED);
+    fireEvent.click(screen.getByTestId("teardown-commit-immediate"));
+
+    expect(queueEditFrames()).toHaveLength(0);
+    expect(screen.getByTestId("teardown-commit-dialog")).toBeTruthy();
+    expect(toastTitles().slice(toastsBefore)).toContain(UPDATING_NOTICE);
+  });
+
+  it("the same when the host says the chat is an agent's: the agent sentence", async () => {
+    await armedSave();
+    const toastsBefore = toastTitles().length;
+
+    hostSays("agent", null);
+    fireEvent.click(screen.getByTestId("teardown-commit-immediate"));
+
+    expect(queueEditFrames()).toHaveLength(0);
+    expect(toastTitles().slice(toastsBefore)).toContain(AGENT_NOTICE);
+  });
+
+  it("a plain send handler taken while the box was open sends no frame once the host has said the chat is being updated", async () => {
+    await neutralLaneChat();
+    hostSays("bot", null);
+    expect(sendBox()).not.toBeNull();
+    const sendBefore = submitCapture.onSubmitMessage;
+
+    hostSays(null, BEING_UPDATED);
+
+    expect(await saveEdit(sendBefore)).toBe(false);
+    expect(chatHarness.sent.map((frame) => frame.kind)).toEqual([]);
   });
 });
