@@ -74,6 +74,8 @@ export interface EnsureHostOptions {
   // installing, registering or starting a host, never on the no-op fast
   // path. `host ensure` hangs its sign-in pre-flight here.
   readonly beforeMutate: (() => Promise<void>) | null;
+  /** See `ProvisionHostOptions.beforeLifecycleMutation`. Forwarded verbatim. */
+  readonly beforeLifecycleMutation: (() => void) | null;
   /** See `ProvisionHostOptions.adoption`. Forwarded verbatim. */
   readonly adoption: UpdateMutationCapabilityAdoption | undefined;
   /** See `ProvisionHostOptions.lifecycleOrigin`. Forwarded verbatim. */
@@ -219,6 +221,7 @@ export async function ensureHost(
     holdExplicitDowngrade,
     onProgress: opts.onProgress,
     beforeMutate: opts.beforeMutate,
+    beforeLifecycleMutation: opts.beforeLifecycleMutation,
   };
   let result: HostEnsureResult;
   try {

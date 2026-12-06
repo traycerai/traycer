@@ -15,9 +15,21 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { readInstallToken } from "../../commands/host-join-token";
-import { CliError, CLI_ERROR_CODES } from "../../runner/errors";
+import {
+  CliError,
+  CLI_ERROR_CODES,
+  CommandCancelled,
+} from "../../runner/errors";
 import type { Environment } from "../../runner/environment";
 import { hostTeamInstallTokenPath } from "../../store/paths";
 import {
@@ -620,6 +632,160 @@ describe("withStagedTeamToken", () => {
     await expect(
       readFile(identityFile(environment, RECORD), "utf8"),
     ).resolves.toBe(JSON.stringify(attempt));
+  });
+
+  describe("a cancel signal", () => {
+    const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+    const signalListeners = (): number =>
+      SIGNALS.reduce((sum, signal) => sum + process.listenerCount(signal), 0);
+
+    function holdRun(): {
+      readonly entered: Promise<void>;
+      readonly finish: () => void;
+      readonly commitOf: () => () => void;
+      readonly run: (
+        prepared: PreparedTeamTokenInstall,
+        beginCommit: () => void,
+      ) => Promise<{ readonly exitCode: 0 }>;
+    } {
+      const entered = Promise.withResolvers<void>();
+      const finished = Promise.withResolvers<void>();
+      let captured: (() => void) | null = null;
+      return {
+        entered: entered.promise,
+        finish: () => finished.resolve(),
+        commitOf: () => {
+          if (captured === null) throw new Error("run was never entered");
+          return captured;
+        },
+        run: async (_prepared, beginCommit) => {
+          captured = beginCommit;
+          entered.resolve();
+          await finished.promise;
+          return { exitCode: 0 };
+        },
+      };
+    }
+
+    it.each([
+      { signal: "SIGINT", exitCode: 130 },
+      { signal: "SIGTERM", exitCode: 143 },
+      { signal: "SIGHUP", exitCode: 129 },
+    ] as const)(
+      "ends a pending staged run with CommandCancelled for $signal, clears the stage and removes its listeners",
+      async ({ signal, exitCode }) => {
+        const baseline = signalListeners();
+        const held = holdRun();
+        const pending = observeSettlement(
+          withStagedTeamToken(
+            environment,
+            TOKEN,
+            resolvedEnvironmentId,
+            held.run,
+          ),
+        );
+        await held.entered;
+        expect(signalListeners()).toBe(baseline + SIGNALS.length);
+
+        // The run is still pending: the cancel does not wait for it.
+        onTestFinished(held.finish);
+        process.emit(signal);
+        const settlement = await pending;
+
+        if (settlement.status === "fulfilled") {
+          throw new Error("expected the cancelled run to reject");
+        }
+        expect(settlement.reason).toBeInstanceOf(CommandCancelled);
+        expect(settlement.reason).toMatchObject({ signal, exitCode });
+        await expectNoStagedToken(environment);
+        expect(signalListeners()).toBe(baseline);
+      },
+      5_000,
+    );
+
+    it("keeps the stage the host has recorded an attempt for", async () => {
+      const held = holdRun();
+      const pending = observeSettlement(
+        withStagedTeamToken(
+          environment,
+          TOKEN,
+          resolvedEnvironmentId,
+          async (prepared, beginCommit) => {
+            await writeRecord(JSON.stringify(attempt));
+            return held.run(prepared, beginCommit);
+          },
+        ),
+      );
+      await held.entered;
+
+      process.emit("SIGINT");
+      held.finish();
+      const settlement = await pending;
+
+      if (settlement.status === "fulfilled") {
+        throw new Error("expected the cancelled run to reject");
+      }
+      expect(settlement.reason).toBeInstanceOf(CommandCancelled);
+      expect(
+        JSON.parse(
+          await readFile(hostTeamInstallTokenPath(environment), "utf8"),
+        ),
+      ).toEqual({ token: TOKEN, environmentId: resolvedEnvironmentId });
+    }, 5_000);
+
+    it("is no longer taken once the commit has begun, and the stage stays", async () => {
+      const baseline = signalListeners();
+      let during = -1;
+      let stagedDuring = false;
+
+      await expect(
+        withStagedTeamToken(
+          environment,
+          TOKEN,
+          resolvedEnvironmentId,
+          async (_prepared, beginCommit) => {
+            beginCommit();
+            during = signalListeners();
+            stagedDuring = await stat(
+              hostTeamInstallTokenPath(environment),
+            ).then(
+              () => true,
+              () => false,
+            );
+            return { exitCode: 0 as const };
+          },
+        ),
+      ).resolves.toEqual({ exitCode: 0 });
+
+      expect(during).toBe(baseline);
+      expect(stagedDuring).toBe(true);
+      expect(signalListeners()).toBe(baseline);
+      expect(
+        JSON.parse(
+          await readFile(hostTeamInstallTokenPath(environment), "utf8"),
+        ),
+      ).toEqual({ token: TOKEN, environmentId: resolvedEnvironmentId });
+    });
+
+    it("refuses the commit of a run that was cancelled first", async () => {
+      const held = holdRun();
+      const pending = observeSettlement(
+        withStagedTeamToken(
+          environment,
+          TOKEN,
+          resolvedEnvironmentId,
+          held.run,
+        ),
+      );
+      await held.entered;
+
+      process.emit("SIGTERM");
+      held.finish();
+      const settlement = await pending;
+
+      expect(settlement.status).toBe("rejected");
+      expect(() => held.commitOf()()).toThrow(CommandCancelled);
+    }, 5_000);
   });
 
   it.each([

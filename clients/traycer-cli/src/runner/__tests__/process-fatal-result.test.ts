@@ -142,6 +142,24 @@ describe("terminal result after a process-fatal failure", () => {
     expect(process.exitCode).toBe(0);
   });
 
+  it("ends a command that threw CommandCancelled with the signal's exit code and no envelope or error line", async () => {
+    const { runCommand } = await import("../runner");
+    const { CommandCancelled } = await import("../errors");
+
+    await runCommand(
+      async () => {
+        throw new CommandCancelled("SIGINT");
+      },
+      { json: true, quiet: null, noProgress: null, noBootstrap: null },
+    );
+
+    expect(process.exitCode).toBe(130);
+    expect(terminalEnvelope()).toBeNull();
+    expect(stdoutChunks.join("")).not.toContain('"status"');
+    expect(stderrChunks.join("")).not.toContain("error:");
+    expect(stderrChunks.join("")).not.toContain("E_UNEXPECTED");
+  });
+
   // traycer#2093: a late uncaught exception used to turn a completed
   // `host restart` into a bare "the process failed", leaving the caller unable
   // to tell whether the host had been restarted.

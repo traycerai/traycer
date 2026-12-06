@@ -15,7 +15,12 @@ import {
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import type { Environment } from "../runner/environment";
-import { CLI_ERROR_CODES, cliError } from "../runner/errors";
+import {
+  CLI_ERROR_CODES,
+  CommandCancelled,
+  cliError,
+  type CancelSignal,
+} from "../runner/errors";
 import { hostTeamInstallTokenPath } from "../store/paths";
 
 /** Far larger than any install token authn mints; bounds the stdin reader. */
@@ -194,9 +199,12 @@ export async function withTeamTokenInstall<T>(
   environmentId: string | null,
   piped: boolean,
   readToken: (canPrompt: boolean) => Promise<string>,
-  run: (prepared: PreparedTeamTokenInstall | null) => Promise<T>,
+  run: (
+    prepared: PreparedTeamTokenInstall | null,
+    beginCommit: () => void,
+  ) => Promise<T>,
 ): Promise<T> {
-  if (environmentId === null || !piped) return run(null);
+  if (environmentId === null || !piped) return run(null, NOTHING_STAGED);
   let raw: string;
   try {
     raw = await readToken(false);
@@ -209,7 +217,7 @@ export async function withTeamTokenInstall<T>(
     });
   }
   const token = raw.trim();
-  if (token.length === 0) return run(null);
+  if (token.length === 0) return run(null, NOTHING_STAGED);
   if (
     token.length > MAX_INSTALL_TOKEN_LENGTH ||
     !INSTALL_TOKEN_SHAPE.test(token)
@@ -224,15 +232,30 @@ export async function withTeamTokenInstall<T>(
   return withStagedTeamToken(environment, token, environmentId, run);
 }
 
+/** With no token staged there is nothing a cancel would retract. */
+const NOTHING_STAGED = (): void => undefined;
+
+const CANCEL_SIGNALS: readonly CancelSignal[] = ["SIGINT", "SIGTERM", "SIGHUP"];
+
 /**
  * Bound to the environment id authn resolved the slug to, so the receipt is checked
  * against the team the host actually enrols with.
+ *
+ * `run` calls `beginCommit` as it begins the step that cannot be cancelled:
+ * the one that stops, swaps or starts the host. Until then a cancel signal
+ * ends the run here, so the stage is cleared as for any run that fails. From
+ * then on a signal ends the process as it always did, and the stage stays for
+ * the host that is starting. A run cancelled before that step never begins
+ * it: `beginCommit` throws, so the abandoned install starts nothing.
  */
 export async function withStagedTeamToken<T>(
   environment: Environment,
   token: string,
   environmentId: string,
-  run: (prepared: PreparedTeamTokenInstall) => Promise<T>,
+  run: (
+    prepared: PreparedTeamTokenInstall,
+    beginCommit: () => void,
+  ) => Promise<T>,
 ): Promise<T> {
   const operationLock = await acquireInstallLock(
     `${hostTeamInstallTokenPath(environment)}.operation.lock`,
@@ -241,13 +264,41 @@ export async function withStagedTeamToken<T>(
   const tokenHash = createHash("sha256").update(token).digest("hex");
   let staged = false;
   let succeeded = false;
+  const cancel: { by: CancelSignal | null } = { by: null };
+  const listeners: (() => void)[] = [];
+  const stopListening = (): void => {
+    for (const remove of listeners.splice(0)) remove();
+  };
+  const cancelled = new Promise<never>((_, reject) => {
+    for (const signal of CANCEL_SIGNALS) {
+      const onSignal = (): void => {
+        cancel.by = signal;
+        stopListening();
+        reject(new CommandCancelled(signal));
+      };
+      process.on(signal, onSignal);
+      listeners.push(() => process.off(signal, onSignal));
+    }
+  });
+  // Awaited only in the race below: a cancel that lands while the stage is
+  // being written must not read as an unhandled rejection.
+  cancelled.catch(() => undefined);
   try {
     await stageTeamInstallToken(environment, token, environmentId);
     staged = true;
-    const result = await run({
-      environmentId,
-      tokenHash,
+    if (cancel.by !== null) throw new CommandCancelled(cancel.by);
+    const running = run({ environmentId, tokenHash }, () => {
+      if (cancel.by !== null) throw new CommandCancelled(cancel.by);
+      stopListening();
     });
+    const result = await Promise.race([running, cancelled]).catch(
+      (error: unknown) => {
+        // A cancelled run goes on until `beginCommit` ends it; that end is
+        // nobody's answer.
+        if (cancel.by !== null) running.catch(() => undefined);
+        throw error;
+      },
+    );
     succeeded = !(
       result !== null &&
       typeof result === "object" &&
@@ -257,6 +308,7 @@ export async function withStagedTeamToken<T>(
     );
     return result;
   } finally {
+    stopListening();
     try {
       if (staged && !succeeded) {
         await clearMatchingTeamInstallToken(environment, tokenHash);
