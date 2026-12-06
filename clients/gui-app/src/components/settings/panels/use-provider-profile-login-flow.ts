@@ -287,12 +287,13 @@ function resolveProfileOutcome(
   source: {
     readonly listedProfiles: () => CachedProviderProfilesRead;
     readonly outcomeEnvironmentId: string | undefined;
-  },
+  } | null,
 ): ProfileOutcomeResolution | null {
   if (outcome === null) return null;
   switch (outcome.kind) {
     case "signed-in":
     case "already-signed-in":
+      if (source === null) return null;
       if (source.outcomeEnvironmentId === undefined)
         return { kind: "missing-outcome-environment" };
       return resolveListedOutcome(
@@ -422,6 +423,7 @@ export function classifyProfileAwaitResult(
 ): AwaitLoginResolution {
   const refused = refusedAwaitResult(result);
   if (refused !== null) return refused;
+  if (result.codeRejected) return { kind: "codeRejected" };
   const profiles = (result.state?.profiles ?? []).map((profile) =>
     providerProfileSchema.parse(profile),
   );
@@ -436,7 +438,6 @@ export function classifyProfileAwaitResult(
       payload: { profile, profiles, existingProfileId, recordProfileId: null },
     };
   }
-  if (result.codeRejected) return { kind: "codeRejected" };
   if (
     profile !== null &&
     profile.kind === "ambient" &&
@@ -1506,7 +1507,7 @@ export function useProviderDestinationLoginFlow(
               return;
             }
             const outcome =
-              target !== null || profileOutcomes === null
+              target !== null
                 ? null
                 : resolveProfileOutcome(
                     profileOutcome,
@@ -1515,10 +1516,12 @@ export function useProviderDestinationLoginFlow(
                       (result.state?.profiles ?? []).map((profile) =>
                         providerProfileSchema.parse(profile),
                       ),
-                    {
-                      listedProfiles: profileOutcomes.listedProfiles,
-                      outcomeEnvironmentId: result.profileOutcomeEnvironmentId,
-                    },
+                    profileOutcomes === null
+                      ? null
+                      : {
+                          listedProfiles: profileOutcomes.listedProfiles,
+                          outcomeEnvironmentId: result.profileOutcomeEnvironmentId,
+                        },
                   );
             if (outcome !== null) {
               settleProfileOutcome(thisAttemptId, outcome);
@@ -1539,7 +1542,9 @@ export function useProviderDestinationLoginFlow(
               awaitOnce();
               return;
             }
-            const resolution = classifyAwaitResultForAttempt(result, {
+            const resolution = target === null && result.signInRecordingEnded !== null
+              ? { kind: "notAuthenticated" as const }
+              : classifyAwaitResultForAttempt(result, {
               target,
               mode,
               existingProfileId,
