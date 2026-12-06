@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { hostRpcRegistry, hostStreamRpcRegistry } from "../../registry";
+import { epicListCloudChatsUpgradeV12ToV13 } from "../contracts";
 import {
   resolveCloudChatHeadResponseSchema,
   type CloudChatSummary,
@@ -89,7 +90,7 @@ describe("cloud chat creator attribution on the 1.1 read surfaces", () => {
     };
 
     const current = v11.responseSchema.parse(response);
-    expect(line.latestMinor).toBe(2);
+    expect(line.latestMinor).toBe(3);
     expect(current.chats.map((chat) => chat.creatorUserId)).toEqual([
       "creator-1",
       null,
@@ -222,5 +223,81 @@ describe("cloud chat creator attribution on the 1.1 read surfaces", () => {
       visibility: "task",
       isOwnedByViewer: false,
     });
+  });
+});
+
+describe("epic.listCloudChats 1.3 rows state what each chat is", () => {
+  const BOT_ROW = {
+    ...SUMMARY,
+    identity: { ...SUMMARY.identity, ownerUserId: "teammate" },
+    isOwnedByViewer: false,
+    chatKind: "bot",
+  };
+  const THREAD_ROW = {
+    ...BOT_ROW,
+    identity: {
+      ...SUMMARY.identity,
+      chatId: "thread-1",
+      ownerUserId: "teammate",
+    },
+    chatKind: "thread",
+    threadOf: "bot-1",
+  };
+  const response = { chats: [BOT_ROW, THREAD_ROW, SUMMARY] };
+
+  it("keeps a row's kind and its thread's origin on the registered 1.3 line", () => {
+    const line = hostRpcRegistry["epic.listCloudChats"][1];
+
+    const current = line.versions[3].contract.responseSchema.parse(response);
+
+    expect(line.versions[3].contract.schemaVersion).toEqual({
+      major: 1,
+      minor: 3,
+    });
+    expect(current.chats[0]).toMatchObject({ chatKind: "bot" });
+    expect(current.chats[0]).not.toHaveProperty("threadOf");
+    expect(current.chats[1]).toMatchObject({
+      chatKind: "thread",
+      threadOf: "bot-1",
+    });
+    expect(current.chats[2]).not.toHaveProperty("chatKind");
+    expect(current.chats[2]).not.toHaveProperty("threadOf");
+  });
+
+  it("drops both keys on the registered 1.2 line, which cannot state them", () => {
+    const line = hostRpcRegistry["epic.listCloudChats"][1];
+
+    const released = line.versions[2].contract.responseSchema.parse(response);
+
+    expect(line.versions[2].contract.schemaVersion).toEqual({
+      major: 1,
+      minor: 2,
+    });
+    for (const chat of released.chats) {
+      expect(chat).not.toHaveProperty("chatKind");
+      expect(chat).not.toHaveProperty("threadOf");
+    }
+  });
+
+  it("refuses a kind the line does not know", () => {
+    const line = hostRpcRegistry["epic.listCloudChats"][1];
+
+    const parsed = line.versions[3].contract.responseSchema.safeParse({
+      chats: [{ ...BOT_ROW, chatKind: "not-a-kind" }],
+    });
+
+    expect(parsed.success).toBe(false);
+  });
+
+  it("upgrades a 1.2 response to 1.3 unchanged, and a 1.2 request too", () => {
+    const upgraded = epicListCloudChatsUpgradeV12ToV13.upgradeResponse({
+      chats: [SUMMARY],
+    });
+    const request = { taskId: SUMMARY.identity.taskId };
+
+    expect(upgraded).toEqual({ chats: [SUMMARY] });
+    expect(epicListCloudChatsUpgradeV12ToV13.upgradeRequest(request)).toEqual(
+      request,
+    );
   });
 });
