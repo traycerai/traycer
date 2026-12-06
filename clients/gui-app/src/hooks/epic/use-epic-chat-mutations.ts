@@ -320,8 +320,8 @@ function useCreateChatForClient(
         });
       }
       const clientHostId = client?.getActiveHostId() ?? null;
-      // The task's own computer runs an older Traycer (owner, Q1): no chat is
-      // started there from here until it updates.
+      // The task's own computer runs an older Traycer: no chat is started
+      // there from here until it updates.
       if (
         getEpicSessionHostId(params.epicId) === params.hostId &&
         hostRunsOlderTraycer(params.hostId)

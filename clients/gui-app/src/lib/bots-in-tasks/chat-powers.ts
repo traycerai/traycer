@@ -52,9 +52,8 @@ export type ChatPowers =
   | "set-aside";
 
 /**
- * Q12, open with the owner: a kind-less chat owned by an environment, which
- * lives on a team computer or team sandbox. Those do not migrate. Until he
- * answers, as before: they keep the powers they had.
+ * A kind-less chat owned by an environment lives on a team computer or team
+ * sandbox, which does not update its chats: it keeps the powers it had.
  */
 export const TEAM_COMPUTER_CHAT_POWERS: ChatPowers = "full";
 
@@ -117,7 +116,7 @@ export function isReadOnlyChatPowers(
  * 1. set aside by the lane's host, which wins over a stale stated kind;
  * 2. a stated kind or thread origin: open;
  * 3. created by this window in this session: open;
- *    (owned by an environment: {@link TEAM_COMPUTER_CHAT_POWERS}, Q12);
+ *    (owned by an environment: {@link TEAM_COMPUTER_CHAT_POWERS});
  * 4. on the lane's host: as that host's result says, `unknown` with none yet,
  *    `unchecked` after a run that could not finish, and `updating` for a chat
  *    it neither names nor exempts (the host refuses that chat as being
@@ -168,10 +167,8 @@ function lanePowers(
   result: ChatMigrationResult | null,
   facts: ChatPowersFacts,
 ): ChatPowers {
-  // The task's own computer runs an older Traycer (owner, Q1: "read-only with
-  // a note and Update now, like any other old computer").
-  // The task's own computer runs an older Traycer (owner, Q1: "read-only with
-  // a note and Update now, like any other old computer").
+  // The task's own computer runs an older Traycer: read-only, like any older
+  // computer.
   if (facts.laneHostRunsOlder) return "older";
   if (result === null) return "unknown";
   if (names(result.uncheckedChatIds, chatId, owner)) return "unchecked";
@@ -185,7 +182,7 @@ function lanePowers(
 /**
  * Whether a chat may have what only a stated bot or thread has, such as the
  * conversation view: it states a kind or a thread origin, or this window made
- * it, or a branch point keeps it as before (a team computer's, Q12). Its
+ * it, or it is a team computer's, which keeps it as before. Its
  * position alone decides only where it is listed.
  */
 export function hasStatedOrKeptRole(
