@@ -1,6 +1,7 @@
 import { useSignOutConfirmStore } from "@/stores/auth/sign-out-confirm-store";
 import { useMemo, type ReactNode } from "react";
 import { Dialog as DialogPrimitive } from "radix-ui";
+import { useDialogSurfaceRef } from "@/components/ui/dialog-surfaces";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -24,6 +25,7 @@ const MIGRATION_PROGRESS_LABEL = "Migrating tasks";
  * migration first, then a failure nobody has acknowledged.
  */
 export function MigrationBlockingModalHost(): ReactNode {
+  const surfaceRef = useDialogSurfaceRef<HTMLDivElement>(null);
   const signOutQuestionOpen = useSignOutConfirmStore((state) => state.open);
   const runs = useMigrationRunStore((s) => s.runs);
   const remoteRunning = useMigrationRunStore((s) => s.remoteRunning);
@@ -50,6 +52,7 @@ export function MigrationBlockingModalHost(): ReactNode {
           <BackdropDimSource strength="40" />
         </DialogPrimitive.Overlay>
         <DialogPrimitive.Content
+          ref={surfaceRef}
           data-slot="dialog-content"
           data-testid="migration-blocking-modal"
           aria-describedby={undefined}
