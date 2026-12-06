@@ -906,6 +906,39 @@ describe("a staged update whose running host refuses the claim", () => {
       }
       expect(recorded.value.error).toMatchObject({ code, message });
       expect(recorded.value.error.message.includes("--force")).toBe(false);
+
+      const { hostStatusCommand } = await import("../host-status");
+      const status = await hostStatusCommand({
+        runtime: {
+          json: false,
+          quiet: false,
+          noProgress: true,
+          noBootstrap: true,
+          nonInteractive: true,
+          environment,
+          logger: world.ctx.runtime.logger,
+        },
+        output: {
+          progress: vi.fn(),
+          human: vi.fn(),
+          humanRequired: vi.fn(),
+          emitResult: vi.fn(),
+          emitError: vi.fn(),
+        },
+        progress: vi.fn(),
+      });
+      expect(status.human).toContain("Last update");
+      expect(status.human).toMatch(/Result\s+failed/);
+      expect(
+        (status.human ?? "")
+          .split("\n")
+          .some((line) => /^\s*Detail\s/.test(line) && line.endsWith(message)),
+      ).toBe(true);
+      expect(status.human).not.toContain("--force");
+      expect(status.data).toMatchObject({
+        lastUpdateAttempt: { outcome: "failed", code, message },
+      });
+      expect(JSON.stringify(status.data)).not.toContain("--force");
     },
   );
 });
