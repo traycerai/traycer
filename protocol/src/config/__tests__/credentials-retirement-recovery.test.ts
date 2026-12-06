@@ -115,7 +115,7 @@ describe("credentials mutation store", () => {
       try {
         const result = await store.signOut(null, undefined);
         expect(result.outcome).toBe(
-          prepareFailed || phase === "finalize"
+          prepareFailed
             ? "disk-full"
             : phase === "unlink"
               ? "commit-failed"
@@ -173,11 +173,9 @@ describe("credentials mutation store", () => {
         fixture.credentialsPath,
       );
       retirementFault.journalRenames = 0;
-      retirementFault.phase = "finalize";
+      retirementFault.phase = "after-unlink";
       try {
-        expect((await store.signOut(null, undefined)).outcome).toBe(
-          "disk-full",
-        );
+        expect((await store.signOut(null, undefined)).outcome).toBe("deleted");
       } finally {
         retirementFault.phase = "";
       }

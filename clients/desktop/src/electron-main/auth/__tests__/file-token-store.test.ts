@@ -145,6 +145,7 @@ const diskWriteFault = vi.hoisted(() => ({
   blockedWalPrefix: null as string | null,
   beforeRead: null as ((path: string) => void) | null,
   beforeRename: null as ((target: string) => void) | null,
+  beforeUnlink: null as ((path: string) => void) | null,
   afterUnlink: null as ((path: string) => Promise<void>) | null,
   afterReadError: null as
     | ((path: string, error: unknown) => Promise<void>)
@@ -165,6 +166,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       }
     }),
     unlink: vi.fn(async (path: Parameters<typeof actual.unlink>[0]) => {
+      diskWriteFault.beforeUnlink?.(String(path));
       await actual.unlink(path);
       await diskWriteFault.afterUnlink?.(String(path));
     }),
@@ -715,6 +717,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     diskWriteFault.blockedWalPrefix = null;
     diskWriteFault.beforeRead = null;
     diskWriteFault.beforeRename = null;
+    diskWriteFault.beforeUnlink = null;
     diskWriteFault.afterUnlink = null;
     diskWriteFault.afterReadError = null;
     vi.resetModules();
@@ -1716,6 +1719,119 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     } finally {
       await restarted.dispose();
     }
+  });
+
+  describe("a sign-out whose credentials file is gone but whose log writes fail", () => {
+    // Every write that publishes the sign-out after the unlink fails: the core
+    // log finalize and the receipts-journal promotion.
+    function failWritesAfterUnlink(): void {
+      const metaPath = `${credentialsPath()}.meta.json`;
+      const journalPath = credentialsRetirementsPath(credentialsPath());
+      diskWriteFault.beforeRename = (target) => {
+        if (
+          !existsSync(credentialsPath()) &&
+          (target === metaPath || target === journalPath)
+        )
+          throw Object.assign(new Error("controlled full disk"), {
+            code: "ENOSPC",
+          });
+      };
+    }
+
+    it("resolves as deleted and announces the removal", async () => {
+      const store = makeStore();
+      const tokens = { token: "outgoing-token", refreshToken: "outgoing-r" };
+      await store.signIn(tokens, IDENTITY);
+      const removed = vi.fn();
+      store.onCredentialRemoved(removed);
+      failWritesAfterUnlink();
+
+      await expect(
+        store.deleteIfAccount(IDENTITY.id, tokens.token),
+      ).resolves.toMatchObject({ kind: "deleted", token: tokens.token });
+
+      expect(removed).toHaveBeenCalledTimes(1);
+      expect(existsSync(credentialsPath())).toBe(false);
+    });
+
+    it("resolves a retried sign-out whose recovery delete lands but whose finalize fails", async () => {
+      const store = makeStore();
+      const tokens = { token: "outgoing-token", refreshToken: "outgoing-r" };
+      await store.signIn(tokens, IDENTITY);
+      const credentials = credentialsPath();
+      diskWriteFault.beforeUnlink = (path) => {
+        if (path === credentials)
+          throw Object.assign(new Error("controlled unlink fault"), {
+            code: "EACCES",
+          });
+      };
+      await expect(
+        store.deleteIfAccount(IDENTITY.id, tokens.token),
+      ).rejects.toThrow("did not land");
+      expect(existsSync(credentials)).toBe(true);
+
+      diskWriteFault.beforeUnlink = null;
+      const metaPath = `${credentials}.meta.json`;
+      diskWriteFault.beforeRename = (target) => {
+        if (target === metaPath)
+          throw Object.assign(new Error("controlled full disk"), {
+            code: "ENOSPC",
+          });
+      };
+      await expect(
+        store.deleteIfAccount(IDENTITY.id, tokens.token),
+      ).resolves.toMatchObject({ kind: "kept", credentials: null });
+      expect(existsSync(credentials)).toBe(false);
+      expect(JSON.parse(readFileSync(metaPath, "utf8"))).toMatchObject({
+        pending: { op: "signOut" },
+      });
+    });
+
+    it("still resets the account's picks when the desktop starts after the next accepted write", async () => {
+      const other = "another-account";
+      const outgoing = makeStore();
+      const tokens = { token: "outgoing-token", refreshToken: "outgoing-r" };
+      await outgoing.signIn(tokens, IDENTITY);
+      const quit = await registerAccountRetirement(outgoing, null, undefined);
+      await quit.state.setItem({
+        requestId: "seed-other-picks",
+        id: { key: quit.key, accountId: other },
+        value: quit.picks,
+      });
+      await quit.dispose();
+      outgoing.dispose();
+
+      const cli = makeStore();
+      failWritesAfterUnlink();
+      await expect(
+        cli.deleteIfAccount(IDENTITY.id, tokens.token),
+      ).resolves.toMatchObject({ kind: "deleted" });
+      diskWriteFault.beforeRename = null;
+      await makeStore().signIn(
+        { token: "next-token", refreshToken: "next-r" },
+        { id: "u2", email: "bob@traycer.ai", name: "Bob" },
+      );
+
+      const restarted = await registerAccountRetirement(makeStore(), null, {
+        seedPicks: false,
+      });
+      try {
+        const retired = await restarted.readAccount();
+        expect(retired?.records[restarted.key]?.value).toBeNull();
+        expect(retired?.retiredKeys).toContain(restarted.key);
+        const kept = await restarted.state.loadAccount({
+          requestId: "read-other-picks",
+          accountId: other,
+          importReport: { kind: "complete", values: {} },
+          emailImport: null,
+          admit: () => true,
+          stillAdmitted: () => true,
+        });
+        expect(kept?.records[restarted.key]?.value).toEqual(restarted.picks);
+      } finally {
+        await restarted.dispose();
+      }
+    });
   });
 
   it.each(["live", "while quit", "while quit with unread WAL"] as const)(
