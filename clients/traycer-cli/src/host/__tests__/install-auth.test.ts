@@ -497,6 +497,19 @@ const DIRECTORY_UNREACHABLE = {
   kind: "network-error",
 } satisfies HostOwnershipResult;
 
+/** A row that names another team: no give to Acme is confirmed by it. */
+const OTHER_TEAMS_ROW = {
+  kind: "ok",
+  host: {
+    hostId: TEST_HOST_ID,
+    owner: { kind: "team", id: TEST_OTHER_OWNER_TEAM_ID, name: "Other" },
+    kind: "personal",
+    remoteAccess: false,
+    sharingGeneration: 2,
+    environmentId: null,
+  },
+} satisfies HostOwnershipResult;
+
 const PLANNED_TEAM = {
   target: {
     kind: "team",
@@ -2594,6 +2607,7 @@ describe("install auth helpers", () => {
       give: "a repeat give the row named, whose computer serves the team",
       firstRow: hostOwnershipAt(TEAM_OWNER, "personal", 2),
       computer: teamBinding,
+      afterTheChange: OTHER_TEAMS_ROW,
       ends: "as the team's",
       ending: SERVING_ENDING,
     },
@@ -2601,6 +2615,7 @@ describe("install auth helpers", () => {
       give: "a repeat give the row named, whose computer is not back",
       firstRow: hostOwnershipAt(TEAM_OWNER, "personal", 2),
       computer: null,
+      afterTheChange: OTHER_TEAMS_ROW,
       ends: "as the team's, still recovering",
       ending: PENDING_ENDING,
     },
@@ -2608,6 +2623,7 @@ describe("install auth helpers", () => {
       give: "a first give no row named, whose computer returned at the give's generation",
       firstRow: hostOwnership(PERSONAL_OWNER, "personal"),
       computer: teamBinding,
+      afterTheChange: OTHER_TEAMS_ROW,
       ends: "as the team's",
       ending: SERVING_ENDING,
     },
@@ -2615,12 +2631,13 @@ describe("install auth helpers", () => {
       give: "a first give no row named, whose computer returned naming no generation",
       firstRow: hostOwnership(PERSONAL_OWNER, "personal"),
       computer: { ...teamBinding, sharingGeneration: null },
+      afterTheChange: hostOwnershipAt(TEAM_OWNER, "personal", 2),
       ends: "with the transfer line",
       ending: TRANSFER_ENDING,
     },
   ])(
     "$give ends $ends when another account's sign-in is saved while the directory is read: that read's answer does not count",
-    async ({ firstRow, computer, ending }) => {
+    async ({ firstRow, computer, afterTheChange, ending }) => {
       if (computer === null) mocks.replacementMetadata = null;
       mocks.callHostRpcAtResolvedEndpointMock.mockImplementation(
         (method: string, params: unknown) =>
@@ -2634,12 +2651,8 @@ describe("install auth helpers", () => {
         .mockResolvedValueOnce(firstRow)
         .mockImplementationOnce(async () => {
           await writeStoredCredentialsOf("member-2", "other-account-token");
-          // Were it counted, this answer would end every row another way.
-          return hostOwnershipAt(
-            { kind: "team", id: TEST_OTHER_OWNER_TEAM_ID, name: "Other" },
-            "personal",
-            2,
-          );
+          // Were it counted, this answer would end its row another way.
+          return afterTheChange;
         });
 
       await expect(hostUseEnding()).resolves.toEqual(ending);
