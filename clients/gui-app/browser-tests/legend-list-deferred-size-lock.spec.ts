@@ -47,6 +47,7 @@ declare global {
     __lockAtReader?: ListView | null;
     __lateResize?: { index: number; height: number } | null;
     __scrollLocks?: LockSample[];
+    __afterReports?: ListView[];
     __scrollToIndex?: (index: number) => void;
     __commandInFlight?: () => boolean;
     __contentCommit?: () => void;
@@ -1060,6 +1061,161 @@ test.describe("reports the lock's release reads", () => {
     // The view top is 590px into row-29 once the reader has moved; the 100
     // above it is compensated.
     await expectRowTopAt(page, "row-29", -590);
+  });
+
+  /** Row-30 as three blocks: P2 (120), a gap (60) and P1 (300), 480 in all,
+   *  with the view top 250px into the row, in P1. The scroll puts P1 on the
+   *  edge as the record. */
+  async function tallRowAtP1(page: Page): Promise<number> {
+    await page.evaluate(() => {
+      const row = document.querySelector<HTMLElement>('[data-row="row-30"]');
+      if (row === null) throw new Error("row-30 is not mounted");
+      for (const [name, height] of [
+        ["p2", 120],
+        ["gap", 60],
+        ["p1", 300],
+      ] as const) {
+        const block = document.createElement("div");
+        block.dataset.block = name;
+        block.style.height = `${String(height)}px`;
+        row.appendChild(block);
+      }
+      row.style.height = "480px";
+    });
+    await page.waitForFunction(
+      () =>
+        document.querySelector<HTMLElement>('[data-row="row-30"]')
+          ?.offsetHeight === 480 &&
+        window.__listView?.()?.framePending === false,
+    );
+    await nextFrames(page, 4);
+    await page.evaluate(
+      ([selector, top]) => {
+        const scroller = document.querySelector<HTMLElement>(selector);
+        if (scroller === null) throw new Error("no scroller");
+        scroller.scrollTop = top;
+      },
+      [SCROLLER, 30 * ROW + 250] as const,
+    );
+    await expect.poll(() => rowTop(page, "row-30")).toBe(-250);
+    await nextFrames(page, 4);
+    // Where P1 starts in the row: the row's own text sits above the blocks.
+    const offset = await page.evaluate(() => {
+      const row = document.querySelector<HTMLElement>('[data-row="row-30"]');
+      const p1 = row?.querySelector<HTMLElement>('[data-block="p1"]');
+      if (row === null || p1 === null || p1 === undefined) {
+        throw new Error("no P1");
+      }
+      return p1.getBoundingClientRect().top - row.getBoundingClientRect().top;
+    });
+    return offset;
+  }
+
+  /** The reader scrolls up `readerDelta` within row-30 while its pass waits,
+   *  and the gap between P2 and P1 grows 100. */
+  async function gapGrowsUnderReader(
+    page: Page,
+    readerDelta: number,
+  ): Promise<void> {
+    await page.evaluate((delta) => {
+      const row = document.querySelector<HTMLElement>('[data-row="row-30"]');
+      const gap = row?.querySelector<HTMLElement>('[data-block="gap"]');
+      if (
+        row === null ||
+        gap === null ||
+        gap === undefined ||
+        window.__structural === undefined ||
+        window.__arm === undefined
+      ) {
+        throw new Error("no fixture");
+      }
+      window.__structural();
+      window.__arm({ rowIndex: 30, readerDelta: delta, release: "none" });
+      gap.style.height = "160px";
+      row.style.height = "580px";
+    }, readerDelta);
+    await settle(page);
+    await nextFrames(page, 4);
+  }
+
+  function blockTop(page: Page, name: string): Promise<number | null> {
+    return page.evaluate(
+      ([selector, block]) => {
+        const scroller = document.querySelector<HTMLElement>(selector);
+        const element = document.querySelector<HTMLElement>(
+          `[data-row="row-30"] [data-block="${block}"]`,
+        );
+        if (scroller === null || element === null) return null;
+        return (
+          element.getBoundingClientRect().top -
+          scroller.getBoundingClientRect().top
+        );
+      },
+      [SCROLLER, name] as const,
+    );
+  }
+
+  test("a reader who moves up within a tall row to an element above the growth is not carried by the growth below it", async ({
+    page,
+  }) => {
+    await open(page);
+    await tallRowAtP1(page);
+    // The edge record is P1. The reader scrolls 200px up, to P2, while the
+    // gap between them grows: P1's offset in the row changes, P2's does not.
+    await gapGrowsUnderReader(page, 200);
+    await expectRowTopAt(page, "row-30", -50);
+  });
+
+  test("a reader who stays on the same element in a tall row while the row reflows above it keeps that element where it was", async ({
+    page,
+  }) => {
+    await open(page);
+    const p1Offset = await tallRowAtP1(page);
+    // The reader scrolls 150 down while the gap above P1 grows 100: P1 is
+    // still at the view top after the reflow, so the pass follows it. The
+    // view moves with the growth and P1 stays where the reader put it.
+    await gapGrowsUnderReader(page, -150);
+    await expectRowTopAt(page, "row-30", -500);
+    const p1 = await blockTop(page, "p1");
+    if (p1 === null) throw new Error("no P1");
+    // P1 stood at (offset - 250) with the view at 3250, and 150 lower in the
+    // view's travel: (offset - 400).
+    expect(Math.abs(p1 - (p1Offset - 400))).toBeLessThanOrEqual(1);
+  });
+
+  test("a reader who scrolls further than the view from where the list's own write landed resets the lock and the deferred frame", async ({
+    page,
+  }) => {
+    await open(page);
+    const samplesFrom = await sampleCount(page);
+    await page.evaluate(() => {
+      if (
+        window.__structural === undefined ||
+        window.__arm === undefined ||
+        window.__resizeRow === undefined
+      ) {
+        throw new Error("no fixture");
+      }
+      window.__structural();
+      // The list writes +500 for row-29's growth and the reader scrolls 480 up
+      // from where it landed: the report is 20px from where the view stood
+      // before, and 480 from the list's own write. Row-28's growth in the
+      // same frame leaves a deferred frame waiting for that report.
+      window.__lateResize = { index: 28, height: 200 };
+      window.__arm({
+        rowIndex: 29,
+        readerDelta: 480,
+        release: "after-deferred-frame",
+      });
+      window.__resizeRow(29, 600);
+    });
+    await settle(page);
+    const delivered = await deliveredLock(page, samplesFrom, 0);
+    expectLiveAtDelivery(delivered);
+    const [afterReport] = await page.evaluate(
+      () => window.__afterReports?.slice(-1) ?? [],
+    );
+    expect(afterReport).toEqual({ lock: null, framePending: false });
   });
 
   test("a reader who reverses further than the render buffer while the pass waits is still compensated from the right row", async ({

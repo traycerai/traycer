@@ -44,7 +44,8 @@ import { isRecord } from "@/lib/editor/prosemirror-json";
  * the deferred frame. `__lateResize` is a row resized in the frame callback
  * of an `after-deferred-frame` release, once the reader has scrolled.
  * `__scrollLocks` is the anchor lock sampled at every scroll event's
- * delivery, in the capture phase, before the list has taken the report.
+ * delivery, in the capture phase, before the list has taken the report;
+ * `__afterReports` is the lock and the deferred frame once it has.
  * `?height=` and `?draw=` set the scroller's height and the list's
  * `drawDistance`.
  */
@@ -110,6 +111,9 @@ declare global {
     /** The anchor lock at each scroll event's delivery, before the list has
      *  taken the report: its row and the time it has left. */
     __scrollLocks?: LockSample[];
+    /** The lock and the deferred frame at each scroll event, after the list
+     *  has taken the report. */
+    __afterReports?: ListView[];
     /** True once the armed sequence has run its release. */
     __released?: boolean;
   }
@@ -306,6 +310,12 @@ export function Harness() {
       },
       { capture: true },
     );
+    window.__afterReports = [];
+    // Registered after the list's own listener: the report has been taken.
+    scroller?.addEventListener("scroll", () => {
+      const view = readListView();
+      if (view !== null) window.__afterReports?.push(view);
+    });
     afterMeasure.current = (armed) => {
       const node = scrollerNode();
       if (node === null) throw new Error("no scroller");
