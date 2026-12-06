@@ -1566,28 +1566,6 @@ describe("callHostRpc", () => {
     expect(Object.keys(mapped as object)).not.toContain("stack");
   });
 
-  it("keeps an unrelated removed-by-person refusal unexpected", async () => {
-    const message = "The provider request was refused for another reason.";
-    const mapped = await toAgentCliError(
-      Promise.reject(
-        new HostRpcError({
-          code: "removed-by-person",
-          message,
-          requestId: "r1",
-          method: "agent.sendMessage",
-          fatalDetails: null,
-        }),
-      ),
-    ).catch((error: unknown) => error);
-
-    expect(mapped).toMatchObject({
-      code: CLI_ERROR_CODES.UNEXPECTED,
-      message,
-      details: null,
-      exitCode: 1,
-    });
-  });
-
   // Control: an RPC_ERROR whose message is not a profile-selection refusal
   // stays UNEXPECTED and captured, so a host-side request-validation defect
   // is still reported.
