@@ -2162,8 +2162,10 @@ describe("install auth helpers", () => {
 
   it.each([
     {
-      label: "the row named this give after a lost start reply",
+      label:
+        "the row named this give after a lost start reply and the computer names no generation",
       hostReply: moveHostReplyLosingStart,
+      computerGeneration: null,
       answered: [
         hostOwnership(PERSONAL_OWNER, "personal"),
         hostOwnershipAt(TEAM_OWNER, "personal", 2),
@@ -2172,18 +2174,36 @@ describe("install auth helpers", () => {
       ending: SERVING_ENDING,
     },
     {
-      label: "nothing showed the cloud took the give",
+      label:
+        "no row named the give and the computer names this give's generation",
       hostReply: defaultMoveHostReply,
+      computerGeneration: 2,
+      answered: [hostOwnership(PERSONAL_OWNER, "personal")],
+      ends: "as the team's",
+      ending: SERVING_ENDING,
+    },
+    {
+      label: "no row named the give and the computer names no generation",
+      hostReply: defaultMoveHostReply,
+      computerGeneration: null,
       answered: [hostOwnership(PERSONAL_OWNER, "personal")],
       ends: "with the transfer line",
       ending: TRANSFER_ENDING,
     },
   ])(
-    "when $label and the computer returns serving the team, a directory unreachable for its whole budget ends $ends",
-    async ({ hostReply, answered, ending }) => {
+    "when $label, and it returns serving the team, a directory unreachable for its whole budget ends $ends",
+    async ({ hostReply, computerGeneration, answered, ending }) => {
       vi.useFakeTimers();
       const outageStarted = Promise.withResolvers<void>();
-      mocks.callHostRpcAtResolvedEndpointMock.mockImplementation(hostReply);
+      mocks.callHostRpcAtResolvedEndpointMock.mockImplementation(
+        (method: string, params: unknown) =>
+          method === "environment.host.read"
+            ? Promise.resolve({
+                ...teamBinding,
+                sharingGeneration: computerGeneration,
+              })
+            : hostReply(method, params),
+      );
       let reads = 0;
       mocks.readHostOwnershipMock.mockImplementation(async () => {
         const answer = answered[reads];
@@ -2811,6 +2831,17 @@ describe("install auth helpers", () => {
       await command.catch(() => undefined);
       vi.useRealTimers();
     }
+  });
+
+  it("ends a repeat give whose computer serves the team as the team's when the directory refuses the sign-in at the re-read, as it does when the directory does not answer", async () => {
+    mocks.callHostRpcAtResolvedEndpointMock.mockResolvedValue(teamBinding);
+    mocks.readHostOwnershipMock
+      .mockResolvedValueOnce(hostOwnershipAt(TEAM_OWNER, "personal", 2))
+      .mockResolvedValueOnce({ kind: "unauthorized" });
+
+    await expect(hostUseEnding()).resolves.toEqual(SERVING_ENDING);
+
+    expect(mocks.readHostOwnershipMock).toHaveBeenCalledTimes(2);
   });
 
   it("ends a repeat give whose computer is not back as the team's, still recovering, when the directory refuses the sign-in at the re-read: only an answer about the computer replaces what the first read named", async () => {

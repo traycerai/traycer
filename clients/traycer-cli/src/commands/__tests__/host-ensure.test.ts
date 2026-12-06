@@ -581,7 +581,7 @@ describe("buildHostEnsureCommand", () => {
     },
   );
 
-  it("keeps its first line for a host that does not answer, with the JSON that says so, when the give ends pending", async () => {
+  it("advises no forced restart of a host that does not answer when the give ends pending: the team line and the still-recovering line, with the JSON that says it did not answer", async () => {
     registerHostOnMachine();
     mocks.pidMetadata = { pid: 4242, websocketUrl: "ws://127.0.0.1:1/rpc" };
     // The running process does not answer its activity probe.
@@ -607,7 +607,7 @@ describe("buildHostEnsureCommand", () => {
     expect(probed).toEqual(["http://127.0.0.1:1/activity"]);
     expect(result).toMatchObject({
       data: { teamRecoveryPending: true, hostResponsive: false },
-      human: `host is installed and running (pid=4242) but not responding - run 'traycer host restart --force' to restart it (running terminal sessions and in-flight agent work will be killed); belongs to acme\n${RECOVERING_NOTE}`,
+      human: `This computer belongs to acme.\n${RECOVERING_NOTE}`,
       exitCode: 0,
     });
   });

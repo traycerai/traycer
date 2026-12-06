@@ -264,11 +264,15 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
           },
           human:
             teamPending !== null
-              ? // The credential probe may already have appended the same note.
-                formatCredentialProvisionNote(shownProvision) ===
-                teamPending.message
-                ? `${human}; belongs to ${teamPending.label}`
-                : `${human}; belongs to ${teamPending.label}\n${teamPending.message}`
+              ? responsiveness !== null && !responsiveness.responsive
+                ? // The not-responding line advises a forced restart of a
+                  // process this give is already replacing.
+                  `${teamEnrolmentConfirmation(teamPending.label)}\n${teamPending.message}`
+                : // The credential probe may already have appended the same note.
+                  formatCredentialProvisionNote(shownProvision) ===
+                    teamPending.message
+                  ? `${human}; belongs to ${teamPending.label}`
+                  : `${human}; belongs to ${teamPending.label}\n${teamPending.message}`
               : teamBinding !== null
                 ? `${human}; belongs to ${teamBinding.environment.label}`
                 : teamInstallReceipt !== null && attended?.kind === "enrol"

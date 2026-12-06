@@ -1165,6 +1165,28 @@ async function readGiveOwner(
 }
 
 /**
+ * How a give ends on what its answers established, with no directory answer
+ * about this computer to go on. Served: the computer answered as the team's,
+ * and either it named this give's exact generation or the cloud did. Still
+ * recovering: only the cloud named this give. Otherwise the transfer line.
+ */
+function endOnEstablished(
+  give: GiveInFlight,
+  binding: EnvironmentHostReadResponseV11 | null,
+): EnvironmentHostReadResponseV11 {
+  if (
+    binding !== null &&
+    (give.cloudConfirmed ||
+      (give.generation !== null &&
+        binding.sharingGeneration === give.generation))
+  )
+    return binding;
+  // The cloud took this give and the computer is not back within the wait.
+  if (give.cloudConfirmed) throw new TeamGivePending(give.target.label);
+  throw teamTransferNotConfirmed();
+}
+
+/**
  * How a give ends once the wait for its computer is over: `binding` is the
  * computer answering as the team's, null when it did not within the wait.
  */
@@ -1172,38 +1194,26 @@ async function settleGive(
   give: GiveInFlight,
   binding: EnvironmentHostReadResponseV11 | null,
 ): Promise<EnvironmentHostReadResponseV11> {
-  const { target } = give;
   const token = giveSignInToken(give);
   const answer = token === null ? null : await readGiveOwner(give, token);
-  if (answer === null || giveSignInToken(give) === null) {
-    // A sign-in change ends the give's waiting and no read made after it
-    // counts: the give ends on what the earlier answers established.
-    if (
-      binding !== null &&
-      (give.cloudConfirmed ||
-        (give.generation !== null &&
-          binding.sharingGeneration === give.generation))
-    )
-      return binding;
-    if (give.cloudConfirmed) throw new TeamGivePending(target.label);
-    throw teamTransferNotConfirmed();
-  }
+  // A sign-in change ends the give's waiting and no read made after it
+  // counts. A directory that does not answer, or refuses the sign-in, says
+  // nothing about this computer either.
+  if (
+    answer === null ||
+    giveSignInToken(give) === null ||
+    answer.kind === "network-error" ||
+    answer.kind === "unauthorized"
+  )
+    return endOnEstablished(give, binding);
   if (binding === null) {
-    // Only a directory answer about this computer replaces what an earlier
-    // read established.
-    if (answer.kind === "ok" || answer.kind === "not-found")
-      give.cloudConfirmed = namesTheGive(give, answer);
-    // The cloud took this give and the computer is not back within the wait.
-    if (give.cloudConfirmed) throw new TeamGivePending(target.label);
-    throw teamTransferNotConfirmed();
+    give.cloudConfirmed = namesTheGive(give, answer);
+    return endOnEstablished(give, null);
   }
-  // The computer serves the team, and the cloud already named this give
-  // before the directory stopped answering.
-  if (answer.kind === "network-error" && give.cloudConfirmed) return binding;
   if (
     answer.kind !== "ok" ||
     answer.host.owner.kind !== "team" ||
-    answer.host.owner.id !== target.ownerId ||
+    answer.host.owner.id !== give.target.ownerId ||
     !generationsAgree(answer.host.sharingGeneration, give.generation) ||
     !generationsAgree(answer.host.sharingGeneration, binding.sharingGeneration)
   )
