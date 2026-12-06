@@ -106,16 +106,50 @@ const OPENS_PULL_REQUEST_TOOL = /create_pull_request|pull_request_create/i;
 
 /** A call in a turn that opened a pull request. */
 function opensPullRequest(segment: MessageSegment): boolean {
-  if (segment.kind === "command") {
-    return OPENS_PULL_REQUEST.test(segment.command);
+  if (segment.kind === "tool" && OPENS_PULL_REQUEST_TOOL.test(segment.toolName))
+    return true;
+  return OPENS_PULL_REQUEST.test(commandOf(segment));
+}
+
+/** The command line a call ran, or `""` for a call that is not one. */
+function commandOf(segment: MessageSegment): string {
+  if (segment.kind === "command") return segment.command;
+  if (segment.kind !== "tool") return "";
+  return segment.inputDetail?.kind === "command"
+    ? segment.inputDetail.command
+    : (segment.inputSummary ?? "");
+}
+
+/** `gh`'s `--repo` / `-R` and its value: `OWNER/REPO`, a host or a URL before it. */
+const REPOSITORY_FLAG = /(?:^|\s)(?:--repo|-R)(?:=|\s+)["']?([^\s"']+)/;
+
+/**
+ * The repository a call that opened a pull request names: `gh pr create`'s
+ * `--repo` or `-R`, or a create tool's `owner` and `repo`. `null` when it
+ * names none; the directory a command ran in is not read for one.
+ */
+function namedRepository(segment: MessageSegment): string | null {
+  if (segment.kind === "tool" && segment.inputDetail?.kind === "fields") {
+    const { entries } = segment.inputDetail;
+    const field = (key: string): string | null =>
+      entries.find((entry) => entry.key.toLowerCase() === key)?.value ?? null;
+    const owner = field("owner");
+    const repo = field("repo") ?? field("repository");
+    if (repo === null) return null;
+    return repositoryKey(owner === null ? repo : `${owner}/${repo}`);
   }
-  if (segment.kind !== "tool") return false;
-  if (OPENS_PULL_REQUEST_TOOL.test(segment.toolName)) return true;
-  const command =
-    segment.inputDetail?.kind === "command"
-      ? segment.inputDetail.command
-      : (segment.inputSummary ?? "");
-  return OPENS_PULL_REQUEST.test(command);
+  const flag = REPOSITORY_FLAG.exec(commandOf(segment));
+  return flag === null ? null : repositoryKey(flag[1]);
+}
+
+/** `owner/repo` in lower case, from its last two path parts; `null` without both. */
+function repositoryKey(text: string): string | null {
+  const parts = text
+    .replace(/\.git$/, "")
+    .split("/")
+    .filter((part) => part.length > 0);
+  if (parts.length < 2) return null;
+  return parts.slice(-2).join("/").toLowerCase();
 }
 
 /**
@@ -125,6 +159,13 @@ function opensPullRequest(segment: MessageSegment): boolean {
 interface PullRequestAnchor {
   readonly under: "bubble" | "turn" | "above";
   readonly key: string;
+}
+
+/** A call that opened a pull request: where its card goes, and the repository it names. */
+interface PullRequestCall {
+  readonly anchor: PullRequestAnchor;
+  /** `owner/repo` in lower case, or `null` when the call names none. */
+  readonly repository: string | null;
 }
 
 /** The rows the list draws, the bot turns among them, and the bubbles they draw. */
@@ -175,23 +216,24 @@ function turnOf(message: ChatMessage): string {
 function callAnchors(
   sourceRows: ReadonlyArray<ChatMessage>,
   drawn: DrawnTurns,
-): PullRequestAnchor[] {
+): PullRequestCall[] {
   const first = sourceRows.find((message) => drawn.rows.has(message.id));
   if (first === undefined) return [];
-  const anchors: PullRequestAnchor[] = [];
+  const calls: PullRequestCall[] = [];
   sourceRows.forEach((message, index) => {
     if (message.role !== "assistant") return;
     message.segments.forEach((segment, at) => {
       if (!opensPullRequest(segment)) return;
-      anchors.push(
-        callAnchor(sourceRows, drawn, { index, at }) ?? {
+      calls.push({
+        anchor: callAnchor(sourceRows, drawn, { index, at }) ?? {
           under: "above",
           key: first.id,
         },
-      );
+        repository: namedRepository(segment),
+      });
     });
   });
-  return anchors;
+  return calls;
 }
 
 /**
@@ -229,11 +271,13 @@ function callAnchor(
 
 /**
  * Where each pull request's card goes: where the call that opened it puts it
- * ({@link callAnchors}), matching calls to pull requests in order of their
- * numbers. A pull request with no such call loaded, or more than there are
- * calls, goes where the newest call's card does, or at the end of the newest
- * drawn bot turn when none of the loaded turns opened one, or of the newest
- * drawn row when no bot turn is drawn. While the conversation draws no row
+ * ({@link callAnchors}), matching calls to pull requests within the
+ * repository a call names, then the rest in order of their numbers
+ * ({@link pairedAnchors}). A pull request with no such call loaded, or more
+ * than there are calls, goes where the newest call's card does, or at the
+ * end of the newest drawn bot turn when none of the loaded turns opened one,
+ * or of the newest drawn row when no bot turn is drawn. While the
+ * conversation draws no row
  * at all, as a thread another agent started and the bot answered only in its
  * own prose does not, every card is drawn on its own (`standalone`), even
  * while placeholders of history not loaded yet stand in the list; the first
@@ -257,15 +301,19 @@ function pullRequestAnchors(
   if (newest === undefined) {
     return { ...NO_PULL_REQUEST_CARDS, standalone: ordered };
   }
-  const anchors = callAnchors(sourceRows, drawn);
   const fallback: PullRequestAnchor = { under: "turn", key: newest.id };
+  const anchorOf = pairedAnchors(
+    ordered,
+    callAnchors(sourceRows, drawn),
+    fallback,
+  );
   const maps = {
     bubble: new Map<string, PrLightItem[]>(),
     turn: new Map<string, PrLightItem[]>(),
     above: new Map<string, PrLightItem[]>(),
   };
-  ordered.forEach((pr, index) => {
-    const anchor = anchors.at(Math.min(index, anchors.length - 1)) ?? fallback;
+  ordered.forEach((pr) => {
+    const anchor = anchorOf.get(pr) ?? fallback;
     const map = maps[anchor.under];
     const list = map.get(anchor.key);
     if (list === undefined) map.set(anchor.key, [pr]);
@@ -277,4 +325,44 @@ function pullRequestAnchors(
     aboveMessageId: maps.above,
     standalone: [],
   };
+}
+
+/**
+ * Which call each pull request (`ordered`, by number) goes with. Within each
+ * repository a call names, its pull requests go with its calls, in order.
+ * The rest (a repository no call names, more pull requests than its calls)
+ * go in number order with the calls that name none, and past the last of
+ * those where the newest call's card does, or `fallback` with no call.
+ */
+function pairedAnchors(
+  ordered: ReadonlyArray<PrLightItem>,
+  calls: ReadonlyArray<PullRequestCall>,
+  fallback: PullRequestAnchor,
+): ReadonlyMap<PrLightItem, PullRequestAnchor> {
+  const named = new Map<string, PullRequestAnchor[]>();
+  const unnamed: PullRequestAnchor[] = [];
+  for (const call of calls) {
+    if (call.repository === null) {
+      unnamed.push(call.anchor);
+      continue;
+    }
+    const anchors = named.get(call.repository);
+    if (anchors === undefined) named.set(call.repository, [call.anchor]);
+    else anchors.push(call.anchor);
+  }
+  const placed = new Map<PrLightItem, PullRequestAnchor>();
+  const rest: PrLightItem[] = [];
+  for (const pr of ordered) {
+    const anchors = named.get(
+      `${pr.repoIdentifier.owner}/${pr.repoIdentifier.repo}`.toLowerCase(),
+    );
+    const anchor = anchors?.shift();
+    if (anchor === undefined) rest.push(pr);
+    else placed.set(pr, anchor);
+  }
+  const newest = calls.at(-1)?.anchor ?? fallback;
+  rest.forEach((pr, index) => {
+    placed.set(pr, unnamed.at(Math.min(index, unnamed.length - 1)) ?? newest);
+  });
+  return placed;
 }

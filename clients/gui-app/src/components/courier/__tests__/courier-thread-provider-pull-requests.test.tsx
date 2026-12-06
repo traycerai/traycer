@@ -404,3 +404,153 @@ describe("a bot chat's pull request card", () => {
     expect(cardsBy(placementFor(rows))).toEqual([["row", rows[1].id, 1]]);
   });
 });
+
+/** A pull request of `owner/repo`, which the chat's query finds. */
+function repoPullRequest(
+  owner: string,
+  repo: string,
+  prNumber: number,
+): PrLightItem {
+  return {
+    ...PULL_REQUEST,
+    base: { owner, repo, prNumber },
+    prUrl: `https://github.com/${owner}/${repo}/pull/${String(prNumber)}`,
+    repoIdentifier: { owner, repo },
+  };
+}
+
+/** A call to `gh pr create` as the bot ran it. */
+function createCommand(id: string, command: string): ToolSegment {
+  return tool({ id, toolName: "Bash", command, send: null });
+}
+
+/**
+ * Where each pull request's card went: `kind:key` of its place, by the
+ * `owner/repo#number` of its pull request.
+ */
+function placesOf(
+  cards: CourierPullRequestCards | null,
+): Readonly<Record<string, string>> {
+  const places: Record<string, string> = {};
+  if (cards === null) return places;
+  const maps = [
+    ["bubble", cards.byBubble],
+    ["row", cards.byMessageId],
+    ["above", cards.aboveMessageId],
+  ] as const;
+  for (const [kind, map] of maps) {
+    for (const [key, prs] of map) {
+      for (const pr of prs) {
+        const base = pr.base;
+        if (base === null) continue;
+        places[`${base.owner}/${base.repo}#${String(base.prNumber)}`] =
+          `${kind}:${key}`;
+      }
+    }
+  }
+  return places;
+}
+
+/**
+ * One exchange per call: the person asks, the bot makes the call, and its
+ * send closes the exchange, so each call's card goes under that send's
+ * bubble.
+ */
+function exchanges(calls: ReadonlyArray<ToolSegment>): {
+  readonly rows: ReadonlyArray<ChatMessage>;
+  readonly bubbleOf: (index: number) => string;
+} {
+  const rows = calls.flatMap((call, index) => [
+    person(index * 2, `request ${String(index)}`),
+    bot(index * 2 + 1, [call, send(`send-${String(index)}`, "Done.")], false),
+  ]);
+  return {
+    rows,
+    bubbleOf: (index) =>
+      `bubble:${rows[index * 2 + 1].id}:send-${String(index)}`,
+  };
+}
+
+describe("a bot chat's pull request cards across repositories", () => {
+  it("pairs each card with the call that opened a pull request in its own repository, not by number across repositories", () => {
+    query.items = [
+      repoPullRequest("acme", "a", 12),
+      repoPullRequest("acme", "b", 7),
+    ];
+    const { rows, bubbleOf } = exchanges([
+      createCommand("open-a", "gh pr create --repo acme/a --fill"),
+      createCommand("open-b", "gh pr create --repo acme/b --fill"),
+    ]);
+
+    expect(placesOf(placementFor(rows))).toEqual({
+      "acme/a#12": bubbleOf(0),
+      "acme/b#7": bubbleOf(1),
+    });
+  });
+
+  it("pairs interleaved numbers within each repository, in number order, whichever way the repository is named", () => {
+    query.items = [
+      repoPullRequest("acme", "a", 5),
+      repoPullRequest("acme", "b", 7),
+      repoPullRequest("acme", "a", 9),
+    ];
+    const { rows, bubbleOf } = exchanges([
+      createCommand("open-1", "gh pr create -R acme/b --fill"),
+      createCommand("open-2", "gh pr create --repo=acme/a --fill"),
+      createCommand("open-3", "gh pr create --repo acme/a --fill"),
+    ]);
+
+    expect(placesOf(placementFor(rows))).toEqual({
+      "acme/b#7": bubbleOf(0),
+      "acme/a#5": bubbleOf(1),
+      "acme/a#9": bubbleOf(2),
+    });
+  });
+
+  it("reads the repository of a create tool's call from its owner and repo fields", () => {
+    query.items = [
+      repoPullRequest("acme", "a", 3),
+      repoPullRequest("acme", "b", 8),
+    ];
+    const createTool: ToolSegment = {
+      ...tool({
+        id: "open-tool",
+        toolName: "mcp__github__create_pull_request",
+        command: null,
+        send: null,
+      }),
+      inputDetail: {
+        kind: "fields",
+        entries: [
+          { key: "owner", label: "Owner", value: "acme" },
+          { key: "repo", label: "Repo", value: "b" },
+        ],
+      },
+    };
+    const { rows, bubbleOf } = exchanges([
+      createTool,
+      createCommand("open-a", "gh pr create --repo acme/a --fill"),
+    ]);
+
+    expect(placesOf(placementFor(rows))).toEqual({
+      "acme/b#8": bubbleOf(0),
+      "acme/a#3": bubbleOf(1),
+    });
+  });
+
+  it("keeps the number-order placement for calls that state no repository", () => {
+    query.items = [
+      repoPullRequest("acme", "b", 9),
+      repoPullRequest("acme", "a", 5),
+    ];
+    const { rows, bubbleOf } = exchanges([
+      createCommand("open-1", "gh pr create --fill"),
+      createCommand("open-2", "gh pr create --fill"),
+    ]);
+
+    expect(placesOf(placementFor(rows))).toEqual({
+      "acme/a#5": bubbleOf(0),
+      "acme/b#9": bubbleOf(1),
+    });
+  });
+});
