@@ -610,24 +610,28 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
     });
   }, [editor]);
 
-  // Text typed while the window was starting lands at the restored caret, in
+  // Text typed while the window was starting lands at the draft's caret, in
   // the same task as the editor becoming ready and before its deferred
-  // autofocus, so no later key can reach the editor ahead of it. It is one
-  // undo step of its own, and the next key typed starts another.
+  // autofocus, so no later key can reach the editor ahead of it. `take` first
+  // brings the editor to the draft as it is now. The insert is the person's
+  // own edit, typed into a focused composer, and one undo step of its own;
+  // the next key typed starts another.
   useEffect(() => {
     if (editor === null) return;
     const text = startupTextRef.current?.take() ?? null;
     if (text === null) return;
-    editor
-      .chain()
-      .command(({ tr }) => {
-        closeHistory(tr.insertText(text));
-        return true;
-      })
-      .run();
-    editor.view.dispatch(closeHistory(editor.state.tr));
     const active = document.activeElement;
     if (active === null || active === document.body) editor.view.focus();
+    authorComposerCommand(editor, () =>
+      editor
+        .chain()
+        .command(({ tr }) => {
+          closeHistory(tr.insertText(text));
+          return true;
+        })
+        .run(),
+    );
+    editor.view.dispatch(closeHistory(editor.state.tr));
   }, [editor]);
 
   useEffect(() => {

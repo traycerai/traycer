@@ -14,14 +14,26 @@ import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
  *   composition start or a dead key ends keeping. That key is not kept and
  *   goes wherever focus is. What is delivered is therefore always an unbroken
  *   prefix of what was typed.
- * - Delivered only into the restored chat's own composer, only when that
- *   composer is what mounts, and only for the account the restored tab was
- *   bound under. Anything else drops the kept text. Nothing is ever sent.
+ * - Delivered only into the composer of the chat tile the window restored
+ *   with focus, only when that composer is what mounts there, and only for
+ *   the account the restored tab was bound under. Anything else drops the
+ *   kept text. Nothing is ever sent.
+ * - Once the text is delivered or dropped, a key still held from before does
+ *   not repeat into the app: it acts again only when pressed again, so a held
+ *   Enter cannot send what was delivered.
  *
  * Installed by the desktop renderer's first module, before the app loads, so
- * no store is reachable from here: the app binds the restored chat and the
+ * no store is reachable from here: the app binds the restored tile and the
  * account, and the chat composer takes the text.
  */
+
+/** The chat tile a window restored with focus: its chat, view and tile. */
+export interface StartupChatTile extends ChatDraftAddress {
+  /** The task view (canvas tab) the tile is in. */
+  readonly viewTabId: string;
+  /** The tile within that view; a chat can be open in more than one. */
+  readonly tileInstanceId: string;
+}
 
 /** Presses that are part of typing a character, not keys of their own. */
 const PART_OF_TYPING: ReadonlySet<string> = new Set([
@@ -32,7 +44,7 @@ const PART_OF_TYPING: ReadonlySet<string> = new Set([
 
 type Binding =
   | { readonly kind: "unbound" }
-  | { readonly kind: "chat"; readonly address: ChatDraftAddress };
+  | { readonly kind: "chat"; readonly tile: StartupChatTile };
 
 interface Keeper {
   text: string;
@@ -42,7 +54,13 @@ interface Keeper {
   binding: Binding;
   /** The account the window was first seen signed in as. */
   userId: string | null;
-  readonly stopListening: () => void;
+  /**
+   * Keys pressed before the keeper finished, other than kept text, that are
+   * still down. Their auto-repeats are swallowed once it has finished.
+   */
+  readonly held: Set<string>;
+  readonly stopKeeping: () => void;
+  readonly stopGuarding: () => void;
 }
 
 let keeper: Keeper | null = null;
@@ -64,7 +82,7 @@ function isTextKey(event: KeyboardEvent): boolean {
 function endKeeping(current: Keeper): void {
   if (!current.keeping) return;
   current.keeping = false;
-  current.stopListening();
+  current.stopKeeping();
 }
 
 /**
@@ -84,6 +102,7 @@ export function keepStartupKeys(win: Window): void {
     if (PART_OF_TYPING.has(event.key)) return;
     if (!isTextKey(event)) return endKeeping(current);
     current.text += event.key;
+    current.held.delete(event.code);
     // The key now belongs to the message box: no other listener acts on it.
     event.preventDefault();
     event.stopImmediatePropagation();
@@ -91,6 +110,35 @@ export function keepStartupKeys(win: Window): void {
   const onEnd = (): void => {
     if (keeper !== null) endKeeping(keeper);
   };
+  // Registered before `onKeyDown`, so a key's press is recorded as held and
+  // `onKeyDown` takes kept text back off it.
+  const onGuardKeyDown = (event: KeyboardEvent): void => {
+    const current = keeper;
+    if (current === null) return;
+    if (!current.finished) {
+      if (!PART_OF_TYPING.has(event.key)) current.held.add(event.code);
+      return;
+    }
+    if (!event.repeat || !current.held.has(event.code)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  };
+  const onGuardKeyUp = (event: KeyboardEvent): void => {
+    const current = keeper;
+    if (current === null) return;
+    current.held.delete(event.code);
+    if (current.finished && current.held.size === 0) current.stopGuarding();
+  };
+  // A key released while the window is in the background sends no keyup here.
+  const onGuardBlur = (): void => {
+    const current = keeper;
+    if (current === null) return;
+    current.held.clear();
+    if (current.finished) current.stopGuarding();
+  };
+  win.addEventListener("keydown", onGuardKeyDown, { capture: true });
+  win.addEventListener("keyup", onGuardKeyUp, { capture: true });
+  win.addEventListener("blur", onGuardBlur);
   win.addEventListener("keydown", onKeyDown, { capture: true });
   win.addEventListener("pointerdown", onEnd, { capture: true });
   win.addEventListener("compositionstart", onEnd, { capture: true });
@@ -100,10 +148,16 @@ export function keepStartupKeys(win: Window): void {
     finished: false,
     binding: { kind: "unbound" },
     userId: null,
-    stopListening: () => {
+    held: new Set(),
+    stopKeeping: () => {
       win.removeEventListener("keydown", onKeyDown, { capture: true });
       win.removeEventListener("pointerdown", onEnd, { capture: true });
       win.removeEventListener("compositionstart", onEnd, { capture: true });
+    },
+    stopGuarding: () => {
+      win.removeEventListener("keydown", onGuardKeyDown, { capture: true });
+      win.removeEventListener("keyup", onGuardKeyUp, { capture: true });
+      win.removeEventListener("blur", onGuardBlur);
     },
   };
 }
@@ -113,6 +167,7 @@ function finish(current: Keeper): void {
   endKeeping(current);
   current.finished = true;
   current.text = "";
+  if (current.held.size === 0) current.stopGuarding();
 }
 
 function live(): Keeper | null {
@@ -120,14 +175,14 @@ function live(): Keeper | null {
 }
 
 /**
- * Names the chat the window restored as its selected tab, or `null` when the
- * restored tab is not a chat, which drops the kept text.
+ * Names the chat tile the window restored with focus, or `null` when the
+ * restored tab does not show a chat, which drops the kept text.
  */
-export function bindStartupKeysToChat(address: ChatDraftAddress | null): void {
+export function bindStartupKeysToChat(tile: StartupChatTile | null): void {
   const current = live();
   if (current === null || current.binding.kind !== "unbound") return;
-  if (address === null) return finish(current);
-  current.binding = { kind: "chat", address };
+  if (tile === null) return finish(current);
+  current.binding = { kind: "chat", tile };
 }
 
 /**
@@ -151,46 +206,51 @@ export function dropStartupKeys(): void {
   if (current !== null) finish(current);
 }
 
-function sameChat(left: ChatDraftAddress, right: ChatDraftAddress): boolean {
-  return left.epicId === right.epicId && left.chatId === right.chatId;
+function sameTile(left: StartupChatTile, right: StartupChatTile): boolean {
+  return (
+    left.epicId === right.epicId &&
+    left.chatId === right.chatId &&
+    left.viewTabId === right.viewTabId &&
+    left.tileInstanceId === right.tileInstanceId
+  );
 }
 
 /**
- * Drops the kept text unless `address` is the restored chat. Called when the
- * window's focused chat changes (`null`: it focuses something that is not a
+ * Drops the kept text unless `tile` is the restored one. Called when the
+ * window's focused tile changes (`null`: it focuses something that is not a
  * chat). Before the window has restored its tabs there is nothing to move off.
  */
-export function dropStartupKeysUnless(address: ChatDraftAddress | null): void {
+export function dropStartupKeysUnless(tile: StartupChatTile | null): void {
   const current = live();
   if (current === null || current.binding.kind !== "chat") return;
-  if (address !== null && sameChat(address, current.binding.address)) return;
+  if (tile !== null && sameTile(tile, current.binding.tile)) return;
   finish(current);
 }
 
 /**
- * Drops the kept text when `address` is the restored chat: the chat has loaded
- * and shows something other than its composer (read-only, a question to
- * answer, a notice).
+ * Drops the kept text when `tile` is the restored one: its chat has loaded
+ * and the tile shows something other than its composer (read-only, a
+ * question to answer, a notice).
  */
-export function dropStartupKeysFor(address: ChatDraftAddress): void {
+export function dropStartupKeysFor(tile: StartupChatTile): void {
   const current = live();
   if (current === null || current.binding.kind !== "chat") return;
-  if (sameChat(address, current.binding.address)) finish(current);
+  if (sameTile(tile, current.binding.tile)) finish(current);
 }
 
 /**
- * The kept text for the composer of `address`, signed in as `userId`, once
- * its editor is ready; this ends the keeping. `null` when there is nothing to
- * deliver to this composer. A composer for another chat leaves the kept text
- * in place; the bound chat under another account drops it.
+ * The kept text for the composer in `tile`, signed in as `userId`, once its
+ * editor is ready; this ends the keeping. `null` when there is nothing to
+ * deliver to this composer. A composer in another tile leaves the kept text
+ * in place; the restored tile under another account drops it.
  */
 export function takeStartupKeys(
-  address: ChatDraftAddress,
+  tile: StartupChatTile,
   userId: string | null,
 ): string | null {
   const current = live();
   if (current === null || current.binding.kind !== "chat") return null;
-  if (!sameChat(address, current.binding.address)) return null;
+  if (!sameTile(tile, current.binding.tile)) return null;
   const text = userId !== null && userId === current.userId ? current.text : "";
   finish(current);
   return text.length > 0 ? text : null;

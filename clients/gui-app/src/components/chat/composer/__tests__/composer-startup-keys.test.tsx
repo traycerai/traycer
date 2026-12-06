@@ -19,8 +19,25 @@ type Bridge = typeof import("@/components/layout/bridges/startup-keys-bridge");
 type CanvasStoreModule = typeof import("@/stores/epics/canvas/store");
 type TabsStoreModule = typeof import("@/stores/tabs/store");
 
-const CHAT = { epicId: "epic-1", chatId: "chat-1" };
-const OTHER_CHAT = { epicId: "epic-1", chatId: "chat-2" };
+type StartupChatTile = import("@/lib/composer/startup-keys").StartupChatTile;
+
+const CHAT: StartupChatTile = {
+  epicId: "epic-1",
+  chatId: "chat-1",
+  viewTabId: "view-1",
+  tileInstanceId: "tile-1",
+};
+const OTHER_CHAT: StartupChatTile = {
+  ...CHAT,
+  chatId: "chat-2",
+  tileInstanceId: "tile-2",
+};
+/** The same chat in a second view of the task. */
+const SECOND_VIEW: StartupChatTile = {
+  ...CHAT,
+  viewTabId: "view-2",
+  tileInstanceId: "tile-3",
+};
 const USER = "user-1";
 
 let keys: StartupKeys;
@@ -58,6 +75,7 @@ function pressAt(
 ): KeyboardEvent {
   const event = new KeyboardEvent("keydown", {
     key,
+    code: key,
     bubbles: true,
     cancelable: true,
     ...init,
@@ -99,15 +117,15 @@ interface Mounted {
 
 function Harness(props: {
   readonly draft: string;
-  readonly address: { readonly epicId: string; readonly chatId: string };
+  readonly tile: StartupChatTile;
   readonly userId: string | null;
   readonly handleRef: { current: ComposerPromptEditorHandle | null };
   readonly onChange: (content: JsonContent) => void;
 }) {
-  const { draft, address, userId, handleRef, onChange } = props;
+  const { draft, tile, userId, handleRef, onChange } = props;
   const [pickerStore] = useState(() => createComposerPickerStore());
   const [startupText] = useState(() => ({
-    take: () => keys.takeStartupKeys(address, userId),
+    take: () => keys.takeStartupKeys(tile, userId),
   }));
   return (
     <ComposerStartupTextContext value={startupText}>
@@ -144,7 +162,7 @@ function Harness(props: {
 
 function mountComposer(options: {
   readonly draft: string;
-  readonly address: { readonly epicId: string; readonly chatId: string };
+  readonly tile: StartupChatTile;
   readonly userId: string | null;
 }): Mounted {
   const handleRef: { current: ComposerPromptEditorHandle | null } = {
@@ -154,7 +172,7 @@ function mountComposer(options: {
   const view = render(
     <Harness
       draft={options.draft}
-      address={options.address}
+      tile={options.tile}
       userId={options.userId}
       handleRef={handleRef}
       onChange={(content) => changes.push(content)}
@@ -179,7 +197,7 @@ function bindRestoredChat(): void {
 }
 
 function mountRestored(draft: string): Mounted {
-  return mountComposer({ draft, address: CHAT, userId: USER });
+  return mountComposer({ draft, tile: CHAT, userId: USER });
 }
 
 describe("text typed while the window starts", () => {
@@ -355,7 +373,7 @@ describe("text typed while the window starts", () => {
 
       const mounted = mountComposer({
         draft: "draft",
-        address: CHAT,
+        tile: CHAT,
         userId: "user-2",
       });
 
@@ -369,7 +387,7 @@ describe("text typed while the window starts", () => {
 
       const other = mountComposer({
         draft: "",
-        address: OTHER_CHAT,
+        tile: OTHER_CHAT,
         userId: USER,
       });
       expect(textOf(other.handle().getJSON())).toBe("");
@@ -379,7 +397,98 @@ describe("text typed while the window starts", () => {
     });
   });
 
+  describe("a key held from before the window was ready", () => {
+    function editorOf(mounted: Mounted): HTMLElement {
+      const dom =
+        mounted.container.querySelector<HTMLElement>("[contenteditable]");
+      if (dom === null) throw new Error("editor dom missing");
+      return dom;
+    }
+
+    function release(key: string): void {
+      window.dispatchEvent(
+        new KeyboardEvent("keyup", { key, code: key, bubbles: true }),
+      );
+    }
+
+    it("does not repeat into the app or the editor once the text is delivered, and acts again when pressed again", () => {
+      bindRestoredChat();
+      typeText("ab");
+      press("Enter", {});
+      const mounted = mountRestored("");
+      const dom = editorOf(mounted);
+      const editorSaw: KeyboardEvent[] = [];
+      dom.addEventListener("keydown", (event) => editorSaw.push(event));
+      seen = [];
+
+      const repeat = pressAt(dom, "Enter", { repeat: true });
+
+      expect(repeat.defaultPrevented).toBe(true);
+      expect(seen).toEqual([]);
+      expect(editorSaw).toEqual([]);
+
+      release("Enter");
+      const fresh = pressAt(dom, "Enter", {});
+
+      expect(seen).toEqual([fresh]);
+      expect(editorSaw).toEqual([fresh]);
+    });
+
+    it("does not swallow the repeat of a key that was kept as text", () => {
+      bindRestoredChat();
+      typeText("ab");
+      const mounted = mountRestored("");
+      const dom = editorOf(mounted);
+      seen = [];
+
+      const repeat = pressAt(dom, "a", { repeat: true });
+
+      expect(repeat.defaultPrevented).toBe(false);
+      expect(seen).toEqual([repeat]);
+    });
+
+    it("is forgotten when the window loses focus, whose key releases it never sees", () => {
+      bindRestoredChat();
+      typeText("ab");
+      press("Enter", {});
+      const mounted = mountRestored("");
+      const dom = editorOf(mounted);
+      seen = [];
+
+      window.dispatchEvent(new Event("blur"));
+      const repeat = pressAt(dom, "Enter", { repeat: true });
+
+      expect(seen).toEqual([repeat]);
+    });
+  });
+
+  describe("a chat open in two views", () => {
+    it("is delivered to the view the window restored, not the one that mounts first", () => {
+      keys.bindStartupKeysToChat(SECOND_VIEW);
+      keys.bindStartupKeysToAccount(USER);
+      typeText("abc");
+
+      const first = mountComposer({ draft: "", tile: CHAT, userId: USER });
+      expect(textOf(first.handle().getJSON())).toBe("");
+      const second = mountComposer({
+        draft: "",
+        tile: SECOND_VIEW,
+        userId: USER,
+      });
+
+      expect(textOf(second.handle().getJSON())).toBe("abc");
+      expect(textOf(first.handle().getJSON())).toBe("");
+    });
+  });
+
   describe("StartupKeysBridge with the real tab and canvas stores", () => {
+    /** The tile the window restored, as the real stores name it. */
+    let restored: StartupChatTile = CHAT;
+
+    function mountInRestored(draft: string): Mounted {
+      return mountComposer({ draft, tile: restored, userId: USER });
+    }
+
     function openChat(chatId: string): void {
       const canvas = useEpicCanvasStore.getState();
       const tabId = canvas.openEpicTab(CHAT.epicId, "Task");
@@ -392,11 +501,18 @@ describe("text typed while the window starts", () => {
       });
       useTabsStore.getState().setStripOrder([{ kind: "epic", id: tabId }]);
       useTabsStore.getState().focusRef({ kind: "epic", id: tabId });
+      restored = {
+        epicId: CHAT.epicId,
+        chatId,
+        viewTabId: tabId,
+        tileInstanceId: `${chatId}-instance`,
+      };
+      keys.bindStartupKeysToChat(restored);
+      keys.bindStartupKeysToAccount(USER);
     }
 
     it("keeps the text while the restored chat stays focused", () => {
       openChat(CHAT.chatId);
-      bindRestoredChat();
       render(<StartupKeysBridge admitted />);
       typeText("abc");
 
@@ -404,12 +520,11 @@ describe("text typed while the window starts", () => {
         useEpicCanvasStore.setState({});
       });
 
-      expect(textOf(mountRestored("").handle().getJSON())).toBe("abc");
+      expect(textOf(mountInRestored("").handle().getJSON())).toBe("abc");
     });
 
     it("drops the text when the window focuses another chat", () => {
       openChat(CHAT.chatId);
-      bindRestoredChat();
       render(<StartupKeysBridge admitted />);
       typeText("abc");
 
@@ -426,16 +541,16 @@ describe("text typed while the window starts", () => {
         });
       });
 
-      expect(textOf(mountRestored("").handle().getJSON())).toBe("");
+      expect(textOf(mountInRestored("").handle().getJSON())).toBe("");
     });
 
     it("drops the text when the window is not admitted", () => {
-      bindRestoredChat();
+      openChat(CHAT.chatId);
       typeText("abc");
 
       render(<StartupKeysBridge admitted={false} />);
 
-      expect(textOf(mountRestored("").handle().getJSON())).toBe("");
+      expect(textOf(mountInRestored("").handle().getJSON())).toBe("");
     });
   });
 });

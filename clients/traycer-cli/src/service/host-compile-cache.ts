@@ -20,6 +20,22 @@ import { isErrnoException } from "../runner/errors";
  */
 export const NODE_COMPILE_CACHE_ENV = "NODE_COMPILE_CACHE";
 
+/**
+ * Every key of `env` that names the compile cache. A launch environment
+ * copied out of `process.env` keeps the spelling each variable was set with,
+ * and on Windows any spelling names the same variable.
+ */
+export function compileCacheEnvKeys(
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+): string[] {
+  return Object.keys(env).filter((key) =>
+    platform === "win32"
+      ? key.toUpperCase() === NODE_COMPILE_CACHE_ENV
+      : key === NODE_COMPILE_CACHE_ENV,
+  );
+}
+
 /** The folder name for `record`'s install: its id, else its version. */
 function installFolderName(record: HostInstallRecord): string {
   return (record.installId ?? record.version).replace(/[^A-Za-z0-9._-]/gu, "_");

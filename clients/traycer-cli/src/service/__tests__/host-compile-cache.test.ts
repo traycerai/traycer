@@ -9,7 +9,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { HostInstallRecord } from "@traycer/protocol/config/installation-records";
-import { prepareHostCompileCache } from "../host-compile-cache";
+import {
+  compileCacheEnvKeys,
+  prepareHostCompileCache,
+} from "../host-compile-cache";
 
 function record(installId: string | null, version: string): HostInstallRecord {
   return {
@@ -96,5 +99,25 @@ describe("prepareHostCompileCache", () => {
     );
 
     expect(result).toBeNull();
+  });
+});
+
+describe("compileCacheEnvKeys", () => {
+  const env: NodeJS.ProcessEnv = {
+    Node_Compile_Cache: "/a",
+    NODE_COMPILE_CACHE: "/b",
+    NODE_COMPILE_CACHE_PORTABLE: "1",
+    PATH: "/bin",
+  };
+
+  it("finds every spelling on win32", () => {
+    expect(compileCacheEnvKeys(env, "win32").sort()).toEqual([
+      "NODE_COMPILE_CACHE",
+      "Node_Compile_Cache",
+    ]);
+  });
+
+  it("finds only the exact name on linux", () => {
+    expect(compileCacheEnvKeys(env, "linux")).toEqual(["NODE_COMPILE_CACHE"]);
   });
 });
