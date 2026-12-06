@@ -907,12 +907,18 @@ describe("installed desktop account consumers", () => {
       await nextInstalled();
     });
     // The superseded load answers after the newest view installed.
+    const errors = vi.spyOn(console, "error");
     await act(async () => {
       intermediate.reject(new Error("superseded load answered late"));
       await Promise.resolve();
     });
     // Past the account-load retry budget, nothing of it acts.
     await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(errors).not.toHaveBeenCalledWith(
+      "[preferences] could not load the account's records",
+      expect.anything(),
+    );
+    errors.mockRestore();
     expect(installedAccountPreferences()).toBe(ACCOUNT);
     expect(useSurfaceHostSelectionStore.getState().selections[another]).toBe(
       "kept-through-wal-refresh",
