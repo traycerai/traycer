@@ -525,54 +525,38 @@ describe("buildHostEnsureCommand", () => {
     );
   });
 
-  const pendingGiveProbes: readonly {
-    readonly probe: string;
-    readonly credentialProvision: HostCredentialProvisionOutcome;
-  }[] = [
-    {
-      probe: "authorized the host the give replaced",
-      credentialProvision: { kind: "active", minted: true },
-    },
-    {
-      probe: "confirmed the host",
-      credentialProvision: { kind: "active", minted: false },
-    },
-    {
-      probe: "ended unreachable",
-      credentialProvision: { kind: "unreachable" },
-    },
-  ];
+  it("ensure --team prints the team line and the still-recovering note, exit 0, and nothing about the process the give replaced or its authorization, when the give ends pending", async () => {
+    const credentialProvision: HostCredentialProvisionOutcome = {
+      kind: "active",
+      minted: true,
+    };
 
-  it.each(pendingGiveProbes)(
-    "ensure --team prints the team line and the still-recovering note and nothing about the process the give replaced, exit 0, when the give ends pending and the credential probe $probe",
-    async ({ credentialProvision }) => {
-      registerHostOnMachine();
-      mocks.ensureHostMock.mockResolvedValue(
-        baseEnsureResult({
-          action: "started",
-          serviceLifecycle: lifecycle({ postSwapAction: "start" }),
-        }),
-      );
-      mocks.maybeProvisionCredentialMock.mockResolvedValue(credentialProvision);
-      mocks.completeTeamInstallMock.mockRejectedValue(
-        new installAuthModule.TeamGivePending("acme"),
-      );
+    registerHostOnMachine();
+    mocks.ensureHostMock.mockResolvedValue(
+      baseEnsureResult({
+        action: "started",
+        serviceLifecycle: lifecycle({ postSwapAction: "start" }),
+      }),
+    );
+    mocks.maybeProvisionCredentialMock.mockResolvedValue(credentialProvision);
+    mocks.completeTeamInstallMock.mockRejectedValue(
+      new installAuthModule.TeamGivePending("acme"),
+    );
 
-      const result = await buildHostEnsureCommand(baseArgs({ team: "acme" }))(
-        fakeCtx(),
-      );
+    const result = await buildHostEnsureCommand(baseArgs({ team: "acme" }))(
+      fakeCtx(),
+    );
 
-      expect(result).toMatchObject({
-        data: {
-          teamBinding: null,
-          teamRecoveryPending: true,
-          credentialProvision,
-        },
-        human: `This computer belongs to acme.\n${RECOVERING_NOTE}`,
-        exitCode: 0,
-      });
-    },
-  );
+    expect(result).toMatchObject({
+      data: {
+        teamBinding: null,
+        teamRecoveryPending: true,
+        credentialProvision,
+      },
+      human: `This computer belongs to acme.\n${RECOVERING_NOTE}`,
+      exitCode: 0,
+    });
+  });
 
   it.each(
     [

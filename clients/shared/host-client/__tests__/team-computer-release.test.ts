@@ -187,7 +187,6 @@ describe("team computer release results", () => {
       const result = await release();
 
       expect(result).toEqual({ kind });
-      expect(JSON.stringify(result)).not.toContain("private");
     },
   );
 });

@@ -1113,7 +1113,7 @@ function namesTheGive(
 /**
  * One unreachable directory read does not fail a give the cloud may have
  * taken: it is read again until it answers, the sign-in changes, a stop or
- * uninstall ends a confirmed give's wait, or the budget runs out.
+ * uninstall ends a confirmed give's re-reads, or the budget runs out.
  */
 async function readGiveOwner(
   give: GiveInFlight,
@@ -1131,8 +1131,7 @@ async function readGiveOwner(
     cloud.onOriginSignIn() &&
     Date.now() < deadlineAt
   ) {
-    if (give.cloudConfirmed && (await giveStoppedSince(give.startedAt)))
-      throw new TeamGivePending(give.target.label);
+    if (give.cloudConfirmed && (await giveStoppedSince(give.startedAt))) break;
     await new Promise<void>((resolve) => setTimeout(resolve, 250));
     const current = cloud.bearer.getBearerToken();
     if (current === null) break;
@@ -1208,8 +1207,9 @@ async function giveInstalledHostToTeam(
   // sent; the staged attempt is then followed on the status instead.
   const sent: {
     attemptId: string | null;
-    start: "unsent" | "answered" | "lost" | "refused";
-  } = { attemptId: null, start: "unsent" };
+    /** `none`: not sent, or failed in a way that is not a lost reply. */
+    start: "none" | "answered" | "lost";
+  } = { attemptId: null, start: "none" };
   const host: EnvironmentMoveHost = {
     stage: async (request) => {
       const staged = await callHostRpcAtResolvedEndpoint(
@@ -1235,7 +1235,7 @@ async function giveInstalledHostToTeam(
         sent.start = "answered";
         return outcome;
       } catch (error) {
-        sent.start = mayHaveReachedHost(error) ? "lost" : "refused";
+        sent.start = mayHaveReachedHost(error) ? "lost" : "none";
         throw error;
       }
     },
@@ -1264,8 +1264,7 @@ async function giveInstalledHostToTeam(
     const token = cloud.onOriginSignIn() ? cloud.bearer.getBearerToken() : null;
     // A start the computer answered ends the command on this read, so an
     // unreachable directory is read through its budget. After a lost reply
-    // the read that follows the wait decides; a start that never reached the
-    // computer moved nothing.
+    // the read that follows the wait decides.
     const checked =
       token === null
         ? null

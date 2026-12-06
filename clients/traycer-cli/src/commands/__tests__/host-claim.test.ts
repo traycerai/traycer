@@ -123,11 +123,10 @@ let ownership: HostOwnership = {
 };
 let claimUserId = "member-1";
 let ownershipStatus = 200;
-let ownershipReread: {
-  readonly status: number;
-  readonly body?: unknown;
-  readonly network?: boolean;
-} | null = null;
+let ownershipReread:
+  | { readonly status: number; readonly body?: unknown }
+  | { readonly network: true }
+  | null = null;
 let ownershipRefusedBearers: string[] = [];
 let releaseStatus = 204;
 // When set, the cloud takes a release whose answer is held.
@@ -393,7 +392,8 @@ beforeEach(() => {
         if (ownershipReread !== null) {
           const reread = ownershipReread;
           ownershipReread = null;
-          if (reread.network) throw new TypeError("ownership read unavailable");
+          if ("network" in reread)
+            throw new TypeError("ownership read unavailable");
           return jsonResponse(
             reread.status,
             reread.body ?? { hosts: [ownership] },
@@ -743,7 +743,7 @@ describe("buildHostClaimCommand", () => {
   it("keeps ownership unconfirmed when a concurrent not-found re-read is unavailable", async () => {
     releaseStatus = 404;
     onReleaseEvent = () => {
-      ownershipReread = { status: 503, network: true };
+      ownershipReread = { network: true };
     };
 
     await expect(makeClaimCommand(true)(fakeCtx(false))).rejects.toMatchObject({
@@ -842,7 +842,7 @@ describe("buildHostClaimCommand", () => {
     message: "Could not claim this computer. Try again.",
   };
   const ROWS_AFTER_A_FAILED_RELEASE = [
-    { row: "cannot be read", reread: { status: 503, network: true } },
+    { row: "cannot be read", reread: { network: true } as const },
     {
       row: "names another owner",
       reread: rowAnswer({ kind: "user", id: "member-2" }, 5),
@@ -1180,6 +1180,13 @@ describe("buildHostClaimCommand", () => {
       owner: { kind: "team", id: TEAM_ID, name: "acme" },
       message: "A sandbox cannot be claimed as a computer.",
     },
+    {
+      label: "another person's computer",
+      ownershipStatus: 200,
+      kind: "personal",
+      owner: { kind: "user", id: "member-2" },
+      message: "This computer does not belong to a team.",
+    },
   ] as const)(
     "refuses $label with its existing claim message",
     async (scenario) => {
@@ -1235,13 +1242,9 @@ describe("buildHostClaimCommand", () => {
     async (status, message) => {
       releaseStatus = status;
 
-      const result = await makeClaimCommand(true)(fakeCtx(false)).then(
-        (value) => value,
-        (error: unknown) => error,
-      );
-      expect(result).toMatchObject({
-        message,
-      });
+      await expect(
+        makeClaimCommand(true)(fakeCtx(false)),
+      ).rejects.toMatchObject({ message, exitCode: 1 });
       expect(mocks.confirmClaimedHostCredentialMock).not.toHaveBeenCalled();
     },
   );

@@ -1422,42 +1422,22 @@ describe("install auth helpers", () => {
     expect(disclosureMessages).toEqual([...TEAM_TRANSFER_DISCLOSURE]);
   });
 
-  it("returns team confirmation and recovery guidance when the committed give stays held through readiness expiry", async () => {
-    vi.useFakeTimers();
-    const readinessStarted = Promise.withResolvers<void>();
+  it("ends a first give the row names as the team's, still recovering, when the computer is not back within the wait", async () => {
     mocks.readHostOwnershipMock
-      .mockResolvedValueOnce(
-        hostOwnership({ kind: "user", id: "member-1" }, "personal"),
-      )
-      .mockResolvedValueOnce(
-        hostOwnershipAt(
-          { kind: "team", id: TEST_TEAM_ID, name: "Acme" },
-          "personal",
-          2,
-        ),
-      );
-    mocks.probeHostHealthMock.mockImplementationOnce(async () => {
-      readinessStarted.resolve();
-      await new Promise<void>((resolve) => setTimeout(resolve, 45_000));
-      return { healthy: false, detail: "replacement host remains held" };
+      .mockResolvedValueOnce(hostOwnership(PERSONAL_OWNER, "personal"))
+      .mockResolvedValueOnce(hostOwnershipAt(TEAM_OWNER, "personal", 2));
+    mocks.probeHostHealthMock.mockResolvedValueOnce({
+      healthy: false,
+      detail: "replacement host remains held",
     });
 
-    const command = buildHostUseCommand("acme")(fakeCtx());
-    try {
-      await readinessStarted.promise;
-      await vi.advanceTimersByTimeAsync(45_000);
+    await expect(buildHostUseCommand("acme")(fakeCtx())).resolves.toEqual({
+      data: { binding: null, recoveryPending: true },
+      ...PENDING_ENDING,
+    });
 
-      await expect(command).resolves.toMatchObject({
-        data: { binding: null, recoveryPending: true },
-        human: expect.stringContaining(
-          "This computer belongs to acme.\nhost authorization not confirmed (the host is still recovering) - run `traycer host doctor` to see how to fix it",
-        ),
-        exitCode: 0,
-      });
-    } finally {
-      await command.catch(() => undefined);
-      vi.useRealTimers();
-    }
+    expect(hostCalls("environment.move.start")).toHaveLength(1);
+    expect(mocks.readHostOwnershipMock).toHaveBeenCalledTimes(2);
   });
 
   it("plans the transfer to the team the sign-in lists under the typed slug", async () => {
@@ -2394,6 +2374,7 @@ describe("install auth helpers", () => {
     {
       label: "does not answer once and then names the team at its generation",
       rowGeneration: 2,
+      stopRequested: false,
       outageReads: 1,
       reads: 3,
       ends: "as the team's",
@@ -2403,6 +2384,7 @@ describe("install auth helpers", () => {
       label:
         "named the team at a generation and then cannot be reached for its whole budget",
       rowGeneration: 2,
+      stopRequested: false,
       outageReads: OWNER_READS_THROUGH_BUDGET,
       reads: 1 + OWNER_READS_THROUGH_BUDGET,
       ends: "as the team's",
@@ -2412,17 +2394,38 @@ describe("install auth helpers", () => {
       label:
         "named the team at no generation and then cannot be reached for its whole budget",
       rowGeneration: null,
+      stopRequested: false,
       outageReads: OWNER_READS_THROUGH_BUDGET,
       reads: 1 + OWNER_READS_THROUGH_BUDGET,
       ends: "with the transfer line",
       ending: TRANSFER_ENDING,
     },
+    {
+      label:
+        "named the team at a generation and then cannot be reached, and a stop is requested meanwhile",
+      rowGeneration: 2,
+      stopRequested: true,
+      outageReads: OWNER_READS_THROUGH_BUDGET,
+      reads: 2,
+      ends: "as the team's at the first read that fails",
+      ending: SERVING_ENDING,
+    },
   ])(
     "a repeat give whose computer serves the team, when the directory $label, ends $ends",
-    async ({ rowGeneration, outageReads, reads: expectedReads, ending }) => {
+    async ({
+      rowGeneration,
+      stopRequested,
+      outageReads,
+      reads: expectedReads,
+      ending,
+    }) => {
       vi.useFakeTimers();
       const outageStarted = Promise.withResolvers<void>();
       mocks.callHostRpcAtResolvedEndpointMock.mockResolvedValue(teamBinding);
+      if (stopRequested)
+        mocks.readStopIntentMock.mockResolvedValue(
+          stopIntent("stop", Date.now() + 1_000),
+        );
       const row = hostOwnershipAt(TEAM_OWNER, "personal", rowGeneration);
       let reads = 0;
       mocks.readHostOwnershipMock.mockImplementation(async () => {
@@ -2531,6 +2534,38 @@ describe("install auth helpers", () => {
       );
     },
   );
+
+  it("ends a repeat give whose computer is not back with the transfer line when another sign-in is saved while the directory is read, though the row names the team", async () => {
+    mocks.replacementMetadata = null;
+    mocks.callHostRpcAtResolvedEndpointMock.mockRejectedValue(
+      new Error("connection refused"),
+    );
+    const row = hostOwnershipAt(TEAM_OWNER, "personal", 2);
+    mocks.readHostOwnershipMock
+      .mockResolvedValueOnce(row)
+      .mockImplementationOnce(async () => {
+        await writeStoredCredentials("concurrent-login-token");
+        return row;
+      });
+
+    await expect(hostUseEnding()).resolves.toEqual(TRANSFER_ENDING);
+
+    expect(mocks.readHostOwnershipMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("ends a repeat give whose computer is not back as the team's, still recovering, when the directory refuses the sign-in at the re-read: only an answer about the computer replaces what the first read named", async () => {
+    mocks.replacementMetadata = null;
+    mocks.callHostRpcAtResolvedEndpointMock.mockRejectedValue(
+      new Error("connection refused"),
+    );
+    mocks.readHostOwnershipMock
+      .mockResolvedValueOnce(hostOwnershipAt(TEAM_OWNER, "personal", 2))
+      .mockResolvedValueOnce({ kind: "unauthorized" });
+
+    await expect(hostUseEnding()).resolves.toEqual(PENDING_ENDING);
+
+    expect(mocks.readHostOwnershipMock).toHaveBeenCalledTimes(2);
+  });
 
   it("reads an unreachable directory again after the computer answers the start needs_person, and ends a give the row then names as the team's, still recovering", async () => {
     vi.useFakeTimers();
@@ -3087,76 +3122,44 @@ describe("install auth helpers", () => {
     }
   });
 
-  it("returns recovery-pending at the claim deadline when only the outgoing process is observed", async () => {
-    vi.useFakeTimers();
-    const auth = storedAuth();
-    const handoff = {
-      endpoint: {
-        hostId: TEST_HOST_ID,
-        websocketUrl: "ws://127.0.0.1:1/rpc",
-      },
-      beforeRelease: hostPidMetadata({ pid: 4100 }),
-      allowCurrentProcess: false,
-      claimantUserId: auth.userId,
-      endedGeneration: 1,
-    };
-    const firstProbe = Promise.withResolvers<HostCredentialProvisionOutcome>();
-    mocks.resolveHostAuthMock.mockResolvedValue(auth);
-    mocks.provisionInstalledHostCredentialMock.mockReturnValueOnce(
-      firstProbe.promise,
-    );
-
-    let settled = false;
-    const claim = confirmClaimedHostCredential(fakeCtx(), handoff).then(
-      (result) => {
-        settled = true;
-        return result;
-      },
-    );
-    try {
-      await vi.advanceTimersByTimeAsync(0);
-      expect(mocks.provisionInstalledHostCredentialMock).toHaveBeenCalledTimes(
-        1,
-      );
-      expect(
-        mocks.provisionInstalledHostCredentialMock.mock.calls[0]?.[0],
-      ).toMatchObject({
-        afterClaim: {
-          beforeRelease: handoff.beforeRelease,
-          allowCurrentProcess: false,
-          endedGeneration: 1,
+  it.each([
+    { kind: "unreachable" },
+    { kind: "not-adopted" },
+    { kind: "mint-unavailable" },
+    { kind: "team-unavailable" },
+  ] satisfies HostCredentialProvisionOutcome[])(
+    "reports a claim whose probe ends $kind as recovery-pending, drops the team's pass before and after the probe, and caches no grant",
+    async (probed) => {
+      const auth = storedAuth();
+      const handoff = {
+        endpoint: {
+          hostId: TEST_HOST_ID,
+          websocketUrl: "ws://127.0.0.1:1/rpc",
         },
-      });
+        beforeRelease: hostPidMetadata({ pid: 4100 }),
+        allowCurrentProcess: false,
+        claimantUserId: auth.userId,
+        endedGeneration: 1,
+      };
+      mocks.resolveHostAuthMock.mockResolvedValue(auth);
+      mocks.provisionInstalledHostCredentialMock.mockResolvedValueOnce(probed);
 
-      await vi.advanceTimersByTimeAsync(30_000);
-      firstProbe.resolve({ kind: "unreachable" });
-      await expect(claim).resolves.toEqual({ kind: "recovery-pending" });
-      expect(settled).toBe(true);
-      expect(mocks.provisionInstalledHostCredentialMock).toHaveBeenCalledTimes(
-        1,
-      );
+      await expect(
+        confirmClaimedHostCredential(fakeCtx(), handoff),
+      ).resolves.toEqual({ kind: "recovery-pending" });
+
+      expect(
+        mocks.provisionInstalledHostCredentialMock.mock.calls.map(
+          ([options]) => options.afterClaim,
+        ),
+      ).toEqual([handoff]);
       expect(mocks.openCliHostSessionMock).not.toHaveBeenCalled();
-      expect(mocks.forgetCliTeamHostTokenMock).toHaveBeenCalledTimes(2);
-      expect(mocks.forgetCliTeamHostTokenMock).toHaveBeenNthCalledWith(
-        1,
-        auth.userId,
-        TEST_HOST_ID,
-        1,
-        2_000,
-      );
-      expect(mocks.forgetCliTeamHostTokenMock).toHaveBeenNthCalledWith(
-        2,
-        auth.userId,
-        TEST_HOST_ID,
-        1,
-        2_000,
-      );
-    } finally {
-      firstProbe.resolve({ kind: "unreachable" });
-      await claim;
-      vi.useRealTimers();
-    }
-  });
+      expect(mocks.forgetCliTeamHostTokenMock.mock.calls).toEqual([
+        [auth.userId, TEST_HOST_ID, 1, 2_000],
+        [auth.userId, TEST_HOST_ID, 1, 2_000],
+      ]);
+    },
+  );
 
   describe("a sign-in environment read that cannot reach authn", () => {
     const commands = [
