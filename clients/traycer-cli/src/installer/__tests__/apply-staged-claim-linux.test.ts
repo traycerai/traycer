@@ -28,7 +28,9 @@ const fake = vi.hoisted(() => ({
   home: "",
   host: null as null | { pid: number },
   claimAnswer: { denied: "update-unverified" } as
-    { denied: string } | { granted: { token: string } } | "unanswered",
+    | { denied: string }
+    | { granted: { token: string } }
+    | "unanswered",
   claims: [] as { method: string; params: Record<string, unknown> }[],
   onCommit: async (): Promise<void> => {},
   commands: [] as string[],
