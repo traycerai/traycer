@@ -87,6 +87,20 @@ export type CooperativeShutdownOutcome =
   // their operation.
   | { readonly kind: "unreachable"; readonly cause: string };
 
+// The host refused the update's claim: the staged build failed its check, or
+// the host could not check it now. Unlike `busy`, waiting for work to finish
+// clears neither, so the update ends here instead of waiting on the host.
+// Only the update's claim carries the cause the host refuses this way; every
+// other lane reads the denial as `busy`, as it always has.
+export type UpdateRefusedOutcome = {
+  readonly kind: "update-refused";
+  readonly denied: "update-unverified" | "update-unchecked";
+};
+
+type StrictCooperativeShutdownOutcome =
+  | CooperativeShutdownOutcome
+  | UpdateRefusedOutcome;
+
 const EXIT_POLL_MS = 150;
 // The host SIGTERMs itself on commit and force-exits after
 // SHUTDOWN_FORCE_EXIT_MS; the margin mirrors macOS `stopService`.
@@ -156,8 +170,11 @@ export async function requestCooperativeShutdown(
     throw gate.refuse();
   }
   // Existing registration and supervisor teardown keep their recovery policy.
-  return outcome.kind === "commit-denied"
-    ? { kind: "unreachable", cause: "commit denied (expired-or-unknown)" }
+  if (outcome.kind === "commit-denied") {
+    return { kind: "unreachable", cause: "commit denied (expired-or-unknown)" };
+  }
+  return outcome.kind === "update-refused"
+    ? foldUpdateRefusal(environment, operation, outcome)
     : outcome;
 }
 
@@ -193,11 +210,27 @@ export async function requestCooperativeShutdownReporting(
       exitCode: 1,
     });
   }
-  return outcome;
+  return outcome.kind === "update-refused"
+    ? foldUpdateRefusal(environment, operation, outcome)
+    : outcome;
+}
+
+// A host that refuses a claim without the update cause as an update has
+// broken its promise. `busy` escalates nothing, and the line finds that host.
+function foldUpdateRefusal(
+  environment: Environment,
+  operation: string,
+  refused: UpdateRefusedOutcome,
+): { readonly kind: "busy" } {
+  createCliLogger(environment).warn(
+    "The host refused a claim without the update cause as an update; read as busy",
+    { lane: operation, denied: refused.denied },
+  );
+  return { kind: "busy" };
 }
 
 type ShutdownCommitOutcome =
-  | CooperativeShutdownOutcome
+  | StrictCooperativeShutdownOutcome
   | { readonly kind: "commit-denied" };
 
 export class ReleasedHostShutdownIdentityError extends CliError {
@@ -218,7 +251,7 @@ export async function requestStrictCooperativeShutdown(
   onHostAddressed: (() => void) | null,
   beforeCommit: BeforeCooperativeCommit | undefined,
   expectedHost: RestartTargetHost | undefined,
-): Promise<CooperativeShutdownOutcome> {
+): Promise<StrictCooperativeShutdownOutcome> {
   // The strict restart lane belongs to the update lifecycle. Ordinary
   // restarts use requestCooperativeShutdown and carry no update cause.
   const outcome = await claimAndCommitShutdown(
@@ -286,19 +319,20 @@ export function isShutdownClaimAddressedProcessError(cause: unknown): boolean {
 
 type PendingShutdownClaim =
   | ShutdownClaimRefusal
+  | UpdateRefusedOutcome
   | (Extract<ShutdownClaimOutcome, { readonly kind: "granted" }> & {
       readonly commit: () => Promise<ShutdownCommitOutcome>;
     });
 
 /** Keep the host closed to new work without committing its own shutdown. */
-export function requestShutdownClaimReporting(
+export async function requestShutdownClaimReporting(
   environment: Environment,
   operation: string,
   intent: ShutdownClaimIntent,
   onHostAddressed: (() => void) | null,
   ttlMs: number,
 ): Promise<ShutdownClaimOutcome> {
-  return beginShutdownClaim(
+  const claim = await beginShutdownClaim(
     environment,
     operation,
     intent,
@@ -309,6 +343,9 @@ export function requestShutdownClaimReporting(
     undefined,
     undefined,
   );
+  return claim.kind === "update-refused"
+    ? foldUpdateRefusal(environment, operation, claim)
+    : claim;
 }
 
 async function beginShutdownClaim(
@@ -450,7 +487,11 @@ async function beginShutdownClaim(
             GUARDED_HOST_STOP_CAPABILITY,
           );
     if (gate !== undefined) gate.answered = true;
-    if ("denied" in claimed) return { kind: "busy" };
+    if ("denied" in claimed) {
+      return claimed.denied === "busy"
+        ? { kind: "busy" }
+        : { kind: "update-refused", denied: claimed.denied };
+    }
     const { token } = claimed.granted;
     const releaseClaim = async (): Promise<boolean> => {
       reportBoundedWait("releasing the host's shutdown claim");
