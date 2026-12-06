@@ -29,6 +29,7 @@ import {
 import { useHostDirectoryReading } from "@/hooks/host/use-host-directory-reading";
 import { hostDirectoryVerdict } from "@/hooks/agent/host-directory-verdict";
 import { isLocalHostBootingEntry } from "@/lib/host/transport-key";
+import { isUnknownHost } from "@/lib/host/constants";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
@@ -98,12 +99,48 @@ function usePerHostMemo<Input, Output>(
   setPrevious({ entries, outputs });
   return outputs;
 }
-function sameIds(left: readonly string[], right: readonly string[]): boolean {
-  return (
-    left === right ||
-    (left.length === right.length &&
-      left.every((id, index) => id === right[index]))
-  );
+interface OwnerSlice {
+  readonly chatIds: readonly string[];
+  readonly owners: Readonly<Record<string, string>>;
+  readonly isCloud: boolean;
+}
+function sameOwnerSlice(left: OwnerSlice, right: OwnerSlice): boolean {
+  if (
+    left.isCloud !== right.isCloud ||
+    left.chatIds.length !== right.chatIds.length
+  ) {
+    return false;
+  }
+  for (let index = 0; index < left.chatIds.length; index += 1) {
+    const chatId = left.chatIds[index];
+    if (
+      chatId !== right.chatIds[index] ||
+      Object.hasOwn(left.owners, chatId) !==
+        Object.hasOwn(right.owners, chatId) ||
+      left.owners[chatId] !== right.owners[chatId]
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+function parseReadinessSnapshot(snapshot: string): ReactiveHostReadiness[] {
+  const value: unknown = JSON.parse(snapshot);
+  if (!Array.isArray(value)) return [];
+  return value.map((item: unknown) => {
+    const parts: readonly unknown[] = Array.isArray(item) ? item : [];
+    const hostId = typeof parts[0] === "string" ? parts[0] : null;
+    const requestContextUserId = typeof parts[1] === "string" ? parts[1] : null;
+    const hasRpcEndpoint = parts[2] === true;
+    const isReady = parts[3] === true;
+    return {
+      hostId,
+      requestContextUserId,
+      isReady,
+      hasRpcEndpoint,
+      canExecute: parts[4] === true,
+    };
+  });
 }
 type Result = UseQueryResult<
   HostNotificationsIndicatorStateResponse,
@@ -240,50 +277,83 @@ export function useFleetNotificationIndicators(input: {
     () =>
       JSON.stringify(
         clients.map((client) => {
-          const { hostId, requestContextUserId, hasRpcEndpoint } =
-            readHostReadiness(client);
-          return [hostId, requestContextUserId, hasRpcEndpoint];
+          const {
+            hostId,
+            requestContextUserId,
+            hasRpcEndpoint,
+            isReady,
+            canExecute,
+          } = readHostReadiness(client);
+          return [
+            hostId,
+            requestContextUserId,
+            hasRpcEndpoint,
+            isReady,
+            canExecute,
+          ];
         }),
       ),
     [clients],
   );
-  useSyncExternalStore(subscribeRows, readinessSnapshot, readinessSnapshot);
-  const directoryReadiness = clients.map((client) => readHostReadiness(client));
+  const readiness = useSyncExternalStore(
+    subscribeRows,
+    readinessSnapshot,
+    readinessSnapshot,
+  );
+  const directoryReadiness = useMemo(
+    () => parseReadinessSnapshot(readiness),
+    [readiness],
+  );
+  const directoryKeys = useMemo(
+    () =>
+      input.scopes.map((scope) => {
+        const entry = entriesByHost.get(scope.hostId);
+        if (entries === undefined)
+          return { key: "undefined", sessionSensitive: false };
+        if (entries.length === 0)
+          return { key: "empty", sessionSensitive: false };
+        if (entry === undefined)
+          return { key: "absent", sessionSensitive: false };
+        const booting = isLocalHostBootingEntry(entry);
+        const unavailability = hostUnavailability(entry);
+        return {
+          key: `${booting}:${unavailability}`,
+          sessionSensitive:
+            scope.hostId !== POOL_HOST_ID &&
+            !isUnknownHost(scope.hostId) &&
+            !booting &&
+            unavailability === "offline",
+        };
+      }),
+    [input.scopes, entries, entriesByHost],
+  );
   const sessionSnapshot = useCallback(
     () =>
       input.scopes
-        .map(
-          (scope) =>
-            `${hasReadyRemoteSession(scope.hostId) ? "1" : "0"}${scope.hostId === POOL_HOST_ID && poolSessionPresence.isRestartExpected(scope.hostId) ? "1" : "0"}`,
-        )
+        .map((scope, index) => {
+          const restarting =
+            scope.hostId === POOL_HOST_ID &&
+            poolSessionPresence.isRestartExpected(scope.hostId);
+          const needsSession =
+            restarting || directoryKeys[index].sessionSensitive;
+          return `${needsSession && hasReadyRemoteSession(scope.hostId) ? "1" : "0"}${restarting ? "1" : "0"}`;
+        })
         .join(""),
-    [input.scopes],
+    [input.scopes, directoryKeys],
   );
   const sessions = useSyncExternalStore(
     subscribe,
     sessionSnapshot,
     sessionSnapshot,
   );
-  const directoryKeys = useMemo(
-    () =>
-      input.scopes.map((scope) => {
-        const entry = entriesByHost.get(scope.hostId);
-        if (entries === undefined) return "undefined";
-        if (entries.length === 0) return "empty";
-        if (entry === undefined) return "absent";
-        return `${isLocalHostBootingEntry(entry)}:${hostUnavailability(entry)}`;
-      }),
-    [input.scopes, entries, entriesByHost],
-  );
   const verdicts = usePerHostMemo(
     input.scopes.map((scope, index) => {
       const entry = entriesByHost.get(scope.hostId);
-      const directoryKey = directoryKeys[index];
+      const directoryKey = directoryKeys[index].key;
       return {
         hostId: scope.hostId,
         input: {
           hostId: scope.hostId,
-          entries,
           entry,
           loading,
           directoryKey,
@@ -291,17 +361,25 @@ export function useFleetNotificationIndicators(input: {
         },
       };
     }),
-    (item) =>
-      hostDirectoryVerdict({
-        hostId: item.hostId,
-        directory:
-          item.entries === undefined || item.entries.length === 0
-            ? item.entries
-            : [item.entry ?? item.entries[0]],
-        directoryLoading: item.loading,
-        hasReadySession: item.session[0] === "1",
-        poolRestartExpected: item.session[1] === "1",
-      }).status === "reachable",
+    (item) => {
+      if (
+        item.directoryKey === "absent" &&
+        item.hostId !== POOL_HOST_ID &&
+        !isUnknownHost(item.hostId)
+      ) {
+        return false;
+      }
+      const directory = item.entry === undefined ? [] : [item.entry];
+      return (
+        hostDirectoryVerdict({
+          hostId: item.hostId,
+          directory: item.directoryKey === "undefined" ? undefined : directory,
+          directoryLoading: item.loading,
+          hasReadySession: item.session[0] === "1",
+          poolRestartExpected: item.session[1] === "1",
+        }).status === "reachable"
+      );
+    },
     (a, b) =>
       a.directoryKey === b.directoryKey &&
       a.loading === b.loading &&
@@ -322,52 +400,68 @@ export function useFleetNotificationIndicators(input: {
           a.readiness.hostId === b.readiness.hostId &&
           a.readiness.requestContextUserId ===
             b.readiness.requestContextUserId &&
-          a.readiness.hasRpcEndpoint === b.readiness.hasRpcEndpoint
+          a.readiness.hasRpcEndpoint === b.readiness.hasRpcEndpoint &&
+          a.readiness.isReady === b.readiness.isReady &&
+          a.readiness.canExecute === b.readiness.canExecute
         );
       }),
   );
+  // The only traversal of the owner map: one read per scoped chat, and only
+  // when the scopes, the map or the feed mode change. Nothing downstream
+  // holds the map itself, only these per-host slices.
+  const requestInputs = useMemo(
+    () =>
+      input.scopes.map((scope) => {
+        const owned: Array<readonly [string, string]> = [];
+        for (const chatId of scope.chatIds) {
+          if (
+            input.chatEpicIds !== undefined &&
+            Object.hasOwn(input.chatEpicIds, chatId)
+          ) {
+            owned.push([chatId, input.chatEpicIds[chatId]]);
+          }
+        }
+        return {
+          hostId: scope.hostId,
+          input: {
+            chatIds: scope.chatIds,
+            owners: Object.fromEntries(owned),
+            isCloud: input.isCloud,
+          },
+        };
+      }),
+    [input.scopes, input.chatEpicIds, input.isCloud],
+  );
   const requestsByHost = usePerHostMemo(
-    input.scopes.map((scope) => ({
-      hostId: scope.hostId,
-      input: {
-        chatIds: scope.chatIds,
-        owners: input.chatEpicIds,
-        isCloud: input.isCloud,
-      },
-    })),
-    (request) =>
-      indicatorRequests(
+    requestInputs,
+    (request) => ({
+      chatIds: request.chatIds,
+      requests: indicatorRequests(
         noIds,
         request.chatIds,
-        request.owners ?? {},
+        request.owners,
         request.isCloud ? "local" : undefined,
       ).map((params) => ({
         method: "host.notifications.indicatorState" as const,
         params,
       })),
-    (a, b) =>
-      a.isCloud === b.isCloud &&
-      sameIds(a.chatIds, b.chatIds) &&
-      (a.owners === b.owners ||
-        a.chatIds.every(
-          (id) =>
-            Object.hasOwn(a.owners ?? {}, id) ===
-              Object.hasOwn(b.owners ?? {}, id) &&
-            a.owners?.[id] === b.owners?.[id],
-        )),
+    }),
+    sameOwnerSlice,
     false,
   );
   const specs = usePerHostMemo(
     input.scopes.map((scope, index) => {
       const { readiness, reachable } = hostInputs[index];
       const item: SpecInput = {
-        scope,
+        scope: { hostId: scope.hostId, chatIds: requestsByHost[index].chatIds },
         client: clients[index],
         readiness,
         dead: deadHosts[index] === "1",
         reachable,
         requests:
-          readiness.hostId === null ? noRequests : requestsByHost[index],
+          readiness.hostId === null
+            ? noRequests
+            : requestsByHost[index].requests,
         userId,
         enabled: input.enabled,
         isCloud: input.isCloud,
@@ -428,11 +522,13 @@ export function useFleetNotificationIndicators(input: {
       return { scope, dead, reachable, requests, args, readiness };
     },
     (a, b) =>
-      sameIds(a.scope.chatIds, b.scope.chatIds) &&
+      a.scope.chatIds === b.scope.chatIds &&
       a.client === b.client &&
       a.readiness.hostId === b.readiness.hostId &&
       a.readiness.requestContextUserId === b.readiness.requestContextUserId &&
       a.readiness.hasRpcEndpoint === b.readiness.hasRpcEndpoint &&
+      a.readiness.isReady === b.readiness.isReady &&
+      a.readiness.canExecute === b.readiness.canExecute &&
       a.dead === b.dead &&
       a.reachable === b.reachable &&
       a.requests === b.requests &&

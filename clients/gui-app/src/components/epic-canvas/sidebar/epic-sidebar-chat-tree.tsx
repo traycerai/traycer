@@ -668,6 +668,8 @@ export function ChatTreePanelBody(props: ChatTreePanelBodyProps) {
         indicatorChatIds={indicatorChatIds}
         epicSessionHostId={epicSessionHostId}
         indicators={value.indicators}
+        filterMatchIds={filterMatchIds}
+        filterVisibleIds={filterVisibleIds}
       />
     </ChatIndicatorScopesProvider>
   );
@@ -681,6 +683,8 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
     readonly indicatorChatIds: readonly string[];
     readonly epicSessionHostId: string | null;
     readonly indicators: SurfaceNotificationIndicators;
+    readonly filterMatchIds: ReadonlySet<string> | null;
+    readonly filterVisibleIds: ReadonlySet<string> | null;
   },
 ) {
   const { epicId, messageHits, tabId, indicatorChatIds, epicSessionHostId } =
@@ -697,7 +701,7 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
     [sort],
   );
   const allRootIds = usePanelRootIds(panelId, comparator);
-  const filterMatchIds = useChatFilterMatchIds(epicId);
+  const { filterMatchIds, filterVisibleIds } = props;
   const tree = useEpicTreeIndex();
   const revealRequest = useSidebarNodeRevealRequest(tabId);
   const ancestorIdsOfReveal = useAncestorIds(revealRequest?.nodeId ?? null);
@@ -738,8 +742,11 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
     [filterMatchIds, searchMatchIds],
   );
   const narrowedVisibleIds = useMemo(
-    () => expandMatchesToVisibleIds(narrowedMatchIds, tree.nodeById),
-    [narrowedMatchIds, tree],
+    () =>
+      searchMatchIds === null
+        ? filterVisibleIds
+        : expandMatchesToVisibleIds(narrowedMatchIds, tree.nodeById),
+    [searchMatchIds, filterVisibleIds, narrowedMatchIds, tree],
   );
   // Reveal is a transient visibility exception. It must be able to surface the
   // requested local row through the user's current narrowing without mutating
@@ -760,12 +767,6 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
     if (revealPathIds === null) return narrowedVisibleIds;
     return new Set([...narrowedVisibleIds, ...revealPathIds]);
   }, [narrowedVisibleIds, revealRequest, tree]);
-  // Filter-only, still ancestor-expanded: the indicator query below reads this
-  // one so it does not refetch on every keystroke.
-  const filterVisibleIds = useMemo(
-    () => expandMatchesToVisibleIds(filterMatchIds, tree.nodeById),
-    [filterMatchIds, tree],
-  );
   // Type-to-filter: a bare printable key anywhere in the focused tree enters
   // search mode seeded with that character, so the keystroke that started the
   // search is not swallowed by the focus handoff to the header input.

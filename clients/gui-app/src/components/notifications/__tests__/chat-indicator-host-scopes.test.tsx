@@ -44,6 +44,7 @@ import {
 } from "@/stores/notifications/notification-indicator-state";
 import * as hostQueries from "@/hooks/host/use-host-queries";
 import * as indicatorQueryUtils from "@/hooks/notifications/indicator-query-utils";
+import * as fleetIndicators from "@/hooks/notifications/use-fleet-notification-indicators";
 import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { createAppQueryClient } from "@/lib/query-client";
@@ -79,6 +80,11 @@ type CopyDeltaRow = HostNotificationsCopyDeltaFrameV19["rows"][number];
 const clientsByHostId = vi.hoisted((): { value: Map<string, unknown> } => ({
   value: new Map(),
 }));
+const observedDirectories = vi.hoisted(
+  (): { value: Array<ReadonlyArray<{ readonly hostId: string }>> } => ({
+    value: [],
+  }),
+);
 vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
   return {
@@ -99,7 +105,11 @@ vi.mock("@/hooks/host/use-host-directory-reading", async (importOriginal) => {
   const directory = () => [...clientsByHostId.value.keys()].map(entryForHostId);
   return {
     ...actual,
-    useHostDirectoryReading: () => ({ entries: directory(), loading: false }),
+    useHostDirectoryReading: () => {
+      const entries = directory();
+      observedDirectories.value.push(entries);
+      return { entries, loading: false };
+    },
   };
 });
 const feedMode = vi.hoisted((): { value: "local" | "cloud" } => ({
@@ -145,6 +155,8 @@ vi.mock("sonner", () => ({
 interface HostStub {
   /** Every chat id set this host was actually ASKED about, in order. */
   readonly asked: string[][];
+  readonly requestIds: string[];
+  readonly abortedRequestIds: string[];
 }
 
 interface Harness {
@@ -175,6 +187,30 @@ type OwnedIndicatorRows = ReadonlyArray<
   readonly [string, Record<string, HostNotificationsIndicatorState>]
 >;
 
+/** Walks plain objects and arrays only; class instances own their own graph. */
+function reachesAny(root: unknown, targets: ReadonlySet<unknown>): boolean {
+  const seen = new Set<unknown>();
+  const pending: unknown[] = [root];
+  while (pending.length > 0) {
+    const value = pending.pop();
+    if (typeof value !== "object" || value === null) continue;
+    if (targets.has(value)) return true;
+    if (seen.has(value)) continue;
+    seen.add(value);
+    if (Array.isArray(value)) {
+      const items: readonly unknown[] = value;
+      pending.push(...items);
+      continue;
+    }
+    const prototype: unknown = Object.getPrototypeOf(value);
+    if (prototype === Object.prototype || prototype === null) {
+      const fields: readonly unknown[] = Object.values(value);
+      pending.push(...fields);
+    }
+  }
+  return false;
+}
+
 function entryForHostId(hostId: string) {
   if (hostId === HOST_A) return mockLocalHostEntry;
   if (hostId === HOST_B) return mockRemoteHostEntry;
@@ -203,45 +239,55 @@ function createHarnessForHosts(
   let requestId = 0;
   const entries = hostIds.map(entryForHostId);
   for (const entry of entries) {
-    const stub: HostStub = { asked: [] };
+    const stub: HostStub = { asked: [], requestIds: [], abortedRequestIds: [] };
     const rows = owned.get(entry.hostId) ?? {};
+    const messenger = new MockHostMessenger<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      requestId: () => {
+        requestId += 1;
+        return `request-${String(requestId)}`;
+      },
+      handlers: {
+        "host.notifications.indicatorState": (
+          params: HostNotificationsIndicatorStateRequest,
+        ) => {
+          stub.asked.push([...params.chatIds]);
+          if (
+            indicatorReadBehavior.hostId === entry.hostId &&
+            indicatorReadBehavior.mode === "pending"
+          ) {
+            return new Promise<HostNotificationsIndicatorStateResponse>(
+              () => undefined,
+            );
+          }
+          if (
+            indicatorReadBehavior.hostId === entry.hostId &&
+            indicatorReadBehavior.mode === "failed"
+          ) {
+            throw new Error("indicatorState unavailable");
+          }
+          const chats: Record<string, HostNotificationsIndicatorState> = {};
+          for (const chatId of params.chatIds) {
+            if (Object.hasOwn(rows, chatId)) chats[chatId] = rows[chatId];
+          }
+          return { epics: {}, chats, complete: true };
+        },
+      },
+    });
+    messenger.subscribe((event) => {
+      if (event.kind === "request") stub.requestIds.push(event.requestId);
+      if (
+        event.kind === "response" &&
+        event.error?.name === "HostRequestAbortedError"
+      ) {
+        stub.abortedRequestIds.push(event.requestId);
+      }
+    });
     const spine = new HostClient<HostRpcRegistry>({
       registry: hostRpcRegistry,
       invalidator: createHostQueryInvalidator(queryClient),
       findHostById: (hostId) => (hostId === entry.hostId ? entry : null),
-      messenger: new MockHostMessenger<HostRpcRegistry>({
-        registry: hostRpcRegistry,
-        requestId: () => {
-          requestId += 1;
-          return `request-${String(requestId)}`;
-        },
-        handlers: {
-          "host.notifications.indicatorState": (
-            params: HostNotificationsIndicatorStateRequest,
-          ) => {
-            stub.asked.push([...params.chatIds]);
-            if (
-              indicatorReadBehavior.hostId === entry.hostId &&
-              indicatorReadBehavior.mode === "pending"
-            ) {
-              return new Promise<HostNotificationsIndicatorStateResponse>(
-                () => undefined,
-              );
-            }
-            if (
-              indicatorReadBehavior.hostId === entry.hostId &&
-              indicatorReadBehavior.mode === "failed"
-            ) {
-              throw new Error("indicatorState unavailable");
-            }
-            const chats: Record<string, HostNotificationsIndicatorState> = {};
-            for (const chatId of params.chatIds) {
-              if (Object.hasOwn(rows, chatId)) chats[chatId] = rows[chatId];
-            }
-            return { epics: {}, chats, complete: true };
-          },
-        },
-      }),
+      messenger,
     });
     spine.setRequestContext(
       createRequestContextFixture({ origin: "renderer", bearerToken: "token" }),
@@ -349,6 +395,7 @@ function HostScopeSurface(props: {
 
 function StrictActivitySurface(props: {
   readonly client: QueryClient;
+  readonly lifecycle: string[];
   readonly tabs: ReadonlyArray<{
     readonly hostId: string;
     readonly chatId: string;
@@ -356,22 +403,31 @@ function StrictActivitySurface(props: {
 }): ReactNode {
   return (
     <QueryClientProvider client={props.client}>
-      <StrictMode>
-        <ChatIndicatorHostScopes
-          freshnessMode="activity"
-          scopes={chatIndicatorHostScopes(props.tabs)}
-        >
-          {props.tabs.map((tab) => (
-            <Probe
-              key={`${tab.hostId}:${tab.chatId}`}
-              hostId={tab.hostId}
-              chatId={tab.chatId}
-            />
-          ))}
-        </ChatIndicatorHostScopes>
-      </StrictMode>
+      <StrictActivityLifecycle events={props.lifecycle} />
+      <ChatIndicatorHostScopes
+        freshnessMode="activity"
+        scopes={chatIndicatorHostScopes(props.tabs)}
+      >
+        {props.tabs.map((tab) => (
+          <Probe
+            key={`${tab.hostId}:${tab.chatId}`}
+            hostId={tab.hostId}
+            chatId={tab.chatId}
+          />
+        ))}
+      </ChatIndicatorHostScopes>
     </QueryClientProvider>
   );
+}
+
+function StrictActivityLifecycle(props: { readonly events: string[] }): null {
+  useEffect(() => {
+    props.events.push("setup");
+    return () => {
+      props.events.push("cleanup");
+    };
+  }, [props.events]);
+  return null;
 }
 
 function PersistentChild(props: { readonly mounts: number[] }): ReactNode {
@@ -688,6 +744,7 @@ afterEach(() => {
   feedMode.value = "local";
   servingHost.value = null;
   clientsByHostId.value = new Map();
+  observedDirectories.value = [];
   useAuthStore.setState(useAuthStore.getInitialState(), true);
   useCloudNotificationsStore.setState(
     useCloudNotificationsStore.getInitialState(),
@@ -725,6 +782,353 @@ describe("ChatIndicatorHostScopes", () => {
       expect(harness.queryClient.getQueryCache().findAll()).toHaveLength(0);
     });
     expect(harness.hosts.size).toBe(0);
+  });
+
+  it("keeps the 500-host observer burst below its latency budget", async () => {
+    const hostIds = Array.from(
+      { length: 500 },
+      (_unused, index) => `burst500-host-${String(index).padStart(3, "0")}`,
+    );
+    const tabs = hostIds.map((hostId, index) => ({
+      hostId,
+      chatId: `burst500-chat-${String(index).padStart(3, "0")}`,
+    }));
+    const harness = createHarnessForHosts([], hostIds);
+    for (const tab of tabs)
+      primeChatQueries(harness.queryClient, tab.hostId, [tab.chatId]);
+    const commits: number[] = [];
+    render(
+      <QueryClientProvider client={harness.queryClient}>
+        <Profiler id="burst500" onRender={() => commits.push(1)}>
+          <ChatIndicatorHostScopes
+            freshnessMode="base"
+            scopes={chatIndicatorHostScopes(tabs)}
+          >
+            {tabs.map((tab) => (
+              <Probe key={tab.hostId} hostId={tab.hostId} chatId={tab.chatId} />
+            ))}
+          </ChatIndicatorHostScopes>
+        </Profiler>
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+    const targets = tabs.map((tab) => {
+      const params = indicatorRequests([], [tab.chatId], {}, undefined)[0];
+      const key = [
+        ...queryKeys.hostMethod(
+          tab.hostId,
+          "host.notifications.indicatorState",
+          params,
+        ),
+        notificationsQueryKeys.indicatorIdentity("user-a"),
+      ];
+      const query = harness.queryClient
+        .getQueryCache()
+        .find({ queryKey: key, exact: true });
+      if (query === undefined || query.state.data === undefined)
+        throw new Error("A mounted observer query is missing");
+      return { tab, key };
+    });
+    let elapsedMs = 0;
+    act(() => {
+      const priorCommits = commits.length;
+      const started = performance.now();
+      for (const { tab, key } of targets) {
+        harness.queryClient.setQueryData(key, {
+          epics: {},
+          chats: { [tab.chatId]: lit({ pendingFork: true }) },
+          complete: true,
+        });
+      }
+      elapsedMs = performance.now() - started;
+      expect(commits).toHaveLength(priorCommits);
+    });
+    await waitFor(() =>
+      expect(
+        screen.getByTestId(`probe-${tabs[0].hostId}-${tabs[0].chatId}`)
+          .textContent,
+      ).toBe("fork"),
+    );
+    expect(elapsedMs).toBeLessThan(50);
+  });
+
+  it("keeps unaffected host query options on their own owner slices", async () => {
+    const hostIds = Array.from(
+      { length: 54 },
+      (_unused, index) => `owner-slice-host-${String(index).padStart(3, "0")}`,
+    );
+    const tabs = Array.from({ length: 4004 }, (_unused, index) => ({
+      hostId: hostIds[index % hostIds.length],
+      chatId: `owner-slice-chat-${String(index).padStart(5, "0")}`,
+    }));
+    let currentOwnerValues: Record<string, string> = Object.fromEntries(
+      tabs.map((tab) => [tab.chatId, `epic-${tab.hostId}`]),
+    );
+    const ownerReadsByGeneration = new Map<number, Map<string, number>>();
+    const makeOwners = (
+      values: Record<string, string>,
+      generation: number,
+    ): Readonly<Record<string, string>> => {
+      const reads = new Map<string, number>();
+      ownerReadsByGeneration.set(generation, reads);
+      return new Proxy(values, {
+        getOwnPropertyDescriptor(target, property) {
+          if (typeof property === "string") {
+            reads.set(property, (reads.get(property) ?? 0) + 1);
+          }
+          return Reflect.getOwnPropertyDescriptor(target, property);
+        },
+      });
+    };
+    let owners = makeOwners(currentOwnerValues, 0);
+    let scopes = chatIndicatorHostScopes(tabs);
+    const harness = createHarnessForHosts([], hostIds);
+    for (const hostId of hostIds) {
+      primeChatQueries(
+        harness.queryClient,
+        hostId,
+        tabs.filter((tab) => tab.hostId === hostId).map((tab) => tab.chatId),
+      );
+    }
+    const firstHostId = hostIds[0];
+    const firstTab = tabs[0];
+    const ownerMaps: object[] = [currentOwnerValues, owners];
+    const optionsSpy = vi.spyOn(hostQueries, "hostQueryOptions");
+    const fleetSpy = vi.spyOn(
+      fleetIndicators,
+      "useFleetNotificationIndicators",
+    );
+    const latestOptions = (hostId: string) => {
+      for (let call = optionsSpy.mock.calls.length - 1; call >= 0; call -= 1) {
+        if (optionsSpy.mock.calls[call][2].hostId === hostId) {
+          return optionsSpy.mock.calls[call];
+        }
+      }
+      throw new Error(`No query options were built for ${hostId}`);
+    };
+    const latestFleetHost = (hostId: string) => {
+      const result = fleetSpy.mock.results.at(-1);
+      if (result?.type !== "return")
+        throw new Error("The fleet did not render");
+      const host = result.value.find((entry) => entry.hostId === hostId);
+      if (host === undefined) throw new Error(`The fleet omitted ${hostId}`);
+      return host;
+    };
+    const exactlyOneRead = () => new Map(tabs.map((tab) => [tab.chatId, 1]));
+    const tree = () => (
+      <QueryClientProvider client={harness.queryClient}>
+        <ChatIndicatorHostScopes
+          freshnessMode="base"
+          scopes={scopes}
+          chatEpicIds={owners}
+        >
+          <Probe hostId={firstHostId} chatId={firstTab.chatId} />
+        </ChatIndicatorHostScopes>
+      </QueryClientProvider>
+    );
+    const view = render(tree());
+    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+    expect(ownerReadsByGeneration.get(0)).toEqual(exactlyOneRead());
+    const buildCounts = new Map(
+      hostIds.map((hostId) => [
+        hostId,
+        optionsSpy.mock.calls.filter((call) => call[2].hostId === hostId)
+          .length,
+      ]),
+    );
+    const requestSlicesByHost = new Map(
+      hostIds.map((hostId) => [hostId, latestOptions(hostId)[0].requests]),
+    );
+    const chatIdsByHost = new Map(
+      hostIds.map((hostId) => [hostId, latestFleetHost(hostId).chatIds]),
+    );
+
+    for (let index = 0; index < hostIds.length; index += 1) {
+      const hostId = hostIds[index];
+      const chatId = `owner-slice-added-${String(index).padStart(3, "0")}`;
+      currentOwnerValues = {
+        ...currentOwnerValues,
+        [chatId]: `epic-${hostId}`,
+      };
+      const nextGeneration = index + 1;
+      owners = makeOwners(currentOwnerValues, nextGeneration);
+      ownerMaps.push(currentOwnerValues, owners);
+      tabs.push({ hostId, chatId });
+      scopes = chatIndicatorHostScopes(tabs);
+      const priorGenerationReads = new Map(
+        Array.from(ownerReadsByGeneration.entries())
+          .filter(([generation]) => generation < nextGeneration)
+          .map(([generation, reads]) => [generation, new Map(reads)]),
+      );
+      const previousRequests = harness.hosts.get(hostId)?.asked.length ?? 0;
+      view.rerender(tree());
+      await waitFor(() => {
+        expect(harness.queryClient.isFetching()).toBe(0);
+        expect(harness.hosts.get(hostId)?.asked.length).toBeGreaterThan(
+          previousRequests,
+        );
+      });
+      expect(ownerReadsByGeneration.get(nextGeneration)).toEqual(
+        exactlyOneRead(),
+      );
+      for (const [generation, reads] of priorGenerationReads) {
+        expect(ownerReadsByGeneration.get(generation)).toEqual(reads);
+      }
+      expect(latestOptions(hostId)[0].requests).not.toBe(
+        requestSlicesByHost.get(hostId),
+      );
+      expect(latestFleetHost(hostId).chatIds).toContain(chatId);
+      for (const otherHostId of hostIds) {
+        if (otherHostId === hostId) continue;
+        expect(
+          optionsSpy.mock.calls.filter(
+            (call) => call[2].hostId === otherHostId,
+          ),
+        ).toHaveLength(buildCounts.get(otherHostId) ?? 0);
+        expect(latestOptions(otherHostId)[0].requests).toBe(
+          requestSlicesByHost.get(otherHostId),
+        );
+        expect(latestFleetHost(otherHostId).chatIds).toBe(
+          chatIdsByHost.get(otherHostId),
+        );
+      }
+      buildCounts.set(
+        hostId,
+        optionsSpy.mock.calls.filter((call) => call[2].hostId === hostId)
+          .length,
+      );
+      requestSlicesByHost.set(hostId, latestOptions(hostId)[0].requests);
+      chatIdsByHost.set(hostId, latestFleetHost(hostId).chatIds);
+
+      const readsBeforeUnchangedRender = new Map(
+        Array.from(ownerReadsByGeneration.entries()).map(
+          ([generation, reads]) => [generation, new Map(reads)],
+        ),
+      );
+      view.rerender(tree());
+      for (const [generation, reads] of readsBeforeUnchangedRender) {
+        expect(ownerReadsByGeneration.get(generation)).toEqual(reads);
+      }
+    }
+
+    // What the fleet returns, and every per-host slice its query options were
+    // built from, is derived data: no owner-map generation and no directory
+    // array is reachable from it.
+    const inputs = new Set<unknown>([
+      ...ownerMaps,
+      ...observedDirectories.value,
+    ]);
+    expect(observedDirectories.value.length).toBeGreaterThan(hostIds.length);
+    for (const hostId of hostIds) {
+      const [args, request, readiness] = latestOptions(hostId);
+      expect(
+        reachesAny([latestFleetHost(hostId), args, request, readiness], inputs),
+      ).toBe(false);
+    }
+  });
+
+  it("does not ask a dead host, and asks it again once its lease recovers", async () => {
+    useSelectionAuthorityStore.setState({
+      leases: [
+        { hostId: HOST_A, status: "ready", dead: null },
+        { hostId: HOST_B, status: "dead", dead: { reason: "offline" } },
+      ],
+    });
+    const harness = createHarness([
+      [HOST_A, { "chat-a": lit({ pendingApproval: true }) }],
+      [HOST_B, { "chat-b": lit({ pendingApproval: true }) }],
+    ]);
+
+    renderDefaultStrip(harness, [
+      { hostId: HOST_A, chatId: "chat-a" },
+      { hostId: HOST_B, chatId: "chat-b" },
+    ]);
+
+    // The live host's answer landing is the sync point: by then the dead
+    // host's read has had every chance to be issued and none was.
+    await waitFor(() => {
+      expect(harness.hosts.get(HOST_A)?.asked).toEqual([["chat-a"]]);
+    });
+    expect(harness.hosts.get(HOST_B)?.asked).toEqual([]);
+    expect(screen.getByTestId(`probe-${HOST_B}-chat-b`).textContent).toBe("");
+
+    act(() => {
+      useSelectionAuthorityStore.setState({
+        leases: [
+          { hostId: HOST_A, status: "ready", dead: null },
+          { hostId: HOST_B, status: "ready", dead: null },
+        ],
+      });
+    });
+
+    // Recovery re-enables the read with no user gesture, and the dot lights.
+    await waitFor(() => {
+      expect(harness.hosts.get(HOST_B)?.asked).toEqual([["chat-b"]]);
+      expect(screen.getByTestId(`probe-${HOST_B}-chat-b`).textContent).toBe(
+        "approval",
+      );
+    });
+  });
+
+  // Owner ruling: when a computer joins or leaves, the other computers do not
+  // re-check their dots; their usual refresh triggers still apply.
+  it("does not re-ask a surviving computer when an earlier-sorted one joins or leaves", async () => {
+    const joiner = { hostId: "join-host-a", chatId: "join-chat-a" };
+    const survivor = { hostId: "join-host-b", chatId: "join-chat-b" };
+    const harness = createHarnessForHosts(
+      [
+        [joiner.hostId, { [joiner.chatId]: lit({ pendingApproval: true }) }],
+        [survivor.hostId, { [survivor.chatId]: lit({ unreadFailure: true }) }],
+      ],
+      [joiner.hostId, survivor.hostId],
+    );
+    const surface = (
+      tabs: ReadonlyArray<{ readonly hostId: string; readonly chatId: string }>,
+    ) => (
+      <HostScopeSurface
+        client={harness.queryClient}
+        visible
+        freshnessMode="activity"
+        tabs={tabs}
+      >
+        {tabs.map((tab) => (
+          <Probe key={tab.hostId} hostId={tab.hostId} chatId={tab.chatId} />
+        ))}
+      </HostScopeSurface>
+    );
+    const survivorDot = () =>
+      screen.getByTestId(`probe-${survivor.hostId}-${survivor.chatId}`)
+        .textContent;
+
+    const view = render(surface([survivor]));
+    await waitFor(() => {
+      expect(harness.queryClient.isFetching()).toBe(0);
+      expect(survivorDot()).toBe("failure");
+    });
+    expect(harness.hosts.get(survivor.hostId)?.asked).toEqual([
+      [survivor.chatId],
+    ]);
+
+    view.rerender(surface([joiner, survivor]));
+    await waitFor(() => {
+      expect(harness.queryClient.isFetching()).toBe(0);
+      expect(
+        screen.getByTestId(`probe-${joiner.hostId}-${joiner.chatId}`)
+          .textContent,
+      ).toBe("approval");
+    });
+    expect(harness.hosts.get(joiner.hostId)?.asked).toEqual([[joiner.chatId]]);
+    expect(harness.hosts.get(survivor.hostId)?.asked).toEqual([
+      [survivor.chatId],
+    ]);
+
+    // A re-check would start its fetch in the commit that drops the joiner.
+    view.rerender(surface([survivor]));
+    expect(harness.queryClient.isFetching()).toBe(0);
+    expect(harness.hosts.get(survivor.hostId)?.asked).toEqual([
+      [survivor.chatId],
+    ]);
+    expect(survivorDot()).toBe("failure");
   });
 
   it("runs the attested fold for status changes and both folds for data changes", async () => {
@@ -972,25 +1376,38 @@ describe("ChatIndicatorHostScopes", () => {
     expect(screen.getByTestId("persistent-child").textContent).toBe("mounted");
   });
 
-  it("attaches one in-flight Activity request through StrictMode setup and cleanup", async () => {
+  it("cancels and reattaches the Activity read during StrictMode effect replay", async () => {
     const harness = createHarness([
       [HOST_A, { "activity-chat": lit({ unreadFailure: true }) }],
     ]);
     indicatorReadBehavior.hostId = HOST_A;
     indicatorReadBehavior.mode = "pending";
+    const lifecycle: string[] = [];
 
     render(
-      <StrictActivitySurface
-        client={harness.queryClient}
-        tabs={[{ hostId: HOST_A, chatId: "activity-chat" }]}
-      />,
+      <StrictMode>
+        <StrictActivitySurface
+          client={harness.queryClient}
+          lifecycle={lifecycle}
+          tabs={[{ hostId: HOST_A, chatId: "activity-chat" }]}
+        />
+      </StrictMode>,
     );
 
     await waitFor(() => {
       expect(harness.hosts.get(HOST_A)?.asked.length).toBeGreaterThan(0);
-      expect(harness.queryClient.isFetching()).toBeGreaterThan(0);
+      expect(harness.queryClient.isFetching()).toBe(1);
     });
-    expect(harness.hosts.get(HOST_A)?.asked).toEqual([["activity-chat"]]);
+    expect(lifecycle).toEqual(["setup", "cleanup", "setup"]);
+    expect(harness.hosts.get(HOST_A)?.asked).toEqual([
+      ["activity-chat"],
+      ["activity-chat"],
+    ]);
+    const activityRequests = harness.hosts.get(HOST_A)?.requestIds ?? [];
+    expect(activityRequests).toHaveLength(2);
+    expect(harness.hosts.get(HOST_A)?.abortedRequestIds).toEqual([
+      activityRequests[0],
+    ]);
   });
 
   it("reveals a retained pane from an exact-key cached response after rekey", async () => {

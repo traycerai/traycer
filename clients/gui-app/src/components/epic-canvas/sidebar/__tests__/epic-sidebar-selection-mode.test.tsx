@@ -77,6 +77,9 @@ import {
   useSidebarNodeRevealStore,
 } from "@/stores/epics/sidebar-node-reveal-store";
 import { RAIL_REGION_BY_PANEL } from "@/lib/layout/rail";
+import * as chatSearchFuzzy from "../chat-search-fuzzy";
+import * as panelFilters from "../epic-sidebar-panel-filters";
+import * as leftPanelStore from "@/stores/epics/left-panel-store";
 
 const writeText = vi.hoisted(() =>
   vi.fn((_value: string) => Promise.resolve()),
@@ -5992,7 +5995,7 @@ describe("chat row archive", () => {
     expect(leadingStatusKinds("chat-root")).toEqual(["done"]);
   });
 
-  it("reveals a newly unread archived chat with its badge in the same committed update", () => {
+  it("shows the unread badge on the archived row after the update commits", () => {
     seedGuiChatTree();
     testState.archivedIds = ["chat-root"];
     const panel = () => <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />;
@@ -6142,7 +6145,7 @@ describe("chat row archive", () => {
     expect(scrollRegion.scrollTop).toBe(37);
   });
 
-  it("drops a cached badge when its live requester row disappears", async () => {
+  it("drops a cached badge once its owner leaves the directory", async () => {
     seedGuiChatTree();
     testState.expandedIds = new Set<string>();
     testState.archiveVisibility = "all";
@@ -7275,6 +7278,50 @@ describe("chat tree on a mounting surface", () => {
 
     expect(screen.getByTestId("epic-sidebar-item-chat-child")).toBeTruthy();
     expect(screen.queryByTestId("epic-sidebar-item-agent-root")).toBeNull();
+  });
+
+  it("computes chat filter matches once for the panel subtree", () => {
+    seedChatTree();
+    testState.chatFilterOwnership = "mine";
+    const stableFilter = { ownership: "mine" as const };
+    const chatFilterSpy = vi
+      .spyOn(leftPanelStore, "useChatFilter")
+      .mockReturnValue(stableFilter);
+    const filterRead = vi.spyOn(panelFilters, "useChatFilterMatchIds");
+    const ancestorExpansion = vi.spyOn(
+      chatSearchFuzzy,
+      "expandMatchesToVisibleIds",
+    );
+
+    try {
+      renderOnSurface(mountedSurface({ searchQuery: null }));
+
+      expect(screen.getByTestId("epic-sidebar-item-chat-child")).toBeTruthy();
+      const filterSets = new Set<ReadonlySet<string>>(
+        filterRead.mock.results.flatMap((result) =>
+          result.type === "return" && result.value instanceof Set
+            ? [result.value]
+            : [],
+        ),
+      );
+      expect(filterSets.size).toBeGreaterThan(0);
+      const expansionsByTree = new Map<object, number>();
+      for (const [matchIds, nodeById] of ancestorExpansion.mock.calls) {
+        if (matchIds === null || !filterSets.has(matchIds)) continue;
+        expansionsByTree.set(
+          nodeById,
+          (expansionsByTree.get(nodeById) ?? 0) + 1,
+        );
+      }
+      expect(expansionsByTree.size).toBeGreaterThan(0);
+      expect([...expansionsByTree.values()].every((count) => count === 1)).toBe(
+        true,
+      );
+    } finally {
+      chatFilterSpy.mockRestore();
+      filterRead.mockRestore();
+      ancestorExpansion.mockRestore();
+    }
   });
 
   it("does not write the invisible panel query from type-to-filter", () => {
