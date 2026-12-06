@@ -64,13 +64,13 @@ export function isProfileLifecycleRejection(
 
 /**
  * True for a refusal of an account a person removed. Its code alone decides,
- * whatever the sentence; `message` is not read and stays in the signature for
- * the callers that pass it. The CLI prints {@link MISSING_PROFILE_MESSAGE}
+ * whatever the sentence; the sentence is not read and stays in the signature
+ * for the callers that pass it. The CLI prints {@link MISSING_PROFILE_MESSAGE}
  * for it; the GUI keeps its own removed-profile handling.
  */
 export function isRemovedProfileRefusal(
   code: string,
-  message: string,
+  _message: string,
 ): boolean {
   return code === "removed-by-person";
 }

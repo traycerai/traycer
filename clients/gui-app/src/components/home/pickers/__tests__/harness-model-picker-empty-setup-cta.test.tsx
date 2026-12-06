@@ -73,7 +73,10 @@ function harnessEntry(
 function modelRowsStateFixture(
   props: Omit<
     Parameters<typeof ModelRowsState>[0],
-    "onOpenHostUpdates" | "onSignInProfile" | "onChooseAccount" | "onRetryModels"
+    | "onOpenHostUpdates"
+    | "onSignInProfile"
+    | "onChooseAccount"
+    | "onRetryModels"
   >,
 ) {
   return ModelRowsState({

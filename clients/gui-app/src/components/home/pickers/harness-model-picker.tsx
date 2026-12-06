@@ -988,14 +988,16 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     selection.harnessId,
     selection.profileId,
   ]);
-  const { entry: activeProvider, retryModels } = useBrowsedProviderCatalogEntry({
-    runTargetClient,
-    browsedProviderId: resolvedActiveProviderId,
-    browsedProfileId: activePanelProfileId,
-    catalogHarnesses,
-    catalogActive,
-    cloudTraycer,
-  });
+  const { entry: activeProvider, retryModels } = useBrowsedProviderCatalogEntry(
+    {
+      runTargetClient,
+      browsedProviderId: resolvedActiveProviderId,
+      browsedProfileId: activePanelProfileId,
+      catalogHarnesses,
+      catalogActive,
+      cloudTraycer,
+    },
+  );
   // `focusTab` is the caller's, not this function's: a CTA that promises a
   // specific destination ("Set up CLI" -> the CLI candidates on General) has to
   // be able to name it. This used to end with an unconditional
