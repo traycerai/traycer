@@ -1004,18 +1004,6 @@ describe("a staged update whose running host refuses the claim", () => {
       }
     });
 
-    beforeEach(async () => {
-      await world.close();
-      world = await openWorld(home, null);
-      computer.live = true;
-      computer.busy = false;
-      computer.relaunch.mockReset();
-    });
-
-    afterEach(() => {
-      liveUnary.door = null;
-    });
-
     it.each(refusals)(
       "reports a $denied apply from host status with its code and sentence and names no --force",
       async ({ denied, code, message }) => {
