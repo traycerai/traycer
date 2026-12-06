@@ -1115,6 +1115,114 @@ function seedSamePaneLongPair(
 }
 
 // ---------------------------------------------------------------------------
+// Hide/show geometry-read helpers (kept thread switch reads no layout)
+// ---------------------------------------------------------------------------
+
+type ScrollGeometryName = "scrollTop" | "scrollHeight" | "clientHeight";
+
+function findPropertyDescriptor(
+  node: object,
+  name: ScrollGeometryName,
+): PropertyDescriptor {
+  let current: object | null = node;
+  while (current !== null) {
+    const descriptor = Object.getOwnPropertyDescriptor(current, name);
+    if (descriptor !== undefined) return descriptor;
+    const prototype: unknown = Object.getPrototypeOf(current);
+    current = typeof prototype === "object" ? prototype : null;
+  }
+  throw new Error(`expected a ${name} property on the scroll node`);
+}
+
+/**
+ * Wraps the scroll node's geometry getters so a row can ask which of them a
+ * given act read. Writes pass through to the real property.
+ */
+function observeScrollGeometryReads(node: HTMLElement): {
+  capture(run: () => void): ReadonlyArray<ScrollGeometryName>;
+} {
+  let reads: ScrollGeometryName[] = [];
+  for (const name of ["scrollTop", "scrollHeight", "clientHeight"] as const) {
+    const original = findPropertyDescriptor(node, name);
+    Object.defineProperty(node, name, {
+      configurable: true,
+      get(): unknown {
+        reads.push(name);
+        return original.get === undefined
+          ? original.value
+          : original.get.call(node);
+      },
+      set(value: unknown) {
+        original.set?.call(node, value);
+      },
+    });
+  }
+  return {
+    capture(run) {
+      reads = [];
+      run();
+      return [...reads];
+    },
+  };
+}
+
+function setTopLevelVisible(instanceId: string, visible: boolean): void {
+  const environment = getTileSurfaceEnvironment(instanceId);
+  if (environment === null) {
+    throw new Error(`expected a published environment for ${instanceId}`);
+  }
+  act(() => {
+    publishTileSurfaceEnvironment({
+      ...environment,
+      presentation: {
+        topLevelVisible: visible,
+        topLevelFocused: environment.presentation.topLevelFocused,
+      },
+    });
+  });
+}
+
+async function mountLongTrackedChat(messageCount: number): Promise<{
+  readonly container: HTMLElement;
+  readonly scrollNode: HTMLElement;
+  readonly stream: ChatStreamFactoryHandle;
+  readonly messages: ReadonlyArray<Message>;
+}> {
+  const messages = buildLongTranscriptMessages(CHAT_TRACKED, messageCount);
+  setLegendListScrollContainerScrollHeightOverride(
+    transcriptScrollHeightPx(messageCount),
+  );
+  enableLegendListBrowserScrollEvents();
+  const stream = installChatStreamFactory(
+    new Map([[CHAT_TRACKED.id, messages]]),
+  );
+  seedCanvas(pane("p1", [CHAT_TRACKED.instanceId]), [CHAT_TRACKED], "p1");
+  const { container } = renderMatrix(undefined);
+  await waitForHostedChatLoaded(container, CHAT_TRACKED.instanceId);
+  await settleLegendList();
+  return {
+    container,
+    scrollNode: messagesScroll(container, CHAT_TRACKED.instanceId),
+    stream,
+    messages,
+  };
+}
+
+/** A free reader parked mid-transcript, as row 14 parks one. */
+async function parkFreeReader(scrollNode: HTMLElement): Promise<number> {
+  const readingPosition =
+    LEGEND_LIST_HEADER_PX + 20 * LEGEND_LIST_ROW_HEIGHT_PX - 24;
+  act(() => {
+    fireEvent.wheel(scrollNode, { deltaY: -80 });
+    scrollNode.scrollTop = readingPosition;
+    fireEvent.scroll(scrollNode);
+  });
+  await settleLegendList();
+  expect(scrollNode.dataset.scrollMode).toBe("free-scrolling");
+  return scrollNode.scrollTop;
+}
+
+// ---------------------------------------------------------------------------
 // Rows
 // ---------------------------------------------------------------------------
 
@@ -2570,5 +2678,110 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
         hostId: CHAT_TRACKED.hostId,
       })?.mode,
     ).toBe("following-end");
+  });
+
+  it("row 27 - a topLevelVisible hide then show of a settled free reader reads no scroll geometry and leaves scrollTop and mode", async () => {
+    const { scrollNode } = await mountLongTrackedChat(80);
+    const parked = await parkFreeReader(scrollNode);
+    const geometry = observeScrollGeometryReads(scrollNode);
+
+    const hideReads = geometry.capture(() =>
+      setTopLevelVisible(CHAT_TRACKED.instanceId, false),
+    );
+    const showReads = geometry.capture(() =>
+      setTopLevelVisible(CHAT_TRACKED.instanceId, true),
+    );
+    await settleLegendList();
+
+    expect(hideReads).toEqual([]);
+    expect(showReads).toEqual([]);
+    expect(scrollNode.scrollTop).toBe(parked);
+    expect(scrollNode.dataset.scrollMode).toBe("free-scrolling");
+  });
+
+  it("row 28 - a topLevelVisible hide then show of a settled bottom follower reads no scroll geometry and leaves scrollTop and mode", async () => {
+    const { scrollNode } = await mountLongTrackedChat(80);
+    await gestureToTrueBottom(scrollNode);
+    const atBottom = scrollNode.scrollTop;
+    const geometry = observeScrollGeometryReads(scrollNode);
+
+    const hideReads = geometry.capture(() =>
+      setTopLevelVisible(CHAT_TRACKED.instanceId, false),
+    );
+    const showReads = geometry.capture(() =>
+      setTopLevelVisible(CHAT_TRACKED.instanceId, true),
+    );
+    await settleLegendList();
+
+    expect(hideReads).toEqual([]);
+    expect(showReads).toEqual([]);
+    expect(scrollNode.scrollTop).toBe(atBottom);
+    expect(scrollNode.dataset.scrollMode).toBe("following-end");
+  });
+
+  it("row 29 - content arriving while hidden: a follower shows at the new strict bottom", async () => {
+    const { container, scrollNode, stream, messages } =
+      await mountLongTrackedChat(80);
+    await gestureToTrueBottom(scrollNode);
+    const beforeHide = scrollNode.scrollTop;
+
+    setTopLevelVisible(CHAT_TRACKED.instanceId, false);
+    await settleLegendList();
+    const grown = appendLongTranscriptTail(CHAT_TRACKED, messages, 20);
+    setLegendListScrollContainerScrollHeightOverride(
+      transcriptScrollHeightPx(grown.length),
+    );
+    stream.pushMessages(CHAT_TRACKED.id, grown);
+    await settleLegendList();
+    setTopLevelVisible(CHAT_TRACKED.instanceId, true);
+    await settleLegendList();
+
+    const shown = messagesScroll(container, CHAT_TRACKED.instanceId);
+    expect(shown.dataset.scrollMode).toBe("following-end");
+    expect(shown.scrollTop).toBeGreaterThan(beforeHide);
+    expect(shown.scrollTop).toBe(maxScrollTopFor(shown));
+  });
+
+  it("row 30 - content arriving while hidden: a free reader keeps its scrollTop", async () => {
+    const { container, scrollNode, stream, messages } =
+      await mountLongTrackedChat(80);
+    const parked = await parkFreeReader(scrollNode);
+
+    setTopLevelVisible(CHAT_TRACKED.instanceId, false);
+    await settleLegendList();
+    const grown = appendLongTranscriptTail(CHAT_TRACKED, messages, 20);
+    setLegendListScrollContainerScrollHeightOverride(
+      transcriptScrollHeightPx(grown.length),
+    );
+    stream.pushMessages(CHAT_TRACKED.id, grown);
+    await settleLegendList();
+    setTopLevelVisible(CHAT_TRACKED.instanceId, true);
+    await settleLegendList();
+
+    const shown = messagesScroll(container, CHAT_TRACKED.instanceId);
+    expect(shown.dataset.scrollMode).toBe("free-scrolling");
+    expect(shown.scrollTop).toBe(parked);
+  });
+
+  it("row 31 - a free reader whose scrollTop moved while hidden takes the live check on show and is restored", async () => {
+    const { scrollNode } = await mountLongTrackedChat(80);
+    const parked = await parkFreeReader(scrollNode);
+    const geometry = observeScrollGeometryReads(scrollNode);
+
+    setTopLevelVisible(CHAT_TRACKED.instanceId, false);
+    await settleLegendList();
+    // A write dispatches the scroll event a browser reports for a node that
+    // was moved while concealed.
+    act(() => {
+      scrollNode.scrollTop = 0;
+    });
+    const showReads = geometry.capture(() =>
+      setTopLevelVisible(CHAT_TRACKED.instanceId, true),
+    );
+    await settleLegendList();
+
+    expect(showReads.length).toBeGreaterThan(0);
+    expect(scrollNode.scrollTop).toBe(parked);
+    expect(scrollNode.dataset.scrollMode).toBe("free-scrolling");
   });
 });

@@ -965,6 +965,148 @@ describe("StableTileSurfaceHost geometry retention while hidden (confirmed scrol
     expect(record.style.height).toBe("400px");
     slot.remove();
   });
+
+  function mountVisibleThenHide(slot: HTMLElement): HTMLElement {
+    render(<StableTileSurfaceHost renderRecordBody={() => null} />);
+    act(() => {
+      publishWithAnchor("chat-1", slot, {
+        topLevelVisible: true,
+        topLevelFocused: false,
+      });
+    });
+    const record = screen.getByTestId("stable-tile-surface-record-chat-1");
+    act(() => {
+      publishWithAnchor("chat-1", slot, {
+        topLevelVisible: false,
+        topLevelFocused: false,
+      });
+    });
+    return record;
+  }
+
+  it("showing a mounted record reads no slot geometry and keeps its rect; the next ResizeObserver delivery applies a changed slot rect", () => {
+    seedOneChat();
+    const slot = document.createElement("div");
+    document.body.appendChild(slot);
+    stubElementRect(slot, { left: 10, top: 20, width: 300, height: 200 });
+    const record = mountVisibleThenHide(slot);
+
+    stubElementRect(slot, { left: 40, top: 60, width: 500, height: 400 });
+    const slotRead = vi.spyOn(slot, "getBoundingClientRect");
+    act(() => {
+      publishWithAnchor("chat-1", slot, {
+        topLevelVisible: true,
+        topLevelFocused: false,
+      });
+    });
+
+    expect(slotRead).not.toHaveBeenCalled();
+    expect(record.style.transform).toBe("translate(10px, 20px)");
+    expect(record.style.width).toBe("300px");
+
+    act(() => {
+      triggerResizeObserverCallbacks();
+    });
+
+    expect(record.style.transform).toBe("translate(40px, 60px)");
+    expect(record.style.width).toBe("500px");
+    expect(record.style.height).toBe("400px");
+    slot.remove();
+  });
+
+  it("a slot that stays 0x0 while hidden and is shown still 0x0 gets 0x0 applied once the pass's delivery runs", () => {
+    seedOneChat();
+    const slot = document.createElement("div");
+    document.body.appendChild(slot);
+    stubElementRect(slot, { left: 10, top: 20, width: 300, height: 200 });
+    const record = mountVisibleThenHide(slot);
+
+    act(() => {
+      stubElementRect(slot, { left: 10, top: 20, width: 0, height: 0 });
+      triggerResizeObserverCallbacks();
+    });
+    expect(record.style.width).toBe("300px");
+
+    act(() => {
+      publishWithAnchor("chat-1", slot, {
+        topLevelVisible: true,
+        topLevelFocused: false,
+      });
+    });
+    expect(record.style.width).toBe("300px");
+
+    act(() => {
+      triggerResizeObserverCallbacks();
+    });
+    expect(record.style.width).toBe("0px");
+    expect(record.style.height).toBe("0px");
+    slot.remove();
+  });
+
+  it("a born-hidden record whose slot became usable mounts its body in the same act it is shown, with no ResizeObserver delivery", () => {
+    seedOneChat();
+    const slot = document.createElement("div");
+    document.body.appendChild(slot);
+    stubElementRect(slot, { left: 0, top: 0, width: 0, height: 0 });
+    const renderer = createSyntheticTileSurfaceBodyRenderer();
+    render(
+      <StableTileSurfaceHost renderRecordBody={renderer.renderRecordBody} />,
+    );
+    act(() => {
+      publishWithAnchor("chat-1", slot, {
+        topLevelVisible: false,
+        topLevelFocused: false,
+      });
+    });
+    expect(renderer.mountCount("chat-1")).toBe(0);
+
+    act(() => {
+      stubElementRect(slot, { left: 10, top: 20, width: 300, height: 200 });
+      publishWithAnchor("chat-1", slot, {
+        topLevelVisible: true,
+        topLevelFocused: false,
+      });
+    });
+
+    expect(renderer.mountCount("chat-1")).toBe(1);
+    const record = screen.getByTestId("stable-tile-surface-record-chat-1");
+    expect(record.style.width).toBe("300px");
+    slot.remove();
+  });
+
+  it("a delivery of an unchanged rect does not write the record's style, and a changed rect does", () => {
+    seedOneChat();
+    const slot = document.createElement("div");
+    document.body.appendChild(slot);
+    stubElementRect(slot, { left: 10, top: 20, width: 300, height: 200 });
+    render(<StableTileSurfaceHost renderRecordBody={() => null} />);
+    act(() => {
+      publishWithAnchor("chat-1", slot, {
+        topLevelVisible: true,
+        topLevelFocused: false,
+      });
+    });
+    const record = screen.getByTestId("stable-tile-surface-record-chat-1");
+    const styleWrites = new MutationObserver(() => undefined);
+    styleWrites.observe(record, {
+      attributes: true,
+      attributeFilter: ["style"],
+    });
+
+    act(() => {
+      triggerResizeObserverCallbacks();
+    });
+    expect(styleWrites.takeRecords()).toHaveLength(0);
+
+    act(() => {
+      stubElementRect(slot, { left: 10, top: 20, width: 320, height: 200 });
+      triggerResizeObserverCallbacks();
+    });
+    expect(styleWrites.takeRecords().length).toBeGreaterThan(0);
+    expect(record.style.width).toBe("320px");
+    styleWrites.disconnect();
+    slot.remove();
+  });
 });
 
 function fakeDomRect(rect: {

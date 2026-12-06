@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   registerTileSurfaceGeometryHost,
+  registerTileSurfaceGeometryPassSentinel,
   registerTileSurfaceGeometrySlot,
   remeasureTileSurfaceGeometry,
+  remeasureTileSurfaceGeometrySlot,
+  requestTileSurfaceGeometryPass,
   resetTileSurfaceGeometryCoordinatorForTesting,
   type TileSurfaceRect,
 } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
@@ -373,5 +376,131 @@ describe("displaced-element unobserve (design-review F2)", () => {
 
     expect(soleObserver().observed.has(hostTwo)).toBe(true);
     expect(soleObserver().observed.has(hostOne)).toBe(false);
+  });
+});
+
+describe("a sweep reads before it delivers", () => {
+  function sweepFixture() {
+    const events: string[] = [];
+    const host = document.createElement("div");
+    host.getBoundingClientRect = () => {
+      events.push("read:host");
+      return fakeRect({ left: 0, top: 0, width: 800, height: 600 });
+    };
+    registerTileSurfaceGeometryHost(host);
+    for (const key of ["a", "b", "c"]) {
+      const slot = document.createElement("div");
+      slot.getBoundingClientRect = () => {
+        events.push(`read:${key}`);
+        return fakeRect({ left: 0, top: 0, width: 10, height: 10 });
+      };
+      registerTileSurfaceGeometrySlot(key, slot, () => {
+        events.push(`deliver:${key}`);
+      });
+    }
+    events.length = 0;
+    return events;
+  }
+
+  const expectedOrder = [
+    "read:host",
+    "read:a",
+    "read:b",
+    "read:c",
+    "deliver:a",
+    "deliver:b",
+    "deliver:c",
+  ];
+
+  it("a ResizeObserver callback reads the host and every slot before the first delivery", () => {
+    const events = sweepFixture();
+    triggerResizeObserverCallbacks();
+    expect(events).toEqual(expectedOrder);
+  });
+
+  it("an explicit remeasure reads the host and every slot before the first delivery", () => {
+    const events = sweepFixture();
+    remeasureTileSurfaceGeometry();
+    expect(events).toEqual(expectedOrder);
+  });
+});
+
+describe("requestTileSurfaceGeometryPass", () => {
+  function passFixture() {
+    const host = document.createElement("div");
+    stubRect(host, { left: 0, top: 0, width: 800, height: 600 });
+    registerTileSurfaceGeometryHost(host);
+    const sentinel = document.createElement("div");
+    registerTileSurfaceGeometryPassSentinel(sentinel);
+    const slotA = document.createElement("div");
+    const slotB = document.createElement("div");
+    stubRect(slotA, { left: 0, top: 0, width: 10, height: 10 });
+    stubRect(slotB, { left: 20, top: 0, width: 10, height: 10 });
+    const rectsA: TileSurfaceRect[] = [];
+    const rectsB: TileSurfaceRect[] = [];
+    registerTileSurfaceGeometrySlot("a", slotA, (rect) => rectsA.push(rect));
+    registerTileSurfaceGeometrySlot("b", slotB, (rect) => rectsB.push(rect));
+    rectsA.length = 0;
+    rectsB.length = 0;
+    return { sentinel, slotA, slotB, rectsA, rectsB };
+  }
+
+  it("watches the sentinel with the shared observer and reads nothing when asked", () => {
+    const { sentinel, slotA, rectsA } = passFixture();
+    const read = vi.spyOn(slotA, "getBoundingClientRect");
+    requestTileSurfaceGeometryPass();
+    expect(controllableInstances.at(0)?.observed.has(sentinel)).toBe(true);
+    expect(read).not.toHaveBeenCalled();
+    expect(rectsA).toEqual([]);
+  });
+
+  it("resizes the sentinel once for two requests before a delivery, and again after a delivery", () => {
+    const { sentinel } = passFixture();
+    const widths: string[] = [];
+    requestTileSurfaceGeometryPass();
+    widths.push(sentinel.style.width);
+    requestTileSurfaceGeometryPass();
+    widths.push(sentinel.style.width);
+    expect(widths).toEqual(["1px", "1px"]);
+
+    triggerResizeObserverCallbacks();
+    requestTileSurfaceGeometryPass();
+    expect(sentinel.style.width).toBe("0px");
+  });
+
+  it("the next delivery sweeps every slot", () => {
+    const { slotA, slotB, rectsA, rectsB } = passFixture();
+    requestTileSurfaceGeometryPass();
+    stubRect(slotA, { left: 5, top: 0, width: 10, height: 10 });
+    stubRect(slotB, { left: 25, top: 0, width: 10, height: 10 });
+    triggerResizeObserverCallbacks();
+    expect(rectsA).toEqual([{ left: 5, top: 0, width: 10, height: 10 }]);
+    expect(rectsB).toEqual([{ left: 25, top: 0, width: 10, height: 10 }]);
+  });
+});
+
+describe("remeasureTileSurfaceGeometrySlot", () => {
+  it("reads and delivers the named slot only", () => {
+    const host = document.createElement("div");
+    stubRect(host, { left: 0, top: 0, width: 800, height: 600 });
+    registerTileSurfaceGeometryHost(host);
+    const slotA = document.createElement("div");
+    const slotB = document.createElement("div");
+    stubRect(slotA, { left: 0, top: 0, width: 10, height: 10 });
+    stubRect(slotB, { left: 20, top: 0, width: 10, height: 10 });
+    const rectsA: TileSurfaceRect[] = [];
+    const rectsB: TileSurfaceRect[] = [];
+    registerTileSurfaceGeometrySlot("a", slotA, (rect) => rectsA.push(rect));
+    registerTileSurfaceGeometrySlot("b", slotB, (rect) => rectsB.push(rect));
+    rectsA.length = 0;
+    rectsB.length = 0;
+    const readB = vi.spyOn(slotB, "getBoundingClientRect");
+    stubRect(slotA, { left: 7, top: 0, width: 10, height: 10 });
+
+    remeasureTileSurfaceGeometrySlot("a");
+
+    expect(rectsA).toEqual([{ left: 7, top: 0, width: 10, height: 10 }]);
+    expect(rectsB).toEqual([]);
+    expect(readB).not.toHaveBeenCalled();
   });
 });
