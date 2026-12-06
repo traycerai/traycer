@@ -581,10 +581,10 @@ describe("buildHostEnsureCommand", () => {
     },
   );
 
-  it("names no force restart for a host that did not answer before a give that ends pending: the summary is the ensure step's own outcome", async () => {
+  it("keeps its first line for a host that does not answer, with the JSON that says so, when the give ends pending", async () => {
     registerHostOnMachine();
     mocks.pidMetadata = { pid: 4242, websocketUrl: "ws://127.0.0.1:1/rpc" };
-    // The process before the give does not answer its activity probe.
+    // The running process does not answer its activity probe.
     const probed: string[] = [];
     vi.stubGlobal("fetch", async (url: string) => {
       probed.push(url);
@@ -607,7 +607,7 @@ describe("buildHostEnsureCommand", () => {
     expect(probed).toEqual(["http://127.0.0.1:1/activity"]);
     expect(result).toMatchObject({
       data: { teamRecoveryPending: true, hostResponsive: false },
-      human: `host already ready (version=1.2.3); belongs to acme\n${RECOVERING_NOTE}`,
+      human: `host is installed and running (pid=4242) but not responding - run 'traycer host restart --force' to restart it (running terminal sessions and in-flight agent work will be killed); belongs to acme\n${RECOVERING_NOTE}`,
       exitCode: 0,
     });
   });

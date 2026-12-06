@@ -224,17 +224,15 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
               args.team,
             )
           : null;
-        // A pending give replaced the process the readiness probe and the
-        // credential probe judged: its summary is the ensure step's own
-        // outcome, without the note that the computer is authorized for the
-        // person.
+        // The note that the computer is authorized is about the person's own
+        // sign-in, which a give that is pending has ended.
         const shownProvision =
           teamPending !== null && credentialProvision?.kind === "active"
             ? null
             : credentialProvision;
         let human = buildHuman(
           result,
-          teamPending !== null ? null : responsiveness,
+          responsiveness,
           authPreflight,
           shownProvision,
         );

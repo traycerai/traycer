@@ -24,7 +24,10 @@ import {
   runEnvironmentMove,
   type EnvironmentMoveHost,
 } from "@traycer-clients/shared/environment/environment-move-flow";
-import type { EnvironmentOperationTarget } from "@traycer/protocol/host/environment/move-contracts";
+import type {
+  EnvironmentMoveOutcomeAnswer,
+  EnvironmentOperationTarget,
+} from "@traycer/protocol/host/environment/move-contracts";
 import {
   createCliEnvironmentCloud,
   storedSignIn,
@@ -980,6 +983,8 @@ export async function useInstalledHostTeam(
         // The read above named the team; with a generation it named this give.
         cloudConfirmed: host.sharingGeneration !== null,
       };
+      // No answer obtained after the sign-in changed counts, that read's too.
+      if (giveSignInToken(give) === null) throw ownershipUnconfirmedCliError();
       let current: EnvironmentHostReadResponseV11 | null = null;
       try {
         current = await callHostRpcAtResolvedEndpoint(
@@ -992,6 +997,8 @@ export async function useInstalledHostTeam(
       } catch {
         // The owner has moved, but its process may still be restarting.
       }
+      if (giveSignInToken(give) === null)
+        return named(await settleGive(give, null));
       // The computer already at a later tenure than the row named.
       if (
         current !== null &&
@@ -1137,7 +1144,10 @@ async function readGiveOwner(
       give.auth.authnBaseUrl,
       bearer,
       give.hostId,
-      Math.min(GIVE_OWNER_READ_TIMEOUT_MS, deadlineAt - Date.now()),
+      Math.max(
+        1,
+        Math.min(GIVE_OWNER_READ_TIMEOUT_MS, deadlineAt - Date.now()),
+      ),
     );
   let answer = await read(token);
   while (answer.kind === "network-error") {
@@ -1227,8 +1237,13 @@ async function giveInstalledHostToTeam(
   const sent: {
     attemptId: string | null;
     /** `none`: not sent, or failed in a way that is not a lost reply. */
-    start: "none" | "answered" | "lost";
-  } = { attemptId: null, start: "none" };
+    start:
+      | { readonly kind: "none" | "lost" }
+      | {
+          readonly kind: "answered";
+          readonly outcome: EnvironmentMoveOutcomeAnswer;
+        };
+  } = { attemptId: null, start: { kind: "none" } };
   const host: EnvironmentMoveHost = {
     stage: async (request) => {
       const staged = await callHostRpcAtResolvedEndpoint(
@@ -1251,10 +1266,10 @@ async function giveInstalledHostToTeam(
           auth,
           PLAIN_DISPATCH,
         );
-        sent.start = "answered";
+        sent.start = { kind: "answered", outcome };
         return outcome;
       } catch (error) {
-        sent.start = mayHaveReachedHost(error) ? "lost" : "none";
+        sent.start = { kind: mayHaveReachedHost(error) ? "lost" : "none" };
         throw error;
       }
     },
@@ -1268,9 +1283,23 @@ async function giveInstalledHostToTeam(
       keyChoices: [],
       personal: null,
     });
-    if (result.kind !== "started") throw teamTransferNotConfirmed();
-    const { outcome } = result;
-    if (outcome.state === "needs_person" || outcome.state === "not_found")
+    // The move flow reports a refreshed token as a changed sign-in. For the
+    // same person it is not one: what the start did stands.
+    const refreshedOnly =
+      result.kind === "sign_in_changed" && giveSignInToken(give) !== null;
+    if (refreshedOnly && sent.start.kind === "lost")
+      throw new Error("environment.move.start: reply lost");
+    const outcome =
+      result.kind === "started"
+        ? result.outcome
+        : refreshedOnly && sent.start.kind === "answered"
+          ? sent.start.outcome
+          : null;
+    if (
+      outcome === null ||
+      outcome.state === "needs_person" ||
+      outcome.state === "not_found"
+    )
       throw teamTransferNotConfirmed();
     attemptId = outcome.attemptId;
   } catch (error) {
@@ -1284,22 +1313,24 @@ async function giveInstalledHostToTeam(
     // A start the computer answered ends the command on this read, so an
     // unreachable directory is read through its budget. After a lost reply
     // the read that follows the wait decides.
-    const checked =
+    const answer =
       token === null
         ? null
-        : sent.start === "answered"
+        : sent.start.kind === "answered"
           ? await readGiveOwner(give, token)
           : await readHostOwnershipViaHttp(
               auth.authnBaseUrl,
               token,
               endpoint.hostId,
             );
+    // No answer obtained after the sign-in changed counts.
+    const checked = giveSignInToken(give) === null ? null : answer;
     give.cloudConfirmed = checked !== null && namesTheGive(give, checked);
     if (!give.cloudConfirmed) {
       if (error instanceof CliError) throw error;
       if (error instanceof EnvironmentCloudError)
         throw acceptanceFailure(error, signInRejected());
-      if (sent.start !== "lost") throw hostRpcToCliError(error);
+      if (sent.start.kind !== "lost") throw hostRpcToCliError(error);
       // A row already at a later tenure: the wait cannot confirm this give.
       if (
         checked?.kind === "ok" &&

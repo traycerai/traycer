@@ -2628,6 +2628,114 @@ describe("install auth helpers", () => {
     },
   );
 
+  it.each([
+    {
+      read: "the row read after a lost start reply",
+      arrange: () => {
+        mocks.callHostRpcAtResolvedEndpointMock.mockImplementation(
+          moveHostReplyLosingStart,
+        );
+        mocks.readHostOwnershipMock.mockResolvedValueOnce(
+          hostOwnership(PERSONAL_OWNER, "personal"),
+        );
+      },
+      ends: "with the transfer line",
+      ending: TRANSFER_ENDING,
+    },
+    {
+      read: "a repeat give's first read of the directory",
+      arrange: () => undefined,
+      ends: "with the ownership line",
+      ending: { human: HOST_OWNERSHIP_UNCONFIRMED_MESSAGE, exitCode: 1 },
+    },
+  ])(
+    "$read does not count when another account's sign-in is saved while it is made, though it names the team: the give ends $ends",
+    async ({ arrange, ending }) => {
+      arrange();
+      mocks.readHostOwnershipMock.mockImplementationOnce(async () => {
+        await writeStoredCredentialsOf("member-2", "other-account-token");
+        return hostOwnershipAt(TEAM_OWNER, "personal", 2);
+      });
+
+      await expect(hostUseEnding()).resolves.toEqual(ending);
+
+      expect(hostCalls("environment.host.read")).toHaveLength(0);
+    },
+  );
+
+  it.each([
+    {
+      asked: "before the wait",
+      staleFirstAnswer: false,
+      hostReads: 1,
+    },
+    {
+      asked: "during the wait",
+      staleFirstAnswer: true,
+      hostReads: 2,
+    },
+  ])(
+    "a repeat give the row named ends as the team's, still recovering, when another account's sign-in is saved while the computer is asked $asked: its answer as the team's does not count",
+    async ({ staleFirstAnswer, hostReads }) => {
+      mocks.readHostOwnershipMock.mockResolvedValue(
+        hostOwnershipAt(TEAM_OWNER, "personal", 2),
+      );
+      mocks.callHostRpcAtResolvedEndpointMock.mockImplementation(async () => {
+        await writeStoredCredentialsOf("member-2", "other-account-token");
+        return teamBinding;
+      });
+      // The process asked before the wait still names the tenure before this give.
+      if (staleFirstAnswer)
+        mocks.callHostRpcAtResolvedEndpointMock.mockResolvedValueOnce({
+          ...teamBinding,
+          sharingGeneration: 1,
+        });
+
+      await expect(hostUseEnding()).resolves.toEqual(PENDING_ENDING);
+
+      expect(hostCalls("environment.host.read")).toHaveLength(hostReads);
+      expect(mocks.readHostOwnershipMock).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    {
+      start: "is answered",
+      reply: () => Promise.resolve(moveOutcome("running")),
+    },
+    {
+      start: "loses its reply",
+      reply: () => Promise.reject(lostStartReply()),
+    },
+  ])(
+    "goes on to the computer serving the team when the same person's token is refreshed by another command while a start that $start is sent",
+    async ({ reply }) => {
+      mocks.callHostRpcAtResolvedEndpointMock.mockImplementation(
+        async (method: string, params: unknown) => {
+          if (method !== "environment.move.start")
+            return defaultMoveHostReply(method, params);
+          await writeStoredCredentials("refreshed-by-another-command");
+          return reply();
+        },
+      );
+      // The row moves once the computer has restarted as the team's.
+      mocks.readHostOwnershipMock.mockImplementation(async () =>
+        hostCalls("environment.host.read").length === 0
+          ? hostOwnership(PERSONAL_OWNER, "personal")
+          : hostOwnershipAt(TEAM_OWNER, "personal", 2),
+      );
+
+      await expect(hostUseEnding()).resolves.toEqual(SERVING_ENDING);
+
+      expect(mocks.probeHostHealthMock).toHaveBeenCalledTimes(1);
+      expect(mocks.readHostOwnershipMock.mock.calls.at(-1)).toEqual([
+        "https://authn.test",
+        "refreshed-by-another-command",
+        TEST_HOST_ID,
+      ]);
+    },
+  );
+
   it("reads the directory with the same person's refreshed sign-in, and lets its answer decide, when their token is replaced during the give", async () => {
     mocks.callHostRpcAtResolvedEndpointMock.mockImplementation(async () => {
       await writeStoredCredentials("refreshed-by-another-command");
