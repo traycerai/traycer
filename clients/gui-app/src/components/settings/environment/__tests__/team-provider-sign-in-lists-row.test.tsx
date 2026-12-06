@@ -11,6 +11,7 @@ import { AMBIENT_AUTH_PENDING_REPOLL_CAP } from "@/lib/providers/provider-ambien
 import { PROVIDER_STATE_UNREADABLE_COPY } from "@/lib/providers/provider-settings-unreadable-error";
 import {
   configurationItem,
+  deferTeamProfileRecordAnswer,
   teamAwaitLoginOutcomeAnswer,
   teamProfileRecord,
   teamProfileRecordHttpBoundary,
@@ -231,6 +232,34 @@ describe("a team Switch account whose destination is not listed yet", () => {
     ).toBeTruthy();
     expect(colourWrites()).toEqual([]);
     expect(harness.paramsOf("providers.cancelLogin")).toEqual([]);
+
+    const held = deferTeamProfileRecordAnswer();
+    teamProfileRecordHttpBoundary.nextListAnswer = held;
+    const readsBefore = teamProfileRecordHttpBoundary.calls.filter(
+      (call) => call.method === "GET" && call.url.endsWith("/profile-records"),
+    ).length;
+    const retry = within(dialog).getByRole("button", { name: "Retry" });
+    await userEvent.click(retry);
+    await waitFor(() => expect(retry).toHaveProperty("disabled", true));
+    expect(
+      within(retry).getByTestId("team-sign-in-retry-spinner"),
+    ).toBeTruthy();
+    await userEvent.click(retry);
+    expect(
+      teamProfileRecordHttpBoundary.calls.filter(
+        (call) =>
+          call.method === "GET" && call.url.endsWith("/profile-records"),
+      ),
+    ).toHaveLength(readsBefore + 1);
+    held.resolve({ status: 200, body: teamProfileRecordsBody([EXISTING]) });
+    await waitFor(() =>
+      expect(
+        within(dialog).getByRole("button", { name: "Retry" }),
+      ).toHaveProperty("disabled", false),
+    );
+    expect(
+      within(dialog).queryByTestId("team-sign-in-retry-spinner"),
+    ).toBeNull();
 
     await userEvent.click(within(dialog).getByRole("button", { name: "Done" }));
     expect(screen.queryByRole("dialog")).toBeNull();

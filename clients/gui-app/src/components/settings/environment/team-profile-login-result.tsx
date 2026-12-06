@@ -19,7 +19,10 @@ import {
 import { providerLoginRetryLabel } from "@/lib/providers/provider-login-retry-label";
 import { teamSignInRefusalText } from "./team-profile-login-copy";
 import { Button } from "@/components/ui/button";
-import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
+import {
+  AgentSpinningDots,
+  MutedAgentSpinner,
+} from "@/components/ui/agent-spinning-dots";
 import { DialogFooter } from "@/components/ui/dialog";
 import { useTeamProfileColor } from "@/hooks/environment/team/use-team-profile-color";
 import { PROVIDER_STATE_UNREADABLE_COPY } from "@/lib/providers/provider-settings-unreadable-error";
@@ -344,9 +347,10 @@ function TeamNamedLoginResult(props: {
         }
         onDone={props.onClose}
         action={
-          <Button type="button" size="sm" onClick={answered.retry}>
-            Retry
-          </Button>
+          <TeamRosterRetry
+            pending={records?.readFetching === true}
+            onRetry={answered.retry}
+          />
         }
       />
     );
@@ -387,6 +391,30 @@ function TeamNamedLoginResult(props: {
       onUse={confirmLive}
       saving={saving}
     />
+  );
+}
+
+function TeamRosterRetry(props: {
+  readonly pending: boolean;
+  readonly onRetry: () => void;
+}): ReactNode {
+  return (
+    <Button
+      type="button"
+      size="sm"
+      disabled={props.pending}
+      onClick={props.onRetry}
+    >
+      Retry
+      {props.pending ? (
+        <AgentSpinningDots
+          className={undefined}
+          testId="team-sign-in-retry-spinner"
+          variant={undefined}
+          tone="muted"
+        />
+      ) : null}
+    </Button>
   );
 }
 
