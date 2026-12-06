@@ -10,6 +10,8 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mock } from "vitest";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import type { ChatKind } from "@traycer/protocol/host/epic/chat-records";
 import {
   POOL_HOST_ID,
   type HostDirectoryEntry,
@@ -144,6 +146,10 @@ interface TestState {
   cloudChatActivity: Readonly<Record<string, number>>;
   /** A cloud row's `parentChatId`, by chat id (default none). */
   cloudChatParents: Readonly<Record<string, string>>;
+  /** What the cloud states each chat is (`epic.listCloudChats` 1.3), by chat id. */
+  cloudChatKinds: Readonly<
+    Record<string, { readonly chatKind?: ChatKind; readonly threadOf?: string }>
+  >;
   /** The activity clock `epicNodeRecency` reports for the agent rows. */
   nodeRecency: Readonly<Record<string, number>>;
   /** The host directory rows `readHostDirectoryEntry` answers; absent = unlisted. */
@@ -200,6 +206,7 @@ const testState = vi.hoisted<TestState>(() => ({
   cloudOwnerHostId: "owner-host",
   cloudChatActivity: {},
   cloudChatParents: {},
+  cloudChatKinds: {},
   nodeRecency: {},
   hostDirectory: {},
   lastFocusedNodeId: null,
@@ -442,6 +449,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => {
       testState.cloudOwnerHostId,
       testState.cloudChatActivity,
       testState.cloudChatParents,
+      testState.cloudChatKinds,
     ]);
     if (fakeCloudChats?.key !== key) {
       fakeCloudChats = {
@@ -570,6 +578,7 @@ function resetStores(): void {
   testState.cloudOwnerHostId = "owner-host";
   testState.cloudChatActivity = {};
   testState.cloudChatParents = {};
+  testState.cloudChatKinds = {};
   testState.nodeRecency = {};
   testState.hostDirectory = {};
   testState.lastFocusedNodeId = null;
@@ -711,8 +720,12 @@ function routeIntent(
   };
 }
 
-function cloudRow(chatId: string, isOwnedByViewer: boolean): CloudChatSummary {
+function cloudRow(
+  chatId: string,
+  isOwnedByViewer: boolean,
+): CloudChatSummaryV13 {
   return {
+    ...(testState.cloudChatKinds[chatId] ?? {}),
     identity: {
       taskId: EPIC_ID,
       chatId,
@@ -2626,6 +2639,68 @@ describe("useEpicRouteSynchronization", () => {
           await waitFor(() => {
             expect(openedTileIds()).toEqual(["own-1"]);
           });
+        });
+      });
+
+      describe("when the cloud states what the chat is", () => {
+        async function landingOnOwnChat(kinds: {
+          readonly chatKind?: ChatKind;
+          readonly threadOf?: string;
+        }): Promise<ReadonlyArray<string>> {
+          let landed: ReadonlyArray<string> = [];
+          await withRealCanvas("Shared task", async ({ tabId, mount }) => {
+            testState.useRealResolver = true;
+            testState.cloudChatIds = new Set(["own-1"]);
+            testState.cloudChatKinds = { "own-1": kinds };
+            testState.cloudOwnerHostId = "host-b";
+            testState.hostDirectory = { "host-b": OTHER_HOST };
+
+            mount(routeIntent(tabId, undefined, undefined));
+            await act(async () => {
+              await Promise.resolve();
+            });
+            landed = [...openedTileIds()];
+          });
+          return landed;
+        }
+
+        afterEach(() => {
+          resetNegotiatedManifests();
+        });
+
+        it("lands on a bot that is open there, with no task row of it", async () => {
+          expect(await landingOnOwnChat({ chatKind: "bot" })).toEqual([
+            "own-1",
+          ]);
+        });
+
+        it.each([
+          ["an agent's chat", { chatKind: "agent" as const }],
+          ["a thread", { chatKind: "thread" as const }],
+          [
+            "a chat that names the bot it is a thread of",
+            { threadOf: "bot-1" },
+          ],
+        ])("passes over %s", async (_name, kinds) => {
+          expect(await landingOnOwnChat(kinds)).toEqual([]);
+        });
+
+        it("passes over an agent's chat, a thread and a chat naming the bot it is a thread of, even when this window made it", async () => {
+          noteChatCreatedHere("own-1");
+
+          expect(await landingOnOwnChat({ chatKind: "agent" })).toEqual([]);
+          expect(await landingOnOwnChat({ chatKind: "thread" })).toEqual([]);
+          expect(await landingOnOwnChat({ threadOf: "bot-1" })).toEqual([]);
+        });
+
+        it("passes over a chat with no stated kind, as before", async () => {
+          expect(await landingOnOwnChat({})).toEqual([]);
+        });
+
+        it("passes over a bot whose computer runs an older Traycer", async () => {
+          recordNegotiatedHostMethods("host-b", ["epic.status.subscribe"]);
+
+          expect(await landingOnOwnChat({ chatKind: "bot" })).toEqual([]);
         });
       });
 
