@@ -84,6 +84,7 @@ import {
   deleteLandingDraftOnHost,
   dropForeignLandingMirrorsAbsent,
   dropLandingAbsentFromList,
+  findLandingDraftById,
   landingDraftIsDirty,
   landingDraftRememberSynced,
   landingDraftsUseDesktopProjection,
@@ -717,9 +718,8 @@ const sink: DraftMirrorSink = {
     if (
       !desktopLandingSends() ||
       knownLanding ||
-      useLandingDraftStore
-        .getState()
-        .drafts.some((draft) => draft.id === draftId)
+      findLandingDraftById(useLandingDraftStore.getState().drafts, draftId) !==
+        undefined
     )
       applyLandingHostDelete(draftId);
     applyComposerHostDelete(draftId);
@@ -810,7 +810,7 @@ function rejectRetiredDraftDocument(document: DraftDocument): boolean {
  */
 function rememberInheritableLandingTab(draftId: string): void {
   const { drafts, activeDraftId } = useLandingDraftStore.getState();
-  const row = drafts.find((draft) => draft.id === draftId);
+  const row = findLandingDraftById(drafts, draftId);
   if (row === undefined || row.closed) {
     inheritableLandingTabs.delete(draftId);
     return;
@@ -837,9 +837,10 @@ function rekeyLandingTabInPlace(
   document: Extract<DraftDocument, { kind: "landing" }>,
 ): boolean {
   if (document.supersedes === null) return false;
-  const ancestor = useLandingDraftStore
-    .getState()
-    .drafts.find((draft) => draft.id === document.supersedes);
+  const ancestor = findLandingDraftById(
+    useLandingDraftStore.getState().drafts,
+    document.supersedes,
+  );
   if (ancestor === undefined || ancestor.closed) return false;
   let replaced: TabRef | null;
   try {
@@ -888,7 +889,7 @@ function inheritLandingTab(
 ): void {
   if (document.supersedes === null) return;
   const { drafts, activeDraftId } = useLandingDraftStore.getState();
-  const ancestor = drafts.find((draft) => draft.id === document.supersedes);
+  const ancestor = findLandingDraftById(drafts, document.supersedes);
   let view: { readonly active: boolean } | undefined;
   if (ancestor === undefined) {
     view = inheritableLandingTabs.get(document.supersedes);
@@ -1305,9 +1306,10 @@ export function captureLocalOrdinaryDraft(
 }
 
 function readLocalOrdinaryDraft(draftId: string): LocalOrdinaryDraft | null {
-  const landing = useLandingDraftStore
-    .getState()
-    .drafts.find((draft) => draft.id === draftId);
+  const landing = findLandingDraftById(
+    useLandingDraftStore.getState().drafts,
+    draftId,
+  );
   if (landing !== undefined) {
     if (landing.namedHostId !== null || !landingDraftMayRestore(draftId))
       return null;
@@ -1424,9 +1426,10 @@ function hostIdForDraft(draftId: string): string | null {
   if (landingDeleteHostId !== null) return landingDeleteHostId;
   const pendingDeleteHostId = pendingSubmittedDraftDeleteHostId(draftId);
   if (pendingDeleteHostId !== null) return pendingDeleteHostId;
-  const landing = useLandingDraftStore
-    .getState()
-    .drafts.find((draft) => draft.id === draftId);
+  const landing = findLandingDraftById(
+    useLandingDraftStore.getState().drafts,
+    draftId,
+  );
   if (landing !== undefined) {
     return landing.adoption.state === "adopted"
       ? landing.adoption.hostId
@@ -1458,9 +1461,10 @@ function sessionForDraft(draftId: string): DraftMirrorSession | null {
 }
 
 function routeLocalEdit(draftId: string): void {
-  const landing = useLandingDraftStore
-    .getState()
-    .drafts.find((draft) => draft.id === draftId);
+  const landing = findLandingDraftById(
+    useLandingDraftStore.getState().drafts,
+    draftId,
+  );
   // A foreign row is never written through its adoption host's session:
   // that host is not the placement (a replica's owner, or a host the
   // placement auto-followed away from). Its edit forked it onto a fresh row
@@ -1486,9 +1490,10 @@ function routeLocalDelete(draftId: string): void {
     void retractDraftThroughHost(explicitHostId, draftId);
     return;
   }
-  const landing = useLandingDraftStore
-    .getState()
-    .drafts.find((draft) => draft.id === draftId);
+  const landing = findLandingDraftById(
+    useLandingDraftStore.getState().drafts,
+    draftId,
+  );
   // A foreign row (still in the store: the notice precedes its removal) is
   // not this placement's to `drafts.delete`. Its cloud row is retracted on
   // the user's authority through the placement host instead; the owner
@@ -1583,9 +1588,10 @@ function settleLandingDeleteOutcome(
 }
 
 function routeLocalFlush(draftId: string): void {
-  const landing = useLandingDraftStore
-    .getState()
-    .drafts.find((draft) => draft.id === draftId);
+  const landing = findLandingDraftById(
+    useLandingDraftStore.getState().drafts,
+    draftId,
+  );
   if (landing !== undefined && landing.adoption.state === "unadopted") {
     if (landingAdoptionHostId === null) return;
     const session = sessions.get(landingAdoptionHostId)?.session;
@@ -2541,9 +2547,10 @@ export function cloudDraftHeadSettled(summary: CloudChatSummary): boolean {
     return true;
   }
   const mirrorId = record.mirrorId;
-  const mirror = useLandingDraftStore
-    .getState()
-    .drafts.find((draft) => draft.id === mirrorId);
+  const mirror = findLandingDraftById(
+    useLandingDraftStore.getState().drafts,
+    mirrorId,
+  );
   // Present AND this row's. Cloud ids are host-minted, so another owner's
   // row under the same id installs over this mirror's id; the record is
   // keyed per row and would otherwise keep answering "settled" for a mirror

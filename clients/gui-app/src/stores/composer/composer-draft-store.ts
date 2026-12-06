@@ -54,6 +54,7 @@ import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 import { registerExtraImageRootSource } from "@/lib/composer/landing-image-budget";
 import { containsPendingInlineImageNode } from "@/lib/composer/image-atoms";
 import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
+import { DraftIdIndex } from "@/lib/drafts/draft-id-index";
 import { stripBase64ImageNodesWithSelection } from "@/lib/composer/strip-base64-image-nodes";
 import {
   type CanvasAnnotationsByDraft,
@@ -1172,39 +1173,36 @@ export function composerDraftRememberSynced(
       current.ownerHostId === null ||
       current.ownerHostId === ownerHostId;
     return {
-      drafts: {
-        ...state.drafts,
-        [found]: {
-          ...current,
-          // Never backward within a line. This field IS the frontier
-          // `applyComposerHostDocument` fences on, so whatever lowers it
-          // re-opens the door that fence closes - and the store cannot check
-          // the ordering itself. Revisions arrive here from an upsert ACK, a
-          // subscribe-frame acknowledgement and the bootstrap list, and the
-          // session's held revision is not monotonic across a reconnect: a
-          // stale `drafts.list` can reset it below what is already installed,
-          // after which an acknowledgement carries that lower number through.
-          // The session guards its OWN `held` map with `>` on the ACK path;
-          // this is the store half of the same invariant, enforced where the
-          // value is read rather than at each of the callers.
-          hostRevision: sameLine
-            ? Math.max(current.hostRevision, hostRevision)
-            : hostRevision,
-          // Record whose revision it is: this is the ONLY thing that ever
-          // sets an owner on a draft that was published but never sent a
-          // host document, and the fence is keyed on owner equality.
-          ownerHostId:
-            hostRevision > 0 && ownerHostId !== null
-              ? ownerHostId
-              : current.ownerHostId,
-          syncedGeneration: clearDirty
-            ? current.generation
-            : current.syncedGeneration,
-          // The host holds the row (and the retraction debt) from the first
-          // ACK on: the one-shot pointer must not ride a later write.
-          supersedes: hostRevision > 0 ? null : current.supersedes,
-        },
-      },
+      drafts: withRowAt(state.drafts, found, {
+        ...current,
+        // Never backward within a line. This field IS the frontier
+        // `applyComposerHostDocument` fences on, so whatever lowers it
+        // re-opens the door that fence closes - and the store cannot check
+        // the ordering itself. Revisions arrive here from an upsert ACK, a
+        // subscribe-frame acknowledgement and the bootstrap list, and the
+        // session's held revision is not monotonic across a reconnect: a
+        // stale `drafts.list` can reset it below what is already installed,
+        // after which an acknowledgement carries that lower number through.
+        // The session guards its OWN `held` map with `>` on the ACK path;
+        // this is the store half of the same invariant, enforced where the
+        // value is read rather than at each of the callers.
+        hostRevision: sameLine
+          ? Math.max(current.hostRevision, hostRevision)
+          : hostRevision,
+        // Record whose revision it is: this is the ONLY thing that ever
+        // sets an owner on a draft that was published but never sent a
+        // host document, and the fence is keyed on owner equality.
+        ownerHostId:
+          hostRevision > 0 && ownerHostId !== null
+            ? ownerHostId
+            : current.ownerHostId,
+        syncedGeneration: clearDirty
+          ? current.generation
+          : current.syncedGeneration,
+        // The host holds the row (and the retraction debt) from the first
+        // ACK on: the one-shot pointer must not ride a later write.
+        supersedes: hostRevision > 0 ? null : current.supersedes,
+      }),
     };
   });
 }
@@ -1264,38 +1262,32 @@ export function applyComposerHostDocument(document: DraftDocument): boolean {
     const current = ensureDraft(state.drafts, key);
     if (current.generation > current.syncedGeneration) {
       return {
-        drafts: {
-          ...state.drafts,
-          [key]: {
-            ...current,
-            draftId: document.draftId,
-            hostRevision: document.revision,
-            ownerHostId: document.ownerHostId,
-            origin: document.origin,
-            publication: document.publication,
-          },
-        },
-      };
-    }
-    return {
-      drafts: {
-        ...state.drafts,
-        [key]: {
+        drafts: withRowAt(state.drafts, key, {
           ...current,
-          content: document.portable.content,
-          selection: document.portable.selection,
           draftId: document.draftId,
           hostRevision: document.revision,
-          lastTouchedAt: document.lastTouchedAt,
-          resetEpoch: current.resetEpoch + 1,
-          revision: current.revision + 1,
-          generation: current.generation,
-          syncedGeneration: current.generation,
           ownerHostId: document.ownerHostId,
           origin: document.origin,
           publication: document.publication,
-        },
-      },
+        }),
+      };
+    }
+    return {
+      drafts: withRowAt(state.drafts, key, {
+        ...current,
+        content: document.portable.content,
+        selection: document.portable.selection,
+        draftId: document.draftId,
+        hostRevision: document.revision,
+        lastTouchedAt: document.lastTouchedAt,
+        resetEpoch: current.resetEpoch + 1,
+        revision: current.revision + 1,
+        generation: current.generation,
+        syncedGeneration: current.generation,
+        ownerHostId: document.ownerHostId,
+        origin: document.origin,
+        publication: document.publication,
+      }),
     };
   });
   return true;
@@ -1307,19 +1299,16 @@ export function applyComposerHostDelete(draftId: string): void {
   useComposerDraftStore.setState((state) => {
     const current = ensureDraft(state.drafts, key);
     return {
-      drafts: {
-        ...state.drafts,
-        [key]: {
-          ...current,
-          content: EMPTY_COMPOSER_CONTENT,
-          selection: EMPTY_COMPOSER_SELECTION,
-          resetEpoch: current.resetEpoch + 1,
-          revision: current.revision + 1,
-          generation: current.generation,
-          syncedGeneration: current.generation,
-          hostRevision: 0,
-        },
-      },
+      drafts: withRowAt(state.drafts, key, {
+        ...current,
+        content: EMPTY_COMPOSER_CONTENT,
+        selection: EMPTY_COMPOSER_SELECTION,
+        resetEpoch: current.resetEpoch + 1,
+        revision: current.revision + 1,
+        generation: current.generation,
+        syncedGeneration: current.generation,
+        hostRevision: 0,
+      }),
     };
   });
 }
@@ -1423,13 +1412,7 @@ function dropComposerLocalMirror(draftId: string): void {
     const current = ensureDraft(state.drafts, key);
     if (current.hostRevision === 0) return state;
     return {
-      drafts: {
-        ...state.drafts,
-        [key]: {
-          ...current,
-          hostRevision: 0,
-        },
-      },
+      drafts: withRowAt(state.drafts, key, { ...current, hostRevision: 0 }),
     };
   });
 }
@@ -1440,12 +1423,51 @@ function findComposerDraftById(draftId: string): DraftState | null {
   return useComposerDraftStore.getState().drafts[key] ?? null;
 }
 
-function findComposerDraftKeyByDraftId(draftId: string): string | null {
-  const drafts = useComposerDraftStore.getState().drafts;
+/** Each draft id's row key in the current `drafts` record. */
+const rowKeyIndex = new DraftIdIndex<
+  Partial<Record<string, DraftState>>,
+  string
+>((drafts, add) => {
   for (const [key, draft] of Object.entries(drafts)) {
-    if (draft?.draftId === draftId) return key;
+    if (draft !== undefined && draft.draftId !== null) add(draft.draftId, key);
   }
-  return null;
+});
+useComposerDraftStore.subscribe((state) => {
+  rowKeyIndex.release(state.drafts);
+});
+
+/**
+ * `drafts` with `row` at `key`, telling the id index which id the write moved
+ * so a lookup after it builds nothing.
+ */
+function withRowAt(
+  drafts: Partial<Record<string, DraftState>>,
+  key: string,
+  row: DraftState,
+): Partial<Record<string, DraftState>> {
+  const next = { ...drafts, [key]: row };
+  const left = drafts[key]?.draftId ?? null;
+  rowKeyIndex.carry(
+    drafts,
+    next,
+    left === row.draftId
+      ? { left: [], arrived: null, moved: [] }
+      : {
+          left: left === null ? [] : [left],
+          arrived:
+            row.draftId === null
+              ? null
+              : { draftId: row.draftId, location: key },
+          moved: [],
+        },
+  );
+  return next;
+}
+
+function findComposerDraftKeyByDraftId(draftId: string): string | null {
+  return (
+    rowKeyIndex.find(useComposerDraftStore.getState().drafts, draftId) ?? null
+  );
 }
 
 /** The address of the row carrying `draftId`, or `null` when none does. */

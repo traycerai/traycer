@@ -25,6 +25,7 @@ import { deserializedEntries } from "@/lib/persist/serialized-entries";
 
 import { isJsonContent } from "@/lib/editor/prosemirror-json";
 import { sameJsonContent } from "@/stores/home/landing-draft-content";
+import { DraftIdIndex } from "@/lib/drafts/draft-id-index";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 import { mintSendableComposerDraftId } from "@/lib/drafts/draft-ids";
 import { runSettingsFromDraftEcho } from "@/lib/drafts/draft-write-codec";
@@ -754,9 +755,10 @@ export function newChatDraftRememberSynced(
     const current = state.draftPatchesByEpicId[found.epicId];
     if (current === undefined) return state;
     return {
-      draftPatchesByEpicId: {
-        ...state.draftPatchesByEpicId,
-        [found.epicId]: {
+      draftPatchesByEpicId: withPatchAt(
+        state.draftPatchesByEpicId,
+        found.epicId,
+        {
           ...withoutOwnEchoProofWhenClamped(current, hostRevision),
           // Never backward. This field IS the frontier
           // `applyNewChatHostDocument` fences on, and the store cannot check
@@ -773,7 +775,7 @@ export function newChatDraftRememberSynced(
               ? current.generation
               : current.syncedGeneration,
         },
-      },
+      ),
     };
   });
 }
@@ -819,10 +821,10 @@ export function applyNewChatHostDocument(document: DraftDocument): boolean {
   if (!contentLands) {
     if (!sameIdentity) {
       useNewConversationModalStore.setState((state) => ({
-        draftPatchesByEpicId: {
-          ...state.draftPatchesByEpicId,
-          [epicId]: { ...current, ...identity },
-        },
+        draftPatchesByEpicId: withPatchAt(state.draftPatchesByEpicId, epicId, {
+          ...current,
+          ...identity,
+        }),
       }));
     }
     return false;
@@ -838,20 +840,17 @@ export function applyNewChatHostDocument(document: DraftDocument): boolean {
   if (unchangedNewChatHostDocument(current, base, document, settings))
     return true;
   useNewConversationModalStore.setState((state) => ({
-    draftPatchesByEpicId: {
-      ...state.draftPatchesByEpicId,
-      [epicId]: {
-        ...base,
-        ...identity,
-        content: document.portable.content,
-        selection: document.portable.selection,
-        settings,
-        workspace: document.workspace,
-        lastTouchedAt: document.lastTouchedAt,
-        revision: current.revision + 1,
-        syncedGeneration: current.generation,
-      },
-    },
+    draftPatchesByEpicId: withPatchAt(state.draftPatchesByEpicId, epicId, {
+      ...base,
+      ...identity,
+      content: document.portable.content,
+      selection: document.portable.selection,
+      settings,
+      workspace: document.workspace,
+      lastTouchedAt: document.lastTouchedAt,
+      revision: current.revision + 1,
+      syncedGeneration: current.generation,
+    }),
   }));
   return true;
 }
@@ -949,8 +948,14 @@ export function applyNewChatHostDelete(draftId: string): void {
   const found = findNewChatByDraftId(draftId);
   if (found === null) return;
   useNewConversationModalStore.setState((state) => {
-    const { [found.epicId]: _removed, ...draftPatchesByEpicId } =
+    const { [found.epicId]: removed, ...draftPatchesByEpicId } =
       state.draftPatchesByEpicId;
+    const left = removed?.draftId ?? null;
+    epicIndex.carry(state.draftPatchesByEpicId, draftPatchesByEpicId, {
+      left: left === null ? [] : [left],
+      arrived: null,
+      moved: [],
+    });
     return { draftPatchesByEpicId };
   });
   sendDraftRemoval(found.epicId);
@@ -1012,24 +1017,71 @@ function dropNewChatLocalMirror(draftId: string): void {
     const current = state.draftPatchesByEpicId[found.epicId];
     if (current === undefined) return state;
     return {
-      draftPatchesByEpicId: {
-        ...state.draftPatchesByEpicId,
-        [found.epicId]: {
+      draftPatchesByEpicId: withPatchAt(
+        state.draftPatchesByEpicId,
+        found.epicId,
+        {
           ...current,
           hostRevision: 0,
         },
-      },
+      ),
     };
   });
 }
 
-export function findNewChatByDraftId(draftId: string): {
+interface FoundNewChatDraft {
   readonly epicId: string;
   readonly patch: NewConversationModalDraftPatch;
-} | null {
-  const patches = useNewConversationModalStore.getState().draftPatchesByEpicId;
+}
+
+/** Each draft id's epic in the current `draftPatchesByEpicId`. */
+const epicIndex = new DraftIdIndex<
+  NewConversationModalStore["draftPatchesByEpicId"],
+  string
+>((patches, add) => {
   for (const [epicId, patch] of Object.entries(patches)) {
-    if (patch?.draftId === draftId) return { epicId, patch };
+    if (patch !== undefined && patch.draftId !== null)
+      add(patch.draftId, epicId);
   }
-  return null;
+});
+useNewConversationModalStore.subscribe((state) => {
+  epicIndex.release(state.draftPatchesByEpicId);
+});
+
+/**
+ * `patches` with `patch` for `epicId`, telling the id index which id the
+ * write moved so a lookup after it builds nothing.
+ */
+function withPatchAt(
+  patches: NewConversationModalStore["draftPatchesByEpicId"],
+  epicId: string,
+  patch: NewConversationModalDraftPatch,
+): NewConversationModalStore["draftPatchesByEpicId"] {
+  const next = { ...patches, [epicId]: patch };
+  const left = patches[epicId]?.draftId ?? null;
+  epicIndex.carry(
+    patches,
+    next,
+    left === patch.draftId
+      ? { left: [], arrived: null, moved: [] }
+      : {
+          left: left === null ? [] : [left],
+          arrived:
+            patch.draftId === null
+              ? null
+              : { draftId: patch.draftId, location: epicId },
+          moved: [],
+        },
+  );
+  return next;
+}
+
+export function findNewChatByDraftId(
+  draftId: string,
+): FoundNewChatDraft | null {
+  const patches = useNewConversationModalStore.getState().draftPatchesByEpicId;
+  const epicId = epicIndex.find(patches, draftId);
+  if (epicId === undefined) return null;
+  const patch = patches[epicId];
+  return patch === undefined ? null : { epicId, patch };
 }

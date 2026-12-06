@@ -14,6 +14,17 @@ import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
  * being silently absent in several.
  */
 export function fakeDraftStreamClient(): IHostStreamClient<HostStreamRpcRegistry> {
+  return signallingDraftStreamClient(() => undefined);
+}
+
+/**
+ * `fakeDraftStreamClient` that also tells the caller when the stream opens.
+ * A drafts listing applies its rows and tombstones before it subscribes, so
+ * `onSubscribe` is the bootstrap's own marker that the listing is applied.
+ */
+export function signallingDraftStreamClient(
+  onSubscribe: () => void,
+): IHostStreamClient<HostStreamRpcRegistry> {
   const session: IStreamSession = {
     sendClientFrame: () => undefined,
     onServerFrame: () => undefined,
@@ -23,5 +34,10 @@ export function fakeDraftStreamClient(): IHostStreamClient<HostStreamRpcRegistry
     close: () => undefined,
     getNegotiatedSchemaVersion: () => ({ major: 1, minor: 0 }),
   };
-  return { subscribeAtVersion: () => session } as never;
+  return {
+    subscribeAtVersion: () => {
+      onSubscribe();
+      return session;
+    },
+  } as never;
 }
