@@ -39,7 +39,7 @@ const auth = vi.hoisted(() => ({
 // person's session.
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
-  useAuthService: () => auth,
+  useHostBinding: () => ({ auth }),
 }));
 
 const HOST_A: HostDirectoryEntry = {

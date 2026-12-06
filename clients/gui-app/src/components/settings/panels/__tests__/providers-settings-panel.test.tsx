@@ -363,6 +363,10 @@ const providerMocks = vi.hoisted(() => {
     /** Host id each Refresh RESOLVED, which is the wrong-host bug's signature. */
     refreshedHostIds: [] as string[],
     /** The app-wide binding. Null unless a test opts into a distinct ambient. */
+    accountBinding: null as {
+      hostClient: HostClient<HostRpcRegistry>;
+      auth: { setProfileRecordEnabled: SetProfileRecordEnabled };
+    } | null,
     ambientBinding: null as {
       hostClient: { getActiveHostId: () => string };
     } | null,
@@ -1048,7 +1052,8 @@ vi.mock("@/lib/host", async (importOriginal) => {
     // path. It now re-provides through `useScopedHostBinding`, which reads
     // this one - so a fixture answering `null` here silently withholds the
     // wrapper and the selected-host refresh lands on the ambient host.
-    useHostBinding: () => providerMocks.ambientBinding,
+    useHostBinding: () =>
+      providerMocks.ambientBinding ?? providerMocks.accountBinding,
     useHostClient: () => providerMocks.liveClient,
     // The SPINE, a separate export.
     useHostRuntimeClient: () => null,
@@ -1068,7 +1073,8 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => {
     // so every existing test keeps the shape it was written against. A non-null
     // one is what lets the provider actually wrap the shell, which is the only
     // way the wrong-host regression can observe anything at all.
-    useHostBinding: () => providerMocks.ambientBinding,
+    useHostBinding: () =>
+      providerMocks.ambientBinding ?? providerMocks.accountBinding,
     useAuthService: () => providerMocks.signInRecordingService,
   };
 });
@@ -1843,6 +1849,10 @@ function renderAccountEnablementPage(options: AccountEnablementPageOptions) {
   });
   providerMocks.liveList = true;
   providerMocks.liveClient = client;
+  providerMocks.accountBinding = {
+    hostClient: client,
+    auth: { setProfileRecordEnabled: providerMocks.setProfileRecordEnabled },
+  };
   hostScopeMocks.hostId = options.hostId;
   hostScopeMocks.client = { getActiveHostId: () => options.hostId };
   useSettingsEnvironmentPickStore.setState({
@@ -3004,6 +3014,7 @@ describe("<ProvidersSettingsPanel />", () => {
     hostScopeMocks.status = undefined;
     providerMocks.refreshedHostIds.length = 0;
     providerMocks.ambientBinding = null;
+    providerMocks.accountBinding = null;
     providerMocks.credentialRefusal = null;
     providerMocks.probeUsageGate = false;
     hostScopeMocks.client = null;
