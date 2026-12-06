@@ -1253,6 +1253,8 @@ function targetOpenedWithoutTile(args: {
     readonly type: string;
     readonly name: string;
     readonly hostId: string;
+    /** A team sandbox's environment owner, as `landingTileRef` keys it. */
+    readonly ownerUserId?: string;
   };
   readonly epicState: OpenEpicState;
 }): boolean {
@@ -1277,6 +1279,9 @@ function targetOpenedWithoutTile(args: {
         type: "chat",
         name: args.target.name,
         hostId: args.target.hostId,
+        ...(args.target.ownerUserId === undefined
+          ? {}
+          : { ownerUserId: args.target.ownerUserId }),
       },
     ],
   );

@@ -123,6 +123,8 @@ interface TestState {
    * because the substitution resolver refuses to serve them. */
   cloudCollaboratorChatIds: ReadonlySet<string>;
   chatRecordListAuthoritative: boolean;
+  /** Whether the task's chat-record read failed (no answer is coming). */
+  chatRecordListFailed: boolean;
   /** Whether the `useCloudChatList` mock has answered (`isSuccess`) yet. */
   cloudChatListAnswered: boolean;
   cloudArmRows: readonly CloudChatSummary[];
@@ -180,6 +182,7 @@ const testState = vi.hoisted<TestState>(() => ({
   cloudChatIds: new Set<string>(),
   cloudCollaboratorChatIds: new Set<string>(),
   chatRecordListAuthoritative: true,
+  chatRecordListFailed: false,
   cloudChatListAnswered: true,
   cloudArmRows: [],
   cloudArmSettled: true,
@@ -327,7 +330,7 @@ vi.mock("@/lib/epic-selectors", () => ({
   useEpicArtifactRecords: () => testState.records,
   useEpicChatRecordListAuthoritative: () =>
     testState.chatRecordListAuthoritative,
-  useEpicChatRecordListFailed: () => false,
+  useEpicChatRecordListFailed: () => testState.chatRecordListFailed,
   useEpicLastFocusedArtifactId: () => null,
   useEpicSnapshotLoaded: () => true,
   useEpicTitle: () => "",
@@ -548,6 +551,7 @@ function resetStores(): void {
   testState.cloudChatIds = new Set();
   testState.cloudCollaboratorChatIds = new Set();
   testState.chatRecordListAuthoritative = true;
+  testState.chatRecordListFailed = false;
   testState.cloudChatListAnswered = true;
   testState.cloudArmRows = [];
   testState.cloudArmSettled = true;
@@ -2284,6 +2288,65 @@ describe("useEpicRouteSynchronization", () => {
 
         // A top-level chat is a bot here: it lands in the bots pane, under
         // its environment owner as a tile would be.
+        await waitFor(() => {
+          expect(botsPaneChatIds(store, tabId)).toEqual(["environment-chat"]);
+        });
+        const tiles = store.getState().canvasByTabId[tabId]?.tilesByInstanceId;
+        expect(
+          Object.values(tiles ?? {}).find(
+            (tile) => tile?.id === "environment-chat",
+          ),
+        ).toMatchObject({
+          type: "chat",
+          hostId: owner.hostId,
+          ownerUserId: "env_team",
+        });
+      },
+    );
+  });
+
+  it("keeps the environment owner key on a team sandbox's landing bot seeded into the bots pane when the chat-record read failed", async () => {
+    await withRealCanvas(
+      "Team sandbox record, failed read",
+      async ({ store, tabId, mount }) => {
+        const owner = remoteEntry("team-sandbox", {
+          ...sandboxFacts("team-1"),
+          state: "suspended",
+        });
+        testState.useRealResolver = true;
+        // The chat-record read failed: the bot-tab seeding stands aside, and
+        // the landing's single-target opener seeds the bots pane instead.
+        testState.chatRecordListFailed = true;
+        testState.records = [
+          {
+            ...landingRecord("environment-chat", "chat"),
+            hostId: owner.hostId,
+          },
+        ];
+        testState.hostDirectory = { [owner.hostId]: owner };
+        testState.openEpicState.chats = {
+          allIds: ["environment-chat"],
+          byId: {
+            "environment-chat": {
+              id: "environment-chat",
+              title: "Environment chat",
+              parentId: null,
+              createdAt: 1,
+              updatedAt: 2,
+              userId: "env_team",
+              ownedByViewer: true,
+              hostId: owner.hostId,
+              isTitleEditedByUser: false,
+              docResident: false,
+              pendingMove: false,
+              archivedAt: null,
+              settings: null,
+            },
+          },
+        } satisfies OpenEpicState["chats"];
+
+        mount(routeIntent(tabId, undefined, undefined));
+
         await waitFor(() => {
           expect(botsPaneChatIds(store, tabId)).toEqual(["environment-chat"]);
         });
