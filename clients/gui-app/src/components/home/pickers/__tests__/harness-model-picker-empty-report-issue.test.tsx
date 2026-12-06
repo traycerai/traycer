@@ -36,7 +36,11 @@ function harnessEntry(
 function renderRowsState(
   props: Omit<
     Parameters<typeof ModelRowsState>[0],
-    "onOpenProviderSettings" | "onOpenHostUpdates"
+    | "onOpenProviderSettings"
+    | "onOpenHostUpdates"
+    | "onSignInProfile"
+    | "onChooseAccount"
+    | "onRetryModels"
   >,
 ): void {
   render(
@@ -45,6 +49,9 @@ function renderRowsState(
         ...props,
         onOpenProviderSettings: () => undefined,
         onOpenHostUpdates: () => undefined,
+        onSignInProfile: null,
+        onChooseAccount: null,
+        onRetryModels: null,
       })}
     </TooltipProvider>,
   );

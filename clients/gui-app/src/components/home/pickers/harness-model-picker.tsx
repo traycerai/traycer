@@ -988,7 +988,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     selection.harnessId,
     selection.profileId,
   ]);
-  const activeProvider = useBrowsedProviderCatalogEntry({
+  const { entry: activeProvider, retryModels } = useBrowsedProviderCatalogEntry({
     runTargetClient,
     browsedProviderId: resolvedActiveProviderId,
     browsedProfileId: activePanelProfileId,
@@ -1003,6 +1003,9 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   // just set - the CTA's own write landed first and lost. Required rather than
   // defaulted so every site states where it sends the user.
   function openProviderSettings(focusTab: string): void {
+    focusProviderSettings(focusTab, false);
+  }
+  function focusProviderSettings(focusTab: string, startSignIn: boolean): void {
     // Settings has its own host scope. The picker may be following the
     // app-wide default (`runTargetHostId === null`), so hand Settings the
     // concrete host backing this picker rather than the follow-default
@@ -1020,7 +1023,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       // `null` for that same ambient row at commit sites, so restore its wire
       // sentinel before handing the one-shot focus intent across surfaces.
       profileId: activePanelProfileId ?? "ambient",
-      startSignIn: false,
+      startSignIn,
     });
     focus.setFocusTab(focusTab);
     openSettings({
@@ -1560,6 +1563,13 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         onOpenProviderSettings={openProviderSettings}
         onOpenHostUpdates={openHostUpdates}
         onClosePicker={closeOnly}
+        onSignInProfile={
+          activePanelProfileId === null ||
+          createProfileCredentialRefusal !== null
+            ? null
+            : () => focusProviderSettings("usage", true)
+        }
+        onRetryModels={retryModels}
         listRef={listRef}
         listKey={listKey}
         visibleRows={visibleRows}
@@ -2000,6 +2010,9 @@ function modelPickerSelectionSummary(
  * profile can advertise a different one - Codex offers a speed tier per plan.
  * So a managed profile's rows and footer come from this hook's own query on
  * that profile's slot, which the entry's ambient list never stands in for.
+ *
+ * `retryModels` fetches that slot again, behind the same gate; `null` while
+ * the gate is shut.
  */
 function useBrowsedProviderCatalogEntry(input: {
   readonly runTargetClient: HostClient<HostRpcRegistry> | null;
@@ -2009,7 +2022,10 @@ function useBrowsedProviderCatalogEntry(input: {
   readonly catalogActive: boolean;
   /** Traycer's cloud rows, which no host is asked for; `null` off a sandbox. */
   readonly cloudTraycer: CloudTraycerModels | null;
-}): GuiHarnessCatalogEntry | null {
+}): {
+  readonly entry: GuiHarnessCatalogEntry | null;
+  readonly retryModels: (() => void) | null;
+} {
   const entry =
     input.catalogHarnesses.find(
       (harness) => harness.id === input.browsedProviderId,
@@ -2036,7 +2052,17 @@ function useBrowsedProviderCatalogEntry(input: {
     },
   );
   const modelsLoading = fetchGate && modelsQuery.isPending;
-  return useMemo(() => {
+  const refetchModels = modelsQuery.refetch;
+  const retryModels = useMemo(
+    () =>
+      fetchGate
+        ? () => {
+            void refetchModels();
+          }
+        : null,
+    [fetchGate, refetchModels],
+  );
+  const browsedEntry = useMemo(() => {
     if (entry === null) return null;
     return hostListsModels
       ? {
@@ -2058,6 +2084,7 @@ function useBrowsedProviderCatalogEntry(input: {
     modelsQuery.data?.models,
     modelsQuery.error,
   ]);
+  return { entry: browsedEntry, retryModels };
 }
 
 /**
