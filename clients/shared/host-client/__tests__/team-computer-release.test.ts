@@ -149,16 +149,51 @@ describe("team computer release results", () => {
     },
   );
 
-  it("maps a transport error to network-error without its message", async () => {
-    stubFetch(async () => {
-      throw new Error("private transport detail");
-    });
+  it("maps an HTTP 500 to network-error: the cloud answered, and refused", async () => {
+    stubFetch(async () => jsonResponse(500, { message: "private" }));
 
-    const result = await release();
-
-    expect(result).toEqual({ kind: "network-error" });
-    expect(JSON.stringify(result)).not.toContain("private transport detail");
+    await expect(release()).resolves.toEqual({ kind: "network-error" });
   });
+
+  it.each([
+    {
+      name: "no cause",
+      failure: () => new TypeError("private transport detail"),
+      kind: "no-answer",
+    },
+    {
+      name: "a cause from after the connection was made",
+      failure: () =>
+        new TypeError("private transport detail", {
+          cause: Object.assign(new Error("read ECONNRESET"), {
+            code: "ECONNRESET",
+          }),
+        }),
+      kind: "no-answer",
+    },
+    {
+      name: "a connect-phase cause",
+      failure: () =>
+        new TypeError("private transport detail", {
+          cause: Object.assign(new Error("connect ECONNREFUSED"), {
+            code: "ECONNREFUSED",
+          }),
+        }),
+      kind: "network-error",
+    },
+  ])(
+    "maps a fetch that throws with $name to $kind without its message",
+    async ({ failure, kind }) => {
+      stubFetch(async () => {
+        throw failure();
+      });
+
+      const result = await release();
+
+      expect(result).toEqual({ kind });
+      expect(JSON.stringify(result)).not.toContain("private transport detail");
+    },
+  );
 });
 
 describe("team computer release timeout", () => {
@@ -166,7 +201,7 @@ describe("team computer release timeout", () => {
     vi.useFakeTimers();
   });
 
-  it("settles an unresponsive fetch as network-error without exposing late response details", async () => {
+  it("settles an unresponsive fetch as no-answer when its wait runs out, without exposing late response details", async () => {
     let answer: (response: Response) => void = () => undefined;
     const fetchMock = vi.fn<typeof fetch>(
       () =>
@@ -188,7 +223,7 @@ describe("team computer release timeout", () => {
 
     const result = await pending;
     expect(settled).toBe(true);
-    expect(result).toEqual({ kind: "network-error" });
+    expect(result).toEqual({ kind: "no-answer" });
     expect(JSON.stringify(result)).not.toContain("private late body");
 
     const late = new Response("private late body", { status: 409 });

@@ -299,6 +299,7 @@ import type { HostCredentialProvisionOutcome } from "../../host/credential-provi
 import type { HostInstallAuthPreflight } from "../../host/install-auth";
 import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
 
+// The give names the team as the sign-in does, by its slug.
 const teamBindingFixture = {
   hostId: "host-local",
   environment: {
@@ -306,7 +307,7 @@ const teamBindingFixture = {
     ownerKind: "organization",
     ownerId: "organization-acme",
     roomId: "room-acme",
-    label: "Acme",
+    label: "acme",
   },
   explicit: true,
   enrolledByUserId: "member-1",
@@ -504,6 +505,9 @@ describe("buildHostEnsureCommand", () => {
     );
 
     expect(result.data).toMatchObject({ teamBinding: teamBindingFixture });
+    expect(result.human).toBe(
+      "host already ready (version=1.2.3); belongs to acme",
+    );
 
     expect(mocks.completeTeamInstallMock).toHaveBeenCalledWith(
       "acme",
@@ -529,12 +533,12 @@ describe("buildHostEnsureCommand", () => {
     {
       probe: "confirmed the host",
       credentialProvision: { kind: "active", minted: false },
-      human: `started the registered host service (version=1.2.3); belongs to Acme\n${RECOVERING_NOTE}`,
+      human: `started the registered host service (version=1.2.3); belongs to acme\n${RECOVERING_NOTE}`,
     },
     {
       probe: "ended unreachable",
       credentialProvision: { kind: "unreachable" },
-      human: `started the registered host service (version=1.2.3); ${RECOVERING_NOTE}; belongs to Acme`,
+      human: `started the registered host service (version=1.2.3); ${RECOVERING_NOTE}; belongs to acme`,
     },
   ];
 
@@ -550,7 +554,7 @@ describe("buildHostEnsureCommand", () => {
       );
       mocks.maybeProvisionCredentialMock.mockResolvedValue(credentialProvision);
       mocks.completeTeamInstallMock.mockRejectedValue(
-        new installAuthModule.TeamGivePending("Acme"),
+        new installAuthModule.TeamGivePending("acme"),
       );
 
       const result = await buildHostEnsureCommand(baseArgs({ team: "acme" }))(

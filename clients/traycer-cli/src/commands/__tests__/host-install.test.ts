@@ -465,6 +465,7 @@ function sampleRecord(version: string): HostInstallRecord {
 
 const stagedFixtureRoots: string[] = [];
 
+// The give names the team as the sign-in does, by its slug.
 const teamBindingFixture = {
   hostId: "host-local",
   environment: {
@@ -472,7 +473,7 @@ const teamBindingFixture = {
     ownerKind: "organization",
     ownerId: "organization-acme",
     roomId: "room-acme",
-    label: "Acme",
+    label: "acme",
   },
   explicit: true,
   enrolledByUserId: "member-1",
@@ -762,6 +763,9 @@ describe("buildHostInstallCommand", () => {
     )(ctx);
 
     expect(result.data).toMatchObject({ teamBinding: teamBindingFixture });
+    expect(result.human).toBe(
+      "installed host 2.0.0 (executable=/tmp/traycer-host); belongs to acme",
+    );
 
     expect(mocks.completeTeamInstallMock).toHaveBeenCalledWith(
       "team/acme",
@@ -787,12 +791,12 @@ describe("buildHostInstallCommand", () => {
     {
       probe: "confirmed the host",
       credentialProvision: { kind: "active", minted: false },
-      human: `installed host 2.0.0 (executable=/tmp/traycer-host); belongs to Acme\n${RECOVERING_NOTE}`,
+      human: `installed host 2.0.0 (executable=/tmp/traycer-host); belongs to acme\n${RECOVERING_NOTE}`,
     },
     {
       probe: "ended unreachable",
       credentialProvision: { kind: "unreachable" },
-      human: `installed host 2.0.0 (executable=/tmp/traycer-host); ${RECOVERING_NOTE}; belongs to Acme`,
+      human: `installed host 2.0.0 (executable=/tmp/traycer-host); ${RECOVERING_NOTE}; belongs to acme`,
     },
   ];
 
@@ -813,7 +817,7 @@ describe("buildHostInstallCommand", () => {
         credentialProvision,
       );
       mocks.completeTeamInstallMock.mockRejectedValue(
-        new installAuthModule.TeamGivePending("Acme"),
+        new installAuthModule.TeamGivePending("acme"),
       );
 
       const result = await buildHostInstallCommand(baseArgs({ team: "acme" }))(

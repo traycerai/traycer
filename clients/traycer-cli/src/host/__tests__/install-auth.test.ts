@@ -316,6 +316,11 @@ const teamBinding = {
   canUnbind: true,
   sharingGeneration: 2,
 };
+/** What a give returns: the computer's binding, named as the sign-in names the team. */
+const servedBinding = {
+  ...teamBinding,
+  environment: { ...teamEnvironment, label: "acme" },
+};
 const personalBinding = {
   hostId: TEST_HOST_ID,
   environment: personalEnvironment,
@@ -333,7 +338,7 @@ const TRANSFER_LINE =
 const RESTARTING_LINE = "Restarting Traycer on this computer to run as acme…";
 const RECOVERING_NOTE =
   "host authorization not confirmed (the host is still recovering) - run `traycer host doctor` to see how to fix it";
-const SERVING_ENDING = { human: "This computer belongs to Acme.", exitCode: 0 };
+const SERVING_ENDING = { human: "This computer belongs to acme.", exitCode: 0 };
 const PENDING_ENDING = {
   human: `This computer belongs to acme.\n${RECOVERING_NOTE}`,
   exitCode: 0,
@@ -1295,7 +1300,7 @@ describe("install auth helpers", () => {
         { preflight: signedIn(), inlineSignIn: null },
         progress,
       ),
-    ).resolves.toEqual(teamBinding);
+    ).resolves.toEqual(servedBinding);
 
     expect(order).toEqual([
       "environment.move.plan",
@@ -1348,7 +1353,7 @@ describe("install auth helpers", () => {
           { preflight: signedIn(), inlineSignIn: null },
           progress,
         ),
-      ).resolves.toEqual(teamBinding);
+      ).resolves.toEqual(servedBinding);
 
       expect(progress.mock.calls.map(([info]) => info.message)).toEqual([
         ...TEAM_TRANSFER_DISCLOSURE,
@@ -1393,8 +1398,8 @@ describe("install auth helpers", () => {
       );
 
     await expect(buildHostUseCommand("acme")(ctx)).resolves.toMatchObject({
-      data: { binding: teamBinding },
-      human: "This computer belongs to Acme.",
+      data: { binding: servedBinding },
+      human: "This computer belongs to acme.",
     });
 
     expect(progress).toHaveBeenCalledWith({
@@ -1472,7 +1477,7 @@ describe("install auth helpers", () => {
         { preflight: signedIn(), inlineSignIn: null },
         vi.fn(),
       ),
-    ).resolves.toEqual(teamBinding);
+    ).resolves.toEqual(servedBinding);
 
     expect(mocks.validateIdentityMock).toHaveBeenCalledTimes(1);
     expect(mocks.callHostRpcMock).not.toHaveBeenCalled();
@@ -1502,7 +1507,7 @@ describe("install auth helpers", () => {
         { preflight: signedIn(), inlineSignIn: null },
         vi.fn(),
       ),
-    ).resolves.toEqual(teamBinding);
+    ).resolves.toEqual(servedBinding);
 
     expect(mocks.validateIdentityMock).toHaveBeenCalledTimes(1);
     expect(hostCalls("environment.move.plan")[0][1]).toEqual(PLANNED_TEAM);
@@ -1732,7 +1737,7 @@ describe("install auth helpers", () => {
     );
     expect(settled).toBe(false);
     resolveRead(teamBinding);
-    await expect(operation).resolves.toEqual(teamBinding);
+    await expect(operation).resolves.toEqual(servedBinding);
 
     expect(mocks.callHostRpcMock).not.toHaveBeenCalled();
     expect(mocks.validateIdentityMock).toHaveBeenCalledTimes(1);
@@ -1896,7 +1901,7 @@ describe("install auth helpers", () => {
     try {
       await transientRead.promise;
       await vi.advanceTimersByTimeAsync(250);
-      await expect(operation).resolves.toEqual(teamBinding);
+      await expect(operation).resolves.toEqual(servedBinding);
       expect(mocks.readHostOwnershipMock).toHaveBeenCalledTimes(3);
       expect(hostCalls("environment.move.start")).toHaveLength(1);
     } finally {
@@ -2062,7 +2067,7 @@ describe("install auth helpers", () => {
       vi.fn(),
     );
 
-    expect(binding).toEqual(teamBinding);
+    expect(binding).toEqual(servedBinding);
     expect(
       mocks.callHostRpcAtResolvedEndpointMock.mock.calls.map(
         ([method]) => method,
@@ -2113,7 +2118,7 @@ describe("install auth helpers", () => {
         { preflight: signedIn(), inlineSignIn: null },
         vi.fn(),
       ),
-    ).resolves.toEqual(teamBinding);
+    ).resolves.toEqual(servedBinding);
 
     let settled = false;
     const operation = completeTeamInstall(
@@ -2128,7 +2133,7 @@ describe("install auth helpers", () => {
     expect(settled).toBe(false);
     expect(hostReads).toBe(3);
     replacementReady.resolve();
-    await expect(operation).resolves.toEqual(teamBinding);
+    await expect(operation).resolves.toEqual(servedBinding);
     expect(settled).toBe(true);
   });
 
@@ -2365,6 +2370,62 @@ describe("install auth helpers", () => {
       expect(mocks.readHostOwnershipMock).toHaveBeenCalledTimes(2);
     },
   );
+
+  it("names the team by the sign-in's slug on the served line and on the still-recovering line, whatever label the computer's binding carries", async () => {
+    const savedCopy = {
+      ...teamBinding,
+      environment: { ...teamEnvironment, label: "Acme Inc (saved copy)" },
+    };
+    mocks.readHostOwnershipMock.mockResolvedValue(
+      hostOwnershipAt(TEAM_OWNER, "personal", 2),
+    );
+    mocks.callHostRpcAtResolvedEndpointMock.mockResolvedValue(savedCopy);
+    const session = { preflight: signedIn(), inlineSignIn: null };
+
+    const served = await hostUseEnding();
+    const servedByInstall = await completeTeamInstall("acme", session, vi.fn());
+
+    // The computer stops answering as the team's: the same give ends pending.
+    mocks.callHostRpcAtResolvedEndpointMock.mockResolvedValue(personalBinding);
+    const pending = await hostUseEnding();
+    const pendingByInstall = await completeTeamInstall(
+      "acme",
+      session,
+      vi.fn(),
+    ).catch((error: unknown) => error);
+
+    expect(served).toEqual(SERVING_ENDING);
+    expect(pending).toEqual(PENDING_ENDING);
+    expect(servedByInstall).toEqual({
+      ...savedCopy,
+      environment: { ...savedCopy.environment, label: "acme" },
+    });
+    expect(pendingByInstall).toMatchObject({
+      label: "acme",
+      message: RECOVERING_NOTE,
+    });
+  });
+
+  it("ends a repeat give as the team's, still recovering, when the computer refuses the sign-in and the row names the team at its generation", async () => {
+    mocks.readHostOwnershipMock.mockResolvedValue(
+      hostOwnershipAt(TEAM_OWNER, "personal", 2),
+    );
+    mocks.callHostRpcAtResolvedEndpointMock.mockRejectedValue(
+      new HostRpcError({
+        code: "UNAUTHORIZED",
+        message: "the computer refused this sign-in",
+        requestId: "repeat-give-refused",
+        method: "environment.host.read",
+        fatalDetails: null,
+      }),
+    );
+
+    await expect(hostUseEnding()).resolves.toEqual(PENDING_ENDING);
+
+    expect(hostCalls("environment.host.read")).toHaveLength(2);
+    expect(mocks.probeHostHealthMock).toHaveBeenCalledTimes(1);
+    expect(mocks.readHostOwnershipMock).toHaveBeenCalledTimes(2);
+  });
 
   it("refuses a sandbox host before attempting a team transfer", async () => {
     mocks.readHostOwnershipMock.mockResolvedValue(
