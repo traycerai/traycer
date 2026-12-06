@@ -1,6 +1,9 @@
 import {
   mkdirSync,
+  mkdtempSync,
+  realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
   type FSWatcher,
   type WatchListener,
@@ -281,6 +284,47 @@ describe("defaultLifecycleObserverRuntime.watchHostHome", () => {
 
     expect(watch?.failed()).toBe(true);
     expect(closeSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("watches the real directory of a host home reached through a symlinked parent", async () => {
+    const sandbox = osHome.current;
+    const real = mkdtempSync(join(sandbox, "real-"));
+    const alias = `${real}-alias`;
+    symlinkSync(real, alias, "junction");
+    const watched: string[] = [];
+    vi.doMock("node:fs", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("node:fs")>();
+      return {
+        ...actual,
+        watch: (...args: Parameters<typeof actual.watch>) => {
+          watched.push(String(args[0]));
+          return actual.watch(...args);
+        },
+      };
+    });
+    osHome.current = alias;
+    try {
+      const { defaultLifecycleObserverRuntime } =
+        await import("../lifecycle-observer");
+      const { hostHomeDir: aliasedHostHomeDir } =
+        await import("../../store/paths");
+      const home = aliasedHostHomeDir(ENVIRONMENT);
+      mkdirSync(home, { recursive: true });
+
+      const watch = defaultLifecycleObserverRuntime.watchHostHome(
+        ENVIRONMENT,
+        () => {
+          /* no-op */
+        },
+      );
+      watch?.close();
+
+      const canonical = realpathSync.native(home);
+      expect(canonical).not.toBe(home);
+      expect(watched).toEqual([canonical]);
+    } finally {
+      osHome.current = sandbox;
+    }
   });
 
   it("returns null when the underlying watch throws", async () => {

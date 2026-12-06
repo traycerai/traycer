@@ -10,8 +10,17 @@
  * an install-ok/error-later FSEvents loop would hammer at the initial delay
  * forever.
  */
-import { chmodSync, mkdtempSync, rmSync, watch, type FSWatcher } from "node:fs";
-import { basename, join } from "node:path";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  watch,
+  type FSWatcher,
+} from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cliCredentialsPath } from "@traycer/protocol/config/paths";
@@ -228,6 +237,77 @@ describe("FileTokenStore watcher self-healing (synthetic stream errors)", () => 
         chmodSync(credsPath, 0o600);
         warn.mockRestore();
       }
+    },
+  );
+});
+
+describe("FileTokenStore watched directory spelling", () => {
+  // `tmpdir()` is used as given: on a Windows runner it carries an 8.3 short
+  // segment, which is the spelling the Windows case needs.
+  let tempDir: string;
+  const stores: FileTokenStore[] = [];
+
+  beforeEach(() => {
+    tempDir = mkdtempSync(join(tmpdir(), "traycer-watch-spelling-test-"));
+  });
+
+  afterEach(() => {
+    for (const store of stores) store.dispose();
+    stores.length = 0;
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it("watches the real directory of a data root reached through a symlinked parent", async () => {
+    const real = join(tempDir, "real");
+    const alias = join(tempDir, "alias");
+    mkdirSync(real);
+    symlinkSync(real, alias, "junction");
+    sandboxHome(alias);
+    const watched: string[] = [];
+    const store = new FileTokenStore({
+      environment: "development",
+      authnBaseUrl: "http://authn.watch-spelling.test",
+      watchImpl: (dir, listener) => {
+        watched.push(dir);
+        return watch(dir, listener);
+      },
+    });
+    stores.push(store);
+
+    const configured = dirname(cliCredentialsPath("development"));
+    const canonical = realpathSync.native(configured);
+    expect(canonical).not.toBe(configured);
+    expect(watched).toEqual([canonical]);
+  });
+
+  // Without the long spelling, libuv aborts the whole process on the first
+  // event under a short (8.3) directory name.
+  it.runIf(process.platform === "win32")(
+    "survives a watch event under the temp directory as Windows spells it",
+    async () => {
+      sandboxHome(tempDir);
+      const store = new FileTokenStore({
+        environment: "development",
+        authnBaseUrl: "http://authn.watch-spelling.test",
+        watchImpl: undefined,
+      });
+      stores.push(store);
+      expect(await store.get()).toBeNull();
+      const delivered = Promise.withResolvers<TokenStoreChange>();
+      store.subscribe(delivered.resolve);
+
+      await writeCredentialsFile(
+        cliCredentialsPath("development"),
+        {
+          token: "written-under-watch",
+          refreshToken: "rt",
+          savedAt: new Date().toISOString(),
+          user: { id: "u1", email: "a@x", name: "A" },
+        },
+        0,
+      );
+
+      expect((await delivered.promise).present).toBe(true);
     },
   );
 });
