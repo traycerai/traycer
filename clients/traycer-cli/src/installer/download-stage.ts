@@ -139,6 +139,11 @@ export type HostDownloadDiscardReason =
   // (or equal) stage was already promoted by the time this one reached
   // phase 3.
   | "not-strictly-newer"
+  // A positional automatic download found a different eligible stage and
+  // kept it, whatever the version order. Never reported as
+  // `not-strictly-newer`: that reason is only a stage that is equal or
+  // newer than the candidate.
+  | "automatic-existing-stage"
   // An explicit version request's target is not newer than the fresh,
   // locked-read installed version (comparable case only - see
   // "automatic-refused-incomparable-installed" for the incomparable case).
@@ -554,7 +559,15 @@ export async function downloadAndStageHostInSegment(
           exitCode: 1,
         });
       }
-      if (checked !== null && opts.automatic && repairStageId === null) {
+      // Positional automatic keeps any different eligible stage. Latest
+      // mode does not short-circuit here: a strictly newer candidate
+      // replaces an older eligible stage at promote time.
+      if (
+        checked !== null &&
+        opts.automatic &&
+        repairStageId === null &&
+        !requestedLatest
+      ) {
         const existing = await readHostStagedRecordAt(
           hostStagedDir(opts.environment),
         );
@@ -987,18 +1000,23 @@ export async function downloadAndStageHostInSegment(
         // user's stated intent (D6 parity).
         // An explicit version request always replaces any existing stage
         // (the settled exception is replace-any-STAGE, not
-        // ignore-installed) - the staged-monotonicity check below only
-        // applies to the latest/automatic path, where a slower "latest"
-        // download must not regress a faster one that already promoted.
+        // ignore-installed). Latest mode keeps that monotonicity in the
+        // promote decision: a slower download must not regress a stage
+        // that is equal or newer.
         // Read in both modes, so a stage whose evidence became unreadable
         // during the transfer stops the promotion either way.
         const lockedStaged =
           repairStageId === null
             ? await readHostStagedRecord(opts.environment)
             : null;
+        // Same keep as phase 1, re-checked under the lock: positional
+        // automatic keeps a different eligible stage and names that fact.
+        // Latest mode falls through, so `not-strictly-newer` is only the
+        // promote decision's true order.
         if (
           checked !== null &&
           opts.automatic &&
+          !requestedLatest &&
           lockedStaged !== null &&
           lockedStaged.version !== stagedRecord.version
         ) {
@@ -1022,7 +1040,7 @@ export async function downloadAndStageHostInSegment(
             ownedConsumed = true;
             return {
               outcome: "discarded",
-              reason: "not-strictly-newer",
+              reason: "automatic-existing-stage",
               targetVersion,
             } satisfies HostDownloadOutcome;
           }
