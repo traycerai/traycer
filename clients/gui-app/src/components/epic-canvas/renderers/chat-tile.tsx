@@ -9,7 +9,8 @@ import {
 } from "@/lib/bots-in-tasks/use-chat-powers";
 import {
   ChatReadOnlyReasonContext,
-  chatReadOnlyReason,
+  answersAsAgent,
+  chatReadOnlyReasonAnswered,
 } from "./chat-read-only-reason-context";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
@@ -2746,7 +2747,11 @@ function useChatTileSessionViewModel(
   // under a bot). It switches in place when the record is labelled. A chat of
   // the same id on another host is not this chat.
   const laneHostId = useEpicSessionHostId();
-  const statedAgent = useMaybeEpicStore(
+  // What the chat's own host says of a person's write, on its stream: it wins
+  // over the task's view of the chat, short of set aside. `null` while that
+  // host has not said.
+  const personWrite = useStore(handle.store, (s) => s.personWrite);
+  const recordStatesAgent = useMaybeEpicStore(
     (state) =>
       statedKindOn(
         state,
@@ -2755,18 +2760,20 @@ function useChatTileSessionViewModel(
       ) === "agent",
     false,
   );
+  const statedAgent = recordStatesAgent || answersAsAgent(personWrite);
   // The same, read from the record at the moment of a dispatch: what every
   // person's write checks, so a dialog armed before the label cannot send.
   const openEpic = useMaybeOpenEpicHandle();
   const statedAgentNow = useCallback(
     (): boolean =>
-      openEpic !== null &&
-      statedKindOn(
-        openEpic.store.getState(),
-        { chatId: node.id, hostId: chatHostId },
-        laneHostId,
-      ) === "agent",
-    [chatHostId, laneHostId, node.id, openEpic],
+      answersAsAgent(handle.store.getState().personWrite) ||
+      (openEpic !== null &&
+        statedKindOn(
+          openEpic.store.getState(),
+          { chatId: node.id, hostId: chatHostId },
+          laneHostId,
+        ) === "agent"),
+    [chatHostId, handle, laneHostId, node.id, openEpic],
   );
   // A chat with a reason, or one its own host has not said is open, takes no
   // person's message either, read the same two ways and closed at the same
@@ -2778,7 +2785,7 @@ function useChatTileSessionViewModel(
   );
   const readOnlyReason = useMemo(
     () =>
-      chatReadOnlyReason(migrationPowers, {
+      chatReadOnlyReasonAnswered(migrationPowers, personWrite, {
         live: props.isLiveSession,
         mayAct: mayActOnChat,
         hostId: chatHostId,
@@ -2789,6 +2796,7 @@ function useChatTileSessionViewModel(
       laneHostId,
       mayActOnChat,
       migrationPowers,
+      personWrite,
       props.isLiveSession,
     ],
   );
@@ -2806,16 +2814,20 @@ function useChatTileSessionViewModel(
   );
   const readOnlyReasonNow = useCallback(
     () =>
-      chatReadOnlyReason(migrationPowersNow(), {
-        live: props.isLiveSession,
-        mayAct:
-          handle.readOnlyPool !== true &&
-          handle.store.getState().access?.canAct === true,
-        hostId: chatHostId,
-        onLaneHost:
-          openEpic !== null &&
-          chatHostId === getEpicSessionHandleHostId(openEpic),
-      }),
+      chatReadOnlyReasonAnswered(
+        migrationPowersNow(),
+        handle.store.getState().personWrite,
+        {
+          live: props.isLiveSession,
+          mayAct:
+            handle.readOnlyPool !== true &&
+            handle.store.getState().access?.canAct === true,
+          hostId: chatHostId,
+          onLaneHost:
+            openEpic !== null &&
+            chatHostId === getEpicSessionHandleHostId(openEpic),
+        },
+      ),
     [chatHostId, handle, migrationPowersNow, openEpic, props.isLiveSession],
   );
   const inputClosedNow = useCallback(
@@ -2831,6 +2843,7 @@ function useChatTileSessionViewModel(
     if (reason === null) return null;
     // Said as a write is refused; the notice in place of the box names the computer.
     if (reason === "unknown-elsewhere") return CHAT_POWERS_NOTICE.unknown;
+    if (reason === "unchecked-elsewhere") return CHAT_POWERS_NOTICE.unchecked;
     return typeof reason === "string"
       ? CHAT_POWERS_NOTICE[reason]
       : CHAT_POWERS_NOTICE.older;

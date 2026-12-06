@@ -1,5 +1,7 @@
 import { createContext } from "react";
+import { CHAT_NOT_CHECKED_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatPowers } from "@/lib/bots-in-tasks/chat-powers";
+import type { ChatPersonWriteAnswer } from "@/stores/chats/chat-session-store";
 
 /**
  * A chat on another computer that runs an older Traycer: the host its notice
@@ -14,10 +16,13 @@ export interface OlderComputerReason {
  * being updated, nothing has said it is open yet, or it lives on an older
  * computer. `null` when it is not for one of those reasons. Given by the chat
  * tile beside `messageInput`, which says only whether the message box shows:
- * the reason picks what stands in its place.
+ * the reason picks what stands in its place. The `-elsewhere` forms are a
+ * chat on a host other than the task's own, whose Try again asks the task's
+ * own host, so it is not offered there.
  */
 export type ChatReadOnlyReason =
   | "unchecked"
+  | "unchecked-elsewhere"
   | "updating"
   | "unknown"
   | "unknown-elsewhere"
@@ -58,3 +63,49 @@ export function chatReadOnlyReason(
       return null;
   }
 }
+
+/**
+ * {@link chatReadOnlyReason}, with what the chat's own host says of a person's
+ * write on its stream (`null`: it has not said). That answer wins over the
+ * task's view of the chat, short of a chat the task's host set aside. An
+ * agent's chat is closed by the agent rule ({@link answersAsAgent}), not here;
+ * a refusal this app cannot name is read as unknown, never as open.
+ */
+export function chatReadOnlyReasonAnswered(
+  powers: ChatPowers,
+  answer: ChatPersonWriteAnswer | null,
+  view: {
+    readonly live: boolean;
+    readonly mayAct: boolean;
+    readonly hostId: string;
+    readonly onLaneHost: boolean;
+  },
+): ChatReadOnlyReason | null {
+  if (answer === null || powers === "set-aside")
+    return chatReadOnlyReason(powers, view);
+  const { refusal } = answer;
+  if (refusal === null) return null;
+  switch (refusal.code) {
+    case AGENT_CHAT_READ_ONLY_CODE:
+      return null;
+    case CHAT_BEING_UPDATED_CODE:
+      return "updating";
+    case CHAT_NOT_CHECKED_CODE:
+      return view.onLaneHost ? "unchecked" : "unchecked-elsewhere";
+    default:
+      return chatReadOnlyReason("unknown", view);
+  }
+}
+
+/** Whether the chat's own host answers it as an agent's chat. */
+export function answersAsAgent(answer: ChatPersonWriteAnswer | null): boolean {
+  return (
+    answer !== null &&
+    (answer.chatKind === "agent" ||
+      answer.refusal?.code === AGENT_CHAT_READ_ONLY_CODE)
+  );
+}
+
+/** The refusal codes a chat's host gives a person's write, beside {@link CHAT_NOT_CHECKED_CODE}. */
+const AGENT_CHAT_READ_ONLY_CODE = "AGENT_CHAT_READ_ONLY";
+const CHAT_BEING_UPDATED_CODE = "CHAT_BEING_UPDATED";

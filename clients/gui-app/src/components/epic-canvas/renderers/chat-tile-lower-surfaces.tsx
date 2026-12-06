@@ -1246,6 +1246,8 @@ function AgentChatNotice(props: {
   let notice: ReactNode = AGENT_CHAT_NOTICE;
   if (migrationReason === "unknown-elsewhere") {
     notice = CHAT_POWERS_NOTICE.unknown;
+  } else if (migrationReason === "unchecked-elsewhere") {
+    notice = CHAT_POWERS_NOTICE.unchecked;
   } else if (typeof migrationReason === "string") {
     notice = CHAT_POWERS_NOTICE[migrationReason];
   } else if (migrationReason !== null) {
@@ -1272,6 +1274,9 @@ function AgentChatNotice(props: {
               </Button>
             )}
             {migrationReason === "unchecked" ? <UncheckedChatActions /> : null}
+            {migrationReason === "unchecked-elsewhere" ? (
+              <UncheckedChatReport />
+            ) : null}
             {migrationReason === "unknown" ? <ChatMigrationTryAgain /> : null}
             {migrationReason !== null && typeof migrationReason !== "string" ? (
               <HostUpdateAction
@@ -1301,13 +1306,20 @@ function UncheckedChatActions(): ReactNode {
   return (
     <>
       <ChatMigrationTryAgain />
-      <ReportIssueAction
-        context={UNCHECKED_REPORT_CONTEXT}
-        presentation="text"
-        variant="muted"
-        className="shrink-0"
-      />
+      <UncheckedChatReport />
     </>
+  );
+}
+
+/** Report for a chat that could not be checked. */
+function UncheckedChatReport(): ReactNode {
+  return (
+    <ReportIssueAction
+      context={UNCHECKED_REPORT_CONTEXT}
+      presentation="text"
+      variant="muted"
+      className="shrink-0"
+    />
   );
 }
 
