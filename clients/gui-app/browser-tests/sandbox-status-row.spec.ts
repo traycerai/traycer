@@ -1,0 +1,200 @@
+import { expect, test, type Locator, type Page } from "@playwright/test";
+
+import { fixture, nextFrames } from "./support/fixtures.ts";
+
+// Open and Stop follow the row's own width: beside the body once the card is
+// at least 28rem, and on a row under the details below that. Where a box sits
+// is what jsdom cannot decide. The fixture is the real row in the chat card's
+// frame (`sandbox-status-row.html`).
+
+test.use({
+  viewport: { width: 1280, height: 800 },
+  deviceScaleFactor: 1,
+});
+
+interface Box {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+const NARROW_CARD_IDS = [
+  "creating",
+  "awake",
+  "suspended",
+  "frozen",
+  "stopping",
+  "stopped",
+  "unavailable",
+  "unknown",
+  "destroyed",
+  "failed",
+] as const;
+
+async function openFixture(page: Page): Promise<void> {
+  await page.goto(fixture("sandbox-status-row"));
+  await expect(page.getByTestId("fixture-card-awake")).toHaveCount(2);
+  await expect(page.getByTestId("fixture-card-frozen")).toHaveCount(2);
+  await nextFrames(page, 2);
+}
+
+async function box(locator: Locator, what: string): Promise<Box> {
+  const result = await locator.boundingBox();
+  if (result === null) throw new Error(`${what} has no layout box`);
+  return result;
+}
+
+function rightOf(item: Box): number {
+  return item.x + item.width;
+}
+
+function bottomOf(item: Box): number {
+  return item.y + item.height;
+}
+
+function centreY(item: Box): number {
+  return item.y + item.height / 2;
+}
+
+/** Vertical centre of the block the two boxes cover together. */
+function unionCentreY(first: Box, second: Box): number {
+  const top = Math.min(first.y, second.y);
+  const bottom = Math.max(bottomOf(first), bottomOf(second));
+  return (top + bottom) / 2;
+}
+
+function expectInside(inner: Box, outer: Box): void {
+  expect(inner.x).toBeGreaterThanOrEqual(outer.x);
+  expect(inner.y).toBeGreaterThanOrEqual(outer.y);
+  expect(rightOf(inner)).toBeLessThanOrEqual(rightOf(outer));
+  expect(bottomOf(inner)).toBeLessThanOrEqual(bottomOf(outer));
+}
+
+function awakeCard(page: Page, width: "22rem" | "44rem"): Locator {
+  return page
+    .getByTestId(`fixture-cards-${width}`)
+    .getByTestId("fixture-card-awake");
+}
+
+/** The OS tile, the name-and-details body, and the two actions. */
+function rowParts(card: Locator): {
+  readonly icon: Locator;
+  readonly body: Locator;
+  readonly details: Locator;
+  readonly open: Locator;
+  readonly stop: Locator;
+} {
+  const layout = card.locator(":scope > div > div");
+  return {
+    icon: layout.locator(":scope > span"),
+    body: layout.locator(":scope > div").first(),
+    details: card.getByTestId("sandbox-status-row-details"),
+    open: card.getByTestId("sandbox-status-row-open"),
+    stop: card.getByTestId("sandbox-status-row-stop"),
+  };
+}
+
+/**
+ * Right edge of the card's padded content: the grid's border box minus its
+ * own right padding, which is where a right-aligned action ends.
+ */
+async function contentRight(card: Locator): Promise<number> {
+  const edge = await card.evaluate((element) => {
+    const row = element.firstElementChild;
+    const grid = row === null ? null : row.firstElementChild;
+    if (!(grid instanceof HTMLElement)) return null;
+    const padding = Number.parseFloat(getComputedStyle(grid).paddingRight);
+    if (Number.isNaN(padding)) return null;
+    return grid.getBoundingClientRect().right - padding;
+  });
+  if (edge === null) {
+    throw new Error("the card has no grid to read a content edge from");
+  }
+  return edge;
+}
+
+test("in a wide card Open and Stop sit to the right of the body, on one line, centred with the icon and body", async ({
+  page,
+}) => {
+  await openFixture(page);
+  const card = awakeCard(page, "44rem");
+  const parts = rowParts(card);
+  await expect(parts.open).toBeVisible();
+  await expect(parts.stop).toBeVisible();
+
+  const cardBox = await box(card, "the wide awake card");
+  const icon = await box(parts.icon, "the wide card's icon");
+  const body = await box(parts.body, "the wide card's body");
+  const open = await box(parts.open, "Open on the wide card");
+  const stop = await box(parts.stop, "Stop on the wide card");
+
+  expect(open.x).toBeGreaterThanOrEqual(rightOf(body));
+  expect(stop.x).toBeGreaterThanOrEqual(rightOf(body));
+  expectInside(open, cardBox);
+  expectInside(stop, cardBox);
+  // One line: the two buttons share a vertical centre and sit in a row.
+  expect(Math.abs(centreY(open) - centreY(stop))).toBeLessThanOrEqual(1);
+  expect(rightOf(open)).toBeLessThanOrEqual(stop.x);
+  // A couple of pixels of the icon-and-body block's vertical centre.
+  expect(
+    Math.abs(unionCentreY(open, stop) - unionCentreY(icon, body)),
+  ).toBeLessThanOrEqual(2);
+});
+
+test("in a narrow card Open and Stop sit below the details, right-aligned to the card's content edge", async ({
+  page,
+}) => {
+  await openFixture(page);
+  const card = awakeCard(page, "22rem");
+  const parts = rowParts(card);
+  await expect(parts.open).toBeVisible();
+  await expect(parts.stop).toBeVisible();
+
+  const cardBox = await box(card, "the narrow awake card");
+  const details = await box(parts.details, "the narrow card's details");
+  const open = await box(parts.open, "Open on the narrow card");
+  const stop = await box(parts.stop, "Stop on the narrow card");
+  const edge = await contentRight(card);
+
+  expect(open.y).toBeGreaterThanOrEqual(bottomOf(details));
+  expect(stop.y).toBeGreaterThanOrEqual(bottomOf(details));
+  expect(
+    Math.abs(Math.max(rightOf(open), rightOf(stop)) - edge),
+  ).toBeLessThanOrEqual(1);
+  expectInside(open, cardBox);
+  expectInside(stop, cardBox);
+});
+
+test("at the narrow width no card overflows sideways, and a long name wraps", async ({
+  page,
+}) => {
+  await openFixture(page);
+  const narrow = page.getByTestId("fixture-cards-22rem");
+  await expect(narrow.locator("[data-testid^='fixture-card-']")).toHaveCount(
+    NARROW_CARD_IDS.length,
+  );
+
+  for (const id of NARROW_CARD_IDS) {
+    const card = narrow.getByTestId(`fixture-card-${id}`);
+    const fit = await card.evaluate((element) => ({
+      scrollWidth: element.scrollWidth,
+      clientWidth: element.clientWidth,
+    }));
+    expect(fit.scrollWidth, id).toBe(fit.clientWidth);
+  }
+
+  const awakeName = await box(
+    narrow
+      .getByTestId("fixture-card-awake")
+      .getByTestId("sandbox-status-row-name"),
+    "the awake card's name",
+  );
+  const frozenName = await box(
+    narrow
+      .getByTestId("fixture-card-frozen")
+      .getByTestId("sandbox-status-row-name"),
+    "the frozen card's name",
+  );
+  expect(frozenName.height).toBeGreaterThan(awakeName.height);
+});
