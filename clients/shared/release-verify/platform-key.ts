@@ -24,7 +24,6 @@ export function hostPlatformKeyFor(
     key === "darwin-x64" ||
     key === "linux-arm64" ||
     key === "linux-x64" ||
-    key === "win32-arm64" ||
     key === "win32-x64"
   ) {
     return key;

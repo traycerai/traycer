@@ -145,6 +145,15 @@ export function verifyMinisignBytes(
   sourceLabel: string,
   keys: readonly ParsedMinisignPublicKey[],
 ): VerifyMinisignResult {
+  return verifyMinisignContent(bytes, signatureText, sourceLabel, keys);
+}
+
+function verifyMinisignContent(
+  content: Uint8Array | string,
+  signatureText: string,
+  sourceLabel: string,
+  keys: readonly ParsedMinisignPublicKey[],
+): VerifyMinisignResult {
   const parsed = parseMinisignSignatureFile(signatureText, sourceLabel);
   const trustedKey = keys.find(
     (key) => key.keyId.toLowerCase() === parsed.keyId.toLowerCase(),
@@ -158,6 +167,8 @@ export function verifyMinisignBytes(
       details: { sourceLabel, detail },
     });
   }
+  const bytes =
+    typeof content === "string" ? Buffer.from(content, "utf8") : content;
   const message =
     parsed.algorithm === "prehashed"
       ? createHash("blake2b512").update(bytes).digest()
@@ -171,8 +182,8 @@ export function verifyMinisignPayload(
   signatureSourceLabel: string,
   trustedKeys: readonly ParsedMinisignPublicKey[],
 ): VerifyMinisignResult {
-  return verifyMinisignBytes(
-    Buffer.from(payload, "utf8"),
+  return verifyMinisignContent(
+    payload,
     signatureText,
     signatureSourceLabel,
     trustedKeys,
