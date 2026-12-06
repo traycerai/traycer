@@ -211,6 +211,10 @@ export interface ChatTimelineProps {
   readonly contentInsetEndAdjustment?: number;
   readonly onFollowIntentChange?: (isFollowing: boolean) => void;
   readonly onReaderGesture?: (gesture: ChatTimelineReaderGesture) => void;
+  /** Reader input `onReaderGesture` does not report (a touch contact, a Tab
+   *  into the transcript, a move nobody announced): drop whatever was about
+   *  to move the view. */
+  readonly onReaderContact?: () => void;
   /** Controller bridge for explicit reader/navigation ownership changes. */
   readonly followLatchRef?: RefObject<ChatTimelineFollowLatch | null>;
   /** Explicit bootstrap/restoration ownership gate for automatic correction. */
@@ -288,6 +292,7 @@ export const ChatTimeline = memo(function ChatTimeline({
   contentInsetEndAdjustment = 0,
   onFollowIntentChange,
   onReaderGesture,
+  onReaderContact,
   followLatchRef,
   isFollowCorrectionSuppressed,
   resolveSuppressedEndLanding,
@@ -327,6 +332,7 @@ export const ChatTimeline = memo(function ChatTimeline({
       isCorrectionSuppressed: isFollowCorrectionSuppressed,
       resolveSuppressedEndLanding,
       isReattachSuppressed: isLatchReattachSuppressed,
+      onReaderContact,
     },
   );
 

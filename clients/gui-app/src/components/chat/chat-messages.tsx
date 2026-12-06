@@ -7,6 +7,7 @@ import {
   type ChatTimelineInitialScrollAnchor,
 } from "@/components/chat/chat-timeline";
 import {
+  CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX,
   type ChatTimelineFollowLatch,
   type ChatTimelineReaderGesture,
   type ChatTimelineReaderGestureIntent,
@@ -655,10 +656,39 @@ function isDemonstrablyPastIssuedFreeRestoreTarget(
 type ChatKeyboardScrollAction =
   | "page-up"
   | "page-down"
+  | "space-up"
+  | "space-down"
   | "line-up"
   | "line-down"
   | "top"
   | "bottom";
+
+/** Space's step, as a share of the viewport: the browser's own (Chromium
+ *  steps a page by 87.5% of it, measured here at 400, 700 and 1000 px tall),
+ *  so the last lines of one screen stay on the next. */
+const CHAT_SPACE_SCROLL_PAGE_FRACTION = 0.875;
+
+/** What Space acts on rather than scrolls past: a control it presses or
+ *  toggles, a field it types into. */
+const SPACE_ACTIVATED_SELECTOR = [
+  "button",
+  "summary",
+  "select",
+  "input",
+  "textarea",
+  "a[href]",
+  "[contenteditable]",
+  '[role="button"]',
+  '[role="checkbox"]',
+  '[role="switch"]',
+  '[role="menuitem"]',
+  '[role="menuitemcheckbox"]',
+  '[role="menuitemradio"]',
+  '[role="option"]',
+  '[role="radio"]',
+  '[role="tab"]',
+  '[role="link"]',
+].join(",");
 
 function isEditableTarget(target: EventTarget | null): boolean {
   return (
@@ -820,9 +850,38 @@ function homeEndBoundaryScrollAction(
   return event.key === "Home" ? "top" : "bottom";
 }
 
+/** Space and Shift+Space page the transcript as the browser would, except on
+ *  anything Space presses, toggles or types into. Taken here rather than left
+ *  to the browser so the transcript knows the reader moved it before it
+ *  moves. */
+function spaceScrollAction(
+  event: globalThis.KeyboardEvent,
+): ChatKeyboardScrollAction | null {
+  if (
+    event.key !== " " ||
+    event.isComposing ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.altKey
+  ) {
+    return null;
+  }
+  const target = event.target;
+  if (isEditableTarget(target) || ownsArrowKeys(target)) return null;
+  if (
+    target instanceof Element &&
+    target.closest(SPACE_ACTIVATED_SELECTOR) !== null
+  ) {
+    return null;
+  }
+  return event.shiftKey ? "space-up" : "space-down";
+}
+
 function chatKeyboardScrollAction(
   event: globalThis.KeyboardEvent,
 ): ChatKeyboardScrollAction | null {
+  const space = spaceScrollAction(event);
+  if (space !== null) return space;
   if (event.key === "PageUp") return "page-up";
   if (event.key === "PageDown") return "page-down";
   const macCommandBoundary = macCommandArrowBoundaryScrollAction(event);
@@ -844,9 +903,21 @@ function chatKeyboardScrollDelta(
 ): number {
   if (action === "page-up") return -scroller.clientHeight;
   if (action === "page-down") return scroller.clientHeight;
+  if (action === "space-up" || action === "space-down") {
+    const step = Math.floor(
+      scroller.clientHeight * CHAT_SPACE_SCROLL_PAGE_FRACTION,
+    );
+    return action === "space-up" ? -step : step;
+  }
   return action === "line-up"
     ? -CHAT_ARROW_SCROLL_STEP_PX
     : CHAT_ARROW_SCROLL_STEP_PX;
+}
+
+/** Space moves the view as the browser's own Space does, smoothly; every
+ *  other key steps it at once. */
+function isSmoothKeyboardScroll(action: ChatKeyboardScrollAction): boolean {
+  return action === "space-up" || action === "space-down";
 }
 
 function applyChatKeyboardScroll(
@@ -860,6 +931,13 @@ function applyChatKeyboardScroll(
   }
   if (action === "bottom") {
     scroller.scrollTop = maxScrollTop;
+    return;
+  }
+  if (isSmoothKeyboardScroll(action)) {
+    scroller.scrollBy({
+      top: chatKeyboardScrollDelta(scroller, action),
+      behavior: "smooth",
+    });
     return;
   }
   scroller.scrollTop = Math.min(
@@ -2425,6 +2503,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // reactive: the height memory has to be told, and nothing else would.
   const uiFontSize = useSettingsStore((state) => state.uiFontSize);
   const followLatchRef = useRef<ChatTimelineFollowLatch | null>(null);
+  // A restore writes the view for a detached reader: it owns the view until
+  // it lands, so the reader's anchor is retired before its write.
+  const noteRestoreIssued = useCallback((): void => {
+    followLatchRef.current?.noteRestoreIssued();
+  }, []);
   const minimapInViewRefreshRef = useRef<() => void>(() => undefined);
   const transcriptContainerRef = useRef<HTMLDivElement>(null);
   // The open-as-chat view's scroll area while a card is open (`null` while the
@@ -2893,7 +2976,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       // ensuing ResizeObserver/MVCP movement is layout-owned and must not
       // detach follow. Pointer input targeting the scroll node itself is the
       // scrollbar interaction shape; it publishes the ensuing scroll position.
-      const publishesReaderPosition = event.target === scrollNode;
+      // So does a middle-button press, which starts the browser's autoscroll.
+      const publishesReaderPosition =
+        event.target === scrollNode || event.button === 1;
       cancelTimelineLiveFollowForUserNavigation({
         direction: "indeterminate",
         freezeInFlightScroll: true,
@@ -3090,6 +3175,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       event.stopPropagation();
       const towardEnd =
         scrollAction === "page-down" ||
+        scrollAction === "space-down" ||
         scrollAction === "line-down" ||
         scrollAction === "bottom";
       // Freeze an owned native smooth-scroll at its current pixel first, then
@@ -3102,14 +3188,16 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         publishesReaderPosition: true,
       });
       const scrollTopBefore = scroller.scrollTop;
-      applyChatKeyboardScroll(
-        scroller,
-        scrollAction,
-        chatTimelineEndScrollTop(timeline, scroller),
-      );
+      const endScrollTop = chatTimelineEndScrollTop(timeline, scroller);
+      applyChatKeyboardScroll(scroller, scrollAction, endScrollTop);
       // A step toward the end that moved nothing sends no scroll event: at
       // the end, as a wheel down there, it is the reader asking for the end.
-      if (towardEnd && scroller.scrollTop === scrollTopBefore) {
+      // A smooth step has not moved yet, so the view it started from says.
+      const movedNothing = isSmoothKeyboardScroll(scrollAction)
+        ? scrollTopBefore >=
+          endScrollTop - CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX
+        : scroller.scrollTop === scrollTopBefore;
+      if (towardEnd && movedNothing) {
         followLatchRef.current?.followEndIfPermitted();
       }
     },
@@ -3780,13 +3868,15 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       // deep in a long reply would otherwise be targeted from that reply's
       // estimated height, clamp at an estimated end, and never render to be
       // measured.
-      const issue = (index: number): Promise<void> =>
-        list.scrollToIndex({
+      const issue = (index: number): Promise<void> => {
+        noteRestoreIssued();
+        return list.scrollToIndex({
           index,
           animated: false,
           viewPosition: 0,
           viewOffset,
         });
+      };
 
       let pendingRestoreScrollPromise = issue(initialIndex);
       const releaseSettle = claimNavigationSettle(
@@ -3904,6 +3994,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
               restorePersistencePendingRef,
               pendingMeasuredFreeRestoreRef,
             );
+            followLatchRef.current?.noteRestoreLanded();
           } else {
             pendingMeasuredFreeRestoreRef.current = null;
           }
@@ -3941,6 +4032,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       captureLiveChatTabScrollSnapshot,
       claimNavigationSettle,
       isSavedTurnPart,
+      noteRestoreIssued,
       setTimelineMode,
     ],
   );
@@ -4438,6 +4530,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     activeNavigationSettleCleanupRef.current = null;
     reissuingScrollRequestIdRef.current = null;
   }, []);
+  // Ahead of the show replay below, which may restore the view: the latch
+  // must already know the tile is shown.
+  useLayoutEffect(() => {
+    followLatchRef.current?.setConcealed(!visible);
+  }, [visible]);
   useLayoutEffect(() => {
     const wasVisible = wasSurfaceVisibleRef.current;
     wasSurfaceVisibleRef.current = visible;
@@ -4834,6 +4931,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         fromOrdinal: ownerRow.ordinal,
         toOrdinal: ownerRow.ordinal + 1,
       });
+      noteRestoreIssued();
       void chatTimelineRef.current?.scrollToIndex({
         index: ownerIndex,
         animated: false,
@@ -4855,6 +4953,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     everyRowIsNamed,
     identity,
     listRows,
+    noteRestoreIssued,
     onVisibleOrdinalRangeChange,
     rawSavedTabState,
     restorePersistedTimelineLocation,
@@ -5213,6 +5312,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                   contentInsetEndAdjustment={endInset}
                   onFollowIntentChange={onFollowIntentChange}
                   onReaderGesture={handleTimelineReaderGesture}
+                  onReaderContact={blockReveal.clearReveal}
                   followLatchRef={followLatchRef}
                   isFollowCorrectionSuppressed={isFollowCorrectionSuppressed}
                   resolveSuppressedEndLanding={resolveSuppressedEndLanding}

@@ -7,8 +7,13 @@ import {
   type RefObject,
 } from "react";
 import type { LegendListRef, LegendListState } from "@legendapp/list/react";
+import { VIEWPORT_ACTIVE_ANCHOR_OFFSET_PX } from "@/components/chat/chat-messages-scroll-helpers";
 import type { AppLogFields } from "@/lib/logger";
 import { SANDBOX_SCROLL_GESTURE_EVENT } from "@/lib/sandbox/bridge-host";
+import {
+  isUnplacedRowKey,
+  type TranscriptListRow,
+} from "@/stores/chats/transcript-list-rows";
 
 /** Matches the library's own strict-edge tolerance (`EDGE_POSITION_EPSILON`
  *  in `@legendapp/list`), so "at the strict bottom" means the same thing on
@@ -92,6 +97,9 @@ interface ChatTimelineScrollerMove {
   readonly to: number;
   readonly intended: number;
   readonly cause: ChatTimelineScrollerMoveCause;
+  /** Whether the app made the write (`moveChatTimelineScroller`) or the
+   *  list did. */
+  readonly source: "app" | "list";
 }
 
 /** Dispatched on the scroll node for every write the app or the list makes to
@@ -117,9 +125,22 @@ export function moveChatTimelineScroller(
     // The app writes the offset; only the list changes the range under the
     // view (its end pad), and it says so itself.
     cause: "offset",
+    source: "app",
   };
   node.dispatchEvent(
     new CustomEvent(CHAT_TIMELINE_SCROLLER_MOVED_EVENT, { detail }),
+  );
+}
+
+const CHAT_TIMELINE_APP_REVEAL_EVENT = "chat-timeline-app-reveal";
+
+/** Says, on the element about to be scrolled into view, that the app is
+ *  about to move the transcript to reveal it. Dispatched before the
+ *  `scrollIntoView` it precedes: a reader's anchor is retired before the
+ *  view moves, so nothing holds the view against the reveal. */
+export function announceChatTimelineReveal(element: Element): void {
+  element.dispatchEvent(
+    new Event(CHAT_TIMELINE_APP_REVEAL_EVENT, { bubbles: true }),
   );
 }
 
@@ -173,7 +194,9 @@ function scrollerMoveOf(event: Event): ChatTimelineScrollerMove | null {
   // announcing the clamp its end pad's restore causes.
   const cause: ChatTimelineScrollerMoveCause =
     "cause" in detail && detail.cause === "range" ? "range" : "offset";
-  return { from, fromEnd, to, intended, cause };
+  // The list's own announcements name no source.
+  const source = "source" in detail && detail.source === "app" ? "app" : "list";
+  return { from, fromEnd, to, intended, cause, source };
 }
 
 /**
@@ -271,6 +294,65 @@ export interface ChatTimelineFollowLatch {
   /** The frame after that commit's: once the window is not voided either,
    *  the correction the hold kept back is issued once. */
   readonly closeStructuralHold: () => void;
+  /** What a reader away from the end was last reading, taken where their
+   *  view settled under the owner generation then in force. Read with
+   *  `useSyncExternalStore`. */
+  readonly readerAnchor: ChatTimelineReaderAnchorSource;
+  /** The list was given the anchor taken under `generation`: when the view
+   *  next changes hands, the list retires it too (`retireReaderAnchor`). */
+  readonly noteReaderAnchorSupplied: (generation: number) => void;
+  /** A restore is about to write the view, which it owns until it lands. */
+  readonly noteRestoreIssued: () => void;
+  /** A restore landed on its saved position: the reader's anchor is taken
+   *  where it put them. */
+  readonly noteRestoreLanded: () => void;
+  /** Whether the tile is concealed. A detached reader's scroll reports and
+   *  maintenance there neither retire their anchor, take one, nor follow:
+   *  nothing the reader did moved that view. */
+  readonly setConcealed: (concealed: boolean) => void;
+}
+
+/** A row on screen when a reader's anchor was taken: named by what a
+ *  re-index keeps, the host row id and, for a later slice of a long turn,
+ *  the text segment the slice starts at; and its top, down from the
+ *  viewport's. */
+export interface ChatTimelineReaderAnchorRow {
+  readonly rowId: string;
+  readonly segmentId: string | null;
+  readonly screenTop: number;
+}
+
+/** Where the reader was reading: the row the reading line falls in, the block
+ *  at that line inside it with the first characters of its text, and that
+ *  block's top (the line's, when the row has no block there) in the row and
+ *  down from the viewport's top. */
+export interface ChatTimelineReaderAnchorReading {
+  readonly row: ChatTimelineReaderAnchorRow;
+  readonly element: Element | null;
+  readonly head: string;
+  readonly offsetInRow: number;
+  readonly screenOffset: number;
+}
+
+export interface ChatTimelineReaderAnchorCapture {
+  /** The owner generation it was taken under. */
+  readonly generation: number;
+  /** Null when the reading line falls on no row a re-index keeps. */
+  readonly reading: ChatTimelineReaderAnchorReading | null;
+  /** Every such row on screen, top down. */
+  readonly rows: ReadonlyArray<ChatTimelineReaderAnchorRow>;
+}
+
+export interface ChatTimelineReaderAnchorSnapshot {
+  readonly detached: boolean;
+  /** Null until the reader's view has settled after the view last changed
+   *  hands, and while they follow. */
+  readonly capture: ChatTimelineReaderAnchorCapture | null;
+}
+
+export interface ChatTimelineReaderAnchorSource {
+  readonly subscribe: (listener: () => void) => () => void;
+  readonly getSnapshot: () => ChatTimelineReaderAnchorSnapshot;
 }
 
 export type ChatTimelineReaderScrollDirection =
@@ -485,6 +567,13 @@ interface ChatTimelineFollowLatchOptions {
    * `isCorrectionSuppressed`.
    */
   readonly isReattachSuppressed: (() => boolean) | undefined;
+  /**
+   * Reader input `onReaderGesture` does not report: a touch contact, a Tab
+   * that moves focus into the transcript, or a movement of the view nobody
+   * announced. The host drops what it was about to move the view for (a
+   * block reveal still waiting for its row).
+   */
+  readonly onReaderContact: (() => void) | undefined;
 }
 
 type ChatTimelineFollowGrantCause =
@@ -1285,6 +1374,152 @@ function edgeMarkRise(mark: EdgeMark | null): number | null {
   return mark.top - mark.element.getBoundingClientRect().top;
 }
 
+/** The live turn's row before the turn has an id: it is keyed again when the
+ *  id arrives, so nothing can name it across that. */
+const LIVE_TURN_ROW_ID = "assistant:live";
+
+function isTranscriptListRow(value: unknown): value is TranscriptListRow {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "key" in value &&
+    typeof value.key === "string" &&
+    "kind" in value &&
+    (value.kind === "hydrated" || value.kind === "placeholder")
+  );
+}
+
+/** What names a row across a re-index, or null for a row nothing does: a
+ *  placeholder keyed by its ordinal because no entry describes it, or the
+ *  live turn before it has an id. A placeholder an entry describes is keyed
+ *  by that row's id, which its hydrated row keeps. A later slice of a long
+ *  turn is keyed `${rowId}#${segmentId}`. */
+function readerAnchorRowIdentity(
+  item: TranscriptListRow,
+): Omit<ChatTimelineReaderAnchorRow, "screenTop"> | null {
+  if (item.kind === "placeholder") {
+    return isUnplacedRowKey(item.key)
+      ? null
+      : { rowId: item.key, segmentId: null };
+  }
+  const rowId = item.model.id;
+  if (rowId === LIVE_TURN_ROW_ID) return null;
+  if (item.key === rowId) return { rowId, segmentId: null };
+  const partPrefix = `${rowId}#`;
+  return item.key.startsWith(partPrefix)
+    ? { rowId, segmentId: item.key.slice(partPrefix.length) }
+    : { rowId: item.key, segmentId: null };
+}
+
+/** Where the reading line and the viewport's top stand on screen. */
+interface ReaderAnchorLine {
+  readonly readingY: number;
+  readonly viewportTop: number;
+}
+
+/** The block at the reading line inside a row, found down through the row's
+ *  content as the edge mark is (`edgeChild`), and that point's place. */
+function readerAnchorReadingAt(
+  row: ChatTimelineReaderAnchorRow,
+  rowElement: Element,
+  rowTop: number,
+  { readingY, viewportTop }: ReaderAnchorLine,
+): ChatTimelineReaderAnchorReading {
+  let element: Element | null = null;
+  let parent: Element = rowElement;
+  for (;;) {
+    const next = edgeChild(parent, readingY);
+    if (next === null) break;
+    element = next.element;
+    if (next.below) break;
+    parent = next.element;
+  }
+  const pointTop =
+    element === null ? readingY : element.getBoundingClientRect().top;
+  return {
+    row,
+    element,
+    head: element === null ? "" : tailBlockHead(element),
+    offsetInRow: pointTop - rowTop,
+    screenOffset: pointTop - viewportTop,
+  };
+}
+
+/** What the reader is reading now, read from the rows the list has laid out:
+ *  every row on screen a re-index keeps, and the reading point - the line
+ *  `VIEWPORT_ACTIVE_ANCHOR_OFFSET_PX` below the viewport's top, the one the
+ *  saved anchor and the minimap read. Null while the viewport has no height. */
+function captureReaderAnchor(
+  list: LegendListRef,
+  generation: number,
+): ChatTimelineReaderAnchorCapture | null {
+  const node = list.getScrollableNode();
+  if (node.clientHeight <= 0) return null;
+  const viewport = node.getBoundingClientRect();
+  const readingY =
+    viewport.top +
+    Math.min(VIEWPORT_ACTIVE_ANCHOR_OFFSET_PX, node.clientHeight - 1);
+  const state = list.getState();
+  const rows: ChatTimelineReaderAnchorRow[] = [];
+  let reading: ChatTimelineReaderAnchorReading | null = null;
+  for (
+    let index = state.startBuffered;
+    index <= state.endBuffered;
+    index += 1
+  ) {
+    const element: unknown = state.elementAtIndex(index);
+    const item: unknown = state.data[index];
+    if (!(element instanceof HTMLElement) || !isTranscriptListRow(item)) {
+      continue;
+    }
+    const rect = element.getBoundingClientRect();
+    if (
+      rect.height <= 0 ||
+      rect.bottom <= viewport.top ||
+      rect.top >= viewport.bottom
+    ) {
+      continue;
+    }
+    const identity = readerAnchorRowIdentity(item);
+    if (identity === null) continue;
+    const row = { ...identity, screenTop: rect.top - viewport.top };
+    rows.push(row);
+    if (rect.top <= readingY && rect.bottom > readingY) {
+      reading = readerAnchorReadingAt(row, element, rect.top, {
+        readingY,
+        viewportTop: viewport.top,
+      });
+    }
+  }
+  rows.sort((a, b) => a.screenTop - b.screenTop);
+  return { generation, reading, rows };
+}
+
+interface ReaderAnchorStore {
+  readonly source: ChatTimelineReaderAnchorSource;
+  readonly publish: (snapshot: ChatTimelineReaderAnchorSnapshot) => void;
+}
+
+function createReaderAnchorStore(detached: boolean): ReaderAnchorStore {
+  let snapshot: ChatTimelineReaderAnchorSnapshot = { detached, capture: null };
+  const listeners = new Set<() => void>();
+  return {
+    source: {
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+      getSnapshot: () => snapshot,
+    },
+    publish: (next) => {
+      snapshot = next;
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
 type ReaderTouchArm = Extract<
   NonNullable<ArmedReaderDeparture>,
   { readonly source: "touch" }
@@ -1489,8 +1724,10 @@ export function useChatTimelineFollowLatch(
     isCorrectionSuppressed,
     resolveSuppressedEndLanding,
     isReattachSuppressed,
+    onReaderContact,
   } = options;
   const permissionRef = useRef(initialScrollAtEnd);
+  const onReaderContactRef = useRef(onReaderContact);
   const [scrollNode, setScrollNode] = useState<HTMLElement | null>(null);
   const onFollowIntentChangeRef = useRef(onFollowIntentChange);
   const onReaderGestureRef = useRef(onReaderGesture);
@@ -1603,10 +1840,30 @@ export function useChatTimelineFollowLatch(
   // page can read a write as landed while WebKit still holds the offset - and
   // neither does a hold opening.
   const heldOffsetRef = useRef<HeldOffset | null>(null);
+  // Who owns the view, as a generation that moves each time it changes hands:
+  // the reader takes it, follow is granted, a navigation or a restore starts.
+  // A reader's anchor is taken under the generation in force and is good for
+  // that generation only.
+  const ownerGenerationRef = useRef(1);
+  // The generation of the anchor the list was last given, until the
+  // generation moves past it.
+  const suppliedGenerationRef = useRef<number | null>(null);
+  const [readerAnchorStore] = useState(() =>
+    createReaderAnchorStore(!initialScrollAtEnd),
+  );
+  // The frame that checks whether a detached reader's view has settled, and
+  // whether a report arrived since the last check.
+  const readerAnchorSettleFrameRef = useRef<number | null>(null);
+  const reportSinceSettleCheckRef = useRef(false);
+  const concealedRef = useRef(false);
 
   useLayoutEffect(
     () => () => {
       ownsFreeNavigationRef.current = false;
+      if (readerAnchorSettleFrameRef.current !== null) {
+        cancelAnimationFrame(readerAnchorSettleFrameRef.current);
+        readerAnchorSettleFrameRef.current = null;
+      }
     },
     [],
   );
@@ -1623,6 +1880,120 @@ export function useChatTimelineFollowLatch(
   useLayoutEffect(() => {
     onReaderGestureRef.current = onReaderGesture;
   }, [onReaderGesture]);
+
+  useLayoutEffect(() => {
+    onReaderContactRef.current = onReaderContact;
+  }, [onReaderContact]);
+
+  // The view changes hands. An anchor the list was given under the generation
+  // that ends is retired there at once, with any command the list holds: a
+  // pass between now and the next commit must not write the reader back.
+  const moveOwnerGeneration = useCallback((): void => {
+    const retired = ownerGenerationRef.current;
+    ownerGenerationRef.current = retired + 1;
+    if (suppliedGenerationRef.current === retired) {
+      suppliedGenerationRef.current = null;
+      listRef.current?.retireReaderAnchor(retired);
+    }
+  }, [listRef]);
+
+  const hasCurrentReaderAnchor = useCallback(
+    (): boolean =>
+      readerAnchorStore.source.getSnapshot().capture?.generation ===
+      ownerGenerationRef.current,
+    [readerAnchorStore],
+  );
+
+  // Takes the reader's anchor where the view stands now, under the generation
+  // in force. Only a detached reader has one.
+  const captureReaderAnchorNow = useCallback((): void => {
+    if (permissionRef.current || concealedRef.current) return;
+    const list = listRef.current;
+    if (!list) return;
+    const capture = captureReaderAnchor(list, ownerGenerationRef.current);
+    if (capture === null) return;
+    readerAnchorStore.publish({ detached: true, capture });
+  }, [listRef, readerAnchorStore]);
+
+  // Whether a detached reader's anchor may be taken where the view settles:
+  // nothing else owns the view (an owned navigation, a restore, concealment)
+  // and no contact is still moving it (a finger down, a scrollbar press).
+  const readerAnchorMayCapture = useCallback(
+    (): boolean =>
+      !permissionRef.current &&
+      !hasCurrentReaderAnchor() &&
+      !ownsFreeNavigationRef.current &&
+      isCorrectionSuppressed?.() !== true &&
+      !concealedRef.current &&
+      armedReaderDepartureRef.current?.source !== "touch" &&
+      !pressIsDownRef.current,
+    [hasCurrentReaderAnchor, isCorrectionSuppressed],
+  );
+
+  const captureReaderAnchorIfFree = useCallback((): void => {
+    if (readerAnchorSettleFrameRef.current !== null) {
+      cancelAnimationFrame(readerAnchorSettleFrameRef.current);
+      readerAnchorSettleFrameRef.current = null;
+    }
+    if (readerAnchorMayCapture()) captureReaderAnchorNow();
+  }, [captureReaderAnchorNow, readerAnchorMayCapture]);
+
+  // A detached reader with no anchor under this generation: the view may
+  // still be moving. Their anchor is taken once a whole frame passes with no
+  // scroll report, if nothing else owns the view by then; whatever ends that
+  // ownership (a lift, a release, a landing, the tile shown) looks again.
+  const noteReaderAnchorActivity = useCallback((): void => {
+    if (permissionRef.current || hasCurrentReaderAnchor()) return;
+    reportSinceSettleCheckRef.current = true;
+    if (readerAnchorSettleFrameRef.current !== null) return;
+    const check = (): void => {
+      readerAnchorSettleFrameRef.current = null;
+      if (reportSinceSettleCheckRef.current) {
+        reportSinceSettleCheckRef.current = false;
+        readerAnchorSettleFrameRef.current = requestAnimationFrame(check);
+        return;
+      }
+      if (readerAnchorMayCapture()) captureReaderAnchorNow();
+    };
+    readerAnchorSettleFrameRef.current = requestAnimationFrame(check);
+  }, [captureReaderAnchorNow, hasCurrentReaderAnchor, readerAnchorMayCapture]);
+
+  // Reader input that will move the view, or a move the app is about to make
+  // or has just made for a detached reader: the anchor under this generation
+  // is retired before anything can hold the view against it, and a new one is
+  // taken where the view settles.
+  const retireReaderAnchorForMove = useCallback((): void => {
+    if (permissionRef.current) return;
+    if (hasCurrentReaderAnchor()) moveOwnerGeneration();
+    noteReaderAnchorActivity();
+  }, [hasCurrentReaderAnchor, moveOwnerGeneration, noteReaderAnchorActivity]);
+
+  // Only input that moves the view: a click on the content (a disclosure, a
+  // copy, a link) publishes no reading position and keeps the anchor, which
+  // is what holds the reading point through what the click opens.
+  const retireReaderAnchorForIntent = useCallback(
+    (intent: ChatTimelineReaderGestureIntent): void => {
+      if (intent.publishesReaderPosition) retireReaderAnchorForMove();
+    },
+    [retireReaderAnchorForMove],
+  );
+
+  // The app moved a detached reader's view (an inline editor keeping its
+  // caret in view): their anchor gives way to it. The list's own writes are
+  // what holds the anchor.
+  const retireReaderAnchorForWrite = useCallback(
+    (move: ChatTimelineScrollerMove): void => {
+      if (move.source === "app") retireReaderAnchorForMove();
+    },
+    [retireReaderAnchorForMove],
+  );
+
+  // A concealed tile's view is nothing a detached reader did: no reading of
+  // it retires their anchor, takes one, or follows them (`setConcealed`).
+  const isConcealedFromReader = useCallback(
+    (): boolean => concealedRef.current && !permissionRef.current,
+    [],
+  );
 
   const cancelActiveCorrection = useCallback((): void => {
     const correction = activeCorrectionRef.current;
@@ -1832,9 +2203,19 @@ export function useChatTimelineFollowLatch(
         armedReaderDepartureRef.current = null;
       }
       permissionRef.current = isFollowing;
+      // A reader who follows owns no anchor, and the view changes hands; one
+      // who stops is given an anchor where their view lands or settles.
+      if (isFollowing) moveOwnerGeneration();
+      readerAnchorStore.publish({ detached: !isFollowing, capture: null });
+      if (!isFollowing) noteReaderAnchorActivity();
       onFollowIntentChangeRef.current?.(isFollowing);
     },
-    [cancelActiveCorrection],
+    [
+      cancelActiveCorrection,
+      moveOwnerGeneration,
+      noteReaderAnchorActivity,
+      readerAnchorStore,
+    ],
   );
 
   // A detached reader becoming a following one is the transition a reader
@@ -1910,15 +2291,25 @@ export function useChatTimelineFollowLatch(
 
   const setExplicitFollowIntent = useCallback(
     (isFollowing: boolean): void => {
+      const wasFollowing = permissionRef.current;
       if (isFollowing) grantFollow("explicit");
       else setFollowIntent(false);
       oweDepartureAtView();
+      // The host stopped a following reader where an end navigation landed
+      // short: what they read is taken there.
+      if (!isFollowing && wasFollowing) captureReaderAnchorIfFree();
     },
-    [grantFollow, oweDepartureAtView, setFollowIntent],
+    [
+      captureReaderAnchorIfFree,
+      grantFollow,
+      oweDepartureAtView,
+      setFollowIntent,
+    ],
   );
 
   const noteReaderGesture = useCallback(
     (intent: ChatTimelineReaderGestureIntent): void => {
+      retireReaderAnchorForIntent(intent);
       readerGestureGenerationRef.current += 1;
       noteReaderInputTime(lastReaderInputAtRef, intent);
       readerMomentumEndRef.current = null;
@@ -1991,6 +2382,7 @@ export function useChatTimelineFollowLatch(
       cancelActiveCorrection,
       listRef,
       retireEndWrites,
+      retireReaderAnchorForIntent,
       supersedePendingEndCorrection,
     ],
   );
@@ -2001,6 +2393,40 @@ export function useChatTimelineFollowLatch(
   // the two (a resize, a commit, a correction's frame) can read. The next is
   // measured from it, as from a report. The ledger is left null: only a
   // report starts it again after reader input, whose arm decides until then.
+  // A detached reader's view found somewhere nothing announced, in either
+  // direction: their own scroll by input the app never saw (Space handled by
+  // the browser, autoscroll, a drag's edge scroll), or one the list's hold
+  // already wrote back, which `noteScrollerMoved` carries as the difference.
+  // Their anchor is retired so it stops holding against them. The browser's
+  // own moves are not theirs: dropping an end write, or clamping the view onto
+  // an end that came down to it, which only ever lowers the offset.
+  const noteUnannouncedDetachedMove = useCallback(
+    (
+      geometry: ChatTimelineScrollGeometry,
+      expected: number | null,
+      droppedEndWrite: boolean,
+    ): void => {
+      if (permissionRef.current || expected === null || droppedEndWrite) {
+        return;
+      }
+      const resting = restingScrollTop(geometry);
+      if (
+        Math.abs(resting - expected) <= CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX
+      ) {
+        return;
+      }
+      if (
+        isChatTimelineAtStrictBottom(geometry) &&
+        resting <= expected + CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX
+      ) {
+        return;
+      }
+      retireReaderAnchorForMove();
+      onReaderContactRef.current?.();
+    },
+    [retireReaderAnchorForMove],
+  );
+
   const noteViewRead = useCallback(
     (geometry: ChatTimelineScrollGeometry): boolean => {
       // A read can see the browser drop an end write before the report of it
@@ -2010,12 +2436,13 @@ export function useChatTimelineFollowLatch(
       if (expected === null) return false;
       const resting = restingScrollTop(geometry);
       expectedScrollTopRef.current = resting;
+      noteUnannouncedDetachedMove(geometry, expected, droppedEndWrite);
       return (
         !droppedEndWrite &&
         resting < expected - CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX
       );
     },
-    [isDroppedEndWrite],
+    [isDroppedEndWrite, noteUnannouncedDetachedMove],
   );
 
   // A following reader under no arm whose view moved away from the end,
@@ -2261,12 +2688,15 @@ export function useChatTimelineFollowLatch(
   }, [createActiveCorrection, grantFollow, listRef]);
 
   const beginOwnedFreeNavigation = useCallback((): void => {
+    // The navigation owns the view from here: the reader's anchor goes before
+    // its first write, and a new one is taken where it lands.
+    retireReaderAnchorForMove();
     cancelActiveCorrection();
     readerEndCandidateRef.current = null;
     readerMomentumEndRef.current = null;
     armedReaderDepartureRef.current = { source: "owned-navigation" };
     ownsFreeNavigationRef.current = true;
-  }, [cancelActiveCorrection]);
+  }, [cancelActiveCorrection, retireReaderAnchorForMove]);
 
   const completeOwnedEndNavigation = useCallback(
     (didLandAtEnd: boolean): void => {
@@ -2274,8 +2704,15 @@ export function useChatTimelineFollowLatch(
       if (didLandAtEnd) grantFollow("owned-end-navigation-landed");
       else setFollowIntent(false);
       oweDepartureAtView();
+      if (!didLandAtEnd) captureReaderAnchorIfFree();
     },
-    [cancelActiveCorrection, grantFollow, oweDepartureAtView, setFollowIntent],
+    [
+      cancelActiveCorrection,
+      captureReaderAnchorIfFree,
+      grantFollow,
+      oweDepartureAtView,
+      setFollowIntent,
+    ],
   );
 
   // A correction suppression (a hydration restore's) lets a strict-bottom
@@ -2391,7 +2828,14 @@ export function useChatTimelineFollowLatch(
     }
     setFollowIntent(false);
     oweDepartureAtView();
-  }, [listRef, oweDepartureAtView, reconcileStrictBottom, setFollowIntent]);
+    captureReaderAnchorIfFree();
+  }, [
+    captureReaderAnchorIfFree,
+    listRef,
+    oweDepartureAtView,
+    reconcileStrictBottom,
+    setFollowIntent,
+  ]);
 
   const cancelOwnedFreeNavigation = useCallback((): void => {
     if (!ownsFreeNavigationRef.current) return;
@@ -2399,7 +2843,10 @@ export function useChatTimelineFollowLatch(
     if (armedReaderDepartureRef.current?.source === "owned-navigation") {
       armedReaderDepartureRef.current = null;
     }
-  }, []);
+    // Whatever cancelled it decides the view; a detached reader's anchor is
+    // taken where it settles.
+    noteReaderAnchorActivity();
+  }, [noteReaderAnchorActivity]);
 
   const tryReattachReader = useCallback(
     (node: HTMLElement, geometry: ChatTimelineScrollGeometry): boolean => {
@@ -2578,8 +3025,9 @@ export function useChatTimelineFollowLatch(
         expectedScrollTopRef.current = base + delta;
       }
       if (geometry !== null) noteEndWrite(move, geometry);
+      retireReaderAnchorForWrite(move);
     },
-    [isDroppedEndWriteAtOrigin, noteEndWrite],
+    [isDroppedEndWriteAtOrigin, noteEndWrite, retireReaderAnchorForWrite],
   );
 
   // The first report after a lift that a held-back write may land after: a
@@ -2620,13 +3068,14 @@ export function useChatTimelineFollowLatch(
       const droppedEndWrite = isDroppedEndWrite(geometry, true, expected);
       const resting = restingScrollTop(geometry);
       expectedScrollTopRef.current = resting;
+      noteUnannouncedDetachedMove(geometry, expected, droppedEndWrite);
       return (
         !droppedEndWrite &&
         expected !== null &&
         resting < expected - CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX
       );
     },
-    [isDroppedEndWrite],
+    [isDroppedEndWrite, noteUnannouncedDetachedMove],
   );
 
   // A detached reader whose departure is published. Whether the strict
@@ -2874,7 +3323,7 @@ export function useChatTimelineFollowLatch(
     [publishArmedDeparture, setFollowIntent],
   );
 
-  const observeLiveGeometry = useCallback((): void => {
+  const judgeLiveGeometry = useCallback((): void => {
     const node = listRef.current?.getScrollableNode();
     if (!node) return;
     const geometry = readScrollGeometry(node);
@@ -2948,6 +3397,12 @@ export function useChatTimelineFollowLatch(
     startEndCorrection,
     tryReattachReader,
   ]);
+
+  const observeLiveGeometry = useCallback((): void => {
+    if (isConcealedFromReader()) return;
+    noteReaderAnchorActivity();
+    judgeLiveGeometry();
+  }, [isConcealedFromReader, judgeLiveGeometry, noteReaderAnchorActivity]);
 
   // The reader reached the end they asked for while the transcript held
   // reattachment off. It has settled, and the tail may have grown past them
@@ -3057,7 +3512,7 @@ export function useChatTimelineFollowLatch(
     ],
   );
 
-  const followEndIfPermitted = useCallback((): void => {
+  const maintainFollow = useCallback((): void => {
     const list = listRef.current;
     const node = list?.getScrollableNode();
     if (!list || !node) return;
@@ -3133,6 +3588,10 @@ export function useChatTimelineFollowLatch(
     setFollowIntent,
     startEndCorrection,
   ]);
+
+  const followEndIfPermitted = useCallback((): void => {
+    if (!isConcealedFromReader()) maintainFollow();
+  }, [isConcealedFromReader, maintainFollow]);
 
   // Either hold bit falling: once neither holds, the correction owed is one
   // ordinary maintenance pass, judged against the view as it now stands. Its
@@ -3285,6 +3744,9 @@ export function useChatTimelineFollowLatch(
       followEndIfPermitted();
     };
     const handleScrollEnd = (event: Event): void => {
+      // The transcript's own scroll ended: a detached reader's view has
+      // settled, and their anchor is taken there.
+      if (event.target === node) captureReaderAnchorIfFree();
       // A wheel whose departure the tail published ahead of its report, and
       // whose nested scroller owned its whole sequence: no report of the
       // transcript's will come, so the wait for one is over. The same
@@ -3320,6 +3782,10 @@ export function useChatTimelineFollowLatch(
       noteWheelGesture(direction);
     };
     const handleTouchStart = (event: TouchEvent): void => {
+      // The contact can move the view with no event of its own: a detached
+      // reader's anchor goes now, before a pass can hold against the finger.
+      retireReaderAnchorForMove();
+      onReaderContactRef.current?.();
       lastTouchClientYRef.current = event.touches.item(0)?.clientY ?? null;
       touchAwayFloorRef.current = null;
       const liveNode = listRef.current?.getScrollableNode();
@@ -3378,6 +3844,9 @@ export function useChatTimelineFollowLatch(
       ) {
         expectedScrollTopRef.current = restingScrollTop(liveGeometry);
       }
+      // The contact is over; momentum may still carry the view, and the
+      // anchor is taken once it rests.
+      noteReaderAnchorActivity();
       const armedDeparture = armedReaderDepartureRef.current;
       if (armedDeparture?.source !== "touch") {
         touchAwayFloorRef.current = null;
@@ -3417,21 +3886,28 @@ export function useChatTimelineFollowLatch(
     };
     // Every clear of `pressIsDownRef` publishes nothing and reads no geometry:
     // the press ending is not itself reader movement, and the correction that
-    // follows decides what to do from live geometry as it always has.
-    const clearPressIsDown = (): void => {
+    // follows decides what to do from live geometry as it always has. A
+    // detached reader's anchor, which a held press keeps from being taken, is
+    // taken once the view rests after it.
+    const releasePress = (): void => {
+      if (!pressIsDownRef.current) return;
       pressIsDownRef.current = false;
+      noteReaderAnchorActivity();
+    };
+    const clearPressIsDown = (): void => {
+      releasePress();
     };
     // A pointer event with no button down cannot belong to a held press, so it
     // stands for a release this node never saw: one delivered to another
     // element, or swallowed while the window was not focused.
     const clearPressIsDownIfNoButtons = (event: PointerEvent): void => {
       if (event.buttons !== 0) return;
-      pressIsDownRef.current = false;
+      releasePress();
     };
     const completePointerPreflight = (): void => {
       // Ahead of the arm test below, which is a no-op once the arm is spent:
       // the release ends the press whether or not an arm is still standing.
-      pressIsDownRef.current = false;
+      releasePress();
       const armedDeparture = armedReaderDepartureRef.current;
       if (
         armedDeparture?.source === "gesture" &&
@@ -3467,6 +3943,43 @@ export function useChatTimelineFollowLatch(
         armedReaderDepartureRef.current = null;
       }
     };
+    // The app is about to scroll an element into view for a detached reader
+    // (`announceChatTimelineReveal`).
+    const handleAppReveal = (): void => {
+      retireReaderAnchorForMove();
+    };
+    // A Tab moves focus, and the browser scrolls the focused element into
+    // view as part of that same default action, after `focusin`. The key is
+    // seen first, in the window's capture phase; the focus it moves into the
+    // transcript is the reader's, so their anchor goes before the scroll. Not
+    // a gesture of its own: a pointer-less contact with no direction is the
+    // scrollbar press shape (`pressStandsAfterIntent`), which no release would
+    // end here.
+    let tabPending = false;
+    let tabPendingTimer: number | null = null;
+    const clearTabPending = (): void => {
+      tabPending = false;
+      if (tabPendingTimer !== null) {
+        window.clearTimeout(tabPendingTimer);
+        tabPendingTimer = null;
+      }
+    };
+    const handleTabKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== "Tab") return;
+      clearTabPending();
+      tabPending = true;
+      tabPendingTimer = window.setTimeout(clearTabPending, 0);
+    };
+    const handleFocusIn = (): void => {
+      if (!tabPending) return;
+      clearTabPending();
+      retireReaderAnchorForMove();
+      onReaderContactRef.current?.();
+    };
+    node.addEventListener(CHAT_TIMELINE_APP_REVEAL_EVENT, handleAppReveal);
+    window.addEventListener("keydown", handleTabKeyDown, { capture: true });
+    window.addEventListener("keyup", clearTabPending, { capture: true });
+    node.addEventListener("focusin", handleFocusIn, { capture: true });
     node.addEventListener("wheel", handleWheel, { passive: true });
     window.addEventListener("wheel", handleWheelDispatched, { passive: true });
     // `scrollend` does not bubble: a nested scroller's reaches this node only
@@ -3548,6 +4061,13 @@ export function useChatTimelineFollowLatch(
         CHAT_TIMELINE_SCROLLER_MOVED_EVENT,
         noteScrollerMoved,
       );
+      node.removeEventListener(CHAT_TIMELINE_APP_REVEAL_EVENT, handleAppReveal);
+      window.removeEventListener("keydown", handleTabKeyDown, {
+        capture: true,
+      });
+      window.removeEventListener("keyup", clearTabPending, { capture: true });
+      node.removeEventListener("focusin", handleFocusIn, { capture: true });
+      clearTabPending();
       node.removeEventListener("wheel", handleWheel);
       window.removeEventListener("wheel", handleWheelDispatched);
       node.removeEventListener("scrollend", handleScrollEnd, { capture: true });
@@ -3577,15 +4097,52 @@ export function useChatTimelineFollowLatch(
   }, [
     scrollNode,
     cancelActiveCorrection,
+    captureReaderAnchorIfFree,
     followEndIfPermitted,
     listRef,
+    noteReaderAnchorActivity,
     noteReaderGesture,
     noteReaderLift,
     noteScrollerMoved,
     observeLiveGeometry,
     retireEndWrites,
+    retireReaderAnchorForMove,
     supersedePendingEndCorrection,
   ]);
+
+  const noteReaderAnchorSupplied = useCallback((generation: number): void => {
+    if (generation === ownerGenerationRef.current) {
+      suppliedGenerationRef.current = generation;
+    }
+  }, []);
+
+  const noteRestoreIssued = useCallback((): void => {
+    retireReaderAnchorForMove();
+  }, [retireReaderAnchorForMove]);
+
+  // Taken where the restore landed even if its suppression has yet to lift:
+  // the restore is done with the view.
+  const noteRestoreLanded = useCallback((): void => {
+    if (readerAnchorSettleFrameRef.current !== null) {
+      cancelAnimationFrame(readerAnchorSettleFrameRef.current);
+      readerAnchorSettleFrameRef.current = null;
+    }
+    if (!hasCurrentReaderAnchor()) captureReaderAnchorNow();
+  }, [captureReaderAnchorNow, hasCurrentReaderAnchor]);
+
+  const setConcealed = useCallback(
+    (concealed: boolean): void => {
+      if (concealedRef.current === concealed) return;
+      concealedRef.current = concealed;
+      if (concealed || permissionRef.current) return;
+      // Shown again. The detached reader's reports were not read while
+      // concealed, so the next one re-bases the ledger rather than being
+      // judged against it.
+      expectedScrollTopRef.current = null;
+      noteReaderAnchorActivity();
+    },
+    [noteReaderAnchorActivity],
+  );
 
   return useMemo(
     () => ({
@@ -3605,6 +4162,11 @@ export function useChatTimelineFollowLatch(
       setWindowInvalidated,
       openStructuralHold,
       closeStructuralHold,
+      readerAnchor: readerAnchorStore.source,
+      noteReaderAnchorSupplied,
+      noteRestoreIssued,
+      noteRestoreLanded,
+      setConcealed,
     }),
     [
       beginOwnedEndNavigation,
@@ -3616,10 +4178,15 @@ export function useChatTimelineFollowLatch(
       followEndIfPermitted,
       hasPendingEndCorrection,
       isAtStrictEnd,
+      noteReaderAnchorSupplied,
       noteReaderGesture,
+      noteRestoreIssued,
+      noteRestoreLanded,
       observeLiveGeometry,
       openStructuralHold,
+      readerAnchorStore,
       reconcileTurnAtRest,
+      setConcealed,
       setExplicitFollowIntent,
       setWindowInvalidated,
       takeFollowGrant,

@@ -1,3 +1,4 @@
+import { announceChatTimelineReveal } from "@/components/chat/chat-timeline-follow-latch";
 import {
   FIND_BLOCK_ATTR,
   FIND_HIT_ATTR,
@@ -184,16 +185,21 @@ export class ChatFindHighlighter {
     if (input.scrollActiveIntoView) {
       if (activeBlock !== null) {
         this.pulseBlock(activeBlock);
+        announceChatTimelineReveal(activeBlock);
         activeBlock.scrollIntoView({
           block: this.lastNavigatedBlock === activeBlock ? "nearest" : "center",
           inline: "nearest",
         });
       } else {
         // Also reveal matches inside a card's own height-capped scroller.
-        activeRange?.startContainer.parentElement?.scrollIntoView({
-          block: "nearest",
-          inline: "nearest",
-        });
+        const rangeParent = activeRange?.startContainer.parentElement;
+        if (rangeParent) {
+          announceChatTimelineReveal(rangeParent);
+          rangeParent.scrollIntoView({
+            block: "nearest",
+            inline: "nearest",
+          });
+        }
       }
       this.lastNavigatedBlock = activeBlock;
     }
