@@ -35,7 +35,7 @@ export interface HostsRunningConfiguration {
    * be read and nothing earlier is known; `ready` once it answered, kept on
    * its last answer while a later read fails.
    */
-  readonly state: "loading" | "ready" | "failed";
+  readonly state: "loading" | "ready" | "failed" | "refused";
   /**
    * This window's own computer has an unresolved status (not yet in `hosts`
    * either way), independent of `state`: the cloud's host list can answer

@@ -961,9 +961,9 @@ function activateRefusalMessage(
 /** A Local pick needs no membership; an unresolved pick cannot claim its result. */
 function settingsMembershipState(
   pick: EnvironmentPick,
-  state: "ready" | "loading" | "failed",
+  state: "ready" | "loading" | "failed" | "refused",
 ): "ready" | "loading" | "failed" {
   if (pick.kind === "local") return "ready";
   if (pick.kind === "unresolved") return "loading";
-  return state;
+  return state === "refused" ? "failed" : state;
 }

@@ -247,7 +247,12 @@ export function TeamProviders(): ReactNode {
         onRetry={read.retry}
         ready={query.data !== undefined}
         rows={rows}
-        onSelect={selectProvider}
+        onSelect={(next) => {
+          const focus = useProvidersFocusStore.getState();
+          focus.clearFocusHarnessId();
+          focus.clearFocusTab();
+          selectProvider(next);
+        }}
         profiles={profiles}
         packIds={packIds}
         packs={packs}

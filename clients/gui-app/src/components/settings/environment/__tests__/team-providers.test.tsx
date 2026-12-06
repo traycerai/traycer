@@ -689,6 +689,30 @@ describe("TeamProviders items", () => {
     ).toBeGreaterThan(0);
   });
 
+  it("keeps a manual provider pick while a linked sign-in waits for hosts", async () => {
+    const hosts = Promise.withResolvers<{ hosts: [] }>();
+    const harness = mountTeamPage(poolSource("editor"), {
+      ...handlers(() => []),
+      "environment.host.list": () => hosts.promise,
+    });
+    useProvidersFocusStore.getState().setProfileFocus({
+      harnessId: "codex",
+      hostId: "host-b",
+      profileId: "work",
+      startSignIn: true,
+    });
+    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    await screen.findByRole("navigation", { name: "Providers" });
+    await userEvent.click(railButton("Cursor"));
+    expect(railButton("Cursor").getAttribute("aria-current")).toBe("true");
+    expect(useProvidersFocusStore.getState().focusHarnessId).toBeNull();
+    await act(async () => {
+      hosts.resolve({ hosts: [] });
+      await hosts.promise;
+    });
+    expect(railButton("Cursor").getAttribute("aria-current")).toBe("true");
+  });
+
   it("opens a Providers link that lands here on its provider and keeps none of it for a later page", async () => {
     // A chat's Sign in once Settings has placed it on this team (its computer
     // serves the team, or could not be entered): the computer is spent, the

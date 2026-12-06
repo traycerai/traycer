@@ -106,7 +106,12 @@ export function useHostsRunningConfiguration(
     firsthand: scope.hosts.map(firsthandHost),
   });
   let state: HostsRunningConfiguration["state"] = "loading";
-  if (data !== undefined) state = "ready";
+  if (
+    list.error !== null &&
+    environmentReadData({ data: true, error: list.error }) === undefined
+  )
+    state = "refused";
+  else if (data !== undefined) state = "ready";
   else if (
     list.isError ||
     (personalTarget && personal.resolved && environmentId === null)

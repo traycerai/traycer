@@ -24,6 +24,7 @@ import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope
 /** Resolves a named entry before letting any Settings host panel read. */
 export function useSettingsHostEntry(): {
   readonly failed: boolean;
+  readonly authorityRefused: boolean;
   readonly retryStatus: (() => void) | null;
   readonly retry: () => void;
   /**
@@ -138,10 +139,12 @@ export function useSettingsHostEntry(): {
   };
   return {
     retryStatus: statusState === "failed" ? retryStatus : null,
+    authorityRefused: membership.state === "refused",
     failed:
       targetHostId !== null &&
       (bindings.failedHostIds.includes(targetHostId) ||
-        (binding !== undefined && membership.state === "failed")),
+        (binding !== undefined &&
+          ["failed", "refused"].includes(membership.state))),
     retry: () => {
       bindings.retryFailed();
       membership.retry();

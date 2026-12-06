@@ -1398,6 +1398,8 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
   };
 });
 
+const entryReadMocks = vi.hoisted(() => ({ refused: false }));
+
 // A Providers link naming another computer enters it through the Settings
 // host entry (`useSettingsHostEntry`), which places a computer by its
 // Environment row. Every computer here has a Local row: the page this file
@@ -1417,15 +1419,17 @@ vi.mock(
         readonly hosts: readonly HostScopeOption[];
       }) => ({
         picker: {
-          localRows: scope.hosts.map((host) => ({
-            kind: "local",
-            hostId: host.hostId,
-            name: host.name,
-            subtitle: "",
-            verb: null,
-            needsUpdate: false,
-            defaultsToLocal: true,
-          })),
+          localRows: (entryReadMocks.refused ? [] : scope.hosts).map(
+            (host) => ({
+              kind: "local",
+              hostId: host.hostId,
+              name: host.name,
+              subtitle: "",
+              verb: null,
+              needsUpdate: false,
+              defaultsToLocal: true,
+            }),
+          ),
           defaultPick: { kind: "personal" },
         },
         statuses: new Map(
@@ -1445,7 +1449,14 @@ vi.mock(
       typeof import("@/hooks/bots/use-host-environment-bindings-query")
     >()),
     useHostEnvironmentBindings: () => ({
-      byHostId: new Map(),
+      byHostId: entryReadMocks.refused
+        ? new Map([
+            [
+              "host-a",
+              { explicit: true, environment: { environmentId: "team-env" } },
+            ],
+          ])
+        : new Map(),
       ownSettingsHostIds: [],
       failedHostIds: [],
       retryFailed: () => undefined,
@@ -1460,7 +1471,7 @@ vi.mock(
     >()),
     useHostsRunningConfiguration: () => ({
       hosts: [],
-      state: "loading",
+      state: entryReadMocks.refused ? "refused" : "loading",
       collisions: [],
       retry: () => undefined,
       thisComputerUnread: false,
@@ -2999,6 +3010,7 @@ describe("<ProvidersSettingsPanel />", () => {
     hostScopeMocks.hostId = "host-a";
     hostScopeMocks.host = undefined;
     hostScopeMocks.hosts = undefined;
+    entryReadMocks.refused = false;
     // Reset alongside the rest: a test that pins an unusable status would
     // otherwise leave every later one scoped to a host with no client.
     hostScopeMocks.status = undefined;
@@ -3727,6 +3739,44 @@ describe("<ProvidersSettingsPanel />", () => {
     // host-b's rail took it: a rail for another computer refuses the link and
     // opens on the first row.
     expect(currentProfileLabel()).toBe("Work");
+  });
+
+  it("supersedes an earlier host entry when a link names the computer already shown", async () => {
+    listTwoComputers();
+    providerMocks.listResult.data = {
+      providers: [codePasteReauthProviderState()],
+    };
+    carryViewedHostIntoSettingsScope("host-b");
+    useProvidersFocusStore.getState().setProfileFocus({
+      harnessId: "codex",
+      hostId: "host-a",
+      profileId: "managed-1",
+      startSignIn: true,
+    });
+    render(<PickedProvidersPage />);
+    await waitFor(() =>
+      expect(providerMocks.startLoginMutate).toHaveBeenCalled(),
+    );
+    expect(useSettingsEnvironmentPickStore.getState().pick).toMatchObject({
+      kind: "local",
+      hostId: "host-a",
+    });
+    expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
+  });
+
+  it("ends a link hold when the membership read refuses authority", async () => {
+    rememberTeamPage();
+    entryReadMocks.refused = true;
+    useProvidersFocusStore.getState().setProfileFocus({
+      harnessId: "codex",
+      hostId: "host-a",
+      profileId: "managed-1",
+      startSignIn: true,
+    });
+    render(<PickedProvidersPage />);
+    await screen.findByTestId("team-providers-page");
+    expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
+    expect(providerMocks.startLoginMutate).not.toHaveBeenCalled();
   });
 
   it("applies a deep link armed AFTER mount — the keep-alive case", () => {

@@ -57,10 +57,13 @@ function useProvidersDeepLinkEntry(
   const [releasedAct, setReleasedAct] = useState<number | null>(null);
   useLayoutEffect(() => {
     if (focusHostId === null) return;
-    if (focusHostId !== shownHostId)
+    if (
+      focusHostId !== shownHostId ||
+      (pendingHostId !== null && pendingHostId !== focusHostId)
+    )
       carryViewedHostIntoSettingsScope(focusHostId);
     useProvidersFocusStore.getState().clearFocusHostId();
-  }, [focusHostId, shownHostId]);
+  }, [focusHostId, shownHostId, pendingHostId]);
   const waits =
     linkArmed &&
     pendingHostId !== null &&
@@ -135,9 +138,9 @@ function ProvidersDeepLinkPlacing(props: {
   });
   useLayoutEffect(() => {
     if (!failed) return;
-    if (watching) endWait();
+    if (watching || entry.authorityRefused) endWait();
     else readAgain();
-  }, [failed, watching]);
+  }, [failed, watching, entry.authorityRefused]);
   return (
     <div className="flex-1" data-testid="providers-deep-link-pending">
       <MutedAgentSpinner />
