@@ -53,6 +53,7 @@ import type {
   ToolCallManagedCommand,
   ToolCallMcpAppStamp,
   ToolCallFeedbackDraftStamp,
+  ToolCallSandboxCreated,
   ToolCallSandboxSetupProposalStamp,
   ToolCallArtifactStamp,
   ToolInputDetail,
@@ -216,6 +217,11 @@ export interface ToolSegment {
   // other call). Routes the call to the draft's card.
   feedbackDraft: ToolCallFeedbackDraftStamp | null;
   readonly sandboxSetupProposal?: ToolCallSandboxSetupProposalStamp;
+  // The sandbox a `traycer_sandbox_create` call created, stamped on the block
+  // at completion. Routes the call to the sandbox card. Absent for every
+  // other call, for a create the server refused, and for a create persisted
+  // before the host carried this, which stays a plain row.
+  readonly sandbox?: ToolCallSandboxCreated;
 }
 
 // Recursive: a subagent's own children can themselves be nested subagent

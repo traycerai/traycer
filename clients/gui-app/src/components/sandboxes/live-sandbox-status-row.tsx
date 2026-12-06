@@ -24,6 +24,7 @@ import type { SandboxPageConfiguration } from "@/lib/sandboxes/sandbox-row-lines
 import { stageConfigurationKey } from "@/lib/sandboxes/sandbox-stage-model";
 import {
   sandboxOpenStopOffer,
+  SANDBOX_OFFERS_NOTHING,
   sandboxIdleTag,
   sandboxShapeTags,
   sandboxStatusPills,
@@ -39,6 +40,8 @@ interface LiveSandboxStatusRowProps {
    * up; `null` on a surface that has no start to count from.
    */
   readonly creatingSince: number | null;
+  /** A surface that only shows: the row keeps its live state and offers no action. */
+  readonly readOnly: boolean;
   readonly className: string | undefined;
   readonly testId: string | undefined;
 }
@@ -58,7 +61,9 @@ export function LiveSandboxStatusRow(
     summary,
     useSandboxConfigurations(),
   );
-  const offer = sandboxOpenStopOffer(summary);
+  const offer = props.readOnly
+    ? SANDBOX_OFFERS_NOTHING
+    : sandboxOpenStopOffer(summary);
   const openWith = offer.open ? configuration : null;
   // Only Stop's failure: this row runs no other verb, and another surface's
   // failed action is that surface's to report.
@@ -68,20 +73,11 @@ export function LiveSandboxStatusRow(
       ? sandboxOperationShown(operation, () => offer.stop)
       : null;
   const quiet = sandboxStatusQuiet(summary.state);
-  // The idle period in effect: the row's own, else its configuration's
-  // default, read only for a row that sets none and shows the tag.
-  const idleTagShown = density === "card" && !quiet;
-  const configuredDefaults = useSandboxDefaultsLookup(
-    idleTagShown && summary.idleMinutes === null,
+  const idleTag = useSandboxIdleTag(
+    summary,
+    configuration,
+    density === "card" && !quiet,
   );
-  const configuredIdleMinutes =
-    configuration === null
-      ? null
-      : (configuredDefaults(stageConfigurationKey(configuration))
-          ?.idleMinutes ?? null);
-  const idleTag = idleTagShown
-    ? sandboxIdleTag(summary, summary.idleMinutes ?? configuredIdleMinutes)
-    : null;
   const shape = sandboxShapeTags(summary);
   return (
     <SandboxStatusRow
@@ -114,6 +110,28 @@ export function LiveSandboxStatusRow(
       testId={props.testId}
     />
   );
+}
+
+/**
+ * The idle tag for the period in effect: the row's own, else its
+ * configuration's default, which is read only for a row that sets none and
+ * shows the tag (`shown`).
+ */
+function useSandboxIdleTag(
+  summary: SandboxSummary,
+  configuration: SandboxPageConfiguration | null,
+  shown: boolean,
+): string | null {
+  const configuredDefaults = useSandboxDefaultsLookup(
+    shown && summary.idleMinutes === null,
+  );
+  if (!shown) return null;
+  const configuredIdleMinutes =
+    configuration === null
+      ? null
+      : (configuredDefaults(stageConfigurationKey(configuration))
+          ?.idleMinutes ?? null);
+  return sandboxIdleTag(summary, summary.idleMinutes ?? configuredIdleMinutes);
 }
 
 /**

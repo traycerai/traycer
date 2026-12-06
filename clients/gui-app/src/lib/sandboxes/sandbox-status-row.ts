@@ -28,8 +28,11 @@ export type SandboxStatusTone =
   | "destructive"
   | "muted";
 
-/** A filled dot is a state that holds; `ring` is rest; `pulse` is a move in flight. */
-export type SandboxStatusDot = "solid" | "ring" | "pulse";
+/**
+ * A filled dot is a state that holds; `ring` is rest; `pulse` is a move in
+ * flight; `none` is a pill that states no state.
+ */
+export type SandboxStatusDot = "solid" | "ring" | "pulse" | "none";
 
 export interface SandboxStatusPill {
   readonly word: string;
@@ -68,6 +71,16 @@ const STATE_LOOK: Record<
 export const SANDBOX_DESTROYED_PILL: SandboxStatusPill = {
   word: sandboxRowStateWord({ state: "destroyed", updating: false }),
   ...STATE_LOOK.destroyed,
+};
+
+/**
+ * The pill of a sandbox whose row was kept through a failed read: its state
+ * may have moved since, so none is stated.
+ */
+export const SANDBOX_STATUS_UNAVAILABLE_PILL: SandboxStatusPill = {
+  word: "Status unavailable",
+  tone: "muted",
+  dot: "none",
 };
 
 /**
@@ -147,7 +160,10 @@ export interface SandboxOpenStopOffer {
   readonly stop: boolean;
 }
 
-const OFFERS_NOTHING: SandboxOpenStopOffer = { open: false, stop: false };
+export const SANDBOX_OFFERS_NOTHING: SandboxOpenStopOffer = {
+  open: false,
+  stop: false,
+};
 
 /**
  * What the row offers: Open on a sandbox that is awake or at rest, and Stop
@@ -157,7 +173,8 @@ const OFFERS_NOTHING: SandboxOpenStopOffer = { open: false, stop: false };
 export function sandboxOpenStopOffer(
   summary: Pick<SandboxSummary, "state" | "kind" | "frozen">,
 ): SandboxOpenStopOffer {
-  if (summary.kind === "automation" || summary.frozen) return OFFERS_NOTHING;
+  if (summary.kind === "automation" || summary.frozen)
+    return SANDBOX_OFFERS_NOTHING;
   switch (summary.state) {
     case "awake":
       return { open: true, stop: true };
@@ -165,6 +182,6 @@ export function sandboxOpenStopOffer(
     case "stopped":
       return { open: true, stop: false };
     default:
-      return OFFERS_NOTHING;
+      return SANDBOX_OFFERS_NOTHING;
   }
 }
