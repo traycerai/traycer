@@ -252,7 +252,7 @@ function mountTree(answer: HostAnswer): Mounted {
               <ChatTreePanelBody
                 epicId={EPIC_ID}
                 tabId={TAB_ID}
-                messageHits={CHAT_TREE_MESSAGE_HITS_NONE}
+                messageHits={{ ...CHAT_TREE_MESSAGE_HITS_NONE }}
               />
             </DndContext>
           </EpicSessionHostClientContext.Provider>

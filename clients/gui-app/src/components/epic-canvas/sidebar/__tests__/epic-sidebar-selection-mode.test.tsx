@@ -11,6 +11,22 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { HostRuntime } from "@traycer-clients/shared/host-client/host-runtime";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { HostDirectoryService } from "@/lib/host/host-directory-service";
+import * as hostConnectionRegistry from "@traycer-clients/shared/host-client/host-connection-registry";
+import * as remoteSessions from "@traycer-clients/shared/host-transport/remote";
+import * as wakeSignals from "@/lib/host/stream-wake-reconnect";
+import { AuthService } from "@/lib/auth/auth-service";
+import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
+import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
+import { NO_SERVING_PEER_DECISION } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import { mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { toast } from "sonner";
 import {
   HostRpcError,
@@ -21,7 +37,7 @@ import {
   PoolReplacementAbandonedWriteError,
 } from "@/lib/local-epic-write-outcome";
 import { domMax, LazyMotion } from "motion/react";
-import { forwardRef, type ReactElement, type ReactNode } from "react";
+import { forwardRef, type ReactElement, type ReactNode, useState } from "react";
 import { userEvent } from "@testing-library/user-event";
 import type { Mock } from "vitest";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -55,6 +71,7 @@ import {
 } from "@/components/epic-canvas/sidebar/chat-tree-surface";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import {
   requestSidebarNodeReveal,
   useSidebarNodeRevealStore,
@@ -219,7 +236,18 @@ interface TestState {
     }) => Promise<unknown>
   >;
   rowHostId: string | null;
+  rowHostIdByNode: Readonly<Record<string, string>>;
   rowHostReachability: "reachable" | "unreachable";
+  useRealFleetIndicators: boolean;
+  realFleetHookRenders: number;
+  useRealAddressableHost: boolean;
+  useRealServingHost: boolean;
+  realHostBinding: HostRuntimeBinding<HostRpcRegistry> | null;
+  disposeRealHostBinding: (() => void) | null;
+  realIndicatorRequests: Array<{
+    readonly ownerHostId: string;
+    readonly chatIds: readonly string[];
+  }>;
   preparedOpenRefs: Array<{ type: string; id: string; hostId: string }>;
   rowHostEntry: unknown;
   rowHostClient: unknown;
@@ -286,7 +314,15 @@ const testState = vi.hoisted<TestState>(() => ({
   archiveCoveredRowsAtSettlement: [],
   archiveMutateAsync: vi.fn(),
   rowHostId: "host-1",
+  rowHostIdByNode: {},
   rowHostReachability: "reachable",
+  useRealFleetIndicators: false,
+  realFleetHookRenders: 0,
+  useRealAddressableHost: false,
+  useRealServingHost: false,
+  realHostBinding: null,
+  disposeRealHostBinding: null,
+  realIndicatorRequests: [],
   preparedOpenRefs: [],
   rowHostEntry: { hostId: "host-1" },
   rowHostClient: { getActiveHostId: () => "host-1" },
@@ -420,8 +456,12 @@ vi.mock(
         readonly freshnessMode: "base" | "activity";
         readonly isCloud: boolean;
         readonly enabled: boolean;
-      }) =>
-        args.scopes.map((scope) => {
+      }) => {
+        if (testState.useRealFleetIndicators) {
+          testState.realFleetHookRenders += 1;
+          return actual.useFleetNotificationIndicators(args);
+        }
+        return args.scopes.map((scope) => {
           const available =
             testState.indicatorChatsByHost[scope.hostId] ??
             testState.indicatorChats;
@@ -446,7 +486,8 @@ vi.mock(
             isPending: false,
             error: null,
           };
-        }),
+        });
+      },
     };
   },
 );
@@ -611,9 +652,36 @@ vi.mock("@/components/ui/sidebar", () => ({
   )),
 }));
 
-vi.mock("@/hooks/host/use-addressable-host-id", () => ({
-  useAddressableHostId: () => "host-1",
-}));
+vi.mock("@/hooks/host/use-addressable-host-id", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/host/use-addressable-host-id")
+    >();
+  return {
+    ...actual,
+    useAddressableHostId: () =>
+      testState.useRealAddressableHost
+        ? actual.useAddressableHostId()
+        : "host-1",
+  };
+});
+
+vi.mock(
+  "@/hooks/host/use-notifications-serving-host-entry",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/hooks/host/use-notifications-serving-host-entry")
+      >();
+    return {
+      ...actual,
+      useNotificationsServingHostId: () =>
+        testState.useRealServingHost
+          ? actual.useNotificationsServingHostId()
+          : null,
+    };
+  },
+);
 
 // The row's unreachable-owner lock reads the host directory through
 // `useHostReachability`; this harness mounts no HostRuntimeProvider, so mock
@@ -820,23 +888,34 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   // The SPINE, a separate export.
   useHostRuntimeClient: () => testState.activeHostClient,
   // A local chat row asks whether a team owns its host; no sign-in, no read.
-  useHostBinding: () => null,
+  useHostBinding: () => testState.realHostBinding,
 }));
 
 vi.mock("@/hooks/host/use-host-client-for", () => ({
   useHostClientFor: () => testState.rowHostClient,
 }));
 
-vi.mock("@/hooks/host/use-host-directory-list-query", () => {
-  const useHostDirectoryList = () => ({
-    data: undefined,
-    fetchStatus: "idle",
-  });
-  return {
-    useHostDirectoryList,
-    useHostDirectoryListQuery: useHostDirectoryList,
-  };
-});
+vi.mock(
+  "@/hooks/host/use-host-directory-list-query",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/hooks/host/use-host-directory-list-query")
+      >();
+    const useHostDirectoryList = () =>
+      testState.useRealFleetIndicators
+        ? actual.useHostDirectoryList()
+        : { data: undefined, fetchStatus: "idle" as const };
+    return {
+      ...actual,
+      useHostDirectoryList,
+      useHostDirectoryListQuery: (subscribed: boolean) =>
+        testState.useRealFleetIndicators
+          ? actual.useHostDirectoryListQuery(subscribed)
+          : { data: undefined, fetchStatus: "idle" as const },
+    };
+  },
+);
 
 vi.mock(
   "@/hooks/runner/use-runner-feature-settings-query",
@@ -1226,9 +1305,14 @@ vi.mock("@/lib/epic-selectors", async () => {
     useEpicConnectionStatus: () => "open",
     useEpicNodeArchived: (nodeId: string) =>
       testState.archivedIds.includes(nodeId),
-    useEpicNodeHostId: () => testState.rowHostId,
+    useEpicNodeHostId: (nodeId: string) =>
+      testState.rowHostIdByNode[nodeId] ?? testState.rowHostId,
     useEpicNodeHostIds: (nodeIds: ReadonlyArray<string>) =>
-      nodeIds.map(() => testState.rowHostId ?? "host-1"),
+      nodeIds.map((nodeId) =>
+        Object.hasOwn(testState.rowHostIdByNode, nodeId)
+          ? testState.rowHostIdByNode[nodeId]
+          : (testState.rowHostId ?? "host-1"),
+      ),
     useEpicNodeOwnerUserId: () => "user-1",
     useEpicNodeOwnerKind: () => "chat",
     // The row's last-activity time. Production reads the chat/TUI PROJECTION
@@ -1398,10 +1482,39 @@ vi.mock("@/stores/settings/settings-store", async (importOriginal) => {
   };
 });
 
+vi.mock(
+  "@/components/epic-canvas/sidebar/use-chat-archive-hidden-ids",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/components/epic-canvas/sidebar/use-chat-archive-hidden-ids")
+      >();
+    return {
+      ...actual,
+      useChatArchiveHiddenIds: (args: {
+        readonly epicId: string;
+        readonly tabId: string;
+        readonly chatIds: ReadonlyArray<string>;
+        readonly notificationIndicators: SurfaceNotificationIndicators;
+      }) => {
+        chatArchiveHiddenHookCalls.count += 1;
+        return actual.useChatArchiveHiddenIds(args);
+      },
+    };
+  },
+);
+
 import {
   EpicLeftPanelHost,
   EpicLeftPanelLoadingHost,
 } from "@/components/epic-canvas/sidebar/epic-sidebar";
+import { ChatIndicatorHostScopes } from "@/components/notifications/chat-indicator-host-scopes";
+import { chatIndicatorHostScopes } from "@/lib/notifications/chat-indicator-scopes";
+import type { SurfaceNotificationIndicators } from "@/stores/notifications/notification-indicator-state";
+import { useNotificationIndicatorsSnapshot } from "@/components/notifications/notification-indicator-context";
+import { useNotificationsServingHostId } from "@/hooks/host/use-notifications-serving-host-entry";
+import { RunnerHostContext } from "@/providers/runner-host-context";
+import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
 import {
   BASE_PAD_LEFT,
   INDENT_PX,
@@ -1411,12 +1524,141 @@ import { EMPTY_RECORD_STAND_INS } from "@/stores/epics/open-epic/types";
 
 const TAB_ID = "tab-1";
 const EPIC_ID = "epic-1";
+const chatArchiveHiddenHookCalls = vi.hoisted(() => ({ count: 0 }));
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: { retry: false },
     mutations: { retry: false },
   },
 });
+
+function createRealIndicatorRuntime(
+  hostEntries: ReadonlyArray<HostDirectoryEntry>,
+) {
+  const runnerHost = new MockRunnerHost({
+    signInUrl: "https://auth.traycer.invalid/sign-in",
+    authnBaseUrl: "https://authn.traycer.invalid",
+    localHost: null,
+    hosts: hostEntries,
+    workspaceFolderPickerPaths: undefined,
+    hasLocalHost: false,
+    traycerCli: null,
+  });
+  const auth = new AuthService({ runnerHost });
+  let directoryEntries = hostEntries;
+  const directory = new HostDirectoryService({
+    runnerHost,
+    remoteFetcher: () =>
+      Promise.resolve({ kind: "hosts" as const, entries: directoryEntries }),
+    onRegistryPollTick: null,
+    authContextId: () => "test-user",
+    credentialGeneration: () => 0,
+    localHostIdSeeder: () => Promise.resolve(null),
+  });
+  let requestId = 0;
+  const messenger = new MockHostMessenger<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    requestId: () => {
+      requestId += 1;
+      return `sidebar-indicator-${String(requestId)}`;
+    },
+    handlers: {
+      "host.notifications.indicatorState": (params) => {
+        const chatIds = [...params.chatIds];
+        const firstChatId = chatIds.at(0);
+        const ownerHostId =
+          firstChatId === undefined
+            ? null
+            : (testState.rowHostIdByNode[firstChatId] ?? testState.rowHostId);
+        testState.realIndicatorRequests.push({
+          ownerHostId: ownerHostId ?? "",
+          chatIds,
+        });
+        const available =
+          ownerHostId === null
+            ? {}
+            : (testState.indicatorChatsByHost[ownerHostId] ?? {});
+        return {
+          epics: {},
+          chats: Object.fromEntries(
+            chatIds.flatMap((chatId) =>
+              ownerHostId !== null &&
+              (testState.rowHostIdByNode[chatId] ?? testState.rowHostId) ===
+                ownerHostId &&
+              Object.hasOwn(available, chatId)
+                ? [[chatId, { ...available[chatId], unreadCount: null }]]
+                : [],
+            ),
+          ),
+          complete: true,
+        };
+      },
+    },
+  });
+  const runtime = new HostRuntime<HostRpcRegistry>({
+    runnerHost,
+    onHostTokenRenewal: () => undefined,
+    registry: hostRpcRegistry,
+    messenger,
+    singleAttemptMessenger: null,
+    requestContextProvider: auth.getRequestContextProvider(),
+    directory,
+    invalidator: createHostQueryInvalidator(queryClient),
+    schedulingPolicy: hostRpcSchedulingPolicy,
+    connectionRegistry: null,
+    authorityRegistry: null,
+    requestCoordinator: null,
+    selectedHostId: () => null,
+    servingDecision: () => NO_SERVING_PEER_DECISION,
+  });
+  runtime.hostClient.setRequestContext(
+    createRequestContextFixture({ origin: "renderer", bearerToken: "token" }),
+  );
+  const binding: HostRuntimeBinding<HostRpcRegistry> = {
+    runtime,
+    hostClient: runtime.hostClient,
+    directory,
+    auth,
+    hostId: null,
+  };
+  return {
+    binding,
+    runnerHost,
+    refreshDirectory: async (next: ReadonlyArray<HostDirectoryEntry>) => {
+      directoryEntries = next;
+      await directory.refresh();
+    },
+    dispose: () => {
+      runtime.dispose();
+      directory.dispose();
+      auth.dispose();
+    },
+  };
+}
+
+function PersistentScopeProbe(props: {
+  readonly identities: object[];
+}): ReactNode {
+  const [identity] = useState<object>(() => ({}));
+  props.identities.push(identity);
+  return <span data-testid="persistent-scope-probe" />;
+}
+
+function IndicatorScopeValueProbe(props: {
+  readonly values: SurfaceNotificationIndicators[];
+  readonly renders: number[];
+}): ReactNode {
+  props.renders.push(1);
+  props.values.push(useNotificationIndicatorsSnapshot());
+  return <span data-testid="indicator-scope-value-probe" />;
+}
+
+function ServingHostIdProbe(props: {
+  readonly hostIds: Array<string | null>;
+}): ReactNode {
+  props.hostIds.push(useNotificationsServingHostId());
+  return null;
+}
 
 function render(ui: ReactElement) {
   return renderWithoutQueryClient(ui, {
@@ -1473,6 +1715,15 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  testState.disposeRealHostBinding?.();
+  testState.disposeRealHostBinding = null;
+  testState.realHostBinding = null;
+  testState.useRealFleetIndicators = false;
+  testState.realFleetHookRenders = 0;
+  testState.useRealAddressableHost = false;
+  testState.useRealServingHost = false;
+  testState.realIndicatorRequests = [];
+  testState.rowHostIdByNode = {};
   queryClient.clear();
   useAppLocalNotificationsStore.getState().resetForTests();
   // Zustand stores are module scope, so a status staged here outlives this
@@ -1532,6 +1783,7 @@ describe("epic sidebar selection mode", () => {
     testState.openArtifactById = {};
     testState.openTileByIdentity = {};
     testState.rowHostId = "host-1";
+    testState.rowHostIdByNode = {};
     testState.rowHostReachability = "reachable";
     testState.preparedOpenRefs = [];
     testState.rowHostEntry = { hostId: "host-1" };
@@ -4073,7 +4325,7 @@ describe("chat descendant status rollup", () => {
   // (swallow the click, open an arbitration dialog) is exactly what the
   // demolition removed and a silent no-op glyph would read as a bug.
   it("shows the fork glyph as a status, with no arbitration to click into", () => {
-    seedNestedChatTree();
+    seedGuiChatTree();
     testState.indicatorChats = {
       "chat-root": indicator({ pendingFork: true }),
     };
@@ -5738,6 +5990,554 @@ describe("chat row archive", () => {
     const row = screen.getByTestId("epic-sidebar-item-chat-root");
     expect(within(row).getByTestId("chat-row-archived-label")).toBeTruthy();
     expect(leadingStatusKinds("chat-root")).toEqual(["done"]);
+  });
+
+  it("reveals a newly unread archived chat with its badge in the same committed update", () => {
+    seedGuiChatTree();
+    testState.archivedIds = ["chat-root"];
+    const panel = () => <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />;
+    const view = render(panel());
+
+    expect(screen.queryByTestId("epic-sidebar-item-chat-root")).toBeNull();
+
+    testState.indicatorChats = {
+      "chat-root": indicator({ unreadDone: true }),
+    };
+    act(() => view.rerender(panel()));
+
+    const row = screen.getByTestId("epic-sidebar-item-chat-root");
+    expect(within(row).getByTestId("chat-row-archived-label")).toBeTruthy();
+    expect(leadingStatusKinds("chat-root")).toEqual(["done"]);
+  });
+
+  it("moves an archived child exception between owners without losing parent selection or scroll", async () => {
+    seedGuiChatTree();
+    const agentChild = treeNode(
+      "agent-child",
+      "chat-root",
+      "Agent child",
+      "chat",
+    );
+    testState.tree = {
+      ...testState.tree,
+      childrenByParent: {
+        ...testState.tree.childrenByParent,
+        "chat-root": ["chat-child", "agent-child"],
+      },
+      nodeById: { ...testState.tree.nodeById, "agent-child": agentChild },
+    };
+    testState.records = [...testState.records, recordFromNode(agentChild)];
+    testState.expandedIds = new Set(["chat-root"]);
+    testState.archiveVisibility = "all";
+    testState.archivedIds = ["chat-root", "chat-child", "agent-child"];
+    const firstOwner = { ...mockRemoteHostEntry, hostId: "sidebar-owner-a" };
+    const secondOwner = { ...mockRemoteHostEntry, hostId: "sidebar-owner-b" };
+    testState.rowHostId = firstOwner.hostId;
+    testState.rowHostIdByNode = {
+      "chat-root": firstOwner.hostId,
+      "chat-child": secondOwner.hostId,
+      "agent-child": firstOwner.hostId,
+    };
+    testState.indicatorChatsByHost = {
+      [firstOwner.hostId]: {
+        "chat-root": indicator({}),
+        "agent-child": indicator({}),
+      },
+      [secondOwner.hostId]: {
+        "chat-child": indicator({ unreadFailure: true }),
+      },
+    };
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "test-user", username: "Test user" },
+    });
+    const runtimeHarness = createRealIndicatorRuntime([
+      firstOwner,
+      secondOwner,
+    ]);
+    testState.realHostBinding = runtimeHarness.binding;
+    testState.disposeRealHostBinding = runtimeHarness.dispose;
+    testState.useRealFleetIndicators = true;
+    await runtimeHarness.refreshDirectory([firstOwner, secondOwner]);
+
+    const panel = () => <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />;
+    const view = render(panel());
+    await waitFor(() => {
+      expect(
+        testState.realIndicatorRequests.some(
+          (request) => request.ownerHostId === secondOwner.hostId,
+        ),
+      ).toBe(true);
+      expect(leadingStatusKinds("chat-child")).toEqual(["failure"]);
+    });
+
+    fireEvent.click(screen.getByRole("menuitem", { name: "Select agents" }));
+    fireEvent.click(screen.getByTestId("epic-sidebar-select-chat-root"));
+    const rootSelection = screen.getByTestId("epic-sidebar-select-chat-root");
+    expect(rootSelection.matches(":checked")).toBe(true);
+    const scrollRegion = screen.getByTestId("epic-chat-tree-region")
+      .parentElement?.parentElement;
+    if (scrollRegion === null || scrollRegion === undefined) {
+      throw new Error("The chat tree scroll region was not mounted");
+    }
+    scrollRegion.scrollTop = 37;
+
+    testState.archiveVisibility = "unarchived";
+    act(() => view.rerender(panel()));
+    await waitFor(() => {
+      expect(screen.getByTestId("epic-sidebar-item-chat-root")).toBeTruthy();
+      expect(screen.getByTestId("epic-sidebar-item-chat-child")).toBeTruthy();
+      expect(screen.queryByTestId("epic-sidebar-item-agent-child")).toBeNull();
+      expect(leadingStatusKinds("chat-child")).toEqual(["failure"]);
+    });
+
+    const firstOwnerQuery = queryClient
+      .getQueryCache()
+      .findAll()
+      .find(
+        (query) =>
+          query.queryKey[1] === firstOwner.hostId &&
+          query.queryKey[2] === "host.notifications.indicatorState",
+      );
+    const secondOwnerQuery = queryClient
+      .getQueryCache()
+      .findAll()
+      .find(
+        (query) =>
+          query.queryKey[1] === secondOwner.hostId &&
+          query.queryKey[2] === "host.notifications.indicatorState",
+      );
+    if (firstOwnerQuery === undefined || secondOwnerQuery === undefined) {
+      throw new Error(
+        "Both owner's exact-key indicator queries must be mounted",
+      );
+    }
+    act(() => {
+      queryClient.setQueryData(firstOwnerQuery.queryKey, {
+        epics: {},
+        chats: {
+          "chat-root": indicator({}),
+          "agent-child": indicator({ unreadFailure: true }),
+        },
+        complete: true,
+      });
+      queryClient.setQueryData(secondOwnerQuery.queryKey, {
+        epics: {},
+        chats: { "chat-child": indicator({}) },
+        complete: true,
+      });
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("epic-sidebar-item-chat-root")).toBeTruthy();
+      expect(screen.queryByTestId("epic-sidebar-item-chat-child")).toBeNull();
+      expect(screen.getByTestId("epic-sidebar-item-agent-child")).toBeTruthy();
+      expect(leadingStatusKinds("agent-child")).toEqual(["failure"]);
+    });
+    expect(
+      screen.getByTestId("epic-sidebar-select-chat-root").matches(":checked"),
+    ).toBe(true);
+    expect(
+      screen.getByTestId("epic-chat-tree-region").parentElement?.parentElement,
+    ).toBe(scrollRegion);
+    expect(scrollRegion.scrollTop).toBe(37);
+  });
+
+  it("drops a cached badge when its live requester row disappears", async () => {
+    seedGuiChatTree();
+    testState.expandedIds = new Set<string>();
+    testState.archiveVisibility = "all";
+    testState.rowHostId = mockRemoteHostEntry.hostId;
+    testState.rowHostIdByNode = {
+      "chat-child": mockRemoteHostEntry.hostId,
+    };
+    const owner = { ...mockRemoteHostEntry };
+    testState.indicatorChatsByHost = {
+      [owner.hostId]: {
+        "chat-child": indicator({ unreadFailure: true }),
+      },
+    };
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "test-user", username: "Test user" },
+    });
+    const runtimeHarness = createRealIndicatorRuntime([owner]);
+    testState.realHostBinding = runtimeHarness.binding;
+    testState.disposeRealHostBinding = runtimeHarness.dispose;
+    testState.useRealFleetIndicators = true;
+    await runtimeHarness.refreshDirectory([owner]);
+
+    const panel = () => <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />;
+    const view = render(panel());
+    await waitFor(() => {
+      expect(
+        testState.realIndicatorRequests.some(
+          (request) => request.ownerHostId === owner.hostId,
+        ),
+      ).toBe(true);
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("chat-descendant-status-failure-chat-root"),
+      ).toBeTruthy();
+    });
+
+    await runtimeHarness.refreshDirectory([]);
+    act(() => view.rerender(panel()));
+
+    expect(
+      screen.queryByTestId("chat-descendant-status-failure-chat-root"),
+    ).toBeNull();
+  });
+
+  it("does not create duplicate indicator queries for two unresolved owners", async () => {
+    seedGuiChatTree();
+    testState.rowHostIdByNode = {
+      "chat-root": "unresolved-owner-a",
+      "chat-child": "unresolved-owner-b",
+    };
+    testState.rowHostId = null;
+    const runtimeHarness = createRealIndicatorRuntime([]);
+    testState.realHostBinding = runtimeHarness.binding;
+    testState.disposeRealHostBinding = runtimeHarness.dispose;
+    testState.useRealFleetIndicators = true;
+    await runtimeHarness.refreshDirectory([]);
+
+    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+
+    expect(testState.realIndicatorRequests).toEqual([]);
+    expect(
+      queryClient
+        .getQueryCache()
+        .findAll()
+        .filter((query) =>
+          query.queryKey.includes("host.notifications.indicatorState"),
+        ),
+    ).toHaveLength(0);
+  });
+
+  it("keeps ChatTreePanelBody committed when an indicator query refetches unchanged data", async () => {
+    seedGuiChatTree();
+    const owner = { ...mockRemoteHostEntry, hostId: "status-only-owner" };
+    testState.rowHostId = owner.hostId;
+    testState.rowHostIdByNode = {
+      "chat-root": owner.hostId,
+      "chat-child": owner.hostId,
+    };
+    testState.indicatorChatsByHost = {
+      [owner.hostId]: {
+        "chat-child": indicator({ unreadFailure: true }),
+      },
+    };
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "test-user", username: "Test user" },
+    });
+    const runtimeHarness = createRealIndicatorRuntime([owner]);
+    testState.realHostBinding = runtimeHarness.binding;
+    testState.disposeRealHostBinding = runtimeHarness.dispose;
+    testState.useRealFleetIndicators = true;
+    await runtimeHarness.refreshDirectory([owner]);
+
+    chatArchiveHiddenHookCalls.count = 0;
+    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    await waitFor(() => {
+      expect(
+        testState.realIndicatorRequests.some(
+          (request) => request.ownerHostId === owner.hostId,
+        ),
+      ).toBe(true);
+      expect(leadingStatusKinds("chat-child")).toEqual(["failure"]);
+    });
+    const settledBodyHookCalls = chatArchiveHiddenHookCalls.count;
+    const settledFleetHookCalls = testState.realFleetHookRenders;
+    const ownerQuery = queryClient
+      .getQueryCache()
+      .findAll()
+      .find(
+        (query) =>
+          query.queryKey[1] === owner.hostId &&
+          query.queryKey[2] === "host.notifications.indicatorState",
+      );
+    if (ownerQuery === undefined) {
+      throw new Error("The real owner indicator query was not mounted");
+    }
+
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: ownerQuery.queryKey,
+        exact: true,
+      });
+    });
+
+    await waitFor(() => {
+      expect(testState.realFleetHookRenders).toBeGreaterThan(
+        settledFleetHookCalls,
+      );
+    });
+    expect(testState.realIndicatorRequests).toHaveLength(2);
+    expect(leadingStatusKinds("chat-child")).toEqual(["failure"]);
+    expect(chatArchiveHiddenHookCalls.count).toBe(settledBodyHookCalls);
+  });
+
+  it("keeps a real indicator scope child mounted through zero-one-zero scopes", async () => {
+    const owner = { ...mockRemoteHostEntry, hostId: "zero-scope-owner" };
+    const nextOwner = {
+      ...mockRemoteHostEntry,
+      hostId: "zero-scope-next-owner",
+    };
+    testState.rowHostId = owner.hostId;
+    testState.rowHostIdByNode = { "chat-root": owner.hostId };
+    testState.indicatorChatsByHost = {
+      [owner.hostId]: {
+        "chat-root": indicator({ unreadFailure: true }),
+      },
+    };
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "test-user", username: "Test user" },
+    });
+    const runtimeHarness = createRealIndicatorRuntime([owner, nextOwner]);
+    const authority = mountTestSelectionAuthority({
+      hosts: [
+        {
+          hostId: owner.hostId,
+          kind: "remote",
+          teamOwned: false,
+          route: "direct",
+        },
+        {
+          hostId: nextOwner.hostId,
+          kind: "remote",
+          teamOwned: false,
+          route: "direct",
+        },
+      ],
+      readyComputers: [owner.hostId, nextOwner.hostId],
+      authenticatedSessions: true,
+    });
+    await authority.activate(owner.hostId);
+    testState.realHostBinding = runtimeHarness.binding;
+    testState.disposeRealHostBinding = runtimeHarness.dispose;
+    testState.useRealFleetIndicators = true;
+    testState.useRealAddressableHost = true;
+    testState.useRealServingHost = true;
+    await runtimeHarness.refreshDirectory([owner, nextOwner]);
+
+    const authSubscribe = useAuthStore.subscribe.bind(useAuthStore);
+    const leaseSubscribe = useSelectionAuthorityStore.subscribe.bind(
+      useSelectionAuthorityStore,
+    );
+    let activeAuthSubscriptions = 0;
+    let activeLeaseSubscriptions = 0;
+    let activeNamedRows = 0;
+    let activeAnyRows = 0;
+    let activeReadiness = 0;
+    let activePoolSubscriptions = 0;
+    let activeWakeSubscriptions = 0;
+    let activeDirectoryListeners = 0;
+    const subscribeNamedRow = hostConnectionRegistry.subscribeHostRowChanged;
+    const subscribeAnyRow = hostConnectionRegistry.subscribeAnyHostRowChanged;
+    const subscribeReadiness = remoteSessions.subscribeRemoteSessionReadiness;
+    const subscribePool = remoteSessions.poolSessionPresence.subscribe.bind(
+      remoteSessions.poolSessionPresence,
+    );
+    const subscribeWake = wakeSignals.subscribeWakeSignals;
+    const namedRowSpy = vi
+      .spyOn(hostConnectionRegistry, "subscribeHostRowChanged")
+      .mockImplementation((hostId, listener) => {
+        const dispose = subscribeNamedRow(hostId, listener);
+        activeNamedRows += 1;
+        return () => {
+          activeNamedRows -= 1;
+          dispose();
+        };
+      });
+    const anyRowSpy = vi
+      .spyOn(hostConnectionRegistry, "subscribeAnyHostRowChanged")
+      .mockImplementation((listener) => {
+        const dispose = subscribeAnyRow(listener);
+        activeAnyRows += 1;
+        return () => {
+          activeAnyRows -= 1;
+          dispose();
+        };
+      });
+    const readinessSpy = vi
+      .spyOn(remoteSessions, "subscribeRemoteSessionReadiness")
+      .mockImplementation((listener) => {
+        const dispose = subscribeReadiness(listener);
+        activeReadiness += 1;
+        return () => {
+          activeReadiness -= 1;
+          dispose();
+        };
+      });
+    const wakeSpy = vi
+      .spyOn(wakeSignals, "subscribeWakeSignals")
+      .mockImplementation((runnerHost, listener) => {
+        const dispose = subscribeWake(runnerHost, listener);
+        activeWakeSubscriptions += 1;
+        return () => {
+          activeWakeSubscriptions -= 1;
+          dispose();
+        };
+      });
+    const poolSpy = vi
+      .spyOn(remoteSessions.poolSessionPresence, "subscribe")
+      .mockImplementation((listener) => {
+        const dispose = subscribePool(listener);
+        activePoolSubscriptions += 1;
+        return () => {
+          activePoolSubscriptions -= 1;
+          dispose();
+        };
+      });
+    const originalDirectoryOnChange =
+      runtimeHarness.binding.directory.onChange.bind(
+        runtimeHarness.binding.directory,
+      );
+    const directorySpy = vi
+      .spyOn(runtimeHarness.binding.directory, "onChange")
+      .mockImplementation((listener) => {
+        const subscription = originalDirectoryOnChange(listener);
+        activeDirectoryListeners += 1;
+        return {
+          dispose: () => {
+            activeDirectoryListeners -= 1;
+            subscription.dispose();
+          },
+        };
+      });
+    const directoryListSpy = vi.spyOn(runtimeHarness.binding.directory, "list");
+    const authSubscriptionSpy = vi
+      .spyOn(useAuthStore, "subscribe")
+      .mockImplementation((listener) => {
+        const dispose = authSubscribe(listener);
+        activeAuthSubscriptions += 1;
+        return () => {
+          activeAuthSubscriptions -= 1;
+          dispose();
+        };
+      });
+    const leaseSubscriptionSpy = vi
+      .spyOn(useSelectionAuthorityStore, "subscribe")
+      .mockImplementation((listener) => {
+        const dispose = leaseSubscribe(listener);
+        activeLeaseSubscriptions += 1;
+        return () => {
+          activeLeaseSubscriptions -= 1;
+          dispose();
+        };
+      });
+
+    const identities: object[] = [];
+    const indicatorValues: SurfaceNotificationIndicators[] = [];
+    const indicatorProbeRenders: number[] = [];
+    const servingHostIds: Array<string | null> = [];
+    const emptyScopes = chatIndicatorHostScopes([]);
+    const oneScope = chatIndicatorHostScopes([
+      { hostId: owner.hostId, chatId: "chat-root" },
+    ]);
+    const tree = (scopes: typeof emptyScopes) => (
+      <RunnerHostContext.Provider value={runtimeHarness.runnerHost}>
+        <ChatIndicatorHostScopes freshnessMode="base" scopes={scopes}>
+          <PersistentScopeProbe identities={identities} />
+          <ServingHostIdProbe hostIds={servingHostIds} />
+          <IndicatorScopeValueProbe
+            values={indicatorValues}
+            renders={indicatorProbeRenders}
+          />
+        </ChatIndicatorHostScopes>
+      </RunnerHostContext.Provider>
+    );
+    const view = render(tree(emptyScopes));
+    expect(testState.realIndicatorRequests).toEqual([]);
+    expect(queryClient.isFetching()).toBe(0);
+    expect(directoryListSpy).not.toHaveBeenCalled();
+    expect(
+      queryClient
+        .getQueryCache()
+        .findAll()
+        .filter((query) =>
+          query.queryKey.includes("host.notifications.indicatorState"),
+        ),
+    ).toHaveLength(0);
+    const zeroAuthSubscriptions = activeAuthSubscriptions;
+    const zeroLeaseSubscriptions = activeLeaseSubscriptions;
+    const zeroNamedRows = activeNamedRows;
+    const zeroAnyRows = activeAnyRows;
+    const zeroReadiness = activeReadiness;
+    const zeroPoolSubscriptions = activePoolSubscriptions;
+    const zeroWakeSubscriptions = activeWakeSubscriptions;
+    const zeroDirectoryListeners = activeDirectoryListeners;
+
+    act(() => view.rerender(tree(oneScope)));
+    await waitFor(() => {
+      expect(
+        testState.realIndicatorRequests.filter(
+          (request) => request.ownerHostId === owner.hostId,
+        ),
+      ).toHaveLength(1);
+      expect(queryClient.isFetching()).toBe(0);
+    });
+    expect(activeAuthSubscriptions).toBeGreaterThan(zeroAuthSubscriptions);
+    expect(activeLeaseSubscriptions).toBeGreaterThan(zeroLeaseSubscriptions);
+    expect(activeAnyRows + activeReadiness).toBeGreaterThan(
+      zeroAnyRows + zeroReadiness,
+    );
+
+    directoryListSpy.mockClear();
+    act(() => view.rerender(tree(emptyScopes)));
+    expect(queryClient.isFetching()).toBe(0);
+    expect(directoryListSpy).not.toHaveBeenCalled();
+    expect(activeAuthSubscriptions).toBe(zeroAuthSubscriptions);
+    expect(activeLeaseSubscriptions).toBe(zeroLeaseSubscriptions);
+    expect(activeNamedRows).toBe(zeroNamedRows);
+    expect(activeAnyRows).toBe(zeroAnyRows);
+    expect(activeReadiness).toBe(zeroReadiness);
+    expect(activePoolSubscriptions).toBe(zeroPoolSubscriptions);
+    expect(activeWakeSubscriptions).toBe(zeroWakeSubscriptions);
+    expect(activeDirectoryListeners).toBe(zeroDirectoryListeners);
+    const detachedIndicatorQueries = queryClient
+      .getQueryCache()
+      .findAll()
+      .filter((query) =>
+        query.queryKey.includes("host.notifications.indicatorState"),
+      );
+    expect(detachedIndicatorQueries).toHaveLength(1);
+    expect(detachedIndicatorQueries[0].getObserversCount()).toBe(0);
+    expect(identities.length).toBeGreaterThan(2);
+    expect(identities.every((identity) => identity === identities[0])).toBe(
+      true,
+    );
+    const returnedZeroValue = indicatorValues.at(-1);
+    const returnedZeroRenders = indicatorProbeRenders.length;
+    const servingProbeRenders = servingHostIds.length;
+
+    await authority.activate(nextOwner.hostId);
+    await waitFor(() => {
+      expect(servingHostIds.length).toBeGreaterThan(servingProbeRenders);
+      expect(servingHostIds.at(-1)).toBe(nextOwner.hostId);
+    });
+    act(() => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [],
+        summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
+        version: 1,
+      });
+    });
+    await runtimeHarness.refreshDirectory([]);
+    expect(indicatorValues.at(-1)).toBe(returnedZeroValue);
+    expect(indicatorProbeRenders).toHaveLength(returnedZeroRenders);
+    authSubscriptionSpy.mockRestore();
+    leaseSubscriptionSpy.mockRestore();
+    namedRowSpy.mockRestore();
+    anyRowSpy.mockRestore();
+    readinessSpy.mockRestore();
+    poolSpy.mockRestore();
+    wakeSpy.mockRestore();
+    directorySpy.mockRestore();
+    directoryListSpy.mockRestore();
   });
 
   it("reveals an archived unread chat from the row owner's host", () => {

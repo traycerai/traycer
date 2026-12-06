@@ -616,11 +616,75 @@ function cloudRowMatchesOwnershipFilter(
   return matchesChatOwnershipFilter(chat.isOwnedByViewer, filter.ownership);
 }
 
+export function ChatTreePanelBody(props: ChatTreePanelBodyProps) {
+  const tree = useEpicTreeIndex();
+  const filterMatchIds = useChatFilterMatchIds(props.epicId);
+  const filterVisibleIds = useMemo(
+    () => expandMatchesToVisibleIds(filterMatchIds, tree.nodeById),
+    [filterMatchIds, tree],
+  );
+  // Include archived chats so their indicators can reveal them.
+  const indicatorChatIds = useMemo(
+    () =>
+      Object.keys(tree.nodeById)
+        .filter(
+          (id) =>
+            CHATS_TREE_FILTER(tree.nodeById[id].type) &&
+            (filterVisibleIds === null || filterVisibleIds.has(id)),
+        )
+        .sort(),
+    [tree, filterVisibleIds],
+  );
+  // Mixed-mode requests need each chat's owning epic for the local partition.
+  const chatEpicIds = useMemo(
+    () =>
+      Object.fromEntries(
+        indicatorChatIds.map((chatId) => [chatId, props.epicId]),
+      ),
+    [indicatorChatIds, props.epicId],
+  );
+  const epicSessionHostId = useEpicSessionHostId();
+  const hostIds = useEpicNodeHostIds(indicatorChatIds);
+  const scopes = useMemo(
+    () =>
+      chatIndicatorHostScopes(
+        indicatorChatIds.map((chatId, index) => ({
+          chatId,
+          hostId:
+            hostIds[index] ?? epicSessionHostId ?? UNKNOWN_HOST_PLACEHOLDER,
+        })),
+      ),
+    [indicatorChatIds, hostIds, epicSessionHostId],
+  );
+  const value = useChatIndicatorHostScopes({
+    freshnessMode: "base",
+    scopes,
+    chatEpicIds,
+  });
+  return (
+    <ChatIndicatorScopesProvider value={value}>
+      <MemoChatTreePanelBody
+        {...props}
+        indicatorChatIds={indicatorChatIds}
+        epicSessionHostId={epicSessionHostId}
+        indicators={value.indicators}
+      />
+    </ChatIndicatorScopesProvider>
+  );
+}
+
 // Panel body composes sort/filter/expansion/selection/pending-create hooks in
 // a stable order; child row complexity is isolated below.
 // eslint-disable-next-line complexity
-export function ChatTreePanelBody(props: ChatTreePanelBodyProps) {
-  const { epicId, messageHits, tabId } = props;
+const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
+  props: ChatTreePanelBodyProps & {
+    readonly indicatorChatIds: readonly string[];
+    readonly epicSessionHostId: string | null;
+    readonly indicators: SurfaceNotificationIndicators;
+  },
+) {
+  const { epicId, messageHits, tabId, indicatorChatIds, epicSessionHostId } =
+    props;
   // The section found something, or is still looking: either way the search
   // has not come up empty yet, whatever the tree's own rows say.
   const messageHitsMatched =
@@ -773,53 +837,9 @@ export function ChatTreePanelBody(props: ChatTreePanelBodyProps) {
     [allRootIds, revealVisibleIds],
   );
 
-  // Indicators must be fetched BEFORE archive hiding is applied. Archived
-  // rows carrying attention/unread state are an explicit visibility exception;
-  // querying only the already-visible rows would make that exception circular
-  // and the activity impossible to discover.
-  const indicatorChatIds = useMemo(
-    () =>
-      Object.keys(tree.nodeById)
-        .filter(
-          (id) =>
-            CHATS_TREE_FILTER(tree.nodeById[id].type) &&
-            (filterVisibleIds === null || filterVisibleIds.has(id)),
-        )
-        .sort(),
-    [tree, filterVisibleIds],
-  );
-  // Every chat in this tree belongs to THIS epic, and mixed mode's host leg
-  // asks for the `home: local` partition per chat - which the host can only
-  // resolve with the chat's owning epic. Without the map those chats fall out
-  // of the local partition and their indicators silently read as clear.
-  const indicatorChatEpicIds = useMemo(
-    () =>
-      Object.fromEntries(indicatorChatIds.map((chatId) => [chatId, epicId])),
-    [indicatorChatIds, epicId],
-  );
-  const epicSessionHostId = useEpicSessionHostId();
-  const indicatorChatHostIds = useEpicNodeHostIds(indicatorChatIds);
-  const indicatorScopes = useMemo(
-    () =>
-      chatIndicatorHostScopes(
-        indicatorChatIds.map((chatId, index) => ({
-          chatId,
-          hostId:
-            indicatorChatHostIds[index] ??
-            epicSessionHostId ??
-            UNKNOWN_HOST_PLACEHOLDER,
-        })),
-      ),
-    [epicSessionHostId, indicatorChatHostIds, indicatorChatIds],
-  );
-  const indicatorValue = useChatIndicatorHostScopes({
-    freshnessMode: "base",
-    scopes: indicatorScopes,
-    chatEpicIds: indicatorChatEpicIds,
-  });
   const selectedLitChats = useMemo(
-    () => selectLitChats(indicatorValue.indicators),
-    [indicatorValue.indicators],
+    () => selectLitChats(props.indicators),
+    [props.indicators],
   );
   const litChats = useStableValue(selectedLitChats, sameLitChats);
   const notificationIndicators = useMemo(
@@ -1489,56 +1509,54 @@ export function ChatTreePanelBody(props: ChatTreePanelBodyProps) {
   }
 
   return (
-    <ChatIndicatorScopesProvider value={indicatorValue}>
-      <SidebarChatSharingContext.Provider value={chatSharingValue}>
-        <TaskHostReachContext value={unreachableHostIds}>
-          <TaskHostsViewContext value={taskHostsView}>
-            <SharedTaskHostsContext value={sharedTaskHosts}>
-              <SharedTaskCollaboratorsContext value={sharedCollaborators}>
-                <HostDirectoryReadingContext value={directoryReading}>
-                  <AgentRolesEnabledContext value={agentRolesEnabled}>
-                    <SidebarSortContext.Provider value={comparator}>
-                      <SidebarSortClockContext.Provider value={sortClock}>
-                        <SidebarFilterVisibilityContext.Provider
-                          value={visibleIds}
-                        >
-                          {searchOpen &&
-                          !selectionMode &&
-                          surfaceSearchQuery === null ? (
-                            <ChatSearchHeaderInput
-                              tabId={tabId}
-                              resultCount={searchResultCount}
-                            />
-                          ) : null}
-                          {/* One clock for the tree's rows, owner cards and name labels
+    <SidebarChatSharingContext.Provider value={chatSharingValue}>
+      <TaskHostReachContext value={unreachableHostIds}>
+        <TaskHostsViewContext value={taskHostsView}>
+          <SharedTaskHostsContext value={sharedTaskHosts}>
+            <SharedTaskCollaboratorsContext value={sharedCollaborators}>
+              <HostDirectoryReadingContext value={directoryReading}>
+                <AgentRolesEnabledContext value={agentRolesEnabled}>
+                  <SidebarSortContext.Provider value={comparator}>
+                    <SidebarSortClockContext.Provider value={sortClock}>
+                      <SidebarFilterVisibilityContext.Provider
+                        value={visibleIds}
+                      >
+                        {searchOpen &&
+                        !selectionMode &&
+                        surfaceSearchQuery === null ? (
+                          <ChatSearchHeaderInput
+                            tabId={tabId}
+                            resultCount={searchResultCount}
+                          />
+                        ) : null}
+                        {/* One clock for the tree's rows, owner cards and name labels
                         alike: the first waits, the next row's opens at once. */}
-                          <HoverCardGroup>
-                            <SidebarContent ref={setScrollElement}>
-                              <SidebarGroup className="min-h-0 flex-1">
-                                <SidebarGroupContent
-                                  ref={treeRegionRef}
-                                  className="flex min-h-0 flex-1 flex-col"
-                                  data-testid="epic-chat-tree-region"
-                                >
-                                  {panelContent}
-                                  {messageHits.node}
-                                </SidebarGroupContent>
-                              </SidebarGroup>
-                            </SidebarContent>
-                          </HoverCardGroup>
-                        </SidebarFilterVisibilityContext.Provider>
-                      </SidebarSortClockContext.Provider>
-                    </SidebarSortContext.Provider>
-                  </AgentRolesEnabledContext>
-                </HostDirectoryReadingContext>
-              </SharedTaskCollaboratorsContext>
-            </SharedTaskHostsContext>
-          </TaskHostsViewContext>
-        </TaskHostReachContext>
-      </SidebarChatSharingContext.Provider>
-    </ChatIndicatorScopesProvider>
+                        <HoverCardGroup>
+                          <SidebarContent ref={setScrollElement}>
+                            <SidebarGroup className="min-h-0 flex-1">
+                              <SidebarGroupContent
+                                ref={treeRegionRef}
+                                className="flex min-h-0 flex-1 flex-col"
+                                data-testid="epic-chat-tree-region"
+                              >
+                                {panelContent}
+                                {messageHits.node}
+                              </SidebarGroupContent>
+                            </SidebarGroup>
+                          </SidebarContent>
+                        </HoverCardGroup>
+                      </SidebarFilterVisibilityContext.Provider>
+                    </SidebarSortClockContext.Provider>
+                  </SidebarSortContext.Provider>
+                </AgentRolesEnabledContext>
+              </HostDirectoryReadingContext>
+            </SharedTaskCollaboratorsContext>
+          </SharedTaskHostsContext>
+        </TaskHostsViewContext>
+      </TaskHostReachContext>
+    </SidebarChatSharingContext.Provider>
   );
-}
+});
 
 type ChatIndicatorRecords = SurfaceNotificationIndicators["chats"];
 

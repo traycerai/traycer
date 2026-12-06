@@ -40,6 +40,13 @@ vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
 // Profile comparison has its own focused picker integration suite. Keep this
 // broad legacy picker suite on its existing identity-row contract so its host
 // sentinels do not need to impersonate a full HostClient.
+// These picker fixtures do not connect to a host to read its environment.
+vi.mock("@/hooks/bots/use-host-environment-bindings-query", () => ({
+  useHostEnvironmentBindings: () => ({
+    ownSettingsHostIds: [],
+    byHostId: new Map(),
+  }),
+}));
 vi.mock("@/hooks/rate-limits/use-profile-usage-comparison", () => ({
   useProfileUsageComparison: (args: {
     readonly runTargetHostId: string | null;

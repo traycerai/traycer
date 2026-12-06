@@ -117,68 +117,101 @@ export function useChatIndicatorHostScopes(
     isCloud,
     enabled: !(isCloud && feedModeSettling),
   });
-  const folded = useMemo(() => {
-    if (hosts.length === 0) {
-      return {
-        indicators: base,
-        attested: attestedCloud,
-        freshHosts: inheritedFresh,
-      };
-    }
+  const displayedHosts = useStableValue(
+    hosts.map((host) => ({
+      hostId: host.hostId,
+      chatIds: host.chatIds,
+      data: host.data,
+      forkOnly:
+        isCloud &&
+        (cloudFeedLiveElsewhere(cloudFresh, servingHostId, host.hostId) ||
+          forkOnlyHostIds.has(host.hostId)),
+    })),
+    (left, right) =>
+      left.length === right.length &&
+      left.every((a, index) => {
+        const b = right[index];
+        return (
+          a.hostId === b.hostId &&
+          (a.chatIds === b.chatIds ||
+            (a.chatIds.length === b.chatIds.length &&
+              a.chatIds.every((id, i) => id === b.chatIds[i]))) &&
+          (a.data === b.data || replaceEqualDeep(a.data, b.data) === a.data) &&
+          a.forkOnly === b.forkOnly
+        );
+      }),
+  );
+  const indicators = useMemo(() => {
+    if (displayedHosts.length === 0) return base;
     const displayed = new NotificationIndicatorAccumulator(base);
-    const attested = new NotificationIndicatorAccumulator(attestedCloud);
-    const freshHosts = { ...inheritedFresh };
-    for (const host of hosts) {
-      const hostFresh =
+    for (const host of displayedHosts) {
+      if (!isCloud) displayed.merge(host.hostId, host.data);
+      else if (host.forkOnly)
+        displayed.mergePendingForks(host.hostId, host.data);
+      else
+        displayed.mergeLocalPartition(host.hostId, host.data, {
+          epicIds: NO_EPIC_IDS,
+          chatIds: host.chatIds,
+        });
+    }
+    return displayed.snapshot();
+  }, [base, displayedHosts, isCloud]);
+  const attestedInputs = useStableValue(
+    hosts.map((host, index) => {
+      const fresh =
         !host.dead &&
         host.reachable &&
         !feedModeSettling &&
         host.hasAnswer &&
         !host.isPending &&
         host.error === null;
-      const servesDelta = forkOnlyHostIds.has(host.hostId);
-      const forkOnly =
-        cloudFeedLiveElsewhere(cloudFresh, servingHostId, host.hostId) ||
-        servesDelta;
-      if (!isCloud) {
-        displayed.merge(host.hostId, host.data);
-      } else if (forkOnly) {
-        displayed.mergePendingForks(host.hostId, host.data);
-      } else {
-        displayed.mergeLocalPartition(host.hostId, host.data, {
-          epicIds: NO_EPIC_IDS,
-          chatIds: host.chatIds,
-        });
-      }
-
-      mergeHostAttestation(attested, {
+      return {
         hostId: host.hostId,
-        answer: host.data,
-        fresh: hostFresh,
-        forkOnly: isCloud && forkOnly,
-        delta: servesDelta
+        answer: displayedHosts[index].data,
+        fresh,
+        forkOnly: displayedHosts[index].forkOnly,
+        delta: forkOnlyHostIds.has(host.hostId)
           ? (deltaByOrigin[host.hostId] ?? EMPTY_INDICATOR_STATE_RESPONSE)
           : undefined,
-      });
-      freshHosts[host.hostId] = hostFresh && (!isCloud || cloudFresh);
+      };
+    }),
+    (left, right) =>
+      left.length === right.length &&
+      left.every((a, index) => {
+        const b = right[index];
+        return (
+          a.hostId === b.hostId &&
+          a.answer === b.answer &&
+          a.fresh === b.fresh &&
+          a.forkOnly === b.forkOnly &&
+          a.delta === b.delta
+        );
+      }),
+  );
+  const attested = useMemo(() => {
+    if (attestedInputs.length === 0) return attestedCloud;
+    const accumulator = new NotificationIndicatorAccumulator(attestedCloud);
+    for (const input of attestedInputs)
+      mergeHostAttestation(accumulator, input);
+    return accumulator.snapshot();
+  }, [attestedCloud, attestedInputs]);
+  const freshHosts = useMemo(() => {
+    if (hosts.length === 0) return inheritedFresh;
+    const next = { ...inheritedFresh };
+    for (const host of hosts) {
+      const fresh =
+        !host.dead &&
+        host.reachable &&
+        !feedModeSettling &&
+        host.hasAnswer &&
+        !host.isPending &&
+        host.error === null;
+      next[host.hostId] = fresh && (!isCloud || cloudFresh);
     }
-    return {
-      indicators: displayed.snapshot(),
-      attested: attested.snapshot(),
-      freshHosts,
-    };
-  }, [
-    base,
-    attestedCloud,
-    inheritedFresh,
-    hosts,
-    feedModeSettling,
-    forkOnlyHostIds,
-    cloudFresh,
-    servingHostId,
-    isCloud,
-    deltaByOrigin,
-  ]);
+    return next;
+  }, [inheritedFresh, hosts, feedModeSettling, cloudFresh, isCloud]);
+  const attestation = { attested, freshHosts };
+  const folded = { indicators, ...attestation };
   return useStableValue(folded, sameFolded);
 }
 

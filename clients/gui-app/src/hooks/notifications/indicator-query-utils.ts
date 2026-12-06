@@ -1,10 +1,6 @@
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import {
-  HOST_NOTIFICATIONS_INDICATOR_BATCH_CAP,
-  type HostNotificationsIndicatorStateRequestV11,
-  type HostNotificationsIndicatorStateResponse,
-} from "@traycer/protocol/host/notifications/contracts";
+import type { HostNotificationsIndicatorStateResponse } from "@traycer/protocol/host/notifications/contracts";
 
 /** No answer yet: nothing held, and not known to be the whole origin. */
 const EMPTY_INDICATOR_STATE: HostNotificationsIndicatorStateResponse = {
@@ -12,72 +8,6 @@ const EMPTY_INDICATOR_STATE: HostNotificationsIndicatorStateResponse = {
   chats: {},
   complete: null,
 };
-
-export function indicatorRequests(
-  epicIds: ReadonlyArray<string>,
-  chatIds: ReadonlyArray<string>,
-  chatEpicIds: Readonly<Record<string, string>>,
-  home: "local" | undefined,
-): ReadonlyArray<HostNotificationsIndicatorStateRequestV11> {
-  const epicChunks = chunkIds(epicIds);
-  const chatChunks = chunkIds(chatIds);
-  const request = (
-    epicChunk: ReadonlyArray<string> | undefined,
-    chatChunk: ReadonlyArray<string> | undefined,
-  ): HostNotificationsIndicatorStateRequestV11 => {
-    const chatIdsForRequest = [...(chatChunk ?? [])];
-    const chatEpicIdsForRequest = Object.fromEntries(
-      chatIdsForRequest.flatMap((chatId) => {
-        // `Object.hasOwn` rather than an `=== undefined` compare: the map is a
-        // plain `Record`, which TypeScript treats as TOTAL, so the compare
-        // reads as dead code while being the only thing that keeps a chat
-        // with no known parent epic out of the request.
-        if (!Object.hasOwn(chatEpicIds, chatId)) return [];
-        const epicId = chatEpicIds[chatId];
-        return [[chatId, epicId]];
-      }),
-    );
-    return {
-      epicIds: [...(epicChunk ?? [])],
-      chatIds: chatIdsForRequest,
-      ...(home === undefined ? {} : { home }),
-      ...(Object.keys(chatEpicIdsForRequest).length === 0
-        ? {}
-        : { chatEpicIds: chatEpicIdsForRequest }),
-    };
-  };
-  if (epicChunks.length === 0) {
-    return chatChunks.map((chatChunk) => request(undefined, chatChunk));
-  }
-  if (chatChunks.length === 0) {
-    return epicChunks.map((epicChunk) => request(epicChunk, undefined));
-  }
-  // Epic chunks are CROSSED with chat chunks rather than paired index-wise:
-  // every task aggregate must receive the complete live-chat whitelist, and a
-  // chat id landing in a request without its epic would silently narrow that
-  // epic's aggregate to the chats that happened to share its page.
-  return epicChunks.flatMap((epicChunk) =>
-    chatChunks.map((chatChunk) => request(epicChunk, chatChunk)),
-  );
-}
-
-function chunkIds(
-  ids: ReadonlyArray<string>,
-): ReadonlyArray<ReadonlyArray<string>> {
-  const sorted = [...new Set(ids)].sort((left, right) =>
-    left.localeCompare(right),
-  );
-  return Array.from(
-    {
-      length: Math.ceil(sorted.length / HOST_NOTIFICATIONS_INDICATOR_BATCH_CAP),
-    },
-    (_value, index) =>
-      sorted.slice(
-        index * HOST_NOTIFICATIONS_INDICATOR_BATCH_CAP,
-        (index + 1) * HOST_NOTIFICATIONS_INDICATOR_BATCH_CAP,
-      ),
-  );
-}
 
 export function mergeIndicatorResponses(
   responses: ReadonlyArray<HostNotificationsIndicatorStateResponse | undefined>,
