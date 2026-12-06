@@ -7,6 +7,7 @@ import {
   claimShutdownRequestSchemaV11,
   claimShutdownRequestSchemaV12,
   claimShutdownResponseSchema,
+  claimShutdownResponseSchemaV13,
   commitShutdownRequestSchema,
   commitShutdownResponseSchema,
   releaseShutdownRequestSchema,
@@ -69,6 +70,28 @@ export const lifecycleClaimShutdownUpgradeV11ToV12 = defineUpgradePath<
 >({
   from: lifecycleClaimShutdownV11.schemaVersion,
   to: lifecycleClaimShutdownV12.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+/**
+ * @1.3 lets the host refuse the update's claim as `update-unverified` or
+ * `update-unchecked`. The request is @1.2's.
+ */
+export const lifecycleClaimShutdownV13 = defineRpcContract({
+  method: "lifecycle.claimShutdown",
+  schemaVersion: { major: 1, minor: 3 } as const,
+  requestSchema: claimShutdownRequestSchemaV12,
+  responseSchema: claimShutdownResponseSchemaV13,
+});
+
+/** A @1.2 host answers neither refusal, so both legs are the identity. */
+export const lifecycleClaimShutdownUpgradeV12ToV13 = defineUpgradePath<
+  typeof lifecycleClaimShutdownV12,
+  typeof lifecycleClaimShutdownV13
+>({
+  from: lifecycleClaimShutdownV12.schemaVersion,
+  to: lifecycleClaimShutdownV13.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });
