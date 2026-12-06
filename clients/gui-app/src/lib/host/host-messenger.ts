@@ -232,9 +232,10 @@ export function buildRawHostMessengerForTarget<
       confirmRowBeforeSignIn: params.confirmRowBeforeSignIn,
       door: appHostDoorObserver(params.target.hostId),
       // The same as `buildHostStreamClient`: the first builder of this
-      // `(hostId, userId)` session sets both for every consumer.
+      // `(hostId, userId)` session sets these for every consumer.
       showsNobodySignedIn: true,
       takesOwnDeleteVerdict: true,
+      readsProfileRefusalCodes: true,
       onState: noteHostTokenRefusal,
       cloudAuthorized: params.cloudAuthorized,
       auth: params.auth,

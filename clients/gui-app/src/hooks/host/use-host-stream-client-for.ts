@@ -360,9 +360,10 @@ export function buildHostStreamClient(params: {
         () => getHostBindingSnapshot()?.directory ?? null,
       ),
       door: appHostDoorObserver(params.target.hostId),
-      // The same as the runtime messenger: the first builder of this session sets both.
+      // The same as the runtime messenger: the first builder of this session sets these.
       showsNobodySignedIn: true,
       takesOwnDeleteVerdict: true,
+      readsProfileRefusalCodes: true,
       onState: noteHostTokenRefusal,
       cloudAuthorized: params.cloudAuthorized,
       auth: params.auth,

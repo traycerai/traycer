@@ -44,6 +44,14 @@ export const RPC_ERROR_CODES = [
   "signed-out-by-person",
   // Additive: an old peer narrows it to RPC_ERROR, keeping status and message.
   "removed-by-person",
+  // A profile refused for its state: missing, disabled, not ready yet, or not
+  // inheritable here. A host sends these only to a caller that lists
+  // CLIENT_CAPABILITY_PROFILE_REFUSAL_CODES_V1; any other caller gets the
+  // older code with the same message.
+  "PROFILE_NOT_FOUND",
+  "PROFILE_DISABLED",
+  "PROFILE_NOT_READY",
+  "PROFILE_NOT_INHERITED",
   // An Add or re-sign-in named an account the environment holds. Additive and
   // degrade-safe: old peers narrow the unknown code to RPC_ERROR, keeping
   // status and message.
