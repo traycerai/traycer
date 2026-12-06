@@ -3,6 +3,7 @@
  * opened while the chat loaded keeps focus when the composer, a pending
  * interview card and its free-text field mount and autofocus.
  */
+import { noteChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -493,6 +494,9 @@ function composerEditor(): HTMLElement {
 
 describe("<ChatTile /> first-snapshot focus hold", () => {
   beforeEach(() => {
+    // The person made the fixture chat in this window, so it is open before
+    // its host states a kind.
+    noteChatCreatedHere("chat-1");
     installLegendListViewportMetrics();
     installLegendListTestClock();
     window.localStorage.clear();

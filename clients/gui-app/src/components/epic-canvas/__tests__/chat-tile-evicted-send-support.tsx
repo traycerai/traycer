@@ -1,4 +1,5 @@
 import { TestRouterProvider } from "@/__tests__/with-test-router";
+import { noteChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
 import { expect } from "vitest";
 import {
   act,
@@ -656,6 +657,9 @@ export function settleEvictedSendHostTier(): void {
 }
 
 export function resetEvictedSendFixture(): void {
+  // The person made the fixture bot in this window, so it is open, and a
+  // conversation, before its host states a kind.
+  noteChatCreatedHere(CHAT_ARTIFACT.id);
   installLegendListViewportMetrics();
   installLegendListTestClock();
   // The chat is a bot's, which draws as a conversation (the Courier skin).
