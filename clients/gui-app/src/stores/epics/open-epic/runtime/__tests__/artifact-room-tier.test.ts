@@ -1217,8 +1217,81 @@ describe("zero-byte carry authority coverage", () => {
       update: null,
       seedSnapshot: Y.encodeSnapshot(Y.snapshot(entry.doc)),
     };
-    return { tier, entry, seed, request };
+    return { tier, entry, seed, request, sent };
   }
+
+  it("applies an unheld carry before ACK and accepts its exact replay after a seed change", async () => {
+    const { tier, entry, request, seed, sent } = withUntrackedLiveBatch();
+    tier.applyCoverage(
+      request.artifactId,
+      encodeDocStateVectorBase64(entry.doc),
+      request.docGuid,
+      undefined,
+    );
+    const { attemptId: _attemptId, ...requestWithoutAttempt } = request;
+    const submissionsBeforeCarry = sent.length;
+    const pair = createFakeBridgePair("sync");
+    const host = startEpicRuntimeWorkerHost(pair.worker);
+    const main = createMainBridgeEndpoint(pair.main, stubMainCallHandlers({}));
+    host.installCore(
+      stubCore({
+        acceptBodyCarry: (input) => tier.acceptExternalCarry(input, () => true),
+      }),
+    );
+    onTestFinished(() => {
+      main.dispose();
+      host.shutdown();
+    });
+    const editor = new Y.Doc();
+    onTestFinished(() => editor.destroy());
+    Y.applyUpdate(editor, seed.bytes);
+    editor.getText("body").insert(0, "external ");
+    const update = Y.encodeStateAsUpdate(
+      editor,
+      Y.encodeStateVector(entry.doc),
+    );
+    const carry = {
+      ...requestWithoutAttempt,
+      update,
+      admission: "apply",
+    } as const;
+
+    await expect(main.call("body/accept-carry", carry, [])).resolves.toEqual({
+      admitted: true,
+      covered: false,
+    });
+    expect(entry.doc.getText("body").toJSON()).toContain("external ");
+    expect(sent).toHaveLength(submissionsBeforeCarry + 1);
+
+    // A peer edit changes the current seed; exact replay still succeeds because
+    // these bytes are already integrated, without submitting another update.
+    tier.applyUpdate(
+      request.artifactId,
+      makeSnapshotBytes("peer edit").bytes,
+      null,
+      request.docGuid,
+    );
+    await expect(main.call("body/accept-carry", carry, [])).resolves.toEqual({
+      admitted: true,
+      covered: false,
+    });
+    expect(sent).toHaveLength(submissionsBeforeCarry + 1);
+
+    const coverage = main.call(
+      "body/accept-carry",
+      { ...carry, admission: "coverage" },
+      [],
+    );
+    await vi.waitFor(() => expect(entry.carryWaiters.size).toBe(1));
+    expect(sent).toHaveLength(submissionsBeforeCarry + 1);
+    tier.applyCoverage(
+      request.artifactId,
+      encodeDocStateVectorBase64(entry.doc),
+      request.docGuid,
+      undefined,
+    );
+    await expect(coverage).resolves.toEqual({ covered: true });
+  });
 
   it("shares a pending equality prepare across one unanswered delivery until the covering ACK", async () => {
     const { tier, entry, request } = withUntrackedLiveBatch();

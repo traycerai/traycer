@@ -34,6 +34,9 @@ export interface RendererBodyCutRef {
   readonly attachment: AttachmentId;
   readonly sequence: number;
   readonly capture: () => CapturedRendererBodyCut | null;
+  readonly captureWith?: (
+    reader: AcknowledgedBodyCutReader,
+  ) => CapturedRendererBodyCut | null;
   readonly isOwed: () => boolean;
   readonly state: () => RendererBodyCutState;
   readonly workerAttachment: () => AttachmentId | null;
@@ -164,6 +167,76 @@ export function captureRendererBodyCut(
   };
 }
 
+/** The immutable before/after pair and its exact delta, captured in one forward read. */
+export class SequentialRendererCut implements CapturedRendererBodyCut {
+  readonly baseUpdate: Uint8Array;
+  readonly localUpdate: Uint8Array;
+
+  constructor(
+    readonly sourceDocGuid: string,
+    readonly includedLocalSequence: number,
+    readonly rawUpdate: Uint8Array,
+    interval: Pick<ArtifactBodyReplaySource, "baseUpdate" | "localUpdate">,
+  ) {
+    this.baseUpdate = interval.baseUpdate;
+    this.localUpdate = interval.localUpdate;
+  }
+}
+
+/** Reuses the previous endpoint while reading one sequence of immutable editor frames. */
+export class AcknowledgedBodyCutReader {
+  private last: {
+    basis: RendererBodyBasis;
+    update: Uint8Array;
+    doc: Y.Doc;
+    endpoint: Uint8Array;
+  } | null = null;
+
+  destroy(): void {
+    this.last?.doc.destroy();
+    this.last = null;
+  }
+
+  capture(
+    docGuid: string,
+    sequence: number,
+    basis: RendererBodyBasis,
+    update: Uint8Array,
+  ): CapturedRendererBodyCut {
+    const last = this.last;
+    const pending: Uint8Array[] = [];
+    let frame: RendererBodyBasis | null = basis;
+    while (
+      frame !== null &&
+      !(
+        last !== null &&
+        frame.previous === last.basis &&
+        frame.update === last.update
+      )
+    ) {
+      pending.push(frame.update);
+      frame = frame.previous;
+    }
+    // A compacted basis or a different displayed history starts its own document.
+    const doc =
+      frame !== null && last !== null ? last.doc : new Y.Doc({ gc: false });
+    if (last !== null && last.doc !== doc) last.doc.destroy();
+    for (let index = pending.length - 1; index >= 0; index--)
+      Y.applyUpdate(doc, pending[index]);
+    const baseUpdate =
+      doc === last?.doc && pending.length === 0
+        ? last.endpoint
+        : Y.encodeStateAsUpdate(doc);
+    Y.applyUpdate(doc, update);
+    const endpoint = Y.encodeStateAsUpdate(doc);
+    this.last = { basis, update, doc, endpoint };
+    return new SequentialRendererCut(docGuid, sequence, update, {
+      baseUpdate,
+      localUpdate: endpoint,
+    });
+  }
+}
+
 type WorkerCarryBody = ArtifactBodyCarryManifest["bodies"][number];
 type CapturedCarryBody = WorkerCarryBody & {
   readonly rendererCuts?: readonly RendererBodyCutRef[];
@@ -235,20 +308,26 @@ export function combineBodyCutCaptures(
     );
     return backup === undefined ? body : { ...body, rendererCuts: [backup] };
   });
-  for (const cut of rendererCuts) {
-    if (
-      cut.archived === true &&
-      bodies.some((body) => body.rendererCuts?.includes(cut))
-    )
-      continue;
-    const source = cut.capture();
-    if (source === null) continue;
-    bodies.push({
-      artifactId: cut.artifactId,
-      cutId: cut.cutId,
-      source,
-      rendererCuts: [cut],
-    });
+  const reader = new AcknowledgedBodyCutReader();
+  try {
+    for (const cut of rendererCuts) {
+      if (
+        cut.archived === true &&
+        bodies.some((body) => body.rendererCuts?.includes(cut))
+      )
+        continue;
+      const source =
+        cut.captureWith === undefined ? cut.capture() : cut.captureWith(reader);
+      if (source === null) continue;
+      bodies.push({
+        artifactId: cut.artifactId,
+        cutId: cut.cutId,
+        source,
+        rendererCuts: [cut],
+      });
+    }
+  } finally {
+    reader.destroy();
   }
   bodies.sort(
     (left, right) =>

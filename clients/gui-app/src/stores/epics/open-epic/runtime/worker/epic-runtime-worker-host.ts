@@ -512,7 +512,7 @@ export function startEpicRuntimeWorkerHost(
       const accepted = (await ruling) ?? false;
       return {
         value:
-          request.admission === "prepare"
+          request.admission === "prepare" || request.admission === "apply"
             ? { covered: false, ...(accepted ? { admitted: true } : {}) }
             : { covered: accepted },
         transfer: NO_TRANSFER,

@@ -19,7 +19,9 @@ import { hostRpcRegistry, HostRuntimeProvider } from "@/lib/host";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { createAppQueryClient } from "@/lib/query-client";
+import { EpicSessionProvider } from "@/providers/epic-session-provider";
 import { FollowMountedEpicSession } from "@/lib/registries/test-support/follow-mounted-epic-session";
+import type { ReactNode } from "react";
 import { EpicSessionHostClientContext } from "@/lib/registries/epic-session-registry";
 import {
   openReleaseRig,
@@ -90,6 +92,8 @@ export interface FocusRigOptions extends ReleaseRigOptions {
   /** Scripted external RPC transport for real comments and image operations. */
   readonly hostClient?: HostClient<HostRpcRegistry> | null;
   readonly runnerHost?: IRunnerHost;
+  readonly beforeEditorMount?: (servers: ReleaseRig) => void;
+  readonly useRealProvider?: boolean;
 }
 
 const TILE_NODE_ID = "tile-focus";
@@ -124,6 +128,7 @@ export async function openFocusRig(
     ...options,
     recordMountedEditor: false,
   });
+  options.beforeEditorMount?.(servers);
   const epicId = `epic-${options.name}`;
   const queryClient = createAppQueryClient();
   const runnerHost = options.runnerHost ?? createFakeRunnerHost({});
@@ -131,6 +136,16 @@ export async function openFocusRig(
 
   // The tile and a chat input beside it. The tile is mounted before the
   // release rig's stand-in for it is closed, so the body is never undemanded.
+  const wrapSession = (children: ReactNode) =>
+    options.useRealProvider === true ? (
+      <EpicSessionProvider epicId={epicId} tabId={`tab-${options.name}`}>
+        {children}
+      </EpicSessionProvider>
+    ) : (
+      <FollowMountedEpicSession epicId={epicId}>
+        {children}
+      </FollowMountedEpicSession>
+    );
   const view = render(
     <RunnerHostProvider runnerHost={runnerHost}>
       <QueryClientProvider client={queryClient}>
@@ -142,10 +157,10 @@ export async function openFocusRig(
           remoteFetcher={null}
           fallback={null}
         >
-          <EpicSessionHostClientContext.Provider
-            value={options.hostClient ?? null}
-          >
-            <FollowMountedEpicSession epicId={epicId}>
+          {wrapSession(
+            <EpicSessionHostClientContext.Provider
+              value={options.hostClient ?? null}
+            >
               <TabHostProvider hostId="host-a">
                 <CollabTileBody
                   node={{
@@ -177,8 +192,8 @@ export async function openFocusRig(
                 )}
               </TabHostProvider>
               <input aria-label="Chat input" data-testid="chat-input" />
-            </FollowMountedEpicSession>
-          </EpicSessionHostClientContext.Provider>
+            </EpicSessionHostClientContext.Provider>,
+          )}
         </HostRuntimeProvider>
       </QueryClientProvider>
     </RunnerHostProvider>,

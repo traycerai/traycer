@@ -77,6 +77,51 @@ async function poolAnsweredBThenLeft(
   await rig.poolLeaves();
 }
 
+function deleteRanges(update: Uint8Array) {
+  return Array.from(Y.decodeUpdate(update).ds.clients.entries()).flatMap(
+    ([client, ranges]) =>
+      ranges.map(({ clock, len }) => ({ client, clock, len })),
+  );
+}
+
+function subtractDeleteRange(
+  start: number,
+  end: number,
+  existing: readonly { clock: number; len: number }[],
+): [number, number][] {
+  let parts: [number, number][] = [[start, end]];
+  for (const range of existing) {
+    const existingEnd = range.clock + range.len;
+    parts = parts.flatMap(([partStart, partEnd]) => {
+      if (existingEnd <= partStart || range.clock >= partEnd)
+        return [[partStart, partEnd]];
+      const remainder: [number, number][] = [];
+      if (partStart < range.clock) remainder.push([partStart, range.clock]);
+      if (existingEnd < partEnd) remainder.push([existingEnd, partEnd]);
+      return remainder;
+    });
+  }
+  return parts;
+}
+
+function newlyDeletedSeedItems(seed: Uint8Array, update: Uint8Array) {
+  const seedVector = Y.decodeStateVector(Y.encodeStateVectorFromUpdate(seed));
+  const existingDeletes = deleteRanges(seed);
+  return deleteRanges(update).flatMap(({ client, clock, len }) => {
+    const boundary = seedVector.get(client) ?? 0;
+    return subtractDeleteRange(
+      clock,
+      clock + len,
+      existingDeletes.filter((range) => range.client === client),
+    ).flatMap(([start, end]) => {
+      const seedEnd = Math.min(end, boundary);
+      return start < seedEnd
+        ? [{ client, clock: start, len: seedEnd - start }]
+        : [];
+    });
+  });
+}
+
 function protectSeedParagraph(index: number) {
   let before: Uint8Array | undefined;
   return {
@@ -136,7 +181,7 @@ function protectSeedParagraph(index: number) {
         saved,
         Y.encodeStateVectorFromUpdate(before),
       );
-      expect(Y.decodeUpdate(afterSeed).ds.clients.size).toBe(0);
+      expect(newlyDeletedSeedItems(before, afterSeed)).toEqual([]);
     },
   };
 }
@@ -291,6 +336,58 @@ describe.each(["copied history", "independent history"] as const)(
     }, 20_000);
   },
 );
+
+describe("seed item deletion guard", () => {
+  it("detects a new seed-item deletion without counting an existing tombstone", () => {
+    const doc = paragraphBodyDoc("seed-delete-control", line(A, B), 7_014);
+    try {
+      const body = doc.getXmlFragment(
+        artifactBodyFragmentName("seed-delete-control"),
+      );
+      const paragraph = body.get(0);
+      if (!(paragraph instanceof Y.XmlElement))
+        throw new Error("expected a seed paragraph");
+      const leaf = paragraph.get(0);
+      if (!(leaf instanceof Y.XmlText)) throw new Error("expected a text leaf");
+
+      const text = () => {
+        const delta: unknown = leaf.toDelta();
+        if (!Array.isArray(delta)) throw new Error("expected text delta");
+        return delta
+          .map((entry: unknown) => {
+            if (
+              typeof entry !== "object" ||
+              entry === null ||
+              !("insert" in entry) ||
+              typeof entry.insert !== "string"
+            )
+              throw new Error("expected text insert");
+            return entry.insert;
+          })
+          .join("");
+      };
+
+      const firstWord = text().lastIndexOf(A);
+      expect(firstWord).toBeGreaterThanOrEqual(0);
+      leaf.delete(firstWord, 1);
+      const seed = Y.encodeStateAsUpdate(doc);
+
+      const secondWord = text().lastIndexOf(B);
+      expect(secondWord).toBeGreaterThanOrEqual(0);
+      leaf.delete(secondWord, 1);
+      const update = Y.diffUpdate(
+        Y.encodeStateAsUpdate(doc),
+        Y.encodeStateVectorFromUpdate(seed),
+      );
+
+      const deletedSeedItems = newlyDeletedSeedItems(seed, update);
+      expect(deletedSeedItems).toHaveLength(1);
+      expect(deletedSeedItems[0]?.len).toBe(1);
+    } finally {
+      doc.destroy();
+    }
+  });
+});
 
 describe("an independent seed with no certified prefix", () => {
   it("keeps the seed paragraph and places the complete edited paragraph beside it", async () => {

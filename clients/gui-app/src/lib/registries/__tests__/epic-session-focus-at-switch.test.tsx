@@ -1,5 +1,8 @@
+import * as Y from "yjs";
+import * as coverage from "@/stores/epics/open-epic/runtime/body-update-coverage";
+import { OwedBodyWork } from "@/stores/epics/open-epic/runtime/worker/owed-body-work";
 import { Editor } from "@tiptap/core";
-import { cleanup, waitFor } from "@testing-library/react";
+import { act, cleanup, waitFor } from "@testing-library/react";
 import {
   afterEach,
   beforeEach,
@@ -13,6 +16,7 @@ import {
   edits,
   makeBodyFromUpdate,
   occurrences,
+  paragraphBodyDoc,
   prepareHeldBodyReleaseWorld,
 } from "@/lib/registries/test-support/epic-session-held-body-release-rig";
 import {
@@ -20,6 +24,27 @@ import {
   type FocusRig,
 } from "@/lib/registries/test-support/epic-session-focus-at-switch-rig";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import type {
+  BodyEditorBinding,
+  OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
+
+vi.mock("@tanstack/react-router", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@tanstack/react-router")>();
+  return { ...actual, useNavigate: () => () => Promise.resolve() };
+});
+
+function bodyBinding(
+  handle: OpenEpicStoreHandle | null,
+  artifactId: string,
+): BodyEditorBinding | null {
+  const state = handle?.store.getState();
+  const fragment = state?.getArtifactFragment(artifactId);
+  const awareness = state?.getArtifactBodyAwareness(artifactId);
+  const doc = fragment?.doc;
+  return doc && awareness ? { doc, fragment, awareness } : null;
+}
 
 vi.mock("@/lib/epic-selectors", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/epic-selectors")>();
@@ -371,6 +396,201 @@ describe("the document stays typeable while the window moves from the pool to th
     });
   }, 20_000);
 
+  it("observes a successor requested during mounted editor fallback", async () => {
+    serial += 1;
+    const rig = await openFocusRig({
+      name: `focus-${String(serial)}`,
+      paragraphs: ["First"],
+      minors: CURRENT_MINORS,
+      staysOnComputer: false,
+      useRealProvider: true,
+    });
+    const { artifactId } = rig.servers;
+    const epicId = `epic-focus-${String(serial)}`;
+    const registry = __getOpenEpicRegistryForTests();
+    const first = registry.peek(epicId);
+    const firstBinding = bodyBinding(first, artifactId);
+    const root = rig.editorRoot();
+    if (
+      first === null ||
+      firstBinding === null ||
+      root === null ||
+      !("editor" in root) ||
+      !(root.editor instanceof Editor)
+    )
+      throw new Error("expected the registered First editor");
+    const editor = root.editor;
+    const fault = new Error("Secured install transaction fault");
+    let installingSecured = false;
+    const failInstall = () => {
+      if (installingSecured) throw fault;
+    };
+    editor.on("transaction", failInstall);
+    onTestFinished(() => {
+      editor.off("transaction", failInstall);
+    });
+
+    let secured: BodyEditorBinding | null = null;
+    let releaseNextPool: (() => void) | null = null;
+    let fallbackDelivered = false;
+    let observingPool = false;
+    let firstPoolPublication: {
+      readonly held: string | null;
+      readonly ownsSecured: boolean;
+      readonly text: readonly string[];
+    } | null = null;
+    const editors = () => first.readBodyEditorHandoffs?.(artifactId) ?? [];
+    const owns = (binding: BodyEditorBinding | null) =>
+      binding !== null &&
+      editors().some((current) => current.ownsBinding(binding));
+    const handoff = editors().at(0);
+    if (handoff === undefined) throw new Error("expected the mounted handoff");
+    const prepare = handoff.prepareInstall;
+    const prepareSpy = vi
+      .spyOn(handoff, "prepareInstall")
+      .mockImplementation((binding) => {
+        secured = binding;
+        const prepared = prepare(binding);
+        if (prepared === null) return null;
+        return {
+          dispose: () => prepared.dispose(),
+          install: () => {
+            installingSecured = true;
+            try {
+              prepared.install();
+            } finally {
+              installingSecured = false;
+            }
+          },
+          fallback: (error) => {
+            expect(error).toBe(fault);
+            prepared.fallback(error);
+            expect(owns(secured)).toBe(false);
+            expect(registry.peek(epicId)?.mountedBodyIds?.()).not.toContain(
+              artifactId,
+            );
+            expect(rig.text()).toEqual([]);
+            if (releaseNextPool === null)
+              throw new Error("expected staged pool");
+            observingPool = true;
+            releaseNextPool();
+            fallbackDelivered = true;
+          },
+        };
+      });
+    onTestFinished(() => prepareSpy.mockRestore());
+    const unsubscribe = registry.subscribe(() => {
+      const active = registry.peek(epicId);
+      if (
+        !observingPool ||
+        firstPoolPublication !== null ||
+        active?.hostId !== "pool"
+      )
+        return;
+      firstPoolPublication = {
+        held:
+          registry.heldArtifactBody(epicId, artifactId)?.source.hostId ?? null,
+        ownsSecured: owns(secured),
+        text: rig.text(),
+      };
+    });
+    onTestFinished(unsubscribe);
+
+    expect(owns(firstBinding)).toBe(true);
+    await rig.servers.poolLeaves();
+    await rig.servers.computerSeeds({
+      paragraphs: ["Secured"],
+      position: 72,
+      beforeSeed: async (context) => {
+        releaseNextPool = await rig.servers.stageSecondPool();
+        return context;
+      },
+    });
+    await waitFor(() => expect(firstPoolPublication).not.toBeNull());
+    expect(fallbackDelivered).toBe(true);
+    expect(firstPoolPublication).toEqual({
+      held: "host-a",
+      ownsSecured: true,
+      text: ["Secured"],
+    });
+
+    await rig.servers.seedStagedSecondPool(["Latest"], 74);
+    await waitFor(() => {
+      const latest = bodyBinding(registry.peek(epicId), artifactId);
+      expect(registry.heldArtifactBody(epicId, artifactId)).toBeNull();
+      expect(rig.text()).toEqual(["Latest"]);
+      expect(owns(latest)).toBe(true);
+      expect(owns(secured)).toBe(false);
+    });
+  }, 20_000);
+
+  it("waits for an owning editor while the outgoing body is mounted", async () => {
+    serial += 1;
+    const registration = { unregister: null as (() => void) | null };
+    const rig = await openFocusRig({
+      name: `focus-${String(serial)}`,
+      paragraphs: ["First"],
+      minors: CURRENT_MINORS,
+      staysOnComputer: false,
+      useRealProvider: true,
+      beforeEditorMount: () => {
+        const source = __getOpenEpicRegistryForTests().peek(
+          `epic-focus-${String(serial)}`,
+        );
+        const register = source?.registerBodyEditorInstall;
+        if (source === null || register === undefined)
+          throw new Error("expected the source registration");
+        const registrationSpy = vi
+          .spyOn(source, "registerBodyEditorInstall")
+          .mockImplementation((artifactId, editor) => {
+            const unregister = register(artifactId, editor);
+            registration.unregister = unregister;
+            return unregister;
+          });
+        onTestFinished(() => registrationSpy.mockRestore());
+      },
+    });
+    const { artifactId } = rig.servers;
+    const epicId = `epic-focus-${String(serial)}`;
+    const registry = __getOpenEpicRegistryForTests();
+    const source = registry.peek(epicId);
+    const handoff = source?.readBodyEditorHandoffs?.(artifactId)[0];
+    if (source === null || handoff === undefined)
+      throw new Error("expected the mounted editor registration");
+    const originalRoot = rig.editorRoot();
+    const ownsBinding = vi.spyOn(handoff, "ownsBinding").mockReturnValue(false);
+    onTestFinished(() => ownsBinding.mockRestore());
+
+    await rig.servers.poolLeaves();
+    await rig.servers.computerSeeds({ paragraphs: ["Secured"], position: 72 });
+    await rig.servers.drive();
+    expect(source.mountedBodyIds?.()).toContain(artifactId);
+    expect(registry.heldArtifactBody(epicId, artifactId)?.source).toBe(source);
+    expect(rig.editorRoot()).toBe(originalRoot);
+    expect(rig.text()).toEqual(["First"]);
+
+    if (registration.unregister === null)
+      throw new Error("expected original registration");
+    act(() => registration.unregister?.());
+    await rig.servers.drive();
+    expect(registry.heldArtifactBody(epicId, artifactId)?.source).toBe(source);
+    expect(source.readBodyEditorHandoffs?.(artifactId)).toEqual([]);
+    ownsBinding.mockRestore();
+    const outgoing = bodyBinding(source, artifactId);
+    if (outgoing === null) throw new Error("expected the held binding");
+    expect(handoff.ownsBinding(outgoing)).toBe(true);
+    let unregisterWake: (() => void) | undefined;
+    act(() => {
+      unregisterWake = source.registerBodyEditorInstall?.(artifactId, handoff);
+    });
+    onTestFinished(() => unregisterWake?.());
+    await waitFor(async () => {
+      await rig.servers.drive();
+      expect(registry.heldArtifactBody(epicId, artifactId)).toBeNull();
+      expect(rig.text()).toEqual(["Secured"]);
+    });
+  }, 20_000);
+
   it("does not keep the copied writer grant after the successor revokes access", async () => {
     const rig = await open([BASE], undefined);
     const epicId = `epic-focus-${String(serial)}`;
@@ -622,3 +842,55 @@ describe("guards: a move takes the focus from nobody", () => {
     expect(rig.text().at(0)).toContain("first line");
   }, 20_000);
 });
+
+it("stages held keystrokes against a rebuilt pool paragraph in one forward pass", async () => {
+  const count = 150;
+  const paragraph = "abcdefghij".repeat(825);
+  const rig = await openFocusRig({
+    name: "held-typing-rebuilt-pool",
+    paragraphs: [paragraph],
+    minors: { computer: 6, pool: 6 },
+    staysOnComputer: true,
+    sourcePosition: 57,
+  });
+  await rig.clickInto(0, paragraph.length);
+  await rig.typeKeys("A");
+  const { servers } = rig;
+  await servers.send();
+  await servers.sameComputerAnswers();
+  const saved = servers.saveSourceSeed(57);
+  const independent = paragraphBodyDoc(
+    servers.artifactId,
+    [paragraph + "A"],
+    28_439,
+  );
+  const seed = { ...saved, update: Y.encodeStateAsUpdate(independent) };
+  independent.destroy();
+  servers.sameComputerAway();
+  for (let index = 0; index < count; index++) await rig.typeKeys("x");
+  const expected = [paragraph + "A" + "x".repeat(count)];
+  expect(rig.text()).toEqual(expected);
+  const pool = await servers.openPoolFromComputer(seed);
+  const scalar = vi.spyOn(OwedBodyWork.prototype, "place");
+  const proofs = vi.spyOn(coverage, "snapshotContainsBodyProof");
+  try {
+    await pool.deliverSeed();
+    await waitFor(async () => {
+      await servers.send();
+      expect(pool.writes()).toBe(1);
+    });
+    expect(scalar.mock.calls.length).toBeLessThanOrEqual(1);
+    expect(proofs.mock.calls.length).toBeLessThan(4 * count);
+  } finally {
+    proofs.mockRestore();
+    scalar.mockRestore();
+  }
+  await pool.acknowledgeWrites();
+  await waitFor(async () => {
+    await servers.send();
+    expect(servers.snapshot().unsynced).toBe(false);
+  });
+  expect(rig.text()).toEqual(expected);
+  expect(pool.saved()).toEqual(expected);
+  expect(servers.snapshot().retained).toBe(0);
+}, 30_000);

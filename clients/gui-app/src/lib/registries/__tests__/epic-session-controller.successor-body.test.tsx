@@ -322,12 +322,12 @@ describe("the successor holds what the old server confirmed", () => {
       expect(next.received()).toHaveLength(0);
     });
 
-    it("preserves both computer edits when the first acknowledgement has no position", async () => {
+    it("sends both locally acknowledged computer edits to a pool revision missing them", async () => {
       const scenario = await open("computer-later", [computer(5), pool(5)], 10);
       const { artifactId } = scenario;
       await confirmWords(scenario, scenario.first, [
         { word: "vb", position: undefined },
-        { word: "vc", position: 12 },
+        { word: "vc", position: undefined },
       ]);
       // The pool's copy is at 12 and has neither word.
       const next = await scenario.moveToNext({
@@ -340,6 +340,7 @@ describe("the successor holds what the old server confirmed", () => {
       expect(scenario.shown()).toEqual([`${SEED} vq`, `${SEED} vb vc`]);
       expect(textOf(next.doc, artifactId)).toEqual(scenario.shown());
       expect(next.received()).toHaveLength(1);
+      expect(scenario.unsynced()).toBe(false);
     });
 
     it("a copy at an earlier position is behind, even with the same text, and holds once it reaches the position", async () => {

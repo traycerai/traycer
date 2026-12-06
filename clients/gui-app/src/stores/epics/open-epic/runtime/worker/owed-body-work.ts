@@ -1,4 +1,10 @@
+import { translatedTextRun } from "./translated-text-run";
+import type { BodyCarryInterval } from "./body-carry-source-reader";
 import * as Y from "yjs";
+import {
+  SequentialRendererCut,
+  type CapturedRendererBodyCut,
+} from "./renderer-body-cut";
 import type {
   BodyBlockTarget,
   BodyBlockTargets,
@@ -35,6 +41,7 @@ interface BodyWrite {
 }
 
 interface BodyPeerMatch {
+  readonly sequence: number;
   readonly kind: "peer-match";
   readonly sourceGuid: string;
   readonly after: Y.Snapshot;
@@ -236,6 +243,7 @@ function placedBlocks(input: {
 }
 
 interface PlacementTarget {
+  readonly staging?: BodyCarryStaging;
   readonly attempt?: BodyCarryAttempt | undefined;
   readonly readSource: ReadSnapshot;
   readonly raw: Uint8Array | undefined;
@@ -298,8 +306,85 @@ export class BodyCarryAttempt {
   }
 }
 
+// A fresh struct beyond both the destination and the cut's base distinguishes
+// this edit from an already-placed update with the same deletion set.
+function addsNewStruct(
+  before: Y.Snapshot,
+  after: Y.Snapshot,
+  resident: Y.Snapshot,
+): boolean {
+  for (const [client, clock] of after.sv) {
+    if (
+      clock > Math.max(before.sv.get(client) ?? 0, resident.sv.get(client) ?? 0)
+    )
+      return true;
+  }
+  return false;
+}
+
+interface SequenceDestination {
+  readonly authority: Y.Snapshot;
+  readonly attempt: BodyCarryAttempt;
+  readonly binding: string | undefined;
+}
+
+function translatedIntervals(
+  sources: readonly SequentialRendererCut[],
+  staging: BodyCarryStaging,
+  previous: BodyWrite,
+  authority: Y.Snapshot,
+) {
+  const resident = Y.snapshot(staging.destination);
+  if (
+    snapshotContainsSnapshot(authority, previous.after) ||
+    !snapshotContainsBodyProof(resident, previous.proof)
+  )
+    return null;
+  const intervals: { before: Y.Snapshot; after: Y.Snapshot }[] = [];
+  let endpoint = previous.after;
+  for (const source of sources) {
+    const interval = staging.intervals.get(source);
+    if (
+      !interval?.before ||
+      !interval.after ||
+      !Y.equalSnapshots(endpoint, interval.before) ||
+      !addsNewStruct(interval.before, interval.after, resident)
+    )
+      return null;
+    intervals.push({ before: interval.before, after: interval.after });
+    endpoint = interval.after;
+  }
+  return intervals;
+}
+
+/** Scratch and source history belong to one synchronous pass over one destination. */
+export class BodyCarryStaging {
+  private scratch: Y.Doc | null = null;
+  constructor(
+    readonly destination: Y.Doc,
+    readonly intervals: ReadonlyMap<
+      ArtifactBodyReplaySource,
+      BodyCarryInterval
+    >,
+  ) {}
+
+  candidate(): Y.Doc {
+    if (this.scratch === null) {
+      this.scratch = new Y.Doc({ guid: this.destination.guid });
+      Y.applyUpdate(this.scratch, Y.encodeStateAsUpdate(this.destination));
+    }
+    return this.scratch;
+  }
+
+  discardCandidate(): void {
+    this.scratch?.destroy();
+    this.scratch = null;
+  }
+}
+
 /** Owned by the body's registry custody record while its sources can be reoffered. */
 export class OwedBodyWork {
+  pendingApplication: Promise<void> | null = null;
   private readonly bindings = new Map<string | undefined, BindingWork>();
 
   private retainBinding(binding: string | undefined) {
@@ -334,27 +419,178 @@ export class OwedBodyWork {
   /** Archive credit establishes the authored basis behind an earlier content match. */
   creditArchive(
     binding: string | undefined,
-    source: ArtifactBodyReplaySource,
+    source: ArtifactBodyReplaySource | CapturedRendererBodyCut,
     authority: Y.Snapshot,
   ): void {
     const entries = this.bindings.get(binding)?.correspondence;
     if (!entries?.size) return;
-    const before = completeSnapshot(source.baseUpdate);
-    const after = completeSnapshot(source.localUpdate);
-    if (before === null || after === null) return;
-    const credited = ({ proof }: BlockCorrespondence) =>
-      proof.kind === "peer-match" &&
-      proof.sourceGuid === source.sourceDocGuid &&
-      snapshotContainsSnapshot(proof.after, before) &&
-      !Y.equalSnapshots(proof.after, before) &&
-      snapshotContainsSnapshot(after, proof.after) &&
-      snapshotContainsSnapshot(authority, proof.seed);
+    let interval:
+      | { before: Y.Snapshot | null; after: Y.Snapshot | null }
+      | undefined;
+    const credited = ({ proof }: BlockCorrespondence) => {
+      if (
+        proof.kind !== "peer-match" ||
+        proof.sourceGuid !== source.sourceDocGuid ||
+        ("rawUpdate" in source &&
+          proof.sequence !== source.includedLocalSequence) ||
+        !snapshotContainsSnapshot(authority, proof.seed)
+      )
+        return false;
+      // An aggregate can cover several earlier matches. The source interval,
+      // not its final sequence, distinguishes those from independent matches.
+      interval ??= {
+        before: completeSnapshot(source.baseUpdate),
+        after: completeSnapshot(source.localUpdate),
+      };
+      const { before, after } = interval;
+      return (
+        before !== null &&
+        after !== null &&
+        snapshotContainsSnapshot(proof.after, before) &&
+        !Y.equalSnapshots(proof.after, before) &&
+        snapshotContainsSnapshot(after, proof.after)
+      );
+    };
     for (const [block, matches] of entries) {
       const remaining = matches.filter((entry) => !credited(entry));
       if (remaining.length === 0) entries.delete(block);
       else if (remaining.length !== matches.length)
         entries.set(block, remaining);
     }
+  }
+
+  /** Adjacent native edits form one wire delta but retain their individual replay proofs. */
+  placeNativeSequence(
+    sources: readonly SequentialRendererCut[],
+    staging: BodyCarryStaging,
+    { authority, attempt, binding }: SequenceDestination,
+  ): Uint8Array | null {
+    const owner = this.bindings.get(binding);
+    if (
+      sources.length === 0 ||
+      owner?.writes.length ||
+      attempt.placements(owner).length
+    )
+      return null;
+    const resident = Y.snapshot(staging.destination);
+    if (!snapshotContainsSnapshot(resident, authority)) return null;
+    const writes: BodyWrite[] = [];
+    const vector = Y.encodeStateVector(authority.sv);
+    for (const source of sources) {
+      const interval = staging.intervals.get(source);
+      if (interval === undefined) return null;
+      const { before, after } = interval;
+      if (
+        before === null ||
+        after === null ||
+        !snapshotContainsSnapshot(after, before) ||
+        (writes.length === 0
+          ? !snapshotContainsSnapshot(authority, before)
+          : !Y.equalSnapshots(writes[writes.length - 1].after, before))
+      )
+        return null;
+      if (!addsNewStruct(before, after, resident)) return null;
+      let bytes: Uint8Array | undefined;
+      let proof: BodyBatchProof | undefined;
+      writes.push({
+        kind: "write",
+        sequence: source.includedLocalSequence,
+        sourceGuid: source.sourceDocGuid,
+        before,
+        after,
+        start: source.baseUpdate,
+        endpoint: source.localUpdate,
+        native: true,
+        destination: authority,
+        get bytes() {
+          return (bytes ??= Y.equalSnapshots(authority, before)
+            ? source.rawUpdate
+            : Y.diffUpdate(source.localUpdate, vector));
+        },
+        get proof() {
+          return (proof ??= readBodyBatchProof(this.bytes));
+        },
+      });
+    }
+    const update = writes[writes.length - 1].bytes;
+    // The last endpoint contains every intervening cut, including its delete set.
+    // Apply it once. Each cut keeps the same authority-relative bytes if reoffered.
+    Y.applyUpdate(staging.destination, update);
+    staging.discardCandidate();
+    const owned = this.retainBinding(binding);
+    for (const proof of writes)
+      attempt.reserve(owned, { proof, blocks: undefined });
+    return update;
+  }
+
+  placeTranslatedSequence(
+    artifactId: string,
+    sources: readonly SequentialRendererCut[],
+    staging: BodyCarryStaging,
+    { authority, attempt, binding }: SequenceDestination,
+  ): Uint8Array[] | null {
+    const owner = this.bindings.get(binding);
+    const prior = attempt.placements(owner);
+    const previous = prior[0];
+    if (
+      !owner ||
+      owner.writes.length ||
+      owner.correspondence.size ||
+      prior.length !== 1 ||
+      !previous.blocks?.size ||
+      previous.proof.kind !== "write" ||
+      previous.proof.native ||
+      previous.proof.sequence >= sources[0].includedLocalSequence ||
+      previous.proof.sourceGuid !== sources[0].sourceDocGuid
+    )
+      return null;
+    const intervals = translatedIntervals(
+      sources,
+      staging,
+      previous.proof,
+      authority,
+    );
+    if (!intervals) return null;
+    const run = translatedTextRun(
+      artifactId,
+      staging.destination,
+      previous.blocks,
+      sources,
+    );
+    if (!run) return null;
+    const updates: Uint8Array[] = [];
+    const record = (bytes: Uint8Array) => {
+      updates.push(bytes);
+    };
+    staging.discardCandidate();
+    staging.destination.on("update", record);
+    try {
+      for (const [index, source] of sources.entries()) {
+        run.text.insert(run.text.length, run.suffixes[index]);
+        const bytes = updates[index];
+        let coverage: BodyBatchProof | undefined;
+        attempt.reserve(owner, {
+          proof: {
+            kind: "write",
+            native: false,
+            bytes,
+            get proof() {
+              return (coverage ??= readBodyBatchProof(bytes));
+            },
+            sequence: source.includedLocalSequence,
+            sourceGuid: source.sourceDocGuid,
+            start: source.baseUpdate,
+            endpoint: source.localUpdate,
+            destination: authority,
+            ...intervals[index],
+          },
+          blocks: run.blocks,
+        });
+      }
+    } finally {
+      staging.destination.off("update", record);
+    }
+    return updates;
   }
 
   place(
@@ -365,17 +601,26 @@ export class OwedBodyWork {
   ): Placement {
     if (doc.store.pendingStructs !== null || doc.store.pendingDs !== null)
       return { kind: "unplaced" };
-    const scratch = new Y.Doc({ guid: target.destinationGuid });
+    const scratch =
+      target.staging?.candidate() ??
+      new Y.Doc({ guid: target.destinationGuid });
+    const updates: Uint8Array[] = [];
+    const record = (bytes: Uint8Array) => {
+      updates.push(bytes);
+    };
     const reserved: PlannedPlacement[] = [];
     try {
-      Y.applyUpdate(scratch, Y.encodeStateAsUpdate(doc));
-      const updates: Uint8Array[] = [];
-      scratch.on("update", (update: Uint8Array) => updates.push(update));
+      if (target.staging === undefined)
+        Y.applyUpdate(scratch, Y.encodeStateAsUpdate(doc));
+      scratch.on("update", record);
       const placed = this.placeOnCandidate(scratch, source, translate, {
         target,
         reserved,
       });
-      if (placed.kind === "unplaced") return placed;
+      if (placed.kind === "unplaced") {
+        target.staging?.discardCandidate();
+        return placed;
+      }
       if (updates.length > 0) Y.applyUpdate(doc, Y.mergeUpdates(updates));
       if (reserved.length > 0) {
         const binding = this.retainBinding(target.binding);
@@ -391,7 +636,8 @@ export class OwedBodyWork {
       }
       return placed;
     } finally {
-      scratch.destroy();
+      scratch.off("update", record);
+      if (target.staging === undefined) scratch.destroy();
     }
   }
 
@@ -403,8 +649,10 @@ export class OwedBodyWork {
   ): Placement {
     const { raw, authority, binding } = plan.target;
     const seed = Y.snapshot(doc);
-    const before = readSnapshot(source.baseUpdate, plan.target.readSource);
-    const after = readSnapshot(source.localUpdate, plan.target.readSource);
+    const { before, after } = plan.target.staging?.intervals.get(source) ?? {
+      before: readSnapshot(source.baseUpdate, plan.target.readSource),
+      after: readSnapshot(source.localUpdate, plan.target.readSource),
+    };
     if (
       before === null ||
       after === null ||
@@ -530,6 +778,7 @@ export class OwedBodyWork {
           plan.reserved.push({
             proof: {
               kind: "peer-match",
+              sequence: source.includedLocalSequence,
               sourceGuid: source.sourceDocGuid,
               after: to,
               seed: candidate,

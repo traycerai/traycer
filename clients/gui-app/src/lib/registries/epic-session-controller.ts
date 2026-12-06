@@ -1,3 +1,7 @@
+import {
+  createReturnPauseLifecycle,
+  type ReturnPauseHost,
+} from "./return-pause-lifecycle";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 /**
@@ -209,6 +213,7 @@ const KEY_SEPARATOR = " | ";
  * same store.
  */
 export interface EpicSessionControllerEnvironment {
+  readonly runnerHost?: ReturnPauseHost;
   /** The session's durable transport opener, referentially stable. */
   readonly openTransport: (
     hostId: string,
@@ -657,6 +662,7 @@ function createEpicSessionController(): EpicSessionController {
   const surfaces = new Map<string, Set<string>>();
   const listeners = new Set<() => void>();
   const deniedListeners = new Set<(epicId: string, tabId: string) => void>();
+  const returnPauseLifecycle = createReturnPauseLifecycle();
   let environment: EpicSessionControllerEnvironment | null = null;
   /**
    * Bumped at every auth boundary; captured before an await and re-checked
@@ -2278,6 +2284,7 @@ function createEpicSessionController(): EpicSessionController {
       current.hostId === POOL_HOST_ID &&
       targetHostId !== POOL_HOST_ID
         ? createEpicSessionReturnWait({
+            lifecycle: returnPauseLifecycle,
             outgoing: current.handle,
             successor: nextHandle,
             needsCloud: automaticPoolReturn,
@@ -3150,6 +3157,8 @@ function createEpicSessionController(): EpicSessionController {
       return registry.peek(epicId)?.hostId ?? readTargetHostId(entry);
     },
     installEnvironment: (next) => {
+      if (next === null) returnPauseLifecycle.dispose();
+      else returnPauseLifecycle.install(next.runnerHost);
       environment = next;
       // Idempotent (one function, a Set underneath), and repeated here so the
       // subscription is tied to having an environment rather than to module
@@ -3160,6 +3169,7 @@ function createEpicSessionController(): EpicSessionController {
     },
     uninstallEnvironment: (installed) => {
       if (environment !== installed) return;
+      returnPauseLifecycle.dispose();
       environment = null;
       requestReconcileAll();
     },

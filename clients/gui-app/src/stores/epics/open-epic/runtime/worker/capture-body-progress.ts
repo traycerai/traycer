@@ -14,11 +14,15 @@ import {
   markBodyCarryCovered,
 } from "./body-carry-coverage";
 import { authoredBodyCut, type RendererBodyCutRef } from "./renderer-body-cut";
+import type { AcknowledgedBodyCarry } from "./named-body-obligations";
 
 type CaptureSource = Pick<OpenEpicStoreHandle, "pinBodyCarry">;
 type SourceBindings = Map<WriteBinding, RendererBodyCutRef[]>;
 
 interface CaptureBodyProgress<Origin extends CaptureSource> {
+  readonly readAcknowledged?: (
+    origin: Origin,
+  ) => readonly AcknowledgedBodyCarry[] | undefined;
   readonly work: OwedBodyWork;
   readonly artifactId: string;
   readonly binding: WriteBinding;
@@ -121,9 +125,11 @@ export async function captureBodyProgress<Origin extends CaptureSource>(
     selected: readonly RendererBodyCutRef[] | undefined,
   ): Promise<BodyProgressResult | null> {
     if (isAborted()) return { kind: "wait", for: "proof" };
+    const acknowledged = input.readAcknowledged?.(origin);
     const pin = origin.pinBodyCarry?.(signal, {
       artifactId,
       cuts: selected,
+      ...(acknowledged === undefined ? {} : { acknowledged }),
       ...(input.heldSource === origin ? { heldPrefix: true as const } : {}),
     });
     if (pin === undefined) return { kind: "blocked" };

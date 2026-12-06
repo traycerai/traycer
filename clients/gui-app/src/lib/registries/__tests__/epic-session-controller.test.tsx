@@ -749,7 +749,7 @@ interface AdoptionPrepareReplyGate {
 }
 
 interface BodyCarryAdmissionGateEvidence {
-  readonly admission: "prepare" | "commit" | "cancel" | undefined;
+  readonly admission: BodyCarryAdmission;
   readonly docGuid: string;
   readonly generation: number;
   readonly update: Uint8Array | null;
@@ -1096,7 +1096,13 @@ interface BodyCarryAdmissionGate {
 }
 
 interface BodyCarryAdmissionRequest {
-  readonly admission: "prepare" | "commit" | "cancel" | undefined;
+  readonly admission:
+    | "prepare"
+    | "commit"
+    | "cancel"
+    | "apply"
+    | "coverage"
+    | undefined;
   readonly docGuid: string;
   readonly generation: number;
   readonly update: Uint8Array | null;
@@ -1105,9 +1111,11 @@ interface BodyCarryAdmissionRequest {
   readonly attemptId?: string;
 }
 
+type BodyCarryAdmission = BodyCarryAdmissionRequest["admission"];
+
 interface BodyCarryAdmissionGateRule {
   readonly point: "request" | "reply";
-  readonly admission: "prepare" | "commit" | "cancel" | undefined;
+  readonly admission: BodyCarryAdmission;
   readonly docGuidFilter: string | undefined;
   readonly matches?: (request: BodyCarryAdmissionRequest) => boolean;
 }
@@ -1118,14 +1126,14 @@ function isBodyCarryAdmissionRecord(
   return typeof value === "object" && value !== null;
 }
 
-function isBodyCarryAdmission(
-  value: unknown,
-): value is "prepare" | "commit" | "cancel" | undefined {
+function isBodyCarryAdmission(value: unknown): value is BodyCarryAdmission {
   return (
     value === undefined ||
     value === "prepare" ||
     value === "commit" ||
-    value === "cancel"
+    value === "cancel" ||
+    value === "apply" ||
+    value === "coverage"
   );
 }
 
@@ -1159,7 +1167,7 @@ function parseBodyCarryAdmissionRequest(
 function createBodyCarryAdmissionGate(
   worker: RuntimeWorkerLike,
   point: "request" | "reply",
-  admission: "prepare" | "commit" | "cancel" | undefined,
+  admission: BodyCarryAdmission,
   docGuidFilter: string | undefined,
 ): BodyCarryAdmissionGate & { readonly worker: RuntimeWorkerLike } {
   return createBodyCarryAdmissionGateSequence(worker, [
@@ -1354,7 +1362,7 @@ function createBodyCarryAdmissionGateSequence(
 function gateNextRuntimeWorkerBodyCarryAdmission(
   spy: PoolTaskTransportSpy,
   point: "request" | "reply",
-  admission: "prepare" | "commit" | "cancel" | undefined,
+  admission: BodyCarryAdmissionRequest["admission"],
   docGuidFilter: string | undefined,
 ): Promise<BodyCarryAdmissionGate> {
   const constructWorker = getEpicRuntimeWorkerFactoryOverride();
@@ -4250,6 +4258,300 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       }
     },
   );
+
+  it.each(["same-generation", "same-guid-new-generation-reset"] as const)(
+    "recomputes an unheld carry after a stale apply refusal (%s)",
+    async (race) => {
+      const rig = await openDirtyComputerBodyRig({
+        epicId: `epic-unheld-apply-peer-race-${race}`,
+        tabId: `tab-unheld-apply-peer-race-${race}`,
+        artifactId: `spec-unheld-apply-peer-race-${race}`,
+        sourceEpoch: "unheld-apply-source-epoch",
+        sourceGuid: "unheld-apply-source-guid",
+        sourceClientId: 1201,
+        mountedSourceHold: false,
+        sourceSeed: (artifactId, clientId) =>
+          paragraphBodyDoc(artifactId, "Alpha", clientId),
+        sourceEdit: null,
+      });
+      const sourceFragment = rig.sourceHandle.store
+        .getState()
+        .getArtifactFragment(rig.artifactId);
+      assertTestFixture(sourceFragment, "expected the unheld source body");
+      const sourceText = firstArtifactParagraphText(sourceFragment);
+      sourceText.insert(sourceText.length, " X");
+      const sourceWorker = rig.spy.workers.at(0);
+      assertTestFixture(sourceWorker, "expected the unheld source worker");
+      await sourceWorker.flush();
+      await waitFor(() => expect(rig.sourceLane.updates).toHaveLength(1));
+      const targetEpoch = "unheld-apply-target-epoch";
+      const targetGuid = "unheld-apply-target-guid";
+      const applyGatePromise = gateNextRuntimeWorkerBodyCarryAdmissionSequence(
+        rig.spy,
+        [
+          { point: "request", admission: "apply", docGuidFilter: targetGuid },
+          { point: "request", admission: "apply", docGuidFilter: targetGuid },
+          { point: "request", admission: "apply", docGuidFilter: targetGuid },
+        ],
+      );
+      const successor = await openPoolCarrySuccessor(rig, targetEpoch);
+      const seed = paragraphBodyDoc(rig.artifactId, "Alpha", 1202);
+      onTestFinished(() => seed.destroy());
+      deliverArtifactDoc(successor.firstLane, targetEpoch, targetGuid, seed);
+      await successor.worker.flush();
+      const gate = await applyGatePromise;
+      const staleApply = await gate.waitUntilHeld(0);
+      expect(staleApply.admission).toBe("apply");
+      expect(staleApply.update).not.toBeNull();
+      const pinBodyCarry = successor.handle.pinBodyCarry;
+      assertTestFixture(
+        pinBodyCarry,
+        "expected the destination worker carry pin",
+      );
+      const destinationPin = pinBodyCarry(new AbortController().signal, {
+        artifactId: rig.artifactId,
+      });
+      const destinationManifest = await destinationPin.manifest;
+      expect(destinationManifest.bodyComplete).toBe(true);
+      expect(destinationManifest.bodies).toEqual([]);
+      expect(successor.firstLane.updates).toHaveLength(0);
+      expect(rig.registry.bodyCarrySources(rig.epicId)).toContain(
+        rig.sourceHandle,
+      );
+
+      let destinationLane = successor.firstLane;
+      const peer = new Y.Doc();
+      Y.applyUpdate(peer, Y.encodeStateAsUpdate(seed));
+      onTestFinished(() => peer.destroy());
+      const peerText = firstArtifactParagraphText(
+        peer.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
+      );
+      peerText.insert(0, "Peer ");
+      const peerUpdate = Y.encodeStateAsUpdate(peer, Y.encodeStateVector(seed));
+      deliverArtifactDocUpdate(
+        successor.firstLane,
+        targetEpoch,
+        targetGuid,
+        peerUpdate,
+      );
+      await successor.worker.flush();
+      expect(successor.firstLane.updates).toHaveLength(0);
+      if (race === "same-guid-new-generation-reset") {
+        const beforeReset =
+          successor.handle.store.getState().artifactRooms
+            .bodyGenerationByArtifactId?.[rig.artifactId];
+        assertTestFixture(beforeReset, "expected the pre-reset generation");
+        reportBodyMoved(successor.firstLane, targetEpoch);
+        await waitFor(() =>
+          expect(successor.session.bodyLanes).toHaveLength(2),
+        );
+        const resetLane = successor.session.bodyLanes.at(1);
+        assertTestFixture(resetLane, "expected the same-GUID reset lane");
+        destinationLane = resetLane;
+        deliverArtifactDoc(resetLane, targetEpoch, targetGuid, peer);
+        await successor.worker.flush();
+        await waitFor(() =>
+          expect(
+            successor.handle.store.getState().artifactRooms
+              .bodyGenerationByArtifactId?.[rig.artifactId],
+          ).toBeGreaterThan(beforeReset),
+        );
+      }
+      const residentBeforeApply = successor.handle.store
+        .getState()
+        .getArtifactFragment(rig.artifactId);
+      assertTestFixture(residentBeforeApply, "expected the successor resident");
+      expect(artifactParagraphTexts(residentBeforeApply)).toEqual([
+        "Peer Alpha",
+      ]);
+      gate.release(0);
+      await successor.worker.flush();
+      const retry = await gate.waitUntilHeld(1);
+      expect(retry.admission).toBe("apply");
+
+      const beforeSecondPeer = Y.encodeStateVector(peer);
+      firstArtifactParagraphText(
+        peer.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
+      ).insert(0, "New ");
+      const afterRefusalUpdate = Y.encodeStateAsUpdate(peer, beforeSecondPeer);
+      deliverArtifactDocUpdate(
+        destinationLane,
+        targetEpoch,
+        targetGuid,
+        afterRefusalUpdate,
+      );
+      await successor.worker.flush();
+      expect(destinationLane.updates).toHaveLength(0);
+
+      gate.release(1);
+      const finalRetry = await gate.waitUntilHeld(2);
+      expect(finalRetry.admission).toBe("apply");
+      expect(finalRetry.generation).toBe(
+        successor.handle.store.getState().artifactRooms
+          .bodyGenerationByArtifactId?.[rig.artifactId],
+      );
+      expect(destinationLane.updates).toHaveLength(0);
+      gate.release(2);
+      await successor.worker.flush();
+
+      await waitFor(() => expect(destinationLane.updates).toHaveLength(1));
+      const accepted = destinationLane.updates.at(0);
+      assertTestFixture(accepted, "expected the fresh unheld carry");
+      expect(rig.registry.bodyCarrySources(rig.epicId)).toContain(
+        rig.sourceHandle,
+      );
+      const result = new Y.Doc();
+      Y.applyUpdate(result, Y.encodeStateAsUpdate(peer));
+      Y.applyUpdate(result, accepted.update);
+      onTestFinished(() => result.destroy());
+      expect(
+        artifactParagraphTexts(
+          result.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
+        ),
+      ).toEqual(["New Peer Alpha", "Alpha X"]);
+      deliverArtifactDocAck(
+        destinationLane,
+        targetEpoch,
+        targetGuid,
+        encodeDocStateVectorBase64(result),
+      );
+      await successor.worker.flush();
+      await waitFor(() =>
+        expect(rig.registry.bodyCarrySources(rig.epicId)).not.toContain(
+          rig.sourceHandle,
+        ),
+      );
+    },
+  );
+
+  it("keeps an applied unheld carry in custody while a compatible successor starts", async () => {
+    const rig = await openDirtyComputerBodyRig({
+      epicId: "epic-unheld-positive-apply-successor",
+      tabId: "tab-unheld-positive-apply-successor",
+      artifactId: "spec-unheld-positive-apply-successor",
+      sourceEpoch: "unheld-positive-source-epoch",
+      sourceGuid: "unheld-positive-source-guid",
+      sourceClientId: 1211,
+      mountedSourceHold: false,
+      sourceSeed: (artifactId, clientId) =>
+        paragraphBodyDoc(artifactId, "Alpha", clientId),
+      sourceEdit: null,
+    });
+    const sourceFragment = rig.sourceHandle.store
+      .getState()
+      .getArtifactFragment(rig.artifactId);
+    assertTestFixture(sourceFragment, "expected the unheld source body");
+    const sourceText = firstArtifactParagraphText(sourceFragment);
+    sourceText.insert(sourceText.length, " X");
+    const sourceWorker = rig.spy.workers.at(0);
+    assertTestFixture(sourceWorker, "expected the unheld source worker");
+    await sourceWorker.flush();
+    await waitFor(() => expect(rig.sourceLane.updates).toHaveLength(1));
+
+    const firstEpoch = "unheld-positive-first-epoch";
+    const firstGuid = "unheld-positive-first-guid";
+    const replyGatePromise = gateNextRuntimeWorkerBodyCarryAdmission(
+      rig.spy,
+      "reply",
+      "apply",
+      firstGuid,
+    );
+    const first = await openPoolCarrySuccessor(rig, firstEpoch);
+    const firstSeed = paragraphBodyDoc(rig.artifactId, "Alpha", 1212);
+    onTestFinished(() => firstSeed.destroy());
+    deliverArtifactDoc(first.firstLane, firstEpoch, firstGuid, firstSeed);
+    await first.worker.flush();
+    const replyGate = await replyGatePromise;
+    const applied = await replyGate.waitUntilHeld(0);
+    expect(applied.admission).toBe("apply");
+    expect(applied.reply).toEqual({ covered: false, admitted: true });
+    const firstWrite = first.firstLane.updates.at(0);
+    assertTestFixture(firstWrite, "expected the applied first successor write");
+    expect(Array.from(firstWrite.update)).toEqual(
+      Array.from(applied.update ?? new Uint8Array()),
+    );
+    expect(rig.registry.bodyCarrySources(rig.epicId)).toContain(
+      rig.sourceHandle,
+    );
+
+    const nextApplyGatePromise = gateNextRuntimeWorkerBodyCarryAdmission(
+      rig.spy,
+      "request",
+      "apply",
+      undefined,
+    );
+    const previousSessionCount = rig.spy.sessions.length;
+    setTestEffectiveHost("host-b", true);
+    const second = await openFreshCarrySuccessorTask(rig, {
+      outgoingHandle: first.handle,
+      previousSessionCount,
+      authorityEpoch: "unheld-positive-second-epoch",
+      title: "Body carry race second successor",
+    });
+    const secondSeed = new Y.Doc();
+    Y.applyUpdate(secondSeed, Y.encodeStateAsUpdate(firstSeed));
+    onTestFinished(() => secondSeed.destroy());
+    deliverArtifactDoc(
+      second.firstLane,
+      "unheld-positive-second-epoch",
+      "unheld-positive-second-guid",
+      secondSeed,
+    );
+    await second.worker.flush();
+    const nextApplyGate = await nextApplyGatePromise;
+    expect(
+      nextApplyGate
+        .observedRequests()
+        .filter((request) => request.update !== null),
+    ).toEqual([]);
+    expect(second.firstLane.updates).toHaveLength(0);
+    expect(rig.registry.bodyCarrySources(rig.epicId)).toContain(
+      rig.sourceHandle,
+    );
+
+    replyGate.release(0);
+    await first.worker.flush();
+    await second.worker.flush();
+    const replayedApply = await nextApplyGate.waitUntilHeld(0);
+    expect(replayedApply.admission).toBe("apply");
+    expect(Array.from(replayedApply.update ?? new Uint8Array())).toEqual(
+      Array.from(firstWrite.update),
+    );
+    expect(second.firstLane.updates).toHaveLength(0);
+    nextApplyGate.release(0);
+    await second.worker.flush();
+    await waitFor(() => expect(second.firstLane.updates).toHaveLength(1));
+    const secondWrite = second.firstLane.updates.at(0);
+    assertTestFixture(
+      secondWrite,
+      "expected the replayed second successor write",
+    );
+    expect(Array.from(secondWrite.update)).toEqual(
+      Array.from(firstWrite.update),
+    );
+    const secondFragment = second.handle.store
+      .getState()
+      .getArtifactFragment(rig.artifactId);
+    assertTestFixture(secondFragment, "expected the second successor body");
+    expect(artifactParagraphTexts(secondFragment)).toEqual(["Alpha X"]);
+    assertTestFixture(
+      secondFragment.doc,
+      "expected an attached successor fragment",
+    );
+    const currentSeedVector = encodeDocStateVectorBase64(secondFragment.doc);
+    deliverArtifactDocAck(
+      second.firstLane,
+      "unheld-positive-second-epoch",
+      "unheld-positive-second-guid",
+      currentSeedVector,
+    );
+    await second.worker.flush();
+    await waitFor(() =>
+      expect(rig.registry.bodyCarrySources(rig.epicId)).not.toContain(
+        rig.sourceHandle,
+      ),
+    );
+  });
 
   it("waits on an unknown pool manifest, then opens all three real task lanes", async () => {
     const EPIC_ID = "epic-pool-manifest-gate";
@@ -18419,7 +18721,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       gateNextRuntimeWorkerBodyCarryAdmissionSequence(rig.spy, [
         {
           point: "reply",
-          admission: undefined,
+          admission: "coverage",
           docGuidFilter: C_GUID,
           matches: (request) => request.update !== null,
         },

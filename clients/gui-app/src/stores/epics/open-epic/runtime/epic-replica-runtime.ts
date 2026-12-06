@@ -2588,7 +2588,9 @@ export function createEpicReplicaRuntime(
       )
         rooms.republishAvailability();
       const accepted = await settlement;
-      return accepted && isCurrentAttachment();
+      // Integration is a fact about the addressed generation, even after it
+      // stops serving. The renderer fences publication and ACK separately.
+      return accepted && (input.admission === "apply" || isCurrentAttachment());
     },
     readArtifactBodyTakeoverSeed: ({ artifactId, cursor }) =>
       disposed || transportDetached
