@@ -1933,11 +1933,11 @@ export class RemoteSession<
     const requiredHostMethodVersion = selectedCaller
       ? versionSelection.requiredHostMethodVersion
       : versionSelection;
-    this.start();
     const requestId = this.options.requestId();
     if (abortSignal !== null && abortSignal.aborted) {
       throw abortedRequestError(requestId, method);
     }
+    this.start();
     if (this.phase !== "ready" || this.connection === null) {
       // Throws on a terminal session, a failed attach, or the caller's
       // authority being aborted while parked; returns once this session is
@@ -2612,7 +2612,10 @@ export class RemoteSession<
 
   /** See {@link IRemoteSession.forceReconnect}. */
   forceReconnect(reason: string): void {
-    if (this.phase === "closed" || this.phase === "idle") {
+    if (this.phase === "closed") return;
+    if (this.phase === "idle") {
+      // A previously dialed idle session has lost its leg to suspension.
+      if (this.connectGeneration > 0) this.start();
       return;
     }
     const connection = this.connection;
@@ -5622,8 +5625,6 @@ export class RemoteSession<
         this.readyWaiters.size === 0 &&
         this.pendingForceGeneration !== generation
       ) {
-        // The killed socket cannot receive host_attached. The next start gets a fresh leg.
-        this.phase = "idle";
         return;
       }
     }
@@ -6089,6 +6090,9 @@ export class RemoteSession<
     // their retry license - but they must be released rather than left to
     // ride an unbounded number of further attempts inside one call.
     this.settleReadyWaiters(false, updateRefusedWaiters);
+    // Loss observers can synchronously start a new dial after the old work settles.
+    if (cause === "peer-gone:suspended" && !this.isClosed())
+      this.phase = "idle";
     this.markStreamsReconnecting(retryCause);
     // The DOWN edge, from the funnel every drop passes through. `isReady()`
     // is false the moment `connection` is nulled above; publishing that here

@@ -85,7 +85,11 @@ import {
 import type { AttachGrantProvider, AttachGrantProvision } from "../grant";
 import { NoiseChannel } from "../noise-channel";
 import * as relaySocketModule from "../relay-socket";
-import { HostTransportFailureError } from "../rpc-types";
+import {
+  HostTransportFailureError,
+  RetryableTransportError,
+  mayHaveReachedHost,
+} from "../rpc-types";
 import { RemoteSession, type RemoteSessionEvidence } from "../session";
 import { countWebCrypto, settleNoise } from "./web-crypto-completion-fixture";
 
@@ -750,6 +754,7 @@ interface Fixture {
   readonly retryCauses: (FatalErrorDetails | null)[];
   readonly readinessLost: Mock<() => void>;
   readonly recovered: Mock<() => void>;
+  readonly stopRecoveryObservation: () => void;
   readonly setOpenBearer: (bearer: string) => void;
 }
 
@@ -852,7 +857,8 @@ async function readyFixture(config: FixtureConfig): Promise<Fixture> {
   const readinessLost = vi.fn<() => void>();
   const recovered = vi.fn<() => void>();
   session.subscribeReadinessLost(readinessLost);
-  session.subscribeAvailabilityRecovered(recovered);
+  const stopRecoveryObservation =
+    session.subscribeAvailabilityRecovered(recovered);
   return {
     relay,
     session,
@@ -864,6 +870,7 @@ async function readyFixture(config: FixtureConfig): Promise<Fixture> {
     retryCauses,
     readinessLost,
     recovered,
+    stopRecoveryObservation,
     setOpenBearer: (bearer) => {
       openBearer = bearer;
     },
@@ -1032,6 +1039,8 @@ describe("RemoteSession relink on an own-leg loss", () => {
     const fixture = await readyFixture(LIVE);
     const { relay, session, grants } = fixture;
     const retiredLeg = relay.currentLeg();
+    const retiredMessage = retiredLeg.onmessage;
+    if (retiredMessage === null) throw new Error("retired leg has no handler");
     const recovery = nextAvailabilityRecovery(session);
 
     retiredLeg.deliverKilled("suspended");
@@ -1040,13 +1049,69 @@ describe("RemoteSession relink on an own-leg loss", () => {
     const grantsAfterRecovery = grants.mock.calls.length;
 
     const readinessLosses = fixture.readinessLost.mock.calls.length;
-    retiredLeg.deliverKilled("suspended");
+    retiredMessage({
+      type: "text",
+      data: JSON.stringify({ type: "killed", reason: "suspended" }),
+    });
     await settleNoise();
 
     expect(session.isReady()).toBe(true);
     expect(fixture.readinessLost).toHaveBeenCalledTimes(readinessLosses);
     expect(grants).toHaveBeenCalledTimes(grantsAfterRecovery);
     expect(relay.legs).toHaveLength(2);
+  });
+
+  it("does not redial for a zero-reference session after its only sent unkeyed call settles", async () => {
+    const fixture = await readyFixture(LIVE);
+    const { relay, session, grants, stream, stopRecoveryObservation } = fixture;
+    relay.holdUnary = true;
+    const request = track(callStatus(session));
+    await until(() => relay.pendingRequests.length === 1);
+    const retiredLeg = relay.currentLeg();
+    const retiredMessage = retiredLeg.onmessage;
+    if (retiredMessage === null) throw new Error("retired leg has no handler");
+    stream.close();
+    stopRecoveryObservation();
+    relay.host().hostAway = true;
+    retiredLeg.deliverKilled("suspended");
+    await until(() => request.settled);
+
+    expect(request.error).toBeInstanceOf(HostTransportFailureError);
+    expect(mayHaveReachedHost(request.error)).toBe(true);
+    const grantsAtRest = grants.mock.calls.length;
+    retiredMessage({
+      type: "text",
+      data: JSON.stringify({ type: "killed", reason: "suspended" }),
+    });
+    await settleNoise();
+    expect(grants).toHaveBeenCalledTimes(grantsAtRest);
+    expect(relay.legs).toHaveLength(1);
+  });
+
+  it("coalesces fresh demand from readiness loss with start and forceReconnect", async () => {
+    const fixture = await readyFixture(LIVE);
+    const { relay, session, grants } = fixture;
+    const read = deferred<CallOutcome>();
+    session.subscribeReadinessLost(() => {
+      session.start();
+      session.forceReconnect("readiness-lost");
+      read.resolve(track(callStatus(session)));
+    });
+    relay.expireRows = true;
+    relay.onFreshAck = (leg) => {
+      relay.host().hostAway = true;
+      leg.deliverControl("host_detached");
+    };
+    relay.currentLeg().deliverKilled("suspended");
+    const outcome = await read.promise;
+    await until(() => outcome.settled);
+    const error = outcome.error;
+
+    expect(error).toBeInstanceOf(RetryableTransportError);
+    expect(mayHaveReachedHost(error)).toBe(false);
+    expect(grants).toHaveBeenCalledTimes(2);
+    expect(relay.legs).toHaveLength(2);
+    expect(relay.requestStreamIds).toHaveLength(0);
   });
 
   it.each(["policy_violation", "future-kill-reason"])(

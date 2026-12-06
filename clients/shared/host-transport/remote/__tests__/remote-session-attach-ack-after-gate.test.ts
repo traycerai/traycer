@@ -36,6 +36,7 @@ import type {
   PoolSessionAuth,
   RemoteSessionAuth,
 } from "@traycer/protocol/host-transport/remote/auth";
+import { HostRequestAbortedError } from "@traycer/protocol/host-transport/remote/rpc-types";
 import {
   encodeResumeFrame,
   parseResumeFrame,
@@ -943,7 +944,28 @@ describe("RemoteSession attach-ack budget and the dial gate", () => {
     expect(mintAuthorizations).toHaveLength(mints);
     expect(relay.legs).toHaveLength(legs);
 
+    const abort = new AbortController();
+    abort.abort();
+    const cancelledRead = (view: typeof first) =>
+      view.sendUnary(
+        "already-aborted",
+        {},
+        null,
+        abort.signal,
+        null,
+        undefined,
+        false,
+        null,
+      );
+    await expect(cancelledRead(first)).rejects.toBeInstanceOf(
+      HostRequestAbortedError,
+    );
     const next = acquire();
+    await expect(cancelledRead(next)).rejects.toBeInstanceOf(
+      HostRequestAbortedError,
+    );
+    expect(mintAuthorizations).toHaveLength(mints);
+    expect(relay.legs).toHaveLength(legs);
     next.start();
     await advanceUntil(() => next.isReady(), 10_000);
     expect(mintAuthorizations).toHaveLength(mints + 1);
