@@ -826,7 +826,11 @@ describe("quiesce", () => {
     });
     controller.quiesce();
 
-    const implicit = await controller.activateInstalled(false, false);
+    const implicit = await controller.activateInstalled(
+      false,
+      false,
+      "automatic",
+    );
     expect(implicit.kind).toBe("deferred");
     expect(totalSpawns()).toBe(0);
   });
@@ -841,7 +845,7 @@ describe("quiesce", () => {
     vi.mocked(streamBundledTraycerCliJson).mockResolvedValue({
       data: { activated: true },
     });
-    await controller.activateInstalled(false, true);
+    await controller.activateInstalled(false, true, "explicit");
     expect(streamCallsWith("restart")).toBe(1);
   });
 
@@ -1397,7 +1401,7 @@ const QUIESCED_START_INTENT_CASES: readonly {
   },
   {
     label: "activateInstalled(false, true)",
-    run: (controller) => controller.activateInstalled(false, true),
+    run: (controller) => controller.activateInstalled(false, true, "explicit"),
   },
 ];
 
@@ -1527,7 +1531,11 @@ describe("applyStaged/activateInstalled/recoverIfDown recheck suspension at the 
     const gate = deferred<void>();
     controller.deferMutationsUntil(gate.promise);
 
-    const activatePromise = controller.activateInstalled(false, false);
+    const activatePromise = controller.activateInstalled(
+      false,
+      false,
+      "automatic",
+    );
     await settle();
     expect(streamCallsWith("restart")).toBe(0);
 

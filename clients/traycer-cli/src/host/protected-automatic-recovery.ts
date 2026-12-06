@@ -17,13 +17,49 @@ import {
 } from "../installer/platform";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import type { Environment } from "../runner/environment";
+import type { CliLockHandle } from "../store/cli-lock";
+
+type ProtectedInstallAdmission = {
+  readonly kind: "verified-install" | "ordinary-recovery";
+  readonly installGeneration: string;
+};
+
+const admittedByLock = new WeakMap<CliLockHandle, ProtectedInstallAdmission>();
+
+// A cached decision belongs only to this acquisition and exact generation.
+export async function readProtectedRecoveryForLock(
+  environment: Environment,
+  lock: CliLockHandle,
+): Promise<ProtectedInstallAdmission | null | undefined> {
+  const cached = admittedByLock.get(lock);
+  if (cached === undefined) return undefined;
+  const installed = await readHostInstallRecord(environment);
+  const identity =
+    installed === null
+      ? null
+      : supervisorRelaunchInstalledIdentityOf(installed);
+  return identity?.installGeneration === cached.installGeneration
+    ? cached
+    : null;
+}
+
+export async function assertProtectedRecoveryForLock(
+  environment: Environment,
+  allowAbsentInstall: boolean,
+  lock: CliLockHandle,
+): Promise<ProtectedInstallAdmission | null> {
+  admittedByLock.delete(lock);
+  const admission = await assertProtectedAutomaticRecovery(
+    environment,
+    allowAbsentInstall,
+  );
+  if (admission !== null) admittedByLock.set(lock, admission);
+  return admission;
+}
 
 export async function readProtectedInstallAdmission(
   environment: Environment,
-): Promise<{
-  readonly kind: "verified-install" | "ordinary-recovery";
-  readonly installGeneration: string;
-} | null> {
+): Promise<ProtectedInstallAdmission | null> {
   const installed = await readHostInstallRecord(environment);
   const identity =
     installed === null
@@ -82,18 +118,27 @@ export async function readProtectedInstallAdmission(
 export async function assertProtectedAutomaticRecovery(
   environment: Environment,
   allowAbsentInstall: boolean,
-): Promise<void> {
+): Promise<ProtectedInstallAdmission | null> {
   const attempt = await readUpdateAttemptRecord(hostHomeDir(environment));
   const installed = await readHostInstallRecord(environment);
   const identity =
     installed === null
       ? null
       : supervisorRelaunchInstalledIdentityOf(installed);
-  const provenanceAllowed =
-    installed !== null &&
-    (await readProtectedInstallAdmission(environment)) !== null;
+  const admission =
+    installed === null
+      ? null
+      : await readProtectedInstallAdmission(environment);
+  const provenanceAllowed = admission !== null;
+  const terminalWithoutDebt =
+    attempt.kind === "valid" &&
+    attempt.value.execution === "terminal" &&
+    (attempt.value.phase === "complete" ||
+      (identity !== null &&
+        attempt.value.targetVersion !== identity.installedVersion &&
+        attempt.value.claim?.installGeneration !== identity.installGeneration));
   let allowed =
-    attempt.kind === "absent" &&
+    (attempt.kind === "absent" || terminalWithoutDebt) &&
     ((identity !== null && provenanceAllowed) ||
       (allowAbsentInstall && installed === null));
   if (attempt.kind === "valid" && attempt.value.execution !== "terminal") {
@@ -118,4 +163,5 @@ export async function assertProtectedAutomaticRecovery(
       details: { reason: "protected-recovery" },
       exitCode: 75,
     });
+  return admission;
 }

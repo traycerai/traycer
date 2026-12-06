@@ -45,8 +45,10 @@ vi.mock("../../host/protected-automatic-recovery", async (importOriginal) => {
     >();
   return {
     ...actual,
-    assertProtectedAutomaticRecovery: async (
+    assertProtectedRecoveryForLock: async (
       environment: "production" | "dev",
+      _allowAbsentInstall: boolean,
+      _lock: unknown,
     ) => {
       const [
         { readLockHolder },

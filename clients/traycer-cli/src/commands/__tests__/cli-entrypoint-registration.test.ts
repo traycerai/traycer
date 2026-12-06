@@ -498,7 +498,6 @@ describe("traycer CLI entrypoint registration", () => {
       .spyOn(process.stdout, "write")
       .mockImplementation(() => true);
     try {
-      mocks.commandResults.length = 0;
       const program = buildProgram();
       program.exitOverride();
       program.configureOutput({
@@ -509,15 +508,6 @@ describe("traycer CLI entrypoint registration", () => {
         ["host", "descriptor-eligibility-capability", "--json"],
         { from: "user" },
       );
-      expect(mocks.commandResults.at(-1)).toMatchObject({
-        data: { descriptorEligibilityVersion: 1 },
-      });
-      const commandResult = mocks.commandResults.at(-1) as {
-        readonly data: unknown;
-      };
-      createOutput({ json: true } as Parameters<
-        typeof createOutput
-      >[0]).emitResult(commandResult.data);
       const output = write.mock.calls.map(([chunk]) => String(chunk)).join("");
       const envelopes = output
         .split("\n")
@@ -590,9 +580,40 @@ describe("traycer CLI entrypoint registration", () => {
         ],
         { from: "user" },
       ),
-    ).rejects.toThrow(
-      "expected archive binding requires descriptor eligibility v1",
-    );
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+      exitCode: 1,
+      message: "expected archive binding requires descriptor eligibility v1",
+    });
+  });
+
+  it("rejects uppercase archive binding SHA as a typed invalid argument", async () => {
+    mocks.protectedDownloadBindings.length = 0;
+    const program = buildProgram();
+    program.exitOverride();
+    await expect(
+      program.parseAsync(
+        [
+          "host",
+          "download",
+          "2.0.0",
+          "--require-descriptor-eligibility-v1",
+          "--expected-archive-binding",
+          JSON.stringify({
+            version: "2.0.0",
+            platformKey: "darwin-arm64",
+            sha256: "A".repeat(64),
+            sizeBytes: 1024,
+          }),
+        ],
+        { from: "user" },
+      ),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+      exitCode: 1,
+      message: "invalid expected archive binding",
+    });
+    expect(mocks.protectedDownloadBindings).toEqual([]);
   });
 
   it("parses protected apply and forwards the exact stage fingerprint", async () => {

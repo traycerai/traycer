@@ -286,7 +286,10 @@ export function parseExpectedArchiveBinding(
     typeof value !== "object" ||
     Array.isArray(value) ||
     Object.keys(value).sort().join(",") !==
-      "platformKey,sha256,sizeBytes,version"
+      "platformKey,sha256,sizeBytes,version" ||
+    !("sha256" in value) ||
+    typeof value.sha256 !== "string" ||
+    !/^[a-f0-9]{64}$/.test(value.sha256)
   )
     throw new Error("invalid expected archive binding");
   return parseHostDescriptorBinding(Buffer.from(input));

@@ -4764,12 +4764,7 @@ export class HostController {
       try {
         const args =
           explicitVersion !== null
-            ? [
-                "host",
-                "download",
-                explicitVersion,
-                ...this.descriptorEligibilityArgs(),
-              ]
+            ? ["host", "download", explicitVersion]
             : [
                 "host",
                 "download",
@@ -4978,7 +4973,12 @@ export class HostController {
             // stale against a terminal downgrade that raced the staging
             // window). A `manual` "Update now" is explicit and always applies.
             const respectHold = trigger === "launch";
-            return this.applyEligibleStage(force, eligibleStage, respectHold);
+            return this.applyEligibleStage(
+              force,
+              eligibleStage,
+              respectHold,
+              trigger === "launch",
+            );
           });
           if (outcome.kind !== "stage-fingerprint-mismatch") return outcome;
         }
@@ -4995,12 +4995,13 @@ export class HostController {
     force: boolean,
     stage: { readonly version: string; readonly fingerprint: string },
     respectHold: boolean,
+    automatic: boolean,
   ): Promise<MutationOutcome<ApplyStagedOk>> {
     let outcome: MutationOutcome<ApplyStagedOk>;
     try {
       outcome = (await this.isPackagedMacOwned())
-        ? await this.applyStagedPackagedMac(stage, respectHold)
-        : await this.applyStagedCliOwned(force, stage, respectHold);
+        ? await this.applyStagedPackagedMac(stage, respectHold, automatic)
+        : await this.applyStagedCliOwned(force, stage, respectHold, automatic);
     } catch (err) {
       // The lane turns this into `failed` only after it has left here.
       await this.concludeLastAttempt(
@@ -5082,6 +5083,7 @@ export class HostController {
     force: boolean,
     stage: { readonly version: string; readonly fingerprint: string },
     respectHold: boolean,
+    automatic: boolean,
   ): Promise<MutationOutcome<ApplyStagedOk>> {
     const expectedStageFingerprint = stage.fingerprint;
     const prePid = (await readRunningHostIdentity(this.layout))?.pid ?? null;
@@ -5092,7 +5094,7 @@ export class HostController {
         "apply",
         "--expected-stage-fingerprint",
         expectedStageFingerprint,
-        ...this.descriptorEligibilityArgs(),
+        ...(automatic ? this.descriptorEligibilityArgs() : []),
         ...(force ? ["--force"] : []),
         ...(respectHold ? ["--respect-hold"] : []),
       ]);
@@ -5192,6 +5194,7 @@ export class HostController {
   private async applyStagedPackagedMac(
     stage: { readonly version: string; readonly fingerprint: string },
     respectHold: boolean,
+    automatic: boolean,
   ): Promise<MutationOutcome<ApplyStagedOk>> {
     const expectedStageFingerprint = stage.fingerprint;
     let raw: unknown;
@@ -5202,7 +5205,7 @@ export class HostController {
         "--no-service",
         "--expected-stage-fingerprint",
         expectedStageFingerprint,
-        ...this.descriptorEligibilityArgs(),
+        ...(automatic ? this.descriptorEligibilityArgs() : []),
         ...(respectHold ? ["--respect-hold"] : []),
       ]);
     } catch (err) {
@@ -5229,7 +5232,7 @@ export class HostController {
       false,
       false,
       null,
-      respectHold && this.descriptorEligibilityArgs().length > 0,
+      automatic && this.descriptorEligibilityArgs().length > 0,
     );
     if (activation.kind !== "ok") {
       return activation as MutationOutcome<ApplyStagedOk>;
@@ -5301,6 +5304,7 @@ export class HostController {
     // supersede-debt optimisation. Part of the coalesce/lane key so an implicit
     // and an explicit activation never collapse into one job.
     promoteReadyStage: boolean,
+    intent: "automatic" | "explicit",
   ): Promise<MutationOutcome<ActivateInstalledOk>> {
     // An activation restarts the host, whoever asked. Refused here as well
     // as by `enqueueHostStart`, so a suspended activation does not first wait
@@ -5313,7 +5317,7 @@ export class HostController {
     // supersedes activation debt needs fresh `updateReady` state, and
     // fetching it must never hold the lane hostage across a WAN download.
     return this.coalesceIntent<ActivateInstalledOk>(
-      `activate:${force}:${promoteReadyStage}`,
+      `activate:${force}:${promoteReadyStage}:${intent}`,
       async () => {
         // Match `applyStaged`'s at-most-once freshness retry: the first
         // fingerprint can be invalidated by a replacement stage after the
@@ -5328,7 +5332,7 @@ export class HostController {
             MutationOutcome<ActivateInstalledOk>
           >(
             "activate",
-            `activate:${force}:${promoteReadyStage}`,
+            `activate:${force}:${promoteReadyStage}:${intent}`,
             "defer",
             async () => {
               // A ready update supersedes activation debt - prevents the
@@ -5363,6 +5367,7 @@ export class HostController {
                   force,
                   eligibleStage,
                   false,
+                  intent === "automatic",
                 );
                 if (applied.kind === "stage-fingerprint-mismatch") {
                   return applied;
@@ -5381,10 +5386,11 @@ export class HostController {
                   false,
                   false,
                   null,
-                  false,
+                  intent === "automatic" &&
+                    this.descriptorEligibilityArgs().length > 0,
                 );
               }
-              return this.activateInstalledCliOwned(force);
+              return this.activateInstalledCliOwned(force, intent);
             },
           );
           if (outcome.kind !== "stage-fingerprint-mismatch") {
@@ -5418,6 +5424,7 @@ export class HostController {
 
   private async activateInstalledCliOwned(
     force: boolean,
+    intent: "automatic" | "explicit",
   ): Promise<MutationOutcome<ActivateInstalledOk>> {
     const record = await readDesktopHostInstallRecord(this.layout);
     if (record === null) {
@@ -5438,9 +5445,16 @@ export class HostController {
     // `host restart` refuses a busy host on Windows as on packaged macOS, and
     // the Force would only be refused again.
     return this.runCliRecoveryServiceCycle(
-      force
-        ? ["host", "restart", "--force", "--defer-if-parked"]
-        : ["host", "restart", "--if-idle", "--defer-if-parked"],
+      [
+        "host",
+        "restart",
+        force ? "--force" : "--if-idle",
+        "--defer-if-parked",
+        ...(intent === "automatic" &&
+        this.descriptorEligibilityArgs().length > 0
+          ? ["--require-descriptor-recovery-v1"]
+          : []),
+      ],
       prePid,
     );
   }

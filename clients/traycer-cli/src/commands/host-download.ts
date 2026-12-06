@@ -119,6 +119,9 @@ function humanSummary(outcome: HostDownloadOutcome): string {
     if (outcome.reason === "already-staged") {
       return `host ${outcome.stagedVersion} already staged (no-op)`;
     }
+    if (outcome.reason === "automatic-existing-stage") {
+      return `host ${outcome.stagedVersion} is already staged; automatic download deferred`;
+    }
     return `automatic download refused: installed version ${outcome.installedVersion} is not comparable to the registry`;
   }
   if (outcome.outcome === "discarded") {

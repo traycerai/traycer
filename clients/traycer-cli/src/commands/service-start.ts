@@ -17,7 +17,7 @@ import {
   withCliUpdateExecutionSegment,
 } from "../host/update-contender";
 import { config } from "../config";
-import { assertProtectedAutomaticRecovery } from "../host/protected-automatic-recovery";
+import { assertProtectedRecoveryForLock } from "../host/protected-automatic-recovery";
 import type { WithCliUpdateContenderOptions } from "../host/update-contender";
 import {
   startHostServiceWithAttempt,
@@ -154,9 +154,9 @@ async function runServiceStart(
     ? withCliUpdateExecutionSegment
     : withCliSupervisorRelaunchSegment;
   return withRelaunchSegment(contenderOptions, (capability, context) =>
-    withCliAttemptMutation(capability, contenderOptions, async () => {
+    withCliAttemptMutation(capability, contenderOptions, async (cliLock) => {
       if (protectedMode) {
-        await assertProtectedAutomaticRecovery(environment, false);
+        await assertProtectedRecoveryForLock(environment, false, cliLock);
       }
       // A host a person started in a terminal holds the slot: whatever the
       // service manager launched would find it as the incumbent and decline,

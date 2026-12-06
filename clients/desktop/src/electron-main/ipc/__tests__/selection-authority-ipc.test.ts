@@ -293,6 +293,8 @@ class FakeHostController implements IpcHostController {
   }
   async activateInstalled(
     _force: boolean,
+    _promoteReadyStage: boolean,
+    _intent: "automatic" | "explicit",
   ): Promise<MutationOutcome<ActivateInstalledOk>> {
     return { kind: "ok", value: { activated: true } };
   }

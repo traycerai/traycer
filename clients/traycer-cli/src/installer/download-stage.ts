@@ -130,6 +130,7 @@ export interface DownloadAndStageHostOptions {
 export type HostDownloadShortCircuitReason =
   | "installed-up-to-date"
   | "already-staged"
+  | "automatic-existing-stage"
   | "automatic-refused-incomparable-installed";
 
 export type HostDownloadDiscardReason =
@@ -503,10 +504,10 @@ export async function downloadAndStageHostInSegment(
           const existing = await readHostStagedRecordAt(stageDir);
           if (existing === null || existing.stageId === null)
             throw cliError({
-              code: CLI_ERROR_CODES.HOST_VERIFY_FAILED,
+              code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
               message: "staged host identity cannot be verified",
               details: { targetVersion },
-              exitCode: 1,
+              exitCode: 75,
             });
           const stageStatus = await protectedStageStatus(stageDir, existing);
           if (stageStatus === "unavailable")
@@ -519,38 +520,11 @@ export async function downloadAndStageHostInSegment(
           if (stageStatus === "ineligible") {
             if (existing.source.kind !== "registry")
               throw cliError({
-                code: CLI_ERROR_CODES.HOST_VERIFY_FAILED,
+                code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
                 message:
                   "a non-registry staged host cannot be replaced automatically",
                 details: { targetVersion },
-                exitCode: 1,
-              });
-            const evidenceStatus =
-              existing.archiveSha256 === null
-                ? "ineligible"
-                : await descriptorEvidenceStatus(stageDir, existing.stageId, {
-                    version: existing.version,
-                    platformKey: currentHostPlatformKey(),
-                    sha256: existing.archiveSha256,
-                    sizeBytes: existing.sizeBytes,
-                  });
-            if (evidenceStatus === "unavailable")
-              throw cliError({
-                code: CLI_ERROR_CODES.REGISTRY_UNAVAILABLE,
-                message: "staged host evidence is temporarily unavailable",
-                details: { targetVersion },
-                exitCode: 1,
-              });
-            if (
-              existing.archiveSha256 === null ||
-              evidenceStatus !== "ineligible"
-            )
-              throw cliError({
-                code: CLI_ERROR_CODES.HOST_VERIFY_FAILED,
-                message:
-                  "staged host evidence cannot be verified for replacement",
-                details: { targetVersion },
-                exitCode: 1,
+                exitCode: 75,
               });
             const attempt = await readUpdateAttemptRecord(
               hostHomeDir(opts.environment),
@@ -579,6 +553,25 @@ export async function downloadAndStageHostInSegment(
           details: { environment: opts.environment },
           exitCode: 1,
         });
+      }
+      if (checked !== null && opts.automatic && repairStageId === null) {
+        const existing = await readHostStagedRecordAt(
+          hostStagedDir(opts.environment),
+        );
+        if (
+          existing !== null &&
+          existing.version !== targetVersion &&
+          (await protectedStageStatus(
+            hostStagedDir(opts.environment),
+            existing,
+          )) === "eligible"
+        ) {
+          return {
+            shortCircuit: "automatic-existing-stage" as const,
+            installedVersion: installed.version,
+            stagedVersion: existing.version,
+          };
+        }
       }
       if (repairStageId === null) {
         await discardIneligibleStagedVersion(
@@ -815,9 +808,10 @@ export async function downloadAndStageHostInSegment(
     // so a stable but replaced staged file cannot be mistaken for a resumable
     // target generation.
     const executableSha256 = await hashFileSha256(executablePath, null);
+    const stageId = randomUUID();
     const stagedRecord: HostStagedRecord = {
       schemaVersion: HOST_STAGED_RECORD_SCHEMA_VERSION,
-      stageId: randomUUID(),
+      stageId,
       version: entry.version,
       runtimeVersion,
       archiveSha256: verified.archiveSha256,
@@ -836,12 +830,8 @@ export async function downloadAndStageHostInSegment(
     });
     // Before the record, so a stage never exists without its evidence.
     await writeStageCountersignatureEvidence(tempPath, stagedRecord);
-    if (checked !== null && stagedRecord.stageId !== null)
-      await writeDescriptorEvidence(
-        tempPath,
-        stagedRecord.stageId,
-        checked.evidence,
-      );
+    if (checked !== null)
+      await writeDescriptorEvidence(tempPath, stageId, checked.evidence);
     await writeHostStagedRecordAt(tempPath, stagedRecord);
 
     // Phase 3 - brief lock: reconcile, re-read, re-check the install
@@ -935,24 +925,15 @@ export async function downloadAndStageHostInSegment(
             hostStagedDir(opts.environment),
           );
           const status =
-            existing === null ||
-            existing.stageId !== repairStageId ||
-            existing.archiveSha256 === null
+            existing === null || existing.stageId !== repairStageId
               ? "ineligible"
-              : await descriptorEvidenceStatus(
+              : await protectedStageStatus(
                   hostStagedDir(opts.environment),
-                  existing.stageId,
-                  {
-                    version: existing.version,
-                    platformKey: currentHostPlatformKey(),
-                    sha256: existing.archiveSha256,
-                    sizeBytes: existing.sizeBytes,
-                  },
+                  existing,
                 );
           if (
             existing === null ||
             existing.stageId !== repairStageId ||
-            existing.archiveSha256 === null ||
             status !== "ineligible"
           )
             throw cliError({
@@ -962,7 +943,7 @@ export async function downloadAndStageHostInSegment(
                   : CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
               message: "staged host changed while preparing replacement",
               details: { targetVersion },
-              exitCode: 1,
+              exitCode: status === "unavailable" ? 1 : 75,
             });
         } else {
           await reconcile(opts.environment, () =>
@@ -993,7 +974,8 @@ export async function downloadAndStageHostInSegment(
           } satisfies HostDownloadOutcome;
         }
 
-        const explicitVersionRequested = !requestedLatest;
+        const explicitVersionRequested =
+          !requestedLatest && !(checked !== null && opts.automatic);
         // Installed-monotonicity, re-evaluated against this fresh locked
         // read (the installed version can change during the unlocked
         // transfer window - phase 1's decision is not enough on its own).
@@ -1014,6 +996,37 @@ export async function downloadAndStageHostInSegment(
           repairStageId === null
             ? await readHostStagedRecord(opts.environment)
             : null;
+        if (
+          checked !== null &&
+          opts.automatic &&
+          lockedStaged !== null &&
+          lockedStaged.version !== stagedRecord.version
+        ) {
+          const status = await protectedStageStatus(
+            hostStagedDir(opts.environment),
+            lockedStaged,
+          );
+          if (status === "unavailable")
+            throw cliError({
+              code: CLI_ERROR_CODES.REGISTRY_UNAVAILABLE,
+              message: "staged host evidence is temporarily unavailable",
+              details: { targetVersion },
+              exitCode: 1,
+            });
+          if (status === "eligible") {
+            await requireCliUpdateMutationCapability(capability, {
+              ...contenderOptions,
+              reason: "host-download-discard",
+            });
+            await rm(tempPath, { recursive: true, force: true });
+            ownedConsumed = true;
+            return {
+              outcome: "discarded",
+              reason: "not-strictly-newer",
+              targetVersion,
+            } satisfies HostDownloadOutcome;
+          }
+        }
         const freshStaged = explicitVersionRequested ? null : lockedStaged;
         const promotionDecision = decideHostDownloadPromotion({
           candidateVersion: stagedRecord.version,

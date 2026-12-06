@@ -1,4 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtemp, mkdir, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 type AttemptState =
   | { readonly kind: "absent" }
@@ -12,6 +15,9 @@ interface RecoveryFixtureState {
   evidencePresence: "absent" | "present" | "unavailable";
   staged: Record<string, unknown> | null;
   evidenceValid: boolean;
+  homeDir: string;
+  descriptorChecks: number;
+  executableHashes: number;
 }
 
 const state = vi.hoisted((): RecoveryFixtureState => ({
@@ -20,6 +26,9 @@ const state = vi.hoisted((): RecoveryFixtureState => ({
   evidencePresence: "absent",
   staged: null,
   evidenceValid: true,
+  homeDir: "/test/home",
+  descriptorChecks: 0,
+  executableHashes: 0,
 }));
 
 vi.mock("@traycer-clients/shared/host-update", async (importOriginal) => {
@@ -30,9 +39,11 @@ vi.mock("@traycer-clients/shared/host-update", async (importOriginal) => {
   return {
     ...actual,
     readUpdateAttemptRecord: async () => state.attempt,
-    supervisorRelaunchInstalledIdentityOf: () => ({
-      installedVersion: "1.5.4",
-      installGeneration: "generation-1",
+    supervisorRelaunchInstalledIdentityOf: (
+      record: Record<string, unknown>,
+    ) => ({
+      installedVersion: record.version,
+      installGeneration: record.installGeneration,
     }),
   };
 });
@@ -44,20 +55,35 @@ vi.mock("../../manifest/host-staged", () => ({
 }));
 vi.mock("../../registry/descriptor-eligibility", () => ({
   installedDescriptorEvidencePresence: async () => state.evidencePresence,
-  checkDescriptorEvidence: async () => state.evidenceValid,
+  checkDescriptorEvidence: async () => {
+    state.descriptorChecks += 1;
+    return state.evidenceValid;
+  },
 }));
 vi.mock("../../store/paths", () => ({
-  hostHomeDir: () => "/test/home",
-  hostInstallDir: () => "/test/home/install",
+  hostHomeDir: () => state.homeDir,
+  hostInstallDir: () => join(state.homeDir, "install"),
+  cliLockPath: () => join(dirname(state.homeDir), "cli", ".lock"),
+  ensureCliInstallHomeDir: async () => undefined,
 }));
 vi.mock("../../registry/platform-key", () => ({
   currentHostPlatformKey: () => "linux-x64",
 }));
 vi.mock("../../installer/sha256", () => ({
-  hashFileSha256: async () => "exec-hash",
+  hashFileSha256: async () => {
+    state.executableHashes += 1;
+    return "exec-hash";
+  },
+}));
+vi.mock("../../installer/platform", () => ({
+  currentInstallPlatform: () => "linux",
+  currentInstallArch: () => "x64",
 }));
 
 import { assertProtectedAutomaticRecovery } from "../protected-automatic-recovery";
+import { assertProtectedRecoveryForLock } from "../protected-automatic-recovery";
+import { publishHostStartAdoption } from "../host-start-adoption";
+import { withCliUpdateContender } from "../update-contender";
 
 const installed = {
   version: "1.5.4",
@@ -76,9 +102,20 @@ function attempt(overrides: Record<string, unknown>): ValidAttemptState {
   return {
     kind: "valid",
     value: {
+      schemaVersion: 2,
+      attemptId: "attempt-1",
+      generation: 1,
+      sequence: 1,
+      trigger: "manual",
+      targetVersion: "1.5.4",
       execution: "active",
       phase: "downloading",
       continuation: null,
+      progress: null,
+      startedAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      completedAt: null,
+      error: null,
       claim: { installedVersion: "1.5.4", installGeneration: "generation-1" },
       ...overrides,
     },
@@ -92,12 +129,18 @@ describe("protected automatic recovery admission", () => {
     state.evidencePresence = "absent";
     state.staged = null;
     state.evidenceValid = true;
+    state.homeDir = "/test/home";
+    state.descriptorChecks = 0;
+    state.executableHashes = 0;
   });
 
   it("allows ordinary no-attempt legacy recovery with a null runtime stamp", async () => {
     await expect(
       assertProtectedAutomaticRecovery("production", false),
-    ).resolves.toBeUndefined();
+    ).resolves.toMatchObject({
+      kind: "ordinary-recovery",
+      installGeneration: "generation-1",
+    });
   });
 
   it.each([
@@ -149,7 +192,10 @@ describe("protected automatic recovery admission", () => {
       });
       await expect(
         assertProtectedAutomaticRecovery("production", false),
-      ).resolves.toBeUndefined();
+      ).resolves.toMatchObject({
+        kind: "ordinary-recovery",
+        installGeneration: "generation-1",
+      });
     },
   );
 
@@ -183,20 +229,154 @@ describe("protected automatic recovery admission", () => {
     ).rejects.toMatchObject({ code: "E_HOST_UPDATE_ATTEMPT_ACTIVE" });
   });
 
+  it("allows a retained terminal complete attempt with no unresolved placement debt", async () => {
+    state.attempt = attempt({
+      execution: "terminal",
+      phase: "complete",
+      continuation: null,
+    });
+    await expect(
+      assertProtectedAutomaticRecovery("production", false),
+    ).resolves.toMatchObject({
+      kind: "ordinary-recovery",
+      installGeneration: "generation-1",
+    });
+  });
+
   it.each([
-    { execution: "terminal", phase: "complete" },
-    { kind: "unreadable" },
-  ])("rejects terminal or unreadable attempt state %#", async (value) => {
-    if ("kind" in value) {
-      state.attempt =
-        value.kind === "unreadable"
-          ? { kind: "unreadable" }
-          : { kind: "absent" };
-    } else {
-      state.attempt = { kind: "valid", value };
-    }
+    {
+      label: "failed attempt targets installed version",
+      phase: "failed",
+      targetVersion: "1.5.4",
+      claim: { installedVersion: "1.5.3", installGeneration: "old-generation" },
+    },
+    {
+      label: "superseded attempt claims current generation",
+      phase: "superseded",
+      targetVersion: "1.5.5",
+      claim: { installedVersion: "1.5.4", installGeneration: "generation-1" },
+    },
+  ])("defers terminal placement debt: $label", async (row) => {
+    state.attempt = attempt({
+      execution: "terminal",
+      phase: row.phase,
+      targetVersion: row.targetVersion,
+      continuation: null,
+      claim: row.claim,
+      completedAt: "2026-01-01T00:02:00.000Z",
+      error:
+        row.phase === "failed"
+          ? { code: "download-failed", message: "failed", phase: "downloading" }
+          : null,
+    });
     await expect(
       assertProtectedAutomaticRecovery("production", false),
     ).rejects.toMatchObject({ code: "E_HOST_UPDATE_ATTEMPT_ACTIVE" });
+  });
+
+  it("allows terminal failure with a different target and install generation", async () => {
+    state.attempt = attempt({
+      execution: "terminal",
+      phase: "superseded",
+      targetVersion: "1.5.5",
+      continuation: null,
+      claim: { installedVersion: "1.5.3", installGeneration: "old-generation" },
+      completedAt: "2026-01-01T00:02:00.000Z",
+    });
+    await expect(
+      assertProtectedAutomaticRecovery("production", false),
+    ).resolves.toMatchObject({
+      kind: "ordinary-recovery",
+      installGeneration: "generation-1",
+    });
+  });
+
+  it("rejects unreadable attempt state", async () => {
+    state.attempt = { kind: "unreadable" };
+    await expect(
+      assertProtectedAutomaticRecovery("production", false),
+    ).rejects.toMatchObject({ code: "E_HOST_UPDATE_ATTEMPT_ACTIVE" });
+  });
+
+  it("publishes from the cached real-lock decision once and refuses a changed generation", async () => {
+    const root = await mkdtemp(join(tmpdir(), "protected-recovery-cache-"));
+    state.homeDir = join(root, "host");
+    await mkdir(dirname(join(root, "cli", ".lock")), { recursive: true });
+    state.evidencePresence = "present";
+    state.install = {
+      ...installed,
+      archiveSha256: "archive-hash",
+      executableSha256: "exec-hash",
+    };
+    state.staged = {
+      stageId: "install-stage-1",
+      source: { kind: "registry", value: "1.5.4" },
+      version: "1.5.4",
+      platform: "linux",
+      arch: "x64",
+      archiveSha256: "archive-hash",
+      sizeBytes: 20,
+      executableSha256: "exec-hash",
+    };
+    const options = {
+      environment: "production" as const,
+      hostHomeDir: state.homeDir,
+      reason: "protected-recovery-cache-test",
+      waitMs: 0,
+      pollIntervalMs: 5,
+      admission: "protected-recovery-maintenance" as const,
+    };
+
+    try {
+      await withCliUpdateContender(options, async (capability, cliLock) => {
+        await expect(
+          assertProtectedRecoveryForLock("production", false, cliLock),
+        ).resolves.toMatchObject({
+          kind: "verified-install",
+          installGeneration: "generation-1",
+        });
+        const lease = await publishHostStartAdoption(
+          capability,
+          options,
+          "com.traycer.host",
+          "terminal",
+        );
+        const grant = JSON.parse(
+          await readFile(
+            join(state.homeDir, ".host-start-adoption.json"),
+            "utf8",
+          ),
+        ) as {
+          admissionKind: string;
+          protectedAdmission: { installGeneration: string };
+        };
+        expect(grant).toMatchObject({
+          admissionKind: "protected",
+          protectedAdmission: { installGeneration: "generation-1" },
+        });
+        expect(state.descriptorChecks).toBe(1);
+        expect(state.executableHashes).toBe(1);
+        await lease.cancel();
+      });
+
+      state.descriptorChecks = 0;
+      state.executableHashes = 0;
+      await withCliUpdateContender(options, async (capability, cliLock) => {
+        await assertProtectedRecoveryForLock("production", false, cliLock);
+        state.install = { ...installed, installGeneration: "generation-2" };
+        await expect(
+          publishHostStartAdoption(
+            capability,
+            options,
+            "com.traycer.host",
+            "terminal",
+          ),
+        ).rejects.toThrow("protected host-start admission is unavailable");
+        expect(state.descriptorChecks).toBe(1);
+        expect(state.executableHashes).toBe(1);
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

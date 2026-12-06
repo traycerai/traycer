@@ -1,6 +1,7 @@
 import {
   assertProtectedAutomaticRecovery,
   readProtectedInstallAdmission,
+  readProtectedRecoveryForLock,
 } from "./protected-automatic-recovery";
 import {
   publishHostStartAdoption as publishAtHome,
@@ -57,18 +58,25 @@ export async function publishHostStartAdoption(
     options.admission === "protected-stage-maintenance" ||
     options.admission === "protected-recovery-maintenance"
   ) {
-    if (options.admission === "protected-recovery-maintenance")
-      await assertProtectedAutomaticRecovery(options.environment, false);
-    const proof = await readProtectedInstallAdmission(options.environment);
+    const innerLock = currentProtectedCliMutationLock(capability);
+    if (innerLock === null)
+      throw new Error("protected host-start inner lock is unavailable");
+    const cached =
+      options.admission === "protected-recovery-maintenance"
+        ? await readProtectedRecoveryForLock(options.environment, innerLock)
+        : undefined;
+    const proof =
+      options.admission === "protected-recovery-maintenance"
+        ? cached === undefined
+          ? await assertProtectedAutomaticRecovery(options.environment, false)
+          : cached
+        : await readProtectedInstallAdmission(options.environment);
     if (
       proof === null ||
       (options.admission === "protected-stage-maintenance" &&
         proof.kind !== "verified-install")
     )
       throw new Error("protected host-start admission is unavailable");
-    const innerLock = currentProtectedCliMutationLock(capability);
-    if (innerLock === null)
-      throw new Error("protected host-start inner lock is unavailable");
     return publishProtectedAtHome(
       capability,
       options.hostHomeDir ?? hostHomeDir(options.environment),
