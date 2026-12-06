@@ -30,6 +30,7 @@ import { CLI_ERROR_CODES, CliError, cliError } from "../runner/errors";
 import { applyHostAllocatorEnv } from "../service/host-allocator-env";
 import {
   NODE_COMPILE_CACHE_ENV,
+  compileCacheEnvKeys,
   prepareHostCompileCache,
 } from "../service/host-compile-cache";
 import { withHostNodeOptions } from "../service/host-node-options";
@@ -2115,7 +2116,9 @@ export async function runHostStart(
       // for the measurements, what each costs, and why the host drops both
       // from its own env.
       applyHostAllocatorEnv(env, process.platform);
-      inheritsCompileCache = (env[NODE_COMPILE_CACHE_ENV] ?? "") !== "";
+      inheritsCompileCache = compileCacheEnvKeys(env, process.platform).some(
+        (key) => (env[key] ?? "") !== "",
+      );
       // The host resolves its slot from its own `config.environment` (baked
       // per build) - the supervisor passes no environment arg or env. It also
       // computes its own CLI bin dir (`~/.traycer/cli[/<slot>]/bin`, where the
@@ -2438,8 +2441,11 @@ export async function runHostStart(
               opts.environment,
               target.record,
             );
-            if (compileCache === null) delete env[NODE_COMPILE_CACHE_ENV];
-            else env[NODE_COMPILE_CACHE_ENV] = compileCache;
+            for (const key of compileCacheEnvKeys(env, process.platform)) {
+              delete env[key];
+            }
+            if (compileCache !== null)
+              env[NODE_COMPILE_CACHE_ENV] = compileCache;
           }
           // The status fd is named only for a DIRECT child. The `.cmd`
           // wrapper path below goes through `cmd.exe`, which does not forward

@@ -15,6 +15,7 @@ import {
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
 import { useAppliedClearCount } from "@/lib/persist/use-applied-clear-count";
+import { appliedClearCount } from "@/lib/persist/preference-storage";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
   bindComposerDraftHost,
@@ -112,67 +113,56 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   );
 
   // `resetEpoch` bumps (queue-edit restore, failed-send restore, a quote
-  // appended from elsewhere) can land while the editor is still constructing:
-  // the handle exists from the owner's first commit but its methods no-op
-  // until Tiptap's async `useEditor` resolves, so applying "into" it would
-  // silently swallow the reset. `isReady()` blocks that, and `editorReadyTick`
-  // (the owner's re-render signal for `onEditorReady`) re-runs the effect for
-  // the pending-epoch catch-up once the editor truly exists.
-  // `appliedResetEpochRef` keeps the apply idempotent per epoch; it stamps the
-  // LIVE epoch read alongside the content so a bump that lands between render
-  // and effect flush is not re-applied (which would re-fire `focus("end")`).
-  // `syncContent` (not `setContent`) pushes the store's already-recorded
-  // content into the editor WITHOUT re-emitting `onDocumentChange` - the store
-  // bumped `revision` itself when it recorded this replacement, so an echoed
-  // document-change here would double-count the one edit.
-  const appliedClearRef = useRef(mountedClear);
-  const appliedResetEpochRef = useRef(draftResetEpoch);
-  useEffect(() => {
-    if (
-      heardClear !== appliedClearRef.current ||
-      draftResetEpoch === appliedResetEpochRef.current
-    )
-      return;
-    const editor = args.editorRef.current;
-    if (editor === null || !editor.isReady()) return;
-    const current = selectComposerDraft(
-      useComposerDraftStore.getState().drafts,
-      args.address,
-    );
-    if (current === undefined)
-      editor.resetContent(
-        EMPTY_COMPOSER_DRAFT.content,
-        EMPTY_COMPOSER_DRAFT.selection,
-      );
-    else editor.syncContent(current.content, current.selection);
-    appliedResetEpochRef.current = current?.resetEpoch ?? -1;
-  }, [
-    args.editorRef,
-    args.address,
-    args.editorReadyTick,
-    draftResetEpoch,
-    heardClear,
-  ]);
-
+  // appended from elsewhere, a host's newer draft) can land while the editor
+  // is still constructing: the handle exists from the owner's first commit but
+  // its methods no-op until Tiptap's async `useEditor` resolves, so applying
+  // "into" it would silently swallow the reset. `isReady()` blocks that, and
+  // `editorReadyTick` (the owner's re-render signal for `onEditorReady`)
+  // re-runs the effect for the pending-epoch catch-up once the editor truly
+  // exists. `appliedResetEpochRef` keeps the apply idempotent per epoch; it
+  // stamps the LIVE epoch read alongside the content so a bump that lands
+  // between render and effect flush is not re-applied (which would re-fire
+  // `focus("end")`). `syncContent` (not `setContent`) pushes the store's
+  // already-recorded content into the editor WITHOUT re-emitting
+  // `onDocumentChange` - the store bumped `revision` itself when it recorded
+  // this replacement, so an echoed document-change here would double-count the
+  // one edit.
+  //
   // A clear in any window empties this composer at once, with no undo back
   // to what it held, so its next keystroke writes nothing the clear removed.
   // A replacement made since the clear is the draft's first content, and the
   // reset epochs start again with that draft.
-  useEffect(() => {
-    if (heardClear === appliedClearRef.current) return;
-    const editor = args.editorRef.current;
+  const appliedClearRef = useRef(mountedClear);
+  const appliedResetEpochRef = useRef(draftResetEpoch);
+  const { editorRef, address } = args;
+  const applyPendingDraft = useCallback(() => {
+    const editor = editorRef.current;
     if (editor === null || !editor.isReady()) return;
-    appliedClearRef.current = heardClear;
     const draft = selectComposerDraft(
       useComposerDraftStore.getState().drafts,
-      args.address,
+      address,
     );
-    editor.resetContent(
-      draft?.content ?? EMPTY_COMPOSER_DRAFT.content,
-      draft?.selection ?? EMPTY_COMPOSER_SELECTION,
-    );
+    const clears = appliedClearCount();
+    if (clears !== appliedClearRef.current) {
+      appliedClearRef.current = clears;
+      editor.resetContent(
+        draft?.content ?? EMPTY_COMPOSER_DRAFT.content,
+        draft?.selection ?? EMPTY_COMPOSER_SELECTION,
+      );
+    } else {
+      if ((draft?.resetEpoch ?? -1) === appliedResetEpochRef.current) return;
+      if (draft === undefined)
+        editor.resetContent(
+          EMPTY_COMPOSER_DRAFT.content,
+          EMPTY_COMPOSER_DRAFT.selection,
+        );
+      else editor.syncContent(draft.content, draft.selection);
+    }
     appliedResetEpochRef.current = draft?.resetEpoch ?? -1;
-  }, [args.editorRef, args.address, args.editorReadyTick, heardClear]);
+  }, [editorRef, address]);
+  useEffect(() => {
+    applyPendingDraft();
+  }, [applyPendingDraft, args.editorReadyTick, draftResetEpoch, heardClear]);
 
   useEffect(() => {
     bindComposerDraftHost(args.address, args.hostId);
@@ -213,6 +203,7 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
     draftIsPlaceholder,
     handleDocumentChange,
     handleSelectionChange,
+    applyPendingDraft,
   };
 }
 

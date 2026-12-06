@@ -1,4 +1,4 @@
-import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
+import type { StartupChatTile } from "@/lib/composer/startup-keys";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   collectPanes,
@@ -9,12 +9,12 @@ import { selectHostFocusedRef } from "@/stores/tabs/selectors";
 import { useTabsStore } from "@/stores/tabs/store";
 
 /**
- * The chat this window shows with focus: the focused header tab, when it is a
- * task, and that task's focused pane's tab, when it is a chat. `null` for any
- * other surface. Read from the window's own tab and canvas stores, so it is
- * known from the restored layout before any host answers.
+ * The chat tile this window shows with focus: the focused header tab, when it
+ * is a task, and that task view's focused pane's tab, when it is a chat.
+ * `null` for any other surface. Read from the window's own tab and canvas
+ * stores, so it is known from the restored layout before any host answers.
  */
-export function focusedChatAddress(): ChatDraftAddress | null {
+export function focusedChatTile(): StartupChatTile | null {
   const ref = selectHostFocusedRef(useTabsStore.getState());
   if (ref === null || ref.kind !== "epic") return null;
   const canvasState = useEpicCanvasStore.getState();
@@ -32,23 +32,28 @@ export function focusedChatAddress(): ChatDraftAddress | null {
     pane.activeTabId,
     pane.tabInstanceIds,
   );
-  const tile =
-    instanceId === null ? undefined : canvas.tilesByInstanceId[instanceId];
+  if (instanceId === null) return null;
+  const tile = canvas.tilesByInstanceId[instanceId];
   if (tile === undefined || tile.type !== "chat") return null;
-  return { epicId: tab.epicId, chatId: tile.id };
+  return {
+    epicId: tab.epicId,
+    chatId: tile.id,
+    viewTabId: ref.id,
+    tileInstanceId: instanceId,
+  };
 }
 
 /**
- * The chat a window restored as its route `route`: the focused chat, when the
- * route opens the focused task tab. A restored draft or any other route
- * opens no chat.
+ * The chat tile a window restored as its route `route`: the focused chat
+ * tile, when the route opens the focused task tab. A restored draft or any
+ * other route opens no chat.
  */
-export function restoredChatAddress(route: string): ChatDraftAddress | null {
+export function restoredChatTile(route: string): StartupChatTile | null {
   const ref = selectHostFocusedRef(useTabsStore.getState());
   if (ref === null || ref.kind !== "epic") return null;
   const match = /^\/epics\/[^/?#]+\/([^/?#]+)\/?(?:[?#]|$)/.exec(route);
   if (match === null || decodedSegment(match[1]) !== ref.id) return null;
-  return focusedChatAddress();
+  return focusedChatTile();
 }
 
 function decodedSegment(segment: string): string | null {

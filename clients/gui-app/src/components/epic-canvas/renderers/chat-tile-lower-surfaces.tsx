@@ -41,6 +41,7 @@ import {
   type ChatComposerSubmitInput,
 } from "@/components/chat/composer/chat-composer";
 import { ChatComposerBannerPortalProvider } from "@/components/chat/composer/chat-composer-banner-portal";
+import { ComposerStartupTileContext } from "@/components/chat/composer/composer-startup-text-context";
 import { ComposerFocusLayoutContext } from "@/components/home/composer/composer-focus-layout-context";
 import { useKeyboardFocusLayoutWithin } from "@/hooks/ui/use-keyboard-focus-layout";
 import { SubagentContinueAsChatButton } from "@/components/chat/segments/subagent-continue-as-chat-button";
@@ -1005,7 +1006,7 @@ function ComposerSurface(props: {
 }
 
 /**
- * Text typed while the window started is for this chat's composer only: once
+ * Text typed while the window started is for this tile's composer only: once
  * the chat has loaded, anything else in the composer's place drops it.
  * `slotOpen` is whether the slot is neither hidden nor taken by a state line
  * or pool actions; the rest of the composer's substitutes are read here.
@@ -1014,17 +1015,16 @@ function useStartupKeysDropUnlessComposer(
   model: ComposerSurfaceModel,
   slotOpen: boolean,
 ): void {
+  const tile = useContext(ComposerStartupTileContext);
   const showsComposer =
     slotOpen &&
     !model.access.isViewer &&
     model.interview.pending === null &&
     model.subagentView === null;
   const loaded = model.runtime.snapshotLoaded;
-  const epicId = model.composer.currentEpicId;
-  const chatId = model.composer.nodeId;
   useEffect(() => {
-    if (loaded && !showsComposer) dropStartupKeysFor({ epicId, chatId });
-  }, [loaded, showsComposer, epicId, chatId]);
+    if (tile !== null && loaded && !showsComposer) dropStartupKeysFor(tile);
+  }, [tile, loaded, showsComposer]);
 }
 
 function composerSlotHidden(

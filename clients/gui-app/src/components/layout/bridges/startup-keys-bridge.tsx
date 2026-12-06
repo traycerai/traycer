@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { focusedChatAddress } from "@/lib/composer/focused-chat-address";
+import { focusedChatTile } from "@/lib/composer/focused-chat-tile";
 import {
   bindStartupKeysToAccount,
   dropStartupKeys,
@@ -13,7 +13,8 @@ import { useTabsStore } from "@/stores/tabs/store";
  * Ends what text typed while the window was starting can be delivered to
  * (`lib/composer/startup-keys.ts`): the window signing out or showing the
  * sign-in surface, another account, or the window focusing anything but the
- * chat it restored. Outside the host gate, so it holds while the gate does.
+ * chat tile it restored. Outside the host gate, so it holds while the gate
+ * does.
  */
 export function StartupKeysBridge(props: { readonly admitted: boolean }): null {
   const { admitted } = props;
@@ -27,7 +28,7 @@ export function StartupKeysBridge(props: { readonly admitted: boolean }): null {
   }, [admitted, userId]);
   useEffect(() => {
     const check = (): void => {
-      dropStartupKeysUnless(focusedChatAddress());
+      dropStartupKeysUnless(focusedChatTile());
     };
     const stopTabs = useTabsStore.subscribe(check);
     const stopCanvas = useEpicCanvasStore.subscribe(check);

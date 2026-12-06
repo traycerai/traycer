@@ -126,6 +126,7 @@ import { QUEUE_EDIT_FOLDERS_READ_ONLY_NOTE } from "@/components/home/host-worksp
 import { ChatComposerEditorSlot } from "./chat-composer-editor-slot";
 import {
   ComposerStartupTextContext,
+  ComposerStartupTileContext,
   type ComposerStartupText,
 } from "./composer-startup-text-context";
 import { takeStartupKeys } from "@/lib/composer/startup-keys";
@@ -687,12 +688,6 @@ function ChatComposerImpl(props: ChatComposerProps) {
     () => ({ epicId: currentEpicId, chatId: taskId }),
     [currentEpicId, taskId],
   );
-  // Text typed while the window was starting, if this is the chat it restored.
-  const signedInUserId = useAuthStore((state) => state.profile?.userId ?? null);
-  const startupText = useMemo<ComposerStartupText>(
-    () => ({ take: () => takeStartupKeys(draftAddress, signedInUserId) }),
-    [draftAddress, signedInUserId],
-  );
   const readingWidth = useReadingWidthStyle();
   const focusLayout = use(ComposerFocusLayoutContext);
   const shortKeyboard = useShortKeyboardViewport();
@@ -817,6 +812,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
     draftIsPlaceholder,
     handleDocumentChange,
     handleSelectionChange,
+    applyPendingDraft,
   } = useChatComposerDraft({
     address: draftAddress,
     hostId: tabHostId,
@@ -825,6 +821,22 @@ function ChatComposerImpl(props: ChatComposerProps) {
     chatTitle,
     epicTitle,
   });
+  // Text typed while the window was starting, when this composer is in the
+  // tile the window restored. It goes into the draft as it is now: one that
+  // arrived while the editor was being built is applied first.
+  const startupTile = use(ComposerStartupTileContext);
+  const signedInUserId = useAuthStore((state) => state.profile?.userId ?? null);
+  const startupText = useMemo<ComposerStartupText>(
+    () => ({
+      take: () => {
+        if (startupTile === null) return null;
+        const text = takeStartupKeys(startupTile, signedInUserId);
+        if (text !== null) applyPendingDraft();
+        return text;
+      },
+    }),
+    [applyPendingDraft, signedInUserId, startupTile],
+  );
 
   const { dictationControl, dictationPreparing } = useComposerDictation({
     editorRef,
