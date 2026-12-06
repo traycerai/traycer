@@ -198,16 +198,38 @@ function statesRole(record: ChatPowersRecord | null): boolean {
 }
 
 /**
- * Whether `chats` names `chatId`: by its owner when the row says it, else by
- * its id alone, since a host mints its chat ids, so the id on the lane's host
- * is this chat.
+ * The kind the lane's result says an exempt chat of its host was made as, or
+ * `null` when it names none: a held file stores no kind, so the result says
+ * it. A host before that field says none.
  */
+export function exemptKindOf(
+  result: ChatMigrationResult | null,
+  chatId: string,
+  ownerUserId: string | null,
+): ChatKind | null {
+  if (result === null) return null;
+  return entryNaming(result.exemptChatIds, chatId, ownerUserId)?.kind ?? null;
+}
+
 function names(
   chats: readonly EpicChatMigrationChat[],
   chatId: string,
   ownerUserId: string | null,
 ): boolean {
-  return chats.some(
+  return entryNaming(chats, chatId, ownerUserId) !== undefined;
+}
+
+/**
+ * The entry of `chats` that names `chatId`: by its owner when the row says it,
+ * else by its id alone, since a host mints its chat ids, so the id on the
+ * lane's host is this chat.
+ */
+function entryNaming<Chat extends EpicChatMigrationChat>(
+  chats: readonly Chat[],
+  chatId: string,
+  ownerUserId: string | null,
+): Chat | undefined {
+  return chats.find(
     (chat) =>
       chat.chatId === chatId &&
       (ownerUserId === null || chat.ownerUserId === ownerUserId),

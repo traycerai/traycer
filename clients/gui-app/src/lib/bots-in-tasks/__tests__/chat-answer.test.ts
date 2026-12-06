@@ -9,7 +9,10 @@ import {
   type ChatPowers,
   type ChatPowersFacts,
 } from "@/lib/bots-in-tasks/chat-powers";
-import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
+import {
+  EMPTY_CHAT_MIGRATION_SLICE,
+  type ChatMigrationResult,
+} from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 /**
@@ -252,9 +255,14 @@ describe("what a row's position alone decides", () => {
         },
         allIds: [CHAT],
       },
+      chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
     };
 
-    expect(statedKindOn(state, CHAT, ELSEWHERE)).toBe("agent");
-    expect(statedKindOn(state, CHAT, LANE)).toBeNull();
+    expect(statedKindOn(state, { chatId: CHAT, hostId: ELSEWHERE }, LANE)).toBe(
+      "agent",
+    );
+    expect(
+      statedKindOn(state, { chatId: CHAT, hostId: LANE }, LANE),
+    ).toBeNull();
   });
 });

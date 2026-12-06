@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
-import { chatPowersIn } from "@/lib/bots-in-tasks/use-chat-powers";
+import {
+  chatPowersIn,
+  statedKindOn,
+} from "@/lib/bots-in-tasks/use-chat-powers";
 
 const LANE_HOST = "host-a";
 const OWNER = "owner-1";
@@ -109,5 +112,30 @@ describe("chatPowersIn", () => {
         NONE,
       ),
     ).toBe("full");
+  });
+});
+
+describe("statedKindOn", () => {
+  it("reads an exempt entry's kind only for the lane host's chat whose row states none", () => {
+    const exemptAgent = {
+      ...STATE,
+      chatMigration: {
+        ...STATE.chatMigration,
+        result: {
+          ...STATE.chatMigration.result,
+          setAsideChatIds: [],
+          exemptChatIds: [
+            { ownerUserId: OWNER, chatId: CHAT, kind: "agent" as const },
+          ],
+        },
+      },
+    };
+
+    expect(
+      statedKindOn(exemptAgent, { chatId: CHAT, hostId: LANE_HOST }, LANE_HOST),
+    ).toBe("agent");
+    expect(
+      statedKindOn(exemptAgent, { chatId: CHAT, hostId: "host-b" }, LANE_HOST),
+    ).toBeNull();
   });
 });

@@ -2740,11 +2740,17 @@ function useChatTileSessionViewModel(
   const viewModelHostId = useTabHostId();
   const chatHostId = props.ownerHostId ?? viewModelHostId;
   // A chat whose STATED kind is agent takes no person's message, from anyone
-  // (its record's kind, never its position under a bot). It switches in place
-  // when the record is labelled. A chat of the same id on another host is not
-  // this chat.
+  // (its record's kind, or the kind its exempt entry names, never its position
+  // under a bot). It switches in place when the record is labelled. A chat of
+  // the same id on another host is not this chat.
+  const laneHostId = useEpicSessionHostId();
   const statedAgent = useMaybeEpicStore(
-    (state) => statedKindOn(state, node.id, chatHostId) === "agent",
+    (state) =>
+      statedKindOn(
+        state,
+        { chatId: node.id, hostId: chatHostId },
+        laneHostId,
+      ) === "agent",
     false,
   );
   // The same, read from the record at the moment of a dispatch: what every
@@ -2753,14 +2759,17 @@ function useChatTileSessionViewModel(
   const statedAgentNow = useCallback(
     (): boolean =>
       openEpic !== null &&
-      statedKindOn(openEpic.store.getState(), node.id, chatHostId) === "agent",
-    [chatHostId, node.id, openEpic],
+      statedKindOn(
+        openEpic.store.getState(),
+        { chatId: node.id, hostId: chatHostId },
+        laneHostId,
+      ) === "agent",
+    [chatHostId, laneHostId, node.id, openEpic],
   );
   // A chat with a reason, or one its own host has not said is open, takes no
   // person's message either, read the same two ways and closed at the same
   // points. A stated kind never carries one.
   const migrationPowers = useChatPowers(node.id, chatHostId);
-  const laneHostId = useEpicSessionHostId();
   const mayActOnChat = useStore(
     handle.store,
     (s) => handle.readOnlyPool !== true && s.access?.canAct === true,

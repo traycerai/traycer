@@ -264,6 +264,41 @@ describe("a chat with a reason while the task's chats are updated", () => {
   });
 });
 
+describe("a chat made on a held file, which the lane names exempt", () => {
+  it("made as an agent's agent takes no person's message, as a stated agent", async () => {
+    renderChatTile();
+    await waitForOpenConversation();
+    publishKindlessRecord();
+
+    setResult({
+      exemptChatIds: [
+        { ownerUserId: "owner-1", chatId: CHAT_ARTIFACT.id, kind: "agent" },
+      ],
+    });
+
+    expect(screen.getByText(AGENT_NOTICE)).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+  });
+
+  it.each([["bot"], [null]] as const)(
+    "made as %s, or with no kind said, is open",
+    async (kind) => {
+      renderChatTile();
+      await waitForOpenConversation();
+      publishKindlessRecord();
+
+      setResult({
+        exemptChatIds: [
+          { ownerUserId: "owner-1", chatId: CHAT_ARTIFACT.id, kind },
+        ],
+      });
+
+      expect(screen.queryByText(AGENT_NOTICE)).toBeNull();
+      expect(screen.getByRole("button", { name: "Send" })).not.toBeNull();
+    },
+  );
+});
+
 describe("a chat of the same id on another host", () => {
   it("that states an agent leaves this host's chat open", async () => {
     renderChatTile();
