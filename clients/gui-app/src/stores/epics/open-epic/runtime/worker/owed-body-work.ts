@@ -1,3 +1,4 @@
+import { translatedTextRun } from "./translated-text-run";
 import type { BodyCarryInterval } from "./body-carry-source-reader";
 import * as Y from "yjs";
 import {
@@ -321,6 +322,41 @@ function addsNewStruct(
   return false;
 }
 
+interface SequenceDestination {
+  readonly authority: Y.Snapshot;
+  readonly attempt: BodyCarryAttempt;
+  readonly binding: string | undefined;
+}
+
+function translatedIntervals(
+  sources: readonly SequentialRendererCut[],
+  staging: BodyCarryStaging,
+  previous: BodyWrite,
+  authority: Y.Snapshot,
+) {
+  const resident = Y.snapshot(staging.destination);
+  if (
+    snapshotContainsSnapshot(authority, previous.after) ||
+    !snapshotContainsBodyProof(resident, previous.proof)
+  )
+    return null;
+  const intervals: { before: Y.Snapshot; after: Y.Snapshot }[] = [];
+  let endpoint = previous.after;
+  for (const source of sources) {
+    const interval = staging.intervals.get(source);
+    if (
+      !interval?.before ||
+      !interval.after ||
+      !Y.equalSnapshots(endpoint, interval.before) ||
+      !addsNewStruct(interval.before, interval.after, resident)
+    )
+      return null;
+    intervals.push({ before: interval.before, after: interval.after });
+    endpoint = interval.after;
+  }
+  return intervals;
+}
+
 /** Scratch and source history belong to one synchronous pass over one destination. */
 export class BodyCarryStaging {
   private scratch: Y.Doc | null = null;
@@ -427,15 +463,7 @@ export class OwedBodyWork {
   placeNativeSequence(
     sources: readonly SequentialRendererCut[],
     staging: BodyCarryStaging,
-    {
-      authority,
-      attempt,
-      binding,
-    }: {
-      authority: Y.Snapshot;
-      attempt: BodyCarryAttempt;
-      binding: string | undefined;
-    },
+    { authority, attempt, binding }: SequenceDestination,
   ): Uint8Array | null {
     const owner = this.bindings.get(binding);
     if (
@@ -493,6 +521,76 @@ export class OwedBodyWork {
     for (const proof of writes)
       attempt.reserve(owned, { proof, blocks: undefined });
     return update;
+  }
+
+  placeTranslatedSequence(
+    artifactId: string,
+    sources: readonly SequentialRendererCut[],
+    staging: BodyCarryStaging,
+    { authority, attempt, binding }: SequenceDestination,
+  ): Uint8Array[] | null {
+    const owner = this.bindings.get(binding);
+    const prior = attempt.placements(owner);
+    const previous = prior[0];
+    if (
+      !owner ||
+      owner.writes.length ||
+      owner.correspondence.size ||
+      prior.length !== 1 ||
+      !previous.blocks?.size ||
+      previous.proof.kind !== "write" ||
+      previous.proof.native ||
+      previous.proof.sequence >= sources[0].includedLocalSequence ||
+      previous.proof.sourceGuid !== sources[0].sourceDocGuid
+    )
+      return null;
+    const intervals = translatedIntervals(
+      sources,
+      staging,
+      previous.proof,
+      authority,
+    );
+    if (!intervals) return null;
+    const run = translatedTextRun(
+      artifactId,
+      staging.destination,
+      previous.blocks,
+      sources,
+    );
+    if (!run) return null;
+    const updates: Uint8Array[] = [];
+    const record = (bytes: Uint8Array) => {
+      updates.push(bytes);
+    };
+    staging.discardCandidate();
+    staging.destination.on("update", record);
+    try {
+      for (const [index, source] of sources.entries()) {
+        run.text.insert(run.text.length, run.suffixes[index]);
+        const bytes = updates[index];
+        let coverage: BodyBatchProof | undefined;
+        attempt.reserve(owner, {
+          proof: {
+            kind: "write",
+            native: false,
+            bytes,
+            get proof() {
+              return (coverage ??= readBodyBatchProof(bytes));
+            },
+            sequence: source.includedLocalSequence,
+            sourceGuid: source.sourceDocGuid,
+            start: source.baseUpdate,
+            endpoint: source.localUpdate,
+            destination: authority,
+            ...intervals[index],
+          },
+          blocks: run.blocks,
+        });
+      }
+    } finally {
+      staging.destination.off("update", record);
+    }
+    return updates;
   }
 
   place(

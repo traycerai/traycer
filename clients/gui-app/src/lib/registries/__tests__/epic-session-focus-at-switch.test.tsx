@@ -1,3 +1,6 @@
+import * as Y from "yjs";
+import * as coverage from "@/stores/epics/open-epic/runtime/body-update-coverage";
+import { OwedBodyWork } from "@/stores/epics/open-epic/runtime/worker/owed-body-work";
 import { Editor } from "@tiptap/core";
 import { act, cleanup, waitFor } from "@testing-library/react";
 import {
@@ -13,6 +16,7 @@ import {
   edits,
   makeBodyFromUpdate,
   occurrences,
+  paragraphBodyDoc,
   prepareHeldBodyReleaseWorld,
 } from "@/lib/registries/test-support/epic-session-held-body-release-rig";
 import {
@@ -838,3 +842,55 @@ describe("guards: a move takes the focus from nobody", () => {
     expect(rig.text().at(0)).toContain("first line");
   }, 20_000);
 });
+
+it("stages held keystrokes against a rebuilt pool paragraph in one forward pass", async () => {
+  const count = 150;
+  const paragraph = "abcdefghij".repeat(825);
+  const rig = await openFocusRig({
+    name: "held-typing-rebuilt-pool",
+    paragraphs: [paragraph],
+    minors: { computer: 6, pool: 6 },
+    staysOnComputer: true,
+    sourcePosition: 57,
+  });
+  await rig.clickInto(0, paragraph.length);
+  await rig.typeKeys("A");
+  const { servers } = rig;
+  await servers.send();
+  await servers.sameComputerAnswers();
+  const saved = servers.saveSourceSeed(57);
+  const independent = paragraphBodyDoc(
+    servers.artifactId,
+    [paragraph + "A"],
+    28_439,
+  );
+  const seed = { ...saved, update: Y.encodeStateAsUpdate(independent) };
+  independent.destroy();
+  servers.sameComputerAway();
+  for (let index = 0; index < count; index++) await rig.typeKeys("x");
+  const expected = [paragraph + "A" + "x".repeat(count)];
+  expect(rig.text()).toEqual(expected);
+  const pool = await servers.openPoolFromComputer(seed);
+  const scalar = vi.spyOn(OwedBodyWork.prototype, "place");
+  const proofs = vi.spyOn(coverage, "snapshotContainsBodyProof");
+  try {
+    await pool.deliverSeed();
+    await waitFor(async () => {
+      await servers.send();
+      expect(pool.writes()).toBe(1);
+    });
+    expect(scalar.mock.calls.length).toBeLessThanOrEqual(1);
+    expect(proofs.mock.calls.length).toBeLessThan(4 * count);
+  } finally {
+    proofs.mockRestore();
+    scalar.mockRestore();
+  }
+  await pool.acknowledgeWrites();
+  await waitFor(async () => {
+    await servers.send();
+    expect(servers.snapshot().unsynced).toBe(false);
+  });
+  expect(rig.text()).toEqual(expected);
+  expect(pool.saved()).toEqual(expected);
+  expect(servers.snapshot().retained).toBe(0);
+}, 30_000);

@@ -134,12 +134,14 @@ import {
   type ProgressCapture,
 } from "./runtime/worker/capture-body-progress";
 import {
+  decodeReceiptSnapshot,
   positionProvesArchive,
   positionCoversAcknowledgement,
   proveAcknowledgedArchive,
   type AcknowledgedArchiveProof,
   readReceiptedReplayBase,
 } from "./runtime/artifact-seed-coverage";
+import { snapshotContainsSnapshot } from "./runtime/body-update-coverage";
 import { isUncoveredBodyCarry } from "./runtime/worker/body-carry-coverage";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
@@ -4415,12 +4417,18 @@ export function createOpenEpicStore(
               Y.encodeStateAsUpdate(resident),
             );
             if (residentRead.unreadable !== null) return null;
+            const receipt = seed?.receipt;
+            const snapshot =
+              receipt && decodeReceiptSnapshot(receipt.snapshotBase64);
             const carries = capture.placements.map((carry) => {
-              if (seed?.receipt === undefined) return carry;
+              if (!seed || !receipt || !snapshot) return carry;
+              const before = intervals.get(carry.source)?.before;
+              if (before && !snapshotContainsSnapshot(snapshot, before))
+                return carry;
               const baseUpdate = readReceiptedReplayBase(
                 artifactId,
                 carry.source,
-                seed.receipt,
+                receipt,
                 seed.update,
               );
               if (baseUpdate === null) return carry;
