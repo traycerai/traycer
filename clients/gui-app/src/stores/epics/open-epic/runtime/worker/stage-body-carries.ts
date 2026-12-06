@@ -4,6 +4,7 @@ import {
 } from "./body-carry-source-reader";
 import {
   BodyCarryStaging,
+  PassOutput,
   type BodyCarryAttempt,
   type OwedBodyWork,
 } from "./owed-body-work";
@@ -59,8 +60,10 @@ export function stageBodyCarries<Placement extends BodyCarryPlacement>(
       placedCarries: [],
       unplacedCarries: [...carries],
     };
-  const updates: Uint8Array[] = [];
-  const coveredBytes: Uint8Array[] = [];
+  const sequenceBytes: Uint8Array[] = [];
+  const output = new PassOutput();
+  // A placement that accounted bytes the authority lacks makes the batch a write.
+  const accounted = { wrote: false };
   const placedCarries: Placement[] = [];
   const unplacedCarries: Placement[] = [];
   const staging = new BodyCarryStaging(
@@ -72,17 +75,21 @@ export function stageBodyCarries<Placement extends BodyCarryPlacement>(
           source instanceof SequentialRendererCut ? [source] : [],
         ),
       ).intervals,
+    doc.guid,
+    false,
   );
   function stageOne(carry: Placement): void {
     if (carry.isCurrent?.() === false) return;
-    const placed = stageCarry(artifactId, carry, candidate, staging);
+    const placed = stageCarry(artifactId, carry, candidate, {
+      staging,
+      output,
+    });
     if (placed.kind === "unplaced") {
       unplacedCarries.push(carry);
       return;
     }
     placedCarries.push(carry);
-    if (placed.update !== null) updates.push(placed.update);
-    else if (placed.evidence !== undefined) coveredBytes.push(placed.evidence);
+    accounted.wrote ||= placed.wrote;
   }
   function stageRun(index: number, run: SequentialRendererCut[]) {
     const end = index + Math.max(run.length, 1);
@@ -109,7 +116,7 @@ export function stageBodyCarries<Placement extends BodyCarryPlacement>(
         );
       }
       if (placed !== null) {
-        for (const bytes of placed) updates.push(bytes);
+        for (const bytes of placed) sequenceBytes.push(bytes);
         for (; index < end; index++) placedCarries.push(carries[index]);
         return end;
       }
@@ -127,9 +134,9 @@ export function stageBodyCarries<Placement extends BodyCarryPlacement>(
   return {
     seedSnapshot,
     update:
-      updates.length === 0
-        ? null
-        : Y.mergeUpdates([...coveredBytes, ...updates]),
+      accounted.wrote || sequenceBytes.length > 0
+        ? output.merged(sequenceBytes)
+        : null,
     placedCarries,
     unplacedCarries,
   };
@@ -165,7 +172,7 @@ function stageCarry(
   artifactId: string,
   carry: BodyCarryPlacement,
   { candidate: doc, authority, attempt }: CarryCandidate,
-  staging: BodyCarryStaging,
+  { staging, output }: { staging: BodyCarryStaging; output: PassOutput },
 ) {
   return carry.work.place(
     doc,
@@ -182,8 +189,8 @@ function stageCarry(
           ? carry.source.rawUpdate
           : (carry.authored?.capture()?.rawUpdate ?? carry.source.workerUpdate),
       staging,
+      output,
       authority,
-      destinationGuid: doc.guid,
       binding: carry.sourceBinding,
     },
   );

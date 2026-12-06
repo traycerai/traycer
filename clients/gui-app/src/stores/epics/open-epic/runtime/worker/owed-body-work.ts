@@ -18,13 +18,137 @@ import {
   type BodyBatchProof,
 } from "../body-update-coverage";
 
+type Translation =
+  | { readonly kind: "unplaced" }
+  | { readonly kind: "placed"; readonly update: Uint8Array | null };
+
+/** `wrote`: the placement accounted bytes the authority lacks. `covered`: it
+ * accounted only bytes the authority holds. The bytes are in the pass output. */
 type Placement =
   | { readonly kind: "unplaced" }
   | {
       readonly kind: "placed";
-      readonly update: Uint8Array | null;
-      readonly evidence?: Uint8Array;
+      readonly wrote: boolean;
+      readonly covered: boolean;
     };
+
+function diffProof(after: Y.Snapshot, base: Y.Snapshot): BodyBatchProof {
+  const structs = new Map<number, { clock: number; end: number }[]>();
+  for (const [client, clock] of after.sv) {
+    const from = base.sv.get(client) ?? 0;
+    if (clock > from) structs.set(client, [{ clock: from, end: clock }]);
+  }
+  return { structs, deletes: after.ds };
+}
+
+/** A complete endpoint's difference from an authority: every struct past the
+ * authority's clocks and the endpoint's whole delete set. Its proof follows
+ * from the two snapshots, so the bytes are encoded only if they are sent. */
+class AuthorityDiff {
+  private encoded: Uint8Array | undefined;
+  private proved: BodyBatchProof | undefined;
+
+  constructor(
+    readonly endpoint: Uint8Array,
+    readonly base: Y.Snapshot,
+    readonly after: Y.Snapshot,
+  ) {}
+
+  get bytes(): Uint8Array {
+    return (this.encoded ??= Y.diffUpdate(
+      this.endpoint,
+      Y.encodeStateVector(this.base.sv),
+    ));
+  }
+
+  get proof(): BodyBatchProof {
+    return (this.proved ??= diffProof(this.after, this.base));
+  }
+
+  /** The same bytes on `doc` without re-sending structs it already holds. */
+  applyTo(doc: Y.Doc): void {
+    const clocks = new Map(this.base.sv);
+    for (const [client, clock] of Y.decodeStateVector(Y.encodeStateVector(doc)))
+      if (clock > (clocks.get(client) ?? 0)) clocks.set(client, clock);
+    Y.applyUpdate(
+      doc,
+      Y.diffUpdate(this.endpoint, Y.encodeStateVector(clocks)),
+    );
+  }
+
+  coveredBy(later: AuthorityDiff): boolean {
+    return (
+      later.base === this.base &&
+      snapshotContainsSnapshot(later.after, this.after)
+    );
+  }
+}
+
+type Chunk = Uint8Array | AuthorityDiff;
+
+interface AccountedChunks {
+  readonly updates: readonly Chunk[];
+  readonly evidence: readonly Chunk[];
+}
+
+function chunkBytes(chunk: Chunk): Uint8Array {
+  return chunk instanceof AuthorityDiff ? chunk.bytes : chunk;
+}
+
+/** One consumer's bytes from a pass, each delivered once and merged once. */
+export class PassOutput {
+  private readonly delivered = new Set<Chunk>();
+  private readonly cursors = new WeakMap<readonly Chunk[], number>();
+  private readonly chunks: Chunk[] = [];
+
+  /**
+   * A placement's update is every settled write's bytes and its own; it is
+   * evidence only when there are none of those. Each chunk is delivered once.
+   */
+  receive(settled: AccountedChunks, own: AccountedChunks) {
+    const wrote = settled.updates.length > 0 || own.updates.length > 0;
+    const covered =
+      !wrote && (settled.evidence.length > 0 || own.evidence.length > 0);
+    if (wrote) this.deliver(settled.updates, own.updates);
+    else if (covered) this.deliver(settled.evidence, own.evidence);
+    return { wrote, covered };
+  }
+
+  /** `settled` only grows, so its delivered head is skipped by position. */
+  private deliver(settled: readonly Chunk[], own: readonly Chunk[]): void {
+    let cursor = this.cursors.get(settled) ?? 0;
+    for (; cursor < settled.length; cursor++) this.add(settled[cursor]);
+    this.cursors.set(settled, cursor);
+    for (const chunk of own) this.add(chunk);
+  }
+
+  get size(): number {
+    return this.chunks.length;
+  }
+
+  /** An authority difference contained in a later one adds nothing to it. */
+  merged(extra: readonly Uint8Array[]): Uint8Array {
+    const kept: Uint8Array[] = [...extra].reverse();
+    const latest = new Map<Y.Snapshot, AuthorityDiff>();
+    for (let index = this.chunks.length - 1; index >= 0; index--) {
+      const chunk = this.chunks[index];
+      if (chunk instanceof AuthorityDiff) {
+        const later = latest.get(chunk.base);
+        if (later !== undefined && chunk.coveredBy(later)) continue;
+        latest.set(chunk.base, chunk);
+      }
+      kept.push(chunkBytes(chunk));
+    }
+    kept.reverse();
+    return kept.length === 1 ? kept[0] : Y.mergeUpdates(kept);
+  }
+
+  private add(chunk: Chunk): void {
+    if (this.delivered.has(chunk)) return;
+    this.delivered.add(chunk);
+    this.chunks.push(chunk);
+  }
+}
 
 interface BodyWrite {
   readonly native: boolean;
@@ -38,6 +162,30 @@ interface BodyWrite {
   readonly destination: Y.Snapshot;
   readonly bytes: Uint8Array;
   readonly proof: BodyBatchProof;
+  readonly diff?: AuthorityDiff;
+}
+
+function bodyWrite(
+  fields: Omit<BodyWrite, "bytes" | "proof" | "diff">,
+  written: Chunk,
+): BodyWrite {
+  if (!(written instanceof AuthorityDiff))
+    return { ...fields, bytes: written, proof: readBodyBatchProof(written) };
+  return {
+    ...fields,
+    diff: written,
+    proof: written.proof,
+    get bytes() {
+      return written.bytes;
+    },
+  };
+}
+
+type PredecessorOutcome = "settled" | "open" | "unreusable" | "failed";
+
+interface AccountedChunk {
+  readonly chunk: Chunk;
+  readonly covered: boolean;
 }
 
 interface BodyPeerMatch {
@@ -243,12 +391,12 @@ function placedBlocks(input: {
 }
 
 interface PlacementTarget {
-  readonly staging?: BodyCarryStaging;
+  readonly staging: BodyCarryStaging;
+  readonly output: PassOutput;
   readonly attempt?: BodyCarryAttempt | undefined;
   readonly readSource: ReadSnapshot;
   readonly raw: Uint8Array | undefined;
   readonly authority: Y.Snapshot | null;
-  readonly destinationGuid: string;
   readonly binding: string | undefined;
 }
 
@@ -261,7 +409,7 @@ type Translate = (
   source: ArtifactBodyReplaySource,
   doc: Y.Doc,
   blocks: BodyReplayBlocks,
-) => Placement;
+) => Translation;
 
 interface BindingWork {
   readonly writes: BodyWrite[];
@@ -357,21 +505,204 @@ function translatedIntervals(
   return intervals;
 }
 
+/** One edit's predecessor walk: whose writes, against what, from which basis. */
+interface PredecessorWalk {
+  readonly owner: BindingWork | undefined;
+  readonly attempt: BodyCarryAttempt | undefined;
+  readonly authority: Y.Snapshot | null;
+  readonly source: ArtifactBodyReplaySource;
+  readonly before: Y.Snapshot;
+}
+
+/**
+ * The predecessor outcomes of one binding that no later edit of the pass can
+ * change. A settled write was reusable, and the edit's basis contains its
+ * endpoint. A later edit whose basis contains this one's sees the same, and
+ * its predecessor loop continues after the settled writes. Settled writes are
+ * never substituted by `placeInterval` nor offered as earlier context, so only
+ * the writes after them are walked for those.
+ */
+class SettledPredecessors {
+  owned = 0;
+  reserved = 0;
+  ownedAtReserved = 0;
+  readonly prior: BodyWrite[] = [];
+  readonly updates: Chunk[] = [];
+  readonly evidence: Chunk[] = [];
+  nativeBasis: Y.Snapshot | null;
+  private basis: Y.Snapshot | null = null;
+  private sequence = -Infinity;
+  readonly reservedWrites: BodyWrite[] = [];
+  readonly reservedSet = new Set<BodyWrite>();
+  private reservedFrom: readonly PlannedPlacement[] | null = null;
+  private reservedSeen = 0;
+  private readonly prefixes = new Map<BodyWrite, AuthorityDiff>();
+  private readonly links = new Map<number, boolean>();
+  private readonly jumps = new Map<number, number>();
+
+  constructor(
+    readonly owner: BindingWork | undefined,
+    readonly attempt: BodyCarryAttempt | undefined,
+    readonly authority: Y.Snapshot | null,
+    readonly sourceGuid: string,
+  ) {
+    this.nativeBasis = authority;
+  }
+
+  /** Whether an edit with this basis can continue after the settled writes. */
+  continues({
+    owner,
+    attempt,
+    authority,
+    source,
+    before,
+  }: PredecessorWalk): boolean {
+    if (
+      owner !== this.owner ||
+      attempt !== this.attempt ||
+      authority !== this.authority ||
+      source.sourceDocGuid !== this.sourceGuid ||
+      source.includedLocalSequence < this.sequence ||
+      (this.basis !== null && !snapshotContainsSnapshot(before, this.basis))
+    )
+      return false;
+    const writes = owner?.writes.length ?? 0;
+    if (writes < this.owned) return false;
+    if (this.reserved > 0 && writes !== this.ownedAtReserved) return false;
+    return this.readReserved(attempt?.placements(owner) ?? []);
+  }
+
+  /** Attempt placements only grow until the attempt is offered. */
+  private readReserved(placements: readonly PlannedPlacement[]): boolean {
+    if (this.reservedFrom !== placements && this.reservedSeen > 0) return false;
+    if (placements.length < this.reservedSeen) return false;
+    if (placements.length > 0) this.reservedFrom = placements;
+    for (; this.reservedSeen < placements.length; this.reservedSeen++) {
+      const { proof } = placements[this.reservedSeen];
+      if (proof.kind !== "write" || this.reservedSet.has(proof)) continue;
+      this.reservedSet.add(proof);
+      this.reservedWrites.push(proof);
+    }
+    return true;
+  }
+
+  /** The authority lacks the authority this native write was diffed against. */
+  prefixFor(write: BodyWrite, authority: Y.Snapshot): AuthorityDiff {
+    let prefix = this.prefixes.get(write);
+    if (prefix === undefined) {
+      prefix = new AuthorityDiff(write.endpoint, authority, write.after);
+      this.prefixes.set(write, prefix);
+    }
+    return prefix;
+  }
+
+  draft(): SettledDraft {
+    return new SettledDraft(this);
+  }
+
+  /** Called only after the edit was placed: an unplaced edit settles nothing. */
+  commit(draft: SettledDraft, basis: Y.Snapshot, sequence: number): void {
+    this.owned = draft.owned;
+    this.reserved = draft.reserved;
+    this.ownedAtReserved = draft.ownedAtReserved;
+    this.prior.push(...draft.prior);
+    this.updates.push(...draft.updates);
+    this.evidence.push(...draft.evidence);
+    this.nativeBasis = draft.nativeBasis;
+    this.basis = basis;
+    this.sequence = sequence;
+  }
+
+  /**
+   * The last retained write of a run starting at `start`. In a run each write
+   * is native, of one history, and its basis contains the previous write's
+   * basis. A run member that a basis cannot reuse leaves the basis unchanged,
+   * so none of the later members can be reused either.
+   */
+  runEnd(writes: readonly BodyWrite[], start: number): number {
+    const visited: number[] = [];
+    let end = start;
+    for (;;) {
+      const jump = this.jumps.get(end);
+      if (jump !== undefined && jump !== end) {
+        visited.push(end);
+        end = jump;
+      } else if (end + 1 < writes.length && this.linked(writes, end)) {
+        visited.push(end);
+        end += 1;
+      } else break;
+    }
+    for (const index of visited) this.jumps.set(index, end);
+    this.jumps.set(end, end);
+    return end;
+  }
+
+  private linked(writes: readonly BodyWrite[], index: number): boolean {
+    const known = this.links.get(index);
+    if (known !== undefined) return known;
+    const [left, right] = [writes[index], writes[index + 1]];
+    const linked =
+      left.native &&
+      right.native &&
+      left.sourceGuid === right.sourceGuid &&
+      snapshotContainsSnapshot(right.before, left.before);
+    this.links.set(index, linked);
+    return linked;
+  }
+}
+
+/** What one edit's walk adds to the settled writes, kept until it is placed. */
+class SettledDraft {
+  extending = true;
+  owned: number;
+  reserved: number;
+  ownedAtReserved: number;
+  readonly prior: BodyWrite[] = [];
+  readonly updates: Chunk[] = [];
+  readonly evidence: Chunk[] = [];
+  nativeBasis: Y.Snapshot | null;
+
+  constructor(settled: SettledPredecessors) {
+    this.owned = settled.owned;
+    this.reserved = settled.reserved;
+    this.ownedAtReserved = settled.ownedAtReserved;
+    this.nativeBasis = settled.nativeBasis;
+  }
+
+  take(accounted: AccountedChunk | null, nativeBasis: Y.Snapshot | null) {
+    if (accounted !== null)
+      (accounted.covered ? this.evidence : this.updates).push(accounted.chunk);
+    this.nativeBasis = nativeBasis;
+  }
+
+  reachReserved(reserved: number, owned: number): void {
+    this.reserved = reserved;
+    this.ownedAtReserved = owned;
+  }
+}
+
 /** Scratch and source history belong to one synchronous pass over one destination. */
 export class BodyCarryStaging {
   private scratch: Y.Doc | null = null;
+  private readonly settled = new Map<string | undefined, SettledPredecessors>();
+
+  /** `freshAuthorPerPlacement` keeps each placement's own changes under a new client. */
   constructor(
     readonly destination: Y.Doc,
     readonly intervals: ReadonlyMap<
       ArtifactBodyReplaySource,
       BodyCarryInterval
     >,
+    readonly candidateGuid: string,
+    readonly freshAuthorPerPlacement: boolean,
   ) {}
 
   candidate(): Y.Doc {
     if (this.scratch === null) {
-      this.scratch = new Y.Doc({ guid: this.destination.guid });
+      this.scratch = new Y.Doc({ guid: this.candidateGuid });
       Y.applyUpdate(this.scratch, Y.encodeStateAsUpdate(this.destination));
+    } else if (this.freshAuthorPerPlacement) {
+      this.scratch.clientID = crypto.getRandomValues(new Uint32Array(1))[0];
     }
     return this.scratch;
   }
@@ -379,6 +710,20 @@ export class BodyCarryStaging {
   discardCandidate(): void {
     this.scratch?.destroy();
     this.scratch = null;
+  }
+
+  settledFor(binding: string | undefined, walk: PredecessorWalk) {
+    const known = this.settled.get(binding);
+    if (known?.continues(walk)) return known;
+    const fresh = new SettledPredecessors(
+      walk.owner,
+      walk.attempt,
+      walk.authority,
+      walk.source.sourceDocGuid,
+    );
+    fresh.continues(walk);
+    this.settled.set(binding, fresh);
+    return fresh;
   }
 }
 
@@ -601,24 +946,20 @@ export class OwedBodyWork {
   ): Placement {
     if (doc.store.pendingStructs !== null || doc.store.pendingDs !== null)
       return { kind: "unplaced" };
-    const scratch =
-      target.staging?.candidate() ??
-      new Y.Doc({ guid: target.destinationGuid });
+    const scratch = target.staging.candidate();
     const updates: Uint8Array[] = [];
     const record = (bytes: Uint8Array) => {
       updates.push(bytes);
     };
     const reserved: PlannedPlacement[] = [];
     try {
-      if (target.staging === undefined)
-        Y.applyUpdate(scratch, Y.encodeStateAsUpdate(doc));
       scratch.on("update", record);
       const placed = this.placeOnCandidate(scratch, source, translate, {
         target,
         reserved,
       });
       if (placed.kind === "unplaced") {
-        target.staging?.discardCandidate();
+        target.staging.discardCandidate();
         return placed;
       }
       if (updates.length > 0) Y.applyUpdate(doc, Y.mergeUpdates(updates));
@@ -637,7 +978,6 @@ export class OwedBodyWork {
       return placed;
     } finally {
       scratch.off("update", record);
-      if (target.staging === undefined) scratch.destroy();
     }
   }
 
@@ -647,9 +987,9 @@ export class OwedBodyWork {
     translate: Translate,
     plan: { target: PlacementTarget; reserved: PlannedPlacement[] },
   ): Placement {
-    const { raw, authority, binding } = plan.target;
+    const { raw, authority, binding, staging, output, attempt } = plan.target;
     const seed = Y.snapshot(doc);
-    const { before, after } = plan.target.staging?.intervals.get(source) ?? {
+    const { before, after } = staging.intervals.get(source) ?? {
       before: readSnapshot(source.baseUpdate, plan.target.readSource),
       after: readSnapshot(source.localUpdate, plan.target.readSource),
     };
@@ -660,15 +1000,21 @@ export class OwedBodyWork {
     )
       return { kind: "unplaced" };
 
-    const updates: Uint8Array[] = [];
-    const evidence: Uint8Array[] = [];
+    const updates: Chunk[] = [];
+    const evidence: Chunk[] = [];
     const owner = this.bindings.get(binding);
-    const pending = plan.target.attempt?.placements(owner) ?? [];
-    const pendingWrites = new Set(
-      pending.flatMap(({ proof }) => (proof.kind === "write" ? [proof] : [])),
-    );
+    const pending = attempt?.placements(owner) ?? [];
+    const settled = staging.settledFor(binding, {
+      owner,
+      attempt,
+      authority,
+      source,
+      before,
+    });
+    const pendingWrites = settled.reservedSet;
+    // Reusable writes after the settled ones, in predecessor order.
     const prior: BodyWrite[] = [];
-    let nativeBasis = authority;
+    let nativeBasis = settled.nativeBasis;
     // Only native writes applied from this binding can extend the lineage
     // used to classify a later cut. Coverage still requires the served seed.
     const includeNativeInterval = (from: Y.Snapshot, to: Y.Snapshot) => {
@@ -687,31 +1033,37 @@ export class OwedBodyWork {
         clocks,
       );
     };
-    const account = (bytes: Uint8Array, proof: BodyBatchProof) => {
-      if (authority !== null && snapshotContainsBodyProof(authority, proof))
-        evidence.push(bytes);
-      else updates.push(bytes);
+    let accounted: AccountedChunk | null = null;
+    const account = (chunk: Chunk, proof: BodyBatchProof) => {
+      const covered =
+        authority !== null && snapshotContainsBodyProof(authority, proof);
+      (covered ? evidence : updates).push(chunk);
+      accounted = { chunk, covered };
     };
     const reuse = (write: BodyWrite): boolean => {
       // A native offer may have omitted a prefix already present on its
       // former authority. This seed can contain the held basis but lack that
       // prefix. Send the original authored IDs that this authority lacks.
-      const needsPrefix =
+      let share: Chunk = write.diff ?? write.bytes;
+      let proof = write.proof;
+      if (
         write.native &&
         authority !== null &&
-        !snapshotContainsSnapshot(authority, write.destination);
-      const bytes = needsPrefix
-        ? Y.diffUpdate(write.endpoint, Y.encodeStateVector(authority.sv))
-        : write.bytes;
-      const proof = needsPrefix ? readBodyBatchProof(bytes) : write.proof;
+        !snapshotContainsSnapshot(authority, write.destination)
+      ) {
+        const prefix = settled.prefixFor(write, authority);
+        share = prefix;
+        proof = prefix.proof;
+      }
       if (!snapshotContainsBodyProof(Y.snapshot(doc), proof)) {
-        Y.applyUpdate(doc, bytes);
+        if (share instanceof AuthorityDiff) share.applyTo(doc);
+        else Y.applyUpdate(doc, share);
         // This detached candidate is discarded if the write lacks a dependency.
         if (doc.store.pendingStructs !== null || doc.store.pendingDs !== null)
           return false;
       }
       if (write.native) includeNativeInterval(write.before, write.after);
-      account(bytes, proof);
+      account(share, proof);
       return true;
     };
     const writeInterval = (
@@ -724,17 +1076,22 @@ export class OwedBodyWork {
         authority !== null &&
         nativeBasis !== null &&
         snapshotContainsSnapshot(nativeBasis, from);
-      let bytes: Uint8Array | null;
+      let written: Chunk | null;
       let blocks: BodyBlockTargets | undefined;
       if (native) {
-        bytes =
+        if (
           raw !== undefined &&
           start === source.baseUpdate &&
           end === source.localUpdate &&
           Y.equalSnapshots(authority, from)
-            ? raw
-            : Y.diffUpdate(end, Y.encodeStateVector(authority.sv));
-        Y.applyUpdate(doc, bytes);
+        ) {
+          written = raw;
+          Y.applyUpdate(doc, raw);
+        } else {
+          const diff = new AuthorityDiff(end, authority, to);
+          written = diff;
+          diff.applyTo(doc);
+        }
         if (doc.store.pendingStructs !== null || doc.store.pendingDs !== null)
           return false;
       } else {
@@ -765,7 +1122,7 @@ export class OwedBodyWork {
           },
         );
         if (result.kind === "unplaced") return false;
-        bytes = result.update;
+        written = result.update;
         blocks = new Map(
           [...translated].filter(([, block]) => block.kind === "write"),
         );
@@ -787,10 +1144,9 @@ export class OwedBodyWork {
           });
       }
       if (native) includeNativeInterval(from, to);
-      if (bytes !== null) {
-        const coverage = readBodyBatchProof(bytes);
-        plan.reserved.push({
-          proof: {
+      if (written !== null) {
+        const proof = bodyWrite(
+          {
             kind: "write",
             sequence: source.includedLocalSequence,
             sourceGuid: source.sourceDocGuid,
@@ -800,12 +1156,11 @@ export class OwedBodyWork {
             endpoint: end,
             native,
             destination: authority ?? seed,
-            bytes,
-            proof: coverage,
           },
-          blocks,
-        });
-        account(bytes, coverage);
+          written,
+        );
+        plan.reserved.push({ proof, blocks });
+        account(written, proof.proof);
       }
       return true;
     };
@@ -851,7 +1206,10 @@ export class OwedBodyWork {
         snapshotContainsSnapshot(available, write.destination)
       );
     };
-    const applyPredecessor = (write: BodyWrite): boolean => {
+    // "settled": no later edit of this chain can change what it did here.
+    // "unreusable": a retained native write of this history the basis lacks.
+    const applyPredecessor = (write: BodyWrite): PredecessorOutcome => {
+      accounted = null;
       // An attachment can change GUID while retaining the same Yjs history.
       // Only advance across GUIDs with an earlier native write actually
       // present here and in this cut's captured display.
@@ -864,52 +1222,81 @@ export class OwedBodyWork {
           (authority !== null &&
             snapshotContainsBodyProof(authority, write.proof))) &&
         snapshotContainsBodyProof(seed, write.proof)
-      )
+      ) {
         includeNativeInterval(write.before, write.after);
-      if (!canReuse(write)) return true;
+        return "settled";
+      }
+      if (!canReuse(write))
+        return write.sourceGuid === source.sourceDocGuid &&
+          write.native &&
+          !pendingWrites.has(write)
+          ? "unreusable"
+          : "open";
       prior.push(write);
       if (
-        Y.equalSnapshots(
+        !Y.equalSnapshots(
           cutWithinInterval(before, write.before, write.after),
           write.after,
-        ) &&
-        !reuse(write)
+        )
       )
-        return false;
-      return true;
+        return "open";
+      if (!reuse(write)) return "failed";
+      return snapshotContainsSnapshot(before, write.after) ? "settled" : "open";
     };
     const reuseCoveredEdit = (): boolean => {
       if (raw === undefined) return false;
       const authoredProof = readBodyBatchProof(raw);
       // A prior cut may have already removed these exact items on this
       // destination. A translation that preserved the items cannot cover them.
+      const covers = (write: BodyWrite) =>
+        write.sequence < source.includedLocalSequence &&
+        bodyBatchContainsProof(write.proof, authoredProof) &&
+        snapshotContainsBodyProof(Y.snapshot(doc), write.proof);
       if (
-        prior.some(
-          (write) =>
-            write.sequence < source.includedLocalSequence &&
-            bodyBatchContainsProof(write.proof, authoredProof) &&
-            snapshotContainsBodyProof(Y.snapshot(doc), write.proof),
-        )
+        settled.prior.some(covers) ||
+        grown.prior.some(covers) ||
+        prior.some(covers)
       ) {
         account(raw, authoredProof);
         return true;
       }
       return false;
     };
-    for (const write of [...(owner?.writes ?? []), ...pendingWrites]) {
-      if (!applyPredecessor(write)) return { kind: "unplaced" };
-    }
+
+    // The walk resumes after the writes settled for an earlier edit and
+    // settles more of them while each one it reaches settles.
+    const grown = settled.draft();
+    const visit = (write: BodyWrite): PredecessorOutcome => {
+      const outcome = applyPredecessor(write);
+      if (outcome === "settled" && grown.extending) {
+        if (prior.at(-1) === write) grown.prior.push(prior.pop() ?? write);
+        grown.take(accounted, nativeBasis);
+      } else grown.extending = false;
+      return outcome;
+    };
+    const walk = (): boolean => {
+      const writes = owner?.writes ?? [];
+      for (let index = settled.owned; index < writes.length; index++) {
+        const outcome = visit(writes[index]);
+        if (outcome === "failed") return false;
+        if (outcome === "unreusable") index = settled.runEnd(writes, index);
+        else if (grown.extending) grown.owned = index + 1;
+      }
+      const reserved = settled.reservedWrites;
+      for (let index = settled.reserved; index < reserved.length; index++) {
+        if (visit(reserved[index]) === "failed") return false;
+        if (grown.extending) grown.reachReserved(index + 1, writes.length);
+      }
+      return true;
+    };
     if (
-      !reuseCoveredEdit() &&
-      !placeInterval(source.baseUpdate, before, source.localUpdate, after)
+      !walk() ||
+      (!reuseCoveredEdit() &&
+        !placeInterval(source.baseUpdate, before, source.localUpdate, after))
     )
       return { kind: "unplaced" };
-    const combined = (bytes: Uint8Array[]) =>
-      bytes.length === 1 ? bytes[0] : Y.mergeUpdates(bytes);
-    return {
-      kind: "placed",
-      update: updates.length === 0 ? null : combined(updates),
-      ...(evidence.length === 0 ? {} : { evidence: combined(evidence) }),
-    };
+    const placed = output.receive(settled, { updates, evidence });
+    settled.commit(grown, before, source.includedLocalSequence);
+    return { kind: "placed", ...placed };
   }
 }

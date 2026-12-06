@@ -4,10 +4,17 @@ import {
   type ReplayBody,
 } from "@/lib/editor/place-uncovered-body-changes";
 import {
+  BodyCarryStaging,
   completeUpdatesEqual,
+  PassOutput,
   type BodyReplayBlocks,
   type OwedBodyWork,
 } from "./owed-body-work";
+import { BodyCarrySourceReader } from "./body-carry-source-reader";
+import {
+  AcknowledgedBodyCutReader,
+  SequentialRendererCut,
+} from "./renderer-body-cut";
 import { writeBodyChildren } from "./write-body-splices";
 import {
   artifactProofSchema,
@@ -229,16 +236,23 @@ interface BodyPlacementInput {
   readonly binding?: string;
   readonly previous: StagedBodySettlement | null;
 }
+/** One pass over `fresh`: its candidate, settled predecessors and read sources. */
+interface BodyPlacementPass {
+  readonly staging: BodyCarryStaging;
+  readonly output: PassOutput;
+  readonly authority: Y.Snapshot | null;
+}
+
 function stageSingleCut(
   input: BodyPlacementInput,
   source: ArtifactBodyReplaySource,
-  authority: Y.Snapshot | null,
+  pass: BodyPlacementPass,
   owner: { raw: Uint8Array | undefined; binding: string | undefined },
 ) {
   if (input.work === null) {
     if (!completeUpdatesEqual(source.baseUpdate, source.localUpdate))
       throw new Error("The owed body changes have no registry owner");
-    return { update: null, evidence: undefined };
+    return { wrote: false, covered: false };
   }
   const placed = input.work.place(
     input.fresh,
@@ -249,8 +263,7 @@ function stageSingleCut(
       readSource: (doc) =>
         readArtifactBodyReplayProof(doc, input.key)?.snapshot ?? null,
       ...owner,
-      authority,
-      destinationGuid: input.target.docGuid,
+      ...pass,
     },
   );
   if (placed.kind === "unplaced")
@@ -282,10 +295,19 @@ export function stageBodyObligation(
   const rendererUpdates: NonNullable<
     ReplayCompletion["rendererUpdates"]
   >[number][] = [];
-  const sourceBytes: Uint8Array[] = [];
-  const editBytes: Uint8Array[] = [];
-  const editEvidence: Uint8Array[] = [];
+  const nativeEdits: Uint8Array[] = [];
+  const editsPlaced = { wrote: false };
   let wroteSource = false;
+  const cuts = new AcknowledgedBodyCutReader();
+  const read = new BodyCarrySourceReader(input.key);
+  const staging = new BodyCarryStaging(
+    fresh,
+    read.intervals,
+    target.docGuid,
+    true,
+  );
+  const sourcePass = { staging, output: new PassOutput(), authority };
+  const editPass = { staging, output: new PassOutput(), authority };
   function placeSource(source: OwedSource): boolean {
     const tail = tailByCut.get(source.cutId) ?? [];
     const prior = previousPlacementFor(source, previous);
@@ -293,7 +315,7 @@ export function stageBodyObligation(
     const staged = stageSingleCut(
       input,
       sourceWithTail(source, frames, prior),
-      authority,
+      sourcePass,
       {
         raw:
           frames.length === 0 && prior === null
@@ -302,8 +324,6 @@ export function stageBodyObligation(
         binding: input.binding,
       },
     );
-    if (staged.update !== null) sourceBytes.push(staged.update);
-    else if (staged.evidence !== undefined) sourceBytes.push(staged.evidence);
     for (const [index, edit] of tail.entries()) {
       rendererUpdates.push({
         cutId: source.cutId,
@@ -312,38 +332,49 @@ export function stageBodyObligation(
         ...(index === 0 && prior !== null ? { basisUpdate: prior } : {}),
       });
     }
-    return staged.update !== null;
+    return staged.wrote;
   }
   function placeEdit(edit: OwedRendererEdit): void {
     if (edit.cut === undefined) {
+      staging.discardCandidate();
       Y.applyUpdate(fresh, edit.update);
-      editBytes.push(edit.update);
+      nativeEdits.push(edit.update);
       return;
     }
-    const capture = edit.cut.capture();
+    const capture = cuts.captureCut(edit.cut);
     if (capture === null || input.work === null)
       throw new Error("The renderer's body edit is no longer owed");
-    const staged = stageSingleCut(input, capture, authority, {
+    if (capture instanceof SequentialRendererCut) read.inspect([capture]);
+    const staged = stageSingleCut(input, capture, editPass, {
       raw: edit.update,
       binding: edit.cut.binding,
     });
-    if (staged.update !== null) editBytes.push(staged.update);
-    else if (staged.evidence !== undefined) editEvidence.push(staged.evidence);
+    editsPlaced.wrote ||= staged.wrote;
   }
-  for (const item of ordered) {
-    if ("source" in item) wroteSource = placeSource(item.source) || wroteSource;
-    else placeEdit(item.edit);
+  try {
+    for (const item of ordered) {
+      if ("source" in item)
+        wroteSource = placeSource(item.source) || wroteSource;
+      else placeEdit(item.edit);
+    }
+  } finally {
+    staging.discardCandidate();
+    cuts.destroy();
+    read.destroy();
   }
   assertCompleteReplayHistory(fresh);
+  const wroteEdits = editsPlaced.wrote || nativeEdits.length > 0;
   const carriedUpdate =
-    (wroteSource || editBytes.length > 0) && sourceBytes.length > 0
-      ? Y.mergeUpdates(sourceBytes)
+    (wroteSource || wroteEdits) && sourcePass.output.size > 0
+      ? sourcePass.output.merged([])
       : null;
-  const update = mergePlacementAndNativeEdits(
-    carriedUpdate,
-    editBytes,
-    editEvidence,
-  );
+  const update =
+    !wroteEdits && carriedUpdate === null
+      ? new Uint8Array()
+      : editPass.output.merged([
+          ...nativeEdits,
+          ...(carriedUpdate === null ? [] : [carriedUpdate]),
+        ]);
   const completion: ReplayCompletion = {
     id: crypto.randomUUID(),
     target,
@@ -368,17 +399,6 @@ export function stageBodyObligation(
           },
   };
   return { update, completion };
-}
-
-function mergePlacementAndNativeEdits(
-  carried: Uint8Array | null,
-  native: readonly Uint8Array[],
-  evidence: readonly Uint8Array[],
-): Uint8Array {
-  if (native.length === 0 && carried === null) return new Uint8Array();
-  const updates = [...native, ...evidence];
-  if (carried !== null) updates.push(carried);
-  return updates.length === 1 ? updates[0] : Y.mergeUpdates(updates);
 }
 
 function mergeCanvasReplayOrder(
