@@ -1083,6 +1083,18 @@ function composerStandIn(
   return null;
 }
 
+/**
+ * Whether the pending question's Answer and Skip are open: the chat's own
+ * powers allow acting AND its message box is open. A chat the host keeps
+ * read-only for a person refuses an answer, so the card follows the box.
+ */
+function interviewAnswerable(access: {
+  readonly canAct: boolean;
+  readonly messageInput: boolean;
+}): boolean {
+  return access.canAct && access.messageInput;
+}
+
 function ComposerSurface(props: {
   readonly model: ComposerSurfaceModel;
   readonly layout: ComposerSurfaceLayout;
@@ -1155,9 +1167,12 @@ function ComposerSurface(props: {
     );
   }
   if (model.interview.pending !== null) {
-    // A chat that takes no person's message says why above the card, which
-    // stays answerable: answering a pending question is still allowed.
+    // A chat that takes no person's message says why above the card, and the
+    // card's Answer and Skip close with the box: the chat's host refuses an
+    // answer to a chat it keeps read-only for a person, so one tile follows
+    // one rule. The question stays pending and opens again with the box.
     const explained = !model.access.messageInput;
+    const answerable = interviewAnswerable(model.access);
     return (
       <>
         {escapeHatch}
@@ -1175,8 +1190,8 @@ function ComposerSurface(props: {
             questions={model.interview.pending.questions}
             isActive={model.composer.isActive}
             isBusy={model.interview.isBusy}
-            onSubmit={model.access.canAct ? model.interview.onAnswer : null}
-            onSkip={model.access.canAct ? model.interview.onSkip : null}
+            onSubmit={answerable ? model.interview.onAnswer : null}
+            onSkip={answerable ? model.interview.onSkip : null}
             onFork={model.access.canAct ? model.interview.onFork : null}
             epicId={model.composer.currentEpicId}
             hostId={tabHostId}
