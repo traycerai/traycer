@@ -355,6 +355,59 @@ function collapseAdjacent(texts: readonly string[]): string[] {
   );
 }
 
+const gapVariants = [
+  ["append", "before"],
+  ["append", "after"],
+  ["prepend", "before"],
+  ["prepend", "after"],
+  ["middle", "before"],
+  ["middle", "after"],
+] as const;
+
+function gapPairingHistories(): Triple[] {
+  return gapVariants.flatMap((left) =>
+    [[], ...gapVariants.map((right) => [right])].map((rest) => {
+      const base: Paragraph[] = [];
+      const middle: Paragraph[] = [];
+      const local: Paragraph[] = [];
+      const peer: Paragraph[] = [];
+      const expectedOrder: string[] = [];
+      for (const [index, [edit, position]] of [left, ...rest].entries()) {
+        const [start, end] = index === 0 ? ["Draft", "text"] : ["Notes", "end"];
+        const slot = start;
+        const basis = start + " " + end;
+        const variant = (word: string): string => {
+          if (edit === "append") return basis + " " + word;
+          if (edit === "prepend") return word + " " + basis;
+          return start + " " + word + " " + end;
+        };
+        const theirs = variant("peer");
+        const ours = variant("mine again");
+        const extra = "§ unrelated " + String(index) + " §";
+        const insertion = [slot + "-extra", extra] as const;
+        base.push([slot, basis]);
+        middle.push([slot, variant("mine")]);
+        local.push([slot, ours]);
+        if (position === "before") {
+          peer.push(insertion, [slot, theirs]);
+          expectedOrder.push(extra, theirs, ours);
+        } else {
+          peer.push([slot, theirs], insertion);
+          expectedOrder.push(theirs, ours, extra);
+        }
+      }
+      return {
+        name: [left, ...rest].flat().join(" "),
+        base,
+        middle,
+        local,
+        peer,
+        expectedOrder,
+      };
+    }),
+  );
+}
+
 function insertionsByGap(body: Body, basis: ReadonlyMap<string, string>) {
   const positions = new Map<string | undefined, Paragraph[]>();
   let after: string | undefined;
@@ -529,6 +582,83 @@ describe("authored paragraph continuity across body writes", () => {
     const triples = pairedParagraphHistories();
     expect(triples).toHaveLength(196);
     expectReplayHistories(triples);
+  });
+
+  it("covers 42 placements beside recognisably edited peer paragraphs", () => {
+    const triples = gapPairingHistories();
+    expect(triples).toHaveLength(42);
+    expectReplayHistories(triples);
+  });
+
+  it("keeps an unrelated introduction before the peer and authored draft", () => {
+    expectReplayHistories([
+      {
+        name: "intro before edited Draft and anchored Tail",
+        base: [
+          ["draft", "Draft"],
+          ["tail", "Tail"],
+        ],
+        middle: [
+          ["draft", "Draft m"],
+          ["tail", "Tail"],
+        ],
+        local: [
+          ["draft", "Draft mine"],
+          ["tail", "Tail"],
+        ],
+        peer: [
+          ["intro", "New intro"],
+          ["draft", "Draft peer"],
+          ["tail", "Tail"],
+        ],
+        expectedOrder: ["New intro", "Draft peer", "Draft mine", "Tail"],
+      },
+    ]);
+  });
+
+  it("uses the first unpaired paragraph on a tie and keeps matches inside anchors", () => {
+    const draft = {
+      base: [["draft", "Draft"]] as const,
+      middle: [["draft", "Draft m"]] as const,
+      local: [["draft", "Draft mine"]] as const,
+    };
+    const tail = ["tail", "Tail"] as const;
+    expectReplayHistories([
+      {
+        ...draft,
+        name: "two later peer paragraphs tie",
+        peer: [
+          ["draft", "New intro"],
+          ["one", "Draft left"],
+          ["two", "Draft right"],
+        ],
+        expectedOrder: ["New intro", "Draft mine", "Draft left", "Draft right"],
+      },
+      {
+        name: "similarity lies beyond the unchanged tail",
+        base: [...draft.base, tail],
+        middle: [...draft.middle, tail],
+        local: [...draft.local, tail],
+        peer: [["draft", "New intro"], tail, ["extra", "Draft peer"]],
+        expectedOrder: ["New intro", "Draft mine", "Tail", "Draft peer"],
+      },
+    ]);
+  });
+
+  it("falls back on zero shared Unicode code points", () => {
+    expectReplayHistories([
+      {
+        name: "distinct emoji have no shared character",
+        base: [["slot", "😀a"]],
+        middle: [["slot", "my"]],
+        local: [["slot", "my text"]],
+        peer: [
+          ["slot", "xyz"],
+          ["extra", "😁z"],
+        ],
+        expectedOrder: ["xyz", "my text", "😁z"],
+      },
+    ]);
   });
 
   it("places a conflicting edit before unrelated peer additions", () => {

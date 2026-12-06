@@ -198,13 +198,75 @@ function alignRegions(
   return matches;
 }
 
-/** Unmatched blocks replace base blocks in order. Surplus blocks are
- * insertions at the boundary immediately following the replaced range. */
+interface PeerGap {
+  readonly missing: ReadonlySet<Block>;
+  readonly authored: ReadonlyMap<number, Block>;
+}
+
+function paragraphText(block: Block): string | undefined {
+  const value = block.body.values.get(block.child);
+  return value && "type" in value && value.type.name === "paragraph"
+    ? value.textContent
+    : undefined;
+}
+
+function sharedEdges(
+  left: readonly string[],
+  right: readonly string[],
+): number {
+  const limit = Math.min(left.length, right.length);
+  let prefix = 0;
+  while (prefix < limit && left[prefix] === right[prefix]) prefix++;
+  let suffix = 0;
+  while (
+    prefix + suffix < limit &&
+    left[left.length - 1 - suffix] === right[right.length - 1 - suffix]
+  )
+    suffix++;
+  return prefix + suffix;
+}
+
+function editedParagraphMatch(
+  base: Block,
+  authored: Block | undefined,
+  seed: readonly Block[],
+  [start, end]: Match,
+): number {
+  if (
+    end - start < 2 ||
+    authored === undefined ||
+    equalContent(base, authored) ||
+    equalContent(base, seed[start])
+  )
+    return start;
+  const text = paragraphText(base);
+  if (text === undefined || paragraphText(authored) === undefined) return start;
+  const characters = Array.from(text);
+  let selected = start;
+  let strongest = 0;
+  let tied = false;
+  for (let index = start; index < end; index++) {
+    const other = paragraphText(seed[index]);
+    if (other === undefined || equalContent(base, seed[index])) continue;
+    const score = sharedEdges(characters, Array.from(other));
+    if (score > strongest) {
+      strongest = score;
+      selected = index;
+      tied = false;
+    } else if (score === strongest) {
+      tied = true;
+    }
+  }
+  return tied ? start : selected;
+}
+
+/** Project each anchored gap in order, leaving skipped peer paragraphs in
+ * front of the edited paragraph they precede. */
 function project(
   base: readonly Block[],
   side: readonly Block[],
   matches: Match[],
-  missing: ReadonlySet<Block> | undefined,
+  peerGap: PeerGap | undefined,
 ) {
   const slots = new Map<number, Block>();
   const inserts = new Map<number, readonly Block[]>();
@@ -212,7 +274,17 @@ function project(
   let j = 0;
   for (const [end, otherEnd] of [...matches, [base.length, side.length]]) {
     while (i < end && j < otherEnd) {
-      if (!missing?.has(base[i])) slots.set(i, side[j++]);
+      if (!peerGap?.missing.has(base[i])) {
+        const selected = editedParagraphMatch(
+          base[i],
+          peerGap?.authored.get(i),
+          side,
+          [j, otherEnd],
+        );
+        if (selected > j) inserts.set(i, side.slice(j, selected));
+        slots.set(i, side[selected]);
+        j = selected + 1;
+      }
       i++;
     }
     if (j < otherEnd) inserts.set(end, side.slice(j, otherEnd));
@@ -537,7 +609,10 @@ function mergeBlocks(
   const common = alignRegions(base, seed, boundaries, (before, after) =>
     commonMatches(before, after, eligible, missing),
   );
-  const peer = project(base, seed, common, missing);
+  const peer = project(base, seed, common, {
+    missing,
+    authored: authored.slots,
+  });
   const merged: Block[] = [];
   for (let index = 0; index <= base.length; index++) {
     const localInsert = authored.inserts.get(index) ?? [];
