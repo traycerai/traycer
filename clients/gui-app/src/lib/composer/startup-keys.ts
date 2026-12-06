@@ -75,11 +75,6 @@ interface Keeper {
    * still down. Their auto-repeats are swallowed once it has finished.
    */
   readonly held: Set<string>;
-  /**
-   * The held keys pressed while Meta was down. macOS sends no keyup for a key
-   * released while Meta is down, so these are let go when Meta is.
-   */
-  readonly heldUnderMeta: Set<string>;
   readonly stopKeeping: () => void;
   readonly stopGuarding: () => void;
 }
@@ -140,12 +135,16 @@ export function keepStartupKeys(win: Window): void {
     if (!current.finished) {
       if (isPartOfTyping(event)) return;
       current.held.add(event.code);
-      if (event.metaKey && event.key !== "Meta") {
-        current.heldUnderMeta.add(event.code);
-      }
       return;
     }
-    if (!event.repeat || !current.held.has(event.code)) return;
+    if (!current.held.has(event.code)) return;
+    // A fresh press means the key went up since, even where no keyup came
+    // (macOS sends none for a key released while Meta is down).
+    if (!event.repeat) {
+      current.held.delete(event.code);
+      if (current.held.size === 0) current.stopGuarding();
+      return;
+    }
     event.preventDefault();
     event.stopImmediatePropagation();
   };
@@ -153,11 +152,6 @@ export function keepStartupKeys(win: Window): void {
     const current = keeper;
     if (current === null) return;
     current.held.delete(event.code);
-    current.heldUnderMeta.delete(event.code);
-    if (event.key === "Meta") {
-      for (const code of current.heldUnderMeta) current.held.delete(code);
-      current.heldUnderMeta.clear();
-    }
     if (current.finished && current.held.size === 0) current.stopGuarding();
   };
   // A key released while the window is in the background sends no keyup here.
@@ -165,7 +159,6 @@ export function keepStartupKeys(win: Window): void {
     const current = keeper;
     if (current === null) return;
     current.held.clear();
-    current.heldUnderMeta.clear();
     if (current.finished) current.stopGuarding();
   };
   win.addEventListener("keydown", onGuardKeyDown, { capture: true });
@@ -181,7 +174,6 @@ export function keepStartupKeys(win: Window): void {
     binding: { kind: "unbound" },
     userId: null,
     held: new Set(),
-    heldUnderMeta: new Set(),
     stopKeeping: () => {
       win.removeEventListener("keydown", onKeyDown, { capture: true });
       win.removeEventListener("pointerdown", onEnd, { capture: true });
