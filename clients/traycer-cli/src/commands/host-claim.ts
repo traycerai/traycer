@@ -3,7 +3,10 @@ import type { EnvironmentHostReadResponseV11 } from "@traycer/protocol/host/envi
 import { createCliWebSocketFactory } from "../internal/cli-websocket";
 import { CLI_CLIENT_IDENTITY } from "../cli-version";
 import { createInterface } from "node:readline/promises";
-import { readHostOwnershipViaHttp } from "@traycer-clients/shared/host-client/host-ownership";
+import {
+  generationsAgree,
+  readHostOwnershipViaHttp,
+} from "@traycer-clients/shared/host-client/host-ownership";
 import { releaseTeamComputerViaHttp } from "@traycer-clients/shared/host-client/team-computer-release";
 import {
   callHostRpcAtResolvedEndpoint,
@@ -18,7 +21,6 @@ import {
   confirmClaimedHostCredential,
   discardTeamHostToken,
   formatCredentialProvisionNote,
-  generationsAgree,
 } from "../host/install-auth";
 import {
   isValidLocalHostWebsocketUrl,
@@ -108,7 +110,14 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
               ? null
               : ownership.host.sharingGeneration - 1,
         };
-        if (await servesClaimant(ctx, endpoint.hostId, auth)) {
+        if (
+          await servesClaimant(
+            ctx,
+            endpoint.hostId,
+            auth,
+            ownership.host.sharingGeneration,
+          )
+        ) {
           await discardTeamHostToken(ctx, handoff);
           return alreadyYours(endpoint.hostId, null);
         }
@@ -145,15 +154,19 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
     const cloudGeneration = ownership.host.sharingGeneration;
     let localBinding: EnvironmentHostReadResponseV11 | null = null;
     if (cloudEnvironmentId === null || cloudGeneration === null) {
-      localBinding = await toAgentCliError(
-        callHostRpcAtResolvedEndpoint(
-          "environment.host.read",
-          {},
-          endpoint,
-          signedIn,
-          PLAIN_DISPATCH,
-        ),
+      const read = callHostRpcAtResolvedEndpoint(
+        "environment.host.read",
+        {},
+        endpoint,
+        signedIn,
+        PLAIN_DISPATCH,
       );
+      // The release needs only the environment. A computer asked for its
+      // generation alone does not stop the claim by not answering.
+      localBinding =
+        cloudEnvironmentId === null
+          ? await toAgentCliError(read)
+          : await read.catch(() => null);
     }
     const localTeamBinding =
       localBinding !== null &&
@@ -310,7 +323,10 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
       allowCurrentProcess: rowNamedClaimant,
       endedGeneration,
     };
-    if (rowNamedClaimant && (await servesClaimant(ctx, endpoint.hostId, now))) {
+    if (
+      rowNamedClaimant &&
+      (await servesClaimant(ctx, endpoint.hostId, now, claimedGeneration))
+    ) {
       // The release that took the computer may be this command's own.
       await discardTeamHostToken(ctx, handoff);
       return alreadyYours(endpoint.hostId, owner.name);
@@ -357,13 +373,15 @@ const SERVES_CLAIMANT_ASK_MS = 3_000;
 
 /**
  * One bounded ask of the process published now: whether the computer already
- * answers this person as their own. A computer that does needs no wait for a
- * replacement process.
+ * answers this person as their own, at the generation the cloud's row named
+ * (`rowGeneration`). A computer that does needs no wait for a replacement
+ * process; one that names another generation is an earlier tenure's process.
  */
 async function servesClaimant(
   ctx: CommandContext,
   hostId: string,
   auth: HostAuth,
+  rowGeneration: number | null,
 ): Promise<boolean> {
   const published = await readHostPidMetadata(ctx.runtime.environment);
   if (
@@ -387,7 +405,8 @@ async function servesClaimant(
     return (
       !binding.explicit &&
       binding.environment.ownerKind === "user" &&
-      binding.environment.ownerId === auth.userId
+      binding.environment.ownerId === auth.userId &&
+      generationsAgree(binding.sharingGeneration, rowGeneration)
     );
   } catch {
     return false;

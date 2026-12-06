@@ -259,7 +259,11 @@ vi.mock(
       await importOriginal<
         typeof import("@traycer-clients/shared/host-client/host-ownership")
       >();
-    return { ...actual, readHostOwnershipViaHttp: mocks.readHostOwnershipMock };
+    return {
+      ...actual,
+      readHostOwnershipViaHttp: mocks.readHostOwnershipMock,
+      readHostOwnershipWithin: mocks.readHostOwnershipMock,
+    };
   },
 );
 

@@ -23,6 +23,7 @@ import {
   runSignInPreflight,
   beginAttendedTeamInstall,
   completeTeamInstall,
+  GIVE_PENDING_PROVISION,
   TeamGivePending,
   teamEnrolmentConfirmation,
   warnIfTeamInstallSignInRemains,
@@ -223,11 +224,19 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
               args.team,
             )
           : null;
+        // A pending give replaced the process the readiness probe and the
+        // credential probe judged: its summary is the ensure step's own
+        // outcome, without the note that the computer is authorized for the
+        // person.
+        const shownProvision =
+          teamPending !== null && credentialProvision?.kind === "active"
+            ? null
+            : credentialProvision;
         let human = buildHuman(
           result,
-          responsiveness,
+          teamPending !== null ? null : responsiveness,
           authPreflight,
-          credentialProvision,
+          shownProvision,
         );
         if (authPreflight.state === "managed" && !ctx.runtime.json) {
           human = `${human}\n${await managedAccountNote()}`;
@@ -250,12 +259,18 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
             // whether that host answered. Nothing is killed either way.
             hostResponsive: responsiveness?.responsive ?? null,
             authPreflight,
-            credentialProvision,
+            credentialProvision:
+              teamPending !== null
+                ? GIVE_PENDING_PROVISION
+                : credentialProvision,
           },
           human:
             teamPending !== null
-              ? // `human` describes the process this give replaced.
-                `${teamEnrolmentConfirmation(teamPending.label)}\n${teamPending.message}`
+              ? // The credential probe may already have appended the same note.
+                formatCredentialProvisionNote(shownProvision) ===
+                teamPending.message
+                ? `${human}; belongs to ${teamPending.label}`
+                : `${human}; belongs to ${teamPending.label}\n${teamPending.message}`
               : teamBinding !== null
                 ? `${human}; belongs to ${teamBinding.environment.label}`
                 : teamInstallReceipt !== null && attended?.kind === "enrol"

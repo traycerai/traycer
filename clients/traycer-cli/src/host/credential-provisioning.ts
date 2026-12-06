@@ -51,6 +51,7 @@ import {
   type HostPidMetadata,
 } from "./pid-metadata";
 import { CLI_CLIENT_IDENTITY } from "../cli-version";
+import { generationsAgree } from "@traycer-clients/shared/host-client/host-ownership";
 import {
   callHostRpcAtResolvedEndpoint,
   PLAIN_DISPATCH,
@@ -748,10 +749,18 @@ export async function provisionInstalledHostCredential(
               responseTimeoutMs: Math.min(2_000, remainingMs),
             },
           );
+          // A personal binding at another generation than the claim's is an
+          // earlier tenure's process, not the one this claim brought back.
           if (
             binding.explicit ||
             binding.environment.ownerKind !== "user" ||
-            binding.environment.ownerId !== claimantUserId
+            binding.environment.ownerId !== claimantUserId ||
+            !generationsAgree(
+              binding.sharingGeneration,
+              afterClaim.endedGeneration === null
+                ? null
+                : afterClaim.endedGeneration + 1,
+            )
           )
             return null;
         } catch {

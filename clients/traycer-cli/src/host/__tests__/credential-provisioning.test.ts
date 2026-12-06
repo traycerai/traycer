@@ -1607,6 +1607,7 @@ describe("provisionInstalledHostCredential", () => {
      */
     function confirmRunningProcess(
       deadlineMs: number,
+      endedGeneration: number | null,
     ): Promise<HostCredentialProvisionOutcome> {
       const running = localHostMetadata();
       mocks.readHostPidMetadataMock.mockResolvedValue(running);
@@ -1634,14 +1635,14 @@ describe("provisionInstalledHostCredential", () => {
             beforeRelease: running,
             allowCurrentProcess: true,
             claimantUserId: caseUserId,
-            endedGeneration: null,
+            endedGeneration,
           },
         }),
       );
     }
 
-    it("reports active once the process answers with the claimant's own personal binding", async () => {
-      mocks.hostRpcMock.mockResolvedValue({
+    function personalBinding(sharingGeneration: number | null) {
+      return {
         hostId: "host-1",
         environment: {
           environmentId: "environment-personal",
@@ -1653,19 +1654,48 @@ describe("provisionInstalledHostCredential", () => {
         explicit: false,
         enrolledByUserId: null,
         canUnbind: false,
-        sharingGeneration: null,
-      });
+        sharingGeneration,
+      };
+    }
 
-      const outcome = await confirmRunningProcess(5_000);
+    it.each([
+      { names: "no generation", bindingGeneration: null, endedGeneration: 4 },
+      {
+        names: "the generation after the one the claim ended",
+        bindingGeneration: 5,
+        endedGeneration: 4,
+      },
+      {
+        names: "a generation, for a claim that could name none",
+        bindingGeneration: 3,
+        endedGeneration: null,
+      },
+    ])(
+      "reports active once the process answers with the claimant's own personal binding, which names $names",
+      async ({ bindingGeneration, endedGeneration }) => {
+        mocks.hostRpcMock.mockResolvedValue(personalBinding(bindingGeneration));
 
-      expect(outcome).toEqual({ kind: "active", minted: false });
-      expect(mocks.hostRpcMock).toHaveBeenCalledExactlyOnceWith(
-        "environment.host.read",
-        {},
-        { hostId: "host-1", websocketUrl: localHostMetadata().websocketUrl },
-        makeOptions({}).auth,
-        expect.objectContaining({ responseTimeoutMs: 2_000 }),
-      );
+        const outcome = await confirmRunningProcess(5_000, endedGeneration);
+
+        expect(outcome).toEqual({ kind: "active", minted: false });
+        expect(mocks.hostRpcMock).toHaveBeenCalledExactlyOnceWith(
+          "environment.host.read",
+          {},
+          { hostId: "host-1", websocketUrl: localHostMetadata().websocketUrl },
+          makeOptions({}).auth,
+          expect.objectContaining({ responseTimeoutMs: 2_000 }),
+        );
+        expectCleanTeardown(clearIntervalSpy);
+      },
+    );
+
+    it("never reports active for a process that answers with the claimant's personal binding from an earlier tenure", async () => {
+      mocks.hostRpcMock.mockResolvedValue(personalBinding(3));
+
+      const outcome = await confirmRunningProcess(400, 4);
+
+      expect(outcome).toEqual({ kind: "mint-unavailable" });
+      expect(mocks.hostRpcMock).toHaveBeenCalled();
       expectCleanTeardown(clearIntervalSpy);
     });
 
@@ -1685,16 +1715,18 @@ describe("provisionInstalledHostCredential", () => {
         sharingGeneration: 2,
       });
 
-      const outcome = await confirmRunningProcess(400);
+      const outcome = await confirmRunningProcess(400, null);
 
       expect(outcome).toEqual({ kind: "mint-unavailable" });
       expect(mocks.hostRpcMock).toHaveBeenCalled();
       expectCleanTeardown(clearIntervalSpy);
     });
 
-    it("returns by its deadline when the process never answers the binding read", async () => {
+    it("gives a binding read the process never answers no longer than is left of the deadline, and ends mint-unavailable", async () => {
       const deadlineMs = 400;
-      const responseTimeouts: (number | undefined)[] = [];
+      const timeoutSpy = vi.spyOn(AbortSignal, "timeout");
+      // What each binding read was allowed: its abort timer and its response cap.
+      const allowed: (readonly [unknown, number | undefined])[] = [];
       mocks.hostRpcMock.mockImplementation(
         (
           _method: string,
@@ -1706,7 +1738,11 @@ describe("provisionInstalledHostCredential", () => {
             readonly responseTimeoutMs?: number;
           },
         ) => {
-          responseTimeouts.push(dispatch.responseTimeoutMs);
+          // The read's own timer is the last one armed before it is sent.
+          allowed.push([
+            timeoutSpy.mock.calls.at(-1)?.[0],
+            dispatch.responseTimeoutMs,
+          ]);
           // Settles only as the transport does for a call whose signal aborts.
           return new Promise<never>((_resolve, reject) => {
             dispatch.signal.addEventListener(
@@ -1720,12 +1756,19 @@ describe("provisionInstalledHostCredential", () => {
         },
       );
 
-      const outcome = await confirmRunningProcess(deadlineMs);
+      try {
+        const outcome = await confirmRunningProcess(deadlineMs, null);
 
-      expect(outcome).toEqual({ kind: "mint-unavailable" });
-      expect(responseTimeouts).toEqual([expect.any(Number)]);
-      expect(responseTimeouts[0]).toBeLessThanOrEqual(deadlineMs);
-      expectCleanTeardown(clearIntervalSpy);
+        expect(outcome).toEqual({ kind: "mint-unavailable" });
+        expect(allowed).toHaveLength(1);
+        const [[abortAfterMs, responseTimeoutMs]] = allowed;
+        expect(abortAfterMs).toBeGreaterThan(0);
+        expect(abortAfterMs).toBeLessThanOrEqual(deadlineMs);
+        expect(responseTimeoutMs).toBe(abortAfterMs);
+        expectCleanTeardown(clearIntervalSpy);
+      } finally {
+        timeoutSpy.mockRestore();
+      }
     }, 3_000);
   });
 

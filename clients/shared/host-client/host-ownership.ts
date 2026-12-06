@@ -27,16 +27,37 @@ export type HostOwnershipResult =
   | { readonly kind: "unauthorized" }
   | { readonly kind: "network-error" };
 
+/**
+ * Two sharing generations that are both named must agree. One that a
+ * computer or a directory cannot name decides nothing.
+ */
+export function generationsAgree(
+  left: number | null,
+  right: number | null,
+): boolean {
+  return left === null || right === null || left === right;
+}
+
 /** Reads ownership even with Remote access off; never makes a host addressable. */
-export async function readHostOwnershipViaHttp(
+export function readHostOwnershipViaHttp(
   authnBaseUrl: string,
   bearer: string,
   hostId: string,
 ): Promise<HostOwnershipResult> {
+  return readHostOwnershipWithin(authnBaseUrl, bearer, hostId, 10_000);
+}
+
+/** {@link readHostOwnershipViaHttp} for a caller with less than its wait left. */
+export async function readHostOwnershipWithin(
+  authnBaseUrl: string,
+  bearer: string,
+  hostId: string,
+  timeoutMs: number,
+): Promise<HostOwnershipResult> {
   const base = authnBaseUrl.endsWith("/") ? authnBaseUrl : `${authnBaseUrl}/`;
   const url = new URL("api/v3/hosts", base);
   url.searchParams.set("include", "owner,remoteAccess,sandboxState,binding");
-  const abort = composeRequestAbort(null, 10_000);
+  const abort = composeRequestAbort(null, timeoutMs);
   try {
     const response = await untilAborted(
       fetch(url.toString(), {

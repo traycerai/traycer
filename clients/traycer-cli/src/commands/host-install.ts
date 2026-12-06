@@ -25,6 +25,7 @@ import {
   runSignInPreflight,
   beginAttendedTeamInstall,
   completeTeamInstall,
+  GIVE_PENDING_PROVISION,
   TeamGivePending,
   teamEnrolmentConfirmation,
   warnIfTeamInstallSignInRemains,
@@ -571,14 +572,20 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
         if (authPreflight.state === "unauthenticated") {
           human = `${human}; not signed in - the host is unprovisioned until you run \`traycer login\``;
         }
+        // The note that the computer is authorized is about the person's own
+        // sign-in, which a give that is pending has ended.
         const provisionNote =
-          formatCredentialProvisionNote(credentialProvision);
+          teamPending !== null && credentialProvision?.kind === "active"
+            ? null
+            : formatCredentialProvisionNote(credentialProvision);
         if (provisionNote !== null) {
           human = `${human}; ${provisionNote}`;
         }
         if (teamPending !== null) {
-          // Everything above describes the process this give replaced.
-          human = `${teamEnrolmentConfirmation(teamPending.label)}\n${teamPending.message}`;
+          human = `${human}; belongs to ${teamPending.label}`;
+          // The credential probe may already have appended the same note.
+          if (provisionNote !== teamPending.message)
+            human = `${human}\n${teamPending.message}`;
         } else if (teamBinding !== null) {
           human = `${human}; belongs to ${teamBinding.environment.label}`;
         } else if (teamInstallReceipt !== null && attended?.kind === "enrol") {
@@ -604,7 +611,11 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
             serviceLifecycle: lifecycleData,
             installGeneration: result.installGeneration,
             authPreflight,
-            credentialProvision,
+            // A pending give replaced the process the probe judged.
+            credentialProvision:
+              teamPending !== null
+                ? GIVE_PENDING_PROVISION
+                : credentialProvision,
             teamRecoveryPending: teamPending !== null,
           },
           human,

@@ -156,6 +156,8 @@ let localFacts: () => Promise<unknown> = noTeamWork;
 let computerAnswers:
   | "the team's binding"
   | "the claimant's own binding"
+  | "the claimant's own binding from an earlier tenure"
+  | "the claimant's own binding, naming no generation"
   | "a refusal" = "the team's binding";
 // The generation the computer names in the team's binding; null when it names none.
 let teamBindingGeneration: number | null = 4;
@@ -448,6 +450,8 @@ beforeEach(() => {
         case "a refusal":
           throw new Error("the computer refused the binding read");
         case "the claimant's own binding":
+        case "the claimant's own binding from an earlier tenure":
+        case "the claimant's own binding, naming no generation":
           return {
             hostId: HOST_ID,
             environment: {
@@ -458,7 +462,14 @@ beforeEach(() => {
             explicit: false,
             enrolledByUserId: null,
             canUnbind: false,
-            sharingGeneration: 5,
+            // The claimed row is at generation 5.
+            sharingGeneration:
+              computerAnswers === "the claimant's own binding"
+                ? 5
+                : computerAnswers ===
+                    "the claimant's own binding from an earlier tenure"
+                  ? 3
+                  : null,
           };
         case "the team's binding":
           return {
@@ -549,28 +560,38 @@ describe("buildHostClaimCommand", () => {
     };
   }
 
-  it("says a repeated claim's computer is already the claimant's, and starts no confirmation, when it answers as theirs", async () => {
-    ownership = claimedRow();
-    computerAnswers = "the claimant's own binding";
+  it.each([
+    { answer: "the claimant's own binding" },
+    { answer: "the claimant's own binding, naming no generation" },
+  ] as const)(
+    "says a repeated claim's computer is already the claimant's, and starts no confirmation, when it answers with $answer",
+    async ({ answer }) => {
+      ownership = claimedRow();
+      computerAnswers = answer;
 
-    await expect(makeClaimCommand(true)(fakeCtx(false))).resolves.toEqual(
-      alreadyYours(null),
-    );
+      await expect(makeClaimCommand(true)(fakeCtx(false))).resolves.toEqual(
+        alreadyYours(null),
+      );
 
-    expect(
-      mocks.callHostRpcAtResolvedEndpointMock,
-    ).toHaveBeenCalledExactlyOnceWith(
-      "environment.host.read",
-      {},
-      { hostId: HOST_ID, websocketUrl: HOST_URL },
-      expect.objectContaining({ userId: "member-1" }),
-      expect.objectContaining({ responseTimeoutMs: 3_000 }),
-    );
-    expect(events).toEqual(["ownership"]);
-    expect(mocks.confirmClaimedHostCredentialMock).not.toHaveBeenCalled();
-  });
+      expect(
+        mocks.callHostRpcAtResolvedEndpointMock,
+      ).toHaveBeenCalledExactlyOnceWith(
+        "environment.host.read",
+        {},
+        { hostId: HOST_ID, websocketUrl: HOST_URL },
+        expect.objectContaining({ userId: "member-1" }),
+        expect.objectContaining({ responseTimeoutMs: 3_000 }),
+      );
+      expect(events).toEqual(["ownership"]);
+      expect(mocks.confirmClaimedHostCredentialMock).not.toHaveBeenCalled();
+    },
+  );
 
-  it.each([{ answer: "a refusal" }, { answer: "the team's binding" }] as const)(
+  it.each([
+    { answer: "a refusal" },
+    { answer: "the team's binding" },
+    { answer: "the claimant's own binding from an earlier tenure" },
+  ] as const)(
     "confirms the running process on a repeated claim when the computer answers with $answer",
     async ({ answer }) => {
       ownership = claimedRow();
@@ -660,7 +681,13 @@ describe("buildHostClaimCommand", () => {
 
   it.each(
     CONTINUED_FROM_THE_ROW.flatMap((continued) =>
-      (["a refusal", "the team's binding"] as const).map((answer) => ({
+      (
+        [
+          "a refusal",
+          "the team's binding",
+          "the claimant's own binding from an earlier tenure",
+        ] as const
+      ).map((answer) => ({
         ...continued,
         answer,
       })),
@@ -1019,6 +1046,39 @@ describe("buildHostClaimCommand", () => {
       expect.anything(),
       expect.objectContaining({ endedGeneration: 4 }),
     );
+  });
+
+  it("claims with the directory's environment when the row names no generation and the computer refuses the read of its own", async () => {
+    ownership = {
+      ...ownership,
+      environmentId: ENVIRONMENT_ID,
+      sharingGeneration: null,
+    };
+    computerAnswers = "a refusal";
+
+    const result = await makeClaimCommand(true)(fakeCtx(false));
+
+    expect(result).toMatchObject({
+      data: { claimed: true, hostId: HOST_ID, team: "acme" },
+      human: "This computer is yours.",
+      exitCode: 0,
+    });
+    expect(requests[1]?.init?.body).toBe(
+      JSON.stringify({ environmentId: ENVIRONMENT_ID }),
+    );
+    expect(mocks.confirmClaimedHostCredentialMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ endedGeneration: null }),
+    );
+  });
+
+  it("sends no release when the row names no environment and the computer refuses the read of its own", async () => {
+    computerAnswers = "a refusal";
+
+    await expect(makeClaimCommand(true)(fakeCtx(false))).rejects.toThrow(
+      "the computer refused the binding read",
+    );
+    expect(events).toEqual(["ownership"]);
   });
 
   it("claims at the directory's generation when the computer's own binding names none", async () => {

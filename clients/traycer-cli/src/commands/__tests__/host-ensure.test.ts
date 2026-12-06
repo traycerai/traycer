@@ -525,35 +525,89 @@ describe("buildHostEnsureCommand", () => {
     );
   });
 
-  it("ensure --team prints the team line and the still-recovering note, exit 0, and nothing about the process the give replaced or its authorization, when the give ends pending", async () => {
-    const credentialProvision: HostCredentialProvisionOutcome = {
-      kind: "active",
-      minted: true,
-    };
+  // What the summary says of the credential probe while the give is pending.
+  // The probe judged the process the command started, before the give.
+  const pendingGiveProbes: readonly {
+    readonly probe: string;
+    readonly credentialProvision: HostCredentialProvisionOutcome;
+    readonly human: string;
+  }[] = [
+    {
+      probe:
+        "authorized the computer for the person, which the give ended: no note",
+      credentialProvision: { kind: "active", minted: true },
+      human: `started the registered host service (version=1.2.3); belongs to acme\n${RECOVERING_NOTE}`,
+    },
+    {
+      probe: "ended with the still-recovering note: printed once",
+      credentialProvision: { kind: "unreachable" },
+      human: `started the registered host service (version=1.2.3); ${RECOVERING_NOTE}; belongs to acme`,
+    },
+    {
+      probe: "ended with an update hint: printed as before",
+      credentialProvision: { kind: "unsupported" },
+      human: `started the registered host service (version=1.2.3); host authorization not confirmed - update the Traycer CLI using your install method, run \`traycer host update\`, then \`traycer login\`; belongs to acme\n${RECOVERING_NOTE}`,
+    },
+  ];
 
+  it.each(pendingGiveProbes)(
+    "ensure --team keeps its first line, names the team and ends still recovering, exit 0, when the give ends pending and the credential probe $probe",
+    async ({ credentialProvision, human }) => {
+      registerHostOnMachine();
+      mocks.ensureHostMock.mockResolvedValue(
+        baseEnsureResult({
+          action: "started",
+          serviceLifecycle: lifecycle({ postSwapAction: "start" }),
+        }),
+      );
+      mocks.maybeProvisionCredentialMock.mockResolvedValue(credentialProvision);
+      mocks.completeTeamInstallMock.mockRejectedValue(
+        new installAuthModule.TeamGivePending("acme"),
+      );
+
+      const result = await buildHostEnsureCommand(baseArgs({ team: "acme" }))(
+        fakeCtx(),
+      );
+
+      expect(result).toMatchObject({
+        data: {
+          teamBinding: null,
+          teamRecoveryPending: true,
+          credentialProvision: { kind: "recovery-pending" },
+        },
+        human,
+        exitCode: 0,
+      });
+    },
+  );
+
+  it("names no force restart for a host that did not answer before a give that ends pending: the summary is the ensure step's own outcome", async () => {
     registerHostOnMachine();
+    mocks.pidMetadata = { pid: 4242, websocketUrl: "ws://127.0.0.1:1/rpc" };
+    // The process before the give does not answer its activity probe.
+    const probed: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      probed.push(url);
+      throw new TypeError("fetch failed");
+    });
     mocks.ensureHostMock.mockResolvedValue(
-      baseEnsureResult({
-        action: "started",
-        serviceLifecycle: lifecycle({ postSwapAction: "start" }),
-      }),
+      baseEnsureResult({ action: "noop", installGeneration: null }),
     );
-    mocks.maybeProvisionCredentialMock.mockResolvedValue(credentialProvision);
     mocks.completeTeamInstallMock.mockRejectedValue(
       new installAuthModule.TeamGivePending("acme"),
     );
 
     const result = await buildHostEnsureCommand(baseArgs({ team: "acme" }))(
       fakeCtx(),
-    );
+    ).finally(() => {
+      vi.unstubAllGlobals();
+      mocks.pidMetadata = null;
+    });
 
+    expect(probed).toEqual(["http://127.0.0.1:1/activity"]);
     expect(result).toMatchObject({
-      data: {
-        teamBinding: null,
-        teamRecoveryPending: true,
-        credentialProvision,
-      },
-      human: `This computer belongs to acme.\n${RECOVERING_NOTE}`,
+      data: { teamRecoveryPending: true, hostResponsive: false },
+      human: `host already ready (version=1.2.3); belongs to acme\n${RECOVERING_NOTE}`,
       exitCode: 0,
     });
   });

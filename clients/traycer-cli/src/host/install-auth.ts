@@ -9,14 +9,13 @@ import {
 } from "@traycer/protocol/host/environment/team-transfer-disclosure";
 import { access } from "node:fs/promises";
 import {
+  generationsAgree,
   readHostOwnershipViaHttp,
+  readHostOwnershipWithin,
   type HostOwnershipResult,
 } from "@traycer-clients/shared/host-client/host-ownership";
 import { mintTeamComputerInstallTokenViaHttp } from "@traycer-clients/shared/host-client/team-computer-install";
-import {
-  EnvironmentCloudError,
-  type EnvironmentCloud,
-} from "@traycer-clients/shared/environment/environment-cloud";
+import { EnvironmentCloudError } from "@traycer-clients/shared/environment/environment-cloud";
 import {
   composeRequestAbort,
   untilAborted,
@@ -26,7 +25,10 @@ import {
   type EnvironmentMoveHost,
 } from "@traycer-clients/shared/environment/environment-move-flow";
 import type { EnvironmentOperationTarget } from "@traycer/protocol/host/environment/move-contracts";
-import { createCliEnvironmentCloud } from "../internal/cli-environment-cloud";
+import {
+  createCliEnvironmentCloud,
+  storedSignIn,
+} from "../internal/cli-environment-cloud";
 import type {
   EnvironmentHostBinding,
   EnvironmentHostReadResponseV11,
@@ -568,16 +570,10 @@ export function credentialProvisionForResult(
 const HOST_RECOVERY_PENDING_NOTE =
   "host authorization not confirmed (the host is still recovering) - run `traycer host doctor` to see how to fix it";
 
-/**
- * Two sharing generations that are both named must agree. One that a
- * computer or a directory cannot name decides nothing.
- */
-export function generationsAgree(
-  left: number | null,
-  right: number | null,
-): boolean {
-  return left === null || right === null || left === right;
-}
+/** What a command's result says of the computer's credential while its give is pending. */
+export const GIVE_PENDING_PROVISION: HostCredentialProvisionOutcome = {
+  kind: "recovery-pending",
+};
 
 /** Cloud ownership changed, but the local host has not confirmed readiness. */
 export class TeamGivePending extends Error {
@@ -977,7 +973,7 @@ export async function useInstalledHostTeam(
     if (host.owner.id === target.ownerId) {
       const give: GiveInFlight = {
         hostId: endpoint.hostId,
-        cloud: createCliEnvironmentCloud(auth, false).cloud,
+        auth,
         target,
         generation: host.sharingGeneration,
         startedAt,
@@ -996,24 +992,19 @@ export async function useInstalledHostTeam(
       } catch {
         // The owner has moved, but its process may still be restarting.
       }
+      // The computer already at a later tenure than the row named.
+      if (
+        current !== null &&
+        isLater(current.sharingGeneration, give.generation)
+      )
+        throw teamTransferNotConfirmed();
       if (
         current?.explicit &&
         current.environment.environmentId === target.environmentId &&
         generationsAgree(current.sharingGeneration, give.generation)
       )
         return named(await settleGive(give, current));
-      return named(
-        await settleGive(
-          give,
-          await awaitGivenBinding(
-            endpoint.hostId,
-            auth,
-            target,
-            null,
-            give.generation,
-          ),
-        ),
-      );
+      return named(await settleGive(give, await awaitGivenBinding(give, null)));
     }
     throw cliError({
       code: CLI_ERROR_CODES.HOST_IN_ANOTHER_TEAM,
@@ -1086,14 +1077,31 @@ export async function useInstalledHostTeam(
 /** A give once the computer was asked to move, or was found already moved. */
 interface GiveInFlight {
   readonly hostId: string;
-  /** The sign-in the give began with; nothing is reported for another. */
-  readonly cloud: EnvironmentCloud;
+  /** The sign-in the give began with. */
+  readonly auth: HostAuth;
   readonly target: SignInEnvironment;
   /** The generation this give is at, once the computer or the directory named it. */
   generation: number | null;
   readonly startedAt: number;
   /** Whether a directory answer named the team at exactly `generation`. */
   cloudConfirmed: boolean;
+}
+
+/** Both named, and `seen` above `own`: a later tenure than the give's. */
+function isLater(seen: number | null, own: number | null): boolean {
+  return seen !== null && own !== null && seen > own;
+}
+
+/**
+ * The stored token of the person the give began as; null once another
+ * account's sign-in, or none, is stored. A token that person's sign-in was
+ * refreshed to is still theirs.
+ */
+function giveSignInToken(give: GiveInFlight): string | null {
+  const stored = storedSignIn();
+  return stored !== null && stored.userId === give.auth.userId
+    ? stored.token
+    : null;
 }
 
 /** The team at exactly this give's generation: a later give is never taken for it. */
@@ -1110,36 +1118,38 @@ function namesTheGive(
   );
 }
 
+/** No one read outlasts the shared read's own wait. */
+const GIVE_OWNER_READ_TIMEOUT_MS = 10_000;
+
 /**
  * One unreachable directory read does not fail a give the cloud may have
  * taken: it is read again until it answers, the sign-in changes, a stop or
- * uninstall ends a confirmed give's re-reads, or the budget runs out.
+ * uninstall ends a confirmed give's re-reads, or the budget runs out. No
+ * read is started after the budget, and none is given longer than is left.
  */
 async function readGiveOwner(
   give: GiveInFlight,
   token: string,
 ): Promise<HostOwnershipResult> {
-  const { cloud, hostId } = give;
   const deadlineAt = Date.now() + GIVE_OWNER_READ_BUDGET_MS;
-  let answer = await readHostOwnershipViaHttp(
-    cloud.authnBaseUrl,
-    token,
-    hostId,
-  );
-  while (
-    answer.kind === "network-error" &&
-    cloud.onOriginSignIn() &&
-    Date.now() < deadlineAt
-  ) {
-    if (give.cloudConfirmed && (await giveStoppedSince(give.startedAt))) break;
-    await new Promise<void>((resolve) => setTimeout(resolve, 250));
-    const current = cloud.bearer.getBearerToken();
-    if (current === null) break;
-    answer = await readHostOwnershipViaHttp(
-      cloud.authnBaseUrl,
-      current,
-      hostId,
+  const read = (bearer: string): Promise<HostOwnershipResult> =>
+    readHostOwnershipWithin(
+      give.auth.authnBaseUrl,
+      bearer,
+      give.hostId,
+      Math.min(GIVE_OWNER_READ_TIMEOUT_MS, deadlineAt - Date.now()),
     );
+  let answer = await read(token);
+  while (answer.kind === "network-error") {
+    if (give.cloudConfirmed && (await giveStoppedSince(give.startedAt))) break;
+    const remainingMs = deadlineAt - Date.now();
+    if (remainingMs <= 0) break;
+    await new Promise<void>((resolve) =>
+      setTimeout(resolve, Math.min(250, remainingMs)),
+    );
+    const current = giveSignInToken(give);
+    if (current === null || Date.now() >= deadlineAt) break;
+    answer = await read(current);
   }
   return answer;
 }
@@ -1152,13 +1162,22 @@ async function settleGive(
   give: GiveInFlight,
   binding: EnvironmentHostReadResponseV11 | null,
 ): Promise<EnvironmentHostReadResponseV11> {
-  const { cloud, target } = give;
-  // The sign-in as the adapter holds it now: its one refresh may have rotated
-  // the token the command started with.
-  const token = cloud.onOriginSignIn() ? cloud.bearer.getBearerToken() : null;
-  if (token === null) throw teamTransferNotConfirmed();
-  const answer = await readGiveOwner(give, token);
-  if (!cloud.onOriginSignIn()) throw teamTransferNotConfirmed();
+  const { target } = give;
+  const token = giveSignInToken(give);
+  const answer = token === null ? null : await readGiveOwner(give, token);
+  if (answer === null || giveSignInToken(give) === null) {
+    // A sign-in change ends the give's waiting and no read made after it
+    // counts: the give ends on what the earlier answers established.
+    if (
+      binding !== null &&
+      (give.cloudConfirmed ||
+        (give.generation !== null &&
+          binding.sharingGeneration === give.generation))
+    )
+      return binding;
+    if (give.cloudConfirmed) throw new TeamGivePending(target.label);
+    throw teamTransferNotConfirmed();
+  }
   if (binding === null) {
     // Only a directory answer about this computer replaces what an earlier
     // read established.
@@ -1197,7 +1216,7 @@ async function giveInstalledHostToTeam(
   const { cloud, signInRejected } = createCliEnvironmentCloud(auth, false);
   const give: GiveInFlight = {
     hostId: endpoint.hostId,
-    cloud,
+    auth,
     target,
     generation: null,
     startedAt,
@@ -1261,7 +1280,7 @@ async function giveInstalledHostToTeam(
         throw acceptanceFailure(error, signInRejected());
       throw hostRpcToCliError(error);
     }
-    const token = cloud.onOriginSignIn() ? cloud.bearer.getBearerToken() : null;
+    const token = giveSignInToken(give);
     // A start the computer answered ends the command on this read, so an
     // unreachable directory is read through its budget. After a lost reply
     // the read that follows the wait decides.
@@ -1281,19 +1300,16 @@ async function giveInstalledHostToTeam(
       if (error instanceof EnvironmentCloudError)
         throw acceptanceFailure(error, signInRejected());
       if (sent.start !== "lost") throw hostRpcToCliError(error);
+      // A row already at a later tenure: the wait cannot confirm this give.
+      if (
+        checked?.kind === "ok" &&
+        isLater(checked.host.sharingGeneration, give.generation)
+      )
+        throw teamTransferNotConfirmed();
     }
     attemptId = sent.attemptId;
   }
-  return settleGive(
-    give,
-    await awaitGivenBinding(
-      endpoint.hostId,
-      auth,
-      target,
-      attemptId,
-      give.generation,
-    ),
-  );
+  return settleGive(give, await awaitGivenBinding(give, attemptId));
 }
 
 /** A sign-in rejected after the one refresh is the rejected-credential line; any other failure the transfer line. */
@@ -1308,16 +1324,15 @@ function acceptanceFailure(
 
 /**
  * Across the restart, on the health probe's budget (each try rereads the pid record),
- * until the computer is in the team's environment. `move` ends the wait early only
- * when the attempt needs a person; null then, or when the budget runs out.
+ * until the computer is in the team's environment. `move` ends the wait early
+ * when the attempt needs a person, and a sign-in change ends it: no answer
+ * obtained after one counts. Null then, or when the budget runs out.
  */
 async function awaitGivenBinding(
-  hostId: string,
-  auth: HostAuth,
-  target: SignInEnvironment,
+  give: GiveInFlight,
   attemptId: string | null,
-  expectedGeneration: number | null,
 ): Promise<EnvironmentHostReadResponseV11 | null> {
+  const { hostId, auth, target } = give;
   const settled: {
     binding: EnvironmentHostReadResponseV11 | null;
     ended: boolean;
@@ -1328,6 +1343,10 @@ async function awaitGivenBinding(
     checkProcessAlive: null,
     checkTcpReachable: null,
     checkReadiness: async (metadata, remainingMs) => {
+      if (giveSignInToken(give) === null) {
+        settled.ended = true;
+        return true;
+      }
       if (metadata.hostId !== hostId || remainingMs <= 0) return false;
       const restarted = { hostId, websocketUrl: metadata.websocketUrl };
       const bounded = {
@@ -1356,18 +1375,18 @@ async function awaitGivenBinding(
           auth,
           bounded,
         );
-        if (
-          expectedGeneration !== null &&
-          current.sharingGeneration !== null &&
-          current.sharingGeneration > expectedGeneration
-        ) {
+        if (giveSignInToken(give) === null) {
+          settled.ended = true;
+          return true;
+        }
+        if (isLater(current.sharingGeneration, give.generation)) {
           settled.superseded = true;
           return true;
         }
         if (
           !current.explicit ||
           current.environment.environmentId !== target.environmentId ||
-          !generationsAgree(current.sharingGeneration, expectedGeneration)
+          !generationsAgree(current.sharingGeneration, give.generation)
         )
           return false;
         settled.binding = current;
