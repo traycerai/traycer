@@ -537,23 +537,21 @@ function setStdinIsTTY(value: boolean): void {
 }
 
 describe("buildHostClaimCommand", () => {
-  const ALREADY_YOURS = {
-    data: {
-      claimed: true,
-      hostId: HOST_ID,
-      team: null,
-      credentialProvision: null,
-    },
-    human: "This computer is already yours.",
-    exitCode: 0,
-  };
+  /** `team` is the team this command's own release named, if it sent one. */
+  function alreadyYours(team: string | null) {
+    return {
+      data: { claimed: true, hostId: HOST_ID, team, credentialProvision: null },
+      human: "This computer is already yours.",
+      exitCode: 0,
+    };
+  }
 
   it("says a repeated claim's computer is already the claimant's, and starts no confirmation, when it answers as theirs", async () => {
     ownership = claimedRow();
     computerAnswers = "the claimant's own binding";
 
     await expect(makeClaimCommand(true)(fakeCtx(false))).resolves.toEqual(
-      ALREADY_YOURS,
+      alreadyYours(null),
     );
 
     expect(
@@ -649,7 +647,7 @@ describe("buildHostClaimCommand", () => {
       };
 
       await expect(makeClaimCommand(true)(fakeCtx(false))).resolves.toEqual(
-        ALREADY_YOURS,
+        alreadyYours("acme"),
       );
 
       expect(events).toEqual(["ownership", "release", "ownership"]);

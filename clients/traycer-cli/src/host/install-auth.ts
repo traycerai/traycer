@@ -407,7 +407,11 @@ export async function confirmClaimedHostCredential(
   return outcome === "signed-out" ? { kind: "unauthorized" } : outcome;
 }
 
-async function discardTeamHostToken(
+/**
+ * Drops the passes saved for this computer while the team owned it: the
+ * computer refuses them once it is the claimant's, confirmed or not.
+ */
+export async function discardTeamHostToken(
   ctx: CommandContext,
   handoff: ClaimedHostHandoff,
 ): Promise<void> {

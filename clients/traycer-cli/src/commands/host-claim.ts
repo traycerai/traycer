@@ -12,9 +12,11 @@ import {
   toAgentCliError,
 } from "../internal/host-rpc";
 import { resolveHostAuth, type HostAuth } from "../internal/host-auth";
+import type { ClaimedHostHandoff } from "../host/credential-provisioning";
 import { askWithStoredSignIn, sendAs } from "../internal/sign-in-environments";
 import {
   confirmClaimedHostCredential,
+  discardTeamHostToken,
   formatCredentialProvisionNote,
 } from "../host/install-auth";
 import {
@@ -90,12 +92,10 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
     const owner = ownership.host.owner;
     if (owner.kind !== "team") {
       if (owner.id === auth.userId) {
-        if (await servesClaimant(ctx, endpoint.hostId, auth))
-          return alreadyYours(endpoint.hostId);
         const currentProcess = await readHostPidMetadata(
           ctx.runtime.environment,
         );
-        const credentialProvision = await confirmClaimedHostCredential(ctx, {
+        const handoff: ClaimedHostHandoff = {
           endpoint,
           beforeRelease:
             currentProcess?.hostId === endpoint.hostId ? currentProcess : null,
@@ -106,7 +106,15 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
             ownership.host.sharingGeneration === 0
               ? null
               : ownership.host.sharingGeneration - 1,
-        });
+        };
+        if (await servesClaimant(ctx, endpoint.hostId, auth)) {
+          await discardTeamHostToken(ctx, handoff);
+          return alreadyYours(endpoint.hostId, null);
+        }
+        const credentialProvision = await confirmClaimedHostCredential(
+          ctx,
+          handoff,
+        );
         await confirmClaimantOwnership(auth, endpoint.hostId);
         const provisionNote =
           formatCredentialProvisionNote(credentialProvision);
@@ -295,21 +303,28 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
         break;
       }
     }
-    if (rowNamedClaimant && (await servesClaimant(ctx, endpoint.hostId, now)))
-      return alreadyYours(endpoint.hostId);
+    const handoff: ClaimedHostHandoff = {
+      endpoint,
+      beforeRelease: metadata?.hostId === endpoint.hostId ? metadata : null,
+      claimantUserId: auth.userId,
+      allowCurrentProcess: rowNamedClaimant,
+      endedGeneration,
+    };
+    if (rowNamedClaimant && (await servesClaimant(ctx, endpoint.hostId, now))) {
+      // The release that took the computer may be this command's own.
+      await discardTeamHostToken(ctx, handoff);
+      return alreadyYours(endpoint.hostId, owner.name);
+    }
     await wakeOutgoingHost(
       metadata?.hostId === endpoint.hostId &&
         isValidLocalHostWebsocketUrl(metadata.websocketUrl)
         ? metadata.websocketUrl
         : endpoint.websocketUrl,
     );
-    const credentialProvision = await confirmClaimedHostCredential(ctx, {
-      endpoint,
-      beforeRelease: metadata?.hostId === endpoint.hostId ? metadata : null,
-      claimantUserId: auth.userId,
-      allowCurrentProcess: rowNamedClaimant,
-      endedGeneration,
-    });
+    const credentialProvision = await confirmClaimedHostCredential(
+      ctx,
+      handoff,
+    );
     await confirmClaimantOwnership(auth, endpoint.hostId);
     const provisionNote = formatCredentialProvisionNote(credentialProvision);
     return {
@@ -328,9 +343,10 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
   };
 }
 
-function alreadyYours(hostId: string): CommandResult {
+/** `team` is the team this command's claim took the computer from, if any. */
+function alreadyYours(hostId: string, team: string | null): CommandResult {
   return {
-    data: { claimed: true, hostId, team: null, credentialProvision: null },
+    data: { claimed: true, hostId, team, credentialProvision: null },
     human: CLAIM_WORDS.alreadyYours,
     exitCode: 0,
   };
