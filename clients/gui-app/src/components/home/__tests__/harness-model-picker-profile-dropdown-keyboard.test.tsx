@@ -122,6 +122,7 @@ function NestedPickerSurface() {
               admissionByProfileId={null}
               showTerminalBadge
               terminalComputerName={null}
+              offersSignIns={false}
             />
           )}
         </div>
@@ -274,6 +275,7 @@ function OpenProfileDropdownSurface() {
               admissionByProfileId={WORK_LOCKED_ADMISSION}
               showTerminalBadge
               terminalComputerName={null}
+              offersSignIns={false}
             />
           )}
         </div>

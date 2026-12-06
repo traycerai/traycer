@@ -291,7 +291,7 @@ describe("Settings profile pin", () => {
     ).toContain("Needs a sign-in");
   });
 
-  it("waiting for Traycer replaces the status badge and offers Sign in", async () => {
+  it("waiting for Traycer replaces the status badge and withholds Sign in", async () => {
     const noticed = stale(
       managed({
         profileId: "work-row",
@@ -316,10 +316,10 @@ describe("Settings profile pin", () => {
       notices.some((node) => node.getAttribute("data-slot") === "badge"),
     ).toBe(true);
     expect(screen.queryByText("Clock skew")).toBeNull();
-    expect(screen.getByRole("button", { name: "Sign in" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
   });
 
-  it("a null person notice keeps the standing badge and its detail", async () => {
+  it("a null person notice shows the standing without its cause", async () => {
     mount({
       profiles: [
         side,
@@ -341,8 +341,11 @@ describe("Settings profile pin", () => {
       failAnswer: false,
       methods: [],
     });
-    await screen.findByText("Stale");
-    expect(screen.getByText("Clock skew")).toBeDefined();
+    const statuses = await screen.findAllByText("Stale");
+    expect(
+      statuses.some((node) => node.getAttribute("data-slot") === "badge"),
+    ).toBe(true);
+    expect(screen.queryByText("Clock skew")).toBeNull();
     expect(screen.queryByText("Needs a sign-in")).toBeNull();
     expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
   });

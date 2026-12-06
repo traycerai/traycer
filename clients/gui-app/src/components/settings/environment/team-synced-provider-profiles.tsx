@@ -13,10 +13,11 @@ import type { EnvironmentConfigurationItemWriteResponse } from "@traycer/protoco
 import { ProfileDropdown } from "@/components/providers/profile-dropdown";
 import {
   profileAuthStatusText,
-  profilePersonNoticeText,
+  profileSignInWithheld,
   resolvedProfileRow,
   resolveProfilePin,
 } from "@/components/providers/provider-profile-model";
+import { profileStatusText } from "@traycer-clients/shared/providers/profile-status";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -363,17 +364,19 @@ function TeamSelectedProviderProfile(props: {
         admissionByProfileId={null}
         showTerminalBadge={false}
         terminalComputerName={null}
+        offersSignIns={false}
       />
       <div className="flex flex-wrap items-center gap-2">
         <p className="min-w-0 flex-1 text-ui-xs text-muted-foreground">
-          {profilePersonNoticeText(props.profile) ??
+          {profileStatusText(props.profile, false) ??
             (props.profile.apiKey?.configured === true
               ? "API key set"
               : profileAuthStatusText(props.profile))}
         </p>
         {props.canEdit ? (
           <>
-            {props.profile.apiKey?.configured === true ? null : (
+            {props.profile.apiKey?.configured === true ||
+            profileSignInWithheld(props.profile) ? null : (
               <Button
                 type="button"
                 size="xs"
