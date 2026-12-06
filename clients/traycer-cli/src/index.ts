@@ -2099,6 +2099,7 @@ function registerHostCommands(program: Command): void {
           "Internal: require a cooperative, exact bound activation",
         ).hideHelp(),
       )
+      .addOption(new Option("--checked-busy-update").hideHelp())
       .addOption(
         new Option(
           "--expect-origin-pid <pid>",
@@ -2138,6 +2139,9 @@ function registerHostCommands(program: Command): void {
       const release = typeof opts.release === "string" ? opts.release : null;
       return async (ctx) => {
         return buildHostUpdateCommand({
+          ...(opts.checkedBusyUpdate === true
+            ? { checkedBusyUpdate: true as const }
+            : {}),
           ...(opts.requireCooperativeStop === true
             ? { requireCooperativeStop: true as const }
             : {}),

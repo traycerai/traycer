@@ -35,6 +35,7 @@ export interface HostUpdateArgs {
   readonly allowDowngrade: boolean;
   readonly force: boolean;
   readonly requireCooperativeStop?: true;
+  readonly checkedBusyUpdate?: true;
   /** See `HostUpdateRunArgs.acceptStoreFormatLoss`. Forwarded verbatim. */
   readonly acceptStoreFormatLoss: boolean;
   /** `null` stages the latest registry version; an explicit value is a pin. */
@@ -97,6 +98,9 @@ export function buildHostUpdateCommand(args: HostUpdateArgs): CommandFn {
         force: args.force,
         ...(args.requireCooperativeStop === true
           ? { requireCooperativeStop: true as const }
+          : {}),
+        ...(args.checkedBusyUpdate === true
+          ? { checkedBusyUpdate: true as const }
           : {}),
         acceptStoreFormatLoss: args.acceptStoreFormatLoss,
         ackNonce: args.ackNonce,

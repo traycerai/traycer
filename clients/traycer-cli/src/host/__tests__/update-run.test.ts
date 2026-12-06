@@ -955,6 +955,7 @@ interface RunOverrides {
   readonly onProgress?: (info: ProgressInfo) => void;
   readonly onUpdateLockWait?: (notice: string) => void;
   readonly lockWaitMs?: number;
+  readonly checkedBusyUpdate?: true;
 }
 
 let logger: ILogger;
@@ -969,6 +970,9 @@ function runArgs(overrides: RunOverrides): HostUpdateRunArgs {
     versionRequest: overrides.versionRequest ?? null,
     allowDowngrade: overrides.allowDowngrade ?? false,
     force: overrides.force ?? false,
+    ...(overrides.checkedBusyUpdate === true
+      ? { checkedBusyUpdate: true as const }
+      : {}),
     acceptStoreFormatLoss: overrides.acceptStoreFormatLoss ?? false,
     ackNonce: overrides.ackNonce ?? null,
     intent: overrides.intent ?? null,
@@ -4244,6 +4248,21 @@ class AbortSignalError extends Error {
 }
 
 describe("runHostUpdate - the dispatch ACK and the trigger", () => {
+  it("refuses checked busy update before planning or host mutation", async () => {
+    await seedInstalled("1.0.0");
+    world.runningVersion = "1.0.0";
+
+    await expect(
+      runUpdate({ checkedBusyUpdate: true, ackNonce: "nonce-abcdefgh" }),
+    ).rejects.toMatchObject({ code: CLI_ERROR_CODES.INVALID_ARGUMENT });
+
+    expect(mocks.ackWrites).toEqual(["refused-e-invalid-argument"]);
+    expect(await readRecord()).toBeNull();
+    expect(mocks.downloadAndStageHostInSegment).not.toHaveBeenCalled();
+    expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
+    expect(mocks.stopHostForRestartWithAttempt).not.toHaveBeenCalled();
+  });
+
   it("stamps `claimed` from the executor's acknowledgement boundary on a run that claims", async () => {
     await seedInstalled("1.0.0");
     world.runningVersion = "1.0.0";

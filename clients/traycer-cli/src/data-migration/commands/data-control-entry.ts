@@ -420,16 +420,20 @@ export async function runDataControlEntry(
   // The data control entry also gives older parsers a read-only rejection.
   const requiresOriginBinding =
     argv.length === 5 && argv[4] === "--require-origin-binding";
+  const requiresCheckedBusyUpdate =
+    argv.length === 5 && argv[4] === "--require-checked-busy-update";
   if (
-    (argv.length === 4 || requiresOriginBinding) &&
+    (argv.length === 4 || requiresOriginBinding || requiresCheckedBusyUpdate) &&
     argv[2] === "data" &&
     argv[3] === "--probe-cooperative-stop"
   ) {
     if (supportsCooperativeStop(process.platform)) {
       writeStdout(
-        requiresOriginBinding
-          ? "cooperative-stop-origin-binding-v2\n"
-          : "cooperative-stop-v1\n",
+        requiresCheckedBusyUpdate
+          ? "cooperative-stop-checked-busy-update-v1\n"
+          : requiresOriginBinding
+            ? "cooperative-stop-origin-binding-v2\n"
+            : "cooperative-stop-v1\n",
       );
       await finishAndExit(0);
     } else {

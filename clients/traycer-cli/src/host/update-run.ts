@@ -287,6 +287,7 @@ export interface HostUpdateRunArgs {
   readonly allowDowngrade: boolean;
   readonly force: boolean;
   readonly requireCooperativeStop?: true;
+  readonly checkedBusyUpdate?: true;
   /**
    * `--accept-store-format-loss`: land the target even when a chat store on
    * this machine is stamped in a format it cannot read.
@@ -595,6 +596,14 @@ export async function runHostUpdate(
   try {
     // Inside the try, so exits 2 and 3 answer their dispatcher like every
     // other refusal. Nothing has been read or written at this point.
+    if (args.checkedBusyUpdate === true) {
+      throw cliError({
+        code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+        message: "host update: checked busy update is unavailable",
+        details: null,
+        exitCode: 1,
+      });
+    }
     refuseEmptyVersionRequest(args.versionRequest);
     const intent: "install" | HostUpdateBoundIntent =
       parseBoundIntent(args.intent, args.expectAttempt) ?? "install";

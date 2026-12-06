@@ -140,6 +140,65 @@ describe.skipIf(SKIP)(
       expect(listTree(home)).toEqual([]);
     });
 
+    it("probes checked busy update with its exact marker while preserving prior probe answers", async () => {
+      expect(
+        await runCli(home, [
+          "data",
+          "--probe-cooperative-stop",
+          "--require-checked-busy-update",
+        ]),
+      ).toEqual({
+        code: 0,
+        stdout: "cooperative-stop-checked-busy-update-v1\n",
+        stderr: "",
+      });
+      expect(await runCli(home, ["data", "--probe-cooperative-stop"])).toEqual({
+        code: 0,
+        stdout: "cooperative-stop-v1\n",
+        stderr: "",
+      });
+      expect(
+        await runCli(home, [
+          "data",
+          "--probe-cooperative-stop",
+          "--require-origin-binding",
+        ]),
+      ).toEqual({
+        code: 0,
+        stdout: "cooperative-stop-origin-binding-v2\n",
+        stderr: "",
+      });
+      expect(listTree(home)).toEqual([]);
+    });
+
+    it("refuses combined and malformed probe options without touching the home", async () => {
+      for (const args of [
+        [
+          "data",
+          "--probe-cooperative-stop",
+          "--require-origin-binding",
+          "--require-checked-busy-update",
+        ],
+        [
+          "data",
+          "--probe-cooperative-stop",
+          "--require-checked-busy-update",
+          "--require-origin-binding",
+        ],
+        [
+          "data",
+          "--probe-cooperative-stop",
+          "--require-checked-busy-update",
+          "--extra",
+        ],
+      ]) {
+        const result = await runCli(home, args);
+        expect(result.code).not.toBe(0);
+        expect(result.stdout).not.toContain("cooperative-stop-");
+      }
+      expect(listTree(home)).toEqual([]);
+    });
+
     it("data status --json on an empty home prints one ok result and creates nothing", async () => {
       const result = await runCli(home, ["data", "status", "--json"]);
 

@@ -196,6 +196,57 @@ describe("the shipped parser forwards the bound intent RAW to the command body",
     await program.parseAsync(argv as string[], { from: "user" });
   }
 
+  it("routes --checked-busy-update to the host update command", async () => {
+    const spy = vi
+      .spyOn(hostUpdateModule, "buildHostUpdateCommand")
+      .mockImplementation(() => async () => ({
+        data: { ok: true },
+        human: "ok",
+        exitCode: 0,
+      }));
+
+    await parseHostUpdate([
+      "host",
+      "update",
+      "--checked-busy-update",
+      "--json",
+    ]);
+
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0][0]).toMatchObject({ checkedBusyUpdate: true });
+  });
+
+  it.each([
+    ["host", "apply"],
+    [
+      "host",
+      "activation-handoff",
+      "--target-version",
+      "2.0.0",
+      "--expected-install-generation",
+      "install-1",
+    ],
+  ])(
+    "rejects --checked-busy-update on %j before command dispatch",
+    async (...argv) => {
+      const program = buildProgram();
+      program.exitOverride();
+      for (const host of program.commands) {
+        host.exitOverride();
+        for (const sub of host.commands) sub.exitOverride();
+      }
+      const err = await program
+        .parseAsync([...argv, "--checked-busy-update"], { from: "user" })
+        .then(
+          () => null,
+          (thrown: unknown) => thrown,
+        );
+
+      expect(err).toBeInstanceOf(CommanderError);
+      expect((err as CommanderError).code).toBe("commander.unknownOption");
+    },
+  );
+
   it("passes --intent and --expect-attempt through without narrowing them", async () => {
     const spy = vi
       .spyOn(hostUpdateModule, "buildHostUpdateCommand")
