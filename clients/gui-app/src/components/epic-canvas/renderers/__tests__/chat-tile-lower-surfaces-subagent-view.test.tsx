@@ -181,7 +181,6 @@ function props(
       workspaceAvailability: WORKSPACE_COMPOSER_READY,
       onClone: () => undefined,
       onContinueOnTeamHosts: () => undefined,
-      suggestedPrompt: undefined,
     },
     todo: null,
     restoreContext: RESTORE_CONTEXT,

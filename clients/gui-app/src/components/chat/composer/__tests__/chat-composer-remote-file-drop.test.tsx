@@ -478,7 +478,6 @@ function composerElement(restingSandbox: RestingChatSandbox | null) {
       workspaceAvailability={{ status: "ready", disabledHint: null }}
       topSpacing="normal"
       topSlot={null}
-      suggestedPrompt={undefined}
       restingSandbox={restingSandbox}
     />
   );

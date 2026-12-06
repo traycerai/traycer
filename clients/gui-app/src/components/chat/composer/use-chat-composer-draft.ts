@@ -29,7 +29,6 @@ import { containsImageAtoms } from "@/lib/composer/image-atoms";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 
 import type { ComposerPromptEditorHandle } from "./composer-prompt-editor";
-import { isSuggestionPlaceholderDocument } from "./prompt-suggestion";
 
 interface UseChatComposerDraftArgs {
   /** The chat in its task: the draft's key, so it never meets another task's. */
@@ -86,7 +85,6 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   const draftHasImageAtoms = useDraftContentFact(args.address, hasImageAtoms);
   const draftHasFiles = useDraftContentFact(args.address, hasFiles);
   const draftHasPendingFile = useDraftContentFact(args.address, hasPendingFile);
-  const draftIsPlaceholder = useDraftContentFact(args.address, isPlaceholder);
   const draftAnnotationCount = useComposerDraftStore(
     (state) =>
       selectComposerDraft(state.drafts, args.address)?.browserAnnotations
@@ -201,7 +199,6 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
     draftHasImages,
     draftHasFiles,
     draftHasPendingFile,
-    draftIsPlaceholder,
     handleDocumentChange,
     handleSelectionChange,
     applyPendingDraft,
@@ -233,7 +230,6 @@ const hasText = factPerDocument(
 const hasImageAtoms = factPerDocument(containsImageAtoms);
 const hasFiles = factPerDocument(containsFileAttachments);
 const hasPendingFile = factPerDocument(containsPendingFileAttachment);
-const isPlaceholder = factPerDocument(isSuggestionPlaceholderDocument);
 
 /** `fact` of the document saved at `address`, the empty document when none. */
 function useDraftContentFact(

@@ -14,8 +14,7 @@ import { selectActiveThinkingTokensEstimate } from "@/stores/chats/chat-thinking
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 
 /**
- * The prompt suggestion (`suggestedPrompt`) and the
- * thinking-token estimate (`thinkingTokens`) as live store state.
+ * The thinking-token estimate (`thinkingTokens`) as live store state.
  */
 
 const EPIC_ID = "epic-t14";
@@ -109,7 +108,6 @@ function emptyChat(): Chat {
 function emitSnapshot(
   callbacks: ChatStreamCallbacks,
   turn: ChatActiveTurn | null,
-  suggestedPrompt: string | undefined,
   thinkingTokensEstimate: number | undefined,
 ): void {
   callbacks.onConnectionStatus("open", null, null, null);
@@ -135,7 +133,6 @@ function emitSnapshot(
       portForwards: [],
       pendingFallback: undefined,
       pendingReturn: undefined,
-      suggestedPrompt,
       thinkingTokensEstimate,
     },
   });
@@ -144,7 +141,6 @@ function emitSnapshot(
 function emitTurnState(
   callbacks: ChatStreamCallbacks,
   turn: ChatActiveTurn | null,
-  suggestedPrompt: string | undefined,
 ): void {
   callbacks.onTurnStateChanged({
     kind: "turnStateChanged",
@@ -153,7 +149,6 @@ function emitTurnState(
     chatId: CHAT_ID,
     runStatus: turn === null ? "idle" : "running",
     activeTurn: turn,
-    suggestedPrompt,
   });
 }
 
@@ -231,7 +226,6 @@ const WINDOWED_DERIVED: ChatTranscriptDerived = {
 
 function deferredWindowedSnapshot(
   turn: ChatActiveTurn | null,
-  suggestedPrompt: string | undefined,
   thinkingTokensEstimate: number | undefined,
 ): Parameters<ChatStreamCallbacks["onWindowedSnapshot"]>[0] {
   return {
@@ -277,24 +271,17 @@ function deferredWindowedSnapshot(
       derived: WINDOWED_DERIVED,
       pendingFallback: undefined,
       pendingReturn: undefined,
-      suggestedPrompt,
       thinkingTokensEstimate,
     },
   };
 }
 
-describe("chat-session-store suggestedPrompt and thinkingTokens (T14)", () => {
-  it("seeds both from a legacy snapshot", () => {
+describe("chat-session-store thinkingTokens", () => {
+  it("seeds the estimate from a legacy snapshot", () => {
     const harness = createHarness();
     try {
-      emitSnapshot(
-        harness.callbacks(),
-        activeTurn("turn-1", "running"),
-        "try the tests",
-        321,
-      );
+      emitSnapshot(harness.callbacks(), activeTurn("turn-1", "running"), 321);
       const state = harness.handle.store.getState();
-      expect(state.suggestedPrompt).toBe("try the tests");
       expect(state.thinkingTokens).toEqual({ turnId: "turn-1", estimate: 321 });
       expect(shownEstimate(harness)).toBe(321);
     } finally {
@@ -302,76 +289,34 @@ describe("chat-session-store suggestedPrompt and thinkingTokens (T14)", () => {
     }
   });
 
-  it("seeds both from a deferred windowed snapshot once the tail hydrates", () => {
+  it("seeds the estimate from a deferred windowed snapshot once the tail hydrates", () => {
     const harness = createHarness();
     try {
       harness
         .callbacks()
         .onWindowedSnapshot(
-          deferredWindowedSnapshot(
-            activeTurn("turn-1", "running"),
-            "chip text",
-            77,
-          ),
+          deferredWindowedSnapshot(activeTurn("turn-1", "running"), 77),
         );
       completeTail(harness);
       const state = harness.handle.store.getState();
-      expect(state.suggestedPrompt).toBe("chip text");
       expect(state.thinkingTokens).toEqual({ turnId: "turn-1", estimate: 77 });
     } finally {
       harness.handle.dispose();
     }
   });
 
-  it("lets a superseding frame win over the held snapshot's values", () => {
+  it("lets a superseding frame win over the held snapshot's estimate", () => {
     const harness = createHarness();
     try {
       const callbacks = harness.callbacks();
       callbacks.onWindowedSnapshot(
-        deferredWindowedSnapshot(
-          activeTurn("turn-1", "running"),
-          "held chip",
-          77,
-        ),
+        deferredWindowedSnapshot(activeTurn("turn-1", "running"), 77),
       );
-      emitTurnState(callbacks, activeTurn("turn-1", "running"), "newer chip");
+      emitTurnState(callbacks, activeTurn("turn-1", "running"));
       emitThinking(callbacks, "turn-1", 500);
       completeTail(harness);
       const state = harness.handle.store.getState();
-      expect(state.suggestedPrompt).toBe("newer chip");
       expect(state.thinkingTokens).toEqual({ turnId: "turn-1", estimate: 500 });
-    } finally {
-      harness.handle.dispose();
-    }
-  });
-
-  it("does not resurrect a held chip that a turnStateChanged cleared", () => {
-    const harness = createHarness();
-    try {
-      const callbacks = harness.callbacks();
-      callbacks.onWindowedSnapshot(
-        deferredWindowedSnapshot(null, "held chip", undefined),
-      );
-      emitTurnState(callbacks, null, undefined);
-      completeTail(harness);
-      expect(harness.handle.store.getState().suggestedPrompt).toBeUndefined();
-    } finally {
-      harness.handle.dispose();
-    }
-  });
-
-  it("clears the chip on a turnStateChanged without the key, and sets it when present", () => {
-    const harness = createHarness();
-    try {
-      const callbacks = harness.callbacks();
-      emitSnapshot(callbacks, null, "old chip", undefined);
-      expect(harness.handle.store.getState().suggestedPrompt).toBe("old chip");
-
-      emitTurnState(callbacks, null, undefined);
-      expect(harness.handle.store.getState().suggestedPrompt).toBeUndefined();
-
-      emitTurnState(callbacks, null, "new chip");
-      expect(harness.handle.store.getState().suggestedPrompt).toBe("new chip");
     } finally {
       harness.handle.dispose();
     }
@@ -381,12 +326,7 @@ describe("chat-session-store suggestedPrompt and thinkingTokens (T14)", () => {
     const harness = createHarness();
     try {
       const callbacks = harness.callbacks();
-      emitSnapshot(
-        callbacks,
-        activeTurn("turn-1", "running"),
-        undefined,
-        undefined,
-      );
+      emitSnapshot(callbacks, activeTurn("turn-1", "running"), undefined);
       expect(shownEstimate(harness)).toBe(null);
 
       emitThinking(callbacks, "turn-1", 100);
@@ -408,7 +348,7 @@ describe("chat-session-store suggestedPrompt and thinkingTokens (T14)", () => {
     const harness = createHarness();
     try {
       const callbacks = harness.callbacks();
-      emitSnapshot(callbacks, null, undefined, undefined);
+      emitSnapshot(callbacks, null, undefined);
       emitThinking(callbacks, "turn-1", 50);
       expect(harness.handle.store.getState().thinkingTokens).toBe(null);
     } finally {
@@ -420,28 +360,18 @@ describe("chat-session-store suggestedPrompt and thinkingTokens (T14)", () => {
     const harness = createHarness();
     try {
       const callbacks = harness.callbacks();
-      emitSnapshot(
-        callbacks,
-        activeTurn("turn-1", "running"),
-        undefined,
-        undefined,
-      );
+      emitSnapshot(callbacks, activeTurn("turn-1", "running"), undefined);
       emitThinking(callbacks, "turn-1", 100);
 
-      emitTurnState(callbacks, activeTurn("turn-1", "running"), undefined);
+      emitTurnState(callbacks, activeTurn("turn-1", "running"));
       expect(shownEstimate(harness)).toBe(100);
 
-      emitTurnState(callbacks, activeTurn("turn-1", "completed"), undefined);
+      emitTurnState(callbacks, activeTurn("turn-1", "completed"));
       expect(harness.handle.store.getState().thinkingTokens).toBe(null);
 
-      emitSnapshot(
-        callbacks,
-        activeTurn("turn-2", "running"),
-        undefined,
-        undefined,
-      );
+      emitSnapshot(callbacks, activeTurn("turn-2", "running"), undefined);
       emitThinking(callbacks, "turn-2", 40);
-      emitTurnState(callbacks, null, undefined);
+      emitTurnState(callbacks, null);
       expect(harness.handle.store.getState().thinkingTokens).toBe(null);
     } finally {
       harness.handle.dispose();
@@ -452,40 +382,26 @@ describe("chat-session-store suggestedPrompt and thinkingTokens (T14)", () => {
     const harness = createHarness();
     try {
       const callbacks = harness.callbacks();
-      emitSnapshot(
-        callbacks,
-        activeTurn("turn-1", "running"),
-        undefined,
-        undefined,
-      );
+      emitSnapshot(callbacks, activeTurn("turn-1", "running"), undefined);
       emitThinking(callbacks, "turn-1", 100);
-      emitTurnState(callbacks, activeTurn("turn-2", "running"), undefined);
+      emitTurnState(callbacks, activeTurn("turn-2", "running"));
       expect(harness.handle.store.getState().thinkingTokens).toBe(null);
     } finally {
       harness.handle.dispose();
     }
   });
 
-  it("restores both from a reconnect snapshot after they were cleared", () => {
+  it("restores the estimate from a reconnect snapshot after it was cleared", () => {
     const harness = createHarness();
     try {
       const callbacks = harness.callbacks();
-      emitSnapshot(callbacks, activeTurn("turn-1", "running"), "chip", 10);
-      emitTurnState(callbacks, null, undefined);
-      const cleared = harness.handle.store.getState();
-      expect(cleared.suggestedPrompt).toBeUndefined();
-      expect(cleared.thinkingTokens).toBe(null);
+      emitSnapshot(callbacks, activeTurn("turn-1", "running"), 10);
+      emitTurnState(callbacks, null);
+      expect(harness.handle.store.getState().thinkingTokens).toBe(null);
 
       callbacks.onConnectionStatus("reconnecting", null, null, null);
-      emitSnapshot(
-        callbacks,
-        activeTurn("turn-3", "running"),
-        "chip again",
-        250,
-      );
-      const restored = harness.handle.store.getState();
-      expect(restored.suggestedPrompt).toBe("chip again");
-      expect(restored.thinkingTokens).toEqual({
+      emitSnapshot(callbacks, activeTurn("turn-3", "running"), 250);
+      expect(harness.handle.store.getState().thinkingTokens).toEqual({
         turnId: "turn-3",
         estimate: 250,
       });
@@ -494,21 +410,14 @@ describe("chat-session-store suggestedPrompt and thinkingTokens (T14)", () => {
     }
   });
 
-  it("a reconnect snapshot without the keys clears both", () => {
+  it("a reconnect snapshot without the estimate clears it", () => {
     const harness = createHarness();
     try {
       const callbacks = harness.callbacks();
-      emitSnapshot(callbacks, activeTurn("turn-1", "running"), "chip", 10);
+      emitSnapshot(callbacks, activeTurn("turn-1", "running"), 10);
       callbacks.onConnectionStatus("reconnecting", null, null, null);
-      emitSnapshot(
-        callbacks,
-        activeTurn("turn-1", "running"),
-        undefined,
-        undefined,
-      );
-      const state = harness.handle.store.getState();
-      expect(state.suggestedPrompt).toBeUndefined();
-      expect(state.thinkingTokens).toBe(null);
+      emitSnapshot(callbacks, activeTurn("turn-1", "running"), undefined);
+      expect(harness.handle.store.getState().thinkingTokens).toBe(null);
     } finally {
       harness.handle.dispose();
     }

@@ -48,28 +48,6 @@ describe("useKeybindingStore", () => {
     );
   });
 
-  // The suggested-reply accept key is the one binding a person records as a
-  // bare key with no modifier (Tab in place of →): it has to survive the
-  // canonical form, the persisted write and a rehydrate exactly as recorded.
-  it("keeps a bare-key rebind of the accept key through persistence", async () => {
-    useKeybindingStore
-      .getState()
-      .setBinding("composer.suggestion.accept", "tab");
-    expect(
-      useKeybindingStore.getState().bindings["composer.suggestion.accept"],
-    ).toBe("tab");
-
-    await useKeybindingStore.persist.rehydrate();
-
-    expect(
-      useKeybindingStore.getState().bindings["composer.suggestion.accept"],
-    ).toBe("tab");
-    useKeybindingStore.getState().resetAll();
-    expect(
-      useKeybindingStore.getState().bindings["composer.suggestion.accept"],
-    ).toBe("arrowright");
-  });
-
   it("clearBinding sets the action to null", () => {
     useKeybindingStore.getState().clearBinding("epic.switch.byDigit");
     expect(
@@ -241,6 +219,36 @@ describe("useKeybindingStore", () => {
     expect(bindings["group.split.horizontal"]).toBe("mod+alt+h");
     expect(bindings["group.split.vertical"]).toBeNull();
     expect(Object.hasOwn(bindings, "unknown.action")).toBe(false);
+  });
+
+  // A saved map may name an action id that `ACTION_IDS` no longer lists,
+  // rebound to a bare key. Hydration drops it: the key stays unbound, and the
+  // next write leaves the id out of storage.
+  it("drops a stored binding for the retired composer.suggestion.accept action", async () => {
+    window.localStorage.setItem(
+      "traycer-gui-app:keybindings",
+      JSON.stringify({
+        state: {
+          bindings: {
+            ...getDefaultBindings(),
+            "composer.suggestion.accept": "tab",
+          },
+        },
+        version: 1,
+      }),
+    );
+
+    await useKeybindingStore.persist.rehydrate();
+
+    expect(useKeybindingStore.getState().bindings).toEqual(
+      getDefaultBindings(),
+    );
+    expect(findActionMatchForChord("tab")).toBeNull();
+
+    useKeybindingStore.getState().setBinding("epic.new", "mod+alt+n");
+    const raw = window.localStorage.getItem("traycer-gui-app:keybindings");
+    if (raw === null) throw new Error("expected persisted keybindings");
+    expect(raw).not.toContain("composer.suggestion.accept");
   });
 
   it("canonicalizes a persisted chord-kind binding on read", async () => {
