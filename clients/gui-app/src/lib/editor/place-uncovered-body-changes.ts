@@ -198,8 +198,106 @@ function alignRegions(
   return matches;
 }
 
-/** Unmatched blocks replace base blocks in order. Surplus blocks are
- * insertions at the boundary immediately following the replaced range. */
+function paragraphText(block: Block): string | undefined {
+  const value = block.body.values.get(block.child);
+  return value && "type" in value && value.type.name === "paragraph"
+    ? value.textContent
+    : undefined;
+}
+
+function sharedEdges(
+  left: readonly string[],
+  right: readonly string[],
+): number {
+  const limit = Math.min(left.length, right.length);
+  let prefix = 0;
+  while (prefix < limit && left[prefix] === right[prefix]) prefix++;
+  let suffix = 0;
+  while (
+    prefix + suffix < limit &&
+    left[left.length - 1 - suffix] === right[right.length - 1 - suffix]
+  )
+    suffix++;
+  return prefix + suffix;
+}
+
+/** Each slot on the shorter side must be paired. Skipping on the longer
+ * side leaves enough slots for the rest. Taking the first optimal pair in
+ * each suffix gives the lexicographically first optimal alignment. */
+function orderedGapMatches(
+  baseCount: number,
+  peerCount: number,
+  similarity: (base: number, peer: number) => number,
+): Match[] {
+  const short = Math.min(baseCount, peerCount);
+  const long = Math.max(baseCount, peerCount);
+  if (short === 0) return [];
+  if (short === long) return Array.from({ length: short }, (_, i) => [i, i]);
+  const baseIsShort = baseCount < peerCount;
+  const pair = (i: number, j: number): Match => (baseIsShort ? [i, j] : [j, i]);
+  const slack = long - short;
+  const scores = Array.from(
+    { length: short + 1 },
+    () => new Float64Array(slack + 1),
+  );
+  for (let i = short - 1; i >= 0; i--) {
+    for (let skipped = slack; skipped >= 0; skipped--) {
+      const take = similarity(...pair(i, i + skipped)) + scores[i + 1][skipped];
+      scores[i][skipped] =
+        skipped === slack ? take : Math.max(take, scores[i][skipped + 1]);
+    }
+  }
+  let skipped = 0;
+  const result: Match[] = [];
+  for (let i = 0; i < short; i++) {
+    while (
+      skipped < slack &&
+      similarity(...pair(i, i + skipped)) + scores[i + 1][skipped] <
+        scores[i][skipped]
+    )
+      skipped++;
+    result.push(pair(i, i + skipped));
+  }
+  return result;
+}
+
+function paragraphCharacters(block: Block): string[] | undefined {
+  const text = paragraphText(block);
+  return text === undefined ? undefined : Array.from(text);
+}
+
+function gapMatches(
+  base: readonly Block[],
+  side: readonly Block[],
+  missing: ReadonlySet<Block> | undefined,
+): Match[] {
+  const positions = base.flatMap((block, i) =>
+    missing?.has(block) ? [] : [i],
+  );
+  if (missing === undefined || positions.length === side.length)
+    return positions.slice(0, side.length).map((i, j) => [i, j]);
+  const basis = positions.map((i) => paragraphCharacters(base[i]));
+  if (basis.every((text) => text === undefined))
+    return positions.slice(0, side.length).map((i, j) => [i, j]);
+  const peer = side.map(paragraphCharacters);
+  // A nonexact edge score cannot exceed its base paragraph's length.
+  // One exact pair must outweigh every possible nonexact edge-score gain.
+  const exactWeight = basis.reduce(
+    (total, text) => total + (text?.length ?? 0),
+    1,
+  );
+  return orderedGapMatches(positions.length, side.length, (i, j) => {
+    const left = basis[i];
+    const right = peer[j];
+    if (left === undefined || right === undefined) return 0;
+    return equalContent(base[positions[i]], side[j])
+      ? exactWeight
+      : sharedEdges(left, right);
+  }).map(([i, j]) => [positions[i], j]);
+}
+
+/** Project each anchored gap in order, leaving skipped peer paragraphs in
+ * front of the edited paragraph they precede. */
 function project(
   base: readonly Block[],
   side: readonly Block[],
@@ -211,9 +309,17 @@ function project(
   let i = 0;
   let j = 0;
   for (const [end, otherEnd] of [...matches, [base.length, side.length]]) {
-    while (i < end && j < otherEnd) {
-      if (!missing?.has(base[i])) slots.set(i, side[j++]);
-      i++;
+    const start = j;
+    for (const [baseOffset, peerOffset] of gapMatches(
+      base.slice(i, end),
+      side.slice(start, otherEnd),
+      missing,
+    )) {
+      const selected = start + peerOffset;
+      const slot = i + baseOffset;
+      if (selected > j) inserts.set(slot, side.slice(j, selected));
+      slots.set(slot, side[selected]);
+      j = selected + 1;
     }
     if (j < otherEnd) inserts.set(end, side.slice(j, otherEnd));
     if (end < base.length) slots.set(end, side[otherEnd]);

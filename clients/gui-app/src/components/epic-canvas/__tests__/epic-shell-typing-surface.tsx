@@ -19,7 +19,7 @@ export function SessionSurface({ rig }: { readonly rig: WaitRig }) {
         <EpicSessionPresentationContext.Provider
           value={{
             ...snapshot.presentation,
-            retry: noop,
+            retry: () => rig.controller.retry(rig.epicId),
             openOnOriginalHost: noop,
           }}
         >

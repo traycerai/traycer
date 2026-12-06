@@ -59,12 +59,16 @@ it("holds a cut whose independently readable local history omits the base", () =
   expect(Y.encodeStateAsUpdate(seed.doc)).toEqual(before);
 });
 
-it("holds a deletion that would leave an invalid empty document", () => {
+it("replays deletion of the last heading as an empty editor paragraph", () => {
   const local = documentWithHeadings("a");
   const base = Y.encodeStateAsUpdate(local.doc);
   local.doc.getXmlFragment(body).delete(0, 1);
   const seed = documentWithHeadings("a");
-  const before = Y.encodeStateAsUpdate(seed.doc);
-  expect(stage(base, local.doc, seed.doc)).toEqual({ kind: "unplaced" });
-  expect(Y.encodeStateAsUpdate(seed.doc)).toEqual(before);
+  const result = stage(base, local.doc, seed.doc);
+  if (result.kind !== "placed")
+    throw new Error("Expected the deletion to place");
+  expect(result.update).toBeInstanceOf(Uint8Array);
+  expect(seed.doc.getXmlFragment(body).toJSON()).toBe(
+    "<paragraph></paragraph>",
+  );
 });
