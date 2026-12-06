@@ -287,6 +287,10 @@ export interface ArtifactRoomsSlice {
   readonly docGuidByArtifactId?: Readonly<Partial<Record<string, string>>>;
   /** A terminal subscription that a mounted handoff can reopen once. */
   readonly heldRetryByArtifactId?: Readonly<Partial<Record<string, string>>>;
+  /** The body's last lane refused, and no new attachment is pending. */
+  readonly terminalRefusalByArtifactId?: Readonly<
+    Partial<Record<string, true>>
+  >;
   /** Worker attachment that supplied the current named body. */
   readonly attachmentByArtifactId?: Readonly<Partial<Record<string, string>>>;
   /** Identifies the seed installed on a named body lane within this handle. */

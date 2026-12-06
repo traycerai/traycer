@@ -2573,10 +2573,16 @@ export function createEpicReplicaRuntime(
       ) {
         return false;
       }
-      const accepted = await tier.acceptExternalCarry(
-        input,
-        isCurrentAttachment,
-      );
+      const settlement = tier.acceptExternalCarry(input, isCurrentAttachment);
+      // Commit and cancel consume the exact reservation synchronously. It may
+      // have been the only reason a terminal room still projected reconnecting.
+      if (
+        (input.admission === "cancel" || input.admission === "commit") &&
+        roomsSink.read().artifactRooms.stateByArtifactId[artifactId] ===
+          "unavailable"
+      )
+        rooms.republishAvailability();
+      const accepted = await settlement;
       return accepted && isCurrentAttachment();
     },
     readArtifactBodyTakeoverSeed: ({ artifactId, cursor }) =>
