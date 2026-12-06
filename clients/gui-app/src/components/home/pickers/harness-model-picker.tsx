@@ -1005,6 +1005,12 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   function openProviderSettings(focusTab: string): void {
     focusProviderSettings(focusTab, false);
   }
+  // Settings starts the sign-in only for a managed account on a host that
+  // takes one (`ProviderDetail`'s `shouldStartInReauth`); otherwise it
+  // opens on the account.
+  function signInBrowsedProfile(): void {
+    focusProviderSettings("usage", true);
+  }
   function focusProviderSettings(focusTab: string, startSignIn: boolean): void {
     // Settings has its own host scope. The picker may be following the
     // app-wide default (`runTargetHostId === null`), so hand Settings the
@@ -1563,12 +1569,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         onOpenProviderSettings={openProviderSettings}
         onOpenHostUpdates={openHostUpdates}
         onClosePicker={closeOnly}
-        onSignInProfile={
-          activePanelProfileId === null ||
-          createProfileCredentialRefusal !== null
-            ? null
-            : () => focusProviderSettings("usage", true)
-        }
+        onSignInProfile={signInBrowsedProfile}
         onRetryModels={retryModels}
         listRef={listRef}
         listKey={listKey}
