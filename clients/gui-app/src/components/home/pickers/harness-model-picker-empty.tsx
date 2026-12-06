@@ -6,6 +6,7 @@ import {
 import {
   MISSING_PROFILE_MESSAGE,
   PROFILE_NOT_READY_MESSAGE,
+  PROFILE_REMOVED_LABEL,
 } from "@traycer-clients/shared/host-transport/profile-lifecycle-rejection";
 import { Button } from "@/components/ui/button";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
@@ -302,13 +303,30 @@ function profileRefusalAction(
     case "PROFILE_NOT_READY":
       return { label: "Try again", onClick: props.onRetryModels };
     case "E_INVALID_ARGUMENT":
-      return error.message === MISSING_PROFILE_MESSAGE
-        ? { label: "Choose an account", onClick: props.onChooseAccount }
-        : null;
     case "RPC_ERROR":
-      return error.message === PROFILE_NOT_READY_MESSAGE
-        ? { label: "Try again", onClick: props.onRetryModels }
-        : null;
+      return olderHostRefusalAction(error.message, props);
+    default:
+      return null;
+  }
+}
+
+/**
+ * An older host's refusal of the browsed account, by its exact sentence under
+ * a generic code. Any other sentence is a fault, which keeps its report row.
+ */
+function olderHostRefusalAction(
+  message: string,
+  props: Pick<ModelRowsStateProps, "onChooseAccount" | "onRetryModels">,
+): {
+  readonly label: string;
+  readonly onClick: (() => void) | null;
+} | null {
+  switch (message) {
+    case MISSING_PROFILE_MESSAGE:
+    case PROFILE_REMOVED_LABEL:
+      return { label: "Choose an account", onClick: props.onChooseAccount };
+    case PROFILE_NOT_READY_MESSAGE:
+      return { label: "Try again", onClick: props.onRetryModels };
     default:
       return null;
   }

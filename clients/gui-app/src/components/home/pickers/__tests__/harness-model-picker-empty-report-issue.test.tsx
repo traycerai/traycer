@@ -374,6 +374,18 @@ describe("<ModelRowsState /> refusal rows for the browsed account", () => {
       callback: "onChooseAccount",
     },
     {
+      code: "E_INVALID_ARGUMENT",
+      message: NOT_READY,
+      button: "Try again",
+      callback: "onRetryModels",
+    },
+    {
+      code: "RPC_ERROR",
+      message: "Was removed",
+      button: "Choose an account",
+      callback: "onChooseAccount",
+    },
+    {
       code: "PROFILE_NOT_READY",
       message: NOT_READY,
       button: "Try again",
@@ -435,10 +447,14 @@ describe("<ModelRowsState /> refusal rows for the browsed account", () => {
     },
   );
 
-  it.each(["E_INVALID_ARGUMENT", "RPC_ERROR"] as const)(
-    "keeps the report row for %s with another message",
-    (code) => {
-      renderRefusal(code, "Something else went wrong", {
+  it.each([
+    ["E_INVALID_ARGUMENT", "Something else went wrong"],
+    ["RPC_ERROR", "Something else went wrong"],
+    ["RPC_ERROR", ""],
+  ] as const)(
+    "keeps the report row for %s with the message %j",
+    (code, message) => {
+      renderRefusal(code, message, {
         onSignInProfile: () => undefined,
         onChooseAccount: () => undefined,
         onRetryModels: () => undefined,

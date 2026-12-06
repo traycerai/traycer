@@ -77,9 +77,30 @@ function catalogEntry(id: GuiHarnessId): GuiHarnessCatalogEntry {
 
 const noop = (): void => undefined;
 
+// An eligible account other than the pinned one: managed, signed in, enabled.
+const ALTERNATE_ACCOUNT: ProviderProfile = {
+  profileId: "work-profile",
+  enabled: true,
+  kind: "managed",
+  authType: "oauth",
+  label: "Work",
+  auth: { status: "authenticated", badgeText: null, label: null, detail: null },
+  identity: null,
+  usageUpdatedAt: null,
+  rateLimitStatus: "unknown",
+  rateLimitLimitedScopes: null,
+  duplicateOfProfileId: null,
+  accentColor: null,
+  ambientDriftNotice: null,
+};
+
 function renderPanel(input: {
   readonly modelsError: HostRpcError;
   readonly profilePin: string | null;
+  readonly onProfileChange: (
+    providerId: GuiHarnessId,
+    profileId: string | null,
+  ) => void;
 }): void {
   const inputRef: RefObject<HTMLInputElement | null> = { current: null };
   const listRef: RefObject<VirtuosoHandle | null> = { current: null };
@@ -101,16 +122,16 @@ function renderPanel(input: {
     catalogHarnesses: catalog,
     fallbackHarnesses: catalog,
     offeredAgents: null,
-    // An empty, answered list with a pin: the pin resolves to no row, which
-    // is what shows the account dropdown.
+    // The pin names an account the answered list does not hold, which is
+    // what shows the account dropdown; the list holds one other account.
     profilesByHarnessId: new Map<GuiHarnessId, ReadonlyArray<ProviderProfile>>([
-      ["claude", []],
+      ["claude", [ALTERNATE_ACCOUNT]],
     ]),
     removedProfilesByHarnessId: EMPTY_REMOVED_PROFILES_BY_HARNESS_ID,
     resolvedActiveProviderId: "claude",
     activeProfileId: input.profilePin,
     activeProfileIdByHarnessId: new Map<GuiHarnessId, string | null>(),
-    activeProviderProfiles: [],
+    activeProviderProfiles: [ALTERNATE_ACCOUNT],
     profileEnablementPending: () => false,
     activeProviderState: null,
     degradedHarnessIds: new Set<GuiHarnessId>(),
@@ -118,7 +139,7 @@ function renderPanel(input: {
     catalogHarnessesLoading: false,
     onEntryChange: noop,
     onRetryPack: noop,
-    onProfileChange: noop,
+    onProfileChange: input.onProfileChange,
     onRefreshCatalog: () => Promise.resolve(),
     hostUnavailableLabel: null,
     onOpenProviderSettings: noop,
@@ -162,20 +183,38 @@ function renderPanel(input: {
 describe("harness picker model list refusal for the browsed account", () => {
   afterEach(cleanup);
 
-  it("opens the account dropdown from Choose an account", () => {
-    renderPanel({
-      profilePin: "p-1",
-      modelsError: new HostRpcError({
-        code: "removed-by-person",
-        message: 'No profile "p-1" is registered for provider "claude".',
-        requestId: "req-1",
-        method: "agent.gui.listModels",
-        fatalDetails: null,
-      }),
-    });
+  it.each([
+    {
+      code: "removed-by-person",
+      message: 'No profile "p-1" is registered for provider "claude".',
+    },
+    { code: "RPC_ERROR", message: "Was removed" },
+  ] as const)(
+    "Choose an account after $code opens the dropdown and selects the account picked",
+    ({ code, message }) => {
+      const onProfileChange = vi.fn();
+      renderPanel({
+        profilePin: "p-1",
+        onProfileChange,
+        modelsError: new HostRpcError({
+          code,
+          message,
+          requestId: "req-1",
+          method: "agent.gui.listModels",
+          fatalDetails: null,
+        }),
+      });
 
-    expect(screen.queryAllByRole("menuitem")).toHaveLength(0);
-    fireEvent.click(screen.getByRole("button", { name: "Choose an account" }));
-    expect(screen.getAllByRole("menuitem").length).toBeGreaterThan(0);
-  });
+      expect(screen.queryAllByRole("menuitem", { name: /^Work/ })).toHaveLength(
+        0,
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: "Choose an account" }),
+      );
+      fireEvent.click(screen.getByRole("menuitem", { name: /^Work/ }));
+
+      expect(onProfileChange).toHaveBeenCalledTimes(1);
+      expect(onProfileChange).toHaveBeenCalledWith("claude", "work-profile");
+    },
+  );
 });

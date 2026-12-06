@@ -41,9 +41,20 @@ const PROFILE_LIFECYCLE_MESSAGE_PATTERNS: ReadonlyArray<RegExp> = [
 export const MISSING_PROFILE_MESSAGE =
   "That profile no longer exists. Choose a profile.";
 
-/** The sentence a host gives for an account that is not ready yet. */
+/**
+ * The sentence a host gives for an account that is not ready yet: under
+ * `RPC_ERROR` while it installs, under `E_INVALID_ARGUMENT` while its setup is
+ * pending, from a host that sends this client no code of its own.
+ */
 export const PROFILE_NOT_READY_MESSAGE =
   "The selected provider profile is not ready yet. Try again shortly.";
+
+/**
+ * A host's label for a model list refused because its account was removed:
+ * under `removed-by-person` for a person's removal, and under `RPC_ERROR` for
+ * a retired folder.
+ */
+export const PROFILE_REMOVED_LABEL = "Was removed";
 
 /**
  * True for a refusal of an account that is gone or not usable yet: the

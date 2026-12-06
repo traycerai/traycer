@@ -4420,7 +4420,7 @@ describe("<HarnessModelPicker />", () => {
   });
 
   function refuseWorkSlot(
-    code: "PROFILE_NOT_READY" | "signed-out-by-person",
+    code: "PROFILE_NOT_READY" | "E_INVALID_ARGUMENT" | "signed-out-by-person",
     message: string,
   ): void {
     queryMock.providerStates = [
@@ -4456,30 +4456,33 @@ describe("<HarnessModelPicker />", () => {
     });
   }
 
-  it("asks the host for the browsed account's models again from Try again, and lists them once it answers", async () => {
-    const sentence =
-      "The selected provider profile is not ready yet. Try again shortly.";
-    refuseWorkSlot("PROFILE_NOT_READY", sentence);
+  it.each(["PROFILE_NOT_READY", "E_INVALID_ARGUMENT"] as const)(
+    "asks the host for the browsed account's models again from Try again after %s, and lists them once it answers",
+    async (code) => {
+      const sentence =
+        "The selected provider profile is not ready yet. Try again shortly.";
+      refuseWorkSlot(code, sentence);
 
-    await openPickerByTriggerName("Select model, Work");
-    screen.getByText(sentence);
-    expect(
-      screen.queryByRole("option", { name: "Claude Work only" }),
-    ).toBeNull();
-    const refetchesBefore = queryMock.calls.modelRefetches.length;
+      await openPickerByTriggerName("Select model, Work");
+      screen.getByText(sentence);
+      expect(
+        screen.queryByRole("option", { name: "Claude Work only" }),
+      ).toBeNull();
+      const refetchesBefore = queryMock.calls.modelRefetches.length;
 
-    // The host now answers the browsed slot.
-    queryMock.refusedModelSlots.delete("claude:work-profile");
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      // The host now answers the browsed slot.
+      queryMock.refusedModelSlots.delete("claude:work-profile");
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
 
-    expect(queryMock.calls.modelRefetches.slice(refetchesBefore)).toEqual([
-      "claude:work-profile",
-    ]);
-    expect(
-      await screen.findByRole("option", { name: "Claude Work only" }),
-    ).not.toBeNull();
-    expect(screen.queryByText(sentence)).toBeNull();
-  });
+      expect(queryMock.calls.modelRefetches.slice(refetchesBefore)).toEqual([
+        "claude:work-profile",
+      ]);
+      expect(
+        await screen.findByRole("option", { name: "Claude Work only" }),
+      ).not.toBeNull();
+      expect(screen.queryByText(sentence)).toBeNull();
+    },
+  );
 
   it("starts the browsed account's sign-in in Settings from Sign in", async () => {
     refuseWorkSlot("signed-out-by-person", "Needs a sign-in");
