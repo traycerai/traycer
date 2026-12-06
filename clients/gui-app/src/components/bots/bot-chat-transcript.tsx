@@ -1021,6 +1021,7 @@ function BotChatTranscriptBody(props: {
                   scrollRequest={scrollRequest}
                   onScrollRequestSettled={onScrollRequestSettled}
                   onReaderMoved={dropPendingJump}
+                  layoutHandleRef={null}
                   composerOverlayHeight={0}
                   subagentDrillIn={subagentDrillIn}
                 />

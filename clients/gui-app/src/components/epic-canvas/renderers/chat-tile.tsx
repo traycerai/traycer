@@ -5540,6 +5540,7 @@ export function ChatSessionMessagesSurface(
                 instanceId={props.node.instanceId}
                 visible={props.surfaceVisible}
                 systemOverlayActive={props.systemOverlayActive}
+                layoutHandleRef={null}
                 composerOverlayHeight={props.composerOverlayHeight}
                 subagentDrillIn={props.subagentDrillIn}
               />
