@@ -71,7 +71,7 @@ describe("TileFindOwnerBridge's DOM dialog blocker", () => {
       const [scope, setScope] = useState<HTMLDivElement | null>(null);
       return (
         <div data-tile-find-scope="" ref={setScope}>
-          <Popover open={props.open && scope !== null}>
+          <Popover open={props.open ? scope !== null : false}>
             <PopoverContent container={scope ?? undefined}>Body</PopoverContent>
           </Popover>
         </div>
