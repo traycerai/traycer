@@ -355,6 +355,15 @@ async function install(sourceArgs: string[]): Promise<void> {
   );
 }
 
+async function ensure(sourceArgs: string[]): Promise<void> {
+  const program = buildProgram();
+  program.exitOverride();
+  await program.parseAsync(
+    ["host", "ensure", "--no-service-register", "--no-linger", ...sourceArgs],
+    { from: "user" },
+  );
+}
+
 async function expectSignedRecord(sha256: string): Promise<void> {
   await expect(readHostInstallRecord("production")).resolves.toMatchObject({
     version: VERSION,
@@ -478,6 +487,20 @@ describe("host install from the signed registry", () => {
       refusal = error;
     }
     expect(refusal).toMatchObject({
+      code: CLI_ERROR_CODES.HOST_VERIFY_FAILED,
+      message: expect.stringContaining("archive.minisig.mldsa"),
+    });
+    expect(fake.createServiceInstallLifecycle).not.toHaveBeenCalled();
+    expect(existsSync(hostInstallDir("production"))).toBe(false);
+  });
+});
+
+describe("host ensure from the signed registry", () => {
+  it("refuses a missing ML-DSA archive signature before service lifecycle or install", async () => {
+    writeBundleArchive();
+    await makeRegistryClientWithMissingArchiveSidecar();
+
+    await expect(ensure(["--release", VERSION])).rejects.toMatchObject({
       code: CLI_ERROR_CODES.HOST_VERIFY_FAILED,
       message: expect.stringContaining("archive.minisig.mldsa"),
     });
