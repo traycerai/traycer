@@ -187,6 +187,10 @@ import {
 import { useChatSessionHandle } from "@/lib/registries/chat-session-registry";
 import { notifyChatTileSessionAcquired } from "@/components/epic-canvas/chat-prewarm-handoff";
 import { useEpicParked } from "@/lib/epics/epic-parking";
+import {
+  retireInitialChatLanded,
+  useInitialChatLanded,
+} from "@/lib/epics/landed-initial-chats";
 import { useEpicDraftGuard } from "@/lib/epics/use-epic-draft-guard";
 import {
   holdComposerContentImageRoots,
@@ -642,7 +646,18 @@ function useChatTileTranscript(
   const ownerPoolState = useChatOwnerPoolState(
     ownerUserId === undefined ? null : hostId,
   );
-  const enabled = !parked && (canOpen || ownerPoolState !== "legacy");
+  // A chat whose folded create this renderer saw land needs no record: the
+  // host answered only once the chat was committed, so the subscribe-first
+  // race the record gate closes cannot occur. The marker stands in only until
+  // the gate's own evidence arrives.
+  const { epicId } = servingKey;
+  const createLanded = useInitialChatLanded(hostId, epicId, chatId);
+  useEffect(() => {
+    if (canOpen && createLanded)
+      retireInitialChatLanded(hostId, epicId, chatId);
+  }, [canOpen, createLanded, hostId, epicId, chatId]);
+  const enabled =
+    !parked && (canOpen || createLanded || ownerPoolState !== "legacy");
   const handle = useChatSessionHandle(chatId, hostId, {
     enabled,
     instanceId: node.instanceId,
