@@ -185,6 +185,12 @@ const RECOGNISED_RPC_DOOR_OUTCOMES: Record<HostDoorReason, RpcDoorOutcome> = {
     expectedRequests: 1,
     refuseAgainAfterMint: false,
   },
+  local_record_stalled: {
+    expectedKind: "local-record-stalled",
+    expectedMintAttempts: 0,
+    expectedRequests: 1,
+    refuseAgainAfterMint: false,
+  },
 };
 
 const RPC_DOOR_CASES: readonly RpcDoorReasonCase[] = [

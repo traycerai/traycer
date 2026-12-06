@@ -48,7 +48,7 @@ export function feedbackDraftSessionId(context: RequestContext): number {
   return id;
 }
 
-function decisionKey(
+export function feedbackDraftDecisionKey(
   sessionId: number,
   draft: FeedbackDraftAddress,
 ): readonly (string | number)[] {
@@ -77,7 +77,7 @@ export function readFeedbackDraftDecision(
   draft: FeedbackDraftAddress,
 ): FeedbackDraftHeldDecision | undefined {
   return queryClient.getQueryData<FeedbackDraftHeldDecision>(
-    decisionKey(sessionId, draft),
+    feedbackDraftDecisionKey(sessionId, draft),
   );
 }
 
@@ -97,7 +97,7 @@ export function recordFeedbackDraftDecision(
   const settled = held === undefined ? UNSETTLED : held.settled;
   if (settled.card && settled.row) return;
   queryClient.setQueryData<FeedbackDraftHeldDecision>(
-    decisionKey(sessionId, draft),
+    feedbackDraftDecisionKey(sessionId, draft),
     { stamp, settled },
   );
 }
@@ -122,7 +122,7 @@ export function settleFeedbackDraftDecision(
   };
   const stamp = held === undefined ? null : held.stamp;
   queryClient.setQueryData<FeedbackDraftHeldDecision>(
-    decisionKey(sessionId, draft),
+    feedbackDraftDecisionKey(sessionId, draft),
     { stamp: settled.card && settled.row ? null : stamp, settled },
   );
 }

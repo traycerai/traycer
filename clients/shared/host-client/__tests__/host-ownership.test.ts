@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import { createOpaqueRedirectResponse } from "../../test-fixtures/opaque-redirect";
-import { readHostOwnershipViaHttp } from "../host-ownership";
+import {
+  readClaimableHostOwnershipViaHttp,
+  readHostOwnershipViaHttp,
+  readHostOwnershipWithin,
+} from "../host-ownership";
 
 const AUTHN = "https://authn.example.test";
 const BEARER = "member-session-token";
@@ -245,5 +249,30 @@ describe("readHostOwnershipViaHttp", () => {
     await vi.advanceTimersByTimeAsync(10_000);
 
     await expect(pending).resolves.toEqual({ kind: "network-error" });
+  });
+});
+
+describe("naming the computer in the ownership read", () => {
+  it.each([
+    {
+      reader: "the claim's read names it",
+      read: () => readClaimableHostOwnershipViaHttp(AUTHN, BEARER, HOST_ID),
+      url: `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2Cbinding&claimHostId=${HOST_ID}`,
+    },
+    {
+      reader: "a read with its own wait does not",
+      read: () => readHostOwnershipWithin(AUTHN, BEARER, HOST_ID, 1_000),
+      url: `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2Cbinding`,
+    },
+  ])("$reader", async ({ read, url }) => {
+    const fetchMock = stubFetch(() =>
+      Promise.resolve(jsonResponse(200, { hosts: [localHost({})] })),
+    );
+
+    await expect(read()).resolves.toMatchObject({
+      kind: "ok",
+      host: { hostId: HOST_ID },
+    });
+    expect(fetchMock.mock.calls.map(([input]) => String(input))).toEqual([url]);
   });
 });

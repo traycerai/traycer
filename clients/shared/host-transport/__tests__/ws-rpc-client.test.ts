@@ -78,6 +78,7 @@ import { createAuthAwareMessenger } from "../auth-aware-messenger";
 import { createRetryingMessenger } from "../retrying-messenger";
 import { localShutdownRefusalSource } from "../local-shutdown-refusal";
 import {
+  CLIENT_CAPABILITY_PROFILE_REFUSAL_CODES_V1,
   UNARY_CAPABILITY_PERSISTENT_SESSION,
   UNARY_CAPABILITY_SHUTDOWN_REFUSAL,
   type ClientFrame,
@@ -6079,6 +6080,72 @@ async function openEchoRequest(
   const request = expectRequestFrame(recorded.sent[1]);
   return { open, request };
 }
+
+describe("WsRpcClient profile refusal codes capability", () => {
+  it("lists profile.refusalCodes/1 on the persistent OPEN and on the one-shot OPEN after a legacy peer", async () => {
+    const { factory, sockets, nextSocket } = makeFactory();
+    let requestNumber = 0;
+    const client = new WsRpcClient<typeof testRegistry>({
+      clientIdentity: TEST_CLIENT_IDENTITY,
+      registry: testRegistry,
+      requestId: () => `req-profile-codes-${(requestNumber += 1)}`,
+      webSocketFactory: factory,
+      dialTimeoutMs: 1_000,
+      frameTimeoutMs: 1_000,
+      hostAttestationWindowMs: 0,
+      evidence: NO_TRANSPORT_EVIDENCE,
+    });
+    const authority = authorityForToken("token-abc");
+    const echo = (message: string) =>
+      client.request(
+        "host.echo",
+        { message },
+        {
+          idempotencyKey: null,
+          authority,
+          replayMustBeKeyed: false,
+          requiredHostMethodVersion: null,
+        },
+      );
+
+    const firstReady = nextSocket();
+    const first = echo("persistent");
+    await firstReady;
+    const firstSocket = sockets[0];
+    if (firstSocket === undefined) throw new Error("expected the first socket");
+    // A peer that does not grant a persistent session, so the next request
+    // dials a one-shot OPEN.
+    const firstOpen = await openEchoRequest(firstSocket, []);
+    expect(firstOpen.open.capabilities).toContain(
+      UNARY_CAPABILITY_PERSISTENT_SESSION,
+    );
+    expect(firstOpen.open.capabilities).toContain(
+      CLIENT_CAPABILITY_PROFILE_REFUSAL_CODES_V1,
+    );
+    firstSocket.socket.fireMessage(
+      correlatedResponse(firstOpen.request, { echoed: "PERSISTENT" }, null),
+    );
+    await first;
+
+    const secondReady = nextSocket();
+    const second = echo("one-shot");
+    await secondReady;
+    const secondSocket = sockets[1];
+    if (secondSocket === undefined)
+      throw new Error("expected the one-shot socket");
+    const secondOpen = await openEchoRequest(secondSocket, []);
+    expect(secondOpen.open.capabilities).not.toContain(
+      UNARY_CAPABILITY_PERSISTENT_SESSION,
+    );
+    expect(secondOpen.open.capabilities).toContain(
+      CLIENT_CAPABILITY_PROFILE_REFUSAL_CODES_V1,
+    );
+    secondSocket.socket.fireMessage(
+      correlatedResponse(secondOpen.request, { echoed: "ONE-SHOT" }, null),
+    );
+    await second;
+  });
+});
 
 describe("WsRpcClient local shutdown response refusals", () => {
   it.each([

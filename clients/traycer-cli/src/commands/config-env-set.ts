@@ -1,6 +1,10 @@
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import type { CommandFn, CommandResult } from "../runner/runner";
 import { setEnvOverride } from "../store/config-store";
+import {
+  putEnvironmentVariable,
+  saveConfig,
+} from "../internal/config-env-direct";
 import { writeConfigViaRunningHost } from "../internal/config-host-write";
 
 // Runner-aware `traycer config env set --key KEY --value VAL`. Sets a
@@ -27,12 +31,18 @@ export function buildConfigEnvSetCommand(args: ConfigEnvSetArgs): CommandFn {
         exitCode: 1,
       });
     }
-    const response = await writeConfigViaRunningHost("config.env.set", {
-      key: args.key,
-      value: args.value,
-      executableWriteGrant: null,
+    await saveConfig<unknown>({
+      refuseWhenPlacementUnread: false,
+      inEnvironment: (target) =>
+        putEnvironmentVariable(target, args.key, args.value),
+      viaHost: (signIn) =>
+        writeConfigViaRunningHost(
+          "config.env.set",
+          { key: args.key, value: args.value, executableWriteGrant: null },
+          signIn,
+        ),
+      toFile: () => setEnvOverride(args.key, args.value),
     });
-    if (response === null) await setEnvOverride(args.key, args.value);
     return {
       data: { key: args.key, value: args.value },
       human: ctx.runtime.json ? null : `${args.key}=${args.value}`,

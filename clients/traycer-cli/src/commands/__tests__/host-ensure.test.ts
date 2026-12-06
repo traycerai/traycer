@@ -6,6 +6,7 @@ import {
   readCredentialsFile,
   writeCredentialsFile,
 } from "@traycer/protocol/config/credentials";
+import type { HostPreviousAccountReadResponse } from "@traycer/protocol/host/previous-account";
 import {
   LegacyTeamHost,
   LEGACY_TEAM,
@@ -100,6 +101,10 @@ const mocks = vi.hoisted(() => ({
   callOrder: [] as string[],
   credentialsPath: "",
   legacyHost: null as LegacyTeamHost | null,
+  previousAccountResponse: { held: false } as HostPreviousAccountReadResponse,
+  previousAccountError: null as Error | null,
+  holdProbe: vi.fn(),
+  previousRead: vi.fn(),
   resolveHostAuthMock: vi.fn(),
   validateIdentityMock: vi.fn(),
   createStoreBackedRevalidatorMock: vi.fn(),
@@ -167,6 +172,9 @@ vi.mock(
   },
 );
 
+vi.mock("../../host/previous-account-probe", () => ({
+  previousAccountHoldMayBePresent: mocks.holdProbe,
+}));
 vi.mock("../../internal/host-rpc", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../internal/host-rpc")>();
@@ -187,6 +195,12 @@ vi.mock("../../internal/host-rpc", async (importOriginal) => {
     callHostRpcWithDispatch: (
       ...callArgs: Parameters<typeof actual.callHostRpcWithDispatch>
     ) => {
+      if (callArgs[0] === "host.previousAccount.read") {
+        mocks.previousRead();
+        return mocks.previousAccountError === null
+          ? Promise.resolve(mocks.previousAccountResponse)
+          : Promise.reject(mocks.previousAccountError);
+      }
       if (mocks.legacyHost === null)
         throw new Error("No legacy host configured");
       return mocks.legacyHost.request(...callArgs);
@@ -442,6 +456,10 @@ describe("buildHostEnsureCommand", () => {
   beforeEach(() => {
     mocks.pidMetadata = null;
     mocks.legacyHost = null;
+    mocks.previousAccountResponse = { held: false };
+    mocks.previousAccountError = null;
+    mocks.holdProbe.mockReset().mockResolvedValue(false);
+    mocks.previousRead.mockReset();
     // Every existing test predates the caller needing an explicit default -
     // set one so only the tests that care about auth override it.
     mocks.runSignInPreflightMock.mockResolvedValue(signedInPreflight());
@@ -1174,6 +1192,54 @@ describe("buildHostEnsureCommand", () => {
     });
     expect(result.human ?? "").not.toContain("not signed in");
     expect(result.human ?? "").not.toContain("unprovisioned");
+  });
+
+  it("does not read previous-account settings on a healthy host", async () => {
+    mocks.ensureHostMock.mockResolvedValue(
+      baseEnsureResult({ action: "started" }),
+    );
+    const result = await buildHostEnsureCommand(baseArgs({}))(fakeCtx());
+    expect(result.exitCode).toBe(0);
+    expect(mocks.holdProbe).toHaveBeenCalledOnce();
+    expect(mocks.previousRead).not.toHaveBeenCalled();
+    expect(result.human).not.toContain(
+      "Previous account's settings are still here",
+    );
+  });
+
+  it("keeps a successful ensure when the previous-account read fails", async () => {
+    mocks.ensureHostMock.mockResolvedValue(
+      baseEnsureResult({ action: "started" }),
+    );
+    mocks.holdProbe.mockResolvedValue(true);
+    mocks.previousAccountError = new Error("not signed in");
+    const result = await buildHostEnsureCommand(baseArgs({}))(fakeCtx());
+    expect(result.exitCode).toBe(0);
+    expect(result.human).not.toContain(
+      "Previous account's settings are still here",
+    );
+    expect(result.human).toContain("started");
+  });
+
+  it("reports a held previous-account record after an ordinary successful Ensure", async () => {
+    mocks.ensureHostMock.mockResolvedValue(
+      baseEnsureResult({ action: "noop" }),
+    );
+    mocks.holdProbe.mockResolvedValue(true);
+    mocks.previousAccountResponse = {
+      held: true,
+      planRef: "ensure-plan",
+      settings: [{ providerId: "claude-code", count: 2 }],
+      signIns: 1,
+    };
+
+    const result = await buildHostEnsureCommand(baseArgs({}))(fakeCtx());
+
+    expect(result.exitCode).toBe(1);
+    expect(result.human).toContain(
+      "Previous account's settings are still here.",
+    );
+    expect(result.human).toContain("Remove them: traycer host remove-previous");
   });
 
   // Ticket 2: `--keep-installed` plumbs straight through to `ensureHost` -

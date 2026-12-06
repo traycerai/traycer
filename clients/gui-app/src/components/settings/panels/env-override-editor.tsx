@@ -1,5 +1,12 @@
 import { reportedSaveFailure } from "@/lib/environment/settings-save-follow";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
+import { isPlainEnter } from "@/lib/keybindings/plain-enter";
 import { Check, Plus, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -171,6 +178,22 @@ function savedKeyShaped(entry: EnvOverrideValue): boolean {
   return (
     entry.value !== null &&
     classifyCredential({ name: entry.key, value: entry.value }).credentialLike
+  );
+}
+
+/** Dots in place of a saved value that looks like a key. */
+export function HiddenVariableValue(props: {
+  readonly name: string;
+  readonly className: string | undefined;
+}): ReactNode {
+  return (
+    <span
+      className={props.className}
+      aria-label={`${props.name} is hidden`}
+      data-testid="env-masked-value"
+    >
+      ••••••••
+    </span>
   );
 }
 
@@ -605,16 +628,13 @@ function EnvMaskedRow(props: {
         <span className="truncate font-mono text-ui-xs text-foreground">
           {entry.key}
         </span>
-        <span
+        <HiddenVariableValue
+          name={entry.key}
           className={cn(
             VALUE_FIELD_PLACEMENT,
             "font-mono text-ui-xs text-muted-foreground",
           )}
-          aria-label={`${entry.key} is hidden`}
-          data-testid="env-masked-value"
-        >
-          ••••••••
-        </span>
+        />
         {props.phone ? null : (
           <RemoveVariableButton
             name={entry.key}
@@ -640,14 +660,7 @@ function EnvMaskedRow(props: {
     <li className="flex min-w-0 flex-col gap-1" data-testid="env-masked-row">
       <VariablePhoneRow
         name={entry.key}
-        value={
-          <span
-            aria-label={`${entry.key} is hidden`}
-            data-testid="env-masked-value"
-          >
-            ••••••••
-          </span>
-        }
+        value={<HiddenVariableValue name={entry.key} className={undefined} />}
         badge={null}
         disabled={disabled}
         onEdit={() => {
@@ -759,6 +772,15 @@ function EnvOverrideAddRow(props: {
     }
     onAdd(nextKey, nextValue);
   };
+  const canAdd = !disabled && draft.key.trim().length > 0;
+  // Enter does what the check button does, while the button is enabled, and
+  // is spent on it: nothing around the row acts on the same press.
+  const addOnEnter = (event: KeyboardEvent<HTMLInputElement>): void => {
+    if (props.phone || !canAdd || !isPlainEnter(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    add();
+  };
 
   const editor = (
     <>
@@ -779,6 +801,7 @@ function EnvOverrideAddRow(props: {
             onChange={(event) =>
               setDraft((current) => ({ ...current, key: event.target.value }))
             }
+            onKeyDown={addOnEnter}
             font="mono"
             size="xs"
           />
@@ -795,6 +818,7 @@ function EnvOverrideAddRow(props: {
             setDraft((current) => ({ ...current, value }))
           }
           onBlur={() => undefined}
+          onKeyDown={addOnEnter}
         />
         {props.phone ? null : (
           <div className={cn(ROW_ACTIONS_PLACEMENT, "flex")}>
@@ -802,7 +826,7 @@ function EnvOverrideAddRow(props: {
               type="button"
               size="icon-sm"
               variant="ghost"
-              disabled={disabled || draft.key.trim().length === 0}
+              disabled={!canAdd}
               aria-label="Apply variable"
               onClick={add}
             >
@@ -885,7 +909,7 @@ function EnvDraftFields(props: {
           onChange={(event) => props.onName(event.target.value)}
           onBlur={onBlur}
           onKeyDown={(event) => {
-            if (event.key === "Enter") event.currentTarget.blur();
+            if (isPlainEnter(event)) event.currentTarget.blur();
           }}
         />
       </label>
@@ -899,6 +923,9 @@ function EnvDraftFields(props: {
         onModeChange={props.onMode}
         onValueChange={props.onValue}
         onBlur={onBlur}
+        onKeyDown={(event) => {
+          if (isPlainEnter(event)) event.currentTarget.blur();
+        }}
       />
     </>
   );
@@ -914,6 +941,8 @@ function EnvValueField(props: {
   readonly onModeChange: (mode: EnvMode) => void;
   readonly onValueChange: (value: string) => void;
   readonly onBlur: () => void;
+  /** Keys in the single-line value; the multi-line one keeps Enter as a newline. */
+  readonly onKeyDown: (event: KeyboardEvent<HTMLInputElement>) => void;
 }) {
   const {
     value,
@@ -924,6 +953,7 @@ function EnvValueField(props: {
     onModeChange,
     onValueChange,
     onBlur,
+    onKeyDown,
   } = props;
   return (
     <div
@@ -975,9 +1005,7 @@ function EnvValueField(props: {
           placeholder={mode === "unset" ? "not set" : "value"}
           className="h-8 min-w-0 flex-1"
           onChange={(event) => onValueChange(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") event.currentTarget.blur();
-          }}
+          onKeyDown={onKeyDown}
           onBlur={onBlur}
           font="mono"
           size="xs"

@@ -3,6 +3,7 @@
 import { z } from "zod";
 import type { CloudBearerSource } from "../auth/bearer-source";
 import { composeRequestAbort, untilAborted } from "../auth/request-abort";
+import { expectedHostHeaders } from "./expected-host";
 
 export type EnvironmentHttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
@@ -271,6 +272,25 @@ export function sendSettings(
   body: unknown,
 ): Promise<EnvironmentAnswer> {
   return sendEnvironmentRequest(cloud, "settings", method, path, body);
+}
+
+/** A person's item write, conditional on the computer still being in the addressed environment. */
+export async function writeSettingsForHost(
+  cloud: EnvironmentCloud,
+  method: "PUT" | "DELETE",
+  path: string,
+  body: unknown,
+  hostId: string,
+): Promise<EnvironmentAnswer> {
+  const sent = await sendWithHeaders(
+    cloud,
+    "settings",
+    method,
+    path,
+    body,
+    expectedHostHeaders(hostId),
+  );
+  return sent.answer;
 }
 
 /** Equals `HOST_CAPABILITIES_HEADER` in the internal repository. */

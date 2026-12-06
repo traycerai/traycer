@@ -122,6 +122,10 @@ let ownership: HostOwnership = {
   environmentId: null,
 };
 let claimUserId = "member-1";
+// What the signed-in account is to the team that owns the computer. A seat
+// puts the computer in the account's directory.
+let signedIn: "has a seat" | "was removed after giving the computer" =
+  "has a seat";
 let ownershipStatus = 200;
 let ownershipReread:
   | { readonly status: number; readonly body?: unknown }
@@ -173,6 +177,20 @@ function claimedRow(): HostOwnership {
     sharingGeneration: 5,
     environmentId: null,
   };
+}
+
+/**
+ * The rows the cloud answers an ownership read with. A team's computer is in
+ * the directory of an account with a seat. An account the team removed is
+ * answered the computer it gave only when the read names it, marked
+ * `claimOnly`.
+ */
+function listedRows(namedHostId: string | null): unknown[] {
+  if (ownership.owner.kind !== "team" || signedIn === "has a seat")
+    return [ownership];
+  return namedHostId === ownership.hostId
+    ? [{ ...ownership, claimOnly: true }]
+    : [];
 }
 
 /** A fetch that fails after its connection was made: the request may have arrived. */
@@ -398,13 +416,17 @@ beforeEach(() => {
             throw new TypeError("ownership read unavailable");
           return jsonResponse(
             reread.status,
-            reread.body ?? { hosts: [ownership] },
+            reread.body ?? {
+              hosts: listedRows(parsed.searchParams.get("claimHostId")),
+            },
           );
         }
         if (ownershipRefusedBearers.includes(bearerOf(init) ?? "")) {
           return jsonResponse(401, {});
         }
-        return jsonResponse(ownershipStatus, { hosts: [ownership] });
+        return jsonResponse(ownershipStatus, {
+          hosts: listedRows(parsed.searchParams.get("claimHostId")),
+        });
       }
       if (parsed.pathname === `/api/v3/hosts/${HOST_ID}/team-release`) {
         events.push("release");
@@ -503,6 +525,7 @@ beforeEach(() => {
   ownershipStatus = 200;
   ownershipReread = null;
   claimUserId = "member-1";
+  signedIn = "has a seat";
   ownershipRefusedBearers = [];
   releaseStatus = 204;
   cloudTakesHeldRelease = false;
@@ -636,6 +659,61 @@ describe("buildHostClaimCommand", () => {
     ]);
     expect(mocks.callHostRpcAtResolvedEndpointMock).not.toHaveBeenCalled();
     expect(mocks.confirmClaimedHostCredentialMock).not.toHaveBeenCalled();
+  });
+
+  describe("for the account that gave the computer, after the team removed that account", () => {
+    beforeEach(() => {
+      signedIn = "was removed after giving the computer";
+      ownership = { ...ownership, environmentId: ENVIRONMENT_ID };
+      // The team's computer does not answer an account without a seat.
+      computerAnswers = "a refusal";
+      localFacts = async () => {
+        throw new Error("the computer refused the read");
+      };
+    });
+
+    it("claims the team's computer", async () => {
+      const result = await makeClaimCommand(true)(fakeCtx(false));
+
+      expect(result).toMatchObject({
+        data: { claimed: true, hostId: HOST_ID, team: "acme" },
+        human: "This computer is yours.",
+        exitCode: 0,
+      });
+      expect(requests.map(({ url }) => url)).toEqual([
+        `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2Cbinding&claimHostId=${HOST_ID}`,
+        `${AUTHN}/api/v3/hosts/${HOST_ID}/team-release`,
+        `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2Cbinding`,
+      ]);
+      expect(requests[1]?.init?.body).toBe(
+        JSON.stringify({ environmentId: ENVIRONMENT_ID }),
+      );
+      expect(mocks.confirmClaimedHostCredentialMock).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          claimantUserId: "member-1",
+          endedGeneration: 4,
+        }),
+      );
+    });
+
+    it("says the computer is no longer available when the release is answered 404 and the read after it does not list the computer", async () => {
+      releaseStatus = 404;
+
+      await expect(
+        makeClaimCommand(true)(fakeCtx(false)),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+        message: "This computer is no longer available to claim.",
+        exitCode: 1,
+      });
+      expect(requests.map(({ url }) => url)).toEqual([
+        `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2Cbinding&claimHostId=${HOST_ID}`,
+        `${AUTHN}/api/v3/hosts/${HOST_ID}/team-release`,
+        `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2Cbinding`,
+      ]);
+      expect(mocks.confirmClaimedHostCredentialMock).not.toHaveBeenCalled();
+    });
   });
 
   // Every way a claim goes on from the cloud's row, not from the release's
@@ -890,6 +968,10 @@ describe("buildHostClaimCommand", () => {
       row: "still shows the team, naming no generation",
       reread: rowAnswer(TEAM_ROW_OWNER, null),
     },
+    {
+      row: "is not listed to this sign-in",
+      reread: { status: 200, body: { hosts: [] } },
+    },
   ];
   // A release the cloud may still take leaves its ownership unconfirmed; one
   // the cloud refused, or that never left, failed whatever the row reads.
@@ -983,7 +1065,7 @@ describe("buildHostClaimCommand", () => {
       expect.anything(),
     );
     expect(requests.map(({ url }) => url)).toEqual([
-      `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2Cbinding`,
+      `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2Cbinding&claimHostId=${HOST_ID}`,
       `${AUTHN}/api/v3/hosts/${HOST_ID}/team-release`,
       `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2Cbinding`,
     ]);

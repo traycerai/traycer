@@ -175,6 +175,8 @@ export function ModalFixture() {
               onOpenProviderSettings={() => undefined}
               onOpenHostUpdates={() => undefined}
               onClosePicker={() => setOpen(false)}
+              onSignInProfile={null}
+              onRetryModels={null}
               listRef={listRef}
               listKey="fixture"
               visibleRows={ROWS}

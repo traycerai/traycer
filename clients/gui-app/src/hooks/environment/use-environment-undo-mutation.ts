@@ -8,6 +8,7 @@ import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-enviro
 import {
   invalidateEnvironmentReads,
   useEnvironmentCloud,
+  useEnvironmentHandOver,
 } from "@/hooks/environment/use-environment-cloud";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
 import { environmentCloudHostError } from "@/lib/environment/environment-cloud-calls";
@@ -28,6 +29,7 @@ const UNDO_READS = [
 export function useEnvironmentUndoMutation() {
   const queryClient = useQueryClient();
   const cloud = useEnvironmentCloud();
+  const handOver = useEnvironmentHandOver();
   const { environmentId } = usePersonalEnvironment(true);
   return useMutation<UndoOutcome, HostRpcError, { readonly noticeId: string }>({
     mutationKey: environmentMutationKeys.undo(),
@@ -37,7 +39,9 @@ export function useEnvironmentUndoMutation() {
         if (cloud === null || environmentId === null)
           throw hostClientUnavailableError(METHOD);
         try {
-          return await undoNotice(cloud(), environmentId, noticeId);
+          const undone = await undoNotice(cloud(), environmentId, noticeId);
+          await handOver(environmentId);
+          return undone;
         } catch (error) {
           throw environmentCloudHostError(METHOD, error);
         }
