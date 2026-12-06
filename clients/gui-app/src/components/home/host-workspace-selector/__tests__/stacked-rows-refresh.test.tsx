@@ -21,6 +21,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorktreeWorkspaceSummaryV15 } from "@traycer/protocol/host/worktree-schemas";
 import type { ResolvedFolder } from "@/lib/workspace/resolved-folder";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import { ActiveHostWorkspaceControls } from "../host-workspace-selector";
 
@@ -134,17 +135,25 @@ vi.mock("@/components/ui/select", () => ({
   ),
 }));
 
-vi.mock("@/lib/host", () => ({
-  useHostBinding: () => ({
-    directory: {
-      selectById: mocks.selectHost,
-      refresh: mocks.refreshDirectory,
-    },
-  }),
-  useHostClient: () => hostClient,
-  // The SPINE, a separate export.
-  useHostRuntimeClient: () => hostClient,
-}));
+vi.mock("@/lib/host", () => {
+  // What the environment status lifecycle reads, at the real directory's types.
+  const reads = {
+    findById: () => null,
+    onChange: () => ({ dispose: () => undefined }),
+  } satisfies Pick<HostDirectoryService, "findById" | "onChange">;
+  return {
+    useHostBinding: () => ({
+      directory: {
+        selectById: mocks.selectHost,
+        refresh: mocks.refreshDirectory,
+        ...reads,
+      },
+    }),
+    useHostClient: () => hostClient,
+    // The SPINE, a separate export.
+    useHostRuntimeClient: () => hostClient,
+  };
+});
 
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => mocks.activeHostId.current,
