@@ -55,8 +55,8 @@ function persistedSeen(persistedState: unknown): SeenRecord {
  * What this window holds joined with incoming marks, newest `cap` kept.
  * Pairs are only ever added, so a union loses nothing: storage that was
  * cleared or never written does not erase this window's marks, and another
- * window's marks are taken in. On equal timestamps a mark this window does
- * not hold yet wins: the mark just taken, or one written since.
+ * window's marks are taken in. Incoming marks this window does not hold
+ * land after its own, so on equal timestamps the stable sort keeps them.
  */
 function unionSeen(
   held: SeenRecord,
@@ -66,11 +66,8 @@ function unionSeen(
   const merged: Record<string, number> = { ...held, ...incoming };
   const entries = Object.entries(merged);
   if (entries.length <= cap) return merged;
-  const isNew = (key: string): number => (Object.hasOwn(held, key) ? 0 : 1);
   return Object.fromEntries(
-    entries
-      .toSorted((a, b) => a[1] - b[1] || isNew(a[0]) - isNew(b[0]))
-      .slice(entries.length - cap),
+    entries.toSorted((a, b) => a[1] - b[1]).slice(entries.length - cap),
   );
 }
 

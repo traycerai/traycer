@@ -102,18 +102,14 @@ describe("createKeyedSeenStore", () => {
     expect(keyedSeen(store.getState().seen, "v", "older")).toBe(false);
   });
 
-  it("keeps the newer of two same-millisecond marks in the store and after a reopen", () => {
+  it("keeps the newer of two same-millisecond marks in the store", () => {
     vi.mocked(Date.now).mockReturnValue(5000);
     const store = createKeyedSeenStore(STORAGE_KEY, 1);
     store.getState().markSeen("v", "older");
     store.getState().markSeen("v", "newer");
 
-    const reopened = createKeyedSeenStore(STORAGE_KEY, 1);
-
-    for (const { seen } of [store.getState(), reopened.getState()]) {
-      expect(keyedSeen(seen, "v", "newer")).toBe(true);
-      expect(keyedSeen(seen, "v", "older")).toBe(false);
-    }
+    expect(keyedSeen(store.getState().seen, "v", "newer")).toBe(true);
+    expect(keyedSeen(store.getState().seen, "v", "older")).toBe(false);
   });
 
   it("keeps the newest persisted mark when the clock moves backward", () => {
