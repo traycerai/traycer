@@ -224,8 +224,10 @@ function NarratingWindowHostModal(props: {
   // the two can never disagree about whether an app exists behind this
   // surface. The authority's no-peer wait also uses the startup card over a
   // mounted app, without a pointer trap.
-  const showStartupCard =
-    gateBlocksApp(predicateInput) || narration.keepConnectingCard === true;
+  const showStartupCard = usesStartupCard(
+    gateBlocksApp(predicateInput),
+    narration,
+  );
   // `gateCardReadiness` rather than the boolean wrapper: the log's whole value
   // is naming WHICH card won, and re-deriving that from the readiness here
   // would be the second copy this suppression exists to avoid.
@@ -356,6 +358,17 @@ function NarratingWindowHostModal(props: {
  * The toast stays quiet for a door refusal only while its cover is drawn, so this must match the
  * branches of `NarratingWindowHostModal` that return one.
  */
+function usesStartupCard(
+  gateBlocks: boolean,
+  narration: Extract<WindowNarrationState, { readonly kind: "narrating" }>,
+): boolean {
+  return (
+    gateBlocks ||
+    narration.keepConnectingCard === true ||
+    narration.cause === "local-record-stalled"
+  );
+}
+
 function drawsNarration(
   gateCardDrawn: boolean,
   signOutQuestionOpen: boolean,
@@ -389,7 +402,10 @@ function hasSettledFailure(
   narration: Extract<WindowNarrationState, { readonly kind: "narrating" }>,
   presentation: DefaultHostReadinessPresentation,
 ): SettledFailure {
-  if (narration.cause === "no-usable-host")
+  if (
+    narration.cause === "no-usable-host" ||
+    narration.cause === "local-record-stalled"
+  )
     return { failed: true, slow: false };
   if (narration.cause === "door-state" || narration.keepConnectingCard === true)
     return { failed: false, slow: false };

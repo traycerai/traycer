@@ -41,6 +41,11 @@ import {
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import {
+  installHostConnectionRegistrySource,
+  resetHostConnectionRegistryForTest,
+} from "@traycer-clients/shared/host-client/host-connection-registry";
 
 const handles: OpenedStoreForTest[] = [];
 
@@ -52,6 +57,7 @@ afterEach(() => {
     handle.dispose();
   }
   handles.length = 0;
+  resetHostConnectionRegistryForTest();
 });
 
 describe("useRegisteredEpicLiveAgents", () => {
@@ -236,6 +242,69 @@ describe("useEpicArtifactRecords", () => {
         "host-session",
       )?.hostId,
     ).toBe("host-a");
+  });
+
+  it("keeps the environment owner key on a projected record reference for a team sandbox", () => {
+    const sandbox: RemoteHostDirectoryEntry = {
+      hostId: "host-team-sandbox",
+      label: "Team sandbox",
+      kind: "remote",
+      websocketUrl: null,
+      version: null,
+      transportDialability: "not-dialable",
+      owner: null,
+      publicKey: "team-key",
+      relayFuseGrace: false,
+      remoteStatus: {
+        connectivity: "offline",
+        viewerReachability: "ok",
+        clientCloud: "ok",
+        updateState: "current",
+        appVersion: null,
+        lastSeenAt: null,
+      },
+      sandbox: {
+        state: "suspended",
+        frozen: false,
+        profile: null,
+        ownerTeamName: "Platform",
+        ownerTeamId: "team-1",
+      },
+    };
+    installHostConnectionRegistrySource({
+      directory: {
+        findById: (hostId) => (hostId === sandbox.hostId ? sandbox : null),
+        onDirectoryChanged: () => ({ dispose: () => undefined }),
+      },
+      leases: null,
+    });
+    const handle = createHandle("epic-team-sandbox-owner");
+    handleHostIds.set(handle, "host-session");
+    handle.store.setState({
+      chats: {
+        allIds: ["env-owned-chat"],
+        byId: {
+          "env-owned-chat": {
+            ...chat("env-owned-chat", "claude"),
+            userId: "env_team",
+            hostId: sandbox.hostId,
+          },
+        },
+      },
+    });
+
+    expect(
+      epicNodeRefForNodeId(
+        handle.store.getState(),
+        "env-owned-chat",
+        "host-session",
+      ),
+    ).toMatchObject({
+      id: "env-owned-chat",
+      type: "chat",
+      hostId: sandbox.hostId,
+      ownerUserId: "env_team",
+    });
   });
 });
 

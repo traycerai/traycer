@@ -194,6 +194,12 @@ export function statusBarSegmentTooltip(
     return `${providerName} · ${chatCredentialNoticeText(segment.chatCredential)}`;
   }
   if (segment.state === "unavailable" && segment.reason !== null) {
+    if (
+      segment.providerId === "antigravity" &&
+      segment.reason === "not_signed_in"
+    ) {
+      return `${providerName} · Sign in to see usage`;
+    }
     return `${providerName} · ${formatUnavailableReason(segment.reason)}`;
   }
   if (segment.state === "cold") return `${providerName} · no reading yet`;
@@ -219,6 +225,13 @@ export function statusBarUsageTriggerName(
 ): string {
   if (cluster.kind !== "segments") return "Usage limits";
   const readings = cluster.segments.flatMap((segment) => {
+    if (
+      segment.state === "unavailable" &&
+      segment.providerId === "antigravity" &&
+      segment.reason === "not_signed_in"
+    ) {
+      return [`${statusBarSegmentName(segment)} · Sign in to see usage`];
+    }
     // A `transient` segment has no reading and says so in words the trigger's
     // `aria-label` would otherwise override - the one state whose text a
     // screen reader could not reach any other way. `cold` and `unavailable`

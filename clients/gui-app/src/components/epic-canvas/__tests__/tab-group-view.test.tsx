@@ -578,11 +578,13 @@ const CHAT: EpicCanvasTileRef = {
   hostId: "host-A",
 };
 
-function createIndexUnavailableChatHandle(instanceId: string | null): {
+function createIndexUnavailableChatHandle(
+  instanceId: string | null,
+  expectedOwnerUserId: string | null,
+): {
   readonly handle: ChatSessionStoreHandle;
   readonly callbacks: ChatStreamCallbacks;
 } {
-  const expectedOwnerUserId = instanceId === null ? null : "clicked-owner";
   const callbacksRef: { current: ChatStreamCallbacks | null } = {
     current: null,
   };
@@ -2866,7 +2868,7 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
     });
     const clickedOwnerCopyTileId = "published-chat:epic-1:clicked-owner:chat-1";
     testState.useActualChatSessionRegistry = true;
-    const poolSession = createIndexUnavailableChatHandle(null);
+    const poolSession = createIndexUnavailableChatHandle(null, null);
     const indexUnavailableReason: Parameters<
       ChatStreamCallbacks["onConnectionStatus"]
     >[1] = {
@@ -2946,6 +2948,59 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
     ).toBeNull();
   });
 
+  it("uses the selected environment owner for a resting sandbox pool refusal", async () => {
+    const selected: EpicCanvasTileRef = { ...CHAT, ownerUserId: "env_team" };
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: {
+        userId: "clicked-owner",
+        userName: "Creator",
+        email: "creator@example.test",
+      },
+      contextMetadata: { userId: "clicked-owner", username: "Creator" },
+    });
+    testState.useActualChatSessionRegistry = true;
+    testState.projectedOwnerUserId = "env_team";
+    testState.directoryEntries.set(
+      CHAT.hostId,
+      remoteEntry(CHAT.hostId, sandboxFacts("team-1")),
+    );
+    witness.set({
+      ownerHostId: CHAT.hostId,
+      state: "at-rest",
+      catchingUp: null,
+    });
+    const session = createIndexUnavailableChatHandle(
+      selected.instanceId,
+      "env_team",
+    );
+    session.callbacks.onConnectionStatus(
+      "closed",
+      {
+        kind: "fatalError",
+        signInVerdict: null,
+        details: {
+          code: "CHAT_INDEX_UNAVAILABLE",
+          reason: "Chat index unavailable",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+        },
+      },
+      null,
+      null,
+    );
+    seedCanvas([selected], selected.instanceId);
+    render(witnessedGroupView());
+    const copyId = "published-chat:epic-1:env_team:chat-1";
+    await waitFor(() =>
+      expect(testState.renderedTileRefs.get(copyId)).toMatchObject({
+        type: "published-chat",
+        ownerUserId: "env_team",
+        hostId: POOL_HOST_ID,
+      }),
+    );
+  });
+
   it("keeps the clicked-owner pool copy through eviction only for its open instance", async () => {
     const clickedChat: EpicCanvasTileRef = {
       ...CHAT,
@@ -2983,7 +3038,10 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
       CHAT.hostId,
       remoteEntry(CHAT.hostId, sandboxFacts("team-1")),
     );
-    const session = createIndexUnavailableChatHandle(clickedChat.instanceId);
+    const session = createIndexUnavailableChatHandle(
+      clickedChat.instanceId,
+      "clicked-owner",
+    );
     session.callbacks.onConnectionStatus(
       "closed",
       indexUnavailableReason,
@@ -3066,6 +3124,7 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
     };
     const loadedSession = createIndexUnavailableChatHandle(
       loadedChat.instanceId,
+      "clicked-owner",
     );
     const snapshot = clickedOwnerPoolSnapshot();
     const skeleton = clickedOwnerPoolSkeleton(snapshot);

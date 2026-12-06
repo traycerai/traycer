@@ -158,9 +158,8 @@ function status(code: number): Promise<Response> {
   return Promise.resolve(new Response(null, { status: code }));
 }
 
-// The `/api/v3/auth/refresh` response rotates both tokens. Copied from the
-// sibling `auth-service.test.ts` harness for the same reason `deviceSignIn`
-// is - that file is deliberately not touched by this task.
+// The `/api/v3/auth/refresh` response rotates both tokens, as in
+// `auth-service-lifecycle.fixture.ts`.
 function okWithRefreshToken(token: string): Promise<Response> {
   return Promise.resolve(
     new Response(JSON.stringify({ token, refreshToken: `${token}-refresh` }), {
@@ -230,11 +229,8 @@ function externalSessionForUser(
 
 /**
  * Drives a full device-flow sign-in: start the attempt, then settle its poll
- * on the `authorized` terminal and wait for the signed-in projection. Copied
- * from the sibling `auth-service.test.ts` harness rather than imported - that
- * file is deliberately not touched by this task, and the helper is a handful
- * of lines that would otherwise force a cross-file coupling neither file
- * needs.
+ * on the `authorized` terminal and wait for the signed-in projection, as in
+ * `auth-service-lifecycle.fixture.ts`.
  */
 async function deviceSignIn(
   service: AuthService,
@@ -483,7 +479,7 @@ describe("AuthService authorization-loss remote-session sweep", () => {
 
     // Terminal server verdict: BOTH the access-token validation and the
     // refresh both reject. This is exactly the driving mechanism the sibling
-    // `auth-service.test.ts` uses for
+    // `auth-service-session-lifecycle.test.ts` uses for
     // "reactive refresh-rejected demotes to unverified (file kept,
     // session-expired)" - reused here rather than duplicated, layering the
     // remote-session assertion on top.

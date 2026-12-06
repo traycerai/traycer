@@ -1,4 +1,6 @@
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 // The Overview re-provides a scoped STREAM binding beside its unary one (for
 // the Data & migration group), and the real hook reads `useAuthService` -
 // which this suite deliberately does not stand up. `null` keeps the panel on
@@ -24,6 +26,7 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
 interface HostBindingMock {
   readonly hostClient: unknown;
   readonly directory: {
+    readonly findById: (hostId: string) => null;
     readonly getLocalEntry: () => { readonly hostId: string } | null;
     // `HostRestartSessions` (mounted inside `RestartHostConfirmDialog`) calls
     // `useFocusModel()` -> `useConnectableHostIds()` -> `useHostDirectoryList()`,
@@ -206,6 +209,7 @@ function bindingWith(hostClient: unknown): HostBindingMock {
   return {
     hostClient,
     directory: {
+      findById: () => null,
       getLocalEntry: () => null,
       list: () => Promise.resolve([]),
       onChange: () => ({ dispose: () => undefined }),
@@ -285,6 +289,7 @@ afterEach(() => {
   resetSettingsOpenIntentForTests();
   useSettingsSearchStore.setState({ pendingReveal: null });
   useSettingsHostScopeStore.getState().reset();
+  useSettingsEnvironmentPickStore.setState({ pick: null, acts: 0 });
   scopeOverrides.current = {};
   hostBindingMock.current = null;
   window.innerWidth = initialInnerWidth;
@@ -509,6 +514,25 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
     renderPanel();
 
     expect(activeTabTestId()).toBe("host-overview-tab-updates");
+    expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
+  });
+
+  it("does not move the page to the named host once a pick was made after the open", () => {
+    const fixture = buildFixture("host-a");
+    recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
+    hostBindingMock.current = bindingWith(fixture.client);
+    scopeOverrides.current = scopeFrom("host-a", fixture);
+    armSettingsOpenIntent({
+      section: "host",
+      resetToGeneral: false,
+      tab: "updates",
+      draft: null,
+      hostId: "host-b",
+    });
+    useSettingsEnvironmentPickStore.getState().setPick(PERSONAL_PICK);
+    renderPanel();
+
+    expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
     expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
   });
 

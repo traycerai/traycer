@@ -6,7 +6,9 @@ import {
   assertStopped,
   blockerCodes,
   harnessScope,
+  hostStartAt,
   readActiveJournal,
+  readLocation,
 } from "./engine-fixtures";
 
 describe.skipIf(process.platform === "win32")(
@@ -15,7 +17,7 @@ describe.skipIf(process.platform === "win32")(
   () => {
     const scope = harnessScope();
 
-    it("a source write during the final verify-copy (switched) stops the run before activation", async () => {
+    it("a source write during the final verify-copy (switched) rolls back before activation", async () => {
       const h = await scope.create();
       const target = h.tree.filePaths[0];
       if (target === undefined) throw new Error("the seeded tree has no files");
@@ -44,7 +46,11 @@ describe.skipIf(process.platform === "win32")(
       expect(
         blockerCodes(result).some((code) => code.startsWith("source-")),
       ).toBe(true);
-      expect(readActiveJournal(h.bootstrapDir).phase).toBe("switched");
+      const journal = readActiveJournal(h.bootstrapDir);
+      expect(journal.phase).toBe("rolled-back");
+      expect(journal.rollbackFromPhase).toBe("switched");
+      expect(readLocation(h.bootstrapDir)).toBeNull();
+      expect(h.services.starts).toEqual([hostStartAt(h.sourceRoot)]);
     });
   },
 );

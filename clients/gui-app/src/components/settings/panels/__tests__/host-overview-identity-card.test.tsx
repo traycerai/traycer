@@ -55,7 +55,10 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
-import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
+import {
+  hostScopeOptionFixture,
+  teamComputerOptionFixture,
+} from "@/components/settings/host-scope/host-scope-fixture";
 import type { HostScopeSandbox } from "@/components/settings/host-scope/host-scope-model";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { HostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
@@ -462,6 +465,53 @@ describe("<HostSettingsPanel /> Overview identity card — Busy/Idle status", ()
 });
 
 describe("<HostSettingsPanel /> Overview identity card — window binding", () => {
+  it("disables Activate for a remote team computer while keeping it available for the local team computer", async () => {
+    const remoteFixture = buildOverviewHostFixture({
+      hostId: "team-elsewhere",
+      isLocalMachine: false,
+    });
+    recordNegotiatedHostMethods("team-elsewhere", ALL_OVERVIEW_METHODS);
+    hostBindingMock.current = { hostClient: remoteFixture.client };
+    scopeOverrides.current = {
+      host: teamComputerOptionFixture("team-elsewhere", false),
+      hostId: "team-elsewhere",
+      status: "ready",
+      client: remoteFixture.client,
+    };
+    renderPanel(undefined);
+
+    const remoteActivate =
+      await screen.findByTestId<HTMLButtonElement>("host-make-active");
+    expect(remoteActivate.disabled).toBe(true);
+    const remoteTooltipTrigger = remoteActivate.parentElement;
+    if (remoteTooltipTrigger === null)
+      throw new Error("expected a tooltip trigger around Activate");
+    fireEvent.focus(remoteTooltipTrigger);
+    expect((await screen.findByRole("tooltip")).textContent).toBe(
+      "A team's machine can't be the app's default.",
+    );
+
+    cleanup();
+    const localFixture = buildOverviewHostFixture({
+      hostId: "team-local",
+      isLocalMachine: true,
+    });
+    recordNegotiatedHostMethods("team-local", ALL_OVERVIEW_METHODS);
+    hostBindingMock.current = { hostClient: localFixture.client };
+    scopeOverrides.current = {
+      host: teamComputerOptionFixture("team-local", true),
+      hostId: "team-local",
+      status: "ready",
+      client: localFixture.client,
+    };
+    renderPanel(undefined);
+
+    expect(
+      (await screen.findByTestId<HTMLButtonElement>("host-make-active"))
+        .disabled,
+    ).toBe(false);
+  });
+
   it("host.isActive: false renders 'Activate' in the header cluster and calls scope.makeActive with the scoped host id", async () => {
     const fixture = buildOverviewHostFixture({
       hostId: "host-a",

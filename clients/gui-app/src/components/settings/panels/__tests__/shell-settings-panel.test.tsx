@@ -101,6 +101,8 @@ import {
 } from "@/components/settings/panels/__tests__/host-config-rpc-test-support";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
+import type { ReactNode } from "react";
+import { useEnvironmentMoveStopMutation } from "@/hooks/environment/use-environment-move-stop-mutation";
 
 afterEach(() => {
   cleanup();
@@ -146,7 +148,7 @@ function renderShellPanelOverRpc(options: {
   readonly hostId?: string;
   readonly isLocalMachine?: boolean;
   readonly connectable?: boolean;
-  /** Supplies the Personal page context that offers local values for Use everywhere. */
+  /** Supplies the Personal page context with host-kept values (a variable's is never shown). */
   readonly localOverrides?: readonly LocalOverride[];
   /**
    * Recorded via `recordNegotiatedHostMethods`. Defaults to the full shell
@@ -1424,6 +1426,188 @@ describe("<ShellSettingsPanel /> host environment variables", () => {
   });
 });
 
+describe("<ShellSettingsPanel /> adding a variable", () => {
+  function typeNewVariable(name: string, value: string): void {
+    fireEvent.change(screen.getByLabelText("New variable name"), {
+      target: { value: name },
+    });
+    fireEvent.change(screen.getByLabelText("New variable value"), {
+      target: { value },
+    });
+  }
+
+  async function expectListed(name: string, value: string): Promise<void> {
+    expect(await screen.findByLabelText(`Value for ${name}`)).toHaveProperty(
+      "value",
+      value,
+    );
+    expect(screen.queryByLabelText("New variable name")).toBeNull();
+  }
+
+  it.each([["New variable name"], ["New variable value"]])(
+    "adds on Enter in the %s box",
+    async (field) => {
+      const { cli } = renderShellPanelOverRpc({});
+      await openEnvAdd();
+      typeNewVariable("NODE_ENV", "production");
+      fireEvent.keyDown(screen.getByLabelText(field), { key: "Enter" });
+
+      await expectListed("NODE_ENV", "production");
+      expect(cli.envOverrides).toEqual([
+        { key: "NODE_ENV", value: "production" },
+      ]);
+    },
+  );
+
+  it("does not add on Enter while Apply is disabled", async () => {
+    const { cli } = renderShellPanelOverRpc({});
+    await openEnvAdd();
+    typeNewVariable("", "production");
+    fireEvent.keyDown(screen.getByLabelText("New variable value"), {
+      key: "Enter",
+    });
+
+    expect(screen.getByLabelText("New variable value")).toHaveProperty(
+      "value",
+      "production",
+    );
+    expect(cli.envOverrides).toEqual([]);
+  });
+
+  it("lists a variable added with Apply", async () => {
+    const { cli } = renderShellPanelOverRpc({});
+    await openEnvAdd();
+    typeNewVariable("NODE_ENV", "production");
+    fireEvent.click(screen.getByRole("button", { name: "Apply variable" }));
+
+    await expectListed("NODE_ENV", "production");
+    expect(cli.envOverrides).toEqual([
+      { key: "NODE_ENV", value: "production" },
+    ]);
+  });
+
+  it("lists a variable added with Apply on a stopped computer", async () => {
+    const cli = renderShellPanelStoppedLocal({ configure: () => undefined });
+    await openEnvAdd();
+    typeNewVariable("NODE_ENV", "production");
+    fireEvent.click(screen.getByRole("button", { name: "Apply variable" }));
+
+    await expectListed("NODE_ENV", "production");
+    expect(cli.envOverrides).toEqual([
+      { key: "NODE_ENV", value: "production" },
+    ]);
+  });
+
+  it("adds on Enter on a stopped computer", async () => {
+    const cli = renderShellPanelStoppedLocal({ configure: () => undefined });
+    await openEnvAdd();
+    typeNewVariable("NODE_ENV", "production");
+    fireEvent.keyDown(screen.getByLabelText("New variable value"), {
+      key: "Enter",
+    });
+
+    await expectListed("NODE_ENV", "production");
+    expect(cli.envOverrides).toEqual([
+      { key: "NODE_ENV", value: "production" },
+    ]);
+  });
+});
+
+describe("<ShellSettingsPanel /> after Stop using Personal", () => {
+  function StopButton(props: {
+    readonly client: ConfigHostFixture["client"];
+    readonly kind: string;
+    readonly itemKey: string;
+  }): ReactNode {
+    const stop = useEnvironmentMoveStopMutation(props.client);
+    return (
+      <button
+        type="button"
+        onClick={() =>
+          stop.mutate({
+            profileMode: null,
+            profileSignIns: [],
+            choices: [
+              {
+                kind: props.kind,
+                key: props.itemKey,
+                choice: "remove_from_this_computer",
+              },
+            ],
+          })
+        }
+      >
+        Stop
+      </button>
+    );
+  }
+
+  /** The panel and a Stop on one query client; `removes` is what the host's Stop does. */
+  function renderWithStop(
+    cli: MockTraycerCli,
+    item: { readonly kind: string; readonly key: string },
+    removes: () => void,
+  ): () => void {
+    const stopped = vi.fn(() => {
+      removes();
+      return Promise.resolve({ outcome: "stopped" as const });
+    });
+    const fixture = renderShellPanelOverRpc({
+      cli,
+      methods: [...CONFIG_SHELL_METHODS, "environment.move.stop"],
+      overrideHandlers: { "environment.move.stop": stopped },
+    });
+    render(
+      <QueryClientProvider client={fixture.queryClient}>
+        <StopButton
+          client={fixture.client}
+          kind={item.kind}
+          itemKey={item.key}
+        />
+      </QueryClientProvider>,
+    );
+    return () => {
+      fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    };
+  }
+
+  it("drops a variable Stop removed from this computer", async () => {
+    const cli = new MockTraycerCli();
+    cli.envOverrides = [{ key: "NODE_ENV", value: "production" }];
+    const stop = renderWithStop(
+      cli,
+      { kind: "variable", key: "NODE_ENV" },
+      () => {
+        cli.envOverrides = [];
+      },
+    );
+    expect(await screen.findByLabelText("Value for NODE_ENV")).toBeTruthy();
+
+    stop();
+
+    await waitFor(() =>
+      expect(screen.queryByLabelText("Value for NODE_ENV")).toBeNull(),
+    );
+  });
+
+  it("shows the shell this computer starts in after Stop removed its own", async () => {
+    const cli = new MockTraycerCli();
+    cli.shellConfig = { path: "/bin/fish", args: [], synthesised: false };
+    const stop = renderWithStop(cli, { kind: "shell", key: "shell" }, () => {
+      cli.shellConfig = {
+        path: "/bin/zsh",
+        args: ["-i", "-l"],
+        synthesised: true,
+      };
+    });
+    expect(await screen.findByText("Startup flags for fish")).toBeTruthy();
+
+    stop();
+
+    expect(await screen.findByText("Startup flags for zsh")).toBeTruthy();
+  });
+});
+
 describe("<ShellSettingsPanel /> host environment names that look like credentials", () => {
   const PASSWORD_URL = "https://user:pw@example.com/x";
 
@@ -1538,157 +1722,30 @@ describe("<ShellSettingsPanel /> host environment names that look like credentia
     expect(screen.queryByTestId("env-key-refusal")).toBeNull();
   });
 
-  it("offers Use everywhere for a password URL shown as dots and saves that URL", async () => {
-    const cli = envCli();
-    cli.envOverrides = [{ key: "REPO_URL", value: "https://example.com/path" }];
-    const { set } = envHandlers(cli);
-    const clear = vi.fn(() =>
-      Promise.resolve({
-        outcome: "saved" as const,
-        overrides: [],
-      }),
-    );
-    renderShellPanelOverRpc({
-      cli,
-      localOverrides: [localVariableOverride("REPO_URL", PASSWORD_URL)],
-      overrideHandlers: {
-        "config.env.set": set,
-        "config.env.localOverride.clear": clear,
-      },
-    });
-
-    const ownValue = await screen.findByTestId("env-row-own-value");
-    expect(ownValue.textContent).toContain("••••••••");
-    expect(ownValue.textContent).toContain("Use everywhere");
-    expect(ownValue.textContent).not.toContain(PASSWORD_URL);
-
-    fireEvent.click(screen.getByRole("button", { name: "Use everywhere" }));
-
-    await waitFor(() => {
-      expect(set).toHaveBeenCalledOnce();
-      expect(clear).toHaveBeenCalledOnce();
-    });
-    expect(set).toHaveBeenCalledWith({
-      key: "REPO_URL",
-      value: PASSWORD_URL,
-      executableWriteGrant: null,
-    });
-    expect(clear).toHaveBeenCalledWith({
-      target: { kind: "variable", key: "REPO_URL" },
-    });
-  });
-
-  it("still moves an ordinary local variable everywhere", async () => {
+  it("shows no own value and offers no Use everywhere for a variable a host still lists as its own", async () => {
     const cli = envCli();
     cli.envOverrides = [{ key: "LOG_LEVEL", value: "info" }];
     const { set } = envHandlers(cli);
-    const clear = vi.fn(() =>
-      Promise.resolve({
-        outcome: "saved" as const,
-        overrides: [],
-      }),
-    );
-    renderShellPanelOverRpc({
-      cli,
-      localOverrides: [localVariableOverride("LOG_LEVEL", "error")],
-      overrideHandlers: {
-        "config.env.set": set,
-        "config.env.localOverride.clear": clear,
-      },
-    });
-
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Use everywhere" }),
-    );
-
-    await waitFor(() => {
-      expect(set).toHaveBeenCalledOnce();
-      expect(clear).toHaveBeenCalledOnce();
-    });
-    expect(set).toHaveBeenCalledWith({
-      key: "LOG_LEVEL",
-      value: "error",
-      executableWriteGrant: null,
-    });
-    expect(clear).toHaveBeenCalledWith({
-      target: { kind: "variable", key: "LOG_LEVEL" },
-    });
-  });
-
-  it("clears a host's own variable after its save resolves, even if the panel unmounts", async () => {
-    let releaseSave: (() => void) | undefined;
-    const cli = envCli();
-    cli.envOverrides = [{ key: "LOG_LEVEL", value: "info" }];
-    const set = vi.fn(
-      async (request: {
-        key: string;
-        value: string | null;
-        executableWriteGrant: string | null;
-      }) => {
-        await new Promise<void>((resolve) => {
-          releaseSave = resolve;
-        });
-        return { key: request.key, value: request.value };
-      },
-    );
-    const clear = vi.fn(() =>
-      Promise.resolve({ outcome: "saved" as const, overrides: [] }),
-    );
-    const panel = renderShellPanelOverRpc({
-      cli,
-      localOverrides: [localVariableOverride("LOG_LEVEL", "error")],
-      overrideHandlers: {
-        "config.env.set": set,
-        "config.env.localOverride.clear": clear,
-      },
-    });
-
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Use everywhere" }),
-    );
-    await waitFor(() => expect(set).toHaveBeenCalledOnce());
-    expect(clear).not.toHaveBeenCalled();
-
-    panel.unmountPanel();
-    if (releaseSave === undefined) throw new Error("save did not start");
-    act(() => releaseSave?.());
-
-    await waitFor(() => expect(clear).toHaveBeenCalledOnce());
-    expect(clear).toHaveBeenCalledWith({
-      target: { kind: "variable", key: "LOG_LEVEL" },
-    });
-  });
-
-  it("keeps a host's own variable when saving it for everyone fails", async () => {
-    let rejectSave: ((error: Error) => void) | undefined;
-    const failedSave = new Promise<never>((_resolve, reject) => {
-      rejectSave = reject;
-    });
-    const cli = envCli();
-    cli.envOverrides = [{ key: "LOG_LEVEL", value: "info" }];
-    const set = vi.fn(() => failedSave);
     const clear = vi.fn(() =>
       Promise.resolve({ outcome: "saved" as const, overrides: [] }),
     );
     renderShellPanelOverRpc({
       cli,
-      localOverrides: [localVariableOverride("LOG_LEVEL", "error")],
+      localOverrides: [
+        localVariableOverride("LOG_LEVEL", "error"),
+        localVariableOverride("REPO_URL", PASSWORD_URL),
+      ],
       overrideHandlers: {
         "config.env.set": set,
         "config.env.localOverride.clear": clear,
       },
     });
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Use everywhere" }),
-    );
-    await waitFor(() => expect(set).toHaveBeenCalledOnce());
-    if (rejectSave === undefined) throw new Error("save did not start");
-    await act(async () => {
-      rejectSave?.(new Error("save failed"));
-      await failedSave.catch(() => undefined);
-    });
-
+    expect(await screen.findByLabelText("Name for LOG_LEVEL")).toBeTruthy();
+    expect(screen.queryByTestId("env-row-own-value")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Use everywhere" })).toBeNull();
+    expect(screen.queryByText(/Use everywhere/)).toBeNull();
+    expect(set).not.toHaveBeenCalled();
     expect(clear).not.toHaveBeenCalled();
   });
 });

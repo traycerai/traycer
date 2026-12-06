@@ -261,6 +261,28 @@ export type EnvironmentUploadReceipt = z.infer<
   typeof environmentUploadReceiptSchema
 >;
 
+/**
+ * `environment.readNow`: a save this computer's own client made at authn in
+ * `environmentId`, handed to its host. `applied` once a read the host began
+ * after the call was applied, so a child the host spawns next starts with
+ * that save; false at once when the host serves another environment or none,
+ * and false when it could not read then (its binding in doubt, or that read
+ * failed).
+ */
+export const environmentReadNowRequestSchema = lazySchema(() =>
+  z.object({ environmentId: z.string().min(1) }),
+);
+export type EnvironmentReadNowRequest = z.infer<
+  typeof environmentReadNowRequestSchema
+>;
+
+export const environmentReadNowResponseSchema = lazySchema(() =>
+  z.object({ applied: z.boolean() }),
+);
+export type EnvironmentReadNowResponse = z.infer<
+  typeof environmentReadNowResponseSchema
+>;
+
 export const environmentStatusRequestSchema = emptyRequestSchema;
 export type EnvironmentStatusRequest = z.infer<
   typeof environmentStatusRequestSchema
@@ -373,7 +395,11 @@ export const environmentMoveAttemptOutcomeSchema = lazySchema(() => {
       state: z.literal("needs_person"),
       reason: z.string().min(1),
     }),
-    z.object({ ...ids, state: z.literal("done") }),
+    z.object({
+      ...ids,
+      state: z.literal("done"),
+      movedItemCount: z.number().int().nonnegative().optional(),
+    }),
   ]);
 });
 export type EnvironmentMoveAttemptOutcome = z.infer<
@@ -381,12 +407,85 @@ export type EnvironmentMoveAttemptOutcome = z.infer<
 >;
 
 /**
+ * Where a started attempt takes the computer: Personal (a Move) or a team (a
+ * give). The host names it from the attempt's own record, never from what
+ * the computer looks like.
+ */
+export const environmentMoveTargetSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("personal") }),
+    z.object({
+      kind: z.literal("team"),
+      environmentId: z.string().min(1),
+      teamId: z.string().min(1),
+    }),
+  ]),
+);
+export type EnvironmentMoveTarget = z.infer<typeof environmentMoveTargetSchema>;
+
+/**
+ * The attempt `environment.status` reports: its outcome and its `target`.
+ * `target` is null when the attempt's record does not say (it has ended and
+ * its record is gone) and from a host that does not report it.
+ */
+export const environmentStatusMoveSchema = lazySchema(() =>
+  z.intersection(
+    environmentMoveAttemptOutcomeSchema,
+    z.object({
+      target: environmentMoveTargetSchema.nullable().default(null),
+    }),
+  ),
+);
+export type EnvironmentStatusMove = z.infer<typeof environmentStatusMoveSchema>;
+
+/** What a Stop did with one Personal sign-in folder; ids and the outcome only. */
+export const environmentMoveProfileResultSchema = lazySchema(() =>
+  z.object({
+    providerId: providerIdSchema,
+    profileId: z.string().min(1),
+    signIn: z.enum([
+      "not-needed",
+      "skipped",
+      "installed",
+      "installation-pending",
+      "sign-in-unavailable",
+      "installation-failed",
+    ]),
+  }),
+);
+export type EnvironmentMoveProfileResult = z.infer<
+  typeof environmentMoveProfileResultSchema
+>;
+
+/**
+ * The last Stop's sign-in results, as its own answer carried them, for an app
+ * whose answer was lost. `pending` while a Stop that keeps Personal sign-ins
+ * is still releasing them; `ended` once the Stop's results are known (none for
+ * a Stop that kept no sign-ins). Null with `stoppedAt` null, and for a stop
+ * this computer recorded no results for: there is nothing to say.
+ */
+export const environmentStopResultsSchema = lazySchema(() =>
+  z.discriminatedUnion("state", [
+    z.object({ state: z.literal("pending") }),
+    z.object({
+      state: z.literal("ended"),
+      profileResults: z.array(environmentMoveProfileResultSchema),
+    }),
+  ]),
+);
+export type EnvironmentStopResults = z.infer<
+  typeof environmentStopResultsSchema
+>;
+
+/**
  * Null until a start, never `not_found`; an attempt staged and never started
- * leaves it null. A `@1.2` answer upgrades with null.
+ * leaves it null. A `@1.2` answer upgrades with null. `stopResults` is null
+ * from a host that does not record them.
  */
 export const environmentStatusResponseSchemaV13 = lazySchema(() =>
   environmentStatusResponseSchemaV12.extend({
-    move: environmentMoveAttemptOutcomeSchema.nullable().default(null),
+    move: environmentStatusMoveSchema.nullable().default(null),
+    stopResults: environmentStopResultsSchema.nullable().default(null),
   }),
 );
 export type EnvironmentStatusResponseV13 = z.infer<

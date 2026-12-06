@@ -3,10 +3,18 @@ import {
   TUI_HARNESS_ID_TO_PROVIDER_ID,
   providerProfileAccentColorSchema,
   type ProviderProfile,
+  type ProvidersListResponse,
 } from "@traycer/protocol/host/provider-schemas";
 import { composeRequestAbort, untilAborted } from "../auth/request-abort";
 import { isRedirectAnswer } from "../auth/redirect-answer";
 import { PATH_ID_PATTERN } from "./path-id";
+import {
+  expectedHostHeaders,
+  isHostNotBound,
+  writeForExpectedHost,
+  type EnvironmentWriteTarget,
+  type ExpectedHost,
+} from "../environment/expected-host";
 
 /** Older list adapters can synthesize aliases; a folded record also names its canonical id. */
 export function isSyncedProviderProfile(
@@ -100,12 +108,19 @@ export type EnvironmentProviderKeyRecord = z.infer<
   typeof providerKeyListRowSchema
 >;
 
+/** The same shape as a computer's list: an id a person removed, never a row, with the ids folded into it. */
+export type EnvironmentRemovedProfile = NonNullable<
+  ProvidersListResponse["removedProfiles"]
+>[number];
+
 export interface EnvironmentProfileRecords {
   readonly profileSyncEnabled: boolean;
+  /** Each row lists the environment's aliases that name it. */
   readonly providers: readonly {
     readonly providerId: string;
     readonly profiles: readonly ProviderProfile[];
   }[];
+  readonly removedProfiles: readonly EnvironmentRemovedProfile[];
   readonly providerKeys: readonly EnvironmentProviderKeyRecord[];
 }
 
@@ -137,19 +152,19 @@ export interface ProfileRecordClient {
     callerSignal: AbortSignal | null,
   ): Promise<ProfileRecordListResult>;
   signOutProfileRecord(
-    environmentId: string,
+    target: EnvironmentWriteTarget,
     providerId: string,
     profileId: string,
     callerSignal: AbortSignal | null,
   ): Promise<ProfileRecordActionResult>;
   removeProfileRecord(
-    environmentId: string,
+    target: EnvironmentWriteTarget,
     providerId: string,
     profileId: string,
     callerSignal: AbortSignal | null,
   ): Promise<ProfileRecordActionResult>;
   nameProfileRecord(
-    environmentId: string,
+    target: EnvironmentWriteTarget,
     providerId: string,
     change: ProfileRecordNameChange,
     callerSignal: AbortSignal | null,
@@ -226,17 +241,20 @@ const providerKeyListRowSchema = z
     (row) => (row.state === "removed") === (row.removedAt !== null),
     "removedAt is set exactly when removed",
   );
-const listSchema = z.discriminatedUnion("enabled", [
-  z.strictObject({ enabled: z.literal(false) }),
-  z.strictObject({
-    enabled: z.literal(true),
-    environmentRevision: revisionSchema,
-    records: z.array(recordSchema),
-    removed: z.array(removedRecordSchema),
-    aliases: z.array(recordAliasSchema),
-    providerKeys: z.array(providerKeyListRowSchema),
-  }),
-]);
+export const profileRecordsSessionResponseSchema = z.discriminatedUnion(
+  "enabled",
+  [
+    z.strictObject({ enabled: z.literal(false) }),
+    z.strictObject({
+      enabled: z.literal(true),
+      environmentRevision: revisionSchema,
+      records: z.array(recordSchema),
+      removed: z.array(removedRecordSchema),
+      aliases: z.array(recordAliasSchema),
+      providerKeys: z.array(providerKeyListRowSchema),
+    }),
+  ],
+);
 const actionSchema = z.strictObject({
   profileId: profileIdSchema,
   harnessId: harnessIdSchema,
@@ -270,6 +288,7 @@ async function callRecord(
     | { readonly harnessId: string }
     | { readonly harnessId: string; readonly name: string }
     | null,
+  hostId: string | null,
   callerSignal: AbortSignal | null,
 ): Promise<RecordAnswer | null> {
   if (!PATH_ID_PATTERN.test(environmentId)) return null;
@@ -287,6 +306,7 @@ async function callRecord(
           Authorization: `Bearer ${bearerToken}`,
           Accept: "application/json",
           "Content-Type": "application/json",
+          ...expectedHostHeaders(hostId),
         },
         body: body === null ? null : JSON.stringify(body),
         redirect: "manual",
@@ -334,6 +354,14 @@ function harnessOf(providerId: string): string {
   );
 }
 
+function providerOf(harnessId: string): string {
+  return (
+    Object.entries(TUI_HARNESS_ID_TO_PROVIDER_ID).find(
+      ([harness]) => harness === harnessId,
+    )?.[1] ?? harnessId
+  );
+}
+
 /** Standing is computed by the broker, never against the app's clock. */
 export async function readProfileRecordsViaHttp(
   authnBaseUrl: string,
@@ -347,22 +375,36 @@ export async function readProfileRecordsViaHttp(
     environmentId,
     "",
     null,
+    null,
     callerSignal,
   );
   if (answer?.status !== 200) return failureResult(answer);
-  const parsed = listSchema.safeParse(answer.body);
+  const parsed = profileRecordsSessionResponseSchema.safeParse(answer.body);
   if (!parsed.success) return { kind: "failed" };
   if (!parsed.data.enabled)
     return {
       kind: "ok",
-      list: { profileSyncEnabled: false, providers: [], providerKeys: [] },
+      list: {
+        profileSyncEnabled: false,
+        providers: [],
+        removedProfiles: [],
+        providerKeys: [],
+      },
     };
+  const { records, removed, aliases } = parsed.data;
+  // A computer-scoped alias names that computer's own id; the session is no computer.
+  const aliasesOf = (harnessId: string, profileId: string): string[] =>
+    aliases
+      .filter(
+        (alias) =>
+          alias.sourceScope === "environment" &&
+          alias.harnessId === harnessId &&
+          alias.profileId === profileId,
+      )
+      .map((alias) => alias.oldProfileId);
   const groups = new Map<string, ProviderProfile[]>();
-  for (const record of parsed.data.records) {
-    const providerId =
-      Object.entries(TUI_HARNESS_ID_TO_PROVIDER_ID).find(
-        ([harness]) => harness === record.harnessId,
-      )?.[1] ?? record.harnessId;
+  for (const record of records) {
+    const providerId = providerOf(record.harnessId);
     const profiles = groups.get(providerId) ?? [];
     const color = providerProfileAccentColorSchema.safeParse(record.color);
     profiles.push({
@@ -389,6 +431,7 @@ export async function readProfileRecordsViaHttp(
       ambientDriftNotice: null,
       personNotice: record.readerLabel === "live" ? null : record.readerLabel,
       otherNames: record.otherNames,
+      aliases: aliasesOf(record.harnessId, record.profileId),
       ...(record.kind === "api_key"
         ? { apiKey: { supported: false, configured: true } }
         : {}),
@@ -404,6 +447,11 @@ export async function readProfileRecordsViaHttp(
         providerId,
         profiles,
       })),
+      removedProfiles: removed.map((entry) => ({
+        providerId: providerOf(entry.harnessId),
+        profileId: entry.profileId,
+        aliases: aliasesOf(entry.harnessId, entry.profileId),
+      })),
     },
   };
 }
@@ -414,6 +462,7 @@ export async function signOutProfileRecordViaHttp(
   environmentId: string,
   providerId: string,
   profileId: string,
+  expectedHost: ExpectedHost | null,
   callerSignal: AbortSignal | null,
 ): Promise<ProfileRecordActionResult> {
   const answer = await writeRecord(
@@ -424,6 +473,7 @@ export async function signOutProfileRecordViaHttp(
     profileId,
     "sign-out",
     null,
+    expectedHost,
     callerSignal,
   );
   return actionResult("sign-out", answer, providerId);
@@ -435,6 +485,7 @@ export async function removeProfileRecordViaHttp(
   environmentId: string,
   providerId: string,
   profileId: string,
+  expectedHost: ExpectedHost | null,
   callerSignal: AbortSignal | null,
 ): Promise<ProfileRecordActionResult> {
   const answer = await writeRecord(
@@ -445,6 +496,7 @@ export async function removeProfileRecordViaHttp(
     profileId,
     "remove",
     null,
+    expectedHost,
     callerSignal,
   );
   return actionResult("remove", answer, providerId);
@@ -457,6 +509,7 @@ export async function nameProfileRecordViaHttp(
   providerId: string,
   profileId: string,
   name: string,
+  expectedHost: ExpectedHost | null,
   callerSignal: AbortSignal | null,
 ): Promise<ProfileRecordNameResult> {
   const answer = await writeRecord(
@@ -467,6 +520,7 @@ export async function nameProfileRecordViaHttp(
     profileId,
     "name",
     name,
+    expectedHost,
     callerSignal,
   );
   if (answer?.status !== 200)
@@ -498,16 +552,24 @@ async function writeRecord(
   profileId: string,
   action: ProfileRecordAction,
   name: string | null,
+  expectedHost: ExpectedHost | null,
   callerSignal: AbortSignal | null,
 ): Promise<RecordAnswer | null> {
   if (!profileIdSchema.safeParse(profileId).success) return null;
   const harnessId = harnessOf(providerId);
-  return callRecord(
-    authnBaseUrl,
-    bearerToken,
+  return writeForExpectedHost(
     environmentId,
-    `/${encodeURIComponent(profileId)}/${action}`,
-    name === null ? { harnessId } : { harnessId, name },
-    callerSignal,
+    expectedHost,
+    (hostId) =>
+      callRecord(
+        authnBaseUrl,
+        bearerToken,
+        environmentId,
+        `/${encodeURIComponent(profileId)}/${action}`,
+        name === null ? { harnessId } : { harnessId, name },
+        hostId,
+        callerSignal,
+      ),
+    (answer) => answer !== null && isHostNotBound(answer.status, answer.body),
   );
 }

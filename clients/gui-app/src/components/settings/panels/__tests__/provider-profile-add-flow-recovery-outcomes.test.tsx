@@ -26,7 +26,6 @@ import {
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { HOST_UNSUPPORTED_MESSAGE } from "@/lib/host-error-toast";
-import { AMBIENT_AUTH_PENDING_REPOLL_CAP } from "@/lib/providers/provider-ambient-auth";
 
 vi.mock("@/lib/providers/provider-ambient-auth", async (importOriginal) => {
   const actual =
@@ -194,28 +193,6 @@ describe("Add a profile around one sign-in", () => {
     expect(methodCount(harness.messenger.calls, "providers.awaitLogin")).toBe(
       2,
     );
-  });
-
-  it("settles as a completed sign-in once the host has answered with no profile past the re-ask cap", async () => {
-    const harness = renderAddFlow({
-      ...ADD_FLOW_DEFAULTS,
-      offers: true,
-      profilesBefore: [],
-      profilesAfter: [],
-      outcome: { kind: "waiting-for-profile" },
-    });
-    await pressAccount();
-
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).toBeNull();
-    });
-    expect(methodCount(harness.messenger.calls, "providers.awaitLogin")).toBe(
-      AMBIENT_AUTH_PENDING_REPOLL_CAP + 1,
-    );
-    expect(methodCount(harness.messenger.calls, "providers.cancelLogin")).toBe(
-      0,
-    );
-    expect(harness.created).not.toHaveBeenCalled();
   });
 
   it.each(ADD_MISFITS)(

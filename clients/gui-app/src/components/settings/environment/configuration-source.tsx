@@ -11,8 +11,7 @@ export type ConfigurationSource =
   | {
       /**
        * Read from the cloud, through the window's host on the viewer's
-       * session: a team's configuration, or Personal's when the window's
-       * host does not run it.
+       * session: a team's configuration, or Personal's.
        */
       readonly kind: "pool";
       readonly configuration: "personal" | "team";

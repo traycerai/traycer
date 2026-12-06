@@ -1,3 +1,4 @@
+import { ProfileUsageSignInMenuItem } from "@/components/providers/profile-usage-sign-in-menu-item";
 import { CheckIcon, ChevronDown, Plus } from "lucide-react";
 import {
   DropdownMenu,
@@ -27,7 +28,7 @@ import {
 import { ProfileOtherNameChips } from "@/components/providers/profile-other-name-chips";
 import {
   otherNamesAccessibleText,
-  REMOVED_PROFILE_PIN_TEXT,
+  unlistedProfilePinText,
 } from "@/components/providers/profile-sync-copy";
 import {
   profileUsageAccessibleStatus,
@@ -40,10 +41,13 @@ import { ProfileUsageCompactMeter } from "@/components/providers/profile-usage-c
 import { cn } from "@/lib/utils";
 import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
 import {
+  Fragment,
   useId,
+  useImperativeHandle,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
+  type Ref,
 } from "react";
 
 const PROFILE_DROPDOWN_KEYS = new Set([
@@ -92,6 +96,8 @@ interface ProfileDropdownProps {
   /** Whether to draw the dropdown at all is the caller's gate (`profileDropdownShown`). */
   readonly profiles: ReadonlyArray<ProviderProfile>;
   readonly pin: ProfilePinResolution;
+  /** Display-only fallback for a Settings selection whose pin has no row. */
+  readonly unresolvedTriggerProfile: ProviderProfile | null;
   readonly onSelectProfile: (profileId: string | null) => void;
   readonly onCreateProfile: (() => void) | null;
   readonly createProfileDisabled: boolean;
@@ -131,6 +137,10 @@ interface ProfileDropdownProps {
    *  that row in its label instead, and passes `false`. */
   readonly showTerminalBadge: boolean;
   readonly terminalComputerName: string | null;
+  /** The answering host's `providers.list` `offersSignIns`, which names where
+   *  a row with no home is missing. Team records carry no presence, so the
+   *  Team sections pass `false`. */
+  readonly offersSignIns: boolean;
 }
 
 /**
@@ -142,27 +152,49 @@ interface ProfileDropdownProps {
  * separator and a final "Add a profile" row.
  */
 export function ProfileDropdown(props: ProfileDropdownProps) {
-  return <ProfileDropdownView props={props} trigger={null} />;
+  return <ProfileDropdownView props={props} trigger={null} openHandle={null} />;
 }
 
 export function ProfileDropdownWithTrigger({
   trigger,
   ...props
 }: ProfileDropdownProps & { readonly trigger: ReactNode }) {
-  return <ProfileDropdownView props={props} trigger={trigger} />;
+  return (
+    <ProfileDropdownView props={props} trigger={trigger} openHandle={null} />
+  );
+}
+
+/** Opens the dropdown from outside it, as a press on its trigger does. */
+export interface ProfileDropdownOpenHandle {
+  readonly open: () => void;
+}
+
+/** A {@link ProfileDropdown} that a control elsewhere can open. */
+export function ProfileDropdownWithOpenHandle({
+  openHandle,
+  ...props
+}: ProfileDropdownProps & {
+  readonly openHandle: Ref<ProfileDropdownOpenHandle>;
+}) {
+  return (
+    <ProfileDropdownView props={props} trigger={null} openHandle={openHandle} />
+  );
 }
 
 function ProfileDropdownView({
   props,
   trigger,
+  openHandle,
 }: {
   readonly props: ProfileDropdownProps;
   readonly trigger: ReactNode | null;
+  readonly openHandle: Ref<ProfileDropdownOpenHandle> | null;
 }) {
   const {
     providerLabel,
     profiles,
     pin,
+    unresolvedTriggerProfile,
     onSelectProfile,
     onCreateProfile,
     createProfileDisabled,
@@ -176,14 +208,15 @@ function ProfileDropdownView({
     admissionByProfileId,
     showTerminalBadge,
     terminalComputerName,
+    offersSignIns,
   } = props;
   const rowIdPrefix = useId();
   const triggerId = `${rowIdPrefix}-trigger`;
-  // A removed or unknown pin checks no row.
+  // A non-row pin never checks a row; Settings may still display its fallback.
   const checkedProfile = pin.kind === "row" ? pin.profile : null;
-  const triggerProfile = triggerRow(pin, profiles);
+  const triggerProfile = checkedProfile ?? unresolvedTriggerProfile;
   const unlistedLabel =
-    pin.kind === "terminal" ? "Terminal account" : REMOVED_PROFILE_PIN_TEXT;
+    pin.kind === "row" ? "" : unlistedProfilePinText(pin.kind);
   const activeCommitId =
     triggerProfile === null ? null : profileCommitId(triggerProfile);
   const [open, setOpen] = useState(false);
@@ -191,6 +224,15 @@ function ProfileDropdownView({
     activeCommitId,
   );
   const [previewAnchor, setPreviewAnchor] = useState<HTMLElement | null>(null);
+  const changeOpen = (nextOpen: boolean): void => {
+    setOpen(nextOpen);
+    if (!nextOpen) {
+      setPreviewAnchor(null);
+      return;
+    }
+    setPreviewProfileId(activeCommitId);
+  };
+  useImperativeHandle(openHandle, () => ({ open: () => changeOpen(true) }));
   const previewProfile = profiles.find(
     (profile) => profileCommitId(profile) === previewProfileId,
   );
@@ -219,21 +261,11 @@ function ProfileDropdownView({
     onSelectProfile,
     showTerminalBadge,
     terminalComputerName,
+    offersSignIns,
   };
 
   return (
-    <DropdownMenu
-      modal={false}
-      open={open}
-      onOpenChange={(nextOpen) => {
-        setOpen(nextOpen);
-        if (!nextOpen) {
-          setPreviewAnchor(null);
-          return;
-        }
-        setPreviewProfileId(activeCommitId);
-      }}
-    >
+    <DropdownMenu modal={false} open={open} onOpenChange={changeOpen}>
       <div className={trigger === null ? "relative w-full" : "relative"}>
         <DropdownMenuTrigger asChild>
           {trigger ?? (
@@ -312,18 +344,24 @@ function ProfileDropdownView({
         }}
       >
         {profiles.map((profile, index) => (
-          <ProfileDropdownRow
-            key={profile.profileId}
-            profile={profile}
-            index={index}
-            shortcutIndex={
-              profiles
-                .slice(0, index)
-                .filter((candidate) => shortcutProfiles.includes(candidate))
-                .length
-            }
-            context={rowContext}
-          />
+          <Fragment key={profile.profileId}>
+            <ProfileDropdownRow
+              profile={profile}
+              index={index}
+              shortcutIndex={
+                profiles
+                  .slice(0, index)
+                  .filter((candidate) => shortcutProfiles.includes(candidate))
+                  .length
+              }
+              context={rowContext}
+            />
+            <ProfileUsageSignInMenuItem
+              profile={profile}
+              entry={usagePresentation?.entries.get(profileCommitId(profile))}
+              isHostReady={usagePresentation?.isHostReady === true}
+            />
+          </Fragment>
         ))}
         {onCreateProfile !== null ? (
           <>
@@ -436,6 +474,7 @@ interface ProfileDropdownRowContext {
   readonly onSelectProfile: ProfileDropdownProps["onSelectProfile"];
   readonly showTerminalBadge: boolean;
   readonly terminalComputerName: string | null;
+  readonly offersSignIns: boolean;
 }
 
 interface ProfileDropdownRowState {
@@ -465,6 +504,7 @@ function ProfileDropdownRow(props: {
     admissionByProfileId: props.context.admissionByProfileId,
     showTerminalBadge: props.context.showTerminalBadge,
     terminalComputerName: props.context.terminalComputerName,
+    offersSignIns: props.context.offersSignIns,
   });
   const enablementPending =
     props.context.profileEnablementPending?.(state.commitId) ??
@@ -635,7 +675,7 @@ function ProfileSelectionContents(props: {
         />
       </span>
       {state.statusSuffix !== null ? (
-        <span className="shrink-0 text-muted-foreground">
+        <span className="min-w-0 max-w-1/3 truncate text-muted-foreground">
           {state.statusSuffix}
         </span>
       ) : null}
@@ -691,15 +731,6 @@ function ProfileShortcut(props: {
       </Kbd>
     </DropdownMenuShortcut>
   );
-}
-
-/** None for a removed account, even when the provider has no row left. */
-function triggerRow(
-  pin: ProfilePinResolution,
-  profiles: readonly ProviderProfile[],
-): ProviderProfile | null {
-  if (pin.kind === "removed" || pin.kind === "terminal") return null;
-  return pin.kind === "row" ? pin.profile : (profiles.at(0) ?? null);
 }
 
 function TriggerEnablementSwitch(props: {
@@ -839,8 +870,12 @@ function computeProfileRowState(input: {
   > | null;
   readonly showTerminalBadge: boolean;
   readonly terminalComputerName: string | null;
+  readonly offersSignIns: boolean;
 }): ProfileDropdownRowState {
-  const statusSuffix = profileRowStatusSuffix(input.profile);
+  const statusSuffix = profileRowStatusSuffix(
+    input.profile,
+    input.offersSignIns,
+  );
   const commitId = profileCommitId(input.profile);
   const label = profileDisplayLabel(input.profile);
   const shortcutHint = input.shortcutHintForIndex(input.index);
@@ -963,5 +998,6 @@ function profileRowAccessibleLabelBase(
     return `${label}, ${input.statusSuffix}`;
   }
   const selection = input.selected ? "Selected" : "Not selected";
-  return `${label}, ${profileAuthStatusText(input.profile)}, ${selection}, ${profileUsageAccessibleStatus(input.usageEntry.projection)}`;
+  const status = input.statusSuffix ?? profileAuthStatusText(input.profile);
+  return `${label}, ${status}, ${selection}, ${profileUsageAccessibleStatus(input.usageEntry.projection)}`;
 }

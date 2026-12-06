@@ -19,6 +19,7 @@ import type {
   ProviderCliState,
   ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
+import type { RemovedProviderProfile } from "@/components/providers/provider-profile-model";
 import { resolveClonedChatSettings } from "../resolve-cloned-chat-settings";
 
 const BASE_SETTINGS: ChatRunSettings = {
@@ -185,6 +186,15 @@ function buildClientWithProviderState(
   providerState: ProviderCliState | null,
   harnesses: ReadonlyArray<GuiHarnessOption> | null,
 ): HostClient<HostRpcRegistry> {
+  return buildClientWithRemovedProfiles(providerState, harnesses, undefined);
+}
+
+/** The list envelope's `removedProfiles`; `undefined` is a host that sends none. */
+function buildClientWithRemovedProfiles(
+  providerState: ProviderCliState | null,
+  harnesses: ReadonlyArray<GuiHarnessOption> | null,
+  removedProfiles: RemovedProviderProfile[] | undefined,
+): HostClient<HostRpcRegistry> {
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: { invalidateHostScope: () => {} },
@@ -200,6 +210,7 @@ function buildClientWithProviderState(
               "providers.list": () => ({
                 providers: [providerState],
                 native: null,
+                ...(removedProfiles === undefined ? {} : { removedProfiles }),
               }),
             }),
         ...(harnesses === null
@@ -528,6 +539,99 @@ describe("resolveClonedChatSettings", () => {
       sourceClient: buildClient(
         [profile("source-work-uuid", "managed", "Work", null)],
         [],
+      ),
+      targetClient: buildClient(targetProfiles, []),
+      explicitTargetProfileId: null,
+    });
+
+    expect(result).toEqual({
+      status: "profile-selection-required",
+      providerId: "claude-code",
+      reason: "source-unidentified",
+      matchedProfileId: null,
+      targetProfiles,
+    });
+  });
+
+  it("resolves a pin the source lists only as an alias of a moved account, and takes that account's key", async () => {
+    const sourceSettings = { ...BASE_SETTINGS, profileId: "F" };
+    const targetProfiles = [
+      profile("ambient", "ambient", "Terminal account", "acct-9"),
+      profile("target-work-uuid", "managed", "Work", "acct-1"),
+    ];
+    const result = await resolveClonedChatSettings({
+      sourceSettings,
+      sourceClient: buildClient(
+        [
+          {
+            ...profile("R", "managed", "Work", "acct-1"),
+            aliases: ["F"],
+          },
+        ],
+        [],
+      ),
+      targetClient: buildClient(targetProfiles, []),
+      explicitTargetProfileId: null,
+    });
+
+    expect(result).toEqual({
+      status: "ready",
+      settings: {
+        ...sourceSettings,
+        profileId: "target-work-uuid",
+        profileBinding: {
+          kind: "key",
+          key: {
+            providerId: "claude-code",
+            accountId: "acct-1",
+            organizationId: null,
+          },
+        },
+      },
+      fallenBackToAmbient: false,
+    });
+  });
+
+  it("keeps the source-unidentified choice when two source rows list the pin as an alias", async () => {
+    const sourceSettings = { ...BASE_SETTINGS, profileId: "F" };
+    const targetProfiles = [
+      profile("ambient", "ambient", "Terminal account", "acct-9"),
+      profile("target-work-uuid", "managed", "Work", "acct-1"),
+    ];
+    const result = await resolveClonedChatSettings({
+      sourceSettings,
+      sourceClient: buildClient(
+        [
+          { ...profile("R1", "managed", "Work", "acct-1"), aliases: ["F"] },
+          { ...profile("R2", "managed", "Other", "acct-2"), aliases: ["F"] },
+        ],
+        [],
+      ),
+      targetClient: buildClient(targetProfiles, []),
+      explicitTargetProfileId: null,
+    });
+
+    expect(result).toEqual({
+      status: "profile-selection-required",
+      providerId: "claude-code",
+      reason: "source-unidentified",
+      matchedProfileId: null,
+      targetProfiles,
+    });
+  });
+
+  it("keeps the source-unidentified choice when the pin is listed only by a removed account", async () => {
+    const sourceSettings = { ...BASE_SETTINGS, profileId: "F" };
+    const targetProfiles = [
+      profile("ambient", "ambient", "Terminal account", "acct-9"),
+      profile("target-work-uuid", "managed", "Work", "acct-1"),
+    ];
+    const result = await resolveClonedChatSettings({
+      sourceSettings,
+      sourceClient: buildClientWithRemovedProfiles(
+        claudeState([profile("other", "managed", "Other", "acct-1")]),
+        [],
+        [{ providerId: "claude-code", profileId: "R-gone", aliases: ["F"] }],
       ),
       targetClient: buildClient(targetProfiles, []),
       explicitTargetProfileId: null,

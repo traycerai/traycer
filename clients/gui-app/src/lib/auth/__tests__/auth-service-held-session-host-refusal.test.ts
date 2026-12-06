@@ -251,7 +251,7 @@ const DEFAULT_IDENTITY = {
   name: "Test User",
 } as const;
 
-/** The `/api/v3/user` body startup validation accepts (auth-service.test.ts's shape). */
+/** The `/api/v3/user` body from `okWithProfile` in `auth-service-lifecycle.fixture.ts`. */
 function okUser(): Promise<Response> {
   return Promise.resolve(
     new Response(

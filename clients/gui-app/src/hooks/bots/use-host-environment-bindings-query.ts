@@ -1,3 +1,4 @@
+import { useEnvironmentStatusLifecycle } from "@/hooks/environment/use-environment-status-lifecycle";
 import { useCallback, useMemo } from "react";
 import {
   queryOptions,
@@ -213,6 +214,7 @@ export function useHostEnvironmentBindings(
         .join("\n"),
     [awaitsStatus, hostIdList, statusVersions],
   );
+  useEnvironmentStatusLifecycle(enabled ? hostIdList : []);
   const statusKey = useQueries({
     queries: hostIdList.map((hostId) =>
       environmentStatusQueryOptions(

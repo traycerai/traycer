@@ -1192,6 +1192,11 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
         typeof request.key !== "string"
       )
         return { kind: "failed" };
+      // An older renderer names no computer, which authn answers as before.
+      const expectedHostId =
+        "expectedHostId" in request ? request.expectedHostId : null;
+      if (expectedHostId !== null && typeof expectedHostId !== "string")
+        return { kind: "failed" };
       return replaceEnvironmentApiKeyViaHttp(
         bridge.options.authnBaseUrl,
         bearerToken,
@@ -1200,6 +1205,7 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
           profileId: request.profileId,
           harnessId: request.harnessId,
           key: request.key,
+          expectedHostId,
         },
       );
     },

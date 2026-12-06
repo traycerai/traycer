@@ -1,5 +1,17 @@
 import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
+  createFakeAuthorityClock,
+  createTestAuthority,
+} from "../../host-selection/__tests__/selection-authority-harness";
+import { createInProcessSelectionAuthorityClient } from "../../host-selection/in-process-selection-authority";
+import { SelectionEvidenceKernel } from "../../host-selection/selection-evidence-kernel";
+import {
+  CONFIRMED_DEATH_REFUSAL_STREAK,
+  RETURN_TO_TARGET_STABILITY_MS,
+  silentAuthorityLog,
+} from "../../host-selection/selection-authority-engine";
+import { POOL_HOST_ID } from "../../host-client/host-directory";
+import {
   NO_TRANSPORT_EVIDENCE,
   type TransportEvidenceReporter,
 } from "@traycer-clients/shared/host-selection/transport-evidence";
@@ -66,6 +78,7 @@ import { createAuthAwareMessenger } from "../auth-aware-messenger";
 import { createRetryingMessenger } from "../retrying-messenger";
 import { localShutdownRefusalSource } from "../local-shutdown-refusal";
 import {
+  CLIENT_CAPABILITY_PROFILE_REFUSAL_CODES_V1,
   UNARY_CAPABILITY_PERSISTENT_SESSION,
   UNARY_CAPABILITY_SHUTDOWN_REFUSAL,
   type ClientFrame,
@@ -6068,6 +6081,72 @@ async function openEchoRequest(
   return { open, request };
 }
 
+describe("WsRpcClient profile refusal codes capability", () => {
+  it("lists profile.refusalCodes/1 on the persistent OPEN and on the one-shot OPEN after a legacy peer", async () => {
+    const { factory, sockets, nextSocket } = makeFactory();
+    let requestNumber = 0;
+    const client = new WsRpcClient<typeof testRegistry>({
+      clientIdentity: TEST_CLIENT_IDENTITY,
+      registry: testRegistry,
+      requestId: () => `req-profile-codes-${(requestNumber += 1)}`,
+      webSocketFactory: factory,
+      dialTimeoutMs: 1_000,
+      frameTimeoutMs: 1_000,
+      hostAttestationWindowMs: 0,
+      evidence: NO_TRANSPORT_EVIDENCE,
+    });
+    const authority = authorityForToken("token-abc");
+    const echo = (message: string) =>
+      client.request(
+        "host.echo",
+        { message },
+        {
+          idempotencyKey: null,
+          authority,
+          replayMustBeKeyed: false,
+          requiredHostMethodVersion: null,
+        },
+      );
+
+    const firstReady = nextSocket();
+    const first = echo("persistent");
+    await firstReady;
+    const firstSocket = sockets[0];
+    if (firstSocket === undefined) throw new Error("expected the first socket");
+    // A peer that does not grant a persistent session, so the next request
+    // dials a one-shot OPEN.
+    const firstOpen = await openEchoRequest(firstSocket, []);
+    expect(firstOpen.open.capabilities).toContain(
+      UNARY_CAPABILITY_PERSISTENT_SESSION,
+    );
+    expect(firstOpen.open.capabilities).toContain(
+      CLIENT_CAPABILITY_PROFILE_REFUSAL_CODES_V1,
+    );
+    firstSocket.socket.fireMessage(
+      correlatedResponse(firstOpen.request, { echoed: "PERSISTENT" }, null),
+    );
+    await first;
+
+    const secondReady = nextSocket();
+    const second = echo("one-shot");
+    await secondReady;
+    const secondSocket = sockets[1];
+    if (secondSocket === undefined)
+      throw new Error("expected the one-shot socket");
+    const secondOpen = await openEchoRequest(secondSocket, []);
+    expect(secondOpen.open.capabilities).not.toContain(
+      UNARY_CAPABILITY_PERSISTENT_SESSION,
+    );
+    expect(secondOpen.open.capabilities).toContain(
+      CLIENT_CAPABILITY_PROFILE_REFUSAL_CODES_V1,
+    );
+    secondSocket.socket.fireMessage(
+      correlatedResponse(secondOpen.request, { echoed: "ONE-SHOT" }, null),
+    );
+    await second;
+  });
+});
+
 describe("WsRpcClient local shutdown response refusals", () => {
   it.each([
     { label: "persistent", persistent: true },
@@ -6783,3 +6862,133 @@ describe("WsRpcClient negotiated-manifest publication", () => {
     await expect(pending).resolves.toEqual({ echoed: "HI" });
   });
 });
+
+it.each([
+  [false, false],
+  [true, false],
+  [true, true],
+])(
+  "returns to a departed local computer; second identified channel: %s, managed stop: %s",
+  async (withStream, managedStop) => {
+    const hostId = mockLocalHostEntry.hostId;
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: hostId,
+        hosts: [{ hostId, kind: "local", teamOwned: false, route: "relay" }],
+      },
+      initialIdentityKey: "local-rpc-return",
+      localHostEnsure: {
+        ensureReady: () =>
+          managedStop
+            ? new Promise<{ ok: true }>(() => undefined)
+            : Promise.resolve({ ok: true }),
+      },
+      poolConfigured: true,
+      clock,
+    });
+    const authorityClient = createInProcessSelectionAuthorityClient(
+      authority.engine,
+      silentAuthorityLog,
+    );
+    const kernel = new SelectionEvidenceKernel({
+      client: authorityClient,
+      now: clock.now,
+      log: silentAuthorityLog,
+    });
+    await kernel.start();
+    kernel.sessionEstablished(POOL_HOST_ID, "pool", "pool-direct", undefined);
+    const { factory, sockets } = makeFactory();
+    const rpc = new WsRpcClient<typeof testRegistry>({
+      clientIdentity: TEST_CLIENT_IDENTITY,
+      registry: testRegistry,
+      requestId: () => "local-rpc-return",
+      webSocketFactory: factory,
+      dialTimeoutMs: 1000,
+      frameTimeoutMs: 1000,
+      hostAttestationWindowMs: 0,
+      evidence: kernel,
+    });
+    const firstAbort = new AbortController();
+    const secondAbort = new AbortController();
+    const first = rpc
+      .request(
+        "host.echo",
+        { message: "hello" },
+        {
+          replayMustBeKeyed: false,
+          requiredHostMethodVersion: null,
+          idempotencyKey: null,
+          authority: {
+            ...authorityForToken("token"),
+            abortSignal: firstAbort.signal,
+          },
+        },
+      )
+      .catch(() => null);
+    try {
+      await flush();
+      expect(sockets).toHaveLength(1);
+      sockets[0].socket.fireOpen();
+      await flush();
+      expect(authority.engine.snapshot().servingPeer).toEqual({
+        kind: "computer",
+        hostId,
+      });
+      sockets[0].socket.fireClose(1006, "lost", false);
+      firstAbort.abort();
+      await first;
+      clock.advance(90_000);
+      for (let n = 0; n < CONFIRMED_DEATH_REFUSAL_STREAK; n += 1)
+        kernel.reportDialRefusal(hostId, `refusal-${n}`, "local-ws");
+      if (managedStop) kernel.reportFinalStop(hostId, "old-instance");
+      expect(authority.engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+      const second = rpc
+        .request(
+          "host.echo",
+          { message: "hello" },
+          {
+            replayMustBeKeyed: false,
+            requiredHostMethodVersion: null,
+            idempotencyKey: null,
+            authority: {
+              ...authorityForToken("token"),
+              abortSignal: secondAbort.signal,
+            },
+          },
+        )
+        .catch(() => null);
+      await flush();
+      expect(sockets).toHaveLength(2);
+      sockets[1].socket.fireOpen();
+      await flush();
+      clock.advance(10_000);
+      if (managedStop) {
+        expect(authority.engine.snapshot().leases[0]?.status).toBe("dead");
+      }
+      if (withStream)
+        kernel.sessionEstablished(
+          hostId,
+          "identified-stream",
+          "local-ws",
+          "instance-new",
+        );
+      clock.advance(RETURN_TO_TARGET_STABILITY_MS - (managedStop ? 1 : 10_001));
+      expect(authority.engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+      clock.advance(1);
+      expect(authority.engine.snapshot().servingPeer).toEqual({
+        kind: "computer",
+        hostId,
+      });
+      secondAbort.abort();
+      await second;
+    } finally {
+      firstAbort.abort();
+      secondAbort.abort();
+      kernel.dispose();
+      authority.dispose();
+      authorityClient.dispose();
+    }
+  },
+);

@@ -1,3 +1,4 @@
+import { isTeamSandboxHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { useChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
 import { SandboxSetupTaskTranscript } from "@/components/sandbox-setup/sandbox-setup-task-transcript";
 import type { ChatCatchingUpReason } from "@traycer/protocol/host/chat-serving/index";
@@ -635,6 +636,9 @@ function useChatTileTranscript(
 ) {
   const { hostId, chatId } = servingKey;
   const ownerUserId = node.type === "chat" ? node.ownerUserId : undefined;
+  const ownerEntry = useHostDirectoryEntry(hostId);
+  const ownerIsTeamSandbox =
+    ownerEntry !== null && isTeamSandboxHostDirectoryEntry(ownerEntry);
   const ownerPoolState = useChatOwnerPoolState(
     ownerUserId === undefined ? null : hostId,
   );
@@ -642,7 +646,10 @@ function useChatTileTranscript(
   const handle = useChatSessionHandle(chatId, hostId, {
     enabled,
     instanceId: node.instanceId,
-    ownerUserId: ownerPoolState === "legacy" ? undefined : ownerUserId,
+    ownerUserId:
+      ownerPoolState === "legacy" && !ownerUserId?.startsWith("env_")
+        ? undefined
+        : ownerUserId,
     ownerPoolState,
   });
   // The selected live binding alone can adopt an open recovery attempt.
@@ -657,7 +664,10 @@ function useChatTileTranscript(
     (ownerPoolState === "ready" ? hostId : witnessedHost);
   const eviction = useChatEvictionServing({
     ...servingKey,
-    offlineOwner: ownerUserId !== undefined && servingHostId === POOL_HOST_ID,
+    offlineOwner:
+      ownerUserId !== undefined &&
+      !ownerIsTeamSandbox &&
+      servingHostId === POOL_HOST_ID,
     activeServingHostId: servingHostId,
   });
   const snapshotLoaded = useSyncExternalStore(
@@ -4107,9 +4117,16 @@ function useChatTileSessionViewModel(
     recordedStarter !== SYSTEM_ACTOR_ID &&
     recordedStarter === profile?.userId;
   const canParkCreatorMessage =
-    !readOnlyPool &&
     isAtRest &&
     profile !== null &&
+    (!readOnlyPool ||
+      (props.restingSandbox?.configuration.kind === "team" &&
+        handle.poolOwnerUserId !== undefined &&
+        handle.poolOwnerUserId === state.chat?.userId &&
+        (heldCreatorMatchesViewer ||
+          (cloudChat !== undefined &&
+            cloudChat.identity.ownerUserId === handle.poolOwnerUserId &&
+            cloudChat.creatorUserId === profile.userId)))) &&
     (cloudChat === undefined
       ? heldCreatorMatchesViewer ||
         (props.restingSandbox?.configuration.kind === "personal" &&

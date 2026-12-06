@@ -134,13 +134,24 @@ function queryLiterals(parsed: ts.SourceFile): QueryLiteral[] {
             ts.isPropertyAssignment(property) &&
             propertyName(property.name) === "meta",
         );
+        const cloud = node.properties.find(
+          (property): property is ts.SpreadAssignment =>
+            ts.isSpreadAssignment(property) &&
+            ts.isCallExpression(property.expression) &&
+            ts.isIdentifier(property.expression.expression) &&
+            property.expression.expression.text === "environmentCloudQuery",
+        );
         literals.push({
           queryKeyText: normalizeQueryKeyText(
-            key?.initializer.getText(parsed) ?? "<missing queryKey>",
+            key?.initializer.getText(parsed) ??
+              cloud?.expression.getText(parsed) ??
+              "<missing queryKey>",
           ),
           queryFn: queryFn.initializer,
           hasSignInReadMeta:
-            meta !== undefined && containsSignInReadMeta(meta.initializer),
+            meta !== undefined
+              ? containsSignInReadMeta(meta.initializer)
+              : cloud !== undefined,
         });
       }
     }
@@ -235,6 +246,9 @@ function unmarkedReaders(): {
     const relative = path.relative(SRC_DIR, file).split(path.sep).join("/");
     if (relative === AUTH_SERVICE) return [];
     const sourceText = readFileSync(file, "utf8");
+    // A query here is an object literal with a `queryFn` property, so a file
+    // whose text never says `queryFn` holds none and is not parsed.
+    if (!sourceText.includes("queryFn")) return [];
     const parsed = parseSource(file, sourceText);
     const definitions = functionDefinitions(parsed);
     return queryLiterals(parsed).flatMap((query) => {
@@ -253,6 +267,17 @@ function unmarkedReaders(): {
 }
 
 describe("sign-in reads in production queries", () => {
+  it("requires the cloud query helper to mark sign-in reads", () => {
+    const file = path.join(
+      SRC_DIR,
+      "hooks/environment/use-environment-cloud.ts",
+    );
+    const source = parseSource(file, readFileSync(file, "utf8"));
+    const helper = functionDefinitions(source).get("environmentCloudQuery");
+    if (helper === undefined) throw new Error("cloud query helper not found");
+    expect(helper.some(containsSignInReadMeta)).toBe(true);
+  });
+
   it("marks each query that reaches an AuthService read or explains its own recovery", () => {
     const { unmarked, exempted } = unmarkedReaders();
     expect(unmarked).toEqual([]);

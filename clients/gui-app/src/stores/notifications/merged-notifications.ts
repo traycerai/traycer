@@ -1,4 +1,10 @@
-import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
+import {
+  useCallback,
+  useContext,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
@@ -84,6 +90,7 @@ import {
   type OtherOriginPlane,
 } from "@/stores/notifications/host-copy-delta";
 import { requestCloudEntityRead } from "@/lib/notifications/cloud-entity-read-driver";
+import { NotificationCloudFeedPeerContext } from "@/lib/notifications/notification-feed-mode-context";
 import { noteNotificationFeedConfirmedWrite } from "@/lib/view-replica/notification-feed-replica";
 import {
   NOTIFICATIONS_PARTITIONED_CLEAR_ALL_MINOR,
@@ -1408,20 +1415,22 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
   const notificationHost = useNotificationResolveHost();
   const notificationHostId = notificationHost.hostId;
   const client = notificationHost.client;
-  // The cloud feed's own mutations are account-wide: dispatch sends each to
-  // the peer that answers it whichever requester carries it. While the pool
-  // serves the app with no computer serving the notifications there is no
-  // host requester, so they ride the pool's; otherwise the host's, as before.
+  // Cloud mutations address the peer that owns the open cloud stream.
   const hostBinding = useHostBinding();
-  const cloudFeedClient = useMemo(
-    () =>
+  const cloudFeedPeerHostId = useContext(NotificationCloudFeedPeerContext);
+  const cloudFeedClient = useMemo(() => {
+    if (cloudFeedPeerHostId !== undefined) {
+      if (cloudFeedPeerHostId === null) return null;
+      return resolveNamedHostClient(hostBinding, cloudFeedPeerHostId);
+    }
+    if (
       client !== null ||
       hostBinding === null ||
       readProcessHostRpcTierPlan().pool === null
-        ? client
-        : resolvePoolTierHostClient(hostBinding.hostClient),
-    [client, hostBinding],
-  );
+    )
+      return client;
+    return resolvePoolTierHostClient(hostBinding.hostClient);
+  }, [client, cloudFeedPeerHostId, hostBinding]);
   const queryClient = useQueryClient();
   const globalMarkAsRead = useNotificationsStore((state) => state.markAsRead);
   const globalMarkAllAsRead = useNotificationsStore(
