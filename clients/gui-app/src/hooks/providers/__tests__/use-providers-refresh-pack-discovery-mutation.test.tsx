@@ -47,7 +47,6 @@ import {
   registerVersionManagerPanel,
   resetVersionManagerPanelPresence,
 } from "@/components/settings/panels/provider-pack-version-manager-presence";
-import { PROVIDER_PACK_DISCOVERY_CHECK_TIMEOUT_MS } from "@/lib/host-rpc-policy/provider-pack-discovery-check-timeout";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { hostQueryKeys } from "@/lib/query-keys";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -107,7 +106,9 @@ describe("useProvidersRefreshPackDiscovery response budget", () => {
     expect(mocks.requestWithResponseTimeout).toHaveBeenCalledWith(
       "providers.refreshPackDiscovery",
       { packId: "opencode" },
-      PROVIDER_PACK_DISCOVERY_CHECK_TIMEOUT_MS,
+      hostRpcSchedulingPolicy.joinResponseTimeoutMs(
+        "providers.refreshPackDiscovery",
+      ),
     );
     // The whole point of this pin: a plain `useHostMutation` regression would
     // still pass every outcome-shaped test while quietly running on the
@@ -115,79 +116,24 @@ describe("useProvidersRefreshPackDiscovery response budget", () => {
     expect(mocks.request).not.toHaveBeenCalled();
   });
 
-  it("declares exactly the budget the hook passes, and one longer than the transport's plain-request default", () => {
-    // TWO assertions answering two different questions. Keep both.
-    //
-    // EQUALITY guards a hard runtime reject that no suite exercises FOR THIS
-    // METHOD: `HostClient.requestWithResponseTimeout` rejects unless the row's
-    // `joinResponseTimeoutMs` equals the passed value EXACTLY
-    // (`expectedTimeout !== responseTimeoutMs -> Promise.reject`,
-    // clients/shared/host-client/host-client.ts). The guard itself is pinned
-    // generically (`host-request-coordinator.test.ts`,
-    // `local-maintenance-fallback-client.test.ts`), but against other
-    // methods; this suite mocks `@/lib/host` with a plain object, so nothing
-    // here ever runs it against `providers.refreshPackDiscovery`.
-    //
-    // It reads like a tautology today because the row imports the constant.
-    // It is not. Edit the row to `12 * 60 * 1000` - a plausible "give it more
-    // room" change that forgets the shared constant - and without this line
-    // EVERY suite stays green while EVERY real click rejects with "does not
-    // permit response timeout 740000": the mocked-client test still sees the
-    // hook pass the constant, the floor below still passes (720000 > 30000),
-    // and the sizing test reads the constant, not the row. Do not remove it
-    // again on the grounds that it cannot fail.
-    //
-    // The FLOOR is the non-vacuous half: it is the one that fails if the pair
-    // shrinks back toward the frame default in lockstep.
-    //
-    // The literal mirrors `DEFAULT_HOST_RPC_FRAME_TIMEOUT_MS` in
-    // `lib/host/host-messenger.ts`, which is module-private - naming it here
-    // any other way would mean widening that module's surface.
-    const TRANSPORT_DEFAULT_FRAME_TIMEOUT_MS = 30_000;
-    const declared = hostRpcSchedulingPolicy.joinResponseTimeoutMs(
-      "providers.refreshPackDiscovery",
-    );
-    expect(declared).toBe(PROVIDER_PACK_DISCOVERY_CHECK_TIMEOUT_MS);
-    expect(declared).toBeGreaterThan(TRANSPORT_DEFAULT_FRAME_TIMEOUT_MS);
-  });
-
-  it("is sized for a joined full-set tick, not shrunk back toward the transport default", () => {
-    // The check above cannot see this on its own: it only bounds the row
-    // against the transport default, not against the actual serial-poll cost.
-    // Shrinking the constant to something still above 30s but below one full
-    // tick would pass that check while silently restoring the failure mode
-    // the budget exists to prevent.
-    //
-    // This pins the FLOOR, not the derivation: gui-app is OSS and cannot
-    // import the internal `PROVIDERS.json` pack count or the host's registry
-    // timeout constant, so the factors below are forced literals, fixed at the
-    // 15 packs that existed when this pin was written. That is now 17
-    // (antigravity, then opencode2), and the literal deliberately did NOT move
-    // with either: a new pack raises the correct value past this floor
-    // rather than invalidating it, which is exactly why this stays
-    // `toBeGreaterThanOrEqual`. The
-    // internal repo pins the other half - that `PROVIDERS.json` still has
-    // exactly the count the budget was derived from - at
-    // `traycer-host/src/domain/providers/__tests__/provider-pack-count-fits-gui-discovery-check-budget.test.ts`.
-    //
-    // FOUR requests per pack, not two: `readLiveHead` calls `getSigned` twice
-    // (generation pointer, then head), and each `getSigned` fetches the object
-    // AND its `<path>.minisig` sequentially, each under its own timeout. The
-    // signature half lives inside the transport, so it is invisible at the
-    // call sites - this pin encoded the 2x-undersized figure until the
-    // constant was corrected, which is precisely why the factor is spelled out
-    // here rather than folded into one number.
-    const MANAGED_PACK_COUNT = 15; // floor literal; see the note above
-    const SIGNED_READS_PER_PACK = 2; // reader.ts: generation pointer, then head
-    const REQUESTS_PER_SIGNED_READ = 2; // registry-transport.ts: object + .minisig
-    const REGISTRY_METADATA_TIMEOUT_MS = 10_000; // per-request transport ceiling
-
-    expect(PROVIDER_PACK_DISCOVERY_CHECK_TIMEOUT_MS).toBeGreaterThanOrEqual(
+  it("budgets for a joined full-set tick and the deferred keyring load", () => {
+    // The internal mirror reads the managed pack count from PROVIDERS.json.
+    const MANAGED_PACK_COUNT = 18;
+    const SIGNED_READS_PER_PACK = 2; // generation pointer and channel head
+    const REQUESTS_PER_SIGNED_READ = 2; // object and detached signature
+    const REGISTRY_METADATA_TIMEOUT_MS = 10_000;
+    const KEYRING_MARGIN_MS = 60_000;
+    const pollMs =
       MANAGED_PACK_COUNT *
-        SIGNED_READS_PER_PACK *
-        REQUESTS_PER_SIGNED_READ *
-        REGISTRY_METADATA_TIMEOUT_MS,
-    );
+      SIGNED_READS_PER_PACK *
+      REQUESTS_PER_SIGNED_READ *
+      REGISTRY_METADATA_TIMEOUT_MS;
+
+    expect(
+      hostRpcSchedulingPolicy.joinResponseTimeoutMs(
+        "providers.refreshPackDiscovery",
+      ),
+    ).toBe(pollMs + KEYRING_MARGIN_MS);
   });
 });
 

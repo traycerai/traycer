@@ -1,4 +1,6 @@
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { providerIdSchema } from "@traycer/protocol/host/provider-schemas";
+import { retireTeamProfileUsage } from "@/lib/rate-limits/retire-profile-usage";
 import { toast } from "sonner";
 import { useAuthService } from "@/lib/host";
 import { environmentMutationKeys } from "@/lib/query-keys";
@@ -12,6 +14,17 @@ interface TeamProfileActionRequest {
 /** A team page names its environment; no computer's placement chose it, so its writes name no computer. */
 export function useTeamProfileActions(reread: () => Promise<unknown>) {
   const auth = useAuthService();
+  const queryClient = useQueryClient();
+  const retire = (request: TeamProfileActionRequest): void => {
+    const provider = providerIdSchema.safeParse(request.providerId);
+    if (provider.success)
+      retireTeamProfileUsage(
+        queryClient,
+        request.environmentId,
+        provider.data,
+        request.profileId,
+      );
+  };
   const signOut = useMutation({
     mutationKey: environmentMutationKeys.providersSignOut(),
     retry: false,
@@ -24,6 +37,7 @@ export function useTeamProfileActions(reread: () => Promise<unknown>) {
       );
       if (result.kind !== "ok") throw new Error(result.message);
     },
+    onSuccess: (_data, request) => retire(request),
     onError: (error: Error) => toast.error(error.message),
     onSettled: () => reread(),
   });
@@ -39,6 +53,7 @@ export function useTeamProfileActions(reread: () => Promise<unknown>) {
       );
       if (result.kind !== "ok") throw new Error(result.message);
     },
+    onSuccess: (_data, request) => retire(request),
     onError: (error: Error) => toast.error(error.message),
     onSettled: () => reread(),
   });

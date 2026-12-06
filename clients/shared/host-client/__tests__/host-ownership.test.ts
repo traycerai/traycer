@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import { createOpaqueRedirectResponse } from "../../test-fixtures/opaque-redirect";
-import { readHostOwnershipViaHttp } from "../host-ownership";
+import {
+  readClaimableHostOwnershipViaHttp,
+  readHostOwnershipViaHttp,
+  readHostOwnershipWithin,
+} from "../host-ownership";
 
 const AUTHN = "https://authn.example.test";
 const BEARER = "member-session-token";
@@ -28,6 +32,7 @@ function localHost(
     owner: { kind: "user", id: "user-a" },
     kind: "personal",
     remoteAccess: false,
+    sharingGeneration: 1,
     sandboxState: null,
     ...overrides,
   };
@@ -64,13 +69,15 @@ describe("readHostOwnershipViaHttp", () => {
         owner: { kind: "user", id: "user-a" },
         kind: "personal",
         remoteAccess: false,
+        sharingGeneration: 1,
+        environmentId: null,
       },
     });
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [input, init] = fetchMock.mock.calls[0];
     expect(String(input)).toBe(
-      `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState`,
+      `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2Cbinding`,
     );
     expect(init?.method).toBeUndefined();
     expect(new Headers(init?.headers).get("Authorization")).toBe(
@@ -105,10 +112,39 @@ describe("readHostOwnershipViaHttp", () => {
         owner: { kind: "team", id: "team-a", name: "Acme" },
         kind: "personal",
         remoteAccess: false,
+        sharingGeneration: 1,
+        environmentId: null,
       },
     });
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("normalizes a legacy owner row without the binding projection to null generation", async () => {
+    const fetchMock = stubFetch(() =>
+      Promise.resolve(
+        jsonResponse(200, {
+          hosts: [localHost({ sharingGeneration: undefined })],
+        }),
+      ),
+    );
+
+    await expect(
+      readHostOwnershipViaHttp(AUTHN, BEARER, HOST_ID),
+    ).resolves.toEqual({
+      kind: "ok",
+      host: {
+        hostId: HOST_ID,
+        owner: { kind: "user", id: "user-a" },
+        kind: "personal",
+        remoteAccess: false,
+        sharingGeneration: null,
+        environmentId: null,
+      },
+    });
+    expect(
+      new URL(String(fetchMock.mock.calls[0]?.[0])).searchParams.get("include"),
+    ).toBe("owner,remoteAccess,sandboxState,binding");
   });
 
   it.each([
@@ -196,7 +232,7 @@ describe("readHostOwnershipViaHttp", () => {
       expect(fetchMock).toHaveBeenCalledTimes(1);
       const [input, init] = fetchMock.mock.calls[0];
       expect(String(input)).toBe(
-        `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState`,
+        `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2Cbinding`,
       );
       expect(init?.redirect).toBe("manual");
       expect(new Headers(init?.headers).get("Authorization")).toBe(
@@ -213,5 +249,30 @@ describe("readHostOwnershipViaHttp", () => {
     await vi.advanceTimersByTimeAsync(10_000);
 
     await expect(pending).resolves.toEqual({ kind: "network-error" });
+  });
+});
+
+describe("naming the computer in the ownership read", () => {
+  it.each([
+    {
+      reader: "the claim's read names it",
+      read: () => readClaimableHostOwnershipViaHttp(AUTHN, BEARER, HOST_ID),
+      url: `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2Cbinding&claimHostId=${HOST_ID}`,
+    },
+    {
+      reader: "a read with its own wait does not",
+      read: () => readHostOwnershipWithin(AUTHN, BEARER, HOST_ID, 1_000),
+      url: `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2Cbinding`,
+    },
+  ])("$reader", async ({ read, url }) => {
+    const fetchMock = stubFetch(() =>
+      Promise.resolve(jsonResponse(200, { hosts: [localHost({})] })),
+    );
+
+    await expect(read()).resolves.toMatchObject({
+      kind: "ok",
+      host: { hostId: HOST_ID },
+    });
+    expect(fetchMock.mock.calls.map(([input]) => String(input))).toEqual([url]);
   });
 });

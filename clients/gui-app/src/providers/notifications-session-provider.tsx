@@ -56,6 +56,7 @@ import {
 } from "@/lib/host/stream-runtime-context";
 import { negotiatedActivityServesLocalOnly } from "@/lib/agent-activity-plane-admission";
 import {
+  NotificationCloudFeedPeerContext,
   NotificationFeedModeContext,
   NotificationFeedModeSettlingContext,
 } from "@/lib/notifications/notification-feed-mode-context";
@@ -445,18 +446,20 @@ export function NotificationsSessionProvider(
       >
         {/* Beside the feeds it names arrivals for, so no arrival waits on a
             directory nothing is reading. */}
-        <StandaloneBotsBridge />
-        <NotificationsSessionBody
-          navigate={props.navigate}
-          servingHostEntry={servingHostEntry}
-          servingStreamClient={servingStreamClient}
-          cloudFeed={cloudFeed}
-          cloudOnly={cloudOnly}
-          notificationFeedMode={notificationFeedMode}
-          replicaFeed={replicaFeed}
-        >
-          {props.children}
-        </NotificationsSessionBody>
+        <NotificationCloudFeedPeerContext.Provider value={cloudFeed.peerHostId}>
+          <StandaloneBotsBridge />
+          <NotificationsSessionBody
+            navigate={props.navigate}
+            servingHostEntry={servingHostEntry}
+            servingStreamClient={servingStreamClient}
+            cloudFeed={cloudFeed}
+            cloudOnly={cloudOnly}
+            notificationFeedMode={notificationFeedMode}
+            replicaFeed={replicaFeed}
+          >
+            {props.children}
+          </NotificationsSessionBody>
+        </NotificationCloudFeedPeerContext.Provider>
       </NotificationFeedModeSettlingContext.Provider>
     </NotificationFeedModeContext.Provider>
   );

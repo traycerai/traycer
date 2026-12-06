@@ -86,8 +86,7 @@ describe("isRateLimitCapableProvider", () => {
     // Cursor became rate-limit-capable once its dashboard usage arm landed; it
     // used to be this test's negative example.
     expect(isRateLimitCapableProvider("cursor")).toBe(true);
-    // The wire enum still names Antigravity. The GUI usage gate rejects it.
-    expect(isRateLimitCapableProvider("antigravity")).toBe(false);
+    expect(isRateLimitCapableProvider("antigravity")).toBe(true);
     expect(isRateLimitCapableProvider("kimi")).toBe(true);
     expect(isRateLimitCapableProvider("traycer")).toBe(false);
     expect(isRateLimitCapableProvider("copilot")).toBe(false);

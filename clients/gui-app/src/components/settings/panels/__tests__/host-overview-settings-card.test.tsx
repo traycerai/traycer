@@ -514,6 +514,8 @@ beforeEach(() => {
         owner: { kind: "team", id: GIVE_TEAM_ID, name: "Admin team" },
         kind: "personal",
         remoteAccess: false,
+        sharingGeneration: null,
+        environmentId: null,
       },
     });
   detailsMock.subject = BOUND_SUBJECT;
@@ -905,6 +907,8 @@ describe("<HostOverviewSettingsCard />", () => {
               owner: CURRENT_USER,
               kind: "personal",
               remoteAccess: false,
+              sharingGeneration: null,
+              environmentId: null,
             },
           });
         } else {

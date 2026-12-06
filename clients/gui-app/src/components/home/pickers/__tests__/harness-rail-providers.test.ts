@@ -592,21 +592,30 @@ describe("resolveActiveProfileForHarness", () => {
       resolveActiveProfileForHarness({
         harnessId: "claude",
         profiles: [profile("ambient", "ambient", "Claude Terminal account")],
-        removedProfiles: [],
         browsedProfileId: undefined,
         selectedProfileId: undefined,
       }),
     ).toBeNull();
   });
 
-  it("prefers the browsed profile id when it belongs to this harness", () => {
+  it("keeps the committed profile when the browsed profile is stale", () => {
     expect(
       resolveActiveProfileForHarness({
         harnessId: "claude",
         profiles: profilesWithAmbient,
-        removedProfiles: [],
         browsedProfileId: "work-uuid",
         selectedProfileId: null,
+      }),
+    ).toBeNull();
+  });
+
+  it("keeps the committed account when the picker browsed Terminal before the seed moved it", () => {
+    expect(
+      resolveActiveProfileForHarness({
+        harnessId: "claude",
+        profiles: profilesWithAmbient,
+        browsedProfileId: null,
+        selectedProfileId: "work-uuid",
       }),
     ).toBe("work-uuid");
   });
@@ -616,21 +625,19 @@ describe("resolveActiveProfileForHarness", () => {
       resolveActiveProfileForHarness({
         harnessId: "claude",
         profiles: profilesWithAmbient,
-        removedProfiles: [],
         browsedProfileId: "stale-from-another-harness",
         selectedProfileId: "work-uuid",
       }),
     ).toBe("work-uuid");
   });
 
-  it("falls back to the ambient profile (commit id null) when neither matches", () => {
+  it("falls back to the ambient profile (commit id null) when the browsed id matches no row and nothing is committed here", () => {
     expect(
       resolveActiveProfileForHarness({
         harnessId: "claude",
         profiles: profilesWithAmbient,
-        removedProfiles: [],
         browsedProfileId: "nope",
-        selectedProfileId: "nope-2",
+        selectedProfileId: undefined,
       }),
     ).toBeNull();
   });
@@ -640,11 +647,21 @@ describe("resolveActiveProfileForHarness", () => {
       resolveActiveProfileForHarness({
         harnessId: "claude",
         profiles: managedOnlyProfiles,
-        removedProfiles: [],
+        browsedProfileId: "nope",
+        selectedProfileId: undefined,
+      }),
+    ).toBe("a-uuid");
+  });
+
+  it("keeps a committed id the list neither lists nor records as removed", () => {
+    expect(
+      resolveActiveProfileForHarness({
+        harnessId: "claude",
+        profiles: managedOnlyProfiles,
         browsedProfileId: "nope",
         selectedProfileId: "nope-2",
       }),
-    ).toBe("a-uuid");
+    ).toBe("nope-2");
   });
 
   it("keeps an explicitly browsed Terminal selection beside one signed-in saved profile", () => {
@@ -655,7 +672,6 @@ describe("resolveActiveProfileForHarness", () => {
           signedOut(profile("ambient", "ambient", "Claude Terminal account")),
           profile("work-uuid", "managed", "Work"),
         ],
-        removedProfiles: [],
         browsedProfileId: null,
         selectedProfileId: undefined,
       }),
@@ -693,7 +709,6 @@ describe("a signed-out Terminal login beside enabled, signed-in managed profiles
     return resolveActiveProfileForHarness({
       harnessId: "claude",
       profiles,
-      removedProfiles: [],
       browsedProfileId: undefined,
       selectedProfileId: undefined,
     });

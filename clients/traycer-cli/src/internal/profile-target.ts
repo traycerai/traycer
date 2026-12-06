@@ -44,16 +44,38 @@ export async function readProvidersList(): Promise<ProvidersListResponse> {
 
 export type ProviderListState = ProvidersListResponse["providers"][number];
 
+interface ProfileNames {
+  readonly profileId: string;
+  readonly aliases?: readonly string[] | undefined;
+}
+
 /** An id more than one row lists is not guessed: null when no row or several list it. */
-export function findProfileByIdOrAlias(
-  profiles: readonly ProviderProfile[],
+export function findProfileByIdOrAlias<Profile extends ProfileNames>(
+  profiles: readonly Profile[],
   id: string,
-): ProviderProfile | null {
+): Profile | null {
   const listing = profiles.filter(
     (profile) =>
       profile.profileId === id || profile.aliases?.includes(id) === true,
   );
   return listing.length === 1 ? (listing[0] ?? null) : null;
+}
+
+/**
+ * Whether the list answer records `id` as removed, by its own id or one of
+ * its aliases. A removed account is never a row, so this is the only place
+ * the list says so; an id in no row and not here is unknown, not removed.
+ */
+export function isProfileRemoved(
+  list: ProvidersListResponse,
+  providerId: ProviderId,
+  id: string,
+): boolean {
+  return (list.removedProfiles ?? []).some(
+    (removed) =>
+      removed.providerId === providerId &&
+      (removed.profileId === id || removed.aliases.includes(id)),
+  );
 }
 
 /** Resolve a mutation target with the environment and sign-in of that list answer. */

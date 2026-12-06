@@ -306,6 +306,8 @@ function ownerResult(owner: HostOwnerPrincipal): HostOwnershipResult {
       owner,
       kind: "machine",
       remoteAccess: false,
+      sharingGeneration: null,
+      environmentId: null,
     },
   };
 }

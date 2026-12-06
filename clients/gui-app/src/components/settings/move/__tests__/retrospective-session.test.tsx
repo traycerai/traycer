@@ -759,6 +759,7 @@ function leaveSignInHandlers(
       pending: null,
       pack: null,
       targetRefusal: null,
+      acceptsCode: null,
     }),
     "providers.awaitLogin": () => ({
       state: null,

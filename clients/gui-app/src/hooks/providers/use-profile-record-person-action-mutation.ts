@@ -14,6 +14,7 @@ import { useAuthService, useHostClient } from "@/lib/host";
 import { expectedHostOf } from "@/lib/host/expected-host";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
 import { hostQueryKeys, providersMutationKeys } from "@/lib/query-keys";
+import { retireProfileUsageForRecord } from "@/lib/rate-limits/retire-profile-usage";
 import { PROVIDER_INVALIDATIONS } from "./invalidations";
 import {
   HOST_UNSUPPORTED_MESSAGE,
@@ -73,8 +74,14 @@ export function useProfileRecordPersonAction(
       return result;
     },
     onMutate: () => ({ hostId: client.getActiveHostId() }),
-    onSuccess: (_data, _request, context) => {
+    onSuccess: (_data, request, context) => {
       if (context.hostId === null) return;
+      retireProfileUsageForRecord(
+        queryClient,
+        context.hostId,
+        request.providerId,
+        request.profileId,
+      );
       for (const method of PROVIDER_INVALIDATIONS) {
         void queryClient.invalidateQueries({
           queryKey: hostQueryKeys.methodScope(context.hostId, method),

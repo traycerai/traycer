@@ -653,7 +653,12 @@ describe("AuthService cloud calls", () => {
         service.readProfileRecords(environmentId, callerSignal),
       ).resolves.toEqual({
         kind: "ok",
-        list: { profileSyncEnabled: false, providers: [], providerKeys: [] },
+        list: {
+          profileSyncEnabled: false,
+          providers: [],
+          removedProfiles: [],
+          providerKeys: [],
+        },
       });
       await expect(
         service.signOutProfileRecord(

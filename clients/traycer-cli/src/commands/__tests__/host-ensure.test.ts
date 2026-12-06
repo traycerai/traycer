@@ -313,6 +313,7 @@ import type { HostCredentialProvisionOutcome } from "../../host/credential-provi
 import type { HostInstallAuthPreflight } from "../../host/install-auth";
 import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
 
+// The give names the team as the sign-in does, by its slug.
 const teamBindingFixture = {
   hostId: "host-local",
   environment: {
@@ -320,7 +321,7 @@ const teamBindingFixture = {
     ownerKind: "organization",
     ownerId: "organization-acme",
     roomId: "room-acme",
-    label: "Acme",
+    label: "acme",
   },
   explicit: true,
   enrolledByUserId: "member-1",
@@ -448,6 +449,9 @@ function inlineSignInDeviceFlow(token: string): () => Promise<InlineSignIn> {
   };
 }
 
+const RECOVERING_NOTE =
+  "host authorization not confirmed (the host is still recovering) - run `traycer host doctor` to see how to fix it";
+
 describe("buildHostEnsureCommand", () => {
   beforeEach(() => {
     mocks.pidMetadata = null;
@@ -519,6 +523,9 @@ describe("buildHostEnsureCommand", () => {
     );
 
     expect(result.data).toMatchObject({ teamBinding: teamBindingFixture });
+    expect(result.human).toBe(
+      "host already ready (version=1.2.3); belongs to acme",
+    );
 
     expect(mocks.completeTeamInstallMock).toHaveBeenCalledWith(
       "acme",
@@ -534,6 +541,93 @@ describe("buildHostEnsureCommand", () => {
     expect(mocks.callOrder.indexOf("sign-in-list-read")).toBeLessThan(
       mocks.callOrder.indexOf("ensure-enter"),
     );
+  });
+
+  // What the summary says of the credential probe while the give is pending.
+  // The probe judged the process the command started, before the give.
+  const pendingGiveProbes: readonly {
+    readonly probe: string;
+    readonly credentialProvision: HostCredentialProvisionOutcome;
+    readonly human: string;
+  }[] = [
+    {
+      probe:
+        "authorized the computer for the person, which the give ended: no note",
+      credentialProvision: { kind: "active", minted: true },
+      human: `started the registered host service (version=1.2.3); belongs to acme\n${RECOVERING_NOTE}`,
+    },
+    {
+      probe: "ended with the still-recovering note: printed once",
+      credentialProvision: { kind: "unreachable" },
+      human: `started the registered host service (version=1.2.3); ${RECOVERING_NOTE}; belongs to acme`,
+    },
+    {
+      probe: "ended with an update hint: printed as before",
+      credentialProvision: { kind: "unsupported" },
+      human: `started the registered host service (version=1.2.3); host authorization not confirmed - update the Traycer CLI using your install method, run \`traycer host update\`, then \`traycer login\`; belongs to acme\n${RECOVERING_NOTE}`,
+    },
+  ];
+
+  it.each(pendingGiveProbes)(
+    "ensure --team keeps its first line, names the team and ends still recovering, exit 0, when the give ends pending and the credential probe $probe",
+    async ({ credentialProvision, human }) => {
+      registerHostOnMachine();
+      mocks.ensureHostMock.mockResolvedValue(
+        baseEnsureResult({
+          action: "started",
+          serviceLifecycle: lifecycle({ postSwapAction: "start" }),
+        }),
+      );
+      mocks.maybeProvisionCredentialMock.mockResolvedValue(credentialProvision);
+      mocks.completeTeamInstallMock.mockRejectedValue(
+        new installAuthModule.TeamGivePending("acme"),
+      );
+
+      const result = await buildHostEnsureCommand(baseArgs({ team: "acme" }))(
+        fakeCtx(),
+      );
+
+      expect(result).toMatchObject({
+        data: {
+          teamBinding: null,
+          teamRecoveryPending: true,
+          credentialProvision: { kind: "recovery-pending" },
+        },
+        human,
+        exitCode: 0,
+      });
+    },
+  );
+
+  it("advises no forced restart of a host that does not answer when the give ends pending: the team line and the still-recovering line, with the JSON that says it did not answer", async () => {
+    registerHostOnMachine();
+    mocks.pidMetadata = { pid: 4242, websocketUrl: "ws://127.0.0.1:1/rpc" };
+    // The running process does not answer its activity probe.
+    const probed: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      probed.push(url);
+      throw new TypeError("fetch failed");
+    });
+    mocks.ensureHostMock.mockResolvedValue(
+      baseEnsureResult({ action: "noop", installGeneration: null }),
+    );
+    mocks.completeTeamInstallMock.mockRejectedValue(
+      new installAuthModule.TeamGivePending("acme"),
+    );
+
+    const result = await buildHostEnsureCommand(baseArgs({ team: "acme" }))(
+      fakeCtx(),
+    ).finally(() => {
+      vi.unstubAllGlobals();
+      mocks.pidMetadata = null;
+    });
+
+    expect(probed).toEqual(["http://127.0.0.1:1/activity"]);
+    expect(result).toMatchObject({
+      data: { teamRecoveryPending: true, hostResponsive: false },
+      human: `This computer belongs to acme.\n${RECOVERING_NOTE}`,
+      exitCode: 0,
+    });
   });
 
   it.each(
@@ -1063,7 +1157,7 @@ describe("buildHostEnsureCommand", () => {
       credentialProvision: outcome,
     });
     expect(result.human ?? "").toContain(
-      "host authorization not confirmed (the host did not respond in time)",
+      "host authorization not confirmed (the host is still recovering)",
     );
   });
 

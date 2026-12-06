@@ -783,26 +783,44 @@ describe("UndeliveredSendsStore", () => {
     expect(read(second, sendKey("s1"))).toBe(original);
   });
 
-  it("answers written when the rollback also fails and the new value stays", async () => {
-    const first = await launch();
-    const original = send("s1", {});
-    put(first, sendKey("s1"), original, null);
-    fs.failSyncs = 1;
-    fs.failWrites = 0;
-    // The rollback's own write fails, so the new file is what is there.
-    const rollbackFails = fs.writeFile.bind(fs);
-    let writes = 0;
-    fs.writeFile = (path, data) => {
-      writes += 1;
-      if (writes === 2) throw ioError("EIO");
-      rollbackFails(path, data);
-    };
+  it.each([
+    { read: "answers the new text", liveReadFails: false },
+    { read: "also fails", liveReadFails: true },
+  ])(
+    "answers undecided, and serves and names the new value, when the rollback fails and the live read $read",
+    async ({ liveReadFails }) => {
+      const first = await launch();
+      const original = send("s1", {});
+      put(first, sendKey("s1"), original, null);
+      const clearRevision = revisionOf(first);
+      fs.failSyncs = 1;
+      // The rollback's own write fails, so the new file is what is there.
+      const writeFile = fs.writeFile.bind(fs);
+      let writes = 0;
+      fs.writeFile = (path, data) => {
+        writes += 1;
+        if (writes === 2) {
+          if (liveReadFails) fs.failRead = ioError("EIO");
+          throw ioError("EIO");
+        }
+        writeFile(path, data);
+      };
 
-    expect(
-      put(first, sendKey("s1"), UNDELIVERED_TOMBSTONE, original),
-    ).toMatchObject({ kind: "written", outcomes: ["written"] });
-    expect(read(first, sendKey("s1"))).toBe(UNDELIVERED_TOMBSTONE);
-  });
+      const answer = first.store.call(
+        {
+          kind: "write",
+          clearRevision,
+          writes: [putWrite(sendKey("s1"), UNDELIVERED_TOMBSTONE, original)],
+        },
+        { windowId: "w1", liveWindowIds: ["w1", "w2"] },
+      );
+      fs.failRead = null;
+
+      expect(answer.response).toMatchObject({ kind: "undecided" });
+      expect(answer.changedKeys).toEqual([sendKey("s1")]);
+      expect(read(first, sendKey("s1"))).toBe(UNDELIVERED_TOMBSTONE);
+    },
+  );
 
   it("holds an unreadable file, then serves it once a retry reads it", async () => {
     const first = await launch();

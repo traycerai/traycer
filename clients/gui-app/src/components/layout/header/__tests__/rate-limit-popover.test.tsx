@@ -1,3 +1,4 @@
+import type { ProviderRateLimits as ProviderRateLimitSnapshot } from "@traycer/protocol/host";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
@@ -52,7 +53,6 @@ import { useSettingsSearchStore } from "@/stores/settings/settings-search-store"
 import type {
   AvailableProviderRateLimits,
   ProviderRateLimitEnvelope,
-  ProviderRateLimitSnapshot,
 } from "@/lib/rate-limits/rate-limit-envelope";
 import { NO_EPISODE } from "@/lib/rate-limits/rate-limit-envelope";
 import {

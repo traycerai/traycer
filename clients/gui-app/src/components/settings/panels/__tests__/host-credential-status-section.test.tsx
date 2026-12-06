@@ -103,6 +103,8 @@ function ownershipResult(): HostOwnershipResult {
       owner: TEAM_OWNER,
       kind: "personal",
       remoteAccess: false,
+      sharingGeneration: null,
+      environmentId: null,
     },
   };
 }

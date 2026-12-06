@@ -214,6 +214,10 @@ vi.mock("@/lib/host", async (importOriginal) => {
     useAuthService: () => ({
       setProfileRecordEnabled: mocks.setProfileRecordEnabled,
     }),
+    useHostBinding: () => ({
+      hostClient: providersFixtureState.client,
+      auth: { setProfileRecordEnabled: mocks.setProfileRecordEnabled },
+    }),
   };
 });
 vi.mock("@/hooks/rate-limits/use-configured-rate-limit-providers", () => ({

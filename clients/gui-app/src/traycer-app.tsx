@@ -65,7 +65,11 @@ import { NotificationsSessionProvider } from "@/providers/notifications-session-
 import { ChatRecordsStreamMount } from "@/providers/chat-records-stream-mount";
 import { WorktreeChangedStreamMount } from "@/providers/worktree-changed-stream-mount";
 import { LandingDraftMirrorMount } from "@/hooks/drafts/use-landing-draft-mirror";
-import { ProvidersChangedStreamMount } from "@/providers/providers-changed-stream-mount";
+import {
+  ProfileUsageRetirementsMount,
+  ProvidersChangedDefaultHostMount,
+  ProvidersChangedStreamMount,
+} from "@/providers/providers-changed-stream-mount";
 import { CloudRecoveryDoorbellMount } from "@/providers/cloud-recovery-doorbell-mount";
 import { RateLimitPollProvider } from "@/providers/rate-limit-poll-provider";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
@@ -311,9 +315,10 @@ function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
                       <ViewReplicaLifecycleMount />
                       <HistoryLocalContributionMount />
                       <HostStreamProvider>
+                        <ProfileUsageRetirementsMount />
                         <HostScopeReady scope="default-host">
                           <WorktreeChangedStreamMount />
-                          <ProvidersChangedStreamMount />
+                          <ProvidersChangedDefaultHostMount />
                           <ChatRecordsStreamMount />
                           <LandingDraftMirrorMount />
                         </HostScopeReady>
@@ -321,6 +326,10 @@ function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
                                   any host, a remote one included, rings that host's
                                   own doorbell. */}
                         <CloudRecoveryDoorbellMount />
+                        {/* Outside the default-host gate too: a list read from
+                                  another computer listens on that computer's
+                                  own provider changes. */}
+                        <ProvidersChangedStreamMount />
                         {/* Above the shell split on purpose: the onboarding tour
                                   renders through `StandaloneShell`, not `AppShell`, so a
                                   mount inside the app shell left the tour's Import button
