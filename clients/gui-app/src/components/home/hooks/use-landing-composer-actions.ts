@@ -93,6 +93,7 @@ import {
   markEpicCreatedThisSession,
   unmarkEpicCreatedThisSession,
 } from "@/lib/epics/session-created-epics";
+import { markInitialChatLanded } from "@/lib/epics/landed-initial-chats";
 import {
   activateTabIntent,
   existingEpicTabIntent,
@@ -1051,6 +1052,9 @@ export function useLandingComposerActions(
           // would hand the session an already-expired seed and open it on the
           // effective host - the exact race this marker exists to prevent.
           markEpicCreatedThisSession(epicId, activeHostId);
+          // The host committed the chat before answering, so its tile may
+          // subscribe without waiting for the epic projection to list it.
+          markInitialChatLanded(activeHostId, chatId);
           // The host already kicked the provider turn from `initialMessage`;
           // jump the handoff straight to `sending` so the driver does not
           // re-send. (Re-sends are harmless - the host dedupes on
@@ -1149,6 +1153,7 @@ export function useLandingComposerActions(
               // poll can run for a minute, and the marker's window is what
               // keeps the opening session on the create host.
               markEpicCreatedThisSession(epicId, activeHostId);
+              markInitialChatLanded(activeHostId, chatId);
               // And so is the binding seed, which `createLandingEpic`'s own
               // `.catch` tore down before this poll ever started - correctly,
               // for every rejection that means what it says. This one does not:

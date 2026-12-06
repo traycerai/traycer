@@ -3,6 +3,10 @@ import {
   type SelectionAuthorityFixture,
 } from "@/lib/host/test-support/selection-authority-fixture";
 import {
+  clearLandedInitialChats,
+  markInitialChatLanded,
+} from "@/lib/epics/landed-initial-chats";
+import {
   assertPoolTaskLanes,
   COMPLETE_TEST_LANE_MANIFEST,
   installPoolTaskTransportSpy,
@@ -3987,6 +3991,46 @@ describe("<ChatTile />", () => {
         .getByTestId("chat-tile-pre-content-chat-1")
         .getAttribute("data-has-handle"),
     ).toBe("false");
+  });
+
+  it("opens chat.subscribe for a record-less chat whose create landed on the tab's host", async () => {
+    harness.teardown();
+    chatHarness.teardown();
+    harness.install(null, "editor");
+    chatHarness.install("owner", []);
+    clearLandedInitialChats();
+    markInitialChatLanded(HOST_ID, CHAT_ARTIFACT.id);
+
+    renderChatTile();
+
+    await waitFor(() => {
+      expect(chatHarness.streamCreations()).toBe(1);
+    });
+    clearLandedInitialChats();
+  });
+
+  it("stays gated for a record-less chat nothing marked landed, or marked on another host", async () => {
+    harness.teardown();
+    chatHarness.teardown();
+    harness.install(null, "editor");
+    clearLandedInitialChats();
+    // The same chat id minted on another host is a different chat.
+    markInitialChatLanded("host-elsewhere", CHAT_ARTIFACT.id);
+    const chatStreamSpy = vi.fn(() => {
+      throw new Error("chat.subscribe must not open without a landed create");
+    });
+    __setChatStreamClientFactoryForTests(chatStreamSpy);
+
+    renderChatTile();
+    await advanceLegendListTime(0);
+
+    expect(chatStreamSpy).not.toHaveBeenCalled();
+    expect(
+      screen
+        .getByTestId("chat-tile-pre-content-chat-1")
+        .getAttribute("data-has-handle"),
+    ).toBe("false");
+    clearLandedInitialChats();
   });
 
   it("keeps the wait's start when the session handle arrives mid-wait (G2)", async () => {

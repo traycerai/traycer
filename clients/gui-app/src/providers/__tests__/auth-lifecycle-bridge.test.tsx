@@ -1,4 +1,8 @@
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
+import {
+  markInitialChatLanded,
+  useInitialChatLanded,
+} from "@/lib/epics/landed-initial-chats";
 import { INERT_ROOT_STATE_PORT } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { act, cleanup, render, renderHook } from "@testing-library/react";
@@ -623,6 +627,25 @@ describe("<EpicSessionLifecycleBridge />", () => {
 
     expect(useSandboxDetailsStore.getState().sandboxId).toBeNull();
     expect(useSandboxesPageStore.getState().requestedConfiguration).toBeNull();
+  });
+
+  it("drops the landed-create markers on user-switch, so a chat tile waits for its record again", () => {
+    markInitialChatLanded("host-1", "chat-landed");
+    const marker = renderHook(() =>
+      useInitialChatLanded("host-1", "chat-landed"),
+    );
+    expect(marker.result.current).toBe(true);
+
+    render(
+      <EpicSessionLifecycleBridge>
+        <div />
+      </EpicSessionLifecycleBridge>,
+    );
+    act(() => {
+      resetAuth("signed-in", "bob@example.com", "user-bob");
+    });
+
+    expect(marker.result.current).toBe(false);
   });
 
   it("drops the shared watch-host pick on sign-out", () => {
