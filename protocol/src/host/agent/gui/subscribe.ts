@@ -342,6 +342,14 @@ export const CHAT_EXPECTATION_MISMATCH_CODE = "CHAT_EXPECTATION_MISMATCH";
  */
 export const CHAT_EXPECTATION_UNCONFIRMED_CODE = "CHAT_EXPECTATION_UNCONFIRMED";
 
+/**
+ * Fatal close: the chat's own host set it aside when it updated the task's
+ * chats, and its store refuses to open it. Nothing in it was deleted; no
+ * retry changes it, so a reader shows the set-aside card with Report. An
+ * older reader shows its generic fatal pane with the close's sentence.
+ */
+export const CHAT_SET_ASIDE_CODE = "CHAT_SET_ASIDE";
+
 // Frozen action set of the RELEASED `chat.subscribe@≤1.5` lines. `actionAck`
 // echoes the action kind back, so a new action literal is a host→client
 // surface change and must not reach a released line - the frozen bundles below
