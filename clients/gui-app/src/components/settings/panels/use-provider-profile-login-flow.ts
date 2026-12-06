@@ -313,6 +313,7 @@ function resolveProfileOutcome(
         ? { kind: "not-changed", reason: outcome.kind }
         : NOTHING_CHANGED;
     case "target-refused":
+      if (outcome.reason === "target-removed") return { kind: "removed" };
       return outcome.reason === "profile-sign-out-in-progress"
         ? {
             kind: "failed",
