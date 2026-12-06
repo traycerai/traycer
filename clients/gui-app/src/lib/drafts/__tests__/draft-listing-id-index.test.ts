@@ -2,9 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   composerDocument,
   documentFields,
+  interviewDocument,
   listDrafts,
   OWNER_HOST_ID,
   seedComposerRow,
+  storedInterview,
   typed,
 } from "@/lib/drafts/__tests__/draft-listing-test-support";
 import type { DraftDocument } from "@traycer/protocol/host";
@@ -19,10 +21,7 @@ import {
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { STORE_KEYS, persistKey } from "@/lib/persist/keys";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
-import {
-  useInterviewDraftStore,
-  type StoredInterviewDraft,
-} from "@/stores/composer/interview-draft-store";
+import { useInterviewDraftStore } from "@/stores/composer/interview-draft-store";
 import {
   useNewConversationModalStore,
   type NewConversationModalDraftPatch,
@@ -39,19 +38,6 @@ const PRIMER_ID = "unrelated-draft";
 /** A listing for an id no store holds: it looks the id up in every store. */
 function primeIndexes(): Promise<void> {
   return listDrafts([], [PRIMER_ID]);
-}
-
-function interviewDocument(
-  draftId: string,
-  revision: number,
-  address: { readonly epicId: string; readonly chatId: string },
-  blockId: string,
-): DraftDocument {
-  return {
-    ...documentFields(draftId, revision, { ...address, blockId }),
-    kind: "interview",
-    portable: { pageIndex: 0, answers: [] },
-  };
 }
 
 function newChatDocument(
@@ -93,21 +79,6 @@ function landingDocument(draftId: string, revision: number): DraftDocument {
       blobHashes: [],
       closed: false,
     },
-  };
-}
-
-function storedInterview(
-  draftId: string,
-  hostRevision: number,
-): StoredInterviewDraft {
-  return {
-    pageIndex: 0,
-    answers: [],
-    draftId,
-    hostRevision,
-    lastTouchedAt: 1,
-    generation: 1,
-    syncedGeneration: 1,
   };
 }
 

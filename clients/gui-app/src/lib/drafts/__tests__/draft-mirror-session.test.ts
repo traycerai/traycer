@@ -982,6 +982,9 @@ describe("DraftMirrorSession", () => {
     });
     installs.get("d2")?.();
     await installed.get("d2");
+    // Joins the bootstrap in flight: it has decided on the batch when this
+    // returns, and the account has moved.
+    await session.refresh();
     expect(base.synced).toEqual([]);
     session.close();
   });

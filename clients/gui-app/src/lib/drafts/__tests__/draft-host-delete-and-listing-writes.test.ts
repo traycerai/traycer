@@ -1,5 +1,5 @@
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
 import {
   acquireDraftMirrorSession,
@@ -10,11 +10,16 @@ import {
 } from "@/lib/drafts/draft-mirror-coordinator";
 import {
   composerDocument,
+  interviewDocument,
   listDrafts,
+  OWNER_HOST_ID,
   seedComposerRow,
+  storedInterview,
   typed,
 } from "@/lib/drafts/__tests__/draft-listing-test-support";
-import { signallingDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
+import { drivenDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
+import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
+import { pendingIngestImageHashRoots } from "@/lib/composer/pending-ingest-image-roots";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { STORE_KEYS, persistKey } from "@/lib/persist/keys";
 import {
@@ -22,8 +27,9 @@ import {
   composerDraftRememberSynced,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
+import { useInterviewDraftStore } from "@/stores/composer/interview-draft-store";
 
-const HOST_ID = "host-delete";
+const HOST_ID = OWNER_HOST_ID;
 const ADDRESS = { epicId: "epic-delete", chatId: "chat-delete" };
 const KEY = chatDraftKey(ADDRESS);
 const COMPOSER_KEY = persistKey(STORE_KEYS.composerDraftByTask);
@@ -38,22 +44,70 @@ function writesTo(
 interface HostLog {
   readonly upserts: DraftWrite[];
   deleteFailures: number;
+  /** When set, `drafts.delete` parks until it resolves. */
+  deleteGate: Promise<void> | null;
+  readonly deleteRequested: PromiseWithResolvers<void>;
+  /** What the host lists: its rows and its tombstones. */
+  rows: DraftDocument[];
+  tombstones: Array<{ readonly draftId: string; readonly revision: number }>;
+  /** When set, `drafts.readBlob` parks until `release`, then finds nothing. */
+  blob: ParkedBlobReads | null;
 }
 
-/** A host that keeps no rows: it lists nothing, echoes upserts, and deletes. */
+interface ParkedBlobReads {
+  readonly requested: Promise<void>;
+  readonly release: () => void;
+  readonly read: () => Promise<{ ok: false; reason: "missing" }>;
+}
+
+function parkBlobReads(): ParkedBlobReads {
+  const gate = Promise.withResolvers<void>();
+  const requested = Promise.withResolvers<void>();
+  return {
+    requested: requested.promise,
+    release: gate.resolve,
+    read: () => {
+      requested.resolve();
+      return gate.promise.then(() => ({
+        ok: false as const,
+        reason: "missing" as const,
+      }));
+    },
+  };
+}
+
+function hostLog(deleteFailures: number): HostLog {
+  return {
+    upserts: [],
+    deleteFailures,
+    deleteGate: null,
+    deleteRequested: Promise.withResolvers<void>(),
+    rows: [],
+    tombstones: [],
+    blob: null,
+  };
+}
+
+/** A host that lists what `log` holds, echoes upserts, and deletes. */
 function mountHost(log: HostLog) {
   const subscribed = Promise.withResolvers<void>();
+  const stream = drivenDraftStreamClient(() => {
+    subscribed.resolve();
+  });
   const session = acquireDraftMirrorSession({
     hostId: HOST_ID,
     client: withDraftTestRequestMethods({
       request: (method: string, params: unknown) => {
         if (method === "drafts.list") {
           return Promise.resolve({
-            drafts: [],
-            tombstones: [],
+            drafts: log.rows,
+            tombstones: log.tombstones,
             snapshotSeq: 0,
             scopeId: null,
           });
+        }
+        if (method === "drafts.readBlob" && log.blob !== null) {
+          return log.blob.read();
         }
         if (method === "drafts.upsert") {
           const write = (params as { draft: DraftWrite }).draft;
@@ -74,6 +128,10 @@ function mountHost(log: HostLog) {
           return Promise.resolve({ draft: document });
         }
         if (method === "drafts.delete") {
+          if (log.deleteGate !== null) {
+            log.deleteRequested.resolve();
+            return log.deleteGate.then(() => ({ deleted: true }));
+          }
           if (log.deleteFailures > 0) {
             log.deleteFailures -= 1;
             return Promise.reject(new Error("offline"));
@@ -83,12 +141,10 @@ function mountHost(log: HostLog) {
         return Promise.reject(new Error(`unexpected ${String(method)}`));
       },
     }) as never,
-    streamClient: signallingDraftStreamClient(() => {
-      subscribed.resolve();
-    }),
+    streamClient: stream.client,
     timing: { debounceMs: 0, maxWaitMs: 0 },
   });
-  return { session, subscribed: subscribed.promise };
+  return { session, stream, subscribed: subscribed.promise };
 }
 
 function readRow() {
@@ -102,11 +158,11 @@ async function syncedRow(log: HostLog) {
   const draftId = readRow()?.draftId;
   if (draftId === null || draftId === undefined)
     throw new Error("the composer minted no draft id");
-  const { session, subscribed } = mountHost(log);
+  const { session, stream, subscribed } = mountHost(log);
   await subscribed;
   await session.flush([draftId]);
   expect(log.upserts.map((write) => write.draftId)).toEqual([draftId]);
-  return { session, draftId };
+  return { session, stream, draftId };
 }
 
 afterEach(() => {
@@ -119,23 +175,28 @@ afterEach(() => {
 });
 
 describe("a host delete landing on a synced composer row", () => {
-  it("is not applied again by a second listing of the same tombstone", async () => {
-    const log: HostLog = { upserts: [], deleteFailures: 0 };
-    const { draftId } = await syncedRow(log);
+  it("is not applied again when the same host's stream reopens and lists the same tombstone", async () => {
+    const log = hostLog(0);
+    const { session, stream, draftId } = await syncedRow(log);
+    // The first open is the one the first listing answered.
+    stream.open();
+    log.tombstones = [{ draftId, revision: 5 }];
 
-    await listDrafts([], [draftId]);
+    stream.open();
+    await session.refresh();
     const cleared = readRow();
     expect(cleared?.draftId).toBeNull();
     const setItem = vi.spyOn(Storage.prototype, "setItem");
 
-    await listDrafts([], [draftId]);
+    stream.open();
+    await session.refresh();
 
     expect(writesTo(setItem, COMPOSER_KEY)).toBe(0);
     expect(readRow()).toBe(cleared);
   });
 
   it("mints a new draft id for the next edit, and the upsert carries it", async () => {
-    const log: HostLog = { upserts: [], deleteFailures: 0 };
+    const log = hostLog(0);
     const { session, draftId } = await syncedRow(log);
     await listDrafts([], [draftId]);
     const upsertsBefore = log.upserts.length;
@@ -153,7 +214,7 @@ describe("a host delete landing on a synced composer row", () => {
   });
 
   it("never collects the deleted id for upload after a caret move in the cleared composer", async () => {
-    const log: HostLog = { upserts: [], deleteFailures: 0 };
+    const log = hostLog(0);
     const { draftId } = await syncedRow(log);
     await listDrafts([], [draftId]);
 
@@ -170,7 +231,7 @@ describe("a host delete landing on a synced composer row", () => {
   });
 
   it("is never collected for upload after the cleared row is saved and loaded again", async () => {
-    const log: HostLog = { upserts: [], deleteFailures: 0 };
+    const log = hostLog(0);
     const { draftId } = await syncedRow(log);
     // A second chat with an unsent edit: what the collector returns after the
     // load is that row alone.
@@ -195,17 +256,25 @@ describe("a host delete landing on a synced composer row", () => {
     ).toEqual([otherId]);
   });
 
-  it("leaves a submit in flight as it was: the tombstone completes the pending delete only", async () => {
-    const log: HostLog = { upserts: [], deleteFailures: 1 };
-    const { draftId } = await syncedRow(log);
-    await submitComposerDraft(ADDRESS);
-    expect(
-      useComposerDraftStore.getState().pendingSubmittedDraftDeletes[draftId],
-    ).toEqual({ hostId: HOST_ID, retract: false });
+  it("leaves a submit in flight as it was: a tombstone landing during its delete RPC clears nothing", async () => {
+    const log = hostLog(0);
+    const { stream, draftId } = await syncedRow(log);
+    const release = Promise.withResolvers<void>();
+    log.deleteGate = release.promise;
+
+    const submitting = submitComposerDraft(ADDRESS);
+    await log.deleteRequested.promise;
     const row = readRow();
     expect(row?.draftId).not.toBe(draftId);
-
-    await listDrafts([], [draftId]);
+    stream.emitFrame({
+      kind: "delete",
+      hasBinaryPayload: false,
+      storeSeq: 9,
+      draftId,
+      revision: 5,
+    });
+    release.resolve();
+    await submitting;
 
     expect(
       useComposerDraftStore.getState().pendingSubmittedDraftDeletes[draftId],
@@ -296,5 +365,275 @@ describe("a listing of several live composer rows", () => {
       })),
       rowIds.map(() => ({ content: typed("listed"), supersedes: null })),
     ]);
+  });
+});
+
+describe("listed and streamed documents against a host delete", () => {
+  const IMAGE_HASH = "ab".repeat(32);
+  const address = (n: number) => ({
+    epicId: "epic-order",
+    chatId: `chat-order-${String(n)}`,
+  });
+  const withImage = (document: DraftDocument): DraftDocument =>
+    document.kind === "chat-composer"
+      ? {
+          ...document,
+          portable: { ...document.portable, blobHashes: [IMAGE_HASH] },
+        }
+      : document;
+  const upsertFrame = (document: DraftDocument, revision: number) => ({
+    kind: "upsert",
+    hasBinaryPayload: false,
+    storeSeq: revision + 10,
+    draftId: document.draftId,
+    revision,
+    draft: document,
+  });
+  const deleteFrame = (draftId: string, revision: number) => ({
+    kind: "delete",
+    hasBinaryPayload: false,
+    storeSeq: revision + 10,
+    draftId,
+    revision,
+  });
+  const rowAt = (n: number) =>
+    useComposerDraftStore.getState().drafts[chatDraftKey(address(n))];
+  const markUnsent = (n: number) => {
+    const key = chatDraftKey(address(n));
+    useComposerDraftStore.setState((state) => {
+      const row = state.drafts[key];
+      if (row === undefined) throw new Error("no row to dirty");
+      return {
+        drafts: { ...state.drafts, [key]: { ...row, generation: 2 } },
+      };
+    });
+  };
+  const countWrites = (store: {
+    readonly subscribe: (listener: () => void) => () => void;
+  }) => {
+    const counter = { writes: 0 };
+    const unsubscribe = store.subscribe(() => {
+      counter.writes += 1;
+    });
+    return { counter, unsubscribe };
+  };
+  const heldReadsReleased = () => {
+    expect(pendingIngestImageHashRoots()).toEqual([]);
+  };
+
+  beforeEach(() => {
+    installFreshIndexedDb();
+  });
+
+  afterEach(() => {
+    useInterviewDraftStore.setState({ draftsByAddress: {} });
+  });
+
+  it("loads a row saved cleared as clean: the host's content and id land on it and nothing is uploaded", async () => {
+    seedComposerRow(address(0), "old-id", 1);
+    await listDrafts([], ["old-id"]);
+    expect(rowAt(0)?.draftId).toBeNull();
+    const saved = window.localStorage.getItem(COMPOSER_KEY);
+    if (saved === null) throw new Error("the store persisted nothing");
+    useComposerDraftStore.setState({ drafts: {} });
+    window.localStorage.setItem(COMPOSER_KEY, saved);
+    await useComposerDraftStore.persist.rehydrate();
+
+    const log = hostLog(0);
+    log.rows = [composerDocument("fresh-id", 3, address(0))];
+    const { session, subscribed } = mountHost(log);
+    await subscribed;
+    await session.refresh();
+
+    const row = rowAt(0);
+    expect(row?.content).toEqual(typed("listed"));
+    expect(row?.draftId).toBe("fresh-id");
+    expect(row?.hostRevision).toBe(3);
+    expect(row?.syncedGeneration).toBe(row?.generation);
+    expect(log.upserts).toEqual([]);
+  });
+
+  it("does not install a streamed document the host deleted while its images were read", async () => {
+    seedComposerRow(address(0), "doc-a", 1);
+    const log = hostLog(0);
+    log.blob = parkBlobReads();
+    const { stream, subscribed } = mountHost(log);
+    await subscribed;
+
+    stream.emitFrame(
+      upsertFrame(withImage(composerDocument("doc-a", 7, address(0))), 7),
+    );
+    await log.blob.requested;
+    stream.emitFrame(deleteFrame("doc-a", 8));
+    expect(rowAt(0)?.draftId).toBeNull();
+    log.blob.release();
+    await vi.waitFor(heldReadsReleased);
+
+    expect(rowAt(0)?.draftId).toBeNull();
+    expect(rowAt(0)?.content).not.toEqual(typed("listed"));
+    expect(
+      collectDraftMirrorDirtyWrites(HOST_ID).map(
+        (entry) => entry.write.draftId,
+      ),
+    ).not.toContain("doc-a");
+    expect(log.upserts).toEqual([]);
+  });
+
+  it("does not install a listed document the host deleted while its images were read", async () => {
+    const log = hostLog(0);
+    const { session, stream, subscribed } = mountHost(log);
+    await subscribed;
+    // Settles the first listing, so the reopen below starts a listing of its own.
+    await session.refresh();
+    // The first open is the one the first listing answered.
+    stream.open();
+    log.rows = [withImage(composerDocument("doc-b", 2, address(0)))];
+    log.blob = parkBlobReads();
+
+    stream.open();
+    await log.blob.requested;
+    stream.emitFrame(deleteFrame("doc-b", 3));
+    log.blob.release();
+    // The apply releases its images once it has installed or given up.
+    await vi.waitFor(heldReadsReleased);
+
+    expect(rowAt(0)).toBeUndefined();
+  });
+
+  it("installs a listed chat-composer row before the interview row listed after it", async () => {
+    const observed: string[] = [];
+    const stops = [
+      useComposerDraftStore.subscribe(() => {
+        observed.push("composer");
+      }),
+      useInterviewDraftStore.subscribe(() => {
+        observed.push("interview");
+      }),
+    ];
+    const log = hostLog(0);
+    log.rows = [
+      composerDocument("order-composer", 2, address(0)),
+      interviewDocument("order-interview", 2, address(1), "block-1"),
+    ];
+    const { subscribed } = mountHost(log);
+    await subscribed;
+    for (const stop of stops) stop();
+
+    expect(observed.slice(0, 2)).toEqual(["composer", "interview"]);
+  });
+
+  it("has installed the rows before an image row while its read is held, and keeps them when the session closes in it", async () => {
+    const log = hostLog(0);
+    log.blob = parkBlobReads();
+    log.rows = [
+      composerDocument("plain-row", 2, address(0)),
+      withImage(composerDocument("image-row", 2, address(1))),
+    ];
+    const { session } = mountHost(log);
+    await log.blob.requested;
+
+    expect(rowAt(0)?.content).toEqual(typed("listed"));
+    expect(rowAt(1)).toBeUndefined();
+
+    session.close();
+    log.blob.release();
+    await vi.waitFor(heldReadsReleased);
+
+    expect(rowAt(0)?.content).toEqual(typed("listed"));
+    expect(rowAt(0)?.draftId).toBe("plain-row");
+    expect(rowAt(1)).toBeUndefined();
+  });
+
+  it("acknowledges a listed document on the row it installed into, not on a later holder of its id", async () => {
+    seedComposerRow(address(0), "shared", 1);
+    seedComposerRow(address(1), "shared", 1);
+    const later = rowAt(1);
+    const log = hostLog(0);
+    log.rows = [
+      composerDocument("shared", 2, address(0)),
+      { ...composerDocument("renamed", 3, address(0)), supersedes: "shared" },
+    ];
+    const { subscribed } = mountHost(log);
+    await subscribed;
+
+    expect(rowAt(0)?.draftId).toBe("renamed");
+    expect(rowAt(1)).toBe(later);
+  });
+
+  it("acknowledges a listed document on the row it was installed into when an earlier row holds the same id", async () => {
+    seedComposerRow(address(0), "shared", 1);
+    const key = seedComposerRow(address(1), "shared", 1);
+    useComposerDraftStore.setState((state) => {
+      const row = state.drafts[key];
+      if (row === undefined) throw new Error("no row to point");
+      return {
+        drafts: { ...state.drafts, [key]: { ...row, supersedes: "prior" } },
+      };
+    });
+    const earlier = rowAt(0);
+    const log = hostLog(0);
+    log.rows = [composerDocument("shared", 2, address(1))];
+    const { subscribed } = mountHost(log);
+    await subscribed;
+
+    expect(rowAt(1)?.content).toEqual(typed("listed"));
+    expect(rowAt(1)?.hostRevision).toBe(2);
+    expect(rowAt(1)?.supersedes).toBeNull();
+    expect(rowAt(0)).toBe(earlier);
+  });
+
+  it("applies a listed tombstone of a shared id once: a re-list leaves the other holder as it was", async () => {
+    seedComposerRow(address(0), "shared", 1);
+    seedComposerRow(address(1), "shared", 1);
+    const log = hostLog(0);
+    log.tombstones = [{ draftId: "shared", revision: 4 }];
+    const { session, stream, subscribed } = mountHost(log);
+    await subscribed;
+    expect(rowAt(0)?.draftId).toBeNull();
+    const other = rowAt(1);
+    expect(other?.draftId).toBe("shared");
+    expect(other?.content).toEqual(typed("seed"));
+    const { counter, unsubscribe } = countWrites(useComposerDraftStore);
+
+    stream.open();
+    stream.open();
+    await session.refresh();
+    unsubscribe();
+
+    expect(counter.writes).toBe(0);
+    expect(rowAt(1)).toBe(other);
+  });
+
+  it("keeps a dirty holder of a shared id dirty when a streamed delete clears the first", async () => {
+    seedComposerRow(address(0), "shared", 1);
+    seedComposerRow(address(1), "shared", 1);
+    markUnsent(1);
+    const log = hostLog(0);
+    const { stream, subscribed } = mountHost(log);
+    await subscribed;
+
+    stream.emitFrame(deleteFrame("shared", 5));
+
+    expect(rowAt(0)?.draftId).toBeNull();
+    expect(rowAt(1)?.draftId).toBe("shared");
+    expect(rowAt(1)?.generation).toBeGreaterThan(
+      rowAt(1)?.syncedGeneration ?? 0,
+    );
+  });
+
+  it("removes a listed-tombstoned interview draft with one write to the interview store", async () => {
+    const key = chatDraftKey(address(0));
+    useInterviewDraftStore.setState({
+      draftsByAddress: { [key]: { "block-1": storedInterview("iv-gone", 1) } },
+    });
+    const { counter, unsubscribe } = countWrites(useInterviewDraftStore);
+
+    await listDrafts([], ["iv-gone"]);
+    unsubscribe();
+
+    expect(
+      useInterviewDraftStore.getState().draftsByAddress[key]?.["block-1"],
+    ).toBeUndefined();
+    expect(counter.writes).toBe(1);
   });
 });

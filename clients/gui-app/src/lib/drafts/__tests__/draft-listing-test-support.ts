@@ -8,6 +8,7 @@ import {
   useComposerDraftStore,
   type DraftState,
 } from "@/stores/composer/composer-draft-store";
+import type { StoredInterviewDraft } from "@/stores/composer/interview-draft-store";
 
 /** The host every fixture row names as its owner. */
 export const OWNER_HOST_ID = "host-owner";
@@ -127,4 +128,32 @@ export function seedComposerRow(
     drafts: { ...state.drafts, [key]: synced },
   }));
   return key;
+}
+
+export function interviewDocument(
+  draftId: string,
+  revision: number,
+  address: { readonly epicId: string; readonly chatId: string },
+  blockId: string,
+): DraftDocument {
+  return {
+    ...documentFields(draftId, revision, { ...address, blockId }),
+    kind: "interview",
+    portable: { pageIndex: 0, answers: [] },
+  };
+}
+
+export function storedInterview(
+  draftId: string,
+  hostRevision: number,
+): StoredInterviewDraft {
+  return {
+    pageIndex: 0,
+    answers: [],
+    draftId,
+    hostRevision,
+    lastTouchedAt: 1,
+    generation: 1,
+    syncedGeneration: 1,
+  };
 }

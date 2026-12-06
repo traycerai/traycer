@@ -202,6 +202,16 @@ const sessionClients = new Map<
   VersionedHostRequester<HostRpcRegistry>
 >();
 const knownLandingDraftIds = new Set<string>();
+/**
+ * Draft ids a host delete has reached in this window. The delete takes the id
+ * off the chat-composer row it clears, so the row has no identity left to
+ * fence with: a document for the id still reading its images when the delete
+ * landed, or a later acknowledgement or listed tombstone of it, would land on
+ * the cleared row or on another row holding the same id. None of them reaches
+ * a chat-composer row once the id is here. One entry per deleted id the host
+ * reports, the same ids the session holds as tombstones.
+ */
+const retiredComposerDraftIds = new Set<string>();
 const cloudScopeIdByHost = new Map<string, string | null>();
 const cloudScopeListeners = new Set<() => void>();
 const sessionListeners = new Set<() => void>();
@@ -715,7 +725,9 @@ const sink: DraftMirrorSink = {
       install: () => {
         composerInstalls.install();
       },
-      rememberSynced: rememberListedSyncs,
+      rememberSynced: (syncs) => {
+        rememberListedSyncs(syncs, composerInstalls.installedAt);
+      },
     };
   },
   applyDelete(draftId) {
@@ -733,7 +745,12 @@ const sink: DraftMirrorSink = {
         undefined
     )
       applyLandingHostDelete(draftId);
-    applyComposerHostDelete(draftId);
+    // Once per id: the row it cleared no longer holds the id, and a listed
+    // tombstone repeats on every connect.
+    if (!retiredComposerDraftIds.has(draftId)) {
+      retiredComposerDraftIds.add(draftId);
+      applyComposerHostDelete(draftId);
+    }
     applyInterviewHostDelete(draftId);
     applyNewChatHostDelete(draftId);
   },
@@ -751,12 +768,14 @@ const sink: DraftMirrorSink = {
       collectedGeneration,
       ownerHostId,
     );
-    composerDraftRememberSynced(
-      draftId,
-      hostRevision,
-      collectedGeneration,
-      ownerHostId,
-    );
+    if (!retiredComposerDraftIds.has(draftId)) {
+      composerDraftRememberSynced(
+        draftId,
+        hostRevision,
+        collectedGeneration,
+        ownerHostId,
+      );
+    }
     interviewDraftRememberSynced(draftId, hostRevision, collectedGeneration);
     newChatDraftRememberSynced(draftId, hostRevision, collectedGeneration);
   },
@@ -787,9 +806,13 @@ const sink: DraftMirrorSink = {
 
 /**
  * A listing's acknowledgements, each as `rememberSynced` would record it, with
- * the chat composer's in one store write.
+ * the chat composer's in one store write, each on the row its document was
+ * installed into (`installedAt`).
  */
-function rememberListedSyncs(syncs: ReadonlyArray<DraftSync>): void {
+function rememberListedSyncs(
+  syncs: ReadonlyArray<DraftSync>,
+  installedAt: ReadonlyMap<string, string>,
+): void {
   for (const sync of syncs) {
     landingDraftRememberSynced(
       sync.draftId,
@@ -808,7 +831,17 @@ function rememberListedSyncs(syncs: ReadonlyArray<DraftSync>): void {
       sync.collectedGeneration,
     );
   }
-  composerDraftsRememberSynced(syncs);
+  composerDraftsRememberSynced(
+    syncs.filter(({ draftId }) => !retiredComposerDraftIds.has(draftId)),
+    installedAt,
+  );
+}
+
+interface WaitingComposerRow {
+  readonly document: DraftDocument;
+  readonly stillCurrent: () => boolean;
+  readonly settle: (taken: boolean) => void;
+  readonly fail: (error: unknown) => void;
 }
 
 /** How a caller applying a listing's rows one after another hears of each. */
@@ -820,17 +853,20 @@ interface ApplyQueue {
 }
 
 /**
- * The chat-composer rows one drafts listing queued. Each waits, past its
- * reads, until the listing has queued them all (`install`), and then they
- * land in one store write: every write saves the whole composer store.
+ * The chat-composer rows a drafts listing has read and not yet installed.
+ * They land together in one store write, since every write saves the whole
+ * composer store. They wait only while the listing goes on with rows that
+ * reach their install within this task (`joinsComposerListingInstall`): the
+ * rows install before the listing reads an image, retries a submitted
+ * delete or applies a row of another kind, and when it ends. Nothing a
+ * person or the host does can come between a row and its install, and no
+ * other store sees a later row first.
  */
 class ComposerListingInstalls {
-  private readonly waiting: Array<{
-    readonly document: DraftDocument;
-    readonly stillCurrent: () => boolean;
-    readonly settle: (taken: boolean) => void;
-    readonly fail: (error: unknown) => void;
-  }> = [];
+  private readonly waiting: WaitingComposerRow[] = [];
+
+  /** By draft id, the row each document this listing installed went into. */
+  readonly installedAt = new Map<string, string>();
 
   /** Whether the row took `document`, once `install` has run. */
   wait(document: DraftDocument, stillCurrent: () => boolean): Promise<boolean> {
@@ -844,29 +880,61 @@ class ComposerListingInstalls {
     return promise;
   }
 
+  /** Install the queued rows unless `document` may join them. */
+  installBefore(document: DraftDocument): void {
+    if (!joinsComposerListingInstall(document)) this.install();
+  }
+
   install(): void {
-    const waiting = this.waiting.splice(0);
-    // Checked again at the install, as a landing row is after its turn: the
-    // lifetime can end, or a delete retire the row, while the others read.
-    const live = waiting.filter((row) => {
-      if (
-        !applyWasAbandoned(row.stillCurrent, row.document) &&
-        !rejectRetiredDraftDocument(row.document)
-      )
-        return true;
-      row.settle(false);
-      return false;
-    });
+    const live: WaitingComposerRow[] = [];
+    // Checked again at the install, as a landing row is after its turn: other
+    // work's continuations run between a row's reads and the install. A row
+    // whose check throws fails alone, and every row taken off the queue
+    // settles, so each apply reaches the `finally` that releases its images.
+    for (const row of this.waiting.splice(0)) {
+      try {
+        if (
+          applyWasAbandoned(row.stillCurrent, row.document) ||
+          retiredComposerDraftIds.has(row.document.draftId) ||
+          rejectRetiredDraftDocument(row.document)
+        ) {
+          row.settle(false);
+        } else {
+          live.push(row);
+        }
+      } catch (error: unknown) {
+        row.fail(error);
+      }
+    }
     if (live.length === 0) return;
     try {
-      const taken = applyComposerHostDocuments(live.map((row) => row.document));
+      const takenBy = applyComposerHostDocuments(
+        live.map((row) => row.document),
+      );
       live.forEach((row, index) => {
-        row.settle(taken[index]);
+        const key = takenBy[index];
+        if (key !== null) this.installedAt.set(row.document.draftId, key);
+        row.settle(key !== null);
       });
     } catch (error: unknown) {
       for (const row of live) row.fail(error);
     }
   }
+}
+
+/**
+ * Whether a listed document's apply reaches its install within this task,
+ * and so may wait for the listing's other chat-composer rows: a chat-composer
+ * row with no submitted delete to retry first and no image to read (the test
+ * `prefetchDocumentBlobs` makes before it reads).
+ */
+function joinsComposerListingInstall(document: DraftDocument): boolean {
+  return (
+    document.kind === "chat-composer" &&
+    !composerSubmittedDraftDeleteIsPending(document.draftId) &&
+    (!sessionClients.has(document.ownerHostId) ||
+      blobHashesOfDocument(document).length === 0)
+  );
 }
 
 function rejectRetiredDraftDocument(document: DraftDocument): boolean {
@@ -1227,6 +1295,7 @@ async function applyHeldHostDocument(
   // its head read), and cloud heads carry revision 0 so nothing later
   // fences an older head by revision: whoever reserved last wins the row.
   const applySeq = cloudIngestSeq;
+  if (queue !== null) queue.composerInstalls.installBefore(document);
   if (rejectRetiredDraftDocument(document)) return false;
   if (composerSubmittedDraftDeleteIsPending(document.draftId)) {
     await retrySubmittedDraftDelete(document.draftId);
@@ -1261,12 +1330,25 @@ async function applyHeldHostDocument(
     );
   }
   if (document.kind === "chat-composer") {
-    if (queue === null) return applyComposerHostDocument(document);
-    const taken = queue.composerInstalls.wait(document, stillCurrent);
-    queue.queued();
-    return taken;
+    return installComposerHostDocument(document, queue, stillCurrent);
   }
   return applyNewChatHostDocument(document);
+}
+
+/**
+ * A chat-composer document past its reads: installed now, or with its
+ * listing's other queued rows.
+ */
+async function installComposerHostDocument(
+  document: Extract<DraftDocument, { kind: "chat-composer" }>,
+  queue: ApplyQueue | null,
+  stillCurrent: () => boolean,
+): Promise<boolean> {
+  if (retiredComposerDraftIds.has(document.draftId)) return false;
+  if (queue === null) return applyComposerHostDocument(document);
+  const taken = queue.composerInstalls.wait(document, stillCurrent);
+  queue.queued();
+  return taken;
 }
 
 /** A landing document past its reads: it waits for its turn, then installs. */
@@ -2131,6 +2213,7 @@ export function resetDraftMirrorCoordinatorForTests(): void {
   drainingWrites.clear();
   sessionClients.clear();
   knownLandingDraftIds.clear();
+  retiredComposerDraftIds.clear();
   cloudScopeIdByHost.clear();
   composerHostByDraftKey.clear();
   interviewHostByKey.clear();

@@ -1008,6 +1008,7 @@ function parsePersistedComposerDrafts(
     if (value.selection !== null && !isDraftSelection(value.selection)) {
       continue;
     }
+    const draftId = persistedComposerDraftId(value, address.chatId);
     drafts[key] = {
       content: value.content,
       selection: value.selection,
@@ -1016,13 +1017,18 @@ function parsePersistedComposerDrafts(
       ).filter((record) => record.source.kind === "browser"),
       resetEpoch: normalizedLegacyResetEpoch(value) + 1,
       revision: normalizedLegacyRevision(value),
-      draftId: persistedComposerDraftId(value, address.chatId),
+      draftId,
       draftEditId:
         typeof value.draftEditId === "string" ? value.draftEditId : undefined,
       hostRevision: normalizedNonNegative(value.hostRevision),
       lastTouchedAt: normalizedNonNegative(value.lastTouchedAt),
       generation: 1,
-      syncedGeneration: 0,
+      // A row saved without an id owes the host nothing: an edit mints an id,
+      // and the send or host delete that clears a row takes it off. Loaded
+      // unsent, the next listing would put a host draft's id on the row and
+      // keep the row's empty content, which would then be uploaded over the
+      // host's draft.
+      syncedGeneration: draftId === null ? 1 : 0,
       ownerHostId: normalizedNullableId(value.ownerHostId),
       origin: normalizedOrigin(value.origin),
       supersedes: migratedNullableId(normalizedNullableId(value.supersedes)),
@@ -1245,22 +1251,27 @@ export function composerDraftRememberSynced(
   collectedGeneration: number,
   ownerHostId: string | null,
 ): void {
-  composerDraftsRememberSynced([
-    { draftId, hostRevision, collectedGeneration, ownerHostId },
-  ]);
+  composerDraftsRememberSynced(
+    [{ draftId, hostRevision, collectedGeneration, ownerHostId }],
+    new Map(),
+  );
 }
 
 /**
  * Records `syncs` in one store write, each as `composerDraftRememberSynced`
  * would in turn: a drafts listing acknowledges every row it installed, and
- * each write saves the whole store.
+ * each write saves the whole store. `installedAt` names, by draft id, the row
+ * each listed document was installed into (`applyComposerHostDocuments`).
  */
 export function composerDraftsRememberSynced(
   syncs: ReadonlyArray<ComposerDraftSync>,
+  installedAt: ReadonlyMap<string, string>,
 ): void {
   const before = useComposerDraftStore.getState().drafts;
   let drafts = before;
-  for (const sync of syncs) drafts = draftsWithSync(drafts, sync);
+  for (const sync of syncs) {
+    drafts = draftsWithSync(drafts, sync, installedAt.get(sync.draftId));
+  }
   if (drafts !== before) useComposerDraftStore.setState({ drafts });
 }
 
@@ -1272,11 +1283,15 @@ function draftsWithSync(
     collectedGeneration,
     ownerHostId,
   }: ComposerDraftSync,
+  installedAt: string | undefined,
 ): Partial<Record<string, DraftState>> {
-  const found = rowKeyIndex.find(drafts, draftId);
+  const found = installedAt ?? rowKeyIndex.find(drafts, draftId);
   if (found === undefined) return drafts;
   const current = drafts[found];
-  if (current === undefined) return drafts;
+  // A listed document is acknowledged on the row it was installed into, and
+  // only while that row still holds its id: a later row of the same listing
+  // can re-key it, and the id then finds a row that never took the document.
+  if (current?.draftId !== draftId) return drafts;
   const clearDirty = collectedGeneration >= current.generation;
   // The lookup above matched on `draftId`, so this row is the same draft
   // line the ACK names; clamping is safe within it and only within it. A
@@ -1325,35 +1340,41 @@ function draftsWithSync(
  * rejected without touching the row.
  */
 export function applyComposerHostDocument(document: DraftDocument): boolean {
-  return applyComposerHostDocuments([document])[0];
+  return applyComposerHostDocuments([document])[0] !== null;
 }
 
 /**
  * Applies chat-composer documents in one store write, each as
- * `applyComposerHostDocument` would in turn, and returns for each whether its
- * row took it: a drafts listing installs every listed row, and each write
- * saves the whole store.
+ * `applyComposerHostDocument` would in turn, and returns for each the key of
+ * the row that took it, or `null`: a drafts listing installs every listed
+ * row, and each write saves the whole store.
  */
 export function applyComposerHostDocuments(
   documents: ReadonlyArray<DraftDocument>,
-): ReadonlyArray<boolean> {
+): ReadonlyArray<string | null> {
   const before = useComposerDraftStore.getState().drafts;
   let drafts = before;
-  const taken = documents.map((document) => {
+  const takenBy = documents.map((document) => {
     const next = draftsWithHostDocument(drafts, document);
-    if (next === null) return false;
-    drafts = next;
-    return true;
+    if (next === null) return null;
+    drafts = next.drafts;
+    return next.key;
   });
   if (drafts !== before) useComposerDraftStore.setState({ drafts });
-  return taken;
+  return takenBy;
 }
 
-/** `drafts` with `document` applied, or `null` when its row does not take it. */
+/**
+ * `drafts` with `document` applied and the key of the row that took it, or
+ * `null` when its row does not take it.
+ */
 function draftsWithHostDocument(
   drafts: Partial<Record<string, DraftState>>,
   document: DraftDocument,
-): Partial<Record<string, DraftState>> | null {
+): {
+  readonly drafts: Partial<Record<string, DraftState>>;
+  readonly key: string;
+} | null {
   if (document.kind !== "chat-composer") return null;
   if (desktopLandingDraftAdmission(document.draftId) !== "allowed") return null;
   const { epicId, chatId } = document.target;
@@ -1399,30 +1420,36 @@ function draftsWithHostDocument(
     return null;
   }
   if (current.generation > current.syncedGeneration) {
-    return withRowAt(drafts, key, {
+    return {
+      key,
+      drafts: withRowAt(drafts, key, {
+        ...current,
+        draftId: document.draftId,
+        hostRevision: document.revision,
+        ownerHostId: document.ownerHostId,
+        origin: document.origin,
+        publication: document.publication,
+      }),
+    };
+  }
+  return {
+    key,
+    drafts: withRowAt(drafts, key, {
       ...current,
+      content: document.portable.content,
+      selection: document.portable.selection,
       draftId: document.draftId,
       hostRevision: document.revision,
+      lastTouchedAt: document.lastTouchedAt,
+      resetEpoch: current.resetEpoch + 1,
+      revision: current.revision + 1,
+      generation: current.generation,
+      syncedGeneration: current.generation,
       ownerHostId: document.ownerHostId,
       origin: document.origin,
       publication: document.publication,
-    });
-  }
-  return withRowAt(drafts, key, {
-    ...current,
-    content: document.portable.content,
-    selection: document.portable.selection,
-    draftId: document.draftId,
-    hostRevision: document.revision,
-    lastTouchedAt: document.lastTouchedAt,
-    resetEpoch: current.resetEpoch + 1,
-    revision: current.revision + 1,
-    generation: current.generation,
-    syncedGeneration: current.generation,
-    ownerHostId: document.ownerHostId,
-    origin: document.origin,
-    publication: document.publication,
-  });
+    }),
+  };
 }
 
 export function applyComposerHostDelete(draftId: string): void {

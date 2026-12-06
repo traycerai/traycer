@@ -497,6 +497,9 @@ export interface DraftSync {
  * One drafts listing's rows on their way into the stores. A row each store
  * writes as a whole lands with the listing's others in one write: every
  * write saves the whole store, so a listing of N rows would save it N times.
+ * Queued rows install before the listing waits on anything or applies a row
+ * of another kind, so they land in the order the rows were listed and before
+ * anything else can act on them.
  */
 export interface DraftListing {
   /**
@@ -1168,14 +1171,13 @@ export class DraftMirrorSession {
       revision: frame.revision,
       storeSeq: frame.storeSeq,
     });
-    // Acknowledged before the delete lands, as a listed tombstone is.
+    this.sink.applyDelete(frame.draftId);
     this.sink.rememberSynced(
       frame.draftId,
       frame.revision,
       Number.POSITIVE_INFINITY,
       null,
     );
-    this.sink.applyDelete(frame.draftId);
   }
 
   private schedule(draftId: string): void {
@@ -1489,8 +1491,9 @@ export class DraftMirrorSession {
    *
    * The loop waits for each row's reads, not its install, so the rows land
    * together rather than one install after another: the listing installs the
-   * rows queued so far when the loop ends, however it ends, and acknowledges
-   * them together once every install has landed. A row is acknowledged only
+   * rows queued so far before it waits or applies another kind of row, and
+   * when the loop ends, however it ends, and acknowledges them together once
+   * every install has landed. A row is acknowledged only
    * once its install has landed - the install tells a newer revision from an
    * echo of the one it holds, and an acknowledgement ahead of it would erase
    * the difference - and only while this bootstrap still holds the window.
@@ -1508,7 +1511,8 @@ export class DraftMirrorSession {
     }> = [];
     // The first row whose install failed after the loop moved past it. It
     // fails the listing at the next row and after the last, as the row's own
-    // awaited apply did when each was awaited in turn.
+    // awaited apply did when each was awaited in turn; a row the listing
+    // installs with others is seen at the row after that install.
     const failure: { first: Promise<void> | null } = { first: null };
     try {
       for (const document of drafts) {
@@ -1569,16 +1573,13 @@ export class DraftMirrorSession {
         storeSeq: snapshotSeq,
       });
       if (this.sink.isDirty(tombstone.draftId)) continue;
-      // Acknowledged before the delete lands: the delete takes the id off the
-      // row it clears, and an acknowledgement after it would reach another
-      // row still holding the id.
+      this.sink.applyDelete(tombstone.draftId);
       this.sink.rememberSynced(
         tombstone.draftId,
         tombstone.revision,
         Number.POSITIVE_INFINITY,
         null,
       );
-      this.sink.applyDelete(tombstone.draftId);
     }
   }
 
