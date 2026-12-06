@@ -65,6 +65,8 @@ export interface HostsRunningConfigurationRead {
    * given after it asked watches this entry's successes.
    */
   readonly listEntryHash: string | null;
+  /** Authority refusals the read has recorded; the entry ends a wait on a new one. */
+  readonly refusalCount: number;
 }
 
 /** {@link useHostsRunningConfiguration}, with the read behind it. */
@@ -159,6 +161,13 @@ export function useHostsRunningConfigurationRead(
               [],
             ).queryKey,
           }).queryHash,
+    refusalCount:
+      enabled &&
+      environmentId !== null &&
+      list.error !== null &&
+      environmentReadData({ data: true, error: list.error }) === undefined
+        ? list.errorUpdateCount
+        : 0,
   };
 }
 
