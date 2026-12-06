@@ -336,25 +336,6 @@ describe("ServerTimeOffsetTracker wall-clock divergence", () => {
     expect(tracker.currentState().verdict).toBe("skewed");
   });
 
-  it("does not apply a jump that happened before the baseline was restarted", () => {
-    const clocks = new FakeClocks();
-    const tracker = makeTracker(clocks);
-    tracker.recordServerTimeMs(clocks.wallMs - SEVEN_HOURS_MS, clocks.wallMs);
-    tracker.noteWallClockTick();
-
-    // The clock is set back while nothing ticks; a sample taken afterwards
-    // would already reflect it.
-    clocks.setWallBy(-SEVEN_HOURS_MS);
-    tracker.restartWallClockBaseline();
-    clocks.elapse(10_000);
-    tracker.noteWallClockTick();
-
-    expect(tracker.currentState()).toEqual({
-      verdict: "skewed",
-      offsetMs: -SEVEN_HOURS_MS,
-    });
-  });
-
   it("cannot detect wrong-from-boot skew, which is why it is not the detector", () => {
     // This incident's clock was already 7h off at process start and never
     // jumped in-process. With no server sample, ticking forever proves nothing.

@@ -24,10 +24,10 @@ export function HostControllerStatusListener(): null {
     if (bridge === null) return;
     const key = runnerQueryKeys.hostControllerStatus(management);
     const subscription = bridge.onChange((status) => {
-      // The main process also re-sends an unchanged status after a window's
-      // own status read, stamped with a fresh `checkedAt` that nothing here
-      // reads. Storing it would hand every reader a new object and re-render
-      // them all, the host gate included, for nothing.
+      // The main process re-sends the status every few seconds whether or not
+      // it changed, stamped with a fresh `checkedAt` that nothing here reads.
+      // Storing it would hand every reader a new object each time and
+      // re-render them all, the host gate included, for nothing.
       const previous = queryClient.getQueryData<HostControllerStatus>(key);
       if (
         previous !== undefined &&

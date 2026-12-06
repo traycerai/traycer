@@ -323,19 +323,6 @@ export class ServerTimeOffsetTracker implements ServerClockSkewSignal {
   }
 
   /**
-   * Measures the next {@link noteWallClockTick}'s divergence from now rather
-   * than from an earlier tick. For a caller that ticks only over part of the
-   * tracker's life, so a jump in a span it did not watch - one any sample
-   * taken since already reflects - is never applied to the offset again.
-   */
-  restartWallClockBaseline(): void {
-    this.lastTick = {
-      wallMs: this.options.nowMs(),
-      monotonicMs: this.options.monotonicNowMs(),
-    };
-  }
-
-  /**
    * Classifies a fresh offset under the hysteresis band and publishes it.
    * `skewed` is sticky until the offset falls under `exitSkewMs`, so an offset
    * oscillating around the enter threshold neither flaps the banner nor churns

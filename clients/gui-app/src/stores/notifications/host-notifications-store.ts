@@ -51,9 +51,9 @@ export const HOST_NOTIFICATIONS_INITIAL_RECENT_LIMIT = 50;
  * The host expires presence records after a short TTL (15s at the time of
  * writing) so a dead window can't suppress deliveries forever. A change-driven
  * presence send alone therefore goes stale whenever the user simply stays on
- * one tab — exactly the case suppression exists for — so while the window is
- * focused the stream re-sends the current presence on this cadence,
- * comfortably inside that TTL.
+ * one tab — exactly the case suppression exists for — so while the stream is
+ * open and the window is focused on an entity, the stream re-sends the current
+ * presence on this cadence, comfortably inside that TTL.
  */
 export const HOST_NOTIFICATIONS_PRESENCE_HEARTBEAT_MS = 5_000;
 
@@ -929,10 +929,12 @@ export function openHostNotificationsStream(
 
   // The heartbeat refreshes the host's TTL'd presence record even when
   // nothing changed locally; it never re-notifies the local consumer. The
-  // host acts only on a fresh FOCUSED record - a lapsed record and an
-  // unfocused one both mean nobody is looking - so after its first tick it
-  // runs only while this window reads as focused. `emitPresence`, which every
-  // presence change and every tick reaches, arms and disarms it.
+  // host acts only on a fresh FOCUSED record naming an entity - a lapsed
+  // record, an unfocused one and one with no entity match no notification -
+  // and only a stream that is open can carry the frame, so it runs only while
+  // all of those hold. `emitPresence`, which the stream opening, every
+  // presence change and every tick reach, arms and disarms it, and every edge
+  // that leaves the stream not open disarms it.
   let stopPresenceHeartbeat: (() => void) | null = null;
   const armPresenceHeartbeat = (): void => {
     if (origin !== null || disposed || stopPresenceHeartbeat !== null) return;
@@ -967,8 +969,17 @@ export function openHostNotificationsStream(
     if (!parsed.success) return;
     if (parsed.data.kind !== "presence") return;
     const presence = parsed.data;
-    if (presence.focused) armPresenceHeartbeat();
-    else disarmPresenceHeartbeat();
+    const session = currentSession;
+    if (
+      session !== null &&
+      streamOpen &&
+      presence.focused &&
+      presence.entity !== null
+    ) {
+      armPresenceHeartbeat();
+    } else {
+      disarmPresenceHeartbeat();
+    }
     const presenceKey = JSON.stringify({
       focused: presence.focused,
       entity: presence.entity,
@@ -977,7 +988,6 @@ export function openHostNotificationsStream(
       lastNotifiedPresenceKey = presenceKey;
       options.onPresenceChanged(presence);
     }
-    const session = currentSession;
     if (session === null || !streamOpen) return;
     if (!input.forceSend && presenceKey === lastSentPresenceKey) return;
     lastSentPresenceKey = presenceKey;
@@ -992,9 +1002,15 @@ export function openHostNotificationsStream(
           emitPresence({ forceSend: false, forceNotify: false });
         })
       : null;
-  // Its first tick also hands the local consumer the presence this stream
-  // opened with, when nothing changed and the stream has not opened by then.
-  armPresenceHeartbeat();
+  // One heartbeat period after this stream is created, the local consumer is
+  // handed the presence it opened with, when nothing changed and the stream
+  // has not opened by then.
+  const presenceHandOff =
+    origin === null
+      ? globalThis.setTimeout(() => {
+          emitPresence({ forceSend: false, forceNotify: false });
+        }, HOST_NOTIFICATIONS_PRESENCE_HEARTBEAT_MS)
+      : null;
 
   // What a delta must carry before its rows count, and whether the host now
   // leaves this stream out of its per-user lane answer (`HostCopyReport`).
@@ -1338,6 +1354,7 @@ export function openHostNotificationsStream(
         emitCloudLanePresence(true);
       } else {
         streamOpen = false;
+        disarmPresenceHeartbeat();
       }
       if (status === "closed") {
         // As another origin's slice does: a closed stream's delta no longer
@@ -1393,6 +1410,7 @@ export function openHostNotificationsStream(
 
   return () => {
     disposed = true;
+    if (presenceHandOff !== null) globalThis.clearTimeout(presenceHandOff);
     disarmPresenceHeartbeat();
     reopenScheduler.dispose();
     unsubscribePresence?.();
