@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   chatPowers,
+  hasStatedOrKeptRole,
   OLDER_LANE_HOST_CHAT_POWERS,
   TEAM_COMPUTER_CHAT_POWERS,
   type ChatPowersFacts,
@@ -159,5 +160,39 @@ describe("chatPowers", () => {
         "unknown",
       );
     });
+  });
+});
+
+describe("hasStatedOrKeptRole", () => {
+  const ON_LANE = { ...NONE, onLaneHost: true };
+
+  it("is true for a stated kind or thread origin, and false for a kind-less chat by position alone", () => {
+    expect(hasStatedOrKeptRole({ ...KINDLESS, chatKind: "bot" }, ON_LANE)).toBe(
+      true,
+    );
+    expect(
+      hasStatedOrKeptRole({ ...KINDLESS, threadOf: "bot-1" }, ON_LANE),
+    ).toBe(true);
+    expect(hasStatedOrKeptRole(KINDLESS, ON_LANE)).toBe(false);
+    expect(hasStatedOrKeptRole(null, ON_LANE)).toBe(false);
+  });
+
+  it("keeps the role of a chat this window made, or one a branch point keeps as before", () => {
+    expect(
+      hasStatedOrKeptRole(KINDLESS, { ...ON_LANE, createdHere: true }),
+    ).toBe(true);
+    expect(
+      hasStatedOrKeptRole({ ...KINDLESS, ownerUserId: "env_team" }, ON_LANE),
+    ).toBe(true);
+    expect(
+      hasStatedOrKeptRole(KINDLESS, { ...ON_LANE, laneHostRunsOlder: true }),
+    ).toBe(true);
+    expect(
+      hasStatedOrKeptRole(KINDLESS, {
+        ...ON_LANE,
+        onLaneHost: false,
+        laneHostRunsOlder: true,
+      }),
+    ).toBe(false);
   });
 });

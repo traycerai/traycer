@@ -281,16 +281,19 @@ function stopThroughPhoneConfirmation(): void {
 
 describe("what a chat with a reason keeps", () => {
   it.each(REASONS)(
-    "shows its notice beside a pending question in a chat %s, and both are answered",
+    "shows its notice beside a pending question in a chat %s, drawn in full in the classic view, and both are answered",
     async (_name, result, notice) => {
       hostState.turnRunning = true;
       await openTile();
       giveReason(result);
       emitPendingQuestion("Which path should we take?");
 
-      const card = await screen.findByRole("region", { name: "Question" });
+      const card = await screen.findByTestId("interview-card");
       expect(screen.getByText(notice)).not.toBeNull();
-      fireEvent.click(within(card).getByRole("button", { name: "Option A" }));
+      fireEvent.click(
+        within(card).getByRole("button", { name: "1. Option A" }),
+      );
+      fireEvent.click(within(card).getByRole("button", { name: "Submit" }));
 
       expect(chatHarness.sent.map((frame) => frame.kind)).toEqual([
         "interviewAnswer",

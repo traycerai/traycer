@@ -186,6 +186,28 @@ function lanePowers(
 }
 
 /**
+ * Whether a chat may have what only a stated bot or thread has, such as the
+ * conversation view: it states a kind or a thread origin, or this window made
+ * it, or a branch point keeps it as before (a team computer's, Q12; the lane's
+ * host running an older Traycer, Q1). Its position alone decides only where it
+ * is listed.
+ */
+export function hasStatedOrKeptRole(
+  record: ChatPowersRecord | null,
+  facts: ChatPowersFacts & { readonly onLaneHost: boolean },
+): boolean {
+  if (
+    record !== null &&
+    (record.chatKind !== null || record.threadOf !== null)
+  ) {
+    return true;
+  }
+  if (facts.createdHere) return true;
+  if (isEnvironmentOwner(record?.ownerUserId ?? null)) return true;
+  return facts.onLaneHost && facts.laneHostRunsOlder;
+}
+
+/**
  * Whether `chats` names `chatId`: by its owner when the row says it, else by
  * its id alone, since a host mints its chat ids, so the id on the lane's host
  * is this chat.

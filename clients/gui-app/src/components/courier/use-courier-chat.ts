@@ -2,6 +2,10 @@ import { useEffect, useState } from "react";
 import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { hasStatedOrKeptRole } from "@/lib/bots-in-tasks/chat-powers";
+import { useChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
+import { useHostRunsOlderTraycer } from "@/lib/bots-in-tasks/older-computer";
 import {
   censusOf,
   classifiableChat,
@@ -45,12 +49,35 @@ function taskChatRoleOf(s: OpenEpicState, chatId: string): TaskChatRole | null {
 /**
  * Whether this task's GUI chat is drawn as a conversation: a bot's chat or a
  * thread of one. A child agent's chat keeps the full transcript, and so does
- * any chat drawn with no task open.
+ * any chat drawn with no task open, and a chat with no stated kind, which
+ * opens in the classic view until its host labels it.
  */
 export function useIsCourierChat(chatId: string): boolean {
+  const createdHere = useChatCreatedHere(chatId);
+  const laneHostId = useEpicSessionHostId();
+  const laneHostRunsOlder = useHostRunsOlderTraycer(laneHostId ?? "");
   return useMaybeEpicStore((s) => {
     const role = taskChatRoleOf(s, chatId);
-    return role === "bot" || role === "thread";
+    if (role !== "bot" && role !== "thread") return false;
+    const chat = Object.hasOwn(s.chats.byId, chatId)
+      ? s.chats.byId[chatId]
+      : null;
+    return hasStatedOrKeptRole(
+      chat === null
+        ? null
+        : {
+            chatId,
+            ownerUserId: chat.userId,
+            chatKind: chat.chatKind ?? null,
+            threadOf: chat.threadOf ?? null,
+          },
+      {
+        createdHere,
+        hostRunsOlder: false,
+        laneHostRunsOlder: laneHostId !== null && laneHostRunsOlder,
+        onLaneHost: chat !== null && chat.hostId === laneHostId,
+      },
+    );
   }, false);
 }
 
