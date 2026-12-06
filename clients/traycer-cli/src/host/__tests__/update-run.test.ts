@@ -492,8 +492,9 @@ vi.mock("../../service/platforms/windows", async (importOriginal) => {
     },
   };
 });
-// Only the claim's wire call is replaced: the lane, its error mapping and its
-// sentences are production code.
+// The mock replaces every RPC through both callHostRpcAtEndpoint and
+// callHostUpdateRpcAtEndpoint for the whole file. The lane, its error
+// mapping and its sentences stay production code.
 vi.mock("../../internal/host-rpc", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../internal/host-rpc")>();
