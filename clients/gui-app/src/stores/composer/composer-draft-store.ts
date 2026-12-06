@@ -837,10 +837,19 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         // A row this window holds is kept before anything is decoded, so a
         // read decodes only the rows that are not this window's own.
         const held = rowsServedAsHeld(persistedState, currentState.drafts);
-        const drafts = parsePersistedComposerDrafts(
+        const decoded = parsePersistedComposerDrafts(
           savedDraftRows(persistedState, held),
         );
-        rememberReadRows(persistedState, held, drafts);
+        rememberReadRows(persistedState, held, decoded);
+        // In the record's order, as a read that decoded every row gave them:
+        // a lookup by draft id takes the first row that matches.
+        const drafts: Partial<Record<string, DraftState>> = {};
+        for (const key of hasDraftMap(persistedState)
+          ? Object.keys(persistedState.drafts)
+          : []) {
+          const draft = held[key] ?? decoded[key];
+          if (draft !== undefined) drafts[key] = draft;
+        }
         for (const [key, annotations] of Object.entries(windowAnnotations)) {
           if (annotations === undefined || annotations.length === 0) continue;
           if (held[key] !== undefined) continue;
@@ -851,7 +860,6 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
             browserAnnotations: [...draft.browserAnnotations, ...annotations],
           };
         }
-        Object.assign(drafts, held);
         const { pendingSubmittedDraftDeletes, movedFences } =
           savedFences(persistedState);
         sendFenceMoves(movedFences);
