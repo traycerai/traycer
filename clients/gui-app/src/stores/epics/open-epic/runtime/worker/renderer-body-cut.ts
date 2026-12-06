@@ -164,6 +164,53 @@ export function captureRendererBodyCut(
   };
 }
 
+/** A forward read of immutable editor frames for one archive capture. */
+export class AcknowledgedBodyCutReader {
+  private last: {
+    basis: RendererBodyBasis;
+    update: Uint8Array;
+    doc: Y.Doc;
+  } | null = null;
+
+  capture(
+    docGuid: string,
+    sequence: number,
+    basis: RendererBodyBasis,
+    update: Uint8Array,
+  ): CapturedRendererBodyCut {
+    const last = this.last;
+    const pending: Uint8Array[] = [];
+    let frame: RendererBodyBasis | null = basis;
+    while (
+      frame !== null &&
+      !(
+        last !== null &&
+        frame.previous === last.basis &&
+        frame.update === last.update
+      )
+    ) {
+      pending.push(frame.update);
+      frame = frame.previous;
+    }
+    // A compacted basis or a different displayed history starts its own document.
+    const doc =
+      frame !== null && last !== null ? last.doc : new Y.Doc({ gc: false });
+    if (last !== null && last.doc !== doc) last.doc.destroy();
+    for (let index = pending.length - 1; index >= 0; index--)
+      Y.applyUpdate(doc, pending[index]);
+    const baseUpdate = Y.encodeStateAsUpdate(doc);
+    Y.applyUpdate(doc, update);
+    this.last = { basis, update, doc };
+    return {
+      sourceDocGuid: docGuid,
+      includedLocalSequence: sequence,
+      rawUpdate: update,
+      baseUpdate,
+      localUpdate: Y.encodeStateAsUpdate(doc),
+    };
+  }
+}
+
 type WorkerCarryBody = ArtifactBodyCarryManifest["bodies"][number];
 type CapturedCarryBody = WorkerCarryBody & {
   readonly rendererCuts?: readonly RendererBodyCutRef[];
