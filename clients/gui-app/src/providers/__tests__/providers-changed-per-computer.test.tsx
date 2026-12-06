@@ -14,6 +14,10 @@ import type {
   StreamCloseReason,
   StreamConnectionStatus,
 } from "@traycer-clients/shared/host-transport/i-stream-session";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type { ListGuiAgentModelsResponse } from "@traycer/protocol/host/index";
 import { DEFAULT_PROVIDER_NATIVE_CAPABILITIES } from "@traycer/protocol/host/provider-native-schemas";
@@ -24,7 +28,13 @@ import type {
 } from "@traycer/protocol/host/provider-schemas";
 import { useSurfaceHostStreamBinding } from "@/hooks/host/use-surface-host-stream-binding";
 import { useGuiHarnessModelsQueryForClient } from "@/hooks/harnesses/use-gui-harness-catalog";
+import {
+  useCachedProviderProfilesReader,
+  type CachedProviderProfilesReader,
+} from "@/hooks/providers/use-cached-providers-list";
+import { useProviderUpdateForClient } from "@/hooks/providers/use-provider-update";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
+import { useSandboxDefaultModel } from "@/hooks/sandboxes/use-sandbox-default-model";
 import { useHostQueries } from "@/hooks/host/use-host-queries";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
@@ -131,12 +141,19 @@ interface Computer {
   /** Resolves once this computer's transport has been asked `count` times. */
   readonly asked: (method: HeldMethod, count: number) => Promise<void>;
   readonly answerList: (request: number, label: string) => Promise<void>;
+  /** The update requests this computer's host received, in arrival order. */
+  readonly received: ReadonlyArray<string>;
+  /** Resolves once the host has received `request`. */
+  readonly receivedRequest: (request: string) => Promise<void>;
+  /** The account each model read named (`null`: the harness-wide catalog). */
+  readonly modelReads: ReadonlyArray<string | null>;
   readonly answerModels: (request: number, slug: string) => Promise<void>;
 }
 
 function providerState(label: string): ProviderCliState {
   return {
     providerId: "claude-code",
+    packId: "claude-code",
     enabled: true,
     disabledBy: null,
     nativeCapabilities: DEFAULT_PROVIDER_NATIVE_CAPABILITIES,
@@ -234,6 +251,8 @@ function createComputer(
       waiter.done();
     }
   };
+  const received: Array<string> = [];
+  const modelReads: Array<string | null> = [];
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     schedulingPolicy: hostRpcSchedulingPolicy,
@@ -248,9 +267,26 @@ function createComputer(
             lists.push(resolve);
             settleWaiters();
           }),
-        "agent.gui.listModels": () =>
+        "providers.refreshPackDiscovery": (params) => {
+          received.push(`check ${params.packId}`);
+          settleWaiters();
+          return { result: { ok: true, outcome: "moved" } };
+        },
+        "providers.ensurePack": (params) => {
+          received.push(`update ${params.providerId}`);
+          settleWaiters();
+          return {
+            managedInstallState: {
+              status: "downloading",
+              percent: 10,
+              version: "2",
+            },
+          };
+        },
+        "agent.gui.listModels": (params) =>
           new Promise<ListGuiAgentModelsResponse>((resolve) => {
             models.push(resolve);
+            modelReads.push(params.profileId ?? null);
             settleWaiters();
           }),
       },
@@ -265,6 +301,14 @@ function createComputer(
     client: spine.createRequester(entry),
     entry,
     requestCount,
+    received,
+    modelReads,
+    receivedRequest: (request) =>
+      received.includes(request)
+        ? Promise.resolve()
+        : new Promise<void>((done) => {
+            waiters.push({ check: () => received.includes(request), done });
+          }),
     asked: (method, count) =>
       requestCount(method) >= count
         ? Promise.resolve()
@@ -574,5 +618,344 @@ describe(
         expect(seen.slug).toBe("model-after");
       },
     );
+  },
+);
+
+describe(
+  "a read begun before a provider change cannot settle the query after it",
+  { timeout: 5_000 },
+  () => {
+    afterEach(() => {
+      cleanup();
+      resetHostConnectionRegistryForTest();
+      streams.opened.length = 0;
+    });
+
+    it.each([
+      ["the old answer arrives first", true],
+      ["the old answer arrives last", false],
+    ])("cold providers.list: %s", async (_name, oldFirst) => {
+      const queryClient = createAppQueryClient();
+      const a = createComputer(COMPUTER_A, queryClient);
+      const seen = newSeen();
+      renderWindow(queryClient, <ListReader computer={a} seen={seen} />);
+      await a.asked("providers.list", 1);
+
+      await inAct(() => {
+        liveStreamFor(COMPUTER_A.hostId).emitChanged("claude-code");
+      });
+      await a.asked("providers.list", 2);
+      if (oldFirst) await a.answerList(1, "before the change");
+      await a.answerList(2, "after the change");
+      await until(seen, () => seen.label === "after the change");
+      if (!oldFirst) await a.answerList(1, "before the change");
+
+      expect(seen.label).toBe("after the change");
+      expect(a.requestCount("providers.list")).toBe(2);
+    });
+
+    it("cold agent.gui.listModels: the old answer arriving last", async () => {
+      const queryClient = createAppQueryClient();
+      const a = createComputer(COMPUTER_A, queryClient);
+      const seen = newSeen();
+      renderWindow(
+        queryClient,
+        <>
+          <ListReader computer={a} seen={seen} />
+          <ModelsReader computer={a} seen={seen} />
+        </>,
+      );
+      await a.asked("providers.list", 1);
+      await a.asked("agent.gui.listModels", 1);
+      await a.answerList(1, "A account");
+      await until(seen, () => seen.label === "A account");
+
+      await inAct(() => {
+        liveStreamFor(COMPUTER_A.hostId).emitChanged("claude-code");
+      });
+      await a.asked("agent.gui.listModels", 2);
+      await a.answerModels(2, "after the change");
+      await until(seen, () => seen.slug === "after the change");
+      await a.answerModels(1, "before the change");
+
+      expect(seen.slug).toBe("after the change");
+      expect(a.requestCount("agent.gui.listModels")).toBe(2);
+    });
+
+    it("the catch-up on stream open also supersedes a cold list read", async () => {
+      const queryClient = createAppQueryClient();
+      const a = createComputer(COMPUTER_A, queryClient);
+      const seen = newSeen();
+      renderWindow(queryClient, <ListReader computer={a} seen={seen} />);
+      await a.asked("providers.list", 1);
+
+      await inAct(() => {
+        liveStreamFor(COMPUTER_A.hostId).emitStatus("open", null);
+      });
+      await a.asked("providers.list", 2);
+      await a.answerList(2, "after the catch-up");
+      await until(seen, () => seen.label === "after the catch-up");
+      await a.answerList(1, "before the catch-up");
+
+      expect(seen.label).toBe("after the catch-up");
+    });
+
+    it("the catch-up on stream open also supersedes a cold models read", async () => {
+      const queryClient = createAppQueryClient();
+      const a = createComputer(COMPUTER_A, queryClient);
+      const seen = newSeen();
+      renderWindow(
+        queryClient,
+        <>
+          <ListReader computer={a} seen={seen} />
+          <ModelsReader computer={a} seen={seen} />
+        </>,
+      );
+      await a.asked("agent.gui.listModels", 1);
+
+      await inAct(() => {
+        liveStreamFor(COMPUTER_A.hostId).emitStatus("open", null);
+      });
+      await a.asked("agent.gui.listModels", 2);
+      await a.answerModels(2, "after the catch-up");
+      await until(seen, () => seen.slug === "after the catch-up");
+      await a.answerModels(1, "before the catch-up");
+
+      expect(seen.slug).toBe("after the catch-up");
+    });
+
+    it("does not cancel an inactive explicit providers.list read on change", async () => {
+      const queryClient = createAppQueryClient();
+      const explicitKey = [
+        ...hostQueryKeys.methodScope(COMPUTER_A.hostId, "providers.list"),
+        "post-ensure",
+        1,
+      ];
+      let resolveRead: ((value: string) => void) | undefined;
+      let wasCancelled = false;
+      const explicitRead = queryClient.fetchQuery({
+        queryKey: explicitKey,
+        queryFn: ({ signal }) =>
+          new Promise<string>((resolve, reject) => {
+            resolveRead = resolve;
+            signal.addEventListener("abort", () => {
+              wasCancelled = true;
+              reject(new Error("Explicit read cancelled"));
+            });
+          }),
+      });
+      renderWindow(queryClient, null);
+
+      await inAct(() => {
+        liveStreamFor(COMPUTER_A.hostId).emitChanged("claude-code");
+      });
+      await inAct(() => resolveRead?.("explicit result"));
+
+      await expect(explicitRead).resolves.toBe("explicit result");
+      expect(wasCancelled).toBe(false);
+    });
+  },
+);
+
+describe(
+  "Provider Update pressed while the list's first read is in flight",
+  { timeout: 5_000 },
+  () => {
+    afterEach(() => {
+      cleanup();
+      resetHostConnectionRegistryForTest();
+      resetNegotiatedManifests();
+      streams.opened.length = 0;
+    });
+
+    it.each([
+      [
+        "a provider change",
+        (stream: OpenedStream) => stream.emitChanged("claude-code"),
+      ],
+      [
+        "the catch-up on stream open",
+        (stream: OpenedStream) => stream.emitStatus("open", null),
+      ],
+    ])(
+      "still checks the pack before it updates when %s arrives during the lookup",
+      async (_name, deliver) => {
+        recordNegotiatedHostManifest(
+          COMPUTER_A.hostId,
+          Object.fromEntries(
+            ["providers.ensurePack", "providers.refreshPackDiscovery"].map(
+              (method) => [method, { major: 1, minor: 0 }],
+            ),
+          ),
+        );
+        const queryClient = createAppQueryClient();
+        const a = createComputer(COMPUTER_A, queryClient);
+        const pressed: { update: ((harnessId: string) => void) | null } = {
+          update: null,
+        };
+        function Presser(): ReactNode {
+          const { update } = useProviderUpdateForClient(
+            a.client,
+            COMPUTER_A.hostId,
+          );
+          useEffect(() => {
+            pressed.update = update;
+          }, [update]);
+          return null;
+        }
+        const window = renderWindow(queryClient, <Presser />);
+        const { update } = pressed;
+        if (update === null) throw new Error("Update is not offered");
+        await inAct(() => {
+          update("claude");
+        });
+        // The lookup is the list's only read so far, and nothing is cached.
+        await a.asked("providers.list", 1);
+        // A live reader of the same list arrives before it is answered.
+        window.show(
+          <>
+            <Presser />
+            <ListReader computer={a} seen={newSeen()} />
+          </>,
+        );
+        await inAct(() => {
+          deliver(liveStreamFor(COMPUTER_A.hostId));
+        });
+        // Answer every list read the host holds, whichever the lookup joined.
+        for (let request = 1; request <= 3; request += 1) {
+          await a.answerList(request, "list");
+        }
+        await a.receivedRequest("update claude-code");
+
+        expect(a.received).toEqual(["check claude-code", "update claude-code"]);
+      },
+    );
+  },
+);
+
+describe(
+  "a pending sandbox send sharing a cold account catalog read",
+  { timeout: 5_000 },
+  () => {
+    afterEach(() => {
+      cleanup();
+      resetHostConnectionRegistryForTest();
+      streams.opened.length = 0;
+    });
+
+    it("takes the account's model from the read begun after a provider change, not the harness-wide default", async () => {
+      const queryClient = createAppQueryClient();
+      const b = createComputer(COMPUTER_B, queryClient);
+      const send: {
+        refetch: (() => Promise<void> | null) | null;
+        readonly models: Array<string>;
+      } = { refetch: null, models: [] };
+      function AccountModelsReader(): ReactNode {
+        useGuiHarnessModelsQueryForClient(b.client, "claude", null, {
+          ...ACTIVE,
+          profileId: "work",
+        });
+        return null;
+      }
+      function PendingSend(): ReactNode {
+        const { model, refetch } = useSandboxDefaultModel({
+          client: b.client,
+          hostId: COMPUTER_B.hostId,
+          requestId: "send-1",
+          harnessId: "claude",
+          profileId: "work",
+          automatic: false,
+        });
+        useEffect(() => {
+          send.refetch = refetch;
+        }, [refetch]);
+        useEffect(() => {
+          if (model !== null) send.models.push(model);
+        }, [model]);
+        return null;
+      }
+      renderWindow(
+        queryClient,
+        <>
+          <AccountModelsReader />
+          <PendingSend />
+        </>,
+      );
+      await b.asked("agent.gui.listModels", 1);
+      const { refetch } = send;
+      if (refetch === null) throw new Error("The send cannot read its model");
+      // The send joins the live reader's first read, still unanswered.
+      const reads: Array<Promise<void> | null> = [];
+      await inAct(() => {
+        reads.push(refetch());
+      });
+
+      await inAct(() => {
+        liveStreamFor(COMPUTER_B.hostId).emitChanged("claude-code");
+      });
+      await b.asked("agent.gui.listModels", 2);
+      await b.answerModels(1, "before the change");
+      await b.answerModels(2, "after the change");
+      await act(async () => {
+        await reads[0];
+      });
+
+      // Both reads named the account: the send never fell back to the
+      // harness-wide catalog, and its model is the post-change answer.
+      expect(b.modelReads).toEqual(["work", "work"]);
+      expect(send.models).toEqual(["after the change"]);
+    });
+  },
+);
+
+describe(
+  "a list re-read someone awaits, crossed by a provider change",
+  { timeout: 5_000 },
+  () => {
+    afterEach(() => {
+      cleanup();
+      resetHostConnectionRegistryForTest();
+      streams.opened.length = 0;
+    });
+
+    it("settles on the replacement's answer, not the list the cache held", async () => {
+      const queryClient = createAppQueryClient();
+      const a = createComputer(COMPUTER_A, queryClient);
+      const seen = newSeen();
+      const readers: Array<CachedProviderProfilesReader> = [];
+      function SignInLookup(): ReactNode {
+        const reader = useCachedProviderProfilesReader(a.client, "claude-code");
+        useEffect(() => {
+          readers.push(reader);
+        }, [reader]);
+        return null;
+      }
+      renderWindow(
+        queryClient,
+        <>
+          <ListReader computer={a} seen={seen} />
+          <SignInLookup />
+        </>,
+      );
+      await a.asked("providers.list", 1);
+      await a.answerList(1, "before the sign-in");
+      await until(seen, () => seen.label === "before the sign-in");
+      const reader = readers.at(-1);
+      if (reader === undefined) throw new Error("no sign-in lookup mounted");
+
+      // What sign-in completion does before it looks the account up.
+      const reread = reader.rereadList();
+      await a.asked("providers.list", 2);
+      await inAct(() => {
+        liveStreamFor(COMPUTER_A.hostId).emitChanged("claude-code");
+      });
+      await a.asked("providers.list", 3);
+      const labelAtSettle = reread.then(
+        () => reader.listedProfiles().profiles[0]?.label,
+      );
+      await a.answerList(3, "after the change");
+
+      await expect(labelAtSettle).resolves.toBe("after the change");
+    });
   },
 );
