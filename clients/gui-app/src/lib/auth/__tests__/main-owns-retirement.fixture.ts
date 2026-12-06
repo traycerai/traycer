@@ -766,7 +766,7 @@ export function objectField(value: unknown, key: string): unknown {
   return descriptor === undefined ? null : descriptor.value;
 }
 
-export function hasField(value: unknown, key: string): boolean {
+function hasField(value: unknown, key: string): boolean {
   return (
     typeof value === "object" && value !== null && Object.hasOwn(value, key)
   );
@@ -2302,8 +2302,8 @@ export async function failedBValidationRetriesFromStore(): Promise<SwitchSnapsho
     return validate(token);
   };
 
-  // The retry is the application's own timer; the fake clock lets waitFor
-  // advance it instead of waiting on the wall clock.
+  // The retry is the application's own timer: the case advances a fake clock
+  // past its delay instead of waiting on the wall clock.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
     await pair.file.store.signIn(
@@ -2325,6 +2325,8 @@ export async function failedBValidationRetriesFromStore(): Promise<SwitchSnapsho
     });
     expect(pair.session.get().token).toBe("account-a-token");
 
+    // The stored pair is retried after the session recovery delay.
+    await vi.advanceTimersByTimeAsync(1_000);
     await vi.waitFor(() => {
       expect(bValidations).toBe(2);
     });
