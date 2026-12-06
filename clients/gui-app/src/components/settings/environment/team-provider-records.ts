@@ -56,6 +56,7 @@ export interface TeamProviderRecords extends TeamProviderRecordsRead {
   readonly answers: number;
   readonly failures: number;
   readonly readPending: boolean;
+  readonly readFetching: boolean;
   readonly readFailed: boolean;
   readonly reread: () => Promise<EnvironmentProfileRecords["providers"] | null>;
   /** The entry's newest successful answer as the cache holds it now, read after an await. */
@@ -220,6 +221,7 @@ export function useTeamProviderRecordsRead(): TeamProviderRecords | null {
     answers: entry?.dataUpdateCount ?? 0,
     failures: entry?.errorUpdateCount ?? 0,
     readPending: list.isPending,
+    readFetching: list.isFetching,
     readFailed: list.isError,
     reread,
     current,

@@ -287,12 +287,13 @@ function resolveProfileOutcome(
   source: {
     readonly listedProfiles: () => CachedProviderProfilesRead;
     readonly outcomeEnvironmentId: string | undefined;
-  },
+  } | null,
 ): ProfileOutcomeResolution | null {
   if (outcome === null) return null;
   switch (outcome.kind) {
     case "signed-in":
     case "already-signed-in":
+      if (source === null) return null;
       if (source.outcomeEnvironmentId === undefined)
         return { kind: "missing-outcome-environment" };
       return resolveListedOutcome(
@@ -312,6 +313,7 @@ function resolveProfileOutcome(
         ? { kind: "not-changed", reason: outcome.kind }
         : NOTHING_CHANGED;
     case "target-refused":
+      if (outcome.reason === "target-removed") return { kind: "removed" };
       return outcome.reason === "profile-sign-out-in-progress"
         ? {
             kind: "failed",
@@ -321,6 +323,29 @@ function resolveProfileOutcome(
     case "staged-for-leave":
       return NOTHING_CHANGED;
   }
+}
+
+function resolvePersonalProfileOutcome(
+  outcome: SettledProfileOutcome | null,
+  mode: ProviderProfileLoginFlowMode,
+  result: AwaitLoginAnswer,
+  reader: CachedProviderProfilesReader | null,
+): ProfileOutcomeResolution | null {
+  if (reader === null && outcome?.kind !== "target-refused") return null;
+  return resolveProfileOutcome(
+    outcome,
+    mode,
+    () =>
+      (result.state?.profiles ?? []).map((profile) =>
+        providerProfileSchema.parse(profile),
+      ),
+    reader === null
+      ? null
+      : {
+          listedProfiles: reader.listedProfiles,
+          outcomeEnvironmentId: result.profileOutcomeEnvironmentId,
+        },
+  );
 }
 
 /**
@@ -422,6 +447,7 @@ export function classifyProfileAwaitResult(
 ): AwaitLoginResolution {
   const refused = refusedAwaitResult(result);
   if (refused !== null) return refused;
+  if (result.codeRejected) return { kind: "codeRejected" };
   const profiles = (result.state?.profiles ?? []).map((profile) =>
     providerProfileSchema.parse(profile),
   );
@@ -436,7 +462,6 @@ export function classifyProfileAwaitResult(
       payload: { profile, profiles, existingProfileId, recordProfileId: null },
     };
   }
-  if (result.codeRejected) return { kind: "codeRejected" };
   if (
     profile !== null &&
     profile.kind === "ambient" &&
@@ -449,7 +474,7 @@ export function classifyProfileAwaitResult(
 }
 
 function classifyAwaitResultForAttempt(
-  result: AwaitLoginResult,
+  result: AwaitLoginAnswer,
   attempt: {
     readonly target: ProviderLoginTarget | null;
     readonly mode: ProviderProfileLoginFlowMode;
@@ -1491,6 +1516,15 @@ export function useProviderDestinationLoginFlow(
             }, AMBIENT_AUTH_PENDING_REPOLL_DELAY_MS);
             return true;
           };
+          const settleRecordingEnd = (): void => {
+            awaitOutcomeRef.current = null;
+            if (mode === "reauth" && existingProfileId === null) {
+              releaseEndedAttempt();
+              setState({ kind: "start" });
+            } else {
+              fail(failureMessages.notFinished, "authentication", null, false);
+            }
+          };
           const settleAwaitAnswer = (
             result: AwaitLoginAnswer,
             profileOutcome: SettledProfileOutcome | null,
@@ -1506,20 +1540,14 @@ export function useProviderDestinationLoginFlow(
               return;
             }
             const outcome =
-              target !== null || profileOutcomes === null
-                ? null
-                : resolveProfileOutcome(
+              target === null
+                ? resolvePersonalProfileOutcome(
                     profileOutcome,
                     mode,
-                    () =>
-                      (result.state?.profiles ?? []).map((profile) =>
-                        providerProfileSchema.parse(profile),
-                      ),
-                    {
-                      listedProfiles: profileOutcomes.listedProfiles,
-                      outcomeEnvironmentId: result.profileOutcomeEnvironmentId,
-                    },
-                  );
+                    result,
+                    profileOutcomes,
+                  )
+                : null;
             if (outcome !== null) {
               settleProfileOutcome(thisAttemptId, outcome);
               return;
@@ -1537,6 +1565,10 @@ export function useProviderDestinationLoginFlow(
                 readerCount: installation.count,
               });
               awaitOnce();
+              return;
+            }
+            if (target === null && result.signInRecordingEnded !== null) {
+              settleRecordingEnd();
               return;
             }
             const resolution = classifyAwaitResultForAttempt(result, {
@@ -1706,6 +1738,7 @@ export function useProviderDestinationLoginFlow(
       profileOutcomes,
       target,
       reportCancellation,
+      releaseEndedAttempt,
       restart,
       settleAttempt,
       settleProfileOutcome,
