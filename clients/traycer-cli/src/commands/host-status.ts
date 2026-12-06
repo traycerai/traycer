@@ -35,12 +35,18 @@ import { makeColorizer, shouldUseColor, type Colorizer } from "../runner/ansi";
 import type { Environment } from "../runner/environment";
 import type { CommandFn, CommandResult } from "../runner/runner";
 import type { RuntimeContext } from "../runner/runtime";
+import {
+  readServingState,
+  servingStateMessage,
+  type ServingState,
+} from "../host/serving-state";
 
 const BOOTSTRAP_LOG_TAIL_LINES = 80;
 const RECENT_ACTIVITY_ROWS = 6;
 
 interface HostStatusOutput {
   readonly running: boolean;
+  readonly servingState: ServingState | null;
   readonly pidMetadata: HostPidMetadata | null;
   readonly bootstrapMarkers: readonly BootstrapLogEntry[];
   readonly bootstrapLogPath: string;
@@ -199,6 +205,9 @@ export const hostStatusCommand: CommandFn = async (
   const hostHome = hostHomeDir(ctx.runtime.environment);
   const output: HostStatusOutput = {
     running,
+    servingState: running
+      ? await readServingState(ctx.runtime.environment, pidMetadata)
+      : null,
     pidMetadata,
     bootstrapMarkers: markers,
     bootstrapLogPath: bootstrapLogPath(ctx.runtime.environment),
@@ -256,7 +265,15 @@ function renderHumanStatus(
 
   if (output.running && output.pidMetadata !== null) {
     const m = output.pidMetadata;
-    lines.push(`${c.green("●")} ${c.bold("Traycer host is running")}`);
+    lines.push(
+      `${c.green("●")} ${c.bold(output.servingState?.state === "not_serving" ? "Traycer host is running but not serving" : "Traycer host is running")}`,
+    );
+    if (output.servingState?.state === "not_serving")
+      lines.push(servingStateMessage(output.servingState));
+    else if (output.servingState?.state === "unknown")
+      lines.push(
+        "This computer is running, but whether it is serving is unknown. Run `traycer host doctor`.",
+      );
     lines.push("");
     lines.push(
       ...kvBlock(c, [
