@@ -3681,6 +3681,13 @@ export type ChatQueueSteerRestartReason = z.infer<
 export const QUEUE_STEER_RESTART_UNCONFIRMED_CODE =
   "QUEUE_STEER_RESTART_UNCONFIRMED";
 
+/**
+ * The `actionAck.code` of a person's message, edit or steer refused because
+ * the chat's host could not check it after an update: it stays read-only
+ * until a later check gives it a kind.
+ */
+export const CHAT_NOT_CHECKED_CODE = "CHAT_NOT_CHECKED";
+
 // Every reason a queued steer would restart the turn, on a `rejected` ack
 // carrying `QUEUE_STEER_RESTART_UNCONFIRMED`: the host refuses a restart the
 // client did not confirm, and names each cause so the confirm dialog can.
