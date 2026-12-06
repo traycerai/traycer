@@ -13,7 +13,10 @@ import {
   type HostOwnershipResult,
 } from "@traycer-clients/shared/host-client/host-ownership";
 import { mintTeamComputerInstallTokenViaHttp } from "@traycer-clients/shared/host-client/team-computer-install";
-import { EnvironmentCloudError } from "@traycer-clients/shared/environment/environment-cloud";
+import {
+  EnvironmentCloudError,
+  type EnvironmentCloud,
+} from "@traycer-clients/shared/environment/environment-cloud";
 import {
   composeRequestAbort,
   untilAborted,
@@ -569,7 +572,10 @@ const HOST_RECOVERY_PENDING_NOTE =
  * Two sharing generations that are both named must agree. One that a
  * computer or a directory cannot name decides nothing.
  */
-function generationsAgree(left: number | null, right: number | null): boolean {
+export function generationsAgree(
+  left: number | null,
+  right: number | null,
+): boolean {
   return left === null || right === null || left === right;
 }
 
@@ -969,29 +975,14 @@ export async function useInstalledHostTeam(
   }
   if (host.owner.kind === "team") {
     if (host.owner.id === target.ownerId) {
-      const expectedGeneration = host.sharingGeneration;
-      const confirmBinding = async (
-        binding: EnvironmentHostReadResponseV11,
-      ): Promise<EnvironmentHostBinding> => {
-        const current = await sendAs(
-          userId,
-          auth,
-          (token) =>
-            readHostOwnershipViaHttp(auth.authnBaseUrl, token, endpoint.hostId),
-          ownershipUnconfirmedCliError,
-        );
-        // A computer or a directory that cannot name its generation is
-        // judged by owner and binding alone; two generations that are both
-        // named must agree, so a later give is never taken for this one.
-        if (
-          current.kind !== "ok" ||
-          current.host.owner.kind !== "team" ||
-          current.host.owner.id !== target.ownerId ||
-          current.host.sharingGeneration !== expectedGeneration ||
-          !generationsAgree(binding.sharingGeneration, expectedGeneration)
-        )
-          throw teamTransferNotConfirmed();
-        return binding;
+      const give: GiveInFlight = {
+        hostId: endpoint.hostId,
+        cloud: createCliEnvironmentCloud(auth, false).cloud,
+        target,
+        generation: host.sharingGeneration,
+        startedAt,
+        // The read above named the team; with a generation it named this give.
+        cloudConfirmed: host.sharingGeneration !== null,
       };
       let current: EnvironmentHostReadResponseV11 | null = null;
       try {
@@ -1008,39 +999,21 @@ export async function useInstalledHostTeam(
       if (
         current?.explicit &&
         current.environment.environmentId === target.environmentId &&
-        generationsAgree(current.sharingGeneration, expectedGeneration)
+        generationsAgree(current.sharingGeneration, give.generation)
       )
-        return named(await confirmBinding(current));
-      const binding = await awaitGivenBinding(
-        endpoint.hostId,
-        auth,
-        target,
-        null,
-        expectedGeneration,
+        return named(await settleGive(give, current));
+      return named(
+        await settleGive(
+          give,
+          await awaitGivenBinding(
+            endpoint.hostId,
+            auth,
+            target,
+            null,
+            give.generation,
+          ),
+        ),
       );
-      if (binding !== null) return named(await confirmBinding(binding));
-      const checked = await sendAs(
-        userId,
-        auth,
-        (token) =>
-          readHostOwnershipViaHttp(auth.authnBaseUrl, token, endpoint.hostId),
-        ownershipUnconfirmedCliError,
-      );
-      if (
-        checked.kind === "ok" &&
-        checked.host.owner.kind === "team" &&
-        checked.host.owner.id === target.ownerId &&
-        expectedGeneration !== null &&
-        checked.host.sharingGeneration === expectedGeneration
-      )
-        throw new TeamGivePending(target.label);
-      if (
-        checked.kind === "network-error" &&
-        expectedGeneration !== null &&
-        (await giveStoppedSince(startedAt))
-      )
-        throw new TeamGivePending(target.label);
-      throw teamTransferNotConfirmed();
     }
     throw cliError({
       code: CLI_ERROR_CODES.HOST_IN_ANOTHER_TEAM,
@@ -1110,6 +1083,106 @@ export async function useInstalledHostTeam(
   );
 }
 
+/** A give once the computer was asked to move, or was found already moved. */
+interface GiveInFlight {
+  readonly hostId: string;
+  /** The sign-in the give began with; nothing is reported for another. */
+  readonly cloud: EnvironmentCloud;
+  readonly target: SignInEnvironment;
+  /** The generation this give is at, once the computer or the directory named it. */
+  generation: number | null;
+  readonly startedAt: number;
+  /** Whether a directory answer named the team at exactly `generation`. */
+  cloudConfirmed: boolean;
+}
+
+/** The team at exactly this give's generation: a later give is never taken for it. */
+function namesTheGive(
+  give: GiveInFlight,
+  answer: HostOwnershipResult,
+): boolean {
+  return (
+    answer.kind === "ok" &&
+    answer.host.owner.kind === "team" &&
+    answer.host.owner.id === give.target.ownerId &&
+    give.generation !== null &&
+    answer.host.sharingGeneration === give.generation
+  );
+}
+
+/**
+ * One unreachable directory read does not fail a give the cloud may have
+ * taken: it is read again until it answers, the sign-in changes, a stop or
+ * uninstall ends a confirmed give's wait, or the budget runs out.
+ */
+async function readGiveOwner(
+  give: GiveInFlight,
+  token: string,
+): Promise<HostOwnershipResult> {
+  const { cloud, hostId } = give;
+  const deadlineAt = Date.now() + GIVE_OWNER_READ_BUDGET_MS;
+  let answer = await readHostOwnershipViaHttp(
+    cloud.authnBaseUrl,
+    token,
+    hostId,
+  );
+  while (
+    answer.kind === "network-error" &&
+    cloud.onOriginSignIn() &&
+    Date.now() < deadlineAt
+  ) {
+    if (give.cloudConfirmed && (await giveStoppedSince(give.startedAt)))
+      throw new TeamGivePending(give.target.label);
+    await new Promise<void>((resolve) => setTimeout(resolve, 250));
+    const current = cloud.bearer.getBearerToken();
+    if (current === null) break;
+    answer = await readHostOwnershipViaHttp(
+      cloud.authnBaseUrl,
+      current,
+      hostId,
+    );
+  }
+  return answer;
+}
+
+/**
+ * How a give ends once the wait for its computer is over: `binding` is the
+ * computer answering as the team's, null when it did not within the wait.
+ */
+async function settleGive(
+  give: GiveInFlight,
+  binding: EnvironmentHostReadResponseV11 | null,
+): Promise<EnvironmentHostReadResponseV11> {
+  const { cloud, target } = give;
+  // The sign-in as the adapter holds it now: its one refresh may have rotated
+  // the token the command started with.
+  const token = cloud.onOriginSignIn() ? cloud.bearer.getBearerToken() : null;
+  if (token === null) throw teamTransferNotConfirmed();
+  const answer = await readGiveOwner(give, token);
+  if (!cloud.onOriginSignIn()) throw teamTransferNotConfirmed();
+  if (binding === null) {
+    // Only a directory answer about this computer replaces what an earlier
+    // read established.
+    if (answer.kind === "ok" || answer.kind === "not-found")
+      give.cloudConfirmed = namesTheGive(give, answer);
+    // The cloud took this give and the computer is not back within the wait.
+    if (give.cloudConfirmed) throw new TeamGivePending(target.label);
+    throw teamTransferNotConfirmed();
+  }
+  // The computer serves the team, and the cloud already named this give
+  // before the directory stopped answering.
+  if (answer.kind === "network-error" && give.cloudConfirmed) return binding;
+  if (
+    answer.kind !== "ok" ||
+    answer.host.owner.kind !== "team" ||
+    answer.host.owner.id !== target.ownerId ||
+    !generationsAgree(answer.host.sharingGeneration, give.generation) ||
+    !generationsAgree(answer.host.sharingGeneration, binding.sharingGeneration)
+  )
+    throw teamTransferNotConfirmed();
+  return binding;
+}
+
 /**
  * The typed command is the person's acceptance: the computer stages the give, the
  * acceptance is recorded at authn on this sign-in, and the computer moves and restarts.
@@ -1123,17 +1196,20 @@ async function giveInstalledHostToTeam(
   startedAt: number,
 ): Promise<EnvironmentHostBinding> {
   const { cloud, signInRejected } = createCliEnvironmentCloud(auth, false);
+  const give: GiveInFlight = {
+    hostId: endpoint.hostId,
+    cloud,
+    target,
+    generation: null,
+    startedAt,
+    cloudConfirmed: false,
+  };
   // The computer can start the move and restart before `start`'s reply is
   // sent; the staged attempt is then followed on the status instead.
   const sent: {
     attemptId: string | null;
-    generation: number | null;
-    startReplyLost: boolean;
-  } = {
-    attemptId: null,
-    generation: null,
-    startReplyLost: false,
-  };
+    start: "unsent" | "answered" | "lost" | "refused";
+  } = { attemptId: null, start: "unsent" };
   const host: EnvironmentMoveHost = {
     stage: async (request) => {
       const staged = await callHostRpcAtResolvedEndpoint(
@@ -1144,26 +1220,27 @@ async function giveInstalledHostToTeam(
         PLAIN_DISPATCH,
       );
       sent.attemptId = staged.evidence.attemptId;
-      sent.generation = staged.evidence.sharingGeneration + 1;
+      give.generation = staged.evidence.sharingGeneration + 1;
       return staged;
     },
     start: async (request) => {
       try {
-        return await callHostRpcAtResolvedEndpoint(
+        const outcome = await callHostRpcAtResolvedEndpoint(
           "environment.move.start",
           request,
           endpoint,
           auth,
           PLAIN_DISPATCH,
         );
+        sent.start = "answered";
+        return outcome;
       } catch (error) {
-        sent.startReplyLost = mayHaveReachedHost(error);
+        sent.start = mayHaveReachedHost(error) ? "lost" : "refused";
         throw error;
       }
     },
   };
   let attemptId: string | null;
-  let cloudConfirmed = false;
   try {
     const result = await runEnvironmentMove(host, cloud, {
       hostId: endpoint.hostId,
@@ -1185,101 +1262,39 @@ async function giveInstalledHostToTeam(
       throw hostRpcToCliError(error);
     }
     const token = cloud.onOriginSignIn() ? cloud.bearer.getBearerToken() : null;
+    // A start the computer answered ends the command on this read, so an
+    // unreachable directory is read through its budget. After a lost reply
+    // the read that follows the wait decides; a start that never reached the
+    // computer moved nothing.
     const checked =
       token === null
         ? null
-        : await readHostOwnershipViaHttp(
-            auth.authnBaseUrl,
-            token,
-            endpoint.hostId,
-          );
-    cloudConfirmed =
-      checked?.kind === "ok" &&
-      checked.host.owner.kind === "team" &&
-      checked.host.owner.id === target.ownerId &&
-      sent.generation !== null &&
-      checked.host.sharingGeneration === sent.generation;
-    if (!cloudConfirmed) {
+        : sent.start === "answered"
+          ? await readGiveOwner(give, token)
+          : await readHostOwnershipViaHttp(
+              auth.authnBaseUrl,
+              token,
+              endpoint.hostId,
+            );
+    give.cloudConfirmed = checked !== null && namesTheGive(give, checked);
+    if (!give.cloudConfirmed) {
       if (error instanceof CliError) throw error;
       if (error instanceof EnvironmentCloudError)
         throw acceptanceFailure(error, signInRejected());
-      if (!sent.startReplyLost || sent.attemptId === null)
-        throw hostRpcToCliError(error);
+      if (sent.start !== "lost") throw hostRpcToCliError(error);
     }
     attemptId = sent.attemptId;
   }
-  // One unreachable directory read does not fail a give the cloud may have
-  // taken: it is read again until it answers, the sign-in changes, a stop or
-  // uninstall ends a confirmed give's wait, or the budget runs out.
-  const readOwnerThroughOutage = async (
-    token: string,
-  ): Promise<HostOwnershipResult> => {
-    const deadlineAt = Date.now() + GIVE_OWNER_READ_BUDGET_MS;
-    let answer = await readHostOwnershipViaHttp(
-      auth.authnBaseUrl,
-      token,
+  return settleGive(
+    give,
+    await awaitGivenBinding(
       endpoint.hostId,
-    );
-    while (
-      answer.kind === "network-error" &&
-      cloud.onOriginSignIn() &&
-      Date.now() < deadlineAt
-    ) {
-      if (cloudConfirmed && (await giveStoppedSince(startedAt)))
-        throw new TeamGivePending(target.label);
-      await new Promise<void>((resolve) => setTimeout(resolve, 250));
-      const current = cloud.bearer.getBearerToken();
-      if (current === null) break;
-      answer = await readHostOwnershipViaHttp(
-        auth.authnBaseUrl,
-        current,
-        endpoint.hostId,
-      );
-    }
-    return answer;
-  };
-  const namesTheGive = (answer: HostOwnershipResult): boolean =>
-    answer.kind === "ok" &&
-    answer.host.owner.kind === "team" &&
-    answer.host.owner.id === target.ownerId &&
-    sent.generation !== null &&
-    answer.host.sharingGeneration === sent.generation;
-  const binding = await awaitGivenBinding(
-    endpoint.hostId,
-    auth,
-    target,
-    attemptId,
-    sent.generation,
+      auth,
+      target,
+      attemptId,
+      give.generation,
+    ),
   );
-  // The sign-in as the adapter holds it now: its one refresh may have rotated
-  // the token the command started with.
-  const token = cloud.onOriginSignIn() ? cloud.bearer.getBearerToken() : null;
-  if (binding === null) {
-    if (token !== null) {
-      const checked = await readOwnerThroughOutage(token);
-      // Only a directory answer about this computer replaces what the read
-      // after the failed start established.
-      if (checked.kind === "ok" || checked.kind === "not-found")
-        cloudConfirmed = namesTheGive(checked);
-    }
-    // The cloud took this give and the computer is not back within the wait.
-    if (cloudConfirmed) throw new TeamGivePending(target.label);
-    throw teamTransferNotConfirmed();
-  }
-  if (token === null) throw teamTransferNotConfirmed();
-  const confirmed = await readOwnerThroughOutage(token);
-  if (!cloud.onOriginSignIn()) throw teamTransferNotConfirmed();
-  // The computer serves the team, and the cloud already named this give
-  // before the directory stopped answering.
-  if (confirmed.kind === "network-error" && cloudConfirmed) return binding;
-  if (
-    confirmed.kind !== "ok" ||
-    confirmed.host.owner.kind !== "team" ||
-    confirmed.host.owner.id !== target.ownerId ||
-    !generationsAgree(confirmed.host.sharingGeneration, sent.generation)
-  )
-    throw teamTransferNotConfirmed();
-  return binding;
 }
 
 /** A sign-in rejected after the one refresh is the rejected-credential line; any other failure the transfer line. */

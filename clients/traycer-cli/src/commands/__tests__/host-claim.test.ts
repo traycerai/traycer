@@ -158,6 +158,8 @@ let computerAnswers:
   | "the team's binding"
   | "the claimant's own binding"
   | "a refusal" = "the team's binding";
+// The generation the computer names in the team's binding; null when it names none.
+let teamBindingGeneration: number | null = 4;
 let savedStdinIsTTY: PropertyDescriptor | undefined;
 
 /** The cloud's row once it has taken the claim: the claimant's, at the next generation. */
@@ -469,7 +471,7 @@ beforeEach(() => {
             explicit: true,
             enrolledByUserId: "member-1",
             canUnbind: true,
-            sharingGeneration: 4,
+            sharingGeneration: teamBindingGeneration,
           };
       }
     },
@@ -510,6 +512,7 @@ beforeEach(() => {
   questionAnswer = "y";
   localFacts = noTeamWork;
   computerAnswers = "the team's binding";
+  teamBindingGeneration = 4;
   requests = [];
   events = [];
   onReleaseEvent = null;
@@ -1016,6 +1019,34 @@ describe("buildHostClaimCommand", () => {
       expect.anything(),
       expect.objectContaining({ endedGeneration: 4 }),
     );
+  });
+
+  it("claims at the directory's generation when the computer's own binding names none", async () => {
+    teamBindingGeneration = null;
+
+    const result = await makeClaimCommand(true)(fakeCtx(false));
+
+    expect(result).toMatchObject({
+      data: { claimed: true, hostId: HOST_ID, team: "acme" },
+      human: "This computer is yours.",
+      exitCode: 0,
+    });
+    expect(mocks.confirmClaimedHostCredentialMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ endedGeneration: 4 }),
+    );
+    expect(events).toEqual(["ownership", "release", "provision", "ownership"]);
+  });
+
+  it("prints the ownership line and sends no release when the computer's binding names another generation than the directory", async () => {
+    teamBindingGeneration = 7;
+
+    await expect(makeClaimCommand(true)(fakeCtx(false))).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.CLOUD_UNREACHABLE,
+      message: "This computer's ownership could not be confirmed. Try again.",
+      exitCode: 1,
+    });
+    expect(events).toEqual(["ownership"]);
   });
 
   const CONFIRM =

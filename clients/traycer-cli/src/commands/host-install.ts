@@ -577,10 +577,8 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
           human = `${human}; ${provisionNote}`;
         }
         if (teamPending !== null) {
-          human = `${human}; belongs to ${teamPending.label}`;
-          // The credential probe may already have appended the same note.
-          if (provisionNote !== teamPending.message)
-            human = `${human}\n${teamPending.message}`;
+          // Everything above describes the process this give replaced.
+          human = `${teamEnrolmentConfirmation(teamPending.label)}\n${teamPending.message}`;
         } else if (teamBinding !== null) {
           human = `${human}; belongs to ${teamBinding.environment.label}`;
         } else if (teamInstallReceipt !== null && attended?.kind === "enrol") {

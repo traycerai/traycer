@@ -786,23 +786,24 @@ describe("buildHostInstallCommand", () => {
   const pendingGiveProbes: readonly {
     readonly probe: string;
     readonly credentialProvision: HostCredentialProvisionOutcome;
-    readonly human: string;
   }[] = [
+    {
+      probe: "authorized the host the give replaced",
+      credentialProvision: { kind: "active", minted: true },
+    },
     {
       probe: "confirmed the host",
       credentialProvision: { kind: "active", minted: false },
-      human: `installed host 2.0.0 (executable=/tmp/traycer-host); belongs to acme\n${RECOVERING_NOTE}`,
     },
     {
       probe: "ended unreachable",
       credentialProvision: { kind: "unreachable" },
-      human: `installed host 2.0.0 (executable=/tmp/traycer-host); ${RECOVERING_NOTE}; belongs to acme`,
     },
   ];
 
   it.each(pendingGiveProbes)(
-    "install --team names the team and prints the still-recovering note once, exit 0, when the give ends pending and the credential probe $probe",
-    async ({ credentialProvision, human }) => {
+    "install --team prints the team line and the still-recovering note and nothing about the process the give replaced, exit 0, when the give ends pending and the credential probe $probe",
+    async ({ credentialProvision }) => {
       registerHostOnMachine();
       mocks.stageHostInstallSourceMock.mockResolvedValue(sampleStaged());
       mocks.createServiceInstallLifecycleMock.mockReturnValue(
@@ -830,7 +831,7 @@ describe("buildHostInstallCommand", () => {
           teamRecoveryPending: true,
           credentialProvision,
         },
-        human,
+        human: `This computer belongs to acme.\n${RECOVERING_NOTE}`,
         exitCode: 0,
       });
     },

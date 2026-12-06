@@ -18,6 +18,7 @@ import {
   confirmClaimedHostCredential,
   discardTeamHostToken,
   formatCredentialProvisionNote,
+  generationsAgree,
 } from "../host/install-auth";
 import {
   isValidLocalHostWebsocketUrl,
@@ -165,8 +166,7 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
       localTeamBinding !== null &&
       ((cloudEnvironmentId !== null &&
         cloudEnvironmentId !== localTeamBinding.environment.environmentId) ||
-        (cloudGeneration !== null &&
-          cloudGeneration !== localTeamBinding.sharingGeneration))
+        !generationsAgree(cloudGeneration, localTeamBinding.sharingGeneration))
     )
       throw ownershipUnconfirmed();
     const environmentId =

@@ -528,23 +528,24 @@ describe("buildHostEnsureCommand", () => {
   const pendingGiveProbes: readonly {
     readonly probe: string;
     readonly credentialProvision: HostCredentialProvisionOutcome;
-    readonly human: string;
   }[] = [
+    {
+      probe: "authorized the host the give replaced",
+      credentialProvision: { kind: "active", minted: true },
+    },
     {
       probe: "confirmed the host",
       credentialProvision: { kind: "active", minted: false },
-      human: `started the registered host service (version=1.2.3); belongs to acme\n${RECOVERING_NOTE}`,
     },
     {
       probe: "ended unreachable",
       credentialProvision: { kind: "unreachable" },
-      human: `started the registered host service (version=1.2.3); ${RECOVERING_NOTE}; belongs to acme`,
     },
   ];
 
   it.each(pendingGiveProbes)(
-    "ensure --team names the team and prints the still-recovering note once, exit 0, when the give ends pending and the credential probe $probe",
-    async ({ credentialProvision, human }) => {
+    "ensure --team prints the team line and the still-recovering note and nothing about the process the give replaced, exit 0, when the give ends pending and the credential probe $probe",
+    async ({ credentialProvision }) => {
       registerHostOnMachine();
       mocks.ensureHostMock.mockResolvedValue(
         baseEnsureResult({
@@ -567,7 +568,7 @@ describe("buildHostEnsureCommand", () => {
           teamRecoveryPending: true,
           credentialProvision,
         },
-        human,
+        human: `This computer belongs to acme.\n${RECOVERING_NOTE}`,
         exitCode: 0,
       });
     },
