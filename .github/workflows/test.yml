@@ -718,7 +718,9 @@ jobs:
           base="$(scripts/ci-last-green-sha.sh test.yml "$BRANCH" "$BEFORE")"
           echo "sha=${base}" >> "$GITHUB_OUTPUT"
       # What the credential tests read: the credential store in `protocol`
-      # (`protocol/src/config/credentials*`, code and tests) and the Desktop
+      # (`protocol/src/config/credentials*`, code and tests, and the four
+      # modules it imports for the platform: process liveness, the Windows
+      # process tools, the no-follow read and the paths) and the Desktop
       # store and its watcher (`clients/desktop/src/electron-main/auth/`, code
       # and tests), the root files every project reads, and this workflow.
       # `-z --no-renames`, as every path list a CI decision reads. A push with
@@ -746,7 +748,8 @@ jobs:
               exit 0 ;;
           esac
           relevant=$(git diff -z --name-only --no-renames "$range" | tr '\0' '\n' | awk '
-            /^protocol\/src\/config\/credentials/ ||
+            /^protocol\/src\/config\/(__tests__\/(fixtures\/)?)?credentials/ ||
+            /^protocol\/src\/config\/(process-liveness|windows-process-tools|host-update-attempt-fs|paths)\.ts$/ ||
             /^clients\/desktop\/src\/electron-main\/auth\// ||
             /^(package\.json|bun\.lock|nx\.json|tsconfig[^\/]*\.json)$/ ||
             /^\.github\/workflows\/test\.yml$/ { print }
@@ -890,7 +893,7 @@ jobs:
       - name: Credential store, real Windows files and locks (protocol)
         if: needs.windows-credentials-changes.result != 'success' || needs.windows-credentials-changes.outputs.run != 'false'
         working-directory: protocol
-        run: bunx vitest run src/config/__tests__/credentials-
+        run: bunx vitest run src/config/__tests__/credentials
       - name: Credential store, real Windows files and watcher (desktop)
         if: needs.windows-credentials-changes.result != 'success' || needs.windows-credentials-changes.outputs.run != 'false'
         working-directory: clients/desktop
