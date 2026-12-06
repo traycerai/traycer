@@ -246,6 +246,9 @@ function unmarkedReaders(): {
     const relative = path.relative(SRC_DIR, file).split(path.sep).join("/");
     if (relative === AUTH_SERVICE) return [];
     const sourceText = readFileSync(file, "utf8");
+    // A query here is an object literal with a `queryFn` property, so a file
+    // whose text never says `queryFn` holds none and is not parsed.
+    if (!sourceText.includes("queryFn")) return [];
     const parsed = parseSource(file, sourceText);
     const definitions = functionDefinitions(parsed);
     return queryLiterals(parsed).flatMap((query) => {
