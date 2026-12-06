@@ -48,10 +48,12 @@ const fixture = vi.hoisted(() => ({
       throw new Error("restart is not on the activation path");
     },
     hostStartAdoptionLabel: async (label: { readonly id: string }) => label.id,
-    stopForRestart: vi.fn(async (): Promise<RestartStop> => ({
+    stopForRestart: vi.fn<ServiceController["stopForRestart"]>(async () => ({
       forcedRecycle: false,
     })),
-    relaunchAfterRestart: vi.fn(async (): Promise<void> => {}),
+    relaunchAfterRestart: vi.fn<ServiceController["relaunchAfterRestart"]>(
+      async () => {},
+    ),
     relaunchRegistration: vi.fn<ServiceController["relaunchRegistration"]>(),
     takeoverDesktopRegistration: async () => {
       throw new Error("takeover is not on the activation path");
@@ -1490,11 +1492,11 @@ describe("host activation-handoff command", () => {
       }),
     ]);
     expect(handoff).toEqual({ outcome: "activated" });
-    expect(await readUpdateAttemptRecord(hostHomeDir(ENVIRONMENT))).toMatchObject(
-      {
-        kind: "valid",
-        value: { phase: "complete" },
-      },
-    );
+    expect(
+      await readUpdateAttemptRecord(hostHomeDir(ENVIRONMENT)),
+    ).toMatchObject({
+      kind: "valid",
+      value: { phase: "complete" },
+    });
   });
 });
