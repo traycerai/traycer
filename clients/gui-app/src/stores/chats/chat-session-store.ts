@@ -330,7 +330,11 @@ import type {
   PendingFallback,
   PendingReturn,
 } from "@traycer/protocol/host/agent/gui/subscribe";
-import { QUEUE_STEER_RESTART_UNCONFIRMED_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
+import {
+  QUEUE_STEER_RESTART_UNCONFIRMED_CODE,
+  type ChatPersonWriteRefusal,
+} from "@traycer/protocol/host/agent/gui/subscribe";
+import type { ChatKind } from "@traycer/protocol/host/epic/chat-records";
 import type {
   WorktreeBinding,
   WorktreeIntent,
@@ -589,6 +593,27 @@ type ChatSnapshotFrame = Omit<
 type ChatWindowedSnapshotFrame = Parameters<
   ChatStreamCallbacks["onWindowedSnapshot"]
 >[0];
+
+/**
+ * A chat's own host's answer to a person's write: the kind it has committed
+ * (`null`: none) and its refusal (`null`: it takes the write).
+ */
+export interface ChatPersonWriteAnswer {
+  readonly chatKind: ChatKind | null;
+  readonly refusal: ChatPersonWriteRefusal | null;
+}
+
+/** The answer a snapshot states, `null` when it states none. */
+function personWriteOf(snapshot: {
+  readonly chatKind?: ChatKind | null;
+  readonly personWriteRefusal?: ChatPersonWriteRefusal | null;
+}): ChatPersonWriteAnswer | null {
+  if (snapshot.personWriteRefusal === undefined) return null;
+  return {
+    chatKind: snapshot.chatKind ?? null,
+    refusal: snapshot.personWriteRefusal,
+  };
+}
 /**
  * The windowed snapshot fields a LATER frame can supersede.
  *
@@ -1878,6 +1903,14 @@ export interface ChatSessionState {
    * cannot grow into something the chat-windows accountant needs to see.
    */
   readonly portForwards: ReadonlyArray<ChatPortForward>;
+  /**
+   * What the chat's own host answers a person's write (`chat.subscribe@1.50`),
+   * from its snapshot and each `personWriteChanged`: seated on arrival, since
+   * nothing in the transcript depends on it. `null` while that host has not
+   * said: a host below `1.50`, a copy another serves, or a value that could not
+   * be read. A reader takes `null` as unknown, never as open.
+   */
+  readonly personWrite: ChatPersonWriteAnswer | null;
   /**
    * In-flight per-item background stops, keyed by `taskId` → the
    * `clientActionId` of the stop frame that was sent. An entry exists from the
@@ -9193,6 +9226,17 @@ export function createChatSessionStoreWithNotificationDependencies(
         set({ heldUpdates: frame.heldUpdates });
         advanceDeferredSnapshotAux(() => ({ heldUpdates: frame.heldUpdates }));
       },
+      onPersonWriteChanged: (frame) => {
+        if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
+          return;
+        }
+        set({
+          personWrite: {
+            chatKind: frame.chatKind,
+            refusal: frame.personWriteRefusal,
+          },
+        });
+      },
       onPortForwardsChanged: (frame) => {
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
           return;
@@ -9243,6 +9287,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         }
         if (!acceptPoolSnapshot(frame.snapshot.access.ownerUserId)) return;
         noteSendSnapshot(frame.snapshot.tail.messages, frame.snapshot.queue);
+        set({ personWrite: personWriteOf(frame.snapshot) });
         windowedLine = true;
         // NEITHER the dedup slot nor the ledger is cleared here, and both
         // decisions are deferred to below for the same reason. A snapshot is
@@ -11403,6 +11448,7 @@ export function createChatSessionStoreWithNotificationDependencies(
               frame.snapshot.chat.messages,
               frame.snapshot.queue,
             );
+            set({ personWrite: personWriteOf(frame.snapshot) });
           }
           callbacks.onSnapshot(frame);
           const activeTurnId = get().activeTurn?.turnId ?? null;
@@ -11413,6 +11459,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         onWorktreeStateChanged: guarded(callbacks.onWorktreeStateChanged),
         onManagedCommandsChanged: guarded(callbacks.onManagedCommandsChanged),
         onHeldUpdatesChanged: guarded(callbacks.onHeldUpdatesChanged),
+        onPersonWriteChanged: guarded(callbacks.onPersonWriteChanged),
         onPortForwardsChanged: guarded(callbacks.onPortForwardsChanged),
         onThinkingTokens: guarded(callbacks.onThinkingTokens),
         // Guarded like every frame above rather than passed through: whatever
@@ -11710,6 +11757,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       managedCommands: [],
       heldUpdates: [],
       portForwards: [],
+      personWrite: null,
       fallbackChoiceLease: null,
       confirmedManualFallbackAction: null,
       unattendedFallbackOutcome: null,

@@ -345,6 +345,8 @@ export function publishedChatSessionState(
     // action that cannot be sent.
     heldUpdates: [],
     portForwards: [],
+    // The chat's own host answers a person's write; a copy is not that host.
+    personWrite: null,
     runStatus: "idle",
     activeTurn: null,
     turnLifecycleRevision: 0,

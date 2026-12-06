@@ -193,6 +193,18 @@ export interface ChatStreamCallbacks {
     >,
   ) => void;
   /**
+   * The chat's own host restates its answer to a person's write
+   * (`chat.subscribe@1.50`): the committed kind and the refusal, `null` for a
+   * write it takes. Sent only when it changed; a host below `1.50` never sends
+   * it, and its snapshot carries neither key.
+   */
+  readonly onPersonWriteChanged: (
+    frame: Extract<
+      ChatSubscribeServerFrame,
+      { readonly kind: "personWriteChanged" }
+    >,
+  ) => void;
+  /**
    * `retryCause` is the host's reason for a retryable close, on the
    * `reconnecting` transition it causes, and `null` otherwise (see
    * `StatusChangeHandler`).
@@ -834,6 +846,10 @@ export class ChatStreamClient {
         this.callbacks.onThinkingTokens(frame);
         return;
       }
+      case "personWriteChanged": {
+        this.callbacks.onPersonWriteChanged(frame);
+        return;
+      }
       case "pong": {
         return;
       }
@@ -1092,6 +1108,10 @@ export class ChatStreamClient {
       }
       case "thinkingTokens": {
         this.callbacks.onThinkingTokens(frame);
+        return;
+      }
+      case "personWriteChanged": {
+        this.callbacks.onPersonWriteChanged(frame);
         return;
       }
       case "pong": {
