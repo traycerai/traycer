@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import { createElement } from "react";
 
@@ -58,14 +58,8 @@ vi.mock("@/hooks/host/use-host-query", () => ({
 }));
 
 import { toast } from "sonner";
-import {
-  cleanup,
-  fireEvent,
-  render,
-  renderHook,
-  screen,
-} from "@testing-library/react";
-import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
+import { recordHostOfFailedCall } from "@traycer-clients/shared/host-transport/host-failure-peer";
+import { renderHook } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useEpicCreateChatForHostClient } from "@/hooks/epic/use-epic-chat-mutations";
 import type { CreateChatMutationInput } from "@/hooks/epic/use-epic-chat-mutations";
@@ -115,32 +109,6 @@ function getCreateOnError(): (
       onError: (
         error: HostRpcError,
         variables: CreateChatMutationInput,
-      ) => void;
-    }
-  ).onError;
-}
-
-function getCreateOnErrorWithContext(): (
-  error: HostRpcError,
-  variables: CreateChatMutationInput,
-  context: {
-    readonly hostId: string | null;
-    readonly ownerUserId: string | null;
-  },
-) => void {
-  const mutation = capturedMutations["epic.createChat"];
-  if (mutation === undefined) {
-    throw new Error("expected epic.createChat mutation capture");
-  }
-  return (
-    mutation.options as {
-      onError: (
-        error: HostRpcError,
-        variables: CreateChatMutationInput,
-        context: {
-          readonly hostId: string | null;
-          readonly ownerUserId: string | null;
-        },
       ) => void;
     }
   ).onError;
@@ -199,11 +167,6 @@ describe("useEpicCreateChatForHostClient error policy", () => {
     for (const method of Object.keys(capturedMutations)) {
       delete capturedMutations[method];
     }
-  });
-
-  afterEach(() => {
-    cleanup();
-    useSettingsHostScopeStore.getState().reset();
   });
 
   it("skips the generic create-agent toast for E_FORK_BOUNDARY_NOT_PUBLISHED", () => {
@@ -321,35 +284,19 @@ describe("useEpicCreateChatForHostClient error policy", () => {
     );
   });
 
-  // The transport records no host on a refusal it never routed; the create
-  // names the computer it was sent to, so Open settings opens that one.
-  it("opens the Providers of the computer a create was sent to when it is refused PROFILE_DISABLED", () => {
+  // The refusing computer is known, as the transport records it, and the
+  // toast still offers nothing: Settings may not show that computer.
+  it("toasts a disabled account's refusal as its sentence alone, with no action", () => {
     renderHook(() => useEpicCreateChatForHostClient(null), {
       wrapper: makeWrapper(),
     });
     const sentence = "Profile disabled — enable it or choose another profile";
-    getCreateOnErrorWithContext()(
-      makeError("PROFILE_DISABLED", sentence),
-      PLAIN_VARIABLES,
-      { hostId: "host-b", ownerUserId: null },
-    );
+    const error = makeError("PROFILE_DISABLED", sentence);
+    recordHostOfFailedCall(error, "host-b");
+
+    getCreateOnError()(error, PLAIN_VARIABLES);
 
     expect(toast.error).toHaveBeenCalledTimes(1);
-    const [message, options] = vi.mocked(toast.error).mock.calls[0] ?? [];
-    expect(message).toBe(sentence);
-    const action = options?.action;
-    if (
-      typeof action !== "object" ||
-      action === null ||
-      !("onClick" in action)
-    ) {
-      throw new Error("expected an Open settings action");
-    }
-    render(
-      createElement("button", { onClick: action.onClick }, "Open settings"),
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Open settings" }));
-
-    expect(useSettingsHostScopeStore.getState().pendingHostId).toBe("host-b");
+    expect(toast.error).toHaveBeenCalledWith(sentence);
   });
 });

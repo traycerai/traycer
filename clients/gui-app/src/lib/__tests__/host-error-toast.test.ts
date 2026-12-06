@@ -1,19 +1,5 @@
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-  type Mock,
-} from "vitest";
-import {
-  cleanup,
-  fireEvent,
-  render,
-  renderHook,
-  screen,
-} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, render, renderHook, screen } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
@@ -32,19 +18,8 @@ vi.mock("sonner", () => {
   };
 });
 
-// A phone's viewport is set by a flag, so the real width query stays untouched
-// for every other case in this file.
-const viewport = vi.hoisted(() => ({ phone: false }));
-vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/hooks/ui/use-mobile-viewport")>()),
-  isMobileViewport: () => viewport.phone,
-}));
-
 import { toast } from "sonner";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
-import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
-import type { SystemTabModalApi } from "@/stores/tabs/use-system-tab-modal";
-import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { recordHostOfFailedCall } from "@traycer-clients/shared/host-transport/host-failure-peer";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { HostBelowMinimumError } from "@/lib/host/host-below-minimum-error";
@@ -1942,27 +1917,12 @@ describe("profile refusals by code", () => {
   const DISABLED_SENTENCE =
     "Profile disabled — enable it or choose another profile";
   const FALLBACK = "Couldn't start the agent.";
-  let openSettings: Mock<SystemTabModalApi["openSettings"]>;
 
   beforeEach(() => {
     useDesktopDialogStore.setState({ reportIssueAvailable: true });
-    openSettings = vi.fn<SystemTabModalApi["openSettings"]>();
-    setSystemTabModalApi({
-      active: null,
-      openSettings,
-      openHistory: vi.fn(),
-      close: vi.fn(),
-      setSection: vi.fn(),
-      promoteToTab: vi.fn(),
-      isOverlayActive: () => false,
-    });
   });
 
   afterEach(() => {
-    viewport.phone = false;
-    cleanup();
-    setSystemTabModalApi(null);
-    useSettingsHostScopeStore.getState().reset();
     useDesktopDialogStore.setState({ reportIssueAvailable: false });
     vi.mocked(toast.error).mockClear();
   });
@@ -1987,62 +1947,22 @@ describe("profile refusals by code", () => {
       expect(options?.cancel).toMatchObject({ label: "Report issue" });
     });
 
+    // A computer recorded on the refusal adds no button: Settings may not
+    // show that computer's accounts.
     it.each([
       ["PROFILE_DISABLED", DISABLED_SENTENCE],
       ["PROFILE_NOT_FOUND", "That profile no longer exists. Choose a profile."],
     ] as const)(
-      "shows %s with no recorded host as its sentence alone",
+      "shows %s from a known computer as its sentence alone",
       (code, sentence) => {
-        toaster(makeError(code, sentence), FALLBACK);
+        const error = makeError(code, sentence);
+        recordHostOfFailedCall(error, "host-b");
+
+        toaster(error, FALLBACK);
 
         expect(toast.error).toHaveBeenCalledTimes(1);
         expect(toast.error).toHaveBeenCalledWith(sentence);
       },
     );
-
-    it("shows PROFILE_DISABLED from a known computer as its sentence alone on a phone", () => {
-      viewport.phone = true;
-      const error = makeError("PROFILE_DISABLED", DISABLED_SENTENCE);
-      recordHostOfFailedCall(error, "host-b");
-
-      toaster(error, FALLBACK);
-
-      expect(toast.error).toHaveBeenCalledTimes(1);
-      expect(toast.error).toHaveBeenCalledWith(DISABLED_SENTENCE);
-    });
-
-    it("opens the Providers of the computer that refused PROFILE_DISABLED, not the one Settings shows", () => {
-      useSettingsHostScopeStore.getState().requestHost("host-a");
-      const error = makeError("PROFILE_DISABLED", DISABLED_SENTENCE);
-      recordHostOfFailedCall(error, "host-b");
-
-      toaster(error, FALLBACK);
-
-      expect(toast.error).toHaveBeenCalledTimes(1);
-      const [message, options] = vi.mocked(toast.error).mock.calls[0] ?? [];
-      expect(message).toBe(DISABLED_SENTENCE);
-      expect(options?.cancel).toBeUndefined();
-      expect(options?.action).toMatchObject({ label: "Open settings" });
-      expect(useSettingsHostScopeStore.getState().pendingHostId).toBe("host-a");
-
-      const action = options?.action;
-      if (
-        typeof action !== "object" ||
-        action === null ||
-        !("onClick" in action)
-      ) {
-        throw new Error("expected an action button");
-      }
-      // Pressed as the toast's button is: a real click on a rendered button.
-      render(
-        createElement("button", { onClick: action.onClick }, "Open settings"),
-      );
-      fireEvent.click(screen.getByRole("button", { name: "Open settings" }));
-
-      expect(useSettingsHostScopeStore.getState().pendingHostId).toBe("host-b");
-      expect(openSettings).toHaveBeenCalledWith(
-        expect.objectContaining({ section: "providers" }),
-      );
-    });
   });
 });
