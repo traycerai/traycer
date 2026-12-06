@@ -1,11 +1,12 @@
-import { useMemo, type RefObject } from "react";
+import { useMemo, type Ref, type RefObject } from "react";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import type {
   ProviderId,
   ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
 import {
-  ProfileDropdown,
+  ProfileDropdownWithOpenHandle,
+  type ProfileDropdownOpenHandle,
   type ProfileDropdownShortcutHint,
 } from "@/components/providers/profile-dropdown";
 import type { ProfileDropdownUsagePresentation } from "@/components/providers/profile-dropdown-usage";
@@ -50,6 +51,8 @@ interface PickerProfileDropdownProps {
     string | null,
     ProfileRowAdmission
   > | null;
+  /** Lets the model list's "Choose an account" open this dropdown. */
+  readonly openHandle: Ref<ProfileDropdownOpenHandle>;
 }
 
 /** Picker-only opt-in boundary: Settings never mounts this component. */
@@ -243,7 +246,8 @@ function PickerProfileDropdownRows({
   readonly computerName: string | null;
 }) {
   return (
-    <ProfileDropdown
+    <ProfileDropdownWithOpenHandle
+      openHandle={props.openHandle}
       unresolvedTriggerProfile={null}
       providerLabel={props.providerLabel}
       profiles={props.profiles}

@@ -43,9 +43,11 @@ import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
 import {
   Fragment,
   useId,
+  useImperativeHandle,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
+  type Ref,
 } from "react";
 
 const PROFILE_DROPDOWN_KEYS = new Set([
@@ -150,22 +152,43 @@ interface ProfileDropdownProps {
  * separator and a final "Add a profile" row.
  */
 export function ProfileDropdown(props: ProfileDropdownProps) {
-  return <ProfileDropdownView props={props} trigger={null} />;
+  return <ProfileDropdownView props={props} trigger={null} openHandle={null} />;
 }
 
 export function ProfileDropdownWithTrigger({
   trigger,
   ...props
 }: ProfileDropdownProps & { readonly trigger: ReactNode }) {
-  return <ProfileDropdownView props={props} trigger={trigger} />;
+  return (
+    <ProfileDropdownView props={props} trigger={trigger} openHandle={null} />
+  );
+}
+
+/** Opens the dropdown from outside it, as a press on its trigger does. */
+export interface ProfileDropdownOpenHandle {
+  readonly open: () => void;
+}
+
+/** A {@link ProfileDropdown} that a control elsewhere can open. */
+export function ProfileDropdownWithOpenHandle({
+  openHandle,
+  ...props
+}: ProfileDropdownProps & {
+  readonly openHandle: Ref<ProfileDropdownOpenHandle>;
+}) {
+  return (
+    <ProfileDropdownView props={props} trigger={null} openHandle={openHandle} />
+  );
 }
 
 function ProfileDropdownView({
   props,
   trigger,
+  openHandle,
 }: {
   readonly props: ProfileDropdownProps;
   readonly trigger: ReactNode | null;
+  readonly openHandle: Ref<ProfileDropdownOpenHandle> | null;
 }) {
   const {
     providerLabel,
@@ -201,6 +224,15 @@ function ProfileDropdownView({
     activeCommitId,
   );
   const [previewAnchor, setPreviewAnchor] = useState<HTMLElement | null>(null);
+  const changeOpen = (nextOpen: boolean): void => {
+    setOpen(nextOpen);
+    if (!nextOpen) {
+      setPreviewAnchor(null);
+      return;
+    }
+    setPreviewProfileId(activeCommitId);
+  };
+  useImperativeHandle(openHandle, () => ({ open: () => changeOpen(true) }));
   const previewProfile = profiles.find(
     (profile) => profileCommitId(profile) === previewProfileId,
   );
@@ -233,18 +265,7 @@ function ProfileDropdownView({
   };
 
   return (
-    <DropdownMenu
-      modal={false}
-      open={open}
-      onOpenChange={(nextOpen) => {
-        setOpen(nextOpen);
-        if (!nextOpen) {
-          setPreviewAnchor(null);
-          return;
-        }
-        setPreviewProfileId(activeCommitId);
-      }}
-    >
+    <DropdownMenu modal={false} open={open} onOpenChange={changeOpen}>
       <div className={trigger === null ? "relative w-full" : "relative"}>
         <DropdownMenuTrigger asChild>
           {trigger ?? (

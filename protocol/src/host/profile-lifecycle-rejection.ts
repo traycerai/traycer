@@ -20,10 +20,11 @@
  * `ProfileTombstonedError`, `ProfileSetupPendingError` and
  * `ProfileNotSupportedByProviderError` in the host's `profile-resolver.ts`.
  *
- * Users: the GUI's TUI-fork rejection view
- * (`gui-app/src/lib/tui-fork-profile-rejection.ts`), the CLI's host-error
- * mapper (`traycer-cli/src/internal/host-rpc.ts`), and a calling host, which
- * classifies a dialed refusal before adding the destination to its message.
+ * Users: the CLI's host-error mapper (`traycer-cli/src/internal/host-rpc.ts`),
+ * the GUI model picker's refusal row
+ * (`gui-app/src/components/home/pickers/harness-model-picker-empty.tsx`), and
+ * a calling host, which classifies a dialed refusal before adding the
+ * destination to its message.
  */
 const PROFILE_LIFECYCLE_MESSAGE_PATTERNS: ReadonlyArray<RegExp> = [
   /^No profile ".*" is registered for provider ".*"\./,

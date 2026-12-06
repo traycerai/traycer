@@ -71,9 +71,18 @@ function harnessEntry(
 }
 
 function modelRowsStateFixture(
-  props: Omit<Parameters<typeof ModelRowsState>[0], "onOpenHostUpdates">,
+  props: Omit<
+    Parameters<typeof ModelRowsState>[0],
+    "onOpenHostUpdates" | "onSignInProfile" | "onChooseAccount" | "onRetryModels"
+  >,
 ) {
-  return ModelRowsState({ ...props, onOpenHostUpdates: () => undefined });
+  return ModelRowsState({
+    ...props,
+    onOpenHostUpdates: () => undefined,
+    onSignInProfile: null,
+    onChooseAccount: null,
+    onRetryModels: null,
+  });
 }
 
 // The `providers.list` row for `providerId`, carrying a `loginCapability` that

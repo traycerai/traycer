@@ -158,6 +158,7 @@ function mountDropdown(profileId: string | null): ProfileListHost {
         inputRef={INPUT_REF}
         runTargetHostId={host.hostId}
         admissionByProfileId={null}
+        openHandle={null}
       />
     </host.Wrapper>,
   );
