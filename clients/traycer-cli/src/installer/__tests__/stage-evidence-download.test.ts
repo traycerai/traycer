@@ -467,7 +467,9 @@ describe("stage evidence is written only after both signatures pass", () => {
   const servers: Server[] = [];
 
   beforeEach(() => {
-    sandboxRoot = mkdtempSync(join(tmpdir(), "traycer-stage-evidence-download-"));
+    sandboxRoot = mkdtempSync(
+      join(tmpdir(), "traycer-stage-evidence-download-"),
+    );
     osHome.current = sandboxRoot;
     manifestUrl.current = "";
   });
@@ -478,10 +480,7 @@ describe("stage evidence is written only after both signatures pass", () => {
   });
 
   async function withKeys(
-    run: (
-      feedKey: FeedSigningKey,
-      mldsaKey: MldsaKey,
-    ) => Promise<void>,
+    run: (feedKey: FeedSigningKey, mldsaKey: MldsaKey) => Promise<void>,
   ): Promise<void> {
     const originalEnvironment = config.environment;
     const originalHostFloor = config.hostFeedFloor;
