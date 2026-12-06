@@ -181,10 +181,6 @@ vi.mock("@/hooks/notifications/use-notification-host", () => ({
   }),
 }));
 
-vi.mock("@/hooks/bots/use-bot-list-changed-subscription", () => ({
-  useBotListChangedSubscriptionForHost: () => undefined,
-}));
-
 vi.mock("@/hooks/notifications/use-notifications", () => ({
   useNotificationShow: () => () => Promise.resolve("presented"),
 }));
