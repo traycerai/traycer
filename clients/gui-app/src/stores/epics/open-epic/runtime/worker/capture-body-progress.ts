@@ -1,6 +1,7 @@
 import type { OwedBodyWork } from "./owed-body-work";
 import type {
   BodyTarget,
+  CutUse,
   WriteBinding,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { BodyProgressResult } from "../../artifact-body-convergence";
@@ -109,6 +110,7 @@ export async function captureBodyProgress<Origin extends CaptureSource>(
   const placements: OpenEpicBodyCarryPlacement[] = [];
   const pins: (() => boolean)[] = [];
   const coveredRefs = new Set<RendererBodyCutRef>();
+  const settleSources: (() => void)[] = [];
   const prefixCuts = new Set<RendererBodyCutRef>();
   const priorCuts = new Set<RendererBodyCutRef>();
   const isAborted = () => signal.aborted;
@@ -127,12 +129,21 @@ export async function captureBodyProgress<Origin extends CaptureSource>(
     if (pin === undefined) return { kind: "blocked" };
     const manifest = await pin.manifest;
     if (isAborted()) return { kind: "wait", for: "proof" };
-    if (manifest.blocked === "unattributed-order")
-      return { kind: "wait", for: "capture" };
     if (manifest.bodyComplete !== true || !pin.isCurrent()) {
       return { kind: "wait", for: "capture" };
     }
     pins.push(pin.isCurrent);
+    const workerCuts: CutUse[] = [];
+    const rendererSequences = new Set<number>();
+    settleSources.push(() => {
+      if (rendererSequences.size || workerCuts.length)
+        pin.settleOwners?.({
+          artifactId,
+          binding: pin.binding,
+          workerCuts,
+          rendererSequences: [...rendererSequences],
+        });
+    });
     for (const capture of manifest.bodies) {
       const attributed = capture.rendererCuts?.filter((cut) =>
         input.heldSource === origin
@@ -153,8 +164,37 @@ export async function captureBodyProgress<Origin extends CaptureSource>(
           priorCuts.add(cut);
         else prefixCuts.add(cut);
       }
+      const creditOwner = () => {
+        if (
+          capture.cutId !== undefined &&
+          capture.acknowledged !== true &&
+          (capture.rendererCuts === undefined ||
+            capture.rendererCuts.some((cut) => cut.archived === true))
+        ) {
+          workerCuts.push({
+            cutId: capture.cutId,
+            throughLocalSequence: capture.source.includedLocalSequence,
+          });
+        }
+        if (
+          capture.acknowledged === true &&
+          manifest.admittedCuts?.some(
+            (group) =>
+              group.artifactId === artifactId &&
+              group.binding === pin.binding &&
+              group.sequences.includes(capture.source.includedLocalSequence),
+          )
+        ) {
+          rendererSequences.add(capture.source.includedLocalSequence);
+        }
+        for (const cut of attributed ?? []) {
+          coveredRefs.add(cut);
+          if (cut.binding === pin.binding && cut.archived !== true)
+            rendererSequences.add(cut.sequence);
+        }
+      };
       if (!isUncoveredBodyCarry(work, pin.binding, capture)) {
-        for (const cut of attributed ?? []) coveredRefs.add(cut);
+        creditOwner();
         continue;
       }
       placements.push({
@@ -171,7 +211,7 @@ export async function captureBodyProgress<Origin extends CaptureSource>(
         covered: () => {
           if (!pin.isBindingCurrent()) return;
           markBodyCarryCovered(work, pin.binding, capture);
-          for (const cut of attributed ?? []) coveredRefs.add(cut);
+          creditOwner();
         },
       });
     }
@@ -189,6 +229,7 @@ export async function captureBodyProgress<Origin extends CaptureSource>(
 
   const isCurrent = () => pins.every((read) => read());
   const covered = () => {
+    for (const settle of settleSources) settle();
     for (const source of retainedSources) retireCoveredSource(source);
     if (coveredRefs.size > 0) onCovered([...coveredRefs]);
   };

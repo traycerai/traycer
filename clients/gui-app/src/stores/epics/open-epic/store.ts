@@ -1,7 +1,7 @@
+import type { BodyOwnerCoverage } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import {
   BodyCarryAttempt,
   completeSnapshot,
-  completeUpdatesEqual,
   type OwedBodyWork,
 } from "./runtime/worker/owed-body-work";
 import {
@@ -1300,6 +1300,7 @@ export interface OpenEpicBodyCarryPin {
   /** The displayed attachment whose current cuts may extend this prefix. */
   readonly heldAttachment?: BodyTarget["attachment"] | undefined;
   readonly manifest: Promise<CapturedBodyCarryManifest>;
+  readonly settleOwners?: (coverage: BodyOwnerCoverage) => void;
   readonly isBindingCurrent: () => boolean;
   readonly isCurrent: () => boolean;
 }
@@ -2087,10 +2088,8 @@ export function createOpenEpicStore(
    * notification re-checks it, so both arrivals are covered by one
    * subscription.
    *
-   * Waiting is UNBOUNDED on purpose, exactly as the attachment-byte
-   * acquisition in `epic-replica-reads.ts` is: `"awaiting-seed"` means the
-   * demand is held and the seed is coming. The bounded case is the grant that
-   * owes nothing, and the caller rejects on that before ever reaching here.
+   * A terminal answer ends this read. The caller still owns its lease and
+   * can keep demand alive for a later reattach.
    */
   function waitForBodyResidency(
     artifactId: string,
@@ -2104,10 +2103,13 @@ export function createOpenEpicStore(
       state.getArtifactFragment(artifactId) !== null &&
       (state.installedArm !== "lanes" ||
         namedBodies.hasUsableDisplay(artifactId));
+    const unavailable = (state: OpenEpicState) =>
+      servesRetiredRoom(artifactId) ||
+      state.artifactRooms.terminalRefusalByArtifactId?.[artifactId] === true;
     if (hasBody(api.getState())) {
       return Promise.resolve();
     }
-    if (servesRetiredRoom(artifactId)) {
+    if (unavailable(api.getState())) {
       return Promise.reject(new ArtifactBodyUnavailableError(artifactId));
     }
     return new Promise<void>((resolve, reject) => {
@@ -2133,12 +2135,12 @@ export function createOpenEpicStore(
       // write-command waiter: `dispose()` drops every body doc, so residency
       // can never arrive afterwards.
       sessionEndedSettlers.add(abandon);
-      unsubscribe = api.subscribe(() => {
-        if (servesRetiredRoom(artifactId)) {
+      unsubscribe = api.subscribe((state) => {
+        if (unavailable(state)) {
           abandon();
           return;
         }
-        if (!hasBody(api.getState())) return;
+        if (!hasBody(state)) return;
         unsubscribe?.();
         sessionEndedSettlers.delete(abandon);
         resolve();
@@ -2948,7 +2950,15 @@ export function createOpenEpicStore(
               source,
               acknowledged: true as const,
             }));
-          return { ...manifest, bodies: [...bodies, ...manifest.bodies] };
+          if (bodies.length === 0) return manifest;
+          return {
+            ...manifest,
+            bodies: [...bodies, ...manifest.bodies].sort(
+              (left, right) =>
+                left.source.includedLocalSequence -
+                right.source.includedLocalSequence,
+            ),
+          };
         }
         const recover = (cuts: readonly RendererBodyCutRef[]) =>
           includeAcknowledged(
@@ -3027,6 +3037,13 @@ export function createOpenEpicStore(
     return {
       binding,
       heldAttachment,
+      settleOwners: (coverage) => {
+        if (!sourceGone() && isBindingCurrent() && coverage.binding === binding)
+          runtime.command({
+            kind: "settle-body-carry-owners",
+            payload: coverage,
+          });
+      },
       isBindingCurrent,
       isCurrent: () =>
         isBindingCurrent() &&
@@ -3038,69 +3055,6 @@ export function createOpenEpicStore(
           : cutoff === lastLocalSequence()),
       manifest,
     };
-  }
-
-  /** Place adjacent cuts from one source as a single change from the earliest owed basis. */
-  // eslint-disable-next-line complexity -- Every check preserves exact cut attribution.
-  function collapseContiguousCarries(
-    carries: readonly OpenEpicBodyCarryPlacement[],
-  ): OpenEpicBodyCarryPlacement[] {
-    const result: OpenEpicBodyCarryPlacement[] = [];
-    let group: OpenEpicBodyCarryPlacement[] = [];
-    const flush = () => {
-      if (group.length === 0) return;
-      const first = group[0];
-      const last = group[group.length - 1];
-      if (group.length === 1) result.push(first);
-      else {
-        const covered = group;
-        result.push({
-          ...first,
-          authored: undefined,
-          source: { ...last.source, baseUpdate: first.source.baseUpdate },
-          rendererCuts: covered.flatMap((carry) => carry.rendererCuts ?? []),
-          isCurrent: () =>
-            covered.every((carry) => carry.isCurrent?.() !== false),
-          covered: () => coverAllPlacements(covered),
-        });
-      }
-      group = [];
-    };
-    for (const carry of carries) {
-      const previous = group.at(-1);
-      const contiguous =
-        previous !== undefined &&
-        previous.origin === carry.origin &&
-        previous.sourceBinding !== undefined &&
-        previous.sourceBinding === carry.sourceBinding &&
-        carry.source.sourceDocGuid === previous.source.sourceDocGuid &&
-        carry.source.includedLocalSequence >
-          previous.source.includedLocalSequence &&
-        completeUpdatesEqual(
-          previous.source.localUpdate,
-          carry.source.baseUpdate,
-        );
-      if (!contiguous) flush();
-      group.push(carry);
-    }
-    flush();
-    return result;
-  }
-
-  function coverAllPlacements(
-    placements: readonly OpenEpicBodyCarryPlacement[],
-  ): void {
-    let failed = false;
-    let failure: unknown;
-    for (const placement of placements) {
-      try {
-        placement.covered();
-      } catch (error: unknown) {
-        if (!failed) failure = error;
-        failed = true;
-      }
-    }
-    if (failed) throw failure;
   }
 
   function stageHeldCarryCandidate(
@@ -3244,9 +3198,10 @@ export function createOpenEpicStore(
     } else {
       staged = managed.stage(resident, true);
     }
-    if (staged === null || staged.unplacedCarries.length > 0) {
-      staged?.candidate?.destroy();
-      return { kind: "wait", for: "proof" };
+    if (staged === null) return { kind: "wait", for: "proof" };
+    if (staged.unplacedCarries.length > 0) {
+      staged.candidate?.destroy();
+      return { kind: "unplaced" };
     }
 
     const request = {
@@ -4390,24 +4345,23 @@ export function createOpenEpicStore(
                 seed.receipt,
                 seed.update,
               );
-              return baseUpdate === null
-                ? carry
-                : {
-                    ...carry,
-                    authored: undefined,
-                    source: { ...carry.source, baseUpdate },
-                  };
+              if (baseUpdate === null) return carry;
+              return {
+                ...carry,
+                authored: undefined,
+                source: {
+                  sourceDocGuid: carry.source.sourceDocGuid,
+                  includedLocalSequence: carry.source.includedLocalSequence,
+                  localUpdate: carry.source.localUpdate,
+                  baseUpdate,
+                },
+              };
             });
-            return stageHeldCarryCandidate(
-              artifactId,
-              resident,
-              collapseContiguousCarries(carries),
-              {
-                docGuid: target.docGuid,
-                authority: seed === null ? null : completeSnapshot(seed.update),
-                keepCandidate,
-              },
-            );
+            return stageHeldCarryCandidate(artifactId, resident, carries, {
+              docGuid: target.docGuid,
+              authority: seed === null ? null : completeSnapshot(seed.update),
+              keepCandidate,
+            });
           }
           const prefix = tryAcknowledgeArchivePrefix(generation, capture);
           if (prefix !== null) return prefix;
@@ -4667,8 +4621,10 @@ export function createOpenEpicStore(
           if (resident === null || resident === undefined)
             return { settlement: { kind: "wait", for: "proof" } };
           const placed = stage(resident, false);
-          if (placed === null || placed.placedCarries.length === 0)
+          if (placed === null)
             return { settlement: { kind: "wait", for: "proof" } };
+          if (placed.placedCarries.length === 0)
+            return { settlement: { kind: "unplaced" } };
           const staged = placed;
           if (!ownsPlacement())
             return { settlement: { kind: "wait", for: "capture" } };
@@ -4763,6 +4719,12 @@ export function createOpenEpicStore(
     if (covered) {
       for (const carry of staged.placedCarries) carry.covered();
       onCovered();
+      if (staged.unplacedCarries.length > 0) {
+        // A covered worker-only cut retires no renderer ref. Recapture the
+        // remaining cuts even when the placement wrote no bytes to echo.
+        bodyProgressDestinations.get(request.artifactId)?.onCaptureReady();
+        return { kind: "wait", for: "capture" };
+      }
     }
     return {
       kind: "wait",
@@ -4986,6 +4948,13 @@ export function createOpenEpicStore(
         : { docGuid, attachment };
     },
     isRoomUnavailable: (key) => {
+      // A queued refusal can arrive after the tile closes. The detached
+      // source still owes its displayed binding to the reserved handoff.
+      if (
+        sessionEndedReason === "transport-detached" &&
+        options.isDisplayedMovePending?.(key) === true
+      )
+        return false;
       const rooms = storeApi?.getState().artifactRooms;
       const availability = rooms?.stateByArtifactId[key];
       return (
@@ -5049,6 +5018,7 @@ export function createOpenEpicStore(
         attachment: target.attachment,
         docGuid: target.docGuid,
         localSequence: edit.sequence,
+        ...(edit.cut === undefined ? {} : { rendererOwned: true as const }),
         update: edit.update,
         ...(completion === undefined ? {} : { completion }),
       };

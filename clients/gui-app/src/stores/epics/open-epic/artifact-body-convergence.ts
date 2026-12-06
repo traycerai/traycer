@@ -16,6 +16,7 @@ export type BodyProgressProducer =
 export type BodyProgressResult =
   | { readonly kind: "wait"; readonly for: BodyProgressProducer | "authority" }
   | { readonly kind: "blocked" }
+  | { readonly kind: "unplaced" }
   /**
    * The body holds content this app version cannot read (`content` names it),
    * so no attempt on this body can place or prove anything. The owed work
@@ -65,7 +66,7 @@ export interface BodyProgressDestination<Cut, Proof, Origin = never> {
 
 interface BodyProgressScope<Cut, Proof, Origin> {
   readonly destination: BodyProgressDestination<Cut, Proof, Origin>;
-  readonly wakes: Set<BodyProgressProducer>;
+  readonly wakes: Set<BodyProgressProducer | "new-cut">;
   unsubscribe: (() => void) | null;
   demand: { readonly identity: object; readonly release: () => void } | null;
   proof: Proof | null;
@@ -75,6 +76,7 @@ interface BodyProgressScope<Cut, Proof, Origin> {
     | BodyProgressProducer
     | "authority"
     | "blocked"
+    | "unplaced"
     | "unreadable"
     | null;
   observing: boolean;
@@ -100,6 +102,7 @@ export interface BodyProgressStatus {
     | BodyProgressProducer
     | "authority"
     | "blocked"
+    | "unplaced"
     | "unreadable"
     | null;
   readonly observing: boolean;
@@ -265,6 +268,7 @@ export function createArtifactBodyConvergence<
     const { awaiting } = scope;
     if (awaiting === "blocked") return true;
     if (awaiting === null || scope.wakes.has("proof")) return false;
+    if (awaiting === "unplaced") return !scope.wakes.has("new-cut");
     if (awaiting === "authority") return !scope.wakes.has("admission");
     // Of the named wakes, only "proof" reads an unreadable body again. A
     // demand change or a repoint resets `awaiting` before this check.
@@ -381,6 +385,7 @@ export function createArtifactBodyConvergence<
     add(cut: Cut): void {
       if (owed.has(cut)) return;
       owed.add(cut);
+      current?.wakes.add("new-cut");
       updateScope();
       notify("capture");
     },

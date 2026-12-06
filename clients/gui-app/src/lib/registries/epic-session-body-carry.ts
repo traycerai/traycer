@@ -49,6 +49,7 @@ function holdMountedBodies(
     held.push({
       artifactId,
       source: outgoing,
+      binding,
       ownsBinding,
       release: lease.release,
     });
