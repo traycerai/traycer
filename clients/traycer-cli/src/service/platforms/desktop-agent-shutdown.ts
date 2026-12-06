@@ -518,7 +518,7 @@ async function beginShutdownClaim(
         }
         logger.warn(
           "The host refused a claim without the update cause as an update; read as busy",
-          {},
+          { lane: operation, denied: claimed.denied },
         );
       }
       return { kind: "busy" };
