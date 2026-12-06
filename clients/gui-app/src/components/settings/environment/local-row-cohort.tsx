@@ -1,5 +1,6 @@
 import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
 import { cohortFromPlanes } from "@/components/settings/move/cohort-rows";
+import { moveIsRunning } from "@/lib/environment/move-in-progress";
 
 /**
  * The verb at the end of a Local row: `Move to Personal` opens the move
@@ -47,6 +48,8 @@ export function localRowCohort(
     kind: "local",
     subtitle: cohort.subtitle,
     verb: cohort.verb,
-    defaultsToLocal: cohort.defaultToLocalRow,
+    // A running Move keeps the computer's own settings until no plane is its
+    // own, as the Overview does: the default does not turn to Personal mid-move.
+    defaultsToLocal: cohort.defaultToLocalRow || moveIsRunning(status),
   };
 }

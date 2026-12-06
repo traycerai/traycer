@@ -11,6 +11,7 @@ import type {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
 import { queryKeys } from "@/lib/query-keys";
+import { useQueryEntrySubscribe } from "@/lib/query/use-query-entry-subscribe";
 import { useHostDoorState } from "@/stores/host/host-door-state-store";
 import { useHostNegotiatedMethodVersions } from "@/hooks/host/use-host-negotiated-method-version";
 import { retryHostStatusRead } from "@/components/host/retry-host-status-read";
@@ -50,9 +51,8 @@ export function useHostReadRefusal(hostId: string | null): HostReadRefusal {
   const door = useHostDoorState(hostId);
   const doorRefused = door !== null && doorStateRefusesForGood(door.kind);
   const queryClient = useQueryClient();
-  const subscribe = useCallback(
-    (onChange: () => void) => queryClient.getQueryCache().subscribe(onChange),
-    [queryClient],
+  const subscribe = useQueryEntrySubscribe(
+    hostId === null ? null : statusQueryKey(hostId),
   );
   const readStatusFailed = useCallback(
     () => hostStatusReadFailed(queryClient, hostId),
@@ -80,9 +80,8 @@ export function useHostReadRefusal(hostId: string | null): HostReadRefusal {
 /** Whether `hostId`'s `environment.status` read is in flight, from the cache. */
 export function useHostStatusReading(hostId: string | null): boolean {
   const queryClient = useQueryClient();
-  const subscribe = useCallback(
-    (onChange: () => void) => queryClient.getQueryCache().subscribe(onChange),
-    [queryClient],
+  const subscribe = useQueryEntrySubscribe(
+    hostId === null ? null : statusQueryKey(hostId),
   );
   const readFetching = useCallback(
     () =>

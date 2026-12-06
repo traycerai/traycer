@@ -56,11 +56,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   useCloudChatViewerId: () => "user-me",
 }));
 
-import {
-  QueryClient,
-  QueryClientProvider,
-  queryOptions,
-} from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
@@ -88,11 +84,6 @@ import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import {
-  NO_SERVING_PEER_DECISION,
-  hostRpcServingTierHostId,
-  readProcessHostRpcTierPlan,
-} from "@traycer-clients/shared/host-client/host-rpc-routing";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import type {
   ConfigEnvLocalOverrideClearRequest,
@@ -126,7 +117,6 @@ import { authnSecretsList } from "@/components/settings/environment/__tests__/te
 import { useRetrospectiveSheetStore } from "@/stores/settings/retrospective-sheet-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
-import { queryKeys } from "@/lib/query-keys";
 import {
   RETIRED_PROVIDER_VARIABLES,
   RETIRED_SECRET_ROW_FIELDS,
@@ -175,6 +165,7 @@ interface EnvSetResult {
 interface Rendered {
   readonly cli: MockTraycerCli;
   readonly runnerHost: MockRunnerHost;
+  readonly cloudPut: Mock<(body: unknown) => void>;
   readonly set: Mock<(request: EnvSetCall) => Promise<EnvSetResult>>;
   readonly statusCalls: () => number;
   /** `config.env.localOverride.clear`, answered as saved. */
@@ -218,6 +209,7 @@ function renderShellPage(
     ): Promise<ConfigEnvLocalOverrideResponse> =>
       Promise.resolve({ outcome: "saved", overrides: [] }),
   );
+  const cloudPut = vi.fn<(body: unknown) => void>();
   let statusCalls = 0;
   const fixture = buildConfigHostFixture({
     hostId: HOST_ID,
@@ -319,7 +311,31 @@ function renderShellPage(
     transport: createFakeEnvironmentCloudTransport({
       environments: () => [personalEnvironment],
       onRequest: (request) => {
-        const pathname = new URL(request.url).pathname;
+        const url = new URL(request.url);
+        const pathname = url.pathname;
+        if (request.method === "GET" && pathname.endsWith("/items")) {
+          const items =
+            url.searchParams.get("kind") === "variable"
+              ? options.existingVariables.map(({ key, value }) => ({
+                  kind: "variable",
+                  key,
+                  os: "any",
+                  value: { value },
+                  revision: 1,
+                  updatedAt: 1,
+                  writtenBy: { source: "test", hostId: null, hostName: null },
+                }))
+              : [];
+          return jsonEnvironmentAnswer({ items });
+        }
+        if (request.method === "PUT" && pathname.endsWith("/items/variable")) {
+          cloudPut(request.body);
+          return jsonEnvironmentAnswer({
+            item: null,
+            replayed: false,
+            revision: 1,
+          });
+        }
         if (request.method === "GET" && pathname.endsWith("/secrets")) {
           return jsonEnvironmentAnswer(
             authnSecretsList({ secrets: [...options.secrets], removed: [] }),
@@ -380,6 +396,7 @@ function renderShellPage(
   return {
     cli,
     runnerHost,
+    cloudPut,
     set,
     clear,
     statusCalls: () => statusCalls,
@@ -402,12 +419,14 @@ const READY_HOST = {
   secrets: [],
 } as const;
 
-/** Waits until the page has read the host's status and rendered it. */
+/** Waits for the selected page to render. */
 async function pageIsReady(): Promise<void> {
   await screen.findByRole("button", { name: "Add a variable" });
-  await vi.waitFor(() => {
-    expect(statusCallsOfLastRender()).toBeGreaterThan(0);
-  });
+  if (useSettingsEnvironmentPickStore.getState().pick?.kind !== "personal") {
+    await vi.waitFor(() => {
+      expect(statusCallsOfLastRender()).toBeGreaterThan(0);
+    });
+  }
   await act(async () => {});
 }
 
@@ -660,15 +679,11 @@ describe("the Variables and shells subtitle", () => {
 });
 
 describe("the Variables empty state", () => {
-  it("says what Personal's variables are under the Personal pick, with no Add sentence", async () => {
+  it("shows the cloud empty state under the Personal pick", async () => {
     useSettingsEnvironmentPickStore.setState({ pick: PERSONAL_PICK });
     renderShellPage(READY_HOST, undefined);
     await pageIsReady();
-    expect(
-      screen.getByText(
-        "Variables are plain values every computer and sandbox running Personal gets.",
-      ),
-    ).toBeTruthy();
+    expect(screen.getByText("No variables.")).toBeTruthy();
     expect(screen.queryByText(/Add a variable\.$/)).toBeNull();
     expect(screen.getByRole("button", { name: "Add a variable" })).toBeTruthy();
   });
@@ -735,78 +750,42 @@ function variableOverride(key: string, value: string): LocalOverride {
   };
 }
 
-describe("a variable this computer keeps its own value for", () => {
+describe("a variable this computer still lists an older own value for", () => {
   const OWN_VALUE_HOST = {
     ...READY_HOST,
     existingVariables: [{ key: "LOG_LEVEL", value: "info" }],
-    localOverrides: [variableOverride("LOG_LEVEL", "error")],
+    localOverrides: [variableOverride("LOG_LEVEL", API_KEY_VALUE)],
   };
 
-  it("reads what the host uses and offers Use everywhere", async () => {
-    renderShellPage(OWN_VALUE_HOST, undefined);
-    await pageIsReady();
-
-    const note = await screen.findByTestId("env-row-own-value");
-    expect(note.textContent).toBe("host-a uses: error · Use everywhere");
-  });
-
-  it("saves the host's value for everyone, and stops the host keeping its own only after the save landed", async () => {
+  it("shows no own value and offers no Use everywhere, and never shows a value that looks like a key", async () => {
     const { set, clear } = renderShellPage(OWN_VALUE_HOST, undefined);
-    let finishSave: () => void = () => {};
-    set.mockImplementationOnce(async (request) => {
-      await new Promise<void>((resolve) => {
-        finishSave = resolve;
-      });
-      return { key: request.key, value: request.value };
-    });
     await pageIsReady();
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Use everywhere" }),
-    );
-
-    await waitFor(() => expect(set).toHaveBeenCalledTimes(1));
-    expect(set).toHaveBeenCalledWith({
-      key: "LOG_LEVEL",
-      value: "error",
-      executableWriteGrant: null,
-    });
+    expect(await screen.findByLabelText("Name for LOG_LEVEL")).toBeTruthy();
+    expect(screen.queryByTestId("env-row-own-value")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Use everywhere" })).toBeNull();
+    expect(document.body.textContent).not.toContain(API_KEY_VALUE);
+    expect(set).not.toHaveBeenCalled();
     expect(clear).not.toHaveBeenCalled();
-
-    finishSave();
-
-    await waitFor(() => expect(clear).toHaveBeenCalledTimes(1));
-    expect(clear).toHaveBeenCalledWith({
-      target: { kind: "variable", key: "LOG_LEVEL" },
-    });
   });
 
-  it("shows dots and Use everywhere for a value that looks like a key, and the click saves that value", async () => {
-    const { set, clear } = renderShellPage(
+  it("shows only Pending on a row whose edit waits for its receipt", async () => {
+    renderShellPage(
       {
         ...OWN_VALUE_HOST,
-        localOverrides: [variableOverride("LOG_LEVEL", API_KEY_VALUE)],
+        status: environmentStatusFixture({
+          pendingUploads: [
+            pendingUploadFixture({ kind: "variable", key: "LOG_LEVEL" }),
+          ],
+        }),
       },
       undefined,
     );
     await pageIsReady();
 
-    const note = await screen.findByTestId("env-row-own-value");
-    expect(note.textContent).toBe("host-a uses: •••••••• · Use everywhere");
-    expect(document.body.textContent).not.toContain(API_KEY_VALUE);
-
-    fireEvent.click(screen.getByRole("button", { name: "Use everywhere" }));
-
-    await waitFor(() => expect(set).toHaveBeenCalledTimes(1));
-    expect(set).toHaveBeenCalledWith({
-      key: "LOG_LEVEL",
-      value: API_KEY_VALUE,
-      executableWriteGrant: null,
-    });
-    await waitFor(() => expect(clear).toHaveBeenCalledTimes(1));
-    expect(clear).toHaveBeenCalledWith({
-      target: { kind: "variable", key: "LOG_LEVEL" },
-    });
+    const note = await screen.findByTestId("env-row-note");
+    expect(note.textContent).toBe("Pending");
+    expect(screen.queryByTestId("env-row-own-value")).toBeNull();
   });
 });
 
@@ -825,77 +804,25 @@ describe("a variable name a cloud secret declares on Personal", () => {
     updatedAt: 1,
     variables: [NAME],
   };
-  const withKeyShapedValue = {
-    ...READY_HOST,
-    existingVariables: [{ key: NAME, value: API_KEY_VALUE }],
-  };
-
   it("does not refuse a variable name declared by a cloud secret", async () => {
     useSettingsEnvironmentPickStore.setState({ pick: PERSONAL_PICK });
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false, gcTime: 0 } },
-    });
-    const servingHostId = hostRpcServingTierHostId(
-      "environment.secrets.list",
-      HOST_ID,
-      readProcessHostRpcTierPlan(),
-      null,
-      NO_SERVING_PEER_DECISION,
-      null,
-    );
-    const secretsListOptions = queryOptions({
-      queryKey: [
-        ...queryKeys.hostMethod(servingHostId, "environment.secrets.list", {
-          environmentId: "env-personal",
-        }),
-        "user-me",
-      ],
-      queryFn: () =>
-        Promise.resolve({ secrets: [] as EnvironmentSecretV12[], removed: [] }),
-    });
-    queryClient.setQueryData(secretsListOptions.queryKey, {
-      secrets: [secretSettingIt],
-      removed: [],
-    });
-    const { set } = renderShellPage(
-      {
-        ...READY_HOST,
-        secrets: [secretSettingIt],
-      },
-      queryClient,
+    const { cloudPut, set } = renderShellPage(
+      { ...READY_HOST, secrets: [secretSettingIt] },
+      undefined,
     );
     await pageIsReady();
 
     await addVariable(NAME, "ordinary-value");
 
-    await waitFor(() => expect(set).toHaveBeenCalledTimes(1));
-    expect(set).toHaveBeenCalledWith({
-      key: NAME,
-      value: "ordinary-value",
-      executableWriteGrant: null,
-    });
-    expect(
-      (await screen.findByLabelText<HTMLInputElement>(`Value for ${NAME}`))
-        .value,
-    ).toBe("ordinary-value");
-    expect(
-      screen.getByLabelText<HTMLInputElement>(`Name for ${NAME}`).value,
-    ).toBe(NAME);
+    await waitFor(() => expect(cloudPut).toHaveBeenCalledTimes(1));
+    expect(cloudPut).toHaveBeenCalledWith(
+      expect.objectContaining({
+        key: NAME,
+        value: { value: "ordinary-value" },
+      }),
+    );
+    expect(set).not.toHaveBeenCalled();
     expect(screen.queryByTestId("env-key-refusal")).toBeNull();
     expect(screen.queryByTestId("env-claimed-row")).toBeNull();
-  });
-
-  it("control: with no secret declaring the name, the saved key-shaped value is masked", async () => {
-    useSettingsEnvironmentPickStore.setState({ pick: PERSONAL_PICK });
-    renderShellPage({ ...withKeyShapedValue, secrets: [] }, undefined);
-    await pageIsReady();
-
-    const row = await screen.findByTestId("env-masked-row");
-    expect(within(row).getByTestId("env-masked-value").textContent).toBe(
-      "••••••••",
-    );
-    expect(within(row).queryByTestId("env-key-refusal")).toBeNull();
-    expect(screen.queryByTestId("env-claimed-row")).toBeNull();
-    expect(document.body.textContent).not.toContain(API_KEY_VALUE);
   });
 });

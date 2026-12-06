@@ -66,7 +66,8 @@ export function TeamSyncedProviderProfiles(props: {
       readonly enabled: boolean;
     }) => {
       const result = await auth.setProfileRecordEnabled(
-        request.environmentId,
+        // A team page names its environment; no computer's placement chose it.
+        { environmentId: request.environmentId, expectedHost: null },
         providerIdToGuiHarnessId(props.providerId),
         { profileId: request.profileId, enabled: request.enabled },
         null,
@@ -116,7 +117,10 @@ export function TeamSyncedProviderProfiles(props: {
   });
   if (requestedLogin !== null && signInRequest !== acceptedRequest) {
     setAcceptedRequest(signInRequest);
-    setLogin(requestedLogin);
+    // An account that reads waiting withholds the sign-in. The request is
+    // still consumed, so it cannot start one when the row changes later.
+    if (!profileSignInWithheld(requestedLogin.profile))
+      setLogin(requestedLogin);
   }
   const activeLogin = login;
   const startLogin = (

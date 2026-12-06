@@ -1,7 +1,9 @@
 import "@/components/settings/details/environment-details-providers";
 import {
+  beginEnvironmentCloudAnswers,
   beginEnvironmentCloudOperation,
   useEnvironmentCloud,
+  useEnvironmentHandOver,
 } from "@/hooks/environment/use-environment-cloud";
 import { useState, type ReactNode } from "react";
 import {
@@ -28,6 +30,7 @@ import { settingsDetailsQueryKeys } from "@/lib/query-keys/settings-details-quer
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import type { DetailsSubject } from "@/lib/settings-details-entry";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
+import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 const DETAILS_LOAD_FAILED = "Couldn't load details.";
@@ -50,11 +53,13 @@ function DetailsSession(props: {
   const auth = useHostBinding()?.auth ?? null;
   const hostId = useReactiveHostReadiness(client).hostId;
   const environmentCloud = useEnvironmentCloud();
+  const handOver = useEnvironmentHandOver();
   const queryClient = useQueryClient();
   const runner = useRunnerHostOrNull();
   const recovery = useDetailsRecovery();
   const itemRetry = useSecretRemovalRetry();
   const viewerUserId = useCloudChatViewerId();
+  const ownHostId = useReactiveLocalHostId();
   const [selected, setSelected] = useState<{
     readonly subject: DetailsSubject;
     readonly title: string;
@@ -67,13 +72,23 @@ function DetailsSession(props: {
       throw new Error("Details are unavailable. Update Traycer and try again.");
     return provider(subject, {
       auth,
-      environmentCloud: beginEnvironmentCloudOperation(environmentCloud),
+      environmentCloud: beginEnvironmentCloudOperation(
+        environmentCloud,
+        handOver,
+      ),
+      environmentAnswers: beginEnvironmentCloudAnswers(environmentCloud),
       queryClient,
+      ownHostId,
     });
   };
   const entry = useQuery(
     queryOptions({
-      queryKey: settingsDetailsQueryKeys.entry(hostId, subject, viewerUserId),
+      queryKey: settingsDetailsQueryKeys.entry(
+        hostId,
+        subject,
+        viewerUserId,
+        ownHostId,
+      ),
       meta: signInReadMeta(viewerUserId, null),
       queryFn: load,
       staleTime: 0,

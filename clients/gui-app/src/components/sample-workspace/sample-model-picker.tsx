@@ -107,6 +107,8 @@ function SampleModelPickerBody(): ReactNode {
       onOpenProviderSettings={sampleNoop}
       onOpenHostUpdates={sampleNoop}
       onClosePicker={sampleNoop}
+      onSignInProfile={null}
+      onRetryModels={null}
       listRef={listRef}
       listKey="sample"
       visibleRows={SAMPLE_ROWS}

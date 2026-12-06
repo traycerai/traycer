@@ -1,8 +1,12 @@
-import type {
-  Query,
-  QueryCacheNotifyEvent,
-  QueryClient,
+import {
+  notifyManager,
+  type Query,
+  type QueryClient,
 } from "@tanstack/react-query";
+import {
+  movesQueryState,
+  subscribeToQueryFamily,
+} from "@/lib/query/subscribe-to-query-family";
 import type {
   GetTaskContextsResponse,
   ListTaskLight,
@@ -271,18 +275,14 @@ export function subscribeToCloudTaskListCaches(
   scope: CloudEpicTasksCacheScope,
   onChange: () => void,
 ): () => void {
-  return queryClient.getQueryCache().subscribe((event) => {
-    if (!movesQueryState(event)) return;
-    const queryKey: unknown = event.query.queryKey;
-    if (!Array.isArray(queryKey)) return;
-    if (
+  return subscribeToQueryFamily(
+    queryClient,
+    (queryKey) =>
       cloudEpicTasksQueryKeyMatchesScope(queryKey, scope) ||
       epicPinReadingQueryKeyMatchesScope(queryKey, scope) ||
-      currentTasksPinTailQueryKeyMatchesScope(queryKey, scope)
-    ) {
-      onChange();
-    }
-  });
+      currentTasksPinTailQueryKeyMatchesScope(queryKey, scope),
+    onChange,
+  );
 }
 
 /**
@@ -474,8 +474,10 @@ const heldTaskIdsByClient = new WeakMap<
 /**
  * One query-cache listener per client, installed with its first index and
  * kept for the client's life, so no reader ever sees an index built before a
- * change it did not hear about: the listener drops the index (and notifies its
- * readers) inside the cache event itself, before anything can read again.
+ * change it did not hear about: the listener drops the index inside the cache
+ * event itself, before anything can read again. Its readers are told through
+ * the query library's scheduler, since the event may come as a component
+ * renders.
  */
 function heldTaskIdsFor(queryClient: QueryClient, userId: string): HeldTaskIds {
   let byUserId = heldTaskIdsByClient.get(queryClient);
@@ -602,9 +604,7 @@ export function subscribeToCachedTaskIds(
   onChange: () => void,
 ): () => void {
   const held = heldTaskIdsFor(queryClient, userId);
-  const listener = (): void => {
-    onChange();
-  };
+  const listener = notifyManager.batchCalls(onChange);
   held.listeners.add(listener);
   return () => {
     held.listeners.delete(listener);
@@ -620,24 +620,10 @@ export function subscribeToTaskContextsCaches(
   scope: CloudEpicTasksCacheScope,
   onChange: () => void,
 ): () => void {
-  return queryClient.getQueryCache().subscribe((event) => {
-    if (!movesQueryState(event)) return;
-    const queryKey: unknown = event.query.queryKey;
-    if (!Array.isArray(queryKey)) return;
-    if (epicTaskContextsQueryKeyMatchesScope(queryKey, scope)) onChange();
-  });
-}
-
-/**
- * A query added, removed or updated. Observer events (an observer mounting,
- * its options or result moving) fire on ordinary renders and never change
- * what a cache scan reads.
- */
-function movesQueryState(event: QueryCacheNotifyEvent): boolean {
-  return (
-    event.type === "added" ||
-    event.type === "removed" ||
-    event.type === "updated"
+  return subscribeToQueryFamily(
+    queryClient,
+    (queryKey) => epicTaskContextsQueryKeyMatchesScope(queryKey, scope),
+    onChange,
   );
 }
 
