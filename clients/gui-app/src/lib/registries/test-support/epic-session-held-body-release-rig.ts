@@ -296,6 +296,7 @@ export interface ReleaseRig {
   readonly artifactId: string;
   readonly companionArtifactId: string | null;
   readonly holdSourceCapture: (observed: () => void) => () => void;
+  readonly publishSourcePosition: (position: number) => Promise<void>;
   readonly saveSourceSeed: (position: number) => SavedSourceSeed;
   readonly openPoolFromComputer: (seed: SavedSourceSeed) => Promise<{
     deliverSeed: () => Promise<void>;
@@ -963,6 +964,17 @@ export async function openReleaseRig(
         if (match.success) observed();
         return match.success;
       }),
+    publishSourcePosition: async (position) => {
+      await act(async () => {
+        sendUpdate(
+          source.lane,
+          source.guid,
+          Y.encodeStateAsUpdate(sourceDoc),
+          position,
+        );
+        await source.worker.flush();
+      });
+    },
     saveSourceSeed: (position) => ({
       position,
       update: Y.encodeStateAsUpdate(sourceDoc),
