@@ -162,6 +162,34 @@ describe("chatPowers", () => {
   });
 });
 
+describe("a chat on a computer that runs an older Traycer", () => {
+  it("is older whatever kind it states or whoever owns it, on the lane's host or another", () => {
+    const stated = { chatKind: "bot" } as const;
+    const team = { ownerUserId: "env_team" };
+    expect(powers({ record: stated, facts: { laneHostRunsOlder: true } })).toBe(
+      "older",
+    );
+    expect(
+      powers({ record: stated, hostId: OTHER, facts: { hostRunsOlder: true } }),
+    ).toBe("older");
+    expect(powers({ record: team, facts: { laneHostRunsOlder: true } })).toBe(
+      "older",
+    );
+    expect(
+      powers({ record: team, hostId: OTHER, facts: { hostRunsOlder: true } }),
+    ).toBe("older");
+  });
+
+  it("is open in the window that made it", () => {
+    expect(
+      powers({
+        hostId: OTHER,
+        facts: { hostRunsOlder: true, createdHere: true },
+      }),
+    ).toBe("full");
+  });
+});
+
 describe("hasStatedOrKeptRole", () => {
   it("is true for a stated kind or thread origin, and false for a kind-less chat by position alone", () => {
     expect(hasStatedOrKeptRole({ ...KINDLESS, chatKind: "bot" }, false)).toBe(

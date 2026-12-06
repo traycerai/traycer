@@ -114,15 +114,17 @@ export function isReadOnlyChatPowers(
  *
  * Order, the first that applies:
  * 1. set aside by the lane's host, which wins over a stale stated kind;
- * 2. a stated kind or thread origin: open;
- * 3. created by this window in this session: open;
+ * 2. created by this window in this session: open;
+ * 3. on a host that runs an older Traycer, the lane's or another (with a
+ *    lane): `older`, whatever kind it states, since that host refuses no
+ *    person's message;
+ * 4. a stated kind or thread origin: open;
  *    (owned by an environment: {@link TEAM_COMPUTER_CHAT_POWERS});
- * 4. on the lane's host: as that host's result says, `unknown` with none yet,
+ * 5. on the lane's host: as that host's result says, `unknown` with none yet,
  *    `unchecked` after a run that could not finish, and `updating` for a chat
  *    it neither names nor exempts (the host refuses that chat as being
  *    updated, and opening it starts its run);
- * 5. on another host: `older` when that host runs an older Traycer, else
- *    `unknown`. So is a chat read with no lane, or on no known host.
+ * 6. on another host, with no lane, or on no known host: `unknown`.
  *
  * `hostId` is the host the chat is read on; `record` is its row there, if any.
  */
@@ -146,18 +148,14 @@ export function chatPowers(
   ) {
     return "set-aside";
   }
-  if (
-    record !== null &&
-    (record.chatKind !== null || record.threadOf !== null)
-  ) {
-    return "full";
-  }
   if (facts.createdHere) return "full";
+  const runsOlder = onLane
+    ? facts.laneHostRunsOlder
+    : hostId !== null && laneHostId !== null && facts.hostRunsOlder;
+  if (runsOlder) return "older";
+  if (statesRole(record)) return "full";
   if (isEnvironmentOwner(owner)) return TEAM_COMPUTER_CHAT_POWERS;
-  if (onLane) return lanePowers(chatId, owner, result, facts);
-  return hostId !== null && laneHostId !== null && facts.hostRunsOlder
-    ? "older"
-    : "unknown";
+  return onLane ? lanePowers(chatId, owner, result) : "unknown";
 }
 
 /** A kind-less chat of the lane's host, as that host's result says. */
@@ -165,11 +163,7 @@ function lanePowers(
   chatId: string,
   owner: string | null,
   result: ChatMigrationResult | null,
-  facts: ChatPowersFacts,
 ): ChatPowers {
-  // The task's own computer runs an older Traycer: read-only, like any older
-  // computer.
-  if (facts.laneHostRunsOlder) return "older";
   if (result === null) return "unknown";
   if (names(result.uncheckedChatIds, chatId, owner)) return "unchecked";
   if (names(result.exemptChatIds, chatId, owner)) return "full";
@@ -189,13 +183,18 @@ export function hasStatedOrKeptRole(
   record: ChatPowersRecord | null,
   createdHere: boolean,
 ): boolean {
-  if (
-    record !== null &&
-    (record.chatKind !== null || record.threadOf !== null)
-  ) {
-    return true;
-  }
-  return createdHere || isEnvironmentOwner(record?.ownerUserId ?? null);
+  return (
+    statesRole(record) ||
+    createdHere ||
+    isEnvironmentOwner(record?.ownerUserId ?? null)
+  );
+}
+
+/** Whether the row states a kind or a thread origin. */
+function statesRole(record: ChatPowersRecord | null): boolean {
+  return (
+    record !== null && (record.chatKind !== null || record.threadOf !== null)
+  );
 }
 
 /**
