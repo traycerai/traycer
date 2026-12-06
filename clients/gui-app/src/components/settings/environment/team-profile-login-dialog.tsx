@@ -11,7 +11,6 @@ import {
 import type {
   ProviderId,
   ProviderProfile,
-  ProviderProfileAccentColor,
   ProviderCliState,
   ProviderLoginTargetRefusal,
 } from "@traycer/protocol/host/provider-schemas";
@@ -72,10 +71,6 @@ interface TeamLoginProps {
   readonly targetHostId: string | null;
   readonly onClose: () => void;
   readonly onSelect: (profileId: string) => void;
-  readonly onCompletedUnlisted: (
-    profileId: string,
-    color: ProviderProfileAccentColor | undefined,
-  ) => void;
   readonly onAddAsNew: () => void;
 }
 

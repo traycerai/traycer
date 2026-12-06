@@ -122,17 +122,15 @@ function withoutLoginCapability(
       const cached = cachedProfiles.find(
         (candidate) => candidate.profileId === parsed.profileId,
       );
-      if (
-        cached !== undefined &&
-        parsed.profileId === awaitedProfileId &&
-        parsed.auth.status !== "authenticated"
-      )
-        return cached;
       return cached === undefined
         ? parsed
         : {
             ...cached,
             ...parsed,
+            auth:
+              parsed.profileId === awaitedProfileId && parsed.auth.status !== "authenticated"
+                ? cached.auth
+                : parsed.auth,
             enabled: cached.enabled,
             launchCommand: cached.launchCommand,
           };

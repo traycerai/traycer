@@ -484,8 +484,6 @@ function classifyAwaitResultForAttempt(
 ): AwaitLoginResolution {
   const { target, mode, existingProfileId, nextProfileId, awaitProfileId } =
     attempt;
-  if (target === null && result.signInRecordingEnded !== null)
-    return { kind: "notAuthenticated" };
   return target === null && mode === "reauth" && existingProfileId === null
     ? classifyAmbientAwaitResult(result)
     : classifyProfileAwaitResult(
@@ -1557,6 +1555,16 @@ export function useProviderDestinationLoginFlow(
                 readerCount: installation.count,
               });
               awaitOnce();
+              return;
+            }
+            if (target === null && result.signInRecordingEnded !== null) {
+              awaitOutcomeRef.current = null;
+              if (mode === "reauth" && existingProfileId === null) {
+                releaseEndedAttempt();
+                setState({ kind: "start" });
+              } else {
+                fail(failureMessages.notFinished, "authentication", null, false);
+              }
               return;
             }
             const resolution = classifyAwaitResultForAttempt(result, {
