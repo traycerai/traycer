@@ -42,6 +42,7 @@ import {
   defaultTestEpicSessionEnvironment,
   installTestEpicSessionEnvironment,
   openTestEpicTab,
+  type TestEpicSessionEnvironment,
 } from "@/lib/registries/test-support/epic-session-controller-test-support";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { fakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
@@ -351,12 +352,17 @@ function installProofSpy(minorOf: (sessionIndex: number) => number): ProofSpy {
  */
 function installProofTransports(
   minorOfOpening: (hostId: string, opening: number) => number,
+  resolveHostClient:
+    | TestEpicSessionEnvironment["resolveHostClient"]
+    | undefined,
 ): Map<string, number> {
   // What each host agreed on its current connection.
   const hostMinors = new Map<string, number>();
   const openings = new Map<string, number>();
+  const environment = defaultTestEpicSessionEnvironment();
   installTestEpicSessionEnvironment({
-    ...defaultTestEpicSessionEnvironment(),
+    ...environment,
+    resolveHostClient: resolveHostClient ?? environment.resolveHostClient,
     openTransport: (hostId) => {
       const transport = fakeDurableStreamTransports().opener(hostId);
       const opening = openings.get(hostId) ?? 0;
@@ -562,6 +568,10 @@ export interface ProofScenarioOptions {
    */
   readonly openedByApp: ReadonlyMap<number, OpenedCopy>;
   readonly hosts: readonly ProofHost[];
+  /** Scripted unary requester for each server, published by the controller. */
+  readonly resolveHostClient?: TestEpicSessionEnvironment["resolveHostClient"];
+  /** Advertise a cloud-backed task in the status lane for comment-room tests. */
+  readonly cloudDurability?: boolean;
   /** Paragraphs of the first server's seed. */
   readonly seed: readonly string[];
   /** The position the first server states on its seed, or none. */
@@ -645,6 +655,12 @@ export async function openProofScenario(
   options: ProofScenarioOptions,
 ): Promise<ProofScenario> {
   const { name, hosts } = options;
+  const statusSnapshot = (epoch: string) => {
+    const frame = poolStatusLaneSnapshot(epoch);
+    return options.cloudDurability === true
+      ? { ...frame, durability: "cloud" as const }
+      : frame;
+  };
   const first = hosts.at(0);
   assertTestFixture(first, "expected a first host");
   const epicId = `epic-${name}`;
@@ -665,7 +681,7 @@ export async function openProofScenario(
   const hostMinors = installProofTransports((hostId, opening) => {
     const appearances = hosts.filter((host) => host.hostId === hostId);
     return (appearances.at(opening) ?? appearances.at(-1) ?? first).minor;
-  });
+  }, options.resolveHostClient);
   const computers = [
     ...new Set(
       hosts.map((host) => host.hostId).filter((id) => id !== POOL_HOST_ID),
@@ -933,7 +949,7 @@ export async function openProofScenario(
     act(() => {
       status.onConnectionStatus("open", null, null, null);
       state.onConnectionStatus("open", null, null, null);
-      status.onSnapshot(poolStatusLaneSnapshot(epoch), true);
+      status.onSnapshot(statusSnapshot(epoch), true);
       const snapshot = stateSnapshot(epoch, artifactId);
       state.onSnapshot(
         omitArtifactRecord === true
@@ -1082,10 +1098,7 @@ export async function openProofScenario(
       const { status } = session;
       act(() => {
         status.onConnectionStatus("open", null, null, null);
-        status.onSnapshot(
-          poolStatusLaneSnapshot(`${record.epoch}-replaced`),
-          true,
-        );
+        status.onSnapshot(statusSnapshot(`${record.epoch}-replaced`), true);
       });
     },
     restart: (server, restart) => {
@@ -1110,7 +1123,7 @@ export async function openProofScenario(
       act(() => {
         status.onConnectionStatus("open", null, null, null);
         state.onConnectionStatus("open", null, null, null);
-        status.onSnapshot(poolStatusLaneSnapshot(record.epoch), true);
+        status.onSnapshot(statusSnapshot(record.epoch), true);
         state.onSnapshot(stateSnapshot(record.epoch, artifactId));
         for (const lane of session.bodyLanes) lane.setStatus("open");
       });
@@ -1138,7 +1151,7 @@ export async function openProofScenario(
       act(() => {
         status.onConnectionStatus("open", null, null, null);
         state.onConnectionStatus("open", null, null, null);
-        status.onSnapshot(poolStatusLaneSnapshot(record.epoch), true);
+        status.onSnapshot(statusSnapshot(record.epoch), true);
         state.onSnapshot(stateSnapshot(record.epoch, artifactId));
         for (const lane of session.bodyLanes) lane.setStatus("open");
       });
