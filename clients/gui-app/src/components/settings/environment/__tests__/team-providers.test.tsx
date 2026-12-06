@@ -692,9 +692,8 @@ describe("TeamProviders items", () => {
   it("opens a Providers link that lands here on its provider and keeps none of it for a later page", async () => {
     // A chat's Sign in once Settings has placed it on this team (its computer
     // serves the team, or could not be entered): the computer is spent, the
-    // provider, account, sign-in and tab are not. Only a computer's own rail
-    // acts on an account or a sign-in, so a later visit to one must find
-    // nothing left.
+    // provider, account, sign-in and tab are not. This target cannot be
+    // selected here, so a later visit must find nothing left.
     useProvidersFocusStore.setState({
       focusHarnessId: "cursor",
       focusHostId: null,

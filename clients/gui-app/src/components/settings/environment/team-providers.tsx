@@ -266,10 +266,8 @@ export function TeamProviders(): ReactNode {
 }
 
 /**
- * A Providers deep link that lands here selects its provider, during render
- * as the rail's own latch does. The rest of it (a profile, a sign-in, a tab)
- * is for a computer's own rail, which this page has not: it is spent here,
- * never left for a later visit to act on.
+ * Select the provider for a link that lands here. An eligible Team sign-in
+ * is consumed by useTeamSignInIntent; other links are spent on this page.
  */
 function useProvidersDeepLinkSelection(input: {
   readonly providerId: ProviderId;
@@ -292,7 +290,8 @@ function useProvidersDeepLinkSelection(input: {
       focus.focusProfileId !== null &&
       target !== null &&
       providerCliIdForHarness(focusHarnessId) !== null &&
-      (input.scope.hosts.isPending ||
+      (!input.scope.hosts.isFetchedAfterMount ||
+        input.scope.hosts.isFetching ||
         input.scope.viewingHost?.hostId === target ||
         input.scope.canSelectHost(target))
     )

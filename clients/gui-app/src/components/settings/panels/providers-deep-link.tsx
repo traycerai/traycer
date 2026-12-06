@@ -17,7 +17,8 @@ import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope
  * Settings first moves its Environment pick there through the Settings host
  * entry, as choosing it in the Environment dropdown would, and only the page
  * that results takes the rest of the link: that computer's rail, or the cloud
- * page's provider rail (`TeamProviders`), which spends it. A link naming no
+ * page's provider rail (`TeamProviders`), which handles eligible Team sign-ins
+ * and spends other links. A link naming no
  * computer that comes with a Settings host entry of its own (Usage's Manage
  * provider carries the computer it shows) waits for that entry the same way.
  */
