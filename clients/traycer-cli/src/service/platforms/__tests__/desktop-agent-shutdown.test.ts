@@ -1858,6 +1858,7 @@ describe("the host refuses the update's claim as unverified or unchecked", () =>
     "requireCooperativeShutdown ends the update with $code for $denied",
     async ({ denied, code, message }) => {
       MOCKS.callHostRpcAtEndpoint.mockResolvedValueOnce({ denied });
+      const kill = vi.spyOn(process, "kill");
 
       const rejection = requireCooperativeShutdown("production", "restart", {
         force: false,
@@ -1867,6 +1868,8 @@ describe("the host refuses the update's claim as unverified or unchecked", () =>
       await expect(rejection).rejects.toSatisfy(
         (error: Error) => !error.message.includes("--force"),
       );
+      expect(MOCKS.callHostRpcAtEndpoint).toHaveBeenCalledTimes(1);
+      expect(kill).not.toHaveBeenCalled();
     },
   );
 
