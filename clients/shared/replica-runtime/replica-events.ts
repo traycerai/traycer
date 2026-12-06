@@ -725,4 +725,6 @@ export interface ChatMigrationFrame {
     readonly setAside: number;
     readonly waiting: number;
   };
+  /** `false`: this host never labels its chats; absent reads as `true`. */
+  readonly sortsChats?: boolean;
 }

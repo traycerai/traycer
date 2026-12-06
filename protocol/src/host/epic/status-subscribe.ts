@@ -782,7 +782,7 @@ export type EpicStatusSubscribeServerFrameV12 = z.infer<
  * The floor the host must clear before sending either.
  *
  * 1.3 is unreleased: no release tag speaks it, so its frame still grows in
- * place (an exempt entry's `kind`). If `main` reaches its own 1.3 first, this
+ * place (an exempt entry's `kind`, `sortsChats`). If `main` reaches its own 1.3 first, this
  * line is renumbered above main's at the merge, and this floor moves with
  * it. Once a released host speaks 1.3, a new field needs a new minor, a strip
  * below it and a `COMPATIBILITY.md` entry.
@@ -889,6 +889,15 @@ const epicChatMigrationCountSchema = lazySchema(() =>
  *   each with the kind it was made as where the host states it;
  * - `uncheckedChatIds`: chats a run could not label (Try again applies);
  * - `setAsideChatIds`: chats whose stored data could not be converted.
+ *
+ * ## Whether this host sorts its chats
+ *
+ * `sortsChats: false` says this host never labels its chats (a team computer
+ * or a team sandbox): its chats with no kind keep the powers they had, as far
+ * as nothing above names them or says they are being updated. `true` says it
+ * does. Absent, from a host before this field, reads as `true`. Stated on
+ * every frame, and restated when the host's plane changes. The host still
+ * refuses whatever it refuses, whatever a frame a client holds says.
  */
 const epicStatusSubscribeChatMigrationResultFrameSchemaV13 = lazySchema(() =>
   z.object({
@@ -915,6 +924,7 @@ const epicStatusSubscribeChatMigrationResultFrameSchemaV13 = lazySchema(() =>
       /** This host's chats with no kind on a file still in its old format. */
       waiting: epicChatMigrationCountSchema,
     }),
+    sortsChats: z.boolean().optional(),
     ...epicLaneTextFrameFields,
   }),
 );
