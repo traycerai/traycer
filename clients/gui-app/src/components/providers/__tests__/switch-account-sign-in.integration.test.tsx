@@ -229,6 +229,7 @@ function startBody(profileId: string): StartResponse {
     pending: null,
     pack: null,
     targetRefusal: null,
+    acceptsCode: null,
   };
 }
 

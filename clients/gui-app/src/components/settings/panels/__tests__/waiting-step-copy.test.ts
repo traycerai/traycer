@@ -17,6 +17,7 @@ describe("waitingStepCopy", () => {
         startingCopy: STARTING_COPY,
         cancelRequested: false,
         deviceCode: false,
+        manualCode: false,
       }),
     ).toEqual(STARTING_COPY);
   });
@@ -29,6 +30,7 @@ describe("waitingStepCopy", () => {
         startingCopy: null,
         cancelRequested: false,
         deviceCode: false,
+        manualCode: false,
       }),
     ).toEqual({
       title: "Opening the sign-in page…",
@@ -46,6 +48,7 @@ describe("waitingStepCopy", () => {
         startingCopy: STARTING_COPY,
         cancelRequested: true,
         deviceCode: false,
+        manualCode: false,
       }),
     ).toEqual({
       title: "Cancelling sign-in",
@@ -65,11 +68,28 @@ describe("waitingStepCopy", () => {
         startingCopy: STARTING_COPY,
         cancelRequested: false,
         deviceCode: false,
+        manualCode: false,
       }),
     ).toEqual({
       title: "Approve sign-in in your browser",
       guidance:
         "We opened the sign-in page in your browser. We'll continue automatically after you approve.",
+    });
+  });
+
+  it("asks for the code shown after approval", () => {
+    expect(
+      waitingStepCopy({
+        phase: "idle",
+        queuePending: false,
+        startingCopy: null,
+        cancelRequested: false,
+        deviceCode: false,
+        manualCode: true,
+      }),
+    ).toEqual({
+      title: "Approve sign-in in your browser",
+      guidance: "Paste the code shown after approval.",
     });
   });
 
@@ -81,6 +101,7 @@ describe("waitingStepCopy", () => {
         startingCopy: STARTING_COPY,
         cancelRequested: false,
         deviceCode: false,
+        manualCode: false,
       }),
     ).toEqual({ title: "Checking approval…", guidance: null });
   });

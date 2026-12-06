@@ -30,6 +30,8 @@ export function keepNameAndHideText(name: string): string {
   return `Keep "${name}" and hide this`;
 }
 
+export const PROFILE_SIGN_OUT_IN_PROGRESS_TEXT =
+  "This account is still signing out. Try again in a moment.";
 export const SIGN_IN_TEXT = "Sign in";
 export const ADD_PROFILE_DIALOG_TITLE = "Add a profile";
 export const SIGN_IN_AGAIN_DIALOG_TITLE = "Sign in again";

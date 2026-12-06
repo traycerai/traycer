@@ -38,7 +38,6 @@ import {
   RecordingLogger,
   type HeldWrite,
   type TrackedFs,
-  keptReceipts,
 } from "../../desktop-state/__tests__/desktop-state-test-support";
 import type {
   IpcManagedWindow,
@@ -993,13 +992,12 @@ describe("desktop state account ipc", () => {
         },
         {
           readAccountRetirements: () =>
-            Promise.resolve(
-              keptReceipts(
+            Promise.resolve({
+              receipts:
                 evidence === "cold credential receipt"
                   ? [removedWhileClosed]
                   : [],
-              ),
-            ),
+            }),
           savedWindows: async (store, directory) => {
             if (evidence === "saved account-choice cutoff") {
               await writeFile(
@@ -1339,7 +1337,7 @@ describe("desktop state account ipc", () => {
         id: "8b5fd151-a0a6-4c44-b7f8-fefa61ed8bbb",
         epoch: 1,
       };
-      await service.observeAccountRetirements(keptReceipts([receipt]));
+      await service.observeAccountRetirements({ receipts: [receipt] });
 
       expect(admissionFans(bridge).at(-1)).toMatchObject({
         accountId: afterClear.accountId,
