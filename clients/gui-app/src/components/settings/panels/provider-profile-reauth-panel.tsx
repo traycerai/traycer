@@ -36,12 +36,15 @@ import {
   AddProfileWaitingStep,
   DuplicateAccountNotice,
 } from "./add-provider-profile-dialog";
+import { PROVIDER_STATE_UNREADABLE_COPY } from "@/lib/providers/provider-settings-unreadable-error";
 import {
   useProviderProfileOutcomeLoginFlow,
   providerProfileLoginProgress,
+  resultWithoutRow,
   type ProviderProfileLoginFlow,
 } from "./use-provider-profile-login-flow";
 import { CredentialRefusalNote } from "@/components/providers/credential-refusal-note";
+import { profileSignInReconnects } from "@/components/providers/provider-profile-model";
 import type { CachedProviderProfilesReader } from "@/hooks/providers/use-cached-providers-list";
 import { useHostCredentialRefusal } from "@/hooks/host/use-host-credential-refusal";
 import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
@@ -256,12 +259,12 @@ export function ProviderProfileReauthPanel({
     <div className="flex flex-col gap-3 rounded-lg border border-border/60 bg-muted/20 p-3">
       <div>
         <div className="text-ui-sm font-medium text-foreground">
-          {entryProfile.auth.status === "unauthenticated"
+          {profileSignInReconnects(entryProfile)
             ? "Signing in"
             : "Switching account"}
         </div>
         <p className="mt-0.5 text-ui-xs text-muted-foreground">
-          {entryProfile.auth.status === "unauthenticated"
+          {profileSignInReconnects(entryProfile)
             ? "Reconnect this profile. Its name and color will not change."
             : "The profile name and color will not change."}
         </p>
@@ -288,6 +291,14 @@ export function ProviderProfileReauthPanel({
           start();
         }}
         onSignInAgain={signInAgain}
+        onDone={onDone}
+      />
+      <ProviderProfileReauthResult
+        flow={flow}
+        onRetryListRead={() => {
+          if (signInHostId !== null) redialHostForRetry(signInHostId);
+          flow.retryListRead();
+        }}
         onDone={onDone}
       />
       {signInOutcomes === null ? null : (
@@ -361,6 +372,50 @@ function ProviderProfileReauthOutcome({
   );
 }
 
+/**
+ * The host has the sign-in, and the panel has no account row to show for it:
+ * the list read failed, the account is not ready yet, or the list records it
+ * removed. None of these is cancelled from here.
+ */
+function ProviderProfileReauthResult({
+  flow,
+  onRetryListRead,
+  onDone,
+}: {
+  readonly flow: ProviderProfileLoginFlow;
+  readonly onRetryListRead: () => void;
+  readonly onDone: () => void;
+}): ReactNode {
+  const sentence =
+    flow.state.kind === "list-unread"
+      ? PROVIDER_STATE_UNREADABLE_COPY
+      : resultWithoutRow(flow.state);
+  if (sentence === null) return null;
+  return (
+    <div className="flex flex-wrap items-center justify-end gap-2">
+      <p role="status" className="mr-auto min-w-0 text-ui-sm text-foreground">
+        {sentence}
+      </p>
+      {flow.state.kind === "list-unread" ? (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={flow.listRereadPending}
+          onClick={onRetryListRead}
+        >
+          {flow.listRereadPending ? <MutedAgentSpinner /> : null}
+          Retry
+        </Button>
+      ) : (
+        <Button type="button" size="sm" variant="outline" onClick={onDone}>
+          Done
+        </Button>
+      )}
+    </div>
+  );
+}
+
 function useSettledReport(
   signInOutcomes: ReauthSignInOutcomes | null,
   flowState: ProviderProfileLoginFlow["state"],
@@ -370,7 +425,10 @@ function useSettledReport(
   const settled =
     flowState.kind === "completed" ||
     flowState.kind === "already-signed-in" ||
-    flowState.kind === "not-changed";
+    flowState.kind === "not-changed" ||
+    flowState.kind === "list-unread" ||
+    flowState.kind === "profile-pending" ||
+    flowState.kind === "removed";
   useEffect(() => {
     if (onSettledChange === null) return;
     onSettledChange(settled);

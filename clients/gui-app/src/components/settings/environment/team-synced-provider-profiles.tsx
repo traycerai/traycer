@@ -1,5 +1,5 @@
 import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-host";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { useAuthService } from "@/lib/host";
@@ -7,16 +7,16 @@ import { environmentMutationKeys } from "@/lib/query-keys";
 import type {
   ProviderId,
   ProviderProfile,
-  ProviderProfileAccentColor,
 } from "@traycer/protocol/host/provider-schemas";
 import type { EnvironmentConfigurationItemWriteResponse } from "@traycer/protocol/host/environment/configuration-contracts";
 import { ProfileDropdown } from "@/components/providers/profile-dropdown";
 import {
   profileAuthStatusText,
-  profilePersonNoticeText,
+  profileSignInWithheld,
   resolvedProfileRow,
   resolveProfilePin,
 } from "@/components/providers/provider-profile-model";
+import { profileStatusText } from "@traycer-clients/shared/providers/profile-status";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -36,7 +36,6 @@ import {
 } from "./team-provider-records";
 import { TeamProfileEditor } from "./team-profile-editor";
 import { TeamProfileLoginDialog } from "./team-profile-login-dialog";
-import { useTeamProfileColor } from "@/hooks/environment/team/use-team-profile-color";
 import { TeamReadFailed } from "./team-read-failed";
 
 export function TeamSyncedProviderProfiles(props: {
@@ -93,26 +92,6 @@ export function TeamSyncedProviderProfiles(props: {
   const [acceptedRequest, setAcceptedRequest] =
     useState<typeof signInRequest>(null);
   const [session, setSession] = useState(0);
-  // A completed sign-in can close before its row is listed.
-  const pendingColors = useRef(new Map<string, ProviderProfileAccentColor>());
-  const [pendingColorAsked, setPendingColorAsked] = useState(0);
-  const colorWrite = useTeamProfileColor(() => {});
-  const environmentId = source.kind === "pool" ? source.environmentId : null;
-  useEffect(() => {
-    if (environmentId === null || pendingColors.current.size === 0) return;
-    for (const [profileId, color] of pendingColors.current) {
-      const target = resolveTeamProfile(records, props.providerId, profileId);
-      if (target.kind !== "row" && target.kind !== "removed") continue;
-      pendingColors.current.delete(profileId);
-      if (target.kind === "row" && target.profile.accentColor !== color)
-        void colorWrite.save(
-          environmentId,
-          props.providerId,
-          target.profile.profileId,
-          color,
-        );
-    }
-  }, [pendingColorAsked, records, environmentId, props.providerId, colorWrite]);
   useEffect(() => {
     if (acceptedRequest !== null && acceptedRequest === signInRequest) {
       onSignInHandled();
@@ -207,11 +186,6 @@ export function TeamSyncedProviderProfiles(props: {
             }
           }}
           onSelect={setPickedId}
-          onCompletedUnlisted={(profileId, color) => {
-            if (color === undefined) return;
-            pendingColors.current.set(profileId, color);
-            setPendingColorAsked((asked) => asked + 1);
-          }}
           onAddAsNew={() => {
             startLogin(
               null,
@@ -343,6 +317,7 @@ function TeamSelectedProviderProfile(props: {
   return (
     <>
       <ProfileDropdown
+        unresolvedTriggerProfile={null}
         providerLabel={props.providerLabel}
         profiles={props.profiles}
         pin={resolveProfilePin(props.profiles, [], props.profile.profileId)}
@@ -363,17 +338,19 @@ function TeamSelectedProviderProfile(props: {
         admissionByProfileId={null}
         showTerminalBadge={false}
         terminalComputerName={null}
+        offersSignIns={false}
       />
       <div className="flex flex-wrap items-center gap-2">
         <p className="min-w-0 flex-1 text-ui-xs text-muted-foreground">
-          {profilePersonNoticeText(props.profile) ??
+          {profileStatusText(props.profile, false) ??
             (props.profile.apiKey?.configured === true
               ? "API key set"
               : profileAuthStatusText(props.profile))}
         </p>
         {props.canEdit ? (
           <>
-            {props.profile.apiKey?.configured === true ? null : (
+            {props.profile.apiKey?.configured === true ||
+            profileSignInWithheld(props.profile) ? null : (
               <Button
                 type="button"
                 size="xs"

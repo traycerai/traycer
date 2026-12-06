@@ -42,6 +42,7 @@ import { AccentDot } from "@/components/providers/accent-dot";
 import { ProfileOtherNameChips } from "@/components/providers/profile-other-name-chips";
 import {
   profileCommitId,
+  profileSignInWithheld,
   profileDisplayLabel,
   resolvedProfileRow,
   type RemovedProviderProfile,
@@ -2591,6 +2592,7 @@ function RateLimitProviderProfileUsageMessage({
     state.provider === "antigravity" &&
     state.reason === "not_signed_in"
   ) {
+    if (profile !== null && profileSignInWithheld(profile)) return null;
     return (
       <button
         type="button"

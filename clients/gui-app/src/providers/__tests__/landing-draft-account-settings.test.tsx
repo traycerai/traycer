@@ -763,8 +763,16 @@ describe("landing draft settings", () => {
     const allowCleanup = Promise.withResolvers<void>();
     const original = windows.clearLegacyLandingSources.bind(windows);
     const firstCleanup = Promise.withResolvers<void>();
-    vi.spyOn(windows, "clearLegacyLandingSources").mockImplementationOnce(
+    const retriedCleanup = Promise.withResolvers<void>();
+    let cleanups = 0;
+    vi.spyOn(windows, "clearLegacyLandingSources").mockImplementation(
       async (sources) => {
+        cleanups += 1;
+        if (cleanups > 1) {
+          await original(sources);
+          retriedCleanup.resolve();
+          return;
+        }
         cleanupStarted.resolve();
         await allowCleanup.promise;
         await original(sources);
@@ -790,12 +798,11 @@ describe("landing draft settings", () => {
       allowCleanup.resolve();
       await firstCleanup.promise;
       expect(windows.get("window-1").landingDrafts[0]).toMatchObject(edited);
-      await waitFor(() =>
-        expect(windows.get("window-1").landingDrafts[0]).toMatchObject({
-          selection: edited.selection,
-          settings: null,
-        }),
-      );
+      await retriedCleanup.promise;
+      expect(windows.get("window-1").landingDrafts[0]).toMatchObject({
+        selection: edited.selection,
+        settings: null,
+      });
       expect(screen.getByText("terra low")).toBeTruthy();
     } finally {
       allowCleanup.resolve();
@@ -973,7 +980,6 @@ describe("landing draft settings", () => {
       );
       await switchAccount(main, ALICE);
       await failed.promise;
-      await windows.update("window-2", { activeRoute: "/settings/general" });
       expect(await screen.findByText("terra low")).toBeTruthy();
       await waitFor(async () => {
         await projection.flush();

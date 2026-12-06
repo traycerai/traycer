@@ -72,6 +72,7 @@ function renderDropdown(input: {
         providerLabel="Antigravity"
         profiles={profiles}
         pin={resolveProfilePin(profiles, [], null)}
+        unresolvedTriggerProfile={null}
         onSelectProfile={input.onSelectProfile}
         onCreateProfile={null}
         createProfileDisabled={false}
@@ -85,6 +86,7 @@ function renderDropdown(input: {
         admissionByProfileId={null}
         showTerminalBadge={false}
         terminalComputerName={null}
+        offersSignIns={false}
       />
     </TooltipProvider>,
   );

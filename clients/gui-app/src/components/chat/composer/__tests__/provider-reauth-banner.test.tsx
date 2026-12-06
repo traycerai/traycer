@@ -90,6 +90,7 @@ type CancelLoginVariables = {
 // host before `providers.awaitLogin@2.2`.
 type AwaitLoginResult = {
   readonly codeRejected: boolean;
+  readonly signInRecordingEnded: null;
   readonly state:
     | { readonly auth: { readonly status: string } }
     | null
@@ -1566,6 +1567,7 @@ describe("<ProviderReauthBanner />", () => {
           state: authenticated,
           existingProfileId: null,
           codeRejected: false,
+          signInRecordingEnded: null,
           refusal: null,
         }),
       ),
@@ -1716,6 +1718,7 @@ describe("<ProviderReauthBanner />", () => {
           },
           existingProfileId: null,
           codeRejected: false,
+          signInRecordingEnded: null,
           refusal: null,
         }),
       );
@@ -1731,6 +1734,7 @@ describe("<ProviderReauthBanner />", () => {
           state: null,
           existingProfileId: null,
           codeRejected: false,
+          signInRecordingEnded: null,
           refusal: null,
         }),
       );
@@ -2096,6 +2100,7 @@ describe("<ProviderReauthBanner />", () => {
       act(() => {
         awaitOptions.onSuccess({
           codeRejected: false,
+          signInRecordingEnded: null,
           state: { auth: { status: "authenticated" } },
         });
       });
@@ -2211,7 +2216,11 @@ describe("<ProviderReauthBanner />", () => {
 
     const [, firstAwaitOptions] = latestAwaitLoginCall();
     await act(() => {
-      firstAwaitOptions.onSuccess({ codeRejected: true, state: undefined });
+      firstAwaitOptions.onSuccess({
+        codeRejected: true,
+        signInRecordingEnded: null,
+        state: undefined,
+      });
       return Promise.resolve();
     });
     expect(mocks.startLoginMutate).toHaveBeenCalledTimes(2);
@@ -2240,6 +2249,7 @@ describe("<ProviderReauthBanner />", () => {
     act(() => {
       awaitOptions.onSuccess({
         codeRejected: true,
+        signInRecordingEnded: null,
         state: { auth: { status: "authenticated" } },
       });
     });
@@ -2275,7 +2285,11 @@ describe("<ProviderReauthBanner />", () => {
 
     const [, awaitOptions] = latestAwaitLoginCall();
     await act(() => {
-      awaitOptions.onSuccess({ codeRejected: true, state: undefined });
+      awaitOptions.onSuccess({
+        codeRejected: true,
+        signInRecordingEnded: null,
+        state: undefined,
+      });
       return Promise.resolve();
     });
 
@@ -2320,6 +2334,7 @@ describe("<ProviderReauthBanner />", () => {
     act(() => {
       awaitOptions.onSuccess({
         codeRejected: false,
+        signInRecordingEnded: null,
         state: { auth: { status: "unauthenticated" } },
       });
     });
@@ -2370,6 +2385,7 @@ describe("<ProviderReauthBanner />", () => {
     await act(() => {
       awaitOptions.onSuccess({
         codeRejected: false,
+        signInRecordingEnded: null,
         state: { auth: { status: "unauthenticated" } },
       });
       return Promise.resolve();
@@ -2994,7 +3010,12 @@ describe("<ProviderReauthBanner /> when the provider refuses the sign-in", () =>
     await clickAuthenticate();
     const [, awaitOptions] = latestAwaitLoginCall();
     await act(() => {
-      awaitOptions.onSuccess({ codeRejected: false, state: null, refusal });
+      awaitOptions.onSuccess({
+        codeRejected: false,
+        signInRecordingEnded: null,
+        state: null,
+        refusal,
+      });
       return Promise.resolve();
     });
   }
@@ -3089,7 +3110,11 @@ describe("<ProviderReauthBanner /> when the provider refuses the sign-in", () =>
     const [, awaitOptions] = latestAwaitLoginCall();
 
     await act(() => {
-      awaitOptions.onSuccess({ codeRejected: false, state: null });
+      awaitOptions.onSuccess({
+        codeRejected: false,
+        signInRecordingEnded: null,
+        state: null,
+      });
       return Promise.resolve();
     });
 
@@ -3283,6 +3308,7 @@ describe("ProviderReauthBanner sign-in request recording", () => {
       state: null,
       existingProfileId: null,
       codeRejected: false,
+      signInRecordingEnded: null,
       refusal: null,
       signInRequest: SIGN_IN_REQUEST_FIXTURE,
     });
@@ -3302,6 +3328,7 @@ describe("ProviderReauthBanner sign-in request recording", () => {
       },
       existingProfileId: null,
       codeRejected: false,
+      signInRecordingEnded: null,
       refusal: null,
     });
   }
@@ -3418,6 +3445,7 @@ describe("ProviderReauthBanner sign-in request recording", () => {
         state: null,
         existingProfileId: null,
         codeRejected: false,
+        signInRecordingEnded: null,
         refusal: null,
       }),
     ]);
