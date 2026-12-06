@@ -8,7 +8,6 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
   hostRunsOlderTraycer,
-  isOlderComputerChat,
   olderComputerNotice,
 } from "@/lib/bots-in-tasks/older-computer";
 
@@ -37,30 +36,6 @@ describe("hostRunsOlderTraycer", () => {
     recordNegotiatedHostManifest(HOST, STATUS_ONLY_FLOOR_MANIFEST);
 
     expect(hostRunsOlderTraycer(HOST)).toBe(false);
-  });
-});
-
-describe("isOlderComputerChat", () => {
-  const OLDER = {
-    live: true,
-    laneHostId: "host-task",
-    chatHostId: HOST,
-    mayAct: true,
-    hostRunsOlder: true,
-  };
-
-  it("holds for a live chat the person may act on, on an older computer other than the task's", () => {
-    expect(isOlderComputerChat(OLDER)).toBe(true);
-  });
-
-  it.each([
-    ["a published copy", { live: false }],
-    ["no task session host", { laneHostId: null }],
-    ["the task session's own host", { laneHostId: HOST }],
-    ["someone who may not act on it", { mayAct: false }],
-    ["a host not known to be older", { hostRunsOlder: false }],
-  ] as const)("does not hold for %s", (_what, change) => {
-    expect(isOlderComputerChat({ ...OLDER, ...change })).toBe(false);
   });
 });
 

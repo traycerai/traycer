@@ -129,6 +129,26 @@ function setResult(result: Partial<ChatMigrationResult>): void {
   });
 }
 
+/** Every chat's own host has labelled it: a bot, or an agent under a parent. */
+function stateEveryKind(): void {
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+  const { chats } = handle.store.getState();
+  act(() => {
+    handle.store.setState({
+      chats: {
+        ...chats,
+        byId: Object.fromEntries(
+          Object.entries(chats.byId).map(([id, chat]) => [
+            id,
+            { ...chat, chatKind: chat.parentId === null ? "bot" : "agent" },
+          ]),
+        ),
+      },
+    });
+  });
+}
+
 const HELD: Partial<ChatMigrationResult> = {
   kindlessAreUpdating: true,
   exemptChatIds: [named("exempt")],
@@ -199,7 +219,7 @@ afterEach(() => {
 });
 
 describe("the task panel's Bots list while chats carry a reason", () => {
-  it("marks each top-level kind-less chat that carries a reason where it already lists it, and no other", () => {
+  it("marks each top-level kind-less chat where it already lists it: with its reason, or not ready on another computer, and open only when exempt", () => {
     renderBotsTab();
     setResult(HELD);
 
@@ -207,9 +227,12 @@ describe("the task panel's Bots list while chats carry a reason", () => {
       unchecked: "unchecked",
       updating: "updating",
       exempt: "full",
-      elsewhere: "full",
+      elsewhere: "unknown",
       "set-aside": "set-aside",
     });
+    expect(
+      within(rowOf("elsewhere")).getByText("Not ready yet"),
+    ).not.toBeNull();
     expect(
       within(rowOf("unchecked")).getByText("Couldn't be checked"),
     ).not.toBeNull();
@@ -221,10 +244,11 @@ describe("the task panel's Bots list while chats carry a reason", () => {
     ).not.toBeNull();
   });
 
-  it("drops a row's mark when its reason ends", () => {
+  it("drops a row's mark once its own host states its kind", () => {
     renderBotsTab();
     setResult(HELD);
 
+    stateEveryKind();
     setResult({});
 
     expect(Object.values(marks())).toEqual([

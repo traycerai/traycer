@@ -408,6 +408,7 @@ describe("mentionAttachmentFromDragSource for a task panel row", () => {
       archivedAt: null,
       settings: null,
       pendingMove: false,
+      chatKind: "bot",
       ...overrides,
     };
   }

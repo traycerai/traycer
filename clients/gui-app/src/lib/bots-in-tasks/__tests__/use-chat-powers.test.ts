@@ -32,10 +32,20 @@ const STATE = {
   },
 } as const;
 
+const NONE = {
+  createdHere: false,
+  hostRunsOlder: false,
+  laneHostRunsOlder: false,
+};
+
 describe("chatPowersIn", () => {
-  it("gives a chat read on another host none of the reason of the same id's chat the task holds", () => {
-    expect(chatPowersIn(STATE, LANE_HOST, CHAT, "host-b")).toBe("full");
-    expect(chatPowersIn(STATE, LANE_HOST, CHAT, LANE_HOST)).toBe("set-aside");
+  it("gives a chat read on another host neither the kind nor the reason of the same id's chat the task holds", () => {
+    expect(
+      chatPowersIn(STATE, { chatId: CHAT, hostId: "host-b" }, LANE_HOST, NONE),
+    ).toBe("unknown");
+    expect(
+      chatPowersIn(STATE, { chatId: CHAT, hostId: LANE_HOST }, LANE_HOST, NONE),
+    ).toBe("set-aside");
   });
 
   it("sets aside the lane host's chat the result names while the task holds no row of it, or another host's chat of the same id", () => {
@@ -50,12 +60,54 @@ describe("chatPowersIn", () => {
       },
     };
 
-    expect(chatPowersIn(withoutRow, LANE_HOST, CHAT, LANE_HOST)).toBe(
-      "set-aside",
-    );
-    expect(chatPowersIn(otherHostsRow, LANE_HOST, CHAT, LANE_HOST)).toBe(
-      "set-aside",
-    );
-    expect(chatPowersIn(otherHostsRow, LANE_HOST, CHAT, "host-b")).toBe("full");
+    expect(
+      chatPowersIn(
+        withoutRow,
+        { chatId: CHAT, hostId: LANE_HOST },
+        LANE_HOST,
+        NONE,
+      ),
+    ).toBe("set-aside");
+    expect(
+      chatPowersIn(
+        otherHostsRow,
+        { chatId: CHAT, hostId: LANE_HOST },
+        LANE_HOST,
+        NONE,
+      ),
+    ).toBe("set-aside");
+    expect(
+      chatPowersIn(
+        otherHostsRow,
+        { chatId: CHAT, hostId: "host-b" },
+        LANE_HOST,
+        NONE,
+      ),
+    ).toBe("unknown");
+  });
+
+  it("reads the kind of a row with no host, a legacy or carried row, as this chat's", () => {
+    const carried = {
+      ...STATE,
+      chats: {
+        allIds: [CHAT],
+        byId: {
+          [CHAT]: {
+            ...chatProjection(CHAT, { hostId: null, userId: OWNER }),
+            chatKind: "bot" as const,
+          },
+        },
+      },
+      chatMigration: { ...STATE.chatMigration, result: null },
+    };
+
+    expect(
+      chatPowersIn(
+        carried,
+        { chatId: CHAT, hostId: LANE_HOST },
+        LANE_HOST,
+        NONE,
+      ),
+    ).toBe("full");
   });
 });

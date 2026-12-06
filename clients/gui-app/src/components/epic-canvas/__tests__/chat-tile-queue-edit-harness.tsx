@@ -1,5 +1,6 @@
 /** The chat tile mounted on one queued message, for the `chat-tile-queue-edit-*` suites. */
 import { TestRouterProvider } from "@/__tests__/with-test-router";
+import { noteChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
 import { expect } from "vitest";
 import {
   act,
@@ -445,6 +446,9 @@ export function emitPendingQuestion(question: string): void {
 }
 
 export function resetQueueEditTileTest(): void {
+  // The person made the fixture chat in this window, so it is open before its
+  // host states a kind; a suite about a chat's reasons forgets that.
+  noteChatCreatedHere(CHAT_ARTIFACT.id);
   installLegendListViewportMetrics();
   installLegendListTestClock();
   window.localStorage.clear();

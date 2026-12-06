@@ -1,4 +1,5 @@
 import "./chat-tile-queue-edit-stubs";
+import { forgetChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -52,6 +53,7 @@ import {
 // aside does not open and reads nothing.
 
 const UPDATING_NOTICE = "This chat is read-only until its update finishes.";
+const UNKNOWN_NOTICE = "This chat is read-only until Traycer has checked it.";
 const UNCHECKED_NOTICE =
   "We couldn't finish checking this chat. It's read-only for now.";
 const AGENT_NOTICE =
@@ -101,14 +103,22 @@ function publishKindlessRecord(): void {
 
 /** The tile's chat, stating `chatKind`, living on the host the status lane is bound to. */
 function publishRecord(chatKind: ChatKind | null): void {
-  const handle = liveHandle();
-  const laneHostId = getEpicSessionHandleHostId(handle);
+  const laneHostId = getEpicSessionHandleHostId(liveHandle());
   if (laneHostId === null) throw new Error("expected the session's host");
+  publishRecordOn(chatKind, laneHostId);
+}
+
+/** The tile's chat, stating `chatKind`, living on `originHostId`. */
+function publishRecordOn(
+  chatKind: ChatKind | null,
+  originHostId: string,
+): void {
+  const handle = liveHandle();
   const record: ChatRecordSummaryV17 & Pick<ChatRecordSummaryV110, "chatKind"> =
     {
       chatId: CHAT_ARTIFACT.id,
       ownerUserId: "owner-1",
-      originHostId: laneHostId,
+      originHostId,
       title: CHAT_ARTIFACT.name,
       isTitleEditedByUser: false,
       parentChatId: null,
@@ -134,6 +144,8 @@ function publishRecord(chatKind: ChatKind | null): void {
 /** The chat migration's current result on the task's status lane. */
 function setResult(result: Partial<ChatMigrationResult>): void {
   act(() => {
+    // A chat this window did not make: its host's answer decides.
+    forgetChatCreatedHere(CHAT_ARTIFACT.id);
     liveHandle().store.setState({
       chatMigration: {
         generation: "generation-1",
@@ -146,7 +158,7 @@ function setResult(result: Partial<ChatMigrationResult>): void {
 }
 
 describe("a chat with a reason while the task's chats are updated", () => {
-  it("shows its notice in place of the message box while it is being updated, and gets the box back in place when the reason ends", async () => {
+  it("shows its notice in place of the message box while it is being updated, and gets the box back in place once its kind is stated", async () => {
     renderChatTile();
     await waitForOpenConversation();
     publishKindlessRecord();
@@ -159,7 +171,7 @@ describe("a chat with a reason while the task's chats are updated", () => {
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
     expect(screen.getByTestId("chat-tile")).toBe(tile);
 
-    setResult({});
+    publishRecord("bot");
 
     expect(screen.queryByText(UPDATING_NOTICE)).toBeNull();
     expect(screen.getByRole("button", { name: "Send" })).not.toBeNull();
@@ -185,6 +197,31 @@ describe("a chat with a reason while the task's chats are updated", () => {
 
     expect(screen.getByText(UNCHECKED_NOTICE)).not.toBeNull();
     expect(screen.getByRole("button", { name: "Report issue" })).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+
+  it("says it is not ready yet, with Try again, while its host has said nothing of it", async () => {
+    renderChatTile();
+    await waitForOpenConversation();
+    const handle = liveHandle();
+    const laneHostId = getEpicSessionHandleHostId(handle);
+    if (laneHostId === null) throw new Error("expected the session's host");
+    recordNegotiatedHostManifest(laneHostId, {
+      "epic.retryChatMigration": { major: 1, minor: 0 },
+    });
+    const retry = vi.fn();
+    act(() => {
+      handle.store.setState({ retryChatMigration: retry });
+    });
+
+    act(() => {
+      // A chat this window did not make, and the lane has no result yet.
+      forgetChatCreatedHere(CHAT_ARTIFACT.id);
+    });
+
+    expect(screen.getByText(UNKNOWN_NOTICE)).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(retry).toHaveBeenCalledTimes(1);
   });
@@ -298,12 +335,14 @@ describe("a chat on another computer that runs an older Traycer", () => {
   /** The task's session is another host's; the chat's host showed `methods`. */
   function chatHostShows(methods: readonly string[]): void {
     act(() => {
+      // A chat this window did not make: its host's answer decides.
+      forgetChatCreatedHere(CHAT_ARTIFACT.id);
       handleHostIds.set(liveHandle(), "host-task");
       recordNegotiatedHostMethods(CHAT_ARTIFACT.hostId, methods);
     });
   }
 
-  it("shows its notice with Update now in place of the message box, and gets the box back once that computer updates", async () => {
+  it("shows its notice with Update now in place of the message box; once that computer updates it is not ready, with no Try again, until that computer states its kind", async () => {
     renderChatTile();
     await waitForOpenConversation();
 
@@ -313,9 +352,20 @@ describe("a chat on another computer that runs an older Traycer", () => {
     expect(screen.getByTestId("chat-older-computer-update")).not.toBeNull();
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
 
+    // The task's own host offers Try again; it asks that host, not this one.
+    act(() => {
+      recordNegotiatedHostMethods("host-task", ["epic.retryChatMigration"]);
+    });
     chatHostShows(["epic.status.subscribe", "epic.retryChatMigration"]);
 
     expect(screen.queryByText(OLDER_NOTICE)).toBeNull();
+    expect(screen.getByText(UNKNOWN_NOTICE)).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+
+    publishRecordOn("bot", CHAT_ARTIFACT.hostId);
+
+    expect(screen.queryByText(UNKNOWN_NOTICE)).toBeNull();
     expect(screen.getByRole("button", { name: "Send" })).not.toBeNull();
   });
 

@@ -1233,6 +1233,10 @@ import {
   useAppLocalNotificationsStore,
 } from "@/stores/notifications/app-local-notifications-store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
+import {
+  forgetChatCreatedHere,
+  noteChatCreatedHere,
+} from "@/lib/bots-in-tasks/created-here";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { toast } from "sonner";
 import { chatRow } from "@/components/task-bots/chat-rows";
@@ -3691,6 +3695,9 @@ function expectPoolActionsAbsent(): void {
 
 describe("<ChatTile />", () => {
   beforeEach(() => {
+    // The person made the fixture chat in this window, so it is open before
+    // its host states a kind.
+    noteChatCreatedHere(CHAT_ARTIFACT.id);
     poolChatRoutingTestState.authority = null;
     poolChatRoutingTestState.enabled = false;
     poolChatRoutingTestState.namedHostClientsEnabled = false;
@@ -6521,6 +6528,7 @@ describe("<ChatTile />", () => {
   });
 
   it("closes a resting copy's composer, read from the pool, while its chat is being updated on its own host", async () => {
+    forgetChatCreatedHere(CHAT_ARTIFACT.id);
     const liveTile = renderChatTile();
     await waitForChatTileLoaded();
     const handle = __getChatSessionRegistryForTests().peek(

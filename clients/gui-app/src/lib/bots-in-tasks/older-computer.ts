@@ -35,29 +35,7 @@ export function useHostRunsOlderTraycer(hostId: string): boolean {
   );
 }
 
-/**
- * Whether a person who may act on a chat gets no message box for it here,
- * because it lives on a computer other than the task's own that runs an older
- * Traycer: that computer would take the message with no label and no reason.
- * Only a live view: a published copy says why it is locked itself.
- */
-export function isOlderComputerChat(facts: {
-  readonly live: boolean;
-  readonly laneHostId: string | null;
-  readonly chatHostId: string;
-  readonly mayAct: boolean;
-  readonly hostRunsOlder: boolean;
-}): boolean {
-  return (
-    facts.live &&
-    facts.laneHostId !== null &&
-    facts.chatHostId !== facts.laneHostId &&
-    facts.mayAct &&
-    facts.hostRunsOlder
-  );
-}
-
-/** What such a chat says in place of its message box. */
+/** What a chat on such a host says in place of its message box. */
 export function olderComputerNotice(computerName: string | null): string {
   return `This chat is on ${computerName ?? "another computer"}, which runs an older Traycer. Update Traycer there to use it from here.`;
 }

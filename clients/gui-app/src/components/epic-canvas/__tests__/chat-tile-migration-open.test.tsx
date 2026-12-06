@@ -1,4 +1,5 @@
 import "./chat-tile-queue-edit-stubs";
+import { forgetChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { act, screen, waitFor } from "@testing-library/react";
 import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
@@ -132,6 +133,8 @@ async function renderToSession(): Promise<void> {
 async function mountTileKnowing(
   result: Partial<ChatMigrationResult>,
 ): Promise<void> {
+  // A chat this window did not make: its host's answer decides.
+  forgetChatCreatedHere(CHAT_ARTIFACT.id);
   await renderToSession();
   const store = liveHandle().store;
   expect(store.getState().snapshotLoaded).toBe(false);
@@ -178,7 +181,11 @@ describe("a tile mounted on a chat whose reason is already known", () => {
   );
 
   it("opens a chat made while the task's chats are held, before its record lands and once it has", async () => {
+    // Made in another window: the lane's exemption opens it here.
+    forgetChatCreatedHere(CHAT_ARTIFACT.id);
     await renderToSession();
+    await transcriptShown();
+    // The lane's exemption, as the host announces it once the chat is made.
     act(() => {
       liveHandle().store.setState({
         chatMigration: migrationSlice({
@@ -188,7 +195,6 @@ describe("a tile mounted on a chat whose reason is already known", () => {
       });
     });
 
-    await transcriptShown();
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "Send" })).not.toBeNull();
     });

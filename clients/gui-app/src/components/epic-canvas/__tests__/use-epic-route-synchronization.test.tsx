@@ -2172,10 +2172,12 @@ describe("useEpicRouteSynchronization", () => {
       });
     });
 
-    it("keeps a landing made before the reason arrived", async () => {
+    it("keeps a landing made while the chat was open after a reason arrives", async () => {
       await landWith({
         chats: [{ ...kindlessBotChat("bot-1"), updatedAt: 1 }],
-        result: null,
+        result: {
+          exemptChatIds: [{ ownerUserId: "user-1", chatId: "bot-1" }],
+        },
         cloudListed: false,
         later: { kindlessAreUpdating: true },
         check: (botsPane) => {

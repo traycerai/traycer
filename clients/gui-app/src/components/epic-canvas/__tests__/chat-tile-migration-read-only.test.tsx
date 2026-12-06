@@ -1,4 +1,5 @@
 import "./chat-tile-queue-edit-stubs";
+import { forgetChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -8,6 +9,7 @@ import {
   within,
 } from "@testing-library/react";
 import type {
+  ChatKind,
   ChatRecordSummaryV17,
   ChatRecordSummaryV110,
 } from "@traycer/protocol/host/epic/chat-records";
@@ -98,7 +100,7 @@ function liveHandle() {
 }
 
 /** The tile's chat on the status lane's host, with the kind it states, if any. */
-function publishRecord(kind: "agent" | null, revision: number): void {
+function publishRecord(kind: ChatKind | null, revision: number): void {
   const handle = liveHandle();
   const laneHostId = getEpicSessionHandleHostId(handle);
   if (laneHostId === null) throw new Error("expected the session's host");
@@ -131,6 +133,8 @@ function publishRecord(kind: "agent" | null, revision: number): void {
 
 function setResult(result: Partial<ChatMigrationResult>): void {
   act(() => {
+    // A chat this window did not make: its host's answer decides.
+    forgetChatCreatedHere(CHAT_ARTIFACT.id);
     liveHandle().store.setState({
       chatMigration: {
         generation: "generation-1",
@@ -199,7 +203,7 @@ describe("what a chat with a reason refuses", () => {
   );
 
   it.each(REASONS)(
-    "sends nothing through a send handler taken before a chat %s got its reason, and sends again once it ends",
+    "sends nothing through a send handler taken before a chat %s got its reason, and sends again once its kind is stated",
     async (_name, result) => {
       await openTile();
       const sendBefore = submitCapture.onSubmitMessage;
@@ -209,7 +213,7 @@ describe("what a chat with a reason refuses", () => {
       expect(await saveEdit(sendBefore)).toBe(false);
       expect(personWritesSent()).toEqual([]);
 
-      setResult({});
+      publishRecord("bot", 2);
 
       expect(await saveEdit(submitCapture.onSubmitMessage)).toBe(true);
       expect(personWritesSent().map((frame) => frame.kind)).toEqual(["send"]);

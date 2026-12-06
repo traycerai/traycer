@@ -1,25 +1,16 @@
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
-import {
-  CHAT_POWERS_NOTICE,
-  isReadOnlyChatPowers,
-} from "@/lib/bots-in-tasks/chat-powers";
+import { CHAT_POWERS_NOTICE } from "@/lib/bots-in-tasks/chat-powers";
 import {
   readChatPowers,
   useChatPowers,
 } from "@/lib/bots-in-tasks/use-chat-powers";
 import {
-  hostRunsOlderTraycer,
-  isOlderComputerChat,
-  olderComputerNotice,
-  useHostRunsOlderTraycer,
-} from "@/lib/bots-in-tasks/older-computer";
+  ChatReadOnlyReasonContext,
+  chatReadOnlyReason,
+} from "./chat-read-only-reason-context";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
-import {
-  ChatReadOnlyReasonContext,
-  type ChatReadOnlyReason,
-} from "./chat-read-only-reason-context";
 import { isTeamSandboxHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { useChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
 import { SandboxSetupTaskTranscript } from "@/components/sandbox-setup/sandbox-setup-task-transcript";
@@ -2761,33 +2752,34 @@ function useChatTileSessionViewModel(
         "agent",
     [node.id, openEpic],
   );
-  // A chat that carries a reason while the task's chats are updated takes no
+  // A chat with a reason, or one its own host has not said is open, takes no
   // person's message either, read the same two ways and closed at the same
   // points. A stated kind never carries one. The reason is the chat's own
   // host's, which a published copy names apart from the host serving it.
   const viewModelHostId = useTabHostId();
   const chatHostId = props.ownerHostId ?? viewModelHostId;
   const migrationPowers = useChatPowers(node.id, chatHostId);
-  // A chat on another computer that runs an older Traycer takes no person's
-  // message from here either, for someone whose role may act on it: that
-  // computer would take the message with no label and no reason.
   const laneHostId = useEpicSessionHostId();
   const mayActOnChat = useStore(
     handle.store,
     (s) => handle.readOnlyPool !== true && s.access?.canAct === true,
   );
-  const chatHostRunsOlder = useHostRunsOlderTraycer(chatHostId);
-  const olderComputer = isOlderComputerChat({
-    live: props.isLiveSession,
-    laneHostId,
-    chatHostId,
-    mayAct: mayActOnChat,
-    hostRunsOlder: chatHostRunsOlder,
-  });
-  const readOnlyReason = useMemo((): ChatReadOnlyReason | null => {
-    if (olderComputer) return { hostId: chatHostId };
-    return isReadOnlyChatPowers(migrationPowers) ? migrationPowers : null;
-  }, [chatHostId, migrationPowers, olderComputer]);
+  const readOnlyReason = useMemo(
+    () =>
+      chatReadOnlyReason(migrationPowers, {
+        live: props.isLiveSession,
+        mayAct: mayActOnChat,
+        hostId: chatHostId,
+        onLaneHost: chatHostId === laneHostId,
+      }),
+    [
+      chatHostId,
+      laneHostId,
+      mayActOnChat,
+      migrationPowers,
+      props.isLiveSession,
+    ],
+  );
   const inputClosed = statedAgent || readOnlyReason !== null;
   const migrationPowersNow = useCallback(
     () =>
@@ -2796,32 +2788,37 @@ function useChatTileSessionViewModel(
         : readChatPowers(openEpic, node.id, chatHostId),
     [chatHostId, node.id, openEpic],
   );
-  const olderComputerNow = useCallback(
-    (): boolean =>
-      isOlderComputerChat({
+  const readOnlyReasonNow = useCallback(
+    () =>
+      chatReadOnlyReason(migrationPowersNow(), {
         live: props.isLiveSession,
-        laneHostId:
-          openEpic === null ? null : getEpicSessionHandleHostId(openEpic),
-        chatHostId,
         mayAct:
           handle.readOnlyPool !== true &&
           handle.store.getState().access?.canAct === true,
-        hostRunsOlder: hostRunsOlderTraycer(chatHostId),
+        hostId: chatHostId,
+        onLaneHost:
+          openEpic !== null &&
+          chatHostId === getEpicSessionHandleHostId(openEpic),
       }),
-    [chatHostId, handle, openEpic, props.isLiveSession],
+    [chatHostId, handle, migrationPowersNow, openEpic, props.isLiveSession],
   );
   const inputClosedNow = useCallback(
     (): boolean =>
-      statedAgentNow() || migrationPowersNow() !== "full" || olderComputerNow(),
-    [statedAgentNow, migrationPowersNow, olderComputerNow],
+      statedAgentNow() ||
+      migrationPowersNow() === "set-aside" ||
+      readOnlyReasonNow() !== null,
+    [statedAgentNow, migrationPowersNow, readOnlyReasonNow],
   );
   const personWriteRefusal = useCallback((): string | null => {
     if (statedAgentNow()) return AGENT_CHAT_NOTICE;
+    const reason = readOnlyReasonNow();
+    if (reason === null) return null;
     // Said as a write is refused; the notice in place of the box names the computer.
-    if (olderComputerNow()) return olderComputerNotice(null);
-    const powers = migrationPowersNow();
-    return powers === "full" ? null : CHAT_POWERS_NOTICE[powers];
-  }, [statedAgentNow, olderComputerNow, migrationPowersNow]);
+    if (reason === "unknown-elsewhere") return CHAT_POWERS_NOTICE.unknown;
+    return typeof reason === "string"
+      ? CHAT_POWERS_NOTICE[reason]
+      : CHAT_POWERS_NOTICE.older;
+  }, [statedAgentNow, readOnlyReasonNow]);
   const projectedChatTitle = useEpicLiveArtifactTitle(node.id);
   // Surface visibility for the stream-flush coordinator's tiered flush rate:
   // on screen = the pane is shown AND this tab is the pane's front tab. Pane

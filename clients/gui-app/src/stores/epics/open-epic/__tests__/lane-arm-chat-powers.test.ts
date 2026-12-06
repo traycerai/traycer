@@ -104,14 +104,23 @@ async function deliver(
 
 function powersOf(rig: LaneRig, chatId: string): ChatPowers {
   // The lane's host, and the host the chat is read on, are one here.
-  return chatPowersIn(rig.handle.store.getState(), HOST, chatId, HOST);
+  return chatPowersIn(
+    rig.handle.store.getState(),
+    { chatId, hostId: HOST },
+    HOST,
+    {
+      createdHere: false,
+      hostRunsOlder: false,
+      laneHostRunsOlder: false,
+    },
+  );
 }
 
 describe("a chat's powers through the status apply path", () => {
-  it("a record that arrives after the result takes the reason the result already names", async () => {
+  it("a chat the result names takes that reason before its record arrives and after", async () => {
     const rig = await openWindow();
     await deliver(rig, result({ uncheckedChatIds: [named(OLD_CHAT)] }));
-    expect(powersOf(rig, OLD_CHAT)).toBe("full");
+    expect(powersOf(rig, OLD_CHAT)).toBe("unchecked");
 
     await holdRecords(rig, [kindless(OLD_CHAT)]);
 
@@ -126,7 +135,7 @@ describe("a chat's powers through the status apply path", () => {
       kindless("chat-set-aside"),
       kindless("chat-left"),
     ]);
-    expect(powersOf(rig, "chat-left")).toBe("full");
+    expect(powersOf(rig, "chat-left")).toBe("unknown");
 
     await deliver(
       rig,
@@ -164,7 +173,7 @@ describe("a chat's powers through the status apply path", () => {
       ["chat-labelled", "chat-unchecked", "chat-set-aside", "chat-left"].map(
         (chatId) => powersOf(rig, chatId),
       ),
-    ).toEqual(["full", "unchecked", "set-aside", "full"]);
+    ).toEqual(["full", "unchecked", "set-aside", "updating"]);
 
     // A frame of the run's start that arrives late brings nothing back.
     await deliver(
@@ -176,10 +185,10 @@ describe("a chat's powers through the status apply path", () => {
         kindlessAreUpdating: true,
       }),
     );
-    expect(powersOf(rig, "chat-left")).toBe("full");
+    expect(powersOf(rig, "chat-left")).toBe("updating");
   });
 
-  it("a run that ends without finishing still lifts its hold with the state sent after it", async () => {
+  it("a run that ends without finishing leaves its kind-less chat being updated with the state sent after it", async () => {
     const rig = await openWindow();
     await holdRecords(rig, [kindless(OLD_CHAT)]);
     await deliver(
@@ -193,10 +202,10 @@ describe("a chat's powers through the status apply path", () => {
       result({ seq: 2, outcome: "could-not-finish", reason: "storage" }),
     );
 
-    expect(powersOf(rig, OLD_CHAT)).toBe("full");
+    expect(powersOf(rig, OLD_CHAT)).toBe("updating");
   });
 
-  it("a status snapshot lifts every reason until its restatement sets them again", async () => {
+  it("a status snapshot leaves a kind-less chat unknown until its restatement sets its reason again", async () => {
     const rig = await openWindow();
     await holdRecords(rig, [kindless(OLD_CHAT)]);
     const held = result({ seq: 3, setAsideChatIds: [named(OLD_CHAT)] });
@@ -205,7 +214,7 @@ describe("a chat's powers through the status apply path", () => {
 
     rig.deliverChatMigrationSnapshot("epoch-1", "generation-1");
     await rig.handle.flush();
-    expect(powersOf(rig, OLD_CHAT)).toBe("full");
+    expect(powersOf(rig, OLD_CHAT)).toBe("unknown");
 
     await deliver(rig, held);
     expect(powersOf(rig, OLD_CHAT)).toBe("set-aside");

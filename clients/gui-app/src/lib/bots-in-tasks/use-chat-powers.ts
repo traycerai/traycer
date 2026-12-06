@@ -1,6 +1,18 @@
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
-import { chatPowers, type ChatPowers } from "@/lib/bots-in-tasks/chat-powers";
+import {
+  chatPowers,
+  type ChatPowers,
+  type ChatPowersFacts,
+} from "@/lib/bots-in-tasks/chat-powers";
+import {
+  chatCreatedHere,
+  useChatCreatedHere,
+} from "@/lib/bots-in-tasks/created-here";
+import {
+  hostRunsOlderTraycer,
+  useHostRunsOlderTraycer,
+} from "@/lib/bots-in-tasks/older-computer";
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
 import type {
   OpenEpicState,
@@ -13,41 +25,46 @@ import type {
  * status lane bound to `laneHostId`.
  *
  * The task's rows hold one chat per id, so a chat with the same id on another
- * host can hold that slot; its reason is not this chat's. A chat the task
- * holds no row for on `hostId` keeps today's powers, unless the result names
- * it set aside: that is decided by the lists alone, and a host mints its chat
- * ids, so a set-aside name with this id on the lane's host is this chat.
+ * host can hold that slot; its kind and reason are not this chat's. A row with
+ * no host (a legacy one, or one carried while the session re-points) is read
+ * as this chat's.
  */
 export function chatPowersIn(
   state: Pick<OpenEpicState, "chats" | "chatMigration">,
+  chat: { readonly chatId: string; readonly hostId: string | null },
   laneHostId: string | null,
+  facts: ChatPowersFacts,
+): ChatPowers {
+  const { chatId, hostId } = chat;
+  const chats = state.chats.byId;
+  const row = Object.hasOwn(chats, chatId) ? chats[chatId] : null;
+  const record =
+    row !== null && (row.hostId === hostId || row.hostId === null)
+      ? {
+          chatId,
+          ownerUserId: row.userId,
+          chatKind: row.chatKind ?? null,
+          threadOf: row.threadOf ?? null,
+        }
+      : null;
+  return chatPowers(
+    { chatId, hostId, record },
+    { laneHostId, result: state.chatMigration.result },
+    facts,
+  );
+}
+
+/** The facts {@link chatPowersIn} takes, read now. */
+export function readChatPowersFacts(
   chatId: string,
   hostId: string | null,
-): ChatPowers {
-  const chats = state.chats.byId;
-  const chat =
-    Object.hasOwn(chats, chatId) && chats[chatId].hostId === hostId
-      ? chats[chatId]
-      : null;
-  if (chat === null) {
-    const setAside =
-      hostId !== null &&
-      hostId === laneHostId &&
-      (state.chatMigration.result?.setAsideChatIds.some(
-        (named) => named.chatId === chatId,
-      ) ??
-        false);
-    return setAside ? "set-aside" : "full";
-  }
-  return chatPowers(
-    {
-      chatId,
-      ownerUserId: chat.userId,
-      originHostId: chat.hostId,
-      chatKind: chat.chatKind ?? null,
-    },
-    { laneHostId, result: state.chatMigration.result },
-  );
+  laneHostId: string | null,
+): ChatPowersFacts {
+  return {
+    createdHere: chatCreatedHere(chatId),
+    hostRunsOlder: hostId !== null && hostRunsOlderTraycer(hostId),
+    laneHostRunsOlder: laneHostId !== null && hostRunsOlderTraycer(laneHostId),
+  };
 }
 
 /** {@link chatPowersIn} for a chat of the surrounding task, as it changes. */
@@ -56,8 +73,16 @@ export function useChatPowers(
   hostId: string | null,
 ): ChatPowers {
   const laneHostId = useEpicSessionHostId();
+  const createdHere = useChatCreatedHere(chatId);
+  const hostRunsOlder = useHostRunsOlderTraycer(hostId ?? "");
+  const laneHostRunsOlder = useHostRunsOlderTraycer(laneHostId ?? "");
   return useMaybeEpicStore(
-    (state) => chatPowersIn(state, laneHostId, chatId, hostId),
+    (state) =>
+      chatPowersIn(state, { chatId, hostId }, laneHostId, {
+        createdHere,
+        hostRunsOlder: hostId !== null && hostRunsOlder,
+        laneHostRunsOlder: laneHostId !== null && laneHostRunsOlder,
+      }),
     "full",
   );
 }
@@ -68,11 +93,12 @@ export function readChatPowers(
   chatId: string,
   hostId: string | null,
 ): ChatPowers {
+  const laneHostId = getEpicSessionHandleHostId(handle);
   return chatPowersIn(
     handle.store.getState(),
-    getEpicSessionHandleHostId(handle),
-    chatId,
-    hostId,
+    { chatId, hostId },
+    laneHostId,
+    readChatPowersFacts(chatId, hostId, laneHostId),
   );
 }
 
@@ -91,8 +117,13 @@ export function usePublishedChatSetAside(ref: {
   return useMaybeEpicStore(
     (state) =>
       chatPowers(
-        { chatId, ownerUserId, originHostId: ownerHostId, chatKind: null },
+        {
+          chatId,
+          hostId: ownerHostId,
+          record: { chatId, ownerUserId, chatKind: null, threadOf: null },
+        },
         { laneHostId, result: state.chatMigration.result },
+        { createdHere: false, hostRunsOlder: false, laneHostRunsOlder: false },
       ) === "set-aside",
     false,
   );

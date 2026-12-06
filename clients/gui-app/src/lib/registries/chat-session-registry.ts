@@ -77,7 +77,10 @@ import {
   getEpicSessionHandleHostId,
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
-import { chatPowersIn } from "@/lib/bots-in-tasks/use-chat-powers";
+import {
+  chatPowersIn,
+  readChatPowersFacts,
+} from "@/lib/bots-in-tasks/use-chat-powers";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import {
   useChatServingHostId,
@@ -358,16 +361,17 @@ getOpenEpicRegistry().subscribe(() => {
       handle.store.subscribe((state, prior) => {
         if (state.chatMigration.result === prior.chatMigration.result) return;
         const laneHostId = getEpicSessionHandleHostId(handle);
-        registry.forceReleaseWhere(
-          handle.epicId,
-          (chatId, hostId, session) =>
+        registry.forceReleaseWhere(handle.epicId, (chatId, hostId, session) => {
+          const chatHostId = sessionChatHostIds.get(session) ?? hostId;
+          return (
             chatPowersIn(
               state,
+              { chatId, hostId: chatHostId },
               laneHostId,
-              chatId,
-              sessionChatHostIds.get(session) ?? hostId,
-            ) === "set-aside",
-        );
+              readChatPowersFacts(chatId, chatHostId, laneHostId),
+            ) === "set-aside"
+          );
+        });
       }),
     );
   }

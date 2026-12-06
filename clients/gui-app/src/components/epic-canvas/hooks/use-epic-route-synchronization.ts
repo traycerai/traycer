@@ -121,7 +121,10 @@ import {
   landingBotTiles,
   legacyTaskPaneRoles,
 } from "@/lib/bots-in-tasks/bot-tabs";
-import { chatPowersIn } from "@/lib/bots-in-tasks/use-chat-powers";
+import {
+  chatPowersIn,
+  readChatPowersFacts,
+} from "@/lib/bots-in-tasks/use-chat-powers";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { isCurrentEpicTabRoute } from "@/lib/epic-nested-focus-navigation";
 
@@ -1081,7 +1084,12 @@ function autoOpenCandidates(
     }
     const chat = chats[record.id];
     if (
-      chatPowersIn(epicState, laneHostId, record.id, chat.hostId) !== "full"
+      chatPowersIn(
+        epicState,
+        { chatId: record.id, hostId: chat.hostId },
+        laneHostId,
+        readChatPowersFacts(record.id, chat.hostId, laneHostId),
+      ) !== "full"
     ) {
       return false;
     }
@@ -1216,7 +1224,12 @@ function chatsWithoutReason(
   const allIds = epicState.chats.allIds.filter(
     (id) =>
       !Object.hasOwn(byId, id) ||
-      chatPowersIn(epicState, laneHostId, id, byId[id].hostId) === "full",
+      chatPowersIn(
+        epicState,
+        { chatId: id, hostId: byId[id].hostId },
+        laneHostId,
+        readChatPowersFacts(id, byId[id].hostId, laneHostId),
+      ) === "full",
   );
   return allIds.length === epicState.chats.allIds.length
     ? epicState.chats

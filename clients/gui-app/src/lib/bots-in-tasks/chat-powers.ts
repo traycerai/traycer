@@ -1,5 +1,6 @@
 import type { ChatKind } from "@traycer/protocol/host/epic/chat-records";
 import type { EpicChatMigrationChat } from "@traycer/protocol/host/epic/status-subscribe";
+import { olderComputerNotice } from "@/lib/bots-in-tasks/older-computer";
 import { createReportIssueContext } from "@/lib/report-issue-context";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 
@@ -8,9 +9,9 @@ export interface ChatPowersRecord {
   readonly chatId: string;
   /** The owner key the task's record listing uses, `null` when unknown. */
   readonly ownerUserId: string | null;
-  /** The host the chat lives on, `null` for a legacy or optimistic row. */
-  readonly originHostId: string | null;
   readonly chatKind: ChatKind | null;
+  /** A stated thread origin, which states the chat a thread. */
+  readonly threadOf: string | null;
 }
 
 /** Where a chat stands with the task's chat migration, on the status lane's host. */
@@ -21,20 +22,60 @@ export interface ChatPowersHere {
   readonly result: ChatMigrationResult | null;
 }
 
+/** What else the app knows of a chat and its hosts. */
+export interface ChatPowersFacts {
+  /** This window created the chat in this session (`created-here.ts`). */
+  readonly createdHere: boolean;
+  /** The chat's host is known to run an older Traycer (`older-computer.ts`). */
+  readonly hostRunsOlder: boolean;
+  /** The lane's host is known to run an older Traycer. */
+  readonly laneHostRunsOlder: boolean;
+}
+
 /**
  * What a person may do with a chat while the task's chats are updated.
  *
- * - `full`: as on the branch today. A stated `agent` still meets its own rule.
+ * - `full`: open. A stated `agent` still meets its own rule.
+ * - `unknown`: no stated kind, and nothing yet says it is open; it takes no
+ *   person's message until its own host says.
+ * - `older`: no stated kind, on another computer that runs an older Traycer.
  * - `unchecked`, `updating`: readable, and takes no person's message, for that
  *   reason (see {@link isReadOnlyChatPowers}).
  * - `set-aside`: its data could not be converted; it does not open.
  */
-export type ChatPowers = "full" | "unchecked" | "updating" | "set-aside";
+export type ChatPowers =
+  | "full"
+  | "unknown"
+  | "older"
+  | "unchecked"
+  | "updating"
+  | "set-aside";
+
+/**
+ * Q1, open with the owner: a kind-less chat of the task's own host when that
+ * host runs an older Traycer. Until he answers, as before: that host sends no
+ * result and refuses nothing, and its chats keep the powers they had.
+ */
+export const OLDER_LANE_HOST_CHAT_POWERS: ChatPowers = "full";
+
+/**
+ * Q12, open with the owner: a kind-less chat owned by an environment, which
+ * lives on a team computer or team sandbox. Those do not migrate. Until he
+ * answers, as before: they keep the powers they had.
+ */
+export const TEAM_COMPUTER_CHAT_POWERS: ChatPowers = "full";
+
+/** Whether `ownerUserId` is an environment's owner key, as a team computer's chats are filed. */
+function isEnvironmentOwner(ownerUserId: string | null): boolean {
+  return ownerUserId !== null && ownerUserId.startsWith("env_");
+}
 
 /** What a chat that is not `full` says in place of its message box or body. */
 export const CHAT_POWERS_NOTICE: Readonly<
   Record<Exclude<ChatPowers, "full">, string>
 > = {
+  unknown: "This chat is read-only until Traycer has checked it.",
+  older: olderComputerNotice(null),
   unchecked: "We couldn't finish checking this chat. It's read-only for now.",
   updating: "This chat is read-only until its update finishes.",
   "set-aside":
@@ -45,6 +86,8 @@ export const CHAT_POWERS_NOTICE: Readonly<
 export const CHAT_POWERS_ROW_LINE: Readonly<
   Record<Exclude<ChatPowers, "full">, string>
 > = {
+  unknown: "Not ready yet",
+  older: "On an older Traycer",
   unchecked: "Couldn't be checked",
   updating: "Read-only until updated",
   "set-aside": "Couldn't be updated",
@@ -74,39 +117,83 @@ export function isReadOnlyChatPowers(
 }
 
 /**
- * A chat is read-only only when it carries a reason, and a reason applies only
- * to a chat whose origin host is the lane's host, matched by equality: a chat
- * under a host id the host has retired gets none here, and its host still
- * refuses its writes. A chat whose record or result is not known yet has no
- * reason either, so for that moment the app lets a person write and the host
- * refuses.
+ * A chat with no stated kind takes no person's message until its own host
+ * says it is open; one with a stated `bot` or `thread` is open at once.
  *
- * Order: set aside, which wins over a stale stated kind; then a stated kind;
- * then unchecked; then being updated, which covers every kind-less chat of the
- * host except the exempt ones while the flag is up.
+ * Order, the first that applies:
+ * 1. set aside by the lane's host, which wins over a stale stated kind;
+ * 2. a stated kind or thread origin: open;
+ * 3. created by this window in this session: open;
+ *    (owned by an environment: {@link TEAM_COMPUTER_CHAT_POWERS}, Q12);
+ * 4. on the lane's host: as that host's result says, `unknown` with none yet,
+ *    and `updating` for a chat it neither names nor exempts (the host refuses
+ *    that chat as being updated, and opening it starts its run);
+ * 5. on another host: `older` when that host runs an older Traycer, else
+ *    `unknown`. So is a chat read with no lane, or on no known host.
+ *
+ * `hostId` is the host the chat is read on; `record` is its row there, if any.
  */
 export function chatPowers(
-  record: ChatPowersRecord | null,
+  chat: {
+    readonly chatId: string;
+    readonly hostId: string | null;
+    readonly record: ChatPowersRecord | null;
+  },
   here: ChatPowersHere,
+  facts: ChatPowersFacts,
 ): ChatPowers {
   const { result, laneHostId } = here;
-  if (record === null || result === null || laneHostId === null) return "full";
-  if (record.originHostId !== laneHostId) return "full";
-  if (names(result.setAsideChatIds, record)) return "set-aside";
-  if (record.chatKind !== null) return "full";
-  if (names(result.uncheckedChatIds, record)) return "unchecked";
-  if (result.kindlessAreUpdating && !names(result.exemptChatIds, record)) {
-    return "updating";
+  const { chatId, hostId, record } = chat;
+  const onLane = hostId !== null && hostId === laneHostId;
+  const owner = record?.ownerUserId ?? null;
+  if (
+    onLane &&
+    result !== null &&
+    names(result.setAsideChatIds, chatId, owner)
+  ) {
+    return "set-aside";
   }
-  return "full";
+  if (
+    record !== null &&
+    (record.chatKind !== null || record.threadOf !== null)
+  ) {
+    return "full";
+  }
+  if (facts.createdHere) return "full";
+  if (isEnvironmentOwner(owner)) return TEAM_COMPUTER_CHAT_POWERS;
+  if (onLane) return lanePowers(chatId, owner, result, facts);
+  return hostId !== null && laneHostId !== null && facts.hostRunsOlder
+    ? "older"
+    : "unknown";
 }
 
+/** A kind-less chat of the lane's host, as that host's result says. */
+function lanePowers(
+  chatId: string,
+  owner: string | null,
+  result: ChatMigrationResult | null,
+  facts: ChatPowersFacts,
+): ChatPowers {
+  if (facts.laneHostRunsOlder) return OLDER_LANE_HOST_CHAT_POWERS;
+  if (result === null) return "unknown";
+  if (names(result.uncheckedChatIds, chatId, owner)) return "unchecked";
+  if (names(result.exemptChatIds, chatId, owner)) return "full";
+  return "updating";
+}
+
+/**
+ * Whether `chats` names `chatId`: by its owner when the row says it, else by
+ * its id alone, since a host mints its chat ids, so the id on the lane's host
+ * is this chat.
+ */
 function names(
   chats: readonly EpicChatMigrationChat[],
-  record: ChatPowersRecord,
+  chatId: string,
+  ownerUserId: string | null,
 ): boolean {
   return chats.some(
     (chat) =>
-      chat.chatId === record.chatId && chat.ownerUserId === record.ownerUserId,
+      chat.chatId === chatId &&
+      (ownerUserId === null || chat.ownerUserId === ownerUserId),
   );
 }

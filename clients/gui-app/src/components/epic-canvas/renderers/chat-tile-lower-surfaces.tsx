@@ -1244,7 +1244,9 @@ function AgentChatNotice(props: {
   const status = turn?.activeTurnStatus ?? null;
   const migrationReason = useContext(ChatReadOnlyReasonContext);
   let notice: ReactNode = AGENT_CHAT_NOTICE;
-  if (typeof migrationReason === "string") {
+  if (migrationReason === "unknown-elsewhere") {
+    notice = CHAT_POWERS_NOTICE.unknown;
+  } else if (typeof migrationReason === "string") {
     notice = CHAT_POWERS_NOTICE[migrationReason];
   } else if (migrationReason !== null) {
     notice = <OlderComputerNotice hostId={migrationReason.hostId} />;
@@ -1270,6 +1272,7 @@ function AgentChatNotice(props: {
               </Button>
             )}
             {migrationReason === "unchecked" ? <UncheckedChatActions /> : null}
+            {migrationReason === "unknown" ? <ChatMigrationTryAgain /> : null}
             {migrationReason !== null && typeof migrationReason !== "string" ? (
               <HostUpdateAction
                 hostId={migrationReason.hostId}
@@ -1295,28 +1298,9 @@ function OlderComputerNotice(props: { readonly hostId: string }): ReactNode {
 
 /** A chat that could not be checked: Try again where the host serves it, and Report. */
 function UncheckedChatActions(): ReactNode {
-  const retry = useChatMigrationRetry();
   return (
     <>
-      {retry.available ? (
-        <Button
-          type="button"
-          variant="outline"
-          size="xs"
-          disabled={retry.pending}
-          onClick={retry.onRetry}
-          data-testid="chat-migration-retry"
-        >
-          Try again
-          {retry.pending ? (
-            <AgentSpinningDots
-              className="shrink-0"
-              testId={undefined}
-              variant={undefined}
-            />
-          ) : null}
-        </Button>
-      ) : null}
+      <ChatMigrationTryAgain />
       <ReportIssueAction
         context={UNCHECKED_REPORT_CONTEXT}
         presentation="icon"
@@ -1324,6 +1308,31 @@ function UncheckedChatActions(): ReactNode {
         className="shrink-0"
       />
     </>
+  );
+}
+
+/** The task's chat migration's Try again, where its host serves it. */
+function ChatMigrationTryAgain(): ReactNode {
+  const retry = useChatMigrationRetry();
+  if (!retry.available) return null;
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      size="xs"
+      disabled={retry.pending}
+      onClick={retry.onRetry}
+      data-testid="chat-migration-retry"
+    >
+      Try again
+      {retry.pending ? (
+        <AgentSpinningDots
+          className="shrink-0"
+          testId={undefined}
+          variant={undefined}
+        />
+      ) : null}
+    </Button>
   );
 }
 

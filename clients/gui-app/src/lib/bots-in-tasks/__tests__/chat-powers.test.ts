@@ -1,14 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
   chatPowers,
-  type ChatPowersHere,
+  OLDER_LANE_HOST_CHAT_POWERS,
+  TEAM_COMPUTER_CHAT_POWERS,
+  type ChatPowersFacts,
   type ChatPowersRecord,
 } from "@/lib/bots-in-tasks/chat-powers";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 
-const LANE_HOST = "host-a";
+const LANE = "host-lane";
+const OTHER = "host-other";
 const OWNER = "owner-1";
 const CHAT = "chat-1";
+const NAMED = [{ ownerUserId: OWNER, chatId: CHAT }];
 
 const DONE: ChatMigrationResult = {
   runId: 1,
@@ -22,81 +26,127 @@ const DONE: ChatMigrationResult = {
   counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
 };
 
-function record(overrides: Partial<ChatPowersRecord>): ChatPowersRecord {
-  return {
-    chatId: CHAT,
-    ownerUserId: OWNER,
-    originHostId: LANE_HOST,
-    chatKind: null,
-    ...overrides,
-  };
-}
+const NONE: ChatPowersFacts = {
+  createdHere: false,
+  hostRunsOlder: false,
+  laneHostRunsOlder: false,
+};
 
-function here(result: Partial<ChatMigrationResult> | null): ChatPowersHere {
-  return {
-    laneHostId: LANE_HOST,
-    result: result === null ? null : { ...DONE, ...result },
-  };
-}
+const KINDLESS: ChatPowersRecord = {
+  chatId: CHAT,
+  ownerUserId: OWNER,
+  chatKind: null,
+  threadOf: null,
+};
 
-const NAMED = [{ ownerUserId: OWNER, chatId: CHAT }];
+function powers(input: {
+  readonly hostId?: string | null;
+  readonly record?: Partial<ChatPowersRecord> | null;
+  readonly result?: Partial<ChatMigrationResult> | null;
+  readonly laneHostId?: string | null;
+  readonly facts?: Partial<ChatPowersFacts>;
+}) {
+  return chatPowers(
+    {
+      chatId: CHAT,
+      hostId: input.hostId === undefined ? LANE : input.hostId,
+      record: input.record === null ? null : { ...KINDLESS, ...input.record },
+    },
+    {
+      laneHostId: input.laneHostId === undefined ? LANE : input.laneHostId,
+      result:
+        input.result === null ? null : { ...DONE, ...(input.result ?? {}) },
+    },
+    { ...NONE, ...input.facts },
+  );
+}
 
 describe("chatPowers", () => {
-  it("a chat with no reason, or whose record or result is not known yet, keeps today's powers", () => {
-    expect(chatPowers(null, here({ kindlessAreUpdating: true }))).toBe("full");
-    expect(chatPowers(record({}), here(null))).toBe("full");
-    expect(chatPowers(record({}), here({}))).toBe("full");
+  it("opens a chat whose kind or thread origin is stated, at once, with no result", () => {
+    expect(powers({ record: { chatKind: "bot" }, result: null })).toBe("full");
+    expect(powers({ record: { threadOf: "bot-1" }, result: null })).toBe(
+      "full",
+    );
+    expect(
+      powers({ record: { chatKind: "bot" }, hostId: OTHER, result: null }),
+    ).toBe("full");
   });
 
-  it("set aside wins over a stale stated kind", () => {
+  it("sets aside a chat its lane names so, whatever kind it states", () => {
     expect(
-      chatPowers(record({ chatKind: "bot" }), here({ setAsideChatIds: NAMED })),
+      powers({
+        record: { chatKind: "bot" },
+        result: { setAsideChatIds: NAMED },
+      }),
     ).toBe("set-aside");
   });
 
-  it("a stated kind is not read-only though the result still names the chat unchecked", () => {
+  it("opens a chat this window created, before its host says anything", () => {
+    const createdHere = { createdHere: true };
+    expect(powers({ result: null, facts: createdHere })).toBe("full");
     expect(
-      chatPowers(
-        record({ chatKind: "agent" }),
-        here({ uncheckedChatIds: NAMED, kindlessAreUpdating: true }),
-      ),
+      powers({ result: { kindlessAreUpdating: true }, facts: createdHere }),
     ).toBe("full");
+    expect(powers({ hostId: OTHER, facts: createdHere })).toBe("full");
   });
 
-  it("a kind-less chat named unchecked is read-only for that reason", () => {
-    expect(chatPowers(record({}), here({ uncheckedChatIds: NAMED }))).toBe(
-      "unchecked",
+  it("keeps the earlier powers of a chat a team computer's environment owns", () => {
+    expect(powers({ record: { ownerUserId: "env_team" }, result: null })).toBe(
+      TEAM_COMPUTER_CHAT_POWERS,
+    );
+    expect(powers({ record: { ownerUserId: "env_team" }, hostId: OTHER })).toBe(
+      TEAM_COMPUTER_CHAT_POWERS,
     );
   });
 
-  it("while kind-less chats are updating, every one but the exempt is read-only", () => {
-    const updating = here({ kindlessAreUpdating: true });
-
-    expect(chatPowers(record({}), updating)).toBe("updating");
-    expect(
-      chatPowers(
-        record({}),
-        here({ kindlessAreUpdating: true, exemptChatIds: NAMED }),
-      ),
-    ).toBe("full");
-  });
-
-  it("a reason applies only to a chat whose origin host is the lane's host, by equality", () => {
-    const result = here({
-      setAsideChatIds: NAMED,
-      kindlessAreUpdating: true,
+  describe("a kind-less chat of the lane's host", () => {
+    it("is unknown until the lane has a result", () => {
+      expect(powers({ result: null })).toBe("unknown");
     });
 
-    expect(chatPowers(record({ originHostId: "host-b" }), result)).toBe("full");
-    expect(chatPowers(record({ originHostId: null }), result)).toBe("full");
+    it("is as the result says: unchecked, exempt or being updated", () => {
+      expect(powers({ result: { uncheckedChatIds: NAMED } })).toBe("unchecked");
+      expect(powers({ result: { exemptChatIds: NAMED } })).toBe("full");
+      expect(powers({ result: { kindlessAreUpdating: true } })).toBe(
+        "updating",
+      );
+      expect(powers({})).toBe("updating");
+    });
+
+    it("is named by its id when no row says its owner", () => {
+      expect(
+        powers({ record: null, result: { uncheckedChatIds: NAMED } }),
+      ).toBe("unchecked");
+      expect(
+        powers({
+          record: { ownerUserId: "owner-2" },
+          result: { uncheckedChatIds: NAMED },
+        }),
+      ).toBe("updating");
+    });
+
+    it("keeps its earlier powers while the lane's host runs an older Traycer", () => {
+      expect(powers({ result: null, facts: { laneHostRunsOlder: true } })).toBe(
+        OLDER_LANE_HOST_CHAT_POWERS,
+      );
+    });
   });
 
-  it("the same chat id under another owner is not the chat the list names", () => {
-    expect(
-      chatPowers(
-        record({ ownerUserId: "owner-2" }),
-        here({ uncheckedChatIds: NAMED, setAsideChatIds: NAMED }),
-      ),
-    ).toBe("full");
+  describe("a kind-less chat of another host", () => {
+    it("is older when that host runs an older Traycer, else unknown", () => {
+      expect(powers({ hostId: OTHER, facts: { hostRunsOlder: true } })).toBe(
+        "older",
+      );
+      expect(powers({ hostId: OTHER })).toBe("unknown");
+    });
+
+    it("is unknown read with no lane, or on no known host", () => {
+      expect(powers({ laneHostId: null, facts: { hostRunsOlder: true } })).toBe(
+        "unknown",
+      );
+      expect(powers({ hostId: null, facts: { hostRunsOlder: true } })).toBe(
+        "unknown",
+      );
+    });
   });
 });
