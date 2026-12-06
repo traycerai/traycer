@@ -35,8 +35,8 @@ export function ClockSkewBanner(): ReactNode {
   const state = useServerClockSkew();
   // Armed here rather than at module import so nothing that merely imports the
   // tracker leaves a live interval behind. Mounted app-wide and never
-  // conditionally, so the check runs whatever the current verdict is - which it
-  // must, since its whole job is to notice the clock being SET.
+  // conditionally, so the monitor hears every verdict and its check runs for
+  // the whole of any `skewed` span - its job is to notice the clock being SET.
   useEffect(() => startAppServerClockMonitor(), []);
 
   const offsetMs = state.offsetMs;

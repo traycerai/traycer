@@ -2135,7 +2135,8 @@ describe("host notifications store", () => {
     close();
   });
 
-  it("re-sends unchanged presence on the heartbeat cadence and stops on close", () => {
+  it("re-sends unchanged presence on the heartbeat cadence while focused and stops on close", () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
     vi.useFakeTimers();
     try {
       const client = new MockWsStreamClient();
@@ -2170,6 +2171,72 @@ describe("host notifications store", () => {
       vi.advanceTimersByTime(3 * HOST_NOTIFICATIONS_PRESENCE_HEARTBEAT_MS);
       expect(client.session.clientFrames).toHaveLength(3);
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("sends no heartbeat frames while the window reads as unfocused", () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    vi.useFakeTimers();
+    try {
+      const client = new MockWsStreamClient();
+      const close = openHostNotificationsStream(reconnectEngine, client, null, {
+        windowId: "window-1",
+        now: () => 456,
+        displayChannelEmission: () => undefined,
+        onFeedFrame: () => undefined,
+        onPresenceChanged: () => undefined,
+        onStreamOpened: () => undefined,
+        cloudLane: null,
+        role: { kind: "notificationHost", hostId: "host-a" },
+      });
+
+      client.session.emitOpen();
+      expect(client.session.clientFrames).toHaveLength(1);
+
+      vi.advanceTimersByTime(3 * HOST_NOTIFICATIONS_PRESENCE_HEARTBEAT_MS);
+
+      expect(client.session.clientFrames).toHaveLength(1);
+      close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops the heartbeat when the window loses focus and re-arms it on refocus", () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    vi.useFakeTimers();
+    const client = new MockWsStreamClient();
+    const close = openHostNotificationsStream(reconnectEngine, client, null, {
+      windowId: "window-1",
+      now: () => 456,
+      displayChannelEmission: () => undefined,
+      onFeedFrame: () => undefined,
+      onPresenceChanged: () => undefined,
+      onStreamOpened: () => undefined,
+      cloudLane: null,
+      role: { kind: "notificationHost", hostId: "host-a" },
+    });
+    try {
+      client.session.emitOpen();
+      expect(client.session.clientFrames).toHaveLength(1);
+
+      __setBrowserDocumentHiddenForTests(true);
+      expect(client.session.clientFrames).toHaveLength(2);
+      vi.advanceTimersByTime(3 * HOST_NOTIFICATIONS_PRESENCE_HEARTBEAT_MS);
+      expect(client.session.clientFrames).toHaveLength(2);
+
+      __setBrowserDocumentHiddenForTests(false);
+      expect(client.session.clientFrames).toHaveLength(3);
+      vi.advanceTimersByTime(HOST_NOTIFICATIONS_PRESENCE_HEARTBEAT_MS);
+      expect(client.session.clientFrames).toHaveLength(4);
+      expect(client.session.clientFrames[3]).toMatchObject({
+        kind: "presence",
+        focused: true,
+      });
+    } finally {
+      close();
+      __setBrowserDocumentHiddenForTests(false);
       vi.useRealTimers();
     }
   });

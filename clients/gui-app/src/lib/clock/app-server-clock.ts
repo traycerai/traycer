@@ -37,21 +37,43 @@ export const appServerClock = new ServerTimeOffsetTracker({
 const WALL_CLOCK_TICK_INTERVAL_MS = 10_000;
 
 /**
- * Arms the divergence check and returns its teardown. Driven from a mounted
- * component rather than at import time so nothing that merely imports this
- * module (a unit test, a storybook render) leaves a live interval behind.
+ * Runs the divergence check while the verdict is `skewed`, and returns its
+ * teardown. Driven from a mounted component rather than at import time so
+ * nothing that merely imports this module (a unit test, a storybook render)
+ * leaves a live interval behind.
+ *
+ * Every reader of the tracker acts on `skewed` alone: the banner, the snapshot
+ * error, the stream park gates, and the recovery edge parked streams wait on.
+ * Outside `skewed` a tick can only move `ok` to `unknown`, which no reader
+ * tells apart, so the check runs only while `skewed`, where it is what notices
+ * the clock being fixed. Its baseline restarts when it is armed, because the
+ * sample that entered `skewed` already reflects any earlier jump.
  */
 export function startAppServerClockMonitor(): () => void {
-  // Plain interval: parked streams wait exclusively on
-  // `appServerClock.subscribeToRecovery()`, which `noteWallClockTick`
-  // publishes. Pausing this while the window is off screen would leave
-  // those streams down until the user came back, even after NTP or a
-  // manual clock fix.
-  const handle = setInterval(() => {
-    appServerClock.noteWallClockTick();
-  }, WALL_CLOCK_TICK_INTERVAL_MS);
+  let handle: number | null = null;
+  const sync = (): void => {
+    const skewed = appServerClock.currentState().verdict === "skewed";
+    if (skewed && handle === null) {
+      appServerClock.restartWallClockBaseline();
+      // Plain interval: parked streams wait exclusively on
+      // `appServerClock.subscribeToRecovery()`, which `noteWallClockTick`
+      // publishes. Pausing this while the window is off screen would leave
+      // those streams down until the user came back, even after NTP or a
+      // manual clock fix.
+      handle = window.setInterval(() => {
+        appServerClock.noteWallClockTick();
+      }, WALL_CLOCK_TICK_INTERVAL_MS);
+    } else if (!skewed && handle !== null) {
+      window.clearInterval(handle);
+      handle = null;
+    }
+  };
+  const unsubscribe = appServerClock.subscribe(sync);
+  sync();
   return () => {
-    clearInterval(handle);
+    unsubscribe();
+    if (handle !== null) window.clearInterval(handle);
+    handle = null;
   };
 }
 

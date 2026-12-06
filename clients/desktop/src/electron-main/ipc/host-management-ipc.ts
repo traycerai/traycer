@@ -2,7 +2,10 @@ import {
   HOST_MAINTENANCE_TARGET_CHANGED,
   HOST_MAINTENANCE_TARGET_UNVERIFIED,
 } from "@traycer-clients/shared/platform/runner-host";
-import { projectHostControllerStatus } from "./host-controller-status-broadcast";
+import {
+  noteHostControllerStatusServed,
+  projectHostControllerStatus,
+} from "./host-controller-status-broadcast";
 import { loggableError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import {
   deepScrubSupportValue,
@@ -1237,6 +1240,7 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
     async () => {
       const status = await bridge.options.hostController.getStatus();
       const generation = bridge.readActivationPollGeneration?.(status) ?? null;
+      noteHostControllerStatusServed(bridge);
       return projectHostControllerStatus(
         generation === null
           ? status

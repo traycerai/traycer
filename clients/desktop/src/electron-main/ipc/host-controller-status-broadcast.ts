@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { scrubSupportText } from "@traycer/protocol/utils/text/support-scrub";
 import { log } from "../app/logger";
 import { RunnerHostEvent } from "../../ipc-contracts/ipc-channels";
@@ -14,6 +15,11 @@ import type { IpcHostController } from "./runner-ipc-bridge";
 // while a download is actually in flight; a low-frequency idle floor
 // catches any other externally-driven transition (e.g. a `stageLatest()`
 // kicked off by the launch converge reconcile before any window subscribed).
+// The floor stays armed for the bridge's life because several of those
+// transitions have no event in this process: a host that dies, or that its
+// service manager starts, changes `reachable` without writing anything this
+// process watches, and the install, staged and attempt records are also
+// written by the CLI and by the host itself.
 //
 // The tight cadence has a SECOND trigger since D13: a durable attempt whose
 // holder Desktop has positively probed as live. That is the host-down window -
@@ -128,11 +134,29 @@ const extraListeners = new WeakMap<
   Set<StatusListener>
 >();
 
+// Per bridge, what `noteHostControllerStatusServed` runs.
+const servedReadHooks = new WeakMap<
+  HostControllerStatusBroadcastBridge,
+  () => void
+>();
+
+/**
+ * Tells the broadcast that a window was just answered a status read of its
+ * own (the `traycerHostControllerStatusGet` invoke). Called from the invoke
+ * handler, synchronously before it returns its answer.
+ */
+export function noteHostControllerStatusServed(
+  bridge: HostControllerStatusBroadcastBridge,
+): void {
+  servedReadHooks.get(bridge)?.();
+}
+
 /**
  * Subscribes to every status tick this module already computes (mutation
- * push + download-lane poll). Returns an unsubscribe function. Safe to call
- * before or after `registerHostControllerStatusBroadcast` - the listener
- * set is created lazily.
+ * push + download-lane poll), whether or not the status changed. Returns an
+ * unsubscribe function. Safe to call before or after
+ * `registerHostControllerStatusBroadcast` - the listener set is created
+ * lazily.
  */
 export function onHostControllerStatusBroadcast(
   bridge: HostControllerStatusBroadcastBridge,
@@ -155,9 +179,10 @@ export function onHostControllerStatusBroadcast(
  * `RunnerHostEvent.hostControllerStatusChange`. The mutation lane pushes
  * immediately via `HostController`'s own observers
  * (`onMutationProgress`/`onMutationStatus`); the download lane is polled
- * (see interval rationale above). Returns a disposer, wired into
- * `bridge.disposeFns` by the caller like every other subscription in this
- * module.
+ * (see interval rationale above). A window is sent a status only when it
+ * differs from the last one sent, or after a status read of its own. Returns
+ * a disposer, wired into `bridge.disposeFns` by the caller like every other
+ * subscription in this module.
  */
 export function registerHostControllerStatusBroadcast(
   bridge: HostControllerStatusBroadcastBridge,
@@ -167,6 +192,20 @@ export function registerHostControllerStatusBroadcast(
   let disposed = false;
   let broadcastInFlight = false;
   let broadcastRequested = false;
+  // What every window was last sent. A publication equal to it, `checkedAt`
+  // aside, is not sent: the renderer stores a pushed status only when it
+  // differs from the one it holds and never reads `checkedAt`, so the send
+  // would only wake a hidden window. `null` after a failed read or send, so
+  // the next publication goes out.
+  let lastSent: HostControllerStatus | null = null;
+  // A window's own status read can answer it with a status OLDER than the
+  // last push (the read began before a change the push carried, and its
+  // answer lands after the push), and that answer replaces the pushed one
+  // there. So once a read has been answered, the next publication to BEGIN
+  // is sent whatever it holds. It begins on a later macrotask than the
+  // answer, after the invoke reply has left, so it reaches that window after
+  // the reply.
+  let resendOwed = false;
 
   const stopActivePolling = (): void => {
     if (activeTimer === null) return;
@@ -230,6 +269,8 @@ export function registerHostControllerStatusBroadcast(
   };
 
   const publish = async (): Promise<void> => {
+    const forceSend = resendOwed;
+    resendOwed = false;
     const source = await hostController.getStatus();
     const generation = bridge.readActivationPollGeneration?.(source) ?? null;
     const status =
@@ -237,17 +278,26 @@ export function registerHostControllerStatusBroadcast(
         ? source
         : { ...source, activationPollGeneration: generation };
     if (disposed) return;
-    try {
-      bridge.fanOut(
-        RunnerHostEvent.hostControllerStatusChange,
-        projectHostControllerStatus(status),
-      );
-    } catch (err) {
-      // Isolated like the listener loop below so a dispatch failure (e.g. a
-      // window destroyed mid-send) is never mistaken for an unhealthy
-      // controller - the status read succeeded and polling cadence decisions
-      // below still deserve to run on it.
-      log.warn("[host-controller-status-broadcast] fanOut threw", { err });
+    const projected = projectHostControllerStatus(status);
+    if (
+      forceSend ||
+      lastSent === null ||
+      !isDeepStrictEqual(
+        { ...lastSent, checkedAt: projected.checkedAt },
+        projected,
+      )
+    ) {
+      lastSent = projected;
+      try {
+        bridge.fanOut(RunnerHostEvent.hostControllerStatusChange, projected);
+      } catch (err) {
+        lastSent = null;
+        // Isolated like the listener loop below so a dispatch failure (e.g. a
+        // window destroyed mid-send) is never mistaken for an unhealthy
+        // controller - the status read succeeded and polling cadence
+        // decisions below still deserve to run on it.
+        log.warn("[host-controller-status-broadcast] fanOut threw", { err });
+      }
     }
     for (const listener of extraListeners.get(bridge) ?? []) {
       try {
@@ -307,6 +357,7 @@ export function registerHostControllerStatusBroadcast(
           log.warn("[host-controller-status-broadcast] getStatus failed", {
             err,
           });
+          lastSent = null;
           // Degrade to the idle floor while the controller is unhealthy - a
           // repeatedly-throwing getStatus must not keep the tight download
           // cadence (and its per-tick warn) alive indefinitely.
@@ -321,6 +372,14 @@ export function registerHostControllerStatusBroadcast(
   const idleTimer = setInterval(() => {
     void broadcast();
   }, IDLE_POLL_MS);
+
+  servedReadHooks.set(bridge, () => {
+    setImmediate(() => {
+      if (disposed) return;
+      resendOwed = true;
+      void broadcast();
+    });
+  });
 
   bridge.disposeFns.push(
     hostController.onMutationProgress(() => {
@@ -339,5 +398,6 @@ export function registerHostControllerStatusBroadcast(
     stopActivePolling();
     clearInterval(idleTimer);
     extraListeners.delete(bridge);
+    servedReadHooks.delete(bridge);
   });
 }

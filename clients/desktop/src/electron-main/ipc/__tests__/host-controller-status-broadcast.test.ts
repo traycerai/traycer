@@ -7,6 +7,7 @@ import type {
   MutationProgress,
 } from "../../host/host-controller-types";
 import {
+  noteHostControllerStatusServed,
   onHostControllerStatusBroadcast,
   registerHostControllerStatusBroadcast,
   type HostControllerStatusBroadcastBridge,
@@ -426,26 +427,28 @@ describe("registerHostControllerStatusBroadcast", () => {
     );
     hostController.emitProgress();
     await vi.advanceTimersByTimeAsync(0);
-    const afterFirstTick = bridge.fanOutCalls.length;
+    const afterFirstTick = hostController.getStatusCallCount();
 
     // Active-download cadence (750ms) is tighter than the idle floor (5s) -
     // advancing by ~2.5 active intervals should produce multiple more ticks
     // without waiting anywhere near the idle floor.
     await vi.advanceTimersByTimeAsync(1_900);
-    expect(bridge.fanOutCalls.length).toBeGreaterThan(afterFirstTick + 1);
+    expect(hostController.getStatusCallCount()).toBeGreaterThan(
+      afterFirstTick + 1,
+    );
 
     hostController.status = fakeStatus(null, null);
-    const afterDownloadCleared = bridge.fanOutCalls.length;
+    const afterDownloadCleared = hostController.getStatusCallCount();
     hostController.emitProgress();
     await vi.advanceTimersByTimeAsync(0);
 
     // One more tick lands (the emitProgress that cleared `download`), then
     // active polling must have stopped - advancing well past its old cadence
     // produces no further ticks until the idle floor.
-    const afterClearTick = bridge.fanOutCalls.length;
+    const afterClearTick = hostController.getStatusCallCount();
     expect(afterClearTick).toBeGreaterThan(afterDownloadCleared);
     await vi.advanceTimersByTimeAsync(1_900);
-    expect(bridge.fanOutCalls.length).toBe(afterClearTick);
+    expect(hostController.getStatusCallCount()).toBe(afterClearTick);
   });
 
   it("uses the idle poll floor after a terminal download error", async () => {
@@ -463,10 +466,10 @@ describe("registerHostControllerStatusBroadcast", () => {
 
     hostController.emitProgress();
     await vi.advanceTimersByTimeAsync(0);
-    const afterError = bridge.fanOutCalls.length;
+    const afterError = hostController.getStatusCallCount();
     await vi.advanceTimersByTimeAsync(1_900);
 
-    expect(bridge.fanOutCalls).toHaveLength(afterError);
+    expect(hostController.getStatusCallCount()).toBe(afterError);
   });
 
   it("disposing stops both timers and the extra-listener registration", async () => {
@@ -560,13 +563,15 @@ describe("registerHostControllerStatusBroadcast: liveness-keyed fast poll (D13)"
     );
     hostController.emitProgress();
     await vi.advanceTimersByTimeAsync(0);
-    const afterFirstTick = bridge.fanOutCalls.length;
+    const afterFirstTick = hostController.getStatusCallCount();
 
     // Same shape as the download-lane cadence assertion above: ~2.5 active
     // intervals must produce more than one extra tick well inside the 5s
     // idle floor.
     await vi.advanceTimersByTimeAsync(1_900);
-    expect(bridge.fanOutCalls.length).toBeGreaterThan(afterFirstTick + 1);
+    expect(hostController.getStatusCallCount()).toBeGreaterThan(
+      afterFirstTick + 1,
+    );
   });
 
   // B2: a parked record is never `live` (D13: parked is not probed), so it
@@ -588,12 +593,12 @@ describe("registerHostControllerStatusBroadcast: liveness-keyed fast poll (D13)"
     );
     hostController.emitProgress();
     await vi.advanceTimersByTimeAsync(0);
-    const afterFirstTick = bridge.fanOutCalls.length;
+    const afterFirstTick = hostController.getStatusCallCount();
 
     // Well short of the 5s idle floor: an engaged active timer would have
     // produced further ticks here.
     await vi.advanceTimersByTimeAsync(1_900);
-    expect(bridge.fanOutCalls.length).toBe(afterFirstTick);
+    expect(hostController.getStatusCallCount()).toBe(afterFirstTick);
   });
 
   // B3: liveness alone is not progress. A held lock whose record never
@@ -620,12 +625,12 @@ describe("registerHostControllerStatusBroadcast: liveness-keyed fast poll (D13)"
     // advance window - the active timer keeps re-publishing the identical
     // identity until the window's own elapsed check drops it.
     await vi.advanceTimersByTimeAsync(60_000);
-    const afterWindowExpired = bridge.fanOutCalls.length;
+    const afterWindowExpired = hostController.getStatusCallCount();
 
     // Well inside the 5s idle floor: if the active timer were still armed,
     // this would produce several more ticks.
     await vi.advanceTimersByTimeAsync(1_900);
-    expect(bridge.fanOutCalls.length).toBe(afterWindowExpired);
+    expect(hostController.getStatusCallCount()).toBe(afterWindowExpired);
   });
 
   // B4: an advance (`sequence` moving forward) re-arms the fast cadence even
@@ -662,10 +667,12 @@ describe("registerHostControllerStatusBroadcast: liveness-keyed fast poll (D13)"
     );
     hostController.emitProgress();
     await vi.advanceTimersByTimeAsync(0);
-    const afterAdvanceTick = bridge.fanOutCalls.length;
+    const afterAdvanceTick = hostController.getStatusCallCount();
 
     await vi.advanceTimersByTimeAsync(1_900);
-    expect(bridge.fanOutCalls.length).toBeGreaterThan(afterAdvanceTick + 1);
+    expect(hostController.getStatusCallCount()).toBeGreaterThan(
+      afterAdvanceTick + 1,
+    );
   });
 
   // B5: a NEW `attemptId` also re-arms the window, even without a higher
@@ -700,9 +707,129 @@ describe("registerHostControllerStatusBroadcast: liveness-keyed fast poll (D13)"
     );
     hostController.emitProgress();
     await vi.advanceTimersByTimeAsync(0);
-    const afterNewAttemptTick = bridge.fanOutCalls.length;
+    const afterNewAttemptTick = hostController.getStatusCallCount();
 
     await vi.advanceTimersByTimeAsync(1_900);
-    expect(bridge.fanOutCalls.length).toBeGreaterThan(afterNewAttemptTick + 1);
+    expect(hostController.getStatusCallCount()).toBeGreaterThan(
+      afterNewAttemptTick + 1,
+    );
+  });
+});
+
+describe("registerHostControllerStatusBroadcast: unchanged statuses", () => {
+  const IDLE_POLL_MS = 5_000;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("does not send an idle tick whose status differs only in checkedAt, yet still tells in-process listeners", async () => {
+    const hostController = fakeHostController(false);
+    const bridge = fakeBridge(hostController);
+    registerHostControllerStatusBroadcast(bridge);
+    const received: HostControllerStatus[] = [];
+    onHostControllerStatusBroadcast(bridge, (status) => {
+      received.push(status);
+    });
+    hostController.emitProgress();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(bridge.fanOutCalls).toHaveLength(1);
+
+    hostController.status = {
+      ...hostController.status,
+      checkedAt: "2031-01-01T00:00:00.000Z",
+    };
+    await vi.advanceTimersByTimeAsync(IDLE_POLL_MS);
+
+    expect(bridge.fanOutCalls).toHaveLength(1);
+    expect(received.at(-1)?.checkedAt).toBe("2031-01-01T00:00:00.000Z");
+    expect(received).toHaveLength(2);
+    dispose(bridge);
+  });
+
+  it("sends an idle tick whose status changed", async () => {
+    const hostController = fakeHostController(false);
+    const bridge = fakeBridge(hostController);
+    registerHostControllerStatusBroadcast(bridge);
+    hostController.emitProgress();
+    await vi.advanceTimersByTimeAsync(0);
+
+    hostController.status = {
+      ...hostController.status,
+      stagedVersion: "2.0.0",
+    };
+    await vi.advanceTimersByTimeAsync(IDLE_POLL_MS);
+
+    expect(bridge.fanOutCalls).toHaveLength(2);
+    expect(bridge.fanOutCalls[1]).toEqual([
+      "runnerHost:event:host:controllerStatusChange",
+      hostController.status,
+    ]);
+    dispose(bridge);
+  });
+
+  it("sends the next publication after a served status read even when unchanged, then goes quiet again", async () => {
+    const hostController = fakeHostController(false);
+    const bridge = fakeBridge(hostController);
+    registerHostControllerStatusBroadcast(bridge);
+    hostController.emitProgress();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(bridge.fanOutCalls).toHaveLength(1);
+
+    noteHostControllerStatusServed(bridge);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(bridge.fanOutCalls).toHaveLength(2);
+
+    await vi.advanceTimersByTimeAsync(IDLE_POLL_MS);
+    expect(bridge.fanOutCalls).toHaveLength(2);
+    dispose(bridge);
+  });
+
+  it("sends the next unchanged publication after a failed getStatus", async () => {
+    const hostController = fakeHostController(false);
+    const bridge = fakeBridge(hostController);
+    registerHostControllerStatusBroadcast(bridge);
+    hostController.emitProgress();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(bridge.fanOutCalls).toHaveLength(1);
+
+    hostController.getStatusError = new Error("controller unreachable");
+    hostController.emitProgress();
+    await vi.advanceTimersByTimeAsync(0);
+    hostController.getStatusError = null;
+    await vi.advanceTimersByTimeAsync(IDLE_POLL_MS);
+
+    expect(bridge.fanOutCalls).toHaveLength(2);
+    dispose(bridge);
+  });
+
+  it("sends the next unchanged publication after a fanOut that threw", async () => {
+    const hostController = fakeHostController(false);
+    const delivered: unknown[] = [];
+    let failNext = true;
+    const bridge: HostControllerStatusBroadcastBridge = {
+      options: { hostController },
+      disposeFns: [],
+      fanOut(_channel: string, payload: unknown): void {
+        if (failNext) {
+          failNext = false;
+          throw new Error("window destroyed");
+        }
+        delivered.push(payload);
+      },
+    };
+    registerHostControllerStatusBroadcast(bridge);
+    hostController.emitProgress();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(delivered).toHaveLength(0);
+
+    await vi.advanceTimersByTimeAsync(IDLE_POLL_MS);
+
+    expect(delivered).toEqual([hostController.status]);
+    dispose(bridge);
   });
 });
