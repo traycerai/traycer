@@ -1100,7 +1100,7 @@ function autoOpenCandidates(
  * computer's chat that is not open.
  */
 function landingMayChoose(
-  epicState: OpenEpicState,
+  epicState: Pick<OpenEpicState, "chats" | "chatMigration">,
   chatId: string,
   hostId: string | null,
   laneHostId: string | null,
@@ -1121,7 +1121,11 @@ function landingMayChoose(
  * records, so a chat whose record `autoOpenCandidates` left out is left out
  * here too, matched by its id and its owner: another owner's chat under the
  * same id is a different chat. A record that names no owner leaves nothing
- * out here; the parent rule still keeps its agents and threads out.
+ * out here; the parent rule still keeps its agents and threads out. The
+ * person's own chat on another computer that the task holds no row of is read
+ * by {@link landingMayChoose} as well: nothing here states its kind, so it is
+ * left out unless it is open. A teammate's chat is one the person only views,
+ * which the read-only rule does not close.
  */
 function landingCloudChatAmong(args: {
   readonly cloudChatList:
@@ -1146,12 +1150,17 @@ function landingCloudChatAmong(args: {
   const cloudChats = cloudChatList?.chats ?? [];
   const named = chatsNamedSetAside(epicState.chatMigration.result);
   for (const chat of cloudChats) {
-    if (chat.ownerHostId !== laneHostId) continue;
-    const key = landingCloudChatKey(
-      chat.identity.chatId,
-      chat.identity.ownerUserId,
-    );
-    if (named.has(key)) leftOut.add(key);
+    const { chatId, ownerUserId } = chat.identity;
+    const key = landingCloudChatKey(chatId, ownerUserId);
+    if (chat.ownerHostId === laneHostId) {
+      if (named.has(key)) leftOut.add(key);
+    } else if (
+      cloudRowIsViewersOwn(chat) &&
+      !Object.hasOwn(chats, chatId) &&
+      !landingMayChoose(epicState, chatId, chat.ownerHostId, laneHostId)
+    ) {
+      leftOut.add(key);
+    }
   }
   return landingCloudChat(cloudChats, leftOut);
 }
