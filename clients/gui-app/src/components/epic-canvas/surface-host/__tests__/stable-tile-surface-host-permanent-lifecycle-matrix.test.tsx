@@ -4,17 +4,27 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   act,
   cleanup,
   fireEvent,
   render,
+  screen,
   waitFor,
   within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import * as Y from "yjs";
+import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
 import { CHAT_ANCHOR_SETTLE_FALLBACK_MS } from "@/components/chat/chat-messages";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -95,6 +105,11 @@ import { chatTabPersistenceTabKey } from "@/stores/chats/chat-tab-persistence-ke
 import { evictChatTabPersistenceForEpic } from "@/stores/chats/chat-tab-persistence-eviction";
 import { resetPendingHydrationRestoreForTesting } from "@/stores/chats/chat-tab-pending-hydration-restore";
 import type { Message } from "@traycer/protocol/persistence/epic/messages";
+import type {
+  ListGuiAgentModelsResponse,
+  ListGuiHarnessesResponse,
+} from "@traycer/protocol/host/index";
+import { queryKeys } from "@/lib/query-keys";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 
 /**
@@ -792,10 +807,19 @@ function noopKeybindingRouter(): KeybindingRouter {
   };
 }
 
-function renderMatrix(options: { readonly strictMode: boolean } | undefined) {
+function renderMatrix(
+  options:
+    | { readonly strictMode: boolean; readonly seedTabHostCatalog: boolean }
+    | undefined,
+) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
+  // The query client keeps no entry nothing observes (`gcTime: 0`), so a
+  // tile that needs the tab host's catalog warm gets it before it mounts.
+  if (options?.seedTabHostCatalog === true) {
+    seedTabHostModelCatalog(queryClient);
+  }
   const tree: ReactNode = (
     <TestRouterProvider>
       <QueryClientProvider client={queryClient}>
@@ -1225,6 +1249,81 @@ async function parkFreeReader(scrollNode: HTMLElement): Promise<number> {
   await settleLegendList();
   expect(scrollNode.dataset.scrollMode).toBe("free-scrolling");
   return scrollNode.scrollTop;
+}
+
+const TAB_HOST_MODEL_SLUG = "claude-sonnet";
+const TAB_HOST_MODEL_LABEL = "Sonnet Catalog Label";
+
+/** Assistant turns that name the model by slug, so only the catalog can label them. */
+function buildModelSlugTranscript(
+  chat: EpicCanvasTileRef,
+  count: number,
+): Message[] {
+  return buildLongTranscriptMessages(chat, count).map((message) => {
+    if (message.role !== "assistant") {
+      return message;
+    }
+    return {
+      ...message,
+      sender: { ...message.sender, agentId: TAB_HOST_MODEL_SLUG },
+    };
+  });
+}
+
+/**
+ * Warms the tab host's catalog cache the way the tile's own composer does: the
+ * transcript's label read only observes these entries and never fetches them.
+ */
+function seedTabHostModelCatalog(queryClient: QueryClient): void {
+  const harnesses: ListGuiHarnessesResponse = {
+    harnesses: [
+      {
+        id: "claude",
+        label: "Claude Code",
+        enabled: true,
+        available: true,
+        error: null,
+        modes: ["gui"],
+        requiresApiKey: false,
+        supportedPermissionModes: ["supervised"],
+        nativeAutoJudge: false,
+        availabilityPending: false,
+      },
+    ],
+  };
+  const models: ListGuiAgentModelsResponse = {
+    harnessId: "claude",
+    models: [
+      {
+        harnessId: "claude",
+        slug: TAB_HOST_MODEL_SLUG,
+        label: TAB_HOST_MODEL_LABEL,
+        description: null,
+        contextWindow: null,
+        maxOutputTokens: null,
+        defaultReasoningEffort: null,
+        supportedReasoningEfforts: [],
+        defaultServiceTier: null,
+        supportedServiceTiers: [],
+        deprecationNotice: null,
+        metadata: {},
+      },
+    ],
+  };
+  const harnessesKey = queryKeys.hostMethod(
+    HOST_ID,
+    "agent.gui.listHarnesses",
+    {},
+  );
+  const modelsKey = queryKeys.hostMethod(HOST_ID, "agent.gui.listModels", {
+    harnessId: "claude",
+    workingDirectory: null,
+  });
+  // The entries stay while the tile mounts and while its label read detaches.
+  queryClient.setQueryDefaults(harnessesKey, { gcTime: Infinity });
+  queryClient.setQueryDefaults(modelsKey, { gcTime: Infinity });
+  queryClient.setQueryData(harnessesKey, harnesses);
+  queryClient.setQueryData(modelsKey, models);
 }
 
 // ---------------------------------------------------------------------------
@@ -1840,7 +1939,10 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
       [CHAT_TRACKED, CHAT_SIBLING],
       "p1",
     );
-    const { container } = renderMatrix({ strictMode: true });
+    const { container } = renderMatrix({
+      strictMode: true,
+      seedTabHostCatalog: false,
+    });
     await waitForHostedChatLoaded(container, CHAT_TRACKED.instanceId);
 
     // StrictMode (dev-only) double-invokes the passive effects of the
@@ -2949,5 +3051,129 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
     expect(Math.abs(scrollNode.scrollTop - targetTop)).toBeLessThan(
       LEGEND_LIST_ROW_HEIGHT_PX,
     );
+  });
+
+  it("row 37 - a topLevelVisible hide then show keeps the transcript's model labels and reads no scroll geometry", async () => {
+    const messages = buildModelSlugTranscript(CHAT_TRACKED, 80);
+    setLegendListScrollContainerScrollHeightOverride(
+      transcriptScrollHeightPx(messages.length),
+    );
+    enableLegendListBrowserScrollEvents();
+    installChatStreamFactory(new Map([[CHAT_TRACKED.id, messages]]));
+    seedCanvas(pane("p1", [CHAT_TRACKED.instanceId]), [CHAT_TRACKED], "p1");
+    const { container } = renderMatrix({
+      strictMode: false,
+      seedTabHostCatalog: true,
+    });
+    await waitForHostedChatLoaded(container, CHAT_TRACKED.instanceId);
+    await settleLegendList();
+    const record = hostedRecord(container, CHAT_TRACKED.instanceId);
+    const scrollNode = messagesScroll(container, CHAT_TRACKED.instanceId);
+    // The label is the "Model" row of the assistant footer's hover card.
+    const footer = within(record).getAllByTestId("assistant-elapsed-footer")[0];
+    const shownLabel = (): string | null => {
+      act(() => footer.focus());
+      const row = screen.queryByText(TAB_HOST_MODEL_LABEL);
+      const text = row === null ? null : row.textContent;
+      act(() => footer.blur());
+      return text;
+    };
+    expect(shownLabel()).toBe(TAB_HOST_MODEL_LABEL);
+    const geometry = observeScrollGeometryReads(scrollNode);
+
+    const hideReads = geometry.capture(() =>
+      setTopLevelVisible(CHAT_TRACKED.instanceId, false),
+    );
+    await settleLegendList();
+    expect(shownLabel()).toBe(TAB_HOST_MODEL_LABEL);
+    const showReads = geometry.capture(() =>
+      setTopLevelVisible(CHAT_TRACKED.instanceId, true),
+    );
+    await settleLegendList();
+
+    expect(hideReads).toEqual([]);
+    expect(showReads).toEqual([]);
+    expect(shownLabel()).toBe(TAB_HOST_MODEL_LABEL);
+  });
+
+  /**
+   * The tracked chat with a dock whose rect height the test sets, and a
+   * ResizeObserver it delivers through. `insetBelowPill` is the transcript's
+   * bottom inset: the pill sits `composerOverlayHeight + 4` from the end.
+   */
+  async function mountChatWithMovableDock(initialDockHeight: number) {
+    vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+      DeliverableResizeObserver.instances.clear();
+    });
+    let dockHeight = initialDockHeight;
+    // The viewport metrics own every element's rect; the dock's height is the
+    // one these rows move.
+    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect");
+    const viewportRect = rect.getMockImplementation();
+    if (viewportRect === undefined) throw new Error("no viewport metrics");
+    rect.mockImplementation(function (this: HTMLElement) {
+      if (!this.hasAttribute("data-chat-lower-surfaces-overlay")) {
+        return viewportRect.call(this);
+      }
+      return new DOMRect(0, 0, 0, dockHeight);
+    });
+    const { container } = await mountLongTrackedChat(80);
+    const record = hostedRecord(container, CHAT_TRACKED.instanceId);
+    const insetBelowPill = (): string => {
+      const pill = record.querySelector<HTMLElement>(
+        'button[aria-label="Scroll to end"]',
+      );
+      expect(pill).not.toBeNull();
+      return pill?.style.bottom ?? "";
+    };
+    const setDockHeight = (next: number): void => {
+      dockHeight = next;
+      act(() => DeliverableResizeObserver.deliver());
+    };
+    setDockHeight(initialDockHeight);
+    return { insetBelowPill, setDockHeight };
+  }
+
+  it("row 38 - a dock that grows while its tile is hidden moves the transcript's bottom inset before the show, and the show moves none", async () => {
+    const { insetBelowPill, setDockHeight } =
+      await mountChatWithMovableDock(100);
+    expect(insetBelowPill()).toBe("104px");
+
+    // The hide drops the dock's focused-only banner: the hold's baseline.
+    setTopLevelVisible(CHAT_TRACKED.instanceId, false);
+    setDockHeight(60);
+    expect(insetBelowPill()).toBe("104px");
+
+    // A card the dock gains while hidden moves the inset at once.
+    setDockHeight(90);
+    expect(insetBelowPill()).toBe("134px");
+
+    // The show draws the banner again: the dock is back to its first height
+    // plus the card, and the inset is where it already was.
+    setTopLevelVisible(CHAT_TRACKED.instanceId, true);
+    setDockHeight(130);
+    await settleLegendList();
+    expect(insetBelowPill()).toBe("134px");
+  });
+
+  it("row 39 - a dock hidden at an unchanged size that a card then grows moves the inset before the show, and the show moves none", async () => {
+    const { insetBelowPill, setDockHeight } =
+      await mountChatWithMovableDock(100);
+    expect(insetBelowPill()).toBe("104px");
+
+    // No banner to drop: the hold's baseline delivery sees no change.
+    setTopLevelVisible(CHAT_TRACKED.instanceId, false);
+    setDockHeight(100);
+    expect(insetBelowPill()).toBe("104px");
+
+    setDockHeight(300);
+    expect(insetBelowPill()).toBe("304px");
+
+    setTopLevelVisible(CHAT_TRACKED.instanceId, true);
+    setDockHeight(300);
+    await settleLegendList();
+    expect(insetBelowPill()).toBe("304px");
   });
 });

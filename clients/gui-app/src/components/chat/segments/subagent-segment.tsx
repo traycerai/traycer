@@ -351,7 +351,7 @@ function PromotedSubagentSegment(
   } = props;
   const stickyOffset = useContext(ChatStickyOffsetContext);
   const { setElement: setHeaderElement, height: headerHeight } =
-    useMeasuredElementHeight();
+    useMeasuredElementHeight(false);
   const collapsibleKey = useSubagentCollapsibleKey(id);
   const headerFindUnitId = chatFindSubagentHeaderUnitId(id);
   const bodyFindUnitId = chatFindSubagentBodyUnitId(id);

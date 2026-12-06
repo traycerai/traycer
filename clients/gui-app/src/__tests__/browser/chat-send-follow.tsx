@@ -971,7 +971,7 @@ export function Fixture(): ReactElement {
     setElement: setDockElement,
     element: dockElement,
     height: dockHeight,
-  } = useMeasuredElementHeight();
+  } = useMeasuredElementHeight(false);
   const chrome = useChatDockChrome({
     snapshotLoaded: state.snapshotLoaded,
     epicId: EPIC_ID,

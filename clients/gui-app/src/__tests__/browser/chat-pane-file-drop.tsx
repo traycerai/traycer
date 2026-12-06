@@ -250,7 +250,7 @@ export function Fixture(): ReactElement {
   const state = useStore(handle.store);
   const drillIn = useSubagentDrillIn(state.snapshotLoaded);
   const { setElement: setLowerSurfacesElement, height: lowerSurfacesHeight } =
-    useMeasuredElementHeight();
+    useMeasuredElementHeight(false);
   const composerStatus = resolvedTurnStatus(
     state,
     composerTurnStatus(state.runStatus),

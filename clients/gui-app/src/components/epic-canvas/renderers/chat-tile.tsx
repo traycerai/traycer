@@ -1746,12 +1746,15 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
   // a deliberate scope narrowing: the composer and queued surface are not
   // measured separately. `useMeasuredElementHeight` (extracted so this
   // measurement -> prop contract is directly testable)
-  // owns the ResizeObserver plumbing.
+  // owns the ResizeObserver plumbing. A concealed tile holds the height
+  // against its composer's focused-only banners, which drop when it is
+  // concealed and return when it is shown; anything else the dock gains or
+  // loses while concealed still moves it.
   const {
     setElement: setLowerSurfacesElement,
     element: lowerSurfacesElement,
     height: lowerSurfacesHeight,
-  } = useMeasuredElementHeight();
+  } = useMeasuredElementHeight(!view.surfaceVisible);
   // Shared transcript jump: resolve the owning message, expand the card via its
   // open-store, and bump the scroll request the messages surface watches. Both
   // the Background panel rows and the autonomous-resume marker route through
@@ -2697,10 +2700,19 @@ function useChatTileSessionViewModel(
     { enabled: false, subscribed: surfaceVisible, modelsFetch: "cached-only" },
   );
   const displayCatalog = tabModelCatalog.harnesses;
-  const { modelLabels, modelReasoningLabels, modelServiceTierLabels } = useMemo(
+  const liveModelLabelIndex = useMemo(
     () => getModelLabelIndex(displayCatalog),
     [displayCatalog],
   );
+  // Detached, the catalog lists nothing. A hidden transcript keeps the labels
+  // it last showed, so hiding and showing it again rebuild none of its rows.
+  const [shownModelLabelIndex, setShownModelLabelIndex] =
+    useState(liveModelLabelIndex);
+  if (surfaceVisible && shownModelLabelIndex !== liveModelLabelIndex) {
+    setShownModelLabelIndex(liveModelLabelIndex);
+  }
+  const { modelLabels, modelReasoningLabels, modelServiceTierLabels } =
+    surfaceVisible ? liveModelLabelIndex : shownModelLabelIndex;
   const handoffScope = useMemo<InitialChatHandoffScope>(
     () => ({
       hostId: activeHostId,
