@@ -83,7 +83,14 @@ function ownerResult(
 ): HostOwnershipResult {
   return {
     kind: "ok",
-    host: { hostId, owner, kind: "personal", remoteAccess: false },
+    host: {
+      hostId,
+      owner,
+      kind: "personal",
+      remoteAccess: false,
+      sharingGeneration: null,
+      environmentId: null,
+    },
   };
 }
 

@@ -1,3 +1,4 @@
+import { stableTestHostRequester } from "@/lib/host/test-support/stable-host-requester";
 /**
  * Archive and delete must address the chat's owning host, not the viewing
  * epic session. A local epic list can include foreign replicas; writing those
@@ -153,7 +154,9 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => ({
       : { hostClient: spineRef.value, hostId: null },
   useHostRuntimeClient: () => spineRef.value,
   useHostClient: () =>
-    spineRef.value?.createRequesterForHostId(LOCAL.hostId) ?? null,
+    spineRef.value === null
+      ? null
+      : stableTestHostRequester(spineRef.value, LOCAL.hostId),
 }));
 
 vi.mock("@/lib/host", async (importOriginal) => ({
@@ -164,7 +167,9 @@ vi.mock("@/lib/host", async (importOriginal) => ({
       : { hostClient: spineRef.value, hostId: null },
   useHostRuntimeClient: () => spineRef.value,
   useHostClient: () =>
-    spineRef.value?.createRequesterForHostId(LOCAL.hostId) ?? null,
+    spineRef.value === null
+      ? null
+      : stableTestHostRequester(spineRef.value, LOCAL.hostId),
 }));
 
 interface MutationCall {

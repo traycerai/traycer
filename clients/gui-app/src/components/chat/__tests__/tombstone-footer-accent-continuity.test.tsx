@@ -10,6 +10,7 @@ import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-exp
 import { UserMessageBody } from "@/components/chat/chat-message-user-body";
 import { TombstonedProfileProvider } from "@/components/chat/tombstoned-profile-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { removedEntry } from "@/components/providers/__tests__/profile-pin-fixtures";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 
 /**
@@ -132,7 +133,13 @@ function plainUserMessage(sessionAnchor: ChatSessionAnchor): ChatMessageModel {
 function renderTombstoned(accentColor: string | null) {
   return render(
     <TombstonedProfileProvider
-      removedProfiles={[]}
+      removedProfiles={[
+        removedEntry({
+          providerId: "claude-code",
+          profileId: "removed-uuid",
+          aliases: [],
+        }),
+      ]}
       providers={[claudeStateWithoutProfile()]}
       hostId="host-1"
     >

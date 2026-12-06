@@ -187,13 +187,13 @@ describe("profile pin on the rail and the composer badge", () => {
     expect(dotInitial(tab)).toBeNull();
   });
 
-  it("the rail dot is the first row for an unknown id", () => {
+  it("the rail dot is absent for an unknown id", () => {
     const tab = renderRail({
       profiles: [side, work],
       removed: [],
       activeProfileId: "missing-id",
     });
-    expect(dotInitial(tab)).toBe("S");
+    expect(dotInitial(tab)).toBeNull();
   });
 
   it("the composer badge names the canonical row and its dot", () => {

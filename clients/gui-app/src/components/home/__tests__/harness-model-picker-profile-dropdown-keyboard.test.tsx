@@ -106,6 +106,7 @@ function NestedPickerSurface() {
         <div ref={setContentContainer}>
           {contentContainer === null ? null : (
             <ProfileDropdown
+              unresolvedTriggerProfile={null}
               providerLabel="Claude"
               profiles={PROFILES}
               pin={resolveProfilePin(PROFILES, [], null)}
@@ -122,6 +123,7 @@ function NestedPickerSurface() {
               admissionByProfileId={null}
               showTerminalBadge
               terminalComputerName={null}
+              offersSignIns={false}
             />
           )}
         </div>
@@ -258,6 +260,7 @@ function OpenProfileDropdownSurface() {
         <div ref={setContentContainer}>
           {contentContainer === null ? null : (
             <ProfileDropdown
+              unresolvedTriggerProfile={null}
               providerLabel="Claude"
               profiles={PROFILES_WITH_MIDDLE_DISABLED}
               pin={resolveProfilePin(PROFILES_WITH_MIDDLE_DISABLED, [], null)}
@@ -274,6 +277,7 @@ function OpenProfileDropdownSurface() {
               admissionByProfileId={WORK_LOCKED_ADMISSION}
               showTerminalBadge
               terminalComputerName={null}
+              offersSignIns={false}
             />
           )}
         </div>

@@ -6,31 +6,18 @@ import type {
 import { isTransientRateLimitUnavailableReason } from "@traycer/protocol/host";
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
-import {
-  isProviderUsageAllowed,
-  type RateLimitProviderId,
-} from "@/lib/rate-limit-providers";
 
 const PROVIDERS_LIST_METHOD_DISCRIMINATOR = "providers.list";
 
-/** The available readings the GUI can display and retain. */
+/** The `available: true` arm of `ProviderRateLimits` - the only shape worth retaining. */
 export type AvailableProviderRateLimits = Extract<
   ProviderRateLimits,
-  { available: true; provider: RateLimitProviderId }
+  { available: true }
 >;
 type UnavailableProviderRateLimits = Extract<
   ProviderRateLimits,
   { available: false }
 >;
-export type ProviderRateLimitSnapshot =
-  | AvailableProviderRateLimits
-  | UnavailableProviderRateLimits;
-
-function isAllowedSnapshot(
-  snapshot: ProviderRateLimits,
-): snapshot is ProviderRateLimitSnapshot {
-  return isProviderUsageAllowed(snapshot.provider);
-}
 
 /** The raw wire response for `host.getRateLimitUsage` at whatever version the GUI currently negotiates. */
 export type RateLimitUsageResponse = ResponseOfMethod<
@@ -144,7 +131,7 @@ function retainCodexResetCreditDetails(
  *   a different surface, a hidden window.
  */
 export interface ProviderRateLimitEnvelope {
-  readonly latest: ProviderRateLimitSnapshot | null;
+  readonly latest: ProviderRateLimits | null;
   readonly lastGood: AvailableProviderRateLimits | null;
   readonly lastGoodAt: number | null;
   readonly lastFailureAt: number | null;
@@ -177,7 +164,7 @@ function nextEpisode(): number {
 /**
  * Whether `response` carries a snapshot for a provider whose `providers.list`
  * profile rows report cached `rateLimitStatus` for managed profiles:
- * claude-code, codex, or grok.
+ * claude-code, codex, grok, or antigravity.
  * Openrouter/kilocode/traycer-aperture reads gate out here so a convergence
  * invalidation isn't spent on a provider that could never affect the
  * switch-prompt banner. Failed probes (`available: false` - timeout,
@@ -193,7 +180,8 @@ function isManagedProfileCapableRateLimitsResponse(
     provider.available &&
     (provider.provider === "codex" ||
       provider.provider === "claude-code" ||
-      provider.provider === "grok")
+      provider.provider === "grok" ||
+      provider.provider === "antigravity")
   );
 }
 
@@ -328,11 +316,9 @@ function carriedRun(
 
 export function buildProviderRateLimitEnvelopeFromSnapshot(
   previous: ProviderRateLimitEnvelope | undefined,
-  snapshot: ProviderRateLimits | null,
+  latest: ProviderRateLimits | null,
   now: number,
 ): ProviderRateLimitEnvelope {
-  const latest =
-    snapshot !== null && isAllowedSnapshot(snapshot) ? snapshot : null;
   // What this account was last read with, kept across every answer that names
   // nothing - including a response with no snapshot at all.
   const credentialGeneration =
@@ -437,7 +423,7 @@ export function mapResponseToProviderRateLimitEnvelope(args: {
  */
 export function resolveRetainedProviderRateLimits(
   envelope: ProviderRateLimitEnvelope | null,
-): ProviderRateLimitSnapshot | null {
+): ProviderRateLimits | null {
   if (envelope === null) return null;
   const { latest, lastGood } = envelope;
   if (latest === null) return null;

@@ -14,12 +14,14 @@ export interface ComposerDraftEditorHarnessProps {
   readonly hostId: string;
   readonly editorRef: { current: ComposerPromptEditorHandle | null };
   readonly selectionRef: ComposerDraftSelectionRef;
+  /** Called each time the editor reports it is ready; null when unobserved. */
+  readonly onReady: (() => void) | null;
 }
 
 export function ComposerDraftEditorHarness(
   props: ComposerDraftEditorHarnessProps,
 ) {
-  const { chatId, epicId, hostId, editorRef, selectionRef } = props;
+  const { chatId, epicId, hostId, editorRef, selectionRef, onReady } = props;
   const [editorReadyTick, setEditorReadyTick] = useState(0);
   const draft = useChatComposerDraft({
     address: { epicId, chatId },
@@ -60,7 +62,10 @@ export function ComposerDraftEditorHarness(
       interceptKeyDown={null}
       onFocus={() => undefined}
       onBlur={() => undefined}
-      onEditorReady={() => setEditorReadyTick((tick) => tick + 1)}
+      onEditorReady={() => {
+        setEditorReadyTick((tick) => tick + 1);
+        onReady?.();
+      }}
     />
   );
 }

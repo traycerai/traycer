@@ -1,5 +1,4 @@
-import { useMemo } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
   HostRpcError,
@@ -10,15 +9,14 @@ import {
   TUI_HARNESS_ID_TO_PROVIDER_ID,
 } from "@traycer/protocol/host/provider-schemas";
 import { profileUsesRecord } from "@/components/providers/provider-profile-model";
-import { useAuthService, type HostRpcRegistry } from "@/lib/host";
+import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import {
   HOST_UNSUPPORTED_MESSAGE,
   toastFromHostError,
 } from "@/lib/host-error-toast";
-import { providersMutationKeys } from "@/lib/query-keys";
+import { hostQueryKeys, providersMutationKeys } from "@/lib/query-keys";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
-import { useCachedProviderProfilesReader } from "./use-cached-providers-list";
 import { useProvidersSetProfileEnabledForClient } from "./use-providers-set-profile-enabled-mutation";
 
 type SetEnabledRequest = RequestOfMethod<
@@ -26,26 +24,22 @@ type SetEnabledRequest = RequestOfMethod<
   "providers.setProfileEnabled"
 >;
 
-/** Settings and usage share the record edit; other consumers keep their local action. */
+/**
+ * Settings, usage and the composer's Enable profile share the record edit;
+ * other consumers keep their local action.
+ */
 export function useAccountProfileSetEnabledForClient(
   client: HostClient<HostRpcRegistry> | null,
-  providerId: string,
+  providerId: string | null,
   source: {
     readonly profiles: readonly ProviderProfile[];
     readonly environmentId: string | undefined;
   },
 ): { readonly mutate: (variables: SetEnabledRequest) => void } {
   const local = useProvidersSetProfileEnabledForClient(client, providerId);
-  const auth = useAuthService();
+  const auth = useHostBinding()?.auth ?? null;
+  const queryClient = useQueryClient();
   const hostId = useRequesterHostId(client);
-  const pinnedClient = useMemo(
-    () =>
-      hostId === null || client === null
-        ? null
-        : resolveNamedHostClient({ hostClient: client }, hostId),
-    [client, hostId],
-  );
-  const reader = useCachedProviderProfilesReader(pinnedClient, providerId);
   const record = useMutation<
     void,
     HostRpcError,
@@ -56,15 +50,19 @@ export function useAccountProfileSetEnabledForClient(
     mutationFn: async (variables) => {
       if (variables.environmentId === undefined)
         throw enablementError("E_HOST_UNSUPPORTED");
-      const context = pinnedClient?.getRequestContext();
+      if (hostId === null || client === null || auth === null)
+        throw enablementError("RPC_ERROR");
+      const context =
+        resolveNamedHostClient(
+          { hostClient: client },
+          hostId,
+        )?.getRequestContext() ?? null;
       if (
         context === null ||
-        context === undefined ||
         context.abortSignal.aborted ||
         !context.cloudAuthorized
-      ) {
+      )
         throw enablementError("RPC_ERROR");
-      }
       const harnessId =
         Object.entries(TUI_HARNESS_ID_TO_PROVIDER_ID).find(
           (entry) => entry[1] === variables.providerId,
@@ -75,12 +73,15 @@ export function useAccountProfileSetEnabledForClient(
         { profileId: variables.profileId, enabled: variables.enabled },
         context.abortSignal,
       );
-      if (
-        result.kind === "ok" ||
-        result.kind === "forbidden" ||
-        result.kind === "conflict"
-      ) {
-        await reader.rereadList();
+      if (["ok", "forbidden", "conflict"].includes(result.kind)) {
+        await queryClient.invalidateQueries({
+          queryKey: hostQueryKeys.method<HostRpcRegistry, "providers.list">(
+            hostId,
+            "providers.list",
+            { native: null },
+          ),
+          exact: true,
+        });
       }
       if (result.kind === "forbidden") throw enablementError("FORBIDDEN");
       if (result.kind === "conflict") throw enablementError("binding-changed");

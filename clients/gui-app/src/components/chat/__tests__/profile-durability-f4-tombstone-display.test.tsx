@@ -6,6 +6,7 @@ import type {
   ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
+import { removedEntry } from "@/components/providers/__tests__/profile-pin-fixtures";
 import { UserMessageBody } from "@/components/chat/chat-message-user-body";
 import { TombstonedProfileProvider } from "@/components/chat/tombstoned-profile-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -85,10 +86,6 @@ function claudeStateWithoutProfile(): ProviderCliState {
     managedInstallState: null,
     versionVisibility: null,
     advisory: null,
-    // The provider HAS enumerated profiles (non-empty, so
-    // `resolveTombstonedProfileLabel` doesn't bail out as "flag off / not
-    // enumerated") - the removed profile is simply absent from that list,
-    // which is exactly what makes it tombstoned.
     profiles: [ambient],
   };
 }
@@ -141,7 +138,13 @@ function plainUserMessage(sessionAnchor: ChatSessionAnchor): ChatMessageModel {
 function renderTombstoned(labelSnapshot: string) {
   return render(
     <TombstonedProfileProvider
-      removedProfiles={[]}
+      removedProfiles={[
+        removedEntry({
+          providerId: "claude-code",
+          profileId: "removed-uuid",
+          aliases: [],
+        }),
+      ]}
       providers={[claudeStateWithoutProfile()]}
       hostId="host-1"
     >

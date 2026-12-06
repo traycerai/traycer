@@ -1560,7 +1560,13 @@ export function createCredentialsMutationStore(
         if (commit.kind === "committed") {
           await clearSpentBaseMarker(paths.credentialsPath);
           quarantined.delete(digest);
-          await writeQuarantinedDigests(qPath, quarantined);
+          try {
+            await writeQuarantinedDigests(qPath, quarantined);
+          } catch (error) {
+            if (errorCode(error) === null) throw error;
+            // The pair is gone; the drain drops its digest as residue.
+            scheduleQuarantineRetry();
+          }
           return { outcome: "deleted", credentials: null, rejection: null };
         }
         scheduleQuarantineRetry();
