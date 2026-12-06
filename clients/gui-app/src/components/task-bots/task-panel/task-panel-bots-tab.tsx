@@ -411,7 +411,11 @@ function TaskBotRow(props: {
       <div
         className={cn(
           "flex min-w-0 flex-1 flex-col gap-px",
-          botControlsInset(startsThreads, controlsShown),
+          // A set-aside row offers no New thread, so it keeps no room for one.
+          botControlsInset(
+            startsThreads && powers !== "set-aside",
+            controlsShown,
+          ),
         )}
       >
         <div className="flex min-w-0 items-center gap-1.5">
