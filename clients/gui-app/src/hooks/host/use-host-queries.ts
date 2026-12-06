@@ -26,6 +26,7 @@ import {
   useReactiveHostReadiness,
   type ReactiveHostReadiness,
 } from "@/hooks/host/use-reactive-host-readiness";
+import { useProvidersChangedHost } from "@/hooks/providers/use-providers-changed-host";
 import { stampHostRpcMethod } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { getConditionPollEpisodeCoordinator } from "@/lib/query/condition-poll-episode-coordinator";
 
@@ -213,6 +214,18 @@ export function useHostQueriesWithResponseMap<
 ): unknown {
   const queryClient = useQueryClient();
   const readiness = useReactiveHostReadiness(args.client);
+  const baseOptions = args.options ?? {};
+  useProvidersChangedHost(
+    args.requests.some(
+      (request) =>
+        request.method === "agent.gui.listModels" ||
+        request.method === "agent.gui.listCommands",
+    ) &&
+      baseOptions.enabled !== false &&
+      baseOptions.subscribed !== false
+      ? readiness.hostId
+      : null,
+  );
   const queries = args.requests.map((request) =>
     hostQueryOptions(args, request, readiness, queryClient),
   );

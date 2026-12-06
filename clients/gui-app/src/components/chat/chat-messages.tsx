@@ -149,6 +149,7 @@ import { SubagentChatView } from "@/components/chat/subagent-chat-view";
 import { useLayoutRegion } from "@/components/layout-editor/use-layout-region";
 import { LayoutClusterContextMenu } from "@/components/layout-editor/region-quick-verbs";
 import { useArrangementValue, useRegionShown } from "@/lib/layout-overrides";
+import { appLogger } from "@/lib/logger";
 import { isThinkingShown } from "@/stores/layout/layout-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { isEpicCanvasTileInstanceLive } from "@/stores/epics/canvas/tile-instance-liveness";
@@ -421,6 +422,12 @@ const CHAT_TIMELINE_RESTORE_POSITION_HELD_EPSILON_PX = 64;
 /** The controller's own follow-vs-free scroll state - a pure mirror of
  *  LegendList's strict `isAtEnd`, never an independent source of truth. */
 type ChatTimelineScrollMode = "following-end" | "free-scrolling";
+
+type ChatEndNavigationCause =
+  | "pill"
+  | "end-request"
+  | "saved-anchor-gone"
+  | "visibility-replay";
 
 function resolvePersistedChatTabScrollMode(
   scrollMode: ChatTimelineScrollMode,
@@ -2290,19 +2297,26 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     readonly restored: SavedChatTabScrollState;
     readonly raw: SavedChatTabScrollState | null;
     readonly splitSettled: boolean;
+    readonly savedMode: SavedChatTabScrollState["mode"] | null;
   }>(() => {
     const rowKeys = listRows.map((row) => row.key);
     const raw =
       pendingHydrationRestore(identity) ?? peekSavedChatTabState(identity);
     const restored = restoreChatTabStateForMount(identity, rowKeys);
     if (raw === null || !savedAnchorTurnWasSplit(raw, rowKeys)) {
-      return { restored, raw, splitSettled: false };
+      return {
+        restored,
+        raw,
+        splitSettled: false,
+        savedMode: raw?.mode ?? null,
+      };
     }
     const split = restoreSplitTurnAnchorForMount(raw, restored, listRows);
     return {
       restored: split.state,
       raw: split.settled ? split.state : raw,
       splitSettled: split.settled,
+      savedMode: raw.mode,
     };
   });
   const restoredTabState = mountRestore.restored;
@@ -2629,6 +2643,18 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     : "free-scrolling";
   const timelineScrollModeRef =
     useRef<ChatTimelineScrollMode>(initialScrollMode);
+  const logMount = useEffectEvent((): void => {
+    appLogger.info("[transcript] mounted", {
+      epicId,
+      chatId: taskId,
+      mode: initialScrollMode,
+      parkedAtEnd: initialParkAtEnd,
+      savedMode: mountRestore.savedMode,
+    });
+  });
+  useEffect(() => {
+    logMount();
+  }, []);
   // The one ref every imperative callback reads/writes synchronously;
   // `scrollMode` below is purely a render-time mirror of it.
   const isAtEndRef = useRef(initialIsAtEnd);
@@ -2888,6 +2914,22 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     setShowScrollToBottom(true);
   }, [setTimelineMode]);
 
+  const logEndNavigation = useCallback(
+    (cause: ChatEndNavigationCause): void => {
+      const node = chatTimelineRef.current?.getScrollableNode();
+      appLogger.info("[transcript] end navigation", {
+        epicId,
+        chatId: taskId,
+        cause,
+        fromMode: timelineScrollModeRef.current,
+        scrollTop: node?.scrollTop ?? null,
+        scrollHeight: node?.scrollHeight ?? null,
+        clientHeight: node?.clientHeight ?? null,
+      });
+    },
+    [epicId, taskId],
+  );
+
   // scrollToEnd reset (pill click / any future explicit "go live" action).
   // This is an explicit user action - the `setTimelineMode`
   // call below is decision-sanctioned and unconditional, same as before;
@@ -2896,7 +2938,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // explicit supersession, so the pending
   // hydration id is cleared above and the gate always releases.
   const scrollToEnd = useCallback(
-    (animated: boolean): void => {
+    (animated: boolean, cause: ChatEndNavigationCause): void => {
+      logEndNavigation(cause);
       activeNavigationSettleCleanupRef.current?.cancel();
       activeNavigationSettleCleanupRef.current = null;
       clearNavigationHighlight();
@@ -2970,6 +3013,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       clearNavigationHighlight,
       finishImperativeScrollOperation,
       identity,
+      logEndNavigation,
       reconcileInvalidTimelineLanding,
       setTimelineMode,
     ],
@@ -2979,6 +3023,14 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // LegendList's cached `isAtEnd` never writes this state.
   const onFollowIntentChange = useCallback(
     (isFollowing: boolean): void => {
+      const grant = followLatchRef.current?.takeFollowGrant() ?? null;
+      if (isFollowing && grant !== null) {
+        appLogger.info("[transcript] follow granted", {
+          epicId,
+          chatId: taskId,
+          ...grant,
+        });
+      }
       // Cross-check the rendered mode, not just the cached ref, before
       // taking the fast path: `setTimelineMode` always keeps both in sync,
       // but this guards against any future path that could otherwise leave
@@ -3005,7 +3057,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         setShowScrollToBottom(true);
       }
     },
-    [setFollowingEndFromTimelinePosition, setTimelineMode],
+    [epicId, setFollowingEndFromTimelinePosition, setTimelineMode, taskId],
   );
 
   // --- Keyboard scrolling (existing window-level claiming survives) ---------
@@ -4481,7 +4533,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       return;
     }
     if (replay.mode === "following-end") {
-      void chatTimelineRef.current?.scrollToEnd({ animated: false });
+      const list = chatTimelineRef.current;
+      if (list !== null) {
+        logEndNavigation("visibility-replay");
+        void list.scrollToEnd({ animated: false });
+      }
       return;
     }
     if (replay.anchorMessageId === null) return;
@@ -4522,6 +4578,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     identity,
     isSavedTurnPart,
     landScrollRequestRow,
+    logEndNavigation,
     reconcileInvalidTimelineLanding,
     rememberVisibilityReplaySource,
     restorePersistedTimelineLocation,
@@ -4653,7 +4710,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // callback's identity moved.
   const followLatestOverGoneAnchor = useEffectEvent((): void => {
     queueMicrotask(() => {
-      scrollToEnd(false);
+      scrollToEnd(false, "saved-anchor-gone");
     });
   });
   // A whole-row anchor clamped to a nearby row keeps that landing. A mount
@@ -4956,7 +5013,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const superseded = pendingScrollRequestLandingRef.current;
       if (superseded !== null)
         settleScrollRequest(superseded.requestId, "cancelled");
-      scrollToEnd(request.animated ?? true);
+      scrollToEnd(request.animated ?? true, "end-request");
       scrollRequestRef.current = null;
       return;
     }
@@ -5203,7 +5260,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                 {hasContent ? (
                   <ScrollToEndPill
                     state={scrollToEndPillState}
-                    onClick={() => scrollToEnd(true)}
+                    onClick={() => scrollToEnd(true, "pill")}
                     bottomOffsetPx={endInset + 4}
                   />
                 ) : null}
