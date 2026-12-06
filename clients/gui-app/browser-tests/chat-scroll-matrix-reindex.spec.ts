@@ -446,16 +446,6 @@ test.describe("R2: a reader parked while the pane changes under a running turn",
     test(`the pane narrows and widens back: the reading row is held (${position})`, async ({
       page,
     }) => {
-      // Near the tail, after the pane narrows and widens back under a
-      // running turn, the reading row rests at a different offset from the
-      // one the reader left. With no turn and no re-index the same width
-      // change holds it (the case after this loop). The marker comes off
-      // when the reading row is held through a width change made across
-      // the turn's re-indexes.
-      test.fail(
-        position === "near the tail",
-        "near the tail, the reading row rests at a different offset after the pane narrows and widens back under a running turn",
-      );
       await parkedCase(page, {
         position,
         label: `R2 ${position} the pane narrows and widens back`,
