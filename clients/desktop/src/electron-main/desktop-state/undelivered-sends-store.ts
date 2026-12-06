@@ -1048,7 +1048,8 @@ export class UndeliveredSendsStore {
           caller.windowId,
         );
         // Memory holds the change the disk shows, so every window is told
-        // of it; the writer builds nothing on a change not proven saved.
+        // of it. The answer says it is not proven saved: a value read back
+        // afterwards proves nothing.
         if (committed.kind === "unproven")
           return {
             ...undecided("the change could not be proven saved"),
