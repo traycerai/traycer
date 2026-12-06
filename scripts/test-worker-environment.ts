@@ -5,8 +5,6 @@ import process from "node:process";
 // Setup runs again for each file, including files sharing an unisolated worker.
 const allowed = new Set([
   "PATH", // locate Bun/Node/Git and the executable fixtures used by subprocess tests.
-  "NO_PROXY", // a runner whose Node routes through a proxy (NODE_USE_ENV_PROXY) keeps loopback dials direct; read by Node after this scrub.
-  "no_proxy", // lower-case spelling of the same list.
   "HOME", // seed existing private-home setup and POSIX path tests.
   "USERPROFILE", // Windows equivalent for home resolution and its sandbox setup.
   "TMPDIR", // POSIX test scratch and the host run's private temp root.
