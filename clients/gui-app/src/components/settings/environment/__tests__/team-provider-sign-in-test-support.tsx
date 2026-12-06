@@ -35,6 +35,7 @@ export async function mountTeamProviders(options: {
   readonly records: readonly TeamProfileRecordWireRow[];
   readonly revision: () => string;
   readonly answerAfterRequest: () => TeamAwaitLoginWireAnswer;
+  readonly startAnswer?: ReturnType<typeof teamLoginStartedAnswer>;
 }): Promise<TeamBoundaryPageHarness> {
   teamProfileRecordHttpBoundary.list = {
     status: 200,
@@ -56,7 +57,7 @@ export async function mountTeamProviders(options: {
       }),
       "providers.startLogin": () => {
         awaits = 0;
-        return teamLoginStartedAnswer();
+        return options.startAnswer ?? teamLoginStartedAnswer();
       },
       "providers.awaitLogin": () => {
         awaits += 1;
