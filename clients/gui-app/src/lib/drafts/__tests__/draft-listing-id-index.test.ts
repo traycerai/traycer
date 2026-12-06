@@ -15,6 +15,7 @@ import {
   useTabRecoveryHistory,
 } from "@/lib/tab-recovery/history";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import { STORE_KEYS, persistKey } from "@/lib/persist/keys";
 import {
   useComposerDraftStore,
   type DraftState,
@@ -34,6 +35,7 @@ import {
 
 const ACCOUNT_ID = "id-index-account";
 const OWNER_HOST_ID = "host-owner";
+const COMPOSER_KEY = persistKey(STORE_KEYS.composerDraftByTask);
 const PRIMER_ID = "unrelated-draft";
 
 let hostCounter = 0;
@@ -439,7 +441,7 @@ describe("a listing that moves a row to a new draft id", () => {
 });
 
 describe("two composer rows carrying one draft id", () => {
-  it("a host delete clears the first in record order and leaves the second", async () => {
+  it("rows loaded from saved data with a shared id: a host delete clears the first in record order and leaves the second", async () => {
     const first = seedComposerRow(
       { epicId: "epic-d", chatId: "chat-first" },
       "shared-id",
@@ -450,16 +452,38 @@ describe("two composer rows carrying one draft id", () => {
       "shared-id",
       1,
     );
-    const rows = useComposerDraftStore.getState().drafts;
-    const firstBefore = rows[first];
-    const secondBefore = rows[second];
-    expect(Object.keys(rows)).toEqual([first, second]);
+    const saved = window.localStorage.getItem(COMPOSER_KEY);
+    if (saved === null) throw new Error("the store persisted nothing");
+    useComposerDraftStore.setState({ drafts: {} });
+    window.localStorage.setItem(COMPOSER_KEY, saved);
+
+    await useComposerDraftStore.persist.rehydrate();
+
+    const loaded = useComposerDraftStore.getState().drafts;
+    expect(Object.keys(loaded)).toEqual([first, second]);
+    expect(loaded[first]?.draftId).toBe("shared-id");
+    expect(loaded[second]?.draftId).toBe("shared-id");
+    // A row read from saved data is dirty until the host acknowledges it, and
+    // a dirty row keeps its content against a tombstone.
+    useComposerDraftStore.setState((state) => ({
+      drafts: Object.fromEntries(
+        Object.entries(state.drafts).map(([key, row]) => [
+          key,
+          row === undefined
+            ? row
+            : { ...row, syncedGeneration: row.generation },
+        ]),
+      ),
+    }));
+    const firstLoaded = useComposerDraftStore.getState().drafts[first];
+    const secondLoaded = useComposerDraftStore.getState().drafts[second];
+    await primeIndexes();
 
     await listDrafts([], ["shared-id"]);
 
     const after = useComposerDraftStore.getState().drafts;
-    expect(after[first]?.resetEpoch).toBe((firstBefore?.resetEpoch ?? 0) + 1);
-    expect(after[second]).toBe(secondBefore);
+    expect(after[first]?.resetEpoch).toBe((firstLoaded?.resetEpoch ?? 0) + 1);
+    expect(after[second]).toBe(secondLoaded);
   });
 });
 

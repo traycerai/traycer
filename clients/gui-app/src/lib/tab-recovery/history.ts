@@ -431,17 +431,37 @@ export function pruneRecoveryTiles(
   );
 }
 /** Permanent deletion must not be undone by a later reopen command. */
+/**
+ * The draft ids `entries` holds, built once per `entries` array: a write
+ * replaces the array, so the set can never describe another one. A drafts
+ * listing asks once per tombstone, so asking costs no pass over the history.
+ */
+const draftIdsOfEntries = new WeakMap<
+  readonly TabRecoveryEntry[],
+  ReadonlySet<string>
+>();
+
+function heldDraftIds(
+  entries: readonly TabRecoveryEntry[],
+): ReadonlySet<string> {
+  const indexed = draftIdsOfEntries.get(entries);
+  if (indexed !== undefined) return indexed;
+  const draftIds = new Set<string>();
+  for (const entry of entries) {
+    for (const item of entry.items) {
+      if (item.kind === "draft") draftIds.add(item.draftId);
+    }
+  }
+  draftIdsOfEntries.set(entries, draftIds);
+  return draftIds;
+}
+
 export function pruneRecoveryDraft(draftId: string): void {
   const { ready, entries } = useTabRecoveryHistory.getState();
   if (!ready) pendingDraftPrunes.add(draftId);
   // A replace writes the whole history to IndexedDB, and a drafts listing
   // calls this once per tombstone: an id no entry holds writes nothing.
-  const held = entries.some((entry) =>
-    entry.items.some(
-      (item) => item.kind === "draft" && item.draftId === draftId,
-    ),
-  );
-  if (!held) return;
+  if (!heldDraftIds(entries).has(draftId)) return;
   replaceEntries(
     entries.flatMap<TabRecoveryEntry>((entry) => {
       const items = entry.items.filter(
@@ -468,15 +488,7 @@ export function recoveryEpicIds(
 }
 /** Keep referenced saved rows locally available while their close action exists. */
 export function recoveryDraftIds(): ReadonlySet<string> {
-  return new Set(
-    useTabRecoveryHistory
-      .getState()
-      .entries.flatMap((entry) =>
-        entry.items.flatMap((item) =>
-          item.kind === "draft" ? [item.draftId] : [],
-        ),
-      ),
-  );
+  return heldDraftIds(useTabRecoveryHistory.getState().entries);
 }
 export function discardRecoveryTab(tabId: string): void {
   replaceEntries(

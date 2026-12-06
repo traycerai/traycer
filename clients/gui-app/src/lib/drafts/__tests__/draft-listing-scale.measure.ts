@@ -67,6 +67,8 @@ const WRITES = 100;
 // rows overflow.
 const LANDING_ROWS = 5_000;
 const LOOKUP_BUDGET_MS = 30;
+const RECOVERY_TABS = 40_000;
+const RECOVERY_BUDGET_MS = 100;
 
 function typed(text: string): JsonContent {
   return {
@@ -209,6 +211,32 @@ function seedStores(): void {
   useNewConversationModalStore.setState({ draftPatchesByEpicId: patches });
 }
 
+/** One recovery entry holding `count` closed draft tabs. */
+function seedRecoveryHistory(count: number): void {
+  useTabRecoveryHistory.setState({
+    entries: [
+      {
+        kind: "header",
+        id: "recovery-scale",
+        bulk: true,
+        items: Array.from({ length: count }, (_, index) => ({
+          kind: "draft",
+          draftId: `closed-${String(index)}`,
+          hostId: null,
+          index,
+        })),
+      },
+    ],
+    ready: true,
+  });
+}
+
+function recoveryItemCount(): number {
+  return useTabRecoveryHistory
+    .getState()
+    .entries.reduce((sum, entry) => sum + entry.items.length, 0);
+}
+
 /** A host document for a chat address no stored row occupies, under a new id. */
 function composerInsertDocument(n: number): DraftDocument {
   return {
@@ -311,6 +339,19 @@ describe("drafts listing cost against stored drafts", () => {
     const elapsedMs = await timeTombstoneListing();
 
     expect(elapsedMs).toBeLessThan(BUDGET_MS);
+  }, 60_000);
+});
+
+describe("drafts listing cost against the tab-recovery history", () => {
+  it(`applies ${String(TOMBSTONES)} tombstones for unheld ids over ${String(RECOVERY_TABS)} closed draft tabs within ${String(RECOVERY_BUDGET_MS)} ms`, async () => {
+    seedRecoveryHistory(RECOVERY_TABS);
+    await timeTombstoneListing();
+    resetStores();
+
+    const elapsedMs = await timeTombstoneListing();
+
+    expect(recoveryItemCount()).toBe(RECOVERY_TABS);
+    expect(elapsedMs).toBeLessThan(RECOVERY_BUDGET_MS);
   }, 60_000);
 });
 
