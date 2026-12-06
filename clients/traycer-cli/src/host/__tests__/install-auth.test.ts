@@ -3158,6 +3158,12 @@ describe("install auth helpers", () => {
         [auth.userId, TEST_HOST_ID, 1, 2_000],
         [auth.userId, TEST_HOST_ID, 1, 2_000],
       ]);
+      const [probeOrder] =
+        mocks.provisionInstalledHostCredentialMock.mock.invocationCallOrder;
+      const [discardBefore, discardAfter] =
+        mocks.forgetCliTeamHostTokenMock.mock.invocationCallOrder;
+      expect(discardBefore).toBeLessThan(probeOrder);
+      expect(discardAfter).toBeGreaterThan(probeOrder);
     },
   );
 
