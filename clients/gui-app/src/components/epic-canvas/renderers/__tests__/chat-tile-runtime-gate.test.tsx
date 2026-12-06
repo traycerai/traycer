@@ -267,6 +267,61 @@ describe("<ChatTilePreContent />: a sandbox a member destroyed", () => {
   });
 });
 
+describe("<ChatTilePreContent />: a chat its own host set aside", () => {
+  const SET_ASIDE_SENTENCE =
+    "This chat couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.";
+  const SET_ASIDE = {
+    code: "CHAT_SET_ASIDE",
+    reason: `CHAT_SET_ASIDE: ${SET_ASIDE_SENTENCE}`,
+    upgradeGuidance: null,
+  };
+
+  it.each([
+    ["the task's own computer", "local"],
+    ["another computer", "remote"],
+  ] as const)(
+    "shows the set-aside sentence and Report, and no Try again, on %s",
+    (_where, hostKind) => {
+      renderPreContent(
+        frameForHostKind(firstRenderWait(), "reachable", vi.fn(), hostKind),
+        session({ connectionStatus: "closed", fatalClose: SET_ASIDE }),
+      );
+
+      expect(screen.getByText(SET_ASIDE_SENTENCE)).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Report issue" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      expect(arm()).not.toBe("failed");
+    },
+  );
+
+  it("is not the generic failure body", () => {
+    renderPreContent(
+      frameFor(firstRenderWait(), "reachable", vi.fn()),
+      session({ connectionStatus: "closed", fatalClose: SET_ASIDE }),
+    );
+
+    expect(screen.queryByText(/could not be opened/i)).toBeNull();
+  });
+
+  it("leaves another fatal close on the generic body, with Try again", () => {
+    renderPreContent(
+      frameFor(firstRenderWait(), "reachable", vi.fn()),
+      session({
+        connectionStatus: "closed",
+        fatalClose: {
+          code: "CHAT_STORE_UNUSABLE",
+          reason: "CHAT_STORE_UNUSABLE: damaged",
+          upgradeGuidance: null,
+        },
+      }),
+    );
+
+    expect(arm()).toBe("failed");
+    expect(screen.queryByText(SET_ASIDE_SENTENCE)).toBeNull();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+  });
+});
+
 describe("<ChatTilePreContent />: the calm waits", () => {
   it("names the host from the first frame, spins politely, and offers nothing", () => {
     renderPreContent(
