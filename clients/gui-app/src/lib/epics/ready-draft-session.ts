@@ -90,7 +90,8 @@ export function useReadyDraftSession(input: {
     hostId !== null &&
     hasText &&
     settings !== null &&
-    settings.harnessId === "claude";
+    settings.harnessId === "claude" &&
+    settings.model.length > 0;
   const host = useHostDirectoryEntry(wanted ? hostId : null);
   const auth = useStreamAuthRevalidator();
   const client = useHostStreamClientFor(host, auth);

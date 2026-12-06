@@ -802,11 +802,20 @@ function ComputerLandingComposer(
   const hasSubmittableContent = contentIsSubmittable(runtimeState.content);
   // Keyed like the draft the first edit creates (`ensureBoundDraftId`), so a
   // window's first draft, still unbound while it is written, starts too.
+  // The settings Send builds (`buildChatRunSettings` over the toolbar), kept
+  // stable while the toolbar's selection is unchanged.
+  const toolbarSettingsKey = useStore(toolbarStore, (state) =>
+    JSON.stringify(buildChatRunSettings(state)),
+  );
+  const readyDraftSettings = useMemo(
+    () => buildChatRunSettings(toolbarStore.getState()),
+    [toolbarSettingsKey, toolbarStore],
+  );
   useReadyDraftSession({
     draftId: draftId ?? props.pendingCreateId,
     hostId: resolvedHostId,
     hasText: hasSubmittableContent,
-    settings: landingEditMark.settings ?? settingsSeed,
+    settings: readyDraftSettings,
     workspacePaths: readyDraftWorkspacePaths,
   });
   const draftWorkspace = useLandingDraftStore((state) => {
