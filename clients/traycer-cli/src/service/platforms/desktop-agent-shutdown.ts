@@ -91,8 +91,8 @@ export type CooperativeShutdownOutcome =
 // The host refused the update's claim: the staged build failed its check, or
 // the host could not check it now. Unlike `busy`, waiting for work to finish
 // clears neither, so the update ends here instead of waiting on the host.
-// Only the update's claim carries the cause the host refuses this way; every
-// other lane reads the denial as `busy`, as it always has.
+// Only the update's claim carries the cause the host refuses this way; a
+// denial of either literal without the update cause is read as busy.
 export type UpdateRefusedOutcome = {
   readonly kind: "update-refused";
   readonly denied: "update-unverified" | "update-unchecked";
