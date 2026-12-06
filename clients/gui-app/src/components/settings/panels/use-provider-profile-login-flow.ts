@@ -324,6 +324,24 @@ function resolveProfileOutcome(
   }
 }
 
+function resolvePersonalProfileOutcome(
+  outcome: SettledProfileOutcome | null,
+  mode: ProviderProfileLoginFlowMode,
+  result: AwaitLoginAnswer,
+  reader: CachedProviderProfilesReader | null,
+): ProfileOutcomeResolution | null {
+  if (reader === null && outcome?.kind !== "target-refused") return null;
+  return resolveProfileOutcome(
+    outcome,
+    mode,
+    () => (result.state?.profiles ?? []).map((profile) => providerProfileSchema.parse(profile)),
+    reader === null ? null : {
+      listedProfiles: reader.listedProfiles,
+      outcomeEnvironmentId: result.profileOutcomeEnvironmentId,
+    },
+  );
+}
+
 /**
  * Bounded auto-restart on a rejected/expired code-paste attempt:
  * 2 fresh-login retries per flow,
@@ -450,7 +468,7 @@ export function classifyProfileAwaitResult(
 }
 
 function classifyAwaitResultForAttempt(
-  result: AwaitLoginResult,
+  result: AwaitLoginAnswer,
   attempt: {
     readonly target: ProviderLoginTarget | null;
     readonly mode: ProviderProfileLoginFlowMode;
@@ -461,6 +479,8 @@ function classifyAwaitResultForAttempt(
 ): AwaitLoginResolution {
   const { target, mode, existingProfileId, nextProfileId, awaitProfileId } =
     attempt;
+  if (target === null && result.signInRecordingEnded !== null)
+    return { kind: "notAuthenticated" };
   return target === null && mode === "reauth" && existingProfileId === null
     ? classifyAmbientAwaitResult(result)
     : classifyProfileAwaitResult(
@@ -1506,24 +1526,9 @@ export function useProviderDestinationLoginFlow(
               });
               return;
             }
-            const outcome =
-              target !== null ||
-              (profileOutcomes === null && profileOutcome?.kind !== "target-refused")
-                ? null
-                : resolveProfileOutcome(
-                    profileOutcome,
-                    mode,
-                    () =>
-                      (result.state?.profiles ?? []).map((profile) =>
-                        providerProfileSchema.parse(profile),
-                      ),
-                    profileOutcomes === null
-                      ? null
-                      : {
-                          listedProfiles: profileOutcomes.listedProfiles,
-                          outcomeEnvironmentId: result.profileOutcomeEnvironmentId,
-                        },
-                  );
+            const outcome = target === null
+              ? resolvePersonalProfileOutcome(profileOutcome, mode, result, profileOutcomes)
+              : null;
             if (outcome !== null) {
               settleProfileOutcome(thisAttemptId, outcome);
               return;
@@ -1543,9 +1548,7 @@ export function useProviderDestinationLoginFlow(
               awaitOnce();
               return;
             }
-            const resolution = target === null && result.signInRecordingEnded !== null
-              ? { kind: "notAuthenticated" as const }
-              : classifyAwaitResultForAttempt(result, {
+            const resolution = classifyAwaitResultForAttempt(result, {
               target,
               mode,
               existingProfileId,

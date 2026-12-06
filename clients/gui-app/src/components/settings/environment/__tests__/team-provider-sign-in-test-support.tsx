@@ -10,6 +10,7 @@ import {
   teamProfileRecordHttpBoundary,
   teamProfileRecordsBody,
   type TeamAwaitLoginWireAnswer,
+  type TeamStartLoginWireAnswer,
   type TeamBoundaryPageHarness,
   type TeamProfileRecordWireRow,
 } from "./team-configuration-test-support";
@@ -35,7 +36,7 @@ export async function mountTeamProviders(options: {
   readonly records: readonly TeamProfileRecordWireRow[];
   readonly revision: () => string;
   readonly answerAfterRequest: () => TeamAwaitLoginWireAnswer;
-  readonly startAnswer?: ReturnType<typeof teamLoginStartedAnswer>;
+  readonly startAnswer?: TeamStartLoginWireAnswer;
 }): Promise<TeamBoundaryPageHarness> {
   teamProfileRecordHttpBoundary.list = {
     status: 200,
