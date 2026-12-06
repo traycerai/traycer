@@ -30,8 +30,10 @@
 // publish workflow runs `npm publish` from `dist-npm/`.
 
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
+const { thirdPartyNotices } = require("./third-party-notices.cjs");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..", "..");
 const workspaceRoot = path.resolve(__dirname, "..");
@@ -46,6 +48,8 @@ const cliTsconfig = path.join(workspaceRoot, "tsconfig.json");
 // Node runs the extensionless, `"use strict"` CJS bundle as CommonJS.
 const BUNDLE_BASENAME = "traycer";
 const outputBundle = path.join(distDir, BUNDLE_BASENAME);
+// The licence texts of the third-party code the bundle inlines.
+const NOTICES_BASENAME = "THIRD_PARTY_NOTICES.txt";
 
 // Published npm identity. Decoupled from the workspace package name on
 // purpose — see the file header.
@@ -127,11 +131,28 @@ function main() {
     // the value and break version resolution.
     `--define:process.env.TRAYCER_CLI_VERSION=${JSON.stringify(cliVersion)}`,
     `--define:process.env.TRAYCER_CLI_SENTRY_DSN=${JSON.stringify(cliSentryDsn)}`,
+    // The npm bin runs on the user's own Node, which may have no ML-DSA, so
+    // it keeps the pure-JavaScript verifier (`src/registry/mldsa65-verify.ts`).
+    `--define:process.env.TRAYCER_CLI_MLDSA_JS_FALLBACK=${JSON.stringify("1")}`,
   ];
-  execFileSync(resolveEsbuildBin(), args, {
-    cwd: workspaceRoot,
-    stdio: "inherit",
-  });
+  const metaDir = fs.mkdtempSync(path.join(os.tmpdir(), "traycer-cli-npm-"));
+  const metafile = path.join(metaDir, "meta.json");
+  try {
+    execFileSync(resolveEsbuildBin(), [...args, `--metafile=${metafile}`], {
+      cwd: workspaceRoot,
+      stdio: "inherit",
+    });
+    fs.writeFileSync(
+      path.join(distDir, NOTICES_BASENAME),
+      thirdPartyNotices(
+        JSON.parse(fs.readFileSync(metafile, "utf8")),
+        workspaceRoot,
+      ),
+      "utf8",
+    );
+  } finally {
+    fs.rmSync(metaDir, { recursive: true, force: true });
+  }
 
   // The CLI entry (src/index.ts) carries its own `#!/usr/bin/env -S bun`
   // hashbang, which esbuild preserves verbatim on line 1. The npm bin
@@ -174,7 +195,7 @@ function main() {
     // opens with `"use strict";`); omitting the field keeps the manifest
     // unambiguous regardless of host defaults.
     bin: { [binCommand]: BUNDLE_BASENAME },
-    files: [BUNDLE_BASENAME],
+    files: [BUNDLE_BASENAME, NOTICES_BASENAME],
     engines: workspaceManifest.engines || { node: ENGINES_NODE },
     repository: workspaceManifest.repository || {
       type: "git",

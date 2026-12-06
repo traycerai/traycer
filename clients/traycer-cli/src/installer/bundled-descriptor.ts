@@ -1,10 +1,16 @@
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { z } from "zod";
+import { hostDescriptorBindingFields } from "@traycer-clients/shared/release-verify/descriptor";
+import { MLDSA_SIDECAR_SUFFIX } from "@traycer-clients/shared/release-verify/mldsa";
 import { config } from "../config";
 import { currentHostPlatformKey } from "../registry/platform-key";
-import { loadTrustedKeys } from "../registry/trusted-keys";
-import { verifyMinisignArchive } from "../registry/minisign";
+import { loadTrustedKeys, type TrustedKeySet } from "../registry/trusted-keys";
+import {
+  verifyMinisignArchive,
+  type MldsaSidecarCheck,
+} from "../registry/minisign";
+import { readMldsaSidecarFile } from "../registry/mldsa";
 import { verifyLocalAsset } from "../registry/verify-local-asset";
 import {
   evaluateHostClientFloor,
@@ -16,17 +22,7 @@ import { CLI_ERROR_CODES, CliError, cliError } from "../runner/errors";
 
 const descriptorSchema = z
   .object({
-    version: z.string().min(1),
-    platformKey: z.enum([
-      "darwin-arm64",
-      "darwin-x64",
-      "linux-arm64",
-      "linux-x64",
-      "win32-x64",
-      "win32-arm64",
-    ]),
-    sha256: z.string().regex(/^[a-f0-9]{64}$/i),
-    sizeBytes: z.number().int().positive().safe(),
+    ...hostDescriptorBindingFields,
     publicKeyId: z.string().regex(/^[a-f0-9]{16}$/i),
     requiredCliVersion: z.string().min(1).nullable(),
     minimumEpoch: z.number().int().positive().safe().nullable(),
@@ -36,6 +32,20 @@ const descriptorSchema = z
   .strict();
 
 export type BundledHostDescriptor = z.infer<typeof descriptorSchema>;
+
+// A bundled countersignature sits beside the minisign signature it covers.
+function mldsaSidecarCheck(
+  signaturePath: string,
+  trusted: TrustedKeySet,
+): MldsaSidecarCheck | null {
+  if (trusted.mldsaKeys === null) return null;
+  const sidecarPath = `${signaturePath}${MLDSA_SIDECAR_SUFFIX}`;
+  return {
+    readSidecar: () => readMldsaSidecarFile(sidecarPath),
+    sidecarSourceLabel: sidecarPath,
+    keys: trusted.mldsaKeys,
+  };
+}
 
 export async function readBundledHostDescriptor(
   archivePath: string,
@@ -47,11 +57,13 @@ export async function readBundledHostDescriptor(
   );
   try {
     const trusted = await loadTrustedKeys();
+    const signaturePath = `${descriptorPath}.minisig`;
     const signature = await verifyMinisignArchive({
       archivePath: descriptorPath,
-      signatureText: await readFile(`${descriptorPath}.minisig`, "utf8"),
-      signatureSourceLabel: `${descriptorPath}.minisig`,
+      signature: await readFile(signaturePath),
+      signatureSourceLabel: signaturePath,
       trustedKeys: trusted.keys,
+      mldsa: mldsaSidecarCheck(signaturePath, trusted),
     });
     const raw: unknown = JSON.parse(await readFile(descriptorPath, "utf8"));
     const descriptor = descriptorSchema.parse(raw);
@@ -101,12 +113,14 @@ export async function verifyBundledHostArchive(
   }
   try {
     const trusted = await loadTrustedKeys();
+    const signaturePath = `${archivePath}.minisig`;
     return await verifyLocalAsset({
       archivePath,
       ...descriptor,
-      signatureText: await readFile(`${archivePath}.minisig`, "utf8"),
-      signatureSourceLabel: `${archivePath}.minisig`,
+      signature: await readFile(signaturePath),
+      signatureSourceLabel: signaturePath,
       trustedKeys: trusted.keys,
+      mldsa: mldsaSidecarCheck(signaturePath, trusted),
     });
   } catch (cause) {
     if (cause instanceof CliError) throw cause;

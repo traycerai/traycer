@@ -1,10 +1,14 @@
+import { execFileSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   renameSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import type { PathLike, RmOptions } from "node:fs";
@@ -39,6 +43,9 @@ const mocks = vi.hoisted(() => ({
   forceUnlinkFailureForPath: null as string | null,
   forceRmFailureForPath: null as string | null,
   rejectRenameVerifier: false,
+  // Faults on the handle the evidence reader opens.
+  evidenceReadLimit: null as number | null,
+  evidenceCloseFails: false,
   unlinkCalls: 0,
   rmCalls: 0,
 }));
@@ -47,6 +54,36 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
+    open: async (...args: Parameters<typeof actual.open>) => {
+      const handle = await actual.open(...args);
+      const limit = mocks.evidenceReadLimit;
+      const closeFails = mocks.evidenceCloseFails;
+      if (
+        !String(args[0]).endsWith("staged.mldsa.json") ||
+        (limit === null && !closeFails)
+      ) {
+        return handle;
+      }
+      return {
+        stat: () => handle.stat(),
+        read: (
+          buffer: Buffer,
+          offset: number,
+          length: number,
+          position: number,
+        ) =>
+          handle.read(
+            buffer,
+            offset,
+            Math.min(length, limit ?? length),
+            position,
+          ),
+        close: async () => {
+          await handle.close();
+          if (closeFails) throw new Error("simulated close failure");
+        },
+      };
+    },
     unlink: async (path: PathLike) => {
       mocks.unlinkCalls += 1;
       if (path === mocks.forceUnlinkFailureForPath) {
@@ -139,9 +176,13 @@ import {
 } from "../../manifest/host-install";
 import {
   HOST_STAGED_RECORD_SCHEMA_VERSION,
+  readHostStagedRecord,
   writeHostStagedRecordAt,
+  writeStageCountersignatureEvidence,
   type HostStagedRecord,
 } from "../../manifest/host-staged";
+import { config } from "../../config";
+import { makeMldsaKey } from "../../registry/__tests__/mldsa-test-helpers";
 import { invalidateAsideDir } from "../aside-dirs";
 import { purgeHostStage, reconcileHostStage } from "../stage-reconcile";
 
@@ -579,5 +620,352 @@ describe("reconcileHostStage", () => {
     await reconcileHostStage(ENV);
     const read = await readHostInstallRecord(ENV);
     expect(read?.version).toBe(written.version);
+  });
+});
+
+describe("reconcileHostStage countersignature evidence", () => {
+  let originalMldsaPubkeys: readonly string[];
+
+  beforeEach(async () => {
+    sandboxRoot = mkdtempSync(join(tmpdir(), "traycer-stage-mldsa-test-"));
+    osHome.current = sandboxRoot;
+    originalMldsaPubkeys = config.hostTrustedMldsaPubkeys;
+    config.hostTrustedMldsaPubkeys = [makeMldsaKey().publicKeyText];
+    await writeInstall("1.0.0", {});
+  });
+
+  afterEach(() => {
+    mocks.evidenceReadLimit = null;
+    mocks.evidenceCloseFails = false;
+    config.hostTrustedMldsaPubkeys = originalMldsaPubkeys;
+    rmSync(sandboxRoot, { recursive: true, force: true });
+  });
+
+  function writeEvidence(stageId: string, archiveSha256: string | null): void {
+    writeFileSync(
+      join(stagedDirFor(ENV), "staged.mldsa.json"),
+      JSON.stringify({ stageId, archiveSha256 }),
+    );
+  }
+
+  it.each([
+    ["there is none", null],
+    ["it names another stage", "other-stage-id"],
+  ])("deletes a registry stage when %s", async (_name, evidenceStageId) => {
+    const record = await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
+    if (evidenceStageId !== null) {
+      writeEvidence(evidenceStageId, record.archiveSha256);
+    }
+
+    const result = await reconcileHostStage(ENV);
+
+    expect(result.stageDeletedReason).toBe("missing-countersignature");
+    expect(existsSync(stagedDirFor(ENV))).toBe(false);
+  });
+
+  // An archive chooses what its own tree holds, so these stand where the
+  // installer's evidence would, over a stage an older CLI recorded.
+  async function deletesStageWithLinkedEvidence(
+    link: typeof linkSync,
+  ): Promise<void> {
+    await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
+    link(
+      join(stagedDirFor(ENV), "staged.json"),
+      join(stagedDirFor(ENV), "staged.mldsa.json"),
+    );
+
+    const result = await reconcileHostStage(ENV);
+
+    expect(result.stageDeletedReason).toBe("missing-countersignature");
+    expect(existsSync(stagedDirFor(ENV))).toBe(false);
+  }
+
+  it.skipIf(process.platform === "win32")(
+    "deletes a stage whose evidence is a symlink to staged.json",
+    () => deletesStageWithLinkedEvidence(symlinkSync),
+  );
+
+  it("deletes a stage whose evidence is a hard link to staged.json", () =>
+    deletesStageWithLinkedEvidence(linkSync));
+
+  it("deletes a stage whose evidence carries an extra key", async () => {
+    const record = await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
+    writeFileSync(
+      join(stagedDirFor(ENV), "staged.mldsa.json"),
+      JSON.stringify({
+        stageId: record.stageId,
+        archiveSha256: record.archiveSha256,
+        extra: true,
+      }),
+    );
+
+    const result = await reconcileHostStage(ENV);
+
+    expect(result.stageDeletedReason).toBe("missing-countersignature");
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "refuses to write evidence through an entry already at its name",
+    async () => {
+      const record = await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
+      const executable = join(stagedDirFor(ENV), record.executablePath);
+      symlinkSync(executable, join(stagedDirFor(ENV), "staged.mldsa.json"));
+
+      await expect(
+        writeStageCountersignatureEvidence(stagedDirFor(ENV), record),
+      ).rejects.toMatchObject({ code: "E_HOST_INSTALL_FAILED" });
+      expect(readFileSync(executable, "utf8")).toBe("binary");
+    },
+  );
+
+  it("restores an older aside with evidence over a newer one without", async () => {
+    const stagedDir = stagedDirFor(ENV);
+    const older = `${stagedDir}.old-${Date.now() - 1000}`;
+    const newer = `${stagedDir}.old-${Date.now()}`;
+    const record = await writeStagedAt(older, "1.5.0", { stageId: "older" });
+    writeFileSync(
+      join(older, "staged.mldsa.json"),
+      JSON.stringify({
+        stageId: record.stageId,
+        archiveSha256: record.archiveSha256,
+      }),
+    );
+    await writeStagedAt(newer, "1.6.0", { stageId: "newer" });
+
+    const result = await reconcileHostStage(ENV);
+
+    expect(result.stagedAsideOutcome).toBe("restored");
+    expect(result.stageDeletedReason).toBeNull();
+    expect(
+      JSON.parse(readFileSync(join(stagedDir, "staged.mldsa.json"), "utf8")),
+    ).toMatchObject({ stageId: "older" });
+  });
+
+  // chmod cannot make a file unreadable to root, nor on Windows.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "keeps a stage whose evidence cannot be read, and trusts it once it can",
+    async () => {
+      const record = await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
+      writeEvidence("test-stage-id", record.archiveSha256);
+      const evidencePath = join(stagedDirFor(ENV), "staged.mldsa.json");
+      chmodSync(evidencePath, 0o000);
+
+      const result = await reconcileHostStage(ENV);
+
+      expect(result.stageDeletedReason).toBeNull();
+      expect(existsSync(join(stagedDirFor(ENV), "staged.json"))).toBe(true);
+      expect(existsSync(evidencePath)).toBe(true);
+      await expect(readHostStagedRecord(ENV)).rejects.toMatchObject({
+        code: "E_HOST_INSTALL_RECORD_INVALID",
+      });
+
+      chmodSync(evidencePath, 0o600);
+      expect((await reconcileHostStage(ENV)).stageDeletedReason).toBeNull();
+      expect((await readHostStagedRecord(ENV))?.stageId).toBe("test-stage-id");
+    },
+  );
+
+  // An aside left by an interrupted rename, countersigned, one version up.
+  async function writeCountersignedAside(
+    age: number,
+    version: string,
+    stageId: string,
+  ): Promise<string> {
+    const aside = `${stagedDirFor(ENV)}.old-${Date.now() - age}`;
+    const record = await writeStagedAt(aside, version, { stageId });
+    writeFileSync(
+      join(aside, "staged.mldsa.json"),
+      JSON.stringify({ stageId, archiveSha256: record.archiveSha256 }),
+    );
+    return aside;
+  }
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "restores a sole aside whose evidence cannot be read, and trusts it once it can",
+    async () => {
+      const aside = await writeCountersignedAside(0, "1.5.0", "sole");
+      chmodSync(join(aside, "staged.mldsa.json"), 0o000);
+      const evidencePath = join(stagedDirFor(ENV), "staged.mldsa.json");
+
+      const result = await reconcileHostStage(ENV);
+
+      expect(result.stagedAsideOutcome).toBe("restored");
+      expect(result.stageDeletedReason).toBeNull();
+      expect(existsSync(join(stagedDirFor(ENV), "staged.json"))).toBe(true);
+      expect(existsSync(evidencePath)).toBe(true);
+      await expect(readHostStagedRecord(ENV)).rejects.toMatchObject({
+        code: "E_HOST_INSTALL_RECORD_INVALID",
+      });
+
+      chmodSync(evidencePath, 0o600);
+      expect((await reconcileHostStage(ENV)).stageDeletedReason).toBeNull();
+      expect((await readHostStagedRecord(ENV))?.stageId).toBe("sole");
+    },
+  );
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "restores an older eligible aside over a newer unreadable one",
+    async () => {
+      await writeCountersignedAside(1000, "1.5.0", "older");
+      const newer = await writeCountersignedAside(0, "1.6.0", "newer");
+      chmodSync(join(newer, "staged.mldsa.json"), 0o000);
+
+      const result = await reconcileHostStage(ENV);
+
+      expect(result.stagedAsideOutcome).toBe("restored");
+      expect((await readHostStagedRecord(ENV))?.stageId).toBe("older");
+    },
+  );
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "restores a newer unreadable aside over an eligible one that is already installed",
+    async () => {
+      await writeInstall("1.5.0", {});
+      await writeCountersignedAside(1000, "1.5.0", "stale");
+      const newer = await writeCountersignedAside(0, "1.6.0", "newer");
+      chmodSync(join(newer, "staged.mldsa.json"), 0o000);
+
+      const result = await reconcileHostStage(ENV);
+
+      expect(result.stagedAsideOutcome).toBe("restored");
+      expect(result.stageDeletedReason).toBeNull();
+      chmodSync(join(stagedDirFor(ENV), "staged.mldsa.json"), 0o600);
+      expect((await readHostStagedRecord(ENV))?.stageId).toBe("newer");
+    },
+  );
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "does not restore an unreadable aside that is older than the install",
+    async () => {
+      await writeInstall("1.5.0", {});
+      const aside = await writeCountersignedAside(0, "1.4.0", "old");
+      chmodSync(join(aside, "staged.mldsa.json"), 0o000);
+
+      const result = await reconcileHostStage(ENV);
+
+      expect(result.stagedAsideOutcome).not.toBe("restored");
+      expect(existsSync(stagedDirFor(ENV))).toBe(false);
+    },
+  );
+
+  // The stale aside is the newer by timestamp, so the scan meets it first.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "looks past a newer stale aside to an older unreadable one",
+    async () => {
+      await writeInstall("1.5.0", {});
+      const older = await writeCountersignedAside(1000, "1.6.0", "viable");
+      await writeCountersignedAside(0, "1.5.0", "stale");
+      chmodSync(join(older, "staged.mldsa.json"), 0o000);
+
+      const result = await reconcileHostStage(ENV);
+
+      expect(result.stagedAsideOutcome).toBe("restored");
+      expect(result.stageDeletedReason).toBeNull();
+      chmodSync(join(stagedDirFor(ENV), "staged.mldsa.json"), 0o600);
+      expect((await readHostStagedRecord(ENV))?.stageId).toBe("viable");
+    },
+  );
+
+  it("looks past a newer stale aside to an older eligible one", async () => {
+    await writeInstall("1.5.0", {});
+    await writeCountersignedAside(1000, "1.6.0", "viable");
+    await writeCountersignedAside(0, "1.5.0", "stale");
+
+    const result = await reconcileHostStage(ENV);
+
+    expect(result.stageDeletedReason).toBeNull();
+    expect((await readHostStagedRecord(ENV))?.stageId).toBe("viable");
+  });
+
+  it("restores the newest aside, stale or not, when no key is baked", async () => {
+    config.hostTrustedMldsaPubkeys = [];
+    await writeInstall("1.5.0", {});
+    await writeCountersignedAside(1000, "1.6.0", "viable");
+    await writeCountersignedAside(0, "1.5.0", "stale");
+
+    const result = await reconcileHostStage(ENV);
+
+    expect(result.stagedAsideOutcome).toBe("restored");
+    expect(result.stageDeletedReason).toBe("stale-or-equal-version");
+  });
+
+  it("reads valid evidence across short reads", async () => {
+    const record = await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
+    writeEvidence("test-stage-id", record.archiveSha256);
+    mocks.evidenceReadLimit = 8;
+
+    const result = await reconcileHostStage(ENV);
+
+    expect(result.stageDeletedReason).toBeNull();
+    expect((await readHostStagedRecord(ENV))?.stageId).toBe("test-stage-id");
+  });
+
+  it("treats evidence whose handle fails to close as unreadable", async () => {
+    const record = await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
+    writeEvidence("test-stage-id", record.archiveSha256);
+    mocks.evidenceCloseFails = true;
+
+    const result = await reconcileHostStage(ENV);
+
+    expect(result.stageDeletedReason).toBeNull();
+    await expect(readHostStagedRecord(ENV)).rejects.toMatchObject({
+      code: "E_HOST_INSTALL_RECORD_INVALID",
+    });
+  });
+
+  it("deletes a stage whose evidence file reads 'unreadable'", async () => {
+    await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
+    writeFileSync(join(stagedDirFor(ENV), "staged.mldsa.json"), "unreadable");
+
+    const result = await reconcileHostStage(ENV);
+
+    expect(result.stageDeletedReason).toBe("missing-countersignature");
+  });
+
+  it("deletes a stage whose correct evidence is padded past 1024 bytes", async () => {
+    const record = await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
+    writeFileSync(
+      join(stagedDirFor(ENV), "staged.mldsa.json"),
+      `${JSON.stringify({
+        stageId: record.stageId,
+        archiveSha256: record.archiveSha256,
+      })}${" ".repeat(1024)}`,
+    );
+
+    const result = await reconcileHostStage(ENV);
+
+    expect(result.stageDeletedReason).toBe("missing-countersignature");
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "deletes a stage with a FIFO at the evidence name without waiting on it",
+    async () => {
+      await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
+      execFileSync("mkfifo", [join(stagedDirFor(ENV), "staged.mldsa.json")]);
+
+      const result = await reconcileHostStage(ENV);
+
+      expect(result.stageDeletedReason).toBe("missing-countersignature");
+    },
+  );
+
+  it("keeps a stage whose evidence matches its record", async () => {
+    const record = await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
+    writeEvidence("test-stage-id", record.archiveSha256);
+
+    const result = await reconcileHostStage(ENV);
+
+    expect(result.stageDeletedReason).toBeNull();
+    expect(existsSync(stagedDirFor(ENV))).toBe(true);
+  });
+
+  it("keeps a stage without evidence when no key is baked", async () => {
+    config.hostTrustedMldsaPubkeys = [];
+    await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
+
+    const result = await reconcileHostStage(ENV);
+
+    expect(result.stageDeletedReason).toBeNull();
+    expect(existsSync(stagedDirFor(ENV))).toBe(true);
   });
 });

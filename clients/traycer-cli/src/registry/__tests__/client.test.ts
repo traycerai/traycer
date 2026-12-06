@@ -23,12 +23,11 @@ import type { RegistryTransport } from "../client";
 import { CLI_ERROR_CODES, CliError, cliError } from "../../runner/errors";
 import {
   createFeedSigningKey,
-  signFeedPayload,
   type FeedSigningKey,
 } from "./signed-feed-test-helpers";
+import { archiveManifestData, signedManifest } from "./manifest-test-helpers";
 import {
   closeFaultServer,
-  sha256,
   startFaultServer,
 } from "./fault-server-test-helpers";
 
@@ -96,18 +95,21 @@ beforeAll(() => {
     join(testHomeMock.path, "host-trusted-pubkeys"),
     `${signingKey.publicKeyText}\n`,
   );
-  MANIFEST_BODY = signedManifest(MANIFEST_DATA);
-  FLOORED_MANIFEST_BODY = signedManifest({
-    ...MANIFEST_DATA,
-    latest: "9.0.0",
-    versions: [
-      {
-        ...MANIFEST_DATA.versions[0],
-        version: "9.0.0",
-        requiredCliVersion: "2.0.0",
-      },
-    ],
-  });
+  MANIFEST_BODY = signedManifest(MANIFEST_DATA, signingKey);
+  FLOORED_MANIFEST_BODY = signedManifest(
+    {
+      ...MANIFEST_DATA,
+      latest: "9.0.0",
+      versions: [
+        {
+          ...MANIFEST_DATA.versions[0],
+          version: "9.0.0",
+          requiredCliVersion: "2.0.0",
+        },
+      ],
+    },
+    signingKey,
+  );
 });
 
 beforeEach(() => {
@@ -125,52 +127,6 @@ afterAll(async () => {
   );
   rmSync(tmpRoot, { recursive: true, force: true });
 });
-
-function signedManifest(data: Record<string, unknown>): string {
-  const now = Date.now();
-  return signFeedPayload(
-    JSON.stringify({
-      ...data,
-      schemaVersion: 2,
-      feed: "host",
-      target: "production",
-      policyRevision: 1,
-      policyDigest: "a".repeat(64),
-      generatedAt: new Date(now).toISOString(),
-      expiresAt: new Date(now + 90 * 24 * 60 * 60 * 1000).toISOString(),
-    }),
-    signingKey,
-  );
-}
-
-function faultManifest(baseUrl: string): string {
-  return signedManifest({
-    generatedAt: "2026-05-15T12:00:00Z",
-    latest: "1.5.0",
-    versions: [
-      {
-        version: "1.5.0",
-        releasedAt: "2026-05-15T12:00:00Z",
-        releaseNotesUrl: "https://example.com/notes/1.5.0",
-        yanked: false,
-        deprecationReason: null,
-        requiredCliVersion: null,
-        platforms: {
-          "darwin-arm64": {
-            available: true,
-            unavailableReason: null,
-            url: `${baseUrl}/archive`,
-            sizeBytes: 6,
-            sha256: sha256("abcdef"),
-            signatureUrl: `${baseUrl}/archive.minisig`,
-            signatureAlgorithm: "minisign",
-            publicKeyId: "deadbeefdeadbeef",
-          },
-        },
-      },
-    ],
-  });
-}
 
 const MANIFEST_DATA = {
   schemaVersion: 1,
@@ -324,7 +280,12 @@ describe("registry client", () => {
     baseUrl = await startFaultServer((request, response) => {
       if (request.url === "/versions.signed.json") {
         response.writeHead(200, { "content-type": "application/json" });
-        response.end(faultManifest(baseUrl));
+        response.end(
+          signedManifest(
+            archiveManifestData(baseUrl, "deadbeefdeadbeef", []),
+            signingKey,
+          ),
+        );
         return;
       }
       if (request.url === "/archive") {
@@ -610,7 +571,7 @@ describe("registry client", () => {
     const client = await createRegistryClient({
       environment: "production",
       transport: {
-        fetchText: async () => signedManifest(manifestWithDupe),
+        fetchText: async () => signedManifest(manifestWithDupe, signingKey),
         downloadToFile: async () => ({ downloadedBytes: 0, sha256: "" }),
       },
       onProgress: null,
