@@ -1,4 +1,8 @@
 import {
+  hostOfFailedCall,
+  recordHostOfFailedCall,
+} from "@traycer-clients/shared/host-transport/host-failure-peer";
+import {
   QueryClient,
   useMutation,
   useQueryClient,
@@ -418,7 +422,7 @@ function useCreateChatForClient(
         // is the one whose registry changed.
         invalidateEpicChatRecords(queryClient, ctx.hostId);
       },
-      onError: (error, variables) => {
+      onError: (error, variables, ctx) => {
         if (
           ownerFence !== null &&
           ownerFence.ownerUserId !== currentProfileUserId()
@@ -441,6 +445,11 @@ function useCreateChatForClient(
         // dialog's precise-boundary refusal - genuinely terminal, nobody
         // retrying - is still reported.
         if (isRecoverableLatestForkRefusal(error, variables)) return;
+        // A refusal of the account on the computer the create was sent to:
+        // the toast's Settings action opens that computer's Providers.
+        const sentTo = ctx?.hostId ?? null;
+        if (sentTo !== null && hostOfFailedCall(error) === null)
+          recordHostOfFailedCall(error, sentTo);
         // WITH DETAIL, unlike its sibling mutations. A create is refused for
         // reasons that live entirely in the host's message and nowhere else:
         // the worktree the user asked for could not be made (`git worktree

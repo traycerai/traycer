@@ -7,12 +7,14 @@ import {
   vi,
   type Mock,
 } from "vitest";
-import { cleanup, render, renderHook, screen } from "@testing-library/react";
 import {
-  createElement,
-  type MouseEvent as ReactMouseEvent,
-  type ReactNode,
-} from "react";
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+} from "@testing-library/react";
+import { createElement, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 vi.mock("sonner", () => {
@@ -34,6 +36,8 @@ import { toast } from "sonner";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import type { SystemTabModalApi } from "@/stores/tabs/use-system-tab-modal";
+import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
+import { recordHostOfFailedCall } from "@traycer-clients/shared/host-transport/host-failure-peer";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { HostBelowMinimumError } from "@/lib/host/host-below-minimum-error";
 import { TileDoorCoverLayer } from "@/components/hosts/tile-door-cover";
@@ -1935,7 +1939,7 @@ describe("profile refusals by code", () => {
   beforeEach(() => {
     useDesktopDialogStore.setState({ reportIssueAvailable: true });
     openSettings = vi.fn<SystemTabModalApi["openSettings"]>();
-    const api: SystemTabModalApi = {
+    setSystemTabModalApi({
       active: null,
       openSettings,
       openHistory: vi.fn(),
@@ -1943,12 +1947,13 @@ describe("profile refusals by code", () => {
       setSection: vi.fn(),
       promoteToTab: vi.fn(),
       isOverlayActive: () => false,
-    };
-    setSystemTabModalApi(api);
+    });
   });
 
   afterEach(() => {
+    cleanup();
     setSystemTabModalApi(null);
+    useSettingsHostScopeStore.getState().reset();
     useDesktopDialogStore.setState({ reportIssueAvailable: false });
     vi.mocked(toast.error).mockClear();
   });
@@ -1973,14 +1978,32 @@ describe("profile refusals by code", () => {
       expect(options?.cancel).toMatchObject({ label: "Report issue" });
     });
 
-    it("shows PROFILE_DISABLED as its sentence alone, with Open settings and no report action", () => {
-      toaster(makeError("PROFILE_DISABLED", DISABLED_SENTENCE), FALLBACK);
+    it.each([
+      ["PROFILE_DISABLED", DISABLED_SENTENCE],
+      ["PROFILE_NOT_FOUND", "That profile no longer exists. Choose a profile."],
+    ] as const)(
+      "shows %s with no recorded host as its sentence alone",
+      (code, sentence) => {
+        toaster(makeError(code, sentence), FALLBACK);
+
+        expect(toast.error).toHaveBeenCalledTimes(1);
+        expect(toast.error).toHaveBeenCalledWith(sentence);
+      },
+    );
+
+    it("opens the Providers of the computer that refused PROFILE_DISABLED, not the one Settings shows", () => {
+      useSettingsHostScopeStore.getState().requestHost("host-a");
+      const error = makeError("PROFILE_DISABLED", DISABLED_SENTENCE);
+      recordHostOfFailedCall(error, "host-b");
+
+      toaster(error, FALLBACK);
 
       expect(toast.error).toHaveBeenCalledTimes(1);
       const [message, options] = vi.mocked(toast.error).mock.calls[0] ?? [];
       expect(message).toBe(DISABLED_SENTENCE);
       expect(options?.cancel).toBeUndefined();
       expect(options?.action).toMatchObject({ label: "Open settings" });
+      expect(useSettingsHostScopeStore.getState().pendingHostId).toBe("host-a");
 
       const action = options?.action;
       if (
@@ -1990,18 +2013,16 @@ describe("profile refusals by code", () => {
       ) {
         throw new Error("expected an action button");
       }
-      action.onClick({} as ReactMouseEvent<HTMLButtonElement>);
+      // Pressed as the toast's button is: a real click on a rendered button.
+      render(
+        createElement("button", { onClick: action.onClick }, "Open settings"),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Open settings" }));
+
+      expect(useSettingsHostScopeStore.getState().pendingHostId).toBe("host-b");
       expect(openSettings).toHaveBeenCalledWith(
         expect.objectContaining({ section: "providers" }),
       );
-    });
-
-    it("shows PROFILE_NOT_FOUND as its sentence alone, with no action", () => {
-      const sentence = "That profile no longer exists. Choose a profile.";
-      toaster(makeError("PROFILE_NOT_FOUND", sentence), FALLBACK);
-
-      expect(toast.error).toHaveBeenCalledTimes(1);
-      expect(toast.error).toHaveBeenCalledWith(sentence);
     });
   });
 });

@@ -43,6 +43,7 @@ import { HOST_UNKNOWN_OUTCOME_NOTICE } from "@/lib/host/host-write-outcome";
 export { HOST_UNKNOWN_OUTCOME_NOTICE } from "@/lib/host/host-write-outcome";
 export { toastHostUnknownOutcome } from "@/lib/host/host-write-notice";
 import { REMOVED_PROFILE_PIN_TEXT } from "@/components/providers/profile-sync-copy";
+import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
 
 /**
@@ -325,20 +326,29 @@ export function toastHostRefusalWithGuidance(
  * A profile refused for its state, by the code a host sends this client. The
  * host's sentence names the next step and no account, so it is the whole
  * toast, with no report action: nothing is broken. A disabled account offers
- * Settings → Providers, where it is turned on. Returns whether it toasted.
+ * Settings → Providers on the computer that refused, where it is turned on;
+ * with that computer unknown, Settings could show another one's accounts, so
+ * the sentence stands alone. Returns whether it toasted.
  */
 function toastedProfileRefusal(error: HostRpcError): boolean {
   switch (error.code) {
-    case "PROFILE_DISABLED":
+    case "PROFILE_DISABLED": {
+      const hostId = hostOfFailedCall(error);
+      if (hostId === null) {
+        toast.error(error.message);
+        return true;
+      }
       toast.error(error.message, {
         action: {
           label: "Open settings",
           onClick: () => {
+            carryViewedHostIntoSettingsScope(hostId);
             navigateToSettingsSection("providers");
           },
         },
       });
       return true;
+    }
     case "PROFILE_NOT_FOUND":
     case "PROFILE_NOT_READY":
     case "PROFILE_NOT_INHERITED":
