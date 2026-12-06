@@ -238,11 +238,7 @@ import { serviceLabelFor, serviceManifestPath } from "../../service";
 
 type EvidenceShape = "missing" | "other-stage" | "other-archive";
 
-seen.stopArgs = [
-  "--user",
-  "stop",
-  `${serviceLabelFor(ENV).id}.service`,
-];
+seen.stopArgs = ["--user", "stop", `${serviceLabelFor(ENV).id}.service`];
 
 function hostUnitStopLine(): string {
   return [seen.stopCommand, ...seen.stopArgs].join(" ");
@@ -389,8 +385,13 @@ function applyLane(force: boolean, noService: boolean) {
   });
 }
 
-function claimShutdowns(): { method: string; params: Record<string, unknown> }[] {
-  return seen.claims.filter((call) => call.method === "lifecycle.claimShutdown");
+function claimShutdowns(): {
+  method: string;
+  params: Record<string, unknown>;
+}[] {
+  return seen.claims.filter(
+    (call) => call.method === "lifecycle.claimShutdown",
+  );
 }
 
 function milestones(): string[] {
