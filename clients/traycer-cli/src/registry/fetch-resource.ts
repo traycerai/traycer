@@ -3,11 +3,8 @@ import { createReadStream, createWriteStream, type WriteStream } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import { hashFileSha256 } from "../installer/sha256";
-import {
-  MLDSA_SIDECAR_MAX_BYTES,
-  oversizeMldsaSidecarError,
-  readMldsaSidecarFile,
-} from "./mldsa";
+import { MLDSA_SIDECAR_MAX_BYTES } from "@traycer-clients/shared/release-verify/mldsa";
+import { oversizeMldsaSidecarError, readMldsaSidecarFile } from "./mldsa";
 import { registryFetch } from "./staging-release-auth";
 
 // Tiny resource fetcher used by the registry client. Supports the two
