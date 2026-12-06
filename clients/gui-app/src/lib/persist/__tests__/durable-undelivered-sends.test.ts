@@ -429,7 +429,11 @@ describe("undelivered sends on the desktop", () => {
     expect(stored(main, STAGES, surface)?.clientRequestId).toBe(handedKey);
 
     fs.failWrites = false;
-    created(window, id);
+    const createdKey = created(window, id);
+    expect(createdKey).not.toBeNull();
+    expect(stored(main, STAGES, surface)).toMatchObject({
+      clientRequestId: createdKey,
+    });
     fs.failWrites = true;
     expect(await claim(window, id, "chat-1")).toBe(false);
     fs.failWrites = false;

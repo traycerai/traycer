@@ -1,7 +1,7 @@
 import "fake-indexeddb/auto";
 import { JSDOM } from "jsdom";
 import { renderHook } from "@testing-library/react";
-import { afterEach, beforeEach, expect, vi } from "vitest";
+import { afterEach, beforeEach, expect, onTestFinished, vi } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -332,6 +332,52 @@ async function readAccountBoxes(
   return useBotDraftsStore.getState().threadBoxes;
 }
 
+const mountedBotBridges = new WeakSet<DraftWindow>();
+
+/**
+ * Makes `accountId` the signed-in account of the window through the real bot
+ * drafts lifecycle bridge, and waits until that account's drafts are read.
+ */
+async function switchBotDraftAccount(
+  draftWindow: DraftWindow,
+  accountId: string,
+): Promise<StoredThreadBoxes> {
+  const { createElement } = await import("react");
+  const { act, render } = await import("@testing-library/react");
+  const { QueryClient, QueryClientProvider } =
+    await import("@tanstack/react-query");
+  const { BotDraftsPersistLifecycleBridge } =
+    await import("@/providers/bot-drafts-persist-lifecycle-bridge");
+  const { useAuthStore } = await import("@/stores/auth/auth-store");
+  const { botBoxDraftsKey } = await import("@/lib/persist");
+  if (!mountedBotBridges.has(draftWindow)) {
+    mountedBotBridges.add(draftWindow);
+    const { unmount } = render(
+      createElement(
+        QueryClientProvider,
+        { client: new QueryClient() },
+        createElement(BotDraftsPersistLifecycleBridge, { children: null }),
+      ),
+    );
+    onTestFinished(unmount);
+  }
+  const { useBotDraftsStore } = draftWindow.bots;
+  const name = botBoxDraftsKey(accountId);
+  const read = Promise.withResolvers<void>();
+  const stop = useBotDraftsStore.persist.onFinishHydration(() => {
+    if (useBotDraftsStore.persist.getOptions().name === name) read.resolve();
+  });
+  act(() =>
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: { userId: accountId, userName: accountId, email: accountId },
+    }),
+  );
+  await read.promise;
+  stop();
+  return useBotDraftsStore.getState().threadBoxes;
+}
+
 async function typeInBox(
   draftWindow: DraftWindow,
   text: string,
@@ -582,6 +628,7 @@ export {
   pendingImageDoc,
   relaunchAfterChromiumLoss,
   readAccountBoxes,
+  switchBotDraftAccount,
   typeInBox,
   draftKeysInLocalStorage,
   openLegacyComposerWindow,

@@ -988,6 +988,12 @@ describe("provider inventory shared by Usage and Settings", () => {
     expect(
       popover.querySelector('[data-usage-provider-id="opencode"]'),
     ).not.toBeNull();
+    // A named provider was polled, so the absence below spans a poll.
+    await waitFor(() => {
+      expect(
+        harness.rateLimitUsageRequests.some((id) => id !== undefined),
+      ).toBe(true);
+    });
     expect(harness.rateLimitUsageRequests).not.toContain("antigravity");
   });
 
@@ -1038,6 +1044,12 @@ describe("provider inventory shared by Usage and Settings", () => {
     expect(popoverProfiles.has("codex")).toBe(false);
     expect(popoverProfiles.has("qwen")).toBe(true);
     expect(popoverProfiles.has("opencode")).toBe(true);
+    // A named provider was polled, so the absence below spans a poll.
+    await waitFor(() => {
+      expect(
+        harness.rateLimitUsageRequests.some((id) => id !== undefined),
+      ).toBe(true);
+    });
     expect(harness.rateLimitUsageRequests).not.toContain("qwen");
     for (const group of htmlElements(popover, "[data-usage-provider-id]")) {
       expect(
