@@ -316,7 +316,7 @@ export function createRemoteHostTransport<
   const session = acquireRemoteSession(
     identity,
     { proactiveWakeEligible: options.proactiveWakeEligible },
-    () => {
+    (hasObserver) => {
       // The mint's permission check. `null` is a value the grant client
       // already handles (it is the signed-out channel), so this refuses
       // through an existing, tested path rather than inventing a failure
@@ -578,6 +578,7 @@ export function createRemoteHostTransport<
         return minted.provision;
       };
       const created = new RemoteSession<RpcRegistry, StreamRegistry>({
+        hasObserver,
         hostId: options.hostId,
         attachBaseUrl: options.relayAttachUrl,
         hostStaticPublicKey,
@@ -850,7 +851,7 @@ export function readReadyDurablePoolHandshake(
 const authEpochLabels = new WeakMap<OpenFrameBearerSource, string>();
 let nextAuthEpoch = 0;
 
-function authEpochFor(source: OpenFrameBearerSource): string {
+export function authEpochFor(source: OpenFrameBearerSource): string {
   const existing = authEpochLabels.get(source);
   if (existing !== undefined) {
     return existing;

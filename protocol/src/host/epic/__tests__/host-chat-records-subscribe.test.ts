@@ -38,13 +38,12 @@ describe("host.chatRecords.subscribe@1.6", () => {
       major: 1,
       minor: 6,
     });
-    // The manifest names the newest installed minor: @1.7, whose chat row
-    // states its public id. @1.6 stays installed beneath it.
+    // The manifest names @1.8; @1.6 and @1.7 remain installed.
     expect(
       buildStreamManifest(hostStreamRpcRegistry, SERVES_EVERY_INSTALLED_MAJOR)[
         METHOD
       ],
-    ).toEqual({ major: 1, minor: 7 });
+    ).toEqual({ major: 1, minor: 8 });
   });
 
   it("carries pending chat rows on upsert with the list revision", () => {

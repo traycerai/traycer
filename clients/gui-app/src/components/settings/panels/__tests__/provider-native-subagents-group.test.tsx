@@ -130,6 +130,30 @@ describe("<ProviderNativeSubagentsGroup />", () => {
     expect(screen.queryByTestId("provider-native-subagents-group")).toBeNull();
   });
 
+  it("describes the account scope for Antigravity only", () => {
+    const { rerender } = render(
+      <ProviderNativeSubagentsGroup
+        state={providerState({ providerId: "antigravity" })}
+      />,
+    );
+    expect(
+      screen.getByText(
+        "When off, accounts added in Traycer use Traycer agents instead of native subagents.",
+      ),
+    ).toBeTruthy();
+    rerender(<ProviderNativeSubagentsGroup state={providerState({})} />);
+    expect(
+      screen.getByText(
+        "When off, this provider's agents delegate through Traycer agents instead of their own built-in subagents.",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.queryByText(
+        "When off, accounts added in Traycer use Traycer agents instead of native subagents.",
+      ),
+    ).toBeNull();
+  });
+
   it("renders a checked switch for a row without the key, and an unchecked one for nativeSubagents: false", () => {
     const { rerender } = render(
       <ProviderNativeSubagentsGroup state={providerState({})} />,

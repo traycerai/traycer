@@ -1,3 +1,4 @@
+import { RETURN_TO_TARGET_STABILITY_MS } from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import {
   hasActiveTestSelectionAuthority,
   mountTestSelectionAuthority,
@@ -997,6 +998,7 @@ describe("<NewTerminalPicker />", () => {
           route: "relay" as const,
         },
       ],
+      authenticatedSessions: true,
       savedPick: "host-1",
       readyComputers: ["host-1"],
     });
@@ -1015,7 +1017,7 @@ describe("<NewTerminalPicker />", () => {
 
     act(() => {
       authority.connectComputer("host-1");
-      authority.finishReturnDamping();
+      authority.advance(RETURN_TO_TARGET_STABILITY_MS);
     });
     expect(retry.hasAttribute("disabled")).toBe(false);
     fireEvent.click(retry);

@@ -5,12 +5,14 @@ import {
   hostRpcServingTierHostId,
   readProcessHostRpcTierPlan,
   type HostStreamRpcMethod,
+  type HostServingDecision,
 } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import {
-  getNegotiatedHostMethods,
-  subscribeNegotiatedManifests,
-} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+  getNegotiatedStreamMethodVersion,
+  subscribeNegotiatedStreamVersions,
+} from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { useAppServingDecision } from "@/lib/host/app-serving-decision";
@@ -70,6 +72,54 @@ export function usePoolTierHostClient(
   );
 }
 
+function useNegotiatedStreamMethods(
+  hostId: string | null,
+  method: HostStreamRpcMethod,
+): ReadonlySet<string> | null {
+  const supported = useSyncExternalStore(
+    subscribeNegotiatedStreamVersions,
+    () =>
+      hostId !== null &&
+      getNegotiatedStreamMethodVersion(hostId, method) !== null,
+  );
+  return useMemo(
+    () => (supported ? new Set<string>([method]) : null),
+    [method, supported],
+  );
+}
+
+type StreamComputerScope =
+  | { readonly computerScope: "app-serving-peer" }
+  | {
+      readonly computerScope: "surface-computer";
+      readonly surfaceSupportsMethod: boolean;
+    };
+
+function useStreamServingDecision(
+  method: HostStreamRpcMethod,
+  target: HostDirectoryEntry | null,
+  appServing: HostServingDecision,
+  options: StreamComputerScope,
+): HostServingDecision {
+  const computerHostId =
+    options.computerScope === "surface-computer"
+      ? (target?.hostId ?? null)
+      : (appServing.servingPeer?.hostId ?? null);
+  const methods = useNegotiatedStreamMethods(computerHostId, method);
+  if (options.computerScope === "app-serving-peer") {
+    return {
+      ...appServing,
+      servingPeerMethods: methods,
+      servingPeerUnaryMethods: appServing.servingPeerMethods,
+    };
+  }
+  return {
+    servingPeer: target,
+    servingPeerMethods: options.surfaceSupportsMethod ? methods : null,
+    servingPeerEnvironmentId: null,
+  };
+}
+
 /**
  * THE way a gui-app surface gets a stream client for a route that is not
  * `target-host`: the peer `decideHostStreamDispatch` names for `method`, from
@@ -109,21 +159,8 @@ export function useRoutedStreamClient(
     surfaceHostId === null
       ? null
       : (binding?.hostClient.resolveHostById(surfaceHostId) ?? null);
-  const targetMethods = useSyncExternalStore(
-    subscribeNegotiatedManifests,
-    () =>
-      surfaceHostId === null ? null : getNegotiatedHostMethods(surfaceHostId),
-  );
-  const serving =
-    options.computerScope === "surface-computer"
-      ? {
-          servingPeer: target,
-          servingPeerMethods: options.surfaceSupportsMethod
-            ? targetMethods
-            : null,
-          servingPeerEnvironmentId: null,
-        }
-      : appServing;
+  const targetMethods = useNegotiatedStreamMethods(surfaceHostId, method);
+  const serving = useStreamServingDecision(method, target, appServing, options);
   const decision = decideHostStreamDispatch(
     method,
     target,

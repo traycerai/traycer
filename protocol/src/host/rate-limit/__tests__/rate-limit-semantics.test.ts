@@ -13,7 +13,28 @@ import {
   isTransientRateLimitUnavailableReason,
   liveProviderRateLimitWindows,
   providerRateLimitWindows,
+  rateLimitFamilyAffectsModelSlug,
 } from "../semantics";
+
+describe("rate limit model family matching", () => {
+  it("keeps Gemini pools separate from the shared Claude/GPT pool", () => {
+    expect(rateLimitFamilyAffectsModelSlug("Gemini", "gemini-3-pro")).toBe(
+      true,
+    );
+    expect(rateLimitFamilyAffectsModelSlug("Gemini", "claude-opus-4-7")).toBe(
+      false,
+    );
+    expect(
+      rateLimitFamilyAffectsModelSlug("Claude/GPT", "claude-opus-4-7"),
+    ).toBe(true);
+    expect(rateLimitFamilyAffectsModelSlug("Claude/GPT", "gpt-5.2-codex")).toBe(
+      true,
+    );
+    expect(rateLimitFamilyAffectsModelSlug("Claude/GPT", "gemini-3-pro")).toBe(
+      false,
+    );
+  });
+});
 
 const NOW = 1_000_000;
 

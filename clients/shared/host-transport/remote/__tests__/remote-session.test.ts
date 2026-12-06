@@ -902,7 +902,16 @@ describe("RemoteSession client identity", () => {
         const accountWideMethods = Object.entries(HOST_UNARY_RPC_ROUTES).filter(
           ([, route]) => route === "account-wide",
         );
-        expect(accountWideMethods).toHaveLength(54);
+        expect(HOST_UNARY_RPC_ROUTES).toMatchObject({
+          "host.notifications.cloudFeed.clear": "addressed-peer",
+          "host.notifications.cloudFeed.clearAll": "addressed-peer",
+          "host.notifications.cloudFeed.markAllRead": "addressed-peer",
+          "host.notifications.cloudFeed.markRead": "addressed-peer",
+          "host.notifications.cloudFeed.resolve": "addressed-peer",
+          "organization.command": "account-wide-stream",
+          "organization.read": "account-wide-stream",
+          "organization.refresh": "account-wide-stream",
+        });
         const currentMethods = new Set(
           [...current].filter((method) => method in HOST_UNARY_RPC_ROUTES),
         );

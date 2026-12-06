@@ -25,10 +25,13 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
   }),
 }));
 
-vi.mock("@/hooks/providers/use-providers-set-profile-enabled-mutation", () => ({
-  useProvidersSetProfileEnabledForClient: () => ({
+vi.mock("@/hooks/providers/use-account-profile-set-enabled", () => ({
+  useAccountProfileSetEnabledForClient: () => ({
     mutate: mocks.enableProfile,
   }),
+}));
+
+vi.mock("@/hooks/providers/use-providers-set-profile-enabled-mutation", () => ({
   useProviderProfileEnablementPending: () => (profileId: string | null) =>
     profileId === mocks.pendingProfileId,
 }));

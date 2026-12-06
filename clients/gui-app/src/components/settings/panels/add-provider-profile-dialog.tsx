@@ -2,6 +2,7 @@ import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
 import { reportedSaveFailure } from "@/lib/environment/settings-save-follow";
 import { useProvidersLoginOwnershipForClient } from "@/hooks/providers/use-providers-login-ownership";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { toast } from "sonner";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -38,7 +39,10 @@ import {
   useCachedProvidersList,
   type CachedProviderProfilesReader,
 } from "@/hooks/providers/use-cached-providers-list";
-import { listOffersSignIns } from "@/components/providers/provider-profile-model";
+import {
+  listOffersSignIns,
+  profileDisplayLabel,
+} from "@/components/providers/provider-profile-model";
 import { PROVIDER_STATE_UNREADABLE_COPY } from "@/lib/providers/provider-settings-unreadable-error";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { createReportIssueContext } from "@/lib/report-issue-context";
@@ -85,6 +89,7 @@ import { waitingStepCopy } from "./waiting-step-copy";
 import {
   useProviderDestinationLoginFlow,
   providerProfileLoginProgress,
+  resultWithoutRow,
   type ProviderProfileLoginFlowCodePaste,
   type ProviderProfileLoginFlowState,
   type ProviderTargetLoginResult,
@@ -282,6 +287,7 @@ function ProviderProfileSignInDialog({
     {
       hostBlock,
       supportsLoginOwnership,
+      startLoginHostId: signInHostId,
       mode: "create",
       providerId: state.providerId,
       existingProfileId: null,
@@ -401,11 +407,18 @@ function ProviderProfileSignInDialog({
       if (completedHandledRef.current) return;
       completedHandledRef.current = true;
       onFailedAttempt(null);
-      if (flow.state.profileId !== null) onProfileCreated(flow.state.profileId);
+      onProfileCreated(flow.state.profileId);
       onOpenChange(false);
       return;
     }
     completedHandledRef.current = false;
+    if (flow.state.kind === "identity" && flow.state.restoredExisting) {
+      if (finalizeAttemptRef.current === flow.state.profileId) return;
+      finalizeAttemptRef.current = flow.state.profileId;
+      toast.success(`Signed in to ${profileDisplayLabel(flow.state.profile)}`);
+      complete(flow.state.profile);
+      return;
+    }
     if (
       flow.state.kind !== "identity" ||
       flow.state.existingProfileId !== null ||
@@ -669,14 +682,19 @@ function AddProfileDialogHeader({
   );
 }
 
-/** Closing after a completed sign-in never cancels: it is already done. */
+/**
+ * Closing after the host has the sign-in never cancels: a cancel would retire
+ * the answer the computer keeps for it.
+ */
 function dialogShowsCloseButton(
   flowState: ProviderProfileLoginFlowState,
 ): boolean {
   return (
     flowState.kind === "start" ||
     flowState.kind === "already-signed-in" ||
-    flowState.kind === "list-unread"
+    flowState.kind === "list-unread" ||
+    flowState.kind === "profile-pending" ||
+    flowState.kind === "removed"
   );
 }
 
@@ -748,16 +766,17 @@ function AddProfileAccountSection({
   readonly onRetryLogin: () => void;
   readonly onRetryFinalize: () => void;
 }): ReactNode {
-  const signInBody = offersSignIns
-    ? signInAccountBody({
-        providerId,
-        flowState,
-        settingUp:
-          duplicateProfile === null &&
-          naming === null &&
-          finalizeError === null,
-      })
-    : null;
+  const signInBody =
+    offersSignIns || resultWithoutRow(flowState) !== null
+      ? signInAccountBody({
+          providerId,
+          flowState,
+          settingUp:
+            duplicateProfile === null &&
+            naming === null &&
+            finalizeError === null,
+        })
+      : null;
   if (signInBody !== null) return signInBody;
 
   if (flowState.kind === "start") {
@@ -821,7 +840,7 @@ function AddProfileAccountSection({
     );
   }
 
-  if (finalizeError !== null) {
+  if (flowState.kind === "identity" && finalizeError !== null) {
     return (
       <AddProfileFailureStep
         providerId={providerId}
@@ -859,6 +878,8 @@ function signInAccountBody({
         />
       );
     case "list-unread":
+    case "profile-pending":
+    case "removed":
       return (
         <p className="text-ui-sm text-muted-foreground">
           {PROVIDER_DISPLAY_NAMES[providerId]}
@@ -986,6 +1007,17 @@ function AddProfileOutcomeFooter({
   readonly onRetryListRead: () => void;
   readonly onDone: () => void;
 }): ReactNode {
+  const resultSentence = resultWithoutRow(flowState);
+  if (resultSentence !== null) {
+    return (
+      <DialogFooter>
+        <FooterSentence>{resultSentence}</FooterSentence>
+        <Button type="button" size="sm" onClick={onDone}>
+          Done
+        </Button>
+      </DialogFooter>
+    );
+  }
   if (!offersSignIns) return null;
   if (flowState.kind === "list-unread") {
     return (
@@ -1200,7 +1232,8 @@ function WaitingStepPasteFallback(props: {
   }
   return (
     <div className="border-t border-border/50 pt-3">
-      {props.processingCode ? null : (
+      {props.processingCode ||
+      props.codePaste.providerId === "antigravity" ? null : (
         <div className="mb-2">
           <p className="text-ui-xs font-medium text-foreground">
             Didn&apos;t return automatically?
@@ -1271,6 +1304,7 @@ export function AddProfileWaitingStep({
   const deviceCode = userCode !== null;
   const { title, guidance } = waitingStepCopy({
     phase: codePaste.phase,
+    manualCode: codePaste.enabled && codePaste.providerId === "antigravity",
     queuePending,
     startingCopy,
     cancelRequested,

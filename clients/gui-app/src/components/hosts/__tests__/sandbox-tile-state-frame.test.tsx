@@ -58,6 +58,7 @@ const HOST_ID = "host-sbx-1";
 
 const mocks = vi.hoisted(() => ({
   binding: null as FakeSandboxBinding | null,
+  useRealList: false,
   entry: null as RemoteHostDirectoryEntry | null,
   // `undefined` is a list that has not answered; `null` the suite's older
   // "no list" stand-in, which the frame reads the same way as no row.
@@ -86,14 +87,24 @@ vi.mock("@/hooks/host/use-host-directory-entry", () => ({
     return mocks.entry;
   },
 }));
-vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
-  useSandboxList: () => ({
-    data: mocks.list,
-    isError: mocks.listError,
-    isFetching: mocks.listFetching,
-    refetch: mocks.listRefetch,
-  }),
-}));
+vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/sandboxes/use-sandbox-list-query")
+    >();
+  return {
+    ...actual,
+    useSandboxList: () =>
+      mocks.useRealList
+        ? actual.useSandboxList()
+        : {
+            data: mocks.list,
+            isError: mocks.listError,
+            isFetching: mocks.listFetching,
+            refetch: mocks.listRefetch,
+          },
+  };
+});
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostBinding: () => mocks.binding,
@@ -200,7 +211,11 @@ function renderFrame(withWake: boolean) {
     </QueryClientProvider>
   );
   const view = render(tree());
-  return { ...view, rerenderFrame: () => view.rerender(tree()) };
+  return {
+    ...view,
+    queryClient,
+    rerenderFrame: () => view.rerender(tree()),
+  };
 }
 
 function renderClosedFrame(withWake: boolean) {
@@ -269,6 +284,7 @@ function overlayParagraph(
 
 beforeEach(() => {
   mocks.binding = createFakeSandboxBinding();
+  mocks.useRealList = false;
   useAuthStore.setState({
     status: "signed-in",
     contextMetadata: { userId: "u1", username: "ada" },
@@ -651,6 +667,77 @@ describe("<SandboxTileStateFrame />", () => {
         expect.any(Number),
       );
     });
+  });
+
+  it("keeps tile Resume pending from directory facts despite an awake list row", async () => {
+    setSandboxEntry("suspended", false);
+    mocks.useRealList = true;
+    const binding = mocks.binding;
+    if (binding === null) throw new Error("sandbox binding is missing");
+    binding.auth.listSandboxes.mockImplementation(() =>
+      Promise.resolve({
+        kind: "ok",
+        response: {
+          sandboxes: [
+            sandboxSummaryFixture({
+              id: "sbx_1",
+              hostId: HOST_ID,
+              state: "awake",
+            }),
+          ],
+        },
+      }),
+    );
+    let finishResume: (value: SandboxLifecycleVerbFetchResult) => void = () =>
+      undefined;
+    mocks.binding?.auth.runSandboxVerb.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finishResume = resolve;
+        }),
+    );
+    const { rerenderFrame } = renderFrame(false);
+    await waitFor(() =>
+      expect(mocks.binding?.auth.listSandboxes).toHaveBeenCalledTimes(1),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("sandbox-tile-overlay-wake")).toBeTruthy(),
+    );
+    fireEvent.click(screen.getByTestId("sandbox-tile-overlay-wake"));
+    await waitFor(() =>
+      expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledTimes(1),
+    );
+
+    rerenderFrame();
+    const wake = screen.getByTestId("sandbox-tile-overlay-wake");
+    expect((wake as HTMLButtonElement).disabled).toBe(true);
+    expect(wake.querySelector('[aria-hidden="true"]')).not.toBeNull();
+    fireEvent.click(wake);
+    expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+    setSandboxEntry("awake", false);
+    rerenderFrame();
+    await waitFor(() =>
+      expect(screen.queryByTestId("sandbox-tile-overlay-wake")).toBeNull(),
+    );
+    setSandboxEntry("suspended", false);
+    rerenderFrame();
+    const wakeAgain = screen.getByTestId("sandbox-tile-overlay-wake");
+    expect((wakeAgain as HTMLButtonElement).disabled).toBe(true);
+    expect(wakeAgain.querySelector('[aria-hidden="true"]')).not.toBeNull();
+    mocks.binding?.auth.runSandboxVerb.mockResolvedValueOnce({
+      kind: "ok",
+      settled: true,
+      state: "awake",
+    });
+    act(() => {
+      finishResume({ kind: "network-error", detail: "resume reply failed" });
+    });
+    const failure = await screen.findByRole("alert");
+    expect(failure.textContent).toContain("resume");
+    fireEvent.click(within(failure).getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledTimes(2),
+    );
   });
 
   it("offers no button while the control plane's row for this host has not answered", () => {
