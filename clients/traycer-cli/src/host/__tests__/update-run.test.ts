@@ -11258,7 +11258,7 @@ describe("the host refuses the update's claim as unverified or unchecked", () =>
   ] as const;
 
   it.each(refusals)(
-    "$denied ends the attempt failed with its own sentence, and a fresh host status shows it",
+    "$denied ends the attempt failed from preparing after one update-cause claim",
     async ({ denied, code, message }) => {
       await seedInstalled("1.0.0");
       world.runningVersion = "1.0.0";
@@ -11298,44 +11298,6 @@ describe("the host refuses the update's claim as unverified or unchecked", () =>
         phase: "failed",
         error: { code, message, phase: "preparing" },
       });
-
-      // A separate read: a fresh `host status` over the same home, holding
-      // nothing from the run above but what it left on disk.
-      const { hostStatusCommand } = await import("../../commands/host-status");
-      const output = {
-        progress: vi.fn(),
-        human: vi.fn(),
-        humanRequired: vi.fn(),
-        emitResult: vi.fn(),
-        emitError: vi.fn(),
-      };
-      const runtime = {
-        json: false,
-        quiet: false,
-        noProgress: true,
-        noBootstrap: true,
-        nonInteractive: true,
-        environment: ENVIRONMENT,
-        logger,
-      };
-      const result = await hostStatusCommand({
-        runtime,
-        output,
-        progress: vi.fn(),
-      });
-
-      expect(result.human).toContain("Last update");
-      expect(result.human).toMatch(/Result\s+failed/);
-      expect(
-        (result.human ?? "")
-          .split("\n")
-          .some((line) => /^\s*Detail\s/.test(line) && line.endsWith(message)),
-      ).toBe(true);
-      expect(result.human).not.toContain("--force");
-      expect(result.data).toMatchObject({
-        lastUpdateAttempt: { outcome: "failed", code, message },
-      });
-      expect(JSON.stringify(result.data)).not.toContain("--force");
     },
   );
 });

@@ -696,6 +696,51 @@ async function installManagedAuth(hostHome: string): Promise<string> {
   return encodeManagedCliOpen({ token: bearer, taskCapability: null });
 }
 
+async function stageRefusedUpdate(
+  environment: Environment,
+): Promise<HostUpdateRunArgs> {
+  const base = await installedUpdate(environment, false);
+  const hostHome = hostHomeDir(environment);
+  const stage = hostStagedDir(environment);
+  const target = "2.1.0";
+  const executable = "verified staged bytes";
+  await mkdir(stage, { recursive: true });
+  await writeFile(join(stage, "traycer-host"), executable, { mode: 0o755 });
+  await writeHostStagedRecordAt(stage, {
+    schemaVersion: HOST_STAGED_RECORD_SCHEMA_VERSION,
+    stageId: "refused-update-stage",
+    version: target,
+    runtimeVersion: target,
+    platform: currentInstallPlatform(),
+    arch: currentInstallArch(),
+    source: { kind: "registry", value: target },
+    signatureVerifiedAt: "2026-01-01T00:00:00.000Z",
+    signatureKeyId: "fixture-key",
+    archiveSha256: "c".repeat(64),
+    sizeBytes: executable.length,
+    executablePath: "traycer-host",
+    executableSha256: createHash("sha256").update(executable).digest("hex"),
+  });
+  await installManagedAuth(hostHome);
+  const unexpectedTransfer = async (): Promise<never> => {
+    throw new Error("the staged update should need no transfer");
+  };
+  return {
+    ...base,
+    versionRequest: target,
+    registryClient: {
+      fetchManifest: async () => ({
+        schemaVersion: 1,
+        generatedAt: "2026-01-01T00:00:00.000Z",
+        latest: target,
+        versions: [],
+      }),
+      resolveAsset: unexpectedTransfer,
+      downloadAndVerify: unexpectedTransfer,
+    },
+  };
+}
+
 it("requires guarded dispatch proof on the managed claim for an unforced stop", async () => {
   computerAt(TODAYS_LIST);
   const incumbent = door;
@@ -851,47 +896,9 @@ describe("a staged update whose running host refuses the claim", () => {
       computerAt(TODAYS_LIST);
       const incumbent = door;
       serveUpdateCalls(incumbent, "restart", { denied });
-      const base = await installedUpdate(config.environment, false);
-      const { environment } = base;
+      const args = await stageRefusedUpdate(config.environment);
+      const { environment } = args;
       const hostHome = hostHomeDir(environment);
-      const stage = hostStagedDir(environment);
-      const target = "2.1.0";
-      const executable = "verified staged bytes";
-      await mkdir(stage, { recursive: true });
-      await writeFile(join(stage, "traycer-host"), executable, { mode: 0o755 });
-      await writeHostStagedRecordAt(stage, {
-        schemaVersion: HOST_STAGED_RECORD_SCHEMA_VERSION,
-        stageId: "refused-update-stage",
-        version: target,
-        runtimeVersion: target,
-        platform: currentInstallPlatform(),
-        arch: currentInstallArch(),
-        source: { kind: "registry", value: target },
-        signatureVerifiedAt: "2026-01-01T00:00:00.000Z",
-        signatureKeyId: "fixture-key",
-        archiveSha256: "c".repeat(64),
-        sizeBytes: executable.length,
-        executablePath: "traycer-host",
-        executableSha256: createHash("sha256").update(executable).digest("hex"),
-      });
-      await installManagedAuth(hostHome);
-      const unexpectedTransfer = async (): Promise<never> => {
-        throw new Error("the staged update should need no transfer");
-      };
-      const args: HostUpdateRunArgs = {
-        ...base,
-        versionRequest: target,
-        registryClient: {
-          fetchManifest: async () => ({
-            schemaVersion: 1,
-            generatedAt: "2026-01-01T00:00:00.000Z",
-            latest: target,
-            versions: [],
-          }),
-          resolveAsset: unexpectedTransfer,
-          downloadAndVerify: unexpectedTransfer,
-        },
-      };
 
       await expect(
         runHostUpdate(args, { TRAYCER_HOST_UPDATE_TRIGGER: "automatic" }),
@@ -903,7 +910,7 @@ describe("a staged update whose running host refuses the claim", () => {
       });
       expect(await readHostStagedRecord(environment)).toMatchObject({
         stageId: "refused-update-stage",
-        version: target,
+        version: "2.1.0",
       });
 
       expect(
@@ -930,7 +937,6 @@ describe("a staged update whose running host refuses the claim", () => {
         throw new Error("expected the attempt to fail");
       }
       expect(recorded.value.error).toMatchObject({ code, message });
-      expect(recorded.value.error.message.includes("--force")).toBe(false);
 
       const { hostStatusCommand } = await import("../host-status");
       const status = await hostStatusCommand({
@@ -998,68 +1004,26 @@ describe("a staged update whose running host refuses the claim", () => {
       }
     });
 
-    it("reports both refused applies from host status with their code and sentence and names no --force", async () => {
-      for (let index = 0; index < refusals.length; index += 1) {
-        const refusal = refusals[index];
-        if (refusal === undefined) throw new Error("expected a refusal");
-        if (index > 0) {
-          await world.close();
-          world = await openWorld(home, null);
-          computer.live = true;
-          computer.busy = false;
-          computer.relaunch.mockReset();
-        }
+    beforeEach(async () => {
+      await world.close();
+      world = await openWorld(home, null);
+      computer.live = true;
+      computer.busy = false;
+      computer.relaunch.mockReset();
+    });
+
+    afterEach(() => {
+      liveUnary.door = null;
+    });
+
+    it.each(refusals)(
+      "reports a $denied apply from host status with its code and sentence and names no --force",
+      async ({ denied, code, message }) => {
         const homePath = home.path;
         if (homePath === null) throw new Error("expected the temporary home");
-        const { denied, code, message } = refusal;
         computerAt(TODAYS_LIST);
-        const incumbent = door;
-        serveUpdateCalls(incumbent, "restart", { denied });
-        const base = await installedUpdate(config.environment, false);
-        const { environment } = base;
-        const hostHome = hostHomeDir(environment);
-        const stage = hostStagedDir(environment);
-        const target = "2.1.0";
-        const executable = "verified staged bytes";
-        await mkdir(stage, { recursive: true });
-        await writeFile(join(stage, "traycer-host"), executable, {
-          mode: 0o755,
-        });
-        await writeHostStagedRecordAt(stage, {
-          schemaVersion: HOST_STAGED_RECORD_SCHEMA_VERSION,
-          stageId: "refused-update-stage",
-          version: target,
-          runtimeVersion: target,
-          platform: currentInstallPlatform(),
-          arch: currentInstallArch(),
-          source: { kind: "registry", value: target },
-          signatureVerifiedAt: "2026-01-01T00:00:00.000Z",
-          signatureKeyId: "fixture-key",
-          archiveSha256: "c".repeat(64),
-          sizeBytes: executable.length,
-          executablePath: "traycer-host",
-          executableSha256: createHash("sha256")
-            .update(executable)
-            .digest("hex"),
-        });
-        await installManagedAuth(hostHome);
-        const unexpectedTransfer = async (): Promise<never> => {
-          throw new Error("the staged update should need no transfer");
-        };
-        const args: HostUpdateRunArgs = {
-          ...base,
-          versionRequest: target,
-          registryClient: {
-            fetchManifest: async () => ({
-              schemaVersion: 1,
-              generatedAt: "2026-01-01T00:00:00.000Z",
-              latest: target,
-              versions: [],
-            }),
-            resolveAsset: unexpectedTransfer,
-            downloadAndVerify: unexpectedTransfer,
-          },
-        };
+        serveUpdateCalls(door, "restart", { denied });
+        const args = await stageRefusedUpdate(config.environment);
 
         await expect(
           runHostUpdate(args, { TRAYCER_HOST_UPDATE_TRIGGER: "automatic" }),
@@ -1073,8 +1037,9 @@ describe("a staged update whose running host refuses the claim", () => {
           code,
           message,
         });
-      }
-    }, 40_000);
+      },
+      40_000,
+    );
   });
 });
 
