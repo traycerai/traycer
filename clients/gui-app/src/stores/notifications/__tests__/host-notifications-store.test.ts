@@ -2254,7 +2254,11 @@ describe("host notifications store", () => {
       vi.advanceTimersByTime(PERIOD);
       expect(client.session.clientFrames).toHaveLength(2);
 
+      // Cancelled at the status edge itself, not left for its next tick to
+      // find the stream closed.
+      const timersWhileOpen = vi.getTimerCount();
       client.session.emitStatus("reconnecting");
+      expect(vi.getTimerCount()).toBe(timersWhileOpen - 1);
       vi.advanceTimersByTime(3 * PERIOD);
       expect(client.session.clientFrames).toHaveLength(2);
 
