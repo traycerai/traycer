@@ -1583,6 +1583,7 @@ export interface OpenEpicStoreHandle {
   readonly undeliveredBodyIds?: () => readonly string[];
   /** Called when an answer of the two reads above can have changed. */
   readonly observeBodyDelivery?: (listener: () => void) => () => void;
+  readonly hasPendingBodyApplication?: () => boolean;
   readonly pinBodyCarry?: (
     signal: AbortSignal,
     scope: OpenEpicBodyCarryScope | undefined,
@@ -2703,6 +2704,7 @@ export function createOpenEpicStore(
   }
   const bodyWriterDrains = new Set<() => void>();
   const bodySequenceByDocKey = new Map<string, number>();
+  const pendingBodyApplications = new Set<Promise<void>>();
   const pendingBodyDispatches = new Map<Promise<void>, string>();
 
   function forgetUnmountedWriter(artifactId: string): void {
@@ -2971,6 +2973,13 @@ export function createOpenEpicStore(
               cuts,
             ),
           );
+        // A detached replica's empty manifest can retire its worker. Finish
+        // its unheld application receipts before certifying that manifest.
+        if (
+          sessionEndedReason === "transport-detached" &&
+          pendingBodyApplications.size > 0
+        )
+          await Promise.all(pendingBodyApplications);
         if (sourceGone())
           return recover(
             rendererPin ??
@@ -4249,6 +4258,10 @@ export function createOpenEpicStore(
             heldContext.retireCoveredSource(source),
           ...(held === null ? {} : { writerOpen: true as const }),
         });
+        // A successor can begin placing while an earlier worker's apply
+        // reply is in transit. Resolve custody before translating again.
+        while (heldContext.work.pendingApplication !== null)
+          await heldContext.work.pendingApplication;
         if (!isFresh()) return { kind: "wait", for: "proof" };
         if (capture.kind !== "captured") return capture;
         if (!capture.isCurrent()) return { kind: "wait", for: "capture" };
@@ -4691,23 +4704,63 @@ export function createOpenEpicStore(
             writableCarryGeneration(artifactId, target.docGuid) !== generation
           )
             return { settlement: { kind: "wait", for: "proof" } };
-          const result = dispatchBodyProgressCarry(
-            {
-              artifactId,
-              binding,
-              target,
-              docGuid: target.docGuid,
-              generation,
-              update: staged.update,
-              seedSnapshot: staged.seedSnapshot,
-            },
-            staged,
-            isCurrent,
-            capture.covered,
-          );
-          if (staged.update !== null && isCurrent())
-            bodyDocs.applyRemote(artifactId, staged.update);
-          return { settlement: result };
+          const request = {
+            artifactId,
+            binding,
+            target,
+            docGuid: target.docGuid,
+            generation,
+            update: staged.update,
+            seedSnapshot: staged.seedSnapshot,
+          };
+          return {
+            settlement:
+              staged.update === null
+                ? dispatchBodyProgressCarry(
+                    request,
+                    staged,
+                    isCurrent,
+                    capture.covered,
+                  )
+                : applyUnheld(staged.update),
+          };
+
+          async function applyUnheld(
+            update: Uint8Array,
+          ): Promise<BodyProgressResult> {
+            const pending = Promise.withResolvers<void>();
+            pendingBodyApplications.add(pending.promise);
+            heldContext.work.pendingApplication = pending.promise;
+            try {
+              const applied = await callOrNullOnTeardown(() =>
+                runtime.port.call(
+                  "body/accept-carry",
+                  { ...request, update, admission: "apply" },
+                  NO_TRANSFER,
+                ),
+              );
+              if (applied?.admitted !== true)
+                return { kind: "wait", for: "proof" };
+              staged.attempt?.offered();
+            } finally {
+              pendingBodyApplications.delete(pending.promise);
+              heldContext.work.pendingApplication = null;
+              pending.resolve();
+            }
+            if (
+              !isCurrent() ||
+              writableCarryGeneration(artifactId, target.docGuid) !== generation
+            )
+              return { kind: "wait", for: "proof" };
+            // Already-integrated bytes need not produce a worker doc-in event.
+            bodyDocs.applyRemote(artifactId, update);
+            return dispatchBodyProgressCarry(
+              { ...request, admission: "coverage", update },
+              staged,
+              isCurrent,
+              capture.covered,
+            );
+          }
         }
       },
     });
@@ -4760,7 +4813,7 @@ export function createOpenEpicStore(
     const answer = await callOrNullOnTeardown(() => {
       const placement = bodyProgressDestinations.get(request.artifactId);
       if (placement !== undefined) placement.placed = true;
-      staged.attempt?.offered();
+      if (request.admission === "commit") staged.attempt?.offered();
       return runtime.port.call("body/accept-carry", request, NO_TRANSFER);
     }).catch((cause: unknown) => {
       appLogger.error(
@@ -4776,6 +4829,7 @@ export function createOpenEpicStore(
       writableCarryGeneration(request.artifactId, request.docGuid) ===
         request.generation;
     if (covered) {
+      if (request.admission === undefined) staged.attempt?.offered();
       for (const carry of staged.placedCarries) carry.covered();
       onCovered();
       if (staged.unplacedCarries.length > 0) {
@@ -6415,6 +6469,7 @@ export function createOpenEpicStore(
     readBodyDelivery: (artifactId) => namedBodies.readDelivery(artifactId),
     undeliveredBodyIds: () => namedBodies.undeliveredKeys(),
     observeBodyDelivery: (listener) => namedBodies.observeDelivery(listener),
+    hasPendingBodyApplication: () => pendingBodyApplications.size > 0,
     pinBodyCarry,
     body: {
       onBodyCutCoverage: (coverage) =>

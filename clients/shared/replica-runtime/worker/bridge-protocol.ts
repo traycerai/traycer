@@ -1305,6 +1305,12 @@ export interface RuntimeWorkerCallMap {
     } & (
       | { readonly admission?: undefined; readonly attemptId?: undefined }
       | {
+          /** Apply an unheld proposal, or await authority coverage of an applied update. */
+          readonly admission: "apply" | "coverage";
+          readonly attemptId?: undefined;
+          readonly update: Uint8Array;
+        }
+      | {
           readonly admission: "prepare" | "commit" | "cancel";
           readonly attemptId: CompletionId;
         }
@@ -1323,7 +1329,7 @@ export interface RuntimeWorkerCallMap {
     );
     readonly response: {
       readonly covered: boolean;
-      /** The worker reserved the named replica for the renderer's handoff. */
+      /** The worker reserved a prepared handoff or integrated an unheld proposal. */
       readonly admitted?: true;
     };
   };
