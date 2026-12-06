@@ -61,7 +61,13 @@ async function otherWindowWrites(
   witness: string,
 ): Promise<void> {
   writeStoredReads({ ...lastSeenAtByChat, [witness]: 1 });
-  window.dispatchEvent(new StorageEvent("storage", { key: STORAGE_KEY }));
+  // A write carries its new value; an event without one is a removal.
+  window.dispatchEvent(
+    new StorageEvent("storage", {
+      key: STORAGE_KEY,
+      newValue: localStorage.getItem(STORAGE_KEY),
+    }),
+  );
   await waitFor(() => {
     expect(Object.hasOwn(useThreadReadStore.getState().byChatId, witness)).toBe(
       true,
