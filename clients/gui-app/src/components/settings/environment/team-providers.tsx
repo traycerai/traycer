@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useLayoutEffect, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useState,
+  type ReactNode,
+} from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { EnvironmentProfileRecords } from "@traycer-clients/shared/host-client/profile-record-actions";
@@ -199,7 +205,12 @@ export function TeamProviders(): ReactNode {
     setProviderId(next);
     setActiveTab("plans");
   };
-  useProvidersDeepLinkSelection({ providerId, userPicked, selectProvider, scope });
+  useProvidersDeepLinkSelection({
+    providerId,
+    userPicked,
+    selectProvider,
+    scope,
+  });
   const harness = providerIdToGuiHarnessId(providerId);
   const profiles = items.filter(
     (item) =>
@@ -277,10 +288,15 @@ function useProvidersDeepLinkSelection(input: {
     const focus = useProvidersFocusStore.getState();
     const target = focus.focusTargetHostId;
     if (
-      focus.startSignIn && focus.focusProfileId !== null && target !== null &&
+      focus.startSignIn &&
+      focus.focusProfileId !== null &&
+      target !== null &&
       providerCliIdForHarness(focusHarnessId) !== null &&
-      (input.scope.viewingHost?.hostId === target || input.scope.canSelectHost(target))
-    ) return;
+      (input.scope.hosts.isPending ||
+        input.scope.viewingHost?.hostId === target ||
+        input.scope.canSelectHost(target))
+    )
+      return;
     focus.clearFocusHarnessId();
     focus.clearFocusTab();
   }, [focusHarnessId, input.scope]);
