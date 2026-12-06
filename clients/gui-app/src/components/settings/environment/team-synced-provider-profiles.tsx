@@ -117,7 +117,10 @@ export function TeamSyncedProviderProfiles(props: {
   });
   if (requestedLogin !== null && signInRequest !== acceptedRequest) {
     setAcceptedRequest(signInRequest);
-    setLogin(requestedLogin);
+    // An account that reads waiting withholds the sign-in. The request is
+    // still consumed, so it cannot start one when the row changes later.
+    if (!profileSignInWithheld(requestedLogin.profile))
+      setLogin(requestedLogin);
   }
   const activeLogin = login;
   const startLogin = (

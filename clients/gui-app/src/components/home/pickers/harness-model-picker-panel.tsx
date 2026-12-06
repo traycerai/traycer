@@ -16,6 +16,7 @@ import {
   teamSandboxHarnessBlocked,
 } from "@/lib/sandboxes/team-sandbox-harness";
 import { PickerProfileDropdown } from "@/components/home/pickers/picker-profile-dropdown";
+import type { ProfileDropdownOpenHandle } from "@/components/providers/profile-dropdown";
 import { TerminalAccountFirstMention } from "@/components/home/pickers/terminal-account-first-mention";
 import { isProfileUsageSidecarTarget } from "@/components/providers/profile-usage-sidecar-target";
 import {
@@ -35,6 +36,7 @@ import type {
 } from "@traycer/protocol/host/provider-schemas";
 import {
   profileDropdownShown,
+  profileSignInWithheld,
   resolvedProfileRow,
   type ProfileRowAdmission,
   type RemovedProviderProfile,
@@ -48,6 +50,7 @@ import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-term
 import type { VirtuosoHandle } from "react-virtuoso";
 import {
   useCallback,
+  useRef,
   useState,
   type KeyboardEvent,
   type ReactNode,
@@ -120,6 +123,10 @@ export interface HarnessModelPickerPanelBodyProps {
    *  dropdown's "Add a profile" row, which opens the add-profile flow in
    *  its own global host, not Settings. */
   readonly onClosePicker: () => void;
+  /** Starts a sign-in of the browsed account; see `ModelRowsState`. */
+  readonly onSignInProfile: (() => void) | null;
+  /** Lists the browsed account's models again; see `ModelRowsState`. */
+  readonly onRetryModels: (() => void) | null;
   readonly listRef: RefObject<VirtuosoHandle | null>;
   readonly listKey: string;
   readonly visibleRows: ReadonlyArray<HarnessModelRow>;
@@ -305,6 +312,8 @@ export function HarnessModelPickerPanelBody(
     onOpenProviderSettings,
     onOpenHostUpdates,
     onClosePicker,
+    onSignInProfile,
+    onRetryModels,
     listRef,
     listKey,
     visibleRows,
@@ -355,6 +364,18 @@ export function HarnessModelPickerPanelBody(
     removedProfilesByHarnessId,
     resolvedActiveProviderId,
   );
+  const profileDropdown = useRef<ProfileDropdownOpenHandle>(null);
+  const showsProfileDropdown = profileDropdownShown(
+    guiHarnessIdToProviderId(resolvedActiveProviderId),
+    profilesByHarnessId.get(resolvedActiveProviderId),
+    activeRemovedProfiles,
+    activeProfileId,
+  );
+  const browsedProfileRow = resolvedProfileRow(
+    activeProviderProfiles,
+    activeRemovedProfiles,
+    activeProfileId,
+  );
 
   return (
     <>
@@ -399,12 +420,7 @@ export function HarnessModelPickerPanelBody(
               provider+profile pair. Otherwise the same slot carries the
               ambient-auth line instead, so account identity has one home
               either way. */}
-          {profileDropdownShown(
-            guiHarnessIdToProviderId(resolvedActiveProviderId),
-            profilesByHarnessId.get(resolvedActiveProviderId),
-            activeRemovedProfiles,
-            activeProfileId,
-          ) ? (
+          {showsProfileDropdown ? (
             <>
               <div className="shrink-0 border-b p-2">
                 <PickerProfileDropdown
@@ -437,6 +453,7 @@ export function HarnessModelPickerPanelBody(
                   inputRef={inputRef}
                   runTargetHostId={runTargetHostId}
                   admissionByProfileId={profileAdmission}
+                  openHandle={profileDropdown}
                 />
                 {/* The Personal sign-in hint. */}
                 <TerminalAccountFirstMention
@@ -447,11 +464,7 @@ export function HarnessModelPickerPanelBody(
                 />
               </div>
               <PickerTerminalSetupGuidance
-                selectedProfile={resolvedProfileRow(
-                  activeProviderProfiles,
-                  activeRemovedProfiles,
-                  activeProfileId,
-                )}
+                selectedProfile={browsedProfileRow}
                 state={activeProviderState}
                 harness={activeProvider}
                 terminalLoginSurface={terminalLoginSurface}
@@ -505,6 +518,20 @@ export function HarnessModelPickerPanelBody(
               terminalLoginSurface={terminalLoginSurface}
               runTargetHostId={runTargetHostId}
               onClosePicker={onClosePicker}
+              // The model list's refusal and the account row are separate
+              // reads: a row that now reads waiting withholds the sign-in.
+              onSignInProfile={
+                browsedProfileRow !== null &&
+                profileSignInWithheld(browsedProfileRow)
+                  ? null
+                  : onSignInProfile
+              }
+              onChooseAccount={
+                showsProfileDropdown
+                  ? () => profileDropdown.current?.open()
+                  : null
+              }
+              onRetryModels={onRetryModels}
               rowsDisabled={teamBlocked}
             />
           </div>
