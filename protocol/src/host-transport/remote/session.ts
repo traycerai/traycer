@@ -385,6 +385,11 @@ function relayKillProvenance(
     : "not-host-evidence";
 }
 
+// A cache can keep observing readiness while no consumer owns its session.
+type RecoveryListener = (() => void) & {
+  readonly needsAttachment?: () => boolean;
+};
+
 /**
  * Which kind of leg a session's evidence speaks for: a host reached through
  * the relay, or the server pool dialed directly. Typed per session shape
@@ -935,7 +940,7 @@ export interface IRemoteSession<
    * already cooldown-coalesce (`wireAvailabilityRecovery`), so the extra
    * emission is at most one host-scope invalidation per session build.
    */
-  subscribeAvailabilityRecovered(listener: () => void): () => void;
+  subscribeAvailabilityRecovered(listener: RecoveryListener): () => void;
   /**
    * The DOWN edge: this session was ready and no longer is.
    *
@@ -1419,7 +1424,7 @@ export class RemoteSession<
    */
   private readonly terminalStreamIds = new Set<number>();
   private readonly closedListeners = new Set<() => void>();
-  private readonly availabilityRecoveredListeners = new Set<() => void>();
+  private readonly availabilityRecoveredListeners = new Set<RecoveryListener>();
   private readonly readinessLostListeners = new Set<() => void>();
   private readonly methodSupportListeners = new Set<() => void>();
   /**
@@ -2693,12 +2698,13 @@ export class RemoteSession<
   }
 
   /** See {@link IRemoteSession.subscribeAvailabilityRecovered}. */
-  subscribeAvailabilityRecovered(listener: () => void): () => void {
+  subscribeAvailabilityRecovered(listener: RecoveryListener): () => void {
     if (this.phase === "closed") {
       return () => undefined;
     }
     this.availabilityRecoveredListeners.add(listener);
-    if (this.phase === "resting") this.start();
+    if (this.phase === "resting" && (listener.needsAttachment?.() ?? true))
+      this.start();
     return () => {
       this.availabilityRecoveredListeners.delete(listener);
     };
@@ -5661,7 +5667,10 @@ export class RemoteSession<
       // somebody else wakes the guest. A cached, unused session can wait.
       if (
         this.subscriptions.size > 0 ||
-        this.availabilityRecoveredListeners.size > 0 ||
+        this.pendingForceGeneration === generation ||
+        Array.from(this.availabilityRecoveredListeners).some(
+          (listener) => listener.needsAttachment?.() ?? true,
+        ) ||
         this.parkObserver !== null
       ) {
         this.start();

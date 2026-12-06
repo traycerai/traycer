@@ -127,6 +127,13 @@ class FakeSocket implements StreamWebSocketLike {
   deliverControl(type: "host_detached" | "host_attached"): void {
     this.onmessage?.({ type: "text", data: JSON.stringify({ type }) });
   }
+
+  deliverKilled(reason: string): void {
+    this.onmessage?.({
+      type: "text",
+      data: JSON.stringify({ type: "killed", reason }),
+    });
+  }
 }
 
 class FakeRelay {
@@ -917,6 +924,60 @@ describe("RemoteSession parks on host_detached before the ready boundary", () =>
       await vi.advanceTimersByTimeAsync(0);
 
       expect(spies.reportHostAbsenceEnded).not.toHaveBeenCalled();
+    } finally {
+      session.close();
+    }
+  });
+
+  it("keeps an idle session at rest until demand, then wakes from host_attached on the replacement leg", async () => {
+    const relay = new FakeRelay();
+    relay.hostless = false;
+    const spies = buildEvidence();
+    const grants = okGrantProvider();
+    const session = buildSession(relay, spies.evidence, grants);
+    try {
+      session.start();
+      await vi.waitFor(() => {
+        expect(relay.sockets[0]?.binarySends).toHaveLength(1);
+      });
+      expect(grants).toHaveBeenCalledTimes(1);
+
+      relay.sockets[0]?.deliverKilled("suspended");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(relay.sockets[0]?.closeCalls).toBe(1);
+      expect(grants).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(MINUTE_MS);
+      expect(relay.sockets).toHaveLength(1);
+      expect(grants).toHaveBeenCalledTimes(1);
+
+      relay.hostless = true;
+      const demand = trackOutcome(hostStatusCall(session));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(demand.settled).toBe(true);
+      expect(demand.error).toBeInstanceOf(RetryableTransportError);
+      expect(
+        demand.error instanceof RetryableTransportError
+          ? demand.error.message
+          : "",
+      ).toContain("suspended");
+      await vi.waitFor(() => {
+        expect(relay.sockets).toHaveLength(2);
+        expect(relay.sockets[1]?.binarySends).toHaveLength(1);
+        expect(spies.reportDialHostAbsent).toHaveBeenCalledTimes(1);
+      });
+      expect(grants).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(relay.sockets[1]?.closeCalls).toBe(0);
+
+      relay.hostless = false;
+      relay.sockets[1]?.deliverControl("host_attached");
+      await vi.waitFor(() => {
+        expect(relay.sockets).toHaveLength(3);
+        expect(relay.sockets[2]?.binarySends).toHaveLength(1);
+      });
+      expect(grants).toHaveBeenCalledTimes(3);
+      expect(relay.sockets[1]?.closeCalls).toBe(1);
+      expect(relay.sockets[2]?.binarySends).toHaveLength(1);
     } finally {
       session.close();
     }

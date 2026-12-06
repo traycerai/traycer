@@ -74,7 +74,12 @@ import {
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
 import type { PoolHostDirectoryEntry } from "../../../host-client/host-directory";
-import { retireAllRemoteSessions } from "../active-remote-sessions";
+import {
+  acquireRemoteSession,
+  remoteSessionRefCountForTest,
+  retireAllRemoteSessions,
+  type RemoteSessionIdentity,
+} from "../active-remote-sessions";
 import {
   createPoolHostTransport,
   createRemoteHostTransport,
@@ -282,6 +287,18 @@ class FakeRelay {
       throw new Error("no live host session");
     }
     return session;
+  }
+
+  /** The relay kills the current client leg with a control frame. */
+  killCurrent(reason: string): void {
+    const leg = this.host().leg;
+    if (leg === null) {
+      throw new Error("the session has no leg");
+    }
+    leg.onmessage?.({
+      type: "text",
+      data: JSON.stringify({ type: "killed", reason }),
+    });
   }
 
   /** The relay drops the current leg from its side. */
@@ -915,6 +932,57 @@ describe("RemoteSession attach-ack budget and the dial gate", () => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  it("keeps a zero-reference cached RemoteSession at rest until reacquired demand", async () => {
+    const hostId = "host-cache-rest";
+    const identity: RemoteSessionIdentity = {
+      hostId,
+      userId: "user-cache-rest",
+      hostPublicKey: Buffer.from(relay.publicKey).toString("hex"),
+      relayAttachUrl: ATTACH_URL,
+      authRecovery: "terminal",
+      authEpoch: "test-epoch",
+      openAuth: "session-grant-or-sign-in",
+    };
+    const { session, grants } = buildRelayFixture(hostId, 0);
+    const createSession = vi.fn(() => session);
+    const first = acquireRemoteSession(
+      identity,
+      { proactiveWakeEligible: true },
+      createSession,
+    );
+    views.push(first);
+    first.start();
+    await advanceUntil(() => first.isReady(), 10_000);
+    expect(grants.count).toBe(1);
+    expect(relay.legs).toHaveLength(1);
+
+    first.close();
+    expect(remoteSessionRefCountForTest(identity)).toBe(0);
+    relay.killCurrent("suspended");
+    await step(0);
+
+    expect(grants.count).toBe(1);
+    expect(relay.legs).toHaveLength(1);
+
+    const reacquired = acquireRemoteSession(
+      identity,
+      { proactiveWakeEligible: true },
+      createSession,
+    );
+    views.push(reacquired);
+    expect(createSession).toHaveBeenCalledTimes(1);
+    expect(remoteSessionRefCountForTest(identity)).toBe(1);
+    reacquired.start();
+    await advanceUntil(
+      () => grants.count === 2 && relay.legs.length === 2,
+      10_000,
+    );
+    await step(0);
+
+    expect(grants.count).toBe(2);
+    expect(relay.legs).toHaveLength(2);
   });
 
   it("does not count time queued for a dial slot against an initial relay attach", async () => {

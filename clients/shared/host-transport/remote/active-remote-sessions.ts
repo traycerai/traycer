@@ -426,7 +426,9 @@ export function acquireRemoteSession<
     // fire listeners synchronously - an entry that could be closed before it
     // was wired would never report its own death.
     const offRecovered = session.subscribeAvailabilityRecovered(
-      notifyReadinessChanged,
+      Object.assign(() => notifyReadinessChanged(), {
+        needsAttachment: () => created.refCount > 0,
+      }),
     );
     const offClosed = session.onClosed(() => {
       created.closeAfterPark?.();
