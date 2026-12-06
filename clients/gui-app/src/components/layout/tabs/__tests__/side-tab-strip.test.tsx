@@ -3832,7 +3832,9 @@ describe("<SideTabStrip />", () => {
       });
       await renderStrip("/elsewhere", LEFT_STRIP);
       expect(tab("e-alpha").getAttribute("aria-selected")).toBe("true");
-      expect(openerOf("e-alpha").description).toBe("1 needs you");
+      // The task's chats are not listed yet, so the request cannot be told
+      // from another agent's: the words, with no number.
+      expect(openerOf("e-alpha").description).toBe("Needs you");
       cleanup();
       quiet();
 
@@ -4056,18 +4058,35 @@ describe("<SideTabStrip />", () => {
       expect(row.querySelector(".working-dots")).toBeNull();
     });
 
-    it("counts a bot and its waiting agent once before the task's chats load", async () => {
+    it("says only that the person is needed, with no number, before the task's chats load, and counts a bot and its waiting agent once after", async () => {
       openEpicTabs(["Alpha"]);
       seedNotifications([
         approvalEntry("approval-1", "c-bot"),
         approvalEntry("approval-2", "c-agent"),
       ]);
       const row = await selectedRow();
-      expect(row.textContent).toContain("1 needs you");
+      expect(row.textContent).toContain("Needs you");
+      expect(row.textContent).not.toMatch(/\d/);
 
       warmEpic("e-alpha", [BOT, AGENT]);
 
       expect(row.textContent).toContain("1 needs you");
+    });
+
+    it("says only that the person is needed before the task's chats load, and counts two waiting bots as two after", async () => {
+      openEpicTabs(["Alpha"]);
+      seedNotifications([
+        approvalEntry("approval-1", "c-bot"),
+        approvalEntry("approval-2", "c-other"),
+      ]);
+      const row = await selectedRow();
+      expect(row.textContent).toContain("Needs you");
+      expect(row.textContent).not.toMatch(/\d/);
+
+      warmEpic("e-alpha", [BOT, OTHER_BOT]);
+
+      expect(row.textContent).toContain("2 need you");
+      expect(row.textContent).not.toContain("1 needs you");
     });
 
     it("shows an approval its chat's live session holds while no notification says so", async () => {

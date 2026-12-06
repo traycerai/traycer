@@ -58,7 +58,8 @@ export function TaskListTabItem(props: {
   /** The section the row is in, which is also the lane it drags in. */
   readonly lane: string;
   readonly handlers: SideStripHandlers;
-  readonly needsYouCount: number;
+  /** `null` while someone waits but the task's chats do not say how many. */
+  readonly needsYouCount: number | null;
   readonly workingCount: number;
   readonly panelExpanded: boolean;
   readonly onTogglePanel: (() => void) | null;

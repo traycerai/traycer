@@ -59,7 +59,8 @@ export function TaskListRow(props: {
   readonly selected: boolean;
   /** The row is a draft not yet sent, which says so in place of a time. */
   readonly draft: boolean;
-  readonly needsYouCount: number;
+  /** `null` while someone waits but the task's chats do not say how many. */
+  readonly needsYouCount: number | null;
   readonly workingCount: number;
   /**
    * The task has an unread failure: the classic tab chip's reading of the
@@ -463,18 +464,21 @@ export function TaskListFoldMarkWords(props: {
 }
 
 type RowMarkKind =
-  | { readonly kind: "needs-you"; readonly count: number }
+  /** `count` is `null` while the task's chats do not say how many. */
+  | { readonly kind: "needs-you"; readonly count: number | null }
   | { readonly kind: "failed" }
   | { readonly kind: "working" }
   | { readonly kind: "time" };
 
 /** In the classic tab's order: needs you, then the Failed chip, then working, then time. */
 function rowMark(
-  needsYouCount: number,
+  needsYouCount: number | null,
   workingCount: number,
   failed: boolean,
 ): RowMarkKind {
-  if (needsYouCount > 0) return { kind: "needs-you", count: needsYouCount };
+  if (needsYouCount === null || needsYouCount > 0) {
+    return { kind: "needs-you", count: needsYouCount };
+  }
   if (failed) return { kind: "failed" };
   if (workingCount > 0) return { kind: "working" };
   return { kind: "time" };
@@ -587,7 +591,9 @@ function SelectedRowState(props: {
     return (
       <span className="flex items-center gap-1.5 text-ui-xs whitespace-nowrap text-warning-foreground">
         <NeedsYouDot />
-        {`${String(count)} ${count === 1 ? "needs" : "need"} you`}
+        {count === null
+          ? NEEDS_YOU_WORDS
+          : `${String(count)} ${count === 1 ? "needs" : "need"} you`}
       </span>
     );
   }

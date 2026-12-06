@@ -93,6 +93,8 @@ interface RowContext {
   readonly controller: TabStripController;
   readonly handlers: SideStripHandlers;
   readonly needsYouByEpic: ReadonlyMap<string, number>;
+  /** The tasks whose count includes requests not placed yet: not a number to show. */
+  readonly needsYouUncounted: ReadonlySet<string>;
   readonly workingById: ReadonlyMap<string, number>;
   /** Tabs drawn before each item, for its Alt-digit badge. */
   readonly memberOffsets: ReadonlyMap<string, number>;
@@ -177,7 +179,7 @@ export function TaskList(props: {
   const needsYouPrompts = useNeedsYouPrompts();
   const activeEpicId = useActiveEpicId();
   const selectedAncestry = useTaskAncestry(activeEpicId);
-  const needsYouByEpic = useMemo(
+  const needsYou = useMemo(
     () => needsYouConversationsByEpic(needsYouPrompts, selectedAncestry),
     [needsYouPrompts, selectedAncestry],
   );
@@ -248,7 +250,8 @@ export function TaskList(props: {
   const context: RowContext = {
     controller,
     handlers,
-    needsYouByEpic,
+    needsYouByEpic: needsYou.counts,
+    needsYouUncounted: needsYou.uncounted,
     workingById,
     memberOffsets: offsets,
     listHostId: facts.listHostId,
@@ -652,7 +655,11 @@ function TaskListRowItem(props: {
       dropIndicator={props.dropIndicator}
       lane={props.lane}
       handlers={context.handlers}
-      needsYouCount={context.needsYouByEpic.get(row.id) ?? 0}
+      needsYouCount={
+        context.needsYouUncounted.has(row.id)
+          ? null
+          : (context.needsYouByEpic.get(row.id) ?? 0)
+      }
       workingCount={context.workingById.get(row.id) ?? 0}
       panelExpanded={isActive ? context.panelExpanded : false}
       onTogglePanel={isActive ? context.onTogglePanel : null}
@@ -700,12 +707,17 @@ function useTaskAncestry(epicId: string | null): TaskAncestry | null {
  * an agent a bot or thread started counts as that conversation's, and one the
  * panel lists no conversation for (an archived bot's) counts for nothing.
  * Requests from chats the task has not placed yet, as while it loads, count
- * as one conversation together: any of them may be another's agent.
+ * as one conversation together: any of them may be another's agent. A task
+ * with such requests is `uncounted`: its count says someone waits, not how
+ * many.
  */
 function needsYouConversationsByEpic(
   prompts: ReadonlyArray<NeedsYouPrompt>,
   selected: TaskAncestry | null,
-): ReadonlyMap<string, number> {
+): {
+  readonly counts: ReadonlyMap<string, number>;
+  readonly uncounted: ReadonlySet<string>;
+} {
   const byEpic = new Map<string, NeedsYouPrompt[]>();
   for (const prompt of prompts) {
     const group = byEpic.get(prompt.epicId);
@@ -713,6 +725,7 @@ function needsYouConversationsByEpic(
     else group.push(prompt);
   }
   const counts = new Map<string, number>();
+  const uncounted = new Set<string>();
   for (const [epicId, group] of byEpic) {
     const lookup = conversationLookupOf(epicId, selected);
     const conversations = new Set<string>();
@@ -726,8 +739,9 @@ function needsYouConversationsByEpic(
       if (place.kind === "unplaced") conversations.add(UNPLACED_CONVERSATION);
     });
     counts.set(epicId, conversations.size);
+    if (conversations.has(UNPLACED_CONVERSATION)) uncounted.add(epicId);
   }
-  return counts;
+  return { counts, uncounted };
 }
 
 /** Where a chat of a task stands in its panel. */
