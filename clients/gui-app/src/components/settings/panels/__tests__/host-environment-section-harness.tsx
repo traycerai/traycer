@@ -173,13 +173,13 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: (hostId: string | null) =>
     hostId === "host-a" ? mocks.state.client : null,
 }));
-vi.mock("@/hooks/bots/use-environment-host-read-query", () => ({
+vi.mock("@/hooks/environment/use-environment-host-read-query", () => ({
   useEnvironmentHostReadQuery: () => ({
     kind: "binding",
     query: { isError: false, data: mocks.state.binding ?? undefined },
   }),
 }));
-vi.mock("@/hooks/bots/use-environment-list-query", async () => {
+vi.mock("@/hooks/environment/use-environment-list-query", async () => {
   const { useQuery } = await import("@tanstack/react-query");
   return {
     useEnvironmentListQuery: (enabled: boolean) =>
