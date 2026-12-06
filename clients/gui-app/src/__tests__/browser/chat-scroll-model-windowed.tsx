@@ -762,8 +762,8 @@ class WindowedHostDouble {
   }
 
   /**
-   * A turn this client did not send starts, the way a message from another
-   * agent starts one, and the host publishes it as a re-index.
+   * A turn this client did not send: the double accepts a user message,
+   * marks the turn running, and publishes a re-index.
    */
   startForeignTurn(): void {
     const user = userRecord(

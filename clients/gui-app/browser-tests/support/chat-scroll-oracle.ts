@@ -104,7 +104,8 @@ export interface ChatScrollProbe {
   readonly finishTurn: () => void;
   /** The host voids the index under a new epoch; the client resnapshots. */
   readonly reindex: () => void;
-  /** A turn this client did not send starts, published as a re-index. */
+  /** The double starts a turn this client did not send and publishes a
+   *  re-index. */
   readonly startForeignTurn: () => void;
   /** The host completes the running turn and publishes it as a re-index. */
   readonly finishTurnReindexed: () => void;

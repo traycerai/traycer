@@ -3,11 +3,18 @@ import {
   expectAtRest,
   intentOf,
   settle,
-  startTimeline,
   type ChatScrollView,
   type ReaderIntent,
 } from "./support/chat-scroll-oracle";
-import { fixture, nextFrames, wheelsDelivered } from "./support/fixtures";
+import {
+  openAtRest,
+  pointAtTranscript,
+  readingOrdinal,
+  restHydrated,
+  wheel,
+  withTimeline,
+} from "./support/chat-scroll-windowed-line";
+import { nextFrames } from "./support/fixtures";
 
 /**
  * Records how a reader parked away from the tail fares when the host
@@ -16,9 +23,6 @@ import { fixture, nextFrames, wheelsDelivered } from "./support/fixtures";
  * reader must never be flipped into following the tail on the way.
  */
 
-const SCROLL = '[data-testid="chat-messages-scroll"]';
-const TIMELINE_TAIL_LINES = 60;
-const FRAME_LOG_TAIL_LINES = 30;
 const TAIL_MARGIN_ROWS = 20;
 const MAX_WHEEL_STEPS = 80;
 
@@ -31,95 +35,41 @@ interface FollowWatch {
   readonly unmountedFrames: number;
 }
 
-async function open(page: Page, query: string): Promise<void> {
-  await page.setViewportSize({ width: 900, height: 700 });
-  await page.goto(`${fixture("chat-scroll-model")}?line=windowed${query}`);
-  await page.waitForFunction(
-    () =>
-      "__chatScrollProbe" in window &&
-      window.__chatScrollProbe.line() === "windowed",
-    undefined,
-    { polling: "raf" },
-  );
-}
-
-async function openAtRest(page: Page, query: string): Promise<void> {
-  await open(page, query);
-  await nextFrames(page, 30);
-  const view = await settle(page, 12);
-  expect(view.mode, "mounted following the tail").toBe("following-end");
-}
-
-async function withTimeline(
-  page: Page,
-  body: () => Promise<void>,
-): Promise<void> {
-  const stop = await startTimeline(page);
-  try {
-    await body();
-  } catch (error) {
-    const lines = (await stop()).split("\n").slice(-TIMELINE_TAIL_LINES);
-    const frames = (
-      await page.evaluate(() => window.__chatScrollProbe.frameLog())
-    ).slice(-FRAME_LOG_TAIL_LINES);
-    const message = error instanceof Error ? error.message : String(error);
-    throw new Error(
-      `${message}\n  TIMELINE (last ${String(lines.length)} changes)\n${lines.join("\n")}` +
-        `\n  HOST FRAMES (last ${String(frames.length)})\n${frames.join("\n")}`,
+/** The first ordinal of the rows the snapshot hydrated at mount: the span
+ *  that reaches the end of the transcript. */
+async function mountTailStart(page: Page): Promise<number> {
+  const start = await page.evaluate(() => {
+    const state = window.__chatScrollProbe.windowState();
+    if (state === null) return null;
+    const tail = state.spans.reduce<(typeof state.spans)[number] | null>(
+      (last, span) =>
+        last === null || span.toOrdinal > last.toOrdinal ? span : last,
+      null,
     );
-  }
+    return tail?.fromOrdinal ?? null;
+  });
+  if (start === null) throw new Error("no hydrated tail at mount");
+  return start;
 }
 
-async function pointAtTranscript(page: Page): Promise<void> {
-  const box = await page.locator(SCROLL).boundingBox();
-  if (box === null) throw new Error("no scroll node");
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-}
-
-async function wheel(
-  page: Page,
-  deltaYs: readonly number[],
-  gapFrames: number,
-): Promise<void> {
-  await wheelsDelivered(
-    page,
-    deltaYs.map((deltaY) => ({ deltaX: 0, deltaY })),
-    gapFrames,
-  );
-}
-
-async function restHydrated(page: Page): Promise<ChatScrollView> {
-  await expect
-    .poll(
-      () =>
-        page.evaluate(
-          () => window.__chatScrollProbe.readingRow()?.placeholder ?? true,
-        ),
-      { message: "the reading row hydrates", timeout: 8_000 },
-    )
-    .toBe(false);
-  return settle(page, 12);
-}
-
-async function parkInCold(page: Page, steps: number): Promise<ChatScrollView> {
+/** Wheels far up, in a few long steps, onto a row that was a placeholder at
+ *  mount. */
+async function parkAboveMountTail(page: Page): Promise<ChatScrollView> {
+  const tailStart = await mountTailStart(page);
   await pointAtTranscript(page);
   await wheel(
     page,
-    Array.from({ length: steps }, () => -6000),
+    Array.from({ length: 8 }, () => -6000),
     0,
   );
   await nextFrames(page, 2);
   const view = await restHydrated(page);
   expect(view.mode).toBe("free-scrolling");
+  expect(
+    await readingOrdinal(page),
+    "the reading row was a placeholder at mount",
+  ).toBeLessThan(tailStart);
   return view;
-}
-
-async function readingOrdinal(page: Page): Promise<number | null> {
-  return page.evaluate(() => {
-    const probe = window.__chatScrollProbe;
-    const id = probe.readingRow()?.messageId ?? null;
-    return id === null ? null : probe.ordinalOf(id);
-  });
 }
 
 async function parkNearTail(page: Page): Promise<ChatScrollView> {
@@ -136,12 +86,18 @@ async function parkNearTail(page: Page): Promise<ChatScrollView> {
   }
   const view = await restHydrated(page);
   expect(view.mode).toBe("free-scrolling");
+  expect(
+    await readingOrdinal(page),
+    "the reading row is at least the margin above the last row",
+  ).toBeLessThanOrEqual(rowCount - TAIL_MARGIN_ROWS);
   return view;
 }
 
 async function park(page: Page, position: ParkPosition): Promise<AtIntent> {
   const view =
-    position === "cold" ? await parkInCold(page, 8) : await parkNearTail(page);
+    position === "cold"
+      ? await parkAboveMountTail(page)
+      : await parkNearTail(page);
   const intent = intentOf(view);
   if (intent.kind !== "at") throw new Error("the reader is not parked");
   return intent;
@@ -216,32 +172,44 @@ async function expectRecovered(
     .toEqual({ epoch, invalidated: false, skeletonComplete: true });
 }
 
-/** Parks, takes the intent, and runs `scenario` under a follow watch; then
- *  reports both the follow frames and the at-rest answer. */
-async function holdThrough(
+type AtRestCheck = (
   page: Page,
-  position: ParkPosition,
-  query: string,
-  scenario: (page: Page) => Promise<void>,
-): Promise<void> {
-  await openAtRest(page, query);
-  const intent = await park(page, position);
-  const label = `R1 ${position}`;
+  intent: AtIntent,
+  label: string,
+) => Promise<unknown>;
+
+interface ParkedCase {
+  readonly position: ParkPosition;
+  readonly label: string;
+  /** Appended to the fixture URL. */
+  readonly query: string;
+  readonly events: (page: Page) => Promise<void>;
+  readonly assertsNoFollow: boolean;
+  /** The at-rest claim about the reading row, or `null` to make none. */
+  readonly check: AtRestCheck | null;
+}
+
+/** Parks, takes the intent, and runs `events` under a follow watch; then
+ *  makes the case's claims. */
+async function parkedCase(page: Page, options: ParkedCase): Promise<void> {
+  await openAtRest(page, options.query);
+  const intent = await park(page, options.position);
+  const label = options.label;
   await withTimeline(page, async () => {
     const stopWatch = await watchFollow(page, intent.messageId, intent.offset);
-    await scenario(page);
+    await options.events(page);
     const watch = await stopWatch();
     test.info().annotations.push({
       type: `${label} follow watch`,
       description: JSON.stringify(watch),
     });
-    expect
-      .soft(
+    if (options.assertsNoFollow) {
+      expect(
         watch.followingFrames,
         `${label}: frames the reader spent following the tail (max drift ${watch.maxDrift.toFixed(1)}px, ${String(watch.unmountedFrames)} unmounted frames)`,
-      )
-      .toBe(0);
-    await expectAtRest(page, intent, label);
+      ).toBe(0);
+    }
+    if (options.check !== null) await options.check(page, intent, label);
   });
 }
 
@@ -252,63 +220,93 @@ test.describe("R1: a reader parked through a re-index", () => {
     test(`a bare re-index holds the reading row (${position})`, async ({
       page,
     }) => {
-      await holdThrough(page, position, "", async () => {
-        await page.evaluate(() => window.__chatScrollProbe.reindex());
-        await expectRecovered(page, 2, 8_000);
-        await nextFrames(page, 30);
+      await parkedCase(page, {
+        position,
+        label: `R1 ${position}`,
+        query: "",
+        assertsNoFollow: true,
+        check: expectAtRest,
+        events: async () => {
+          await page.evaluate(() => window.__chatScrollProbe.reindex());
+          await expectRecovered(page, 2, 8_000);
+          await nextFrames(page, 30);
+        },
       });
     });
 
     test(`a turn another agent starts holds the reading row (${position})`, async ({
       page,
     }) => {
-      await holdThrough(page, position, "", async () => {
-        await page.evaluate(() => window.__chatScrollProbe.startForeignTurn());
-        await expectRecovered(page, 2, 8_000);
-        await page.evaluate(() =>
-          window.__chatScrollProbe.startParagraphStream(100),
-        );
-        await nextFrames(page, 60);
-        await page.evaluate(() => window.__chatScrollProbe.stopStream());
-        await page.evaluate(() =>
-          window.__chatScrollProbe.finishTurnReindexed(),
-        );
-        await expectRecovered(page, 3, 8_000);
-        await nextFrames(page, 30);
+      await parkedCase(page, {
+        position,
+        label: `R1 ${position}`,
+        query: "",
+        assertsNoFollow: true,
+        check: expectAtRest,
+        events: async () => {
+          await page.evaluate(() =>
+            window.__chatScrollProbe.startForeignTurn(),
+          );
+          await expectRecovered(page, 2, 8_000);
+          await page.evaluate(() =>
+            window.__chatScrollProbe.startParagraphStream(100),
+          );
+          await nextFrames(page, 60);
+          await page.evaluate(() => window.__chatScrollProbe.stopStream());
+          await page.evaluate(() =>
+            window.__chatScrollProbe.finishTurnReindexed(),
+          );
+          await expectRecovered(page, 3, 8_000);
+          await nextFrames(page, 30);
+        },
       });
     });
 
     test(`a re-index whose resnapshot is slow holds the reading row (${position})`, async ({
       page,
     }) => {
-      await holdThrough(page, position, "", async () => {
-        await page.evaluate(() => window.__chatScrollProbe.holdResnapshots());
-        await page.evaluate(() => window.__chatScrollProbe.reindex());
-        await expect
-          .poll(
-            () =>
-              page.evaluate(
-                () => window.__chatScrollProbe.windowState()?.invalidated,
-              ),
-            { message: "the window is voided", timeout: 8_000 },
-          )
-          .toBe(true);
-        await nextFrames(page, 60);
-        await page.evaluate(() =>
-          window.__chatScrollProbe.releaseResnapshots(),
-        );
-        await expectRecovered(page, 2, 8_000);
-        await nextFrames(page, 30);
+      await parkedCase(page, {
+        position,
+        label: `R1 ${position}`,
+        query: "",
+        assertsNoFollow: true,
+        check: expectAtRest,
+        events: async () => {
+          await page.evaluate(() => window.__chatScrollProbe.holdResnapshots());
+          await page.evaluate(() => window.__chatScrollProbe.reindex());
+          await expect
+            .poll(
+              () =>
+                page.evaluate(
+                  () => window.__chatScrollProbe.windowState()?.invalidated,
+                ),
+              { message: "the window is voided", timeout: 8_000 },
+            )
+            .toBe(true);
+          await nextFrames(page, 60);
+          await page.evaluate(() =>
+            window.__chatScrollProbe.releaseResnapshots(),
+          );
+          await expectRecovered(page, 2, 8_000);
+          await nextFrames(page, 30);
+        },
       });
     });
 
-    test(`a re-index over a slow index stream holds the reading row (${position})`, async ({
+    test(`a re-index whose index streams back slowly holds the reading row (${position})`, async ({
       page,
     }) => {
-      await holdThrough(page, position, "&skeletonChunkMs=80", async () => {
-        await page.evaluate(() => window.__chatScrollProbe.reindex());
-        await expectRecovered(page, 2, 15_000);
-        await nextFrames(page, 30);
+      await parkedCase(page, {
+        position,
+        label: `R1 ${position}`,
+        query: "&skeletonChunkMs=80",
+        assertsNoFollow: true,
+        check: expectAtRest,
+        events: async () => {
+          await page.evaluate(() => window.__chatScrollProbe.reindex());
+          await expectRecovered(page, 2, 15_000);
+          await nextFrames(page, 30);
+        },
       });
     });
   }
@@ -397,45 +395,6 @@ async function expectStillAway(
   ).toEqual([]);
 }
 
-type PaneCheck = (
-  page: Page,
-  intent: AtIntent,
-  label: string,
-) => Promise<unknown>;
-
-interface PaneCase {
-  readonly position: ParkPosition;
-  readonly name: string;
-  readonly assertsNoFollow: boolean;
-  readonly events: (page: Page) => Promise<void>;
-  /** The at-rest claim about the reading row, or `null` to make none. */
-  readonly check: PaneCheck | null;
-}
-
-async function paneCase(page: Page, options: PaneCase): Promise<void> {
-  await openAtRest(page, "");
-  const intent = await park(page, options.position);
-  const label = `R2 ${options.position} ${options.name}`;
-  await withTimeline(page, async () => {
-    const stopWatch = await watchFollow(page, intent.messageId, intent.offset);
-    await options.events(page);
-    const watch = await stopWatch();
-    test.info().annotations.push({
-      type: `${label} follow watch`,
-      description: JSON.stringify(watch),
-    });
-    if (options.assertsNoFollow) {
-      expect
-        .soft(
-          watch.followingFrames,
-          `${label}: frames the reader spent following the tail (max drift ${watch.maxDrift.toFixed(1)}px, ${String(watch.unmountedFrames)} unmounted frames)`,
-        )
-        .toBe(0);
-    }
-    if (options.check !== null) await options.check(page, intent, label);
-  });
-}
-
 async function narrowAndWidenBack(page: Page): Promise<void> {
   await runningTurn(page, async (p) => {
     await setPane(p, 600, 700, 20);
@@ -455,9 +414,10 @@ async function runningTurn(
 test.describe("R2: a reader parked while the pane changes under a running turn", () => {
   for (const position of POSITIONS) {
     test(`the pane narrows (${position})`, async ({ page }) => {
-      await paneCase(page, {
+      await parkedCase(page, {
         position,
-        name: "the pane narrows",
+        label: `R2 ${position} the pane narrows`,
+        query: "",
         assertsNoFollow: true,
         events: (p) => runningTurn(p, (q) => setPane(q, 600, 700, 40)),
         check: expectStillAway,
@@ -467,9 +427,10 @@ test.describe("R2: a reader parked while the pane changes under a running turn",
     test(`the pane narrows and widens back: never follows the tail (${position})`, async ({
       page,
     }) => {
-      await paneCase(page, {
+      await parkedCase(page, {
         position,
-        name: "the pane narrows and widens back",
+        label: `R2 ${position} the pane narrows and widens back`,
+        query: "",
         assertsNoFollow: true,
         events: narrowAndWidenBack,
         check: null,
@@ -479,17 +440,20 @@ test.describe("R2: a reader parked while the pane changes under a running turn",
     test(`the pane narrows and widens back: the reading row is held (${position})`, async ({
       page,
     }) => {
-      // Near the tail the reading row comes back at a different offset: no
-      // owner holds the reader's anchor at its screen coordinate while the
-      // width changes. The marker comes off when the list holds that anchor
-      // itself (the transcript-follow plan's list library patch).
+      // Near the tail, after the pane narrows and widens back under a
+      // running turn, the reading row rests at a different offset from the
+      // one the reader left. With no turn and no re-index the same width
+      // change holds it (the case after this loop). The marker comes off
+      // when the reading row is held through a width change made across
+      // the turn's re-indexes.
       test.fail(
         position === "near the tail",
-        "a detached reader near the tail loses the reading row's offset when the pane narrows and widens back",
+        "near the tail, the reading row rests at a different offset after the pane narrows and widens back under a running turn",
       );
-      await paneCase(page, {
+      await parkedCase(page, {
         position,
-        name: "the pane narrows and widens back",
+        label: `R2 ${position} the pane narrows and widens back`,
+        query: "",
         assertsNoFollow: false,
         events: narrowAndWidenBack,
         check: expectAtRest,
@@ -497,9 +461,10 @@ test.describe("R2: a reader parked while the pane changes under a running turn",
     });
 
     test(`the pane gets shorter (${position})`, async ({ page }) => {
-      await paneCase(page, {
+      await parkedCase(page, {
         position,
-        name: "the pane gets shorter",
+        label: `R2 ${position} the pane gets shorter`,
+        query: "",
         assertsNoFollow: true,
         events: (p) => runningTurn(p, (q) => setPane(q, 900, 450, 40)),
         check: expectStillAway,
@@ -509,9 +474,10 @@ test.describe("R2: a reader parked while the pane changes under a running turn",
     test(`the pane is hidden and shown, collapse (${position})`, async ({
       page,
     }) => {
-      await paneCase(page, {
+      await parkedCase(page, {
         position,
-        name: "the pane is hidden and shown (collapse)",
+        label: `R2 ${position} the pane is hidden and shown (collapse)`,
+        query: "",
         assertsNoFollow: true,
         events: (p) => runningTurn(p, (q) => hideAndShow(q, "collapse")),
         check: expectAtRest,
@@ -521,9 +487,10 @@ test.describe("R2: a reader parked while the pane changes under a running turn",
     test(`the pane is hidden and shown, intact (${position})`, async ({
       page,
     }) => {
-      await paneCase(page, {
+      await parkedCase(page, {
         position,
-        name: "the pane is hidden and shown (intact)",
+        label: `R2 ${position} the pane is hidden and shown (intact)`,
+        query: "",
         assertsNoFollow: true,
         events: (p) => runningTurn(p, (q) => hideAndShow(q, "intact")),
         check: expectAtRest,
@@ -533,17 +500,19 @@ test.describe("R2: a reader parked while the pane changes under a running turn",
     test(`the pane narrows while the index is void (${position})`, async ({
       page,
     }) => {
-      // Near the tail the reader rests on a later row on some runs and on the
-      // reading row on others, for the same missing anchor owner as the
-      // narrow-and-widen case. An intermittent result can be asserted neither
-      // way, so the case does not run until that owner exists.
+      // Near the tail, when the index returns at the narrower width, the
+      // reader rests on a later row on some runs and on the reading row on
+      // others. An intermittent result can be asserted neither way, so the
+      // case does not run until the reading row is held through a width
+      // change made while the index is void.
       test.fixme(
         position === "near the tail",
-        "a detached reader near the tail intermittently loses the reading row when the index returns at the narrower width",
+        "near the tail, the reader intermittently rests on a later row when the index returns at the narrower width",
       );
-      await paneCase(page, {
+      await parkedCase(page, {
         position,
-        name: "the pane narrows while the index is void",
+        label: `R2 ${position} the pane narrows while the index is void`,
+        query: "",
         assertsNoFollow: true,
         events: async (p) => {
           await narrowWhileIndexIsVoid(p);
@@ -553,4 +522,20 @@ test.describe("R2: a reader parked while the pane changes under a running turn",
       });
     });
   }
+
+  test("the pane narrows and widens back with no turn running (near the tail)", async ({
+    page,
+  }) => {
+    await parkedCase(page, {
+      position: "near the tail",
+      label: "R2 near the tail the pane narrows and widens back, no turn",
+      query: "",
+      assertsNoFollow: true,
+      events: async (p) => {
+        await setPane(p, 600, 700, 20);
+        await setPane(p, 900, 700, 40);
+      },
+      check: expectAtRest,
+    });
+  });
 });
