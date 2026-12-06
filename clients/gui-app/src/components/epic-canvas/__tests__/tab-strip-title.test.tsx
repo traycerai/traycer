@@ -1,19 +1,32 @@
-const useHostNotificationIndicatorsMock = vi.hoisted(() =>
-  vi.fn(() => ({
-    data: { epics: {}, chats: {} },
-    copy: { kind: "released" as const },
-    isPending: false,
-    isFetching: false,
-    error: null,
-    refetch: () => Promise.resolve(),
-    // The host that ANSWERED. `useNotificationIndicators` files the response
-    // under it, so a mock that omits it buckets under nothing and every
-    // host-scoped indicator this suite asserts goes dark.
-    hostId: "host-test",
-  })),
-);
-vi.mock("@/hooks/notifications/use-host-notification-indicators-query", () => ({
-  useHostNotificationIndicators: useHostNotificationIndicatorsMock,
+const fleetIndicators = vi.hoisted(() => ({
+  chats: {} as Record<string, object>,
+}));
+vi.mock("@/hooks/notifications/use-fleet-notification-indicators", () => ({
+  useFleetNotificationIndicators: ({
+    scopes,
+  }: {
+    scopes: ReadonlyArray<{ hostId: string; chatIds: ReadonlyArray<string> }>;
+  }) =>
+    scopes.map((scope) => ({
+      hostId: scope.hostId,
+      chatIds: scope.chatIds,
+      dead: false,
+      reachable: true,
+      data: {
+        epics: {},
+        chats: Object.fromEntries(
+          scope.chatIds.flatMap((chatId) =>
+            Object.hasOwn(fleetIndicators.chats, chatId)
+              ? [[chatId, fleetIndicators.chats[chatId]]]
+              : [],
+          ),
+        ),
+        complete: true,
+      },
+      hasAnswer: true,
+      isPending: false,
+      error: null,
+    })),
 }));
 import {
   act,
@@ -271,15 +284,7 @@ describe("TabStrip title", () => {
       },
     });
     harness.install(seedDocWithChat, "owner");
-    useHostNotificationIndicatorsMock.mockReturnValue({
-      data: { epics: {}, chats: {} },
-      copy: { kind: "released" as const },
-      isPending: false,
-      isFetching: false,
-      error: null,
-      refetch: () => Promise.resolve(),
-      hostId: "host-test",
-    });
+    fleetIndicators.chats = {};
   });
 
   afterEach(() => {
@@ -458,26 +463,15 @@ describe("TabStrip title", () => {
 
   it("shows the chat's pending-approval status instead of the title spinner", async () => {
     useEpicCanvasStore.getState().markChatTitlePending(CHAT_ID, "New chat");
-    useHostNotificationIndicatorsMock.mockReturnValue({
-      data: {
-        epics: {},
-        chats: {
-          [CHAT_ID]: {
-            pendingApproval: true,
-            pendingInterview: false,
-            pendingFork: false,
-            unreadFailure: false,
-            unreadDone: false,
-          },
-        },
+    fleetIndicators.chats = {
+      [CHAT_ID]: {
+        pendingApproval: true,
+        pendingInterview: false,
+        pendingFork: false,
+        unreadFailure: false,
+        unreadDone: false,
       },
-      copy: { kind: "released" as const },
-      isPending: false,
-      isFetching: false,
-      error: null,
-      refetch: () => Promise.resolve(),
-      hostId: "host-test",
-    });
+    };
 
     renderTabStrip(TAB, true);
     await flushEpicSnapshot();
@@ -492,26 +486,15 @@ describe("TabStrip title", () => {
 
   it("shows the chat's pending-interview status instead of the title spinner", async () => {
     useEpicCanvasStore.getState().markChatTitlePending(CHAT_ID, "New chat");
-    useHostNotificationIndicatorsMock.mockReturnValue({
-      data: {
-        epics: {},
-        chats: {
-          [CHAT_ID]: {
-            pendingApproval: false,
-            pendingInterview: true,
-            pendingFork: false,
-            unreadFailure: false,
-            unreadDone: false,
-          },
-        },
+    fleetIndicators.chats = {
+      [CHAT_ID]: {
+        pendingApproval: false,
+        pendingInterview: true,
+        pendingFork: false,
+        unreadFailure: false,
+        unreadDone: false,
       },
-      copy: { kind: "released" as const },
-      isPending: false,
-      isFetching: false,
-      error: null,
-      refetch: () => Promise.resolve(),
-      hostId: "host-test",
-    });
+    };
 
     renderTabStrip(TAB, true);
     await flushEpicSnapshot();
@@ -526,26 +509,15 @@ describe("TabStrip title", () => {
 
   it("shows the chat's unread-failure status instead of the title spinner", async () => {
     useEpicCanvasStore.getState().markChatTitlePending(CHAT_ID, "New chat");
-    useHostNotificationIndicatorsMock.mockReturnValue({
-      data: {
-        epics: {},
-        chats: {
-          [CHAT_ID]: {
-            pendingApproval: false,
-            pendingInterview: false,
-            pendingFork: false,
-            unreadFailure: true,
-            unreadDone: false,
-          },
-        },
+    fleetIndicators.chats = {
+      [CHAT_ID]: {
+        pendingApproval: false,
+        pendingInterview: false,
+        pendingFork: false,
+        unreadFailure: true,
+        unreadDone: false,
       },
-      copy: { kind: "released" as const },
-      isPending: false,
-      isFetching: false,
-      error: null,
-      refetch: () => Promise.resolve(),
-      hostId: "host-test",
-    });
+    };
 
     renderTabStrip(TAB, true);
     await flushEpicSnapshot();
@@ -561,26 +533,15 @@ describe("TabStrip title", () => {
 
   it("shows the chat's unread-done status instead of the title spinner", async () => {
     useEpicCanvasStore.getState().markChatTitlePending(CHAT_ID, "New chat");
-    useHostNotificationIndicatorsMock.mockReturnValue({
-      data: {
-        epics: {},
-        chats: {
-          [CHAT_ID]: {
-            pendingApproval: false,
-            pendingInterview: false,
-            pendingFork: false,
-            unreadFailure: false,
-            unreadDone: true,
-          },
-        },
+    fleetIndicators.chats = {
+      [CHAT_ID]: {
+        pendingApproval: false,
+        pendingInterview: false,
+        pendingFork: false,
+        unreadFailure: false,
+        unreadDone: true,
       },
-      copy: { kind: "released" as const },
-      isPending: false,
-      isFetching: false,
-      error: null,
-      refetch: () => Promise.resolve(),
-      hostId: "host-test",
-    });
+    };
 
     renderTabStrip(TAB, true);
     await flushEpicSnapshot();

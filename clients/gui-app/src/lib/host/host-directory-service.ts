@@ -200,6 +200,13 @@ export class HostDirectoryService implements IHostDirectoryService {
   /** `IRunnerHost.hasLocalHost`, fixed for the life of the shell. */
   private readonly hasLocalHost: boolean;
   private remoteEntries: readonly HostDirectoryEntry[] = [];
+  private snapshotCache: {
+    readonly local: LocalHostDirectoryEntry | null;
+    readonly remote: readonly HostDirectoryEntry[];
+    readonly lastKnownLocalHostId: string | null;
+    readonly entries: readonly HostDirectoryEntry[];
+    readonly byId: ReadonlyMap<string, HostDirectoryEntry>;
+  } | null = null;
   /**
    * The snapshot most recently fanned out through `emit()`, kept so the poll
    * path (`emitIfSnapshotChanged`) can suppress no-change re-emits. `null`
@@ -839,12 +846,7 @@ export class HostDirectoryService implements IHostDirectoryService {
     if (hostId === POOL_HOST_ID) {
       return this.poolEntry;
     }
-    for (const entry of this.snapshot()) {
-      if (entry.hostId === hostId) {
-        return entry;
-      }
-    }
-    return null;
+    return this.currentSnapshot().byId.get(hostId) ?? null;
   }
 
   getLocalEntry(): LocalHostDirectoryEntry | null {
@@ -1203,7 +1205,7 @@ export class HostDirectoryService implements IHostDirectoryService {
     );
     const listed =
       outcome.kind === "hosts" || outcome.kind === "hosts-in-fleet";
-    this.remoteEntries = listed ? outcome.entries : [];
+    this.remoteEntries = listed ? [...outcome.entries] : [];
     // Tracks BOTH directions. `signed-out` un-observes the listing it once
     // saw: it clears `remoteEntries` without the registry having said a word,
     // so a bearer that rotates out from under a directory holding host A left
@@ -1789,15 +1791,31 @@ export class HostDirectoryService implements IHostDirectoryService {
 
   /** The currently published entries, for synchronous action guards. */
   snapshot(): readonly HostDirectoryEntry[] {
+    return this.currentSnapshot().entries;
+  }
+
+  private currentSnapshot(): {
+    readonly entries: readonly HostDirectoryEntry[];
+    readonly byId: ReadonlyMap<string, HostDirectoryEntry>;
+  } {
+    const cached = this.snapshotCache;
+    if (
+      cached !== null &&
+      cached.local === this.localEntry &&
+      cached.remote === this.remoteEntries &&
+      cached.lastKnownLocalHostId === this.lastKnownLocalHostId
+    ) {
+      return cached;
+    }
     const entries: HostDirectoryEntry[] = [];
-    const seenHostIds = new Set<string>();
+    const byId = new Map<string, HostDirectoryEntry>();
     const local = this.getLocalEntry();
     if (local !== null) {
       entries.push(local);
-      seenHostIds.add(local.hostId);
+      byId.set(local.hostId, local);
     }
     for (const entry of this.remoteEntries) {
-      if (seenHostIds.has(entry.hostId)) {
+      if (byId.has(entry.hostId)) {
         continue;
       }
       // This machine's own host id is served exclusively by the local arm.
@@ -1806,14 +1824,22 @@ export class HostDirectoryService implements IHostDirectoryService {
       // as a non-dialable LOCAL entry instead of dropping it, so the id stays
       // resolvable for selection while nothing can dial it through the relay
       // (see `lastKnownLocalHostId`).
-      entries.push(
+      const projected =
         entry.hostId === this.lastKnownLocalHostId
           ? bootingLocalEntry(entry)
-          : entry,
-      );
-      seenHostIds.add(entry.hostId);
+          : entry;
+      entries.push(projected);
+      byId.set(entry.hostId, projected);
     }
-    return entries;
+    const snapshot = {
+      local: this.localEntry,
+      remote: this.remoteEntries,
+      lastKnownLocalHostId: this.lastKnownLocalHostId,
+      entries,
+      byId,
+    };
+    this.snapshotCache = snapshot;
+    return snapshot;
   }
 
   private emit(): void {
