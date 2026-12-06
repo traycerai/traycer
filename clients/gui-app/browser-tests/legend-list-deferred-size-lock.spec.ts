@@ -261,6 +261,30 @@ test.describe("a deferred size pass when its anchor lock is released", () => {
   }
 });
 
+function rowTop(page: Page, id: string): Promise<number | null> {
+  return page.evaluate(
+    ([selector, rowId]) => {
+      const scroller = document.querySelector<HTMLElement>(selector);
+      const row = document.querySelector<HTMLElement>(`[data-row="${rowId}"]`);
+      if (scroller === null || row === null) return null;
+      return (
+        row.getBoundingClientRect().top - scroller.getBoundingClientRect().top
+      );
+    },
+    [SCROLLER, id] as const,
+  );
+}
+
+async function expectRowTopAt(
+  page: Page,
+  id: string,
+  top: number,
+): Promise<void> {
+  const at = await rowTop(page, id);
+  if (at === null) throw new Error(`${id} is not mounted`);
+  expect(Math.abs(at - top)).toBeLessThanOrEqual(1);
+}
+
 // The lock is the row that was at the view top when the commit landed. A
 // reader who scrolls on from it is no longer anchored to it: the reader's own
 // scroll releases the lock, and growth between their view and that row must
@@ -271,32 +295,6 @@ test.describe("a reader leaving the row an anchor lock holds", () => {
   const LEFT_BEHIND = 300;
   /** The row at the view top once the reader has scrolled LEFT_BEHIND up. */
   const READ = "row-27";
-
-  function rowTop(page: Page, id: string): Promise<number | null> {
-    return page.evaluate(
-      ([selector, rowId]) => {
-        const scroller = document.querySelector<HTMLElement>(selector);
-        const row = document.querySelector<HTMLElement>(
-          `[data-row="${rowId}"]`,
-        );
-        if (scroller === null || row === null) return null;
-        return (
-          row.getBoundingClientRect().top - scroller.getBoundingClientRect().top
-        );
-      },
-      [SCROLLER, id] as const,
-    );
-  }
-
-  async function expectRowTopAt(
-    page: Page,
-    id: string,
-    top: number,
-  ): Promise<void> {
-    const at = await rowTop(page, id);
-    if (at === null) throw new Error(`${id} is not mounted`);
-    expect(Math.abs(at - top)).toBeLessThanOrEqual(1);
-  }
 
   test("a reader who scrolls away from a live anchor lock is not carried by growth beneath them", async ({
     page,
@@ -384,5 +382,102 @@ test.describe("a reader leaving the row an anchor lock holds", () => {
     expect(held.moved).toBe(60);
     expect(held.lock).toEqual({ id: ANCHOR });
     await expectRowTopAt(page, ANCHOR, 0);
+  });
+});
+
+// A row re-measured under a reader is held by the element on the view's top
+// edge, and the list's own compensating adjust does not change which element
+// that is: it reports the scroll it wrote, not a reader's scroll.
+test.describe("the element the view's top edge holds across a list adjust", () => {
+  const HELD_ROW = "row-30";
+  const SCROLLED_DOWN = 260;
+
+  /** Row-30 as two 100px blocks, 300px in all: DOM writes, no React commit. */
+  function addBlocks(page: Page): Promise<void> {
+    return page.evaluate((id) => {
+      const row = document.querySelector<HTMLElement>(`[data-row="${id}"]`);
+      if (row === null) throw new Error(`${id} is not mounted`);
+      for (const name of ["1", "2"]) {
+        const block = document.createElement("div");
+        block.dataset.block = name;
+        block.style.height = "100px";
+        row.appendChild(block);
+      }
+      row.style.height = "300px";
+    }, HELD_ROW);
+  }
+
+  /** Reflows row-30: the first block and the row change by the same amount. */
+  async function reflow(page: Page, block: number, row: number): Promise<void> {
+    await page.evaluate(
+      ([id, blockHeight, rowHeight]) => {
+        const rowElement = document.querySelector<HTMLElement>(
+          `[data-row="${id}"]`,
+        );
+        const first =
+          rowElement?.querySelector<HTMLElement>('[data-block="1"]');
+        if (rowElement === null || first === null || first === undefined) {
+          throw new Error("no blocks");
+        }
+        first.style.height = `${String(blockHeight)}px`;
+        rowElement.style.height = `${String(rowHeight)}px`;
+      },
+      [HELD_ROW, block, row] as const,
+    );
+    await page.waitForFunction(
+      ([id, height]) =>
+        document.querySelector<HTMLElement>(`[data-row="${id}"]`)
+          ?.offsetHeight === height &&
+        window.__listView?.()?.framePending === false,
+      [HELD_ROW, row] as const,
+    );
+    await nextFrames(page, 8);
+  }
+
+  test("a list adjust between two reflows of the held row leaves the reader where they were", async ({
+    page,
+  }) => {
+    await page.goto(fixture("legend-list-deferred-size-lock"));
+    await expect(page.locator('[data-row="row-0"]')).toBeAttached();
+    await page.evaluate(
+      ([selector, top]) => {
+        const scroller = document.querySelector<HTMLElement>(selector);
+        if (scroller === null) throw new Error("no scroller");
+        scroller.scrollTop = top;
+      },
+      [SCROLLER, 30 * ROW] as const,
+    );
+    await nextFrames(page, 6);
+    await addBlocks(page);
+    await nextFrames(page, 8);
+
+    // Past both blocks: the edge is on the row itself.
+    await page.evaluate(
+      ([selector, delta]) => {
+        const scroller = document.querySelector<HTMLElement>(selector);
+        if (scroller === null) throw new Error("no scroller");
+        scroller.scrollTop += delta;
+      },
+      [SCROLLER, SCROLLED_DOWN] as const,
+    );
+    await nextFrames(page, 8);
+    await expectRowTopAt(page, HELD_ROW, -SCROLLED_DOWN);
+
+    await reflow(page, 150, 350);
+    await expectRowTopAt(page, HELD_ROW, -SCROLLED_DOWN);
+
+    // The row above grows 40px; the list writes +40 to keep the view still.
+    await page.evaluate(() => {
+      if (window.__resizeRow === undefined) throw new Error("no fixture");
+      window.__resizeRow(29, 140);
+    });
+    await expect
+      .poll(() => scrollTop(page))
+      .toBe(30 * ROW + SCROLLED_DOWN + 40);
+    await nextFrames(page, 8);
+    await expectRowTopAt(page, HELD_ROW, -SCROLLED_DOWN);
+
+    await reflow(page, 100, 300);
+    await expectRowTopAt(page, HELD_ROW, -SCROLLED_DOWN);
   });
 });
