@@ -90,6 +90,7 @@ import type { IWebSocketFactory } from "../../../shared/host-transport/ws-factor
 import {
   isProfileLifecycleRejection,
   isRemovedProfileRefusal,
+  MISSING_PROFILE_MESSAGE,
 } from "../../../shared/host-transport/profile-lifecycle-rejection";
 import { config } from "../config";
 import { createCliLogger, errorFromUnknown } from "../logger";
@@ -1705,18 +1706,36 @@ function mapHostRpcError(err: HostRpcError): CliError {
       exitCode: 1,
     });
   }
-  // A request that names a managed profile the host cannot use (removed, not
-  // registered, still being set up, wrong provider) is the person's own
-  // selection and expected. The host sends it as `RPC_ERROR` with a fixed
-  // message, so it is recognized by message; if the host later sends the same
-  // refusal as `E_INVALID_ARGUMENT`, the output below does not change. An
-  // account a person removed is refused with the unknown-id sentence under
-  // `removed-by-person`, and prints exactly what an unknown id prints.
+  // A request that names a managed profile the host cannot use is the
+  // person's own selection and expected. The host words it as the account's
+  // state, with no id, and names it by code (`PROFILE_*`) for this client;
+  // older hosts send `RPC_ERROR` or `E_INVALID_ARGUMENT` with a fixed message,
+  // recognized by message. An account a person removed is refused under
+  // `removed-by-person` with a sentence that names its id, so it prints the
+  // missing-profile sentence instead.
+  if (isRemovedProfileRefusal(err.code, err.message)) {
+    return cliError({
+      code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+      message: `traycer: ${MISSING_PROFILE_MESSAGE}`,
+      details: null,
+      exitCode: 1,
+    });
+  }
+  if (err.code === "PROFILE_NOT_READY") {
+    return cliError({
+      code: CLI_ERROR_CODES.PROFILE_NOT_READY,
+      message: `traycer: ${err.message}`,
+      details: null,
+      exitCode: 1,
+    });
+  }
   if (
     err.code === "E_INVALID_ARGUMENT" ||
     err.code === "MESSAGE_TOO_LARGE" ||
-    isProfileLifecycleRejection(err.code, err.message) ||
-    isRemovedProfileRefusal(err.code, err.message)
+    err.code === "PROFILE_NOT_FOUND" ||
+    err.code === "PROFILE_DISABLED" ||
+    err.code === "PROFILE_NOT_INHERITED" ||
+    isProfileLifecycleRejection(err.code, err.message)
   ) {
     return cliError({
       code: CLI_ERROR_CODES.INVALID_ARGUMENT,

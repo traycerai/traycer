@@ -43,6 +43,7 @@ import { HOST_UNKNOWN_OUTCOME_NOTICE } from "@/lib/host/host-write-outcome";
 export { HOST_UNKNOWN_OUTCOME_NOTICE } from "@/lib/host/host-write-outcome";
 export { toastHostUnknownOutcome } from "@/lib/host/host-write-notice";
 import { REMOVED_PROFILE_PIN_TEXT } from "@/components/providers/profile-sync-copy";
+import { navigateToSettingsSection } from "@/lib/settings-navigation";
 
 /**
  * One stable id for every PRE-SEND transport notice, across every call site.
@@ -320,6 +321,34 @@ export function toastHostRefusalWithGuidance(
   );
 }
 
+/**
+ * A profile refused for its state, by the code a host sends this client. The
+ * host's sentence names the next step and no account, so it is the whole
+ * toast, with no report action: nothing is broken. A disabled account offers
+ * Settings → Providers, where it is turned on. Returns whether it toasted.
+ */
+function toastedProfileRefusal(error: HostRpcError): boolean {
+  switch (error.code) {
+    case "PROFILE_DISABLED":
+      toast.error(error.message, {
+        action: {
+          label: "Open settings",
+          onClick: () => {
+            navigateToSettingsSection("providers");
+          },
+        },
+      });
+      return true;
+    case "PROFILE_NOT_FOUND":
+    case "PROFILE_NOT_READY":
+    case "PROFILE_NOT_INHERITED":
+      toast.error(error.message);
+      return true;
+    default:
+      return false;
+  }
+}
+
 const SIMULATOR_UNAVAILABLE_GUIDANCE_PREFIX =
   /^simulator unavailable \(state=(?:off|installing|unsupported)\):\s*/;
 
@@ -354,6 +383,7 @@ export function toastFromHostError(
     transportNoticeToast(error, fallback);
     return;
   }
+  if (toastedProfileRefusal(error)) return;
   // Failed installs and hub failures carry diagnostic text and stay
   // reportable. Only the actionable states carry guidance for the person.
   if (
@@ -635,6 +665,7 @@ export function toastFromHostErrorWithDetail(
     transportNoticeToast(error, fallback);
     return;
   }
+  if (toastedProfileRefusal(error)) return;
   const message = hostErrorToastMessageWithDetail(error, fallback);
   emitHostFatalErrorNotification(error, message);
   const dedupeKey = hostErrorDedupeKey(error);

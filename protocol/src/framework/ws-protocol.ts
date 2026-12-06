@@ -162,6 +162,15 @@ export const CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1 =
   "epic.ownDeleteVerdict/1";
 
 /**
+ * Client-to-host capability: this client reads a profile refusal by its own
+ * code (`PROFILE_NOT_FOUND`, `PROFILE_DISABLED`, `PROFILE_NOT_READY`,
+ * `PROFILE_NOT_INHERITED`). A host sends those codes only to a caller that
+ * lists this name. Any other caller gets the older code with the same message.
+ */
+export const CLIENT_CAPABILITY_PROFILE_REFUSAL_CODES_V1 =
+  "profile.refusalCodes/1";
+
+/**
  * The socket-level keepalive a session's client sends and the peer answers,
  * as TEXT frames beside the binary mux frames.
  *
