@@ -77,6 +77,8 @@ export function commitSelection(
  *
  * Shared by the model picker's profile dropdown and the chat rate-limit
  * banner, so both profile-switch surfaces preserve the same composer state.
+ * The account is the person's pick (`recordAccountPick`): a later list
+ * correction of the seed's account does not replace it.
  */
 export function commitProfileSelection(
   store: ComposerToolbarStore,
@@ -84,6 +86,7 @@ export function commitProfileSelection(
 ): void {
   const state = store.getState();
   applyProfileSelection(store, profileId);
+  store.getState().recordAccountPick();
   if (state.catalog.hostId !== null) {
     useComposerHarnessMemoryStore
       .getState()
@@ -91,8 +94,7 @@ export function commitProfileSelection(
   }
 }
 
-/** The rail can adopt a browsed profile without making a new account pick. */
-export function applyProfileSelection(
+function applyProfileSelection(
   store: ComposerToolbarStore,
   profileId: string | null,
 ): void {

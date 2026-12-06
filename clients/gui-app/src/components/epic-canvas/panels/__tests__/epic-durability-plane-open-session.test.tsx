@@ -1,3 +1,4 @@
+import { RETURN_TO_TARGET_STABILITY_MS } from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import type { ReactNode } from "react";
 import * as Y from "yjs";
 import "../../../../../__tests__/test-browser-apis";
@@ -1779,6 +1780,7 @@ describe("open-session durability status in the connection pill", () => {
     });
     const authority = mountTestSelectionAuthority({
       hosts: [fleetHost(COMPUTER_HOST_ID, "remote")],
+      authenticatedSessions: true,
       savedPick: COMPUTER_HOST_ID,
       readyComputers: [COMPUTER_HOST_ID],
     });
@@ -1855,7 +1857,9 @@ describe("open-session durability status in the connection pill", () => {
         expect(authority.connectComputer(COMPUTER_HOST_ID).servingPeer).toEqual(
           { kind: "pool" },
         );
-        expect(authority.finishReturnDamping().servingPeer).toEqual({
+        expect(
+          authority.advance(RETURN_TO_TARGET_STABILITY_MS).servingPeer,
+        ).toEqual({
           kind: "computer",
           hostId: COMPUTER_HOST_ID,
         });

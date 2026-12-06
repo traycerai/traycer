@@ -27,6 +27,7 @@ import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/e
 import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { RETURN_TO_TARGET_STABILITY_MS } from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import { beginPendingChatCreation } from "@/lib/chats/pending-chat-creations";
 import { setEpicSurfaceVisibility } from "@/lib/browser-view/tiles/surface-host-opened-tab";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
@@ -564,6 +565,7 @@ export async function openWaitRig(options: {
       },
     ],
     readyComputers: [COMPUTER_HOST_ID],
+    authenticatedSessions: true,
   });
   openTestEpicTab(tabId, epicId, "Wait task");
   controller.attachSurface(epicId, tabId);
@@ -1004,7 +1006,7 @@ export async function openWaitRig(options: {
       if (explicit) controller.openOnOriginalHost(epicId);
       else {
         authority.connectComputer(COMPUTER_HOST_ID);
-        authority.finishReturnDamping();
+        authority.advance(RETURN_TO_TARGET_STABILITY_MS);
       }
       return openCandidate(sessionIndex);
     },
@@ -1012,7 +1014,7 @@ export async function openWaitRig(options: {
       if (explicit) controller.openOnOriginalHost(epicId);
       else {
         authority.connectComputer(COMPUTER_HOST_ID);
-        authority.finishReturnDamping();
+        authority.advance(RETURN_TO_TARGET_STABILITY_MS);
       }
       await waitFor(() => expect(spy.sessions).toHaveLength(sessionIndex + 1));
       const session = spy.sessions.at(sessionIndex);

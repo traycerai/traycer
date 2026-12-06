@@ -25,6 +25,7 @@ interface SelectionAuthorityFixtureOptions {
   readonly localHostId?: string | null;
   readonly savedPick?: string | null;
   readonly readyComputers?: ReadonlyArray<string>;
+  readonly authenticatedSessions?: boolean;
   readonly pool?: "ready" | "offline" | "disabled";
   readonly discovery?: "answered" | "pending";
 }
@@ -139,6 +140,9 @@ export function mountTestSelectionAuthority(
       sessionId: `selection-session-${++sequence}`,
       transportKind:
         hostId === POOL_HOST_ID ? "pool-direct" : computerTransport,
+      ...(options.authenticatedSessions && hostId !== POOL_HOST_ID
+        ? { hostInstanceId: null }
+        : {}),
     };
     sessions.set(hostId, session);
     return session;

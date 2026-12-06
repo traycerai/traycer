@@ -392,15 +392,16 @@ export function HarnessModelPickerPanelBody(
           className="flex min-h-0 min-w-0 flex-col overflow-hidden"
         >
           {/* The dropdown is the picker's second interaction level: only when
-              `profileDropdownShown` (a removed pin, one row of a provider
-              that can have profiles, two rows of any other), and
+              `profileDropdownShown` (a removed pin, a pin the answered list
+              does not resolve, one row of a provider that can have
+              profiles, two rows of any other), and
               it persists while typing - search stays scoped to the active
               provider+profile pair. Otherwise the same slot carries the
               ambient-auth line instead, so account identity has one home
               either way. */}
           {profileDropdownShown(
             guiHarnessIdToProviderId(resolvedActiveProviderId),
-            activeProviderProfiles,
+            profilesByHarnessId.get(resolvedActiveProviderId),
             activeRemovedProfiles,
             activeProfileId,
           ) ? (

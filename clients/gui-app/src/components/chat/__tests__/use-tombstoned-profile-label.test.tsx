@@ -5,6 +5,7 @@ import type { ChatSessionAnchor } from "@traycer/protocol/persistence/epic/schem
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import { useTombstonedProfileLabel } from "../use-tombstoned-profile-label";
 import { TombstonedProfileProvider } from "../tombstoned-profile-provider";
+import { removedEntry } from "@/components/providers/__tests__/profile-pin-fixtures";
 
 const THIS_HOST = "host-1";
 const OTHER_HOST = "host-2";
@@ -88,11 +89,16 @@ function claudeState(profileIds: readonly string[]): ProviderCliState {
   };
 }
 
-function wrapper(profileIds: readonly string[]) {
+function wrapper(
+  profileIds: readonly string[],
+  removedProfileIds: readonly string[],
+) {
   return function Wrapper({ children }: { children: ReactNode }) {
     return (
       <TombstonedProfileProvider
-        removedProfiles={[]}
+        removedProfiles={removedProfileIds.map((profileId) =>
+          removedEntry({ providerId: "claude-code", profileId, aliases: [] }),
+        )}
         providers={[claudeState(profileIds)]}
         hostId={THIS_HOST}
       >
@@ -114,7 +120,7 @@ describe("useTombstonedProfileLabel", () => {
 
   it("returns null when there is no session anchor", () => {
     const { result } = renderHook(() => useTombstonedProfileLabel(null), {
-      wrapper: wrapper(["ambient"]),
+      wrapper: wrapper(["ambient"], []),
     });
     expect(result.current).toBeNull();
   });
@@ -122,7 +128,7 @@ describe("useTombstonedProfileLabel", () => {
   it("returns null for the ambient login (profileId null)", () => {
     const { result } = renderHook(
       () => useTombstonedProfileLabel(claudeAnchor(null, null, THIS_HOST)),
-      { wrapper: wrapper(["ambient"]) },
+      { wrapper: wrapper(["ambient"], []) },
     );
     expect(result.current).toBeNull();
   });
@@ -131,18 +137,18 @@ describe("useTombstonedProfileLabel", () => {
     const { result } = renderHook(
       () =>
         useTombstonedProfileLabel(claudeAnchor("work-uuid", "Work", THIS_HOST)),
-      { wrapper: wrapper(["ambient", "work-uuid"]) },
+      { wrapper: wrapper(["ambient", "work-uuid"], []) },
     );
     expect(result.current).toBeNull();
   });
 
-  it("reports a removal for an anchor minted on THIS host whose profile is gone", () => {
+  it("reports a removal for an anchor minted on THIS host whose removal the list records", () => {
     const { result } = renderHook(
       () =>
         useTombstonedProfileLabel(
           claudeAnchor("removed-uuid", "Work", THIS_HOST),
         ),
-      { wrapper: wrapper(["ambient"]) },
+      { wrapper: wrapper(["ambient"], ["removed-uuid"]) },
     );
     expect(result.current).toEqual({ label: "Work", removedOnThisHost: true });
   });
@@ -153,7 +159,7 @@ describe("useTombstonedProfileLabel", () => {
         useTombstonedProfileLabel(
           claudeAnchor("removed-uuid", null, THIS_HOST),
         ),
-      { wrapper: wrapper(["ambient"]) },
+      { wrapper: wrapper(["ambient"], ["removed-uuid"]) },
     );
     expect(result.current).toEqual({
       label: "profile",
@@ -190,7 +196,7 @@ describe("useTombstonedProfileLabel", () => {
         useTombstonedProfileLabel(
           claudeAnchor("removed-uuid", "Work", OTHER_HOST),
         ),
-      { wrapper: wrapper(["ambient"]) },
+      { wrapper: wrapper(["ambient"], []) },
     );
     expect(result.current).toEqual({ label: "Work", removedOnThisHost: false });
   });
@@ -201,7 +207,7 @@ describe("useTombstonedProfileLabel", () => {
         useTombstonedProfileLabel(
           claudeAnchor("removed-uuid", null, OTHER_HOST),
         ),
-      { wrapper: wrapper(["ambient"]) },
+      { wrapper: wrapper(["ambient"], []) },
     );
     expect(result.current).toEqual({
       label: "profile",
@@ -223,7 +229,7 @@ describe("useTombstonedProfileLabel", () => {
         useTombstonedProfileLabel(
           claudeAnchor("work-uuid", "Work", OTHER_HOST),
         ),
-      { wrapper: wrapper(["ambient", "work-uuid"]) },
+      { wrapper: wrapper(["ambient", "work-uuid"], []) },
     );
     expect(result.current).toEqual({ label: "Work", removedOnThisHost: false });
   });

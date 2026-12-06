@@ -115,6 +115,18 @@ describe("TeamProviders profiles", () => {
     expect(screen.getByText("Not ready yet")).toBeTruthy();
     expect(screen.getByText("Team API key")).toBeTruthy();
     expect(screen.queryByText("Future provider only")).toBeNull();
+    await userEvent.click(
+      screen.getByRole("menuitem", { name: /Team waiting/ }),
+    );
+    expect(screen.getByText("Not ready yet")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Sign in again" })).toBeNull();
+    await userEvent.click(
+      screen.getByRole("button", { name: /Claude Code profile: Team waiting/ }),
+    );
+    await userEvent.click(
+      screen.getByRole("menuitem", { name: /Team needs sign-in/ }),
+    );
+    expect(screen.getByRole("button", { name: "Sign in again" })).toBeTruthy();
 
     const profileReads = teamProfileRecordHttpBoundary.calls.filter((call) =>
       call.url.endsWith("/api/v3/environments/env-a/profile-records"),

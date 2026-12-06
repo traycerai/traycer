@@ -22,6 +22,26 @@ const HOST_ID = "host-1";
 const DAY_MS = 24 * 60 * 60 * 1_000;
 
 const mains: DesktopStateTestMain[] = [];
+/** Every write a window sent to main, so a test awaits main's answer. */
+const sentWrites: Array<Promise<unknown>> = [];
+
+function trackWrites(bridge: DesktopStateTestBridge): DesktopStateTestBridge {
+  const track = <Args extends unknown[], Result>(
+    send: (...args: Args) => Promise<Result>,
+  ): ((...args: Args) => Promise<Result>) => {
+    return (...args) => {
+      const sent = send(...args);
+      sentWrites.push(sent.catch(() => undefined));
+      return sent;
+    };
+  };
+  bridge.setItem = track(bridge.setItem.bind(bridge));
+  bridge.markSeen = track(bridge.markSeen.bind(bridge));
+  bridge.setPins = track(bridge.setPins.bind(bridge));
+  bridge.removeItem = track(bridge.removeItem.bind(bridge));
+  bridge.setClearTime = track(bridge.setClearTime.bind(bridge));
+  return bridge;
+}
 
 async function createMain(): Promise<DesktopStateTestMain> {
   const main = await DesktopStateTestMain.create();
@@ -37,7 +57,9 @@ async function openWindow(
   vi.resetModules();
   const storage = await import("@/lib/persist/preference-storage");
   await storage.openDesktopPreferences(
-    windowId === "window-1" ? main.bridge : main.openWindow(windowId),
+    trackWrites(
+      windowId === "window-1" ? main.bridge : main.openWindow(windowId),
+    ),
   );
 }
 
@@ -67,7 +89,7 @@ async function openRefusedWindow(
 ): Promise<DesktopStateTestBridge> {
   vi.resetModules();
   const storage = await import("@/lib/persist/preference-storage");
-  const bridge = main.openWindow("window-2");
+  const bridge = trackWrites(main.openWindow("window-2"));
   vi.spyOn(bridge, "open").mockRejectedValueOnce(
     new Error("main did not answer the open"),
   );
@@ -95,9 +117,13 @@ async function reopenedState(
   return { ...state };
 }
 
+/** Resolves once main has answered every write sent so far, and any they cause. */
 async function settle(): Promise<void> {
-  for (let step = 0; step < 30; step += 1) await Promise.resolve();
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  for (let answered = -1; answered !== sentWrites.length;) {
+    answered = sentWrites.length;
+    await Promise.all(sentWrites);
+    for (let step = 0; step < 30; step += 1) await Promise.resolve();
+  }
 }
 
 function lightTheme(id: string) {
@@ -111,6 +137,10 @@ function lightTheme(id: string) {
     syntax: null,
   };
 }
+
+afterEach(() => {
+  sentWrites.length = 0;
+});
 
 describe("named preference operations across windows", () => {
   beforeEach(() => {
@@ -530,7 +560,7 @@ describe("a window whose first open is refused", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     vi.resetModules();
     const storage = await import("@/lib/persist/preference-storage");
-    const bridge = main.openWindow("window-2");
+    const bridge = trackWrites(main.openWindow("window-2"));
     const open = bridge.open.bind(bridge);
     vi.spyOn(bridge, "open")
       .mockRejectedValueOnce(new Error("main did not answer the open"))

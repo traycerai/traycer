@@ -3296,7 +3296,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       object, silently taking MCP/Plugins/Skills with it. `general` displays
       as **"CLI & Args"**. `usage` displays as **"Profiles & Limits"**
       (`PROVIDER_TAB_LABELS`). Antigravity uses the same `usage` ID with the
-      label **"Profiles"** because `isProviderUsageAllowed` excludes it.
+      label **"Profiles"** and shows usage when the host supports it.
     - **`account` is CLIENT-ONLY and deliberately not in the wire enum.** It is
       derived from `state.apiKey.supported` alone. The API key and the
       profile/limits surfaces answer different questions ("how does this
@@ -3374,7 +3374,8 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
     where the provider's CLI or SDK has a switch for it (Claude, Codex,
     OpenCode and its derivatives, Kilo, Copilot, Cursor, Droid, Grok, Qwen,
     Antigravity) and, for every provider, tells the agent in its system prompt
-    to delegate through Traycer agents instead. Persisted as `nativeSubagents`
+    to delegate through Traycer agents instead. For Antigravity, turning this
+    off applies only to accounts added in Traycer. Persisted as `nativeSubagents`
     in `provider-overrides.json` via `providers.setNativeSubagents`
     (`useProvidersSetNativeSubagents`, invalidates only `providers.list`),
     read back as the row's `nativeSubagents` from `providers.list@10.5`. Drawn

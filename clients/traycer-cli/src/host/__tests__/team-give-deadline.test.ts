@@ -259,7 +259,11 @@ vi.mock(
       await importOriginal<
         typeof import("@traycer-clients/shared/host-client/host-ownership")
       >();
-    return { ...actual, readHostOwnershipViaHttp: mocks.readHostOwnershipMock };
+    return {
+      ...actual,
+      readHostOwnershipViaHttp: mocks.readHostOwnershipMock,
+      readHostOwnershipWithin: mocks.readHostOwnershipMock,
+    };
   },
 );
 
@@ -316,6 +320,7 @@ const personalBinding = {
   explicit: false,
   enrolledByUserId: null,
   canUnbind: false,
+  sharingGeneration: null,
 };
 
 const teamBinding = {
@@ -773,6 +778,8 @@ beforeEach(async () => {
       owner: { kind: "user", id: USER_ID },
       kind: "personal",
       remoteAccess: false,
+      sharingGeneration: null,
+      environmentId: null,
     },
   });
   vi.useFakeTimers();
@@ -874,6 +881,8 @@ describe("the team give's readiness poll", () => {
         owner,
         kind: "personal" as const,
         remoteAccess: false,
+        sharingGeneration: null,
+        environmentId: null,
       },
     });
     mocks.readHostOwnershipMock.mockReset();

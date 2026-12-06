@@ -253,6 +253,7 @@ function projectedProfile(
     ambientDriftNotice: null,
     personNotice: readerLabel === "live" ? null : readerLabel,
     otherNames: ["Earlier name"],
+    aliases: [],
   };
 }
 
@@ -472,7 +473,12 @@ describe("readProfileRecordsViaHttp", () => {
       ),
     ).resolves.toEqual({
       kind: "ok",
-      list: { profileSyncEnabled: false, providers: [], providerKeys: [] },
+      list: {
+        profileSyncEnabled: false,
+        providers: [],
+        removedProfiles: [],
+        providerKeys: [],
+      },
     });
     expectRequests(requests, expectedGet(), 1);
   });
@@ -501,6 +507,7 @@ describe("readProfileRecordsViaHttp", () => {
       list: {
         profileSyncEnabled: true,
         providerKeys: [],
+        removedProfiles: [],
         providers: [
           {
             providerId: PROVIDER_ID,
