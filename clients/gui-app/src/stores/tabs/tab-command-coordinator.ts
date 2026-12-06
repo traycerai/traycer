@@ -29,6 +29,7 @@ import {
   useEpicCanvasStore,
 } from "@/stores/epics/canvas/store";
 import {
+  findLandingDraftById,
   isOpenLandingDraft,
   resumableLandingDraftId,
   useLandingDraftStore,
@@ -1229,11 +1230,12 @@ export class TabCommandCoordinator {
       !landingDraftMayRestore(draftId)
     )
       return null;
-    const drafts = useLandingDraftStore.getState().drafts;
-    const present = drafts.some((draft) => draft.id === draftId);
-    const open = drafts.some(
-      (draft) => draft.id === draftId && isOpenLandingDraft(draft),
+    const row = findLandingDraftById(
+      useLandingDraftStore.getState().drafts,
+      draftId,
     );
+    const present = row !== undefined;
+    const open = row !== undefined && isOpenLandingDraft(row);
     if (!target.create && !open) return null;
     const ref: TabRef = { kind: "draft", id: draftId };
     return this.activationForRef(layout, ref, () => {
@@ -1472,8 +1474,8 @@ export class TabCommandCoordinator {
     if (findStripItemForRef(layout, previous) === null) return null;
     const drafts = useLandingDraftStore.getState().drafts;
     if (
-      !drafts.some((draft) => draft.id === command.previousDraftId) ||
-      drafts.some((draft) => draft.id === command.nextDraftId) ||
+      findLandingDraftById(drafts, command.previousDraftId) === undefined ||
+      findLandingDraftById(drafts, command.nextDraftId) !== undefined ||
       !landingDraftMayRestore(command.nextDraftId)
     ) {
       return null;
@@ -1529,8 +1531,8 @@ export class TabCommandCoordinator {
     // away, and the source would already be retired underneath it.
     const drafts = useLandingDraftStore.getState().drafts;
     if (
-      !drafts.some((draft) => draft.id === command.previousDraftId) ||
-      drafts.some((draft) => draft.id === command.nextDraftId) ||
+      findLandingDraftById(drafts, command.previousDraftId) === undefined ||
+      findLandingDraftById(drafts, command.nextDraftId) !== undefined ||
       !landingDraftMayRestore(command.nextDraftId)
     ) {
       return null;

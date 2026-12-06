@@ -29,6 +29,8 @@ import {
 } from "@/lib/tab-recovery/history";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import {
+  composerDraftIsDirty,
+  composerDraftRememberSynced,
   useComposerDraftStore,
   type DraftState,
 } from "@/stores/composer/composer-draft-store";
@@ -50,6 +52,8 @@ const ACCOUNT_ID = "scale-account";
 const STORED_DRAFTS = 10_000;
 const TOMBSTONES = 1_000;
 const BUDGET_MS = 250;
+const WRITES = 100;
+const LOOKUP_BUDGET_MS = 30;
 
 function typed(text: string): JsonContent {
   return {
@@ -58,17 +62,14 @@ function typed(text: string): JsonContent {
   };
 }
 
-/** `STORED_DRAFTS` split over the four stores; every id is `<store>-<n>`. */
-function seedStores(): void {
-  const perStore = STORED_DRAFTS / 4;
-
+function seedComposerRows(count: number): void {
   const address = { epicId: "seed-epic", chatId: "seed-chat" };
   useComposerDraftStore.getState().setSnapshot(address, typed("seed"), null);
   const seedRow =
     useComposerDraftStore.getState().drafts[chatDraftKey(address)];
   if (seedRow === undefined) throw new Error("setSnapshot installed no row");
   const composerRows: Record<string, DraftState> = {};
-  for (let n = 0; n < perStore; n += 1) {
+  for (let n = 0; n < count; n += 1) {
     composerRows[
       chatDraftKey({
         epicId: `epic-${String(n % 50)}`,
@@ -88,6 +89,13 @@ function seedStores(): void {
     drafts: composerRows,
     pendingSubmittedDraftDeletes: {},
   });
+}
+
+/** `STORED_DRAFTS` split over the four stores; every id is `<store>-<n>`. */
+function seedStores(): void {
+  const perStore = STORED_DRAFTS / 4;
+
+  seedComposerRows(perStore);
 
   const landingId = useLandingDraftStore.getState().createDraft(null);
   const landingSeed = useLandingDraftStore
@@ -223,5 +231,28 @@ describe("drafts listing cost against stored drafts", () => {
     const elapsedMs = await timeTombstoneListing();
 
     expect(elapsedMs).toBeLessThan(BUDGET_MS);
+  }, 60_000);
+});
+
+describe("a lookup after a write that kept every draft id", () => {
+  it(`takes ${String(WRITES)} lookups within ${String(LOOKUP_BUDGET_MS)} ms over ${String(STORED_DRAFTS)} stored composer rows`, () => {
+    seedComposerRows(STORED_DRAFTS);
+    // Builds the index the writes below must carry forward.
+    composerDraftIsDirty("held-by-no-row");
+
+    let lookupMs = 0;
+    for (let write = 1; write <= WRITES; write += 1) {
+      composerDraftRememberSynced(
+        "composer-0",
+        1 + write,
+        Number.POSITIVE_INFINITY,
+        HOST_ID,
+      );
+      const startedAt = performance.now();
+      composerDraftIsDirty("held-by-no-row");
+      lookupMs += performance.now() - startedAt;
+    }
+
+    expect(lookupMs).toBeLessThan(LOOKUP_BUDGET_MS);
   }, 60_000);
 });

@@ -54,7 +54,6 @@ import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 import { registerExtraImageRootSource } from "@/lib/composer/landing-image-budget";
 import { containsPendingInlineImageNode } from "@/lib/composer/image-atoms";
 import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
-import { sameJsonContent } from "@/stores/home/landing-draft-content";
 import { stripBase64ImageNodesWithSelection } from "@/lib/composer/strip-base64-image-nodes";
 import {
   type CanvasAnnotationsByDraft,
@@ -1211,7 +1210,7 @@ export function composerDraftRememberSynced(
   )
     return;
   useComposerDraftStore.setState((state) => ({
-    drafts: { ...state.drafts, [found]: { ...current, ...synced } },
+    drafts: withRowAt(state.drafts, found, { ...current, ...synced }),
   }));
 }
 
@@ -1270,38 +1269,32 @@ export function applyComposerHostDocument(document: DraftDocument): boolean {
     const current = ensureDraft(state.drafts, key);
     if (current.generation > current.syncedGeneration) {
       return {
-        drafts: {
-          ...state.drafts,
-          [key]: {
-            ...current,
-            draftId: document.draftId,
-            hostRevision: document.revision,
-            ownerHostId: document.ownerHostId,
-            origin: document.origin,
-            publication: document.publication,
-          },
-        },
-      };
-    }
-    return {
-      drafts: {
-        ...state.drafts,
-        [key]: {
+        drafts: withRowAt(state.drafts, key, {
           ...current,
-          content: document.portable.content,
-          selection: document.portable.selection,
           draftId: document.draftId,
           hostRevision: document.revision,
-          lastTouchedAt: document.lastTouchedAt,
-          resetEpoch: current.resetEpoch + 1,
-          revision: current.revision + 1,
-          generation: current.generation,
-          syncedGeneration: current.generation,
           ownerHostId: document.ownerHostId,
           origin: document.origin,
           publication: document.publication,
-        },
-      },
+        }),
+      };
+    }
+    return {
+      drafts: withRowAt(state.drafts, key, {
+        ...current,
+        content: document.portable.content,
+        selection: document.portable.selection,
+        draftId: document.draftId,
+        hostRevision: document.revision,
+        lastTouchedAt: document.lastTouchedAt,
+        resetEpoch: current.resetEpoch + 1,
+        revision: current.revision + 1,
+        generation: current.generation,
+        syncedGeneration: current.generation,
+        ownerHostId: document.ownerHostId,
+        origin: document.origin,
+        publication: document.publication,
+      }),
     };
   });
   return true;
@@ -1310,38 +1303,19 @@ export function applyComposerHostDocument(document: DraftDocument): boolean {
 export function applyComposerHostDelete(draftId: string): void {
   const key = findComposerDraftKeyByDraftId(draftId);
   if (key === null) return;
-  // The row keeps the deleted id, so every drafts listing after the first
-  // applies the same tombstone to it again. A clean row already holding the
-  // cleared document and caret is left as it is: `persist` rewrites the whole
-  // store on every `set`, and the only fields left to change are counters
-  // nothing needs moved for an unchanged document, and `hostRevision`, which
-  // both callers set from the tombstone's revision right after
-  // (`rememberSynced`).
-  const before = useComposerDraftStore.getState().drafts[key];
-  if (
-    before !== undefined &&
-    before.generation === before.syncedGeneration &&
-    sameJsonContent(before.content, EMPTY_COMPOSER_CONTENT) &&
-    before.selection?.from === EMPTY_COMPOSER_SELECTION.from &&
-    before.selection.to === EMPTY_COMPOSER_SELECTION.to
-  )
-    return;
   useComposerDraftStore.setState((state) => {
     const current = ensureDraft(state.drafts, key);
     return {
-      drafts: {
-        ...state.drafts,
-        [key]: {
-          ...current,
-          content: EMPTY_COMPOSER_CONTENT,
-          selection: EMPTY_COMPOSER_SELECTION,
-          resetEpoch: current.resetEpoch + 1,
-          revision: current.revision + 1,
-          generation: current.generation,
-          syncedGeneration: current.generation,
-          hostRevision: 0,
-        },
-      },
+      drafts: withRowAt(state.drafts, key, {
+        ...current,
+        content: EMPTY_COMPOSER_CONTENT,
+        selection: EMPTY_COMPOSER_SELECTION,
+        resetEpoch: current.resetEpoch + 1,
+        revision: current.revision + 1,
+        generation: current.generation,
+        syncedGeneration: current.generation,
+        hostRevision: 0,
+      }),
     };
   });
 }
@@ -1445,13 +1419,7 @@ function dropComposerLocalMirror(draftId: string): void {
     const current = ensureDraft(state.drafts, key);
     if (current.hostRevision === 0) return state;
     return {
-      drafts: {
-        ...state.drafts,
-        [key]: {
-          ...current,
-          hostRevision: 0,
-        },
-      },
+      drafts: withRowAt(state.drafts, key, { ...current, hostRevision: 0 }),
     };
   });
 }
@@ -1463,10 +1431,12 @@ function findComposerDraftById(draftId: string): DraftState | null {
 }
 
 /**
- * Each draft id's row key, derived once per `drafts` record: a write replaces
- * the record, so an index can never describe a record other than its own. A
- * drafts listing looks up every listed row and tombstone by id, and a scan
- * per lookup made the listing cost grow with the rows stored here.
+ * Each draft id's row key, by `drafts` record: a write replaces the record, so
+ * an index can never describe a record other than its own. A drafts listing
+ * looks up every listed row and tombstone by id, and a scan per lookup made
+ * the listing cost grow with the rows stored here. A record `withRowAt` made
+ * without moving any id shares the index of the record it was made from, so a
+ * lookup after such a write builds nothing.
  */
 const rowKeyByDraftIdOfRecord = new WeakMap<
   Partial<Record<string, DraftState>>,
@@ -1487,6 +1457,28 @@ function rowKeyByDraftId(
   }
   rowKeyByDraftIdOfRecord.set(drafts, keys);
   return keys;
+}
+
+/**
+ * `drafts` with `row` at `key`. A row that keeps the draft id of the row it
+ * replaces leaves every key, its order and its id as they were, so the result
+ * shares the id index of `drafts`.
+ */
+function withRowAt(
+  drafts: Partial<Record<string, DraftState>>,
+  key: string,
+  row: DraftState,
+): Partial<Record<string, DraftState>> {
+  const next = { ...drafts, [key]: row };
+  const keys = rowKeyByDraftIdOfRecord.get(drafts);
+  const replaced = drafts[key];
+  if (
+    keys !== undefined &&
+    replaced !== undefined &&
+    replaced.draftId === row.draftId
+  )
+    rowKeyByDraftIdOfRecord.set(next, keys);
+  return next;
 }
 
 function findComposerDraftKeyByDraftId(draftId: string): string | null {

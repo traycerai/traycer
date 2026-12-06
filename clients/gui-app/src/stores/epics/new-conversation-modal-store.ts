@@ -754,9 +754,10 @@ export function newChatDraftRememberSynced(
     const current = state.draftPatchesByEpicId[found.epicId];
     if (current === undefined) return state;
     return {
-      draftPatchesByEpicId: {
-        ...state.draftPatchesByEpicId,
-        [found.epicId]: {
+      draftPatchesByEpicId: withPatchAt(
+        state.draftPatchesByEpicId,
+        found.epicId,
+        {
           ...withoutOwnEchoProofWhenClamped(current, hostRevision),
           // Never backward. This field IS the frontier
           // `applyNewChatHostDocument` fences on, and the store cannot check
@@ -773,7 +774,7 @@ export function newChatDraftRememberSynced(
               ? current.generation
               : current.syncedGeneration,
         },
-      },
+      ),
     };
   });
 }
@@ -819,10 +820,10 @@ export function applyNewChatHostDocument(document: DraftDocument): boolean {
   if (!contentLands) {
     if (!sameIdentity) {
       useNewConversationModalStore.setState((state) => ({
-        draftPatchesByEpicId: {
-          ...state.draftPatchesByEpicId,
-          [epicId]: { ...current, ...identity },
-        },
+        draftPatchesByEpicId: withPatchAt(state.draftPatchesByEpicId, epicId, {
+          ...current,
+          ...identity,
+        }),
       }));
     }
     return false;
@@ -838,20 +839,17 @@ export function applyNewChatHostDocument(document: DraftDocument): boolean {
   if (unchangedNewChatHostDocument(current, base, document, settings))
     return true;
   useNewConversationModalStore.setState((state) => ({
-    draftPatchesByEpicId: {
-      ...state.draftPatchesByEpicId,
-      [epicId]: {
-        ...base,
-        ...identity,
-        content: document.portable.content,
-        selection: document.portable.selection,
-        settings,
-        workspace: document.workspace,
-        lastTouchedAt: document.lastTouchedAt,
-        revision: current.revision + 1,
-        syncedGeneration: current.generation,
-      },
-    },
+    draftPatchesByEpicId: withPatchAt(state.draftPatchesByEpicId, epicId, {
+      ...base,
+      ...identity,
+      content: document.portable.content,
+      selection: document.portable.selection,
+      settings,
+      workspace: document.workspace,
+      lastTouchedAt: document.lastTouchedAt,
+      revision: current.revision + 1,
+      syncedGeneration: current.generation,
+    }),
   }));
   return true;
 }
@@ -1012,13 +1010,14 @@ function dropNewChatLocalMirror(draftId: string): void {
     const current = state.draftPatchesByEpicId[found.epicId];
     if (current === undefined) return state;
     return {
-      draftPatchesByEpicId: {
-        ...state.draftPatchesByEpicId,
-        [found.epicId]: {
+      draftPatchesByEpicId: withPatchAt(
+        state.draftPatchesByEpicId,
+        found.epicId,
+        {
           ...current,
           hostRevision: 0,
         },
-      },
+      ),
     };
   });
 }
@@ -1029,38 +1028,61 @@ interface FoundNewChatDraft {
 }
 
 /**
- * Each draft id's patch, derived once per `draftPatchesByEpicId` record: a
- * write replaces the record, so an index can never describe a record other
- * than its own. A drafts listing looks up every listed row and tombstone by
- * id, and a scan per lookup made the listing cost grow with the patches
- * stored here.
+ * Each draft id's epic, by `draftPatchesByEpicId` record: a write replaces the
+ * record, so an index can never describe a record other than its own. A
+ * drafts listing looks up every listed row and tombstone by id, and a scan per
+ * lookup made the listing cost grow with the patches stored here. A record
+ * `withPatchAt` made without moving any id shares the index of the record it
+ * was made from, so a lookup after such a write builds nothing.
  */
-const newChatByDraftIdOfRecord = new WeakMap<
+const epicByDraftIdOfRecord = new WeakMap<
   NewConversationModalStore["draftPatchesByEpicId"],
-  ReadonlyMap<string, FoundNewChatDraft>
+  ReadonlyMap<string, string>
 >();
 
-function newChatByDraftId(
+function epicByDraftId(
   patches: NewConversationModalStore["draftPatchesByEpicId"],
-): ReadonlyMap<string, FoundNewChatDraft> {
-  const indexed = newChatByDraftIdOfRecord.get(patches);
+): ReadonlyMap<string, string> {
+  const indexed = epicByDraftIdOfRecord.get(patches);
   if (indexed !== undefined) return indexed;
-  const found = new Map<string, FoundNewChatDraft>();
+  const epics = new Map<string, string>();
   for (const [epicId, patch] of Object.entries(patches)) {
     if (patch === undefined || patch.draftId === null) continue;
     // The first patch in record order answers for an id two carry.
-    if (!found.has(patch.draftId)) found.set(patch.draftId, { epicId, patch });
+    if (!epics.has(patch.draftId)) epics.set(patch.draftId, epicId);
   }
-  newChatByDraftIdOfRecord.set(patches, found);
-  return found;
+  epicByDraftIdOfRecord.set(patches, epics);
+  return epics;
+}
+
+/**
+ * `patches` with `patch` for `epicId`. A patch that keeps the draft id of the
+ * one it replaces leaves every epic, its order and its id as they were, so
+ * the result shares the id index of `patches`.
+ */
+function withPatchAt(
+  patches: NewConversationModalStore["draftPatchesByEpicId"],
+  epicId: string,
+  patch: NewConversationModalDraftPatch,
+): NewConversationModalStore["draftPatchesByEpicId"] {
+  const next = { ...patches, [epicId]: patch };
+  const epics = epicByDraftIdOfRecord.get(patches);
+  const replaced = patches[epicId];
+  if (
+    epics !== undefined &&
+    replaced !== undefined &&
+    replaced.draftId === patch.draftId
+  )
+    epicByDraftIdOfRecord.set(next, epics);
+  return next;
 }
 
 export function findNewChatByDraftId(
   draftId: string,
 ): FoundNewChatDraft | null {
-  return (
-    newChatByDraftId(
-      useNewConversationModalStore.getState().draftPatchesByEpicId,
-    ).get(draftId) ?? null
-  );
+  const patches = useNewConversationModalStore.getState().draftPatchesByEpicId;
+  const epicId = epicByDraftId(patches).get(draftId);
+  if (epicId === undefined) return null;
+  const patch = patches[epicId];
+  return patch === undefined ? null : { epicId, patch };
 }

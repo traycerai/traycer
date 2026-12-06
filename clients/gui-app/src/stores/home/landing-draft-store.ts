@@ -1584,7 +1584,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
 
       dropLocalMirror: (id) => {
         const { drafts, activeDraftId } = get();
-        const current = drafts.find((d) => d.id === id);
+        const current = findLandingDraftById(drafts, id);
         if (current === undefined || current.adoption.state !== "adopted") {
           return;
         }
@@ -2980,14 +2980,16 @@ function nonNegativeNumber(value: unknown): number {
 }
 
 /**
- * Each draft id's row, derived once per `drafts` array: a write replaces the
- * array, so an index can never describe an array other than its own. A drafts
- * listing looks up every listed row and tombstone by id, and a scan per lookup
- * made the listing cost grow with the rows stored here.
+ * Each draft id's position, by `drafts` array: a write replaces the array, so
+ * an index can never describe an array other than its own. A drafts listing
+ * looks up every listed row and tombstone by id, and a scan per lookup made
+ * the listing cost grow with the rows stored here. An array
+ * `withLandingDraftFields` made shares the index of the array it was made
+ * from, so a lookup after such a write builds nothing.
  */
-const landingDraftByIdOfList = new WeakMap<
+const landingPositionByIdOfList = new WeakMap<
   ReadonlyArray<LandingDraftTab>,
-  ReadonlyMap<string, LandingDraftTab>
+  ReadonlyMap<string, number>
 >();
 
 /** The row `drafts` holds for `draftId`, the first where two carry it. */
@@ -2995,16 +2997,34 @@ export function findLandingDraftById(
   drafts: ReadonlyArray<LandingDraftTab>,
   draftId: string,
 ): LandingDraftTab | undefined {
-  let rows = landingDraftByIdOfList.get(drafts);
-  if (rows === undefined) {
-    const indexed = new Map<string, LandingDraftTab>();
-    for (const draft of drafts) {
-      if (!indexed.has(draft.id)) indexed.set(draft.id, draft);
+  let positions = landingPositionByIdOfList.get(drafts);
+  if (positions === undefined) {
+    const indexed = new Map<string, number>();
+    for (const [position, draft] of drafts.entries()) {
+      if (!indexed.has(draft.id)) indexed.set(draft.id, position);
     }
-    landingDraftByIdOfList.set(drafts, indexed);
-    rows = indexed;
+    landingPositionByIdOfList.set(drafts, indexed);
+    positions = indexed;
   }
-  return rows.get(draftId);
+  const position = positions.get(draftId);
+  return position === undefined ? undefined : drafts[position];
+}
+
+/**
+ * `drafts` with `fields` written onto the row carrying `draftId`. No id or
+ * position moves, so the result shares the id index of `drafts`.
+ */
+function withLandingDraftFields(
+  drafts: ReadonlyArray<LandingDraftTab>,
+  draftId: string,
+  fields: Omit<Partial<LandingDraftTab>, "id">,
+): ReadonlyArray<LandingDraftTab> {
+  const next = drafts.map((draft) =>
+    draft.id === draftId ? { ...draft, ...fields } : draft,
+  );
+  const positions = landingPositionByIdOfList.get(drafts);
+  if (positions !== undefined) landingPositionByIdOfList.set(next, positions);
+  return next;
 }
 
 export function landingDraftIsDirty(draftId: string): boolean {
@@ -3107,9 +3127,7 @@ export function landingDraftRememberSynced(
   };
   if (shallow({ ...draft, ...synced }, draft)) return;
   useLandingDraftStore.setState((state) => ({
-    drafts: state.drafts.map((entry) =>
-      entry.id === draftId ? { ...entry, ...synced } : entry,
-    ),
+    drafts: withLandingDraftFields(state.drafts, draftId, synced),
   }));
 }
 
@@ -3176,9 +3194,10 @@ export function followSandboxSetupStage(
  * own row on the placement host follows the host's portable value.
  */
 export function reopenLandingDraftView(draftId: string): void {
-  const draft = useLandingDraftStore
-    .getState()
-    .drafts.find((entry) => entry.id === draftId);
+  const draft = findLandingDraftById(
+    useLandingDraftStore.getState().drafts,
+    draftId,
+  );
   if (draft === undefined || !draft.closed || !landingRowIsForeign(draft)) {
     return;
   }
@@ -3311,9 +3330,10 @@ function runSettingsKeyForHostDocument(
     projectedLandingLineage[previous]?.status === "retired"
   )
     return undefined;
-  const ancestor = useLandingDraftStore
-    .getState()
-    .drafts.find((draft) => draft.id === previous);
+  const ancestor = findLandingDraftById(
+    useLandingDraftStore.getState().drafts,
+    previous,
+  );
   return (
     ancestor?.runSettingsKey ?? lineageKey(projectedLandingLineage, previous)
   );
@@ -3463,9 +3483,10 @@ function rememberHostDocumentRunSettingsSuccessor(
 ): void {
   if (document.supersedes === null || draft.runSettingsKey === undefined)
     return;
-  const predecessor = useLandingDraftStore
-    .getState()
-    .drafts.find((row) => row.id === document.supersedes);
+  const predecessor = findLandingDraftById(
+    useLandingDraftStore.getState().drafts,
+    document.supersedes,
+  );
   publishLandingLineage({
     kind: "link",
     predecessor: document.supersedes,
