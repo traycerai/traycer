@@ -5,6 +5,8 @@ import { exerciseMountedMove } from "./epic-shell-typing-fixture";
 describe("canvas structure during a server move", () => {
   useWaitRigHooks();
   afterEach(() => vi.unstubAllGlobals());
+  it("waits for manual Retry when the only candidate fails before the deadline", () =>
+    exerciseMountedMove("slow-pool-early-local-failure"));
   it("keeps focus and edits when a sibling admits the task after a local failure", () =>
     exerciseMountedMove("slow-pool-local-failure"));
   it("keeps the editor writable through a scheduled retry after both attempts fail", () =>
