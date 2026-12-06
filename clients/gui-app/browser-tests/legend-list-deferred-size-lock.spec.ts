@@ -260,3 +260,129 @@ test.describe("a deferred size pass when its anchor lock is released", () => {
     });
   }
 });
+
+// The lock is the row that was at the view top when the commit landed. A
+// reader who scrolls on from it is no longer anchored to it: the reader's own
+// scroll releases the lock, and growth between their view and that row must
+// not carry them.
+test.describe("a reader leaving the row an anchor lock holds", () => {
+  // Under the 400px scroller's height: a longer scroll is a jump the list
+  // already answers by dropping the lock, which would pass without the fix.
+  const LEFT_BEHIND = 300;
+  /** The row at the view top once the reader has scrolled LEFT_BEHIND up. */
+  const READ = "row-27";
+
+  function rowTop(page: Page, id: string): Promise<number | null> {
+    return page.evaluate(
+      ([selector, rowId]) => {
+        const scroller = document.querySelector<HTMLElement>(selector);
+        const row = document.querySelector<HTMLElement>(
+          `[data-row="${rowId}"]`,
+        );
+        if (scroller === null || row === null) return null;
+        return (
+          row.getBoundingClientRect().top - scroller.getBoundingClientRect().top
+        );
+      },
+      [SCROLLER, id] as const,
+    );
+  }
+
+  async function expectRowTopAt(
+    page: Page,
+    id: string,
+    top: number,
+  ): Promise<void> {
+    const at = await rowTop(page, id);
+    if (at === null) throw new Error(`${id} is not mounted`);
+    expect(Math.abs(at - top)).toBeLessThanOrEqual(1);
+  }
+
+  test("a reader who scrolls away from a live anchor lock is not carried by growth beneath them", async ({
+    page,
+  }) => {
+    await open(page);
+    // One task, so the lock's lifetime cannot lapse between the steps.
+    const lockAfterScroll = await page.evaluate(async (delta) => {
+      if (
+        window.__structural === undefined ||
+        window.__readerScroll === undefined ||
+        window.__resizeRow === undefined ||
+        window.__listView === undefined
+      ) {
+        throw new Error("no fixture");
+      }
+      window.__structural();
+      await window.__readerScroll(delta);
+      const lock = window.__listView()?.lock ?? null;
+      // Below the reader's row, above the old lock row.
+      window.__resizeRow(28, 250);
+      return lock;
+    }, LEFT_BEHIND);
+    await page.waitForFunction(
+      () =>
+        document.querySelector<HTMLElement>('[data-row="row-28"]')
+          ?.offsetHeight === 250 &&
+        window.__listView?.()?.framePending === false,
+    );
+    await nextFrames(page, 3);
+    await expectRowTopAt(page, READ, 0);
+    expect(lockAfterScroll).toBeNull();
+  });
+
+  test("a deferred size pass does not place the row a reader has just left", async ({
+    page,
+  }) => {
+    await open(page);
+    await page.evaluate((delta) => {
+      if (
+        window.__structural === undefined ||
+        window.__arm === undefined ||
+        window.__resizeRow === undefined
+      ) {
+        throw new Error("no fixture");
+      }
+      window.__structural();
+      window.__arm({ rowIndex: 28, readerDelta: delta, release: "none" });
+      window.__resizeRow(28, 250);
+    }, LEFT_BEHIND);
+    await settle(page);
+    await expectDeferredUnderLock(page);
+    await expectRowTopAt(page, READ, 0);
+  });
+
+  test("the list's own compensating write does not release the lock", async ({
+    page,
+  }) => {
+    await open(page);
+    // One task: the write's scroll event, then the reads, before the lock's
+    // lifetime could lapse.
+    const held = await page.evaluate(async () => {
+      if (
+        window.__structural === undefined ||
+        window.__resizeRow === undefined ||
+        window.__listView === undefined
+      ) {
+        throw new Error("no fixture");
+      }
+      const scroller = document.querySelector<HTMLElement>(
+        '[data-testid="list"]',
+      );
+      if (scroller === null) throw new Error("no scroller");
+      window.__structural();
+      const before = scroller.scrollTop;
+      await new Promise<void>((resolve) => {
+        scroller.addEventListener("scroll", () => resolve(), { once: true });
+        // Above the view: the list writes its own adjust for the growth.
+        window.__resizeRow?.(29, 160);
+      });
+      return {
+        moved: scroller.scrollTop - before,
+        lock: window.__listView()?.lock ?? null,
+      };
+    });
+    expect(held.moved).toBe(60);
+    expect(held.lock).toEqual({ id: ANCHOR });
+    await expectRowTopAt(page, ANCHOR, 0);
+  });
+});
