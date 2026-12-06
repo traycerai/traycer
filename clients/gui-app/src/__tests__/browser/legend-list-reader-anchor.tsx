@@ -91,6 +91,8 @@ declare global {
   interface Window {
     /** Sets the anchor from where each content's reading element stands now. */
     __capture?: (spec: AnchorSpec) => LegendListReaderAnchor;
+    /** Sets an anchor of these list keys, each with no element and no offsets. */
+    __setAnchorKeys?: (generation: number, keys: readonly string[]) => void;
     /** Stops supplying an anchor. */
     __clearAnchor?: () => void;
     /** `retireReaderAnchor()` on the list. */
@@ -312,6 +314,20 @@ export function Harness() {
         setView((current) => ({ ...current, anchor: captured }));
       });
       return captured;
+    };
+    window.__setAnchorKeys = (generation, keys) => {
+      const anchor: LegendListReaderAnchor = {
+        generation,
+        candidates: keys.map((key) => ({
+          key,
+          node: null,
+          offsetInRow: 0,
+          screenOffset: 0,
+        })),
+      };
+      flushSync(() => {
+        setView((current) => ({ ...current, anchor }));
+      });
     };
     window.__clearAnchor = () => {
       flushSync(() => {
