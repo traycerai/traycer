@@ -233,7 +233,11 @@ class NegotiatedStreamClient extends FakeStreamClient {
   }
 }
 
-function setup(options: { withPool: boolean; computerHasCloudFeed: boolean }) {
+function setup(options: {
+  withPool: boolean;
+  computerHasCloudFeed: boolean;
+  computerUnaryPending?: boolean;
+}) {
   resetNegotiatedManifests();
   resetNegotiatedStreamVersions();
   const plan = createHostRpcTierPlan(options.withPool ? poolEntry : null);
@@ -243,15 +247,17 @@ function setup(options: { withPool: boolean; computerHasCloudFeed: boolean }) {
   harness.streams.set(computer.hostId, computerStream);
   if (options.withPool) harness.streams.set(poolEntry.hostId, poolStream);
 
-  stageNotificationPartitionFloors([computer.hostId]);
-  const computerManifest: Record<string, SchemaVersion> = {
-    [cloudMarkReadMethod]: { major: 1, minor: 1 },
-  };
-  for (const method of getNegotiatedHostMethods(computer.hostId) ?? []) {
-    const version = getNegotiatedHostMethodVersion(computer.hostId, method);
-    if (version !== null) computerManifest[method] = version;
+  if (!options.computerUnaryPending) {
+    stageNotificationPartitionFloors([computer.hostId]);
+    const computerManifest: Record<string, SchemaVersion> = {
+      [cloudMarkReadMethod]: { major: 1, minor: 1 },
+    };
+    for (const method of getNegotiatedHostMethods(computer.hostId) ?? []) {
+      const version = getNegotiatedHostMethodVersion(computer.hostId, method);
+      if (version !== null) computerManifest[method] = version;
+    }
+    recordNegotiatedHostManifest(computer.hostId, computerManifest);
   }
-  recordNegotiatedHostManifest(computer.hostId, computerManifest);
   if (options.withPool) {
     recordNegotiatedHostManifest(poolEntry.hostId, {
       [cloudMarkReadMethod]: { major: 1, minor: 1 },
@@ -531,12 +537,13 @@ describe("routing with separate unary and stream handshakes", () => {
     },
   );
 
-  it.each(["stream-first", "unary-first"] as const)(
+  it.each(["stream-first", "unary-first", "partial-manifest"] as const)(
     "keeps organization operations on the subscription peer with %s negotiation",
     async (order) => {
       const { computerStream, poolStream, queryClient, messenger } = setup({
         withPool: true,
         computerHasCloudFeed: false,
+        computerUnaryPending: order !== "partial-manifest",
       });
       const computerRecovery = vi.spyOn(
         computerStream,
@@ -582,7 +589,7 @@ describe("routing with separate unary and stream handshakes", () => {
         expect(poolStream.sessions[0].closed).toBe(false);
         expect(computerStream.subscribes).toEqual([]);
         advertiseStream();
-      } else {
+      } else if (order === "partial-manifest") {
         advertiseStream();
         act(() => {
           recordNegotiatedHostManifest(computer.hostId, {
@@ -594,6 +601,38 @@ describe("routing with separate unary and stream handshakes", () => {
         expect(computerStream.subscribes).toEqual([]);
         expect(poolStream.sessions[0].closed).toBe(false);
         await exerciseOperations(poolEntry.hostId);
+        advertiseUnary();
+      } else {
+        const previous = messenger.calls.length;
+        advertiseStream();
+        expect(createGroup.hasAttribute("disabled")).toBe(true);
+        expect(computerStream.subscribes).toEqual([subscription]);
+        act(() => {
+          computerStream.sessions[0].emit(
+            {
+              kind: "snapshot",
+              hasBinaryPayload: false,
+              view: {
+                ...organizationView,
+                groups: { ...organizationView.groups, version: "42" },
+              },
+            },
+            null,
+          );
+        });
+        await waitFor(() => {
+          expect(
+            queryClient.getQueryData<OrganizationView>(
+              organizationKeys.view(computer.hostId, userId),
+            )?.groups.version,
+          ).toBe("42");
+        });
+        fireEvent.click(createGroup);
+        fireEvent.click(read);
+        fireEvent.click(refresh);
+        expect(messenger.calls).toHaveLength(previous);
+        expect(computerRecovery).toHaveBeenCalledTimes(1);
+        expect(poolStream.sessions[0].closed).toBe(true);
         advertiseUnary();
       }
 

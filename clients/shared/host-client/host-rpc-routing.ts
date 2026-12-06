@@ -277,12 +277,17 @@ function streamFamilyAnswerer(
       ? serving.servingPeerMethods
       : serving.servingPeerUnaryMethods;
   const familyPrefix = streamMethod.slice(0, streamMethod.lastIndexOf("."));
-  const familySupported = Object.entries(HOST_UNARY_RPC_ROUTES).every(
-    ([name, route]) =>
-      route !== "account-wide-stream" ||
-      !name.startsWith(`${familyPrefix}.`) ||
-      unaryMethods?.has(name) === true,
-  );
+  // Until the unary handshake arrives, let the stream take over while the
+  // capability gate remains unknown. A completed, incomplete manifest sends
+  // the whole family to the pool instead.
+  const familySupported =
+    unaryMethods === null ||
+    Object.entries(HOST_UNARY_RPC_ROUTES).every(
+      ([name, route]) =>
+        route !== "account-wide-stream" ||
+        !name.startsWith(`${familyPrefix}.`) ||
+        unaryMethods.has(name),
+    );
   return accountWideAnswerer(streamMethod, null, {
     ...serving,
     servingPeerMethods:

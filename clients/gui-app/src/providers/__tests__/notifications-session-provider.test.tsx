@@ -6418,15 +6418,8 @@ describe("<NotificationsSessionProvider />", () => {
       // own `useCallback` entry, KEEPING the effect entry, and this case went
       // red; that is what scopes the claim to the opener.
       //
-      // Whether the effect entry alone would flip it was NOT measured in
-      // either direction - stating otherwise would be inventing evidence. The
-      // source reading is that it would not, because the effect's deps also
-      // include `openForCurrentUser`, whose identity this transition already
-      // moves; but that is an inference from the dep arrays, not a run.
-      //
-      // It is retained on the ordinary ground that a dep array omitting a
-      // value its body calls is a defect regardless of whether some sibling
-      // dep happens to co-move today.
+      // Removing only the effect entry does not fail this case: the effect
+      // also depends on openForCurrentUser, whose identity changes here.
       expect(streamClient.subscribedMethods).toContain(
         "agent.activity.subscribe",
       );

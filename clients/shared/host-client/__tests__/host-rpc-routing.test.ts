@@ -42,6 +42,40 @@ describe("stream-owned family negotiation", () => {
     "organization.read",
     "organization.refresh",
   ] as const;
+  it("selects the stream peer while its unary handshake is pending", () => {
+    const serving = {
+      servingPeer: personalRemoteEntry,
+      servingPeerMethods: null,
+      servingPeerStreamMethods: new Map([
+        ["organization.subscribe", { major: 1, minor: 1 }],
+      ]),
+      servingPeerEnvironmentId: null,
+    };
+    expect(
+      hostRpcServingTierHostId(
+        "organization.command",
+        personalRemoteEntry.hostId,
+        POOL_PLAN,
+        null,
+        serving,
+        null,
+      ),
+    ).toBe(personalRemoteEntry.hostId);
+    expect(
+      decideHostStreamDispatch(
+        "organization.subscribe",
+        personalRemoteEntry,
+        new Set(["organization.subscribe"]),
+        POOL_PLAN,
+        null,
+        {
+          ...serving,
+          servingPeerMethods: new Set(["organization.subscribe"]),
+          servingPeerUnaryMethods: null,
+        },
+      ),
+    ).toEqual({ kind: "dispatch", entry: personalRemoteEntry });
+  });
   it.each([null, ...family])(
     "routes the subscription and every operation together when missing %s",
     (missing) => {
