@@ -57,6 +57,12 @@ import {
 } from "./message-session-harness";
 
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { toast } from "sonner";
+import { CHAT_NOT_CHECKED_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
+import { CHAT_POWERS_NOTICE } from "@/lib/bots-in-tasks/chat-powers";
+import { olderComputerNotice } from "@/lib/bots-in-tasks/older-computer";
+import { AGENT_CHAT_NOTICE } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
+import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import {
@@ -3449,7 +3455,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
       await waitFor(() => {
         expect(sendFrames()).toHaveLength(1);
       });
-      session.rejectSend(onlyPendingActionId(), "the host refused it");
+      session.rejectSend(onlyPendingActionId(), "the host refused it", null);
 
       await waitFor(() => {
         expect(readStagedSandbox(SURFACE)?.failure).toEqual({
@@ -3473,6 +3479,77 @@ describe("a message for an existing chat whose sandbox rests", () => {
       expect(createChatCalls()).toEqual([]);
     });
 
+    it.each([
+      [CHAT_NOT_CHECKED_CODE, CHAT_POWERS_NOTICE.unchecked, "Report issue"],
+      ["CHAT_BEING_UPDATED", CHAT_POWERS_NOTICE.updating, null],
+      ["AGENT_CHAT_READ_ONLY", AGENT_CHAT_NOTICE, null],
+    ])(
+      "says a %s refusal of its message as the chat's tile does, and keeps the message in its Not sent line",
+      async (code, notice, report) => {
+        const reportable =
+          useDesktopDialogStore.getState().reportIssueAvailable;
+        useDesktopDialogStore.setState({ reportIssueAvailable: true });
+        const warning = vi.spyOn(toast, "warning");
+        onTestFinished(() => {
+          warning.mockRestore();
+          useDesktopDialogStore.setState({ reportIssueAvailable: reportable });
+        });
+        seedAwakeMessage();
+        session.openAsOwner();
+        mountInChat();
+
+        await waitFor(() => {
+          expect(sendFrames()).toHaveLength(1);
+        });
+        session.rejectSend(onlyPendingActionId(), "refused", code);
+
+        await waitFor(() => {
+          expect(readStagedSandbox(SURFACE)?.failure).toEqual({
+            kind: "not-sent",
+          });
+        });
+        expect(warning).toHaveBeenCalledTimes(1);
+        const [said, options] = warning.mock.calls[0];
+        expect(said).toBe(notice);
+        expect(options?.cancel ?? null).toEqual(
+          report === null ? null : expect.objectContaining({ label: report }),
+        );
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID]?.content,
+        ).toEqual(MESSAGE_CONTENT);
+        expect(
+          await screen.findByTestId("sandbox-refusal-send-again"),
+        ).toBeDefined();
+        expect(sendFrames()).toHaveLength(1);
+      },
+    );
+
+    it("holds a message to a chat on a computer running an older Traycer: Not sent, nothing sent, the message kept, and says why", async () => {
+      seedAwakeMessage();
+      recordNegotiatedHostManifest(SANDBOX_HOST, {
+        "epic.createChat": { major: 1, minor: 2 },
+        "epic.status.subscribe": { major: 1, minor: 0 },
+      });
+      session.openAsOwner();
+      mountInChat();
+
+      await waitFor(() => {
+        expect(readStagedSandbox(SURFACE)?.failure).toEqual({
+          kind: "not-sent",
+        });
+      });
+      expect(toastSpies.show).toHaveBeenCalledWith(
+        olderComputerNotice(RESUME_TARGET.name),
+      );
+      expect(sendFrames()).toEqual([]);
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID]?.content,
+      ).toEqual(MESSAGE_CONTENT);
+      expect(
+        await screen.findByTestId("sandbox-refusal-send-again"),
+      ).toBeDefined();
+    });
+
     it("keeps its own rejection when an ordinary send already holds the restoration slot: one Not sent, no retry, the first send's restoration untouched, no duplicate recovery copy", async () => {
       seedAwakeMessage();
       session.openAsOwner();
@@ -3485,7 +3562,11 @@ describe("a message for an existing chat whose sandbox rests", () => {
         restore: { content: MESSAGE_CONTENT, browserAnnotations: [] },
       });
       if (ordinary === null) throw new Error("expected the ordinary send");
-      session.rejectSend(ordinary.clientActionId, "the first was refused");
+      session.rejectSend(
+        ordinary.clientActionId,
+        "the first was refused",
+        null,
+      );
       expect(
         session.handle.store.getState().failedSendRestoration?.clientActionId,
       ).toBe(ordinary.clientActionId);
@@ -3495,7 +3576,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
         expect(sendFrames()).toHaveLength(2);
       });
       const boundActionId = onlyPendingActionId();
-      session.rejectSend(boundActionId, "the bound one was refused");
+      session.rejectSend(boundActionId, "the bound one was refused", null);
 
       await waitFor(() => {
         expect(readStagedSandbox(SURFACE)?.failure).toEqual({

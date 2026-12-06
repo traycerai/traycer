@@ -190,7 +190,20 @@ import {
 import { sandboxSupportReference } from "@traycer/protocol/host/sandbox-control";
 import { sandboxMutationKeys } from "@/lib/query-keys";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
-import { reportableErrorToast } from "@/lib/reportable-error-toast";
+import {
+  reportableErrorToast,
+  reportableWarningToast,
+} from "@/lib/reportable-error-toast";
+import {
+  CHAT_POWERS_NOTICE,
+  UNCHECKED_REPORT_CONTEXT,
+} from "@/lib/bots-in-tasks/chat-powers";
+import { CHAT_NOT_CHECKED_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
+import { AGENT_CHAT_NOTICE } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
+import {
+  hostRunsOlderTraycer,
+  olderComputerNotice,
+} from "@/lib/bots-in-tasks/older-computer";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { REMOVED_PROFILE_PIN_TEXT } from "@/components/providers/profile-sync-copy";
 import {
@@ -224,7 +237,12 @@ import {
 } from "@/stores/epics/initial-chat-handoff-store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import { newConversationSurfaceKey } from "@/stores/host/surface-host-selection-store";
-import { useEpicSessionHostIdForEpic } from "@/lib/registries/epic-session-registry";
+import {
+  getOpenEpicRegistry,
+  useEpicSessionHostIdForEpic,
+} from "@/lib/registries/epic-session-registry";
+import { readChatPowers } from "@/lib/bots-in-tasks/use-chat-powers";
+import { toast } from "sonner";
 import {
   pendingSendSurfaceKey,
   usePendingSandboxSendStore,
@@ -1421,6 +1439,23 @@ function prepareAndDeliverSend(input: {
   const { send, hostId, settings } = input;
   const surfaceKey = pendingSendSurfaceKey(send.id);
   if (deliveriesPreparing.has(send.id)) return;
+  // A message to a chat its tile reads as on an older computer is not
+  // delivered: that tile takes none. Its line keeps the text, with Retry and
+  // give back, and the person is told what the tile says.
+  if (
+    send.request.kind === "message" &&
+    olderComputerSend(send.epicId, send.request.chatId, hostId)
+  ) {
+    const stage = readStagedSandbox(surfaceKey);
+    const decision = transitionPendingSend(
+      pendingSendState(send, stageBlocker(stage)),
+      "prepare-failed",
+      pendingSandboxSendFacts(send.id, UNKNOWN_PENDING_SEND_FACTS),
+    );
+    if (decision.effects.includes("report-not-sent")) notSent(surfaceKey);
+    toast(olderComputerNotice(stage?.target.name ?? null));
+    return;
+  }
   deliveriesPreparing.add(send.id);
   void contentForHost(hostId, input.client, send.content)
     .then(async (prepared) => {
@@ -1487,6 +1522,21 @@ function prepareAndDeliverSend(input: {
       if (decision.effects.includes("report-not-sent")) notSent(surfaceKey);
     })
     .finally(() => deliveriesPreparing.delete(send.id));
+}
+
+/**
+ * Whether the chat `chatId` on `hostId` is on an older computer, as its tile
+ * reads it. With its task not open, no row says the chat's kind, and an older
+ * Traycer states none: the host's version alone decides.
+ */
+function olderComputerSend(
+  epicId: string,
+  chatId: string,
+  hostId: string,
+): boolean {
+  const handle = getOpenEpicRegistry().peek(epicId);
+  if (handle === null) return hostRunsOlderTraycer(hostId);
+  return readChatPowers(handle, chatId, hostId) === "older";
 }
 
 /** Preparation may outlive its composer or account; only its own send can continue. */
@@ -1926,8 +1976,34 @@ function settlePendingMessage(input: {
   }
   if (outcome !== "rejected" || !dispatchAllowed) return false;
   refusePendingDispatch(send, dispatch);
+  sayChatRefusal(state, message.clientActionId);
   state.ackRetainedRejectedSend(message.clientActionId);
   return true;
+}
+
+/**
+ * A held message the chat's host refused for what the chat is, said as its
+ * tile says it when no tile has said it yet. The pending line keeps the text.
+ */
+function sayChatRefusal(state: ChatSessionState, clientActionId: string): void {
+  if (state.deliveredNoticeActionIds.has(clientActionId)) return;
+  const notice = state.errorNotices.find(
+    (candidate) => candidate.clientActionId === clientActionId,
+  );
+  switch (notice?.code) {
+    case CHAT_NOT_CHECKED_CODE:
+      reportableWarningToast(
+        CHAT_POWERS_NOTICE.unchecked,
+        undefined,
+        UNCHECKED_REPORT_CONTEXT,
+      );
+      return;
+    case "CHAT_BEING_UPDATED":
+      toast.warning(CHAT_POWERS_NOTICE.updating);
+      return;
+    case "AGENT_CHAT_READ_ONLY":
+      toast.warning(AGENT_CHAT_NOTICE);
+  }
 }
 
 function pendingMessageCanDispatch(input: {
