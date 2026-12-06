@@ -1,4 +1,5 @@
 import type { ArtifactPublishedSeqDemand } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type { ReturnPauseLifecycle } from "./return-pause-lifecycle";
 import { appLogger } from "@/lib/logger";
 import { canReturnAtPosition } from "@/stores/epics/open-epic/runtime/judge-successor-body";
 import { isEpicSessionHandleDead } from "@/stores/epics/open-epic/session-registry";
@@ -87,6 +88,7 @@ export interface EpicSessionReturnWait {
  * that stays out of reach is given up after a time.
  */
 export function createEpicSessionReturnWait({
+  lifecycle,
   outgoing,
   successor,
   needsCloud,
@@ -94,6 +96,7 @@ export function createEpicSessionReturnWait({
   computerTooOld,
   onChange,
 }: {
+  readonly lifecycle: ReturnPauseLifecycle;
   readonly outgoing: OpenEpicStoreHandle;
   readonly successor: OpenEpicStoreHandle;
   /** Whether a computer without the cloud is no place to move to. */
@@ -132,6 +135,10 @@ export function createEpicSessionReturnWait({
   }
 
   const subscriptions = [
+    lifecycle.subscribe(() => {
+      if (lifecycle.canPause()) noteChange();
+      else sendAgain("the window is leaving or suspended");
+    }),
     outgoing.store.subscribe(noteChange),
     outgoing.observeBodyDelivery?.(noteChange),
     outgoing.onMountedBodiesChanged?.(noteChange),
@@ -404,6 +411,7 @@ export function createEpicSessionReturnWait({
   // ── The pause ─────────────────────────────────────────────────────────────
 
   function startPause(): void {
+    if (!lifecycle.canPause()) return;
     const pause = outgoing.pauseBodySending?.();
     if (pause === undefined) return;
     void pause.settled.then(noteChange);
