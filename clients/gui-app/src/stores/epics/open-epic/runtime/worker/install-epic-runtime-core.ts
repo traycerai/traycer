@@ -158,6 +158,7 @@ export function epicRuntimeCorePortSourceOf(
     settleColdState: (docKey, update, expectedDocGuid) =>
       runtime.settleArtifactBodyColdState(docKey, update, expectedDocGuid),
     sendBodyUpdate: (input) => runtime.sendArtifactBodyUpdate(input),
+    settleBodyCarryOwners: (input) => runtime.settleBodyCarryOwners(input),
     retryArtifactBody: (artifactId, refusal) => {
       runtime.retryArtifactBody(artifactId, refusal);
     },

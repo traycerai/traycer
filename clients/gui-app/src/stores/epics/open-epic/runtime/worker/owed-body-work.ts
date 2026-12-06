@@ -5,6 +5,7 @@ import type {
 } from "@/lib/editor/place-uncovered-body-changes";
 import type { ArtifactBodyReplaySource } from "../artifact-room-tier";
 import {
+  bodyBatchContainsProof,
   readBodyBatchProof,
   snapshotContainsBodyProof,
   snapshotContainsSnapshot,
@@ -567,6 +568,13 @@ export class OwedBodyWork {
     ): boolean => {
       if (Y.equalSnapshots(from, to)) return true;
       for (const write of prior) {
+        // Distinct displayed edits can delete the same original items.
+        // Only a repeat of this authored sequence can substitute its write.
+        if (
+          raw !== undefined &&
+          write.sequence !== source.includedLocalSequence
+        )
+          continue;
         const left = cutWithinInterval(write.before, from, to);
         const right = cutWithinInterval(write.after, from, to);
         if (Y.equalSnapshots(left, right)) continue;
@@ -594,8 +602,22 @@ export class OwedBodyWork {
         snapshotContainsSnapshot(available, write.destination)
       );
     };
-    for (const write of [...(owner?.writes ?? []), ...pendingWrites]) {
-      if (!canReuse(write)) continue;
+    const applyPredecessor = (write: BodyWrite): boolean => {
+      // An attachment can change GUID while retaining the same Yjs history.
+      // Only advance across GUIDs with an earlier native write actually
+      // present here and in this cut's captured display.
+      if (
+        write.sourceGuid !== source.sourceDocGuid &&
+        write.native &&
+        write.sequence < source.includedLocalSequence &&
+        snapshotContainsSnapshot(before, write.after) &&
+        (pendingWrites.has(write) ||
+          (authority !== null &&
+            snapshotContainsBodyProof(authority, write.proof))) &&
+        snapshotContainsBodyProof(seed, write.proof)
+      )
+        includeNativeInterval(write.before, write.after);
+      if (!canReuse(write)) return true;
       prior.push(write);
       if (
         Y.equalSnapshots(
@@ -604,9 +626,34 @@ export class OwedBodyWork {
         ) &&
         !reuse(write)
       )
-        return { kind: "unplaced" };
+        return false;
+      return true;
+    };
+    const reuseCoveredEdit = (): boolean => {
+      if (raw === undefined) return false;
+      const authoredProof = readBodyBatchProof(raw);
+      // A prior cut may have already removed these exact items on this
+      // destination. A translation that preserved the items cannot cover them.
+      if (
+        prior.some(
+          (write) =>
+            write.sequence < source.includedLocalSequence &&
+            bodyBatchContainsProof(write.proof, authoredProof) &&
+            snapshotContainsBodyProof(Y.snapshot(doc), write.proof),
+        )
+      ) {
+        account(raw, authoredProof);
+        return true;
+      }
+      return false;
+    };
+    for (const write of [...(owner?.writes ?? []), ...pendingWrites]) {
+      if (!applyPredecessor(write)) return { kind: "unplaced" };
     }
-    if (!placeInterval(source.baseUpdate, before, source.localUpdate, after))
+    if (
+      !reuseCoveredEdit() &&
+      !placeInterval(source.baseUpdate, before, source.localUpdate, after)
+    )
       return { kind: "unplaced" };
     const combined = (bytes: Uint8Array[]) =>
       bytes.length === 1 ? bytes[0] : Y.mergeUpdates(bytes);

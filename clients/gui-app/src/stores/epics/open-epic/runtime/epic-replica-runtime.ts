@@ -1,3 +1,4 @@
+import type { BodyOwnerCoverage } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type {
   ArtifactBodyCarryManifest,
   ArtifactPublishedSeqDemand,
@@ -537,6 +538,7 @@ export interface EpicReplicaRuntime {
     sourceDocGuid: string | null,
     targetDocGuid: string,
   ): ArtifactBodyReplaySource | null;
+  settleBodyCarryOwners(input: BodyOwnerCoverage): void;
   retryArtifactBody(artifactId: string, refusal: string | undefined): void;
   setArtifactPublishedSeqDemand(
     artifactId: string,
@@ -2472,6 +2474,7 @@ export function createEpicReplicaRuntime(
       attachment,
       update,
       localSequence,
+      rendererOwned,
       completion,
     }) => {
       if (disposed || installedArm !== "lanes" || docGuid === null) {
@@ -2498,6 +2501,7 @@ export function createEpicReplicaRuntime(
             attachment,
             update,
             localSequence,
+            rendererOwned,
             binding,
           });
     },
@@ -2539,6 +2543,7 @@ export function createEpicReplicaRuntime(
       tier.settleColdState(docKey, update, expectedDocGuid),
     pauseArtifactBodySending: (paused) =>
       tier.pauseSending(paused ? (docKey) => rooms.isOnChain(docKey) : null),
+    settleBodyCarryOwners: (input) => tier.settleCarryOwners(input),
     retryArtifactBody: (artifactId, refusal) => {
       if (installedArm === "lanes") laneArm?.bodies.retry(artifactId, refusal);
     },

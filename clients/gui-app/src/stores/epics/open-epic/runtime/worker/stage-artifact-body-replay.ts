@@ -167,19 +167,18 @@ function groupRendererEdits(
   const tailByCut = new Map<CutId, OwedRendererEdit[]>();
   const standalone: OwedRendererEdit[] = [];
   for (const edit of edits) {
-    if (edit.source.attachment === target.attachment) {
+    if (
+      edit.cut !== undefined ||
+      edit.source.attachment === target.attachment
+    ) {
       standalone.push(edit);
       continue;
     }
     const cut =
       cutByAttachment.get(edit.source.attachment) ??
       legacyCuts.get(edit.source.docGuid);
-    if (cut === undefined) {
-      if (edit.cut === undefined)
-        throw new Error("No captured body basis for this local edit");
-      standalone.push(edit);
-      continue;
-    }
+    if (cut === undefined)
+      throw new Error("No captured body basis for this local edit");
     const tail = tailByCut.get(cut) ?? [];
     tail.push(edit);
     tailByCut.set(cut, tail);
@@ -222,165 +221,128 @@ function sourceWithTail(
   return { ...source, baseUpdate, localUpdate };
 }
 
-function stageOriginalBodyCuts(
-  key: string,
-  fresh: Y.Doc,
-  sources: readonly OwedSource[],
-  input: Readonly<{
-    tailByCut: ReadonlyMap<CutId, readonly OwedRendererEdit[]>;
-    previous: StagedBodySettlement | null;
-    targetGuid: string;
-    work: OwedBodyWork | null;
-    binding?: string | undefined;
-    authority: Y.Snapshot | null;
-  }>,
-) {
-  const updates: Uint8Array[] = [];
-  const coveredBytes: Uint8Array[] = [];
-  const rendererUpdates: NonNullable<
-    ReplayCompletion["rendererUpdates"]
-  >[number][] = [];
-  for (const source of sources) {
-    const tail = input.tailByCut.get(source.cutId) ?? [];
-    const priorBytes = previousPlacementFor(source, input.previous);
-    const raw = tail.map((edit) => edit.update);
-    const authored = sourceWithTail(source, raw, priorBytes);
-    if (
-      input.work === null &&
-      !completeUpdatesEqual(authored.baseUpdate, authored.localUpdate)
-    )
-      throw new Error("The owed body changes have no registry owner");
-    const placed = input.work?.place(
-      fresh,
-      authored,
-      (remaining, candidate, blocks) =>
-        stageArtifactBodyReplay(key, candidate, remaining, blocks),
-      {
-        readSource: (doc) =>
-          readArtifactBodyReplayProof(doc, key)?.snapshot ?? null,
-        raw: undefined,
-        authority: input.authority,
-        destinationGuid: input.targetGuid,
-        binding: input.binding,
-      },
-    );
-    if (placed?.kind === "unplaced")
-      throw new Error("Could not place the owed body changes");
-    if (placed?.kind === "placed") {
-      if (placed.update !== null) updates.push(placed.update);
-      else if (placed.evidence !== undefined)
-        coveredBytes.push(placed.evidence);
-    }
-    if (raw.length > 0) {
-      rendererUpdates.push({
-        cutId: source.cutId,
-        sequences: tail.map((edit) => edit.sequence),
-        update: raw.length === 1 ? raw[0] : Y.mergeUpdates(raw),
-        ...(priorBytes === null ? {} : { basisUpdate: priorBytes }),
-      });
-    }
-  }
-  return {
-    coveredBytes,
-    carriedUpdate: updates.length === 0 ? null : Y.mergeUpdates(updates),
-    rendererUpdates,
-  };
-}
-
-function stageRendererEdits(
-  doc: Y.Doc,
-  edits: readonly OwedRendererEdit[],
-  {
-    work,
-    target,
-    authority,
-  }: {
-    work: OwedBodyWork | null;
-    target: BodyTarget;
-    authority: Y.Snapshot | null;
-  },
-) {
-  const updates: Uint8Array[] = [];
-  const evidence: Uint8Array[] = [];
-  for (const edit of edits) {
-    const cut = edit.cut;
-    if (cut === undefined) {
-      // A current-attachment frame without a captured basis can only be sent natively.
-      Y.applyUpdate(doc, edit.update);
-      updates.push(edit.update);
-      continue;
-    }
-    const capture = cut.capture();
-    if (work === null || capture === null)
-      throw new Error("The renderer's body edit is no longer owed");
-    const placed = work.place(
-      doc,
-      capture,
-      (remaining, candidate, blocks) =>
-        stageArtifactBodyReplay(cut.artifactId, candidate, remaining, blocks),
-      {
-        readSource: (source) =>
-          readArtifactBodyReplayProof(source, cut.artifactId)?.snapshot ?? null,
-        raw: edit.update,
-        authority,
-        destinationGuid: target.docGuid,
-        binding: cut.binding,
-      },
-    );
-    if (placed.kind === "unplaced")
-      throw new Error("Could not place the renderer's body edit");
-    if (placed.update !== null) updates.push(placed.update);
-    else if (placed.evidence !== undefined) evidence.push(placed.evidence);
-  }
-  return { updates, evidence };
-}
-
-/** Place the immutable lineage cuts in authorship order in one detached seed. */
-export function stageBodyObligation(input: {
-  readonly work: OwedBodyWork | null;
-  readonly authority?: Y.Snapshot | null;
-  readonly binding?: string;
+interface BodyPlacementInput {
   readonly key: string;
   readonly fresh: Y.Doc;
   readonly target: BodyTarget;
-  readonly sources: readonly OwedSource[];
-  readonly edits: readonly OwedRendererEdit[];
+  readonly work: OwedBodyWork | null;
+  readonly binding?: string;
   readonly previous: StagedBodySettlement | null;
-}): StagedBodySettlement | null {
-  const { key, fresh, target, sources, edits, previous } = input;
+}
+function stageSingleCut(
+  input: BodyPlacementInput,
+  source: ArtifactBodyReplaySource,
+  authority: Y.Snapshot | null,
+  owner: { raw: Uint8Array | undefined; binding: string | undefined },
+) {
+  if (input.work === null) {
+    if (!completeUpdatesEqual(source.baseUpdate, source.localUpdate))
+      throw new Error("The owed body changes have no registry owner");
+    return { update: null, evidence: undefined };
+  }
+  const placed = input.work.place(
+    input.fresh,
+    source,
+    (remaining, candidate, blocks) =>
+      stageArtifactBodyReplay(input.key, candidate, remaining, blocks),
+    {
+      readSource: (doc) =>
+        readArtifactBodyReplayProof(doc, input.key)?.snapshot ?? null,
+      ...owner,
+      authority,
+      destinationGuid: input.target.docGuid,
+    },
+  );
+  if (placed.kind === "unplaced")
+    throw new Error("Could not place the owed body changes");
+  return placed;
+}
+
+/** Place the immutable lineage cuts in authorship order in one detached seed. */
+export function stageBodyObligation(
+  input: BodyPlacementInput & {
+    readonly authority?: Y.Snapshot | null;
+    readonly sources: readonly OwedSource[];
+    readonly edits: readonly OwedRendererEdit[];
+  },
+): StagedBodySettlement | null {
+  const { fresh, target, sources, edits, previous } = input;
   assertCompleteReplayHistory(fresh);
   const { tailByCut, standalone } = groupRendererEdits(target, sources, edits);
   if (sources.length === 0 && standalone.length === 0) return null;
   const authority =
     input.authority === undefined ? Y.snapshot(fresh) : input.authority;
-  const {
-    carriedUpdate: translated,
-    rendererUpdates,
-    coveredBytes,
-  } = stageOriginalBodyCuts(key, fresh, sources, {
-    tailByCut,
-    previous,
-    targetGuid: target.docGuid,
-    binding: input.binding,
-    work: input.work,
-    authority,
-  });
-  const current = stageRendererEdits(fresh, standalone, {
-    work: input.work,
-    target,
-    authority,
-  });
+  const ordered = [
+    ...sources.map((source) => ({
+      sequence: source.includedLocalSequence,
+      source,
+    })),
+    ...standalone.map((edit) => ({ sequence: edit.sequence, edit })),
+  ].sort((left, right) => left.sequence - right.sequence);
+  const rendererUpdates: NonNullable<
+    ReplayCompletion["rendererUpdates"]
+  >[number][] = [];
+  const sourceBytes: Uint8Array[] = [];
+  const editBytes: Uint8Array[] = [];
+  const editEvidence: Uint8Array[] = [];
+  let wroteSource = false;
+  function placeSource(source: OwedSource): boolean {
+    const tail = tailByCut.get(source.cutId) ?? [];
+    const prior = previousPlacementFor(source, previous);
+    const frames = tail.map((edit) => edit.update);
+    const staged = stageSingleCut(
+      input,
+      sourceWithTail(source, frames, prior),
+      authority,
+      {
+        raw:
+          frames.length === 0 && prior === null
+            ? source.workerUpdate
+            : undefined,
+        binding: input.binding,
+      },
+    );
+    if (staged.update !== null) sourceBytes.push(staged.update);
+    else if (staged.evidence !== undefined) sourceBytes.push(staged.evidence);
+    for (const [index, edit] of tail.entries()) {
+      rendererUpdates.push({
+        cutId: source.cutId,
+        sequences: [edit.sequence],
+        update: edit.update,
+        ...(index === 0 && prior !== null ? { basisUpdate: prior } : {}),
+      });
+    }
+    return staged.update !== null;
+  }
+  function placeEdit(edit: OwedRendererEdit): void {
+    if (edit.cut === undefined) {
+      Y.applyUpdate(fresh, edit.update);
+      editBytes.push(edit.update);
+      return;
+    }
+    const capture = edit.cut.capture();
+    if (capture === null || input.work === null)
+      throw new Error("The renderer's body edit is no longer owed");
+    const staged = stageSingleCut(input, capture, authority, {
+      raw: edit.update,
+      binding: edit.cut.binding,
+    });
+    if (staged.update !== null) editBytes.push(staged.update);
+    else if (staged.evidence !== undefined) editEvidence.push(staged.evidence);
+  }
+  for (const item of ordered) {
+    if ("source" in item) wroteSource = placeSource(item.source) || wroteSource;
+    else placeEdit(item.edit);
+  }
   assertCompleteReplayHistory(fresh);
-  if (translated !== null) coveredBytes.push(translated);
   const carriedUpdate =
-    (translated !== null || current.updates.length > 0) &&
-    coveredBytes.length > 0
-      ? Y.mergeUpdates(coveredBytes)
+    (wroteSource || editBytes.length > 0) && sourceBytes.length > 0
+      ? Y.mergeUpdates(sourceBytes)
       : null;
   const update = mergePlacementAndNativeEdits(
     carriedUpdate,
-    current.updates,
-    current.evidence,
+    editBytes,
+    editEvidence,
   );
   const completion: ReplayCompletion = {
     id: crypto.randomUUID(),

@@ -1,7 +1,7 @@
+import type { BodyOwnerCoverage } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import {
   BodyCarryAttempt,
   completeSnapshot,
-  completeUpdatesEqual,
   type OwedBodyWork,
 } from "./runtime/worker/owed-body-work";
 import {
@@ -1300,6 +1300,7 @@ export interface OpenEpicBodyCarryPin {
   /** The displayed attachment whose current cuts may extend this prefix. */
   readonly heldAttachment?: BodyTarget["attachment"] | undefined;
   readonly manifest: Promise<CapturedBodyCarryManifest>;
+  readonly settleOwners?: (coverage: BodyOwnerCoverage) => void;
   readonly isBindingCurrent: () => boolean;
   readonly isCurrent: () => boolean;
 }
@@ -2948,7 +2949,15 @@ export function createOpenEpicStore(
               source,
               acknowledged: true as const,
             }));
-          return { ...manifest, bodies: [...bodies, ...manifest.bodies] };
+          if (bodies.length === 0) return manifest;
+          return {
+            ...manifest,
+            bodies: [...bodies, ...manifest.bodies].sort(
+              (left, right) =>
+                left.source.includedLocalSequence -
+                right.source.includedLocalSequence,
+            ),
+          };
         }
         const recover = (cuts: readonly RendererBodyCutRef[]) =>
           includeAcknowledged(
@@ -3027,6 +3036,13 @@ export function createOpenEpicStore(
     return {
       binding,
       heldAttachment,
+      settleOwners: (coverage) => {
+        if (!sourceGone() && isBindingCurrent() && coverage.binding === binding)
+          runtime.command({
+            kind: "settle-body-carry-owners",
+            payload: coverage,
+          });
+      },
       isBindingCurrent,
       isCurrent: () =>
         isBindingCurrent() &&
@@ -3038,69 +3054,6 @@ export function createOpenEpicStore(
           : cutoff === lastLocalSequence()),
       manifest,
     };
-  }
-
-  /** Place adjacent cuts from one source as a single change from the earliest owed basis. */
-  // eslint-disable-next-line complexity -- Every check preserves exact cut attribution.
-  function collapseContiguousCarries(
-    carries: readonly OpenEpicBodyCarryPlacement[],
-  ): OpenEpicBodyCarryPlacement[] {
-    const result: OpenEpicBodyCarryPlacement[] = [];
-    let group: OpenEpicBodyCarryPlacement[] = [];
-    const flush = () => {
-      if (group.length === 0) return;
-      const first = group[0];
-      const last = group[group.length - 1];
-      if (group.length === 1) result.push(first);
-      else {
-        const covered = group;
-        result.push({
-          ...first,
-          authored: undefined,
-          source: { ...last.source, baseUpdate: first.source.baseUpdate },
-          rendererCuts: covered.flatMap((carry) => carry.rendererCuts ?? []),
-          isCurrent: () =>
-            covered.every((carry) => carry.isCurrent?.() !== false),
-          covered: () => coverAllPlacements(covered),
-        });
-      }
-      group = [];
-    };
-    for (const carry of carries) {
-      const previous = group.at(-1);
-      const contiguous =
-        previous !== undefined &&
-        previous.origin === carry.origin &&
-        previous.sourceBinding !== undefined &&
-        previous.sourceBinding === carry.sourceBinding &&
-        carry.source.sourceDocGuid === previous.source.sourceDocGuid &&
-        carry.source.includedLocalSequence >
-          previous.source.includedLocalSequence &&
-        completeUpdatesEqual(
-          previous.source.localUpdate,
-          carry.source.baseUpdate,
-        );
-      if (!contiguous) flush();
-      group.push(carry);
-    }
-    flush();
-    return result;
-  }
-
-  function coverAllPlacements(
-    placements: readonly OpenEpicBodyCarryPlacement[],
-  ): void {
-    let failed = false;
-    let failure: unknown;
-    for (const placement of placements) {
-      try {
-        placement.covered();
-      } catch (error: unknown) {
-        if (!failed) failure = error;
-        failed = true;
-      }
-    }
-    if (failed) throw failure;
   }
 
   function stageHeldCarryCandidate(
@@ -4390,24 +4343,23 @@ export function createOpenEpicStore(
                 seed.receipt,
                 seed.update,
               );
-              return baseUpdate === null
-                ? carry
-                : {
-                    ...carry,
-                    authored: undefined,
-                    source: { ...carry.source, baseUpdate },
-                  };
+              if (baseUpdate === null) return carry;
+              return {
+                ...carry,
+                authored: undefined,
+                source: {
+                  sourceDocGuid: carry.source.sourceDocGuid,
+                  includedLocalSequence: carry.source.includedLocalSequence,
+                  localUpdate: carry.source.localUpdate,
+                  baseUpdate,
+                },
+              };
             });
-            return stageHeldCarryCandidate(
-              artifactId,
-              resident,
-              collapseContiguousCarries(carries),
-              {
-                docGuid: target.docGuid,
-                authority: seed === null ? null : completeSnapshot(seed.update),
-                keepCandidate,
-              },
-            );
+            return stageHeldCarryCandidate(artifactId, resident, carries, {
+              docGuid: target.docGuid,
+              authority: seed === null ? null : completeSnapshot(seed.update),
+              keepCandidate,
+            });
           }
           const prefix = tryAcknowledgeArchivePrefix(generation, capture);
           if (prefix !== null) return prefix;
@@ -5049,6 +5001,7 @@ export function createOpenEpicStore(
         attachment: target.attachment,
         docGuid: target.docGuid,
         localSequence: edit.sequence,
+        ...(edit.cut === undefined ? {} : { rendererOwned: true as const }),
         update: edit.update,
         ...(completion === undefined ? {} : { completion }),
       };

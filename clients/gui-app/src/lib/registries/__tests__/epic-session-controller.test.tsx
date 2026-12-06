@@ -10,6 +10,7 @@
  * the registry, with NO React involved. One test mounts `TestEpicSessionTab`
  * to check the same entry through the public provider surface.
  */
+import { OwedBodyWork } from "@/stores/epics/open-epic/runtime/worker/owed-body-work";
 import { use, useEffect, type ReactNode } from "react";
 import {
   act,
@@ -31,6 +32,7 @@ import {
   vi,
 } from "vitest";
 import * as Y from "yjs";
+import type { RendererBodyCutRef } from "@/stores/epics/open-epic/runtime/worker/renderer-body-cut";
 import {
   openReleaseRig,
   prepareHeldBodyReleaseWorld,
@@ -1139,7 +1141,10 @@ function isBodyCarryAdmissionRequest(
     isBodyCarryAdmission(value.admission) &&
     typeof value.docGuid === "string" &&
     typeof value.generation === "number" &&
-    (value.update === null || value.update instanceof Uint8Array) &&
+    (value.update === null ||
+      (ArrayBuffer.isView(value.update) &&
+        Object.prototype.toString.call(value.update) ===
+          "[object Uint8Array]")) &&
     isOptionalString(value.binding) &&
     isOptionalString(value.attemptId)
   );
@@ -14589,20 +14594,21 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         readonly controller: AbortController;
         readonly pin: OpenEpicBodyCarryPin;
       }> = [];
-      let latestSourceCut: {
+      let latestSourceCuts: readonly {
         readonly sourceDocGuid: string;
         readonly baseUpdate: Uint8Array;
         readonly localUpdate: Uint8Array;
         readonly includedLocalSequence: number;
         readonly cutId: string;
         readonly binding: string;
-      } | null = null;
+        readonly ref: RendererBodyCutRef;
+      }[] = [];
       const event = (name: string): string => `seed=${seed} event=${name}`;
       const recordPublicEdit = (name: string): void => {
         // This next public edit advances beyond the last immutable production
         // cut. Keep its edit bytes in the independent ledger until the next
         // worker cut is captured; do not mistake a stale cut for new coverage.
-        latestSourceCut = null;
+        latestSourceCuts = [];
         const before = Y.encodeStateVector(sourceDoc);
         appendArtifactParagraph(sourceFragment, name);
         const bytes = Y.encodeStateAsUpdate(sourceDoc, before);
@@ -14620,6 +14626,8 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           ),
         ).toContain(name);
       };
+      // This fixture checks completeness, source order, identities, and reconstruction together.
+      // eslint-disable-next-line complexity
       const pinCurrentPublicCut = async (at: string): Promise<void> => {
         const controller = new AbortController();
         const cuts = rig.sourceHandle.readOwedBodyCuts?.(rig.artifactId) ?? [];
@@ -14648,56 +14656,105 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
             { cause },
           );
         }
-        const cut = manifest.bodies.find(
-          (body) => body.artifactId === rig.artifactId,
-        );
+        const ordered = manifest.bodies
+          .filter((body) => body.artifactId === rig.artifactId)
+          .sort(
+            (left, right) =>
+              left.source.includedLocalSequence -
+              right.source.includedLocalSequence,
+          );
+        const rendererOrder = cuts.map((cut) => [cut.sequence, cut.cutId]);
+        const expectedCount = at.startsWith("second") ? 2 : 1;
         if (
           !manifest.complete ||
-          cut === undefined ||
-          cut.cutId === undefined ||
-          cut.source.sourceDocGuid !== "progress-witness-source-guid" ||
+          ordered.length !== expectedCount ||
+          ordered.some((body) => body.cutId === undefined) ||
+          new Set(ordered.map((body) => body.cutId)).size !== expectedCount ||
+          ordered.some(
+            (body) =>
+              body.source.sourceDocGuid !== "progress-witness-source-guid",
+          ) ||
+          ordered.some((body) => body.source.includedLocalSequence < 1) ||
+          ordered
+            .map((body) => body.source.includedLocalSequence)
+            .some(
+              (sequence, index, positions) =>
+                index > 0 && sequence <= (positions[index - 1] ?? 0),
+            ) ||
           !pin.isBindingCurrent() ||
           !pin.isCurrent() ||
           rig.sourceHandle.getBodyWriteBinding?.() !== pin.binding
         ) {
           throw new Error(
-            `[progress witness] ${event(at)} invariant=production cut is not current, complete, and bound to the source editor`,
+            `[progress witness] ${event(at)} invariant=production returns distinct ordered worker owners with exact identities, complete history, and the current source binding`,
+          );
+        }
+        const cutIdentities = ordered.map((body) => [
+          body.source.includedLocalSequence,
+          body.cutId,
+        ]);
+        const rendererIdentities = cuts.map((cut) => [cut.sequence, cut.cutId]);
+        if (
+          rendererOrder.length !== expectedCount ||
+          cutIdentities.some(
+            ([position, id], index) =>
+              position !== rendererIdentities[index]?.[0] ||
+              id !== rendererIdentities[index]?.[1],
+          )
+        ) {
+          throw new Error(
+            `[progress witness] ${event(at)} invariant=worker owner IDs and positions do not match the exact authored source order`,
           );
         }
         const cutPeer = new Y.Doc();
-        Y.applyUpdate(cutPeer, cut.source.baseUpdate);
-        Y.applyUpdate(cutPeer, cut.source.localUpdate);
-        const cutBody = cutPeer.getXmlFragment(
-          artifactBodyFragmentName(rig.artifactId),
+        Y.applyUpdate(
+          cutPeer,
+          ordered[0]?.source.baseUpdate ?? new Uint8Array(),
         );
-        const cutJson = JSON.stringify(cutBody.toJSON());
+        for (const body of ordered)
+          Y.applyUpdate(cutPeer, body.source.localUpdate);
+        const cutJson = JSON.stringify(
+          cutPeer
+            .getXmlFragment(artifactBodyFragmentName(rig.artifactId))
+            .toJSON(),
+        );
         const oracleJson = JSON.stringify(
           oracleDoc
             .getXmlFragment(artifactBodyFragmentName(rig.artifactId))
             .toJSON(),
         );
         cutPeer.destroy();
-        if (cutJson !== oracleJson || cut.source.includedLocalSequence < 1) {
+        if (cutJson !== oracleJson) {
           throw new Error(
-            `[progress witness] ${event(at)} invariant=production cut basis plus ordered local update does not reconstruct the independent authored oracle (cut=${cutJson}; oracle=${oracleJson}; sequence=${cut.source.includedLocalSequence})`,
+            `[progress witness] ${event(at)} invariant=ordered distinct worker owner inputs do not reconstruct the independent authored oracle (cut=${cutJson}; oracle=${oracleJson})`,
           );
         }
-        latestSourceCut = {
-          ...cut.source,
-          cutId: cut.cutId,
-          binding: pin.binding,
-        };
+        latestSourceCuts = ordered.map((body) => {
+          const ref = cuts.find((cut) => cut.cutId === body.cutId);
+          assertTestFixture(
+            ref,
+            "expected the renderer ref matching the worker owner",
+          );
+          return {
+            ...body.source,
+            cutId: body.cutId ?? "",
+            binding: pin.binding,
+            ref,
+          };
+        });
       };
       const assertPinnedSourceCut = (at: string): void => {
-        const cut = latestSourceCut;
-        if (cut === null) {
+        if (latestSourceCuts.length === 0) {
           throw new Error(
-            `[progress witness] ${event(at)} invariant=no production source cut retains the authored basis and local update`,
+            `[progress witness] ${event(at)} invariant=no production source cuts retain authored bases and local updates`,
           );
         }
         const recovered = new Y.Doc();
-        Y.applyUpdate(recovered, cut.baseUpdate);
-        Y.applyUpdate(recovered, cut.localUpdate);
+        const first = latestSourceCuts[0];
+        assertTestFixture(first, "expected first ordered source cut");
+        Y.applyUpdate(recovered, first.baseUpdate);
+        for (const cut of latestSourceCuts)
+          Y.applyUpdate(recovered, cut.localUpdate);
         const recoveredJson = JSON.stringify(
           recovered
             .getXmlFragment(artifactBodyFragmentName(rig.artifactId))
@@ -14711,10 +14768,11 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         );
         if (recoveredJson !== oracleJson) {
           throw new Error(
-            `[progress witness] ${event(at)} invariant=pinned source basis plus exact local update no longer reconstructs every outstanding edit`,
+            `[progress witness] ${event(at)} invariant=ordered worker source inputs no longer reconstruct every outstanding edit`,
           );
         }
       };
+
       const assertCurrentDestinationTarget = (
         current: OpenEpicStoreHandle,
         docGuid: string,
@@ -14870,7 +14928,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         assertCurrentDemand(at, current, session, expectedEpoch);
         const owners = registeredCustodyOwners(at, current);
         assertOwedBytesHaveRegisteredOwner(at, owners);
-        if (latestSourceCut !== null) assertPinnedSourceCut(at);
+        if (latestSourceCuts.length > 0) assertPinnedSourceCut(at);
       };
 
       const assertRegisteredOwedBytesBeforeDrain = (
@@ -15445,6 +15503,16 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
                 "progress-witness-computer-epoch",
               );
               await act(async () => sourceWorker.flush());
+              const [firstCut, secondCut] = latestSourceCuts;
+              assertTestFixture(firstCut, "expected first authored worker cut");
+              assertTestFixture(
+                secondCut,
+                "expected second authored worker cut",
+              );
+              expect(secondCut.ref.isOwed()).toBe(true);
+              const stillOwed =
+                rig.sourceHandle.readOwedBodyCuts?.(rig.artifactId) ?? [];
+              expect(stillOwed).toContain(secondCut.ref);
             } else {
               if (firstFrame !== null) {
                 throw new Error(
@@ -18506,7 +18574,8 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     );
     await cWorker.flush();
     const cCoveredCommit = await cCarryAdmissionGate.waitUntilHeld(0);
-    expect(cCoveredCommit.update).toEqual(bAttributedWrite.update);
+    assertTestFixture(cCoveredCommit.update, "expected the covered update");
+    expect([...cCoveredCommit.update]).toEqual([...bAttributedWrite.update]);
     expect(cCoveredCommit.docGuid).toBe(C_GUID);
     const cTargetAtAck = cHandle.getBodyTarget?.(ARTIFACT_ID);
     const cBindingAtAck = cHandle.getBodyWriteBinding?.();
@@ -21860,32 +21929,26 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
         label: "a positioned then an unpositioned acknowledgement",
         first: 5,
         second: undefined,
-        expected: null,
       },
       {
         label: "an unpositioned then a positioned acknowledgement",
         first: undefined,
         second: 8,
-        expected: null,
       },
       {
         label: "two positioned acknowledgements",
         first: 8,
         second: 5,
-        expected: 8,
       },
-    ])(
-      "records $expected for one entry of $label",
-      async ({ first, second, expected }) => {
-        const name = `positioned-coalesce-${String(first)}-${String(second)}`;
-        const rig = await openRig(name, 1111);
-        await acknowledgeWords(rig, name, 1111, [
-          { word: null, publishedSeq: first },
-          { word: "tk2", publishedSeq: second },
-        ]);
-        expect(archivedPositions(rig)).toEqual([expected]);
-      },
-    );
+    ])("keeps two source entries for $label", async ({ first, second }) => {
+      const name = `positioned-coalesce-${String(first)}-${String(second)}`;
+      const rig = await openRig(name, 1111);
+      await acknowledgeWords(rig, name, 1111, [
+        { word: null, publishedSeq: first },
+        { word: "tk2", publishedSeq: second },
+      ]);
+      expect(archivedPositions(rig)).toEqual([first ?? null, second ?? null]);
+    });
   });
 
   // The word was typed on the first attachment and is acknowledged on the
@@ -21966,20 +22029,26 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
     expect(pin.isCurrent()).toBe(false);
   });
 
-  // The archive entry grows with every confirmed edit, and a read of it gives
-  // every edit confirmed so far, whatever was read before and however many
-  // edits there are (the updates are joined in groups).
+  // Each confirmed write remains an independently identified archive entry;
+  // replaying their ordered inputs reconstructs the complete acknowledged body.
   describe("reading the acknowledged archive again after more edits", () => {
-    /** What a read of the archive holds: one entry, as text. */
+    /** Reconstruct the archive from every independently owned acknowledged cut. */
     function archivedTexts(rig: DirtyComputerBodyRig): string[] {
       const entries =
         rig.sourceHandle.readAcknowledgedBodyCarry?.(rig.artifactId) ?? [];
-      expect(entries).toHaveLength(1);
-      const [entry] = entries;
-      assertTestFixture(entry, "expected the archive entry");
+      assertTestFixture(entries[0], "expected the first archive entry");
+      expect(new Set(entries.map((entry) => entry.cutId)).size).toBe(
+        entries.length,
+      );
+      expect(
+        entries.map((entry) => entry.source.includedLocalSequence),
+      ).toEqual(entries.map((_, index) => index + 1));
       const doc = new Y.Doc();
       onTestFinished(() => doc.destroy());
-      Y.applyUpdate(doc, entry.source.localUpdate);
+      const first = entries[0];
+      assertTestFixture(first, "expected the first archive basis");
+      Y.applyUpdate(doc, first.source.baseUpdate);
+      for (const entry of entries) Y.applyUpdate(doc, entry.source.localUpdate);
       return artifactParagraphTexts(
         doc.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
       );
@@ -21991,7 +22060,7 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
       fragment.delete(index, 1);
     }
 
-    it("gives every confirmed edit at each of three reads, in one entry, across groups of 32 and a word deleted after it was read", async () => {
+    it("reconstructs every independently acknowledged edit across groups of 32 and later deletion", async () => {
       const name = "positioned-reread";
       const rig = await openRig(name, 1181);
       const shownWorker = rig.spy.workers.at(0);
@@ -22047,7 +22116,7 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
 
       // The window's first write is the rig's own word.
       await confirmNextWrite();
-      // Several edits in a row, one entry.
+      // Several edits in a row, each with its own acknowledged entry.
       await confirm(["w1", "w2", "w3", "w4"].map(add));
       expect(archivedTexts(rig)).toEqual([
         PUBLISHED,
@@ -22058,7 +22127,7 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
         "w4",
       ]);
 
-      // More edits in the same entry, and a word read before is deleted.
+      // More independently acknowledged edits, then delete a previously read word.
       await confirm([
         add("x1"),
         (body) => removeParagraphNamed(body, "w2"),
@@ -22105,7 +22174,7 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
         (
           rig.sourceHandle.readAcknowledgedBodyCarry?.(rig.artifactId) ?? []
         ).map((entry) => entry.publishedSeq),
-      ).toEqual([position]);
+      ).toEqual(Array.from({ length: position - 5 }, (_, index) => index + 6));
     });
   });
 
@@ -22238,7 +22307,16 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
         { word: null, publishedSeq: 5 },
         { word: "tk2", publishedSeq: 8 },
       ]);
-      expect(archivedPositions(rig)).toEqual([8]);
+      expect(archivedPositions(rig)).toEqual([5, 8]);
+      const archive = rig.sourceHandle.readAcknowledgedBodyCarry?.(
+        rig.artifactId,
+      );
+      assertTestFixture(archive?.[0], "expected the first acknowledged cut");
+      const prefixSequence = archive[0].source.includedLocalSequence;
+      const credit = vi.spyOn(OwedBodyWork.prototype, "creditArchive");
+      onTestFinished(() => credit.mockRestore());
+      const creditedSequences = () =>
+        credit.mock.calls.map(([, source]) => source.includedLocalSequence);
       const {
         pool,
         guid,
@@ -22251,7 +22329,7 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
       // An ACK at 6 whose state vector is still the seed cannot prove the
       // archived second word, even though its position advanced.
       await acknowledgeSuccessor(pool, guid, poolSeed, 6);
-      expect(archivedPositions(rig)).toEqual([8]);
+      expect(creditedSequences()).toEqual([prefixSequence]);
       expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(true);
 
       const writes = applySuccessorWrites(pool, guid, poolSeed);
@@ -22262,7 +22340,7 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
         ),
       ).toEqual([PUBLISHED, "tk1", "other window", "tk2"]);
       expectSuccessorBody(rig, pool, [PUBLISHED, "tk1", "other window", "tk2"]);
-      expect(archivedPositions(rig)).toEqual([8]);
+      expect(creditedSequences()).toEqual([prefixSequence]);
 
       // The current ACK at 8 includes the placement bytes and retires the
       // remaining word without replaying a duplicate update.

@@ -1,3 +1,4 @@
+import type { BodyOwnerCoverage } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import {
   SUPERSEDED_BODY_GRANT,
   type ConfirmedChatMutation,
@@ -170,6 +171,7 @@ export interface EpicRuntimeCorePortSource {
         readonly reason: "not-held" | "newer-generation" | "pinned";
       };
   sendBodyUpdate(input: RuntimeWorkerCallRequest<"body/update">): SendOutcome;
+  settleBodyCarryOwners?(input: BodyOwnerCoverage): void;
   retryArtifactBody(artifactId: string, refusal: string | undefined): void;
   setArtifactPublishedSeqDemand(
     artifactId: string,
@@ -1259,6 +1261,23 @@ function applyControlCommand(
   }
 }
 
+function carryProvisionalRecords(
+  source: EpicRuntimeCorePortSource,
+  command: Extract<ArgumentCommand, { kind: "carry-provisional-records" }>,
+): void {
+  const standIns = readRecordStandIns(command.payload.standIns);
+  if (standIns === null) {
+    source.carryProvisionalRecords(EMPTY_CHATS_SLICE, EMPTY_RECORD_STAND_INS);
+    return;
+  }
+  source.carryProvisionalRecords(
+    isChatsSlice(command.payload.chats)
+      ? command.payload.chats
+      : EMPTY_CHATS_SLICE,
+    standIns,
+  );
+}
+
 function applyArgumentCommand(
   source: EpicRuntimeCorePortSource,
   command: ArgumentCommand,
@@ -1277,20 +1296,7 @@ function applyArgumentCommand(
       );
       return;
     case "carry-provisional-records": {
-      const standIns = readRecordStandIns(command.payload.standIns);
-      if (standIns === null) {
-        source.carryProvisionalRecords(
-          EMPTY_CHATS_SLICE,
-          EMPTY_RECORD_STAND_INS,
-        );
-        return;
-      }
-      source.carryProvisionalRecords(
-        isChatsSlice(command.payload.chats)
-          ? command.payload.chats
-          : EMPTY_CHATS_SLICE,
-        standIns,
-      );
+      carryProvisionalRecords(source, command);
       return;
     }
     case "retire-provisional-records":
@@ -1301,6 +1307,9 @@ function applyArgumentCommand(
       return;
     case "expire-pending-chat-creation-for-cloud-row":
       source.expirePendingChatCreationForCloudRow(command.payload);
+      return;
+    case "settle-body-carry-owners":
+      source.settleBodyCarryOwners?.(command.payload);
       return;
     case "retry-artifact-body":
       source.retryArtifactBody(
