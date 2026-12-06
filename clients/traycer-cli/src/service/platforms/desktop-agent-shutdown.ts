@@ -227,8 +227,9 @@ export async function requestCooperativeShutdownReportingWithCause(
   return outcome;
 }
 
+// A granted claim's commit. `update-refused` is a claim answer, never a commit result.
 type ShutdownCommitOutcome =
-  | StrictCooperativeShutdownOutcome
+  | CooperativeShutdownOutcome
   | { readonly kind: "commit-denied" };
 
 export class ReleasedHostShutdownIdentityError extends CliError {
@@ -284,7 +285,7 @@ async function claimAndCommitShutdown(
   beforeCommit: BeforeCooperativeCommit | undefined,
   expectedHost: RestartTargetHost | undefined,
   restartCause: "update" | undefined,
-): Promise<ShutdownCommitOutcome>;
+): Promise<ShutdownCommitOutcome | UpdateRefusedOutcome>;
 async function claimAndCommitShutdown(
   environment: Environment,
   operation: string,
@@ -294,7 +295,7 @@ async function claimAndCommitShutdown(
   beforeCommit: BeforeCooperativeCommit | undefined,
   expectedHost: RestartTargetHost | undefined,
   restartCause: "update" | undefined,
-): Promise<ShutdownCommitOutcome> {
+): Promise<ShutdownCommitOutcome | UpdateRefusedOutcome> {
   const claim = await beginShutdownClaim(
     environment,
     operation,
