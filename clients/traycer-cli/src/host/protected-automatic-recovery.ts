@@ -1,6 +1,7 @@
 import {
   readUpdateAttemptRecord,
   supervisorRelaunchInstalledIdentityOf,
+  type HostUpdateAttemptRecord,
 } from "@traycer-clients/shared/host-update";
 import {
   installedDescriptorEvidencePresence,
@@ -114,6 +115,61 @@ export async function readProtectedInstallAdmission(
   };
 }
 
+// A verified installed target is the placement fact a nonterminal
+// `preparing` record stores as `continuation === "activate"`. Terminal
+// writes clear that continuation, so recovery evidence is what remains.
+function recoveryShowsPlacedTarget(record: HostUpdateAttemptRecord): boolean {
+  const recovery = record.recovery;
+  if (recovery === undefined) return false;
+  const installed = recovery.evidence.installed;
+  return (
+    installed.kind === "verified" && installed.version === record.targetVersion
+  );
+}
+
+// Mirrors the nonterminal pre-placement rule. `error.phase` is the last
+// working phase a terminal write kept. Recovery evidence covers a
+// superseded record whose error was never set.
+function terminalLastPhaseBeforePlacement(
+  record: HostUpdateAttemptRecord,
+): boolean {
+  const errorPhase = record.error === null ? null : record.error.phase;
+  if (errorPhase === "waiting-for-work" || errorPhase === "downloading") {
+    return true;
+  }
+  if (errorPhase === "preparing") {
+    return record.recovery !== undefined && !recoveryShowsPlacedTarget(record);
+  }
+  if (errorPhase !== null) return false;
+  return record.recovery !== undefined && !recoveryShowsPlacedTarget(record);
+}
+
+function terminalRecordWithoutPlacementDebt(
+  record: HostUpdateAttemptRecord,
+  identity: {
+    readonly installedVersion: string;
+    readonly installGeneration: string;
+  } | null,
+): boolean {
+  if (record.execution !== "terminal" || identity === null) return false;
+  if (record.phase === "complete") return true;
+  if (
+    record.targetVersion !== identity.installedVersion &&
+    record.claim !== undefined &&
+    record.claim.installGeneration !== identity.installGeneration
+  ) {
+    return true;
+  }
+  return (
+    (record.phase === "failed" || record.phase === "superseded") &&
+    record.claim !== undefined &&
+    record.claim.installGeneration === identity.installGeneration &&
+    record.claim.installedVersion === identity.installedVersion &&
+    record.targetVersion !== identity.installedVersion &&
+    terminalLastPhaseBeforePlacement(record)
+  );
+}
+
 // Caller holds the canonical attempt lock and the CLI mutation lock.
 export async function assertProtectedAutomaticRecovery(
   environment: Environment,
@@ -132,11 +188,7 @@ export async function assertProtectedAutomaticRecovery(
   const provenanceAllowed = admission !== null;
   const terminalWithoutDebt =
     attempt.kind === "valid" &&
-    attempt.value.execution === "terminal" &&
-    (attempt.value.phase === "complete" ||
-      (identity !== null &&
-        attempt.value.targetVersion !== identity.installedVersion &&
-        attempt.value.claim?.installGeneration !== identity.installGeneration));
+    terminalRecordWithoutPlacementDebt(attempt.value, identity);
   let allowed =
     (attempt.kind === "absent" || terminalWithoutDebt) &&
     ((identity !== null && provenanceAllowed) ||
