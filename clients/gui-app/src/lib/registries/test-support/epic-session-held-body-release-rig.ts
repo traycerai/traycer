@@ -1149,7 +1149,7 @@ export async function openReleaseRig(
       assertTestFixture(lastLane, "the server has no lane");
       assertTestFixture(doc, "the server has no copy");
       assertTestFixture(worker, "the server has no worker");
-      const session = spy.sessions.at(3);
+      const session = spy.sessions.at(-1);
       assertTestFixture(session, "the second pool has no session");
       const freshLane = () =>
         session.bodyLanes.find(

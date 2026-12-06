@@ -811,6 +811,7 @@ export interface RetainedHandleIdentity {
 export interface HeldArtifactBody {
   readonly artifactId: string;
   readonly source: OpenEpicStoreHandle;
+  readonly binding: WriteBinding | undefined;
   readonly ownsBinding: () => boolean;
   readonly release: () => void;
 }
@@ -1490,6 +1491,15 @@ export class OpenEpicSessionRegistry {
           ),
       );
       this.endRefusedInstall(epicId, artifactId, room, handle);
+      const held = room.heldBody;
+      if (held?.source === handle && held.binding === binding) {
+        room.heldBody = null;
+        room.carrySources.delete(handle);
+        held.release();
+        this.updateBodyProgress(epicId, artifactId, room);
+        driver.notify("proof");
+        this.scanBodyCarrySource(handle);
+      }
     }
   }
 
@@ -2640,12 +2650,14 @@ export class OpenEpicSessionRegistry {
         return;
       const room = this.ensureBodyProgress(epicId, artifactId, userId);
       if (room === null) continue;
+      const knownSource = room.carrySources.has(source);
       room.carrySources.add(source);
       room.driver.repoint(
         this.bodyProgressDestination(epicId, artifactId, room, successor),
       );
       this.updateBodyProgress(epicId, artifactId, room);
-      room.driver.notify("capture");
+      // Qualification freezes source membership before reading the seed.
+      room.driver.notify(knownSource ? "capture" : "proof");
     }
   }
 

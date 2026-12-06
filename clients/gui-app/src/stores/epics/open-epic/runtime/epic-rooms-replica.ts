@@ -44,6 +44,7 @@ export const EPIC_ROOMS_PLANE_ID = "epic-artifact-rooms";
 const BODY_PROOF_FIELDS = [
   "docGuidByArtifactId",
   "heldRetryByArtifactId",
+  "terminalRefusalByArtifactId",
   "attachmentByArtifactId",
   "bodyGenerationByArtifactId",
   "bodyPublishedSeqByArtifactId",
@@ -331,6 +332,25 @@ export function createEpicRoomsReplica(
     publishAvailability();
   }
 
+  function hasTerminalRefusal(artifactRoomId: string): boolean {
+    return (
+      availabilityByRoom.get(artifactRoomId) === "unavailable" &&
+      !reconnectingByRoom.has(artifactRoomId)
+    );
+  }
+
+  function deriveTerminalRefusals(): Pick<
+    ArtifactRoomsSlice,
+    "terminalRefusalByArtifactId"
+  > {
+    const terminalRefusalByArtifactId = trueByArtifactId(
+      [...availabilityByRoom.keys()].filter(hasTerminalRefusal),
+    );
+    return Object.keys(terminalRefusalByArtifactId).length === 0
+      ? {}
+      : { terminalRefusalByArtifactId };
+  }
+
   function deriveArtifactRooms(): ArtifactRoomsSlice {
     const stateByArtifactId: Record<string, EpicArtifactRoomAvailability> = {};
     const reconnectingByArtifactId = trueByArtifactId(reconnectingByRoom);
@@ -367,6 +387,7 @@ export function createEpicRoomsReplica(
     }
     return {
       stateByArtifactId,
+      ...deriveTerminalRefusals(),
       ...(heldRetries.size === 0
         ? {}
         : { heldRetryByArtifactId: Object.fromEntries(heldRetries) }),
@@ -517,7 +538,7 @@ export function createEpicRoomsReplica(
     heldRetries.clear();
     bodyGenerationByRoom.clear();
     authorityProofByRoom.clear();
-    for (const seed of takeoverSeeds.values()) seed.latest = null;
+    cancelTakeoverSeedReads();
     reconnectsByRoom.clear();
     observedAtMs = null;
     invalidateBindings();
@@ -525,6 +546,19 @@ export function createEpicRoomsReplica(
       artifactRooms: emptyArtifactRooms(),
       bindingEpoch: bindingEpoch.current(),
     });
+  }
+
+  function invalidateTakeoverSeed(
+    artifactRoomId: string,
+    endRead: boolean,
+  ): void {
+    const watch = takeoverSeeds.get(artifactRoomId);
+    if (watch === undefined) return;
+    watch.latest = null;
+    if (endRead) {
+      watch.resolve?.(null);
+      watch.resolve = null;
+    }
   }
 
   function cancelTakeoverSeedReads(): void {
@@ -542,6 +576,7 @@ export function createEpicRoomsReplica(
       takeoverSeeds.delete(artifactId);
       return Promise.resolve(null);
     }
+    if (hasTerminalRefusal(artifactId)) return Promise.resolve(null);
     const watch = held ?? { latest: null, resolve: null };
     takeoverSeeds.set(artifactId, watch);
     const proof = currentProof(artifactId);
@@ -606,7 +641,9 @@ export function createEpicRoomsReplica(
     // the tier applies the rule. That is what lets one rooms replica serve
     // both heads.
     if (event.docGuid !== null) {
-      tier.cancelCarryAvailability(event.artifactRoomId);
+      // Even a same-GUID seed ends the old generation's coverage reads.
+      // Its offered bytes stay in the tier for reconciliation.
+      tier.cancelCarryWaiters(event.artifactRoomId);
       bodyGenerationByRoom.set(event.artifactRoomId, nextBodyGeneration);
       nextBodyGeneration += 1;
     }
@@ -712,8 +749,7 @@ export function createEpicRoomsReplica(
       bodySyncingByRoom.delete(artifactRoomId);
       bodyGenerationByRoom.delete(artifactRoomId);
       authorityProofByRoom.delete(artifactRoomId);
-      const watch = takeoverSeeds.get(artifactRoomId);
-      if (watch !== undefined) watch.latest = null;
+      invalidateTakeoverSeed(artifactRoomId, availability === "unavailable");
     }
     // No publish at all when nothing moved. The closure returned the previous
     // state object from its updater here, which zustand reads as "no change"
@@ -743,8 +779,7 @@ export function createEpicRoomsReplica(
         bodySyncingByRoom.delete(artifactRoomId);
       bodyGenerationByRoom.delete(artifactRoomId);
       authorityProofByRoom.delete(artifactRoomId);
-      const watch = takeoverSeeds.get(artifactRoomId);
-      if (watch !== undefined) watch.latest = null;
+      invalidateTakeoverSeed(artifactRoomId, state === "released");
       tier.abandonPendingReceipt(artifactRoomId);
     }
     if (state === "pending" || state === "reset") {
@@ -932,7 +967,7 @@ export function createEpicRoomsReplica(
       heldRetries.clear();
       bodyGenerationByRoom.clear();
       authorityProofByRoom.clear();
-      for (const seed of takeoverSeeds.values()) seed.latest = null;
+      cancelTakeoverSeedReads();
       if (!hadRoomState) return false;
       invalidateBindings();
       sink.publish({

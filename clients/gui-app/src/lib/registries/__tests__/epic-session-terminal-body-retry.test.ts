@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { act, waitFor } from "@testing-library/react";
+import * as Y from "yjs";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import {
@@ -181,6 +182,82 @@ it.each(["role downgrade", "body move"] as const)(
       expect(rig.snapshot().shown).toBeNull();
     });
     expect(session.bodyLanes.filter((item) => !item.closed)).toHaveLength(0);
+  },
+);
+
+it.each(["before", "after"] as const)(
+  "releases a clean mounted body when its exact prepare is canceled %s terminal refusal",
+  async (order) => {
+    const { rig, handle, session, body } = await openMountedPool(
+      `refused-clean-reservation-${order}`,
+    );
+    const { artifactId } = rig;
+    const worker = rig.transportSpy.workers.at(-1)?.composedRuntime();
+    const binding = handle.getBodyWriteBinding?.();
+    const target = handle.getBodyTarget?.(artifactId);
+    const state = handle.store.getState();
+    const generation =
+      state.artifactRooms.bodyGenerationByArtifactId?.[artifactId];
+    const doc = state.getArtifactFragment(artifactId)?.doc;
+    assertTestFixture(worker, "expected the incumbent's real worker");
+    assertTestFixture(binding, "expected the incumbent's binding");
+    assertTestFixture(target, "expected a writable body target");
+    assertTestFixture(generation, "expected a served generation");
+    assertTestFixture(doc, "expected the clean mounted body");
+
+    // Exercise the worker reservation independently of the controller's
+    // handoff hold, which can also keep a clean display alive.
+    const request = {
+      artifactId,
+      binding,
+      target,
+      generation,
+      docGuid: target.docGuid,
+      update: null,
+      seedSnapshot: Y.encodeSnapshot(Y.snapshot(doc)),
+      attemptId: crypto.randomUUID(),
+    };
+    const isCurrentTarget = () =>
+      handle.getBodyWriteBinding?.() === binding &&
+      handle.getBodyTarget?.(artifactId) === target;
+    await expect(
+      worker.acceptArtifactBodyCarry(
+        { ...request, admission: "prepare" },
+        isCurrentTarget,
+      ),
+    ).resolves.toBe(true);
+
+    const isReconnecting = () =>
+      handle.store.getState().isArtifactBodyReconnecting(artifactId);
+    const cancel = (attemptId: string) =>
+      act(async () => {
+        await worker.acceptArtifactBodyCarry(
+          { ...request, attemptId, admission: "cancel" },
+          isCurrentTarget,
+        );
+      });
+
+    if (order === "before") await cancel(request.attemptId);
+    const refused = body();
+    refuseBodyLane(refused);
+    await rig.send();
+
+    expect(refused.closed).toBe(true);
+    expect(
+      handle.store.getState().getArtifactBodyAvailability(artifactId),
+    ).toBe("unavailable");
+    if (order === "after") {
+      expect(isReconnecting()).toBe(true);
+      expect(rig.snapshot().shown).toEqual(["saved"]);
+      await cancel(crypto.randomUUID());
+      expect(isReconnecting()).toBe(true);
+      await cancel(request.attemptId);
+    }
+
+    expect(isReconnecting()).toBe(false);
+    expect(rig.snapshot().shown).toBeNull();
+    expect(session.bodyLanes.filter((item) => !item.closed)).toHaveLength(0);
+    expect(refused.updates).toHaveLength(0);
   },
 );
 

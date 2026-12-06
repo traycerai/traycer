@@ -3285,6 +3285,7 @@ describe("held body publication is synchronous and retains real store cuts", () 
     const held = {
       artifactId: ARTIFACT,
       source: outgoing.handle,
+      binding: outgoing.cut.binding,
       ownsBinding: () => true,
       release: () => {
         releases += 1;
