@@ -3922,6 +3922,47 @@ describe("a new agent's message on its task's own computer, which runs an older 
   });
 });
 
+describe("a new agent's message its chat's host refuses because the chat is closed to people", () => {
+  it.each([
+    [CHAT_NOT_CHECKED_CODE, CHAT_POWERS_NOTICE.unchecked, "Report issue"],
+    ["CHAT_BEING_UPDATED", CHAT_POWERS_NOTICE.updating, null],
+    ["AGENT_CHAT_READ_ONLY", AGENT_CHAT_NOTICE, null],
+  ] as const)(
+    "is refused for good on %s, not held as uncertain: it says the chat's sentence, and the message waits as Not sent",
+    async (code, notice, report) => {
+      const reportable = useDesktopDialogStore.getState().reportIssueAvailable;
+      useDesktopDialogStore.setState({ reportIssueAvailable: true });
+      const warning = vi.spyOn(toast, "warning");
+      onTestFinished(() => {
+        warning.mockRestore();
+        useDesktopDialogStore.setState({ reportIssueAvailable: reportable });
+      });
+      seed(SEEDED);
+      mocks.createChatError = new HostRpcError({
+        code,
+        message: "the host's sentence",
+        requestId: "request-1",
+        method: "epic.createChat",
+        fatalDetails: null,
+      });
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      mount();
+
+      await screen.findByTestId("sandbox-refusal-line");
+      expect(warning).toHaveBeenCalledTimes(1);
+      const [said, options] = warning.mock.calls[0];
+      expect(said).toBe(notice);
+      expect(options?.cancel ?? null).toEqual(
+        report === null ? null : expect.objectContaining({ label: report }),
+      );
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID],
+      ).toMatchObject({ dispatch: null, delivery: null });
+      expect(createChatCalls()).toHaveLength(1);
+    },
+  );
+});
+
 describe("a fork waiting on its sandbox", () => {
   it("does not reopen a model picker when a pending fork's sandbox lacks its agent", async () => {
     seed({ ...SEEDED, send: { request: FORK_REQUEST } });
