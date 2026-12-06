@@ -265,6 +265,18 @@ describe("host install --bundled", () => {
     expect(existsSync(hostInstallDir("production"))).toBe(false);
   });
 
+  it("refuses an archive without its listed ML-DSA signature before install", async () => {
+    writeCountersignedBundle();
+    rmSync(`${archive}.minisig.mldsa`);
+
+    await expect(install(["--bundled", archive])).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_VERIFY_FAILED,
+      message: expect.stringContaining(`${archive}.minisig.mldsa`),
+    });
+    expect(fake.createServiceInstallLifecycle).not.toHaveBeenCalled();
+    expect(existsSync(hostInstallDir("production"))).toBe(false);
+  });
+
   it("refuses an archive countersigned by an unlisted key", async () => {
     writeCountersignedBundle();
     countersign(archive, makeMldsaKey());
