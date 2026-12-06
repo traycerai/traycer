@@ -12,6 +12,11 @@ export interface BodyCarryInterval {
   readonly after: Y.Snapshot | null;
 }
 
+export type BodyCarryIntervals = Pick<
+  ReadonlyMap<ArtifactBodyReplaySource, BodyCarryInterval>,
+  "get"
+>;
+
 interface DocRead {
   readonly snapshot: Y.Snapshot | null;
   readonly unreadable: string | null;
@@ -20,12 +25,16 @@ interface DocRead {
 /**
  * Reads each immutable source once. A cut that follows the last one read
  * continues the same history document, so a sequence of N cuts costs N reads.
+ * What it read lives as long as the source it was read from.
  */
 export class BodyCarrySourceReader {
-  private readonly cuts = new Map<SequentialRendererCut, DocRead>();
-  private readonly bases = new Map<SequentialRendererCut, string | null>();
-  private readonly whole = new Map<ArtifactBodyReplaySource, string | null>();
-  private readonly read = new Map<
+  private readonly cuts = new WeakMap<SequentialRendererCut, DocRead>();
+  private readonly bases = new WeakMap<SequentialRendererCut, string | null>();
+  private readonly whole = new WeakMap<
+    ArtifactBodyReplaySource,
+    string | null
+  >();
+  private readonly read = new WeakMap<
     ArtifactBodyReplaySource,
     BodyCarryInterval
   >();
@@ -35,16 +44,13 @@ export class BodyCarrySourceReader {
 
   constructor(private readonly artifactId: string) {}
 
-  get intervals(): ReadonlyMap<ArtifactBodyReplaySource, BodyCarryInterval> {
+  get intervals(): BodyCarryIntervals {
     return this.read;
   }
 
   /** The content check and placement share the exact immutable intervals of these sources. */
   inspect(sources: readonly ArtifactBodyReplaySource[]): {
-    readonly intervals: ReadonlyMap<
-      ArtifactBodyReplaySource,
-      BodyCarryInterval
-    >;
+    readonly intervals: BodyCarryIntervals;
     readonly unreadable: string | null;
   } {
     let endpoint: Uint8Array | undefined;

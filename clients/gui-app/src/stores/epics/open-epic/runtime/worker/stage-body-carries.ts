@@ -1,6 +1,6 @@
 import {
   inspectBodyCarrySources,
-  type BodyCarryInterval,
+  type BodyCarryIntervals,
 } from "./body-carry-source-reader";
 import {
   BodyCarryStaging,
@@ -38,9 +38,114 @@ interface CarryCandidate {
   readonly candidate: Y.Doc;
   readonly authority: Y.Snapshot | null;
   readonly attempt?: BodyCarryAttempt;
-  readonly intervals?:
-    | ReadonlyMap<ArtifactBodyReplaySource, BodyCarryInterval>
-    | undefined;
+  readonly intervals?: BodyCarryIntervals | undefined;
+}
+
+/**
+ * Carries staged in steps on one candidate through one pass. A step places
+ * carries after every carry already placed; the update covers all steps.
+ */
+export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
+  readonly seedSnapshot: Uint8Array;
+  private readonly staging: BodyCarryStaging;
+  private readonly output = new PassOutput();
+  // A placement that accounted bytes the authority lacks makes the batch a write.
+  private readonly accounted = { wrote: false };
+  private readonly sequenceBytes: Uint8Array[] = [];
+  private readonly placedCarries: Placement[] = [];
+  private readonly unplacedCarries: Placement[] = [];
+
+  constructor(
+    private readonly artifactId: string,
+    private readonly target: CarryCandidate,
+    intervals: BodyCarryIntervals,
+  ) {
+    const doc = target.candidate;
+    this.seedSnapshot = Y.encodeSnapshot(Y.snapshot(doc));
+    this.staging = new BodyCarryStaging(doc, intervals, doc.guid, false);
+  }
+
+  stage(carries: readonly Placement[]): void {
+    try {
+      for (let index = 0; index < carries.length;)
+        index = this.stageRun(carries, index, nativeSequence(carries, index));
+    } finally {
+      this.staging.discardCandidate();
+    }
+  }
+
+  result(): StagedBodyCarryBatch<Placement> {
+    return {
+      seedSnapshot: this.seedSnapshot,
+      update:
+        this.accounted.wrote || this.sequenceBytes.length > 0
+          ? this.output.merged(this.sequenceBytes)
+          : null,
+      placedCarries: [...this.placedCarries],
+      unplacedCarries: [...this.unplacedCarries],
+    };
+  }
+
+  private stageOne(carry: Placement): void {
+    if (carry.isCurrent?.() === false) return;
+    const placed = stageCarry(this.artifactId, carry, this.target, {
+      staging: this.staging,
+      output: this.output,
+    });
+    if (placed.kind === "unplaced") {
+      this.unplacedCarries.push(carry);
+      return;
+    }
+    this.placedCarries.push(carry);
+    this.accounted.wrote ||= placed.wrote;
+  }
+
+  private stageRun(
+    carries: readonly Placement[],
+    start: number,
+    sequence: SequentialRendererCut[],
+  ): number {
+    let index = start;
+    let run = sequence;
+    const end = index + Math.max(run.length, 1);
+    const first = carries[index];
+    const { authority, attempt } = this.target;
+    if (run.length > 1 && authority && attempt) {
+      const destination = {
+        authority,
+        attempt,
+        binding: first.sourceBinding,
+      };
+      const native = first.work.placeNativeSequence(
+        run,
+        this.staging,
+        destination,
+        this.output,
+      );
+      this.accounted.wrote ||= native;
+      let placed: Uint8Array[] | null = native ? [] : null;
+      if (placed === null) {
+        // The first translated edit establishes a block correspondence.
+        if (this.placedCarries.length === 0) {
+          this.stageOne(carries[index++]);
+          run = run.slice(1);
+        }
+        placed = first.work.placeTranslatedSequence(
+          this.artifactId,
+          run,
+          this.staging,
+          destination,
+        );
+      }
+      if (placed !== null) {
+        for (const bytes of placed) this.sequenceBytes.push(bytes);
+        for (; index < end; index++) this.placedCarries.push(carries[index]);
+        return end;
+      }
+    }
+    for (; index < end; index++) this.stageOne(carries[index]);
+    return end;
+  }
 }
 
 export function stageBodyCarries<Placement extends BodyCarryPlacement>(
@@ -49,25 +154,20 @@ export function stageBodyCarries<Placement extends BodyCarryPlacement>(
   carries: readonly Placement[],
 ): StagedBodyCarryBatch<Placement> {
   const doc = "candidate" in target ? target.candidate : target;
-  const initial = Y.snapshot(doc);
-  const candidate: CarryCandidate =
-    "candidate" in target ? target : { candidate: doc, authority: initial };
-  const seedSnapshot = Y.encodeSnapshot(initial);
   if (doc.store.pendingStructs !== null || doc.store.pendingDs !== null)
     return {
-      seedSnapshot,
+      seedSnapshot: Y.encodeSnapshot(Y.snapshot(doc)),
       update: null,
       placedCarries: [],
       unplacedCarries: [...carries],
     };
-  const sequenceBytes: Uint8Array[] = [];
-  const output = new PassOutput();
-  // A placement that accounted bytes the authority lacks makes the batch a write.
-  const accounted = { wrote: false };
-  const placedCarries: Placement[] = [];
-  const unplacedCarries: Placement[] = [];
-  const staging = new BodyCarryStaging(
-    doc,
+  const candidate: CarryCandidate =
+    "candidate" in target
+      ? target
+      : { candidate: doc, authority: Y.snapshot(doc) };
+  const batch = new BodyCarryBatch<Placement>(
+    artifactId,
+    candidate,
     candidate.intervals ??
       inspectBodyCarrySources(
         artifactId,
@@ -75,71 +175,9 @@ export function stageBodyCarries<Placement extends BodyCarryPlacement>(
           source instanceof SequentialRendererCut ? [source] : [],
         ),
       ).intervals,
-    doc.guid,
-    false,
   );
-  function stageOne(carry: Placement): void {
-    if (carry.isCurrent?.() === false) return;
-    const placed = stageCarry(artifactId, carry, candidate, {
-      staging,
-      output,
-    });
-    if (placed.kind === "unplaced") {
-      unplacedCarries.push(carry);
-      return;
-    }
-    placedCarries.push(carry);
-    accounted.wrote ||= placed.wrote;
-  }
-  function stageRun(index: number, run: SequentialRendererCut[]) {
-    const end = index + Math.max(run.length, 1);
-    const first = carries[index];
-    if (run.length > 1 && candidate.authority && candidate.attempt) {
-      const destination = {
-        authority: candidate.authority,
-        attempt: candidate.attempt,
-        binding: first.sourceBinding,
-      };
-      const native = first.work.placeNativeSequence(run, staging, destination);
-      let placed = native !== null ? [native] : null;
-      if (placed === null) {
-        // The first translated edit establishes a block correspondence.
-        if (placedCarries.length === 0) {
-          stageOne(carries[index++]);
-          run = run.slice(1);
-        }
-        placed = first.work.placeTranslatedSequence(
-          artifactId,
-          run,
-          staging,
-          destination,
-        );
-      }
-      if (placed !== null) {
-        for (const bytes of placed) sequenceBytes.push(bytes);
-        for (; index < end; index++) placedCarries.push(carries[index]);
-        return end;
-      }
-    }
-    for (; index < end; index++) stageOne(carries[index]);
-    return end;
-  }
-
-  try {
-    for (let index = 0; index < carries.length;)
-      index = stageRun(index, nativeSequence(carries, index));
-  } finally {
-    staging.discardCandidate();
-  }
-  return {
-    seedSnapshot,
-    update:
-      accounted.wrote || sequenceBytes.length > 0
-        ? output.merged(sequenceBytes)
-        : null,
-    placedCarries,
-    unplacedCarries,
-  };
+  batch.stage(carries);
+  return batch.result();
 }
 
 function nativeSequence<Placement extends BodyCarryPlacement>(

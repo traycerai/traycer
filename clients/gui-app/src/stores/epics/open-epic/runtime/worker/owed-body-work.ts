@@ -1,5 +1,8 @@
 import { translatedTextRun } from "./translated-text-run";
-import type { BodyCarryInterval } from "./body-carry-source-reader";
+import type {
+  BodyCarryInterval,
+  BodyCarryIntervals,
+} from "./body-carry-source-reader";
 import * as Y from "yjs";
 import {
   SequentialRendererCut,
@@ -41,9 +44,12 @@ function diffProof(after: Y.Snapshot, base: Y.Snapshot): BodyBatchProof {
   return { structs, deletes: after.ds };
 }
 
-/** A complete endpoint's difference from an authority: every struct past the
- * authority's clocks and the endpoint's whole delete set. Its proof follows
- * from the two snapshots, so the bytes are encoded only if they are sent. */
+/**
+ * A native write against one authority: a complete endpoint's difference from
+ * it, every struct past its clocks and the endpoint's whole delete set, read
+ * from the two snapshots and encoded only if sent; or, for the first edit on
+ * the authority itself, the edit's own update.
+ */
 class AuthorityDiff {
   private encoded: Uint8Array | undefined;
   private proved: BodyBatchProof | undefined;
@@ -52,7 +58,12 @@ class AuthorityDiff {
     readonly endpoint: Uint8Array,
     readonly base: Y.Snapshot,
     readonly after: Y.Snapshot,
-  ) {}
+    private readonly raw: Uint8Array | undefined,
+  ) {
+    if (raw === undefined) return;
+    this.encoded = raw;
+    this.proved = readBodyBatchProof(raw);
+  }
 
   get bytes(): Uint8Array {
     return (this.encoded ??= Y.diffUpdate(
@@ -67,6 +78,10 @@ class AuthorityDiff {
 
   /** The same bytes on `doc` without re-sending structs it already holds. */
   applyTo(doc: Y.Doc): void {
+    if (this.raw !== undefined) {
+      Y.applyUpdate(doc, this.raw);
+      return;
+    }
     const clocks = new Map(this.base.sv);
     for (const [client, clock] of Y.decodeStateVector(Y.encodeStateVector(doc)))
       if (clock > (clocks.get(client) ?? 0)) clocks.set(client, clock);
@@ -76,8 +91,10 @@ class AuthorityDiff {
     );
   }
 
+  /** A later difference of a history containing this one holds all of it. */
   coveredBy(later: AuthorityDiff): boolean {
     return (
+      later.raw === undefined &&
       later.base === this.base &&
       snapshotContainsSnapshot(later.after, this.after)
     );
@@ -100,6 +117,8 @@ export class PassOutput {
   private readonly delivered = new Set<Chunk>();
   private readonly cursors = new WeakMap<readonly Chunk[], number>();
   private readonly chunks: Chunk[] = [];
+  private readonly latest = new Map<Y.Snapshot, AuthorityDiff>();
+  private readonly covered = new Set<AuthorityDiff>();
 
   /**
    * A placement's update is every settled write's bytes and its own; it is
@@ -128,18 +147,12 @@ export class PassOutput {
 
   /** An authority difference contained in a later one adds nothing to it. */
   merged(extra: readonly Uint8Array[]): Uint8Array {
-    const kept: Uint8Array[] = [...extra].reverse();
-    const latest = new Map<Y.Snapshot, AuthorityDiff>();
-    for (let index = this.chunks.length - 1; index >= 0; index--) {
-      const chunk = this.chunks[index];
-      if (chunk instanceof AuthorityDiff) {
-        const later = latest.get(chunk.base);
-        if (later !== undefined && chunk.coveredBy(later)) continue;
-        latest.set(chunk.base, chunk);
-      }
-      kept.push(chunkBytes(chunk));
-    }
-    kept.reverse();
+    const kept = this.chunks.flatMap((chunk) =>
+      chunk instanceof AuthorityDiff && this.covered.has(chunk)
+        ? []
+        : [chunkBytes(chunk)],
+    );
+    kept.push(...extra);
     return kept.length === 1 ? kept[0] : Y.mergeUpdates(kept);
   }
 
@@ -147,6 +160,15 @@ export class PassOutput {
     if (this.delivered.has(chunk)) return;
     this.delivered.add(chunk);
     this.chunks.push(chunk);
+    if (!(chunk instanceof AuthorityDiff)) return;
+    const latest = this.latest.get(chunk.base);
+    if (latest !== undefined && chunk.coveredBy(latest)) {
+      this.covered.add(chunk);
+      return;
+    }
+    if (latest !== undefined && !latest.coveredBy(chunk)) return;
+    if (latest !== undefined) this.covered.add(latest);
+    this.latest.set(chunk.base, chunk);
   }
 }
 
@@ -470,6 +492,27 @@ function addsNewStruct(
   return false;
 }
 
+/** A native cut that continues the previous one, or the authority itself. */
+function continuedInterval(
+  interval: BodyCarryInterval | undefined,
+  previous: Y.Snapshot | null,
+  { authority, resident }: { authority: Y.Snapshot; resident: Y.Snapshot },
+): { before: Y.Snapshot; after: Y.Snapshot } | null {
+  const before = interval?.before ?? null;
+  const after = interval?.after ?? null;
+  if (
+    before === null ||
+    after === null ||
+    !snapshotContainsSnapshot(after, before) ||
+    (previous === null
+      ? !snapshotContainsSnapshot(authority, before)
+      : !Y.equalSnapshots(previous, before)) ||
+    !addsNewStruct(before, after, resident)
+  )
+    return null;
+  return { before, after };
+}
+
 interface SequenceDestination {
   readonly authority: Y.Snapshot;
   readonly attempt: BodyCarryAttempt;
@@ -590,7 +633,12 @@ class SettledPredecessors {
   prefixFor(write: BodyWrite, authority: Y.Snapshot): AuthorityDiff {
     let prefix = this.prefixes.get(write);
     if (prefix === undefined) {
-      prefix = new AuthorityDiff(write.endpoint, authority, write.after);
+      prefix = new AuthorityDiff(
+        write.endpoint,
+        authority,
+        write.after,
+        undefined,
+      );
       this.prefixes.set(write, prefix);
     }
     return prefix;
@@ -689,10 +737,7 @@ export class BodyCarryStaging {
   /** `freshAuthorPerPlacement` keeps each placement's own changes under a new client. */
   constructor(
     readonly destination: Y.Doc,
-    readonly intervals: ReadonlyMap<
-      ArtifactBodyReplaySource,
-      BodyCarryInterval
-    >,
+    readonly intervals: BodyCarryIntervals,
     readonly candidateGuid: string,
     readonly freshAuthorPerPlacement: boolean,
   ) {}
@@ -809,63 +854,62 @@ export class OwedBodyWork {
     sources: readonly SequentialRendererCut[],
     staging: BodyCarryStaging,
     { authority, attempt, binding }: SequenceDestination,
-  ): Uint8Array | null {
+    output: PassOutput,
+  ): boolean {
     const owner = this.bindings.get(binding);
     if (
       sources.length === 0 ||
       owner?.writes.length ||
       attempt.placements(owner).length
     )
-      return null;
+      return false;
     const resident = Y.snapshot(staging.destination);
-    if (!snapshotContainsSnapshot(resident, authority)) return null;
+    if (!snapshotContainsSnapshot(resident, authority)) return false;
     const writes: BodyWrite[] = [];
-    const vector = Y.encodeStateVector(authority.sv);
     for (const source of sources) {
-      const interval = staging.intervals.get(source);
-      if (interval === undefined) return null;
+      const interval = continuedInterval(
+        staging.intervals.get(source),
+        writes.at(-1)?.after ?? null,
+        { authority, resident },
+      );
+      if (interval === null) return false;
       const { before, after } = interval;
-      if (
-        before === null ||
-        after === null ||
-        !snapshotContainsSnapshot(after, before) ||
-        (writes.length === 0
-          ? !snapshotContainsSnapshot(authority, before)
-          : !Y.equalSnapshots(writes[writes.length - 1].after, before))
-      )
-        return null;
-      if (!addsNewStruct(before, after, resident)) return null;
-      let bytes: Uint8Array | undefined;
-      let proof: BodyBatchProof | undefined;
-      writes.push({
-        kind: "write",
-        sequence: source.includedLocalSequence,
-        sourceGuid: source.sourceDocGuid,
-        before,
-        after,
-        start: source.baseUpdate,
-        endpoint: source.localUpdate,
-        native: true,
-        destination: authority,
-        get bytes() {
-          return (bytes ??= Y.equalSnapshots(authority, before)
-            ? source.rawUpdate
-            : Y.diffUpdate(source.localUpdate, vector));
-        },
-        get proof() {
-          return (proof ??= readBodyBatchProof(this.bytes));
-        },
-      });
+      writes.push(
+        bodyWrite(
+          {
+            kind: "write",
+            sequence: source.includedLocalSequence,
+            sourceGuid: source.sourceDocGuid,
+            before,
+            after,
+            start: source.baseUpdate,
+            endpoint: source.localUpdate,
+            native: true,
+            destination: authority,
+          },
+          new AuthorityDiff(
+            source.localUpdate,
+            authority,
+            after,
+            Y.equalSnapshots(authority, before) ? source.rawUpdate : undefined,
+          ),
+        ),
+      );
     }
-    const update = writes[writes.length - 1].bytes;
+    const last = writes[writes.length - 1].diff;
+    if (last === undefined) return false;
     // The last endpoint contains every intervening cut, including its delete set.
     // Apply it once. Each cut keeps the same authority-relative bytes if reoffered.
-    Y.applyUpdate(staging.destination, update);
+    last.applyTo(staging.destination);
     staging.discardCandidate();
     const owned = this.retainBinding(binding);
     for (const proof of writes)
       attempt.reserve(owned, { proof, blocks: undefined });
-    return update;
+    output.receive(
+      { updates: [], evidence: [] },
+      { updates: [last], evidence: [] },
+    );
+    return true;
   }
 
   placeTranslatedSequence(
@@ -1085,10 +1129,10 @@ export class OwedBodyWork {
           end === source.localUpdate &&
           Y.equalSnapshots(authority, from)
         ) {
-          written = raw;
+          written = new AuthorityDiff(end, authority, to, raw);
           Y.applyUpdate(doc, raw);
         } else {
-          const diff = new AuthorityDiff(end, authority, to);
+          const diff = new AuthorityDiff(end, authority, to, undefined);
           written = diff;
           diff.applyTo(doc);
         }
