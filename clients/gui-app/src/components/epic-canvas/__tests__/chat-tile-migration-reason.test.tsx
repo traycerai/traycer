@@ -348,7 +348,7 @@ describe("a pending question drawn in full", () => {
     ["being updated", null, { kindlessAreUpdating: true }, UPDATING_NOTICE],
     ["whose stated kind is agent", "agent", {}, AGENT_NOTICE],
   ] as const)(
-    "a chat %s says why above the card, and the card still answers",
+    "a chat %s says why above the card, and the card's Answer and Skip are closed",
     async (_what, chatKind, result, notice) => {
       setCourierDetailedView(CHAT_ARTIFACT.id, true);
       // A question waits on the person only while its turn runs.
@@ -362,15 +362,51 @@ describe("a pending question drawn in full", () => {
 
       const card = await screen.findByTestId("interview-card");
       expect(screen.getByText(notice)).not.toBeNull();
+      // The question stays readable; only the way to answer it is closed.
+      expect(
+        within(card).getByText("Which path should we take?"),
+      ).not.toBeNull();
       fireEvent.click(
         within(card).getByRole("button", { name: "1. Option A" }),
       );
-      fireEvent.click(within(card).getByRole("button", { name: "Submit" }));
-      expect(chatHarness.sent.map((frame) => frame.kind)).toEqual([
-        "interviewAnswer",
-      ]);
+      const submit = within(card).getByRole("button", { name: "Submit" });
+      const skip = within(card).getByRole("button", { name: /^Skip/ });
+      expect(submit.hasAttribute("disabled")).toBe(true);
+      expect(skip.hasAttribute("disabled")).toBe(true);
+      fireEvent.click(submit);
+      fireEvent.click(skip);
+      expect(chatHarness.sent.map((frame) => frame.kind)).toEqual([]);
     },
   );
+
+  it("answers once the chat being updated has been sorted and opens", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
+    hostState.turnRunning = true;
+    renderChatTile();
+    await screen.findByText("Host chat content");
+    publishRecord(null);
+    setResult({ kindlessAreUpdating: true });
+    expect(screen.getByText(UPDATING_NOTICE)).not.toBeNull();
+
+    publishRecord("bot");
+    setResult({});
+    await waitFor(() => {
+      expect(screen.queryByText(UPDATING_NOTICE)).toBeNull();
+    });
+    emitPendingQuestion("Which path should we take?");
+
+    const card = await screen.findByTestId("interview-card");
+    fireEvent.click(within(card).getByRole("button", { name: "1. Option A" }));
+    expect(
+      within(card)
+        .getByRole("button", { name: /^Skip/ })
+        .hasAttribute("disabled"),
+    ).toBe(false);
+    fireEvent.click(within(card).getByRole("button", { name: "Submit" }));
+    expect(chatHarness.sent.map((frame) => frame.kind)).toEqual([
+      "interviewAnswer",
+    ]);
+  });
 });
 
 describe("a chat set aside", () => {

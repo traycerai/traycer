@@ -281,7 +281,7 @@ function stopThroughPhoneConfirmation(): void {
 
 describe("what a chat with a reason keeps", () => {
   it.each(REASONS)(
-    "shows its notice beside a pending question in a chat %s, drawn in full in the classic view, and both are answered",
+    "shows its notice beside a pending question in a chat %s, drawn in full in the classic view, with Answer and Skip closed until the chat opens",
     async (_name, result, notice) => {
       hostState.turnRunning = true;
       await openTile();
@@ -290,9 +290,46 @@ describe("what a chat with a reason keeps", () => {
 
       const card = await screen.findByTestId("interview-card");
       expect(screen.getByText(notice)).not.toBeNull();
+      // The question stays readable; only the way to answer it is closed.
+      expect(
+        within(card).getByText("Which path should we take?"),
+      ).not.toBeNull();
       fireEvent.click(
         within(card).getByRole("button", { name: "1. Option A" }),
       );
+      const submit = within(card).getByRole("button", { name: "Submit" });
+      const skip = within(card).getByRole("button", { name: /^Skip/ });
+      expect(submit.hasAttribute("disabled")).toBe(true);
+      expect(skip.hasAttribute("disabled")).toBe(true);
+      fireEvent.click(submit);
+      fireEvent.click(skip);
+      expect(chatHarness.sent.map((frame) => frame.kind)).toEqual([]);
+    },
+  );
+
+  it.each(REASONS)(
+    "answers a pending question once a chat %s has been sorted and opens",
+    async (_name, result, notice) => {
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      hostState.turnRunning = true;
+      await openTile();
+      giveReason(result);
+      publishRecord("bot", 3);
+      setResult({});
+      await waitFor(() => {
+        expect(screen.queryByText(notice)).toBeNull();
+      });
+      emitPendingQuestion("Which path should we take?");
+
+      const card = await screen.findByTestId("interview-card");
+      fireEvent.click(
+        within(card).getByRole("button", { name: "1. Option A" }),
+      );
+      expect(
+        within(card)
+          .getByRole("button", { name: /^Skip/ })
+          .hasAttribute("disabled"),
+      ).toBe(false);
       fireEvent.click(within(card).getByRole("button", { name: "Submit" }));
 
       expect(chatHarness.sent.map((frame) => frame.kind)).toEqual([
