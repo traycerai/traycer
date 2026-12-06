@@ -19,6 +19,7 @@ import {
   MAX_HIGHLIGHT_CHARS,
   resolveActiveShikiTheme,
 } from "@/markdown/shiki-highlighter";
+import { createCodeBlockHighlighter } from "@/markdown/traycer-streaming-highlighter";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { TraycerMarkdown } from "@/markdown/traycer-markdown";
 import { waitForHighlighterReady } from "@/markdown/test-support/wait-for-highlighter-ready";
@@ -86,6 +87,20 @@ function openFence(count: number): string {
 
 function closedFence(count: number): string {
   return `${openFence(count)}\n\`\`\`\n`;
+}
+
+/** Switches the theme and resolves once the highlighter reports it ready. */
+async function switchTheme(theme: "light" | "dark"): Promise<void> {
+  const ready = new Promise<void>((resolve) => {
+    const unsubscribe = createCodeBlockHighlighter().subscribe(() => {
+      unsubscribe();
+      resolve();
+    });
+  });
+  await act(async () => {
+    useSettingsStore.setState({ theme });
+    await ready;
+  });
 }
 
 describe("streamed fenced code blocks in a hidden chat", () => {
@@ -261,17 +276,11 @@ describe("streamed fenced code blocks in a hidden chat", () => {
     const theme = resolveActiveShikiTheme();
 
     // The theme change re-highlights the block under the other theme.
-    await act(async () => {
-      useSettingsStore.setState({ theme: "light" });
-      await Promise.resolve();
-    });
+    await switchTheme("light");
     pause();
     expect(resolveActiveShikiTheme()).not.toBe(theme);
     expect(highlightCacheSizeForTests()).toBe(2);
-    await act(async () => {
-      useSettingsStore.setState({ theme: "dark" });
-      await Promise.resolve();
-    });
+    await switchTheme("dark");
     pause();
     settled.unmount();
 
@@ -295,5 +304,29 @@ describe("streamed fenced code blocks in a hidden chat", () => {
 
     expect(highlightCacheSizeForTests()).toBe(1);
     expect(cached(`${LINES.join("\n")}\n`)).not.toBe(undefined);
+  });
+
+  it("keeps one entry for a fence shown by a streaming and a finished markdown at once", () => {
+    const tokens = ["const", " a", " =", " 1", ";\nconst", " b", " =", " 2"];
+    let content = "```ts\n";
+    const streaming = render(<Message content={content} isStreaming />);
+    const finished = render(<Message content={content} isStreaming={false} />);
+
+    for (const token of tokens) {
+      content += token;
+      act(() => {
+        streaming.rerender(<Message content={content} isStreaming />);
+        finished.rerender(<Message content={content} isStreaming={false} />);
+      });
+      pause();
+      expect(highlightCacheSizeForTests()).toBe(1);
+    }
+
+    const ended = `${content}\n\`\`\`\n`;
+    streaming.rerender(<Message content={ended} isStreaming={false} />);
+    finished.rerender(<Message content={ended} isStreaming={false} />);
+    pause();
+
+    expect(highlightCacheSizeForTests()).toBe(1);
   });
 });

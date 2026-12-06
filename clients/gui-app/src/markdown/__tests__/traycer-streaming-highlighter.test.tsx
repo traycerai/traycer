@@ -8,7 +8,6 @@ import {
 import { waitForHighlighterReady } from "@/markdown/test-support/wait-for-highlighter-ready";
 import {
   createCodeBlockHighlighter,
-  type CodeBlockHighlighter,
   resetTraycerStreamingHighlighterForTests,
 } from "@/markdown/traycer-streaming-highlighter";
 
@@ -22,10 +21,6 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
-
-function highlighter(): CodeBlockHighlighter {
-  return createCodeBlockHighlighter();
-}
 
 describe("curated core highlighter (smoke)", () => {
   it("loads only the active preset's theme pair and the curated grammars", async () => {
@@ -51,7 +46,7 @@ describe("curated core highlighter (smoke)", () => {
 describe("code block highlighter engine", () => {
   it("highlights a block", async () => {
     await waitForHighlighterReady();
-    const hl = highlighter();
+    const hl = createCodeBlockHighlighter();
 
     const output = hl.highlight("const a = 1;", "ts");
 
@@ -60,13 +55,13 @@ describe("code block highlighter engine", () => {
 
   it("renders out-of-set languages as plain (null)", async () => {
     await waitForHighlighterReady();
-    const hl = highlighter();
+    const hl = createCodeBlockHighlighter();
     expect(hl.highlight("main = putStrLn", "haskell")).toBeNull();
   });
 
   it("skips highlighting past the char cap", async () => {
     await waitForHighlighterReady();
-    const hl = highlighter();
+    const hl = createCodeBlockHighlighter();
     expect(hl.highlight("x".repeat(MAX_HIGHLIGHT_CHARS + 1), "ts")).toBeNull();
   });
 });
@@ -87,7 +82,7 @@ describe("code block highlighter boot retry", () => {
       undefined,
     );
 
-    const hl = highlighter();
+    const hl = createCodeBlockHighlighter();
     expect(hl.highlight("const x = 1;", "ts")).toBeNull();
     await waitFor(() => {
       expect(getOrCreate).toHaveBeenCalledTimes(1);

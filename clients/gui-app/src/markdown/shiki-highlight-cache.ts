@@ -67,10 +67,11 @@ interface HighlightCacheEntry {
   /** Committed slots whose block shows this entry now. */
   owners: number;
   /**
-   * Shown by a block whose markdown is not streaming: finished code, which
-   * stays for that block's next mount and leaves only by the budget.
+   * Finished code a block left behind without being edited away from it (it
+   * unmounted, or moved to another theme): kept for that block's next mount or
+   * theme, it leaves only by the budget.
    */
-  settled: boolean;
+  kept: boolean;
 }
 
 // Map iteration order is insertion order; a slot read re-inserts to mark MRU, so
@@ -124,7 +125,7 @@ function storeEntry(
     node: null,
     bytes: 0,
     owners: 0,
-    settled: false,
+    kept: false,
   };
   cache.delete(key);
   totalBytes += bytes - entry.bytes;
@@ -156,18 +157,12 @@ interface OrphanedPrefix {
 const orphans = new Map<string, OrphanedPrefix>();
 const MAX_ORPHANED_PREFIXES = 64;
 
-/** Removes a streamed prefix no committed block shows any more. */
+/** Removes an entry no committed block shows and none left behind to keep. */
 function dropIfUnowned(key: string): void {
   const entry = cache.get(key);
-  if (entry !== undefined && entry.owners === 0 && !entry.settled) {
+  if (entry !== undefined && entry.owners === 0 && !entry.kept) {
     removeEntry(key);
   }
-}
-
-/** Removes finished code no block shows once the block showing it was edited. */
-function dropSupersededIfUnowned(key: string): void {
-  const entry = cache.get(key);
-  if (entry !== undefined && entry.owners === 0) removeEntry(key);
 }
 
 function orphan(key: string, prefix: OrphanedPrefix): void {
@@ -258,37 +253,34 @@ export function createHighlightCacheSlot(): HighlightCacheSlot {
   }
 
   /**
-   * After the block moved off `previous`: a streamed prefix goes once no one
-   * shows it. Finished code stays (an old theme's render, or code a streaming
-   * block only passed through), unless this settled block was edited away
-   * from it.
+   * After the block moved off `previous`. A streaming block's prefix goes once
+   * no one shows it. A finished block (not streaming) keeps its code when it
+   * only changed theme; when it was edited to other code, that code is no
+   * longer finished for anyone and goes once no one shows it.
    */
   function release(previous: OwnedEntry): void {
-    if (!previous.entry.settled) {
-      dropIfUnowned(previous.shown.key);
-      return;
-    }
-    const edited =
+    const themeOnly =
       !streaming &&
       requested !== null &&
-      (requested.lang !== previous.shown.lang ||
-        requested.code !== previous.shown.code);
-    if (edited) dropSupersededIfUnowned(previous.shown.key);
+      requested.lang === previous.shown.lang &&
+      requested.code === previous.shown.code;
+    if (themeOnly) {
+      previous.entry.kept = true;
+      return;
+    }
+    if (!streaming) previous.entry.kept = false;
+    dropIfUnowned(previous.shown.key);
   }
 
   /** Owns the entry for `shown`, once committed, in place of the last one. */
   function claim(): void {
     if (!attached) return;
     const entry = shown === null ? undefined : cache.get(shown.key);
-    if (owned !== null && owned.entry === entry) {
-      if (!streaming) owned.entry.settled = true;
-      return;
-    }
+    if (owned !== null && owned.entry === entry) return;
     const previous = disown();
     if (previous !== null) release(previous);
     if (shown === null || entry === undefined) return;
     entry.owners += 1;
-    if (!streaming) entry.settled = true;
     orphans.delete(shown.key);
     owned = { shown, entry };
   }
@@ -322,7 +314,6 @@ export function createHighlightCacheSlot(): HighlightCacheSlot {
     },
     setStreaming(next) {
       streaming = next;
-      if (!streaming && owned !== null) owned.entry.settled = true;
     },
     attach() {
       attached = true;
@@ -331,13 +322,12 @@ export function createHighlightCacheSlot(): HighlightCacheSlot {
     detach() {
       attached = false;
       const previous = disown();
-      if (
-        previous === null ||
-        previous.entry.owners > 0 ||
-        previous.entry.settled
-      ) {
+      if (previous === null) return;
+      if (!streaming) {
+        previous.entry.kept = true;
         return;
       }
+      if (previous.entry.owners > 0 || previous.entry.kept) return;
       orphan(previous.shown.key, {
         theme: previous.shown.theme,
         lang: previous.shown.lang,
