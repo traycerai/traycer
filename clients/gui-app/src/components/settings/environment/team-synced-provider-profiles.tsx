@@ -1,3 +1,4 @@
+import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-host";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -13,6 +14,7 @@ import { ProfileDropdown } from "@/components/providers/profile-dropdown";
 import {
   profileAuthStatusText,
   profilePersonNoticeText,
+  resolvedProfileRow,
   resolveProfilePin,
 } from "@/components/providers/provider-profile-model";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
@@ -27,8 +29,10 @@ import {
   useConfigurationSource,
 } from "./configuration-source";
 import {
+  resolveTeamProfile,
   useTeamProviderRecords,
   type TeamProviderRecords,
+  type TeamProviderRecordsRead,
 } from "./team-provider-records";
 import { TeamProfileEditor } from "./team-profile-editor";
 import { TeamProfileLoginDialog } from "./team-profile-login-dialog";
@@ -38,13 +42,21 @@ import { TeamReadFailed } from "./team-read-failed";
 export function TeamSyncedProviderProfiles(props: {
   readonly providerId: ProviderId;
   readonly fallback: ReactNode;
+  readonly signInRequest: {
+    readonly providerId: ProviderId;
+    readonly profileId: string;
+    readonly hostId: string;
+  } | null;
+  readonly onSignInHandled: () => void;
   readonly onOutcome: (
     result: EnvironmentConfigurationItemWriteResponse,
   ) => void;
 }): ReactNode {
+  const { signInRequest, onSignInHandled, providerId } = props;
   const records = useTeamProviderRecords();
   const source = useConfigurationSource();
   const canEdit = canManageTeamProviderAccounts(source);
+  const viewingHostId = useTeamViewingHost().viewingHost?.hostId ?? null;
   const auth = useAuthService();
   const put = useMutation({
     mutationKey: environmentMutationKeys.providersSetEnabled(),
@@ -71,55 +83,70 @@ export function TeamSyncedProviderProfiles(props: {
     onSettled: () => records?.reread(),
   });
   const [pickedId, setPickedId] = useState<string | null>(null);
-  const [editing, setEditing] = useState<ProviderProfile | null>(null);
+  // The account Manage opened, resolved on every read: never a copy of its row.
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [login, setLogin] = useState<{
     readonly profile: ProviderProfile | null;
     readonly switchSourceProfileId: string | null;
+    readonly targetHostId: string | null;
   } | null>(null);
+  const [acceptedRequest, setAcceptedRequest] =
+    useState<typeof signInRequest>(null);
   const [session, setSession] = useState(0);
   // A completed sign-in can close before its row is listed.
   const pendingColors = useRef(new Map<string, ProviderProfileAccentColor>());
   const [pendingColorAsked, setPendingColorAsked] = useState(0);
   const colorWrite = useTeamProfileColor(() => {});
   const environmentId = source.kind === "pool" ? source.environmentId : null;
-  const listedProviders = records?.providers;
   useEffect(() => {
     if (environmentId === null || pendingColors.current.size === 0) return;
-    const profiles = listedProviders?.find(
-      (provider) => provider.providerId === props.providerId,
-    )?.profiles;
-    for (const row of profiles ?? []) {
-      const color = pendingColors.current.get(row.profileId);
-      if (color === undefined) continue;
-      pendingColors.current.delete(row.profileId);
-      if (row.accentColor !== color)
+    for (const [profileId, color] of pendingColors.current) {
+      const target = resolveTeamProfile(records, props.providerId, profileId);
+      if (target.kind !== "row" && target.kind !== "removed") continue;
+      pendingColors.current.delete(profileId);
+      if (target.kind === "row" && target.profile.accentColor !== color)
         void colorWrite.save(
           environmentId,
           props.providerId,
-          row.profileId,
+          target.profile.profileId,
           color,
         );
     }
-  }, [
-    pendingColorAsked,
-    listedProviders,
-    environmentId,
-    props.providerId,
-    colorWrite,
-  ]);
+  }, [pendingColorAsked, records, environmentId, props.providerId, colorWrite]);
+  useEffect(() => {
+    if (acceptedRequest !== null && acceptedRequest === signInRequest) {
+      onSignInHandled();
+    }
+  }, [acceptedRequest, signInRequest, onSignInHandled]);
   if (source.kind !== "pool") return null;
   const { profiles, selected, edited } = teamProfileSelection(
-    records?.providers ?? [],
+    records,
     props.providerId,
     pickedId,
-    editing,
+    editingId,
   );
+  const editedRow =
+    edited?.target.kind === "row" ? edited.target.profile : null;
+  const requestedLogin = resolveRequestedTeamLogin({
+    request: signInRequest,
+    providerId,
+    viewingHostId,
+    canEdit,
+    records,
+    profiles,
+  });
+  if (requestedLogin !== null && signInRequest !== acceptedRequest) {
+    setAcceptedRequest(signInRequest);
+    setLogin(requestedLogin);
+  }
+  const activeLogin = login;
   const startLogin = (
     profile: ProviderProfile | null,
     switchSourceProfileId: string | null,
+    targetHostId: string | null,
   ): void => {
     setSession((current) => current + 1);
-    setLogin({ profile, switchSourceProfileId });
+    setLogin({ profile, switchSourceProfileId, targetHostId });
   };
   const setEnabled = (profileId: string | null, enabled: boolean): void => {
     if (put.isPending || profileId === null) return;
@@ -137,47 +164,112 @@ export function TeamSyncedProviderProfiles(props: {
         pending={put.isPending}
         onSelect={setPickedId}
         onSetEnabled={setEnabled}
-        onSignIn={() => startLogin(selected, null)}
-        onManage={() => setEditing(selected)}
-        onAdd={() => startLogin(null, null)}
+        onSignIn={() => startLogin(selected, null, null)}
+        onManage={() => setEditingId(selected?.profileId ?? null)}
+        onAdd={() => startLogin(null, null, null)}
       />
       {canEdit && edited !== null ? (
         <TeamProfileEditor
-          key={edited.profileId}
+          key={edited.openedId}
+          openedId={edited.openedId}
           providerId={props.providerId}
-          profile={edited}
+          target={edited.target}
           profiles={profiles}
-          onClose={() => setEditing(null)}
+          onClose={() => setEditingId(null)}
           onOutcome={props.onOutcome}
           onSwitch={() => {
-            startLogin(null, edited.profileId);
-            setEditing(null);
+            if (editedRow === null) return;
+            startLogin(null, editedRow.profileId, null);
+            setEditingId(null);
           }}
           onSignIn={() => {
-            startLogin(edited, null);
-            setEditing(null);
+            if (editedRow === null) return;
+            startLogin(editedRow, null, null);
+            setEditingId(null);
           }}
         />
       ) : null}
-      {login !== null ? (
+      {activeLogin !== null ? (
         <TeamProfileLoginDialog
-          key={session}
+          key={`${session}:${activeLogin.targetHostId ?? "default"}:${activeLogin.profile?.profileId ?? "new"}`}
           providerId={props.providerId}
-          profile={login.profile}
-          switchSourceProfileId={login.switchSourceProfileId}
+          profile={activeLogin.profile}
+          switchSourceProfileId={activeLogin.switchSourceProfileId}
           environmentId={source.environmentId}
-          onClose={() => setLogin(null)}
+          targetHostId={activeLogin.targetHostId}
+          onClose={() => {
+            setLogin(null);
+            if (
+              activeLogin.targetHostId !== null &&
+              activeLogin.profile !== null
+            ) {
+              setPickedId(activeLogin.profile.profileId);
+            }
+          }}
           onSelect={setPickedId}
           onCompletedUnlisted={(profileId, color) => {
             if (color === undefined) return;
             pendingColors.current.set(profileId, color);
             setPendingColorAsked((asked) => asked + 1);
           }}
-          onAddAsNew={() => startLogin(null, login.profile?.profileId ?? null)}
+          onAddAsNew={() => {
+            startLogin(
+              null,
+              activeLogin.profile?.profileId ?? null,
+              activeLogin.targetHostId,
+            );
+          }}
         />
       ) : null}
     </>
   );
+}
+
+function resolveRequestedTeamLogin({
+  request,
+  providerId,
+  viewingHostId,
+  canEdit,
+  records,
+  profiles,
+}: {
+  readonly request: {
+    readonly providerId: ProviderId;
+    readonly profileId: string;
+    readonly hostId: string;
+  } | null;
+  readonly providerId: ProviderId;
+  readonly viewingHostId: string | null;
+  readonly canEdit: boolean;
+  readonly records: TeamProviderRecords | null;
+  readonly profiles: readonly ProviderProfile[];
+}): {
+  readonly profile: ProviderProfile;
+  readonly switchSourceProfileId: null;
+  readonly targetHostId: string;
+} | null {
+  if (
+    request === null ||
+    request.providerId !== providerId ||
+    request.hostId !== viewingHostId ||
+    !canEdit ||
+    records === null ||
+    records.readPending ||
+    records.readFailed
+  )
+    return null;
+  const resolved = resolveProfilePin(profiles, [], request.profileId);
+  if (
+    resolved.kind !== "row" ||
+    resolved.profile.readability?.kind === "unreadable" ||
+    resolved.profile.presence?.kind === "revoking"
+  )
+    return null;
+  return {
+    profile: resolved.profile,
+    switchSourceProfileId: null,
+    targetHostId: request.hostId,
+  };
 }
 
 function TeamProviderProfileRows(props: {
@@ -307,28 +399,24 @@ function TeamSelectedProviderProfile(props: {
 }
 
 function teamProfileSelection(
-  providers: readonly {
-    readonly providerId: string;
-    readonly profiles: readonly ProviderProfile[];
-  }[],
+  records: TeamProviderRecordsRead | null,
   providerId: ProviderId,
   pickedId: string | null,
-  editing: ProviderProfile | null,
+  editingId: string | null,
 ) {
   const profiles =
-    providers.find((provider) => provider.providerId === providerId)
+    records?.providers.find((provider) => provider.providerId === providerId)
       ?.profiles ?? [];
   return {
     profiles,
     selected:
-      profiles.find((profile) => profile.profileId === pickedId) ??
-      profiles.at(0) ??
-      null,
+      resolvedProfileRow(profiles, [], pickedId) ?? profiles.at(0) ?? null,
     edited:
-      editing === null
+      editingId === null
         ? null
-        : (profiles.find(
-            (profile) => profile.profileId === editing.profileId,
-          ) ?? editing),
+        : {
+            openedId: editingId,
+            target: resolveTeamProfile(records, providerId, editingId),
+          },
   };
 }

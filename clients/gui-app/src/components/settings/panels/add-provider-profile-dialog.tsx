@@ -2,6 +2,7 @@ import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
 import { reportedSaveFailure } from "@/lib/environment/settings-save-follow";
 import { useProvidersLoginOwnershipForClient } from "@/hooks/providers/use-providers-login-ownership";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { toast } from "sonner";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -38,7 +39,10 @@ import {
   useCachedProvidersList,
   type CachedProviderProfilesReader,
 } from "@/hooks/providers/use-cached-providers-list";
-import { listOffersSignIns } from "@/components/providers/provider-profile-model";
+import {
+  listOffersSignIns,
+  profileDisplayLabel,
+} from "@/components/providers/provider-profile-model";
 import { PROVIDER_STATE_UNREADABLE_COPY } from "@/lib/providers/provider-settings-unreadable-error";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { createReportIssueContext } from "@/lib/report-issue-context";
@@ -282,6 +286,7 @@ function ProviderProfileSignInDialog({
     {
       hostBlock,
       supportsLoginOwnership,
+      startLoginHostId: signInHostId,
       mode: "create",
       providerId: state.providerId,
       existingProfileId: null,
@@ -406,6 +411,13 @@ function ProviderProfileSignInDialog({
       return;
     }
     completedHandledRef.current = false;
+    if (flow.state.kind === "identity" && flow.state.restoredExisting) {
+      if (finalizeAttemptRef.current === flow.state.profileId) return;
+      finalizeAttemptRef.current = flow.state.profileId;
+      toast.success(`Signed in to ${profileDisplayLabel(flow.state.profile)}`);
+      complete(flow.state.profile);
+      return;
+    }
     if (
       flow.state.kind !== "identity" ||
       flow.state.existingProfileId !== null ||
@@ -821,7 +833,7 @@ function AddProfileAccountSection({
     );
   }
 
-  if (finalizeError !== null) {
+  if (flowState.kind === "identity" && finalizeError !== null) {
     return (
       <AddProfileFailureStep
         providerId={providerId}
@@ -1200,7 +1212,8 @@ function WaitingStepPasteFallback(props: {
   }
   return (
     <div className="border-t border-border/50 pt-3">
-      {props.processingCode ? null : (
+      {props.processingCode ||
+      props.codePaste.providerId === "antigravity" ? null : (
         <div className="mb-2">
           <p className="text-ui-xs font-medium text-foreground">
             Didn&apos;t return automatically?
@@ -1271,6 +1284,7 @@ export function AddProfileWaitingStep({
   const deviceCode = userCode !== null;
   const { title, guidance } = waitingStepCopy({
     phase: codePaste.phase,
+    manualCode: codePaste.enabled && codePaste.providerId === "antigravity",
     queuePending,
     startingCopy,
     cancelRequested,

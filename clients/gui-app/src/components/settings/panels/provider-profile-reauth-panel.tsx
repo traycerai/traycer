@@ -145,6 +145,7 @@ export function ProviderProfileReauthPanel({
     {
       hostBlock,
       supportsLoginOwnership,
+      startLoginHostId: signInHostId,
       mode: "reauth",
       providerId: state.providerId,
       existingProfileId: entryProfile.profileId,

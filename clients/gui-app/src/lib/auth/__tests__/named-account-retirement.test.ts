@@ -33,6 +33,7 @@ interface AuthBus {
   readonly sets: DesktopAuthSessionSnapshot[];
   holdTokens: Set<string>;
   heldCount(): number;
+  inflight(): number;
   releaseHolds(): void;
   api(): WindowAuthSession;
 }
@@ -201,40 +202,53 @@ function createBus(
   const holds: HeldVerify[] = [];
   const sets: DesktopAuthSessionSnapshot[] = [];
   const holdTokens = new Set<string>();
+  let pendingSets = 0;
   session.on("change", (snapshot) => {
     for (const handler of changeHandlers) handler(snapshot);
   });
+  const settle = async (
+    snapshot: DesktopAuthSessionSnapshot,
+  ): Promise<
+    DesktopAuthSessionSetResult | { readonly outcome: "superseded" }
+  > => {
+    sets.push(snapshot);
+    const token = snapshot.token;
+    const profile = snapshot.profile;
+    if (token === null || profile === null) {
+      return { outcome: "accepted", credentialVersion: 0 };
+    }
+    const userId = profile.userId;
+    const generation = session.beginCredentialSet(snapshot);
+    const reason = await new Promise<DesktopAuthSessionRefusalReason | null>(
+      (resolve) => {
+        if (!holdTokens.has(token)) {
+          resolve(null);
+          return;
+        }
+        holds.push({ token, userId, resolve });
+      },
+    );
+    if (reason !== null) {
+      session.discardCredentialSet(generation);
+      return { outcome: "refused", reason };
+    }
+    if (!session.setVerified(snapshot, generation)) {
+      return { outcome: "superseded" };
+    }
+    return {
+      outcome: "accepted",
+      credentialVersion: session.get().credentialVersion,
+    };
+  };
   const api = (): WindowAuthSession => ({
     get: () => Promise.resolve(session.get()),
     set: async (snapshot) => {
-      sets.push(snapshot);
-      const token = snapshot.token;
-      const profile = snapshot.profile;
-      if (token === null || profile === null) {
-        return { outcome: "accepted", credentialVersion: 0 };
+      pendingSets += 1;
+      try {
+        return await settle(snapshot);
+      } finally {
+        pendingSets -= 1;
       }
-      const userId = profile.userId;
-      const generation = session.beginCredentialSet(snapshot);
-      const reason = await new Promise<DesktopAuthSessionRefusalReason | null>(
-        (resolve) => {
-          if (!holdTokens.has(token)) {
-            resolve(null);
-            return;
-          }
-          holds.push({ token, userId, resolve });
-        },
-      );
-      if (reason !== null) {
-        session.discardCredentialSet(generation);
-        return { outcome: "refused", reason };
-      }
-      if (!session.setVerified(snapshot, generation)) {
-        return { outcome: "superseded" };
-      }
-      return {
-        outcome: "accepted",
-        credentialVersion: session.get().credentialVersion,
-      };
     },
     onChange: (handler) => {
       changeHandlers.add(handler);
@@ -249,6 +263,7 @@ function createBus(
     sets,
     holdTokens,
     heldCount: () => holds.length,
+    inflight: () => pendingSets,
     releaseHolds: () => {
       const pending = holds.splice(0);
       for (const hold of pending) hold.resolve(null);
@@ -338,7 +353,7 @@ async function seedBoth(main: DesktopStateTestMain): Promise<void> {
   await seedDistinct(main, "user-2", "saved-b");
 }
 
-async function bootPair(prime: boolean): Promise<Pair> {
+async function bootPair(prime: boolean, pairs: Pair[]): Promise<Pair> {
   const host = makeHost();
   await host.tokenStore.signIn(
     { token: "account-a-token", refreshToken: "account-a-refresh" },
@@ -358,6 +373,8 @@ async function bootPair(prime: boolean): Promise<Pair> {
     main.openWindow("window-2"),
     authSession,
   );
+  const pair: Pair = { host, main, session, bus, first, second };
+  pairs.push(pair);
   if (prime) {
     await vi.waitFor(() => {
       expect(session.get().verified).toBe(true);
@@ -367,7 +384,7 @@ async function bootPair(prime: boolean): Promise<Pair> {
       );
     });
   }
-  return { host, main, session, bus, first, second };
+  return pair;
 }
 
 function principal(session: DesktopAuthSession): string | null {
@@ -498,8 +515,7 @@ describe("named account retirement", () => {
   });
 
   it("does not retire on EIO, and a tokenless write does not move the session", async () => {
-    const verified = await bootPair(true);
-    pairs.push(verified);
+    const verified = await bootPair(true, pairs);
     const version = verified.session.get().credentialVersion;
     const admission = verified.main.admissions.current();
     const originalGet = verified.host.tokenStore.get.bind(
@@ -598,8 +614,7 @@ describe("named account retirement", () => {
     await expectAccount(offlineMain, "user-1", true);
     await expectAccount(offlineMain, "user-2", true);
 
-    const pending = await bootPair(true);
-    pairs.push(pending);
+    const pending = await bootPair(true, pairs);
     const before = pending.session.get();
     pending.bus.holdTokens.add("account-b-token");
     await beginSignIn(pending.second, pending.host, "account-b-token");
@@ -651,8 +666,7 @@ describe("named account retirement", () => {
   });
 
   it("keeps both windows signed in through a failed attempt, then both move to B", async () => {
-    const pair = await bootPair(true);
-    pairs.push(pair);
+    const pair = await bootPair(true, pairs);
     const stagingKey = stage("user-1", "staged-attempt");
     const siblingStatuses: string[] = [];
     const stopSibling = pair.second.auth.useAuthStore.subscribe((state) => {
@@ -687,8 +701,7 @@ describe("named account retirement", () => {
   });
 
   it("drops a stale inbound A after B commits, including a local switch", async () => {
-    const overtaken = await bootPair(true);
-    pairs.push(overtaken);
+    const overtaken = await bootPair(true, pairs);
     overtaken.bus.holdTokens.add("fresh-a-token");
     await beginSignIn(overtaken.first, overtaken.host, "fresh-a-token");
     await waitUntilHeld(overtaken.bus, overtaken.first, "fresh-a-token");
@@ -698,6 +711,9 @@ describe("named account retirement", () => {
     });
     overtaken.bus.releaseHolds();
     await vi.waitFor(() => {
+      expect(overtaken.bus.inflight()).toBe(0);
+    });
+    await vi.waitFor(() => {
       expectWindows(overtaken, "signed-in", "user-2");
     });
     expect(principal(overtaken.session)).toBe("user-2");
@@ -705,8 +721,7 @@ describe("named account retirement", () => {
     await expectAccount(overtaken.main, "user-1", true);
     await expectAccount(overtaken.main, "user-2", true);
 
-    const local = await bootPair(true);
-    pairs.push(local);
+    const local = await bootPair(true, pairs);
     heldAuthorization = "Bearer inbound-a-token";
     await local.bus.api().set(signedInSnapshot("inbound-a-token", PROFILE_A));
     await vi.waitFor(() => {
@@ -719,6 +734,9 @@ describe("named account retirement", () => {
     const release = releaseInbound.splice(0);
     for (const resolve of release) resolve(profileResponse("user-1"));
     heldAuthorization = null;
+    await vi.waitFor(() => {
+      expect(local.bus.inflight()).toBe(0);
+    });
     await vi.waitFor(() => {
       expect(principal(local.session)).toBe("user-2");
       expectWindows(local, "signed-in", "user-2");

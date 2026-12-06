@@ -135,22 +135,17 @@ describe("credentials mutation store", () => {
             accountHash: credentialAccountHash(successor.user.id),
           }),
         ],
-        evictedThrough: 0,
       });
     },
   );
 
-  it("keeps an intact journal and its watermark when another account signs out during a read fault", async () => {
+  it("keeps an intact journal when another account signs out during a read fault", async () => {
     const store = makeStore();
     await seedSignedIn(store);
     const journalPath = credentialsRetirementsPath(fixture.credentialsPath);
-    writeFileSync(
-      journalPath,
-      JSON.stringify({ receipts: [], evictedThrough: 1, pending: null }),
-    );
+    writeFileSync(journalPath, JSON.stringify({ receipts: [], pending: null }));
     expect((await store.signOut(null, undefined)).outcome).toBe("deleted");
     const prior = await store.readAccountRetirements(500);
-    expect(prior.evictedThrough).toBe(1);
     expect(prior.receipts).toHaveLength(1);
     const other = {
       ...CREDS,

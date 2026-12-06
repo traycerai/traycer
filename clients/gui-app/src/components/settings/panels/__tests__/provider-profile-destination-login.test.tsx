@@ -102,6 +102,7 @@ function loginStartAnswer(refusal: ProviderLoginTargetRefusal | null): {
   readonly pending: null;
   readonly pack: null;
   readonly targetRefusal: ProviderLoginTargetRefusal | null;
+  readonly acceptsCode: null;
 } {
   return refusal === null
     ? {
@@ -113,6 +114,7 @@ function loginStartAnswer(refusal: ProviderLoginTargetRefusal | null): {
         pending: null,
         pack: null,
         targetRefusal: null,
+        acceptsCode: null,
       }
     : {
         started: false,
@@ -123,6 +125,7 @@ function loginStartAnswer(refusal: ProviderLoginTargetRefusal | null): {
         pending: null,
         pack: null,
         targetRefusal: refusal,
+        acceptsCode: null,
       };
 }
 

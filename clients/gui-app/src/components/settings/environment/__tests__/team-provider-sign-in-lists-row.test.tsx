@@ -1,37 +1,29 @@
 import "./team-provider-profiles-test-support";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   PROVIDER_PROFILE_ACCENT_COLORS,
   type ProviderProfileAccentColor,
 } from "@traycer/protocol/host/provider-schemas";
-import { TeamProviders } from "@/components/settings/environment/team-providers";
 import { AMBIENT_AUTH_PENDING_REPOLL_CAP } from "@/lib/providers/provider-ambient-auth";
 import { PROVIDER_STATE_UNREADABLE_COPY } from "@/lib/providers/provider-settings-unreadable-error";
-import { useAuthStore } from "@/stores/auth/auth-store";
 import {
-  admitCurrentUserToTeamWindow,
   configurationItem,
-  mountTeamPageThroughBoundary,
   teamAwaitLoginOutcomeAnswer,
-  teamAwaitLoginSignInRequestAnswer,
-  teamLoginStartedAnswer,
   teamProfileRecord,
   teamProfileRecordHttpBoundary,
   teamProfileRecordsBody,
-  type TeamAwaitLoginWireAnswer,
   type TeamBoundaryPageHarness,
-  type TeamProfileRecordWireRow,
 } from "./team-configuration-test-support";
-import { negotiateMethods, reachableHost } from "./mcp-skills-test-support";
 import {
-  claudeLoginProviderRow,
-  handlers,
-} from "./team-providers-test-support";
+  advance,
+  colourWrites,
+  mountTeamProviders,
+  POLL_MS,
+  REASK_MS,
+} from "./team-provider-sign-in-test-support";
 
-const POLL_MS = 5_000;
-const REASK_MS = 2_000;
 const PICKED_COLOR = PROVIDER_PROFILE_ACCENT_COLORS[2];
 
 const EXISTING = teamProfileRecord({
@@ -51,71 +43,6 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
-
-function colourWrites() {
-  return teamProfileRecordHttpBoundary.calls.filter(
-    (call) =>
-      call.url.endsWith("/api/v3/environments/env-a/items/managed_profile") &&
-      call.method === "PUT",
-  );
-}
-
-/** The team Providers page, with the sign-in's second answer chosen by the test. */
-async function mountTeamProviders(options: {
-  readonly records: readonly TeamProfileRecordWireRow[];
-  readonly revision: () => string;
-  readonly answerAfterRequest: () => TeamAwaitLoginWireAnswer;
-}): Promise<TeamBoundaryPageHarness> {
-  teamProfileRecordHttpBoundary.list = {
-    status: 200,
-    body: teamProfileRecordsBody([...options.records]),
-  };
-  let awaits = 0;
-  const harness = mountTeamPageThroughBoundary(
-    "admin",
-    {
-      ...handlers(() => []),
-      "environment.host.list": () => ({ hosts: [reachableHost] }),
-      "environment.configuration.revision": () => ({
-        revision: options.revision(),
-      }),
-      "providers.list": () => ({
-        providers: [claudeLoginProviderRow()],
-        native: null,
-        offersSignIns: true,
-      }),
-      "providers.startLogin": () => {
-        awaits = 0;
-        return teamLoginStartedAnswer();
-      },
-      "providers.awaitLogin": () => {
-        awaits += 1;
-        return awaits === 1
-          ? teamAwaitLoginSignInRequestAnswer()
-          : options.answerAfterRequest();
-      },
-    },
-    "providers",
-  );
-  negotiateMethods({
-    "providers.startLogin": { major: 1, minor: 5 },
-    "providers.awaitLogin": { major: 2, minor: 5 },
-  });
-  await waitFor(() => {
-    expect(useAuthStore.getState().contextMetadata?.userId).toBe(
-      "team-test-user",
-    );
-  });
-  admitCurrentUserToTeamWindow();
-  render(<TeamProviders />, { wrapper: harness.Wrapper });
-  return harness;
-}
-
-async function advance(ms: number): Promise<void> {
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(ms);
-  });
-}
 
 describe("a team sign-in that closes before its row is listed", () => {
   it("lists the row on the configuration revision's own poll, with no focus, and writes the picked colour", async () => {

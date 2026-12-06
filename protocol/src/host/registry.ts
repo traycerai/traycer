@@ -830,6 +830,8 @@ import {
   hostGetRateLimitUsageV40,
   hostGetRateLimitUsageV50,
   hostGetRateLimitUsageV60,
+  hostGetRateLimitUsageV61,
+  hostGetRateLimitUsageUpgradeV60ToV61,
   hostGetRateLimitUsageUpgradeV10ToV11,
   hostGetRateLimitUsageUpgradeV11ToV12,
   hostGetRateLimitUsageUpgradeV12ToV20,
@@ -1617,6 +1619,7 @@ import {
   providersAwaitLoginResponseSchemaV23,
   providersAwaitLoginResponseSchemaV24,
   providersAwaitLoginResponseSchemaV25,
+  providersAwaitLoginResponseSchemaV26,
   providersAwaitLoginResponseSchemaV10,
   providersAwaitLoginResponseSchemaV20,
   providersAwaitLoginResponseSchemaV21,
@@ -1662,6 +1665,7 @@ import {
   providersStartLoginResponseSchemaV12,
   providersStartLoginResponseSchemaV13,
   providersStartLoginResponseSchemaV15,
+  providersStartLoginResponseSchemaV17,
   providersSubmitLoginCodeRequestSchema,
   providersSubmitLoginCodeResponseSchema,
   providersTouchLoginRequestSchema,
@@ -5023,6 +5027,24 @@ export const providersStartLoginUpgradeV15ToV16 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
+// v1.7 reports the actual login attempt's code-paste capability.
+export const providersStartLoginV17 = defineRpcContract({
+  method: "providers.startLogin",
+  schemaVersion: { major: 1, minor: 7 } as const,
+  requestSchema: providersStartLoginRequestSchemaV15,
+  responseSchema: providersStartLoginResponseSchemaV17,
+});
+
+export const providersStartLoginUpgradeV16ToV17 = defineUpgradePath<
+  typeof providersStartLoginV16,
+  typeof providersStartLoginV17
+>({
+  from: { major: 1, minor: 6 },
+  to: { major: 1, minor: 7 },
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => ({ ...response, acceptsCode: null }),
+});
+
 export const providersAwaitLoginV10 = defineRpcContract({
   method: "providers.awaitLogin",
   schemaVersion: { major: 1, minor: 0 } as const,
@@ -5173,7 +5195,7 @@ export const providersAwaitLoginV26 = defineRpcContract({
   method: "providers.awaitLogin",
   schemaVersion: { major: 2, minor: 6 } as const,
   requestSchema: providersAwaitLoginRequestSchema,
-  responseSchema: providersAwaitLoginResponseSchema,
+  responseSchema: providersAwaitLoginResponseSchemaV26,
 });
 
 export const providersAwaitLoginUpgradeV25ToV26 = defineUpgradePath<
@@ -5182,6 +5204,23 @@ export const providersAwaitLoginUpgradeV25ToV26 = defineUpgradePath<
 >({
   from: { major: 2, minor: 5 },
   to: { major: 2, minor: 6 },
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+export const providersAwaitLoginV27 = defineRpcContract({
+  method: "providers.awaitLogin",
+  schemaVersion: { major: 2, minor: 7 } as const,
+  requestSchema: providersAwaitLoginRequestSchema,
+  responseSchema: providersAwaitLoginResponseSchema,
+});
+
+export const providersAwaitLoginUpgradeV26ToV27 = defineUpgradePath<
+  typeof providersAwaitLoginV26,
+  typeof providersAwaitLoginV27
+>({
+  from: { major: 2, minor: 6 },
+  to: { major: 2, minor: 7 },
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });
@@ -5296,6 +5335,20 @@ export const providersAwaitLoginDowngradeV26ToV10 = defineDowngradePath<
     providersAwaitLoginDowngradeV25ToV10.downgradeRequest(request),
   downgradeResponse: (response) =>
     providersAwaitLoginDowngradeV25ToV10.downgradeResponse(response),
+});
+
+export const providersAwaitLoginDowngradeV27ToV10 = defineDowngradePath<
+  typeof providersAwaitLoginV27,
+  typeof providersAwaitLoginV10
+>({
+  from: { major: 2, minor: 7 },
+  to: { major: 1, minor: 0 },
+  downgradeRequest: (request) =>
+    providersAwaitLoginDowngradeV26ToV10.downgradeRequest(request),
+  downgradeResponse: (response) =>
+    providersAwaitLoginDowngradeV26ToV10.downgradeResponse(
+      providersAwaitLoginResponseSchemaV26.parse(response),
+    ),
 });
 
 export const providersCancelLoginV10 = defineRpcContract({
@@ -13273,7 +13326,7 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
   },
   "providers.startLogin": {
     1: {
-      latestMinor: 6,
+      latestMinor: 7,
       versions: {
         0: {
           contract: providersStartLoginV10,
@@ -13303,6 +13356,10 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
           contract: providersStartLoginV16,
           upgradeFromPreviousVersion: providersStartLoginUpgradeV15ToV16,
         },
+        7: {
+          contract: providersStartLoginV17,
+          upgradeFromPreviousVersion: providersStartLoginUpgradeV16ToV17,
+        },
       },
       downgradePathsFromLatest: {},
     },
@@ -13319,7 +13376,7 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
       downgradePathsFromLatest: {},
     },
     2: {
-      latestMinor: 6,
+      latestMinor: 7,
       versions: {
         0: {
           contract: providersAwaitLoginV20,
@@ -13349,9 +13406,14 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
           contract: providersAwaitLoginV26,
           upgradeFromPreviousVersion: providersAwaitLoginUpgradeV25ToV26,
         },
+        7: {
+          contract: providersAwaitLoginV27,
+          upgradeFromPreviousVersion: providersAwaitLoginUpgradeV26ToV27,
+          responseGrowthProjectionGated: true,
+        },
       },
       downgradePathsFromLatest: {
-        1: providersAwaitLoginDowngradeV26ToV10,
+        1: providersAwaitLoginDowngradeV27ToV10,
       },
     },
   },
@@ -15229,11 +15291,15 @@ const HOST_RPC_RATE_LIMIT_REGISTRY_DEFINITION = {
       },
     },
     6: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: hostGetRateLimitUsageV60,
           upgradeFromPreviousVersion: hostGetRateLimitUsageUpgradeV50ToV60,
+        },
+        1: {
+          contract: hostGetRateLimitUsageV61,
+          upgradeFromPreviousVersion: hostGetRateLimitUsageUpgradeV60ToV61,
         },
       },
       downgradePathsFromLatest: {
