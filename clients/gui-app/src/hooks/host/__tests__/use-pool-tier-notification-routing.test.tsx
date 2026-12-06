@@ -659,8 +659,7 @@ describe("routing with separate unary and stream handshakes", () => {
           "Group changed elsewhere",
         );
       });
-      expect(commits).toBeLessThan(40);
-      console.warn("ORGANIZATION_COMMITS", order, commits);
+      expect(commits, `${order} provider commits`).toBeLessThan(40);
 
       function advertiseStream(): void {
         act(() => {
