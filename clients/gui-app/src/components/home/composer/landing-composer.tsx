@@ -582,13 +582,12 @@ function ComputerLandingComposer(
     isForeign: isForeignDraft,
     fork: forkDraft,
   });
-  // Every local mutation of the draft row bumps `generation`, including the
+  // Every local edit of the draft row bumps `generation`, including the
   // workspace controls, whose handlers write the store without passing
   // through this component. A bump past the one seen at mount counts as an
-  // edit only when a substantive field moved with it: a caret move bumps
-  // `generation` but changes no field, and merely looking at a draft must
-  // not fork it. A host echo changes fields without bumping `generation`,
-  // so it does not count either.
+  // edit only when a substantive field moved with it, so merely looking at a
+  // draft never forks it. A caret move does not bump `generation`, and a host
+  // echo changes fields without bumping it, so neither counts.
   const landingEditMark = useLandingDraftStore(
     useShallow((state) => {
       const draft =

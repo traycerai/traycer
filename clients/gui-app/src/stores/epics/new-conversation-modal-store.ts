@@ -848,7 +848,10 @@ export function applyNewChatHostDocument(document: DraftDocument): boolean {
     dropReturnedSandboxOnNewLine(current, document.draftId),
     document,
   );
-  if (unchangedNewChatHostDocument(current, base, document, settings))
+  // A copy whose content equals the clean draft's keeps the local caret: it
+  // reaches the host with the next content edit.
+  const sameContent = sameNewChatHostContent(current, document, settings);
+  if (sameContent && unchangedNewChatHostIdentity(current, base, document))
     return true;
   useNewConversationModalStore.setState((state) => ({
     draftPatchesByEpicId: {
@@ -857,11 +860,15 @@ export function applyNewChatHostDocument(document: DraftDocument): boolean {
         ...base,
         ...identity,
         content: document.portable.content,
-        selection: document.portable.selection,
+        selection: sameContent
+          ? current.selection
+          : document.portable.selection,
         settings,
         workspace: document.workspace,
-        lastTouchedAt: document.lastTouchedAt,
-        revision: current.revision + 1,
+        lastTouchedAt: sameContent
+          ? current.lastTouchedAt
+          : document.lastTouchedAt,
+        revision: sameContent ? current.revision : current.revision + 1,
         syncedGeneration: current.generation,
       },
     },
@@ -869,29 +876,24 @@ export function applyNewChatHostDocument(document: DraftDocument): boolean {
   return true;
 }
 
-function unchangedNewChatHostDocument(
+function unchangedNewChatHostIdentity(
   current: NewConversationModalDraftPatch,
   base: NewConversationModalDraftPatch,
   document: Extract<DraftDocument, { kind: "new-chat" }>,
-  settings: ChatRunSettings | null,
 ): boolean {
   return (
     current.draftId === document.draftId &&
     current.ownerHostId === document.ownerHostId &&
     // Revision zero is a cloud head with no position in the host's history.
     (document.revision === 0 ||
-      (base === current && current.hostRevision === document.revision)) &&
-    sameNewChatHostContent(current, document, settings)
+      (base === current && current.hostRevision === document.revision))
   );
 }
 
+/** A new-agent draft's content: its text with images, run settings and folders. */
 function sameNewChatHostContent(
   current: NewConversationModalDraftPatch,
-  {
-    portable,
-    workspace,
-    lastTouchedAt,
-  }: Extract<DraftDocument, { kind: "new-chat" }>,
+  { portable, workspace }: Extract<DraftDocument, { kind: "new-chat" }>,
   settings: ChatRunSettings | null,
 ): boolean {
   const sameWorkspace =
@@ -902,10 +904,8 @@ function sameNewChatHostContent(
   return (
     current.content !== null &&
     sameJsonContent(current.content, portable.content) &&
-    sameNewChatSelection(current.selection, portable.selection) &&
     sameNullableChatRunSettings(current.settings, settings) &&
-    sameWorkspace &&
-    current.lastTouchedAt === lastTouchedAt
+    sameWorkspace
   );
 }
 

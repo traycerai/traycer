@@ -39,6 +39,7 @@ import {
 import type { ChatForkMode } from "@/components/chat/chat-message";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import { setDraftLocalEditListener } from "@/lib/drafts/draft-local-edits";
 
 // Slightly longer than the card's ~110ms highlight-then-advance window.
 const ADVANCE_MS = 200;
@@ -582,6 +583,7 @@ describe("PendingInterviewCard navigation highlight", () => {
 describe("PendingInterviewCard keyboard navigation", () => {
   afterEach(() => {
     cleanup();
+    setDraftLocalEditListener(null);
     useInterviewDraftStore.setState({ draftsByAddress: {} });
     window.localStorage.clear();
     setMobileApp(false);
@@ -2514,6 +2516,36 @@ describe("PendingInterviewCard keyboard navigation", () => {
     // ...and ArrowLeft goes back.
     fireEvent.keyDown(card(), { key: "ArrowLeft" });
     expect(screen.getByText("First question?")).toBeTruthy();
+  });
+
+  it.each([
+    { key: "ArrowLeft", end: "first", walk: [] },
+    { key: "ArrowRight", end: "last", walk: ["ArrowRight"] },
+  ])("persists nothing for $key on the $end question", ({ key, walk }) => {
+    renderCard(
+      [
+        multiSelect("q1", "First question?", ["Alpha"]),
+        singleSelect("q2", "Second question?", ["Beta"]),
+      ],
+      vi.fn(),
+      null,
+    );
+    // An answer, so the draft is saved on either page.
+    fireEvent.click(screen.getByRole("button", { name: "1. Alpha" }));
+    for (const step of walk) fireEvent.keyDown(card(), { key: step });
+    const stored = () =>
+      useInterviewDraftStore.getState().draftsByAddress[
+        chatDraftKey(epic1Chat("chat-1"))
+      ]?.["interview-1"];
+    const saved = stored();
+    expect(saved).toBeDefined();
+    const notified: string[] = [];
+    setDraftLocalEditListener((draftId) => notified.push(draftId));
+
+    fireEvent.keyDown(card(), { key });
+
+    expect(stored()?.generation).toBe(saved?.generation);
+    expect(notified).toEqual([]);
   });
 
   it("cancels a pending auto-submit when the interview is skipped", () => {
