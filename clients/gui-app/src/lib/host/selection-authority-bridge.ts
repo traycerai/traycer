@@ -209,6 +209,9 @@ function narrate(
   // surfaces without becoming a switch in who serves the app.
   if (effectiveHostId !== null && change.servingPeer?.kind !== "pool") {
     toastSelectionSwitched({
+      ...(change.returnedToDepartedHost
+        ? { returnedToDepartedHost: true }
+        : {}),
       cause: change.cause,
       previousEffectiveHostId: change.previousEffectiveHostId,
       hostLabel: hostLabels.labelFor(effectiveHostId),

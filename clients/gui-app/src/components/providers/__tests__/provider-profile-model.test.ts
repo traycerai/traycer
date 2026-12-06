@@ -72,17 +72,19 @@ describe("profileInventorySummary", () => {
     ["rejected", "Credential rejected"],
     ["refused-by-provider", "Refused by provider"],
   ] as const)(
-    "badges %s standing and moves its cause to the detail",
+    "badges %s standing without showing its cause",
     (material, badge) => {
       expect(
         profileInventorySummary(
           profileWithStanding({ material, cause: "plan lapsed" }, {}),
+          false,
+          "Signed in",
         ),
-      ).toEqual({ badge, detail: "plan lapsed" });
+      ).toEqual({ badge, detail: null });
     },
   );
 
-  it("badges Unknown with the cause when the observation is unknown or the material is null", () => {
+  it("badges Unknown without the cause when the observation is unknown or the material is null", () => {
     const unknownObservation = profileWithStanding(
       {
         cause: "probe timed out",
@@ -90,13 +92,17 @@ describe("profileInventorySummary", () => {
       },
       {},
     );
-    expect(profileInventorySummary(unknownObservation)).toEqual({
+    expect(
+      profileInventorySummary(unknownObservation, false, "Signed in"),
+    ).toEqual({
       badge: "Unknown",
-      detail: "probe timed out",
+      detail: null,
     });
     expect(
       profileInventorySummary(
         profileWithStanding({ material: null, cause: null }, {}),
+        false,
+        "Signed in",
       ),
     ).toEqual({ badge: "Unknown", detail: null });
   });
@@ -105,12 +111,16 @@ describe("profileInventorySummary", () => {
     expect(
       profileInventorySummary(
         profileWithStanding({ material: "signed-out", cause: null }, {}),
+        false,
+        "Signed in",
       ),
     ).toEqual({ badge: "Signed out", detail: null });
   });
 
   it("uses the auth vocabulary and no detail for a usable standing", () => {
-    expect(profileInventorySummary(profileWithStanding({}, {}))).toEqual({
+    expect(
+      profileInventorySummary(profileWithStanding({}, {}), false, "Signed in"),
+    ).toEqual({
       badge: "Signed in",
       detail: null,
     });
@@ -127,25 +137,10 @@ describe("profileInventorySummary", () => {
             detail: null,
           },
         }),
+        false,
+        "Signed out",
       ),
     ).toEqual({ badge: "Signed out", detail: null });
-  });
-
-  it("keeps the revoking and unreadable notices whole", () => {
-    expect(
-      profileInventorySummary(
-        buildProfile({
-          presence: { kind: "revoking", cause: "signed-out-by-person" },
-        }),
-      ),
-    ).toEqual({ badge: "Signed in", detail: "Disconnecting: signed out." });
-    expect(
-      profileInventorySummary(
-        buildProfile({
-          readability: { kind: "unreadable", reason: "bad row" },
-        }),
-      ),
-    ).toEqual({ badge: "Signed in", detail: "Unreadable profile: bad row" });
   });
 
   it("adds no copy for an absent environment presence", () => {
@@ -163,6 +158,8 @@ describe("profileInventorySummary", () => {
             },
           },
         }),
+        false,
+        "Signed in",
       ),
     ).toEqual({ badge: "Signed in", detail: null });
   });

@@ -60,8 +60,8 @@ export interface RailEntry {
    *  missing an API key). Profile-level auth issues surface in the dropdown,
    *  not here. */
   readonly degraded: boolean;
-  /** `null`: no dropdown, or a pin to a removed account.
-   */
+  /** `null`: no dropdown, or a pin to the Terminal login with no row, a
+   *  removed account or an account the list does not resolve. */
   readonly accentDot: ProfileAccentDotInput | null;
   /** Non-null while this provider's managed pack is downloading or stuck on an
    *  error. The entry always stays VISIBLE and labelled - the dictation-mic
@@ -79,33 +79,34 @@ export function railEntryKey(harnessId: GuiHarnessId): string {
 }
 
 /**
- * Resolves which profile is "active" for a harness whose account dropdown is
- * drawn: the reducer's browsed `activeProfileId` if it belongs to this
- * harness, else the composer's already-committed `selectedProfileId` if the
- * list resolves it, else the harness's first selectable profile. An explicit
- * Terminal or removed selection stays selected when choosing a model.
+ * Resolves which profile is "active" for a harness: on the selected harness
+ * (`selectedProfileId` defined) its committed account, whatever the list says
+ * about it (listed, Terminal, removed, or an id the list does not resolve), so
+ * choosing a model or re-clicking the selected provider never replaces it and
+ * only an account row does. On another harness: the reducer's browsed account,
+ * else the harness's first selectable profile.
  */
 export function resolveActiveProfileForHarness(input: {
   readonly harnessId: GuiHarnessId;
   readonly profiles: ReadonlyArray<ProviderProfile>;
-  readonly removedProfiles: readonly RemovedProviderProfile[];
   readonly browsedProfileId: string | null | undefined;
   readonly selectedProfileId: string | null | undefined;
 }): string | null {
-  const { profiles, removedProfiles, browsedProfileId, selectedProfileId } =
-    input;
+  const { profiles, browsedProfileId, selectedProfileId } = input;
+  if (selectedProfileId !== undefined) return selectedProfileId;
+  // A Terminal pin resolves without the removed list.
   if (
     !profileDropdownShown(
       guiHarnessIdToProviderId(input.harnessId),
       profiles,
-      removedProfiles,
-      selectedProfileId ?? null,
+      NO_REMOVED_PROFILES,
+      null,
     )
   )
     return null;
   // A provider being picked for the first time can default to its only
   // signed-in saved account when Terminal is signed out.
-  if (browsedProfileId === undefined && selectedProfileId === undefined) {
+  if (browsedProfileId === undefined) {
     const sole = soleSignedInProfileFromRows(profiles);
     if (sole !== null) return sole;
   }
@@ -114,13 +115,6 @@ export function resolveActiveProfileForHarness(input: {
     (profile) => profileCommitId(profile) === browsedProfileId,
   );
   if (matchBrowsed !== undefined) return profileCommitId(matchBrowsed);
-  if (
-    selectedProfileId !== undefined &&
-    resolveProfilePin(profiles, removedProfiles, selectedProfileId).kind !==
-      "unknown"
-  ) {
-    return selectedProfileId;
-  }
   const first = profiles.at(0);
   return first === undefined ? null : profileCommitId(first);
 }
@@ -141,10 +135,7 @@ function resolveAccentDot(
   )
     return null;
   const pin = resolveProfilePin(profiles, removedProfiles, activeProfileId);
-  if (pin.kind === "removed" || pin.kind === "terminal") return null;
-  const dotProfile = pin.kind === "row" ? pin.profile : profiles.at(0);
-  if (dotProfile === undefined) return null;
-  return profileAccentDotInput(dotProfile);
+  return pin.kind === "row" ? profileAccentDotInput(pin.profile) : null;
 }
 
 function buildRailEntry(input: {

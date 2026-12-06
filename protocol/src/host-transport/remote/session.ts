@@ -609,6 +609,8 @@ export interface RemoteSessionOptions<
   readonly attachBaseUrl: string;
   /** Host static X25519 public key for the NK handshake (registry-published). */
   readonly hostStaticPublicKey: Uint8Array;
+  /** The owning cache can distinguish a held observer from its own passive listeners. */
+  readonly hasObserver?: () => boolean;
   /** Mints a fresh single-use `role:"client"` attach grant per attach + reauth. */
   readonly grantProvider: AttemptGrantProvider;
   /** Supplies the encrypted in-channel identity proof and recovery policy. */
@@ -740,6 +742,8 @@ export interface IRemoteSession<
 > {
   start(): void;
   isClosed(): boolean;
+  /** Reports a parked relay leg and withdraws it before an ordinary retry. */
+  observeRelayPark?(listener: (parked: boolean) => void): () => void;
   isReady(): boolean;
   /** Identity and capabilities of this pool's current ready handshake. */
   getReadyPoolStreamHandshake?(): ReadonlyMap<string, SchemaVersion> | null;
@@ -1699,6 +1703,31 @@ export class RemoteSession<
     }
   }
 
+  private parkObserver: ((parked: boolean) => void) | null = null;
+
+  observeRelayPark(listener: (parked: boolean) => void): () => void {
+    this.parkObserver = listener;
+    const leg = this.connection;
+    const parked =
+      leg !== null &&
+      !leg.hostAttached &&
+      !leg.relinking &&
+      leg.socket.hasOpened();
+    if (parked) this.clearStandingTimer();
+    listener(parked);
+    return () => {
+      this.parkObserver = null;
+      if (
+        this.phase === "ready" &&
+        this.connection !== null &&
+        !this.connection.hostAttached &&
+        !this.connection.relinking &&
+        this.connection.socket.hasOpened()
+      )
+        this.armStandingTimer();
+    };
+  }
+
   isClosed(): boolean {
     return this.phase === "closed";
   }
@@ -1904,11 +1933,11 @@ export class RemoteSession<
     const requiredHostMethodVersion = selectedCaller
       ? versionSelection.requiredHostMethodVersion
       : versionSelection;
-    this.start();
     const requestId = this.options.requestId();
     if (abortSignal !== null && abortSignal.aborted) {
       throw abortedRequestError(requestId, method);
     }
+    this.start();
     if (this.phase !== "ready" || this.connection === null) {
       // Throws on a terminal session, a failed attach, or the caller's
       // authority being aborted while parked; returns once this session is
@@ -2583,7 +2612,10 @@ export class RemoteSession<
 
   /** See {@link IRemoteSession.forceReconnect}. */
   forceReconnect(reason: string): void {
-    if (this.phase === "closed" || this.phase === "idle") {
+    if (this.phase === "closed") return;
+    if (this.phase === "idle") {
+      // A previously dialed idle session has lost its leg to suspension.
+      if (this.connectGeneration > 0) this.start();
       return;
     }
     const connection = this.connection;
@@ -5037,6 +5069,14 @@ export class RemoteSession<
     const connection = this.connection;
     if (
       connection !== null &&
+      !connection.relinking &&
+      this.parkObserver !== null
+    ) {
+      this.clearStandingTimer();
+      this.parkObserver(true);
+    }
+    if (
+      connection !== null &&
       connection.resumeNegotiated &&
       this.phase === "ready"
     ) {
@@ -5554,38 +5594,47 @@ export class RemoteSession<
       `[remote-session] remote session (host ${this.options.hostId}) rebuilding on relay host_attached ` +
         `(interrupted phase ${this.phase})`,
     );
-    this.rebuildForAttachedHost(generation);
+    this.rebuildAfterRelayChange(generation, "host-reattached");
   }
 
   /**
-   * The rebuild a `host_attached` asks for: the connection goes the way every
-   * loss does, and the next dial starts now, on the rung the session already
-   * stands on.
-   *
-   * Not the loss funnel, whose redial waits out the next backoff rung: nothing
-   * failed here. The frame is the relay saying the host's leg is there, so a
-   * wait could only delay the attach it announces, and a rung spent on it
-   * would charge the outage the frame ends to the next real failure. The dial
-   * this starts is an ordinary attach: if it fails, its failure arms the rung
-   * as any other.
-   *
-   * The same in every phase that reaches it. Whether the relay's "no host"
-   * answer to this dial's attach landed before the host came back (a park) or
-   * the host came back first (a handshake it interrupts) is a race on the
-   * relay, and the host is there either way.
-   *
-   * Reported `not-host-evidence`, as the funnel would: the frame says the host
-   * is ATTACHED, and the redial's own outcome is what speaks about the host -
-   * a handshake timeout is a refusal, a ready boundary clears the streak.
+   * The relay announced a new host leg or closed this leg for Suspend/Stop.
+   * Both invalidate the handshake. An ordinary failure of the replacement
+   * attach still takes its usual backoff rung.
    */
-  private rebuildForAttachedHost(generation: number): void {
+  private rebuildAfterRelayChange(
+    generation: number,
+    cause: "host-reattached" | "peer-gone:suspended",
+  ): void {
     const lostAttempt = `${this.dialAttemptId(generation)}-lost`;
     const endedPark = this.takeReportedPark();
-    this.dropConnection("host-reattached", null, false, null);
+    this.dropConnection(cause, null, false, null);
+    // A replacement started inside a suspension-loss listener also serves any
+    // Retry issued by that notification. Its own later failure uses normal backoff.
+    if (
+      cause === "peer-gone:suspended" &&
+      this.connectGeneration !== generation &&
+      this.pendingForceGeneration === this.connectGeneration
+    ) {
+      this.pendingForceGeneration = null;
+    }
     this.syncReadinessLatch();
     this.reportEvidenceOutcome(lostAttempt, "indeterminate");
     this.endPark(endedPark);
-    // `beginConnect` returns at once for a session either report above closed.
+    if (this.isClosed() || generation !== this.connectGeneration) return;
+    if (cause === "peer-gone:suspended") {
+      const observed =
+        "hasObserver" in this.options && this.options.hasObserver !== undefined
+          ? this.options.hasObserver()
+          : this.availabilityRecoveredListeners.size > 0;
+      if (
+        !observed &&
+        this.subscriptions.size === 0 &&
+        this.pendingForceGeneration !== generation
+      ) {
+        return;
+      }
+    }
     this.beginConnectGuarded();
   }
 
@@ -5600,6 +5649,10 @@ export class RemoteSession<
         incompatibleMethods: null,
         upgradeGuidance: null,
       });
+      return;
+    }
+    if (reason === "suspended") {
+      this.rebuildAfterRelayChange(generation, "peer-gone:suspended");
       return;
     }
     const provenance = relayKillProvenance(reason);
@@ -6044,6 +6097,12 @@ export class RemoteSession<
     // their retry license - but they must be released rather than left to
     // ride an unbounded number of further attempts inside one call.
     this.settleReadyWaiters(false, updateRefusedWaiters);
+    // Loss observers can synchronously start a new dial after the old work settles.
+    if (cause === "peer-gone:suspended" && !this.isClosed()) {
+      this.phase = "idle";
+      // The park owner may close or start new work synchronously.
+      this.parkObserver?.(false);
+    }
     this.markStreamsReconnecting(retryCause);
     // The DOWN edge, from the funnel every drop passes through. `isReady()`
     // is false the moment `connection` is nulled above; publishing that here
@@ -6719,6 +6778,7 @@ export class RemoteSession<
     this.backoffTimer = setTimeout(
       () => {
         this.backoffTimer = null;
+        this.parkObserver?.(false);
         this.beginConnectGuarded();
       },
       Math.max(0, armedAt + delayMs - now),

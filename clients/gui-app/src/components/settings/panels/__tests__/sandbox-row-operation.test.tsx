@@ -36,6 +36,7 @@ import {
   type FakeSandboxBinding,
 } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { sandboxQueryKeys } from "@/lib/query-keys";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import type { SandboxPageConfiguration } from "@/lib/sandboxes/sandbox-row-lines";
 import type { SandboxCreditSource } from "@traycer/protocol/host/sandbox-control";
@@ -503,6 +504,51 @@ describe("sandbox row operations", () => {
     teamName: "Acme",
     environmentId: "env-acme",
   };
+
+  it("keeps frozen awake Resume pending until the team row is unfrozen", async () => {
+    const resume = CASES.find((entry) => entry.verb === "resume");
+    if (resume === undefined) throw new Error("Expected the Resume case");
+    mocks.configuration = TEAM_CONFIGURATION;
+    const { answer, client, main, other } = setup(resume, {
+      state: "awake",
+      frozen: true,
+    });
+    const row = await press(resume);
+    expect((await within(row).findByRole("status")).textContent).toBe(
+      resume.pending,
+    );
+    expect(
+      within(row)
+        .getByRole("button", { name: resume.pending })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+
+    await waitFor(() =>
+      expect(
+        client
+          .getQueryCache()
+          .findAll({ queryKey: sandboxQueryKeys.listAll() }),
+      ).toHaveLength(1),
+    );
+    const listQuery = client
+      .getQueryCache()
+      .findAll({ queryKey: sandboxQueryKeys.listAll() })[0];
+    act(() => {
+      client.setQueryData(listQuery.queryKey, {
+        sandboxes: [{ ...main, frozen: false }, other],
+      });
+    });
+    await waitFor(() => expect(within(row).queryByRole("status")).toBeNull());
+    expect(
+      within(row)
+        .getByRole("button", { name: "Suspend" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    await act(async () => {
+      answer.resolve({ kind: "ok", settled: true, state: "awake" });
+      await answer.promise;
+    });
+  });
 
   it.each([
     ["Editor", "editor", false, false],

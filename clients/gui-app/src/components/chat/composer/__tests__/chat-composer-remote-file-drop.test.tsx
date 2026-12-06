@@ -426,6 +426,7 @@ beforeEach(() => {
   host.requestWithOptions.mockResolvedValue({ ok: true });
   answers.client = {
     ...UNUSED_REQUESTER,
+    getActiveHostId: () => answers.tabHostId,
     requestWithOptions: host.requestWithOptions,
   };
   toasts.error.mockClear();

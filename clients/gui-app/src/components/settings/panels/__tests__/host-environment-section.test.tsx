@@ -385,6 +385,8 @@ function ownershipResult(
           owner,
           kind: "personal",
           remoteAccess: false,
+          sharingGeneration: null,
+          environmentId: null,
         },
       };
 }

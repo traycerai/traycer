@@ -54,6 +54,7 @@ import { useSandboxRunwayWarning } from "@/hooks/sandboxes/use-sandbox-runway-wa
 import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import {
   sandboxOperationShown,
+  type SandboxRowVerb,
   useSandboxOperation,
 } from "@/hooks/sandboxes/use-sandbox-operation";
 import { formatRelativeTimestamp, useSampledNow } from "@/lib/relative-time";
@@ -1126,6 +1127,15 @@ export function SandboxHeaderActions(props: {
   );
 }
 
+function headerPendingVerb(
+  pendingVerb: SandboxRowVerb | null,
+  actions: readonly SandboxCardAction[],
+): SandboxRowVerb | null {
+  return pendingVerb === "resume" && !actions.includes("resume")
+    ? null
+    : pendingVerb;
+}
+
 function SandboxHeaderActionSet(props: {
   readonly summary: SandboxSummary;
   readonly sandbox: HostScopeSandbox;
@@ -1147,6 +1157,7 @@ function SandboxHeaderActionSet(props: {
     (action) => actions.includes(action),
   );
   const pendingVerb = operation?.kind === "pending" ? operation.verb : null;
+  const visiblePendingVerb = headerPendingVerb(pendingVerb, actions);
   const verb = useSandboxVerb(summary.id);
   const destroy = useSandboxDestroy(summary);
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -1188,14 +1199,14 @@ function SandboxHeaderActionSet(props: {
         data-testid={`sandbox-card-${primary}`}
         onClick={() => run(primary)}
       >
-        {pendingVerb === primary ? (
+        {visiblePendingVerb === primary ? (
           <AgentSpinningDots
             className={undefined}
             testId={undefined}
             variant={undefined}
           />
         ) : null}
-        {pendingVerb === primary ? (
+        {visiblePendingVerb === primary ? (
           <span role="status">{sandboxVerbPendingLine(primary)}</span>
         ) : (
           SANDBOX_CARD_ACTION_LABEL[primary]
@@ -1248,9 +1259,9 @@ function SandboxHeaderActionSet(props: {
       ) : (
         props.renderActions(primaryControl, menuItems)
       )}
-      {pendingVerb !== null && pendingVerb !== primary ? (
+      {visiblePendingVerb !== null && visiblePendingVerb !== primary ? (
         <span role="status" className="text-ui-xs">
-          {sandboxVerbPendingLine(pendingVerb)}
+          {sandboxVerbPendingLine(visiblePendingVerb)}
         </span>
       ) : null}
       <SandboxOperationFailure
