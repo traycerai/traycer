@@ -888,11 +888,7 @@ function composerDeleteOnLine(
 /** A chat-composer document older than the delete that cleared its row. */
 function predatesComposerDelete(document: DraftDocument): boolean {
   const deleted = composerDeleteOnLine(document.draftId, document.ownerHostId);
-  return (
-    deleted !== undefined &&
-    document.revision > 0 &&
-    document.revision < deleted.revision
-  );
+  return deleted !== undefined && document.revision < deleted.revision;
 }
 
 /** An acknowledgement no later than the delete that cleared its row. */

@@ -30,6 +30,7 @@ import {
 import { useInterviewDraftStore } from "@/stores/composer/interview-draft-store";
 
 const HOST_ID = OWNER_HOST_ID;
+const OTHER_HOST_ID = "host-other";
 const ADDRESS = { epicId: "epic-delete", chatId: "chat-delete" };
 const KEY = chatDraftKey(ADDRESS);
 const COMPOSER_KEY = persistKey(STORE_KEYS.composerDraftByTask);
@@ -94,13 +95,13 @@ function hostLog(): HostLog {
 }
 
 /** A host that lists what `log` holds, echoes upserts, and deletes. */
-function mountHost(log: HostLog) {
+function mountHost(log: HostLog, hostId: string) {
   const subscribed = Promise.withResolvers<void>();
   const stream = drivenDraftStreamClient(() => {
     subscribed.resolve();
   });
   const session = acquireDraftMirrorSession({
-    hostId: HOST_ID,
+    hostId,
     client: withDraftTestRequestMethods({
       request: (method: string, params: unknown) => {
         if (method === "drafts.list") {
@@ -121,9 +122,9 @@ function mountHost(log: HostLog) {
           log.revisions.set(write.draftId, revision);
           const document: DraftDocument = {
             ...write,
-            ownerHostId: HOST_ID,
+            ownerHostId: hostId,
             origin: "own",
-            adoption: { state: "adopted", hostId: HOST_ID },
+            adoption: { state: "adopted", hostId },
             publication: {
               status: "unpublished",
               lastPublishedAt: null,
@@ -161,7 +162,7 @@ async function syncedRow(log: HostLog) {
   const draftId = readRow()?.draftId;
   if (draftId === null || draftId === undefined)
     throw new Error("the composer minted no draft id");
-  const { session, stream, subscribed } = mountHost(log);
+  const { session, stream, subscribed } = mountHost(log, HOST_ID);
   await subscribed;
   await session.flush([draftId]);
   expect(log.upserts.map((write) => write.draftId)).toEqual([draftId]);
@@ -446,7 +447,7 @@ describe("listed and streamed documents against a host delete", () => {
     bindComposerDraftHost(address(0), HOST_ID);
     const log = hostLog();
     log.rows = [composerDocument("fresh-id", 3, address(0))];
-    const { session, subscribed } = mountHost(log);
+    const { session, subscribed } = mountHost(log, HOST_ID);
     await subscribed;
     await session.refresh();
 
@@ -464,7 +465,7 @@ describe("listed and streamed documents against a host delete", () => {
     bindComposerDraftHost(address(0), HOST_ID);
     const log = hostLog();
     log.blob = parkBlobReads();
-    const { session, stream, subscribed } = mountHost(log);
+    const { session, stream, subscribed } = mountHost(log, HOST_ID);
     await subscribed;
 
     stream.emitFrame(
@@ -494,7 +495,7 @@ describe("listed and streamed documents against a host delete", () => {
   it("does not install a listed document the host deleted while its images were read", async () => {
     seedComposerRow(address(0), "doc-b", 1);
     const log = hostLog();
-    const { session, stream, subscribed } = mountHost(log);
+    const { session, stream, subscribed } = mountHost(log, HOST_ID);
     await subscribed;
     // Settles the first listing, so the reopen below starts a listing of its own.
     await session.refresh();
@@ -517,7 +518,7 @@ describe("listed and streamed documents against a host delete", () => {
 
   it("installs a document of a deleted id the host revived at a higher revision, and clears it again at the next delete", async () => {
     seedComposerRow(address(0), "revived", 1);
-    const { stream, subscribed } = mountHost(hostLog());
+    const { stream, subscribed } = mountHost(hostLog(), HOST_ID);
     await subscribed;
 
     stream.emitFrame(deleteFrame("revived", 5));
@@ -539,7 +540,7 @@ describe("listed and streamed documents against a host delete", () => {
     seedComposerRow(address(0), "revived", 1);
     const log = hostLog();
     log.tombstones = [{ draftId: "revived", revision: 5 }];
-    const { session, stream, subscribed } = mountHost(log);
+    const { session, stream, subscribed } = mountHost(log, HOST_ID);
     await subscribed;
     expect(rowAt(0)?.draftId).toBeNull();
     await session.refresh();
@@ -562,7 +563,7 @@ describe("listed and streamed documents against a host delete", () => {
     bindComposerDraftHost(address(0), HOST_ID);
     bindComposerDraftHost(address(1), HOST_ID);
     const log = hostLog();
-    const { session, stream, subscribed } = mountHost(log);
+    const { session, stream, subscribed } = mountHost(log, HOST_ID);
     await subscribed;
     log.revisions.set("shared", 5);
     stream.emitFrame(deleteFrame("shared", 5));
@@ -576,6 +577,61 @@ describe("listed and streamed documents against a host delete", () => {
     expect(log.upserts.map((write) => write.draftId)).toEqual(["shared"]);
     expect(rowAt(1)?.generation).toBe(rowAt(1)?.syncedGeneration);
     expect(rowAt(1)?.hostRevision).toBe(6);
+  });
+
+  it("uploads a second holder owned by another host once: a delete on one host's line leaves the other's alone", async () => {
+    seedComposerRow(address(0), "shared", 1);
+    const key = seedComposerRow(address(1), "shared", 1);
+    useComposerDraftStore.setState((state) => {
+      const row = state.drafts[key];
+      if (row === undefined) throw new Error("no row to own");
+      return {
+        drafts: {
+          ...state.drafts,
+          [key]: { ...row, ownerHostId: OTHER_HOST_ID },
+        },
+      };
+    });
+    bindComposerDraftHost(address(0), HOST_ID);
+    bindComposerDraftHost(address(1), OTHER_HOST_ID);
+    const log = hostLog();
+    const otherLog = hostLog();
+    const first = mountHost(log, HOST_ID);
+    const other = mountHost(otherLog, OTHER_HOST_ID);
+    await first.subscribed;
+    await other.subscribed;
+
+    first.stream.emitFrame(deleteFrame("shared", 5));
+    expect(rowAt(0)?.draftId).toBeNull();
+    useComposerDraftStore
+      .getState()
+      .setSnapshot(address(1), typed("typed"), null);
+    await other.session.flush(["shared"]);
+
+    expect(otherLog.upserts.map((write) => write.draftId)).toEqual(["shared"]);
+    expect(rowAt(1)?.generation).toBe(rowAt(1)?.syncedGeneration);
+    expect(rowAt(1)?.hostRevision).toBe(1);
+  });
+
+  it("keeps a revived document out when a later delete arrives during its image read and no row holds the id yet", async () => {
+    seedComposerRow(address(0), "revived", 1);
+    const log = hostLog();
+    log.blob = parkBlobReads();
+    const { stream, subscribed } = mountHost(log, HOST_ID);
+    await subscribed;
+
+    stream.emitFrame(deleteFrame("revived", 5));
+    expect(rowAt(0)?.draftId).toBeNull();
+    stream.emitFrame(
+      upsertFrame(withImage(composerDocument("revived", 6, address(0))), 6),
+    );
+    await log.blob.requested;
+    stream.emitFrame(deleteFrame("revived", 7));
+    log.blob.release();
+    await vi.waitFor(heldReadsReleased);
+
+    expect(rowAt(0)?.draftId).toBeNull();
+    expect(rowAt(0)?.content).not.toEqual(typed("listed"));
   });
 
   it("writes the composer store once per run of chat-composer rows and once for the acknowledgements", async () => {
@@ -616,7 +672,7 @@ describe("listed and streamed documents against a host delete", () => {
       composerDocument("order-composer", 2, address(0)),
       interviewDocument("order-interview", 2, address(1), "block-1"),
     ];
-    const { subscribed } = mountHost(log);
+    const { subscribed } = mountHost(log, HOST_ID);
     await subscribed;
     for (const stop of stops) stop();
 
@@ -630,7 +686,7 @@ describe("listed and streamed documents against a host delete", () => {
       composerDocument("plain-row", 2, address(0)),
       withImage(composerDocument("image-row", 2, address(1))),
     ];
-    const { session } = mountHost(log);
+    const { session } = mountHost(log, HOST_ID);
     await log.blob.requested;
 
     expect(rowAt(0)?.content).toEqual(typed("listed"));
@@ -654,7 +710,7 @@ describe("listed and streamed documents against a host delete", () => {
       composerDocument("shared", 2, address(0)),
       { ...composerDocument("renamed", 3, address(0)), supersedes: "shared" },
     ];
-    const { subscribed } = mountHost(log);
+    const { subscribed } = mountHost(log, HOST_ID);
     await subscribed;
 
     expect(rowAt(0)?.draftId).toBe("renamed");
@@ -674,7 +730,7 @@ describe("listed and streamed documents against a host delete", () => {
     const earlier = rowAt(0);
     const log = hostLog();
     log.rows = [composerDocument("shared", 2, address(1))];
-    const { subscribed } = mountHost(log);
+    const { subscribed } = mountHost(log, HOST_ID);
     await subscribed;
 
     expect(rowAt(1)?.content).toEqual(typed("listed"));
@@ -688,7 +744,7 @@ describe("listed and streamed documents against a host delete", () => {
     seedComposerRow(address(1), "shared", 1);
     const log = hostLog();
     log.tombstones = [{ draftId: "shared", revision: 4 }];
-    const { session, stream, subscribed } = mountHost(log);
+    const { session, stream, subscribed } = mountHost(log, HOST_ID);
     await subscribed;
     expect(rowAt(0)?.draftId).toBeNull();
     const other = rowAt(1);
@@ -710,7 +766,7 @@ describe("listed and streamed documents against a host delete", () => {
     seedComposerRow(address(1), "shared", 1);
     markUnsent(1);
     const log = hostLog();
-    const { stream, subscribed } = mountHost(log);
+    const { stream, subscribed } = mountHost(log, HOST_ID);
     await subscribed;
 
     stream.emitFrame(deleteFrame("shared", 5));
