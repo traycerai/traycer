@@ -226,11 +226,17 @@ vi.mock("@/lib/host/stream-runtime-context", () => ({
 // `streamState.client` pair keeps its old meaning: `id === null` means "no
 // local host", and assigning a NEW `streamState.client` object is what the
 // provider reads as a respawn that must teardown and reopen.
+const reactiveLocalEntries = new Map<string, HostDirectoryEntry>();
 vi.mock("@/hooks/host/use-reactive-local-host-entry", () => ({
-  useReactiveLocalHostEntry: (): HostDirectoryEntry | null =>
-    hostState.id === null
-      ? null
-      : { ...mockLocalHostEntry, hostId: hostState.id },
+  useReactiveLocalHostEntry: (): HostDirectoryEntry | null => {
+    if (hostState.id === null) return null;
+    let entry = reactiveLocalEntries.get(hostState.id);
+    if (entry === undefined) {
+      entry = { ...mockLocalHostEntry, hostId: hostState.id };
+      reactiveLocalEntries.set(hostState.id, entry);
+    }
+    return entry;
+  },
 }));
 
 vi.mock("@/hooks/host/use-host-stream-client-for", async () => {

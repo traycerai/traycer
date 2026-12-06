@@ -178,6 +178,8 @@ export interface HostServingDecision {
    * `null` before its first one.
    */
   readonly servingPeerMethods: ReadonlySet<string> | null;
+  /** Unary handshake when a stream caller supplies stream support above. */
+  readonly servingPeerUnaryMethods?: ReadonlySet<string> | null;
   /** Latest compatible stream handshake, when held by a reactive consumer. */
   readonly servingPeerStreamMethods?: ReadonlyMap<string, SchemaVersion> | null;
   /**
@@ -270,9 +272,21 @@ function streamFamilyAnswerer(
     (serving.servingPeerStreamMethods === undefined
       ? getNegotiatedStreamMethodVersion(peer.hostId, streamMethod) !== null
       : serving.servingPeerStreamMethods?.has(streamMethod) === true);
+  const unaryMethods =
+    serving.servingPeerUnaryMethods === undefined
+      ? serving.servingPeerMethods
+      : serving.servingPeerUnaryMethods;
+  const familyPrefix = streamMethod.slice(0, streamMethod.lastIndexOf("."));
+  const familySupported = Object.entries(HOST_UNARY_RPC_ROUTES).every(
+    ([name, route]) =>
+      route !== "account-wide-stream" ||
+      !name.startsWith(`${familyPrefix}.`) ||
+      unaryMethods?.has(name) === true,
+  );
   return accountWideAnswerer(streamMethod, null, {
     ...serving,
-    servingPeerMethods: supported ? new Set([streamMethod]) : null,
+    servingPeerMethods:
+      supported && familySupported ? new Set([streamMethod]) : null,
   });
 }
 
@@ -393,6 +407,21 @@ export function decideHostStreamDispatch(
   selectedHost: HostDirectoryEntry | null,
   serving: HostServingDecision,
 ): HostRpcDispatchDecision {
+  const familyPrefix = method.slice(0, method.lastIndexOf("."));
+  const hasStreamFamily = Object.entries(HOST_UNARY_RPC_ROUTES).some(
+    ([name, route]) =>
+      route === "account-wide-stream" && name.startsWith(`${familyPrefix}.`),
+  );
+  if (plan.pool !== null && hasStreamFamily) {
+    const peer = serving.servingPeer;
+    return {
+      kind: "dispatch",
+      entry:
+        peer !== null && streamFamilyAnswerer(method, serving) === "computer"
+          ? peer
+          : plan.pool,
+    };
+  }
   return decideHostRpcDispatch(
     method,
     HOST_STREAM_RPC_ROUTES[method],

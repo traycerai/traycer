@@ -107,7 +107,11 @@ function useStreamServingDecision(
       : (appServing.servingPeer?.hostId ?? null);
   const methods = useNegotiatedStreamMethods(computerHostId, method);
   if (options.computerScope === "app-serving-peer") {
-    return { ...appServing, servingPeerMethods: methods };
+    return {
+      ...appServing,
+      servingPeerMethods: methods,
+      servingPeerUnaryMethods: appServing.servingPeerMethods,
+    };
   }
   return {
     servingPeer: target,

@@ -1421,10 +1421,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
   const cloudFeedClient = useMemo(() => {
     if (cloudFeedPeerHostId !== undefined) {
       if (cloudFeedPeerHostId === null) return null;
-      return (
-        hostBinding?.hostClient.createRequesterForHostId(cloudFeedPeerHostId) ??
-        null
-      );
+      return resolveNamedHostClient(hostBinding, cloudFeedPeerHostId);
     }
     if (
       client !== null ||

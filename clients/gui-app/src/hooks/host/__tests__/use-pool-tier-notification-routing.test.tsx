@@ -583,36 +583,17 @@ describe("routing with separate unary and stream handshakes", () => {
         expect(computerStream.subscribes).toEqual([]);
         advertiseStream();
       } else {
-        const previous = messenger.calls.length;
         advertiseStream();
-        expect(createGroup.hasAttribute("disabled")).toBe(true);
-        expect(computerStream.subscribes).toEqual([subscription]);
         act(() => {
-          computerStream.sessions[0].emit(
-            {
-              kind: "snapshot",
-              hasBinaryPayload: false,
-              view: {
-                ...organizationView,
-                groups: { ...organizationView.groups, version: "42" },
-              },
-            },
-            null,
-          );
+          recordNegotiatedHostManifest(computer.hostId, {
+            "organization.read": organizationVersion,
+            "organization.refresh": organizationVersion,
+          });
         });
-        await waitFor(() => {
-          expect(
-            queryClient.getQueryData<OrganizationView>(
-              organizationKeys.view(computer.hostId, userId),
-            )?.groups.version,
-          ).toBe("42");
-        });
-        fireEvent.click(createGroup);
-        fireEvent.click(read);
-        fireEvent.click(refresh);
-        expect(messenger.calls).toHaveLength(previous);
-        expect(computerRecovery).toHaveBeenCalledTimes(1);
-        expect(poolStream.sessions[0].closed).toBe(true);
+        expect(createGroup.hasAttribute("disabled")).toBe(false);
+        expect(computerStream.subscribes).toEqual([]);
+        expect(poolStream.sessions[0].closed).toBe(false);
+        await exerciseOperations(poolEntry.hostId);
         advertiseUnary();
       }
 
