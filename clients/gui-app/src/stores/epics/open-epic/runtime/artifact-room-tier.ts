@@ -559,7 +559,7 @@ export interface ArtifactRoomTier {
     artifactRoomId: string,
     sourceDocGuid: string | null,
   ): ArtifactBodyReplaySource | null;
-  cancelCarryWaiters(): void;
+  cancelCarryWaiters(artifactRoomId: string | undefined): void;
   cancelCarryAvailability(artifactRoomId: string): void;
   revokeCarryAdmissions(artifactRoomId: string): void;
   readCarryManifest(
@@ -3207,8 +3207,13 @@ export function createArtifactRoomTier(
       return result;
     },
 
-    cancelCarryWaiters() {
-      for (const entry of replicas.values()) cancelCarryWaiters(entry);
+    cancelCarryWaiters(artifactRoomId) {
+      if (artifactRoomId === undefined) {
+        for (const entry of replicas.values()) cancelCarryWaiters(entry);
+      } else {
+        const entry = replicas.get(artifactRoomId);
+        if (entry !== undefined) cancelCarryWaiters(entry);
+      }
     },
 
     cancelCarryAvailability(artifactRoomId) {

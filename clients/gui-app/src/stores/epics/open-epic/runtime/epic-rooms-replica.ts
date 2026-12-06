@@ -641,7 +641,9 @@ export function createEpicRoomsReplica(
     // the tier applies the rule. That is what lets one rooms replica serve
     // both heads.
     if (event.docGuid !== null) {
-      tier.cancelCarryAvailability(event.artifactRoomId);
+      // Even a same-GUID seed ends the old generation's coverage reads.
+      // Its offered bytes stay in the tier for reconciliation.
+      tier.cancelCarryWaiters(event.artifactRoomId);
       bodyGenerationByRoom.set(event.artifactRoomId, nextBodyGeneration);
       nextBodyGeneration += 1;
     }

@@ -2213,7 +2213,7 @@ export function createEpicReplicaRuntime(
   function detachTransport(): void {
     if (disposed || transportDetached) return;
     transportDetached = true;
-    tier.cancelCarryWaiters();
+    tier.cancelCarryWaiters(undefined);
     rooms.cancelTakeoverSeedReads();
     // Fence incoming frames and end subscriptions while keeping the local
     // replica and its unsynced work available for the registry to retain.
