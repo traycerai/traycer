@@ -156,10 +156,9 @@ export function MermaidNodeView(props: NodeViewProps) {
       setDraft(code);
       source?.rebase(code);
     };
-    editor.on("transaction", onTransaction);
-    return () => {
-      editor.off("transaction", onTransaction);
-    };
+    return observeEditorOverlay(editor, (attachment) =>
+      attachment.on("transaction", onTransaction),
+    );
   }, [editing, editor, getPos]);
 
   const commitDraft = useCallback(
