@@ -33,7 +33,9 @@ function observeCarryWrites(runtime: EpicReplicaRuntime) {
       const result = accept(request, current);
       if (
         request.update !== null &&
-        (request.admission === "commit" || request.admission === undefined)
+        (request.admission === "commit" ||
+          request.admission === "coverage" ||
+          request.admission === undefined)
       ) {
         const write: (typeof writes)[number] = { request, result: undefined };
         writes.push(write);
