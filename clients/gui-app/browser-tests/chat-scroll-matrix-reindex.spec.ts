@@ -35,27 +35,24 @@ interface FollowWatch {
   readonly unmountedFrames: number;
 }
 
-/** The first ordinal of the rows the snapshot hydrated at mount: the span
- *  that reaches the end of the transcript. */
-async function mountTailStart(page: Page): Promise<number> {
-  const start = await page.evaluate(() => {
-    const state = window.__chatScrollProbe.windowState();
-    if (state === null) return null;
-    const tail = state.spans.reduce<(typeof state.spans)[number] | null>(
-      (last, span) =>
-        last === null || span.toOrdinal > last.toOrdinal ? span : last,
-      null,
-    );
-    return tail?.fromOrdinal ?? null;
-  });
-  if (start === null) throw new Error("no hydrated tail at mount");
-  return start;
+interface OrdinalSpan {
+  readonly fromOrdinal: number;
+  readonly toOrdinal: number;
 }
 
-/** Wheels far up, in a few long steps, onto a row that was a placeholder at
- *  mount. */
-async function parkAboveMountTail(page: Page): Promise<ChatScrollView> {
-  const tailStart = await mountTailStart(page);
+/** The hydrated spans, each `[fromOrdinal, toOrdinal)`. */
+async function hydratedSpans(page: Page): Promise<readonly OrdinalSpan[]> {
+  const spans = await page.evaluate(
+    () => window.__chatScrollProbe.windowState()?.spans ?? null,
+  );
+  if (spans === null) throw new Error("no window state");
+  return spans;
+}
+
+/** Wheels far up, in a few long steps, onto a row that was a placeholder
+ *  when the wheel began. */
+async function parkOnPlaceholderRow(page: Page): Promise<ChatScrollView> {
+  const hydratedBefore = await hydratedSpans(page);
   await pointAtTranscript(page);
   await wheel(
     page,
@@ -65,10 +62,14 @@ async function parkAboveMountTail(page: Page): Promise<ChatScrollView> {
   await nextFrames(page, 2);
   const view = await restHydrated(page);
   expect(view.mode).toBe("free-scrolling");
+  const ordinal = await readingOrdinal(page);
+  if (ordinal === null) throw new Error("no reading row");
   expect(
-    await readingOrdinal(page),
-    "the reading row was a placeholder at mount",
-  ).toBeLessThan(tailStart);
+    hydratedBefore.filter(
+      (span) => ordinal >= span.fromOrdinal && ordinal < span.toOrdinal,
+    ),
+    `spans hydrated before the wheel that hold the reading row (ordinal ${String(ordinal)})`,
+  ).toEqual([]);
   return view;
 }
 
@@ -96,7 +97,7 @@ async function parkNearTail(page: Page): Promise<ChatScrollView> {
 async function park(page: Page, position: ParkPosition): Promise<AtIntent> {
   const view =
     position === "cold"
-      ? await parkAboveMountTail(page)
+      ? await parkOnPlaceholderRow(page)
       : await parkNearTail(page);
   const intent = intentOf(view);
   if (intent.kind !== "at") throw new Error("the reader is not parked");
@@ -222,7 +223,7 @@ test.describe("R1: a reader parked through a re-index", () => {
     }) => {
       await parkedCase(page, {
         position,
-        label: `R1 ${position}`,
+        label: `R1 ${position} a bare re-index`,
         query: "",
         assertsNoFollow: true,
         check: expectAtRest,
@@ -239,7 +240,7 @@ test.describe("R1: a reader parked through a re-index", () => {
     }) => {
       await parkedCase(page, {
         position,
-        label: `R1 ${position}`,
+        label: `R1 ${position} a turn another agent starts`,
         query: "",
         assertsNoFollow: true,
         check: expectAtRest,
@@ -267,7 +268,7 @@ test.describe("R1: a reader parked through a re-index", () => {
     }) => {
       await parkedCase(page, {
         position,
-        label: `R1 ${position}`,
+        label: `R1 ${position} a slow resnapshot`,
         query: "",
         assertsNoFollow: true,
         check: expectAtRest,
@@ -298,7 +299,7 @@ test.describe("R1: a reader parked through a re-index", () => {
     }) => {
       await parkedCase(page, {
         position,
-        label: `R1 ${position}`,
+        label: `R1 ${position} a slow index stream`,
         query: "&skeletonChunkMs=80",
         assertsNoFollow: true,
         check: expectAtRest,
@@ -366,6 +367,11 @@ async function narrowWhileIndexIsVoid(page: Page): Promise<void> {
   await page.evaluate(() => window.__chatScrollProbe.releaseResnapshots());
   await expectRecovered(page, 2, 8_000);
   await startStream(page);
+}
+
+async function narrowThroughVoidIndex(page: Page): Promise<void> {
+  await narrowWhileIndexIsVoid(page);
+  await turnEnds(page);
 }
 
 async function expectStillAway(
@@ -497,13 +503,26 @@ test.describe("R2: a reader parked while the pane changes under a running turn",
       });
     });
 
-    test(`the pane narrows while the index is void (${position})`, async ({
+    test(`the pane narrows while the index is void: never follows the tail (${position})`, async ({
+      page,
+    }) => {
+      await parkedCase(page, {
+        position,
+        label: `R2 ${position} the pane narrows while the index is void`,
+        query: "",
+        assertsNoFollow: true,
+        events: narrowThroughVoidIndex,
+        check: null,
+      });
+    });
+
+    test(`the pane narrows while the index is void: the reading row is held (${position})`, async ({
       page,
     }) => {
       // Near the tail, when the index returns at the narrower width, the
       // reader rests on a later row on some runs and on the reading row on
-      // others. An intermittent result can be asserted neither way, so the
-      // case does not run until the reading row is held through a width
+      // others. An intermittent result can be asserted neither way, so this
+      // claim does not run until the reading row is held through a width
       // change made while the index is void.
       test.fixme(
         position === "near the tail",
@@ -513,11 +532,8 @@ test.describe("R2: a reader parked while the pane changes under a running turn",
         position,
         label: `R2 ${position} the pane narrows while the index is void`,
         query: "",
-        assertsNoFollow: true,
-        events: async (p) => {
-          await narrowWhileIndexIsVoid(p);
-          await turnEnds(p);
-        },
+        assertsNoFollow: false,
+        events: narrowThroughVoidIndex,
         check: expectStillAway,
       });
     });
