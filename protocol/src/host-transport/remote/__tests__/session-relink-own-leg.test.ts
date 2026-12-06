@@ -80,11 +80,17 @@ import {
   RELAY_DIAL_TIMEOUT_MS,
   RESUME_HOLD_MS,
   RESUME_MASK_MS,
+  RECONNECT_INITIAL_BACKOFF_MS,
+  RECONNECT_MAX_BACKOFF_MS,
 } from "../config";
 import type { AttachGrantProvider, AttachGrantProvision } from "../grant";
 import { NoiseChannel } from "../noise-channel";
 import * as relaySocketModule from "../relay-socket";
-import { HostTransportFailureError } from "../rpc-types";
+import {
+  HostTransportFailureError,
+  RetryableTransportError,
+  mayHaveReachedHost,
+} from "../rpc-types";
 import { RemoteSession, type RemoteSessionEvidence } from "../session";
 import { countWebCrypto, settleNoise } from "./web-crypto-completion-fixture";
 
@@ -222,6 +228,13 @@ class Leg implements StreamWebSocketLike {
 
   deliverControl(type: RelayControl): void {
     this.onmessage?.({ type: "text", data: JSON.stringify({ type }) });
+  }
+
+  deliverKilled(reason: string): void {
+    this.onmessage?.({
+      type: "text",
+      data: JSON.stringify({ type: "killed", reason }),
+    });
   }
 }
 
@@ -742,10 +755,21 @@ interface Fixture {
   readonly retryCauses: (FatalErrorDetails | null)[];
   readonly readinessLost: Mock<() => void>;
   readonly recovered: Mock<() => void>;
+  readonly stopRecoveryObservation: () => void;
   readonly setOpenBearer: (bearer: string) => void;
 }
 
 const opened: Session[] = [];
+
+function nextAvailabilityRecovery(session: Session): Promise<void> {
+  return new Promise((resolve) => {
+    let unsubscribe = (): void => undefined;
+    unsubscribe = session.subscribeAvailabilityRecovered(() => {
+      unsubscribe();
+      resolve();
+    });
+  });
+}
 
 async function until(condition: () => boolean): Promise<void> {
   await settleNoise();
@@ -834,7 +858,8 @@ async function readyFixture(config: FixtureConfig): Promise<Fixture> {
   const readinessLost = vi.fn<() => void>();
   const recovered = vi.fn<() => void>();
   session.subscribeReadinessLost(readinessLost);
-  session.subscribeAvailabilityRecovered(recovered);
+  const stopRecoveryObservation =
+    session.subscribeAvailabilityRecovered(recovered);
   return {
     relay,
     session,
@@ -846,6 +871,7 @@ async function readyFixture(config: FixtureConfig): Promise<Fixture> {
     retryCauses,
     readinessLost,
     recovered,
+    stopRecoveryObservation,
     setOpenBearer: (bearer) => {
       openBearer = bearer;
     },
@@ -978,6 +1004,159 @@ const OK_GRANT: AttachGrantProvision = {
 };
 
 describe("RemoteSession relink on an own-leg loss", () => {
+  it("immediately replaces each suspended current leg for a held observer and parks while the host is away", async () => {
+    const fixture = await readyFixture(LIVE);
+    const { relay, session, spies, statuses } = fixture;
+    relay.host().hostAway = true;
+    relay.expireRows = true;
+
+    for (let replacement = 1; replacement <= 2; replacement += 1) {
+      const absentBefore = spies.reportDialHostAbsent.mock.calls.length;
+      relay.onFreshAck = (leg) => {
+        relay.host().hostAway = true;
+        leg.deliverControl("host_detached");
+      };
+      const killedAt = Date.now();
+      relay.currentLeg().deliverKilled("suspended");
+
+      await until(
+        () => spies.reportDialHostAbsent.mock.calls.length === absentBefore + 1,
+      );
+      expect(relay.dialTimes.at(-1)).toBe(killedAt);
+      expect(session.isReady()).toBe(false);
+      expect(relay.legs).toHaveLength(replacement + 1);
+    }
+
+    const lastParkedLeg = relay.currentLeg();
+    await step(RECONNECT_MAX_BACKOFF_MS + 1);
+    expect(relay.currentLeg()).toBe(lastParkedLeg);
+    relay.onFreshAck = null;
+    relay.hostAttach();
+    await until(() => session.isReady() && statuses.at(-1)?.status === "open");
+    expect(relay.requestStreamIds).toHaveLength(0);
+  });
+
+  it("ignores a suspended kill delivered by a retired leg after the replacement is ready", async () => {
+    const fixture = await readyFixture(LIVE);
+    const { relay, session, grants } = fixture;
+    const retiredLeg = relay.currentLeg();
+    const retiredMessage = retiredLeg.onmessage;
+    if (retiredMessage === null) throw new Error("retired leg has no handler");
+    const recovery = nextAvailabilityRecovery(session);
+
+    retiredLeg.deliverKilled("suspended");
+    await recovery;
+    await until(() => session.isReady());
+    const grantsAfterRecovery = grants.mock.calls.length;
+
+    const readinessLosses = fixture.readinessLost.mock.calls.length;
+    retiredMessage({
+      type: "text",
+      data: JSON.stringify({ type: "killed", reason: "suspended" }),
+    });
+    await settleNoise();
+
+    expect(session.isReady()).toBe(true);
+    expect(fixture.readinessLost).toHaveBeenCalledTimes(readinessLosses);
+    expect(grants).toHaveBeenCalledTimes(grantsAfterRecovery);
+    expect(relay.legs).toHaveLength(2);
+  });
+
+  it("does not redial for a zero-reference session after its only sent unkeyed call settles", async () => {
+    const fixture = await readyFixture(LIVE);
+    const { relay, session, grants, stream, stopRecoveryObservation } = fixture;
+    relay.holdUnary = true;
+    const request = track(callStatus(session));
+    await until(() => relay.pendingRequests.length === 1);
+    const retiredLeg = relay.currentLeg();
+    const retiredMessage = retiredLeg.onmessage;
+    if (retiredMessage === null) throw new Error("retired leg has no handler");
+    stream.close();
+    stopRecoveryObservation();
+    relay.host().hostAway = true;
+    retiredLeg.deliverKilled("suspended");
+    await until(() => request.settled);
+
+    expect(request.error).toBeInstanceOf(HostTransportFailureError);
+    expect(mayHaveReachedHost(request.error)).toBe(true);
+    const grantsAtRest = grants.mock.calls.length;
+    retiredMessage({
+      type: "text",
+      data: JSON.stringify({ type: "killed", reason: "suspended" }),
+    });
+    await settleNoise();
+    expect(grants).toHaveBeenCalledTimes(grantsAtRest);
+    expect(relay.legs).toHaveLength(1);
+  });
+
+  it.each(["start-before-force", "force-before-start"])(
+    "%s during suspension loss leaves the next failed grant on its ordinary retry tier",
+    async (order) => {
+      const { relay, session, grants } = await readyFixture(LIVE);
+      // Spend the healthy session's immediate recovery rung before testing the next one.
+      relay.currentLeg().deliverKilled("session_reset");
+      await advanceUntil(
+        () => session.isReady(),
+        RECONNECT_INITIAL_BACKOFF_MS * 2,
+      );
+      const grantsBeforeKill = grants.mock.calls.length;
+      const legsBeforeKill = relay.legs.length;
+      grants.mockResolvedValueOnce({
+        kind: "unavailable",
+        detail: "replacement grant unavailable",
+        context: "",
+      });
+      const read = deferred<CallOutcome>();
+      session.subscribeReadinessLost(() => {
+        if (order === "start-before-force") session.start();
+        session.forceReconnect("readiness-lost");
+        if (order === "force-before-start") session.start();
+        read.resolve(track(callStatus(session)));
+      });
+      relay.currentLeg().deliverKilled("suspended");
+      const outcome = await read.promise;
+      await until(() => outcome.settled);
+      expect(outcome.error).toBeInstanceOf(RetryableTransportError);
+      expect(mayHaveReachedHost(outcome.error)).toBe(false);
+      await step(RECONNECT_INITIAL_BACKOFF_MS / 2 - 1);
+      expect(grants).toHaveBeenCalledTimes(grantsBeforeKill + 1);
+      await advanceUntil(
+        () => session.isReady(),
+        RECONNECT_INITIAL_BACKOFF_MS * 2,
+      );
+      expect(grants).toHaveBeenCalledTimes(grantsBeforeKill + 2);
+      expect(relay.legs).toHaveLength(legsBeforeKill + 1);
+      expect(relay.requestStreamIds).toHaveLength(0);
+    },
+  );
+
+  it.each(["policy_violation", "future-kill-reason"])(
+    "keeps %s behind the full 15-second retry floor",
+    async (reason) => {
+      const fixture = await readyFixture(LIVE);
+      const { relay, session, grants } = fixture;
+      const recovery = nextAvailabilityRecovery(session);
+      const killedAt = Date.now();
+      relay.currentLeg().deliverKilled(reason);
+      const grantsBeforeDelay = grants.mock.calls.length;
+
+      await step(RECONNECT_MAX_BACKOFF_MS / 2 - 1);
+      expect(relay.legs).toHaveLength(1);
+      expect(grants).toHaveBeenCalledTimes(grantsBeforeDelay);
+
+      await advanceUntil(
+        () => session.isReady(),
+        RECONNECT_MAX_BACKOFF_MS + 1_000,
+      );
+      await recovery;
+      expect(relay.legs).toHaveLength(2);
+      expect(grants).toHaveBeenCalledTimes(grantsBeforeDelay + 1);
+      expect(
+        (relay.dialTimes[1] ?? killedAt) - killedAt,
+      ).toBeGreaterThanOrEqual(RECONNECT_MAX_BACKOFF_MS / 2);
+    },
+  );
+
   beforeEach(() => {
     vi.useFakeTimers();
     countWebCrypto();

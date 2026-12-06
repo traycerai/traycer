@@ -7,8 +7,7 @@ import {
   providerRateLimitsSchema,
   providerRateLimitWindows,
 } from "@traycer/protocol/host/rate-limit";
-import { isProviderUsageAllowed } from "@/lib/rate-limit-providers";
-import type { ProviderRateLimitSnapshot } from "@/lib/rate-limits/rate-limit-envelope";
+
 import {
   fixedProviderWindowKeys,
   formatCompactWindowDuration,
@@ -16,26 +15,9 @@ import {
   providerWindowEntries,
 } from "@/lib/rate-limits/rate-limit-window-catalog";
 
-function isGuiSnapshot(
-  value: ProviderRateLimits,
-): value is ProviderRateLimitSnapshot {
-  return !value.available || isProviderUsageAllowed(value.provider);
-}
-
-/**
- * Every fixture below is parsed through the wire schema before it is used, so a
- * shape that has drifted from the protocol fails here rather than certifying a
- * catalog arm against a payload no host would ever send. An available reading
- * for a provider the GUI does not display is not a snapshot the catalog accepts.
- */
-function wire(rateLimits: ProviderRateLimits): ProviderRateLimitSnapshot {
-  const parsed = providerRateLimitsSchema.parse(rateLimits);
-  if (!isGuiSnapshot(parsed)) {
-    throw new Error(
-      `usage fixture for ${parsed.provider} is not a GUI snapshot`,
-    );
-  }
-  return parsed;
+/** Parse every fixture through the wire schema before using it. */
+function wire(rateLimits: ProviderRateLimits): ProviderRateLimits {
+  return providerRateLimitsSchema.parse(rateLimits);
 }
 
 function windowOf(
@@ -63,7 +45,7 @@ function modelWindow(
   return { displayName, usedPercent, resetsAt: null, durationMinutes: null };
 }
 
-const CLAUDE_CODE: ProviderRateLimitSnapshot = wire({
+const CLAUDE_CODE: ProviderRateLimits = wire({
   provider: "claude-code",
   available: true,
   subscriptionType: "max",
@@ -88,7 +70,7 @@ const CLAUDE_CODE: ProviderRateLimitSnapshot = wire({
   extraUsage: null,
 });
 
-const CODEX: ProviderRateLimitSnapshot = wire({
+const CODEX: ProviderRateLimits = wire({
   provider: "codex",
   available: true,
   planType: "pro",
@@ -110,7 +92,7 @@ const CODEX: ProviderRateLimitSnapshot = wire({
   rateLimitReachedType: null,
 });
 
-const OPENCODE: ProviderRateLimitSnapshot = wire({
+const OPENCODE: ProviderRateLimits = wire({
   provider: "opencode",
   available: true,
   credentialGeneration: "gen-1",
@@ -119,7 +101,7 @@ const OPENCODE: ProviderRateLimitSnapshot = wire({
   monthly: { ...windowOf(30, 2_500_000, 43_200), status: "ok" },
 });
 
-const KIMI: ProviderRateLimitSnapshot = wire({
+const KIMI: ProviderRateLimits = wire({
   provider: "kimi",
   available: true,
   fiveHour: windowOf(10, 1_800_000, 300),
@@ -134,7 +116,7 @@ const KIMI: ProviderRateLimitSnapshot = wire({
 function grokWire(overrides: {
   readonly periodType: string | null;
   readonly period: ProviderRateLimitWindow | null;
-}): ProviderRateLimitSnapshot {
+}): ProviderRateLimits {
   return wire({
     provider: "grok",
     available: true,
@@ -150,12 +132,12 @@ function grokWire(overrides: {
   });
 }
 
-const GROK: ProviderRateLimitSnapshot = grokWire({
+const GROK: ProviderRateLimits = grokWire({
   periodType: "USAGE_PERIOD_TYPE_MONTHLY",
   period: windowOf(44, 2_000_000, null),
 });
 
-const CURSOR: ProviderRateLimitSnapshot = wire({
+const CURSOR: ProviderRateLimits = wire({
   provider: "cursor",
   available: true,
   cycleStart: 1_000_000,
@@ -173,7 +155,7 @@ const CURSOR: ProviderRateLimitSnapshot = wire({
   displayMessage: null,
 });
 
-const OPENROUTER: ProviderRateLimitSnapshot = wire({
+const OPENROUTER: ProviderRateLimits = wire({
   provider: "openrouter",
   available: true,
   limit: null,
@@ -186,14 +168,14 @@ const OPENROUTER: ProviderRateLimitSnapshot = wire({
   balance: 6,
 });
 
-const KILOCODE: ProviderRateLimitSnapshot = wire({
+const KILOCODE: ProviderRateLimits = wire({
   provider: "kilocode",
   available: true,
   creditBalance: 12.5,
   passState: "active",
 });
 
-const HUGGINGFACE: ProviderRateLimitSnapshot = wire({
+const HUGGINGFACE: ProviderRateLimits = wire({
   provider: "huggingface",
   available: true,
   includedUsd: 2,
@@ -206,7 +188,7 @@ const HUGGINGFACE: ProviderRateLimitSnapshot = wire({
   periodEnd: null,
 });
 
-const UNAVAILABLE: ProviderRateLimitSnapshot = wire({
+const UNAVAILABLE: ProviderRateLimits = wire({
   provider: "claude-code",
   available: false,
   reason: "usage_fetch_failed",

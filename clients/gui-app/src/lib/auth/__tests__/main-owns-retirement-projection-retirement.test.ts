@@ -393,7 +393,7 @@ describe("main owns retirement: cross-window projection", () => {
         expect(await shared.credentialsUser(pair.file.environment)).toBe(
           "user-2",
         );
-        expect(await shared.accountPresent(pair.main, "user-1")).toBe(false);
+        expect(await shared.accountAbsent(pair.main, "user-1")).toBe(true);
         expect(await shared.accountPresent(pair.main, "user-2")).toBe(true);
       } finally {
         if (hold.held > 0) shared.releaseHold(hold);
@@ -438,7 +438,7 @@ describe("main owns retirement: cross-window projection", () => {
           expect(
             await shared.credentialsUser(pair.file.environment),
           ).toBeNull();
-          expect(await shared.accountPresent(pair.main, "user-1")).toBe(false);
+          expect(await shared.accountAbsent(pair.main, "user-1")).toBe(true);
           expect(await shared.accountPresent(pair.main, "user-2")).toBe(
             next.accountId === "user-1",
           );

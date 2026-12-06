@@ -3,6 +3,7 @@ import {
   TUI_HARNESS_ID_TO_PROVIDER_ID,
   providerProfileAccentColorSchema,
   type ProviderProfile,
+  type ProvidersListResponse,
 } from "@traycer/protocol/host/provider-schemas";
 import { composeRequestAbort, untilAborted } from "../auth/request-abort";
 import { isRedirectAnswer } from "../auth/redirect-answer";
@@ -107,12 +108,19 @@ export type EnvironmentProviderKeyRecord = z.infer<
   typeof providerKeyListRowSchema
 >;
 
+/** The same shape as a computer's list: an id a person removed, never a row, with the ids folded into it. */
+export type EnvironmentRemovedProfile = NonNullable<
+  ProvidersListResponse["removedProfiles"]
+>[number];
+
 export interface EnvironmentProfileRecords {
   readonly profileSyncEnabled: boolean;
+  /** Each row lists the environment's aliases that name it. */
   readonly providers: readonly {
     readonly providerId: string;
     readonly profiles: readonly ProviderProfile[];
   }[];
+  readonly removedProfiles: readonly EnvironmentRemovedProfile[];
   readonly providerKeys: readonly EnvironmentProviderKeyRecord[];
 }
 
@@ -346,6 +354,14 @@ function harnessOf(providerId: string): string {
   );
 }
 
+function providerOf(harnessId: string): string {
+  return (
+    Object.entries(TUI_HARNESS_ID_TO_PROVIDER_ID).find(
+      ([harness]) => harness === harnessId,
+    )?.[1] ?? harnessId
+  );
+}
+
 /** Standing is computed by the broker, never against the app's clock. */
 export async function readProfileRecordsViaHttp(
   authnBaseUrl: string,
@@ -368,14 +384,27 @@ export async function readProfileRecordsViaHttp(
   if (!parsed.data.enabled)
     return {
       kind: "ok",
-      list: { profileSyncEnabled: false, providers: [], providerKeys: [] },
+      list: {
+        profileSyncEnabled: false,
+        providers: [],
+        removedProfiles: [],
+        providerKeys: [],
+      },
     };
+  const { records, removed, aliases } = parsed.data;
+  // A computer-scoped alias names that computer's own id; the session is no computer.
+  const aliasesOf = (harnessId: string, profileId: string): string[] =>
+    aliases
+      .filter(
+        (alias) =>
+          alias.sourceScope === "environment" &&
+          alias.harnessId === harnessId &&
+          alias.profileId === profileId,
+      )
+      .map((alias) => alias.oldProfileId);
   const groups = new Map<string, ProviderProfile[]>();
-  for (const record of parsed.data.records) {
-    const providerId =
-      Object.entries(TUI_HARNESS_ID_TO_PROVIDER_ID).find(
-        ([harness]) => harness === record.harnessId,
-      )?.[1] ?? record.harnessId;
+  for (const record of records) {
+    const providerId = providerOf(record.harnessId);
     const profiles = groups.get(providerId) ?? [];
     const color = providerProfileAccentColorSchema.safeParse(record.color);
     profiles.push({
@@ -402,6 +431,7 @@ export async function readProfileRecordsViaHttp(
       ambientDriftNotice: null,
       personNotice: record.readerLabel === "live" ? null : record.readerLabel,
       otherNames: record.otherNames,
+      aliases: aliasesOf(record.harnessId, record.profileId),
       ...(record.kind === "api_key"
         ? { apiKey: { supported: false, configured: true } }
         : {}),
@@ -416,6 +446,11 @@ export async function readProfileRecordsViaHttp(
       providers: [...groups].map(([providerId, profiles]) => ({
         providerId,
         profiles,
+      })),
+      removedProfiles: removed.map((entry) => ({
+        providerId: providerOf(entry.harnessId),
+        profileId: entry.profileId,
+        aliases: aliasesOf(entry.harnessId, entry.profileId),
       })),
     },
   };

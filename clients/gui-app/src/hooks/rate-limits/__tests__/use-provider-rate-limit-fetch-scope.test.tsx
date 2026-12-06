@@ -1,11 +1,12 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { ANTIGRAVITY_USAGE_REQUIREMENT } from "@/lib/rate-limits/antigravity-usage-capability";
 import { renderHook } from "@testing-library/react";
 import { DEFAULT_ACCOUNT_CONTEXT } from "@traycer/protocol/common/schemas";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
-  requestWithResponseTimeout: vi.fn(() =>
+  requestWithOptions: vi.fn(() =>
     Promise.resolve({
       totalTokens: 0,
       remainingTokens: 0,
@@ -19,11 +20,11 @@ const hostState = vi.hoisted<{ hostId: string | null }>(() => ({
 
 vi.mock("@/lib/host", () => ({
   useHostClient: () => ({
-    requestWithResponseTimeout: mocks.requestWithResponseTimeout,
+    requestWithOptions: mocks.requestWithOptions,
   }),
   // The SPINE, a separate export.
   useHostRuntimeClient: () => ({
-    requestWithResponseTimeout: mocks.requestWithResponseTimeout,
+    requestWithOptions: mocks.requestWithOptions,
   }),
 }));
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
@@ -43,7 +44,7 @@ function wrapperFor(queryClient: QueryClient) {
 describe("useProviderRateLimitFetchScope", () => {
   beforeEach(() => {
     hostState.hostId = "host-b";
-    mocks.requestWithResponseTimeout.mockClear();
+    mocks.requestWithOptions.mockClear();
   });
 
   it("captures the context-selected host, client, and shared query cache", async () => {
@@ -68,19 +69,24 @@ describe("useProviderRateLimitFetchScope", () => {
 
     // No `hostId` first argument any more - the scope's own `hostId` is what
     // names the target, and `request` forwards straight to
-    // `requestWithResponseTimeout` on the already-pinned client.
-    expect(mocks.requestWithResponseTimeout).toHaveBeenCalledWith(
+    // `requestWithOptions` on the already-pinned client.
+    expect(mocks.requestWithOptions).toHaveBeenCalledWith(
       "host.getRateLimitUsage",
       {
         accountContext: DEFAULT_ACCOUNT_CONTEXT,
         providerId: "codex",
         profileId: "work-profile",
       },
-      90_000,
+      {
+        responseTimeoutMs: 90_000,
+        idempotencyKey: null,
+        signal: undefined,
+        requiredHostMethodVersion: null,
+      },
     );
   });
 
-  // The scope routes through `requestWithResponseTimeout` rather than the plain
+  // The scope routes through `requestWithOptions` rather than the plain
   // `request` precisely so the CALLER's budget decides how long to wait: an
   // `ephemeralProcess` read spawns a provider CLI and legitimately outruns the
   // client's default frame timeout. Asserting a second, different value keeps
@@ -102,10 +108,48 @@ describe("useProviderRateLimitFetchScope", () => {
       12_345,
     );
 
-    expect(mocks.requestWithResponseTimeout).toHaveBeenCalledWith(
+    expect(mocks.requestWithOptions).toHaveBeenCalledWith(
       "host.getRateLimitUsage",
       expect.anything(),
-      12_345,
+      {
+        responseTimeoutMs: 12_345,
+        idempotencyKey: null,
+        signal: undefined,
+        requiredHostMethodVersion: null,
+      },
+    );
+  });
+
+  it("requires the supported host method version for Antigravity usage", async () => {
+    const { result } = renderHook(() => useProviderRateLimitFetchScope(), {
+      wrapper: wrapperFor(new QueryClient()),
+    });
+    const scope = result.current;
+    if (scope === null) throw new Error("Expected a selected host scope");
+
+    await scope.request(
+      "host.getRateLimitUsage",
+      {
+        accountContext: DEFAULT_ACCOUNT_CONTEXT,
+        providerId: "antigravity",
+        profileId: null,
+      },
+      90_000,
+    );
+
+    expect(mocks.requestWithOptions).toHaveBeenCalledWith(
+      "host.getRateLimitUsage",
+      {
+        accountContext: DEFAULT_ACCOUNT_CONTEXT,
+        providerId: "antigravity",
+        profileId: null,
+      },
+      {
+        responseTimeoutMs: 90_000,
+        idempotencyKey: null,
+        signal: undefined,
+        requiredHostMethodVersion: ANTIGRAVITY_USAGE_REQUIREMENT,
+      },
     );
   });
 

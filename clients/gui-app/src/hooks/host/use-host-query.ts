@@ -46,6 +46,7 @@ import {
   withHostMutationErrorBoundary,
 } from "@/lib/query/host-query-error-boundary";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
+import { useProvidersChangedHost } from "@/hooks/providers/use-providers-changed-host";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import {
   readServingTierHostId,
@@ -419,8 +420,17 @@ export function useHostQueryWithResponseMap<
   });
   const checkAnswerer =
     readProcessHostRpcTierPlan().pool !== null &&
-    hostRpcRouteOf(method) === "account-wide";
+    (hostRpcRouteOf(method) === "account-wide" ||
+      hostRpcRouteOf(method) === "account-wide-stream");
   const baseOptions = args.options ?? {};
+  useProvidersChangedHost(
+    (method === "agent.gui.listModels" ||
+      method === "agent.gui.listCommands") &&
+      baseOptions.enabled !== false &&
+      baseOptions.subscribed !== false
+      ? servingHostId
+      : null,
+  );
   const { meta, poll, select, ...queryOptionsWithoutReservedFields } =
     baseOptions;
   const tablePollingOptions = conditionPollCoordinator.pollOptionsFor(

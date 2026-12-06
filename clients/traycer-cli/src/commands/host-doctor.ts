@@ -12,7 +12,11 @@ import {
 } from "../doctor";
 import { retryWhileHostNotYet } from "../doctor/host-not-yet";
 import { lifecycleSnapshotRows } from "../host/lifecycle-snapshot";
-import { readHostPidMetadata } from "../host/pid-metadata";
+import {
+  readHostPidMetadata,
+  publishedHostProcessGone,
+} from "../host/pid-metadata";
+import { readServingState, servingStateMessage } from "../host/serving-state";
 import {
   PREVIOUS_ACCOUNT_STILL_HERE,
   previousAccountDoctorMessage,
@@ -82,12 +86,68 @@ export const hostDoctorCommand: CommandFn = async (
     readRunningHostIssues(),
   ]);
   const hostIssues = running?.kind === "issues" ? running.issues : null;
+  // On a held computer the hold's own read decides the words: the serving
+  // record speaks only when that read does not answer.
+  const metadata =
+    hostIssues === null && running?.kind !== "held"
+      ? await readHostPidMetadata(ctx.runtime.environment)
+      : null;
+  const serving =
+    metadata !== null && !publishedHostProcessGone(metadata)
+      ? await readServingState(ctx.runtime.environment, metadata)
+      : null;
+  const teamRefusal =
+    serving?.state === "serving" && serving.authorizationRefused === "team";
+  const personalRefusal =
+    serving?.state === "serving" && serving.authorizationRefused === "personal";
+  const servingIssues: readonly HostDoctorIssue[] =
+    serving?.state === "not_serving"
+      ? [
+          {
+            code: "HOST_NOT_SERVING",
+            severity: "warning",
+            title: servingStateMessage(serving),
+            message: servingStateMessage(serving),
+            fixAction: null,
+            terminalCommand: null,
+            details: {},
+          },
+        ]
+      : teamRefusal
+        ? [
+            {
+              code: "HOST_CREDENTIAL_REJECTIONS_OBSERVED",
+              severity: "warning",
+              title: "Cloud is refusing this host's credential",
+              message:
+                "This team computer's authorization was refused. Check this computer in the app.",
+              fixAction: null,
+              terminalCommand: null,
+              details: null,
+            },
+          ]
+        : personalRefusal
+          ? [
+              {
+                code: "HOST_CREDENTIAL_REJECTIONS_OBSERVED",
+                severity: "warning",
+                title: "Cloud is refusing this host's credential",
+                message:
+                  "The cloud has recently rejected this host's own delegated credential and a refresh has not yet been confirmed accepted. " +
+                  "Work the host does on your behalf - opening Tasks, notifications, shared artifacts - may fail intermittently while it self-heals. " +
+                  "If this warning persists across several minutes, run `traycer login` on this machine.",
+                fixAction: null,
+                terminalCommand: "traycer login",
+                details: null,
+              },
+            ]
+          : [];
   const report: HostDoctorReport = {
     issues:
       hostIssues === null
         ? running?.kind === "held"
           ? [...local.issues, running.issue]
-          : local.issues
+          : [...local.issues, ...servingIssues]
         : withThisProcessPathIssue(hostIssues, local.issues),
     lifecycle: local.lifecycle,
     localOnly: hostIssues === null,
@@ -237,7 +297,8 @@ function renderHumanReport(report: HostDoctorReport): string {
     lines.push(`[${issue.severity.toUpperCase()}] ${issue.title}`);
     lines.push(`  code: ${issue.code}`);
     if (
-      issue.message !== MANAGED_ACCOUNT_UNCONFIRMED ||
+      (issue.message !== MANAGED_ACCOUNT_UNCONFIRMED &&
+        issue.code !== "HOST_NOT_SERVING") ||
       issue.title !== issue.message
     ) {
       lines.push(`  ${issue.message}`);

@@ -438,6 +438,7 @@ function authoritySessionEvidence(
     hostId,
     sessionId,
     transition,
+    hostInstanceId: null,
     transportKind: "remote-relay",
     at,
   };

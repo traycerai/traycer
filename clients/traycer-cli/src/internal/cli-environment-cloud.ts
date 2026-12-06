@@ -58,8 +58,12 @@ export interface CliEnvironmentCloud {
   readonly bindLease: (lease: BearerLease) => void;
 }
 
-/** Strict callers keep the sign-in with which their operation began. */
-function storedSignIn(): {
+/**
+ * The sign-in stored now, read in one synchronous step; null when none is
+ * stored or it cannot be read. Strict callers keep the sign-in with which
+ * their operation began.
+ */
+export function storedSignIn(): {
   readonly userId: string;
   readonly token: string;
 } | null {

@@ -1492,6 +1492,8 @@ describe("<TeamGiveDialog /> after a refused plan read", () => {
           owner: { kind: "team", id: GIVE_TEAM_ID, name: "Acme" },
           kind: "personal",
           remoteAccess: false,
+          sharingGeneration: null,
+          environmentId: null,
         },
       });
       await recovery.promise;

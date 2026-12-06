@@ -23,6 +23,7 @@ import {
   type HostQueryTanstackOptions,
 } from "@/hooks/host/use-host-query";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
+import { useProvidersChangedHost } from "@/hooks/providers/use-providers-changed-host";
 import { stampHostRpcMethod } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { getConditionPollEpisodeCoordinator } from "@/lib/query/condition-poll-episode-coordinator";
 
@@ -214,6 +215,17 @@ export function useHostQueriesWithResponseMap<
     getConditionPollEpisodeCoordinator(queryClient);
   const readiness = useReactiveHostReadiness(client);
   const baseOptions = options ?? {};
+  useProvidersChangedHost(
+    requests.some(
+      (request) =>
+        request.method === "agent.gui.listModels" ||
+        request.method === "agent.gui.listCommands",
+    ) &&
+      baseOptions.enabled !== false &&
+      baseOptions.subscribed !== false
+      ? readiness.hostId
+      : null,
+  );
   const { meta, poll, select, ...queryOptionsWithoutReservedFields } =
     baseOptions;
 

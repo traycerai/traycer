@@ -89,6 +89,21 @@ interface DestinationHarness {
   readonly listReads: () => number;
 }
 
+/** The attempt's holder as Start sent it; a target outcome hands the same one to its caller. */
+function startedHolderId(harness: DestinationHarness): string {
+  const params = harness.messenger.calls.find(
+    (call) => call.method === "providers.startLogin",
+  )?.params;
+  if (
+    typeof params !== "object" ||
+    params === null ||
+    !("holderId" in params) ||
+    typeof params.holderId !== "string"
+  )
+    throw new Error("expected Start to carry the attempt's holder");
+  return params.holderId;
+}
+
 function providerProfile(): ProviderProfile {
   return { ...profile("work", "managed"), label: "Work" };
 }
@@ -102,6 +117,7 @@ function loginStartAnswer(refusal: ProviderLoginTargetRefusal | null): {
   readonly pending: null;
   readonly pack: null;
   readonly targetRefusal: ProviderLoginTargetRefusal | null;
+  readonly acceptsCode: null;
 } {
   return refusal === null
     ? {
@@ -113,6 +129,7 @@ function loginStartAnswer(refusal: ProviderLoginTargetRefusal | null): {
         pending: null,
         pack: null,
         targetRefusal: null,
+        acceptsCode: null,
       }
     : {
         started: false,
@@ -123,6 +140,7 @@ function loginStartAnswer(refusal: ProviderLoginTargetRefusal | null): {
         pending: null,
         pack: null,
         targetRefusal: refusal,
+        acceptsCode: null,
       };
 }
 
@@ -239,6 +257,7 @@ describe("targeted sign-in in the Add dialog", () => {
           kind: "target-outcome",
           profileOutcome: outcome,
           admissionId: "leave-admission",
+          holderId: startedHolderId(harness),
           signInRecordingEnded: null,
         },
         expect.objectContaining({ accentColor: "#ef4444" }),
@@ -395,6 +414,7 @@ describe("targeted sign-in in the Add dialog", () => {
           kind: "target-outcome",
           profileOutcome: null,
           admissionId: "leave-admission",
+          holderId: startedHolderId(harness),
           signInRecordingEnded: null,
         },
         expect.objectContaining({ accentColor: "#ef4444" }),
@@ -428,6 +448,7 @@ describe("targeted sign-in in the Add dialog", () => {
             kind: "target-outcome",
             profileOutcome: outcome,
             admissionId: "leave-admission",
+            holderId: startedHolderId(harness),
             signInRecordingEnded: null,
           },
           expect.objectContaining({ accentColor: "#ef4444" }),
