@@ -69,11 +69,13 @@ import {
   hostStagedDir,
 } from "../../store/paths";
 import {
+  readHostInstallRecord,
   writeHostInstallRecord,
   type HostInstallRecord,
 } from "../../manifest/host-install";
 import {
   HOST_STAGED_RECORD_SCHEMA_VERSION,
+  readHostStagedRecord,
   writeHostStagedRecordAt,
 } from "../../manifest/host-staged";
 import {
@@ -894,6 +896,15 @@ describe("a staged update whose running host refuses the claim", () => {
       await expect(
         runHostUpdate(args, { TRAYCER_HOST_UPDATE_TRIGGER: "automatic" }),
       ).rejects.toMatchObject({ code, message });
+
+      expect(await readHostInstallRecord(environment)).toMatchObject({
+        installId: "installed-update",
+        version: "2.0.0",
+      });
+      expect(await readHostStagedRecord(environment)).toMatchObject({
+        stageId: "refused-update-stage",
+        version: target,
+      });
 
       expect(
         incumbent.requests
