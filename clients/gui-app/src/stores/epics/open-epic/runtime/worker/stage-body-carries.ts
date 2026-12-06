@@ -42,11 +42,21 @@ interface CarryCandidate {
 }
 
 /**
+ * How a run of one chain of renderer cuts was placed, as one stage of every
+ * carry would place it: still seeking the first write, one translated run, one
+ * native run, or one edit at a time. `closed`: a single cut placed by itself,
+ * which one stage would have placed with the cuts after it.
+ */
+type RunPhase = "seeking" | "translated" | "native" | "fallback" | "closed";
+
+/**
  * Carries staged in steps on one candidate through one pass. A step places
- * carries after every carry already placed; the update covers all steps.
+ * carries after every carry already placed, and continues the run the last
+ * step ended in as one stage of all the carries would.
  */
 export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
   readonly seedSnapshot: Uint8Array;
+  private readonly complete: boolean;
   private readonly staging: BodyCarryStaging;
   private readonly output = new PassOutput();
   // A placement that accounted bytes the authority lacks makes the batch a write.
@@ -54,6 +64,8 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
   private readonly sequenceBytes: Uint8Array[] = [];
   private readonly placedCarries: Placement[] = [];
   private readonly unplacedCarries: Placement[] = [];
+  private tail: { readonly last: Placement; readonly phase: RunPhase } | null =
+    null;
 
   constructor(
     private readonly artifactId: string,
@@ -62,12 +74,30 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
   ) {
     const doc = target.candidate;
     this.seedSnapshot = Y.encodeSnapshot(Y.snapshot(doc));
+    this.complete =
+      doc.store.pendingStructs === null && doc.store.pendingDs === null;
     this.staging = new BodyCarryStaging(doc, intervals, doc.guid, false);
   }
 
+  /** Whether staging `next` after this batch places it as one stage would. */
+  extends(next: Placement | undefined): boolean {
+    const tail = this.tail;
+    return (
+      next === undefined ||
+      tail === null ||
+      tail.phase !== "closed" ||
+      nativeSequence([tail.last, next], 0).length < 2
+    );
+  }
+
   stage(carries: readonly Placement[]): void {
+    if (!this.complete) {
+      for (const carry of carries) this.unplacedCarries.push(carry);
+      return;
+    }
     try {
-      for (let index = 0; index < carries.length;)
+      let index = this.continueRun(carries);
+      while (index < carries.length)
         index = this.stageRun(carries, index, nativeSequence(carries, index));
     } finally {
       this.staging.discardCandidate();
@@ -100,59 +130,132 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
     this.accounted.wrote ||= placed.wrote;
   }
 
+  /** The carries that continue the last step's run, placed as part of it. */
+  private continueRun(carries: readonly Placement[]): number {
+    const tail = this.tail;
+    if (tail === null || nativeSequence([tail.last, ...carries], 0).length < 2)
+      return 0;
+    const run = nativeSequence(carries, 0);
+    if (tail.phase === "seeking" || tail.phase === "translated")
+      this.tail = this.placeRun(carries, 0, run, {
+        seek: tail.phase === "seeking",
+        continues: tail.phase === "translated",
+      });
+    else {
+      for (let index = 0; index < run.length; index++)
+        this.stageOne(carries[index]);
+      this.tail = { last: carries[run.length - 1], phase: tail.phase };
+    }
+    return run.length;
+  }
+
+  /**
+   * Place a run's cuts from `start` as one stage places them after its native
+   * attempt: while seeking, one at a time until the batch's first write; the
+   * rest as one translated run; one at a time if that is refused.
+   */
+  private placeRun(
+    carries: readonly Placement[],
+    start: number,
+    run: readonly SequentialRendererCut[],
+    { seek, continues }: { seek: boolean; continues: boolean },
+  ) {
+    const last = carries[start + run.length - 1];
+    let placed = 0;
+    if (seek)
+      while (placed < run.length && !this.accounted.wrote) {
+        this.stageOne(carries[start + placed]);
+        placed++;
+      }
+    if (placed === run.length) {
+      const phase: RunPhase = this.accounted.wrote ? "translated" : "seeking";
+      return { last, phase };
+    }
+    const { authority, attempt } = this.target;
+    const first = carries[start + placed];
+    const bytes =
+      authority && attempt
+        ? first.work.placeTranslatedSequence(
+            this.artifactId,
+            run.slice(placed),
+            this.staging,
+            { authority, attempt, binding: first.sourceBinding, continues },
+          )
+        : null;
+    if (bytes === null) {
+      for (; placed < run.length; placed++)
+        this.stageOne(carries[start + placed]);
+      return { last, phase: "fallback" as const };
+    }
+    for (const update of bytes) this.sequenceBytes.push(update);
+    for (; placed < run.length; placed++)
+      this.placedCarries.push(carries[start + placed]);
+    return { last, phase: "translated" as const };
+  }
+
   private stageRun(
     carries: readonly Placement[],
     start: number,
-    sequence: SequentialRendererCut[],
+    run: SequentialRendererCut[],
   ): number {
-    let index = start;
-    let run = sequence;
-    const end = index + Math.max(run.length, 1);
-    const first = carries[index];
+    const end = start + Math.max(run.length, 1);
+    const first = carries[start];
     const { authority, attempt } = this.target;
+    const seeking = this.placedCarries.length === 0;
     if (run.length > 1 && authority && attempt) {
-      const destination = {
-        authority,
-        attempt,
-        binding: first.sourceBinding,
-      };
       const native = first.work.placeNativeSequence(
         run,
         this.staging,
-        destination,
+        { authority, attempt, binding: first.sourceBinding, continues: false },
         this.output,
       );
       this.accounted.wrote ||= native;
-      let placed: Uint8Array[] | null = native ? [] : null;
-      if (placed === null) {
-        // The first translated edit establishes a block correspondence.
-        if (this.placedCarries.length === 0) {
-          this.stageOne(carries[index++]);
-          run = run.slice(1);
-        }
-        placed = first.work.placeTranslatedSequence(
-          this.artifactId,
-          run,
-          this.staging,
-          destination,
-        );
-      }
-      if (placed !== null) {
-        for (const bytes of placed) this.sequenceBytes.push(bytes);
-        for (; index < end; index++) this.placedCarries.push(carries[index]);
+      if (native) {
+        for (let index = start; index < end; index++)
+          this.placedCarries.push(carries[index]);
+        this.tail = { last: carries[end - 1], phase: "native" };
         return end;
       }
+      // The first translated write establishes a block correspondence.
+      // Held words the seed already holds before it write nothing.
+      this.tail = this.placeRun(carries, start, run, {
+        seek: seeking,
+        continues: false,
+      });
+      return end;
     }
-    for (; index < end; index++) this.stageOne(carries[index]);
+    for (let index = start; index < end; index++) this.stageOne(carries[index]);
+    this.tail = this.singleTail(run, carries[end - 1], seeking);
     return end;
+  }
+
+  /** A run staged one cut at a time, as a later step may continue it. */
+  private singleTail(
+    run: readonly SequentialRendererCut[],
+    last: Placement,
+    seeking: boolean,
+  ): { readonly last: Placement; readonly phase: RunPhase } | null {
+    if (run.length === 0) return null;
+    const { authority, attempt } = this.target;
+    if (!authority || !attempt) return { last, phase: "fallback" };
+    if (!seeking) return { last, phase: "closed" };
+    return { last, phase: this.accounted.wrote ? "translated" : "seeking" };
   }
 }
 
+/** `batch`: place the carries after those it holds, on its candidate. */
 export function stageBodyCarries<Placement extends BodyCarryPlacement>(
   artifactId: string,
-  target: Y.Doc | CarryCandidate,
+  target:
+    | Y.Doc
+    | CarryCandidate
+    | { readonly batch: BodyCarryBatch<Placement> },
   carries: readonly Placement[],
 ): StagedBodyCarryBatch<Placement> {
+  if ("batch" in target) {
+    target.batch.stage(carries);
+    return target.batch.result();
+  }
   const doc = "candidate" in target ? target.candidate : target;
   if (doc.store.pendingStructs !== null || doc.store.pendingDs !== null)
     return {

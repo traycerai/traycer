@@ -3874,6 +3874,7 @@ export function createOpenEpicStore(
         kept.binding !== binding ||
         kept.docGuid !== docGuid ||
         !extendsCarries(kept.carries, carries) ||
+        !kept.batch.extends(carries[kept.carries.length]) ||
         !Y.equalSnapshots(
           Y.snapshot(resident),
           Y.decodeSnapshot(kept.batch.seedSnapshot),
@@ -3886,9 +3887,12 @@ export function createOpenEpicStore(
           authority,
           binding,
         }));
-        staging.batch.stage(carries.slice(staging.carries.length));
+        const staged = stageBodyCarries(
+          artifactId,
+          { batch: staging.batch },
+          carries.slice(staging.carries.length),
+        );
         staging.carries = carries;
-        const staged = staging.batch.result();
         assertOwedBodyCandidateCanInstall(artifactId, staging.candidate);
         const { candidate, attempt } = staging;
         // A carry left unplaced or skipped ends what this candidate can extend.

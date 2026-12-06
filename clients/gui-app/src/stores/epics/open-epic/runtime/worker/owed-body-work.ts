@@ -513,10 +513,47 @@ function continuedInterval(
   return { before, after };
 }
 
+/**
+ * The translated write that set the run's destination paragraph, and the
+ * write the run continues from. Held words the seed already holds leave
+ * content matches before the first write, so only writes count; a continued
+ * run extends from its last write.
+ */
+function translatedRunAnchor(
+  owner: BindingWork,
+  attempt: BodyCarryAttempt,
+  next: SequentialRendererCut,
+  continues: boolean,
+): { first: { blocks: BodyBlockTargets }; previous: BodyWrite } | null {
+  const writes = attempt
+    .placements(owner)
+    .filter(({ proof }) => proof.kind === "write");
+  const first = writes.at(0);
+  const previous = writes.at(-1)?.proof;
+  if (
+    owner.writes.length ||
+    [...owner.correspondence.values()].some((entries) =>
+      entries.some(({ proof }) => proof.kind === "write"),
+    ) ||
+    (!continues && writes.length !== 1) ||
+    first?.proof.kind !== "write" ||
+    first.proof.native ||
+    !first.blocks?.size ||
+    previous?.kind !== "write" ||
+    previous.native ||
+    previous.sequence >= next.includedLocalSequence ||
+    previous.sourceGuid !== next.sourceDocGuid
+  )
+    return null;
+  return { first: { blocks: first.blocks }, previous };
+}
+
 interface SequenceDestination {
   readonly authority: Y.Snapshot;
   readonly attempt: BodyCarryAttempt;
   readonly binding: string | undefined;
+  /** The run extends the translated run the attempt already holds. */
+  readonly continues: boolean;
 }
 
 function translatedIntervals(
@@ -916,34 +953,26 @@ export class OwedBodyWork {
     artifactId: string,
     sources: readonly SequentialRendererCut[],
     staging: BodyCarryStaging,
-    { authority, attempt, binding }: SequenceDestination,
+    { authority, attempt, binding, continues }: SequenceDestination,
   ): Uint8Array[] | null {
     const owner = this.bindings.get(binding);
-    const prior = attempt.placements(owner);
-    const previous = prior[0];
-    if (
-      !owner ||
-      owner.writes.length ||
-      owner.correspondence.size ||
-      prior.length !== 1 ||
-      !previous.blocks?.size ||
-      previous.proof.kind !== "write" ||
-      previous.proof.native ||
-      previous.proof.sequence >= sources[0].includedLocalSequence ||
-      previous.proof.sourceGuid !== sources[0].sourceDocGuid
-    )
-      return null;
+    const anchor =
+      owner === undefined
+        ? null
+        : translatedRunAnchor(owner, attempt, sources[0], continues);
+    if (owner === undefined || anchor === null) return null;
+    const { first, previous } = anchor;
     const intervals = translatedIntervals(
       sources,
       staging,
-      previous.proof,
+      previous,
       authority,
     );
     if (!intervals) return null;
     const run = translatedTextRun(
       artifactId,
       staging.destination,
-      previous.blocks,
+      first.blocks,
       sources,
     );
     if (!run) return null;
