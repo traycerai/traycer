@@ -30,7 +30,10 @@ import {
   transcriptListRows,
   type TranscriptListRow,
 } from "@/stores/chats/transcript-list-rows";
-import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
+import type {
+  ChatMessage as ChatMessageModel,
+  InterviewSegment,
+} from "@/stores/composer/chat-store";
 import {
   makeMessage,
   makeMessageAt,
@@ -1434,18 +1437,31 @@ describe("ChatTimeline row shares", () => {
     expect(first.onFork).not.toHaveBeenCalled();
   });
 
-  it("re-renders a row carrying an interview delivery retry on every new getMessageActions, so isPending is current", async () => {
-    const messages = assistantMessages(2);
-    const retryActionsOf =
-      (pending: boolean) =>
-      (message: ChatMessageModel): ChatMessageActions => ({
-        type: "assistant",
-        fork: null,
-        interviewDeliveryRetry:
-          message.id === "message-0"
-            ? { isPending: () => pending, onRetry: () => undefined }
-            : null,
-      });
+  it("re-renders only the row showing an interview for a new getMessageActions, so its isPending is current, while another assistant row carrying the retry keeps its share", async () => {
+    const interview: InterviewSegment = {
+      id: "interview-0",
+      kind: "interview",
+      status: "streaming",
+      toolName: null,
+      questions: [],
+      answers: [],
+      draftAnswers: [],
+      outcome: null,
+      settlement: null,
+      error: null,
+      delivery: null,
+      forkedWithoutAnswer: false,
+    };
+    const [first, second] = assistantMessages(2);
+    const messages = [{ ...first, segments: [interview] }, second];
+    const retryActionsOf = (pending: boolean) => (): ChatMessageActions => ({
+      type: "assistant",
+      fork: null,
+      interviewDeliveryRetry: {
+        isPending: () => pending,
+        onRetry: () => undefined,
+      },
+    });
     const { rerenderActions } = await mountTimeline({
       messages,
       getMessageActions: retryActionsOf(false),
@@ -1468,7 +1484,6 @@ describe("ChatTimeline row shares", () => {
     rerenderActions(retryActionsOf(true), null);
     await flushFrame();
 
-    // Only the row holding a retry re-renders, with the current answer.
     expect(renderedSince(messages, before)).toEqual(["message-0"]);
     expect(isPendingOf("message-0")).toBe(true);
   });
