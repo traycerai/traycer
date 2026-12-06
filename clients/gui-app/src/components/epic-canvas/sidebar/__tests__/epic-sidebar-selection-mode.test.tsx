@@ -25,9 +25,6 @@ import { forwardRef, type ReactElement, type ReactNode } from "react";
 import { userEvent } from "@testing-library/user-event";
 import type { Mock } from "vitest";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
-import { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
-import type { HostRpcRegistry } from "@traycer/protocol/host";
 import {
   EpicSessionContext,
   handleHostIds,
@@ -227,10 +224,6 @@ interface TestState {
   rowHostEntry: unknown;
   rowHostClient: unknown;
   activeHostClient: unknown;
-  realFleetIndicators: boolean;
-  fleetHostClient: HostClient<HostRpcRegistry> | null;
-  fleetHostEntries: readonly HostDirectoryEntry[];
-  indicatorHostIds: Readonly<Record<string, string>>;
   sessionHandleByChatId: Readonly<
     Record<string, ChatSessionStoreHandle | null>
   >;
@@ -298,10 +291,6 @@ const testState = vi.hoisted<TestState>(() => ({
   rowHostEntry: { hostId: "host-1" },
   rowHostClient: { getActiveHostId: () => "host-1" },
   activeHostClient: { getActiveHostId: () => "host-1" },
-  realFleetIndicators: false,
-  fleetHostClient: null,
-  fleetHostEntries: [],
-  indicatorHostIds: {},
   sessionHandleByChatId: {},
 }));
 
@@ -431,39 +420,33 @@ vi.mock(
         readonly freshnessMode: "base" | "activity";
         readonly isCloud: boolean;
         readonly enabled: boolean;
-        readonly visible: boolean;
       }) =>
-        testState.realFleetIndicators
-          ? actual.useFleetNotificationIndicators(args)
-          : args.scopes.map((scope) => {
-              const available =
-                testState.indicatorChatsByHost[scope.hostId] ??
-                testState.indicatorChats;
-              const data = {
-                epics: {},
-                chats: Object.fromEntries(
-                  scope.chatIds.flatMap((chatId) =>
-                    Object.hasOwn(available, chatId)
-                      ? [[chatId, available[chatId]]]
-                      : [],
-                  ),
-                ),
-                complete: true,
-              };
-              return {
-                hostId: scope.hostId,
-                chatIds: scope.chatIds,
-                dead: false,
-                reachable: true,
-                data,
-                displayData: data,
-                hasAnswer: true,
-                isPending: false,
-                isFetching: false,
-                error: null,
-                refetches: [],
-              };
-            }),
+        args.scopes.map((scope) => {
+          const available =
+            testState.indicatorChatsByHost[scope.hostId] ??
+            testState.indicatorChats;
+          const data = {
+            epics: {},
+            chats: Object.fromEntries(
+              scope.chatIds.flatMap((chatId) =>
+                Object.hasOwn(available, chatId)
+                  ? [[chatId, available[chatId]]]
+                  : [],
+              ),
+            ),
+            complete: true,
+          };
+          return {
+            hostId: scope.hostId,
+            chatIds: scope.chatIds,
+            dead: false,
+            reachable: true,
+            data,
+            hasAnswer: true,
+            isPending: false,
+            error: null,
+          };
+        }),
     };
   },
 );
@@ -838,29 +821,8 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   // The SPINE, a separate export.
   useHostRuntimeClient: () => testState.activeHostClient,
   // A local chat row asks whether a team owns its host; no sign-in, no read.
-  useHostBinding: () =>
-    testState.realFleetIndicators && testState.fleetHostClient !== null
-      ? { hostClient: testState.fleetHostClient }
-      : null,
+  useHostBinding: () => null,
 }));
-
-vi.mock("@/hooks/host/use-host-directory-reading", async (importOriginal) => {
-  const actual =
-    await importOriginal<
-      typeof import("@/hooks/host/use-host-directory-reading")
-    >();
-  const reading = () => ({
-    entries: testState.fleetHostEntries,
-    loading: false,
-  });
-  return {
-    ...actual,
-    useHostDirectoryReading: () =>
-      testState.realFleetIndicators
-        ? reading()
-        : actual.useHostDirectoryReading(),
-  };
-});
 
 vi.mock("@/hooks/host/use-host-client-for", () => ({
   useHostClientFor: () => testState.rowHostClient,
@@ -868,9 +830,7 @@ vi.mock("@/hooks/host/use-host-client-for", () => ({
 
 vi.mock("@/hooks/host/use-host-directory-list-query", () => {
   const useHostDirectoryList = () => ({
-    data: testState.realFleetIndicators
-      ? testState.fleetHostEntries
-      : undefined,
+    data: undefined,
     fetchStatus: "idle",
   });
   return {
@@ -1267,16 +1227,9 @@ vi.mock("@/lib/epic-selectors", async () => {
     useEpicConnectionStatus: () => "open",
     useEpicNodeArchived: (nodeId: string) =>
       testState.archivedIds.includes(nodeId),
-    useEpicNodeHostId: (nodeId: string) =>
-      testState.realFleetIndicators
-        ? (testState.indicatorHostIds[nodeId] ?? "host-1")
-        : testState.rowHostId,
+    useEpicNodeHostId: () => testState.rowHostId,
     useEpicNodeHostIds: (nodeIds: ReadonlyArray<string>) =>
-      nodeIds.map((nodeId) =>
-        testState.realFleetIndicators
-          ? (testState.indicatorHostIds[nodeId] ?? "host-1")
-          : (testState.rowHostId ?? "host-1"),
-      ),
+      nodeIds.map(() => testState.rowHostId ?? "host-1"),
     useEpicNodeOwnerUserId: () => "user-1",
     useEpicNodeOwnerKind: () => "chat",
     // The row's last-activity time. Production reads the chat/TUI PROJECTION
@@ -1368,17 +1321,9 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", async (importOriginal) => {
     await importOriginal<
       typeof import("@/hooks/host/use-host-client-for-host-id")
     >();
-  const resolveClient = () =>
-    testState.realFleetIndicators
-      ? testState.fleetHostClient
-      : testState.rowHostClient;
   return {
     ...actual,
-    useHostClientForHostId: () => resolveClient(),
-    useHostClientForHostIdWhen: (_hostId: string | null, visible: boolean) =>
-      testState.realFleetIndicators && visible
-        ? testState.fleetHostClient
-        : null,
+    useHostClientForHostId: () => testState.rowHostClient,
   };
 });
 
@@ -6409,9 +6354,7 @@ function recordFromNode(node: TestTreeNode): TestRecord {
     type: node.type,
     status: node.status,
     createdAt: node.createdAt,
-    hostId: testState.realFleetIndicators
-      ? (testState.indicatorHostIds[node.id] ?? "host-1")
-      : "host-1",
+    hostId: "host-1",
   };
 }
 

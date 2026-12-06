@@ -65,16 +65,7 @@ export function hostDirectoryVerdict(input: {
       hostKind: "unknown",
     };
   }
-  // An EMPTY directory means this machine's own host has not published
-  // yet (boot, ensure/respawn in progress, post-wake re-probe) AND no
-  // remote fetch has resolved a registry twin for it either - remote
-  // discovery is a real registry fetch now (`HostDirectoryService`'s
-  // `remoteEntries`), not the stub this comment used to describe, so an
-  // empty list is genuine "nothing known yet", not "local-only by
-  // construction". No bound host's fate is knowable in that state, so it
-  // is "host-starting", never a per-tab death: the 2026-07-14 incident
-  // rendered every chat as "Bound host is offline" + Clone CTA (and
-  // terminals as "permanently closed") from exactly this window.
+  // An empty directory cannot yet establish reachability.
   if (directory.length === 0) {
     return {
       status: "host-starting",
@@ -98,28 +89,7 @@ export function hostDirectoryVerdict(input: {
       hostKind: "unknown",
     };
   }
-  // The same "not published yet" state as the empty-directory arm above,
-  // wearing a different shape. When this machine's local snapshot is absent,
-  // `HostDirectoryService.snapshot()` substitutes the registry's twin of this
-  // machine as a LOCAL entry with `websocketUrl: null` and a hardcoded
-  // `unavailable` - a row that exists purely to keep the id selectable while
-  // the local provisioning lifecycle stays armed. Nothing else in the
-  // directory produces that pair, and its `unavailable` is about DIALABILITY,
-  // not about the host being dead.
-  //
-  // Reading it as a per-tab death is the 2026-08-11 incident's freshly-derived
-  // half: the registry twin arrives from the cloud before the local snapshot
-  // arrives from the shell, so on every relaunch there was a window - and,
-  // while the host stayed busy, an unbounded one - where the directory was
-  // NON-empty and the 2026-07-14 protection above therefore did not apply.
-  // Same unknowable state, same answer.
-  //
-  // This cannot resurrect the 2026-08-08 failure it looks adjacent to. That
-  // one was a tile dialing a corpse forever; this entry carries no
-  // `websocketUrl`, so `dialableHostEndpoint` refuses it and there is nothing
-  // to dial. The genuinely-dead LOCAL host reaches the user through the
-  // readiness controller's provisioning/Retry card, which this row is
-  // deliberately shaped to keep armed.
+  // A local row without its endpoint represents a host still starting.
   if (isLocalHostBootingEntry(entry)) {
     return {
       status: "host-starting",
@@ -129,25 +99,7 @@ export function hostDirectoryVerdict(input: {
       hostKind: "local",
     };
   }
-  // Remote entries answer from their directory status, same as local ones.
-  // This used to hardwire "reachable" for any remote entry, on the theory
-  // that presence leases are My-Hosts evidence rather than tab-death proof.
-  // The two-slot live check (2026-08-08) showed where that lie lands: an
-  // UNAVAILABLE owner's rows carried no lock, the unified sidebar routed
-  // them to a LIVE tab, and the tile dialed a dead host forever - an
-  // eternal spinner instead of the locked published copy. The 2026-07-14
-  // incident's protection is untouched: it lives in the EMPTY-directory
-  // arm above ("host-starting"), never here.
-  //
-  // A `busy` host is still reachable here, and stays reachable through the
-  // reason: the shell publishes it as dialable, so `hostUnavailability`
-  // answers `null` and only the badge softens. The lock and the clone CTA
-  // follow from "unreachable" alone.
-  //
-  // But "not dialable" is not one fact, and this hook is what turns it into
-  // a dead tile — a banner, and for terminals a "permanently closed"
-  // notification. So it gates on the REASON, and only the reason that is
-  // actually evidence about the host.
+  // Reachability follows the directory unavailability reason.
   const hostLabel = hostNameFromLabel(entry.label, hostId);
   const hostKind = entry.kind;
   const unavailability = hostUnavailability(entry);

@@ -1,4 +1,5 @@
 import { Profiler, createElement, useContext, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -22,6 +23,7 @@ import type {
 } from "@traycer/protocol/host/notifications/contracts";
 import { HOST_NOTIFICATIONS_INDICATOR_BATCH_CAP } from "@traycer/protocol/host/notifications/contracts";
 import { ChatIndicatorHostScopes } from "@/components/notifications/chat-indicator-host-scopes";
+import { SurfacePresentationBoundary } from "@/components/layout/surface-presentation-boundary";
 import { chatIndicatorHostScopes } from "@/lib/notifications/chat-indicator-scopes";
 import {
   useNotificationIndicatorsSnapshot,
@@ -33,9 +35,11 @@ import type { SurfaceNotificationIndicators } from "@/stores/notifications/notif
 import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { createAppQueryClient } from "@/lib/query-client";
+import { clearNotificationIndicatorCaches } from "@/lib/notifications/notification-indicator-cache";
 import { queryKeys, notificationsQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { createHostReconnectEngine } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import {
   __resetHostNotificationsStoreForTests,
@@ -84,10 +88,6 @@ vi.mock("@/hooks/host/use-host-directory-reading", async (importOriginal) => {
   return {
     ...actual,
     useHostDirectoryReading: () => ({ entries: directory(), loading: false }),
-    useHostDirectoryReadingWhen: () => ({
-      entries: directory(),
-      loading: false,
-    }),
   };
 });
 const feedMode = vi.hoisted((): { value: "local" | "cloud" } => ({
@@ -101,10 +101,6 @@ const indicatorReadBehavior = vi.hoisted(() => ({
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: (hostId: string | null) =>
     hostId === null ? null : (clientsByHostId.value.get(hostId) ?? null),
-  useHostClientForHostIdWhen: (hostId: string | null, visible: boolean) =>
-    !visible || hostId === null
-      ? null
-      : (clientsByHostId.value.get(hostId) ?? null),
 }));
 
 const servingHost = vi.hoisted((): { value: string | null } => ({
@@ -113,8 +109,6 @@ const servingHost = vi.hoisted((): { value: string | null } => ({
 
 vi.mock("@/hooks/host/use-notifications-serving-host-entry", () => ({
   useNotificationsServingHostId: () => servingHost.value,
-  useNotificationsServingHostIdWhen: (visible: boolean) =>
-    visible ? servingHost.value : null,
 }));
 
 vi.mock("@/lib/notifications/notification-feed-mode", async (importActual) => {
@@ -292,11 +286,16 @@ function HostScopeSurface(props: {
   const scopes = chatIndicatorHostScopes(props.tabs);
   return (
     <QueryClientProvider client={props.client}>
-      <div style={{ display: props.visible ? undefined : "none" }}>
-        <ChatIndicatorHostScopes freshnessMode="base" scopes={scopes}>
-          {props.children}
-        </ChatIndicatorHostScopes>
-      </div>
+      <SurfacePresentationBoundary
+        visible={props.visible}
+        focused={props.visible}
+      >
+        <div hidden={!props.visible}>
+          <ChatIndicatorHostScopes freshnessMode="base" scopes={scopes}>
+            {props.children}
+          </ChatIndicatorHostScopes>
+        </div>
+      </SurfacePresentationBoundary>
     </QueryClientProvider>
   );
 }
@@ -1137,47 +1136,113 @@ describe("ChatIndicatorHostScopes", () => {
     });
   });
 
-  it("does not ask a dead host, and asks it again once its lease recovers", async () => {
-    useSelectionAuthorityStore.setState({
-      leases: [
-        { hostId: HOST_A, status: "ready", dead: null },
-        { hostId: HOST_B, status: "dead", dead: { reason: "offline" } },
-      ],
-    });
+  it("drops a lit unchanged key on the render that purges its query", async () => {
     const harness = createHarness([
       [HOST_A, { "chat-a": lit({ pendingApproval: true }) }],
-      [HOST_B, { "chat-b": lit({ pendingApproval: true }) }],
     ]);
-
-    renderDefaultStrip(harness, [
-      { hostId: HOST_A, chatId: "chat-a" },
-      { hostId: HOST_B, chatId: "chat-b" },
-    ]);
-
-    // The live host's answer landing is the sync point: by then the dead
-    // host's layer has had every chance to issue its read and issued none.
+    let commits = 0;
+    const tree = () => (
+      <QueryClientProvider client={harness.queryClient}>
+        <Profiler id="purge-render" onRender={() => (commits += 1)}>
+          <ChatIndicatorHostScopes
+            freshnessMode="base"
+            scopes={chatIndicatorHostScopes([
+              { hostId: HOST_A, chatId: "chat-a" },
+            ])}
+          >
+            <Probe hostId={HOST_A} chatId="chat-a" />
+          </ChatIndicatorHostScopes>
+        </Profiler>
+      </QueryClientProvider>
+    );
+    const view = render(tree());
     await waitFor(() => {
-      expect(harness.hosts.get(HOST_A)?.asked).toEqual([["chat-a"]]);
-    });
-    expect(harness.hosts.get(HOST_B)?.asked).toEqual([]);
-    expect(screen.getByTestId(`probe-${HOST_B}-chat-b`).textContent).toBe("");
-
-    act(() => {
-      useSelectionAuthorityStore.setState({
-        leases: [
-          { hostId: HOST_A, status: "ready", dead: null },
-          { hostId: HOST_B, status: "ready", dead: null },
-        ],
-      });
-    });
-
-    // Recovery re-enables the read with no user gesture, and the dot lights.
-    await waitFor(() => {
-      expect(harness.hosts.get(HOST_B)?.asked).toEqual([["chat-b"]]);
-      expect(screen.getByTestId(`probe-${HOST_B}-chat-b`).textContent).toBe(
+      expect(screen.getByTestId(`probe-${HOST_A}-chat-a`).textContent).toBe(
         "approval",
       );
     });
+
+    act(() => {
+      const before = commits;
+      clearNotificationIndicatorCaches(harness.queryClient);
+      flushSync(() => view.rerender(tree()));
+      expect(commits).toBeGreaterThan(before);
+      expect(screen.getByTestId(`probe-${HOST_A}-chat-a`).textContent).toBe("");
+    });
+  });
+
+  it("does not attest a cached Activity answer while its recovered host refetches", async () => {
+    const authority = mountTestSelectionAuthority({
+      hosts: [
+        { hostId: HOST_A, kind: "local", teamOwned: false, route: "relay" },
+        { hostId: HOST_B, kind: "remote", teamOwned: false, route: "relay" },
+      ],
+      localHostId: HOST_A,
+      readyComputers: [HOST_B],
+      pool: "disabled",
+    });
+    const harness = createHarness([
+      [HOST_B, { "chat-b": lit({ unreadFailure: true }) }],
+    ]);
+    const result = render(
+      <QueryClientProvider client={harness.queryClient}>
+        <ChatIndicatorHostScopes
+          freshnessMode="activity"
+          scopes={chatIndicatorHostScopes([
+            { hostId: HOST_B, chatId: "chat-b" },
+          ])}
+        >
+          <Probe hostId={HOST_B} chatId="chat-b" />
+          <AttestedProbe
+            testId="activity-attested"
+            hostId={HOST_B}
+            chatId="chat-b"
+          />
+        </ChatIndicatorHostScopes>
+      </QueryClientProvider>,
+    );
+    await waitFor(() => {
+      expect(harness.hosts.get(HOST_B)?.asked).toHaveLength(1);
+      expect(screen.getByTestId(`probe-${HOST_B}-chat-b`).textContent).toBe(
+        "failure",
+      );
+    });
+
+    act(() => {
+      authority.goCold(HOST_B);
+    });
+    await waitFor(() => {
+      expect(
+        authority.snapshot().leases.find((lease) => lease.hostId === HOST_B)
+          ?.status,
+      ).toBe("dead");
+    });
+
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        predicate: (query) =>
+          JSON.stringify(query.queryKey).includes("chat-b") &&
+          JSON.stringify(query.queryKey).includes(HOST_B),
+      });
+    });
+    expect(screen.getByTestId(`probe-${HOST_B}-chat-b`).textContent).toBe(
+      "failure",
+    );
+
+    act(() => {
+      indicatorReadBehavior.hostId = HOST_B;
+      indicatorReadBehavior.mode = "pending";
+      authority.connectComputer(HOST_B);
+      authority.succeedDial(HOST_B);
+    });
+    await waitFor(() => {
+      expect(harness.hosts.get(HOST_B)?.asked).toHaveLength(2);
+      expect(harness.queryClient.isFetching()).toBeGreaterThan(0);
+      expect(screen.getByTestId("activity-attested").textContent).toBe("none");
+    });
+    result.unmount();
+    indicatorReadBehavior.hostId = null;
+    indicatorReadBehavior.mode = "normal";
   });
 });
 

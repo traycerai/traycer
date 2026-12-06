@@ -1,4 +1,3 @@
-import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import {
@@ -24,14 +23,15 @@ import {
 } from "@/hooks/host/use-host-queries";
 import { useHostDirectoryReading } from "@/hooks/host/use-host-directory-reading";
 import { hostDirectoryVerdict } from "@/hooks/agent/host-directory-verdict";
-import { selectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { notificationsQueryKeys } from "@/lib/query-keys";
 import { NOTIFICATIONS_PARTITIONED_INDICATOR_STATE_MINOR } from "@/lib/notifications/notification-feed-mode";
 import {
-  combineIndicatorResults,
+  mergeIndicatorResponses,
+  firstSupportedHostError,
   indicatorRequests,
-  type IndicatorResult,
 } from "@/hooks/notifications/indicator-query-utils";
 import type { IndicatorFreshnessMode } from "@/hooks/notifications/use-host-notification-indicators-query";
 import type { ChatIndicatorHostScope } from "@/lib/notifications/chat-indicator-scopes";
@@ -41,16 +41,19 @@ type Result = UseQueryResult<
   HostNotificationsIndicatorStateResponse,
   HostRpcError
 >;
-function combineResults(results: Result[]): IndicatorResult[] {
-  return results.map(
-    ({ data, error, isFetching, isPending, isStale, refetch }) => ({
-      data,
-      error,
-      isFetching,
-      isPending,
-      isStale,
-      refetch,
-    }),
+function sameResults(left: Result[], right: Result[]): boolean {
+  return (
+    left.length === right.length &&
+    left.every((a, index) => {
+      const b = right[index];
+      return (
+        a.data === b.data &&
+        a.error === b.error &&
+        a.isFetching === b.isFetching &&
+        a.isPending === b.isPending &&
+        a.isStale === b.isStale
+      );
+    })
   );
 }
 
@@ -65,8 +68,7 @@ export function useFleetNotificationIndicators(input: {
   const queryClient = useQueryClient();
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const active = input.scopes.length > 0;
-  const deadHosts = useStore(
-    selectionAuthorityStore,
+  const deadHosts = useSelectionAuthorityStore(
     useShallow((state) =>
       input.scopes.map(
         (scope) =>
@@ -75,7 +77,14 @@ export function useFleetNotificationIndicators(input: {
       ),
     ),
   );
-  const { entries, loading } = useHostDirectoryReading();
+  const { entries, loading } = useHostDirectoryReading(active);
+  const entriesByHost = useMemo(() => {
+    const byHost = new Map<string, NonNullable<typeof entries>[number]>();
+    for (const entry of entries ?? []) {
+      if (!byHost.has(entry.hostId)) byHost.set(entry.hostId, entry);
+    }
+    return byHost;
+  }, [entries]);
   const clients = useMemo(
     () =>
       input.scopes.map((scope) =>
@@ -108,7 +117,10 @@ export function useFleetNotificationIndicators(input: {
             readiness.hasRpcEndpoint,
             hostDirectoryVerdict({
               hostId: scope.hostId,
-              directory: entries,
+              directory:
+                entries === undefined || entries.length === 0
+                  ? entries
+                  : [entriesByHost.get(scope.hostId) ?? entries[0]],
               directoryLoading: loading,
               hasReadySession: hasReadyRemoteSession(scope.hostId),
               poolRestartExpected:
@@ -118,12 +130,38 @@ export function useFleetNotificationIndicators(input: {
           ]);
         })
         .join("\n"),
-    [clients, input.scopes, entries, loading],
+    [clients, input.scopes, entries, entriesByHost, loading],
   );
-  const readinessStamp = useSyncExternalStore(
-    subscribe,
-    readinessSnapshot,
-    readinessSnapshot,
+  useSyncExternalStore(subscribe, readinessSnapshot, readinessSnapshot);
+  const hostInputs = useStableValue(
+    input.scopes.map((scope, index) => ({
+      readiness: readHostReadiness(clients[index]),
+      reachable:
+        hostDirectoryVerdict({
+          hostId: scope.hostId,
+          directory:
+            entries === undefined || entries.length === 0
+              ? entries
+              : [entriesByHost.get(scope.hostId) ?? entries[0]],
+          directoryLoading: loading,
+          hasReadySession: hasReadyRemoteSession(scope.hostId),
+          poolRestartExpected:
+            scope.hostId === POOL_HOST_ID &&
+            poolSessionPresence.isRestartExpected(scope.hostId),
+        }).status === "reachable",
+    })),
+    (left, right) =>
+      left.length === right.length &&
+      left.every((a, i) => {
+        const b = right[i];
+        return (
+          a.reachable === b.reachable &&
+          a.readiness.hostId === b.readiness.hostId &&
+          a.readiness.requestContextUserId ===
+            b.readiness.requestContextUserId &&
+          a.readiness.hasRpcEndpoint === b.readiness.hasRpcEndpoint
+        );
+      }),
   );
   const requestsByHost = useMemo(
     () =>
@@ -141,21 +179,10 @@ export function useFleetNotificationIndicators(input: {
     [input.scopes, input.chatEpicIds, input.isCloud],
   );
   const specs = useMemo(() => {
-    void readinessStamp;
     return input.scopes.map((scope, index) => {
       const client = clients[index];
-      const readiness = readHostReadiness(client);
+      const { readiness, reachable } = hostInputs[index];
       const dead = deadHosts[index];
-      const reachable =
-        hostDirectoryVerdict({
-          hostId: scope.hostId,
-          directory: entries,
-          directoryLoading: loading,
-          hasReadySession: hasReadyRemoteSession(scope.hostId),
-          poolRestartExpected:
-            scope.hostId === POOL_HOST_ID &&
-            poolSessionPresence.isRestartExpected(scope.hostId),
-        }).status === "reachable";
       const requests = requestsByHost[index];
       const args: UseHostQueriesWithResponseMapOptions<
         HostRpcRegistry,
@@ -207,10 +234,8 @@ export function useFleetNotificationIndicators(input: {
     clients,
     deadHosts,
     requestsByHost,
-    entries,
-    loading,
+    hostInputs,
     userId,
-    readinessStamp,
   ]);
   const queries = useMemo(
     () =>
@@ -221,7 +246,7 @@ export function useFleetNotificationIndicators(input: {
       ),
     [specs, queryClient],
   );
-  const results = useQueries({ queries, combine: combineResults });
+  const results = useStableValue(useQueries({ queries }), sameResults);
   return useMemo(() => {
     const grouped: Array<{
       readonly hostId: string;
@@ -236,19 +261,25 @@ export function useFleetNotificationIndicators(input: {
     let offset = 0;
     for (const spec of specs) {
       const count = spec.requests.length;
-      const result = combineIndicatorResults(
-        results.slice(offset, offset + count),
-      );
+      const result = results.slice(offset, offset + count);
       offset += count;
       grouped.push({
         hostId: spec.scope.hostId,
         chatIds: spec.scope.chatIds,
         dead: spec.dead,
         reachable: spec.reachable,
-        data: result.data,
-        hasAnswer: result.hasAnswer,
-        isPending: result.isPending,
-        error: result.error,
+        data: mergeIndicatorResponses(result.map((row) => row.data)),
+        hasAnswer:
+          result.length > 0 &&
+          result.every(
+            (row) =>
+              row.data !== undefined &&
+              row.error === null &&
+              !row.isFetching &&
+              !row.isStale,
+          ),
+        isPending: result.some((row) => row.isPending),
+        error: firstSupportedHostError(result),
       });
     }
     return grouped;

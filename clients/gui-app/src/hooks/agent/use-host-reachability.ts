@@ -147,7 +147,7 @@ export function useHostReachability(hostId: string): HostReachability {
   // A panel-provided reading where one exists (the sidebar tree), else this
   // consumer's own subscription; see `HostDirectoryReadingContext`.
   const { entries: directory, loading: directoryLoading } =
-    useHostDirectoryReading();
+    useHostDirectoryReading(true);
   const hasReadySession = useRemoteSessionPollReadiness(hostId);
   const poolRestartExpected = usePoolRestartExpected(hostId);
   const directoryVerdict = useMemo(

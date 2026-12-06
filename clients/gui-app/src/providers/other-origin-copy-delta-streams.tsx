@@ -62,7 +62,7 @@ export function OtherOriginCopyDeltaStreams(props: {
   const copyShown = useCloudNotificationsStore(
     (state) => state.copyVersion !== null,
   );
-  const { entries } = useHostDirectoryReading();
+  const { entries } = useHostDirectoryReading(true);
   const outage = !laneServing && copyShown;
   // The outage ends with the lane serving or the copy gone, and with this
   // mount (cloud mode left, or another account).

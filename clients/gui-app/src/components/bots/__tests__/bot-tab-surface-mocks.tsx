@@ -253,6 +253,49 @@ export const hostQueriesMock = {
     options: { enabled?: boolean } | null;
     combine?: (results: ReadonlyArray<unknown>) => unknown;
   }) => {
+    if (args.requests.some((request) => request.params.epicIds !== undefined)) {
+      const enabled = args.options?.enabled === true;
+      const epicIds = args.requests.flatMap(
+        (request) => request.params.epicIds ?? [],
+      );
+      const signature = JSON.stringify([
+        enabled,
+        epicIds,
+        [...mocks.unreadTaskIds],
+      ]);
+      const unread = {
+        pendingFork: false,
+        pendingApproval: false,
+        pendingInterview: false,
+        unreadFailure: false,
+        unreadDone: true,
+        unreadCount: 1,
+      };
+      if (!mocks.indicatorAnswers.has(signature)) {
+        mocks.indicatorAnswers.set(
+          signature,
+          args.requests.map(() => ({
+            data: enabled
+              ? {
+                  epics: Object.fromEntries(
+                    epicIds
+                      .filter((id) => mocks.unreadTaskIds.has(id))
+                      .map((id) => [id, unread]),
+                  ),
+                  chats: {},
+                  complete: true,
+                }
+              : undefined,
+            error: null,
+            isFetching: false,
+            isPending: false,
+            isStale: false,
+            refetch: () => Promise.resolve(),
+          })),
+        );
+      }
+      return mocks.indicatorAnswers.get(signature);
+    }
     if (args.combine !== undefined) {
       // `host.notifications.indicatorState` for the Activity count.
       const combine = args.combine;

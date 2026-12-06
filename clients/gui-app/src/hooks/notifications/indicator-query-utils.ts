@@ -20,9 +20,6 @@ export type CombinedIndicatorResults = Omit<
   HostNotificationIndicatorsQuery,
   "hostId" | "refetch"
 > & {
-  readonly responses: ReadonlyArray<
-    HostNotificationsIndicatorStateResponse | undefined
-  >;
   readonly refetches: ReadonlyArray<
     UseQueryResult<
       HostNotificationsIndicatorStateResponse,
@@ -35,6 +32,25 @@ export type IndicatorResult = Pick<
   UseQueryResult<HostNotificationsIndicatorStateResponse, HostRpcError>,
   "data" | "error" | "isFetching" | "isPending" | "isStale" | "refetch"
 >;
+export function sameIndicatorResults(
+  left: IndicatorResult[],
+  right: IndicatorResult[],
+): boolean {
+  return (
+    left.length === right.length &&
+    left.every((a, index) => {
+      const b = right[index];
+      return (
+        a.data === b.data &&
+        a.error === b.error &&
+        a.isFetching === b.isFetching &&
+        a.isPending === b.isPending &&
+        a.isStale === b.isStale &&
+        a.refetch === b.refetch
+      );
+    })
+  );
+}
 export function combineIndicatorResults(
   results: Array<IndicatorResult>,
 ): CombinedIndicatorResults {
@@ -53,7 +69,6 @@ export function combineIndicatorResults(
     isPending: results.some((result) => result.isPending),
     isFetching: results.some((result) => result.isFetching),
     error: firstSupportedHostError(results),
-    responses,
     refetches: results.map((result) => result.refetch),
   };
 }
@@ -124,45 +139,7 @@ function chunkIds(
   );
 }
 
-interface ResponseCacheNode {
-  readonly children: WeakMap<object, ResponseCacheNode>;
-  readonly values: Map<string, HostNotificationsIndicatorStateResponse>;
-}
-
-const responseCache: ResponseCacheNode = {
-  children: new WeakMap(),
-  values: new Map(),
-};
-
 export function mergeIndicatorResponses(
-  responses: ReadonlyArray<HostNotificationsIndicatorStateResponse | undefined>,
-): HostNotificationsIndicatorStateResponse {
-  if (responses.every((response) => response === undefined)) {
-    return EMPTY_INDICATOR_STATE;
-  }
-  // Fetch status can change while every chunk still holds the same answer.
-  // Keep the merged rows keyed by the ordered answers and missing positions.
-  let node = responseCache;
-  for (const response of responses) {
-    if (response === undefined) continue;
-    let child = node.children.get(response);
-    if (child === undefined) {
-      child = { children: new WeakMap(), values: new Map() };
-      node.children.set(response, child);
-    }
-    node = child;
-  }
-  const positions = responses
-    .map((response) => (response === undefined ? "0" : "1"))
-    .join("");
-  const cached = node.values.get(positions);
-  if (cached !== undefined) return cached;
-  const value = foldIndicatorResponses(responses);
-  node.values.set(positions, value);
-  return value;
-}
-
-function foldIndicatorResponses(
   responses: ReadonlyArray<HostNotificationsIndicatorStateResponse | undefined>,
 ): HostNotificationsIndicatorStateResponse {
   const answered = responses.filter((response) => response !== undefined);
@@ -228,7 +205,7 @@ function sameRowsUnreadCount(
   return Math.max(left, right);
 }
 
-function firstSupportedHostError(
+export function firstSupportedHostError(
   results: ReadonlyArray<IndicatorResult>,
 ): HostRpcError | null {
   const error = results

@@ -1,4 +1,5 @@
 import { useCallback, useMemo } from "react";
+import { useStableValue } from "@/hooks/ui/use-stable-value";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostNotificationsIndicatorStateResponse } from "@traycer/protocol/host/notifications/contracts";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -12,7 +13,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   combineIndicatorResults,
   indicatorRequests,
-  type CombinedIndicatorResults,
+  sameIndicatorResults,
 } from "@/hooks/notifications/indicator-query-utils";
 
 export type IndicatorFreshnessMode = "base" | "activity";
@@ -34,11 +35,6 @@ export interface UseHostNotificationIndicatorsArgs {
    * hold about it". Only when no local host exists does resolution fall back
    * to the app-wide active client.
    *
-   * Resolution stays INSIDE this hook rather than being hoisted to the caller,
-   * because this module is the seam every consuming surface's test already
-   * replaces. A caller that resolved its own client would reach the host
-   * runtime around that seam, and every suite rendering such a surface would
-   * have to start providing one.
    */
   readonly hostId: string | null;
   readonly epicIds: ReadonlyArray<string>;
@@ -100,10 +96,9 @@ export function useHostNotificationIndicators(
       ),
     [args.epicIds, args.chatIds, args.chatEpicIds, args.home],
   );
-  const combined = useHostQueries<
+  const rawResults = useHostQueries<
     HostRpcRegistry,
-    "host.notifications.indicatorState",
-    CombinedIndicatorResults
+    "host.notifications.indicatorState"
   >({
     client,
     requests: requests.map((params) => ({
@@ -141,8 +136,9 @@ export function useHostNotificationIndicators(
         ? { staleTime: Infinity, refetchOnMount: "always" as const }
         : {}),
     },
-    combine: combineIndicatorResults,
   });
+  const results = useStableValue(rawResults, sameIndicatorResults);
+  const combined = useMemo(() => combineIndicatorResults(results), [results]);
   const refetch = useCallback(async (): Promise<void> => {
     await Promise.all(combined.refetches.map((run) => run()));
   }, [combined.refetches]);

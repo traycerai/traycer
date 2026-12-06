@@ -1005,7 +1005,7 @@ export function ChatTreePanelBody(props: ChatTreePanelBodyProps) {
   // row, and a branch of forty rows expanding is forty observers joining,
   // forty directory refetches and one notification fan-out across all of
   // them, inside the expand animation.
-  const directoryReading = useHostDirectoryReading();
+  const directoryReading = useHostDirectoryReading(true);
   const agentRolesEnabled = useAgentRolesEnabled();
   // The hosts whose agents get the reach mark, computed once here and read by
   // each row from context. From `reach` alone; no rows, no marks.

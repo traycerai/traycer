@@ -101,5 +101,3 @@ export function readEffectiveHostIdSnapshot(): string | null {
 export function readServingPeerSnapshot(): ServingPeer | null {
   return useSelectionAuthorityStore.getState().servingPeer;
 }
-
-export const selectionAuthorityStore = useSelectionAuthorityStore;

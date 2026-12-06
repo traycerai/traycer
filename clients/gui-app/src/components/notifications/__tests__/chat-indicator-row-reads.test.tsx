@@ -79,10 +79,6 @@ vi.mock("@/hooks/host/use-host-directory-reading", async (importOriginal) => {
       entries: [mockLocalHostEntry],
       loading: false,
     }),
-    useHostDirectoryReadingWhen: () => ({
-      entries: [mockLocalHostEntry],
-      loading: false,
-    }),
   };
 });
 const feedMode = vi.hoisted((): { value: "local" | "cloud" } => ({
@@ -92,10 +88,6 @@ const feedMode = vi.hoisted((): { value: "local" | "cloud" } => ({
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: (hostId: string | null) =>
     hostId === null ? null : (clientsByHostId.value.get(hostId) ?? null),
-  useHostClientForHostIdWhen: (hostId: string | null, visible: boolean) =>
-    !visible || hostId === null
-      ? null
-      : (clientsByHostId.value.get(hostId) ?? null),
 }));
 
 vi.mock("@/lib/notifications/notification-feed-mode", async (importActual) => {

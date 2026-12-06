@@ -170,18 +170,12 @@ export function botActivityMock(): { useBotActivity: () => null } {
 
 export function hostReachabilityMock(): {
   useHostReachability: (hostId: string) => { status: string };
-  useHostReachabilityWhen: (
-    hostId: string,
-    visible: boolean,
-  ) => { status: string } | null;
 } {
   const read = (hostId: string) => ({
     status: mocks.state.unreachable.has(hostId) ? "unreachable" : "reachable",
   });
   return {
     useHostReachability: read,
-    useHostReachabilityWhen: (hostId, visible) =>
-      visible ? read(hostId) : null,
   };
 }
 
@@ -251,27 +245,18 @@ export function chatRowOpenRefMock(): {
 
 export function notificationHostMock(): {
   useNotificationResolveHostId: () => string;
-  useNotificationResolveHostIdWhen: (visible: boolean) => string | null;
 } {
   return {
     useNotificationResolveHostId: () => "host-notifications",
-    useNotificationResolveHostIdWhen: (visible) =>
-      visible ? "host-notifications" : null,
   };
 }
 
 /** A host's client names the host, so a read answers as the host it went to. */
 export function hostClientForHostIdMock(): {
   useHostClientForHostId: (hostId: string | null) => { hostId: string | null };
-  useHostClientForHostIdWhen: (
-    hostId: string | null,
-    visible: boolean,
-  ) => { hostId: string | null } | null;
 } {
   return {
     useHostClientForHostId: (hostId) => ({ hostId }),
-    useHostClientForHostIdWhen: (hostId, visible) =>
-      visible ? { hostId } : null,
   };
 }
 
@@ -284,11 +269,9 @@ export function hostQueriesMock(): object {
     client: { hostId: string | null };
     requests: ReadonlyArray<{ params: IndicatorParams }>;
     options: { enabled?: boolean } | null;
-    combine: (results: ReadonlyArray<unknown>) => unknown;
   }) => {
     const enabled = args.options?.enabled === true;
     const hostId = args.client.hostId;
-    const { combine } = args;
     const requests = useStableValue(
       args.requests,
       (a, b) => JSON.stringify(a) === JSON.stringify(b),
@@ -301,26 +284,24 @@ export function hostQueriesMock(): object {
     ]);
     return useMemo(() => {
       void requestSignature;
-      return combine(
-        requests.map(() => ({
-          // "unanswered": settled with no error and no data, as a host that
-          // does not serve the method leaves it.
-          data:
-            enabled && mocks.state.indicatorRead !== "unanswered"
-              ? mocks.answerIndicators(hostId, requests)
-              : undefined,
-          isPending: mocks.state.indicatorRead === "pending",
-          isFetching: false,
-          error:
-            mocks.state.indicatorRead === "error"
-              ? new Error("indicator read failed")
-              : null,
-          refetch: () => Promise.resolve(),
-        })),
-      );
-    }, [combine, requestSignature, requests, enabled, hostId]);
+      return requests.map(() => ({
+        // "unanswered": settled with no error and no data, as a host that
+        // does not serve the method leaves it.
+        data:
+          enabled && mocks.state.indicatorRead !== "unanswered"
+            ? mocks.answerIndicators(hostId, requests)
+            : undefined,
+        isPending: mocks.state.indicatorRead === "pending",
+        isFetching: false,
+        error:
+          mocks.state.indicatorRead === "error"
+            ? new Error("indicator read failed")
+            : null,
+        refetch: () => Promise.resolve(),
+      }));
+    }, [requestSignature, requests, enabled, hostId]);
   };
-  return { useHostQueries, useHostQueriesWhen: useHostQueries };
+  return { useHostQueries };
 }
 
 /** Fleet boundary fake preserving the host answer and freshness states above. */
@@ -357,15 +338,12 @@ export function fleetNotificationIndicatorsMock(): object {
             dead: false,
             reachable: !unreachable.split("|").includes(scope.hostId),
             data,
-            displayData: data,
             hasAnswer: enabled && status === "ok",
             isPending: enabled && status === "pending",
-            isFetching: false,
             error:
               enabled && status === "error"
                 ? new Error("indicator read failed")
                 : null,
-            refetches: [],
           };
         });
       }, [input.enabled, scopes, scopeSignature, status, unreachable]);
