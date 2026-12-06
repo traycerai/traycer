@@ -336,11 +336,6 @@ async function timeListing(
   return (await subscribed.promise) - answeredAt;
 }
 
-/** `timeListing` of tombstones alone. */
-function timeTombstoneListing(): Promise<number> {
-  return timeListing([], TOMBSTONES);
-}
-
 beforeEach(async () => {
   await resetTabRecoveryHistory();
   installFreshIndexedDb();
@@ -360,11 +355,11 @@ afterEach(() => {
 describe("drafts listing cost against stored drafts", () => {
   it(`applies ${String(TOMBSTONES)} tombstones for unheld ids over ${String(STORED_DRAFTS)} stored drafts within ${String(BUDGET_MS)} ms`, async () => {
     seedStores();
-    await timeTombstoneListing();
+    await timeListing([], TOMBSTONES);
     resetStores();
     seedStores();
 
-    const elapsedMs = await timeTombstoneListing();
+    const elapsedMs = await timeListing([], TOMBSTONES);
 
     expect(elapsedMs).toBeLessThan(BUDGET_MS);
   }, 60_000);
@@ -395,13 +390,13 @@ describe("drafts listing cost against stored composer rows", () => {
 describe("drafts listing cost against the tab-recovery history", () => {
   it(`applies ${String(TOMBSTONES)} tombstones for unheld ids over ${String(RECOVERY_TABS)} closed draft tabs within ${String(RECOVERY_BUDGET_MS)} ms`, async () => {
     seedRecoveryHistory(RECOVERY_TABS);
-    await timeTombstoneListing();
+    await timeListing([], TOMBSTONES);
     resetStores();
     // An array the history has not been asked about, so the timed listing
     // builds the held-id set itself.
     seedRecoveryHistory(RECOVERY_TABS);
 
-    const elapsedMs = await timeTombstoneListing();
+    const elapsedMs = await timeListing([], TOMBSTONES);
 
     expect(recoveryItemCount()).toBe(RECOVERY_TABS);
     expect(elapsedMs).toBeLessThan(RECOVERY_BUDGET_MS);

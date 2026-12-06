@@ -1238,7 +1238,7 @@ export function pendingSubmittedDraftDeletesForHost(
 }
 
 /** One host acknowledgement of a composer draft, as `rememberSynced` takes it. */
-export interface ComposerDraftSync {
+interface ComposerDraftSync {
   readonly draftId: string;
   readonly hostRevision: number;
   readonly collectedGeneration: number;
@@ -1452,32 +1452,36 @@ function draftsWithHostDocument(
   };
 }
 
-export function applyComposerHostDelete(draftId: string): void {
+/**
+ * Clears the row holding `draftId`, and returns that row as it was before,
+ * or `null` when no row holds the id.
+ */
+export function applyComposerHostDelete(draftId: string): DraftState | null {
   const key = findComposerDraftKeyByDraftId(draftId);
-  if (key === null) return;
-  useComposerDraftStore.setState((state) => {
-    const current = ensureDraft(state.drafts, key);
-    return {
-      drafts: withRowAt(state.drafts, key, {
-        ...current,
-        content: EMPTY_COMPOSER_CONTENT,
-        selection: EMPTY_COMPOSER_SELECTION,
-        resetEpoch: current.resetEpoch + 1,
-        revision: current.revision + 1,
-        generation: current.generation,
-        syncedGeneration: current.generation,
-        hostRevision: 0,
-        // The deleted draft leaves the row with its id: the next edit here
-        // mints a new draft instead of re-creating the deleted one, and the
-        // host's tombstone, listed on every later connect, matches no row.
-        draftId: null,
-        ownerHostId: null,
-        origin: null,
-        supersedes: null,
-        publication: null,
-      }),
-    };
+  if (key === null) return null;
+  const drafts = useComposerDraftStore.getState().drafts;
+  const current = ensureDraft(drafts, key);
+  useComposerDraftStore.setState({
+    drafts: withRowAt(drafts, key, {
+      ...current,
+      content: EMPTY_COMPOSER_CONTENT,
+      selection: EMPTY_COMPOSER_SELECTION,
+      resetEpoch: current.resetEpoch + 1,
+      revision: current.revision + 1,
+      generation: current.generation,
+      syncedGeneration: current.generation,
+      hostRevision: 0,
+      // The deleted draft leaves the row with its id: the next edit here
+      // mints a new draft instead of re-creating the deleted one, and the
+      // host's tombstone, listed on every later connect, matches no row.
+      draftId: null,
+      ownerHostId: null,
+      origin: null,
+      supersedes: null,
+      publication: null,
+    }),
   });
+  return current;
 }
 
 export function collectComposerDirtyWrites(): ReadonlyArray<{

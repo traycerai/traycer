@@ -537,7 +537,7 @@ export interface DraftMirrorSink {
     stillCurrent: () => boolean,
   ): Promise<void>;
   openListing(): DraftListing;
-  applyDelete(draftId: string): void;
+  applyDelete(draftId: string, revision: number): void;
   collectDirtyWrites(hostId: string): Promise<readonly DraftDirtyWrite[]>;
   /**
    * `ownerHostId` is the host that OWNS this row, which is what makes the
@@ -1171,7 +1171,7 @@ export class DraftMirrorSession {
       revision: frame.revision,
       storeSeq: frame.storeSeq,
     });
-    this.sink.applyDelete(frame.draftId);
+    this.sink.applyDelete(frame.draftId, frame.revision);
     this.sink.rememberSynced(
       frame.draftId,
       frame.revision,
@@ -1573,7 +1573,7 @@ export class DraftMirrorSession {
         storeSeq: snapshotSeq,
       });
       if (this.sink.isDirty(tombstone.draftId)) continue;
-      this.sink.applyDelete(tombstone.draftId);
+      this.sink.applyDelete(tombstone.draftId, tombstone.revision);
       this.sink.rememberSynced(
         tombstone.draftId,
         tombstone.revision,

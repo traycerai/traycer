@@ -202,16 +202,23 @@ const sessionClients = new Map<
   VersionedHostRequester<HostRpcRegistry>
 >();
 const knownLandingDraftIds = new Set<string>();
+interface DeletedComposerLine {
+  readonly ownerHostId: string | null;
+  readonly revision: number;
+}
+
 /**
- * Draft ids a host delete has reached in this window. The delete takes the id
- * off the chat-composer row it clears, so the row has no identity left to
- * fence with: a document for the id still reading its images when the delete
- * landed, or a later acknowledgement or listed tombstone of it, would land on
- * the cleared row or on another row holding the same id. None of them reaches
- * a chat-composer row once the id is here. One entry per deleted id the host
- * reports, the same ids the session holds as tombstones.
+ * The draft line a host delete took off a chat-composer row, by the id it
+ * deleted: the row's owner and the delete's revision. The row no longer holds
+ * the id, so this is the fence its `hostRevision` used to be: a document from
+ * before the delete (still reading its images when the delete landed), an
+ * acknowledgement from no later than it (the tombstone's own included), or the
+ * same tombstone listed again reaches no chat-composer row, where it would
+ * land on the cleared row or on another row holding the same id. The host's
+ * later revisions of the id, a revival among them, land as on any row. One
+ * entry per id whose row a host delete cleared in this window.
  */
-const retiredComposerDraftIds = new Set<string>();
+const deletedComposerLines = new Map<string, DeletedComposerLine>();
 const cloudScopeIdByHost = new Map<string, string | null>();
 const cloudScopeListeners = new Set<() => void>();
 const sessionListeners = new Set<() => void>();
@@ -730,7 +737,7 @@ const sink: DraftMirrorSink = {
       },
     };
   },
-  applyDelete(draftId) {
+  applyDelete(draftId, revision) {
     rememberInheritableLandingTab(draftId);
     // A tombstone can arrive while the first landing upsert awaits its images.
     const knownLanding = knownLandingDraftIds.has(draftId);
@@ -745,12 +752,7 @@ const sink: DraftMirrorSink = {
         undefined
     )
       applyLandingHostDelete(draftId);
-    // Once per id: the row it cleared no longer holds the id, and a listed
-    // tombstone repeats on every connect.
-    if (!retiredComposerDraftIds.has(draftId)) {
-      retiredComposerDraftIds.add(draftId);
-      applyComposerHostDelete(draftId);
-    }
+    applyComposerLineDelete(draftId, revision);
     applyInterviewHostDelete(draftId);
     applyNewChatHostDelete(draftId);
   },
@@ -768,7 +770,14 @@ const sink: DraftMirrorSink = {
       collectedGeneration,
       ownerHostId,
     );
-    if (!retiredComposerDraftIds.has(draftId)) {
+    if (
+      !composerSyncPredatesDelete({
+        draftId,
+        hostRevision,
+        collectedGeneration,
+        ownerHostId,
+      })
+    ) {
       composerDraftRememberSynced(
         draftId,
         hostRevision,
@@ -832,9 +841,64 @@ function rememberListedSyncs(
     );
   }
   composerDraftsRememberSynced(
-    syncs.filter(({ draftId }) => !retiredComposerDraftIds.has(draftId)),
+    syncs.filter((sync) => !composerSyncPredatesDelete(sync)),
     installedAt,
   );
+}
+
+/**
+ * Clear the chat-composer row holding `draftId` for the host's delete at
+ * `revision`, once per delete: a tombstone listed again on a reconnect finds
+ * the delete recorded and leaves any other row holding the id alone.
+ */
+function applyComposerLineDelete(draftId: string, revision: number): void {
+  const deleted = deletedComposerLines.get(draftId);
+  if (deleted !== undefined && revision <= deleted.revision) return;
+  const cleared = applyComposerHostDelete(draftId);
+  if (cleared !== null) {
+    deletedComposerLines.set(draftId, {
+      ownerHostId: cleared.ownerHostId,
+      revision,
+    });
+  } else if (deleted !== undefined) {
+    deletedComposerLines.set(draftId, { ...deleted, revision });
+  }
+}
+
+/**
+ * The delete that cleared `draftId`'s row, when `ownerHostId` can be the same
+ * draft line: a different owner numbers its revisions apart, and a `null` on
+ * either side is not known to be different.
+ */
+function composerDeleteOnLine(
+  draftId: string,
+  ownerHostId: string | null,
+): DeletedComposerLine | undefined {
+  const deleted = deletedComposerLines.get(draftId);
+  if (
+    deleted === undefined ||
+    ownerHostId === null ||
+    deleted.ownerHostId === null ||
+    deleted.ownerHostId === ownerHostId
+  )
+    return deleted;
+  return undefined;
+}
+
+/** A chat-composer document older than the delete that cleared its row. */
+function predatesComposerDelete(document: DraftDocument): boolean {
+  const deleted = composerDeleteOnLine(document.draftId, document.ownerHostId);
+  return (
+    deleted !== undefined &&
+    document.revision > 0 &&
+    document.revision < deleted.revision
+  );
+}
+
+/** An acknowledgement no later than the delete that cleared its row. */
+function composerSyncPredatesDelete(sync: DraftSync): boolean {
+  const deleted = composerDeleteOnLine(sync.draftId, sync.ownerHostId);
+  return deleted !== undefined && sync.hostRevision <= deleted.revision;
 }
 
 interface WaitingComposerRow {
@@ -895,7 +959,7 @@ class ComposerListingInstalls {
       try {
         if (
           applyWasAbandoned(row.stillCurrent, row.document) ||
-          retiredComposerDraftIds.has(row.document.draftId) ||
+          predatesComposerDelete(row.document) ||
           rejectRetiredDraftDocument(row.document)
         ) {
           row.settle(false);
@@ -925,16 +989,29 @@ class ComposerListingInstalls {
 /**
  * Whether a listed document's apply reaches its install within this task,
  * and so may wait for the listing's other chat-composer rows: a chat-composer
- * row with no submitted delete to retry first and no image to read (the test
- * `prefetchDocumentBlobs` makes before it reads).
+ * row with no submitted delete to retry first and no image to read.
  */
 function joinsComposerListingInstall(document: DraftDocument): boolean {
   return (
     document.kind === "chat-composer" &&
     !composerSubmittedDraftDeleteIsPending(document.draftId) &&
-    (!sessionClients.has(document.ownerHostId) ||
-      blobHashesOfDocument(document).length === 0)
+    documentBlobRead(document) === null
   );
+}
+
+/**
+ * The images a document's apply reads from its owner host, with the client
+ * it reads them on, or `null` when it reads none.
+ */
+function documentBlobRead(document: DraftDocument): {
+  readonly client: VersionedHostRequester<HostRpcRegistry>;
+  readonly hashes: readonly string[];
+} | null {
+  const client = sessionClients.get(document.ownerHostId);
+  const hashes = blobHashesOfDocument(document);
+  return client === undefined || hashes.length === 0
+    ? null
+    : { client, hashes };
 }
 
 function rejectRetiredDraftDocument(document: DraftDocument): boolean {
@@ -1106,13 +1183,12 @@ async function prefetchDocumentBlobs(
   applySeq: number,
   stillCurrent: () => boolean,
 ): Promise<"abandoned" | "ingested" | "continue"> {
-  const client = sessionClients.get(document.ownerHostId);
-  const hashes = blobHashesOfDocument(document);
-  if (client === undefined || hashes.length === 0) return "continue";
+  const read = documentBlobRead(document);
+  if (read === null) return "continue";
   const images = await readDraftBlobsIntoLocalStore(
     document.ownerHostId,
-    client,
-    hashes,
+    read.client,
+    read.hashes,
   );
   if (
     document.kind === "landing" &&
@@ -1154,14 +1230,12 @@ async function prefetchDocumentBlobs(
  * `mintPendingIngestHolderId`.
  */
 function holdDocumentBlobs(document: DraftDocument): string | null {
-  const hashes = blobHashesOfDocument(document);
-  if (!sessionClients.has(document.ownerHostId) || hashes.length === 0) {
-    return null;
-  }
+  const read = documentBlobRead(document);
+  if (read === null) return null;
   const holderId = mintPendingIngestHolderId(
     `draft-mirror-prefetch:${document.ownerHostId}:${document.draftId}`,
   );
-  for (const hash of hashes) holdPendingIngestImageHash(holderId, hash);
+  for (const hash of read.hashes) holdPendingIngestImageHash(holderId, hash);
   return holderId;
 }
 
@@ -1344,7 +1418,7 @@ async function installComposerHostDocument(
   queue: ApplyQueue | null,
   stillCurrent: () => boolean,
 ): Promise<boolean> {
-  if (retiredComposerDraftIds.has(document.draftId)) return false;
+  if (predatesComposerDelete(document)) return false;
   if (queue === null) return applyComposerHostDocument(document);
   const taken = queue.composerInstalls.wait(document, stillCurrent);
   queue.queued();
@@ -2213,7 +2287,7 @@ export function resetDraftMirrorCoordinatorForTests(): void {
   drainingWrites.clear();
   sessionClients.clear();
   knownLandingDraftIds.clear();
-  retiredComposerDraftIds.clear();
+  deletedComposerLines.clear();
   cloudScopeIdByHost.clear();
   composerHostByDraftKey.clear();
   interviewHostByKey.clear();

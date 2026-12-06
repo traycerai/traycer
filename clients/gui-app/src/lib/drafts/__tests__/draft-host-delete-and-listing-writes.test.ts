@@ -43,10 +43,11 @@ function writesTo(
 
 interface HostLog {
   readonly upserts: DraftWrite[];
-  deleteFailures: number;
   /** When set, `drafts.delete` parks until it resolves. */
   deleteGate: Promise<void> | null;
   readonly deleteRequested: PromiseWithResolvers<void>;
+  /** The revision the host last gave each id; an upsert is answered one above. */
+  readonly revisions: Map<string, number>;
   /** What the host lists: its rows and its tombstones. */
   rows: DraftDocument[];
   tombstones: Array<{ readonly draftId: string; readonly revision: number }>;
@@ -60,9 +61,13 @@ interface ParkedBlobReads {
   readonly read: () => Promise<{ ok: false; reason: "missing" }>;
 }
 
+/** The reads a test parked and has not released: `afterEach` frees them. */
+const parkedReads: Array<() => void> = [];
+
 function parkBlobReads(): ParkedBlobReads {
   const gate = Promise.withResolvers<void>();
   const requested = Promise.withResolvers<void>();
+  parkedReads.push(gate.resolve);
   return {
     requested: requested.promise,
     release: gate.resolve,
@@ -76,10 +81,10 @@ function parkBlobReads(): ParkedBlobReads {
   };
 }
 
-function hostLog(deleteFailures: number): HostLog {
+function hostLog(): HostLog {
   return {
     upserts: [],
-    deleteFailures,
+    revisions: new Map(),
     deleteGate: null,
     deleteRequested: Promise.withResolvers<void>(),
     rows: [],
@@ -112,6 +117,8 @@ function mountHost(log: HostLog) {
         if (method === "drafts.upsert") {
           const write = (params as { draft: DraftWrite }).draft;
           log.upserts.push(write);
+          const revision = (log.revisions.get(write.draftId) ?? 0) + 1;
+          log.revisions.set(write.draftId, revision);
           const document: DraftDocument = {
             ...write,
             ownerHostId: HOST_ID,
@@ -123,7 +130,7 @@ function mountHost(log: HostLog) {
               publishedRevision: null,
               halted: null,
             },
-            revision: 1,
+            revision,
           };
           return Promise.resolve({ draft: document });
         }
@@ -131,10 +138,6 @@ function mountHost(log: HostLog) {
           if (log.deleteGate !== null) {
             log.deleteRequested.resolve();
             return log.deleteGate.then(() => ({ deleted: true }));
-          }
-          if (log.deleteFailures > 0) {
-            log.deleteFailures -= 1;
-            return Promise.reject(new Error("offline"));
           }
           return Promise.resolve({ deleted: true });
         }
@@ -166,6 +169,7 @@ async function syncedRow(log: HostLog) {
 }
 
 afterEach(() => {
+  for (const release of parkedReads.splice(0)) release();
   resetDraftMirrorCoordinatorForTests();
   useComposerDraftStore.setState({
     drafts: {},
@@ -176,7 +180,7 @@ afterEach(() => {
 
 describe("a host delete landing on a synced composer row", () => {
   it("is not applied again when the same host's stream reopens and lists the same tombstone", async () => {
-    const log = hostLog(0);
+    const log = hostLog();
     const { session, stream, draftId } = await syncedRow(log);
     // The first open is the one the first listing answered.
     stream.open();
@@ -196,7 +200,7 @@ describe("a host delete landing on a synced composer row", () => {
   });
 
   it("mints a new draft id for the next edit, and the upsert carries it", async () => {
-    const log = hostLog(0);
+    const log = hostLog();
     const { session, draftId } = await syncedRow(log);
     await listDrafts([], [draftId]);
     const upsertsBefore = log.upserts.length;
@@ -214,7 +218,7 @@ describe("a host delete landing on a synced composer row", () => {
   });
 
   it("never collects the deleted id for upload after a caret move in the cleared composer", async () => {
-    const log = hostLog(0);
+    const log = hostLog();
     const { draftId } = await syncedRow(log);
     await listDrafts([], [draftId]);
 
@@ -231,7 +235,7 @@ describe("a host delete landing on a synced composer row", () => {
   });
 
   it("is never collected for upload after the cleared row is saved and loaded again", async () => {
-    const log = hostLog(0);
+    const log = hostLog();
     const { draftId } = await syncedRow(log);
     // A second chat with an unsent edit: what the collector returns after the
     // load is that row alone.
@@ -257,7 +261,7 @@ describe("a host delete landing on a synced composer row", () => {
   });
 
   it("leaves a submit in flight as it was: a tombstone landing during its delete RPC clears nothing", async () => {
-    const log = hostLog(0);
+    const log = hostLog();
     const { stream, draftId } = await syncedRow(log);
     const release = Promise.withResolvers<void>();
     log.deleteGate = release.promise;
@@ -439,7 +443,8 @@ describe("listed and streamed documents against a host delete", () => {
     window.localStorage.setItem(COMPOSER_KEY, saved);
     await useComposerDraftStore.persist.rehydrate();
 
-    const log = hostLog(0);
+    bindComposerDraftHost(address(0), HOST_ID);
+    const log = hostLog();
     log.rows = [composerDocument("fresh-id", 3, address(0))];
     const { session, subscribed } = mountHost(log);
     await subscribed;
@@ -450,14 +455,16 @@ describe("listed and streamed documents against a host delete", () => {
     expect(row?.draftId).toBe("fresh-id");
     expect(row?.hostRevision).toBe(3);
     expect(row?.syncedGeneration).toBe(row?.generation);
+    expect(collectDraftMirrorDirtyWrites(HOST_ID)).toEqual([]);
     expect(log.upserts).toEqual([]);
   });
 
   it("does not install a streamed document the host deleted while its images were read", async () => {
     seedComposerRow(address(0), "doc-a", 1);
-    const log = hostLog(0);
+    bindComposerDraftHost(address(0), HOST_ID);
+    const log = hostLog();
     log.blob = parkBlobReads();
-    const { stream, subscribed } = mountHost(log);
+    const { session, stream, subscribed } = mountHost(log);
     await subscribed;
 
     stream.emitFrame(
@@ -471,16 +478,22 @@ describe("listed and streamed documents against a host delete", () => {
 
     expect(rowAt(0)?.draftId).toBeNull();
     expect(rowAt(0)?.content).not.toEqual(typed("listed"));
-    expect(
-      collectDraftMirrorDirtyWrites(HOST_ID).map(
-        (entry) => entry.write.draftId,
-      ),
-    ).not.toContain("doc-a");
-    expect(log.upserts).toEqual([]);
+
+    useComposerDraftStore
+      .getState()
+      .setSnapshot(address(0), typed("typed"), null);
+    const nextId = rowAt(0)?.draftId;
+    if (nextId === null || nextId === undefined)
+      throw new Error("the edit minted no draft id");
+    await session.flush([nextId]);
+
+    expect(nextId).not.toBe("doc-a");
+    expect(log.upserts.map((write) => write.draftId)).toEqual([nextId]);
   });
 
   it("does not install a listed document the host deleted while its images were read", async () => {
-    const log = hostLog(0);
+    seedComposerRow(address(0), "doc-b", 1);
+    const log = hostLog();
     const { session, stream, subscribed } = mountHost(log);
     await subscribed;
     // Settles the first listing, so the reopen below starts a listing of its own.
@@ -493,11 +506,99 @@ describe("listed and streamed documents against a host delete", () => {
     stream.open();
     await log.blob.requested;
     stream.emitFrame(deleteFrame("doc-b", 3));
+    expect(rowAt(0)?.draftId).toBeNull();
     log.blob.release();
     // The apply releases its images once it has installed or given up.
     await vi.waitFor(heldReadsReleased);
 
-    expect(rowAt(0)).toBeUndefined();
+    expect(rowAt(0)?.draftId).toBeNull();
+    expect(rowAt(0)?.content).not.toEqual(typed("listed"));
+  });
+
+  it("installs a document of a deleted id the host revived at a higher revision, and clears it again at the next delete", async () => {
+    seedComposerRow(address(0), "revived", 1);
+    const { stream, subscribed } = mountHost(hostLog());
+    await subscribed;
+
+    stream.emitFrame(deleteFrame("revived", 5));
+    expect(rowAt(0)?.draftId).toBeNull();
+    stream.emitFrame(
+      upsertFrame(composerDocument("revived", 6, address(0)), 6),
+    );
+    await vi.waitFor(() => {
+      expect(rowAt(0)?.draftId).toBe("revived");
+    });
+    expect(rowAt(0)?.content).toEqual(typed("listed"));
+    expect(rowAt(0)?.hostRevision).toBe(6);
+
+    stream.emitFrame(deleteFrame("revived", 7));
+    expect(rowAt(0)?.draftId).toBeNull();
+  });
+
+  it("installs a listed row of a deleted id the host revived, when the same host's stream reopens", async () => {
+    seedComposerRow(address(0), "revived", 1);
+    const log = hostLog();
+    log.tombstones = [{ draftId: "revived", revision: 5 }];
+    const { session, stream, subscribed } = mountHost(log);
+    await subscribed;
+    expect(rowAt(0)?.draftId).toBeNull();
+    await session.refresh();
+    // The first open is the one the first listing answered.
+    stream.open();
+    log.tombstones = [];
+    log.rows = [composerDocument("revived", 6, address(0))];
+
+    stream.open();
+    await session.refresh();
+
+    expect(rowAt(0)?.draftId).toBe("revived");
+    expect(rowAt(0)?.content).toEqual(typed("listed"));
+    expect(rowAt(0)?.hostRevision).toBe(6);
+  });
+
+  it("uploads a second holder of a deleted id once and is acknowledged by the host's later revision", async () => {
+    seedComposerRow(address(0), "shared", 1);
+    seedComposerRow(address(1), "shared", 1);
+    bindComposerDraftHost(address(0), HOST_ID);
+    bindComposerDraftHost(address(1), HOST_ID);
+    const log = hostLog();
+    const { session, stream, subscribed } = mountHost(log);
+    await subscribed;
+    log.revisions.set("shared", 5);
+    stream.emitFrame(deleteFrame("shared", 5));
+    expect(rowAt(0)?.draftId).toBeNull();
+
+    useComposerDraftStore
+      .getState()
+      .setSnapshot(address(1), typed("typed"), null);
+    await session.flush(["shared"]);
+
+    expect(log.upserts.map((write) => write.draftId)).toEqual(["shared"]);
+    expect(rowAt(1)?.generation).toBe(rowAt(1)?.syncedGeneration);
+    expect(rowAt(1)?.hostRevision).toBe(6);
+  });
+
+  it("writes the composer store once per run of chat-composer rows and once for the acknowledgements", async () => {
+    const composerRows = [0, 1, 2, 3];
+    for (const n of composerRows)
+      seedComposerRow(address(n), `mixed-${String(n)}`, 1);
+    const composer = (n: number) =>
+      composerDocument(`mixed-${String(n)}`, 2, address(n));
+    const setItem = vi.spyOn(Storage.prototype, "setItem");
+
+    await listDrafts(
+      [
+        composer(0),
+        interviewDocument("mixed-iv-0", 2, address(4), "block-1"),
+        composer(1),
+        composer(2),
+        interviewDocument("mixed-iv-1", 2, address(5), "block-1"),
+        composer(3),
+      ],
+      [],
+    );
+
+    expect(writesTo(setItem, COMPOSER_KEY)).toBe(4);
   });
 
   it("installs a listed chat-composer row before the interview row listed after it", async () => {
@@ -510,7 +611,7 @@ describe("listed and streamed documents against a host delete", () => {
         observed.push("interview");
       }),
     ];
-    const log = hostLog(0);
+    const log = hostLog();
     log.rows = [
       composerDocument("order-composer", 2, address(0)),
       interviewDocument("order-interview", 2, address(1), "block-1"),
@@ -523,7 +624,7 @@ describe("listed and streamed documents against a host delete", () => {
   });
 
   it("has installed the rows before an image row while its read is held, and keeps them when the session closes in it", async () => {
-    const log = hostLog(0);
+    const log = hostLog();
     log.blob = parkBlobReads();
     log.rows = [
       composerDocument("plain-row", 2, address(0)),
@@ -548,7 +649,7 @@ describe("listed and streamed documents against a host delete", () => {
     seedComposerRow(address(0), "shared", 1);
     seedComposerRow(address(1), "shared", 1);
     const later = rowAt(1);
-    const log = hostLog(0);
+    const log = hostLog();
     log.rows = [
       composerDocument("shared", 2, address(0)),
       { ...composerDocument("renamed", 3, address(0)), supersedes: "shared" },
@@ -571,7 +672,7 @@ describe("listed and streamed documents against a host delete", () => {
       };
     });
     const earlier = rowAt(0);
-    const log = hostLog(0);
+    const log = hostLog();
     log.rows = [composerDocument("shared", 2, address(1))];
     const { subscribed } = mountHost(log);
     await subscribed;
@@ -585,7 +686,7 @@ describe("listed and streamed documents against a host delete", () => {
   it("applies a listed tombstone of a shared id once: a re-list leaves the other holder as it was", async () => {
     seedComposerRow(address(0), "shared", 1);
     seedComposerRow(address(1), "shared", 1);
-    const log = hostLog(0);
+    const log = hostLog();
     log.tombstones = [{ draftId: "shared", revision: 4 }];
     const { session, stream, subscribed } = mountHost(log);
     await subscribed;
@@ -608,7 +709,7 @@ describe("listed and streamed documents against a host delete", () => {
     seedComposerRow(address(0), "shared", 1);
     seedComposerRow(address(1), "shared", 1);
     markUnsent(1);
-    const log = hostLog(0);
+    const log = hostLog();
     const { stream, subscribed } = mountHost(log);
     await subscribed;
 

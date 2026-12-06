@@ -914,7 +914,7 @@ describe("DraftMirrorSession", () => {
     });
   });
 
-  it("acknowledges the listed rows once every install has landed, and not when the account moved before they did", async () => {
+  it("acknowledges none of the listed rows while an install is pending, nor after the account moved before the last one landed", async () => {
     useAuthStore.setState({
       status: "signed-in",
       contextMetadata: { userId: "user-a", username: "a" },
