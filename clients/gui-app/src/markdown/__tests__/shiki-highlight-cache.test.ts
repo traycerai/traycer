@@ -287,6 +287,30 @@ describe("highlight cache settled entries", () => {
     expect(cached("finished\n")).toBe("f");
   });
 
+  it("keeps an unmounted finished block's code a streaming block read and moved on from", () => {
+    const finished = settledSlot();
+    write(finished, "finished\n", "f", 5);
+    finished.detach();
+    const streaming = streamingSlot();
+    expect(streaming.read("t", "ts", "finished\n")).toBe("f");
+
+    moveOn(streaming);
+
+    expect(cached("finished\n")).toBe("f");
+  });
+
+  it("keeps a finished block's render under the old theme when a streaming block reads it and moves on", () => {
+    const finished = settledSlot();
+    finished.write("t1", "ts", "finished\n", { node: "t1", htmlChars: 5 });
+    finished.write("t2", "ts", "finished\n", { node: "t2", htmlChars: 5 });
+    const streaming = streamingSlot();
+    expect(streaming.read("t1", "ts", "finished\n")).toBe("t1");
+
+    moveOn(streaming);
+
+    expect(cachedHighlightForTests("t1", "ts", "finished\n")).toBe("t1");
+  });
+
   it("keeps a settled block's entry for its next mount", () => {
     const first = settledSlot();
     write(first, "settled", "s", 5);
