@@ -595,3 +595,64 @@ describe("a listing whose writes reorder or evict rows", () => {
     expect(landingIds()).toEqual(ids.slice(2));
   });
 });
+
+describe("a listing whose writes move a shared id", () => {
+  it("composer: a row leaving a shared id leaves the other holder answering to it", async () => {
+    const first = seedComposerRow(
+      { epicId: "epic-s", chatId: "chat-1" },
+      "shared-d",
+      1,
+    );
+    const second = seedComposerRow(
+      { epicId: "epic-s", chatId: "chat-2" },
+      "shared-d",
+      1,
+    );
+    await primeIndexes();
+
+    await listDrafts(
+      [
+        {
+          ...composerDocument("moved-d", 2, {
+            epicId: "epic-s",
+            chatId: "chat-1",
+          }),
+          supersedes: "shared-d",
+        },
+      ],
+      [],
+    );
+    const drafts = () => useComposerDraftStore.getState().drafts;
+    const moved = drafts()[first];
+    const other = drafts()[second];
+    expect(moved?.draftId).toBe("moved-d");
+
+    await listDrafts([], ["shared-d"]);
+    expect(drafts()[second]?.resetEpoch).toBe((other?.resetEpoch ?? 0) + 1);
+    expect(drafts()[first]).toBe(moved);
+  });
+
+  it("composer: a row arriving with an id another row holds answers after it in record order", async () => {
+    const first = seedComposerRow(
+      { epicId: "epic-s", chatId: "chat-1" },
+      "held-d",
+      1,
+    );
+    const arriving = { epicId: "epic-s", chatId: "chat-2" };
+    await primeIndexes();
+
+    await listDrafts([composerDocument("held-d", 2, arriving)], []);
+    const drafts = () => useComposerDraftStore.getState().drafts;
+    const second = chatDraftKey(arriving);
+    const installed = drafts()[second];
+    const firstBefore = drafts()[first];
+    expect(installed?.draftId).toBe("held-d");
+    expect(Object.keys(drafts())).toEqual([first, second]);
+
+    await listDrafts([], ["held-d"]);
+    expect(drafts()[first]?.resetEpoch).toBe(
+      (firstBefore?.resetEpoch ?? 0) + 1,
+    );
+    expect(drafts()[second]).toBe(installed);
+  });
+});

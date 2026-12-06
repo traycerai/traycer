@@ -1451,14 +1451,14 @@ function withRowAt(
     drafts,
     next,
     left === row.draftId
-      ? { left: [], arrived: null, reordered: false }
+      ? { left: [], arrived: null, moved: [] }
       : {
           left: left === null ? [] : [left],
           arrived:
             row.draftId === null
               ? null
               : { draftId: row.draftId, location: key },
-          reordered: false,
+          moved: [],
         },
   );
   return next;

@@ -954,7 +954,7 @@ export function applyNewChatHostDelete(draftId: string): void {
     epicIndex.carry(state.draftPatchesByEpicId, draftPatchesByEpicId, {
       left: left === null ? [] : [left],
       arrived: null,
-      reordered: false,
+      moved: [],
     });
     return { draftPatchesByEpicId };
   });
@@ -1063,14 +1063,14 @@ function withPatchAt(
     patches,
     next,
     left === patch.draftId
-      ? { left: [], arrived: null, reordered: false }
+      ? { left: [], arrived: null, moved: [] }
       : {
           left: left === null ? [] : [left],
           arrived:
             patch.draftId === null
               ? null
               : { draftId: patch.draftId, location: epicId },
-          reordered: false,
+          moved: [],
         },
   );
   return next;

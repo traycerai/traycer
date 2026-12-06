@@ -8,10 +8,10 @@
  * told about leaves it unused, never wrong; the store releases it on such a
  * write (`release`), so it holds no record the store has left. A writer that
  * knows the ids it moves calls `carry`, which edits the index in place and
- * hands it to the record the write made. A change it cannot apply in place
- * drops the index for the next lookup to build: an id two rows carry, an
- * arriving id a row already carries, or rows reordered while an id is shared.
- * Where two rows carry one id, the first in record order answers.
+ * hands it to the record the write made. Where two rows carry one id, the
+ * first in record order answers; a write that touches such an id, or brings
+ * in an id a row already carries, has that one id looked up again in the new
+ * record, and every other id keeps its entry.
  */
 export class DraftIdIndex<Source extends object, Location> {
   private owner: Source | null = null;
@@ -36,30 +36,44 @@ export class DraftIdIndex<Source extends object, Location> {
   /** `next` is `source` with `change` applied and nothing else. */
   carry(source: Source, next: Source, change: DraftIdChange<Location>): void {
     if (this.owner !== source) return;
-    if (change.reordered && this.shared.size > 0) {
-      this.drop();
-      return;
+    const relocate = new Set<string>();
+    for (const draftId of change.moved) {
+      if (this.shared.has(draftId)) relocate.add(draftId);
     }
     for (const draftId of change.left) {
-      if (this.shared.has(draftId)) {
-        this.drop();
-        return;
-      }
-      this.locations.delete(draftId);
+      if (this.shared.has(draftId)) relocate.add(draftId);
+      else this.locations.delete(draftId);
     }
-    if (change.arrived !== null) {
-      if (this.locations.has(change.arrived.draftId)) {
-        this.drop();
-        return;
-      }
-      this.locations.set(change.arrived.draftId, change.arrived.location);
+    const arrived = change.arrived;
+    if (arrived !== null) {
+      if (relocate.has(arrived.draftId) || this.locations.has(arrived.draftId))
+        relocate.add(arrived.draftId);
+      else this.locations.set(arrived.draftId, arrived.location);
     }
+    for (const draftId of relocate) this.relocate(next, draftId);
     this.owner = next;
   }
 
   /** Drop the index unless it describes `current`, the store's record now. */
   release(current: Source): void {
     if (this.owner !== null && this.owner !== current) this.drop();
+  }
+
+  /** Look up `draftId` alone in `source`: its first row, and whether shared. */
+  private relocate(source: Source, draftId: string): void {
+    const found: {
+      first: { readonly location: Location } | null;
+      rows: number;
+    } = { first: null, rows: 0 };
+    this.visit(source, (candidate, location) => {
+      if (candidate !== draftId) return;
+      found.rows += 1;
+      found.first ??= { location };
+    });
+    if (found.first === null) this.locations.delete(draftId);
+    else this.locations.set(draftId, found.first.location);
+    if (found.rows > 1) this.shared.add(draftId);
+    else this.shared.delete(draftId);
   }
 
   private drop(): void {
@@ -87,6 +101,6 @@ export interface DraftIdChange<Location> {
     readonly draftId: string;
     readonly location: Location;
   } | null;
-  /** Rows the write did not move changed order. */
-  readonly reordered: boolean;
+  /** Ids of rows the write moved in record order, past rows it left alone. */
+  readonly moved: ReadonlyArray<string>;
 }

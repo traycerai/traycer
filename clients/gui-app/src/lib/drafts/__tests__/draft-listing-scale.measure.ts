@@ -141,6 +141,44 @@ function seedLandingRows(count: number): void {
   useLandingDraftStore.setState({ drafts: landingRows, activeDraftId: null });
 }
 
+/**
+ * `chats` chats holding two interviews each, so removing one leaves a sibling
+ * and moves its chat to the end of the record, and two more chats whose
+ * interviews share one id.
+ */
+function seedInterviewPairs(chats: number): void {
+  const interview = (draftId: string): StoredInterviewDraft => ({
+    pageIndex: 0,
+    answers: [],
+    draftId,
+    hostRevision: 1,
+    lastTouchedAt: 1,
+    generation: 1,
+    syncedGeneration: 1,
+  });
+  const interviews: Record<string, Record<string, StoredInterviewDraft>> = {};
+  for (let n = 0; n < chats; n += 1) {
+    interviews[
+      chatDraftKey({ epicId: "pair-epic", chatId: `pair-chat-${String(n)}` })
+    ] = {
+      first: interview(`interview-first-${String(n)}`),
+      second: interview(`interview-second-${String(n)}`),
+    };
+  }
+  for (const chatId of ["shared-chat-1", "shared-chat-2"]) {
+    interviews[chatDraftKey({ epicId: "pair-epic", chatId })] = {
+      only: interview("interview-shared"),
+    };
+  }
+  useInterviewDraftStore.setState({ draftsByAddress: interviews });
+}
+
+function countInterviews(): number {
+  return Object.values(useInterviewDraftStore.getState().draftsByAddress)
+    .map((chat) => Object.keys(chat ?? {}).length)
+    .reduce((sum, count) => sum + count, 0);
+}
+
 /** `STORED_DRAFTS` split over the four stores; every id is `<store>-<n>`. */
 function seedStores(): void {
   const perStore = STORED_DRAFTS / 4;
@@ -213,7 +251,7 @@ function resetStores(): void {
   });
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   useInterviewDraftStore.setState({ draftsByAddress: {} });
-  useNewConversationModalStore.setState({ draftPatchesByEpicId: {} });
+  useNewConversationModalStore.getState().resetForTests();
   resetLandingDraftRetirementsForTests();
 }
 
@@ -295,6 +333,11 @@ describe("a lookup after a write to the stored drafts", () => {
       lookupMs += performance.now() - startedAt;
     }
 
+    expect(
+      useComposerDraftStore.getState().drafts[
+        chatDraftKey({ epicId: "epic-0", chatId: "chat-0" })
+      ]?.hostRevision,
+    ).toBe(1 + WRITES);
     expect(lookupMs).toBeLessThan(LOOKUP_BUDGET_MS);
   }, 60_000);
 
@@ -310,21 +353,26 @@ describe("a lookup after a write to the stored drafts", () => {
       lookupMs += performance.now() - startedAt;
     }
 
+    expect(Object.keys(useComposerDraftStore.getState().drafts)).toHaveLength(
+      STORED_DRAFTS + WRITES,
+    );
     expect(lookupMs).toBeLessThan(LOOKUP_BUDGET_MS);
   }, 60_000);
 
   it(`after a removal, takes ${String(WRITES)} lookups within ${String(LOOKUP_BUDGET_MS)} ms over ${String(STORED_DRAFTS)} stored interviews`, () => {
-    seedInterviewRows(STORED_DRAFTS);
+    seedInterviewPairs(STORED_DRAFTS / 2);
+    const stored = countInterviews();
     interviewDraftIsDirty("held-by-no-row");
 
     let lookupMs = 0;
     for (let write = 0; write < WRITES; write += 1) {
-      applyInterviewHostDelete(`interview-${String(write)}`);
+      applyInterviewHostDelete(`interview-first-${String(write)}`);
       const startedAt = performance.now();
       interviewDraftIsDirty("held-by-no-row");
       lookupMs += performance.now() - startedAt;
     }
 
+    expect(countInterviews()).toBe(stored - WRITES);
     expect(lookupMs).toBeLessThan(LOOKUP_BUDGET_MS);
   }, 60_000);
 
@@ -342,6 +390,38 @@ describe("a lookup after a write to the stored drafts", () => {
       lookupMs += performance.now() - startedAt;
     }
 
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === "landing-0")
+        ?.confirmedHostBlobHashes,
+    ).toHaveLength(WRITES);
+    expect(lookupMs).toBeLessThan(LOOKUP_BUDGET_MS);
+  }, 60_000);
+
+  it(`after a landing keystroke, takes ${String(WRITES)} lookups within ${String(LOOKUP_BUDGET_MS)} ms over ${String(LANDING_ROWS)} stored landing rows`, () => {
+    seedLandingRows(LANDING_ROWS);
+    landingDraftIsDirty("held-by-no-row");
+
+    let lookupMs = 0;
+    for (let write = 0; write < WRITES; write += 1) {
+      useLandingDraftStore
+        .getState()
+        .setDraftContent(
+          "landing-0",
+          typed(`keystroke ${String(write)}`),
+          null,
+        );
+      const startedAt = performance.now();
+      landingDraftIsDirty("held-by-no-row");
+      lookupMs += performance.now() - startedAt;
+    }
+
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === "landing-0")?.content,
+    ).toEqual(typed(`keystroke ${String(WRITES - 1)}`));
     expect(lookupMs).toBeLessThan(LOOKUP_BUDGET_MS);
   }, 60_000);
 });

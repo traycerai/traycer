@@ -446,11 +446,13 @@ export const useInterviewDraftStore = create<InterviewDraftStore>()((set) => ({
               [addressKey, Object.fromEntries(nextChatEntries)],
             ]);
       const removed = ownValue(chatDrafts, blockId)?.draftId;
-      // A chat left with other interviews moves to the end of the record.
       interviewIndex.carry(state.draftsByAddress, draftsByAddress, {
         left: removed === undefined ? [] : [removed],
         arrived: null,
-        reordered: nextChatEntries.length > 0,
+        // A chat left with other interviews moves to the end of the record.
+        moved: nextChatEntries.flatMap(([, draft]) =>
+          draft === undefined ? [] : [draft.draftId],
+        ),
       });
       return { draftsByAddress };
     });
@@ -583,7 +585,7 @@ function withStoredDraft(
     interviewIndex.carry(draftsByAddress, next, {
       left: [],
       arrived: null,
-      reordered: false,
+      moved: [],
     });
     return next;
   }
@@ -598,7 +600,7 @@ function withStoredDraft(
             draftId: draft.draftId,
             location: { addressKey, address: indexed, blockId },
           },
-    reordered: false,
+    moved: [],
   });
   return next;
 }
