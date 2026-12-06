@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { lstatSync, readFileSync, statSync, type Stats } from "node:fs";
 import { homedir } from "node:os";
 import { join, posix, win32 } from "node:path";
@@ -26,6 +27,10 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
  *
  * `TRAYCER_DATA_DIR` is setup-only input (`data-root-setup-input.ts`) and is
  * deliberately never read here: runtime selection is the record alone.
+ *
+ * A service start scoped to a freshly verified location uses that location
+ * for paths while {@link currentDataRootResolution} still identifies the
+ * process's original selection.
  *
  * Every path consumer must call {@link traycerDataRoot} at use time, never
  * cache it in a module-scope constant, so the record is read before any path
@@ -337,9 +342,20 @@ export function currentDataRootResolution(): DataRootResolution {
   return resolution;
 }
 
-/** The Traycer data root: `<home>/.traycer` unless a location record selects another. */
+const dataPathRoot = new AsyncLocalStorage<string>();
+
+/** Scope path lookups for an operation acting on a freshly verified location. */
+export function withDataRootPaths<T>(root: string, run: () => T): T {
+  return dataPathRoot.run(root, run);
+}
+
+/**
+ * The Traycer data root: `<home>/.traycer` unless a location record selects
+ * another. Inside {@link withDataRootPaths} it is that scope's verified root,
+ * while {@link currentDataRootResolution} stays the process's own selection.
+ */
 export function traycerDataRoot(): string {
-  return currentDataRootResolution().root;
+  return dataPathRoot.getStore() ?? currentDataRootResolution().root;
 }
 
 type RecordPresence =

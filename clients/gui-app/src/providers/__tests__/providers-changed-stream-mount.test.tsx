@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ReactNode } from "react";
 import {
   QueryClientProvider,
   QueryObserver,
@@ -79,10 +80,26 @@ vi.mock(
 );
 
 vi.mock("@/lib/host/stream-runtime-context", () => ({
+  StreamRuntimeContext: {
+    Provider: ({ children }: { children: ReactNode }) => children,
+  },
   useWsStreamClient: () =>
     providersMountStreamState.hasClient ? stubProvidersWsStreamClient : null,
   useStreamMethodSupport: () => providersMountStreamState.support,
   useStreamHostId: () => providersMountStreamState.hostId,
+}));
+
+vi.mock("@/hooks/providers/use-providers-changed-host", () => ({
+  useProvidersChangedHost: () => undefined,
+  useProvidersChangedHostIds: () => ["host-A"],
+}));
+
+vi.mock("@/hooks/host/use-surface-host-stream-binding", () => ({
+  useSurfaceHostStreamBinding: () => ({
+    wsStreamClient: stubProvidersWsStreamClient,
+    hostId: "host-A",
+    retain: null,
+  }),
 }));
 
 function renderProvidersChangedStreamMount(queryClient: QueryClient): void {

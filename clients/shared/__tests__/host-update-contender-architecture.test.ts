@@ -71,6 +71,9 @@ const RAW_ACTUATOR_ALLOWLIST = new Set([
   // records live in the frozen source folder, which the migration re-verifies
   // byte for byte after these writes.
   "src/data-migration/external-actions/windows-task-actions.ts",
+  // Only the per-move recovery task, under the coordinator lock and the
+  // task ownership check. It never mutates a registered host task.
+  "src/data-migration/external-actions/windows-move-task.ts",
   // Packaging/dev scripts invoke platform tools for bundle production, not
   // host update mutations.
   "scripts/dev/electron-binary.cjs",

@@ -1,3 +1,4 @@
+import { traycerDataRoot } from "@traycer/protocol/config/data-root";
 import { rm } from "node:fs/promises";
 import {
   afterAll,
@@ -208,7 +209,7 @@ describe("Windows disabled-task /Run through the real spawn-edge lease", () => {
       noTimingDeps,
     );
     const start = (): Promise<void> =>
-      controller.start(serviceLabelFor("staging"));
+      controller.start(serviceLabelFor("staging"), traycerDataRoot());
 
     const caught: unknown = await runWithLeaseAtServiceSpawnEdge(
       publish,
@@ -248,7 +249,7 @@ describe("Windows disabled-task /Run through the real spawn-edge lease", () => {
       noTimingDeps,
     );
     const start = (): Promise<void> =>
-      controller.start(serviceLabelFor("staging"));
+      controller.start(serviceLabelFor("staging"), traycerDataRoot());
 
     const caught: unknown = await runWithLeaseAtServiceSpawnEdge(
       publish,
