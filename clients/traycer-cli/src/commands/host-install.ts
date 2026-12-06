@@ -25,6 +25,8 @@ import {
   runSignInPreflight,
   beginAttendedTeamInstall,
   completeTeamInstall,
+  GIVE_PENDING_PROVISION,
+  TeamGivePending,
   teamEnrolmentConfirmation,
   warnIfTeamInstallSignInRemains,
   type AttendedTeamInstall,
@@ -498,14 +500,26 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
                 authPreflight,
               )
             : null;
-        const teamBinding =
+        const teamResult =
           args.team !== null &&
           teamSession !== null &&
           handle !== null &&
           handle.state.postSwapError === null &&
           handle.state.postSwapWarning === null
-            ? await completeTeamInstall(args.team, teamSession, ctx.progress)
+            ? await completeTeamInstall(
+                args.team,
+                teamSession,
+                ctx.progress,
+              ).then(
+                (binding) => ({ binding, pending: null }),
+                (error: unknown) => {
+                  if (!(error instanceof TeamGivePending)) throw error;
+                  return { binding: null, pending: error };
+                },
+              )
             : null;
+        const teamBinding = teamResult?.binding ?? null;
+        const teamPending = teamResult?.pending ?? null;
         const waitingForTeamInstall =
           args.team !== null &&
           preparedTeamToken !== null &&
@@ -558,12 +572,21 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
         if (authPreflight.state === "unauthenticated") {
           human = `${human}; not signed in - the host is unprovisioned until you run \`traycer login\``;
         }
+        // The note that the computer is authorized is about the person's own
+        // sign-in, which a give that is pending has ended.
         const provisionNote =
-          formatCredentialProvisionNote(credentialProvision);
+          teamPending !== null && credentialProvision?.kind === "active"
+            ? null
+            : formatCredentialProvisionNote(credentialProvision);
         if (provisionNote !== null) {
           human = `${human}; ${provisionNote}`;
         }
-        if (teamBinding !== null) {
+        if (teamPending !== null) {
+          human = `${human}; belongs to ${teamPending.label}`;
+          // The credential probe may already have appended the same note.
+          if (provisionNote !== teamPending.message)
+            human = `${human}\n${teamPending.message}`;
+        } else if (teamBinding !== null) {
           human = `${human}; belongs to ${teamBinding.environment.label}`;
         } else if (teamInstallReceipt !== null && attended?.kind === "enrol") {
           human = `${human}\n${teamEnrolmentConfirmation(attended.slug)}`;
@@ -588,7 +611,12 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
             serviceLifecycle: lifecycleData,
             installGeneration: result.installGeneration,
             authPreflight,
-            credentialProvision,
+            // A pending give replaced the process the probe judged.
+            credentialProvision:
+              teamPending !== null
+                ? GIVE_PENDING_PROVISION
+                : credentialProvision,
+            teamRecoveryPending: teamPending !== null,
           },
           human,
           // A post-swap start that failed is a failed install to a shell: the
@@ -603,6 +631,7 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
             (handle !== null && handle.state.postSwapError !== null) ||
             (args.team !== null &&
               teamBinding === null &&
+              teamPending === null &&
               teamInstallReceipt === null)
               ? 1
               : 0,
