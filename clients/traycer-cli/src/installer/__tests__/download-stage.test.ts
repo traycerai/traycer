@@ -689,6 +689,144 @@ describe("downloadAndStageHost", () => {
     }
   });
 
+  it("latest automatic download replaces an older eligible stage", async () => {
+    await writeInstall("1.0.0", {});
+    await downloadAndStageHost({
+      environment: ENV,
+      versionRequest: "1.2.0",
+      automatic: false,
+      onProgress: noopProgress,
+      registryClient: fakeRegistryClient({
+        latest: "1.2.0",
+        versions: [{ version: "1.2.0", yanked: false }],
+        downloadGate: null,
+        onDownloadStart: null,
+      }),
+      onWillDownload: null,
+      beforeExtract: async () => {},
+      ownAttempt: null,
+    });
+    const binding = {
+      version: "1.5.0",
+      platformKey: currentHostPlatformKey(),
+      sha256:
+        "9ad0d77a44a03734f32932599b987b350f0c670e435a02d116257c401c18968f",
+      sizeBytes: Buffer.byteLength("fake host binary"),
+    };
+    const fetchSpy = vi
+      .spyOn(descriptorEligibility, "fetchVerifiedDescriptorEvidence")
+      .mockResolvedValue({
+        binding,
+        evidence: { descriptor: "ZmFrZQ==", minisign: "fake", mldsa: "fake" },
+      });
+    const statusSpy = vi
+      .spyOn(descriptorEligibility, "descriptorEvidenceStatus")
+      .mockResolvedValue("eligible");
+    try {
+      const outcome = await downloadAndStageHost({
+        environment: ENV,
+        versionRequest: null,
+        automatic: true,
+        onProgress: noopProgress,
+        registryClient: fakeRegistryClient({
+          latest: "1.5.0",
+          versions: [
+            { version: "1.0.0", yanked: false },
+            { version: "1.2.0", yanked: false },
+            { version: "1.5.0", yanked: false },
+          ],
+          archiveSha256: binding.sha256,
+          downloadGate: null,
+          onDownloadStart: null,
+        }),
+        onWillDownload: null,
+        beforeExtract: async () => {},
+        ownAttempt: null,
+        expectedBinding: binding,
+      });
+      expect(outcome).toEqual({
+        outcome: "promoted",
+        stagedVersion: "1.5.0",
+        installedVersion: "1.0.0",
+      });
+    } finally {
+      fetchSpy.mockRestore();
+      statusSpy.mockRestore();
+    }
+  });
+
+  it("latest automatic download keeps a newer eligible stage as not-strictly-newer", async () => {
+    await writeInstall("1.0.0", {});
+    await downloadAndStageHost({
+      environment: ENV,
+      versionRequest: "1.5.0",
+      automatic: false,
+      onProgress: noopProgress,
+      registryClient: fakeRegistryClient({
+        latest: "1.5.0",
+        versions: [{ version: "1.5.0", yanked: false }],
+        downloadGate: null,
+        onDownloadStart: null,
+      }),
+      onWillDownload: null,
+      beforeExtract: async () => {},
+      ownAttempt: null,
+    });
+    const stageBefore = await readHostStagedRecord(ENV);
+    if (stageBefore === null) throw new Error("expected pre-existing stage");
+    const binding = {
+      version: "1.2.0",
+      platformKey: currentHostPlatformKey(),
+      sha256:
+        "9ad0d77a44a03734f32932599b987b350f0c670e435a02d116257c401c18968f",
+      sizeBytes: Buffer.byteLength("fake host binary"),
+    };
+    const fetchSpy = vi
+      .spyOn(descriptorEligibility, "fetchVerifiedDescriptorEvidence")
+      .mockResolvedValue({
+        binding,
+        evidence: { descriptor: "ZmFrZQ==", minisign: "fake", mldsa: "fake" },
+      });
+    const statusSpy = vi
+      .spyOn(descriptorEligibility, "descriptorEvidenceStatus")
+      .mockResolvedValue("eligible");
+    try {
+      const outcome = await downloadAndStageHost({
+        environment: ENV,
+        versionRequest: null,
+        automatic: true,
+        onProgress: noopProgress,
+        registryClient: fakeRegistryClient({
+          latest: "1.2.0",
+          versions: [
+            { version: "1.0.0", yanked: false },
+            { version: "1.2.0", yanked: false },
+            { version: "1.5.0", yanked: false },
+          ],
+          archiveSha256: binding.sha256,
+          downloadGate: null,
+          onDownloadStart: null,
+        }),
+        onWillDownload: null,
+        beforeExtract: async () => {},
+        ownAttempt: null,
+        expectedBinding: binding,
+      });
+      expect(outcome).toEqual({
+        outcome: "discarded",
+        reason: "not-strictly-newer",
+        targetVersion: "1.2.0",
+      });
+      expect((await readHostStagedRecord(ENV))?.version).toBe("1.5.0");
+      expect((await readHostStagedRecord(ENV))?.stageId).toBe(
+        stageBefore.stageId,
+      );
+    } finally {
+      fetchSpy.mockRestore();
+      statusSpy.mockRestore();
+    }
+  });
+
   it("preserves the canonical stage and starts no transfer when its evidence is unavailable", async () => {
     await writeInstall("1.0.0", {});
     await downloadAndStageHost({
@@ -2227,6 +2365,19 @@ describe("downloadAndStageHost", () => {
         automatic: false,
       }),
     ).toEqual({ kind: "promote" });
+  });
+
+  it("discards an equal staged version as not-strictly-newer for latest automatic", () => {
+    expect(
+      decideHostDownloadPromotion({
+        candidateVersion: "1.5.0",
+        installedVersion: "1.0.0",
+        stagedVersion: "1.5.0",
+        stagedStageId: "same-stage",
+        explicitVersionRequested: false,
+        automatic: true,
+      }),
+    ).toEqual({ kind: "discard", reason: "not-strictly-newer" });
   });
 
   it("promote-after-uninstall does not resurrect a stage", async () => {
