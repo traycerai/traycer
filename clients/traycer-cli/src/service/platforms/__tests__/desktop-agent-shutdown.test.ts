@@ -1927,4 +1927,36 @@ describe("the host refuses the update's claim as unverified or unchecked", () =>
       });
     },
   );
+
+  it.each(refusals)(
+    "the strict stop lane folds $denied to busy and logs it once",
+    async ({ denied }) => {
+      MOCKS.callHostRpcAtEndpoint.mockResolvedValueOnce({ denied });
+
+      await expect(
+        requestStrictCooperativeShutdown(
+          "production",
+          "shutdown",
+          null,
+          undefined,
+          undefined,
+        ),
+      ).resolves.toEqual({ kind: "busy" });
+
+      expect(MOCKS.callHostRpcAtEndpoint).toHaveBeenCalledTimes(1);
+      expect(MOCKS.callHostRpcAtEndpoint).toHaveBeenCalledWith(
+        "lifecycle.claimShutdown",
+        expect.objectContaining({ intent: "shutdown" }),
+        expect.objectContaining({ hostId: exactHost.hostId }),
+      );
+      expect(MOCKS.callHostRpcAtEndpoint.mock.calls[0]?.[1]).not.toHaveProperty(
+        "restartCause",
+      );
+      expect(MOCKS.loggerWarn).toHaveBeenCalledTimes(1);
+      expect(MOCKS.loggerWarn).toHaveBeenCalledWith(expect.any(String), {
+        lane: "stop",
+        denied,
+      });
+    },
+  );
 });
