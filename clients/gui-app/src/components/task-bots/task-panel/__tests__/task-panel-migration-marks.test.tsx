@@ -15,7 +15,10 @@ import {
   within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
   chatProjection,
   coolAllEpics,
@@ -279,5 +282,64 @@ describe("the task panel's Bots list while chats carry a reason", () => {
 
     expect(rows().map((row) => row.dataset.chatId)).not.toContain("nested");
     expect(offersNewThread("set-aside")).toBe(false);
+  });
+});
+
+describe("the task panel's set-aside bot row keeps its Report in view", () => {
+  /** The row's actions span: the controls pinned to its end. */
+  function actionsOf(chatId: string): HTMLElement {
+    const span = rowOf(chatId).querySelector<HTMLElement>(
+      'span[class*="end-1.5"]',
+    );
+    if (span === null) throw new Error(`no actions on ${chatId}`);
+    return span;
+  }
+
+  /** The column holding the row's title and line, which makes room for them. */
+  function textColumnOf(chatId: string): HTMLElement {
+    const column = rowOf(chatId).querySelector<HTMLElement>(
+      'div[class*="flex-col"][class*="gap-px"]',
+    );
+    if (column === null) throw new Error(`no text column on ${chatId}`);
+    return column;
+  }
+
+  it("shows the actions at full opacity with no hover or focus, and reserves one icon's room at once though the task starts threads", () => {
+    renderBotsTab();
+    setResult(HELD);
+
+    const actions = actionsOf("set-aside");
+    expect(actions.className).toContain("opacity-100");
+    expect(actions.className).not.toContain("opacity-0");
+    expect(actions.className).not.toContain("group-hover/bot:opacity-100");
+    // Room for the controls with no hover to ask for it.
+    const reserved = textColumnOf("set-aside").className.split(" ");
+    expect(reserved).toContain("pe-7");
+    expect(reserved).not.toContain("pe-14");
+    expect(reserved.some((name) => name.startsWith("group-"))).toBe(false);
+  });
+
+  it("reserves one icon's room where the host starts no threads", () => {
+    resetNegotiatedManifests();
+    renderBotsTab();
+    setResult(HELD);
+
+    const reserved = textColumnOf("set-aside").className.split(" ");
+    expect(reserved).toContain("pe-7");
+    expect(reserved.some((name) => name.startsWith("group-"))).toBe(false);
+    expect(actionsOf("set-aside").className).toContain("opacity-100");
+  });
+
+  it("leaves another bot row's actions hover-only, as before", () => {
+    renderBotsTab();
+    setResult(HELD);
+
+    for (const chatId of ["unchecked", "updating"]) {
+      const actions = actionsOf(chatId);
+      expect(actions.className).toContain("opacity-0");
+      expect(actions.className).toContain("group-hover/bot:opacity-100");
+      expect(actions.className).toContain("group-focus-within/bot:opacity-100");
+      expect(textColumnOf(chatId).className).toContain("group-hover/bot:pe-14");
+    }
   });
 });

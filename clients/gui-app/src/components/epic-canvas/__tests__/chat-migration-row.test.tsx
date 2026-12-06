@@ -137,6 +137,31 @@ describe("the chat migration row", () => {
     expect(report()).not.toBeNull();
   });
 
+  it.each([
+    [
+      "unchecked chats",
+      { counts: { labelled: 4, unchecked: 3, setAside: 0, waiting: 0 } },
+    ],
+    [
+      "chats set aside",
+      { counts: { labelled: 4, unchecked: 0, setAside: 2, waiting: 0 } },
+    ],
+    ["a run that could not finish", { outcome: "could-not-finish" as const }],
+  ])(
+    "Report is a labelled button, in the row's outline style, for %s",
+    (_name, result) => {
+      renderRow(stateOf(result), {});
+
+      const button = report();
+      expect(button).not.toBeNull();
+      // Its label is visible text, not only an accessible name: an icon-only
+      // button has no text of its own.
+      expect(button?.textContent.trim()).toBe("Report issue");
+      expect(button?.querySelector("svg")).not.toBeNull();
+      expect(button?.getAttribute("data-variant")).toBe("outline");
+    },
+  );
+
   it("Try again is hidden where the host does not serve it, and disabled while one is out", () => {
     const failed = stateOf({ outcome: "could-not-finish" });
     renderRow(failed, { available: false });
