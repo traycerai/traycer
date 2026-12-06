@@ -139,6 +139,14 @@ vi.mock(
         authn.directoryReads.push(signIn);
         return { kind: authn.directory(signIn) };
       },
+      // `host claim` reads the claimable row: the same directory, by host.
+      readClaimableHostOwnershipViaHttp: async (
+        _authnBaseUrl: string,
+        signIn: string,
+      ) => {
+        authn.directoryReads.push(signIn);
+        return { kind: authn.directory(signIn) };
+      },
     };
   },
 );
