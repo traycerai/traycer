@@ -175,6 +175,8 @@ const mocks = vi.hoisted(() => ({
   relaunchRegistration: vi.fn(),
   serviceControllerFactory: null as (() => unknown) | null,
   applyHostWithAttempt: vi.fn(),
+  // The host's answer to the claim the REAL strict update lane sends.
+  claimShutdownRpc: vi.fn(),
   stopHostForRestartWithAttempt: vi.fn(),
   relaunchHostAfterRestartWithAttempt: vi.fn(),
   downloadAndStageHostInSegment: vi.fn(),
@@ -409,10 +411,14 @@ vi.mock("../update-dispatch-ack", async (importOriginal) => {
   };
 });
 
-vi.mock("../pid-metadata", () => ({
-  readHostPidMetadata: mocks.readHostPidMetadata,
-  readHostPidMetadataEvidence: mocks.readHostPidMetadataEvidence,
-}));
+vi.mock("../pid-metadata", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../pid-metadata")>();
+  return {
+    ...actual,
+    readHostPidMetadata: mocks.readHostPidMetadata,
+    readHostPidMetadataEvidence: mocks.readHostPidMetadataEvidence,
+  };
+});
 vi.mock("../cgroup-relocation", () => ({
   acknowledgeRelocationEntry: () => undefined,
   relocateOutOfHostCgroupIfNeeded: async () => ({
@@ -484,6 +490,17 @@ vi.mock("../../service/platforms/windows", async (importOriginal) => {
         xml: `<Task><Settings><Enabled>${disabled ? "false" : "true"}</Enabled></Settings></Task>`,
       };
     },
+  };
+});
+// Only the claim's wire call is replaced: the lane, its error mapping and its
+// sentences are production code.
+vi.mock("../../internal/host-rpc", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../internal/host-rpc")>();
+  return {
+    ...actual,
+    callHostRpcAtEndpoint: mocks.claimShutdownRpc,
+    callHostUpdateRpcAtEndpoint: mocks.claimShutdownRpc,
   };
 });
 vi.mock("../busy-check", () => ({
@@ -11222,4 +11239,103 @@ describe("runHostUpdate - every exit records the attempt", () => {
       expect.objectContaining({ outcome: "complete" }),
     );
   });
+});
+
+describe("the host refuses the update's claim as unverified or unchecked", () => {
+  const refusals = [
+    {
+      denied: "update-unverified",
+      code: CLI_ERROR_CODES.HOST_UPDATE_UNVERIFIED,
+      message:
+        "The update wasn't installed: its signature could not be verified.",
+    },
+    {
+      denied: "update-unchecked",
+      code: CLI_ERROR_CODES.HOST_UPDATE_UNCHECKED,
+      message:
+        "The update wasn't installed: its signature could not be checked now. Try again later.",
+    },
+  ] as const;
+
+  it.each(refusals)(
+    "$denied ends the attempt failed with its own sentence, and a fresh host status shows it",
+    async ({ denied, code, message }) => {
+      await seedInstalled("1.0.0");
+      world.runningVersion = "1.0.0";
+      mocks.readHostPidMetadata.mockImplementation(async () => ({
+        ...pidMetadata("1.0.0"),
+        websocketUrl: "ws://127.0.0.1:51234/rpc",
+        processStartIdentity: "linux:fixture-boot 44",
+        processStartIdentityRead: "present",
+      }));
+      mocks.readHostPidMetadataEvidence.mockResolvedValue({
+        kind: "read",
+        metadata: await mocks.readHostPidMetadata(),
+      });
+      mocks.claimShutdownRpc.mockResolvedValue({ denied });
+      // The refusal is raised by the production lane, not built here.
+      mocks.applyHostWithAttempt.mockImplementation(async () => {
+        const { requireCooperativeShutdown } =
+          await import("../../service/platforms/required-cooperative-stop");
+        await requireCooperativeShutdown(ENVIRONMENT, "restart", {
+          force: false,
+        });
+        throw new Error("the claim was not refused");
+      });
+
+      await expect(runUpdate({})).rejects.toMatchObject({ code, message });
+
+      expect(mocks.claimShutdownRpc).toHaveBeenCalledWith(
+        "lifecycle.claimShutdown",
+        expect.objectContaining({ restartCause: "update" }),
+        expect.objectContaining({ hostId: "host-1" }),
+        null,
+      );
+      expect(mocks.claimShutdownRpc).toHaveBeenCalledTimes(1);
+      const record = await requireRecord();
+      expect(record).toMatchObject({
+        execution: "terminal",
+        phase: "failed",
+        error: { code, message, phase: "preparing" },
+      });
+
+      // A separate read: a fresh `host status` over the same home, holding
+      // nothing from the run above but what it left on disk.
+      const { hostStatusCommand } = await import("../../commands/host-status");
+      const output = {
+        progress: vi.fn(),
+        human: vi.fn(),
+        humanRequired: vi.fn(),
+        emitResult: vi.fn(),
+        emitError: vi.fn(),
+      };
+      const runtime = {
+        json: false,
+        quiet: false,
+        noProgress: true,
+        noBootstrap: true,
+        nonInteractive: true,
+        environment: ENVIRONMENT,
+        logger,
+      };
+      const result = await hostStatusCommand({
+        runtime,
+        output,
+        progress: vi.fn(),
+      });
+
+      expect(result.human).toContain("Last update");
+      expect(result.human).toMatch(/Result\s+failed/);
+      expect(
+        (result.human ?? "")
+          .split("\n")
+          .some((line) => /^\s*Detail\s/.test(line) && line.endsWith(message)),
+      ).toBe(true);
+      expect(result.human).not.toContain("--force");
+      expect(result.data).toMatchObject({
+        lastUpdateAttempt: { outcome: "failed", code, message },
+      });
+      expect(JSON.stringify(result.data)).not.toContain("--force");
+    },
+  );
 });
