@@ -661,55 +661,59 @@ describe("buildHostClaimCommand", () => {
     expect(mocks.confirmClaimedHostCredentialMock).not.toHaveBeenCalled();
   });
 
-  it("claims a team's computer for the account that gave it, after the team removed that account", async () => {
-    signedIn = "was removed after giving the computer";
-    ownership = { ...ownership, environmentId: ENVIRONMENT_ID };
-    // The team's computer does not answer an account without a seat.
-    computerAnswers = "a refusal";
-    localFacts = async () => {
-      throw new Error("the computer refused the read");
-    };
-
-    const result = await makeClaimCommand(true)(fakeCtx(false));
-
-    expect(result).toMatchObject({
-      data: { claimed: true, hostId: HOST_ID, team: "acme" },
-      human: "This computer is yours.",
-      exitCode: 0,
+  describe("for the account that gave the computer, after the team removed that account", () => {
+    beforeEach(() => {
+      signedIn = "was removed after giving the computer";
+      ownership = { ...ownership, environmentId: ENVIRONMENT_ID };
+      // The team's computer does not answer an account without a seat.
+      computerAnswers = "a refusal";
+      localFacts = async () => {
+        throw new Error("the computer refused the read");
+      };
     });
-    expect(requests.map(({ url }) => url)).toEqual([
-      `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2Cbinding&claimHostId=${HOST_ID}`,
-      `${AUTHN}/api/v3/hosts/${HOST_ID}/team-release`,
-      `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2Cbinding`,
-    ]);
-    expect(requests[1]?.init?.body).toBe(
-      JSON.stringify({ environmentId: ENVIRONMENT_ID }),
-    );
-    expect(mocks.confirmClaimedHostCredentialMock).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({
-        claimantUserId: "member-1",
-        endedGeneration: 4,
-      }),
-    );
-  });
 
-  it("tells a removed giver whose computer changed hands before the release that it is no longer available", async () => {
-    signedIn = "was removed after giving the computer";
-    ownership = { ...ownership, environmentId: ENVIRONMENT_ID };
-    releaseStatus = 404;
+    it("claims the team's computer", async () => {
+      const result = await makeClaimCommand(true)(fakeCtx(false));
 
-    await expect(makeClaimCommand(true)(fakeCtx(false))).rejects.toMatchObject({
-      code: CLI_ERROR_CODES.INVALID_ARGUMENT,
-      message: "This computer is no longer available to claim.",
-      exitCode: 1,
+      expect(result).toMatchObject({
+        data: { claimed: true, hostId: HOST_ID, team: "acme" },
+        human: "This computer is yours.",
+        exitCode: 0,
+      });
+      expect(requests.map(({ url }) => url)).toEqual([
+        `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2Cbinding&claimHostId=${HOST_ID}`,
+        `${AUTHN}/api/v3/hosts/${HOST_ID}/team-release`,
+        `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2Cbinding`,
+      ]);
+      expect(requests[1]?.init?.body).toBe(
+        JSON.stringify({ environmentId: ENVIRONMENT_ID }),
+      );
+      expect(mocks.confirmClaimedHostCredentialMock).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          claimantUserId: "member-1",
+          endedGeneration: 4,
+        }),
+      );
     });
-    expect(requests.map(({ url }) => url)).toEqual([
-      `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2Cbinding&claimHostId=${HOST_ID}`,
-      `${AUTHN}/api/v3/hosts/${HOST_ID}/team-release`,
-      `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2Cbinding`,
-    ]);
-    expect(mocks.confirmClaimedHostCredentialMock).not.toHaveBeenCalled();
+
+    it("says the computer is no longer available when the release is answered 404 and the read after it does not list the computer", async () => {
+      releaseStatus = 404;
+
+      await expect(
+        makeClaimCommand(true)(fakeCtx(false)),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+        message: "This computer is no longer available to claim.",
+        exitCode: 1,
+      });
+      expect(requests.map(({ url }) => url)).toEqual([
+        `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2Cbinding&claimHostId=${HOST_ID}`,
+        `${AUTHN}/api/v3/hosts/${HOST_ID}/team-release`,
+        `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2Cbinding`,
+      ]);
+      expect(mocks.confirmClaimedHostCredentialMock).not.toHaveBeenCalled();
+    });
   });
 
   // Every way a claim goes on from the cloud's row, not from the release's
