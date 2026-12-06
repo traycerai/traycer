@@ -32,6 +32,14 @@ vi.mock("sonner", () => {
   };
 });
 
+// A phone's viewport is set by a flag, so the real width query stays untouched
+// for every other case in this file.
+const viewport = vi.hoisted(() => ({ phone: false }));
+vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/ui/use-mobile-viewport")>()),
+  isMobileViewport: () => viewport.phone,
+}));
+
 import { toast } from "sonner";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
@@ -1951,6 +1959,7 @@ describe("profile refusals by code", () => {
   });
 
   afterEach(() => {
+    viewport.phone = false;
     cleanup();
     setSystemTabModalApi(null);
     useSettingsHostScopeStore.getState().reset();
@@ -1990,6 +1999,17 @@ describe("profile refusals by code", () => {
         expect(toast.error).toHaveBeenCalledWith(sentence);
       },
     );
+
+    it("shows PROFILE_DISABLED from a known computer as its sentence alone on a phone", () => {
+      viewport.phone = true;
+      const error = makeError("PROFILE_DISABLED", DISABLED_SENTENCE);
+      recordHostOfFailedCall(error, "host-b");
+
+      toaster(error, FALLBACK);
+
+      expect(toast.error).toHaveBeenCalledTimes(1);
+      expect(toast.error).toHaveBeenCalledWith(DISABLED_SENTENCE);
+    });
 
     it("opens the Providers of the computer that refused PROFILE_DISABLED, not the one Settings shows", () => {
       useSettingsHostScopeStore.getState().requestHost("host-a");
