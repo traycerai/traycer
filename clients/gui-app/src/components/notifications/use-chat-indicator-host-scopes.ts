@@ -1,5 +1,4 @@
 import { replaceEqualDeep } from "@tanstack/react-query";
-import { shallow } from "zustand/shallow";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { useContext, useMemo } from "react";
 import { ChatIndicatorFreshHostsContext } from "@/components/notifications/chat-indicator-fresh-hosts-context";
@@ -42,8 +41,8 @@ export interface ChatIndicatorHostScopesProps {
 export function useChatIndicatorHostScopes(
   props: ChatIndicatorHostScopesProps,
 ) {
-  const scopes = useStableValue(props.scopes, sameHostScopes);
-  const chatEpicIds = useStableValue(props.chatEpicIds, shallow);
+  const scopes = props.scopes;
+  const chatEpicIds = props.chatEpicIds;
   const isCloud = useNotificationFeedMode() === "cloud";
   const inherited = useNotificationIndicatorsSnapshot();
   const allChatIds = useMemo(
@@ -202,21 +201,6 @@ function mergeHostAttestation(
   } else {
     accumulator.merge(input.hostId, input.answer);
   }
-}
-
-function sameHostScopes(
-  left: ReadonlyArray<ChatIndicatorHostScope>,
-  right: ReadonlyArray<ChatIndicatorHostScope>,
-): boolean {
-  return (
-    left.length === right.length &&
-    left.every((scope, index) => {
-      const other = right[index];
-      return (
-        scope.hostId === other.hostId && shallow(scope.chatIds, other.chatIds)
-      );
-    })
-  );
 }
 
 function sameFolded<T>(left: T, right: T): boolean {

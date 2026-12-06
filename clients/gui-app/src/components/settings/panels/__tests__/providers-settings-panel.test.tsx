@@ -279,6 +279,14 @@ vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => ({
   useStreamHostId: () => providersChangedMock.hostId,
 }));
 
+vi.mock("@/hooks/host/use-surface-host-stream-binding", () => ({
+  useSurfaceHostStreamBinding: (hostId: string | null) => ({
+    wsStreamClient: providersChangedStreamStub,
+    hostId,
+    retain: null,
+  }),
+}));
+
 // The `providers.list` envelope as this harness serves it. The flag is the
 // `providers.list@10.5` key a sandbox host sets; every other host omits it.
 interface ProvidersListEnvelope {

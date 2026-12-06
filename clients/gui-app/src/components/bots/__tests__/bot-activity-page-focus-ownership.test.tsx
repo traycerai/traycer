@@ -102,10 +102,16 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", async () =>
     await import("@/components/bots/__tests__/bot-activity-page-mocks")
   ).hostClientForHostIdMock(),
 );
-vi.mock("@/hooks/host/use-host-queries", async () =>
-  (
+vi.mock("@/hooks/host/use-host-queries", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/host/use-host-queries")>()),
+  ...(
     await import("@/components/bots/__tests__/bot-activity-page-mocks")
   ).hostQueriesMock(),
+}));
+vi.mock("@/hooks/notifications/use-fleet-notification-indicators", async () =>
+  (
+    await import("@/components/bots/__tests__/bot-activity-page-mocks")
+  ).fleetNotificationIndicatorsMock(),
 );
 
 installPageCaseLifecycle();
@@ -625,12 +631,7 @@ describe("<BotActivityPage /> a pane that stops being the focused one in the sam
   });
 });
 
-describe("<BotActivityPage /> a reporting trigger replaced when the hosts that answer for the task's agents change", () => {
-  // The row's chat-indicator layers nest once per host that runs one of the
-  // task's agents, so a session arriving (no layer, then one) or an agent of
-  // another host arriving (one layer, then two) rebuilds what is inside them,
-  // trigger included, while the person's focus is in the old trigger's menu.
-  // Only the task's session and its agents' stores change.
+describe("<BotActivityPage /> a reporting trigger stays stable when task agents change", () => {
   type Change = {
     readonly name: string;
     readonly before: () => void;
@@ -682,7 +683,7 @@ describe("<BotActivityPage /> a reporting trigger replaced when the hosts that a
     });
 
   it.each(CHANGES)(
-    "when $name, the focused menu item's trigger is replaced and focus arrives at the replacement trigger with the menu closed and nothing sent",
+    "when $name, the focused menu item and trigger stay in place with the menu open and nothing sent",
     async (change) => {
       const user = userEvent.setup();
       mount(change);
@@ -694,11 +695,11 @@ describe("<BotActivityPage /> a reporting trigger replaced when the hosts that a
         await Promise.resolve();
       });
 
-      const replacement = trigger();
-      expect(old.isConnected).toBe(false);
-      expect(replacement).not.toBe(old);
-      expect(screen.queryByRole("menu")).toBeNull();
-      expect(document.activeElement).toBe(replacement);
+      expect(old.isConnected).toBe(true);
+      expect(trigger()).toBe(old);
+      const item = screen.getByRole("menuitem", { name: "Check in now" });
+      expect(screen.getByRole("menu")).toBeTruthy();
+      expect(document.activeElement).toBe(item);
       expect(mocks.actions).toHaveLength(0);
     },
     5_000,
@@ -715,7 +716,7 @@ describe("<BotActivityPage /> a reporting trigger replaced when the hosts that a
 
       act(() => change.change());
 
-      expect(old.isConnected).toBe(false);
+      expect(old.isConnected).toBe(true);
       expect(document.activeElement).toBe(document.body);
     },
   );
@@ -736,7 +737,7 @@ describe("<BotActivityPage /> a reporting trigger replaced when the hosts that a
         await Promise.resolve();
       });
 
-      expect(old.isConnected).toBe(false);
+      expect(old.isConnected).toBe(true);
       expect(document.activeElement).toBe(document.body);
       expect(scene.activations).toBe(0);
     },

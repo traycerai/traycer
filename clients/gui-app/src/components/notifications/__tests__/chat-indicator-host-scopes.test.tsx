@@ -1184,23 +1184,27 @@ describe("ChatIndicatorHostScopes", () => {
     const harness = createHarness([
       [HOST_B, { "chat-b": lit({ unreadFailure: true }) }],
     ]);
-    const result = render(
+    let commits = 0;
+    const tree = () => (
       <QueryClientProvider client={harness.queryClient}>
-        <ChatIndicatorHostScopes
-          freshnessMode="activity"
-          scopes={chatIndicatorHostScopes([
-            { hostId: HOST_B, chatId: "chat-b" },
-          ])}
-        >
-          <Probe hostId={HOST_B} chatId="chat-b" />
-          <AttestedProbe
-            testId="activity-attested"
-            hostId={HOST_B}
-            chatId="chat-b"
-          />
-        </ChatIndicatorHostScopes>
-      </QueryClientProvider>,
+        <Profiler id="activity-recovery" onRender={() => (commits += 1)}>
+          <ChatIndicatorHostScopes
+            freshnessMode="activity"
+            scopes={chatIndicatorHostScopes([
+              { hostId: HOST_B, chatId: "chat-b" },
+            ])}
+          >
+            <Probe hostId={HOST_B} chatId="chat-b" />
+            <AttestedProbe
+              testId="activity-attested"
+              hostId={HOST_B}
+              chatId="chat-b"
+            />
+          </ChatIndicatorHostScopes>
+        </Profiler>
+      </QueryClientProvider>
     );
+    const result = render(tree());
     await waitFor(() => {
       expect(harness.hosts.get(HOST_B)?.asked).toHaveLength(1);
       expect(screen.getByTestId(`probe-${HOST_B}-chat-b`).textContent).toBe(
@@ -1229,11 +1233,15 @@ describe("ChatIndicatorHostScopes", () => {
       "failure",
     );
 
+    const beforeRecovery = commits;
     act(() => {
       indicatorReadBehavior.hostId = HOST_B;
       indicatorReadBehavior.mode = "pending";
       authority.connectComputer(HOST_B);
       authority.succeedDial(HOST_B);
+      flushSync(() => result.rerender(tree()));
+      expect(commits).toBeGreaterThan(beforeRecovery);
+      expect(screen.getByTestId("activity-attested").textContent).toBe("none");
     });
     await waitFor(() => {
       expect(harness.hosts.get(HOST_B)?.asked).toHaveLength(2);

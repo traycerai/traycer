@@ -52,16 +52,30 @@ vi.mock(
   }),
 );
 
-vi.mock("@/lib/host/stream-runtime-context", () => ({
+vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/host/stream-runtime-context")
+  >()),
   useWsStreamClient: () => ({ stub: true }),
   useStreamMethodSupport: () => "supported",
   useStreamHostId: () => "host-a",
 }));
 
+vi.mock("@/hooks/host/use-surface-host-stream-binding", () => ({
+  useSurfaceHostStreamBinding: (hostId: string | null) => ({
+    wsStreamClient: { stub: true },
+    hostId,
+    retain: null,
+  }),
+}));
+
 import { useProvidersAddCustomPath } from "@/hooks/providers/use-providers-add-custom-path-mutation";
 import { useProvidersRemoveCustomPath } from "@/hooks/providers/use-providers-remove-custom-path-mutation";
 import { useProvidersSetSelection } from "@/hooks/providers/use-providers-set-selection-mutation";
-import { ProvidersChangedStreamMount } from "@/providers/providers-changed-stream-mount";
+import {
+  ProvidersChangedDefaultHostMount,
+  ProvidersChangedStreamMount,
+} from "@/providers/providers-changed-stream-mount";
 
 const MODELS: RequestOfMethod<HostRpcRegistry, "agent.gui.listModels"> = {
   harnessId: "opencode",
@@ -178,9 +192,15 @@ const SELECTION_CHANGE_PATHS: ReadonlyArray<
   [
     "the providers.changed stream event",
     (queryClient) => {
-      render(<ProvidersChangedStreamMount />, {
-        wrapper: wrapperFor(queryClient),
-      });
+      render(
+        <>
+          <ProvidersChangedDefaultHostMount />
+          <ProvidersChangedStreamMount />
+        </>,
+        {
+          wrapper: wrapperFor(queryClient),
+        },
+      );
       const emit = mocks.stream.emitChanged.at(-1);
       if (emit === undefined) throw new Error("no providers stream opened");
       act(() => {

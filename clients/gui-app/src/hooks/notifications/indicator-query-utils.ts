@@ -5,7 +5,6 @@ import {
   type HostNotificationsIndicatorStateRequestV11,
   type HostNotificationsIndicatorStateResponse,
 } from "@traycer/protocol/host/notifications/contracts";
-import type { HostNotificationIndicatorsQuery } from "@/hooks/notifications/use-host-notification-indicators-query";
 
 /** No answer yet: nothing held, and not known to be the whole origin. */
 const EMPTY_INDICATOR_STATE: HostNotificationsIndicatorStateResponse = {
@@ -13,65 +12,6 @@ const EMPTY_INDICATOR_STATE: HostNotificationsIndicatorStateResponse = {
   chats: {},
   complete: null,
 };
-
-/** {@link HostNotificationIndicatorsQuery} minus the field this hook adds
- * around `useHostQueries`, whose `combine` only sees the query results. */
-export type CombinedIndicatorResults = Omit<
-  HostNotificationIndicatorsQuery,
-  "hostId" | "refetch"
-> & {
-  readonly refetches: ReadonlyArray<
-    UseQueryResult<
-      HostNotificationsIndicatorStateResponse,
-      HostRpcError
-    >["refetch"]
-  >;
-};
-
-export type IndicatorResult = Pick<
-  UseQueryResult<HostNotificationsIndicatorStateResponse, HostRpcError>,
-  "data" | "error" | "isFetching" | "isPending" | "isStale" | "refetch"
->;
-export function sameIndicatorResults(
-  left: IndicatorResult[],
-  right: IndicatorResult[],
-): boolean {
-  return (
-    left.length === right.length &&
-    left.every((a, index) => {
-      const b = right[index];
-      return (
-        a.data === b.data &&
-        a.error === b.error &&
-        a.isFetching === b.isFetching &&
-        a.isPending === b.isPending &&
-        a.isStale === b.isStale &&
-        a.refetch === b.refetch
-      );
-    })
-  );
-}
-export function combineIndicatorResults(
-  results: Array<IndicatorResult>,
-): CombinedIndicatorResults {
-  const responses = results.map((result) => result.data);
-  return {
-    data: mergeIndicatorResponses(responses),
-    hasAnswer:
-      results.length > 0 &&
-      results.every(
-        (result) =>
-          result.data !== undefined &&
-          result.error === null &&
-          !result.isFetching &&
-          !result.isStale,
-      ),
-    isPending: results.some((result) => result.isPending),
-    isFetching: results.some((result) => result.isFetching),
-    error: firstSupportedHostError(results),
-    refetches: results.map((result) => result.refetch),
-  };
-}
 
 export function indicatorRequests(
   epicIds: ReadonlyArray<string>,
@@ -206,7 +146,12 @@ function sameRowsUnreadCount(
 }
 
 export function firstSupportedHostError(
-  results: ReadonlyArray<IndicatorResult>,
+  results: ReadonlyArray<
+    Pick<
+      UseQueryResult<HostNotificationsIndicatorStateResponse, HostRpcError>,
+      "error"
+    >
+  >,
 ): HostRpcError | null {
   const error = results
     .map((result) => result.error)

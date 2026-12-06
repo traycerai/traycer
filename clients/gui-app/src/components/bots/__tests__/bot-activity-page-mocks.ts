@@ -269,6 +269,16 @@ export function hostQueriesMock(): object {
     client: { hostId: string | null };
     requests: ReadonlyArray<{ params: IndicatorParams }>;
     options: { enabled?: boolean } | null;
+    combine?: (
+      results: Array<{
+        data: HostNotificationsIndicatorStateResponse | undefined;
+        isPending: boolean;
+        isFetching: boolean;
+        isStale: boolean;
+        error: Error | null;
+        refetch: () => Promise<void>;
+      }>,
+    ) => unknown;
   }) => {
     const enabled = args.options?.enabled === true;
     const hostId = args.client.hostId;
@@ -282,7 +292,7 @@ export function hostQueriesMock(): object {
       mocks.state.chatFlags,
       mocks.state.chatFlagsByHost,
     ]);
-    return useMemo(() => {
+    const results = useMemo(() => {
       void requestSignature;
       return requests.map(() => ({
         // "unanswered": settled with no error and no data, as a host that
@@ -293,6 +303,7 @@ export function hostQueriesMock(): object {
             : undefined,
         isPending: mocks.state.indicatorRead === "pending",
         isFetching: false,
+        isStale: false,
         error:
           mocks.state.indicatorRead === "error"
             ? new Error("indicator read failed")
@@ -300,6 +311,7 @@ export function hostQueriesMock(): object {
         refetch: () => Promise.resolve(),
       }));
     }, [requestSignature, requests, enabled, hostId]);
+    return args.combine === undefined ? results : args.combine(results);
   };
   return { useHostQueries };
 }

@@ -118,7 +118,7 @@ export const mocks = {
    * query cache holds it.
    */
   unreadTaskIds: new Set<string>(),
-  indicatorAnswers: new Map<string, unknown>(),
+  indicatorAnswers: new Map<string, readonly unknown[]>(),
   membersQueries: [] as Array<{
     environmentId: string | null;
     enabled: boolean;
@@ -294,49 +294,10 @@ export const hostQueriesMock = {
           })),
         );
       }
-      return mocks.indicatorAnswers.get(signature);
+      const results = mocks.indicatorAnswers.get(signature) ?? [];
+      return args.combine === undefined ? results : args.combine(results);
     }
-    if (args.combine !== undefined) {
-      // `host.notifications.indicatorState` for the Activity count.
-      const combine = args.combine;
-      const enabled = args.options?.enabled === true;
-      const epicIds = args.requests.flatMap((r) => r.params.epicIds ?? []);
-      const key = JSON.stringify([enabled, epicIds]);
-      if (!mocks.indicatorAnswers.has(key)) {
-        const unread = {
-          pendingFork: false,
-          pendingApproval: false,
-          pendingInterview: false,
-          unreadFailure: false,
-          unreadDone: true,
-          unreadCount: 1,
-        };
-        mocks.indicatorAnswers.set(
-          key,
-          combine(
-            args.requests.map(() => ({
-              data: enabled
-                ? {
-                    epics: Object.fromEntries(
-                      epicIds
-                        .filter((id) => mocks.unreadTaskIds.has(id))
-                        .map((id) => [id, unread]),
-                    ),
-                    chats: {},
-                    complete: true,
-                  }
-                : undefined,
-              isPending: false,
-              isFetching: false,
-              error: null,
-              refetch: () => Promise.resolve(),
-            })),
-          ),
-        );
-      }
-      return mocks.indicatorAnswers.get(key);
-    }
-    return args.requests.map((request) => {
+    const results = args.requests.map((request) => {
       const script =
         args.options?.enabled === true || mocks.state.readsCached
           ? mocks.reads[request.params.environmentId ?? ""]
@@ -356,6 +317,7 @@ export const hostQueriesMock = {
         dataUpdatedAt: mocks.state.readAt,
       };
     });
+    return args.combine === undefined ? results : args.combine(results);
   },
 };
 

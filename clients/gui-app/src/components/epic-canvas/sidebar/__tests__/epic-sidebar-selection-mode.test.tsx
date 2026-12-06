@@ -613,7 +613,6 @@ vi.mock("@/components/ui/sidebar", () => ({
 
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => "host-1",
-  useAddressableHostIdWhen: (visible: boolean) => (visible ? "host-1" : null),
 }));
 
 // The row's unreachable-owner lock reads the host directory through

@@ -777,7 +777,7 @@ export function ChatTreePanelBody(props: ChatTreePanelBodyProps) {
   // rows carrying attention/unread state are an explicit visibility exception;
   // querying only the already-visible rows would make that exception circular
   // and the activity impossible to discover.
-  const computedIndicatorChatIds = useMemo(
+  const indicatorChatIds = useMemo(
     () =>
       Object.keys(tree.nodeById)
         .filter(
@@ -788,7 +788,6 @@ export function ChatTreePanelBody(props: ChatTreePanelBodyProps) {
         .sort(),
     [tree, filterVisibleIds],
   );
-  const indicatorChatIds = useStableValue(computedIndicatorChatIds, shallow);
   // Every chat in this tree belongs to THIS epic, and mixed mode's host leg
   // asks for the `home: local` partition per chat - which the host can only
   // resolve with the chat's owning epic. Without the map those chats fall out

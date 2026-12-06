@@ -5,7 +5,6 @@ import {
   useQueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import { subscribeAnyHostRowChanged } from "@traycer-clients/shared/host-client/host-connection-registry";
 import {
   hasReadyRemoteSession,
   poolSessionPresence,
@@ -41,6 +40,7 @@ type Result = UseQueryResult<
   HostNotificationsIndicatorStateResponse,
   HostRpcError
 >;
+// Optimistic observers may bind new callbacks before they commit; the fold reads no callbacks.
 function sameResults(left: Result[], right: Result[]): boolean {
   return (
     left.length === right.length &&
@@ -95,60 +95,51 @@ export function useFleetNotificationIndicators(input: {
   const subscribe = useCallback(
     (notify: () => void) => {
       if (!active) return () => {};
-      const a = subscribeAnyHostRowChanged(notify);
-      const b = subscribeRemoteSessionReadiness(notify);
-      const c = poolSessionPresence.subscribe(notify);
+      const a = subscribeRemoteSessionReadiness(notify);
+      const b = poolSessionPresence.subscribe(notify);
       return () => {
         a();
         b();
-        c();
       };
     },
     [active],
   );
-  const readinessSnapshot = useCallback(
+  const directoryReadiness = useMemo(() => {
+    void entries;
+    void userId;
+    return clients.map((client) => readHostReadiness(client));
+  }, [clients, entries, userId]);
+  const reachabilitySnapshot = useCallback(
     () =>
       input.scopes
-        .map((scope, index) => {
-          const readiness = readHostReadiness(clients[index]);
-          return JSON.stringify([
-            readiness.hostId,
-            readiness.requestContextUserId,
-            readiness.hasRpcEndpoint,
-            hostDirectoryVerdict({
-              hostId: scope.hostId,
-              directory:
-                entries === undefined || entries.length === 0
-                  ? entries
-                  : [entriesByHost.get(scope.hostId) ?? entries[0]],
-              directoryLoading: loading,
-              hasReadySession: hasReadyRemoteSession(scope.hostId),
-              poolRestartExpected:
-                scope.hostId === POOL_HOST_ID &&
-                poolSessionPresence.isRestartExpected(scope.hostId),
-            }).status === "reachable",
-          ]);
-        })
-        .join("\n"),
-    [clients, input.scopes, entries, entriesByHost, loading],
+        .map((scope) =>
+          hostDirectoryVerdict({
+            hostId: scope.hostId,
+            directory:
+              entries === undefined || entries.length === 0
+                ? entries
+                : [entriesByHost.get(scope.hostId) ?? entries[0]],
+            directoryLoading: loading,
+            hasReadySession: hasReadyRemoteSession(scope.hostId),
+            poolRestartExpected:
+              scope.hostId === POOL_HOST_ID &&
+              poolSessionPresence.isRestartExpected(scope.hostId),
+          }).status === "reachable"
+            ? "1"
+            : "0",
+        )
+        .join(""),
+    [input.scopes, entries, entriesByHost, loading],
   );
-  useSyncExternalStore(subscribe, readinessSnapshot, readinessSnapshot);
+  const reachability = useSyncExternalStore(
+    subscribe,
+    reachabilitySnapshot,
+    reachabilitySnapshot,
+  );
   const hostInputs = useStableValue(
-    input.scopes.map((scope, index) => ({
-      readiness: readHostReadiness(clients[index]),
-      reachable:
-        hostDirectoryVerdict({
-          hostId: scope.hostId,
-          directory:
-            entries === undefined || entries.length === 0
-              ? entries
-              : [entriesByHost.get(scope.hostId) ?? entries[0]],
-          directoryLoading: loading,
-          hasReadySession: hasReadyRemoteSession(scope.hostId),
-          poolRestartExpected:
-            scope.hostId === POOL_HOST_ID &&
-            poolSessionPresence.isRestartExpected(scope.hostId),
-        }).status === "reachable",
+    directoryReadiness.map((readiness, index) => ({
+      readiness,
+      reachable: reachability[index] === "1",
     })),
     (left, right) =>
       left.length === right.length &&
