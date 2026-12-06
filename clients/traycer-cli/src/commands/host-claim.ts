@@ -5,6 +5,7 @@ import { CLI_CLIENT_IDENTITY } from "../cli-version";
 import { createInterface } from "node:readline/promises";
 import {
   generationsAgree,
+  readClaimableHostOwnershipViaHttp,
   readHostOwnershipViaHttp,
 } from "@traycer-clients/shared/host-client/host-ownership";
 import { releaseTeamComputerViaHttp } from "@traycer-clients/shared/host-client/team-computer-release";
@@ -73,11 +74,18 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
       );
     }
     const endpoint = await resolveEndpoint();
+    // Only this read names the computer: it is the one that must find a
+    // team's computer for the account that gave it. The reads after the
+    // release look for the claimant's own row, which every read lists.
     const ownership = await askWithStoredSignIn(
       auth.userId,
       auth,
       (token) =>
-        readHostOwnershipViaHttp(auth.authnBaseUrl, token, endpoint.hostId),
+        readClaimableHostOwnershipViaHttp(
+          auth.authnBaseUrl,
+          token,
+          endpoint.hostId,
+        ),
       {
         refusedAgain: ownershipUnconfirmed,
         notConfirmed: ownershipUnconfirmed,
