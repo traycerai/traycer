@@ -100,7 +100,7 @@ function assertAsciiBundle(file) {
     .codePointAt(0);
   const name = `U+${(codePoint ?? 0).toString(16).toUpperCase().padStart(4, "0")}`;
   throw new Error(
-    `${file}:${line}:${column} holds ${name}; desktop bundles must be ASCII, because one character above U+00FF makes V8 keep a whole bundle as UTF-16. esbuild prints a regular expression literal or a tagged template as written: escape the character in a regular expression, and build a tagged template's text without it.`,
+    `${file}:${line}:${column} holds ${name}; desktop bundles must be ASCII, because one character above U+00FF makes V8 keep a whole bundle as UTF-16. esbuild prints regular expression literals and tagged templates as written.`,
   );
 }
 

@@ -110,7 +110,7 @@ describe("desktop bundle build", () => {
     const column = at - (before.lastIndexOf(0x0a) + 1) + 1;
     await expect(build).rejects.toThrow(
       new Error(
-        `${outfile}:${line}:${column} holds U+2026; desktop bundles must be ASCII, because one character above U+00FF makes V8 keep a whole bundle as UTF-16. esbuild prints a regular expression literal or a tagged template as written: escape the character in a regular expression, and build a tagged template's text without it.`,
+        `${outfile}:${line}:${column} holds U+2026; desktop bundles must be ASCII, because one character above U+00FF makes V8 keep a whole bundle as UTF-16. esbuild prints regular expression literals and tagged templates as written.`,
       ),
     );
   });
