@@ -29,7 +29,10 @@ import {
   useTeamProviderRecords,
   type TeamProviderRecords,
 } from "./team-provider-records";
-import { resolveProfilePin } from "@/components/providers/provider-profile-model";
+import {
+  profileSignInWithheld,
+  resolveProfilePin,
+} from "@/components/providers/provider-profile-model";
 
 export function TeamProviderLiveFacts(props: {
   readonly providerId: ProviderId;
@@ -187,6 +190,7 @@ function TeamPlanLimits(props: {
       profileId={profile.profileId}
       onSignIn={
         props.onSignInProfile === null ||
+        profileSignInWithheld(profile) ||
         !canSignInTeamProfile(props.signInProfiles, profile.profileId)
           ? null
           : () => props.onSignInProfile?.(profile.profileId)

@@ -61,12 +61,15 @@ beforeEach(() => {
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
   useProvidersFocusStore.setState(useProvidersFocusStore.getInitialState());
   loginRequests.hostIds.length = 0;
+  hostPersonNotice.current = null;
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
+
+const hostPersonNotice: { current: "waiting" | null } = { current: null };
 
 const listedHosts: { current: readonly EnvironmentHostRecordV12[] } = {
   current: [],
@@ -107,7 +110,7 @@ async function mountTeamAntigravity(
                 profileId: TEAM_PROFILE_ID,
                 label: "Team Antigravity",
                 authStatus: "authenticated",
-                personNotice: null,
+                personNotice: hostPersonNotice.current,
                 apiKeyConfigured: false,
               }),
             ],
@@ -189,6 +192,26 @@ describe("team Providers usage sign-in", () => {
         },
       ]);
     });
+  });
+
+  it("offers no quota sign-in for a profile the viewed host marks waiting", async () => {
+    hostPersonNotice.current = "waiting";
+    const harness = await mountTeamAntigravity("editor", [reachableHost]);
+    useProvidersFocusStore.getState().setFocusHarnessId("antigravity");
+    render(<TeamProviders />, { wrapper: harness.Wrapper });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_001);
+    });
+    const line = screen.queryByRole("button", { name: SIGN_IN_LINE });
+    if (line !== null) {
+      expect(line.hasAttribute("disabled")).toBe(true);
+      await userEvent.click(line);
+    }
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(harness.paramsOf("providers.startLogin")).toEqual([]);
+    expect(loginHostIds).toEqual([]);
   });
 
   it("gives a viewer a disabled quota line and no dialog, for the line and for a focus request", async () => {
