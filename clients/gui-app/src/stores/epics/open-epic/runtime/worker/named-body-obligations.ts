@@ -30,6 +30,7 @@ import type { MainThreadBodyDocStore } from "./main-thread-body-docs";
 import * as Y from "yjs";
 import { findUndeclaredBodyContent } from "./stage-artifact-body-replay";
 import {
+  AcknowledgedBodyCutReader,
   captureRendererBodyCut,
   type CapturedRendererBodyCut,
   type RendererBodyBasis,
@@ -131,6 +132,31 @@ export interface AcknowledgedBodyCarry {
    * past it holds the entry.
    */
   readonly publishedSeq: number | null;
+}
+
+function acknowledgedSource(
+  edit: AcknowledgedEdit,
+  reader: AcknowledgedBodyCutReader,
+): CapturedRendererBodyCut {
+  let captured: CapturedRendererBodyCut | undefined;
+  const read = () =>
+    (captured ??= reader.capture(
+      edit.docGuid,
+      edit.sequence,
+      edit.basis,
+      edit.update,
+    ));
+  return {
+    sourceDocGuid: edit.docGuid,
+    includedLocalSequence: edit.sequence,
+    rawUpdate: edit.update,
+    get baseUpdate() {
+      return read().baseUpdate;
+    },
+    get localUpdate() {
+      return read().localUpdate;
+    },
+  };
 }
 
 /**
@@ -1573,6 +1599,7 @@ export function createNamedBodyObligations(options: Options) {
     readAcknowledgedCarry(
       includes: (artifactId: string) => boolean,
     ): readonly AcknowledgedBodyCarry[] {
+      const reader = new AcknowledgedBodyCutReader();
       return [...acknowledgedEdits].flatMap(([artifactId, edits]) =>
         includes(artifactId)
           ? edits.map((edit) => ({
@@ -1581,12 +1608,7 @@ export function createNamedBodyObligations(options: Options) {
               cutId: edit.cutId,
               artifactId,
               publishedSeq: edit.publishedSeq,
-              source: captureRendererBodyCut(
-                edit.docGuid,
-                edit.sequence,
-                edit.basis,
-                edit.update,
-              ),
+              source: acknowledgedSource(edit, reader),
             }))
           : [],
       );

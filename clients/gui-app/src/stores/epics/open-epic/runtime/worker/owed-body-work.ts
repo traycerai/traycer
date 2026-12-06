@@ -1,4 +1,5 @@
 import * as Y from "yjs";
+import type { CapturedRendererBodyCut } from "./renderer-body-cut";
 import type {
   BodyBlockTarget,
   BodyBlockTargets,
@@ -35,6 +36,7 @@ interface BodyWrite {
 }
 
 interface BodyPeerMatch {
+  readonly sequence: number;
   readonly kind: "peer-match";
   readonly sourceGuid: string;
   readonly after: Y.Snapshot;
@@ -334,21 +336,38 @@ export class OwedBodyWork {
   /** Archive credit establishes the authored basis behind an earlier content match. */
   creditArchive(
     binding: string | undefined,
-    source: ArtifactBodyReplaySource,
+    source: ArtifactBodyReplaySource | CapturedRendererBodyCut,
     authority: Y.Snapshot,
   ): void {
     const entries = this.bindings.get(binding)?.correspondence;
     if (!entries?.size) return;
-    const before = completeSnapshot(source.baseUpdate);
-    const after = completeSnapshot(source.localUpdate);
-    if (before === null || after === null) return;
-    const credited = ({ proof }: BlockCorrespondence) =>
-      proof.kind === "peer-match" &&
-      proof.sourceGuid === source.sourceDocGuid &&
-      snapshotContainsSnapshot(proof.after, before) &&
-      !Y.equalSnapshots(proof.after, before) &&
-      snapshotContainsSnapshot(after, proof.after) &&
-      snapshotContainsSnapshot(authority, proof.seed);
+    let interval:
+      | { before: Y.Snapshot | null; after: Y.Snapshot | null }
+      | undefined;
+    const credited = ({ proof }: BlockCorrespondence) => {
+      if (
+        proof.kind !== "peer-match" ||
+        proof.sourceGuid !== source.sourceDocGuid ||
+        ("rawUpdate" in source &&
+          proof.sequence !== source.includedLocalSequence) ||
+        !snapshotContainsSnapshot(authority, proof.seed)
+      )
+        return false;
+      // An aggregate can cover several earlier matches. The source interval,
+      // not its final sequence, distinguishes those from independent matches.
+      interval ??= {
+        before: completeSnapshot(source.baseUpdate),
+        after: completeSnapshot(source.localUpdate),
+      };
+      const { before, after } = interval;
+      return (
+        before !== null &&
+        after !== null &&
+        snapshotContainsSnapshot(proof.after, before) &&
+        !Y.equalSnapshots(proof.after, before) &&
+        snapshotContainsSnapshot(after, proof.after)
+      );
+    };
     for (const [block, matches] of entries) {
       const remaining = matches.filter((entry) => !credited(entry));
       if (remaining.length === 0) entries.delete(block);
@@ -530,6 +549,7 @@ export class OwedBodyWork {
           plan.reserved.push({
             proof: {
               kind: "peer-match",
+              sequence: source.includedLocalSequence,
               sourceGuid: source.sourceDocGuid,
               after: to,
               seed: candidate,
