@@ -242,6 +242,7 @@ describe("release-target-electron-builder", () => {
       },
       deb: { packageName: "traycer-staging" },
       rpm: { packageName: "traycer-staging" },
+      pacman: { packageName: "traycer-staging" },
       publish: [
         {
           provider: "github",

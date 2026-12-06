@@ -255,6 +255,12 @@
           "arch": [
             "x64"
           ]
+        },
+        {
+          "target": "pacman",
+          "arch": [
+            "x64"
+          ]
         }
       ],
       "category": "Development"
@@ -263,6 +269,26 @@
       "recommends": [
         "libappindicator3-1",
         "libunity9"
+      ]
+    },
+    "pacman": {
+      "artifactName": "traycer-desktop-linux-x86_64.pkg.tar.zst",
+      "packageName": "traycer-desktop",
+      "synopsis": "Traycer desktop app for agentic coding",
+      "compression": "zstd",
+      "publish": null,
+      "depends": [
+        "alsa-lib",
+        "gtk3",
+        "libappindicator",
+        "libcups",
+        "libnotify",
+        "libsecret",
+        "libxss",
+        "libxtst",
+        "mesa",
+        "nss",
+        "xdg-utils"
       ]
     },
     "nsis": {
