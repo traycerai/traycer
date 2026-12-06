@@ -9738,6 +9738,6 @@ export const chatSubscribeWindowedServerFrameSchema = lazySchema(() =>
     chatSubscribeThinkingTokensServerFrameSchema,
     messageDeliveryChangedServerFrameSchemaV142,
     ...chatSubscribeCommonServerFrameSchemasV141,
-    blockDeltaServerFrameSchema(runtimeEventSchemaPreSandboxSetupProposal),
+    blockDeltaServerFrameSchema(runtimeEventSchema),
   ]),
 );

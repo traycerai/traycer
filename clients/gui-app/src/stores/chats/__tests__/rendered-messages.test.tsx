@@ -6076,7 +6076,6 @@ describe("useRenderedMessages turn.stopped", () => {
                 outputFile: null,
                 mcp: null,
                 managedCommand: null,
-                sandbox: null,
                 conversationMessage: null,
               },
             ],

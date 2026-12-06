@@ -2117,8 +2117,7 @@ export type ImageResolutionUpdatedEvent = z.infer<
 function runtimeEventOptions<
   T extends
     | typeof toolCallCompletedEventSchema
-    | typeof toolCallCompletedEventSchemaPreSandboxSetupProposal
-    | typeof toolCallCompletedEventSchemaPreSandbox,
+    | typeof toolCallCompletedEventSchemaPreSandboxSetupProposal,
   A extends
     | typeof artifactOperationEventSchema
     | typeof artifactOperationEventSchemaPreHtml,
@@ -2179,8 +2178,7 @@ export const runtimeEventSchemaV12 = lazySchema(() =>
 function runtimeEvents<
   T extends
     | typeof toolCallCompletedEventSchema
-    | typeof toolCallCompletedEventSchemaPreSandboxSetupProposal
-    | typeof toolCallCompletedEventSchemaPreSandbox,
+    | typeof toolCallCompletedEventSchemaPreSandboxSetupProposal,
 >(toolCallCompleted: T) {
   return z.discriminatedUnion("type", [
     ...runtimeEventOptions(toolCallCompleted, artifactOperationEventSchema),
@@ -2195,9 +2193,6 @@ function runtimeEvents<
 
 export const runtimeEventSchemaPreSandboxSetupProposal = lazySchema(() =>
   runtimeEvents(toolCallCompletedEventSchemaPreSandboxSetupProposal),
-);
-export const runtimeEventSchemaPreSandbox = lazySchema(() =>
-  runtimeEvents(toolCallCompletedEventSchemaPreSandbox),
 );
 export const runtimeEventSchema = lazySchema(() =>
   runtimeEvents(toolCallCompletedEventSchema),

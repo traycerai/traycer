@@ -266,7 +266,6 @@ const openContentBlockSchemaPreSandboxSetupProposal = lazySchema(() =>
   z.discriminatedUnion("type", [
     ...openBlockOptionsBeforeToolCall,
     toolCallBlockSchemaPreSandboxSetupProposal,
-    toolCallBlockSchemaPreSandbox,
     ...openBlockOptionsAfterToolCall,
   ]),
 );

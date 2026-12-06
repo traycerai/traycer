@@ -888,12 +888,16 @@ export const openChatTranscriptWindowSchemaPreSandboxSetupProposal = lazySchema(
       messages: z.array(openMessageSchemaPreSandboxSetupProposal),
     }),
 );
-/** The live tail: `chat.subscribe@1.48` adds the setup proposal stamp. */
+/**
+ * The tail `chat.subscribe@1.48` and `@1.49` ship: the setup proposal stamp,
+ * and no sandbox created stamp.
+ */
 export const openChatTranscriptWindowSchemaPreSandbox = lazySchema(() =>
   openChatTranscriptWindowSchemaPreSandboxSetupProposal.extend({
     messages: z.array(openMessageSchemaPreSandbox),
   }),
 );
+/** The live tail: `chat.subscribe@1.50` adds the sandbox created by a tool call. */
 export const openChatTranscriptWindowSchema = lazySchema(() =>
   openChatTranscriptWindowSchemaPreSandboxSetupProposal.extend({
     messages: z.array(openMessageSchema),
@@ -1336,12 +1340,16 @@ export const openChatRangeResponseSchemaPreSandboxSetupProposal = lazySchema(
       messages: z.array(openMessageSchemaPreSandboxSetupProposal),
     }),
 );
-/** The live range response: `chat.subscribe@1.48` adds the setup proposal stamp. */
+/**
+ * The range response `chat.subscribe@1.48` and `@1.49` ship: the setup
+ * proposal stamp, and no sandbox created stamp.
+ */
 export const openChatRangeResponseSchemaPreSandbox = lazySchema(() =>
   openChatRangeResponseSchemaPreSandboxSetupProposal.extend({
     messages: z.array(openMessageSchemaPreSandbox),
   }),
 );
+/** The live range response: `chat.subscribe@1.50` adds the sandbox created by a tool call. */
 export const openChatRangeResponseSchema = lazySchema(() =>
   openChatRangeResponseSchemaPreSandboxSetupProposal.extend({
     messages: z.array(openMessageSchema),

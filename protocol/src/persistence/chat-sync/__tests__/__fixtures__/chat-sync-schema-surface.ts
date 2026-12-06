@@ -15,7 +15,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 16
+              "const": 17
             }
           },
           "required": [
@@ -540,7 +540,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 16
+              "const": 17
             }
           },
           "required": [
@@ -1425,7 +1425,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 16
+              "const": 17
             }
           },
           "required": [
@@ -1500,7 +1500,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 16
+              "const": 17
             }
           },
           "required": [
@@ -4335,6 +4335,53 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                 "repositories"
                                               ],
                                               "additionalProperties": false
+                                            },
+                                            "sandbox": {
+                                              "default": null,
+                                              "anyOf": [
+                                                {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "sandboxId": {
+                                                      "type": "string"
+                                                    },
+                                                    "hostId": {
+                                                      "type": "string"
+                                                    },
+                                                    "name": {
+                                                      "type": "string"
+                                                    },
+                                                    "os": {
+                                                      "type": "string",
+                                                      "enum": [
+                                                        "linux",
+                                                        "windows"
+                                                      ]
+                                                    },
+                                                    "cpus": {
+                                                      "type": "number",
+                                                      "exclusiveMinimum": 0
+                                                    },
+                                                    "memoryMb": {
+                                                      "type": "integer",
+                                                      "exclusiveMinimum": 0,
+                                                      "maximum": 9007199254740991
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "sandboxId",
+                                                    "hostId",
+                                                    "name",
+                                                    "os",
+                                                    "cpus",
+                                                    "memoryMb"
+                                                  ],
+                                                  "additionalProperties": false
+                                                },
+                                                {
+                                                  "type": "null"
+                                                }
+                                              ]
                                             }
                                           },
                                           "required": [
@@ -4361,7 +4408,8 @@ export const chatSyncSchemaSurfaceBaseline = {
                                             "imageResults",
                                             "artifact",
                                             "mcpApp",
-                                            "feedbackDraft"
+                                            "feedbackDraft",
+                                            "sandbox"
                                           ],
                                           "additionalProperties": false
                                         },

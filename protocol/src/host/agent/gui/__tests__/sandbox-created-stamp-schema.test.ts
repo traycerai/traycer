@@ -1,8 +1,4 @@
 import { describe, expect, it } from "vitest";
-import {
-  runtimeEventSchema,
-  runtimeEventSchemaPreSandbox,
-} from "@traycer/protocol/host/agent/gui/agent-runtime";
 import { accumulateEvent } from "@traycer/protocol/host/agent/gui/agent-runtime-accumulator";
 import {
   contentBlockSchema,
@@ -53,22 +49,6 @@ describe("sandbox-created transcript stamp", () => {
     expect(
       toolCallSandboxCreatedSchema.safeParse({ ...STAMP, cpus: 0 }).success,
     ).toBe(false);
-  });
-
-  it("keeps the stamp on the live completed event while the pre-sandbox line projects it away", () => {
-    const event = {
-      type: "tool_call.completed",
-      blockId: "block-1",
-      toolName: "traycer_sandbox_create",
-      toolCallId: "call-1",
-      timestamp: 5,
-      sandbox: STAMP,
-      imageResults: [],
-    };
-    expect(runtimeEventSchema.parse(event)).toMatchObject({ sandbox: STAMP });
-    expect(runtimeEventSchemaPreSandbox.parse(event)).not.toHaveProperty(
-      "sandbox",
-    );
   });
 
   it("preserves a first completion stamp when the same block is completed again without one", () => {

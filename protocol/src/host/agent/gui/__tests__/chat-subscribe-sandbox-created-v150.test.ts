@@ -164,30 +164,26 @@ describe("chat.subscribe sandbox-created stamp negotiation", () => {
   it("projects the new stamp away for 1.49 on blockDelta, snapshot and range", () => {
     const frames = chatSubscribeV149.serverFrameSchema;
     const oldVersion = { major: 1, minor: 49 } as const;
-    const delta = frames.parse(
-      projectChatServerFrameForVersion(blockDeltaFrame(), oldVersion),
+    const projectedDelta = projectChatServerFrameForVersion(
+      blockDeltaFrame(),
+      oldVersion,
     );
+    if (projectedDelta.kind !== "blockDelta") throw new Error("wrong frame");
+    expect(projectedDelta.event).not.toHaveProperty("sandbox");
+    const delta = frames.parse(projectedDelta);
     if (delta.kind !== "blockDelta") throw new Error("wrong frame");
     expect(delta.event).not.toHaveProperty("sandbox");
 
-    for (const frame of [
-      frames.parse(
-        projectChatServerFrameForVersion(
-          snapshotFrame(assistantRow([toolCall()])),
-          oldVersion,
-        ),
-      ),
-      frames.parse(
-        projectChatServerFrameForVersion(
-          rangeFrame(assistantRow([toolCall()])),
-          oldVersion,
-        ),
-      ),
+    for (const source of [
+      snapshotFrame(assistantRow([toolCall()])),
+      rangeFrame(assistantRow([toolCall()])),
     ]) {
-      expect(firstBlock(frame)).not.toHaveProperty("sandbox");
-      expect(firstBlock(frame)).toMatchObject({
+      const projected = projectChatServerFrameForVersion(source, oldVersion);
+      expect(firstBlock(projected)).not.toHaveProperty("sandbox");
+      expect(firstBlock(projected)).toMatchObject({
         toolName: "traycer_sandbox_create",
       });
+      expect(firstBlock(frames.parse(projected))).not.toHaveProperty("sandbox");
     }
   });
 
