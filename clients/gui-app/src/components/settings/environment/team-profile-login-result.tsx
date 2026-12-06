@@ -337,9 +337,17 @@ function TeamNamedLoginResult(props: {
   if (profile === null)
     return (
       <ResultFooter
-        message={target === null || records?.readFailed ? PROVIDER_STATE_UNREADABLE_COPY : "Couldn't confirm sign-in."}
+        message={
+          target === null || records?.readFailed
+            ? PROVIDER_STATE_UNREADABLE_COPY
+            : "Couldn't confirm sign-in."
+        }
         onDone={props.onClose}
-        action={<Button type="button" size="sm" onClick={answered.retry}>Retry</Button>}
+        action={
+          <Button type="button" size="sm" onClick={answered.retry}>
+            Retry
+          </Button>
+        }
       />
     );
   if (saveFailed)
