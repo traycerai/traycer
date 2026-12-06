@@ -3797,6 +3797,49 @@ describe("yank/apply ordering", () => {
     expect(downloads).toEqual(["host download 1.9.0-rc.1"]);
   });
 
+  it("packaged production pins the newest RC with descriptor eligibility", async () => {
+    const packagedDescriptor = Object.getOwnPropertyDescriptor(
+      app,
+      "isPackaged",
+    );
+    Object.defineProperty(app, "isPackaged", {
+      value: true,
+      configurable: true,
+    });
+    try {
+      vi.mocked(prereleaseUpdatesEnabled).mockReturnValue(true);
+      const controller = newController("production");
+      writeInstallRecord("production", {
+        version: "1.8.0",
+        runtimeVersion: "1.8.0",
+      });
+      vi.mocked(runBundledTraycerCliJson).mockResolvedValue(
+        availableSnapshotFixture("1.8.0", ["1.8.0", "1.9.0-rc.1"]),
+      );
+      const downloads: string[][] = [];
+      vi.mocked(streamBundledTraycerCliJson).mockImplementation(
+        async (opts) => {
+          if (opts.args.includes("download")) downloads.push([...opts.args]);
+          return { data: {} };
+        },
+      );
+
+      await controller.stageLatest();
+
+      expect(downloads.map((args) => args.join(" "))).toEqual([
+        "host download 1.9.0-rc.1 --require-descriptor-eligibility-v1",
+      ]);
+    } finally {
+      if (packagedDescriptor)
+        Object.defineProperty(app, "isPackaged", packagedDescriptor);
+      else
+        Object.defineProperty(app, "isPackaged", {
+          value: false,
+          configurable: true,
+        });
+    }
+  });
+
   it("never stages an RC at or below the installed host (downgrade guard)", async () => {
     vi.mocked(prereleaseUpdatesEnabled).mockReturnValue(true);
     const controller = newController("production");
