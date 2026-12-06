@@ -440,9 +440,9 @@ function isDraftSelection(value: unknown): value is DraftSelection {
 }
 
 /**
- * The saved form of each row, kept per row value: a write re-serializes only
- * the rows it changed, so a keystroke's write costs its own row, not every
- * draft the window holds. Rows are never mutated, so a value's saved form
+ * The saved form of each row, kept per row value: `partialize` prepares only
+ * the rows a write changed (strip, serialize), while the record itself is
+ * still serialized whole. Rows are never mutated, so a value's saved form
  * never changes.
  */
 const savedRows = new WeakMap<DraftState, DraftState | string>();

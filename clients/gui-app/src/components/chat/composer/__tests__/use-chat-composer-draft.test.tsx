@@ -6,7 +6,7 @@ import {
   renderHook,
   screen,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import {
@@ -31,6 +31,17 @@ import type { ComposerPromptEditorHandle } from "../composer-prompt-editor";
 import { createFakeComposerPromptEditorHandle } from "./composer-prompt-editor-handle-fixtures";
 import { ComposerDraftEditorHarness } from "./composer-draft-test-support";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
+
+vi.mock("@/lib/composer/tiptap-json-content", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/composer/tiptap-json-content")>();
+  return {
+    ...actual,
+    extractPlainTextFromComposerJSONContent: vi.fn(
+      actual.extractPlainTextFromComposerJSONContent,
+    ),
+  };
+});
 
 afterEach(() => {
   cleanup();
@@ -684,5 +695,53 @@ describe("useChatComposerDraft render count", () => {
     type(EMPTY_DOC, 1);
     expect(facts()).toEqual(none);
     expect(view.result.current.draftIsPlaceholder).toBe(true);
+  });
+});
+
+describe("useChatComposerDraft facts across chats", () => {
+  it("reads another chat's document once, however often a different chat's draft changes", async () => {
+    const { extractPlainTextFromComposerJSONContent } =
+      await import("@/lib/composer/tiptap-json-content");
+    const walked = vi.mocked(extractPlainTextFromComposerJSONContent);
+    const chatA = epic1Chat("facts-chat-a");
+    const chatB = epic1Chat("facts-chat-b");
+    const { handle } = fakeHandle(true);
+    const editorRef = { current: handle as ComposerPromptEditorHandle | null };
+    act(() => {
+      useComposerDraftStore
+        .getState()
+        .setSnapshot(chatB, doc("b has text"), EMPTY_SELECTION);
+    });
+    const mountFor = (address: typeof chatA) =>
+      renderHook(() =>
+        useChatComposerDraft({
+          address,
+          hostId: "host-1",
+          editorRef,
+          editorReadyTick: 1,
+          chatTitle: null,
+          epicTitle: null,
+        }),
+      );
+    const a = mountFor(chatA);
+    const b = mountFor(chatB);
+    const documentOfB = readComposerDraftSnapshot(chatB).content;
+    expect(b.result.current.draftHasText).toBe(true);
+    walked.mockClear();
+
+    for (const text of ["a", "ab", "abc"]) {
+      act(() => {
+        a.result.current.handleDocumentChange(doc(text), { from: 1, to: 1 });
+      });
+    }
+
+    expect(a.result.current.draftHasText).toBe(true);
+    expect(walked.mock.calls.length).toBeGreaterThan(0);
+    expect(walked.mock.calls.map(([content]) => content)).not.toContain(
+      documentOfB,
+    );
+    expect(b.result.current.draftHasText).toBe(true);
+    expect(b.result.current.draftHasImages).toBe(false);
+    expect(b.result.current.draftIsPlaceholder).toBe(false);
   });
 });

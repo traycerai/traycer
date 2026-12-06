@@ -41,6 +41,48 @@ const TYPING_WINDOW = "w2";
 const harness = createMirroredDraftDeliveryHarness();
 const { openRenderer } = harness;
 
+/**
+ * Main's publishes of the composer record to one window, held once armed and
+ * delivered when the test says: main's answer to an earlier keystroke
+ * arriving late, whether or not a write reply exists.
+ */
+class HeldComposerPublishes {
+  private armed = false;
+  private readonly held: Array<() => void> = [];
+  private readonly waiters: Array<() => void> = [];
+
+  park(bridge: DesktopStateTestBridge): void {
+    const receive = bridge.receive.bind(bridge);
+    bridge.receive = (change) => {
+      if (
+        this.armed &&
+        change.kind === "record" &&
+        change.id.key === COMPOSER_KEY
+      ) {
+        this.held.push(() => receive(change));
+        for (const waiter of this.waiters.splice(0)) waiter();
+        return;
+      }
+      receive(change);
+    };
+  }
+
+  /** Holds every publish from now on. */
+  arm(): void {
+    this.armed = true;
+  }
+
+  /** Resolves once a publish has been held. */
+  nextHeld(): Promise<void> {
+    return new Promise((resolve) => this.waiters.push(resolve));
+  }
+
+  release(): void {
+    this.armed = false;
+    for (const deliver of this.held.splice(0)) deliver();
+  }
+}
+
 afterEach(() => {
   cleanup();
 });
@@ -71,10 +113,12 @@ async function openTypingWindow(
 ) {
   const composerWrites: string[] = [];
   const bridges = new Map<string, DesktopStateTestBridge>();
+  const publishes = new HeldComposerPublishes();
   const openWindow = main.openWindow.bind(main);
   vi.spyOn(main, "openWindow").mockImplementation((windowId) => {
     const bridge = openWindow(windowId);
     bridges.set(windowId, bridge);
+    if (windowId === TYPING_WINDOW) publishes.park(bridge);
     const setItem = bridge.setItem.bind(bridge);
     bridge.setItem = (request) => {
       if (request.id.key === COMPOSER_KEY) composerWrites.push(windowId);
@@ -87,11 +131,9 @@ async function openTypingWindow(
   const authoredEdits = () =>
     calls.mock.calls.filter(([request]) => request.kind === "author-draft")
       .length;
-  const bridge = bridges.get(TYPING_WINDOW);
-  if (bridge === undefined) throw new Error("expected the typing window");
   await main.flush();
   composerWrites.length = 0;
-  return { renderer, bridge, composerWrites, authoredEdits };
+  return { renderer, composerWrites, authoredEdits, publishes };
 }
 
 async function openAuthedTypingWindow() {
@@ -240,23 +282,19 @@ it.each(["signed-out", "signing-in"])(
   },
 );
 
-it("keeps the newer keystroke when main's record for an earlier one arrives late, and does not reset the editor", async () => {
-  const { main, renderer, bridge, composerWrites } =
-    await openAuthedTypingWindow();
+it("keeps the newer keystroke when main's publish of an earlier one arrives late, and does not reset the editor", async () => {
+  const { main, renderer, publishes } = await openAuthedTypingWindow();
   const composer = await mountComposer(renderer);
   composer.type("a");
   await main.flush();
   const resetEpoch = composer.row().resetEpoch;
-  composerWrites.length = 0;
 
-  bridge.holdReplies = true;
-  const held = bridge.replyParked();
+  publishes.arm();
+  const published = publishes.nextHeld();
   composer.type("b");
-  await held;
+  await published;
   composer.type("c");
-  expect(composerWrites).not.toEqual([]);
-  bridge.holdReplies = false;
-  bridge.releaseReplies();
+  publishes.release();
   await main.flush();
 
   expect(JSON.stringify(composer.handle.getJSON())).toContain("abc");
@@ -266,20 +304,32 @@ it("keeps the newer keystroke when main's record for an earlier one arrives late
   expect(await savedComposerRecord(main)).toContain("abc");
 });
 
-it("keeps what was typed while main's composer record was unreadable, once main reads it again", async () => {
+it("keeps what was typed over an older saved record while main could not read it, once main reads it again", async () => {
+  const seeded = await openChatWithMainAuth(harness);
+  seeded.renderer.composer.useComposerDraftStore
+    .getState()
+    .setSnapshot(address, typed("older saved text"), { from: 17, to: 17 });
+  expect(await savedComposerRecord(seeded.main)).toContain("older saved text");
+  await seeded.ledger.close();
+  await seeded.main.quit();
+
   let unreadable = true;
   const session = new DesktopStateTestAuthSession();
-  const main = await DesktopStateTestMain.createWithSessionAndFs(session, {
-    ...nodeDesktopStateFs,
-    readFile: (path) =>
-      unreadable && path.includes("/composer-drafts-by-task.")
-        ? Promise.reject(
-            Object.assign(new Error("cannot read composer record"), {
-              code: "EACCES",
-            }),
-          )
-        : nodeDesktopStateFs.readFile(path),
-  });
+  const main = await DesktopStateTestMain.createIn(
+    seeded.main.directory,
+    session,
+    {
+      ...nodeDesktopStateFs,
+      readFile: (path) =>
+        unreadable && path.includes("/composer-drafts-by-task.")
+          ? Promise.reject(
+              Object.assign(new Error("cannot read composer record"), {
+                code: "EACCES",
+              }),
+            )
+          : nodeDesktopStateFs.readFile(path),
+    },
+  );
   harness.preferences = main;
   const ledger = await LandingSendsTestMain.attachWithDraftAccount(
     main.service,
@@ -292,20 +342,18 @@ it("keeps what was typed while main's composer record was unreadable, once main 
   const { renderer, authoredEdits } = await openTypingWindow(main, ledger);
   const composer = await mountComposer(renderer);
 
-  composer.type("typed while unreadable");
+  composer.type("newer typed text");
   expect(authoredEdits()).toBe(1);
   expect(composer.row().draftEditId).toEqual(expect.any(String));
-  await expect(
-    readFile(join(main.directory, "composer-drafts-by-task.json"), "utf8"),
-  ).rejects.toMatchObject({ code: "ENOENT" });
   unreadable = false;
-  await main.flush();
+  const saved = await savedComposerRecord(main);
 
+  expect(saved).toContain("newer typed text");
+  expect(saved).not.toContain("older saved text");
   const reopened = await openRenderer(main, ledger, "w3");
   expect(
     JSON.stringify(
       reopened.composer.readComposerDraftSnapshot(address).content,
     ),
-  ).toContain("typed while unreadable");
-  expect(await savedComposerRecord(main)).toContain("typed while unreadable");
+  ).toContain("newer typed text");
 });

@@ -81,23 +81,11 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   // What the composer reads of the document is booleans, so a keystroke
   // re-renders it only when one of them flips: the editor already shows the
   // text, and the attachment strip reads the document itself.
-  const draftHasText = useDraftContentFact(args.address, contentHasText);
-  const draftHasImageAtoms = useDraftContentFact(
-    args.address,
-    containsImageAtoms,
-  );
-  const draftHasFiles = useDraftContentFact(
-    args.address,
-    containsFileAttachments,
-  );
-  const draftHasPendingFile = useDraftContentFact(
-    args.address,
-    containsPendingFileAttachment,
-  );
-  const draftIsPlaceholder = useDraftContentFact(
-    args.address,
-    isSuggestionPlaceholderDocument,
-  );
+  const draftHasText = useDraftContentFact(args.address, hasText);
+  const draftHasImageAtoms = useDraftContentFact(args.address, hasImageAtoms);
+  const draftHasFiles = useDraftContentFact(args.address, hasFiles);
+  const draftHasPendingFile = useDraftContentFact(args.address, hasPendingFile);
+  const draftIsPlaceholder = useDraftContentFact(args.address, isPlaceholder);
   const draftAnnotationCount = useComposerDraftStore(
     (state) =>
       selectComposerDraft(state.drafts, args.address)?.browserAnnotations
@@ -228,9 +216,32 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   };
 }
 
-function contentHasText(content: JsonContent): boolean {
-  return extractPlainTextFromComposerJSONContent(content).trim().length > 0;
+/**
+ * `fact` of a document, computed once per document value. Every composer's
+ * selectors run on every draft store change, any chat's included, and a
+ * document they did not see change is answered from here.
+ */
+function factPerDocument(
+  fact: (content: JsonContent) => boolean,
+): (content: JsonContent) => boolean {
+  const known = new WeakMap<JsonContent, boolean>();
+  return (content) => {
+    const cached = known.get(content);
+    if (cached !== undefined) return cached;
+    const answer = fact(content);
+    known.set(content, answer);
+    return answer;
+  };
 }
+
+const hasText = factPerDocument(
+  (content) =>
+    extractPlainTextFromComposerJSONContent(content).trim().length > 0,
+);
+const hasImageAtoms = factPerDocument(containsImageAtoms);
+const hasFiles = factPerDocument(containsFileAttachments);
+const hasPendingFile = factPerDocument(containsPendingFileAttachment);
+const isPlaceholder = factPerDocument(isSuggestionPlaceholderDocument);
 
 /** `fact` of the document saved at `address`, the empty document when none. */
 function useDraftContentFact(
