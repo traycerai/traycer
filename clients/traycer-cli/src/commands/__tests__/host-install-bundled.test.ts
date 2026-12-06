@@ -48,9 +48,31 @@ import { noopLogger } from "../../logger";
 const fake = vi.hoisted(() => ({
   dataRoot: "",
   manifestUrl: "",
-  createServiceInstallLifecycle: vi.fn(() => {
-    throw new Error("The bytes-only install reached service registration");
-  }),
+  beforeSwap: vi.fn(),
+  beforeSwapCommit: vi.fn(),
+  shutdownClaim: vi.fn(),
+  serviceStop: vi.fn(),
+  releasedHostUpdateShutdown: vi.fn<() => Promise<undefined>>(),
+  createServiceInstallLifecycle: vi.fn(() => ({
+    lifecycle: {
+      beforeSwap: async () => {
+        fake.beforeSwap();
+        fake.shutdownClaim();
+        fake.serviceStop();
+      },
+      beforeSwapCommit: async () => fake.beforeSwapCommit(),
+      afterSwap: async () => {},
+      restartAfterAbortedSwap: async () => {},
+      swapLockRecovery: null,
+    },
+    state: {
+      priorState: "not-installed" as const,
+      stoppedBeforeSwap: false,
+      postSwapAction: "none" as const,
+      postSwapError: null,
+      postSwapWarning: null,
+    },
+  })),
   loadTrustedKeys: vi.fn<typeof loadTrustedKeys>(),
   registryClient:
     vi.fn<() => Pick<RegistryClient, "resolveAsset" | "downloadAndVerify">>(),
@@ -60,6 +82,16 @@ const fake = vi.hoisted(() => ({
 vi.mock("../../registry/manifest-url", () => ({
   resolveManifestUrl: () => ({ url: fake.manifestUrl }),
 }));
+
+vi.mock(
+  "../../service/platforms/required-cooperative-stop",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("../../service/platforms/required-cooperative-stop")
+    >()),
+    releasedHostUpdateShutdown: fake.releasedHostUpdateShutdown,
+  }),
+);
 
 vi.mock("@traycer/protocol/config/data-root", async (importOriginal) => ({
   ...(await importOriginal<
@@ -142,6 +174,11 @@ beforeEach(() => {
   originalPin = config.supportedHostVersion;
   config.supportedHostVersion = VERSION;
   fake.createServiceInstallLifecycle.mockClear();
+  fake.beforeSwap.mockClear();
+  fake.beforeSwapCommit.mockClear();
+  fake.shutdownClaim.mockClear();
+  fake.serviceStop.mockClear();
+  fake.releasedHostUpdateShutdown.mockReset().mockResolvedValue(undefined);
   fake.registryClient.mockReset();
   fake.serviceManagerUnreachable.mockReset();
   // Only the general probe reaches this diagnostic. Expire its settle window
@@ -163,7 +200,9 @@ afterEach(async () => {
   await Promise.all(servers.splice(0).map(closeFaultServer));
 });
 
-async function makeRegistryClientWithMissingArchiveSidecar(): Promise<void> {
+async function makeRegistryClientWithArchiveSidecar(
+  includeArchiveSidecar: boolean,
+): Promise<void> {
   const archiveBytes = readFileSync(archive);
   const minisign = createFeedSigningKey();
   const mldsa = makeMldsaKey();
@@ -207,8 +246,8 @@ async function makeRegistryClientWithMissingArchiveSidecar(): Promise<void> {
     let body = "";
     if (path === "/versions.signed.json") {
       Object.assign(asset, {
-        url: `${baseUrl}/archive`,
-        signatureUrl: `${baseUrl}/archive.minisig`,
+        url: `${baseUrl}/host-runtime.tar.gz`,
+        signatureUrl: `${baseUrl}/host-runtime.tar.gz.minisig`,
       });
       const envelope = JSON.parse(
         signFeedPayload(
@@ -237,21 +276,34 @@ async function makeRegistryClientWithMissingArchiveSidecar(): Promise<void> {
         mldsa,
       );
       body = JSON.stringify(envelope);
-    } else if (path === "/archive") {
+    } else if (path === "/host-runtime.tar.gz") {
       response.writeHead(200, {
         "content-length": String(archiveBytes.byteLength),
       });
       response.end(archiveBytes);
       return;
-    } else if (path === "/archive.minisig") {
+    } else if (path === "/host-runtime.tar.gz.minisig") {
       body = makeSignatureFile({
         message: archiveBytes,
         key: minisign.key,
         trustedComment: "archive",
         prehashed: true,
       });
-    } else if (path === "/archive.minisig.mldsa") {
-      status = 404;
+    } else if (path === "/host-runtime.tar.gz.minisig.mldsa") {
+      if (includeArchiveSidecar) {
+        body = mldsaSidecar(
+          archiveBytes,
+          makeSignatureFile({
+            message: archiveBytes,
+            key: minisign.key,
+            trustedComment: "archive",
+            prehashed: true,
+          }),
+          mldsa,
+        );
+      } else {
+        status = 404;
+      }
     } else {
       status = 404;
     }
@@ -286,6 +338,28 @@ function writeBundleArchive(): void {
   const tar = spawnSync("tar", ["-czf", archive, "-C", work, "host-runtime"], {
     encoding: "utf8",
   });
+  expect(tar.status, tar.stderr).toBe(0);
+}
+
+function writeRegistryArchive(): void {
+  const runtime = join(work, "registry-runtime");
+  mkdirSync(runtime);
+  const executable =
+    process.platform === "win32" ? "traycer-host.exe" : "traycer-host";
+  writeFileSync(join(runtime, executable), "fixture host runtime", {
+    mode: 0o755,
+  });
+  writeFileSync(
+    join(runtime, "version.json"),
+    JSON.stringify({ version: VERSION }),
+  );
+  const tar = spawnSync(
+    "tar",
+    ["-czf", archive, "-C", runtime, executable, "version.json"],
+    {
+      encoding: "utf8",
+    },
+  );
   expect(tar.status, tar.stderr).toBe(0);
 }
 
@@ -346,20 +420,38 @@ function writeCountersignedBundle(): string {
   return sha256;
 }
 
-async function install(sourceArgs: string[]): Promise<void> {
+async function install(
+  sourceArgs: string[],
+  noServiceRegister: boolean,
+): Promise<void> {
   const program = buildProgram();
   program.exitOverride();
   await program.parseAsync(
-    ["host", "install", "--no-service-register", "--no-linger", ...sourceArgs],
+    [
+      "host",
+      "install",
+      ...(noServiceRegister ? ["--no-service-register"] : []),
+      "--no-linger",
+      ...sourceArgs,
+    ],
     { from: "user" },
   );
 }
 
-async function ensure(sourceArgs: string[]): Promise<void> {
+async function ensure(
+  sourceArgs: string[],
+  noServiceRegister: boolean,
+): Promise<void> {
   const program = buildProgram();
   program.exitOverride();
   await program.parseAsync(
-    ["host", "ensure", "--no-service-register", "--no-linger", ...sourceArgs],
+    [
+      "host",
+      "ensure",
+      ...(noServiceRegister ? ["--no-service-register"] : []),
+      "--no-linger",
+      ...sourceArgs,
+    ],
     { from: "user" },
   );
 }
@@ -378,7 +470,7 @@ describe("host install --bundled", () => {
   it("records the signed release in an empty slot without a service manager", async () => {
     const { sha256 } = writeSignedBundle(VERSION);
 
-    await install(["--bundled", archive]);
+    await install(["--bundled", archive], true);
 
     await expectSignedRecord(sha256);
   });
@@ -386,7 +478,7 @@ describe("host install --bundled", () => {
   it("records a countersigned release under a listed ML-DSA key", async () => {
     const sha256 = writeCountersignedBundle();
 
-    await install(["--bundled", archive]);
+    await install(["--bundled", archive], true);
 
     await expectSignedRecord(sha256);
   });
@@ -395,7 +487,7 @@ describe("host install --bundled", () => {
     writeCountersignedBundle();
     rmSync(`${descriptor}.minisig.mldsa`);
 
-    await expect(install(["--bundled", archive])).rejects.toMatchObject({
+    await expect(install(["--bundled", archive], true)).rejects.toMatchObject({
       code: CLI_ERROR_CODES.HOST_VERIFY_FAILED,
       message: expect.stringContaining(`${descriptor}.minisig.mldsa`),
     });
@@ -406,19 +498,36 @@ describe("host install --bundled", () => {
     writeCountersignedBundle();
     rmSync(`${archive}.minisig.mldsa`);
 
-    await expect(install(["--bundled", archive])).rejects.toMatchObject({
+    await expect(install(["--bundled", archive], false)).rejects.toMatchObject({
       code: CLI_ERROR_CODES.HOST_VERIFY_FAILED,
       message: expect.stringContaining(`${archive}.minisig.mldsa`),
     });
-    expect(fake.createServiceInstallLifecycle).not.toHaveBeenCalled();
+    expect(fake.createServiceInstallLifecycle).toHaveBeenCalledTimes(1);
+    expect(fake.beforeSwap).not.toHaveBeenCalled();
+    expect(fake.beforeSwapCommit).not.toHaveBeenCalled();
+    expect(fake.shutdownClaim).not.toHaveBeenCalled();
+    expect(fake.serviceStop).not.toHaveBeenCalled();
     expect(existsSync(hostInstallDir("production"))).toBe(false);
+  });
+
+  it("reaches the lifecycle for a valid countersigned registered install", async () => {
+    writeCountersignedBundle();
+    fake.beforeSwap.mockImplementationOnce(() => {
+      throw new Error("registered install positive control reached stop");
+    });
+    await expect(install(["--bundled", archive], false)).rejects.toThrow(
+      "registered install positive control reached stop",
+    );
+
+    expect(fake.createServiceInstallLifecycle).toHaveBeenCalledTimes(1);
+    expect(fake.beforeSwap).toHaveBeenCalledTimes(1);
   });
 
   it("refuses an archive countersigned by an unlisted key", async () => {
     writeCountersignedBundle();
     countersign(archive, makeMldsaKey());
 
-    await expect(install(["--bundled", archive])).rejects.toMatchObject({
+    await expect(install(["--bundled", archive], true)).rejects.toMatchObject({
       code: CLI_ERROR_CODES.HOST_VERIFY_FAILED,
       message: expect.stringContaining(`${archive}.minisig.mldsa`),
     });
@@ -429,7 +538,7 @@ describe("host install --bundled", () => {
     config.supportedHostVersion = null;
     writeBundleArchive();
 
-    await install(["--bundled", archive]);
+    await install(["--bundled", archive], true);
 
     await expect(readHostInstallRecord("production")).resolves.toMatchObject({
       version: expect.stringMatching(/^local-host-runtime\.tar\.gz-/),
@@ -443,7 +552,7 @@ describe("host install --bundled", () => {
     ["--release", VERSION],
   ])("refuses %s together with --bundled", async (flag, value) => {
     await expect(
-      install(["--bundled", archive, flag, value]),
+      install(["--bundled", archive, flag, value], true),
     ).rejects.toMatchObject({
       code: CLI_ERROR_CODES.INVALID_ARGUMENT,
     });
@@ -468,7 +577,7 @@ describe("host install --bundled", () => {
         break;
     }
 
-    await expect(install(["--bundled", archive])).rejects.toMatchObject({
+    await expect(install(["--bundled", archive], true)).rejects.toMatchObject({
       code: CLI_ERROR_CODES.HOST_VERIFY_FAILED,
     });
     expect(existsSync(hostInstallDir("production"))).toBe(false);
@@ -476,36 +585,57 @@ describe("host install --bundled", () => {
 });
 
 describe("host install from the signed registry", () => {
-  it("refuses a missing ML-DSA archive signature before service lifecycle or install", async () => {
+  it("refuses a missing ML-DSA archive signature before stop or commit", async () => {
     writeBundleArchive();
-    await makeRegistryClientWithMissingArchiveSidecar();
+    await makeRegistryClientWithArchiveSidecar(false);
 
     let refusal: unknown;
     try {
-      await install(["--release", VERSION]);
+      await install(["--release", VERSION], false);
     } catch (error) {
       refusal = error;
     }
     expect(refusal).toMatchObject({
       code: CLI_ERROR_CODES.HOST_VERIFY_FAILED,
-      message: expect.stringContaining("archive.minisig.mldsa"),
+      message: expect.stringContaining("host-runtime.tar.gz.minisig.mldsa"),
     });
-    expect(fake.createServiceInstallLifecycle).not.toHaveBeenCalled();
+    expect(fake.createServiceInstallLifecycle).toHaveBeenCalledTimes(1);
+    expect(fake.beforeSwap).not.toHaveBeenCalled();
+    expect(fake.beforeSwapCommit).not.toHaveBeenCalled();
+    expect(fake.shutdownClaim).not.toHaveBeenCalled();
+    expect(fake.serviceStop).not.toHaveBeenCalled();
     expect(existsSync(hostInstallDir("production"))).toBe(false);
   });
 });
 
 describe("host ensure from the signed registry", () => {
-  it("refuses a missing ML-DSA archive signature before service lifecycle or install", async () => {
+  it("refuses a missing ML-DSA archive signature before lifecycle or commit", async () => {
     writeBundleArchive();
-    await makeRegistryClientWithMissingArchiveSidecar();
+    await makeRegistryClientWithArchiveSidecar(false);
 
-    await expect(ensure(["--release", VERSION])).rejects.toMatchObject({
+    await expect(ensure(["--release", VERSION], false)).rejects.toMatchObject({
       code: CLI_ERROR_CODES.HOST_VERIFY_FAILED,
-      message: expect.stringContaining("archive.minisig.mldsa"),
+      message: expect.stringContaining("host-runtime.tar.gz.minisig.mldsa"),
     });
     expect(fake.createServiceInstallLifecycle).not.toHaveBeenCalled();
+    expect(fake.releasedHostUpdateShutdown).not.toHaveBeenCalled();
+    expect(fake.shutdownClaim).not.toHaveBeenCalled();
+    expect(fake.serviceStop).not.toHaveBeenCalled();
     expect(existsSync(hostInstallDir("production"))).toBe(false);
+  });
+
+  it("reaches lifecycle setup for a valid countersigned registered ensure", async () => {
+    writeRegistryArchive();
+    await makeRegistryClientWithArchiveSidecar(true);
+    fake.createServiceInstallLifecycle.mockImplementationOnce(() => {
+      throw new Error("registered ensure reached lifecycle after verification");
+    });
+
+    await expect(ensure(["--release", VERSION], false)).rejects.toThrow(
+      "registered ensure reached lifecycle after verification",
+    );
+    expect(fake.releasedHostUpdateShutdown).toHaveBeenCalledTimes(1);
+    expect(fake.createServiceInstallLifecycle).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -545,7 +675,7 @@ it("keeps general quiescence for a downloaded release in the same empty slot", a
       signatureVerifiedAt: releasedAt,
     }),
   });
-  await expect(install(["--release", "latest"])).rejects.toMatchObject({
+  await expect(install(["--release", "latest"], true)).rejects.toMatchObject({
     code: CLI_ERROR_CODES.HOST_STORE_FORMAT_FLOOR,
     details: {
       quiescenceGap: "service-manager-unreachable",
