@@ -1,8 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { ChatErrorNotice } from "@traycer/protocol/host/agent/gui/subscribe";
+import {
+  CHAT_NOT_CHECKED_CODE,
+  type ChatErrorNotice,
+} from "@traycer/protocol/host/agent/gui/subscribe";
 
 import { TOO_MANY_ATTACHMENTS_CODE } from "@traycer/protocol/common/file-attachment";
-import { showErrorNoticeToast } from "@/lib/toast/chat-error-notice-toast";
+import {
+  CHAT_ACTION_REPORT_CONTEXT,
+  showErrorNoticeToast,
+} from "@/lib/toast/chat-error-notice-toast";
+import {
+  CHAT_POWERS_NOTICE,
+  UNCHECKED_REPORT_CONTEXT,
+} from "@/lib/bots-in-tasks/chat-powers";
 
 const mocks = vi.hoisted(() => ({
   warning: vi.fn(),
@@ -55,5 +65,38 @@ describe("showErrorNoticeToast for TOO_MANY_ATTACHMENTS", () => {
 
     expect(mocks.reportableError).toHaveBeenCalledTimes(1);
     expect(mocks.warning).not.toHaveBeenCalled();
+  });
+});
+
+describe("showErrorNoticeToast for a chat its host could not check", () => {
+  it("says the host's sentence and reports it as a chat that could not be checked", () => {
+    showErrorNoticeToast(
+      notice({
+        code: CHAT_NOT_CHECKED_CODE,
+        message: CHAT_POWERS_NOTICE.unchecked,
+        severity: "warning",
+        clientActionId: "action-1",
+      }),
+      false,
+    );
+
+    expect(mocks.reportableWarning).toHaveBeenCalledWith(
+      CHAT_POWERS_NOTICE.unchecked,
+      undefined,
+      UNCHECKED_REPORT_CONTEXT,
+    );
+  });
+
+  it("reports any other refusal as an agent action", () => {
+    showErrorNoticeToast(
+      notice({ code: "CHAT_BEING_UPDATED", severity: "warning" }),
+      false,
+    );
+
+    expect(mocks.reportableWarning).toHaveBeenCalledWith(
+      expect.anything(),
+      undefined,
+      CHAT_ACTION_REPORT_CONTEXT,
+    );
   });
 });

@@ -1,7 +1,14 @@
 import type { ReactNode } from "react";
 import { toast, type ExternalToast } from "sonner";
-import type { ChatErrorNotice } from "@traycer/protocol/host/agent/gui/subscribe";
-import { createReportIssueContext } from "@/lib/report-issue-context";
+import {
+  CHAT_NOT_CHECKED_CODE,
+  type ChatErrorNotice,
+} from "@traycer/protocol/host/agent/gui/subscribe";
+import { UNCHECKED_REPORT_CONTEXT } from "@/lib/bots-in-tasks/chat-powers";
+import {
+  createReportIssueContext,
+  type ReportIssueContext,
+} from "@/lib/report-issue-context";
 import {
   createRetainingReportAction,
   reportableErrorToast,
@@ -74,20 +81,31 @@ export function showErrorNoticeToast(
         onAutoClose: (shown) => forgetRetainedDraftToast(shown.id),
       }
     : undefined;
-  const shownId = showToastForSeverity(notice.severity, message, options);
+  // A write refused because the chat's host could not check it is reported
+  // as that chat, as its tile's notice reports it.
+  const report =
+    notice.code === CHAT_NOT_CHECKED_CODE
+      ? UNCHECKED_REPORT_CONTEXT
+      : CHAT_ACTION_REPORT_CONTEXT;
+  const shownId = showToastForSeverity(notice.severity, message, {
+    options,
+    report,
+  });
   if (retained) rememberRetainedDraftToast(shownId);
 }
 
 function showToastForSeverity(
   severity: ChatErrorNotice["severity"],
   message: ReactNode,
-  options: ExternalToast | undefined,
+  shown: {
+    readonly options: ExternalToast | undefined;
+    readonly report: ReportIssueContext;
+  },
 ): string | number {
-  if (severity === "error") {
-    return reportableErrorToast(message, options, CHAT_ACTION_REPORT_CONTEXT);
-  }
-  if (severity === "warning") {
-    return reportableWarningToast(message, options, CHAT_ACTION_REPORT_CONTEXT);
-  }
+  const { options, report } = shown;
+  if (severity === "error")
+    return reportableErrorToast(message, options, report);
+  if (severity === "warning")
+    return reportableWarningToast(message, options, report);
   return toast(message, options);
 }
