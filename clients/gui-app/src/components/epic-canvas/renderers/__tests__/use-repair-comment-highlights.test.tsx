@@ -51,6 +51,7 @@ type BodyStoreState = Pick<
   | "artifacts"
   | "deletedArtifacts"
   | "artifactRooms"
+  | "isArtifactBodyReconnecting"
 >;
 
 function createBodyStore() {
@@ -60,6 +61,7 @@ function createBodyStore() {
     artifacts: { byId: {}, allIds: [] },
     deletedArtifacts: { byId: {}, allIds: [] },
     artifactRooms: { stateByArtifactId: {}, bodySyncingByArtifactId: {} },
+    isArtifactBodyReconnecting: () => false,
   }));
 }
 
