@@ -84,32 +84,43 @@ export function stageBodyCarries<Placement extends BodyCarryPlacement>(
     if (placed.update !== null) updates.push(placed.update);
     else if (placed.evidence !== undefined) coveredBytes.push(placed.evidence);
   }
-  try {
-    for (let index = 0; index < carries.length;) {
-      const carry = carries[index];
-      const run = nativeSequence(carries, index);
-      const end = index + Math.max(run.length, 1);
-      if (
-        run.length > 1 &&
-        candidate.authority !== null &&
-        candidate.attempt !== undefined
-      ) {
-        const update = carry.work.placeNativeSequence(run, staging, {
-          authority: candidate.authority,
-          attempt: candidate.attempt,
-          binding: carry.sourceBinding,
-        });
-        if (update !== null) {
-          updates.push(update);
-          carries
-            .slice(index, end)
-            .forEach((placed) => placedCarries.push(placed));
-          index = end;
-          continue;
+  function stageRun(index: number, run: SequentialRendererCut[]) {
+    const end = index + Math.max(run.length, 1);
+    const first = carries[index];
+    if (run.length > 1 && candidate.authority && candidate.attempt) {
+      const destination = {
+        authority: candidate.authority,
+        attempt: candidate.attempt,
+        binding: first.sourceBinding,
+      };
+      const native = first.work.placeNativeSequence(run, staging, destination);
+      let placed = native !== null ? [native] : null;
+      if (placed === null) {
+        // The first translated edit establishes a block correspondence.
+        if (placedCarries.length === 0) {
+          stageOne(carries[index++]);
+          run = run.slice(1);
         }
+        placed = first.work.placeTranslatedSequence(
+          artifactId,
+          run,
+          staging,
+          destination,
+        );
       }
-      for (; index < end; index++) stageOne(carries[index]);
+      if (placed !== null) {
+        for (const bytes of placed) updates.push(bytes);
+        for (; index < end; index++) placedCarries.push(carries[index]);
+        return end;
+      }
     }
+    for (; index < end; index++) stageOne(carries[index]);
+    return end;
+  }
+
+  try {
+    for (let index = 0; index < carries.length;)
+      index = stageRun(index, nativeSequence(carries, index));
   } finally {
     staging.discardCandidate();
   }
