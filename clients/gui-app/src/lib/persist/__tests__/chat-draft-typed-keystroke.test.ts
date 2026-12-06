@@ -1,14 +1,26 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { act, cleanup, render } from "@testing-library/react";
+import { createElement } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
+import { editorOf } from "@/components/bots/__tests__/bot-box-test-support";
+import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
+import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
+import {
+  DesktopStateTestAuthSession,
+  DesktopStateTestMain,
+  type DesktopStateTestBridge,
+} from "./desktop-state-test-bridge";
+import { LandingSendsTestMain } from "./landing-sends-test-main";
+import { ManualSendsClock } from "./undelivered-sends-test-main";
 import {
   address,
   createMirroredDraftDeliveryHarness,
-  target,
+  identity,
+  type Renderer,
 } from "./mirrored-draft-delivery-test-support";
 import { openChatWithMainAuth } from "./chat-draft-send-recovery.fixture";
-import type { DesktopStateTestMain } from "./desktop-state-test-bridge";
 
 vi.mock("@/lib/composer/strip-base64-image-nodes", async (importOriginal) => {
   const actual =
@@ -24,9 +36,14 @@ vi.mock("@/lib/composer/strip-base64-image-nodes", async (importOriginal) => {
 });
 
 const COMPOSER_KEY = "traycer-gui-app:composer-drafts-by-task";
+const TYPING_WINDOW = "w2";
 
 const harness = createMirroredDraftDeliveryHarness();
 const { openRenderer } = harness;
+
+afterEach(() => {
+  cleanup();
+});
 
 function typed(text: string): JsonContent {
   return {
@@ -44,16 +61,20 @@ async function savedComposerRecord(
 }
 
 /**
- * Opens a window whose composer record writes are counted, over a main that
- * has signed `account-a` in.
+ * Opens the typing window over `main`, counting its composer record writes
+ * and the authored edits it sends, and keeping its bridge so a test can hold
+ * main's replies.
  */
-async function openTypingWindow() {
-  const opened = await openChatWithMainAuth(harness);
-  const { main, ledger } = opened;
+async function openTypingWindow(
+  main: DesktopStateTestMain,
+  ledger: LandingSendsTestMain,
+) {
   const composerWrites: string[] = [];
+  const bridges = new Map<string, DesktopStateTestBridge>();
   const openWindow = main.openWindow.bind(main);
   vi.spyOn(main, "openWindow").mockImplementation((windowId) => {
     const bridge = openWindow(windowId);
+    bridges.set(windowId, bridge);
     const setItem = bridge.setItem.bind(bridge);
     bridge.setItem = (request) => {
       if (request.id.key === COMPOSER_KEY) composerWrites.push(windowId);
@@ -61,57 +82,106 @@ async function openTypingWindow() {
     };
     return bridge;
   });
-  const renderer = await openRenderer(main, ledger, "w2");
-  const authored = vi.spyOn(renderer.landingSends, "call");
+  const renderer = await openRenderer(main, ledger, TYPING_WINDOW);
+  const calls = vi.spyOn(renderer.landingSends, "call");
   const authoredEdits = () =>
-    authored.mock.calls.filter(([request]) => request.kind === "author-draft")
+    calls.mock.calls.filter(([request]) => request.kind === "author-draft")
       .length;
+  const bridge = bridges.get(TYPING_WINDOW);
+  if (bridge === undefined) throw new Error("expected the typing window");
   await main.flush();
   composerWrites.length = 0;
-  return { ...opened, renderer, composerWrites, authoredEdits };
+  return { renderer, bridge, composerWrites, authoredEdits };
 }
 
-it("admits a typed edit as one authored edit with no composer record write, and main keeps the typed row under the window's stamp", async () => {
+async function openAuthedTypingWindow() {
+  const opened = await openChatWithMainAuth(harness);
+  return {
+    ...opened,
+    ...(await openTypingWindow(opened.main, opened.ledger)),
+  };
+}
+
+/** The real chat composer editor and draft hook, over `renderer`'s store. */
+async function mountComposer(renderer: Renderer) {
+  const { ComposerDraftEditorHarness } =
+    await import("@/components/chat/composer/__tests__/composer-draft-test-support");
+  const editorRef: { current: ComposerPromptEditorHandle | null } = {
+    current: null,
+  };
+  const ready = Promise.withResolvers<void>();
+  const { container } = render(
+    createElement(ComposerDraftEditorHarness, {
+      chatId: identity.chatId,
+      epicId: identity.epicId,
+      hostId: identity.hostId,
+      editorRef,
+      selectionRef: { current: null },
+      onReady: ready.resolve,
+    }),
+  );
+  await ready.promise;
+  const input = container.querySelector<HTMLElement>("[contenteditable]");
+  if (input === null) throw new Error("editor view missing");
+  const { view } = editorOf(input);
+  const handle = editorRef.current;
+  if (handle === null) throw new Error("editor handle missing");
+  return {
+    handle,
+    /** One typed input, as the editor's own input handler receives it. */
+    type: (text: string) => {
+      act(() => {
+        const { from, to } = view.state.selection;
+        const insert = () => view.state.tr.insertText(text);
+        const handled = view.someProp("handleTextInput", (handler) =>
+          handler(view, from, to, text, insert),
+        );
+        if (!handled) view.dispatch(insert());
+      });
+    },
+    row: () => renderer.composer.readComposerDraftSnapshot(address),
+  };
+}
+
+it("sends one authored edit and a record write for a typed character, and main keeps the typed row under the window's stamp", async () => {
   const { main, renderer, composerWrites, authoredEdits } =
-    await openTypingWindow();
-  const store = renderer.composer.useComposerDraftStore.getState();
+    await openAuthedTypingWindow();
+  const composer = await mountComposer(renderer);
 
-  store.setAuthoredSnapshot(address, typed("typed"), { from: 6, to: 6 });
+  composer.type("typed");
 
-  expect(composerWrites).toEqual([]);
   expect(authoredEdits()).toBe(1);
-  const row = renderer.composer.readComposerDraftSnapshot(address);
+  expect(composerWrites).not.toEqual([]);
+  const row = composer.row();
   expect(row.draftEditId).toEqual(expect.any(String));
-  expect(row.content).toEqual(typed("typed"));
+  expect(JSON.stringify(row.content)).toContain("typed");
   const saved = await savedComposerRecord(main);
-  expect(composerWrites).toEqual([]);
   expect(saved).toContain("typed");
   expect(saved).toContain(String(row.draftEditId));
 });
 
 it("keeps the typed content when the window closes right after the keystroke", async () => {
-  const { main, ledger, renderer } = await openTypingWindow();
+  const { main, ledger, renderer } = await openAuthedTypingWindow();
+  const composer = await mountComposer(renderer);
 
-  renderer.composer.useComposerDraftStore
-    .getState()
-    .setAuthoredSnapshot(address, typed("typed before the crash"), {
-      from: 23,
-      to: 23,
-    });
-  main.closeWindow("w2");
+  composer.type("typed before the crash");
+  main.closeWindow(TYPING_WINDOW);
   await main.flush();
 
   const replacement = await openRenderer(main, ledger, "w3");
   expect(
-    replacement.composer.readComposerDraftSnapshot(address).content,
-  ).toEqual(typed("typed before the crash"));
+    JSON.stringify(
+      replacement.composer.readComposerDraftSnapshot(address).content,
+    ),
+  ).toContain("typed before the crash");
 });
 
 it.each(["admitted", "refused"])(
   "serializes the same rows for a %s keystroke whether the window holds 1 or 41 other drafts",
   async (outcome) => {
-    const { main, renderer } = await openTypingWindow();
+    const { main, renderer } = await openAuthedTypingWindow();
     if (outcome === "refused") main.setSignedOut();
+    const composer = await mountComposer(renderer);
     const store = renderer.composer.useComposerDraftStore.getState();
     const { stripBase64ImageNodesWithSelection } =
       await import("@/lib/composer/strip-base64-image-nodes");
@@ -128,7 +198,7 @@ it.each(["admitted", "refused"])(
     }
     async function rowsSerializedByAKeystroke(text: string) {
       serialized.mockClear();
-      store.setAuthoredSnapshot(address, typed(text), { from: 2, to: 2 });
+      composer.type(text);
       const rows = serialized.mock.calls.length;
       await main.flush();
       return rows;
@@ -137,73 +207,105 @@ it.each(["admitted", "refused"])(
     await addOtherDraftsTo(1);
     const withFew = await rowsSerializedByAKeystroke("a");
     await addOtherDraftsTo(41);
-    const withMany = await rowsSerializedByAKeystroke("ab");
+    const withMany = await rowsSerializedByAKeystroke("b");
 
     expect(withFew).toBeGreaterThan(0);
-    expect(withFew).toBeLessThanOrEqual(2);
+    expect(withFew).toBeLessThanOrEqual(3);
     expect(withMany).toBe(withFew);
   },
 );
 
 it.each(["signed-out", "signing-in"])(
-  "writes a refused edit as a record write in the same keystroke, and the content survives a reopen when main is %s",
+  "writes a keystroke main refuses as a record write, and the content survives a reopen when main is %s",
   async (status) => {
     const { main, ledger, renderer, composerWrites, authoredEdits } =
-      await openTypingWindow();
+      await openAuthedTypingWindow();
+    const composer = await mountComposer(renderer);
     if (status === "signed-out") main.setSignedOut();
     else main.setSigningIn();
 
-    renderer.composer.useComposerDraftStore
-      .getState()
-      .setAuthoredSnapshot(address, typed("refused edit"), {
-        from: 13,
-        to: 13,
-      });
+    composer.type("refused edit");
 
     expect(authoredEdits()).toBe(1);
-    expect(
-      renderer.composer.readComposerDraftSnapshot(address).draftEditId,
-    ).toBe(undefined);
-    expect(composerWrites).toEqual(["w2"]);
+    expect(composer.row().draftEditId).toBe(undefined);
+    expect(composerWrites).not.toEqual([]);
     expect(await savedComposerRecord(main)).toContain("refused edit");
     main.setSignedIn("account-a", "a@example.test");
     const reopened = await openRenderer(main, ledger, "w3");
     expect(
-      reopened.composer.readComposerDraftSnapshot(address).content,
-    ).toEqual(typed("refused edit"));
+      JSON.stringify(
+        reopened.composer.readComposerDraftSnapshot(address).content,
+      ),
+    ).toContain("refused edit");
   },
 );
 
-it("writes a row carrying returned deliveries before it authors, then the stamp, so main keeps the deliveries", async () => {
-  const { main, renderer, composerWrites, authoredEdits } =
-    await openTypingWindow();
-  const store = renderer.composer.useComposerDraftStore.getState();
-  store.setSnapshot(address, typed("before"), null);
-  renderer.composer.restoreComposerDraftIdentity(
-    address,
-    {
-      draftDeliveries: [
-        {
-          draftId: "returned-delivery",
-          target,
-          sourceChatId: "another-chat",
-        },
-      ],
-    },
-    target.accountId,
-  );
+it("keeps the newer keystroke when main's record for an earlier one arrives late, and does not reset the editor", async () => {
+  const { main, renderer, bridge, composerWrites } =
+    await openAuthedTypingWindow();
+  const composer = await mountComposer(renderer);
+  composer.type("a");
   await main.flush();
-  expect(await savedComposerRecord(main)).toContain("returned-delivery");
+  const resetEpoch = composer.row().resetEpoch;
   composerWrites.length = 0;
 
-  store.setAuthoredSnapshot(address, typed("after"), { from: 6, to: 6 });
+  bridge.holdReplies = true;
+  const held = bridge.replyParked();
+  composer.type("b");
+  await held;
+  composer.type("c");
+  expect(composerWrites).not.toEqual([]);
+  bridge.holdReplies = false;
+  bridge.releaseReplies();
+  await main.flush();
 
+  expect(JSON.stringify(composer.handle.getJSON())).toContain("abc");
+  const row = composer.row();
+  expect(JSON.stringify(row.content)).toContain("abc");
+  expect(row.resetEpoch).toBe(resetEpoch);
+  expect(await savedComposerRecord(main)).toContain("abc");
+});
+
+it("keeps what was typed while main's composer record was unreadable, once main reads it again", async () => {
+  let unreadable = true;
+  const session = new DesktopStateTestAuthSession();
+  const main = await DesktopStateTestMain.createWithSessionAndFs(session, {
+    ...nodeDesktopStateFs,
+    readFile: (path) =>
+      unreadable && path.includes("/composer-drafts-by-task.")
+        ? Promise.reject(
+            Object.assign(new Error("cannot read composer record"), {
+              code: "EACCES",
+            }),
+          )
+        : nodeDesktopStateFs.readFile(path),
+  });
+  harness.preferences = main;
+  const ledger = await LandingSendsTestMain.attachWithDraftAccount(
+    main.service,
+    main.directory,
+    new ManualSendsClock(),
+    session,
+  );
+  harness.retirements = ledger;
+  main.setSignedIn("account-a", "a@example.test");
+  const { renderer, authoredEdits } = await openTypingWindow(main, ledger);
+  const composer = await mountComposer(renderer);
+
+  composer.type("typed while unreadable");
   expect(authoredEdits()).toBe(1);
-  expect(composerWrites).toEqual(["w2", "w2"]);
-  const row = renderer.composer.readComposerDraftSnapshot(address);
-  expect(row.draftEditId).toEqual(expect.any(String));
-  const saved = await savedComposerRecord(main);
-  expect(saved).toContain("returned-delivery");
-  expect(saved).toContain("after");
-  expect(saved).toContain(String(row.draftEditId));
+  expect(composer.row().draftEditId).toEqual(expect.any(String));
+  await expect(
+    readFile(join(main.directory, "composer-drafts-by-task.json"), "utf8"),
+  ).rejects.toMatchObject({ code: "ENOENT" });
+  unreadable = false;
+  await main.flush();
+
+  const reopened = await openRenderer(main, ledger, "w3");
+  expect(
+    JSON.stringify(
+      reopened.composer.readComposerDraftSnapshot(address).content,
+    ),
+  ).toContain("typed while unreadable");
+  expect(await savedComposerRecord(main)).toContain("typed while unreadable");
 });

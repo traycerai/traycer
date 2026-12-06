@@ -55,9 +55,6 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   const setSnapshotInStore = useComposerDraftStore(
     (state) => state.setSnapshot,
   );
-  const setAuthoredSnapshotInStore = useComposerDraftStore(
-    (state) => state.setAuthoredSnapshot,
-  );
   const setSelectionInStore = useComposerDraftStore(
     (state) => state.setSelection,
   );
@@ -109,16 +106,10 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   const draftHasImages = draftHasImageAtoms || draftAnnotationCount > 0;
 
   const handleDocumentChange = useCallback(
-    (
-      content: JsonContent,
-      selection: { from: number; to: number },
-      authored: boolean,
-    ) => {
-      if (authored)
-        setAuthoredSnapshotInStore(args.address, content, selection);
-      else setSnapshotInStore(args.address, content, selection);
+    (content: JsonContent, selection: { from: number; to: number }) => {
+      setSnapshotInStore(args.address, content, selection);
     },
-    [args.address, setAuthoredSnapshotInStore, setSnapshotInStore],
+    [args.address, setSnapshotInStore],
   );
 
   // A caret moved by a document change is saved with that change, which

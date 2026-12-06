@@ -38,7 +38,6 @@ interface HarnessProps {
   readonly onDocumentChange: (
     content: JsonContent,
     selection: { from: number; to: number },
-    authored: boolean,
   ) => void;
   readonly onSelectionChange: (
     selection: { from: number; to: number },
@@ -282,9 +281,7 @@ describe("ComposerPromptEditor document vs selection contract", () => {
     const { from, to } = editorOf(mountedInput(container)).state.selection;
     const caret = { from, to };
     expect(onSelectionChange.mock.calls).toEqual([[caret, true]]);
-    expect(onDocumentChange.mock.calls).toEqual([
-      [handle.getJSON(), caret, expect.any(Boolean)],
-    ]);
+    expect(onDocumentChange.mock.calls).toEqual([[handle.getJSON(), caret]]);
     expect(JSON.stringify(handle.getJSON())).toContain("typed");
 
     onDocumentChange.mockClear();

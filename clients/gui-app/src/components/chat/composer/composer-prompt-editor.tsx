@@ -287,13 +287,11 @@ export interface ComposerPromptEditorProps {
   /**
    * A real document mutation (Tiptap's own `docChanged`-gated `update` event -
    * typing, pasting, an image insert/remove, or a programmatic `setContent`).
-   * Never fired for a caret-only move; see `onSelectionChange`. `authored` is
-   * the change `onAuthoredDocumentChange` reports, known before it fires.
+   * Never fired for a caret-only move; see `onSelectionChange`.
    */
   readonly onDocumentChange: (
     content: JsonContent,
     selection: { readonly from: number; readonly to: number },
-    authored: boolean,
   ) => void;
   /**
    * Input in the focused editor, or unfocused dictation; reports whether the
@@ -573,14 +571,10 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
         const authored =
           !applyingContentRef.current &&
           isAuthoredComposerUpdate(updatedEditor, transaction);
-        onDocumentChangeRef.current(
-          updatedEditor.getJSON(),
-          {
-            from: updatedEditor.state.selection.from,
-            to: updatedEditor.state.selection.to,
-          },
-          authored,
-        );
+        onDocumentChangeRef.current(updatedEditor.getJSON(), {
+          from: updatedEditor.state.selection.from,
+          to: updatedEditor.state.selection.to,
+        });
         if (authored) onAuthoredDocumentChangeRef.current?.();
       },
       onSelectionUpdate({ editor: updatedEditor, transaction }) {

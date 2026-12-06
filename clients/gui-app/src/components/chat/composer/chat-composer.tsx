@@ -1,3 +1,4 @@
+import { recordComposerAuthoredEdit } from "@/stores/composer/composer-draft-store";
 import { useUltracodeCarrierSupported } from "@/components/home/data/model-ultracode";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useChatPrestartRuntime } from "@/hooks/chats/use-chat-prestart-runtime";
@@ -1107,14 +1108,14 @@ function ChatComposerImpl(props: ChatComposerProps) {
   // The first edit of a draft this host does not own forks it underneath
   // (a fresh id, same content) before the keystroke lands; the editor is
   // never held for it.
+  const handleAuthoredDocumentChange = useCallback(
+    () => recordComposerAuthoredEdit(draftAddress),
+    [draftAddress],
+  );
   const handleDocumentChangeNotingEdit = useCallback(
-    (
-      content: JsonContent,
-      selection: { from: number; to: number },
-      authored: boolean,
-    ): void => {
+    (content: JsonContent, selection: { from: number; to: number }): void => {
       authority.noteEdit();
-      handleDocumentChange(content, selection, authored);
+      handleDocumentChange(content, selection);
       // The document is the queue, and mount-time re-entry cannot see a node
       // that did not exist at mount. The browser-preview screenshot the mention
       // extension appends asynchronously is exactly that node, and it enters
@@ -1380,6 +1381,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
                       isActive={focused}
                       disabled={false}
                       onDocumentChange={handleDocumentChangeNotingEdit}
+                      onAuthoredDocumentChange={handleAuthoredDocumentChange}
                       onUserInput={handleUserInput}
                       onSelectionChange={handleSelectionChange}
                       onSubmit={handleSubmitDraft}

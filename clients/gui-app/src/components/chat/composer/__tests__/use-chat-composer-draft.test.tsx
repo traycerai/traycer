@@ -598,11 +598,10 @@ describe("useChatComposerDraft render count", () => {
     );
     const type = (content: JsonContent, caret: number) => {
       act(() => {
-        view.result.current.handleDocumentChange(
-          content,
-          { from: caret, to: caret },
-          true,
-        );
+        view.result.current.handleDocumentChange(content, {
+          from: caret,
+          to: caret,
+        });
       });
     };
     return { view, type, commits: () => commits };
