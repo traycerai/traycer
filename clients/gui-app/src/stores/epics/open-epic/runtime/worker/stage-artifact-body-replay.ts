@@ -1,4 +1,5 @@
 import {
+  bodyChildIdentity,
   placeAuthoredBodyChanges,
   type ReplayBody,
 } from "@/lib/editor/place-uncovered-body-changes";
@@ -689,6 +690,24 @@ export function readArtifactBodyReplayProof(
   return { body: body?.doc ?? null, canvas, snapshot: Y.snapshot(doc) };
 }
 
+// An empty source fragment has no child ID. Reuse the binding's existing
+// write correspondence to remember which destination blank replay created.
+const emptyBodySlot = "";
+
+function removeReplayedBlank(fragment: Y.XmlFragment, id: string): void {
+  const index = fragment
+    .toArray()
+    .findIndex(
+      (child) =>
+        child instanceof Y.XmlElement &&
+        child.nodeName === "paragraph" &&
+        child.length === 0 &&
+        Object.keys(child.getAttributes()).length === 0 &&
+        bodyChildIdentity(child) === id,
+    );
+  if (index !== -1) fragment.delete(index, 1);
+}
+
 function prepareMarkdownPlacement({
   base,
   local,
@@ -708,6 +727,13 @@ function prepareMarkdownPlacement({
   const shadow = new Y.Doc();
   try {
     Y.applyUpdate(shadow, Y.encodeStateAsUpdate(fresh));
+    const priorBlank = blocks?.previous.get(emptyBodySlot);
+    if (
+      priorBlank?.kind === "write" &&
+      edited.doc.childCount > 0 &&
+      !edited.doc.eq(original.doc)
+    )
+      removeReplayedBlank(shadow.getXmlFragment(bodyName), priorBlank.id);
     const seed = readReplayBody(shadow, bodyName, artifactReplaySchema);
     if (seed === null) return null;
     const placement = placeAuthoredBodyChanges(
@@ -716,20 +742,25 @@ function prepareMarkdownPlacement({
       seed,
       blocks?.previous,
     );
-    shadow.transact(() =>
+    shadow.transact(() => {
       writeBodyChildren(
         artifactReplaySchema,
         seed.fragment,
         placement,
         blocks?.translated,
-      ),
-    );
-    const result = readReplayBody(shadow, bodyName, artifactReplaySchema);
-    if (
-      result === null ||
-      (seed.doc.childCount > 0 &&
-        !result.doc.type.validContent(result.doc.content))
-    )
+      );
+      // A held deletion can remove every block. Persist the editor's empty
+      // paragraph when no peer content survived the placement.
+      if (seed.fragment.length === 0) {
+        const blank = new Y.XmlElement("paragraph");
+        seed.fragment.insert(0, [blank]);
+        blocks?.translated.set(emptyBodySlot, {
+          id: bodyChildIdentity(blank),
+          kind: "write",
+        });
+      }
+    });
+    if (readReplayBody(shadow, bodyName, artifactReplaySchema) === null)
       return null;
     const update = Y.encodeStateAsUpdate(shadow, Y.encodeStateVector(fresh));
     return () => Y.applyUpdate(fresh, update);
