@@ -104,20 +104,18 @@ async function savedComposerRecord(
 
 /**
  * Opens the typing window over `main`, counting its composer record writes
- * and the authored edits it sends, and keeping its bridge so a test can hold
- * main's replies.
+ * and the authored edits it sends, with main's composer publishes to it held
+ * when a test arms `publishes`.
  */
 async function openTypingWindow(
   main: DesktopStateTestMain,
   ledger: LandingSendsTestMain,
 ) {
   const composerWrites: string[] = [];
-  const bridges = new Map<string, DesktopStateTestBridge>();
   const publishes = new HeldComposerPublishes();
   const openWindow = main.openWindow.bind(main);
   vi.spyOn(main, "openWindow").mockImplementation((windowId) => {
     const bridge = openWindow(windowId);
-    bridges.set(windowId, bridge);
     if (windowId === TYPING_WINDOW) publishes.park(bridge);
     const setItem = bridge.setItem.bind(bridge);
     bridge.setItem = (request) => {
