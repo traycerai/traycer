@@ -28,6 +28,11 @@ import {
 import type { Environment } from "../runner/environment";
 import { CLI_ERROR_CODES, CliError, cliError } from "../runner/errors";
 import { applyHostAllocatorEnv } from "../service/host-allocator-env";
+import {
+  NODE_COMPILE_CACHE_ENV,
+  compileCacheEnvKeys,
+  prepareHostCompileCache,
+} from "../service/host-compile-cache";
 import { withHostNodeOptions } from "../service/host-node-options";
 import {
   HOST_READY_EXTENDED_TIMEOUT_MS,
@@ -61,7 +66,7 @@ import {
   STDERR_END_WAIT_TIMEOUT_MS,
   STDERR_FLUSH_TIMEOUT_MS,
 } from "../service/spawn-edge-bounds";
-import { hostHomeDir } from "../store/paths";
+import { hostCompileCacheRoot, hostHomeDir } from "../store/paths";
 import {
   HOST_CRASH_REPORT_TIMEOUT_MS,
   reportHostCrashToSentry,
@@ -766,6 +771,12 @@ export interface RunHostStartDeps extends ResolveHostStartTargetDeps {
   // host data dir: the defaults create/prune/scan real directories and tee
   // real bytes into host.log.
   readonly prepareCrashReportsDir: (dir: string) => Promise<readonly string[]>;
+  // The compile cache folder for the install about to start, every other
+  // install's folder removed; `null` to start without one.
+  readonly prepareHostCompileCache: (
+    environment: Environment,
+    record: HostInstallRecord,
+  ) => Promise<string | null>;
   readonly findCrashReport: (
     dir: string,
     sinceMs: number,
@@ -1030,6 +1041,8 @@ const defaultRunDeps: RunHostStartDeps = {
   writeProbeMarker: writeProbeMarkerAtomically,
   prepareCrashReportsDir: (dir) =>
     prepareCrashReportsDir(dir, MAX_KEPT_CRASH_REPORTS),
+  prepareHostCompileCache: (environment, record) =>
+    prepareHostCompileCache(hostCompileCacheRoot(environment), record),
   findCrashReport: findCrashReportSince,
   createStderrTee: (environment) => new StderrLogTee(environment),
   // NOT `unref()`ed, and that is load-bearing. During a backoff the child is
@@ -2060,6 +2073,9 @@ export async function runHostStart(
     // have - spend an attempt from the bounded budget and retry, while a first
     // attempt with someone waiting on the answer still reports immediately.
     let env: NodeJS.ProcessEnv;
+    // Whether the launch environment names its own compile cache, which then
+    // wins over the per-install one set at each spawn below.
+    let inheritsCompileCache = false;
     let crashReportsDirPath: string;
     let preexistingReportNames: Set<string>;
     let logFd: number;
@@ -2100,6 +2116,9 @@ export async function runHostStart(
       // for the measurements, what each costs, and why the host drops both
       // from its own env.
       applyHostAllocatorEnv(env, process.platform);
+      inheritsCompileCache = compileCacheEnvKeys(env, process.platform).some(
+        (key) => (env[key] ?? "") !== "",
+      );
       // The host resolves its slot from its own `config.environment` (baked
       // per build) - the supervisor passes no environment arg or env. It also
       // computes its own CLI bin dir (`~/.traycer/cli[/<slot>]/bin`, where the
@@ -2414,6 +2433,20 @@ export async function runHostStart(
           preexistingReportNames = new Set(
             await deps.prepareCrashReportsDir(crashReportsDirPath),
           );
+          // The admitted install's own compile cache, chosen here so a
+          // relaunch onto a just-promoted install never loads through the
+          // previous one's folder (`service/host-compile-cache.ts`).
+          if (!inheritsCompileCache) {
+            const compileCache = await deps.prepareHostCompileCache(
+              opts.environment,
+              target.record,
+            );
+            for (const key of compileCacheEnvKeys(env, process.platform)) {
+              delete env[key];
+            }
+            if (compileCache !== null)
+              env[NODE_COMPILE_CACHE_ENV] = compileCache;
+          }
           // The status fd is named only for a DIRECT child. The `.cmd`
           // wrapper path below goes through `cmd.exe`, which does not forward
           // the CRT descriptor table that makes `stdio[3]` fd 3 in the host,

@@ -3,6 +3,8 @@ import { useChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
 import { SandboxSetupTaskTranscript } from "@/components/sandbox-setup/sandbox-setup-task-transcript";
 import type { ChatCatchingUpReason } from "@traycer/protocol/host/chat-serving/index";
 import { ComposerDropPane } from "@/components/chat/composer/composer-drop-pane";
+import { ComposerStartupTileContext } from "@/components/chat/composer/composer-startup-text-context";
+import type { StartupChatTile } from "@/lib/composer/startup-keys";
 import {
   resolveChatSandbox,
   wakeOf,
@@ -2281,6 +2283,18 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     [hostId, openTile, view.node.id, view.viewTabId],
   );
 
+  // Where text typed while the window was starting can be delivered: this
+  // tile, in this view. A chat open in two tiles is two different targets.
+  const startupTile = useMemo<StartupChatTile>(
+    () => ({
+      epicId: view.currentEpicId,
+      chatId: view.node.id,
+      viewTabId: view.viewTabId,
+      tileInstanceId: view.node.instanceId,
+    }),
+    [view.currentEpicId, view.node.id, view.node.instanceId, view.viewTabId],
+  );
+
   return (
     <ChatAttachmentScopeContext.Provider value={attachmentScope}>
       <ChatDiffTargetContext.Provider value={diffOpener}>
@@ -2401,34 +2415,36 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                         <QueuedMessageStagesContext
                           value={view.lower.queueStages}
                         >
-                          <ChatLowerInteractionSurfaces
-                            epicId={view.currentEpicId}
-                            viewTabId={view.viewTabId}
-                            chatId={view.node.id}
-                            hostId={hostId}
-                            runtime={view.lower.runtime}
-                            access={view.lower.access}
-                            turn={view.lower.turn}
-                            interview={view.lower.interview}
-                            approvals={view.lower.approvals}
-                            queue={view.lower.queue}
-                            composer={view.lower.composer}
-                            todo={view.todo}
-                            restoreContext={view.restoreContext}
-                            providerFallback={view.lower.fallback}
-                            backgroundItems={view.lower.backgroundItems}
-                            backgroundStopPendingTaskIds={
-                              view.lower.backgroundStopPendingTaskIds
-                            }
-                            backgroundStopAllPending={
-                              view.lower.backgroundStopAllPending
-                            }
-                            backgroundSessionStopPending={
-                              view.lower.backgroundSessionStopPending
-                            }
-                            onBackgroundItemClick={scrollToBackgroundItem}
-                            subagentView={subagentDockView}
-                          />
+                          <ComposerStartupTileContext value={startupTile}>
+                            <ChatLowerInteractionSurfaces
+                              epicId={view.currentEpicId}
+                              viewTabId={view.viewTabId}
+                              chatId={view.node.id}
+                              hostId={hostId}
+                              runtime={view.lower.runtime}
+                              access={view.lower.access}
+                              turn={view.lower.turn}
+                              interview={view.lower.interview}
+                              approvals={view.lower.approvals}
+                              queue={view.lower.queue}
+                              composer={view.lower.composer}
+                              todo={view.todo}
+                              restoreContext={view.restoreContext}
+                              providerFallback={view.lower.fallback}
+                              backgroundItems={view.lower.backgroundItems}
+                              backgroundStopPendingTaskIds={
+                                view.lower.backgroundStopPendingTaskIds
+                              }
+                              backgroundStopAllPending={
+                                view.lower.backgroundStopAllPending
+                              }
+                              backgroundSessionStopPending={
+                                view.lower.backgroundSessionStopPending
+                              }
+                              onBackgroundItemClick={scrollToBackgroundItem}
+                              subagentView={subagentDockView}
+                            />
+                          </ComposerStartupTileContext>
                         </QueuedMessageStagesContext>
                       </SurfaceActivityProvider>
                     </div>

@@ -1,3 +1,4 @@
+import { dropStartupKeysFor } from "@/lib/composer/startup-keys";
 import { PoolComposerActions } from "@/components/composer/pool-composer-actions";
 import { usePoolComputerUnavailable } from "@/hooks/host/use-pool-computer-unavailable";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -11,6 +12,7 @@ import {
   memo,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useState,
   type ReactNode,
@@ -39,6 +41,7 @@ import {
   type ChatComposerSubmitInput,
 } from "@/components/chat/composer/chat-composer";
 import { ChatComposerBannerPortalProvider } from "@/components/chat/composer/chat-composer-banner-portal";
+import { ComposerStartupTileContext } from "@/components/chat/composer/composer-startup-text-context";
 import { ComposerFocusLayoutContext } from "@/components/home/composer/composer-focus-layout-context";
 import { useKeyboardFocusLayoutWithin } from "@/hooks/ui/use-keyboard-focus-layout";
 import { SubagentContinueAsChatButton } from "@/components/chat/segments/subagent-continue-as-chat-button";
@@ -899,6 +902,10 @@ function ComposerSurface(props: {
     hideComposer,
     stateLine,
   );
+  useStartupKeysDropUnlessComposer(
+    model,
+    !hideComposer && stateLine === null && !showPoolActions,
+  );
   if (hideComposer) return null;
   if (stateLine !== null) {
     return (
@@ -996,6 +1003,28 @@ function ComposerSurface(props: {
       />
     </>
   );
+}
+
+/**
+ * Text typed while the window started is for this tile's composer only: once
+ * the chat has loaded, anything else in the composer's place drops it.
+ * `slotOpen` is whether the slot is neither hidden nor taken by a state line
+ * or pool actions; the rest of the composer's substitutes are read here.
+ */
+function useStartupKeysDropUnlessComposer(
+  model: ComposerSurfaceModel,
+  slotOpen: boolean,
+): void {
+  const tile = useContext(ComposerStartupTileContext);
+  const showsComposer =
+    slotOpen &&
+    !model.access.isViewer &&
+    model.interview.pending === null &&
+    model.subagentView === null;
+  const loaded = model.runtime.snapshotLoaded;
+  useEffect(() => {
+    if (tile !== null && loaded && !showsComposer) dropStartupKeysFor(tile);
+  }, [tile, loaded, showsComposer]);
 }
 
 function composerSlotHidden(
