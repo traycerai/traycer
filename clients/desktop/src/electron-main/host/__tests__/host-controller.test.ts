@@ -9436,6 +9436,68 @@ describe("applyPendingLoginItemRevisionIfIdle", () => {
     }
   });
 
+  it("packaged production refresh defers a not-found register without CLI takeover", async () => {
+    const packagedDescriptor = Object.getOwnPropertyDescriptor(
+      app,
+      "isPackaged",
+    );
+    Object.defineProperty(app, "isPackaged", {
+      value: true,
+      configurable: true,
+    });
+    try {
+      vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+      const controller = newController("production");
+      writeInstallRecord("production", {
+        version: "1.7.0",
+        runtimeVersion: "1.7.0",
+      });
+      writePidMetadata("production", { version: "1.7.0", pid: process.pid });
+      vi.mocked(hasUnappliedPendingLoginItemRevision).mockResolvedValue(true);
+      vi.mocked(runBundledTraycerCliJson).mockResolvedValue({
+        eligible: true,
+        admission: {
+          kind: "ordinary-recovery",
+          installGeneration: "generation-1",
+        },
+      });
+      vi.mocked(registerHostLoginItem).mockResolvedValue("not-found");
+
+      const outcome =
+        await controller.applyPendingLoginItemRevisionIfIdle("outside-lane");
+
+      expect(registerHostLoginItem).toHaveBeenCalledTimes(1);
+      expect(
+        vi.mocked(runBundledTraycerCliJson).mock.calls.map(([args]) => args),
+      ).toEqual([["host", "check-protected-recovery"]]);
+      expect(
+        vi
+          .mocked(streamBundledTraycerCliJson)
+          .mock.calls.map(([input]) => input.args)
+          .filter(
+            (args) =>
+              args[0] === "host" &&
+              args[1] === "service" &&
+              args[2] === "install" &&
+              args[3] === "--takeover",
+          ),
+      ).toEqual([]);
+      expect(outcome).toEqual({
+        kind: "deferred",
+        message: "An update is activating - the host will restart on its own.",
+      });
+      expect(controller.isPendingRevisionRefreshQuarantined()).toBe(false);
+    } finally {
+      if (packagedDescriptor)
+        Object.defineProperty(app, "isPackaged", packagedDescriptor);
+      else
+        Object.defineProperty(app, "isPackaged", {
+          value: false,
+          configurable: true,
+        });
+    }
+  });
+
   // No marker: the debt is a service supervisor still running from a bundle
   // an auto-update replaced.
   describe("supervisor predating the bundle (no pending marker)", () => {
