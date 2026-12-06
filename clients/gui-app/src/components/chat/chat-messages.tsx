@@ -2444,7 +2444,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // the list stays laid out, so a hide reads no layout, and neither does a
   // show that finds the list where the reader left it - see
   // `closeKeptConcealment`. Open from that hide to its show.
-  const concealmentKeepsBox = use(ConcealmentKeepsBoxContext);
+  const keptBoxHasArea = use(ConcealmentKeepsBoxContext);
   const keptConcealmentRef = useRef<KeptConcealment | null>(null);
   // The open-as-chat view's scroll area while a card is open (`null` while the
   // transcript shows): the scroll keys and chat find address it instead of the
@@ -4464,40 +4464,46 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     activeNavigationSettleCleanupRef.current = null;
     reissuingScrollRequestIdRef.current = null;
   }, []);
-  // What a hide records for its show. A kept-box hide answers from what the
-  // list already knows rather than from the node: the box is not collapsing,
-  // so the node would answer the same at the cost of laying the document out.
-  // It is `null` exactly where the node read is - a viewport of no length (a
-  // record shown at 0x0 keeps that box too) or a free reader with no reported
-  // position - and otherwise opens the kept concealment.
+  // What a hide records for its show. A kept box that has an area answers from
+  // what the list already knows rather than from the node: the box is not
+  // collapsing, so the node would answer the same at the cost of laying the
+  // document out. It is `null` exactly where the node read is - a free reader
+  // with no reported position - and otherwise opens the kept concealment. A
+  // box that may collapse, or that is already 0x0, is read as before.
   const concealScrollGeometry =
     useCallback((): ConcealedScrollGeometry | null => {
-      if (!concealmentKeepsBox) {
+      if (keptBoxHasArea === null || !keptBoxHasArea()) {
         return readIntactConcealedGeometry(
           chatTimelineRef.current?.getScrollableNode(),
           lastVisibleScrollTopRef.current,
         );
       }
-      const viewportLength = chatTimelineRef.current?.getState().scrollLength;
-      if (viewportLength === undefined || viewportLength <= 0) return null;
       const follows = timelineScrollModeRef.current === "following-end";
       const scrollTop = lastVisibleScrollTopRef.current;
       if (!follows && scrollTop === null) return null;
       keptConcealmentRef.current = { follows, scrolled: false };
       return { scrollTop };
-    }, [concealmentKeepsBox]);
+    }, [keptBoxHasArea]);
   // Closes the kept concealment at a show, answering - without laying the
   // document out - what the live check would: whether the list is where the
   // reader left it. `scrollTop` moves only with a scroll report, so a list
   // that saw none since the hide is where it was hidden; one that did - new
   // rows followed, an animated jump still landing, a resize corrected - takes
-  // the live check. A follower must also still follow with nothing holding its
-  // correction back, so the latch keeps it at the end once it is shown, and
-  // the mode it was hidden in must be the one its saved position replays.
+  // the live check, and so does one whose navigation is still landing - its
+  // next report may not have come yet. A follower must also still follow with
+  // nothing holding its correction back, so the latch keeps it at the end once
+  // it is shown, and the mode it was hidden in must be the one its saved
+  // position replays.
   const closeKeptConcealment = useCallback((): boolean => {
     const kept = keptConcealmentRef.current;
     keptConcealmentRef.current = null;
     if (kept === null || kept.scrolled) return false;
+    if (
+      activeNavigationSettleCleanupRef.current !== null ||
+      followLatchRef.current?.hasPendingEndCorrection() === true
+    ) {
+      return false;
+    }
     const savedFollows = savedChatTabScrollMode(identity) === "following-end";
     if (kept.follows !== savedFollows) return false;
     if (!kept.follows) return true;

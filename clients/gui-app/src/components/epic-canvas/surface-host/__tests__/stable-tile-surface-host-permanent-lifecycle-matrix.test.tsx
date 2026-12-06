@@ -67,7 +67,10 @@ import {
   publishTileSurfaceEnvironment,
   resetTileSurfaceEnvironmentRegistryForTesting,
 } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
-import { resetTileSurfaceGeometryCoordinatorForTesting } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
+import {
+  remeasureTileSurfaceGeometry,
+  resetTileSurfaceGeometryCoordinatorForTesting,
+} from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
 import { resetChatRemoteDeletionRegistryForTesting } from "@/components/epic-canvas/surface-host/remote-deleted-chat-registry";
 import {
   HOSTED_TILE_INSTANCE_ID_ATTRIBUTE,
@@ -2803,6 +2806,60 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
     await settleLegendList();
 
     expect(showReads.length).toBeGreaterThan(0);
+    expect(scrollNode.dataset.scrollMode).toBe("following-end");
+    expect(scrollNode.scrollTop).toBe(maxScrollTopFor(scrollNode));
+  });
+  it("row 33 - a hosted chat whose record is shown at 0x0 reads the scroll node when it is hidden", async () => {
+    const { scrollNode } = await mountLongTrackedChat(80);
+    const slot = getTileSurfaceEnvironment(CHAT_TRACKED.instanceId)?.services
+      .geometryAnchorElement;
+    if (slot === undefined) {
+      throw new Error("expected the tracked chat's geometry anchor");
+    }
+    slot.getBoundingClientRect = () => ({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: 0,
+      bottom: 0,
+      width: 0,
+      height: 0,
+      toJSON: () => ({}),
+    });
+    act(() => remeasureTileSurfaceGeometry());
+    const geometry = observeScrollGeometryReads(scrollNode);
+
+    const hideReads = geometry.capture(() =>
+      setTopLevelVisible(CHAT_TRACKED.instanceId, false),
+    );
+
+    expect(hideReads.length).toBeGreaterThan(0);
+  });
+
+  it("row 34 - a free reader whose navigation is still settling at the hide takes the live check on show", async () => {
+    const { container, scrollNode } = await mountLongTrackedChat(80);
+    await parkFreeReader(scrollNode);
+    await advanceLegendListTime(PILL_SHOW_DEBOUNCE_MS + 40);
+    const pill = within(
+      hostedRecord(container, CHAT_TRACKED.instanceId),
+    ).getByRole("button", { name: "Scroll to end" });
+    const geometry = observeScrollGeometryReads(scrollNode);
+
+    // The pick is issued and has not landed when the record is hidden.
+    act(() => {
+      fireEvent.click(pill);
+    });
+    setTopLevelVisible(CHAT_TRACKED.instanceId, false);
+    await settleLegendList();
+    const showReads = geometry.capture(() =>
+      setTopLevelVisible(CHAT_TRACKED.instanceId, true),
+    );
+    await settleLegendList();
+
+    expect(showReads.length).toBeGreaterThan(0);
+    // The navigation's intent (the end) is what the show leaves: a follower
+    // at the strict bottom, as the old read-on-show path ends too.
     expect(scrollNode.dataset.scrollMode).toBe("following-end");
     expect(scrollNode.scrollTop).toBe(maxScrollTopFor(scrollNode));
   });

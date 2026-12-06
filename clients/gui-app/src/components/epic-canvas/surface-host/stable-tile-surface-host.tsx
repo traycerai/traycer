@@ -189,6 +189,10 @@ function TileSurfaceRecord(props: {
   const environment = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const elementRef = useRef<HTMLDivElement | null>(null);
   const appliedRectRef = useRef<TileSurfaceRect | null>(null);
+  const appliedRectHasArea = useCallback((): boolean => {
+    const applied = appliedRectRef.current;
+    return applied !== null && isUsableTileSurfaceRect(applied);
+  }, []);
   const [canMountBody, setCanMountBody] = useState(false);
   const slotElement = environment?.services.geometryAnchorElement ?? null;
   const visible = isTileSurfacePresented(environment);
@@ -293,7 +297,7 @@ function TileSurfaceRecord(props: {
           instanceId={instanceId}
           resetKey={environment.services.geometryAnchorElement}
         >
-          <ConcealmentKeepsBoxContext value>
+          <ConcealmentKeepsBoxContext value={appliedRectHasArea}>
             <Suspense fallback={null}>{props.renderBody(environment)}</Suspense>
           </ConcealmentKeepsBoxContext>
         </HostedTileBodyBoundary>
