@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   teamAwaitLoginSignInRequestAnswer,
+  teamLoginStartedAnswer,
   teamProfileRecord,
   type TeamAwaitLoginWireAnswer,
 } from "./team-configuration-test-support";
@@ -68,6 +69,36 @@ async function startAddSignIn(answer: TeamAwaitLoginWireAnswer) {
 }
 
 describe("a team sign-in answered by an older host", () => {
+  it("shows the retry sentence when the host says sign-in is not available yet", async () => {
+    const harness = await mountTeamProviders({
+      records: [OLD_ACCOUNT],
+      revision: () => "10",
+      answerAfterRequest: () => teamAwaitLoginSignInRequestAnswer(),
+      startAnswer: {
+        ...teamLoginStartedAnswer(),
+        started: false,
+        url: null,
+        profileId: null,
+        targetRefusal: "not-available-yet",
+      },
+    });
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Add a profile" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Add a profile" });
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Sign in" }),
+    );
+
+    expect(
+      await within(dialog).findByText(
+        "Sign-in did not start. Try again when ready.",
+      ),
+    ).toBeTruthy();
+    expect(within(dialog).queryByText(/Use another computer/)).toBeNull();
+    expect(harness.paramsOf("providers.awaitLogin")).toHaveLength(0);
+  });
+
   it("shows the provider's refusal with its reason, Verify account, Try another account and Done", async () => {
     const { harness, dialog } = await startAddSignIn(
       legacyAnswer({ refusal: REFUSAL, codeRejected: false, state: null }),
@@ -142,5 +173,59 @@ describe("a team sign-in answered by an older host", () => {
     ).toBeTruthy();
     expect(within(dialog).queryByText(/Signed in as/)).toBeNull();
     expect(within(dialog).queryByText(/Already signed in as/)).toBeNull();
+  });
+
+  it("restarts after a rejected code and holds the distinct fresh attempt at the host boundary", async () => {
+    let releaseSecondAwait!: (answer: TeamAwaitLoginWireAnswer) => void;
+    const secondAwait = new Promise<TeamAwaitLoginWireAnswer>((resolve) => {
+      releaseSecondAwait = resolve;
+    });
+    const harness = await mountTeamProviders({
+      records: [OLD_ACCOUNT],
+      revision: () => "10",
+      answerAfterRequest: () =>
+        legacyAnswer({
+          refusal: null,
+          codeRejected: true,
+          state: {
+            ...claudeLoginProviderRow(),
+            profiles: [
+              teamProviderProfile({
+                profileId: MINTED_PROFILE_ID,
+                label: "Old account",
+                authStatus: "authenticated",
+                personNotice: null,
+                apiKeyConfigured: false,
+              }),
+            ],
+          },
+        }),
+      startAnswerAt: (startIndex) => ({
+        ...teamLoginStartedAnswer(),
+        url:
+          startIndex === 1
+            ? "https://auth.example/first"
+            : "https://auth.example/fresh",
+        userCode: startIndex === 2 ? "FRESH-42" : null,
+      }),
+      answerAfterStart: () => secondAwait,
+    });
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Add a profile" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Add a profile" });
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Sign in" }),
+    );
+    await waitFor(() =>
+      expect(harness.paramsOf("providers.startLogin")).toHaveLength(2),
+    );
+
+    expect(harness.paramsOf("providers.startLogin")).toHaveLength(2);
+    expect(within(dialog).getByText("FRESH-42")).toBeTruthy();
+    expect(within(dialog).queryByText(/Signed in as/)).toBeNull();
+    expect(within(dialog).queryByText(/Already signed in as/)).toBeNull();
+    releaseSecondAwait(teamAwaitLoginSignInRequestAnswer());
   });
 });
