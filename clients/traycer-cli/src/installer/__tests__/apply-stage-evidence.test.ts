@@ -1,3 +1,4 @@
+import { spawn, type ChildProcess } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -8,20 +9,27 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  markRequestNotSent,
+  RetryableTransportError,
+} from "@traycer/protocol/host-transport/remote/rpc-types";
 import type { DataRootResolution } from "@traycer/protocol/config/data-root";
 import type { Environment } from "../../runner/environment";
 
 // Reconcile deletes an ineligible registry stage before apply stops anything.
-// The claim RPC and the service-manager command are recorded so a stop that
-// moved ahead of that delete is visible. The lifecycle constructor stays real.
+// A matching stage is the same fixture plus evidence from the real writer.
+// The service-managed and --force lanes publish a live process: status is
+// running only then, and that is what makes the lifecycle call stop. The
+// runner ends that process only when systemd is told to stop the host unit.
 
 const ENV: Environment = "production";
 const INSTALLED_BYTES = "installed-bytes";
-const STAGED_BYTES = "bad-stage-bytes";
+const STAGED_BYTES = "staged-bytes";
 
 let sandboxRoot = "";
+let hostProcess: ChildProcess | null = null;
 
 function hostHomeFor(environment: Environment): string {
   return join(sandboxRoot, "host", environment);
@@ -39,15 +47,68 @@ function installedExecutable(): string {
   return join(installDirFor(ENV), "traycer-host");
 }
 
+type SeenEvent =
+  | {
+      readonly kind: "claim";
+      readonly method: string;
+      readonly params: Record<string, unknown>;
+    }
+  | { readonly kind: "command"; readonly line: string }
+  | { readonly kind: "swap" };
+
 const osHome = vi.hoisted(() => ({ current: "" }));
 const seen = vi.hoisted(() => ({
+  pid: null as number | null,
+  endChild: async (): Promise<void> => {},
+  stopCommand: "systemctl",
+  stopArgs: [] as string[],
+  order: [] as SeenEvent[],
   claims: [] as { method: string; params: Record<string, unknown> }[],
   commands: [] as string[],
 }));
 
+function isHostUnitStop(command: string, args: readonly string[]): boolean {
+  if (command !== seen.stopCommand || args.length !== seen.stopArgs.length) {
+    return false;
+  }
+  for (let index = 0; index < args.length; index += 1) {
+    if (args[index] !== seen.stopArgs[index]) return false;
+  }
+  return true;
+}
+
+// Pre-send dial from `transientFailure` in
+// clients/shared/host-transport/ws-rpc-client.ts: the socket never opened.
+function unansweredDial(method: string): RetryableTransportError {
+  return markRequestNotSent(
+    new RetryableTransportError({
+      code: "RPC_ERROR",
+      message: "WebSocket transport error: ECONNREFUSED",
+      requestId: "pre-send-dial",
+      method,
+      fatalDetails: null,
+      replaySafetyFromKey: false,
+    }),
+  );
+}
+
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
+});
+
+vi.mock("../../service/home-binding", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../service/home-binding")>();
+  return {
+    ...actual,
+    OS_HOME_PROBE: {
+      ...actual.OS_HOME_PROBE,
+      processHome: () => osHome.current,
+      accountHome: () => osHome.current,
+      realpath: (path: string) => path,
+    },
+  };
 });
 
 vi.mock("@traycer/protocol/config/data-root", async (importOriginal) => {
@@ -84,17 +145,39 @@ vi.mock("../../host/busy-check", () => ({
 vi.mock("../../host/pid-metadata", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../host/pid-metadata")>();
+  const published = () =>
+    seen.pid === null
+      ? null
+      : {
+          pid: seen.pid,
+          hostId: "host-test",
+          websocketUrl: "ws://127.0.0.1:53123/rpc",
+          version: "2.0.0",
+          startedAt: "2026-01-01T00:00:00.000Z",
+          processStartIdentity: null,
+          processStartIdentityRead: "absent" as const,
+          layer0: null,
+          layer0Slot: null,
+        };
   return {
     ...actual,
-    readHostPidMetadata: async () => null,
-    readHostPidMetadataEvidence: async () => ({ kind: "absent" as const }),
+    readHostPidMetadata: async () => published(),
+    readHostPidMetadataEvidence: async () => {
+      const metadata = published();
+      return metadata === null
+        ? { kind: "absent" as const }
+        : { kind: "read" as const, metadata };
+    },
   };
 });
 
 vi.mock("../../service/process-runner", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../service/process-runner")>()),
   runCommand: async (command: string, args: readonly string[]) => {
-    seen.commands.push([command, ...args].join(" "));
+    const line = [command, ...args].join(" ");
+    seen.commands.push(line);
+    seen.order.push({ kind: "command", line });
+    if (isHostUnitStop(command, args)) await seen.endChild();
     return { stdout: "inactive\n", stderr: "", exitCode: 0 };
   },
 }));
@@ -106,7 +189,8 @@ vi.mock("../../internal/host-rpc", async (importOriginal) => ({
     params: Record<string, unknown>,
   ) => {
     seen.claims.push({ method, params });
-    return { denied: "update-unverified" };
+    seen.order.push({ kind: "claim", method, params });
+    throw unansweredDial(method);
   },
 }));
 
@@ -137,11 +221,7 @@ vi.mock("../../store/paths", async () => {
 
 import { config } from "../../config";
 import { applyHost } from "../apply";
-import {
-  currentInstallArch,
-  currentInstallPlatform,
-  NO_INSTALL_PHASE_HOOKS,
-} from "../install";
+import { currentInstallArch, currentInstallPlatform } from "../install";
 import {
   readHostInstallRecord,
   writeHostInstallRecord,
@@ -150,11 +230,65 @@ import {
 import {
   HOST_STAGED_RECORD_SCHEMA_VERSION,
   writeHostStagedRecordAt,
+  writeStageCountersignatureEvidence,
   type HostStagedRecord,
 } from "../../manifest/host-staged";
 import { makeMldsaKey } from "../../registry/__tests__/mldsa-test-helpers";
+import { serviceLabelFor, serviceManifestPath } from "../../service";
 
 type EvidenceShape = "missing" | "other-stage" | "other-archive";
+
+seen.stopArgs = [
+  "--user",
+  "stop",
+  `${serviceLabelFor(ENV).id}.service`,
+];
+
+function hostUnitStopLine(): string {
+  return [seen.stopCommand, ...seen.stopArgs].join(" ");
+}
+
+function resetSeen(): void {
+  seen.pid = null;
+  seen.endChild = async (): Promise<void> => {};
+  seen.order = [];
+  seen.claims = [];
+  seen.commands = [];
+}
+
+function endPublishedChild(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve) => {
+    child.once("exit", () => resolve());
+    child.kill("SIGKILL");
+  });
+}
+
+async function startLiveHost(): Promise<void> {
+  const child = spawn("sleep", ["300"], { stdio: "ignore" });
+  hostProcess = child;
+  await new Promise<void>((resolve, reject) => {
+    child.once("spawn", () => resolve());
+    child.once("error", reject);
+  });
+  if (child.pid === undefined) {
+    throw new Error("the host fixture has no pid");
+  }
+  seen.pid = child.pid;
+  seen.endChild = () => endPublishedChild(child);
+  const manifest = serviceManifestPath(serviceLabelFor(ENV));
+  mkdirSync(dirname(manifest), { recursive: true });
+  writeFileSync(manifest, "registered systemd unit fixture");
+}
+
+function stopHostProcess(): void {
+  if (hostProcess !== null && hostProcess.exitCode === null) {
+    hostProcess.kill("SIGKILL");
+  }
+  hostProcess = null;
+}
 
 async function writeInstall(): Promise<HostInstallRecord> {
   const installDir = installDirFor(ENV);
@@ -232,111 +366,224 @@ function hostHasStageEvidence(root: string): boolean {
   return false;
 }
 
+function applyLane(force: boolean, noService: boolean) {
+  return applyHost({
+    environment: ENV,
+    command: "host apply",
+    force,
+    noService,
+    expectedStageFingerprint: null,
+    expectedStagedVersion: null,
+    lifecycleOrigin: "terminal",
+    onProgress: () => {},
+    verifyMutationCapability: async (): Promise<void> => undefined,
+    onWillCommitStaged: null,
+    onWillDisruptHost: null,
+    hooks: {
+      beforeSwapCommit: async () => {
+        seen.order.push({ kind: "swap" });
+      },
+      afterSwap: async () => {},
+    },
+    acceptStoreFormatLoss: false,
+  });
+}
+
+function claimShutdowns(): { method: string; params: Record<string, unknown> }[] {
+  return seen.claims.filter((call) => call.method === "lifecycle.claimShutdown");
+}
+
+function milestones(): string[] {
+  const stopLine = hostUnitStopLine();
+  return seen.order.flatMap((event) => {
+    if (event.kind === "claim") return ["claim"];
+    if (event.kind === "swap") return ["swap"];
+    if (event.kind === "command" && event.line === stopLine) return ["stop"];
+    return [];
+  });
+}
+
+async function assertBadStage(
+  force: boolean,
+  noService: boolean,
+  shape: EvidenceShape,
+): Promise<void> {
+  const originalMldsaPubkeys = config.hostTrustedMldsaPubkeys;
+  config.hostTrustedMldsaPubkeys = [makeMldsaKey().publicKeyText];
+  try {
+    await writeInstall();
+    const staged = await writeStaged();
+    writeEvidence(shape, staged);
+    const recordBefore = JSON.stringify(await readHostInstallRecord(ENV));
+
+    const result = await applyLane(force, noService);
+
+    expect(result).toEqual({ outcome: "no-op", installedVersion: "1.0.0" });
+    expect(readFileSync(installedExecutable(), "utf8")).toBe(INSTALLED_BYTES);
+    expect(JSON.stringify(await readHostInstallRecord(ENV))).toBe(recordBefore);
+    expect(existsSync(stagedDirFor(ENV))).toBe(false);
+    expect(hostHasStageEvidence(hostHomeFor(ENV))).toBe(false);
+    expect(claimShutdowns()).toEqual([]);
+    expect(seen.commands).toEqual([]);
+  } finally {
+    config.hostTrustedMldsaPubkeys = originalMldsaPubkeys;
+  }
+}
+
+async function assertApplied(): Promise<void> {
+  expect(readFileSync(installedExecutable(), "utf8")).toBe(STAGED_BYTES);
+  expect((await readHostInstallRecord(ENV))?.version).toBe("2.0.0");
+  expect(existsSync(stagedDirFor(ENV))).toBe(false);
+  expect(hostHasStageEvidence(hostHomeFor(ENV))).toBe(false);
+}
+
+const BAD_SHAPES = [
+  ["without matching ML-DSA evidence", "missing"],
+  ["whose ML-DSA evidence names another stage", "other-stage"],
+  ["whose ML-DSA evidence names another archive", "other-archive"],
+] as const;
+
 describe("staged apply without matching ML-DSA evidence", () => {
-  beforeEach(() => {
-    sandboxRoot = mkdtempSync(join(tmpdir(), "traycer-apply-stage-evidence-"));
-    osHome.current = sandboxRoot;
-    seen.claims = [];
-    seen.commands = [];
-  });
-
-  afterEach(() => {
-    rmSync(sandboxRoot, { recursive: true, force: true });
-  });
-
-  it.each([
-    [
-      "host apply --no-service never applies a stage without matching ML-DSA evidence",
-      false,
-      true,
-      "missing",
-    ],
-    [
-      "host apply --no-service never applies a stage whose ML-DSA evidence names another stage",
-      false,
-      true,
-      "other-stage",
-    ],
-    [
-      "host apply --no-service never applies a stage whose ML-DSA evidence names another archive",
-      false,
-      true,
-      "other-archive",
-    ],
-    [
-      "host apply --force never applies a stage without matching ML-DSA evidence",
-      true,
-      false,
-      "missing",
-    ],
-    [
-      "host apply --force never applies a stage whose ML-DSA evidence names another stage",
-      true,
-      false,
-      "other-stage",
-    ],
-    [
-      "host apply --force never applies a stage whose ML-DSA evidence names another archive",
-      true,
-      false,
-      "other-archive",
-    ],
-    [
-      "a service-managed host apply never applies a stage without matching ML-DSA evidence",
-      false,
-      false,
-      "missing",
-    ],
-    [
-      "a service-managed host apply never applies a stage whose ML-DSA evidence names another stage",
-      false,
-      false,
-      "other-stage",
-    ],
-    [
-      "a service-managed host apply never applies a stage whose ML-DSA evidence names another archive",
-      false,
-      false,
-      "other-archive",
-    ],
-  ] as const)("%s", async (_title, force, noService, shape) => {
-    const originalMldsaPubkeys = config.hostTrustedMldsaPubkeys;
-    config.hostTrustedMldsaPubkeys = [makeMldsaKey().publicKeyText];
-    try {
-      await writeInstall();
-      const staged = await writeStaged();
-      writeEvidence(shape, staged);
-      const recordBefore = JSON.stringify(await readHostInstallRecord(ENV));
-
-      const result = await applyHost({
-        environment: ENV,
-        command: "host apply",
-        force,
-        noService,
-        expectedStageFingerprint: null,
-        expectedStagedVersion: null,
-        lifecycleOrigin: "terminal",
-        onProgress: () => {},
-        verifyMutationCapability: async (): Promise<void> => undefined,
-        onWillCommitStaged: null,
-        onWillDisruptHost: null,
-        hooks: NO_INSTALL_PHASE_HOOKS,
-        acceptStoreFormatLoss: false,
-      });
-
-      expect(result).toEqual({ outcome: "no-op", installedVersion: "1.0.0" });
-      expect(readFileSync(installedExecutable(), "utf8")).toBe(INSTALLED_BYTES);
-      expect(JSON.stringify(await readHostInstallRecord(ENV))).toBe(
-        recordBefore,
+  describe("--no-service", () => {
+    beforeEach(() => {
+      sandboxRoot = mkdtempSync(
+        join(tmpdir(), "traycer-apply-stage-evidence-"),
       );
-      expect(existsSync(stagedDirFor(ENV))).toBe(false);
-      expect(hostHasStageEvidence(hostHomeFor(ENV))).toBe(false);
-      expect(
-        seen.claims.filter((call) => call.method === "lifecycle.claimShutdown"),
-      ).toEqual([]);
-      expect(seen.commands).toEqual([]);
-    } finally {
-      config.hostTrustedMldsaPubkeys = originalMldsaPubkeys;
-    }
+      osHome.current = sandboxRoot;
+      resetSeen();
+    });
+
+    afterEach(() => {
+      rmSync(sandboxRoot, { recursive: true, force: true });
+    });
+
+    it.each(BAD_SHAPES)(
+      "host apply --no-service never applies a stage %s",
+      async (_title, shape) => {
+        await assertBadStage(false, true, shape);
+      },
+    );
+
+    it("host apply --no-service applies a stage whose ML-DSA evidence matches the record", async () => {
+      const originalMldsaPubkeys = config.hostTrustedMldsaPubkeys;
+      config.hostTrustedMldsaPubkeys = [makeMldsaKey().publicKeyText];
+      try {
+        await writeInstall();
+        const staged = await writeStaged();
+        await writeStageCountersignatureEvidence(stagedDirFor(ENV), staged);
+
+        const result = await applyLane(false, true);
+
+        expect(result.outcome).toBe("applied");
+        await assertApplied();
+        expect(claimShutdowns()).toEqual([]);
+        expect(seen.commands).toEqual([]);
+      } finally {
+        config.hostTrustedMldsaPubkeys = originalMldsaPubkeys;
+      }
+    });
+  });
+
+  describe("--force", () => {
+    beforeEach(async () => {
+      sandboxRoot = mkdtempSync(
+        join(tmpdir(), "traycer-apply-stage-evidence-"),
+      );
+      osHome.current = sandboxRoot;
+      resetSeen();
+      await startLiveHost();
+    });
+
+    afterEach(() => {
+      stopHostProcess();
+      rmSync(sandboxRoot, { recursive: true, force: true });
+    });
+
+    it.skipIf(process.platform !== "linux").each(BAD_SHAPES)(
+      "host apply --force never applies a stage %s",
+      async (_title, shape) => {
+        await assertBadStage(true, false, shape);
+      },
+    );
+
+    it.skipIf(process.platform !== "linux")(
+      "host apply --force applies a stage whose ML-DSA evidence matches the record",
+      async () => {
+        const originalMldsaPubkeys = config.hostTrustedMldsaPubkeys;
+        config.hostTrustedMldsaPubkeys = [makeMldsaKey().publicKeyText];
+        try {
+          await writeInstall();
+          const staged = await writeStaged();
+          await writeStageCountersignatureEvidence(stagedDirFor(ENV), staged);
+
+          const result = await applyLane(true, false);
+
+          expect(result.outcome).toBe("applied");
+          await assertApplied();
+          expect(claimShutdowns()).toEqual([]);
+          const marks = milestones();
+          expect(marks[0]).toBe("stop");
+          expect(marks[marks.length - 1]).toBe("swap");
+          expect(marks.includes("claim")).toBe(false);
+          expect(marks.indexOf("stop")).toBeLessThan(marks.lastIndexOf("swap"));
+        } finally {
+          config.hostTrustedMldsaPubkeys = originalMldsaPubkeys;
+        }
+      },
+    );
+  });
+
+  describe("service-managed", () => {
+    beforeEach(async () => {
+      sandboxRoot = mkdtempSync(
+        join(tmpdir(), "traycer-apply-stage-evidence-"),
+      );
+      osHome.current = sandboxRoot;
+      resetSeen();
+      await startLiveHost();
+    });
+
+    afterEach(() => {
+      stopHostProcess();
+      rmSync(sandboxRoot, { recursive: true, force: true });
+    });
+
+    it.skipIf(process.platform !== "linux").each(BAD_SHAPES)(
+      "a service-managed host apply whose host does not answer never applies a stage %s",
+      async (_title, shape) => {
+        await assertBadStage(false, false, shape);
+      },
+    );
+
+    it.skipIf(process.platform !== "linux")(
+      "a service-managed host apply whose host does not answer applies a stage whose ML-DSA evidence matches the record",
+      async () => {
+        const originalMldsaPubkeys = config.hostTrustedMldsaPubkeys;
+        config.hostTrustedMldsaPubkeys = [makeMldsaKey().publicKeyText];
+        try {
+          await writeInstall();
+          const staged = await writeStaged();
+          await writeStageCountersignatureEvidence(stagedDirFor(ENV), staged);
+
+          const result = await applyLane(false, false);
+
+          expect(result.outcome).toBe("applied");
+          await assertApplied();
+          expect(milestones()).toEqual(["claim", "stop", "swap"]);
+          const claims = claimShutdowns();
+          expect(claims).toHaveLength(1);
+          const claim = claims[0];
+          if (claim === undefined) {
+            throw new Error("the update-cause claim was not sent");
+          }
+          expect(claim.params).toMatchObject({
+            intent: "restart",
+            restartCause: "update",
+          });
+        } finally {
+          config.hostTrustedMldsaPubkeys = originalMldsaPubkeys;
+        }
+      },
+    );
   });
 });
