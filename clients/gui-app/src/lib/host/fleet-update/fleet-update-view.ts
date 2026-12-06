@@ -909,6 +909,20 @@ function legacyFactsView(
  * function and the leg-selection rules read together. Behaviour is unchanged
  * by the extraction itself.
  */
+function terminalHistoryYieldsToPark(
+  operation: Extract<HostStatusUpdateOperation, { kind: "attempt" }>,
+  observation: FleetUpdateWireObservation,
+): boolean {
+  if (!isTerminalPhase(operation.phase)) return false;
+  if (operation.phase !== "failed") return true;
+  const stagedWait = observation.legacyFacts?.stagedWait;
+  return (
+    stagedWait !== null &&
+    stagedWait !== undefined &&
+    stagedWait.stagedVersion !== operation.targetVersion
+  );
+}
+
 function attemptOperationView(input: {
   readonly operation: Extract<HostStatusUpdateOperation, { kind: "attempt" }>;
   readonly observation: FleetUpdateWireObservation;
@@ -942,8 +956,8 @@ function attemptOperationView(input: {
   // Settings acknowledges that success; the landing banner omits it. Those
   // presentation choices do not change what this projection knows.
   //
-  // `failed` is excluded because its cause must render: it is the one terminal
-  // state with something to say that the records cannot say for it. And a park
+  // A same-target `failed` stays visible because its cause must render. A
+  // failure for another target does not describe the current staged wait. A park
   // OUTRANKING a `complete` is deliberate rather than incidental - a completed
   // attempt whose install record disagrees with the running version is exactly
   // "delivered, not running it", which is the debt.
@@ -963,7 +977,9 @@ function attemptOperationView(input: {
   // rather than the attempt's `idle`. That is the same answer the identical
   // records produce under `{kind:"none"}`, which is the point: the terminal
   // attempt stops being the thing that decides.
-  if (isTerminalPhase(operation.phase) && operation.phase !== "failed") {
+  // A failure retained for another target is history, not an explanation of
+  // the stage currently waiting for work. Keep same-target failures visible.
+  if (terminalHistoryYieldsToPark(operation, observation)) {
     const parkedView = legacyFactsView(observation, stale);
     if (parkedView !== null) return parkedView;
   }

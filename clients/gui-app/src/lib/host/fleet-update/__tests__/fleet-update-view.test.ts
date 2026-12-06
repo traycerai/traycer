@@ -1958,6 +1958,84 @@ describe("isQuietUpdateView", () => {
 // see it.
 
 describe("projectFleetUpdateView — record-derived parks (legacyFacts)", () => {
+  describe("staged-wait precedence against terminal history", () => {
+    function failedAttempt(targetVersion: string): HostStatusUpdateOperation {
+      return attemptOperation({
+        targetVersion,
+        phase: "failed",
+        execution: "terminal",
+        liveness: "interrupted",
+        error: { code: "verify-timeout", message: "check failed", phase: "verifying" },
+      });
+    }
+
+    it("keeps staged wait visible when terminal failure belongs to another target", () => {
+      const view = projectFleetUpdateView({
+        observation: observation({
+          operation: failedAttempt("1.3.0-rc.3"),
+          legacyFacts: {
+            activationDebt: null,
+            stagedWait: { stagedVersion: "1.3.0-rc.4", blockingSessionCount: 2 },
+          },
+        }),
+        nowMs: NOW_MS,
+        connected: true,
+      });
+      expect(view.kind).toBe("waiting-for-work");
+      expect(view.targetVersion).toBe("1.3.0-rc.4");
+    });
+
+    it("keeps a same-target terminal failure visible above staged wait", () => {
+      const view = projectFleetUpdateView({
+        observation: observation({
+          operation: failedAttempt("1.3.0-rc.4"),
+          legacyFacts: {
+            activationDebt: null,
+            stagedWait: { stagedVersion: "1.3.0-rc.4", blockingSessionCount: 2 },
+          },
+        }),
+        nowMs: NOW_MS,
+        connected: true,
+      });
+      expect(view.kind).toBe("failed");
+      expect(view.targetVersion).toBe("1.3.0-rc.4");
+    });
+
+    it("does not replace stale staged-wait observation with another target's terminal history", () => {
+      const view = projectFleetUpdateView({
+        observation: observation({
+          operation: failedAttempt("1.3.0-rc.3"),
+          freshUntilMs: NOW_MS - 1,
+          legacyFacts: {
+            activationDebt: null,
+            stagedWait: { stagedVersion: "1.3.0-rc.4", blockingSessionCount: 2 },
+          },
+        }),
+        nowMs: NOW_MS,
+        connected: true,
+      });
+      expect(view.kind).toBe("unknown");
+      expect(view.lastKnownKind).toBe("waiting-for-work");
+      expect(view.targetVersion).toBe("1.3.0-rc.4");
+    });
+
+    it("preserves existing activation-debt precedence over staged wait and unrelated failure", () => {
+      const view = projectFleetUpdateView({
+        observation: observation({
+          operation: failedAttempt("1.3.0-rc.2"),
+          legacyFacts: {
+            activationDebt: { installedVersion: "1.3.0-rc.3" },
+            stagedWait: { stagedVersion: "1.3.0-rc.4", blockingSessionCount: 2 },
+          },
+        }),
+        nowMs: NOW_MS,
+        connected: true,
+      });
+      expect(view.kind).toBe("waiting-to-activate");
+      expect(view.targetVersion).toBe("1.3.0-rc.3");
+    });
+  });
+
   it("activation debt under operation:{kind:'none'} projects waiting-to-activate, targetVersion = installed, unqualified, no blocking count", () => {
     const view = projectFleetUpdateView({
       observation: observation({

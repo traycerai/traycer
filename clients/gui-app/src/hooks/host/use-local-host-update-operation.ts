@@ -2,10 +2,15 @@ import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
+import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useActiveUpdatePollAccelerator } from "@/hooks/host/use-active-update-poll-accelerator";
 import { useLocalAttemptRecordObservation } from "@/hooks/host/use-local-attempt-record-observation";
 import { useNowMs } from "@/components/settings/panels/host-settings-panel-hooks";
-import { observationFromCanonicalRead } from "@/lib/host/fleet-update/canonical-status-observation";
+import {
+  canonicalReadIsLive,
+  observationFromCanonicalRead,
+} from "@/lib/host/fleet-update/canonical-status-observation";
+import { deriveLegacyUpdateFacts } from "@/lib/host/fleet-update/legacy-update-facts";
 import { projectLocalUpdate } from "@/lib/host/fleet-update/local-update-projection";
 import {
   UNKNOWN_FLEET_UPDATE_VIEW,
@@ -84,6 +89,46 @@ export function useLocalHostUpdateOperation(): LocalHostUpdateOperation {
     // fresh, and ageing past the window is what demotes an unhealthy read.
     options: { enabled: hostId !== null, staleTime: 30_000, poll: true },
   });
+  const supportsInstallation = useHostSupportsMethod(
+    hostId,
+    "host.getInstallationInfo",
+  );
+  const runningVersion = statusQuery.data?.hostVersion ?? null;
+  const installationQuery = useHostQuery<
+    HostRpcRegistry,
+    "host.getInstallationInfo"
+  >({
+    cacheKeyIdentity: [runningVersion],
+    client,
+    method: "host.getInstallationInfo",
+    params: EMPTY_PARAMS,
+    options: {
+      enabled:
+        hostId !== null &&
+        readiness.isReady &&
+        supportsInstallation &&
+        runningVersion !== null,
+      staleTime: 60_000,
+      poll: true,
+    },
+  });
+  const installationLive = canonicalReadIsLive({
+    isError: installationQuery.isError,
+    fetchStatus: installationQuery.fetchStatus,
+    isStale: installationQuery.isStale,
+    hasLiveSource: readiness.isReady && supportsInstallation,
+  });
+  const facts =
+    statusQuery.data !== undefined &&
+    installationQuery.data !== undefined &&
+    installationLive
+      ? deriveLegacyUpdateFacts({
+          installation: installationQuery.data,
+          runningVersion: statusQuery.data.hostVersion,
+          busy: statusQuery.data.busy,
+          busySessionCount: statusQuery.data.busySessionCount,
+        })
+      : null;
 
   // Stamped from `dataUpdatedAt` — when THIS data arrived — and demoted by the
   // query's own read health, both inside `observationFromCanonicalRead` so the
@@ -113,12 +158,10 @@ export function useLocalHostUpdateOperation(): LocalHostUpdateOperation {
             hasLiveSource: readiness.isReady,
           },
           source: "local",
-          // The landing banner already has a debt arm of its own, read off
-          // the desktop controller status (`activation: pendingActivation`),
-          // and it does not read `host.getInstallationInfo`. Deriving a
-          // second debt fact here would put two readers with two rules on one
-          // surface; the Overview is the leg that derives.
-          legacyFacts: null,
+          // Desktop owns the banner's activation-debt lane. The live local
+          // installation read supplies the separate stage waiting for work.
+          legacyFacts:
+            facts === null ? null : { ...facts, activationDebt: null },
         });
 
   // Ticket 07 §5.2.7 — the host-down window.
