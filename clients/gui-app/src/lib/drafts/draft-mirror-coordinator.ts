@@ -84,6 +84,7 @@ import {
   deleteLandingDraftOnHost,
   dropForeignLandingMirrorsAbsent,
   dropLandingAbsentFromList,
+  findLandingDraftById,
   landingDraftIsDirty,
   landingDraftRememberSynced,
   landingDraftsUseDesktopProjection,
@@ -717,9 +718,8 @@ const sink: DraftMirrorSink = {
     if (
       !desktopLandingSends() ||
       knownLanding ||
-      useLandingDraftStore
-        .getState()
-        .drafts.some((draft) => draft.id === draftId)
+      findLandingDraftById(useLandingDraftStore.getState().drafts, draftId) !==
+        undefined
     )
       applyLandingHostDelete(draftId);
     applyComposerHostDelete(draftId);
@@ -810,7 +810,7 @@ function rejectRetiredDraftDocument(document: DraftDocument): boolean {
  */
 function rememberInheritableLandingTab(draftId: string): void {
   const { drafts, activeDraftId } = useLandingDraftStore.getState();
-  const row = drafts.find((draft) => draft.id === draftId);
+  const row = findLandingDraftById(drafts, draftId);
   if (row === undefined || row.closed) {
     inheritableLandingTabs.delete(draftId);
     return;
@@ -837,9 +837,10 @@ function rekeyLandingTabInPlace(
   document: Extract<DraftDocument, { kind: "landing" }>,
 ): boolean {
   if (document.supersedes === null) return false;
-  const ancestor = useLandingDraftStore
-    .getState()
-    .drafts.find((draft) => draft.id === document.supersedes);
+  const ancestor = findLandingDraftById(
+    useLandingDraftStore.getState().drafts,
+    document.supersedes,
+  );
   if (ancestor === undefined || ancestor.closed) return false;
   let replaced: TabRef | null;
   try {
@@ -888,7 +889,7 @@ function inheritLandingTab(
 ): void {
   if (document.supersedes === null) return;
   const { drafts, activeDraftId } = useLandingDraftStore.getState();
-  const ancestor = drafts.find((draft) => draft.id === document.supersedes);
+  const ancestor = findLandingDraftById(drafts, document.supersedes);
   let view: { readonly active: boolean } | undefined;
   if (ancestor === undefined) {
     view = inheritableLandingTabs.get(document.supersedes);

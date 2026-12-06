@@ -579,6 +579,19 @@ export function interviewDraftRememberSynced(
 ): void {
   const found = findInterviewByDraftId(draftId);
   if (found === null) return;
+  const syncedGeneration =
+    collectedGeneration >= found.draft.generation
+      ? found.draft.generation
+      : found.draft.syncedGeneration;
+  // Every write here saves the row again (an edit sent to the desktop's
+  // record, or Local Storage) and re-renders the readers, and a drafts listing
+  // acknowledges every row it installed: a row this leaves as it was is not
+  // written.
+  if (
+    found.draft.hostRevision === hostRevision &&
+    found.draft.syncedGeneration === syncedGeneration
+  )
+    return;
   useInterviewDraftStore.setState((state) => {
     const current = selectInterviewDraft(
       state.draftsByAddress,
@@ -743,17 +756,44 @@ function dropInterviewLocalMirror(draftId: string): void {
   }));
 }
 
+/**
+ * Each draft id's interview, derived once per `draftsByAddress` record: a
+ * write replaces the record, so an index can never describe a record other
+ * than its own. A drafts listing looks up every listed row and tombstone by
+ * id, and a scan per lookup made the listing cost grow with the interviews
+ * stored here.
+ */
+const interviewByDraftIdOfRecord = new WeakMap<
+  StoredInterviewDraftsByAddress,
+  ReadonlyMap<string, FoundInterviewDraft>
+>();
+
+function interviewByDraftId(
+  draftsByAddress: StoredInterviewDraftsByAddress,
+): ReadonlyMap<string, FoundInterviewDraft> {
+  const indexed = interviewByDraftIdOfRecord.get(draftsByAddress);
+  if (indexed !== undefined) return indexed;
+  const found = new Map<string, FoundInterviewDraft>();
+  for (const [addressKey, chatDrafts] of Object.entries(draftsByAddress)) {
+    if (chatDrafts === undefined) continue;
+    const address = chatDraftAddressFromKey(addressKey);
+    if (address === null) continue;
+    for (const [blockId, draft] of Object.entries(chatDrafts)) {
+      // The first interview in record order answers for an id two carry.
+      if (draft === undefined || found.has(draft.draftId)) continue;
+      found.set(draft.draftId, { address, blockId, draft });
+    }
+  }
+  interviewByDraftIdOfRecord.set(draftsByAddress, found);
+  return found;
+}
+
 export function findInterviewByDraftId(
   draftId: string,
 ): FoundInterviewDraft | null {
-  const draftsByAddress = useInterviewDraftStore.getState().draftsByAddress;
-  for (const [addressKey, chatDrafts] of Object.entries(draftsByAddress)) {
-    if (chatDrafts === undefined) continue;
-    for (const [blockId, draft] of Object.entries(chatDrafts)) {
-      if (draft === undefined || draft.draftId !== draftId) continue;
-      const address = chatDraftAddressFromKey(addressKey);
-      if (address !== null) return { address, blockId, draft };
-    }
-  }
-  return null;
+  return (
+    interviewByDraftId(useInterviewDraftStore.getState().draftsByAddress).get(
+      draftId,
+    ) ?? null
+  );
 }

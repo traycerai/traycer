@@ -1140,7 +1140,7 @@ function destroyLandingDraft(
   cause: "discard" | "host-delete" | "pending-launch",
 ): void {
   const { drafts, activeDraftId } = get();
-  const closing = drafts.find((d) => d.id === id);
+  const closing = findLandingDraftById(drafts, id);
   if (closing === undefined) {
     if (cause === "host-delete") {
       if (!desktopLandingSends()) completeLandingDraftDelete(id);
@@ -2979,10 +2979,39 @@ function nonNegativeNumber(value: unknown): number {
     : 0;
 }
 
+/**
+ * Each draft id's row, derived once per `drafts` array: a write replaces the
+ * array, so an index can never describe an array other than its own. A drafts
+ * listing looks up every listed row and tombstone by id, and a scan per lookup
+ * made the listing cost grow with the rows stored here.
+ */
+const landingDraftByIdOfList = new WeakMap<
+  ReadonlyArray<LandingDraftTab>,
+  ReadonlyMap<string, LandingDraftTab>
+>();
+
+/** The row `drafts` holds for `draftId`, the first where two carry it. */
+export function findLandingDraftById(
+  drafts: ReadonlyArray<LandingDraftTab>,
+  draftId: string,
+): LandingDraftTab | undefined {
+  let rows = landingDraftByIdOfList.get(drafts);
+  if (rows === undefined) {
+    const indexed = new Map<string, LandingDraftTab>();
+    for (const draft of drafts) {
+      if (!indexed.has(draft.id)) indexed.set(draft.id, draft);
+    }
+    landingDraftByIdOfList.set(drafts, indexed);
+    rows = indexed;
+  }
+  return rows.get(draftId);
+}
+
 export function landingDraftIsDirty(draftId: string): boolean {
-  const draft = useLandingDraftStore
-    .getState()
-    .drafts.find((entry) => entry.id === draftId);
+  const draft = findLandingDraftById(
+    useLandingDraftStore.getState().drafts,
+    draftId,
+  );
   return (
     draft !== undefined &&
     draft.generation > draft.syncedGeneration &&
@@ -3026,9 +3055,10 @@ export function landingDraftRememberSynced(
   // `setState` here re-renders every reader of the drafts and writes the whole
   // store where local persistence is on (web, mobile), so a row this leaves
   // as it was is not written.
-  const draft = useLandingDraftStore
-    .getState()
-    .drafts.find((entry) => entry.id === draftId);
+  const draft = findLandingDraftById(
+    useLandingDraftStore.getState().drafts,
+    draftId,
+  );
   if (draft === undefined) return;
   // A revision numbers a row on ONE host, so the clamp below belongs to
   // one numbering line and must not outlive it. `adoptLandingDraft` moves
@@ -3359,9 +3389,10 @@ export function applyLandingHostDocument(
 ): boolean {
   if (document.kind !== "landing" || !landingDraftMayRestore(document.draftId))
     return false;
-  const existing = useLandingDraftStore
-    .getState()
-    .drafts.find((draft) => draft.id === document.draftId);
+  const existing = findLandingDraftById(
+    useLandingDraftStore.getState().drafts,
+    document.draftId,
+  );
   // Image reads can finish out of order after subscribe-frame admission.
   // Cloud heads use synthetic revision 0 (unknown), even for a newer head
   // fetched while the owner is offline. Compare only actual host revisions;
@@ -3447,7 +3478,7 @@ function rememberHostDocumentRunSettingsSuccessor(
 
 export function applyLandingHostDelete(draftId: string): void {
   const store = useLandingDraftStore.getState();
-  const prior = store.drafts.find((draft) => draft.id === draftId);
+  const prior = findLandingDraftById(store.drafts, draftId);
   if (
     desktopLandingSends() &&
     !recordDesktopLandingDraftRetirement(draftId, null, true)

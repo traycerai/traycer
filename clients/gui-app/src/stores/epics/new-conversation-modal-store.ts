@@ -1023,13 +1023,44 @@ function dropNewChatLocalMirror(draftId: string): void {
   });
 }
 
-export function findNewChatByDraftId(draftId: string): {
+interface FoundNewChatDraft {
   readonly epicId: string;
   readonly patch: NewConversationModalDraftPatch;
-} | null {
-  const patches = useNewConversationModalStore.getState().draftPatchesByEpicId;
+}
+
+/**
+ * Each draft id's patch, derived once per `draftPatchesByEpicId` record: a
+ * write replaces the record, so an index can never describe a record other
+ * than its own. A drafts listing looks up every listed row and tombstone by
+ * id, and a scan per lookup made the listing cost grow with the patches
+ * stored here.
+ */
+const newChatByDraftIdOfRecord = new WeakMap<
+  NewConversationModalStore["draftPatchesByEpicId"],
+  ReadonlyMap<string, FoundNewChatDraft>
+>();
+
+function newChatByDraftId(
+  patches: NewConversationModalStore["draftPatchesByEpicId"],
+): ReadonlyMap<string, FoundNewChatDraft> {
+  const indexed = newChatByDraftIdOfRecord.get(patches);
+  if (indexed !== undefined) return indexed;
+  const found = new Map<string, FoundNewChatDraft>();
   for (const [epicId, patch] of Object.entries(patches)) {
-    if (patch?.draftId === draftId) return { epicId, patch };
+    if (patch === undefined || patch.draftId === null) continue;
+    // The first patch in record order answers for an id two carry.
+    if (!found.has(patch.draftId)) found.set(patch.draftId, { epicId, patch });
   }
-  return null;
+  newChatByDraftIdOfRecord.set(patches, found);
+  return found;
+}
+
+export function findNewChatByDraftId(
+  draftId: string,
+): FoundNewChatDraft | null {
+  return (
+    newChatByDraftId(
+      useNewConversationModalStore.getState().draftPatchesByEpicId,
+    ).get(draftId) ?? null
+  );
 }

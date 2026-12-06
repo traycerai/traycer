@@ -1158,55 +1158,60 @@ export function composerDraftRememberSynced(
 ): void {
   const found = findComposerDraftKeyByDraftId(draftId);
   if (found === null) return;
-  useComposerDraftStore.setState((state) => {
-    const current = state.drafts[found];
-    if (current === undefined) return state;
-    const clearDirty = collectedGeneration >= current.generation;
-    // The lookup above matched on `draftId`, so this row is the same draft
-    // line the ACK names; clamping is safe within it and only within it. A
-    // different owner is a different numbering and replaces rather than
-    // clamps, exactly as landing does, and a null on either side is
-    // "not known to be different" - which clamps, the safe half.
-    const sameLine =
-      ownerHostId === null ||
-      current.ownerHostId === null ||
-      current.ownerHostId === ownerHostId;
-    return {
-      drafts: {
-        ...state.drafts,
-        [found]: {
-          ...current,
-          // Never backward within a line. This field IS the frontier
-          // `applyComposerHostDocument` fences on, so whatever lowers it
-          // re-opens the door that fence closes - and the store cannot check
-          // the ordering itself. Revisions arrive here from an upsert ACK, a
-          // subscribe-frame acknowledgement and the bootstrap list, and the
-          // session's held revision is not monotonic across a reconnect: a
-          // stale `drafts.list` can reset it below what is already installed,
-          // after which an acknowledgement carries that lower number through.
-          // The session guards its OWN `held` map with `>` on the ACK path;
-          // this is the store half of the same invariant, enforced where the
-          // value is read rather than at each of the callers.
-          hostRevision: sameLine
-            ? Math.max(current.hostRevision, hostRevision)
-            : hostRevision,
-          // Record whose revision it is: this is the ONLY thing that ever
-          // sets an owner on a draft that was published but never sent a
-          // host document, and the fence is keyed on owner equality.
-          ownerHostId:
-            hostRevision > 0 && ownerHostId !== null
-              ? ownerHostId
-              : current.ownerHostId,
-          syncedGeneration: clearDirty
-            ? current.generation
-            : current.syncedGeneration,
-          // The host holds the row (and the retraction debt) from the first
-          // ACK on: the one-shot pointer must not ride a later write.
-          supersedes: hostRevision > 0 ? null : current.supersedes,
-        },
-      },
-    };
-  });
+  const current = useComposerDraftStore.getState().drafts[found];
+  if (current === undefined) return;
+  const clearDirty = collectedGeneration >= current.generation;
+  // The lookup above matched on `draftId`, so this row is the same draft
+  // line the ACK names; clamping is safe within it and only within it. A
+  // different owner is a different numbering and replaces rather than
+  // clamps, exactly as landing does, and a null on either side is
+  // "not known to be different" - which clamps, the safe half.
+  const sameLine =
+    ownerHostId === null ||
+    current.ownerHostId === null ||
+    current.ownerHostId === ownerHostId;
+  const synced = {
+    // Never backward within a line. This field IS the frontier
+    // `applyComposerHostDocument` fences on, so whatever lowers it
+    // re-opens the door that fence closes - and the store cannot check
+    // the ordering itself. Revisions arrive here from an upsert ACK, a
+    // subscribe-frame acknowledgement and the bootstrap list, and the
+    // session's held revision is not monotonic across a reconnect: a
+    // stale `drafts.list` can reset it below what is already installed,
+    // after which an acknowledgement carries that lower number through.
+    // The session guards its OWN `held` map with `>` on the ACK path;
+    // this is the store half of the same invariant, enforced where the
+    // value is read rather than at each of the callers.
+    hostRevision: sameLine
+      ? Math.max(current.hostRevision, hostRevision)
+      : hostRevision,
+    // Record whose revision it is: this is the ONLY thing that ever
+    // sets an owner on a draft that was published but never sent a
+    // host document, and the fence is keyed on owner equality.
+    ownerHostId:
+      hostRevision > 0 && ownerHostId !== null
+        ? ownerHostId
+        : current.ownerHostId,
+    syncedGeneration: clearDirty
+      ? current.generation
+      : current.syncedGeneration,
+    // The host holds the row (and the retraction debt) from the first
+    // ACK on: the one-shot pointer must not ride a later write.
+    supersedes: hostRevision > 0 ? null : current.supersedes,
+  };
+  // `persist` writes the whole store after every `set`, and a drafts listing
+  // acknowledges every row it installed: a row this leaves as it was is not
+  // written.
+  if (
+    synced.hostRevision === current.hostRevision &&
+    synced.ownerHostId === current.ownerHostId &&
+    synced.syncedGeneration === current.syncedGeneration &&
+    synced.supersedes === current.supersedes
+  )
+    return;
+  useComposerDraftStore.setState((state) => ({
+    drafts: { ...state.drafts, [found]: { ...current, ...synced } },
+  }));
 }
 
 /**
@@ -1440,12 +1445,38 @@ function findComposerDraftById(draftId: string): DraftState | null {
   return useComposerDraftStore.getState().drafts[key] ?? null;
 }
 
-function findComposerDraftKeyByDraftId(draftId: string): string | null {
-  const drafts = useComposerDraftStore.getState().drafts;
+/**
+ * Each draft id's row key, derived once per `drafts` record: a write replaces
+ * the record, so an index can never describe a record other than its own. A
+ * drafts listing looks up every listed row and tombstone by id, and a scan
+ * per lookup made the listing cost grow with the rows stored here.
+ */
+const rowKeyByDraftIdOfRecord = new WeakMap<
+  Partial<Record<string, DraftState>>,
+  ReadonlyMap<string, string>
+>();
+
+function rowKeyByDraftId(
+  drafts: Partial<Record<string, DraftState>>,
+): ReadonlyMap<string, string> {
+  const indexed = rowKeyByDraftIdOfRecord.get(drafts);
+  if (indexed !== undefined) return indexed;
+  const keys = new Map<string, string>();
   for (const [key, draft] of Object.entries(drafts)) {
-    if (draft?.draftId === draftId) return key;
+    if (draft === undefined || draft.draftId === null) continue;
+    // Two rows can carry one id while a re-key is in flight; the first row
+    // in record order answers, as a scan in that order would.
+    if (!keys.has(draft.draftId)) keys.set(draft.draftId, key);
   }
-  return null;
+  rowKeyByDraftIdOfRecord.set(drafts, keys);
+  return keys;
+}
+
+function findComposerDraftKeyByDraftId(draftId: string): string | null {
+  return (
+    rowKeyByDraftId(useComposerDraftStore.getState().drafts).get(draftId) ??
+    null
+  );
 }
 
 /** The address of the row carrying `draftId`, or `null` when none does. */
