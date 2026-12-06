@@ -741,6 +741,43 @@ describe("service install lifecycle re-registration", () => {
     expect(handle.state.stoppedBeforeSwap).toBe(false);
   });
 
+  it.each([
+    [CLI_ERROR_CODES.HOST_UPDATE_UNVERIFIED],
+    [CLI_ERROR_CODES.HOST_UPDATE_UNCHECKED],
+  ])("keeps a typed staged-update refusal terminal (%s)", async (code) => {
+    const harness = makeController("externally-managed");
+    harness.stop.mockRejectedValue(
+      new CliError({
+        code,
+        message: "update verification refused",
+        details: null,
+        exitCode: 1,
+      }),
+    );
+    mocks.createServiceControllerMock.mockReturnValue(harness.controller);
+    const handle = createServiceInstallLifecycle({
+      command: "host install",
+      environment: "production",
+      bootstrap,
+      force: false,
+      stagedUpdate: true,
+      onWillStopHost: null,
+      hooks: NO_INSTALL_PHASE_HOOKS,
+    });
+
+    await withPlatformAsync("darwin", async () => {
+      await expect(handle.lifecycle.beforeSwap()).rejects.toMatchObject({
+        code,
+      });
+    });
+    expect(harness.stop).toHaveBeenCalledWith(
+      label,
+      expect.objectContaining({ stagedUpdate: true }),
+    );
+    expect(harness.install).not.toHaveBeenCalled();
+    expect(handle.state.stoppedBeforeSwap).toBe(false);
+  });
+
   it("strict Desktop-managed update carries the non-recycling stop into post-swap start without retiring a registration", async () => {
     const harness = makeController("externally-managed");
     const strictStop = {

@@ -183,6 +183,7 @@ export interface CreateServiceInstallLifecycleOptions {
   // ensure/update/apply only skipped the busy PRE-check and the
   // cooperative stop's own busy denial still aborted the install.
   readonly force: boolean;
+  readonly stagedUpdate?: true;
   readonly shutdown?: UpdateShutdownOptions;
   /** The standalone apply command reports the committed swap even if start is deferred. */
   readonly reportPostSwapDeferralInResult?: true;
@@ -340,6 +341,7 @@ export function createServiceInstallLifecycle(
           stopDispatched = true;
           return controller.stop(label, {
             force: options.force,
+            ...(options.stagedUpdate ? { stagedUpdate: true } : {}),
             onHostAddressed,
           });
         });
@@ -391,6 +393,7 @@ export function createServiceInstallLifecycle(
             // taken down here; see `onHostAddressed`.
             return controller.stop(label, {
               force: options.force,
+              ...(options.stagedUpdate ? { stagedUpdate: true } : {}),
               onHostAddressed,
             });
           });
@@ -399,7 +402,9 @@ export function createServiceInstallLifecycle(
           if (isServiceMutationAuthorityError(cause)) throw cause;
           if (
             cause instanceof CliError &&
-            cause.code === CLI_ERROR_CODES.HOST_BUSY
+            (cause.code === CLI_ERROR_CODES.HOST_BUSY ||
+              cause.code === CLI_ERROR_CODES.HOST_UPDATE_UNVERIFIED ||
+              cause.code === CLI_ERROR_CODES.HOST_UPDATE_UNCHECKED)
           ) {
             throw cause;
           }
