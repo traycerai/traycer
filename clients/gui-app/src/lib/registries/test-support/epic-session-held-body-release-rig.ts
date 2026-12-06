@@ -19,7 +19,10 @@ import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/art
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
 import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
-import { encodeDocStateVectorBase64 } from "@/stores/epics/open-epic/runtime/dirty-watermark";
+import {
+  encodeBase64,
+  encodeDocStateVectorBase64,
+} from "@/stores/epics/open-epic/runtime/dirty-watermark";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
@@ -136,6 +139,12 @@ export const edits = {
     (fragment) => {
       const text = paragraphTextAt(fragment, paragraph);
       text.insert(text.length, ` ${word}`);
+    },
+  suffix:
+    (paragraph: number, suffix: string): BodyEdit =>
+    (fragment) => {
+      const text = paragraphTextAt(fragment, paragraph);
+      text.insert(text.length, suffix);
     },
   /** A word right after `anchor`, in the middle of the line. */
   after:
@@ -276,10 +285,26 @@ export interface SeedOptions {
   readonly typedBeforeSeed?: BodyEdit;
 }
 
+interface SavedSourceSeed {
+  readonly position: number;
+  readonly update: Uint8Array;
+  readonly receipt: ArtifactSeedCoverage;
+}
+
 export interface ReleaseRig {
   readonly transportSpy: PoolTaskTransportSpy;
   readonly artifactId: string;
   readonly companionArtifactId: string | null;
+  readonly holdSourceCapture: (observed: () => void) => () => void;
+  readonly publishSourcePosition: (position: number) => Promise<void>;
+  readonly saveSourceSeed: (position: number) => SavedSourceSeed;
+  readonly openPoolFromComputer: (seed: SavedSourceSeed) => Promise<{
+    deliverSeed: () => Promise<void>;
+    readerUpdates: (edit: BodyEdit, position: number) => Promise<void>;
+    writes: () => number;
+    saved: () => readonly string[];
+    acknowledgeWrites: () => Promise<void>;
+  }>;
   /** The window's edit, made in the editor the tile shows. */
   readonly type: (edit: BodyEdit) => Promise<void>;
   /** The same edit, with the worker not yet told: typed and not sent. */
@@ -412,8 +437,9 @@ export interface ReleaseRigOptions {
    * whether a new server's copy may be taken. 5 is the current one.
    */
   readonly minors: { readonly pool: number; readonly computer: number };
-  /** The window never moves to the pool; only the computer's `sameComputer*` calls apply. */
+  /** Keep the initial computer installed until the test moves the window. */
   readonly staysOnComputer: boolean;
+  readonly sourcePosition?: number;
   /** A test-owned recording handoff is registered separately when false. */
   readonly recordMountedEditor?: boolean;
   /** Advertise the cloud durability needed by real comment-room tests. */
@@ -797,7 +823,7 @@ export async function openReleaseRig(
   let successorAcks = 0;
   await act(async () => {
     sendDoc(source.lane, source.guid, sourceDoc, {
-      position: undefined,
+      position: options.sourcePosition,
       receipt: undefined,
     });
     await source.worker.flush();
@@ -924,6 +950,78 @@ export async function openReleaseRig(
     transportSpy: spy,
     artifactId,
     companionArtifactId,
+    holdSourceCapture: (observed) =>
+      source.worker.holdNextMainFrame((message) => {
+        const match = z
+          .object({
+            frame: z.literal("call"),
+            call: z.object({
+              kind: z.literal("body/read-carry"),
+              request: z.object({ artifactId: z.literal(artifactId) }),
+            }),
+          })
+          .safeParse(message);
+        if (match.success) observed();
+        return match.success;
+      }),
+    publishSourcePosition: async (position) => {
+      await act(async () => {
+        sendUpdate(
+          source.lane,
+          source.guid,
+          Y.encodeStateAsUpdate(sourceDoc),
+          position,
+        );
+        await source.worker.flush();
+      });
+    },
+    saveSourceSeed: (position) => ({
+      position,
+      update: Y.encodeStateAsUpdate(sourceDoc),
+      receipt: {
+        docGuid: source.guid,
+        snapshotBase64: encodeBase64(Y.encodeSnapshot(Y.snapshot(sourceDoc))),
+      },
+    }),
+    openPoolFromComputer: async (seed) => {
+      const next = await openHost(POOL_HOST_ID, 1, `${name}-pool`);
+      const doc = served(base + 5, [], makeBodyFromUpdate(seed.update));
+      let taken = 0;
+      return {
+        deliverSeed: async () => {
+          await act(async () => {
+            sendDoc(next.lane, next.guid, doc, seed);
+            await next.worker.flush();
+          });
+        },
+        readerUpdates: async (edit, position) => {
+          const before = Y.encodeStateVector(doc);
+          edit(bodyOf(doc));
+          await act(async () => {
+            sendUpdate(
+              next.lane,
+              next.guid,
+              Y.encodeStateAsUpdate(doc, before),
+              position,
+            );
+            await next.worker.flush();
+          });
+        },
+        writes: () => next.lane.updates.length,
+        saved: () => paragraphTexts(bodyOf(doc)),
+        acknowledgeWrites: async () => {
+          const writes = next.lane.updates.slice(taken);
+          if (writes.length > 0) {
+            taken += writes.length;
+            for (const { update } of writes) Y.applyUpdate(doc, update);
+            await act(async () => {
+              sendAck(next.lane, next.guid, doc, undefined);
+              await next.worker.flush();
+            });
+          }
+        },
+      };
+    },
     computerBodyLanes: () => computerSession?.bodyLanes ?? [],
     reconnectComputerControl: async () => {
       const session = computerSession ?? undefined;
