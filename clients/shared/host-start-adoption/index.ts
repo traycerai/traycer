@@ -73,7 +73,7 @@ export function __setBeforeHostStartAdoptionReadHookForTest(
 }
 
 export type ProtectedHostStartAdmission = {
-  readonly kind: "verified-install" | "ordinary-recovery" | "explicit-repair";
+  readonly kind: "verified-install" | "ordinary-recovery";
   readonly installGeneration: string;
 };
 
@@ -247,6 +247,7 @@ async function publishHostStartAdoptionWithProof(
         adoption,
         origin,
         protectedAdmission,
+        ...(protectedAdmission === null ? {} : { admissionKind: "protected" }),
       } satisfies HostStartAdoptionFile),
       { encoding: "utf8", mode: 0o600, flag: "wx" },
     );
@@ -752,6 +753,15 @@ function parseAdoption(input: string): ParsedHostStartAdoptionFile | null {
   ) {
     return null;
   }
+  const protectedAdmission = parseProtectedAdmission(file.protectedAdmission);
+  if (
+    (file.admissionKind !== undefined && file.admissionKind !== "protected") ||
+    (file.admissionKind === "protected" && protectedAdmission === null) ||
+    (file.protectedAdmission !== undefined &&
+      file.protectedAdmission !== null &&
+      protectedAdmission === null)
+  )
+    return null;
   return {
     version: 2,
     issuedAtMs: file.issuedAtMs,
@@ -759,7 +769,7 @@ function parseAdoption(input: string): ParsedHostStartAdoptionFile | null {
     serviceLabel: file.serviceLabel,
     adoption: adoption as UpdateMutationCapabilityAdoption,
     origin: parseHostStartOrigin(file.origin),
-    protectedAdmission: parseProtectedAdmission(file.protectedAdmission),
+    protectedAdmission,
   };
 }
 
@@ -779,11 +789,7 @@ function parseProtectedAdmission(
     value.installGeneration.length === 0
   )
     return null;
-  if (
-    value.kind !== "verified-install" &&
-    value.kind !== "ordinary-recovery" &&
-    value.kind !== "explicit-repair"
-  )
+  if (value.kind !== "verified-install" && value.kind !== "ordinary-recovery")
     return null;
   return {
     kind: value.kind,

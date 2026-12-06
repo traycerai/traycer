@@ -263,7 +263,6 @@ export async function applyHost(
 
   if (
     "requireDescriptorEligibility" in opts &&
-    opts.requireDescriptorEligibility &&
     opts.expectedStageFingerprint === null
   ) {
     throw cliError({
@@ -277,10 +276,7 @@ export async function applyHost(
   // Reconciliation may delete an equal/older stage. Do not let an apply
   // pinned to one generation reconcile away another actor's replacement.
   // Both reads are inside the caller's mutation lock.
-  if (
-    "requireDescriptorEligibility" in opts &&
-    opts.requireDescriptorEligibility
-  ) {
+  if ("requireDescriptorEligibility" in opts) {
     const currentStage = await readHostStagedRecord(opts.environment);
     if (
       currentStage !== null &&
@@ -357,10 +353,7 @@ export async function applyHost(
     });
     return { outcome: "no-op", installedVersion: installed.version };
   }
-  if (
-    "requireDescriptorEligibility" in opts &&
-    opts.requireDescriptorEligibility
-  ) {
+  if ("requireDescriptorEligibility" in opts) {
     const status = await protectedStageStatus(
       hostStagedDir(opts.environment),
       staged,
@@ -486,7 +479,6 @@ export async function applyHost(
       // earlier contender yield or a later service error is not this verdict.
       if (
         "requireDescriptorEligibility" in opts &&
-        opts.requireDescriptorEligibility &&
         error instanceof CliError &&
         error.code === CLI_ERROR_CODES.HOST_BUSY &&
         (error.details === null ||
@@ -509,10 +501,7 @@ export async function applyHost(
       throw error;
     }
   }
-  if (
-    "requireDescriptorEligibility" in opts &&
-    opts.requireDescriptorEligibility
-  ) {
+  if ("requireDescriptorEligibility" in opts) {
     // A registered service can still point at an older supervisor which
     // ignores the additive adoption proof. Until the managed actuator is
     // positively established as capable, do not create placement debt that

@@ -586,7 +586,11 @@ export async function runLaunchHostConvergeReconcile(
       // `--respect-hold` guard; anything that only becomes ready
       // mid-activation waits for the next launch's apply branch. So launch
       // never promotes here.
-      outcome = await hostController.activateInstalled(false, false);
+      outcome = await hostController.activateInstalled(
+        false,
+        false,
+        "automatic",
+      );
     } else if (isUnavailableInstalledHost(armStatus) && recovery === null) {
       // `recovery === null` keeps this from re-running a recovery the
       // pre-stage pass already attempted, since repeating a failure seconds

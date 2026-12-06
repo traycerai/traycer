@@ -251,16 +251,14 @@ export async function protectedStageStatus(
       record.executableSha256
       ? "eligible"
       : "ineligible";
-  } catch {
-    return "unavailable";
+  } catch (error) {
+    return error !== null &&
+      typeof error === "object" &&
+      "code" in error &&
+      error.code === "ENOENT"
+      ? "ineligible"
+      : "unavailable";
   }
-}
-
-export async function protectedStageEligible(
-  dir: string,
-  record: HostStagedRecord,
-): Promise<boolean> {
-  return (await protectedStageStatus(dir, record)) === "eligible";
 }
 
 // Step 4. Mirrors step 1's aside-recovery shape but for `staged/`: when
@@ -301,6 +299,7 @@ async function reconcileStagedAside(
       const status = protectedMode
         ? await protectedStageStatus(candidate, record)
         : "eligible";
+      if (status === "ineligible" && expectedStageId === null) continue;
       if (status !== "eligible")
         throw cliError({
           code:

@@ -1,4 +1,4 @@
-import { assertProtectedAutomaticRecovery } from "../host/protected-automatic-recovery";
+import { assertProtectedRecoveryForLock } from "../host/protected-automatic-recovery";
 import { platform as osPlatform } from "node:os";
 import {
   finalizePendingCliUpgrade,
@@ -181,11 +181,12 @@ export function buildHostRestartCommand(
             ? "protected-recovery-maintenance"
             : "recovery-maintenance",
       },
-      async (capability, _cliLock, contenderContext) => {
+      async (capability, cliLock, contenderContext) => {
         if ("protectedAutomaticRecovery" in args) {
-          await assertProtectedAutomaticRecovery(
+          await assertProtectedRecoveryForLock(
             ctx.runtime.environment,
             false,
+            cliLock,
           );
         }
         if (args.lifecycleOrigin === "desktop") {
@@ -269,7 +270,10 @@ export function buildHostRestartCommand(
                   reason: "host-restart",
                   waitMs: 30_000,
                   pollIntervalMs: 100,
-                  admission: "recovery-maintenance",
+                  admission:
+                    "protectedAutomaticRecovery" in args
+                      ? "protected-recovery-maintenance"
+                      : "recovery-maintenance",
                 },
                 controller,
                 label,
@@ -303,7 +307,10 @@ export function buildHostRestartCommand(
             reason: "host-restart",
             waitMs: 30_000,
             pollIntervalMs: 100,
-            admission: "recovery-maintenance",
+            admission:
+              "protectedAutomaticRecovery" in args
+                ? "protected-recovery-maintenance"
+                : "recovery-maintenance",
           },
           args.expectedHost,
         );

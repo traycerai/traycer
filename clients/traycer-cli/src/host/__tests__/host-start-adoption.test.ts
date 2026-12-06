@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { config } from "../../config";
 import {
   updateAttemptLockPath,
   withUpdateContender,
@@ -49,6 +50,7 @@ import {
   type HostStartAdoptionConsumeResult,
 } from "../host-start-adoption";
 import { HOST_START_ADOPTION_MAX_AGE_MS } from "../../service/spawn-edge-bounds";
+import * as updateContenderModule from "../update-contender";
 
 const roots: string[] = [];
 
@@ -118,6 +120,13 @@ describe("host-start parent adoption", () => {
           innerPath,
         );
         const nonce = await readAdoptionNonce(hostHomeDir);
+        const file = JSON.parse(
+          await readFile(
+            join(hostHomeDir, ".host-start-adoption.json"),
+            "utf8",
+          ),
+        ) as { admissionKind?: string };
+        expect(file.admissionKind).toBe("protected");
         const consumed = await consumeHostStartAdoption(
           "production",
           serviceLabel,
@@ -140,6 +149,224 @@ describe("host-start parent adoption", () => {
         await inner.handle.release();
       }
     });
+  });
+
+  it.each([
+    ["missing proof", "absent"],
+    ["null proof", "null"],
+    ["malformed proof", "malformed"],
+  ])(
+    "refuses a protected-marker grant with %s when parsing the real file",
+    async (_label, proofShape) => {
+      const hostHomeDir = await freshHome();
+      homeRef.current = hostHomeDir;
+      await withUpdateContender(options(hostHomeDir), async (capability) => {
+        const innerPath = cliLockPath("production");
+        const inner = await acquireCanonicalCliLock("malformed-protected-file");
+        if (inner.kind !== "acquired")
+          throw new Error("inner lock not acquired");
+        try {
+          const lease = await publishProtectedHostStartAdoption(
+            capability,
+            hostHomeDir,
+            serviceLabel,
+            "terminal",
+            { kind: "ordinary-recovery", installGeneration: "generation-1" },
+            inner.handle,
+            innerPath,
+          );
+          const path = join(hostHomeDir, ".host-start-adoption.json");
+          const file = JSON.parse(await readFile(path, "utf8")) as Record<
+            string,
+            unknown
+          >;
+          if (proofShape === "absent") delete file.protectedAdmission;
+          if (proofShape === "null") file.protectedAdmission = null;
+          if (proofShape === "malformed")
+            file.protectedAdmission = { kind: "ordinary-recovery" };
+          await writeFile(
+            path,
+            JSON.stringify({ ...file, admissionKind: "protected" }),
+          );
+
+          await expect(
+            consumeHostStartAdoption(
+              "production",
+              serviceLabel,
+              await readAdoptionNonce(hostHomeDir),
+            ),
+          ).resolves.toMatchObject({ kind: "refused" });
+          await lease.cancel();
+        } finally {
+          await inner.handle.release();
+        }
+      });
+    },
+  );
+
+  it("refuses malformed non-null protected proof even without the marker", async () => {
+    const hostHomeDir = await freshHome();
+    homeRef.current = hostHomeDir;
+    await withUpdateContender(options(hostHomeDir), async (capability) => {
+      const lease = await publishHostStartAdoption(
+        capability,
+        options(hostHomeDir),
+        serviceLabel,
+        "terminal",
+      );
+      const path = join(hostHomeDir, ".host-start-adoption.json");
+      const file = JSON.parse(await readFile(path, "utf8")) as Record<
+        string,
+        unknown
+      >;
+      file.protectedAdmission = {
+        kind: "verified-install",
+        installGeneration: "",
+      };
+      await writeFile(path, JSON.stringify(file));
+      await expect(
+        consumeHostStartAdoption(
+          "production",
+          serviceLabel,
+          await readAdoptionNonce(hostHomeDir),
+        ),
+      ).resolves.toMatchObject({ kind: "refused" });
+      await lease.cancel();
+    });
+  });
+
+  it("trust-on supervisor accepts a real unmarked legacy grant", async () => {
+    const hostHomeDir = await freshHome();
+    homeRef.current = hostHomeDir;
+    const oldKeys = config.hostTrustedMldsaPubkeys;
+    config.hostTrustedMldsaPubkeys = ["test-trust-key"];
+    const identity = vi
+      .spyOn(updateContenderModule, "readSupervisorRelaunchInstalledIdentity")
+      .mockResolvedValue({
+        installedVersion: "1.5.4",
+        installGeneration: "legacy-generation",
+      });
+    try {
+      await withUpdateContender(options(hostHomeDir), async (capability) => {
+        const lease = await publishHostStartAdoption(
+          capability,
+          options(hostHomeDir),
+          serviceLabel,
+          "terminal",
+        );
+        const raw = JSON.parse(
+          await readFile(
+            join(hostHomeDir, ".host-start-adoption.json"),
+            "utf8",
+          ),
+        ) as Record<string, unknown>;
+        expect(raw.admissionKind).toBeUndefined();
+        expect(raw.protectedAdmission).toBeNull();
+        const nonce = await readAdoptionNonce(hostHomeDir);
+        let spawnCalls = 0;
+        const result = await defaultRunHostStartDeps.admitHostStartSpawn(
+          {
+            environment: "production",
+            cwd: null,
+            serviceLabel,
+            adoptionNonce: nonce,
+          },
+          async () => {
+            spawnCalls += 1;
+            const child = spawn(process.execPath, ["-e", ""]);
+            child.unref();
+            return child;
+          },
+          () => undefined,
+          { consumed: null, onGranted: () => undefined },
+        );
+        expect(result.kind).toBe("ran");
+        expect(spawnCalls).toBe(1);
+        expect(identity).not.toHaveBeenCalled();
+        await lease.cancel();
+      });
+    } finally {
+      config.hostTrustedMldsaPubkeys = oldKeys;
+      identity.mockRestore();
+    }
+  });
+
+  it("trust-on supervisor validates a protected grant read from the real file", async () => {
+    const hostHomeDir = await freshHome();
+    homeRef.current = hostHomeDir;
+    const oldKeys = config.hostTrustedMldsaPubkeys;
+    config.hostTrustedMldsaPubkeys = ["test-trust-key"];
+    const identity = vi
+      .spyOn(updateContenderModule, "readSupervisorRelaunchInstalledIdentity")
+      .mockResolvedValue({
+        installedVersion: "1.5.4",
+        installGeneration: "protected-generation",
+      });
+    try {
+      await withUpdateContender(options(hostHomeDir), async (capability) => {
+        const innerPath = cliLockPath("production");
+        const inner = await acquireCanonicalCliLock("protected-file-consumer");
+        if (inner.kind !== "acquired")
+          throw new Error("inner lock not acquired");
+        try {
+          const lease = await publishProtectedHostStartAdoption(
+            capability,
+            hostHomeDir,
+            serviceLabel,
+            "terminal",
+            {
+              kind: "verified-install",
+              installGeneration: "protected-generation",
+            },
+            inner.handle,
+            innerPath,
+          );
+          const raw = JSON.parse(
+            await readFile(
+              join(hostHomeDir, ".host-start-adoption.json"),
+              "utf8",
+            ),
+          ) as {
+            admissionKind: string;
+            protectedAdmission: { installGeneration: string };
+          };
+          expect(raw).toMatchObject({
+            admissionKind: "protected",
+            protectedAdmission: { installGeneration: "protected-generation" },
+          });
+          const nonce = await readAdoptionNonce(hostHomeDir);
+          let spawnCalls = 0;
+          const result = await defaultRunHostStartDeps.admitHostStartSpawn(
+            {
+              environment: "production",
+              cwd: null,
+              serviceLabel,
+              adoptionNonce: nonce,
+            },
+            async () => {
+              spawnCalls += 1;
+              const child = spawn(process.execPath, ["-e", ""]);
+              child.unref();
+              return child;
+            },
+            () => undefined,
+            { consumed: null, onGranted: () => undefined },
+          );
+          expect(result.kind).toBe("ran");
+          expect(spawnCalls).toBe(1);
+          expect(identity).toHaveBeenCalledTimes(2);
+          await expect(
+            readFile(join(hostHomeDir, ".host-start-adoption.json")),
+          ).rejects.toThrow();
+          await lease.cancel();
+        } finally {
+          await inner.handle.release();
+        }
+      });
+    } finally {
+      config.hostTrustedMldsaPubkeys = oldKeys;
+      identity.mockRestore();
+    }
   });
 
   it("rejects fabricated, released, and wrong-slot inner lock handles", async () => {

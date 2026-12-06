@@ -154,7 +154,11 @@ function fakeHostController(
   activateInstalledOutcome: MutationOutcome<ActivateInstalledOk>,
 ): IpcHostController & {
   readonly applyStagedCalls: readonly [ApplyStagedTrigger, boolean][];
-  readonly activateInstalledCalls: readonly [boolean, boolean][];
+  readonly activateInstalledCalls: readonly [
+    boolean,
+    boolean,
+    "automatic" | "explicit",
+  ][];
   readonly convergeReadyCalls: readonly boolean[];
   /**
    * The full 3-arg call, `force` alongside the intent/version-policy every
@@ -185,7 +189,8 @@ function fakeHostController(
   readonly callOrder: readonly string[];
 } {
   const applyStagedCalls: [ApplyStagedTrigger, boolean][] = [];
-  const activateInstalledCalls: [boolean, boolean][] = [];
+  const activateInstalledCalls: [boolean, boolean, "automatic" | "explicit"][] =
+    [];
   const convergeReadyCalls: boolean[] = [];
   const convergeReadyPolicyCalls: [
     boolean,
@@ -232,8 +237,9 @@ function fakeHostController(
     async activateInstalled(
       force: boolean,
       promoteReadyStage: boolean,
+      intent: "automatic" | "explicit",
     ): Promise<MutationOutcome<ActivateInstalledOk>> {
-      activateInstalledCalls.push([force, promoteReadyStage]);
+      activateInstalledCalls.push([force, promoteReadyStage, intent]);
       return activateInstalledOutcome;
     },
     async convergeReady(
@@ -373,7 +379,9 @@ describe("runLaunchHostConvergeReconcile (fixup B1 + B2)", () => {
     await runLaunchHostConvergeReconcile(controller, fakeMenu());
 
     expect(controller.applyStagedCalls).toEqual([["launch", false]]);
-    expect(controller.activateInstalledCalls).toEqual([[false, false]]);
+    expect(controller.activateInstalledCalls).toEqual([
+      [false, false, "automatic"],
+    ]);
     expect(controller.convergeReadyCalls).toEqual([]);
   });
 
@@ -462,7 +470,9 @@ describe("runLaunchHostConvergeReconcile (fixup B1 + B2)", () => {
     // unconditionally - `promoteReadyStage` is always `false` here, not just
     // for a held host, so a launch never indirectly reverts a held install
     // via the "ready update supersedes activation debt" optimization.
-    expect(controller.activateInstalledCalls).toEqual([[false, false]]);
+    expect(controller.activateInstalledCalls).toEqual([
+      [false, false, "automatic"],
+    ]);
     expect(controller.applyStagedCalls).toEqual([]);
     // The activate branch never moves `installedVersion` - no re-probe needed.
     expect(refreshRegistryUpdateStateMock).not.toHaveBeenCalled();
@@ -768,7 +778,7 @@ describe("runLaunchHostConvergeReconcile (fixup B1 + B2)", () => {
         expect(background).toHaveBeenCalledOnce();
         expect(launchOneController.applyStagedCalls).toEqual([]);
         expect(launchOneController.activateInstalledCalls).toEqual([
-          [false, false],
+          [false, false, "automatic"],
         ]);
       });
 

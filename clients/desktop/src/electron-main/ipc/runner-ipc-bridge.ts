@@ -519,6 +519,7 @@ export interface IpcHostController {
     // callers (a GUI "Update"/activate click) pass true and keep the
     // "ready update supersedes activation debt" behaviour.
     promoteReadyStage: boolean,
+    intent: "automatic" | "explicit",
   ): Promise<MutationOutcome<ActivateInstalledOk>>;
   installVersion(
     pin: string,

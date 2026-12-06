@@ -1,5 +1,8 @@
 import { reconcileProtectedHostStageWithAttempt } from "../installer/stage-reconcile";
-import { assertProtectedAutomaticRecovery } from "./protected-automatic-recovery";
+import {
+  assertProtectedAutomaticRecovery,
+  assertProtectedRecoveryForLock,
+} from "./protected-automatic-recovery";
 import type { UpdateMutationCapabilityAdoption } from "@traycer-clients/shared/host-update";
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
 import {
@@ -728,11 +731,12 @@ async function restartServiceOverStalledSupervisor(
       withCliAttemptMutation(
         capability,
         contenderOptions,
-        async (): Promise<ProvisionUnderLockOutcome> => {
+        async (cliLock): Promise<ProvisionUnderLockOutcome> => {
           if ("protectedAutomaticRecovery" in opts)
-            await assertProtectedAutomaticRecovery(
+            await assertProtectedRecoveryForLock(
               opts.runtime.environment,
               false,
+              cliLock,
             );
           const state = await readProvisionState(
             controller,
@@ -897,11 +901,11 @@ async function provisionInSegment(
         await assertProtectedAutomaticRecovery(opts.runtime.environment, true);
         if ((await readHostInstallRecord(opts.runtime.environment)) !== null)
           throw cliError({
-            code: CLI_ERROR_CODES.HOST_VERIFY_FAILED,
+            code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
             message:
               "automatic host replacement requires verified descriptor eligibility",
             details: null,
-            exitCode: 1,
+            exitCode: 75,
           });
       });
     }
@@ -1041,11 +1045,12 @@ async function provisionUnderLock(
     const outcome = await withCliAttemptMutation(
       capability,
       contenderOptions,
-      async (): Promise<ProvisionAttemptOutcome> => {
+      async (cliLock): Promise<ProvisionAttemptOutcome> => {
         if ("protectedAutomaticRecovery" in opts) {
-          await assertProtectedAutomaticRecovery(
+          await assertProtectedRecoveryForLock(
             opts.runtime.environment,
             true,
+            cliLock,
           );
           if (preStaged !== null) {
             await reconcileProtectedHostStageWithAttempt(
@@ -1063,11 +1068,11 @@ async function provisionUnderLock(
             (await readHostInstallRecord(opts.runtime.environment)) !== null
           )
             throw cliError({
-              code: CLI_ERROR_CODES.HOST_VERIFY_FAILED,
+              code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
               message:
                 "automatic host replacement requires verified descriptor eligibility",
               details: null,
-              exitCode: 1,
+              exitCode: 75,
             });
         }
         // Re-read inside the lock so a caller that lost the race observes the
@@ -1154,11 +1159,11 @@ async function provisionUnderLock(
           "protectedAutomaticRecovery" in opts
         )
           throw cliError({
-            code: CLI_ERROR_CODES.HOST_VERIFY_FAILED,
+            code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
             message:
               "automatic host replacement requires verified descriptor eligibility",
             details: null,
-            exitCode: 1,
+            exitCode: 75,
           });
         // A desktop ensure never replaces a host a person started in a
         // terminal. Refused here, before the busy guard below and before the

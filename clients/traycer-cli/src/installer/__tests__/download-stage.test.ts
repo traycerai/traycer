@@ -182,6 +182,7 @@ interface FakeClientOptions {
   readonly versions: readonly FakeVersionSpec[];
   readonly downloadGate: Promise<void> | null;
   readonly onDownloadStart: (() => void) | null;
+  readonly archiveSha256?: string;
 }
 
 function buildManifest(opts: FakeClientOptions): HostVersionsManifest {
@@ -192,7 +193,7 @@ function buildManifest(opts: FakeClientOptions): HostVersionsManifest {
       unavailableReason: null,
       url: `https://example.com/${v.version}/${executableBasename()}`,
       sizeBytes: Buffer.byteLength("fake host binary"),
-      sha256: "unused-in-fake",
+      sha256: opts.archiveSha256 ?? "unused-in-fake",
       signatureUrl: `https://example.com/${v.version}/${executableBasename()}.minisig`,
       signatureAlgorithm: "minisign",
       publicKeyId: "fake-key-id",
@@ -601,6 +602,93 @@ describe("downloadAndStageHost", () => {
     }
   });
 
+  it("protected positional automatic download preserves a different eligible stage present at admission", async () => {
+    await writeInstall("1.0.0", {});
+    await downloadAndStageHost({
+      environment: ENV,
+      versionRequest: "1.2.0",
+      automatic: false,
+      onProgress: noopProgress,
+      registryClient: fakeRegistryClient({
+        latest: "1.2.0",
+        versions: [{ version: "1.2.0", yanked: false }],
+        downloadGate: null,
+        onDownloadStart: null,
+      }),
+      onWillDownload: null,
+      beforeExtract: async () => {},
+      ownAttempt: null,
+    });
+    const stageBefore = await readHostStagedRecord(ENV);
+    if (stageBefore === null) throw new Error("expected pre-existing stage");
+    const executablePath = join(stagedDirFor(ENV), executableBasename());
+    const executableBytes = readFileSync(executablePath);
+    const binding = {
+      version: "1.5.0",
+      platformKey: currentHostPlatformKey(),
+      // Match this test's fake registry archive declaration so it reaches
+      // admission-time preservation rather than failing candidate binding.
+      sha256:
+        "9ad0d77a44a03734f32932599b987b350f0c670e435a02d116257c401c18968f",
+      sizeBytes: Buffer.byteLength("fake host binary"),
+    };
+    const fetchSpy = vi
+      .spyOn(descriptorEligibility, "fetchVerifiedDescriptorEvidence")
+      .mockResolvedValue({
+        binding,
+        evidence: {
+          descriptor: "ZmFrZQ==",
+          minisign: "fake",
+          mldsa: "fake",
+        },
+      });
+    const statusSpy = vi
+      .spyOn(descriptorEligibility, "descriptorEvidenceStatus")
+      .mockResolvedValue("eligible");
+    let transferred = false;
+    try {
+      const outcome = await downloadAndStageHost({
+        environment: ENV,
+        versionRequest: "1.5.0",
+        automatic: true,
+        onProgress: noopProgress,
+        registryClient: fakeRegistryClient({
+          latest: "1.5.0",
+          versions: [
+            { version: "1.0.0", yanked: false },
+            { version: "1.2.0", yanked: false },
+            { version: "1.5.0", yanked: false },
+          ],
+          archiveSha256: binding.sha256,
+          downloadGate: null,
+          onDownloadStart: () => {
+            transferred = true;
+          },
+        }),
+        onWillDownload: null,
+        beforeExtract: async () => {},
+        ownAttempt: null,
+        expectedBinding: binding,
+      });
+      expect(outcome).toMatchObject({
+        outcome: "short-circuit",
+        reason: "automatic-existing-stage",
+        stagedVersion: "1.2.0",
+      });
+      expect(transferred).toBe(false);
+      expect(await readHostStagedRecord(ENV)).toEqual(stageBefore);
+      expect(readFileSync(executablePath)).toEqual(executableBytes);
+      expect(statusSpy).toHaveBeenCalledWith(
+        expect.any(String),
+        stageBefore.stageId,
+        expect.objectContaining({ version: "1.2.0" }),
+      );
+    } finally {
+      fetchSpy.mockRestore();
+      statusSpy.mockRestore();
+    }
+  });
+
   it("preserves the canonical stage and starts no transfer when its evidence is unavailable", async () => {
     await writeInstall("1.0.0", {});
     await downloadAndStageHost({
@@ -860,7 +948,7 @@ describe("downloadAndStageHost", () => {
         });
         expect(await readHostStagedRecord(ENV)).toEqual(changed);
         expect(readFileSync(executablePath)).toEqual(executableBytes);
-        expect(spies.statusSpy).toHaveBeenCalledTimes(2);
+        expect(spies.statusSpy).toHaveBeenCalledTimes(1);
       } finally {
         gate.release();
         spies.fetchSpy.mockRestore();
@@ -891,7 +979,7 @@ describe("downloadAndStageHost", () => {
         });
         expect(await readHostStagedRecord(ENV)).toEqual(staged);
         expect(readFileSync(executablePath)).toEqual(executableBytes);
-        expect(spies.statusSpy).toHaveBeenCalledTimes(2);
+        expect(spies.statusSpy).toHaveBeenCalledTimes(1);
       } finally {
         gate.release();
         spies.fetchSpy.mockRestore();
@@ -906,12 +994,13 @@ describe("downloadAndStageHost", () => {
       const gate = makeGate();
       const started = makeGate();
       const spies = installProtectedVerifierSpies(binding);
-      spies.statusSpy.mockImplementation(async () =>
-        spies.statusSpy.mock.calls.length <= 2 ? "ineligible" : "unavailable",
-      );
+      spies.statusSpy.mockResolvedValue("ineligible");
       try {
         const pending = candidateDownload(gate, started, binding);
         await started.promise;
+        // Phase one completes before the registry transfer gate opens. Make
+        // only the phase-three read unavailable, independent of read counts.
+        spies.statusSpy.mockResolvedValue("unavailable");
         gate.release();
 
         await expect(pending).rejects.toMatchObject({
@@ -919,7 +1008,7 @@ describe("downloadAndStageHost", () => {
         });
         expect(await readHostStagedRecord(ENV)).toEqual(staged);
         expect(readFileSync(executablePath)).toEqual(executableBytes);
-        expect(spies.statusSpy).toHaveBeenCalledTimes(3);
+        expect(spies.statusSpy).toHaveBeenCalledTimes(2);
       } finally {
         gate.release();
         spies.fetchSpy.mockRestore();

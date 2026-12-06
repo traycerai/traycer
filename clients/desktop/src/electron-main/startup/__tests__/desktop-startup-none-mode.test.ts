@@ -133,6 +133,8 @@ class CountingController extends FakeHostController {
   }
   override async activateInstalled(
     _force: boolean,
+    _promoteReadyStage: boolean,
+    _intent: "automatic" | "explicit",
   ): Promise<MutationOutcome<ActivateInstalledOk>> {
     this.activateInstalledCalls += 1;
     return { kind: "ok", value: { activated: true } };

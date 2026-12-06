@@ -100,10 +100,7 @@ import { buildConfigShellRemoveCommand } from "./commands/config-shell-remove";
 import { configShellResetCommand } from "./commands/config-shell-reset";
 import { buildConfigShellRevertArgsCommand } from "./commands/config-shell-revert-args";
 import { buildConfigShellSetCommand } from "./commands/config-shell-set";
-import {
-  assertProtectedAutomaticRecovery,
-  readProtectedInstallAdmission,
-} from "./host/protected-automatic-recovery";
+import { assertProtectedAutomaticRecovery } from "./host/protected-automatic-recovery";
 import { buildHostApplyCommand } from "./commands/host-apply";
 import { buildHostStoreFormatsCommand } from "./commands/host-store-formats";
 import { buildHostPurgeStageCommand } from "./commands/host-purge-stage";
@@ -182,7 +179,8 @@ import {
 } from "./runner/exit";
 import { parsePositiveIntegerArg } from "./runner/parse-positive-integer-arg";
 import { runCommand, type CommandFn } from "./runner/runner";
-import { readonlyEnv } from "./runner/runtime";
+import { readonlyEnv, resolveRuntimeContext } from "./runner/runtime";
+import { createOutput } from "./runner/output";
 import {
   agentWorktreeCreateOffered,
   assertAgentWorktreeCreateAllowed,
@@ -2037,24 +2035,32 @@ function registerHostCommands(program: Command): void {
     },
   );
 
-  withRunner(
+  addRunnerFlags(
     host.command("descriptor-eligibility-capability", { hidden: true }),
-    () => async () => ({
-      data: { descriptorEligibilityVersion: 1 },
-      human: "descriptor eligibility v1",
-      exitCode: 0,
-    }),
-  );
+  ).action((...actionArgs: unknown[]) => {
+    const command = actionArgs[actionArgs.length - 1] as CommanderCommand;
+    const flags = extractRunnerFlags(
+      command.optsWithGlobals() as Record<string, unknown>,
+    );
+    const output = createOutput(resolveRuntimeContext(flags, readonlyEnv()));
+    output.human("descriptor eligibility v1");
+    output.emitResult({ descriptorEligibilityVersion: 1 });
+  });
 
   withRunner(
     host.command("check-protected-recovery", { hidden: true }),
     () => async (ctx) => {
-      await assertProtectedAutomaticRecovery(ctx.runtime.environment, false);
-      const admission = await readProtectedInstallAdmission(
+      const admission = await assertProtectedAutomaticRecovery(
         ctx.runtime.environment,
+        false,
       );
       if (admission === null)
-        throw new Error("protected recovery admission unavailable");
+        throw cliError({
+          code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+          message: "protected recovery admission unavailable",
+          details: { reason: "protected-recovery" },
+          exitCode: 75,
+        });
       return { data: { eligible: true, admission }, human: null, exitCode: 0 };
     },
   );
@@ -2093,9 +2099,13 @@ function registerHostCommands(program: Command): void {
         opts.requireDescriptorEligibilityV1 !== true
       ) {
         return async () => {
-          throw new Error(
-            "expected archive binding requires descriptor eligibility v1",
-          );
+          throw cliError({
+            code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+            message:
+              "expected archive binding requires descriptor eligibility v1",
+            details: null,
+            exitCode: 1,
+          });
         };
       }
       const versionArg = typeof args[0] === "string" ? args[0] : null;
@@ -4113,8 +4123,26 @@ if (isTraycerCliEntrypoint(entryArgv) && !dataControl) {
   // and `installProcessFailureHandlers` above is the backstop for anything
   // that escapes it.
   const supervisedStart = argvSelectsSupervisedHostStart(process.argv);
+  const probeArgs = process.argv
+    .slice(2)
+    .filter(
+      (arg) =>
+        arg !== "--json" &&
+        arg !== "--quiet" &&
+        arg !== "--no-progress" &&
+        arg !== "--no-bootstrap",
+    );
+  const capabilityProbe =
+    probeArgs.length === 2 &&
+    probeArgs[0] === "host" &&
+    probeArgs[1] === "descriptor-eligibility-capability";
   const runEntry = async (): Promise<void> => {
     try {
+      // This constant capability answer does not read or mutate the data root.
+      if (capabilityProbe) {
+        await program.parseAsync(process.argv);
+        return;
+      }
       // Before the slot refresh and before Commander: the slot, the CLI log and
       // every command write under the data root, and none of that may happen
       // while a data migration holds its startup barrier. A refusal writes

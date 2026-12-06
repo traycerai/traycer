@@ -9464,7 +9464,6 @@ describe("trust-on protected start adoption child checks", () => {
       number,
     ]
   >([
-    ["missing proof", null, [generation, generation], true, 0],
     [
       "stale initial generation",
       { kind: "verified-install", installGeneration: "old-generation" },

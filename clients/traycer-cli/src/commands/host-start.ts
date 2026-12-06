@@ -851,14 +851,15 @@ const defaultRunDeps: RunHostStartDeps = {
       throw new Error(adoption.reason);
     }
     if (adoption.kind === "grant") {
-      if (config.hostTrustedMldsaPubkeys.length > 0) {
+      if (
+        config.hostTrustedMldsaPubkeys.length > 0 &&
+        adoption.grant.protectedAdmission !== null
+      ) {
         const proof = adoption.grant.protectedAdmission;
         const identity = await readSupervisorRelaunchInstalledIdentity(
           options.environment,
         );
         if (
-          proof === null ||
-          proof === undefined ||
           identity === null ||
           identity.installGeneration !== proof.installGeneration ||
           !(await adoption.grant.validateLive()) ||
@@ -877,11 +878,13 @@ const defaultRunDeps: RunHostStartDeps = {
       try {
         child = await run();
         const current =
-          config.hostTrustedMldsaPubkeys.length > 0
+          config.hostTrustedMldsaPubkeys.length > 0 &&
+          adoption.grant.protectedAdmission !== null
             ? await readSupervisorRelaunchInstalledIdentity(options.environment)
             : null;
         if (
           (config.hostTrustedMldsaPubkeys.length > 0 &&
+            adoption.grant.protectedAdmission !== null &&
             (current === null ||
               current.installGeneration !==
                 adoption.grant.protectedAdmission?.installGeneration ||

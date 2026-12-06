@@ -1,5 +1,5 @@
 import { config } from "../config";
-import { assertProtectedAutomaticRecovery } from "../host/protected-automatic-recovery";
+import { assertProtectedRecoveryForLock } from "../host/protected-automatic-recovery";
 import { mkdir, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { finalizePendingCliUpgrade } from "./cli-upgrade";
@@ -255,8 +255,8 @@ async function startAsSupervisorRelaunch(
       admission: "protected-recovery-maintenance",
     };
     await withCliUpdateExecutionSegment(options, async (capability) =>
-      withCliAttemptMutation(capability, options, async () => {
-        await assertProtectedAutomaticRecovery(environment, false);
+      withCliAttemptMutation(capability, options, async (cliLock) => {
+        await assertProtectedRecoveryForLock(environment, false, cliLock);
         await startServiceBestEffort(
           () => startHostWithAttempt(environment, capability, options),
           environment,
@@ -323,19 +323,24 @@ async function startAsRestartCompletion(
         );
         return;
       }
-      await withCliAttemptMutation(capability, recoveryOptions, async () => {
-        if (config.hostTrustedMldsaPubkeys.length > 0)
-          await assertProtectedAutomaticRecovery(environment, false);
-        logger.info(
-          "Finalize-upgrade deferred its CLI swap and is starting the installed host to complete the restart that stopped it",
-          attempt,
-        );
-        await startServiceBestEffort(
-          () => startHostWithAttempt(environment, capability, recoveryOptions),
-          environment,
-          logger,
-        );
-      });
+      await withCliAttemptMutation(
+        capability,
+        recoveryOptions,
+        async (cliLock) => {
+          if (config.hostTrustedMldsaPubkeys.length > 0)
+            await assertProtectedRecoveryForLock(environment, false, cliLock);
+          logger.info(
+            "Finalize-upgrade deferred its CLI swap and is starting the installed host to complete the restart that stopped it",
+            attempt,
+          );
+          await startServiceBestEffort(
+            () =>
+              startHostWithAttempt(environment, capability, recoveryOptions),
+            environment,
+            logger,
+          );
+        },
+      );
     },
   );
 }
