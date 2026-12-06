@@ -186,7 +186,7 @@ vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({ fileDrops: {} }),
 }));
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
-  useTabHostClient: () => ({}),
+  useTabHostClient: () => ({ getActiveHostId: () => answers.tabHostId }),
 }));
 vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () => ({
   useTabHostId: () => answers.tabHostId,

@@ -3,6 +3,7 @@ import type { EnvironmentHostRecordV12 } from "@traycer/protocol/host/environmen
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { environmentCloudQueryKey } from "@/hooks/environment/use-environment-cloud";
 import { TeamProviders } from "@/components/settings/environment/team-providers";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
@@ -60,12 +61,15 @@ beforeEach(() => {
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
   useProvidersFocusStore.setState(useProvidersFocusStore.getInitialState());
   loginRequests.hostIds.length = 0;
+  hostPersonNotice.current = null;
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
+
+const hostPersonNotice: { current: "waiting" | null } = { current: null };
 
 const listedHosts: { current: readonly EnvironmentHostRecordV12[] } = {
   current: [],
@@ -106,7 +110,7 @@ async function mountTeamAntigravity(
                 profileId: TEAM_PROFILE_ID,
                 label: "Team Antigravity",
                 authStatus: "authenticated",
-                personNotice: null,
+                personNotice: hostPersonNotice.current,
                 apiKeyConfigured: false,
               }),
             ],
@@ -188,6 +192,26 @@ describe("team Providers usage sign-in", () => {
         },
       ]);
     });
+  });
+
+  it("offers no quota sign-in for a profile the viewed host marks waiting", async () => {
+    hostPersonNotice.current = "waiting";
+    const harness = await mountTeamAntigravity("editor", [reachableHost]);
+    useProvidersFocusStore.getState().setFocusHarnessId("antigravity");
+    render(<TeamProviders />, { wrapper: harness.Wrapper });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_001);
+    });
+    const line = screen.queryByRole("button", { name: SIGN_IN_LINE });
+    if (line !== null) {
+      expect(line.hasAttribute("disabled")).toBe(true);
+      await userEvent.click(line);
+    }
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(harness.paramsOf("providers.startLogin")).toEqual([]);
+    expect(loginHostIds).toEqual([]);
   });
 
   it("gives a viewer a disabled quota line and no dialog, for the line and for a focus request", async () => {
@@ -331,4 +355,52 @@ describe("team Providers usage sign-in", () => {
       expectSameAttempt(harness, dialog);
     });
   });
+});
+
+it("routes the named account after refreshing an older Team host list", async () => {
+  const target: EnvironmentHostRecordV12 = {
+    ...reachableHost,
+    hostId: "host-b",
+    hostLabel: "Studio",
+  };
+  const harness = await mountTeamAntigravity("editor", [reachableHost, target]);
+  const key = environmentCloudQueryKey(
+    "environment.host.list",
+    { environmentId: "env-a" },
+    "user-me",
+    [],
+  );
+  // Keep the prior listing available across the settings page's mounting.
+  harness.queryClient.setQueryDefaults(key, { gcTime: 60_000 });
+  harness.queryClient.setQueryData(
+    key,
+    { hosts: [reachableHost, { ...target, reachable: false }] },
+    { updatedAt: Date.now() - 61_000 },
+  );
+  useProvidersFocusStore.getState().setProfileFocus({
+    harnessId: "antigravity",
+    hostId: target.hostId,
+    profileId: TEAM_PROFILE_ID,
+    startSignIn: true,
+  });
+  // The parent has placed the link on this Team page.
+  useProvidersFocusStore.getState().clearFocusHostId();
+  render(<TeamProviders />, { wrapper: harness.Wrapper });
+
+  // The real host-list observer refreshes the prior listing.
+  await waitFor(
+    () => {
+      expect(
+        harness.queryClient
+          .getQueryData<{ hosts: EnvironmentHostRecordV12[] }>(key)
+          ?.hosts.find((host) => host.hostId === target.hostId)?.reachable,
+      ).toBe(true);
+    },
+    { timeout: 5000 },
+  );
+  expect(
+    await screen.findByRole("dialog", { name: "Sign in again" }),
+  ).toBeTruthy();
+  expect(loginHostIds).toContain(target.hostId);
+  expect(loginHostIds).not.toContain(reachableHost.hostId);
 });
