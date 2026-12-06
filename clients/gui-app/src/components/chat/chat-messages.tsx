@@ -12,6 +12,7 @@ import {
   type ChatTimelineReaderGestureIntent,
   chatTimelineEndScrollTop,
   isChatTimelineAtStrictBottom,
+  type ChatTimelineScrollGeometry,
 } from "@/components/chat/chat-timeline-follow-latch";
 import {
   acceptExhaustedPersistedRestoreFallback,
@@ -66,6 +67,7 @@ import {
   peekSavedChatTabState,
   restoreChatTabState,
   restoreChatTabStateForMount,
+  savedChatTabScrollMode,
   restoreSplitTurnAnchorForMount,
   savedAnchorTurnWasSplit,
   saveChatTabState,
@@ -154,6 +156,7 @@ import { isThinkingShown } from "@/stores/layout/layout-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { isEpicCanvasTileInstanceLive } from "@/stores/epics/canvas/tile-instance-liveness";
 import { resolveHostedTileOwnership } from "@/components/epic-canvas/surface-host/hosted-tile-resolver";
+import { ConcealmentKeepsBoxContext } from "@/components/epic-canvas/surface-host/concealment-keeps-box-context";
 import type {
   ChatMessage as ChatMessageModel,
   MessageSegment,
@@ -435,11 +438,21 @@ function resolvePersistedChatTabScrollMode(
   return scrollMode === "following-end" ? "following-end" : "free-scrolling";
 }
 
-/** The scroll node's raw geometry read in the commit that concealed it. */
+/** Where the scroll node was in the commit that concealed it. `null` only
+ *  for a bottom-follower with no reported position: a follower is judged by
+ *  the live edge, never by this. */
 interface ConcealedScrollGeometry {
-  readonly scrollTop: number;
-  readonly clientHeight: number;
-  readonly scrollHeight: number;
+  readonly scrollTop: number | null;
+}
+
+/**
+ * A concealment that leaves the list laid out (see `keptConcealmentRef`):
+ * whether the list followed the end when it was hidden, and whether its
+ * scroll node has reported a scroll since.
+ */
+interface KeptConcealment {
+  readonly follows: boolean;
+  scrolled: boolean;
 }
 
 /**
@@ -457,7 +470,7 @@ function readIntactConcealedGeometry(
   lastVisibleScrollTop: number | null,
 ): ConcealedScrollGeometry | null {
   if (node === undefined || node.clientHeight <= 0) return null;
-  const geometry: ConcealedScrollGeometry = {
+  const geometry: ChatTimelineScrollGeometry = {
     scrollTop: node.scrollTop,
     clientHeight: node.clientHeight,
     scrollHeight: node.scrollHeight,
@@ -2427,6 +2440,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const followLatchRef = useRef<ChatTimelineFollowLatch | null>(null);
   const minimapInViewRefreshRef = useRef<() => void>(() => undefined);
   const transcriptContainerRef = useRef<HTMLDivElement>(null);
+  // A hosted record conceals with its box kept (`ConcealmentKeepsBoxContext`):
+  // the list stays laid out, so a hide reads no layout, and neither does a
+  // show that finds the list where the reader left it - see
+  // `closeKeptConcealment`. Open from that hide to its show.
+  const concealmentKeepsBox = use(ConcealmentKeepsBoxContext);
+  const keptConcealmentRef = useRef<KeptConcealment | null>(null);
   // The open-as-chat view's scroll area while a card is open (`null` while the
   // transcript shows): the scroll keys and chat find address it instead of the
   // timeline it covers.
@@ -3537,7 +3556,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     // hidden AFTER being visible has no settling restore, since the hide ends
     // it) should leave its in-view dots stale.
     minimapInViewRefreshRef.current();
-    if (!visible) return;
+    if (!visible) {
+      const kept = keptConcealmentRef.current;
+      if (kept !== null) kept.scrolled = true;
+      return;
+    }
     const scrollNode = chatTimelineRef.current?.getScrollableNode();
     if (scrollNode !== undefined && scrollNode.clientHeight > 0) {
       lastVisibleScrollTopRef.current = scrollNode.scrollTop;
@@ -4319,19 +4342,22 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // picks up the SAME clamp-to-surviving-neighbor/natural-clamp fallback a
   // destructive mutation while hidden already gets on an ordinary remount.
   const wasSurfaceVisibleRef = useRef(visible);
-  // The scroll node's raw geometry at the moment it was concealed, or `null`
-  // when the hide had already collapsed it (a `display:none` top-level tab;
-  // `readIntactConcealedGeometry` says how that is read). A retained in-pane chat
-  // is concealed with `visibility:hidden` (`use-mounted-pane-tabs.ts`) and its
-  // hosted record keeps its rect (`stable-tile-surface-host.tsx`), so the list
-  // never stops measuring and `scrollTop` survives. Replaying the saved anchor
-  // over that intact list is not a no-op: LegendList's `scrollToOffset` /
+  // Where the scroll node was at the moment it was concealed, or `null` when
+  // the hide had already collapsed it (a `display:none` top-level tab;
+  // `readIntactConcealedGeometry` says how that is read). In a kept-box
+  // context it comes from the scroll-report mirrors
+  // (`concealScrollGeometry`). A retained in-pane chat is concealed with
+  // `visibility:hidden` (`use-mounted-pane-tabs.ts`) and its hosted record
+  // keeps its rect (`stable-tile-surface-host.tsx`), so the list never stops
+  // measuring and `scrollTop` survives. Replaying the saved anchor over that
+  // intact list is not a no-op: LegendList's `scrollToOffset` /
   // `scrollToEnd` re-resolve unmeasured rows from an average-size snapshot
   // while a scroll is in flight, so the viewport visibly jumps through an
   // estimated layout and converges back over several frames (rows from the
   // mis-landed window painted over the rows the reader was looking at). The
   // show branch below compares the live node against this record and leaves
-  // an undisturbed list alone; a collapsed or moved one still takes the replay.
+  // an undisturbed list alone; a collapsed or moved one still takes the
+  // replay.
   const concealedScrollGeometryRef = useRef<ConcealedScrollGeometry | null>(
     null,
   );
@@ -4438,16 +4464,74 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     activeNavigationSettleCleanupRef.current = null;
     reissuingScrollRequestIdRef.current = null;
   }, []);
+  // What a hide records for its show. A kept-box hide answers from the
+  // mirrors scroll reports keep rather than from the node: the box is not
+  // collapsing, so the node would answer the same at the cost of laying the
+  // document out. It is `null` exactly where the node read is - a free reader
+  // with no reported position - and otherwise opens the kept concealment.
+  const concealScrollGeometry =
+    useCallback((): ConcealedScrollGeometry | null => {
+      if (!concealmentKeepsBox) {
+        return readIntactConcealedGeometry(
+          chatTimelineRef.current?.getScrollableNode(),
+          lastVisibleScrollTopRef.current,
+        );
+      }
+      const follows = timelineScrollModeRef.current === "following-end";
+      const scrollTop = lastVisibleScrollTopRef.current;
+      if (!follows && scrollTop === null) return null;
+      keptConcealmentRef.current = { follows, scrolled: false };
+      return { scrollTop };
+    }, [concealmentKeepsBox]);
+  // Closes the kept concealment at a show, answering - without laying the
+  // document out - what the live check would: whether the list is where the
+  // reader left it. A free reader's `scrollTop` moves only with a scroll
+  // report, so one that saw none since the hide is where it was. A follower
+  // still following, whose correction nothing holds back, is kept at the end
+  // by the follow latch through whatever arrived or resized while it was
+  // hidden. Either way the mode it was hidden in must be the one its saved
+  // position replays.
+  const closeKeptConcealment = useCallback((): boolean => {
+    const kept = keptConcealmentRef.current;
+    keptConcealmentRef.current = null;
+    if (kept === null) return false;
+    const savedFollows = savedChatTabScrollMode(identity) === "following-end";
+    if (kept.follows !== savedFollows) return false;
+    if (!kept.follows) return !kept.scrolled;
+    return (
+      timelineScrollModeRef.current === "following-end" &&
+      !isFollowCorrectionSuppressed() &&
+      !isReattachSuppressed()
+    );
+  }, [identity, isFollowCorrectionSuppressed, isReattachSuppressed]);
+  // Whether a show finds the list where it was hidden, so it needs no replay
+  // (see `concealedScrollGeometryRef`). Never while a restore is still pending:
+  // its gate is what suppresses scroll capture, and skipping the replay would
+  // leave it armed with nothing left to release it until the next publishing
+  // reader gesture; the replay re-issues and owns the release instead. A
+  // restore converging over a box that survived the hide does not reach the
+  // show still pending - that loop was left running and releases its own gate.
+  const showsUndisturbedList = useCallback(
+    (
+      keptInPlace: boolean,
+      concealed: ConcealedScrollGeometry | null,
+    ): boolean =>
+      !restorePersistencePendingRef.current &&
+      (keptInPlace ||
+        listUndisturbedSinceConcealment(
+          concealed,
+          chatTimelineRef.current?.getScrollableNode(),
+          savedChatTabScrollMode(identity),
+        )),
+    [identity],
+  );
   useLayoutEffect(() => {
     const wasVisible = wasSurfaceVisibleRef.current;
     wasSurfaceVisibleRef.current = visible;
     if (visible === wasVisible) return;
 
     if (!visible) {
-      const concealed = readIntactConcealedGeometry(
-        chatTimelineRef.current?.getScrollableNode(),
-        lastVisibleScrollTopRef.current,
-      );
+      const concealed = concealScrollGeometry();
       concealedScrollGeometryRef.current = concealed;
       // A null read is already the precondition the calls below need: it says
       // this hide collapsed the box. Ending the loop for a hide that did not
@@ -4486,6 +4570,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     // The recorded hide is spent: the box can answer again, so a request
     // arriving from here on is issued rather than parked.
     concealedWithCollapsedBoxRef.current = false;
+    const keptInPlace = closeKeptConcealment();
 
     // A scroll request that has not reached a terminal outcome is the newer
     // intent: re-issue it against the now-measurable geometry instead of
@@ -4509,29 +4594,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     queueMicrotask(() => {
       clearNavigationHighlight();
     });
+    const concealed = concealedScrollGeometryRef.current;
+    concealedScrollGeometryRef.current = null;
+    if (showsUndisturbedList(keptInPlace, concealed)) return;
     const replay = restoreChatTabState(
       identity,
       listRowsRef.current.map((row) => row.key),
     );
-    // An undisturbed list needs no replay (see `concealedScrollGeometryRef`).
-    // Unless a restore is still pending: its gate is what suppresses scroll
-    // capture, and returning here would leave it armed with nothing left to
-    // release it until the next publishing reader gesture. The replay below
-    // re-issues and owns the release instead. A restore converging over a box
-    // that survived the hide does not reach here still pending - that loop was
-    // left running and releases its own gate.
-    const concealed = concealedScrollGeometryRef.current;
-    concealedScrollGeometryRef.current = null;
-    if (
-      !restorePersistencePendingRef.current &&
-      listUndisturbedSinceConcealment(
-        concealed,
-        chatTimelineRef.current?.getScrollableNode(),
-        replay.mode,
-      )
-    ) {
-      return;
-    }
     if (replay.mode === "following-end") {
       const list = chatTimelineRef.current;
       if (list !== null) {
@@ -4574,6 +4643,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     if (!issued) acceptFailedReplayLanding();
   }, [
     clearNavigationHighlight,
+    closeKeptConcealment,
+    concealScrollGeometry,
     endNavigationSettleForConcealment,
     identity,
     isSavedTurnPart,
@@ -4583,6 +4654,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     rememberVisibilityReplaySource,
     restorePersistedTimelineLocation,
     resumeSuspendedScrollRequestLanding,
+    showsUndisturbedList,
     suspendScrollRequestLandingForCollapse,
     visible,
   ]);
