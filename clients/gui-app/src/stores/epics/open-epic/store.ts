@@ -1583,6 +1583,7 @@ export interface OpenEpicStoreHandle {
   readonly undeliveredBodyIds?: () => readonly string[];
   /** Called when an answer of the two reads above can have changed. */
   readonly observeBodyDelivery?: (listener: () => void) => () => void;
+  readonly hasPendingBodyApplication?: () => boolean;
   readonly pinBodyCarry?: (
     signal: AbortSignal,
     scope: OpenEpicBodyCarryScope | undefined,
@@ -2703,6 +2704,7 @@ export function createOpenEpicStore(
   }
   const bodyWriterDrains = new Set<() => void>();
   const bodySequenceByDocKey = new Map<string, number>();
+  const pendingBodyApplications = new Set<Promise<void>>();
   const pendingBodyDispatches = new Map<Promise<void>, string>();
 
   function forgetUnmountedWriter(artifactId: string): void {
@@ -2971,6 +2973,13 @@ export function createOpenEpicStore(
               cuts,
             ),
           );
+        // A detached replica's empty manifest can retire its worker. Finish
+        // its unheld application receipts before certifying that manifest.
+        if (
+          sessionEndedReason === "transport-detached" &&
+          pendingBodyApplications.size > 0
+        )
+          await Promise.all(pendingBodyApplications);
         if (sourceGone())
           return recover(
             rendererPin ??
@@ -4720,6 +4729,7 @@ export function createOpenEpicStore(
             update: Uint8Array,
           ): Promise<BodyProgressResult> {
             const pending = Promise.withResolvers<void>();
+            pendingBodyApplications.add(pending.promise);
             heldContext.work.pendingApplication = pending.promise;
             try {
               const applied = await callOrNullOnTeardown(() =>
@@ -4733,6 +4743,7 @@ export function createOpenEpicStore(
                 return { kind: "wait", for: "proof" };
               staged.attempt?.offered();
             } finally {
+              pendingBodyApplications.delete(pending.promise);
               heldContext.work.pendingApplication = null;
               pending.resolve();
             }
@@ -6458,6 +6469,7 @@ export function createOpenEpicStore(
     readBodyDelivery: (artifactId) => namedBodies.readDelivery(artifactId),
     undeliveredBodyIds: () => namedBodies.undeliveredKeys(),
     observeBodyDelivery: (listener) => namedBodies.observeDelivery(listener),
+    hasPendingBodyApplication: () => pendingBodyApplications.size > 0,
     pinBodyCarry,
     body: {
       onBodyCutCoverage: (coverage) =>
