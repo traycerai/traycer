@@ -1,4 +1,6 @@
-import type { BrowserOptions } from "@sentry/browser";
+import { App } from "@capacitor/app";
+import { Device } from "@capacitor/device";
+import { setContext, setTag, type BrowserOptions } from "@sentry/browser";
 import {
   scrubSentryBreadcrumbInPlace,
   scrubSentryEventInPlace,
@@ -48,9 +50,14 @@ export type SentryBakedConfig = Pick<
  * Errors only: the `traycer-mobile` project was created with Tracing and Logs
  * unchecked, and there is no `browserTracingIntegration` here, so a
  * `tracesSampleRate` would be inert config. Errors sample at the SDK default
- * (100%), matching the desktop renderer. `release` is left unset on purpose:
- * `@sentry/browser` reads the `SENTRY_RELEASE` global the upload plugin
- * injects at build time, so events and their sourcemaps agree by construction.
+ * (100%), matching the desktop renderer.
+ *
+ * `release` is left unset on purpose: `@sentry/browser` reads the
+ * `SENTRY_RELEASE` global the upload plugin injects at build time,
+ * `traycer-mobile@<version>` (`scripts/sentry-upload.ts`), so events and their
+ * sourcemaps agree by construction. Many staging builds share one version, so
+ * which code and which native build sent an event is the `commit` tag and the
+ * `app` context `attachBuildAndPhoneDetails` adds after `init`.
  *
  * No `setUser` and `sendDefaultPii: false`: the account is not attached to
  * events. Sentry is a third party, and the repo's log-hygiene rule keeps
@@ -84,4 +91,100 @@ export function sentryInitOptions(
       return span;
     },
   };
+}
+
+/** One of the contexts the shell approves: plain strings and flags only. */
+type ApprovedContext = Readonly<Record<string, string | boolean>>;
+
+/**
+ * The build and phone details the shell approved, kept apart from Sentry's
+ * scope. The scope gets its own copy of each, so an event processor that edits
+ * an event's contexts cannot reach these; push registration's closed report
+ * builds its event from here and takes nothing off the processed event.
+ */
+const approved: {
+  tags: Record<string, string>;
+  contexts: Record<string, ApprovedContext>;
+} = { tags: {}, contexts: {} };
+
+function approveContext(name: string, context: ApprovedContext): void {
+  approved.contexts[name] = context;
+  setContext(name, { ...context });
+}
+
+/**
+ * The details `attachBuildAndPhoneDetails` has approved so far, as fresh
+ * copies safe to put on an event: only what the shell itself built, never a
+ * value another event processor added or changed.
+ */
+export function approvedBuildAndPhoneDetails(): {
+  tags: Record<string, string>;
+  contexts: Record<string, Record<string, string | boolean>>;
+} {
+  const contexts: Record<string, Record<string, string | boolean>> = {};
+  for (const [name, context] of Object.entries(approved.contexts)) {
+    contexts[name] = { ...context };
+  }
+  return { tags: { ...approved.tags }, contexts };
+}
+
+/**
+ * Which build and which phone a report came from, attached right after `init`
+ * inside the native shells: the `commit` tag of the checkout the bundle was
+ * built from, then Sentry's standard `device`, `os`, `browser` and `app`
+ * contexts - the shapes its own screens read and the native iOS and Android
+ * SDKs send. The scrub drops request headers, the User-Agent with them, so
+ * Sentry has nothing else to derive the phone from.
+ *
+ * Each goes on the isolation scope for ordinary reports, and into the shell's
+ * own approved copy for push registration's closed report.
+ *
+ * The two native reads are not awaited and each is applied as soon as it
+ * answers: startup never waits on a native call, and a read the bridge never
+ * answers cannot hold back the other. A report sent before a read answers, or
+ * after it failed, goes out without that read's contexts; a failed read is not
+ * worth a report of its own.
+ *
+ * Left out on purpose: the device's name (people name phones after
+ * themselves), any device identifier, and `memUsed`, which is the app
+ * process's memory read once at launch while the page runs in a separate
+ * WebView process - on a report it would pass for memory at the time of the
+ * error.
+ */
+export function attachBuildAndPhoneDetails(buildCommit: string): void {
+  if (buildCommit.length > 0) {
+    approved.tags["commit"] = buildCommit;
+    setTag("commit", buildCommit);
+  }
+  void Device.getInfo().then(
+    (info) => {
+      approveContext("device", {
+        model: info.model,
+        manufacturer: info.manufacturer,
+        simulator: info.isVirtual,
+      });
+      // Sentry's spelling, which its screens and the native SDKs use.
+      approveContext("os", {
+        name: info.operatingSystem === "ios" ? "iOS" : "Android",
+        version: info.osVersion,
+      });
+      // The app is a web page, so the engine drawing it matters as much as the
+      // OS. iOS's WebView ships with the OS, so there it is the OS version.
+      approveContext("browser", {
+        name: "WebView",
+        version: info.webViewVersion,
+      });
+    },
+    () => undefined,
+  );
+  void App.getInfo().then(
+    (info) => {
+      approveContext("app", {
+        app_identifier: info.id,
+        app_version: info.version,
+        app_build: info.build,
+      });
+    },
+    () => undefined,
+  );
 }
