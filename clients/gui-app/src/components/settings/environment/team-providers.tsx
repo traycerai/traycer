@@ -199,7 +199,7 @@ export function TeamProviders(): ReactNode {
     setProviderId(next);
     setActiveTab("plans");
   };
-  useProvidersDeepLinkSelection({ providerId, userPicked, selectProvider });
+  useProvidersDeepLinkSelection({ providerId, userPicked, selectProvider, scope });
   const harness = providerIdToGuiHarnessId(providerId);
   const profiles = items.filter(
     (item) =>
@@ -264,6 +264,7 @@ function useProvidersDeepLinkSelection(input: {
   readonly providerId: ProviderId;
   readonly userPicked: boolean;
   readonly selectProvider: (providerId: ProviderId) => void;
+  readonly scope: TeamViewingHost;
 }): void {
   const focusHarnessId = useProvidersFocusStore((s) => s.focusHarnessId);
   const focused =
@@ -274,9 +275,15 @@ function useProvidersDeepLinkSelection(input: {
   useLayoutEffect(() => {
     if (focusHarnessId === null) return;
     const focus = useProvidersFocusStore.getState();
+    const target = focus.focusTargetHostId;
+    if (
+      focus.startSignIn && focus.focusProfileId !== null && target !== null &&
+      providerCliIdForHarness(focusHarnessId) !== null &&
+      (input.scope.viewingHost?.hostId === target || input.scope.canSelectHost(target))
+    ) return;
     focus.clearFocusHarnessId();
     focus.clearFocusTab();
-  }, [focusHarnessId]);
+  }, [focusHarnessId, input.scope]);
 }
 
 function TeamProvidersView(props: {
