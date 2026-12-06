@@ -10,22 +10,12 @@ import { flushSync } from "react-dom";
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import {
-  mockLocalHostEntry,
-  mockRemoteHostEntry,
-} from "@traycer-clients/shared/host-client/mock/mock-host-directory";
-import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
-import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import type {
   HostNotificationsCloudFeedRow,
   HostNotificationsIndicatorState,
-  HostNotificationsIndicatorStateRequest,
-  HostNotificationsIndicatorStateResponse,
   HostNotificationsCopyDeltaFrameV19,
 } from "@traycer/protocol/host/notifications/contracts";
 import { HOST_NOTIFICATIONS_INDICATOR_BATCH_CAP } from "@traycer/protocol/host/notifications/contracts";
@@ -46,8 +36,6 @@ import * as hostQueries from "@/hooks/host/use-host-queries";
 import * as indicatorQueryUtils from "@/hooks/notifications/indicator-query-utils";
 import * as fleetIndicators from "@/hooks/notifications/use-fleet-notification-indicators";
 import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
-import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
-import { createAppQueryClient } from "@/lib/query-client";
 import { clearNotificationIndicatorCaches } from "@/lib/notifications/notification-indicator-cache";
 import { queryKeys, notificationsQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -63,6 +51,24 @@ import {
 import { useNotificationIndicatorsWithFreshness } from "@/hooks/notifications/use-notification-indicators-query";
 import { useHostNotificationIndicators } from "@/hooks/notifications/use-host-notification-indicators-query";
 import { indicatorRequests } from "@/hooks/notifications/use-host-notification-indicators-query";
+import {
+  clientsByHostId,
+  feedMode,
+  HOST_A,
+  HOST_B,
+  indicatorReadBehavior,
+  observedDirectories,
+  servingHost,
+} from "./chat-indicator-host-scopes-state";
+import {
+  createHarness,
+  createHarnessForHosts,
+  fetchesSettled,
+  lit,
+  primeChatQueries,
+  type Harness,
+} from "./chat-indicator-host-scopes-fixture";
+import { Probe } from "./chat-indicator-host-scopes-probe";
 
 /**
  * The multi-host indicator fan-out, driven through real `HostClient`s over
@@ -73,65 +79,30 @@ import { indicatorRequests } from "@/hooks/notifications/use-host-notification-i
  * live host runtime binding, which no provider publishes in jsdom.
  */
 
-const HOST_A = mockLocalHostEntry.hostId;
-const HOST_B = mockRemoteHostEntry.hostId;
 type CopyDeltaRow = HostNotificationsCopyDeltaFrameV19["rows"][number];
 
-const clientsByHostId = vi.hoisted((): { value: Map<string, unknown> } => ({
-  value: new Map(),
-}));
-const observedDirectories = vi.hoisted(
-  (): { value: Array<ReadonlyArray<{ readonly hostId: string }>> } => ({
-    value: [],
-  }),
-);
 vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
-  return {
-    ...actual,
-    useHostBinding: () => ({
-      hostClient: {
-        createRequesterForHostId: (hostId: string) =>
-          clientsByHostId.value.get(hostId) ?? null,
-      },
-    }),
-  };
+  const state = await import("./chat-indicator-host-scopes-state");
+  return { ...actual, useHostBinding: state.fixtureHostBinding };
 });
 vi.mock("@/hooks/host/use-host-directory-reading", async (importOriginal) => {
   const actual =
     await importOriginal<
       typeof import("@/hooks/host/use-host-directory-reading")
     >();
-  const directory = () => [...clientsByHostId.value.keys()].map(entryForHostId);
-  return {
-    ...actual,
-    useHostDirectoryReading: () => {
-      const entries = directory();
-      observedDirectories.value.push(entries);
-      return { entries, loading: false };
-    },
-  };
+  const state = await import("./chat-indicator-host-scopes-state");
+  return { ...actual, useHostDirectoryReading: state.fixtureDirectoryReading };
 });
-const feedMode = vi.hoisted((): { value: "local" | "cloud" } => ({
-  value: "local",
-}));
-const indicatorReadBehavior = vi.hoisted(() => ({
-  hostId: null as string | null,
-  mode: "normal" as "normal" | "pending" | "failed",
-}));
+vi.mock("@/hooks/host/use-host-client-for-host-id", async () => {
+  const state = await import("./chat-indicator-host-scopes-state");
+  return { useHostClientForHostId: state.fixtureClientForHostId };
+});
 
-vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  useHostClientForHostId: (hostId: string | null) =>
-    hostId === null ? null : (clientsByHostId.value.get(hostId) ?? null),
-}));
-
-const servingHost = vi.hoisted((): { value: string | null } => ({
-  value: null,
-}));
-
-vi.mock("@/hooks/host/use-notifications-serving-host-entry", () => ({
-  useNotificationsServingHostId: () => servingHost.value,
-}));
+vi.mock("@/hooks/host/use-notifications-serving-host-entry", async () => {
+  const state = await import("./chat-indicator-host-scopes-state");
+  return { useNotificationsServingHostId: () => state.servingHost.value };
+});
 
 vi.mock("@/lib/notifications/notification-feed-mode", async (importActual) => {
   // Spread the real module: production reads the PARTITIONED_* floor constants
@@ -141,9 +112,10 @@ vi.mock("@/lib/notifications/notification-feed-mode", async (importActual) => {
     await importActual<
       typeof import("@/lib/notifications/notification-feed-mode")
     >();
+  const state = await import("./chat-indicator-host-scopes-state");
   return {
     ...actual,
-    useNotificationFeedMode: () => feedMode.value,
+    useNotificationFeedMode: () => state.feedMode.value,
     useNotificationFeedModeSettling: () => false,
   };
 });
@@ -151,41 +123,6 @@ vi.mock("@/lib/notifications/notification-feed-mode", async (importActual) => {
 vi.mock("sonner", () => ({
   toast: { error: vi.fn(), success: vi.fn() },
 }));
-
-interface HostStub {
-  /** Every chat id set this host was actually ASKED about, in order. */
-  readonly asked: string[][];
-  readonly requestIds: string[];
-  readonly abortedRequestIds: string[];
-}
-
-interface Harness {
-  readonly queryClient: QueryClient;
-  readonly hosts: Map<string, HostStub>;
-}
-
-function lit(
-  flags: Partial<HostNotificationsIndicatorState>,
-): HostNotificationsIndicatorState {
-  return {
-    pendingApproval: false,
-    pendingInterview: false,
-    pendingFork: false,
-    unreadFailure: false,
-    unreadDone: false,
-    unreadCount: 0,
-    ...flags,
-  };
-}
-
-/**
- * A host that answers ONLY about chats it owns - which is what the real RPC
- * does, since it is computed over that host's own SQLite rows. A host asked
- * about someone else's chat returns nothing for it.
- */
-type OwnedIndicatorRows = ReadonlyArray<
-  readonly [string, Record<string, HostNotificationsIndicatorState>]
->;
 
 /** Walks plain objects and arrays only; class instances own their own graph. */
 function reachesAny(root: unknown, targets: ReadonlySet<unknown>): boolean {
@@ -209,127 +146,6 @@ function reachesAny(root: unknown, targets: ReadonlySet<unknown>): boolean {
     }
   }
   return false;
-}
-
-function entryForHostId(hostId: string) {
-  if (hostId === HOST_A) return mockLocalHostEntry;
-  if (hostId === HOST_B) return mockRemoteHostEntry;
-  return { ...mockRemoteHostEntry, hostId };
-}
-
-function createHarness(ownedEntries: OwnedIndicatorRows): Harness {
-  return createHarnessForHosts(ownedEntries, [HOST_A, HOST_B]);
-}
-
-function createHarnessForHosts(
-  ownedEntries: OwnedIndicatorRows,
-  hostIds: ReadonlyArray<string>,
-): Harness {
-  const owned = new Map<
-    string,
-    Record<string, HostNotificationsIndicatorState>
-  >(ownedEntries);
-  const queryClient = createAppQueryClient();
-  queryClient.setDefaultOptions({
-    queries: { ...queryClient.getDefaultOptions().queries, retry: false },
-    mutations: { retry: false },
-  });
-  const hosts = new Map<string, HostStub>();
-  clientsByHostId.value = new Map();
-  let requestId = 0;
-  const entries = hostIds.map(entryForHostId);
-  for (const entry of entries) {
-    const stub: HostStub = { asked: [], requestIds: [], abortedRequestIds: [] };
-    const rows = owned.get(entry.hostId) ?? {};
-    const messenger = new MockHostMessenger<HostRpcRegistry>({
-      registry: hostRpcRegistry,
-      requestId: () => {
-        requestId += 1;
-        return `request-${String(requestId)}`;
-      },
-      handlers: {
-        "host.notifications.indicatorState": (
-          params: HostNotificationsIndicatorStateRequest,
-        ) => {
-          stub.asked.push([...params.chatIds]);
-          if (
-            indicatorReadBehavior.hostId === entry.hostId &&
-            indicatorReadBehavior.mode === "pending"
-          ) {
-            return new Promise<HostNotificationsIndicatorStateResponse>(
-              () => undefined,
-            );
-          }
-          if (
-            indicatorReadBehavior.hostId === entry.hostId &&
-            indicatorReadBehavior.mode === "failed"
-          ) {
-            throw new Error("indicatorState unavailable");
-          }
-          const chats: Record<string, HostNotificationsIndicatorState> = {};
-          for (const chatId of params.chatIds) {
-            if (Object.hasOwn(rows, chatId)) chats[chatId] = rows[chatId];
-          }
-          return { epics: {}, chats, complete: true };
-        },
-      },
-    });
-    messenger.subscribe((event) => {
-      if (event.kind === "request") stub.requestIds.push(event.requestId);
-      if (
-        event.kind === "response" &&
-        event.error?.name === "HostRequestAbortedError"
-      ) {
-        stub.abortedRequestIds.push(event.requestId);
-      }
-    });
-    const spine = new HostClient<HostRpcRegistry>({
-      registry: hostRpcRegistry,
-      invalidator: createHostQueryInvalidator(queryClient),
-      findHostById: (hostId) => (hostId === entry.hostId ? entry : null),
-      messenger,
-    });
-    spine.setRequestContext(
-      createRequestContextFixture({ origin: "renderer", bearerToken: "token" }),
-    );
-    hosts.set(entry.hostId, stub);
-    clientsByHostId.value.set(entry.hostId, spine.createRequester(entry));
-  }
-  useAuthStore.setState({
-    contextMetadata: { userId: "user-a", username: "user-a" },
-  });
-  return { queryClient, hosts };
-}
-
-/**
- * One tab's indicator read, host-qualified end to end: the probe reads with
- * its tab's bound host (the same `originHostId` a real host-bound tab icon
- * passes), and its key and test id carry the host too - `chatId` is
- * host-minted, so two tabs can legitimately share one under different hosts
- * and a chatId-only key would collide in that exact test.
- */
-function Probe(props: {
-  readonly hostId: string;
-  readonly chatId: string;
-}): ReactNode {
-  const state = useSurfaceNotificationIndicatorState(
-    {
-      epicId: "epic-1",
-      chatId: props.chatId,
-    },
-    props.hostId,
-  );
-  return (
-    <span data-testid={`probe-${props.hostId}-${props.chatId}`}>
-      {[
-        state.pendingFork ? "fork" : "",
-        state.pendingApproval ? "approval" : "",
-        state.unreadFailure ? "failure" : "",
-      ]
-        .filter((flag) => flag.length > 0)
-        .join(",")}
-    </span>
-  );
 }
 
 function FoldRenderProbe(props: {
@@ -644,32 +460,6 @@ function renderDefaultStrip(
   renderStrip(harness, tabs, undefined);
 }
 
-function primeChatQueries(
-  queryClient: QueryClient,
-  hostId: string,
-  chatIds: ReadonlyArray<string>,
-): void {
-  for (const params of indicatorRequests([], chatIds, {}, undefined)) {
-    queryClient.setQueryData(
-      [
-        ...queryKeys.hostMethod(
-          hostId,
-          "host.notifications.indicatorState",
-          params,
-        ),
-        notificationsQueryKeys.indicatorIdentity("user-a"),
-      ],
-      {
-        epics: {},
-        chats: Object.fromEntries(
-          params.chatIds.map((chatId) => [chatId, lit({})]),
-        ),
-        complete: true,
-      },
-    );
-  }
-}
-
 function renderSparseStrip(
   harness: Harness,
   allTabs: ReadonlyArray<{ readonly hostId: string; readonly chatId: string }>,
@@ -784,7 +574,8 @@ describe("ChatIndicatorHostScopes", () => {
     expect(harness.hosts.size).toBe(0);
   });
 
-  it("keeps the 500-host observer burst below its latency budget", async () => {
+  // The burst's time budget is `chat-indicator-host-scopes-burst.measure.ts`.
+  it("commits a 500-update observer burst as often as a single update", async () => {
     const hostIds = Array.from(
       { length: 500 },
       (_unused, index) => `burst500-host-${String(index).padStart(3, "0")}`,
@@ -811,45 +602,55 @@ describe("ChatIndicatorHostScopes", () => {
         </Profiler>
       </QueryClientProvider>,
     );
-    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
-    const targets = tabs.map((tab) => {
-      const params = indicatorRequests([], [tab.chatId], {}, undefined)[0];
-      const key = [
-        ...queryKeys.hostMethod(
-          tab.hostId,
-          "host.notifications.indicatorState",
-          params,
-        ),
-        notificationsQueryKeys.indicatorIdentity("user-a"),
-      ];
-      const query = harness.queryClient
-        .getQueryCache()
-        .find({ queryKey: key, exact: true });
-      if (query === undefined || query.state.data === undefined)
-        throw new Error("A mounted observer query is missing");
-      return { tab, key };
+    await act(async () => {
+      await fetchesSettled(harness.queryClient);
     });
-    let elapsedMs = 0;
+    const keys = tabs.map((tab) => [
+      ...queryKeys.hostMethod(
+        tab.hostId,
+        "host.notifications.indicatorState",
+        indicatorRequests([], [tab.chatId], {}, undefined)[0],
+      ),
+      notificationsQueryKeys.indicatorIdentity("user-a"),
+    ]);
+    const answer = (
+      chatId: string,
+      flags: Partial<HostNotificationsIndicatorState>,
+    ) => ({
+      epics: {},
+      chats: { [chatId]: lit(flags) },
+      complete: true,
+    });
+    const probeText = (index: number) =>
+      screen.getByTestId(`probe-${tabs[index].hostId}-${tabs[index].chatId}`)
+        .textContent;
+
+    const beforeSingle = commits.length;
     act(() => {
-      const priorCommits = commits.length;
-      const started = performance.now();
-      for (const { tab, key } of targets) {
-        harness.queryClient.setQueryData(key, {
-          epics: {},
-          chats: { [tab.chatId]: lit({ pendingFork: true }) },
-          complete: true,
-        });
-      }
-      elapsedMs = performance.now() - started;
-      expect(commits).toHaveLength(priorCommits);
+      harness.queryClient.setQueryData(
+        keys[0],
+        answer(tabs[0].chatId, { pendingFork: true }),
+      );
     });
-    await waitFor(() =>
-      expect(
-        screen.getByTestId(`probe-${tabs[0].hostId}-${tabs[0].chatId}`)
-          .textContent,
-      ).toBe("fork"),
-    );
-    expect(elapsedMs).toBeLessThan(50);
+    await waitFor(() => expect(probeText(0)).toBe("fork"));
+    const singleUpdateCommits = commits.length - beforeSingle;
+
+    const beforeBurst = commits.length;
+    act(() => {
+      tabs.forEach((tab, index) => {
+        harness.queryClient.setQueryData(
+          keys[index],
+          answer(tab.chatId, { pendingApproval: true }),
+        );
+      });
+      expect(commits).toHaveLength(beforeBurst);
+    });
+    await waitFor(() => {
+      expect(probeText(0)).toBe("approval");
+      expect(probeText(tabs.length - 1)).toBe("approval");
+    });
+    expect(singleUpdateCommits).toBeGreaterThan(0);
+    expect(commits.length - beforeBurst).toBe(singleUpdateCommits);
   });
 
   it("keeps unaffected host query options on their own owner slices", async () => {
@@ -864,23 +665,30 @@ describe("ChatIndicatorHostScopes", () => {
     let currentOwnerValues: Record<string, string> = Object.fromEntries(
       tabs.map((tab) => [tab.chatId, `epic-${tab.hostId}`]),
     );
-    const ownerReadsByGeneration = new Map<number, Map<string, number>>();
+    // One counter per owner-map generation, plus one across all of them.
+    const generations: Array<{ total: number; readonly ids: Set<string> }> = [];
+    let readsOfAnyGeneration = 0;
     const makeOwners = (
       values: Record<string, string>,
-      generation: number,
     ): Readonly<Record<string, string>> => {
-      const reads = new Map<string, number>();
-      ownerReadsByGeneration.set(generation, reads);
+      const reads = { total: 0, ids: new Set<string>() };
+      generations.push(reads);
       return new Proxy(values, {
         getOwnPropertyDescriptor(target, property) {
           if (typeof property === "string") {
-            reads.set(property, (reads.get(property) ?? 0) + 1);
+            reads.total += 1;
+            reads.ids.add(property);
+            readsOfAnyGeneration += 1;
           }
           return Reflect.getOwnPropertyDescriptor(target, property);
         },
       });
     };
-    let owners = makeOwners(currentOwnerValues, 0);
+    const expectEachChatReadOnce = (generation: number) => {
+      expect(generations[generation].ids.size).toBe(tabs.length);
+      expect(generations[generation].total).toBe(tabs.length);
+    };
+    let owners = makeOwners(currentOwnerValues);
     let scopes = chatIndicatorHostScopes(tabs);
     const harness = createHarnessForHosts([], hostIds);
     for (const hostId of hostIds) {
@@ -906,6 +714,8 @@ describe("ChatIndicatorHostScopes", () => {
       }
       throw new Error(`No query options were built for ${hostId}`);
     };
+    const optionBuilds = (hostId: string) =>
+      optionsSpy.mock.calls.filter((call) => call[2].hostId === hostId).length;
     const latestFleetHost = (hostId: string) => {
       const result = fleetSpy.mock.results.at(-1);
       if (result?.type !== "return")
@@ -914,7 +724,6 @@ describe("ChatIndicatorHostScopes", () => {
       if (host === undefined) throw new Error(`The fleet omitted ${hostId}`);
       return host;
     };
-    const exactlyOneRead = () => new Map(tabs.map((tab) => [tab.chatId, 1]));
     const tree = () => (
       <QueryClientProvider client={harness.queryClient}>
         <ChatIndicatorHostScopes
@@ -927,14 +736,12 @@ describe("ChatIndicatorHostScopes", () => {
       </QueryClientProvider>
     );
     const view = render(tree());
-    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
-    expect(ownerReadsByGeneration.get(0)).toEqual(exactlyOneRead());
+    await act(async () => {
+      await fetchesSettled(harness.queryClient);
+    });
+    expectEachChatReadOnce(0);
     const buildCounts = new Map(
-      hostIds.map((hostId) => [
-        hostId,
-        optionsSpy.mock.calls.filter((call) => call[2].hostId === hostId)
-          .length,
-      ]),
+      hostIds.map((hostId) => [hostId, optionBuilds(hostId)]),
     );
     const requestSlicesByHost = new Map(
       hostIds.map((hostId) => [hostId, latestOptions(hostId)[0].requests]),
@@ -946,45 +753,35 @@ describe("ChatIndicatorHostScopes", () => {
     for (let index = 0; index < hostIds.length; index += 1) {
       const hostId = hostIds[index];
       const chatId = `owner-slice-added-${String(index).padStart(3, "0")}`;
+      const earlierTotals = generations.map((reads) => reads.total);
       currentOwnerValues = {
         ...currentOwnerValues,
         [chatId]: `epic-${hostId}`,
       };
-      const nextGeneration = index + 1;
-      owners = makeOwners(currentOwnerValues, nextGeneration);
+      owners = makeOwners(currentOwnerValues);
       ownerMaps.push(currentOwnerValues, owners);
       tabs.push({ hostId, chatId });
       scopes = chatIndicatorHostScopes(tabs);
-      const priorGenerationReads = new Map(
-        Array.from(ownerReadsByGeneration.entries())
-          .filter(([generation]) => generation < nextGeneration)
-          .map(([generation, reads]) => [generation, new Map(reads)]),
-      );
       const previousRequests = harness.hosts.get(hostId)?.asked.length ?? 0;
       view.rerender(tree());
-      await waitFor(() => {
-        expect(harness.queryClient.isFetching()).toBe(0);
-        expect(harness.hosts.get(hostId)?.asked.length).toBeGreaterThan(
-          previousRequests,
-        );
+      await act(async () => {
+        await fetchesSettled(harness.queryClient);
       });
-      expect(ownerReadsByGeneration.get(nextGeneration)).toEqual(
-        exactlyOneRead(),
+      expect(harness.hosts.get(hostId)?.asked.length).toBeGreaterThan(
+        previousRequests,
       );
-      for (const [generation, reads] of priorGenerationReads) {
-        expect(ownerReadsByGeneration.get(generation)).toEqual(reads);
-      }
+      expectEachChatReadOnce(index + 1);
+      expect(generations[index + 1].ids.has(chatId)).toBe(true);
+      expect(
+        generations.slice(0, earlierTotals.length).map((reads) => reads.total),
+      ).toEqual(earlierTotals);
       expect(latestOptions(hostId)[0].requests).not.toBe(
         requestSlicesByHost.get(hostId),
       );
       expect(latestFleetHost(hostId).chatIds).toContain(chatId);
       for (const otherHostId of hostIds) {
         if (otherHostId === hostId) continue;
-        expect(
-          optionsSpy.mock.calls.filter(
-            (call) => call[2].hostId === otherHostId,
-          ),
-        ).toHaveLength(buildCounts.get(otherHostId) ?? 0);
+        expect(optionBuilds(otherHostId)).toBe(buildCounts.get(otherHostId));
         expect(latestOptions(otherHostId)[0].requests).toBe(
           requestSlicesByHost.get(otherHostId),
         );
@@ -992,23 +789,13 @@ describe("ChatIndicatorHostScopes", () => {
           chatIdsByHost.get(otherHostId),
         );
       }
-      buildCounts.set(
-        hostId,
-        optionsSpy.mock.calls.filter((call) => call[2].hostId === hostId)
-          .length,
-      );
+      buildCounts.set(hostId, optionBuilds(hostId));
       requestSlicesByHost.set(hostId, latestOptions(hostId)[0].requests);
       chatIdsByHost.set(hostId, latestFleetHost(hostId).chatIds);
 
-      const readsBeforeUnchangedRender = new Map(
-        Array.from(ownerReadsByGeneration.entries()).map(
-          ([generation, reads]) => [generation, new Map(reads)],
-        ),
-      );
+      const readsBeforeUnchangedRender = readsOfAnyGeneration;
       view.rerender(tree());
-      for (const [generation, reads] of readsBeforeUnchangedRender) {
-        expect(ownerReadsByGeneration.get(generation)).toEqual(reads);
-      }
+      expect(readsOfAnyGeneration).toBe(readsBeforeUnchangedRender);
     }
 
     // What the fleet returns, and every per-host slice its query options were
