@@ -48,6 +48,7 @@ interface Triple {
 
 interface ReplayResult {
   readonly texts: string[];
+  readonly reversedMatches: boolean;
   readonly peer: {
     slot: string;
     text: string;
@@ -64,6 +65,7 @@ function elementAt(doc: Y.Doc, index: number): Y.XmlElement {
 }
 
 function paragraphText(paragraph: Y.XmlElement): string {
+  if (paragraph.nodeName === "paragraph" && paragraph.length === 0) return "";
   const value = paragraph.get(0);
   if (!(value instanceof Y.XmlText)) throw new Error("Expected paragraph text");
   return String(value);
@@ -173,7 +175,9 @@ function runReplay(
   sources: readonly ArtifactBodyReplaySource[],
 ): ReplayResult {
   const authority = makeAuthority(triple.peer);
+  const reversed = new Y.Doc();
   try {
+    const frames = [Y.encodeStateAsUpdate(authority)];
     const peer = bodyElements(authority);
     const retained = new Map(
       triple.peer.map(([slot, text], index) => [peer[index], { slot, text }]),
@@ -182,14 +186,20 @@ function runReplay(
     const placements = sources.map((source) => {
       const staged = stage(authority, { source, sourceBinding, work });
       apply(authority, staged.update);
+      if (staged.update !== null) frames.push(staged.update);
       return {
         placed: staged.placedCarries.length === 1,
         write: staged.update !== null,
       };
     });
     const result = bodyElements(authority);
+    for (const frame of frames.reverse()) Y.applyUpdate(reversed, frame);
     return {
       texts: result.map(paragraphText),
+      reversedMatches:
+        Y.equalSnapshots(Y.snapshot(authority), Y.snapshot(reversed)) &&
+        JSON.stringify(bodyText(authority)) ===
+          JSON.stringify(bodyText(reversed)),
       peer: result.flatMap((block, index) => {
         const seed = retained.get(block);
         return seed === undefined
@@ -200,6 +210,7 @@ function runReplay(
     };
   } finally {
     authority.destroy();
+    reversed.destroy();
   }
 }
 
@@ -355,6 +366,235 @@ function collapseAdjacent(texts: readonly string[]): string[] {
   );
 }
 
+function choices(length: number, count: number, start: number): number[][] {
+  if (count === 0) return [[]];
+  return Array.from({ length: length - start - count + 1 }, (_, offset) => {
+    const index = start + offset;
+    return choices(length, count - 1, index + 1).map((rest) => [
+      index,
+      ...rest,
+    ]);
+  }).flat();
+}
+
+function oracleEdgeScore(left: string, right: string): number {
+  const length = Math.min(left.length, right.length);
+  const sizes = Array.from({ length }, (_, index) => index + 1);
+  const prefix = sizes.filter((n) => right.startsWith(left.slice(0, n))).length;
+  const suffix = sizes.filter((n) => right.endsWith(left.slice(-n))).length;
+  return Math.min(length, prefix + suffix);
+}
+
+function brutePairs(basis: readonly string[], peer: readonly string[]) {
+  const count = Math.min(basis.length, peer.length);
+  let bestExact = -1;
+  let bestEdges = -1;
+  let pairing = new Map<number, number>();
+  for (const left of choices(basis.length, count, 0)) {
+    for (const right of choices(peer.length, count, 0)) {
+      let exact = 0;
+      let edges = 0;
+      for (const [pair, index] of left.entries()) {
+        if (basis[index] === peer[right[pair]]) exact++;
+        else edges += oracleEdgeScore(basis[index], peer[right[pair]]);
+      }
+      if (exact > bestExact || (exact === bestExact && edges > bestEdges)) {
+        bestExact = exact;
+        bestEdges = edges;
+        pairing = new Map(left.map((index, pair) => [index, right[pair]]));
+      }
+    }
+  }
+  return pairing;
+}
+
+function alphabetWords(length: number): string[][] {
+  if (length === 0) return [[]];
+  return alphabetWords(length - 1).flatMap((prefix) =>
+    ["a", "bc"].map((letter) => [...prefix, letter]),
+  );
+}
+
+function alignedHistory(
+  left: readonly string[],
+  right: readonly string[],
+  includeExact: boolean,
+): Triple {
+  const basis = left.map((word, i) => word + "-" + String(i) + "-basis");
+  const peer = right.map((word, i) =>
+    includeExact && word === "a"
+      ? basis[(i + 1) % basis.length]
+      : word + "+" + String(i) + "+peer",
+  );
+  const pairs = brutePairs(basis, peer);
+  const slots = new Map(
+    [...pairs].map(([from, to]) => [to, "slot-" + String(from)]),
+  );
+  const local = basis.map((text) => text + " mine again");
+  const expectedOrder: string[] = [];
+  const uncontested: string[] = [];
+  let cursor = 0;
+  for (const [index, text] of local.entries()) {
+    const paired = pairs.get(index);
+    if (paired !== undefined) {
+      expectedOrder.push(...peer.slice(cursor, paired));
+      if (peer[paired] === basis[index])
+        uncontested.push("slot-" + String(index));
+      else expectedOrder.push(peer[paired]);
+      cursor = paired + 1;
+    }
+    expectedOrder.push(text);
+  }
+  expectedOrder.push(...peer.slice(cursor));
+  return {
+    name: left.join(",") + " against " + right.join(","),
+    base: basis.map((text, i) => ["slot-" + String(i), text]),
+    middle: basis.map((text, i) => ["slot-" + String(i), text + " mine"]),
+    local: local.map((text, i) => ["slot-" + String(i), text]),
+    peer: peer.map((text, i) => [slots.get(i) ?? "peer-" + String(i), text]),
+    uncontested,
+    expectedOrder,
+  };
+}
+
+function deletionHistories(): Triple[] {
+  const first = ["first", "First"] as const;
+  const last = ["last", "Last"] as const;
+  const extra = ["extra", "Peer addition"] as const;
+  const histories = [
+    {
+      name: "delete one of several",
+      base: [first, last],
+      middle: [first, last],
+      local: [last],
+    },
+    { name: "delete all", base: [first, last], middle: [last], local: [] },
+    { name: "delete last remaining", base: [last], middle: [last], local: [] },
+  ];
+  return histories.flatMap((history) => {
+    const deleted = history.base.filter(
+      ([slot]) => !history.local.some(([kept]) => kept === slot),
+    );
+    const changedSlot = deleted[0][0];
+    const changed: Body = history.base.map(([slot, text]) => [
+      slot,
+      slot === changedSlot ? text + " peer edit" : text,
+    ]);
+    const variants: readonly (readonly [string, Body])[] = [
+      ["unchanged", history.base],
+      ["changed", changed],
+      ["with an insertion", [extra, ...history.base]],
+    ];
+    return variants.map(([variant, peer]) => {
+      const unchanged = new Map(history.base);
+      const uncontested: string[] = deleted.flatMap(([slot]) =>
+        peer.some(
+          ([peerSlot, text]) =>
+            peerSlot === slot && unchanged.get(slot) === text,
+        )
+          ? [slot]
+          : [],
+      );
+      const expected = peer
+        .filter(([slot]) => !uncontested.includes(slot))
+        .map(([, text]) => text);
+      return {
+        ...history,
+        name: history.name + " against " + variant,
+        peer,
+        uncontested,
+        expectedOrder: expected.length === 0 ? [""] : expected,
+      };
+    });
+  });
+}
+
+function complementaryDeletions(size: number): Triple[] {
+  const base: Body = Array.from({ length: size }, (_, i) => [
+    "slot-" + String(i),
+    "Paragraph " + String(i),
+  ]);
+  const masks = Array.from({ length: (1 << size) - 1 }, (_, i) => i + 1);
+  const remaining = (deleted: number): Body =>
+    base.filter((_, index) => (deleted & (1 << index)) === 0);
+  return masks.flatMap((authored) =>
+    masks.flatMap((peer) => {
+      if ((authored & peer) !== 0) return [];
+      const surviving = remaining(authored | peer).map(([, text]) => text);
+      return [
+        {
+          name:
+            "authored deletion " +
+            String(authored) +
+            " and peer deletion " +
+            String(peer),
+          base,
+          middle: remaining(authored & (authored - 1)),
+          local: remaining(authored),
+          peer: remaining(peer),
+          uncontested: base.flatMap(([slot], index) =>
+            (authored & (1 << index)) !== 0 ? [slot] : [],
+          ),
+          expectedOrder: surviving.length === 0 ? [""] : surviving,
+        },
+      ];
+    }),
+  );
+}
+
+const gapVariants = [
+  ["append", "before"],
+  ["append", "after"],
+  ["prepend", "before"],
+  ["prepend", "after"],
+  ["middle", "before"],
+  ["middle", "after"],
+] as const;
+
+function gapPairingHistories(): Triple[] {
+  return gapVariants.flatMap((left) =>
+    [[], ...gapVariants.map((right) => [right])].map((rest) => {
+      const base: Paragraph[] = [];
+      const middle: Paragraph[] = [];
+      const local: Paragraph[] = [];
+      const peer: Paragraph[] = [];
+      const expectedOrder: string[] = [];
+      for (const [index, [edit, position]] of [left, ...rest].entries()) {
+        const [start, end] = index === 0 ? ["Draft", "text"] : ["Notes", "end"];
+        const slot = start;
+        const basis = start + " " + end;
+        const variant = (word: string): string => {
+          if (edit === "append") return basis + " " + word;
+          if (edit === "prepend") return word + " " + basis;
+          return start + " " + word + " " + end;
+        };
+        const theirs = variant("peer");
+        const ours = variant("mine again");
+        const extra = "§ unrelated " + String(index) + " §";
+        const insertion = [slot + "-extra", extra] as const;
+        base.push([slot, basis]);
+        middle.push([slot, variant("mine")]);
+        local.push([slot, ours]);
+        if (position === "before") {
+          peer.push(insertion, [slot, theirs]);
+          expectedOrder.push(extra, theirs, ours);
+        } else {
+          peer.push([slot, theirs], insertion);
+          expectedOrder.push(theirs, ours, extra);
+        }
+      }
+      return {
+        name: [left, ...rest].flat().join(" "),
+        base,
+        middle,
+        local,
+        peer,
+        expectedOrder,
+      };
+    }),
+  );
+}
+
 function insertionsByGap(body: Body, basis: ReadonlyMap<string, string>) {
   const positions = new Map<string | undefined, Paragraph[]>();
   let after: string | undefined;
@@ -445,6 +685,7 @@ function insertionOrderViolations(
 
 function violations(triple: Triple, replay: ReplayResult): string[] {
   const errors: string[] = [];
+  if (!replay.reversedMatches) errors.push("opposite delivery order diverges");
   const base = new Map(triple.base);
   const authored = triple.local.filter(
     ([slot, text]) => base.get(slot) !== text,
@@ -529,6 +770,297 @@ describe("authored paragraph continuity across body writes", () => {
     const triples = pairedParagraphHistories();
     expect(triples).toHaveLength(196);
     expectReplayHistories(triples);
+  });
+
+  it("covers 42 placements beside recognisably edited peer paragraphs", () => {
+    const triples = gapPairingHistories();
+    expect(triples).toHaveLength(42);
+    expectReplayHistories(triples);
+  });
+
+  it("matches the exhaustive ordered pairing oracle on 420 small gaps", () => {
+    const basis = [1, 2, 3].flatMap(alphabetWords);
+    const peer = [1, 2, 3, 4].flatMap(alphabetWords);
+    const triples = basis.flatMap((left) =>
+      peer.map((right) => alignedHistory(left, right, false)),
+    );
+    expect(triples).toHaveLength(420);
+    expectReplayHistories(triples);
+  });
+
+  it("matches the exhaustive exact-first oracle on 420 additional gaps", () => {
+    const basis = [1, 2, 3].flatMap(alphabetWords);
+    const peer = [1, 2, 3, 4].flatMap(alphabetWords);
+    const triples = basis.flatMap((left) =>
+      peer.map((right) => alignedHistory(left, right, true)),
+    );
+    expect(triples).toHaveLength(420);
+    expectReplayHistories(triples);
+  });
+
+  it("only replaces uncontested deletions and persists a real empty paragraph", () => {
+    const triples = deletionHistories();
+    expect(triples).toHaveLength(9);
+    expectReplayHistories(triples);
+  });
+
+  it("replays all 14 complementary deletion histories across two and three paragraphs", () => {
+    const triples = [2, 3].flatMap(complementaryDeletions);
+    expect(triples).toHaveLength(14);
+    expectReplayHistories(triples);
+  });
+
+  it("retypes after raw Undo without preserving a replay-created blank", () => {
+    const draft = ["draft", "Draft"] as const;
+    const next = ["next", "Next"] as const;
+    const realBlank = ["peer-blank", ""] as const;
+    const history = {
+      base: [draft],
+      middle: [],
+      local: [next],
+      uncontested: ["draft"],
+    };
+    expectReplayHistories([
+      {
+        ...history,
+        name: "raw Undo then retype",
+        peer: [draft],
+        expectedOrder: ["Next"],
+      },
+      {
+        ...history,
+        name: "raw Undo then retype beside a peer blank",
+        peer: [realBlank, draft],
+        expectedOrder: ["", "Next"],
+      },
+    ]);
+  });
+
+  it("retains the replay-created paragraph after a peer writes in it", () => {
+    const draft: Body = [["draft", "Draft"]];
+    const { successive } = authoredHistory(draft, [[], [["next", "Next"]]]);
+    const authority = makeAuthority(draft);
+    const work = new OwedBodyWork();
+    try {
+      const stageCut = (source: ArtifactBodyReplaySource) => {
+        const staged = stage(authority, { source, sourceBinding, work });
+        expect(staged.placedCarries).toHaveLength(1);
+        expect(staged.update).not.toBeNull();
+        apply(authority, staged.update);
+      };
+      stageCut(successive[0]);
+      expect(bodyText(authority)).toEqual([""]);
+      const blank = elementAt(authority, 0);
+      blank.push([new Y.XmlText("Peer wrote here")]);
+      stageCut(successive[1]);
+      expect(elementAt(authority, 0)).toBe(blank);
+      expect(bodyText(authority)).toEqual(["Peer wrote here", "Next"]);
+    } finally {
+      authority.destroy();
+    }
+  });
+
+  it("keeps both authored variants beside their own peer in equal-size gaps", () => {
+    expectReplayHistories([
+      {
+        name: "B",
+        base: [
+          ["one", "Draft"],
+          ["two", "Draft details"],
+        ],
+        middle: [
+          ["one", "Draft m"],
+          ["two", "Draft details m"],
+        ],
+        local: [
+          ["one", "Draft mine"],
+          ["two", "Draft details mine"],
+        ],
+        peer: [
+          ["one", "Overview"],
+          ["two", "Draft details peer"],
+        ],
+        expectedOrder: [
+          "Overview",
+          "Draft mine",
+          "Draft details peer",
+          "Draft details mine",
+        ],
+      },
+      {
+        name: "A",
+        base: [
+          ["one", "shared first"],
+          ["two", "shared second tail"],
+          ["anchor", "anchor"],
+        ],
+        middle: [
+          ["one", "shared first m"],
+          ["two", "shared second tail m"],
+          ["anchor", "anchor"],
+        ],
+        local: [
+          ["one", "shared first mine"],
+          ["two", "shared second tail mine"],
+          ["anchor", "anchor"],
+        ],
+        peer: [
+          ["one", "Peer rewrote first"],
+          ["two", "shared second tail!"],
+          ["anchor", "anchor"],
+        ],
+        expectedOrder: [
+          "Peer rewrote first",
+          "shared first mine",
+          "shared second tail!",
+          "shared second tail mine",
+          "anchor",
+        ],
+      },
+    ]);
+  });
+
+  it("keeps an unrelated introduction before the peer and authored draft", () => {
+    expectReplayHistories([
+      {
+        name: "intro before edited Draft and anchored Tail",
+        base: [
+          ["draft", "Draft"],
+          ["tail", "Tail"],
+        ],
+        middle: [
+          ["draft", "Draft m"],
+          ["tail", "Tail"],
+        ],
+        local: [
+          ["draft", "Draft mine"],
+          ["tail", "Tail"],
+        ],
+        peer: [
+          ["intro", "New intro"],
+          ["draft", "Draft peer"],
+          ["tail", "Tail"],
+        ],
+        expectedOrder: ["New intro", "Draft peer", "Draft mine", "Tail"],
+      },
+    ]);
+  });
+
+  it("uses the earliest best match on a tie and keeps matches inside anchors", () => {
+    const draft = {
+      base: [["draft", "Draft"]] as const,
+      middle: [["draft", "Draft m"]] as const,
+      local: [["draft", "Draft mine"]] as const,
+    };
+    const tail = ["tail", "Tail"] as const;
+    expectReplayHistories([
+      {
+        ...draft,
+        name: "two later peer paragraphs tie",
+        peer: [
+          ["intro", "New intro"],
+          ["draft", "Draft left"],
+          ["two", "Draft right"],
+        ],
+        expectedOrder: ["New intro", "Draft left", "Draft mine", "Draft right"],
+      },
+      {
+        name: "similarity lies beyond the unchanged tail",
+        base: [...draft.base, tail],
+        middle: [...draft.middle, tail],
+        local: [...draft.local, tail],
+        peer: [["draft", "New intro"], tail, ["extra", "Draft peer"]],
+        expectedOrder: ["New intro", "Draft mine", "Tail", "Draft peer"],
+      },
+    ]);
+  });
+
+  it("falls back on zero shared Unicode code points", () => {
+    expectReplayHistories([
+      {
+        name: "distinct emoji have no shared character",
+        base: [["slot", "😀a"]],
+        middle: [["slot", "my"]],
+        local: [["slot", "my text"]],
+        peer: [
+          ["slot", "xyz"],
+          ["extra", "😁z"],
+        ],
+        expectedOrder: ["xyz", "my text", "😁z"],
+      },
+    ]);
+  });
+
+  it("prefers exact content while retaining each paired peer paragraph's identity", () => {
+    const draft = {
+      base: [["draft", "Draft"]] as const,
+      middle: [["draft", "Draft m"]] as const,
+      local: [["draft", "Draft mine"]] as const,
+      uncontested: ["draft"],
+    };
+    expectReplayHistories([
+      {
+        ...draft,
+        name: "exact Draft after another peer paragraph",
+        peer: [
+          ["extra", "Overview"],
+          ["draft", "Draft"],
+        ],
+        expectedOrder: ["Overview", "Draft mine"],
+      },
+      {
+        ...draft,
+        name: "unchanged positional paragraph and related extra",
+        peer: [
+          ["draft", "Draft"],
+          ["extra", "Draft peer"],
+        ],
+        expectedOrder: ["Draft mine", "Draft peer"],
+      },
+      {
+        name: "exact Draft and related Alpha after a peer addition",
+        base: [
+          ["alpha", "Alpha"],
+          ["draft", "Draft"],
+        ],
+        middle: [
+          ["alpha", "Alpha m"],
+          ["draft", "Draft m"],
+        ],
+        local: [
+          ["alpha", "Alpha mine"],
+          ["draft", "Draft mine"],
+        ],
+        peer: [
+          ["extra", "New"],
+          ["alpha", "Alpha peer"],
+          ["draft", "Draft"],
+        ],
+        uncontested: ["draft"],
+        expectedOrder: ["New", "Alpha peer", "Alpha mine", "Draft mine"],
+      },
+      {
+        name: "exact Hi beats a longer paragraph sharing its whole prefix",
+        base: [["hi", "Hi"]],
+        middle: [["hi", "Hi m"]],
+        local: [["hi", "Hi mine"]],
+        peer: [
+          ["extra", "Hi there friend"],
+          ["hi", "Hi"],
+        ],
+        uncontested: ["hi"],
+        expectedOrder: ["Hi there friend", "Hi mine"],
+      },
+      {
+        ...draft,
+        name: "earliest duplicated exact Draft retains its identity",
+        peer: [
+          ["draft", "Draft"],
+          ["extra", "Draft"],
+        ],
+        expectedOrder: ["Draft mine", "Draft"],
+      },
+    ]);
   });
 
   it("places a conflicting edit before unrelated peer additions", () => {
