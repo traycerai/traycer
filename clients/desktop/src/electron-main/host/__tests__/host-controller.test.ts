@@ -9321,6 +9321,121 @@ describe("applyPendingLoginItemRevisionIfIdle", () => {
     expect(registerHostLoginItem).toHaveBeenCalledTimes(1);
   });
 
+  it("packaged production refresh checks protected recovery before any bootout", async () => {
+    const packagedDescriptor = Object.getOwnPropertyDescriptor(
+      app,
+      "isPackaged",
+    );
+    Object.defineProperty(app, "isPackaged", {
+      value: true,
+      configurable: true,
+    });
+    try {
+      vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+      const controller = newController("production");
+      writeInstallRecord("production", {
+        version: "1.7.0",
+        runtimeVersion: "1.7.0",
+      });
+      writePidMetadata("production", { version: "1.7.0", pid: process.pid });
+      vi.mocked(hasUnappliedPendingLoginItemRevision).mockResolvedValue(true);
+      const events: string[] = [];
+      vi.mocked(runBundledTraycerCliJson).mockImplementation(async (args) => {
+        if (args[1] === "check-protected-recovery") {
+          events.push("check-protected-recovery");
+          return { eligible: false };
+        }
+        return {};
+      });
+      vi.mocked(registerHostLoginItem).mockImplementation(async () => {
+        events.push("bootout");
+        return "enabled";
+      });
+
+      const outcome =
+        await controller.applyPendingLoginItemRevisionIfIdle("outside-lane");
+
+      expect(events).toEqual(["check-protected-recovery"]);
+      expect(
+        vi.mocked(runBundledTraycerCliJson).mock.calls.map(([args]) => args),
+      ).toEqual([["host", "check-protected-recovery"]]);
+      expect(registerHostLoginItem).not.toHaveBeenCalled();
+      expect(unregisterHostLoginItemGuarded).not.toHaveBeenCalled();
+      expect(
+        vi
+          .mocked(streamBundledTraycerCliJson)
+          .mock.calls.map(([input]) => input.args),
+      ).toEqual([]);
+      expect(outcome).toEqual({
+        kind: "deferred",
+        message: "An update is activating - the host will restart on its own.",
+      });
+      expect(controller.isPendingRevisionRefreshQuarantined()).toBe(false);
+    } finally {
+      if (packagedDescriptor)
+        Object.defineProperty(app, "isPackaged", packagedDescriptor);
+      else
+        Object.defineProperty(app, "isPackaged", {
+          value: false,
+          configurable: true,
+        });
+    }
+  });
+
+  it("packaged production refresh returns null on lock contention", async () => {
+    const packagedDescriptor = Object.getOwnPropertyDescriptor(
+      app,
+      "isPackaged",
+    );
+    Object.defineProperty(app, "isPackaged", {
+      value: true,
+      configurable: true,
+    });
+    try {
+      vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+      const controller = newControllerWithLockTiming(
+        "production",
+        async () => true,
+        50,
+        10,
+      );
+      writeInstallRecord("production", {
+        version: "1.7.0",
+        runtimeVersion: "1.7.0",
+      });
+      writePidMetadata("production", { version: "1.7.0", pid: process.pid });
+      vi.mocked(hasUnappliedPendingLoginItemRevision).mockResolvedValue(true);
+      vi.mocked(registerHostLoginItem).mockResolvedValue("enabled");
+
+      const held = await acquireDesktopCliLock({
+        lockPath: cliLockPath("production"),
+        reason: "packaged-pending-revision-lock",
+        waitMs: 0,
+        pollIntervalMs: 25,
+      });
+      if (held.kind !== "acquired") {
+        throw new Error("failed to seed a held lock for this test");
+      }
+      try {
+        const outcome =
+          await controller.applyPendingLoginItemRevisionIfIdle("outside-lane");
+        expect(outcome).toBeNull();
+        expect(controller.isPendingRevisionRefreshQuarantined()).toBe(false);
+        expect(registerHostLoginItem).not.toHaveBeenCalled();
+      } finally {
+        await held.handle.release();
+      }
+    } finally {
+      if (packagedDescriptor)
+        Object.defineProperty(app, "isPackaged", packagedDescriptor);
+      else
+        Object.defineProperty(app, "isPackaged", {
+          value: false,
+          configurable: true,
+        });
+    }
+  });
+
   // No marker: the debt is a service supervisor still running from a bundle
   // an auto-update replaced.
   describe("supervisor predating the bundle (no pending marker)", () => {
