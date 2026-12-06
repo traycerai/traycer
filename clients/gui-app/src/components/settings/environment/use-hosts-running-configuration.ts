@@ -65,6 +65,11 @@ export interface HostsRunningConfigurationRead {
    * given after it asked watches this entry's successes.
    */
   readonly listEntryHash: string | null;
+  /**
+   * `listEntryHash` while the reader asks for the list: the entry counts its
+   * refusals on that one entry, and starts over when it changes.
+   */
+  readonly refusalIdentity: string | null;
   /** Authority refusals the read has recorded; the entry ends a wait on a new one. */
   readonly refusalCount: number;
 }
@@ -138,6 +143,19 @@ export function useHostsRunningConfigurationRead(
     (personalTarget && personal.resolved && environmentId === null)
   )
     state = "failed";
+  // Hashed by the client, as the cache files it: the app replaces
+  // TanStack's `queryKeyHashFn`.
+  const listEntryHash =
+    environmentId === null
+      ? null
+      : queryClient.defaultQueryOptions({
+          queryKey: environmentCloudQuery(
+            "environment.host.list",
+            { environmentId },
+            viewerId,
+            [],
+          ).queryKey,
+        }).queryHash;
   return {
     membership: {
       hosts: model.hosts,
@@ -148,19 +166,8 @@ export function useHostsRunningConfigurationRead(
       readFailed: list.isError && !list.isFetching,
       retry,
     },
-    // Hashed by the client, as the cache files it: the app replaces
-    // TanStack's `queryKeyHashFn`.
-    listEntryHash:
-      environmentId === null
-        ? null
-        : queryClient.defaultQueryOptions({
-            queryKey: environmentCloudQuery(
-              "environment.host.list",
-              { environmentId },
-              viewerId,
-              [],
-            ).queryKey,
-          }).queryHash,
+    listEntryHash,
+    refusalIdentity: enabled ? listEntryHash : null,
     refusalCount:
       enabled &&
       environmentId !== null &&
