@@ -365,7 +365,10 @@ describe("parked stop speaks only to a guarded host generation", () => {
           identityRead.resolve();
           return identity.promise;
         });
-        return controller.stop(serviceLabelFor("production"), { force: true });
+        return controller.stop(serviceLabelFor("production"), {
+          stagedUpdate: false,
+          force: true,
+        });
       },
     );
     await identityRead.promise;
@@ -761,7 +764,11 @@ describe("requestCooperativeShutdown", () => {
       await expect(
         withStopIntent(createLinuxController(manager)).stopForRestart(
           serviceLabelFor("production"),
-          { force: false, shutdownMode: "require-cooperative" },
+          {
+            stagedUpdate: false,
+            force: false,
+            shutdownMode: "require-cooperative",
+          },
         ),
       ).rejects.toMatchObject({
         code: CLI_ERROR_CODES.HOST_STOP_INTENT_UNWRITABLE,
@@ -1863,6 +1870,7 @@ describe("the host refuses the update's claim as unverified or unchecked", () =>
       onTestFinished(() => kill.mockRestore());
 
       const rejection = requireCooperativeShutdown("production", "restart", {
+        stagedUpdate: false,
         force: false,
       });
 
@@ -1879,7 +1887,10 @@ describe("the host refuses the update's claim as unverified or unchecked", () =>
     MOCKS.callHostRpcAtEndpoint.mockResolvedValueOnce({ denied: "busy" });
 
     await expect(
-      requireCooperativeShutdown("production", "restart", { force: false }),
+      requireCooperativeShutdown("production", "restart", {
+        stagedUpdate: false,
+        force: false,
+      }),
     ).rejects.toMatchObject({
       code: CLI_ERROR_CODES.HOST_BUSY,
       message: "The host isn't ready to restart. The update is still waiting.",

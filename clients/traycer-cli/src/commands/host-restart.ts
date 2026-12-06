@@ -289,7 +289,7 @@ export function buildHostRestartCommand(args: HostRestartArgs): CommandFn {
                 },
                 controller,
                 label,
-                { force: args.force, ...shutdown },
+                { stagedUpdate: false, force: args.force, ...shutdown },
                 "unconditional",
               ),
           );
@@ -500,7 +500,7 @@ async function restartWithPendingCliUpgradeFinalizeWithAttempt(
           contenderOptions,
           args.controller,
           args.label,
-          { force: args.force, ...shutdown },
+          { stagedUpdate: false, force: args.force, ...shutdown },
           null,
         );
         noteStopTargetProgress("stop-ran");

@@ -11289,6 +11289,7 @@ describe("the host refuses the update's claim as unverified or unchecked", () =>
         const { requireCooperativeShutdown } =
           await import("../../service/platforms/required-cooperative-stop");
         await requireCooperativeShutdown(ENVIRONMENT, "restart", {
+          stagedUpdate: false,
           force: false,
         });
         throw new Error("the claim was not refused");

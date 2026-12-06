@@ -2169,9 +2169,8 @@ async function stopDesktopManagedHost(
       : await requestCooperativeShutdownReportingWithCause(
           label.environment,
           "stop",
-          "restart",
+          "update",
           onHostAddressed,
-          restartCause,
         );
   switch (outcome.kind) {
     case "stopped":

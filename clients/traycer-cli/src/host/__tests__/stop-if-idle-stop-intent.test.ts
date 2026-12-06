@@ -167,7 +167,7 @@ describe("--if-idle through withStopIntent", () => {
           options,
           controller,
           label,
-          { force: false },
+          { stagedUpdate: false, force: false },
           "if-idle",
         ),
       ).rejects.toMatchObject({ code: CLI_ERROR_CODES.HOST_BUSY });
@@ -185,7 +185,7 @@ describe("--if-idle through withStopIntent", () => {
         options,
         controller,
         label,
-        { force: false },
+        { stagedUpdate: false, force: false },
         "if-idle",
       ),
     );

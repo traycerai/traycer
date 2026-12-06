@@ -183,7 +183,8 @@ export interface CreateServiceInstallLifecycleOptions {
   // ensure/update/apply only skipped the busy PRE-check and the
   // cooperative stop's own busy denial still aborted the install.
   readonly force: boolean;
-  readonly stagedUpdate?: true;
+  /** Whether this lifecycle swaps the staged host. */
+  readonly stagedUpdate: boolean;
   readonly shutdown?: UpdateShutdownOptions;
   /** The standalone apply command reports the committed swap even if start is deferred. */
   readonly reportPostSwapDeferralInResult?: true;
@@ -308,6 +309,7 @@ export function createServiceInstallLifecycle(
           verifyMutationCapability,
           () =>
             controller.stopForRestart(label, {
+              stagedUpdate: options.stagedUpdate,
               force: false,
               ...shutdown,
               onHostAddressed,
@@ -341,7 +343,7 @@ export function createServiceInstallLifecycle(
           stopDispatched = true;
           return controller.stop(label, {
             force: options.force,
-            ...(options.stagedUpdate ? { stagedUpdate: true } : {}),
+            stagedUpdate: options.stagedUpdate,
             onHostAddressed,
           });
         });
@@ -356,9 +358,8 @@ export function createServiceInstallLifecycle(
       // fixed it". `controller.stop` performs a cooperative shutdown
       // through the host's own lifecycle RPCs - or, when the caller
       // passed `--force`, a forced kill of the host child - so use it: a
-      // busy denial still aborts (never swap over live work without the
-      // user's stated `--force` consent), while a host that cannot be
-      // stopped - already gone with its pid metadata purged, or too
+      // busy denial parks, and a typed verification refusal ends the run.
+      // A host that cannot be stopped - already gone with its pid metadata purged, or too
       // broken to answer its RPC - degrades to swapping anyway.
       // Installing is strictly better than refusing there, and
       // `afterSwap` kickstarts the agent either way, so the degrade never
@@ -383,9 +384,8 @@ export function createServiceInstallLifecycle(
       ) {
         try {
           await withServiceMutationAuthority(verifyMutationCapability, () => {
-            // Fired before a cooperative stop a busy host may still DENY;
-            // that denial is `HOST_BUSY`, which every caller routes to the
-            // park arm - the one exit that never reads the boundary.
+            // A busy denial parks; a typed verification refusal ends the run
+            // and retains this disturbance boundary.
             if (options.onWillStopHost !== null) options.onWillStopHost();
             stopDispatched = true;
             // `externally-managed` says nothing about a process, so the
@@ -393,7 +393,7 @@ export function createServiceInstallLifecycle(
             // taken down here; see `onHostAddressed`.
             return controller.stop(label, {
               force: options.force,
-              ...(options.stagedUpdate ? { stagedUpdate: true } : {}),
+              stagedUpdate: options.stagedUpdate,
               onHostAddressed,
             });
           });
@@ -904,7 +904,11 @@ export function createBytesOnlyInstallLifecycle(
         : await releasedHostUpdateShutdown(label.environment);
       strictUpdate = shutdown !== undefined;
       await withServiceMutationAuthority(verifyMutationCapability, () =>
-        controller.stop(label, { force: false, ...shutdown }),
+        controller.stop(label, {
+          force: false,
+          stagedUpdate: false,
+          ...shutdown,
+        }),
       );
       // A service that runs another home reports that home's host; its
       // start would be refused, so there is nothing of ours to put back.

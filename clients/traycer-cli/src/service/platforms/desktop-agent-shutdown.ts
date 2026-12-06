@@ -196,26 +196,24 @@ export function requestCooperativeShutdownReporting(
     operation,
     intent,
     onHostAddressed,
-    undefined,
   );
 }
 
 export async function requestCooperativeShutdownReportingWithCause(
   environment: Environment,
   operation: string,
-  intent: ShutdownClaimIntent,
+  purpose: ShutdownClaimIntent | "update",
   onHostAddressed: (() => void) | null,
-  restartCause: "update" | undefined,
 ): Promise<CooperativeShutdownOutcome> {
   const outcome = await claimAndCommitShutdown(
     environment,
     operation,
-    intent,
+    purpose === "update" ? "restart" : purpose,
     onHostAddressed,
     false,
     undefined,
     undefined,
-    restartCause,
+    purpose === "update" ? "update" : undefined,
   );
   if (outcome.kind === "commit-denied") {
     throw cliError({
@@ -358,28 +356,26 @@ export function requestShutdownClaimReporting(
     intent,
     onHostAddressed,
     ttlMs,
-    undefined,
   );
 }
 
 export async function requestShutdownClaimReportingWithCause(
   environment: Environment,
   operation: string,
-  intent: ShutdownClaimIntent,
+  purpose: ShutdownClaimIntent | "update",
   onHostAddressed: (() => void) | null,
   ttlMs: number,
-  restartCause: "update" | undefined,
 ): Promise<ShutdownClaimOutcome> {
   const claim = await beginShutdownClaim(
     environment,
     operation,
-    intent,
+    purpose === "update" ? "restart" : purpose,
     onHostAddressed,
     ttlMs,
     false,
     undefined,
     undefined,
-    restartCause,
+    purpose === "update" ? "update" : undefined,
   );
   if (claim.kind === "update-refused") throw updateRefused(claim);
   return claim;

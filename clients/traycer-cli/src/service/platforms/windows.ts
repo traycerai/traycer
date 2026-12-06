@@ -237,9 +237,8 @@ export function createWindowsController(
       return stopService(label, run, deps, createRunner, {
         force: options.force,
         standDown: {
-          intent: options.stagedUpdate ? "restart" : "shutdown",
+          purpose: options.stagedUpdate ? "update" : "shutdown",
           operation: "stop",
-          ...(options.stagedUpdate ? { restartCause: "update" } : {}),
         },
         onHostAddressed: options.onHostAddressed ?? null,
       });
@@ -326,7 +325,7 @@ export function createWindowsController(
       await refuseWhenNoTaskToRun(label, run);
       await stopService(label, run, deps, createRunner, {
         force: options.force,
-        standDown: { intent: "restart", operation: "restart" },
+        standDown: { purpose: "restart", operation: "restart" },
         onHostAddressed: null,
       });
       return { forcedRecycle: false };
@@ -1122,7 +1121,7 @@ async function uninstallService(
     await askHostToStandDown(
       options.label,
       run,
-      { intent: "shutdown", operation: "uninstall" },
+      { purpose: "shutdown", operation: "uninstall" },
       null,
     );
   }
@@ -1296,17 +1295,12 @@ async function statusService(label: ServiceLabel): Promise<ServiceStatus> {
 }
 
 /** What a Windows stop that is not forced asks the running host first. */
-interface WindowsStandDownRequest {
-  /**
-   * What the host is told happens after it exits: `restart` publishes the
-   * restart tombstone to every attached client, so the bounce does not read as
-   * a death (`requestCooperativeShutdown`).
-   */
-  readonly intent: ShutdownClaimIntent;
-  /** A diagnostic label only, carried in the claim's `transitionId`. */
-  readonly operation: "stop" | "restart" | "uninstall";
-  readonly restartCause?: "update";
-}
+type WindowsStandDownRequest =
+  | { readonly operation: "uninstall"; readonly purpose: ShutdownClaimIntent }
+  | {
+      readonly operation: "stop" | "restart";
+      readonly purpose: ShutdownClaimIntent | "update";
+    };
 
 interface WindowsHostStop {
   /** `--force`: no ask and no scan for one, only the sweep. */
@@ -1366,41 +1360,39 @@ async function askHostToStandDown(
     return null;
   }
   const outcome = holdForSweep
-    ? request.restartCause === undefined
+    ? request.purpose !== "update"
       ? await requestShutdownClaimReporting(
           label.environment,
           request.operation,
-          request.intent,
+          request.purpose,
           onHostAddressed,
           SHUTDOWN_CLAIM_MAX_TTL_MS,
         )
       : await requestShutdownClaimReportingWithCause(
           label.environment,
           request.operation,
-          request.intent,
+          "update",
           onHostAddressed,
           SHUTDOWN_CLAIM_MAX_TTL_MS,
-          request.restartCause,
         )
     : request.operation === "uninstall"
       ? await requestCooperativeShutdown(
           label.environment,
           request.operation,
-          request.intent,
+          request.purpose,
         )
-      : request.restartCause === undefined
+      : request.purpose !== "update"
         ? await requestCooperativeShutdownReporting(
             label.environment,
             request.operation,
-            request.intent,
+            request.purpose,
             onHostAddressed,
           )
         : await requestCooperativeShutdownReportingWithCause(
             label.environment,
             request.operation,
-            request.intent,
+            "update",
             onHostAddressed,
-            request.restartCause,
           );
   logger.info(
     holdForSweep
@@ -1408,7 +1400,7 @@ async function askHostToStandDown(
       : "Asked the host to stand down before ending its task",
     {
       operation: request.operation,
-      intent: request.intent,
+      intent: request.purpose === "update" ? "restart" : request.purpose,
       outcome: outcome.kind,
     },
   );
@@ -3033,7 +3025,7 @@ async function restartService(
   }
   await stopTask(label, run, deps, createRunner, {
     force: false,
-    standDown: { intent: "restart", operation: "restart" },
+    standDown: { purpose: "restart", operation: "restart" },
     onHostAddressed: null,
   });
   // Restart reuses the verified start path (baseline + post-/Run evidence)

@@ -146,7 +146,7 @@ export function buildHostStopCommand(args: HostStopArgs): CommandFn {
               contenderOptions,
               controller,
               label,
-              { force: args.force },
+              { stagedUpdate: false, force: args.force },
               "unconditional",
             );
             if (!args.force) {

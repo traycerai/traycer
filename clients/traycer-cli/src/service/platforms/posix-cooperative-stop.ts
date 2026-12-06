@@ -25,10 +25,7 @@ export async function tryCooperativeServiceStopWithCause(
   onHostAddressed: (() => void) | null,
   restartCause: "update" | undefined,
 ): Promise<boolean> {
-  const intent =
-    restartCause === "update" || operation === "restart"
-      ? "restart"
-      : "shutdown";
+  const intent = operation === "restart" ? "restart" : "shutdown";
   const outcome =
     restartCause === undefined
       ? await requestCooperativeShutdownReporting(
@@ -40,9 +37,8 @@ export async function tryCooperativeServiceStopWithCause(
       : await requestCooperativeShutdownReportingWithCause(
           environment,
           operation,
-          intent,
+          "update",
           onHostAddressed,
-          restartCause,
         );
   if (outcome.kind === "busy") {
     throw cliError({
