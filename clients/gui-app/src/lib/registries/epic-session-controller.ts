@@ -1715,7 +1715,8 @@ function createEpicSessionController(): EpicSessionController {
           requestReconcile(entry.epicId);
         } else if (
           session.hostId === POOL_HOST_ID &&
-          state.poolTaskStatus === "failed" &&
+          (state.poolTaskStatus === "failed" ||
+            state.poolTaskStatus === "refused") &&
           // A session that lost the task is closed by the access coordinator.
           !state.accessLost &&
           state.epicDeleted === null &&
@@ -2115,9 +2116,11 @@ function createEpicSessionController(): EpicSessionController {
    * A failed pool shows the deadline's failure card.
    */
   function poolSessionFailed(current: MountedSessionState): boolean {
+    const { poolTaskStatus } = current.handle.store.getState();
     return (
       isEpicSessionHandleDead(current.handle) ||
-      current.handle.store.getState().poolTaskStatus === "failed"
+      poolTaskStatus === "failed" ||
+      poolTaskStatus === "refused"
     );
   }
 
@@ -2596,10 +2599,11 @@ function createEpicSessionController(): EpicSessionController {
       if (
         state.accessLost ||
         state.epicDeleted !== null ||
-        state.poolTaskStatus === "failed"
+        state.poolTaskStatus === "refused"
       )
         return false;
       if (
+        state.poolTaskStatus !== "failed" &&
         !isEpicSessionHandleDead(poolWinner) &&
         state.hostTransportStatus !== "closed"
       )
@@ -2636,9 +2640,10 @@ function createEpicSessionController(): EpicSessionController {
       }
       if (
         state.poolTaskStatus === "failed" ||
+        state.poolTaskStatus === "refused" ||
         isEpicSessionHandleDead(nextHandle)
       ) {
-        failPending(state.poolTaskStatus === "failed");
+        failPending(state.poolTaskStatus === "refused");
         return false;
       }
       return (

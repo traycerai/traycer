@@ -321,6 +321,8 @@ export interface WaitRig {
   computerDies(computer: WaitRigComputer): void;
   /** The candidate session the controller opened at that index, with no lane opened. */
   candidateAt(sessionIndex: number): WaitRigComputer;
+  /** Opens a candidate's records lane without publishing a task status. */
+  candidatePublishesRecords(computer: WaitRigComputer): void;
   /** The pool's task state changes: a record is revised and the lane sends it. */
   poolTaskStateChanges(artifactId: string): Promise<void>;
   /** The computer goes away: the pool serves the task again. */
@@ -1030,6 +1032,16 @@ export async function openWaitRig(options: {
         epoch: `${name}-computer-${String(sessionIndex)}`,
         index: sessionIndex,
       };
+    },
+    candidatePublishesRecords: (computer) => {
+      const { session } = computer;
+      assertPoolTaskLanes(session, "expected the candidate lanes");
+      act(() => {
+        session.state.onConnectionStatus("open", null, null, null);
+        session.state.onSnapshot(
+          stateSnapshot(computer.epoch, artifactIds, []),
+        );
+      });
     },
     poolTaskStateChanges: async (artifactId) => {
       assertPoolTaskLanes(poolSession, "expected the pool's lanes");

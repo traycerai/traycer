@@ -266,14 +266,114 @@ async function mountMovingDocument(loss: string) {
   };
 }
 
-async function exerciseSlowPoolFallback(options: {
+async function closeCandidateStatus(
+  rig: WaitRig,
+  index: number,
+  code: "POOL_TASK_UNAVAILABLE" | "EPIC_NOT_FOUND",
+): Promise<void> {
+  const candidate = rig.candidateAt(index);
+  if (code === "POOL_TASK_UNAVAILABLE")
+    rig.candidatePublishesRecords(candidate);
+  const { session } = candidate;
+  assertPoolTaskLanes(session, "expected pool task lanes");
+  act(() =>
+    session.status.onConnectionStatus(
+      "closed",
+      {
+        kind: "fatalError",
+        signInVerdict: null,
+        details: {
+          code,
+          reason: code,
+          retryable: false,
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+        },
+      },
+      null,
+      null,
+    ),
+  );
+  await rig.flush();
+}
+
+interface SlowPoolOptions {
   readonly rig: WaitRig;
   readonly result: RenderResult;
   readonly editor: () => HTMLElement;
   readonly expectFence: (active: boolean) => void;
   readonly docId: string;
   readonly loss: string;
-}): Promise<void> {
+}
+
+async function exerciseConcurrentFailure({
+  rig,
+  result,
+  editor,
+  docId,
+  loss,
+}: SlowPoolOptions): Promise<void> {
+  const held = editor();
+  const instance = (held as HTMLElement & { editor: Editor }).editor;
+  act(() => {
+    instance.commands.focus("end");
+    instance.commands.insertContent(" before failure");
+  });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(16_000);
+  });
+  expect(rig.spy.sessions).toHaveLength(5);
+  const first = rig.candidateAt(3).session;
+  const second = rig.candidateAt(4).session;
+  if (loss === "slow-pool-task-refusal") {
+    await closeCandidateStatus(rig, 3, "EPIC_NOT_FOUND");
+    expect(result.getByTestId("epic-repoint-failure")).toBeTruthy();
+    expect(first.statusClosed && first.stateClosed).toBe(true);
+    expect(second.statusClosed && second.stateClosed).toBe(true);
+    return;
+  }
+  await closeCandidateStatus(rig, 3, "POOL_TASK_UNAVAILABLE");
+  expect(first.statusClosed && first.stateClosed).toBe(true);
+  expect(second.statusClosed || second.stateClosed).toBe(false);
+  let winner = 4;
+  if (loss === "slow-pool-both-fail") {
+    await closeCandidateStatus(rig, 4, "POOL_TASK_UNAVAILABLE");
+    expect(second.statusClosed && second.stateClosed).toBe(true);
+    // The first rebuild is immediate. Its failure takes the next backoff rung.
+    await closeCandidateStatus(rig, 5, "POOL_TASK_UNAVAILABLE");
+    expect(rig.spy.sessions).toHaveLength(6);
+    expect(rig.presentation()).toMatchObject({
+      kind: "failed",
+      successorPending: true,
+      retryAtCapacity: false,
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    winner = 6;
+  } else {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4_000);
+    });
+  }
+  expect(result.queryByTestId("epic-repoint-failure")).toBeNull();
+  expect(editor()).toBe(held);
+  expect(held.contains(document.activeElement)).toBe(true);
+  expect(held.getAttribute("contenteditable")).toBe("true");
+  act(() => {
+    instance.commands.insertContent(" after failure");
+  });
+  await rig.poolServesAgain(winner);
+  await rig.poolSettles(docId);
+  expect(rig.presentation().kind).toBe("ready");
+  expect(documentParagraphs(docId, rig.doc(docId).poolDoc)).toEqual([
+    WAIT_RIG_BASE_TEXT + " before failure after failure",
+  ]);
+}
+
+async function exerciseSlowPoolFallback(
+  options: SlowPoolOptions,
+): Promise<void> {
   const { rig, result, editor, expectFence, docId, loss } = options;
   const held = editor();
   const instance = (held as HTMLElement & { editor: Editor }).editor;
@@ -384,6 +484,9 @@ describe("canvas structure during a server move", () => {
     "viewer",
     "deletion",
     "pool-fenced-deadline",
+    "slow-pool-local-failure",
+    "slow-pool-both-fail",
+    "slow-pool-task-refusal",
     "slow-pool-14s",
     "slow-pool-16s",
     "slow-pool-outgoing-worker-fatal",
@@ -469,6 +572,23 @@ describe("canvas structure during a server move", () => {
       act(() => rig.computerGoesAway());
       await waitFor(() => expect(rig.presentation().kind).toBe("establishing"));
       expectFence(true);
+      if (
+        [
+          "slow-pool-local-failure",
+          "slow-pool-both-fail",
+          "slow-pool-task-refusal",
+        ].includes(loss)
+      ) {
+        await exerciseConcurrentFailure({
+          rig,
+          result,
+          editor,
+          docId,
+          loss,
+          expectFence,
+        });
+        return;
+      }
       if (loss.startsWith("slow-pool-")) {
         await exerciseSlowPoolFallback({
           rig,

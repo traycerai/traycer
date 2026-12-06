@@ -1648,7 +1648,11 @@ export function createEpicReplicaRuntime(
       endPoolOpenStatus(fatal === null ? "closed" : "failed");
       return;
     }
-    if (fatal !== null || (event.carriesRecords && poolOpenStatus === "failed"))
+    if (fatal === "EPIC_NOT_FOUND") fenceTask("refused");
+    else if (
+      fatal !== null ||
+      (event.carriesRecords && poolOpenStatus === "failed")
+    )
       fenceTask("failed");
   }
 
@@ -1665,7 +1669,7 @@ export function createEpicReplicaRuntime(
     delivery.publish({ poolTaskStatus: "status-ready" });
   }
 
-  function fenceTask(outcome: "replace" | "failed"): void {
+  function fenceTask(outcome: "replace" | "failed" | "refused"): void {
     if (taskFenced) return;
     taskFenced = true;
     if (onPool && outcome === "replace") {
@@ -1681,7 +1685,7 @@ export function createEpicReplicaRuntime(
     }
     delivery.batch(() => {
       records.overlay.interruptWriteSend();
-      if (outcome === "failed") abandonUnsentAdoptions();
+      if (outcome !== "replace") abandonUnsentAdoptions();
       // A lane may be reporting this from inside its own callback.
       environment.scheduler.scheduleMicrotask(detachTransport);
       delivery.publish({
