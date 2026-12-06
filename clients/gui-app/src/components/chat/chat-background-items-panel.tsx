@@ -1270,7 +1270,7 @@ export function BackgroundItemsPanel(props: {
         <BackgroundItemsHeader
           open={open}
           headerSummary={headerSummary}
-          running={counts.runningCount > 0}
+          running={counts.working}
         />
         <div className="flex shrink-0 items-center gap-1 pr-1.5">{actions}</div>
       </div>
@@ -1356,7 +1356,7 @@ export function BackgroundItemsHeader({
 }: {
   open: boolean;
   headerSummary: string;
-  /** A task or shell in the section is running: the same count the chip lights on. */
+  /** A task or shell in the section is doing work now; a rate-limit wait is not. */
   running: boolean;
 }) {
   return (

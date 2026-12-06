@@ -382,18 +382,29 @@ describe("LivePulse", () => {
     },
   );
 
-  it("keeps the tone's colour whether or not it is running", () => {
-    const dotClasses = (): DOMTokenList | undefined =>
-      screen.getByLabelText("status").lastElementChild?.classList;
-
-    renderPulse("active", false);
-    expect(dotClasses()?.contains("bg-emerald-500")).toBe(true);
-    cleanup();
-
-    renderPulse("idle", false);
-    expect(dotClasses()?.contains("bg-muted-foreground/50")).toBe(true);
-    expect(dotClasses()?.contains("bg-emerald-500")).toBe(false);
-  });
+  it.each([
+    {
+      tone: "active" as const,
+      fill: "bg-emerald-500",
+      other: "bg-muted-foreground/50",
+    },
+    {
+      tone: "idle" as const,
+      fill: "bg-muted-foreground/50",
+      other: "bg-emerald-500",
+    },
+  ])(
+    "fills a $tone dot with its own colour whether or not it is running",
+    ({ tone, fill, other }) => {
+      for (const running of [true, false]) {
+        renderPulse(tone, running);
+        const dot = screen.getByLabelText("status").lastElementChild;
+        expect(dot?.classList.contains(fill)).toBe(true);
+        expect(dot?.classList.contains(other)).toBe(false);
+        cleanup();
+      }
+    },
+  );
 });
 
 describe("HostPresenceDot", () => {

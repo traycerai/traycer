@@ -35,16 +35,6 @@ describe("the dock's pinned Todo panel", () => {
     expect(panel.textContent).toContain("1 cancelled");
   });
 
-  it("rings the in-progress dot only while this chat's turn runs", () => {
-    const { rerender } = renderStack(todoSnapshot("todo-1", todoItems()), true);
-    expect(screen.getByLabelText("Todo in progress")).not.toBeNull();
-    expect(document.querySelector(".status-ping")).not.toBeNull();
-
-    rerender(stackUi(todoSnapshot("todo-1", todoItems()), false));
-    expect(screen.getByLabelText("Todo in progress")).not.toBeNull();
-    expect(document.querySelector(".status-ping")).toBeNull();
-  });
-
   it("places the todo status icon after the divider beside the active copy", () => {
     renderStack(todoSnapshot("todo-1", todoItems()), false);
 

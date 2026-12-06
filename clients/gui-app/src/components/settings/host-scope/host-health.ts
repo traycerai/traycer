@@ -381,9 +381,9 @@ function registryHealth(
       // The account heard from this host within the lease TTL and this app has
       // reached no verdict of its own, so the row says what is true — that the
       // report exists — instead of asserting a liveness no layer here has
-      // observed. The label, the idle tone and the absent dot are what carry
-      // "not verified from here"; that is the whole reason this state was
-      // coined instead of Online or Offline.
+      // observed. The label and the idle tone are what carry "not verified
+      // from here"; that is the whole reason this state was coined instead of
+      // Online or Offline.
       //
       // It asserts nothing about whether anything has DIALLED the host, in
       // either direction, because the three ways `leaseHealth` declines are

@@ -246,7 +246,7 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
       input.portForwardCount,
     ],
   );
-  const backgroundRunning = backgroundCounts.runningCount;
+  const backgroundWorking = backgroundCounts.working;
   const backgroundTotal = backgroundCounts.total;
   const backgroundSummary = useMemo(
     () => backgroundHeaderSummary(backgroundCounts),
@@ -400,11 +400,12 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
         // rather than replacing it, and the kinds are the panel's to draw.
         glyph: "background",
         hotspotRef: backgroundHotspot.ref,
-        // Only running work lights the chip, so a pending wake or a held
-        // shell rests it - and a shell whose process is alive is running
-        // whether or not it is monitoring, since the host reports it as
-        // `running` either way (`managedCommandStatusSchema`).
-        working: backgroundRunning > 0,
+        // Only running work lights the chip, so a pending wake, a rate-limit
+        // wait or a held shell rests it - and a shell whose process is alive
+        // is running whether or not it is monitoring, since the host reports
+        // it as `running` either way (`managedCommandStatusSchema`). The
+        // panel's header dot reads the same `working`.
+        working: backgroundWorking,
         lineDeltas: null,
         // Everything the panel lists, not just the running part: a chip that
         // said `0` over a pending wake read as an empty section.
@@ -417,7 +418,7 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
         // only channel it has while the row is folded into a pill.
         pulseToken:
           input.backgroundFailureToken ??
-          (backgroundRunning > 0 ? "running" : null),
+          (backgroundWorking ? "running" : null),
       });
     }
     if (todoChip && todoCounts !== null) {
@@ -453,7 +454,7 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
     agentsRunningCount,
     agentsWorking,
     agentsRoster,
-    backgroundRunning,
+    backgroundWorking,
     backgroundTotal,
     input.backgroundFailureToken,
     filesChangedHotspot.ref,

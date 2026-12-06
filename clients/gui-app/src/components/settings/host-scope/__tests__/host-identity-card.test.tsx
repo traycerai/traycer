@@ -239,24 +239,15 @@ describe("<HostIdentityCard /> a sandbox's state word against its health", () =>
 
   it("draws an online host's presence dot without a ring", () => {
     renderCard(
-      hostScopeOptionFixture({
-        hostId: "host-a",
-        name: "laptop",
-        isLocalMachine: true,
-        health: {
-          state: "online",
-          label: "Online",
-          detail: null,
-          tone: "live",
-        },
-      }),
+      hostScopeOptionFixture({ hostId: "host-a", name: "laptop" }),
       null,
     );
 
-    expect(screen.getByTestId("host-identity-health").textContent).toBe(
-      "Online",
-    );
-    expect(document.querySelector(".status-ping")).toBeNull();
+    const health = screen.getByTestId("host-identity-health");
+    expect(health.textContent).toBe("Online");
+    const row = health.parentElement;
+    expect(row?.querySelector(".bg-emerald-500") ?? null).not.toBeNull();
+    expect(row?.querySelector(".status-ping") ?? null).toBeNull();
   });
 
   it("shows Personal's frozen credits beside the state when its owner is known", () => {
