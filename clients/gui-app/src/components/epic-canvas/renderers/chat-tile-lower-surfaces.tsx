@@ -23,6 +23,10 @@ import {
   CHAT_POWERS_NOTICE,
   UNCHECKED_REPORT_CONTEXT,
 } from "@/lib/bots-in-tasks/chat-powers";
+import { HostUpdateAction } from "@/components/settings/host-scope/host-update-required-action";
+import { useHostReachability } from "@/hooks/agent/use-host-reachability";
+import { olderComputerNotice } from "@/lib/bots-in-tasks/older-computer";
+import { useChatTileHostLabel } from "./use-chat-tile-host-label";
 import { ChatReadOnlyReasonContext } from "./chat-read-only-reason-context";
 import {
   ChatSandboxFooterBlocksComposerContext,
@@ -1225,8 +1229,9 @@ function ComposerSurface(props: {
 
 /**
  * The composer slot of a chat that takes no person's message: an agent's chat,
- * or one read-only while the task's chats are updated
- * (`ChatReadOnlyReasonContext`). The notice stands in place of a message box.
+ * one read-only while the task's chats are updated, or one on an older
+ * computer (`ChatReadOnlyReasonContext`), which offers that computer's update.
+ * The notice stands in place of a message box.
  * The composer's Stop goes with the composer, so while a turn runs the notice
  * carries it: the same stop, behind the same confirmation and gate. `turn` is
  * null for a viewer, who has no Stop.
@@ -1238,14 +1243,16 @@ function AgentChatNotice(props: {
   const { turn } = props;
   const status = turn?.activeTurnStatus ?? null;
   const migrationReason = useContext(ChatReadOnlyReasonContext);
+  let notice: ReactNode = AGENT_CHAT_NOTICE;
+  if (typeof migrationReason === "string") {
+    notice = CHAT_POWERS_NOTICE[migrationReason];
+  } else if (migrationReason !== null) {
+    notice = <OlderComputerNotice hostId={migrationReason.hostId} />;
+  }
   return (
     <ComposerSlotShell topSpacing={props.topSpacing} bottomSpacing="normal">
       <ReadOnlyComposerNotice
-        notice={
-          migrationReason === null
-            ? AGENT_CHAT_NOTICE
-            : CHAT_POWERS_NOTICE[migrationReason]
-        }
+        notice={notice}
         actions={
           <>
             {turn === null || status === null ? null : (
@@ -1263,11 +1270,27 @@ function AgentChatNotice(props: {
               </Button>
             )}
             {migrationReason === "unchecked" ? <UncheckedChatActions /> : null}
+            {migrationReason !== null && typeof migrationReason !== "string" ? (
+              <HostUpdateAction
+                hostId={migrationReason.hostId}
+                testId="chat-older-computer-update"
+                buttonVariant="outline"
+              />
+            ) : null}
           </>
         }
       />
     </ComposerSlotShell>
   );
+}
+
+/**
+ * What a chat on an older computer says, naming that computer. Named here, and
+ * only while it shows, so no other chat asks after its host's name.
+ */
+function OlderComputerNotice(props: { readonly hostId: string }): ReactNode {
+  const reachability = useHostReachability(props.hostId);
+  return olderComputerNotice(useChatTileHostLabel(reachability, props.hostId));
 }
 
 /** A chat that could not be checked: Try again where the host serves it, and Report. */
@@ -1613,7 +1636,7 @@ function SubagentViewNotice(props: { readonly view: SubagentDockView }) {
 }
 
 function ReadOnlyComposerNotice(props: {
-  readonly notice: string | null;
+  readonly notice: ReactNode;
   readonly actions: ReactNode;
 }) {
   return (

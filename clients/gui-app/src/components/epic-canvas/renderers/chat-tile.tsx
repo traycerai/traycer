@@ -8,7 +8,18 @@ import {
   readChatPowers,
   useChatPowers,
 } from "@/lib/bots-in-tasks/use-chat-powers";
-import { ChatReadOnlyReasonContext } from "./chat-read-only-reason-context";
+import {
+  hostRunsOlderTraycer,
+  isOlderComputerChat,
+  olderComputerNotice,
+  useHostRunsOlderTraycer,
+} from "@/lib/bots-in-tasks/older-computer";
+import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
+import {
+  ChatReadOnlyReasonContext,
+  type ChatReadOnlyReason,
+} from "./chat-read-only-reason-context";
 import { isTeamSandboxHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { useChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
 import { SandboxSetupTaskTranscript } from "@/components/sandbox-setup/sandbox-setup-task-transcript";
@@ -2757,9 +2768,26 @@ function useChatTileSessionViewModel(
   const viewModelHostId = useTabHostId();
   const chatHostId = props.ownerHostId ?? viewModelHostId;
   const migrationPowers = useChatPowers(node.id, chatHostId);
-  const readOnlyReason = isReadOnlyChatPowers(migrationPowers)
-    ? migrationPowers
-    : null;
+  // A chat on another computer that runs an older Traycer takes no person's
+  // message from here either, for someone whose role may act on it: that
+  // computer would take the message with no label and no reason.
+  const laneHostId = useEpicSessionHostId();
+  const mayActOnChat = useStore(
+    handle.store,
+    (s) => handle.readOnlyPool !== true && s.access?.canAct === true,
+  );
+  const chatHostRunsOlder = useHostRunsOlderTraycer(chatHostId);
+  const olderComputer = isOlderComputerChat({
+    live: props.isLiveSession,
+    laneHostId,
+    chatHostId,
+    mayAct: mayActOnChat,
+    hostRunsOlder: chatHostRunsOlder,
+  });
+  const readOnlyReason = useMemo((): ChatReadOnlyReason | null => {
+    if (olderComputer) return { hostId: chatHostId };
+    return isReadOnlyChatPowers(migrationPowers) ? migrationPowers : null;
+  }, [chatHostId, migrationPowers, olderComputer]);
   const inputClosed = statedAgent || readOnlyReason !== null;
   const migrationPowersNow = useCallback(
     () =>
@@ -2768,15 +2796,32 @@ function useChatTileSessionViewModel(
         : readChatPowers(openEpic, node.id, chatHostId),
     [chatHostId, node.id, openEpic],
   );
+  const olderComputerNow = useCallback(
+    (): boolean =>
+      isOlderComputerChat({
+        live: props.isLiveSession,
+        laneHostId:
+          openEpic === null ? null : getEpicSessionHandleHostId(openEpic),
+        chatHostId,
+        mayAct:
+          handle.readOnlyPool !== true &&
+          handle.store.getState().access?.canAct === true,
+        hostRunsOlder: hostRunsOlderTraycer(chatHostId),
+      }),
+    [chatHostId, handle, openEpic, props.isLiveSession],
+  );
   const inputClosedNow = useCallback(
-    (): boolean => statedAgentNow() || migrationPowersNow() !== "full",
-    [statedAgentNow, migrationPowersNow],
+    (): boolean =>
+      statedAgentNow() || migrationPowersNow() !== "full" || olderComputerNow(),
+    [statedAgentNow, migrationPowersNow, olderComputerNow],
   );
   const personWriteRefusal = useCallback((): string | null => {
     if (statedAgentNow()) return AGENT_CHAT_NOTICE;
+    // Said as a write is refused; the notice in place of the box names the computer.
+    if (olderComputerNow()) return olderComputerNotice(null);
     const powers = migrationPowersNow();
     return powers === "full" ? null : CHAT_POWERS_NOTICE[powers];
-  }, [statedAgentNow, migrationPowersNow]);
+  }, [statedAgentNow, olderComputerNow, migrationPowersNow]);
   const projectedChatTitle = useEpicLiveArtifactTitle(node.id);
   // Surface visibility for the stream-flush coordinator's tiered flush rate:
   // on screen = the pane is shown AND this tab is the pane's front tab. Pane

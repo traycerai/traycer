@@ -13,10 +13,15 @@ import type {
   ChatRecordSummaryV110,
 } from "@traycer/protocol/host/epic/chat-records";
 import type { ChatStreamClientHandle } from "@/stores/chats/chat-session-store";
-import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  recordNegotiatedHostManifest,
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
   __getOpenEpicRegistryForTests,
   getEpicSessionHandleHostId,
+  handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { __setChatStreamClientFactoryForTests } from "@/lib/registries/chat-session-registry";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
@@ -282,4 +287,65 @@ describe("a chat set aside", () => {
       expect(streams.opened).toBe(1);
     },
   );
+});
+
+describe("a chat on another computer that runs an older Traycer", () => {
+  const OLDER_NOTICE =
+    /^This chat is on .+, which runs an older Traycer\. Update Traycer there to use it from here\.$/;
+
+  afterEach(resetNegotiatedManifests);
+
+  /** The task's session is another host's; the chat's host showed `methods`. */
+  function chatHostShows(methods: readonly string[]): void {
+    act(() => {
+      handleHostIds.set(liveHandle(), "host-task");
+      recordNegotiatedHostMethods(CHAT_ARTIFACT.hostId, methods);
+    });
+  }
+
+  it("shows its notice with Update now in place of the message box, and gets the box back once that computer updates", async () => {
+    renderChatTile();
+    await waitForOpenConversation();
+
+    chatHostShows(["epic.status.subscribe"]);
+
+    expect(screen.getByText(OLDER_NOTICE)).not.toBeNull();
+    expect(screen.getByTestId("chat-older-computer-update")).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+
+    chatHostShows(["epic.status.subscribe", "epic.retryChatMigration"]);
+
+    expect(screen.queryByText(OLDER_NOTICE)).toBeNull();
+    expect(screen.getByRole("button", { name: "Send" })).not.toBeNull();
+  });
+
+  it("sends nothing through a send handler taken before that computer was known to be older", async () => {
+    renderChatTile();
+    await waitForOpenConversation();
+    const sendBefore = submitCapture.onSubmitMessage;
+
+    chatHostShows(["epic.status.subscribe"]);
+
+    expect(await saveEdit(sendBefore)).toBe(false);
+    expect(chatHarness.sent).toEqual([]);
+  });
+
+  it("saves nothing from a dialog armed before that computer was known to be older, and says why", async () => {
+    hostState.turnRunning = true;
+    await editRow(null, [SHELL_UNDER_A]);
+    pickInEdit(LOCAL_PICK);
+    void saveEdit(submitCapture.onSubmitMessage);
+    await screen.findByTestId("teardown-commit-dialog");
+
+    chatHostShows(["epic.status.subscribe"]);
+    const toastsBefore = toastTitles().length;
+    fireEvent.click(screen.getByTestId("teardown-commit-immediate"));
+
+    expect(queueEditFrames()).toHaveLength(0);
+    expect(
+      toastTitles()
+        .slice(toastsBefore)
+        .some((title) => OLDER_NOTICE.test(title)),
+    ).toBe(true);
+  });
 });

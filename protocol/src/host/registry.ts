@@ -10806,7 +10806,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // Try again on the chat migration: starts or joins the task's run, whose
   // result arrives on `epic.status.subscribe@1.3`. Optional and off the
   // released floor; a host without it answers unsupported, and the client
-  // hides Try again.
+  // hides Try again. Its presence is also how the app tells a host that labels
+  // its chats from an older one (`gui-app` `older-computer.ts`): a chat on an
+  // older computer is read-only there. Removing it would make every host read
+  // as older.
   "epic.retryChatMigration": {
     1: {
       latestMinor: 0,
