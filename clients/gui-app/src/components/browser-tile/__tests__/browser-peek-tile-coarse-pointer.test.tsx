@@ -188,6 +188,7 @@ describe("BrowserPeekTile on a coarse pointer", () => {
     cleanup();
     clearScreencastOwner();
     vi.restoreAllMocks();
+    vi.useRealTimers();
   });
 
   it("nav bar reflects navState", () => {
@@ -418,12 +419,11 @@ describe("BrowserPeekTile on a coarse pointer", () => {
         ).toContain("Leave the page?");
       });
       const refocusPage = vi.spyOn(proxy, "focus");
+      vi.useFakeTimers();
       fireEvent.click(screen.getByRole("button", { name: "OK" }));
-      await waitFor(() => {
-        expect(screen.queryByRole("dialog")).toBeNull();
-      });
+      expect(screen.queryByRole("dialog")).toBeNull();
       // The Sheet returns focus on a timer queued as it unmounts.
-      await act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+      await act(() => vi.advanceTimersByTimeAsync(0));
 
       const responses = framesOfKind(stream, "dialogResponse");
       expect(responses).toHaveLength(1);

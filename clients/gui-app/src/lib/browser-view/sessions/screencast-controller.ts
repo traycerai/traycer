@@ -510,6 +510,7 @@ interface HeldPointer extends PressPointer {
 interface LivePointer extends PressPointer {
   readonly kind: "live";
   readonly frame: ScreencastPointerInput;
+  readonly surface: PressSurface;
   /** A stale or unaimed press keeps its own stamp for its remaining steps. */
   readonly pinned: boolean;
 }
@@ -1221,6 +1222,7 @@ export function createScreencastController(options: {
         pointerId: gesture.pointerId,
         pointerType: gesture.pointerType,
         frame: down,
+        surface: gesture.surface,
         pinned: !aimed,
       });
       return aimed;
@@ -2305,12 +2307,11 @@ export function createScreencastController(options: {
   };
 
   /**
-   * Where the page follows focus, the click's answer decides it: only a
-   * word's hand-off between the key inputs runs at the press.
+   * Where the page follows focus, the click's answer decides it, a word's
+   * deferred hand-off between the key inputs included.
    */
   const focusAtPress = (focus: PressImeFocus, aimed: boolean): void => {
     if (!followsPageTextFocus()) focusImeAfterPress(focus, aimed);
-    else if (focus !== "current" && aimed) focus?.();
     enforceTextFocus();
   };
 
@@ -2370,6 +2371,7 @@ export function createScreencastController(options: {
           pointerId: event.pointerId,
           pointerType: event.pointerType,
           frame: down,
+          surface,
           pinned: unaimed,
         });
         if (unaimed) noteLostPress();
@@ -2483,8 +2485,7 @@ export function createScreencastController(options: {
         ? focusPress
         : null;
     if (press !== null) focusPress = null;
-    const aimed =
-      owner.kind === "held" ? pressStillAimed(owner.surface) : !owner.pinned;
+    const aimed = pressStillAimed(owner.surface);
     const tap =
       press !== null && !pressTravelled(press, event.clientX, event.clientY)
         ? focusTapFor(null, aimed, press.localFocus)
@@ -2669,8 +2670,6 @@ export function createScreencastController(options: {
     }
     const focusTapId = ++nextFocusTap;
     const before = document.activeElement;
-    // The press's own word hand-off moves focus within the key inputs.
-    if (focus !== "current") focus?.();
     const input = keyInput();
     if (!isMobileApp() && input !== null && tapStillOwnsLocalFocus(localFocus))
       focusTextKeyboard(input);
@@ -3284,12 +3283,15 @@ export function createScreencastController(options: {
       },
       // A finger is translated before it reaches the pointer path: forwarded
       // verbatim it becomes a mouse drag, which on the remote page selects
-      // text rather than scrolling. A pen follows the same tap settlement
-      // when the touch viewer can read page focus.
+      // text rather than scrolling. A pen's primary press follows the same tap
+      // settlement when the touch viewer can read page focus; its other
+      // buttons keep the pointer path and their button.
       onPointerDown: (event) => {
         if (
           event.pointerType === "touch" ||
-          (event.pointerType === "pen" && followsPageTextFocus())
+          (event.pointerType === "pen" &&
+            event.button === 0 &&
+            followsPageTextFocus())
         ) {
           onTouchPointerDown(event);
           return;

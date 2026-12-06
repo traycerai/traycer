@@ -45,6 +45,8 @@ export const BROWSER_DOCUMENT_OBSERVER_SOURCE = `(() => {
   let pin = null;
   const { activeEditable, readTextFocus, canResume, observesEnd } = ${MARKED_COMPOSITION_WATCH_POLICY_SOURCE};
   const onFocusIn = () => reportScope(false);
+  // Removing the focused field fires no focus event.
+  const removals = new MutationObserver(onFocusIn);
   const onFocusOut = (event) => {
     if (event.composedPath()[0] === focusTarget) {
       focusTarget = null;
@@ -74,6 +76,13 @@ export const BROWSER_DOCUMENT_OBSERVER_SOURCE = `(() => {
     };
     for (const root of focus.roots) watch(root, [["focusin", onFocusIn], ["focusout", onFocusOut]]);
     for (const frame of focus.frames) watch(frame, [["load", onFocusIn]]);
+    removals.disconnect();
+    if (focus.editable) {
+      // A frame's window watches its document; a shadow root watches itself.
+      for (const root of [window, ...focus.roots]) {
+        removals.observe(root.document ?? root, { childList: true, subtree: true });
+      }
+    }
     if (targetToken !== reportedTargetToken || focus.editable !== editable) {
       reportedTargetToken = targetToken;
       revision += 1;

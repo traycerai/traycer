@@ -1152,4 +1152,145 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
     ).toBe(true);
     expect(document.activeElement).toBe(imeInput);
   });
+
+  it("leaves a blurred word's key input hand-off to the next tap's answer", () => {
+    setMobileApp(true);
+    setMobileAppPlatform("android");
+    const mounted = mountController(undefined);
+    const { controller, overlay, imeInput, imeSpareInput, sent } = mounted;
+    controller.noteTextFocusReady(true);
+    controller.setVisible(true);
+    controller.notePresentedFrame(presentedAt(31));
+    controller.noteArmed(29);
+    const tapField = (): number => {
+      fireTap(overlay, { clientX: 200, clientY: 300 });
+      const tap = sent.findLast(
+        (frame) => frame.kind === "pointer" && frame.type === "up",
+      );
+      if (tap?.kind !== "pointer" || tap.focusTapId === undefined)
+        throw new Error("touch release did not carry its focus tap id");
+      return tap.focusTapId;
+    };
+    const answer = (settledTapId: number) => {
+      controller.noteTextFocus({
+        kind: "textFocus",
+        hasBinaryPayload: false,
+        armEpoch: 29,
+        documentRevision: 1,
+        settledTapId,
+        editable: true,
+      });
+    };
+
+    answer(tapField());
+    expect(document.activeElement).toBe(imeInput);
+    controller.noteCompositionCapability({
+      kind: "compositionCapability",
+      hasBinaryPayload: false,
+      supported: true,
+      target: {
+        targetToken: "editable-original",
+        aim: { kind: "jpeg", castSequence: 31 },
+      },
+    });
+    fireEvent.compositionStart(imeInput);
+    imeInput.value = "字";
+    fireEvent(
+      imeInput,
+      new InputEvent("input", {
+        bubbles: true,
+        inputType: "insertCompositionText",
+        data: "字",
+        isComposing: true,
+      }),
+    );
+    imeInput.blur();
+    const spareFocus = vi.fn();
+    imeSpareInput.addEventListener("focus", spareFocus);
+
+    const next = tapField();
+    expect(spareFocus).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(document.body);
+
+    answer(next);
+    expect(document.activeElement).toBe(imeInput);
+  });
+
+  it("asks the page nothing for a cursor click whose view moved before release", () => {
+    setMobileApp(true);
+    setMobileAppPlatform("android");
+    const { controller, overlay, sent } = mountController(undefined);
+    controller.noteTextFocusReady(true);
+    controller.setVisible(true);
+    controller.notePresentedFrame(presentedAt(33));
+    controller.noteArmed(31);
+    const point = {
+      pointerId: 1,
+      pointerType: "mouse" as const,
+      clientX: 200,
+      clientY: 300,
+      button: 0,
+    };
+
+    fireEvent.pointerDown(overlay, { ...point, buttons: 1 });
+    controller.noteFrameArrived(34, {
+      offsetTop: 0,
+      pageScaleFactor: 1,
+      deviceWidth: 800,
+      deviceHeight: 600,
+      scrollOffsetX: 0,
+      scrollOffsetY: 100,
+      timestamp: 1,
+    });
+    fireEvent.pointerUp(overlay, { ...point, buttons: 0 });
+
+    const release = sent.findLast(
+      (frame) => frame.kind === "pointer" && frame.type === "up",
+    );
+    if (release?.kind !== "pointer")
+      throw new Error("the moved click did not emit its release");
+    expect(release.focusTapId).toBeUndefined();
+  });
+
+  it("takes only a pen's primary press as a tap; its barrel button keeps its button", () => {
+    setMobileApp(true);
+    setMobileAppPlatform("android");
+    const { controller, overlay, sent } = mountController(undefined);
+    controller.noteTextFocusReady(true);
+    controller.setVisible(true);
+    controller.notePresentedFrame(presentedAt(35));
+    controller.noteArmed(33);
+    const pen = (pointerId: number, button: number, buttons: number) => {
+      const point = {
+        pointerId,
+        pointerType: "pen" as const,
+        clientX: 200,
+        clientY: 300,
+        button,
+      };
+      const before = sent.length;
+      fireEvent.pointerDown(overlay, { ...point, buttons });
+      fireEvent.pointerUp(overlay, { ...point, buttons: 0 });
+      return sent.slice(before).flatMap((frame) =>
+        frame.kind === "pointer" && frame.type !== "move"
+          ? [
+              {
+                type: frame.type,
+                button: frame.button,
+                asksPage: frame.focusTapId !== undefined,
+              },
+            ]
+          : [],
+      );
+    };
+
+    expect(pen(1, 0, 1)).toEqual([
+      { type: "down", button: "left", asksPage: false },
+      { type: "up", button: "left", asksPage: true },
+    ]);
+    expect(pen(2, 2, 2)).toEqual([
+      { type: "down", button: "right", asksPage: false },
+      { type: "up", button: "right", asksPage: false },
+    ]);
+  });
 });
