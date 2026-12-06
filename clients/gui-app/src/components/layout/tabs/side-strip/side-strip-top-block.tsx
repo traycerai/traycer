@@ -7,6 +7,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { createPortal } from "react-dom";
 import {
   PanelLeftClose,
   PanelLeftOpen,
@@ -84,7 +85,9 @@ export interface SideStripTopBlockProps {
  */
 export function SideStripTopBlock(props: SideStripTopBlockProps): ReactNode {
   const collapsed = props.variant === "collapsed";
-  const { fits, rowRef, setRow, setGap, setStart } = useTitleBandFit();
+  const { fits, setRow, setGap, setStart } = useTitleBandFit();
+  const firstGroup = useBandFirstGroup();
+  const bandLeadsList = props.ownsTitleBar && !collapsed && !props.openTabRows;
   const toggle =
     props.onToggleCollapsed === null ? null : (
       <SideStripCollapseToggle
@@ -118,10 +121,9 @@ export function SideStripTopBlock(props: SideStripTopBlockProps): ReactNode {
             openTabRows: props.openTabRows,
             toggle,
             fits,
-            rowRef,
             setRow,
             setGap,
-            setStart,
+            placeInBand: firstGroup.placeInBand,
           })}
         </div>
       ) : null}
@@ -133,9 +135,19 @@ export function SideStripTopBlock(props: SideStripTopBlockProps): ReactNode {
           ownsTitleBar={props.ownsTitleBar}
           toggle={toggle}
           bandHoldsBoth={fits}
-          setBandStart={setStart}
+          placeBelowBand={firstGroup.placeBelow}
         />
       )}
+      {/* Last, so the row it lands in is placed before its controls mount. */}
+      {bandLeadsList
+        ? createPortal(
+            <ListStartControls
+              rowRef={firstGroup.menuRow}
+              groupRef={setStart}
+            />,
+            firstGroup.host,
+          )
+        : null}
     </div>
   );
 }
@@ -146,10 +158,9 @@ function titleBandContent(input: {
   readonly openTabRows: boolean;
   readonly toggle: ReactNode;
   readonly fits: boolean;
-  readonly rowRef: RefObject<HTMLDivElement | null>;
   readonly setRow: (element: HTMLDivElement | null) => void;
   readonly setGap: (element: HTMLDivElement | null) => void;
-  readonly setStart: (element: HTMLDivElement | null) => void;
+  readonly placeInBand: GroupPlacement;
 }): ReactNode {
   if (input.collapsed) return null;
   if (input.openTabRows) return <FirstRow toggle={input.toggle} />;
@@ -157,10 +168,9 @@ function titleBandContent(input: {
     <TitleBandListControls
       toggle={input.toggle}
       fits={input.fits}
-      rowRef={input.rowRef}
       setRow={input.setRow}
       setGap={input.setGap}
-      setStart={input.setStart}
+      placeInBand={input.placeInBand}
     />
   );
 }
@@ -171,7 +181,7 @@ function TaskListControls(props: {
   readonly toggle: ReactNode;
   /** In the title band's case: whether the band holds both groups. */
   readonly bandHoldsBoth: boolean;
-  readonly setBandStart: (element: HTMLDivElement | null) => void;
+  readonly placeBelowBand: GroupPlacement;
 }): ReactNode {
   if (props.collapsed) {
     return (
@@ -193,7 +203,7 @@ function TaskListControls(props: {
     // band keeps back, forward and the toggle and the first group is here.
     return props.bandHoldsBoth ? null : (
       <div className={SIDE_STRIP_INSET_CLASS}>
-        <BelowBandListControls groupRef={props.setBandStart} />
+        <BelowBandRow place={props.placeBelowBand} />
       </div>
     );
   }
@@ -309,21 +319,21 @@ function ListControls(props: { readonly toggle: ReactNode }): ReactNode {
 }
 
 /**
- * The first group on the row below the title band, while the band has no
- * room for both groups. The row is what the filter's menu spans.
+ * The row below the title band that the band's first group lands in while
+ * the band has no room for both groups. The row is what the filter's menu
+ * spans.
  */
-function BelowBandListControls(props: {
-  readonly groupRef: (element: HTMLDivElement | null) => void;
+function BelowBandRow({
+  place,
+}: {
+  readonly place: GroupPlacement;
 }): ReactNode {
-  const rowRef = useRef<HTMLDivElement | null>(null);
   return (
     <div
-      ref={rowRef}
+      ref={place}
       data-testid="side-strip-list-controls-below-band"
       className="flex min-w-0 items-center"
-    >
-      <ListStartControls rowRef={rowRef} groupRef={props.groupRef} />
-    </div>
+    />
   );
 }
 
@@ -370,22 +380,23 @@ function ListEndControls(props: { readonly toggle: ReactNode }): ReactNode {
  * wraps in it. While both groups fit with room left to drag it holds them,
  * either side of the gap the window is dragged by; otherwise it holds back
  * and forward, the gap and the toggle, and the first group is the row below.
- * The gap is the same element either way: its width decides which.
+ * The gap, the arrows and the toggle are the same elements either way, in
+ * the same document order; only `order` moves the arrows after the gap, so
+ * the tab order stays the order on screen. The first group is placed in its
+ * slot here ({@link useBandFirstGroup}).
  */
 function TitleBandListControls({
   toggle,
   fits,
-  rowRef,
   setRow,
   setGap,
-  setStart,
+  placeInBand,
 }: {
   readonly toggle: ReactNode;
   readonly fits: boolean;
-  readonly rowRef: RefObject<HTMLDivElement | null>;
   readonly setRow: (element: HTMLDivElement | null) => void;
   readonly setGap: (element: HTMLDivElement | null) => void;
-  readonly setStart: (element: HTMLDivElement | null) => void;
+  readonly placeInBand: GroupPlacement;
 }): ReactNode {
   return (
     <div
@@ -393,26 +404,98 @@ function TitleBandListControls({
       data-testid="side-strip-title-band-controls"
       className="flex min-w-0 flex-1 items-center gap-1"
     >
-      {fits ? (
-        <ListStartControls rowRef={rowRef} groupRef={setStart} />
-      ) : (
+      {fits ? <div ref={placeInBand} className="contents" /> : null}
+      <div className={cn("flex shrink-0", fits && "order-last")}>
         <HistoryNavButtons />
-      )}
+      </div>
       <div
         ref={setGap}
         aria-hidden
         data-testid="side-strip-title-band-gap"
         className="min-w-0 flex-1"
       />
-      {fits ? (
-        <ListEndControls toggle={toggle} />
-      ) : (
-        <div className="flex shrink-0 items-center [-webkit-app-region:no-drag]">
-          {toggle}
-        </div>
-      )}
+      <div
+        className={cn(
+          "flex shrink-0 items-center [-webkit-app-region:no-drag]",
+          fits && "order-last",
+        )}
+      >
+        {toggle}
+      </div>
     </div>
   );
+}
+
+/** Places the band's first group in a row; its cleanup runs as the row goes. */
+type GroupPlacement = (
+  element: HTMLDivElement | null,
+) => (() => void) | undefined;
+
+interface BandFirstGroup {
+  /** What the group renders into, through a portal: moved, never re-created. */
+  readonly host: HTMLDivElement;
+  /** The row the group is in now, which the filter's menu spans. */
+  readonly menuRow: RefObject<HTMLDivElement | null>;
+  /** The band's slot for the group; the band's row is the row it spans. */
+  readonly placeInBand: GroupPlacement;
+  /** The row below the band. */
+  readonly placeBelow: GroupPlacement;
+}
+
+/**
+ * The title band's first group (the filter, the bell and History) as one
+ * element for the band's whole life, moved between the band and the row below
+ * it as the band stops or starts holding both groups. Its controls are never
+ * re-created, so the filter's open menu stays open. Taking the element out of
+ * the document drops its focus, so the control that had focus as it left a row
+ * is focused again where it lands.
+ */
+function useBandFirstGroup(): BandFirstGroup {
+  const [host] = useState(() => {
+    const element = document.createElement("div");
+    element.className = "contents";
+    return element;
+  });
+  const menuRow = useRef<HTMLDivElement | null>(null);
+  const focusOnArrival = useRef<HTMLElement | null>(null);
+  const place = useCallback(
+    (target: HTMLDivElement, row: HTMLDivElement): (() => void) => {
+      menuRow.current = row;
+      if (host.parentElement !== target) target.append(host);
+      const focused = focusOnArrival.current;
+      focusOnArrival.current = null;
+      if (
+        focused !== null &&
+        host.contains(focused) &&
+        document.activeElement !== focused
+      ) {
+        focused.focus({ preventScroll: true });
+      }
+      // Runs as the row leaves, before it is taken out of the document.
+      return () => {
+        const active = document.activeElement;
+        focusOnArrival.current =
+          active instanceof HTMLElement && host.contains(active)
+            ? active
+            : null;
+        if (menuRow.current === row) menuRow.current = null;
+      };
+    },
+    [host],
+  );
+  const placeInBand = useCallback<GroupPlacement>(
+    (slot) => {
+      if (slot === null) return undefined;
+      const row = slot.parentElement;
+      return place(slot, row instanceof HTMLDivElement ? row : slot);
+    },
+    [place],
+  );
+  const placeBelow = useCallback<GroupPlacement>(
+    (row) => (row === null ? undefined : place(row, row)),
+    [place],
+  );
+  return { host, menuRow, placeInBand, placeBelow };
 }
 
 /** The room the band keeps free to drag the window by, beside its controls. */
@@ -421,8 +504,6 @@ const TITLE_BAND_MIN_DRAG_PX = 24;
 interface TitleBandControls {
   /** Whether the band holds both groups. */
   readonly fits: boolean;
-  /** The band's row, which the filter's menu spans while the band holds it. */
-  readonly rowRef: RefObject<HTMLDivElement | null>;
   readonly setRow: (element: HTMLDivElement | null) => void;
   readonly setGap: (element: HTMLDivElement | null) => void;
   readonly setStart: (element: HTMLDivElement | null) => void;
@@ -441,16 +522,15 @@ interface TitleBandControls {
  * flips between the two.
  */
 function useTitleBandFit(): TitleBandControls {
-  const rowRef = useRef<HTMLDivElement | null>(null);
-  const [row, setRowElement] = useState<HTMLDivElement | null>(null);
+  const [row, setRow] = useState<HTMLDivElement | null>(null);
   const [gap, setGap] = useState<HTMLDivElement | null>(null);
   const [start, setStart] = useState<HTMLDivElement | null>(null);
   const [fits, setFits] = useState(true);
   useLayoutEffect(() => {
     if (row === null || gap === null || start === null) return;
     const measure = (): void => {
-      // The group just moved between the band and the row below: the new one
-      // is measured once its ref lands.
+      // The group is between the band and the row below: it is measured
+      // once it lands.
       if (!start.isConnected) return;
       const free = gap.getBoundingClientRect().width;
       const flexGap = Number.parseFloat(getComputedStyle(row).columnGap) || 0;
@@ -470,12 +550,7 @@ function useTitleBandFit(): TitleBandControls {
       observer.disconnect();
     };
   }, [row, gap, start, fits]);
-  // Stable, so React does not detach and reattach the row on every render.
-  const setRow = useCallback((element: HTMLDivElement | null) => {
-    rowRef.current = element;
-    setRowElement(element);
-  }, []);
-  return { fits, rowRef, setRow, setGap, setStart };
+  return { fits, setRow, setGap, setStart };
 }
 
 /** The expanded first row: the arrows at the start, the collapse toggle at the end. */

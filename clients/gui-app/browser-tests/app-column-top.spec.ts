@@ -512,3 +512,100 @@ test("at the width where the macOS title band stops holding both groups, a pixel
     });
   }
 });
+
+/** Marks a node with a property only that node has, so a copy would not. */
+async function tag(locator: Locator, name: string): Promise<void> {
+  await locator.evaluate((node, key) => {
+    Reflect.set(node, key, true);
+  }, name);
+}
+
+async function isTagged(locator: Locator, name: string): Promise<boolean> {
+  return locator.evaluate((node, key) => Reflect.get(node, key) === true, name);
+}
+
+// Crossing the width moves the first group (the filter, the bell and History)
+// between the band and the row below it, and back, forward and the toggle
+// stay in the band's row: none of them is created again, so the focus a
+// control had and the filter's open menu survive the move.
+test("crossing the title band's width keeps each control as it was, a focused History button focused", async ({
+  page,
+}) => {
+  await open(page, "placement=left&wco=mac&account=1&history=1");
+  await setStripWidth(page, 400);
+  expect(await bandArrangements(page, 2)).toEqual(["band", "band"]);
+
+  const block = page.getByTestId("side-strip-top-block");
+  const kept = {
+    start: block.getByTestId("side-strip-list-controls-start"),
+    back: block.getByTestId("history-nav-back"),
+    forward: block.getByTestId("history-nav-forward"),
+    toggle: block.getByRole("button", { name: "Hide the task list" }),
+  };
+  for (const [name, control] of Object.entries(kept)) {
+    await tag(control, `__kept_${name}`);
+  }
+  const history = block.getByTestId("history-button");
+  await history.focus();
+  await expect(history).toBeFocused();
+
+  await setStripWidth(page, 192);
+  expect(await bandArrangements(page, 8)).toEqual(
+    Array.from({ length: 8 }, () => "below"),
+  );
+
+  // The same elements, the first group now in the row below the band.
+  for (const [name, control] of Object.entries(kept)) {
+    expect({ name, same: await isTagged(control, `__kept_${name}`) }).toEqual({
+      name,
+      same: true,
+    });
+  }
+  await expect(
+    page
+      .getByTestId("side-strip-list-controls-below-band")
+      .getByTestId("side-strip-list-controls-start"),
+  ).toHaveCount(1);
+  await expect(history).toBeFocused();
+
+  // And back into the band.
+  await setStripWidth(page, 400);
+  expect(await bandArrangements(page, 8)).toEqual(
+    Array.from({ length: 8 }, () => "band"),
+  );
+  for (const [name, control] of Object.entries(kept)) {
+    expect({ name, same: await isTagged(control, `__kept_${name}`) }).toEqual({
+      name,
+      same: true,
+    });
+  }
+  await expect(history).toBeFocused();
+});
+
+test("crossing the title band's width leaves the environment filter's menu open", async ({
+  page,
+}) => {
+  await open(page, "placement=left&wco=mac&account=1&history=1");
+  await setStripWidth(page, 400);
+  const start = page
+    .getByTestId("side-strip-top-block")
+    .getByTestId("side-strip-list-controls-start");
+  await tag(start, "__kept_start");
+  await page.getByTestId("task-list-environment-switcher").click();
+  await expect(page.getByRole("menu")).toBeVisible();
+
+  await setStripWidth(page, 192);
+  expect(await bandArrangements(page, 8)).toEqual(
+    Array.from({ length: 8 }, () => "below"),
+  );
+
+  await expect(page.getByRole("menu")).toBeVisible();
+  expect(await isTagged(start, "__kept_start")).toBe(true);
+
+  await setStripWidth(page, 400);
+  expect(await bandArrangements(page, 8)).toEqual(
+    Array.from({ length: 8 }, () => "band"),
+  );
+  await expect(page.getByRole("menu")).toBeVisible();
+  expect(await isTagged(start, "__kept_start")).toBe(true);
+});
