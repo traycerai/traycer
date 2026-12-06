@@ -43,8 +43,10 @@ import { isRecord } from "@/lib/editor/prosemirror-json";
  * reader's scroll, so an anchored pass compensates the size change ahead of
  * the deferred frame. `__lateResize` is a row resized in the frame callback
  * of an `after-deferred-frame` release, once the reader has scrolled.
- * `__scrollLocks` is the anchor lock sampled at every scroll event's
- * delivery, in the capture phase, before the list has taken the report;
+ * `__scrollLocks` is the anchor lock, and whether the deferred size pass
+ * still waits, sampled at every scroll event's delivery, in the capture phase,
+ * before the list has taken the report; `__sizeLog` is every size change the
+ * list reported;
  * `__afterReports` is the lock and the deferred frame once it has.
  * `?height=` and `?draw=` set the scroller's height and the list's
  * `drawDistance`.
@@ -114,6 +116,8 @@ declare global {
     /** The lock and the deferred frame at each scroll event, after the list
      *  has taken the report. */
     __afterReports?: ListView[];
+    /** Every size change the list reported through `onItemSizeChanged`. */
+    __sizeLog?: SizeChange[];
     /** True once the armed sequence has run its release. */
     __released?: boolean;
   }
@@ -128,6 +132,13 @@ interface LockSample {
   readonly id: string | null;
   /** Milliseconds until the lock's lifetime ends; null with no lock. */
   readonly ttl: number | null;
+  /** Whether the deferred size pass waits for its frame. */
+  readonly framePending: boolean;
+}
+
+interface SizeChange {
+  readonly key: string;
+  readonly size: number;
 }
 
 interface Row {
@@ -211,14 +222,15 @@ function readLockSample(): LockSample {
   const node = scrollerNode();
   const state = node === null ? null : listState(node);
   const lock: unknown = state?.mvcpAnchorLock;
+  const framePending = readListView()?.framePending ?? false;
   if (
     !isRecord(lock) ||
     typeof lock.id !== "string" ||
     typeof lock.expiresAt !== "number"
   ) {
-    return { id: null, ttl: null };
+    return { id: null, ttl: null, framePending };
   }
-  return { id: lock.id, ttl: lock.expiresAt - Date.now() };
+  return { id: lock.id, ttl: lock.expiresAt - Date.now(), framePending };
 }
 
 /** Ends the lock's lifetime now, as if it had not been refreshed for 300 ms. */
@@ -310,6 +322,7 @@ export function Harness() {
       },
       { capture: true },
     );
+    window.__sizeLog = [];
     window.__afterReports = [];
     // Registered after the list's own listener: the report has been taken.
     scroller?.addEventListener("scroll", () => {
@@ -441,6 +454,7 @@ export function Harness() {
         structural ? MVCP_WITH_DATA : MVCP_SIZE_ONLY
       }
       onItemSizeChanged={(info) => {
+        window.__sizeLog?.push({ key: info.itemKey, size: info.size });
         const armed = plan.current;
         if (
           armed === null ||

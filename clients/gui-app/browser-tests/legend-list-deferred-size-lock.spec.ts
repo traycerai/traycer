@@ -32,6 +32,7 @@ interface ArmPlan {
 interface LockSample {
   readonly id: string | null;
   readonly ttl: number | null;
+  readonly framePending: boolean;
 }
 
 interface ListView {
@@ -48,6 +49,7 @@ declare global {
     __lateResize?: { index: number; height: number } | null;
     __scrollLocks?: LockSample[];
     __afterReports?: ListView[];
+    __sizeLog?: { key: string; size: number }[];
     __scrollToIndex?: (index: number) => void;
     __commandInFlight?: () => boolean;
     __contentCommit?: () => void;
@@ -341,6 +343,13 @@ function expectLiveAtDelivery(sample: LockSample): void {
   expect(sample.ttl).toBeGreaterThan(0);
 }
 
+/** The lock was live and the size pass still deferred when the report
+ *  arrived: the report met the state the claim is about. */
+function expectDeferredAtDelivery(sample: LockSample): void {
+  expectLiveAtDelivery(sample);
+  expect(sample.framePending).toBe(true);
+}
+
 // The lock is the row that was at the view top when the commit landed. A
 // reader who scrolls on from it is no longer anchored to it: the reader's own
 // scroll releases the lock, and growth between their view and that row must
@@ -409,7 +418,7 @@ test.describe("a reader leaving the row an anchor lock holds", () => {
     }, LEFT_BEHIND);
     await settle(page);
     await expectDeferredUnderLock(page);
-    expectLiveAtDelivery(await deliveredLock(page, samplesFrom, 0));
+    expectDeferredAtDelivery(await deliveredLock(page, samplesFrom, 0));
     await expectRowTopAt(page, READ, 0);
   });
 
@@ -629,7 +638,7 @@ test.describe("reports the lock's release reads", () => {
       window.__resizeRow(26, 150);
     });
     await settle(page);
-    expectLiveAtDelivery(await deliveredLock(page, samplesFrom, 0));
+    expectDeferredAtDelivery(await deliveredLock(page, samplesFrom, 0));
     await page.waitForFunction(
       () =>
         document.querySelector<HTMLElement>('[data-row="row-26"]')
@@ -697,10 +706,11 @@ test.describe("reports the lock's release reads", () => {
       window.__resizeRow(57, 250);
     });
     await settle(page);
-    // A lock is live, on a row above the final one, when the reader's scroll
-    // is delivered.
-    const delivered = await deliveredLock(page, samplesFrom, 0);
-    expectLiveAtDelivery(delivered);
+    // A lock is live, on a row above the final one, with the pass still
+    // deferred, when the reader's scroll is delivered: the second scroll
+    // event, after the one the prepend's own compensation reports.
+    const delivered = await deliveredLock(page, samplesFrom, 1);
+    expectDeferredAtDelivery(delivered);
     expect(delivered.id).not.toBe("row-59");
     await nextFrames(page, 4);
     // Row-59 started 100px below the view top, and the reader moved 200px
@@ -766,7 +776,7 @@ test.describe("reports the lock's release reads", () => {
     await settle(page);
     const tall = await deliveredLock(page, samplesFrom, 0);
     expect(tall.id).toBe("row-40");
-    expectLiveAtDelivery(tall);
+    expectDeferredAtDelivery(tall);
     await nextFrames(page, 4);
     // The row grew below the reader: nothing under them moves.
     await expectRowTopAt(page, "row-40", -150);
@@ -842,6 +852,55 @@ test.describe("reports the lock's release reads", () => {
     expectLiveAtDelivery(await deliveredLock(page, samplesFrom, 0));
   });
 
+  /** Resolves once the list has reported `rowId` at `size` since `from`, the
+   *  signal that its measure of a size change has run. */
+  async function waitForRowSize(
+    page: Page,
+    rowId: string,
+    size: number,
+    from: number,
+  ): Promise<void> {
+    await page.waitForFunction(
+      ([id, height, start]) =>
+        (window.__sizeLog ?? [])
+          .slice(start)
+          .some(
+            (entry) => entry.key === id && Math.abs(entry.size - height) < 1,
+          ),
+      [rowId, size, from] as const,
+    );
+  }
+
+  /** Resolves once no size pass waits for its frame and the scroller has stood
+   *  still for a frame. */
+  function viewSettled(page: Page): Promise<void> {
+    return page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          const scroller = document.querySelector<HTMLElement>(
+            '[data-testid="list"]',
+          );
+          if (scroller === null) throw new Error("no scroller");
+          let last = Number.NaN;
+          const tick = (): void => {
+            const top = scroller.scrollTop;
+            const pending = window.__listView?.()?.framePending ?? true;
+            if (!pending && top === last) {
+              resolve();
+              return;
+            }
+            last = top;
+            requestAnimationFrame(tick);
+          };
+          requestAnimationFrame(tick);
+        }),
+    );
+  }
+
+  function sizeLogLength(page: Page): Promise<number> {
+    return page.evaluate(() => window.__sizeLog?.length ?? 0);
+  }
+
   /** The view at the end of the list, with row-56 holding two blocks of the
    *  given heights and the given height of its own. */
   async function endRow(
@@ -863,9 +922,10 @@ test.describe("reports the lock's release reads", () => {
     await expect
       .poll(() => page.locator('[data-row="row-59"]').count())
       .toBe(1);
-    await nextFrames(page, 8);
+    await viewSettled(page);
     await toEnd();
-    await nextFrames(page, 8);
+    await viewSettled(page);
+    const from = await sizeLogLength(page);
     await page.evaluate(
       ([firstHeight, secondHeight, rowHeight]) => {
         const rowElement = document.querySelector<HTMLElement>(
@@ -885,9 +945,10 @@ test.describe("reports the lock's release reads", () => {
       },
       [first, second, row] as const,
     );
-    await nextFrames(page, 8);
+    await waitForRowSize(page, "row-56", row, from);
+    await viewSettled(page);
     await toEnd();
-    await nextFrames(page, 8);
+    await viewSettled(page);
   }
 
   /** Row-52 above the view grows while a row in the view shrinks by less: the
@@ -903,7 +964,7 @@ test.describe("reports the lock's release reads", () => {
     await expect
       .poll(async () => (await scrollTop(page)) === (before ?? 0) + 10)
       .toBe(true);
-    await nextFrames(page, 8);
+    await viewSettled(page);
     const resting = await rowTop(page, "row-56");
     if (resting === null) throw new Error("row-56 is not mounted");
     return resting;
@@ -915,6 +976,7 @@ test.describe("reports the lock's release reads", () => {
     block: number,
     row: number,
   ): Promise<void> {
+    const from = await sizeLogLength(page);
     await page.evaluate(
       ([blockHeight, rowHeight]) => {
         const rowElement = document.querySelector<HTMLElement>(
@@ -930,30 +992,46 @@ test.describe("reports the lock's release reads", () => {
       },
       [block, row] as const,
     );
-    await page.waitForFunction(
-      (height) =>
-        document.querySelector<HTMLElement>('[data-row="row-56"]')
-          ?.offsetHeight === height &&
-        window.__listView?.()?.framePending === false,
-      row,
-    );
-    await nextFrames(page, 8);
+    await waitForRowSize(page, "row-56", row, from);
+    await viewSettled(page);
   }
 
   test("the list's own clamp after an end pad leaves the held row where the reader has it through its reflows", async ({
     page,
   }) => {
     await open(page);
-    // Two 100px blocks and 200px of the row's own below them: at the end the
-    // view top is 300px into row-56, past both blocks, and the edge is the row.
-    await endRow(page, 100, 100, 400);
-    await expectRowTopAt(page, "row-56", -300);
+    // Two 100px blocks and 300px of the row's own below them: at the end the
+    // view top is 400px into row-56, well past both blocks, and the edge is
+    // the row. The clamp's 50px leaves it past them.
+    await endRow(page, 100, 100, 500);
+    await expectRowTopAt(page, "row-56", -400);
     const resting = await clampAtEnd(page);
-    expect(resting).toBeCloseTo(-250, 0);
-    await reflowEndRow(page, 150, 450);
+    expect(resting).toBeCloseTo(-350, 0);
+    await reflowEndRow(page, 150, 550);
     await expectRowTopAt(page, "row-56", resting);
-    await reflowEndRow(page, 100, 400);
+    await reflowEndRow(page, 100, 500);
     await expectRowTopAt(page, "row-56", resting);
+  });
+
+  test("a clamp that moves the edge from the row into a block holds that block through growth above it", async ({
+    page,
+  }) => {
+    await open(page);
+    // At the end the view top is 250px into row-56, below both 100px blocks;
+    // the clamp's 50px puts it inside the second.
+    await endRow(page, 100, 100, 350);
+    await expectRowTopAt(page, "row-56", -250);
+    const resting = await clampAtEnd(page);
+    expect(resting).toBeCloseTo(-200, 0);
+    const second = await blockTop(page, "row-56", "2");
+    if (second === null) throw new Error("no second block");
+    // The first block grows 50: the second moves down in the row. The reader
+    // is reading the second block, so it stays and the row moves up.
+    await reflowEndRow(page, 150, 400);
+    const after = await blockTop(page, "row-56", "2");
+    if (after === null) throw new Error("no second block");
+    expect(Math.abs(after - second)).toBeLessThanOrEqual(1);
+    await expectRowTopAt(page, "row-56", resting - 50);
   });
 
   test("a clamp that moves the view from one block to the one above it in a row is not undone by the row's next reflow", async ({
@@ -989,7 +1067,7 @@ test.describe("reports the lock's release reads", () => {
       window.__resizeRow(31, 250);
     });
     await settle(page);
-    expectLiveAtDelivery(await deliveredLock(page, samplesFrom, 0));
+    expectDeferredAtDelivery(await deliveredLock(page, samplesFrom, 0));
     await nextFrames(page, 4);
     await expectRowTopAt(page, "row-31", -50);
   });
@@ -1019,7 +1097,7 @@ test.describe("reports the lock's release reads", () => {
       window.__resizeRow(26, 150);
     });
     await settle(page);
-    expectLiveAtDelivery(await deliveredLock(page, samplesFrom, 0));
+    expectDeferredAtDelivery(await deliveredLock(page, samplesFrom, 0));
     await nextFrames(page, 4);
     await expectRowTopAt(page, "row-27", 0);
   });
@@ -1057,7 +1135,7 @@ test.describe("reports the lock's release reads", () => {
         window.__listView?.()?.framePending === false,
     );
     await nextFrames(page, 4);
-    expectLiveAtDelivery(await deliveredLock(page, samplesFrom, 0));
+    expectDeferredAtDelivery(await deliveredLock(page, samplesFrom, 0));
     // The view top is 590px into row-29 once the reader has moved; the 100
     // above it is compensated.
     await expectRowTopAt(page, "row-29", -590);
@@ -1117,6 +1195,7 @@ test.describe("reports the lock's release reads", () => {
     page: Page,
     readerDelta: number,
   ): Promise<void> {
+    const samplesFrom = await sampleCount(page);
     await page.evaluate((delta) => {
       const row = document.querySelector<HTMLElement>('[data-row="row-30"]');
       const gap = row?.querySelector<HTMLElement>('[data-block="gap"]');
@@ -1135,15 +1214,20 @@ test.describe("reports the lock's release reads", () => {
       row.style.height = "580px";
     }, readerDelta);
     await settle(page);
+    expectDeferredAtDelivery(await deliveredLock(page, samplesFrom, 0));
     await nextFrames(page, 4);
   }
 
-  function blockTop(page: Page, name: string): Promise<number | null> {
+  function blockTop(
+    page: Page,
+    rowId: string,
+    name: string,
+  ): Promise<number | null> {
     return page.evaluate(
-      ([selector, block]) => {
+      ([selector, row, block]) => {
         const scroller = document.querySelector<HTMLElement>(selector);
         const element = document.querySelector<HTMLElement>(
-          `[data-row="row-30"] [data-block="${block}"]`,
+          `[data-row="${row}"] [data-block="${block}"]`,
         );
         if (scroller === null || element === null) return null;
         return (
@@ -1151,7 +1235,7 @@ test.describe("reports the lock's release reads", () => {
           scroller.getBoundingClientRect().top
         );
       },
-      [SCROLLER, name] as const,
+      [SCROLLER, rowId, name] as const,
     );
   }
 
@@ -1176,7 +1260,7 @@ test.describe("reports the lock's release reads", () => {
     // view moves with the growth and P1 stays where the reader put it.
     await gapGrowsUnderReader(page, -150);
     await expectRowTopAt(page, "row-30", -500);
-    const p1 = await blockTop(page, "p1");
+    const p1 = await blockTop(page, "row-30", "p1");
     if (p1 === null) throw new Error("no P1");
     // P1 stood at (offset - 250) with the view at 3250, and 150 lower in the
     // view's travel: (offset - 400).
@@ -1211,7 +1295,7 @@ test.describe("reports the lock's release reads", () => {
     });
     await settle(page);
     const delivered = await deliveredLock(page, samplesFrom, 0);
-    expectLiveAtDelivery(delivered);
+    expectDeferredAtDelivery(delivered);
     const [afterReport] = await page.evaluate(
       () => window.__afterReports?.slice(-1) ?? [],
     );
@@ -1238,7 +1322,7 @@ test.describe("reports the lock's release reads", () => {
       window.__resizeRow(28, 250);
     });
     await settle(page);
-    expectLiveAtDelivery(await deliveredLock(page, samplesFrom, 0));
+    expectDeferredAtDelivery(await deliveredLock(page, samplesFrom, 0));
     await nextFrames(page, 4);
     await expectRowTopAt(page, "row-27", 0);
   });
