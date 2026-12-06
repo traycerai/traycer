@@ -184,7 +184,6 @@ describe("<HostSwitcher /> surface refusals for a fork target", () => {
         label: "Offline",
         detail: null,
         tone: "idle",
-        live: false,
       },
     });
     const outdated = hostScopeOptionFixture({
@@ -196,7 +195,6 @@ describe("<HostSwitcher /> surface refusals for a fork target", () => {
         label: "Update required",
         detail: null,
         tone: "idle",
-        live: false,
       },
     });
     render(

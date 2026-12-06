@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import type {
-  HostConnectivity,
   HostStatusDTO,
   HostUpdateState,
 } from "@traycer/protocol/host/host-status";
@@ -41,35 +40,18 @@ function deriveLocal(status: HostStatusDTO): DtoPresenceView {
 }
 
 describe("deriveHostPresence", () => {
-  /**
-   * At the exact line that produced the overclaim.
-   *
-   * This test used to read "renders Online with a live dot for connectable"
-   * and assert `showLiveDot: true`. It was pinning a violation of the
-   * invariant stated at the top of the module it tests — "NO green dot without
-   * live evidence" — because the invariant's own wording exempted the thing it
-   * meant to exclude ("a live session OR a `connectable` lease"). The lease is
-   * a cloud reading with a 15-minute TTL; a host that died dirty kept the
-   * green dot for a quarter of an hour, and the 60s keep-warm linger extended
-   * it further.
-   *
-   * Nothing about a never-dialled host has changed except our honesty about
-   * it. A live session still lights the dot — from the override below, where
-   * the evidence actually is.
-   */
-  it("renders Reported reachable, with NO dot, for a connectable lease nothing has dialled", () => {
+  // A cloud lease nobody has dialled is a report, not Online.
+  it("renders Reported reachable for a connectable lease nothing has dialled", () => {
     const view = deriveLocal(statusDto({ connectivity: "connectable" }));
     expect(view.reading).toBe("reported-reachable");
     expect(view.label).toBe("Reported reachable");
     expect(view.label).not.toBe("Online");
-    expect(view.showLiveDot).toBe(false);
   });
 
-  it("renders Offline (no dot) for offline connectivity", () => {
+  it("renders Offline for offline connectivity", () => {
     const view = deriveLocal(statusDto({ connectivity: "offline" }));
     expect(view.reading).toBe("offline");
     expect(view.label).toBe("Offline");
-    expect(view.showLiveDot).toBe(false);
   });
 
   it("renders You're offline when the client itself is offline", () => {
@@ -77,36 +59,9 @@ describe("deriveHostPresence", () => {
       statusDto({ connectivity: "connectable", clientCloud: "down" }),
     );
     expect(view.reading).toBe("client-offline");
-    expect(view.showLiveDot).toBe(false);
   });
 
   describe("connectivity → reading mapping, and the never-false-Offline invariant", () => {
-    /**
-     * The invariant, stated the way it was always meant and never was.
-     *
-     * This assertion previously read `toBe(connectivity === "connectable")`,
-     * which is the vacuity: it claimed to enforce "no dot without live
-     * evidence" while explicitly REQUIRING the dot for the one case that has
-     * no live evidence behind it. The test could not have failed for the bug
-     * it was named after, because it encoded the bug.
-     *
-     * With no live session, NO cloud connectivity value lights the dot. The
-     * `hasLiveSession` override below is the only thing that can, which is
-     * what makes the sentence true.
-     */
-    it("never shows a live dot without live evidence, across every connectivity value", () => {
-      const values: HostConnectivity[] = [
-        "connectable",
-        "offline",
-        "unknown",
-        "local-only",
-      ];
-      for (const connectivity of values) {
-        const view = deriveLocal(statusDto({ connectivity }));
-        expect(view.showLiveDot).toBe(false);
-      }
-    });
-
     it("renders Offline for an offline host however recently it checked in", () => {
       // There is no plan-gated exception to Offline any more: the relay's
       // `offline` is liveness, and a recent `lastSeenAt` does not soften it.
@@ -118,7 +73,6 @@ describe("deriveHostPresence", () => {
       );
       expect(view.reading).toBe("offline");
       expect(view.label).toBe("Offline");
-      expect(view.showLiveDot).toBe(false);
     });
 
     it("reads the retired local-only wire value as Status unknown, never Offline", () => {
@@ -128,7 +82,6 @@ describe("deriveHostPresence", () => {
       expect(view.reading).toBe("unknown");
       expect(view.label).toBe("Status unknown");
       expect(view.reading).not.toBe("offline");
-      expect(view.showLiveDot).toBe(false);
     });
 
     it("NEVER renders a false Offline when coordination is blind (moved from the envelope's presenceHealth to connectivity: 'unknown')", () => {
@@ -162,7 +115,6 @@ describe("deriveHostPresence", () => {
       });
       expect(view.reading).toBe("online");
       expect(view.label).toBe("Online");
-      expect(view.showLiveDot).toBe(true);
     });
 
     it("beats unknown and the retired local-only too — firsthand proof outranks every cloud read", () => {

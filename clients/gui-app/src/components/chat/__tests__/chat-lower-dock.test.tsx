@@ -10,6 +10,7 @@ import type { ReactNode } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   BackgroundItem,
+  ChatActiveTurn,
   ChatQueuedItem,
   ChatQueuedPromptItem,
   ChatRunSettings,
@@ -150,6 +151,27 @@ describe("<ChatLowerDock />", () => {
       Node.DOCUMENT_POSITION_FOLLOWING,
     );
   });
+
+  // The chat's resolved turn decides the ring; the self agent's `turn`
+  // presence tier outlives the turn while detached work runs.
+  it.each([
+    { activeTurnStatus: "running" as const, rings: true },
+    { activeTurnStatus: null, rings: false },
+  ])(
+    "rings the todo's in-progress dot only while the chat's turn runs, whatever the agent's presence (turn: $activeTurnStatus)",
+    ({ activeTurnStatus, rings }) => {
+      renderDock({
+        ...emptyDock(),
+        todo: todoSnapshot([todoItem("Current task")]),
+        selfAgent: agentRow("parent", "Parent agent", true),
+        activeTurnStatus,
+      });
+
+      const todo = screen.getByTestId("pinned-todo-panel");
+      expect(screen.getByLabelText("Todo in progress")).not.toBeNull();
+      expect(todo.querySelector(".status-ping") !== null).toBe(rings);
+    },
+  );
 
   it("keeps the first visible section flush to the rounded top frame", () => {
     renderDock({
@@ -591,6 +613,8 @@ interface DockInput {
   readonly folded: ReadonlySet<ChatDockSection> | undefined;
   /** The pill whose panel is attached above the composer, if any (L-142). */
   readonly openSection?: ChatDockSection;
+  /** The chat's resolved turn; a running one when omitted. */
+  readonly activeTurnStatus?: ChatActiveTurn["status"] | null;
   readonly onBackgroundItemClick: (item: BackgroundItem) => void;
   readonly onBackgroundItemStop: (taskId: string) => string | null;
   readonly onBackgroundItemsStopAll: () => string | null;
@@ -705,7 +729,11 @@ function renderDock(input: DockInput) {
             backgroundStopPendingTaskIds={new Set()}
             backgroundStopAllPending={false}
             backgroundSessionStopPending={false}
-            activeTurnStatus="running"
+            activeTurnStatus={
+              input.activeTurnStatus === undefined
+                ? "running"
+                : input.activeTurnStatus
+            }
             canAct
             readOnly={false}
             editingQueueItemId={null}

@@ -176,6 +176,8 @@ import {
   useStatusBarResourceMetrics,
 } from "@/components/layout/status-bar/use-status-bar-resource-views";
 import type { BarReadingForm } from "@/components/layout/tabs/side-strip/side-strip-tokens";
+import { useRegionValues } from "@/lib/layout-overrides";
+import { shownResourceMetrics } from "@/lib/layout/layout-values";
 import { ReadingsLine } from "@/components/layout/readings-line";
 import {
   statusBarResourceSegmentLabel,
@@ -548,10 +550,8 @@ function ScopedResourceMonitorPopover(props: {
   /** The provided stream client is the picked host's, not a fallback. */
   readonly streamBoundToScope: boolean;
 }) {
-  const placement = useColumnOverlayPlacement("foot");
   const [open, setOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
-  const chord = useBindingForAction("app.resources.open");
   // See `ResourceMonitorPopoverOwnProps`: one slot, several possible mounts,
   // and an unregister that clears only its own handler. A mount that is not
   // the owner registers nothing rather than registering and hoping to lose the
@@ -564,35 +564,17 @@ function ScopedResourceMonitorPopover(props: {
     });
   }, [claimsOpenAction]);
   const scope = props.scope;
-  // The status bar segment's own readings, for the forms that draw them.
-  // Every source under it is a store or context read, so the icon button pays
-  // nothing for asking.
-  const { views, cpuPercent } = useStatusBarResourceMetrics({
-    hostId: scope.hostId,
-    hostLabel: scope.hostLabel,
-    hasExplicitPick: props.hasExplicitPick,
-    // The shell is counted only where a reading is drawn. A bare icon form
-    // (glyph, tile) prints nothing from these views while closed, and the
-    // shell sampler is an IPC round trip a second for the life of the mount,
-    // so those forms must not start it - the same reason `streamWhileClosed`
-    // below keeps the host stream shut for them. Open, the panel samples the
-    // shell itself.
-    watchesThisMachine:
-      readingShowsLocalDesktop(scope) && triggerPrintsReadings(props.trigger),
-    compact:
-      props.trigger.trigger === "header-button" &&
-      isCompactForm(props.trigger.form),
-  });
-  const tooltipLabel = resourceTooltipLabel(
-    scope,
-    props.hasExplicitPick,
-    props.trigger,
-    views.find((view) => view.metric === "cpu") ?? null,
+  // Which metrics the closed trigger draws, read from the layout rather than
+  // from the readings: the numbers are the trigger's own to read, so this
+  // wrapper does not re-render with every sample. A Compact header form draws
+  // CPU whatever Metrics says.
+  const selectedMetrics = shownResourceMetrics(
+    useRegionValues("resourceMonitor"),
   );
-  const tooltip =
-    chord === null
-      ? tooltipLabel
-      : `${tooltipLabel} (${formatChordForDisplay(chord)})`;
+  const drawsMetrics =
+    selectedMetrics.length > 0 ||
+    (props.trigger.trigger === "header-button" &&
+      isCompactForm(props.trigger.form));
 
   // A closed trigger keeps the stream only while it draws live readings: the
   // status bar's segment, or the header button in a form that prints them
@@ -602,7 +584,7 @@ function ScopedResourceMonitorPopover(props: {
   // ticking in the background for numbers nobody sees. The registry is
   // lease-counted, so one trigger letting go leaves another's lease alone.
   const streamWhileClosed =
-    views.length > 0 && triggerPrintsReadings(props.trigger);
+    drawsMetrics && triggerPrintsReadings(props.trigger);
 
   return (
     <>
@@ -615,23 +597,11 @@ function ScopedResourceMonitorPopover(props: {
       ) : null}
       <Popover open={open} onOpenChange={setOpen}>
         {props.trigger.trigger === "header-button" ? (
-          <TooltipWrapper
-            // The host belongs in the label only when it is NOT the obvious one.
-            // Naming the active host on every hover would train people to ignore
-            // the one case the words exist for.
-            label={tooltip}
-            side={placement?.side ?? "top"}
-            sideOffset={6}
-            align={placement?.align}
-          >
-            <PopoverTrigger asChild>
-              <Button
-                type="button"
-                data-testid="resource-monitor-header-button"
-                {...readingButtonLook(props.trigger.form, views, cpuPercent)}
-              />
-            </PopoverTrigger>
-          </TooltipWrapper>
+          <ResourceMonitorHeaderButton
+            trigger={props.trigger}
+            scope={scope}
+            hasExplicitPick={props.hasExplicitPick}
+          />
         ) : (
           // No tooltip wrapper: a custom trigger is a readout, not a glyph, so
           // it already says what the icon button needed a hover to say - and
@@ -657,6 +627,68 @@ function ScopedResourceMonitorPopover(props: {
         ) : null}
       </Popover>
     </>
+  );
+}
+
+/**
+ * The header button: the one trigger that draws the numbers this popover
+ * owns, so the one part of it that re-renders with each sample.
+ */
+function ResourceMonitorHeaderButton(props: {
+  readonly trigger: Extract<
+    ResourceMonitorPopoverTrigger,
+    { readonly trigger: "header-button" }
+  >;
+  readonly scope: HostScope;
+  readonly hasExplicitPick: boolean;
+}) {
+  const placement = useColumnOverlayPlacement("foot");
+  const chord = useBindingForAction("app.resources.open");
+  const { scope, trigger } = props;
+  // Every source under it is a store or context read, so the icon button pays
+  // nothing for asking.
+  const { views, cpuPercent } = useStatusBarResourceMetrics({
+    hostId: scope.hostId,
+    hostLabel: scope.hostLabel,
+    hasExplicitPick: props.hasExplicitPick,
+    // The shell is counted only where a reading is drawn. A bare icon form
+    // (glyph, tile) prints nothing from these views while closed, and the
+    // shell sampler is an IPC round trip a second for the life of the mount,
+    // so those forms must not start it - the same reason `streamWhileClosed`
+    // keeps the host stream shut for them. Open, the panel samples the shell
+    // itself.
+    watchesThisMachine:
+      readingShowsLocalDesktop(scope) && printsReadings(trigger.form),
+    compact: isCompactForm(trigger.form),
+  });
+  const tooltipLabel = resourceTooltipLabel(
+    scope,
+    props.hasExplicitPick,
+    trigger,
+    views.find((view) => view.metric === "cpu") ?? null,
+  );
+  const tooltip =
+    chord === null
+      ? tooltipLabel
+      : `${tooltipLabel} (${formatChordForDisplay(chord)})`;
+  return (
+    <TooltipWrapper
+      // The host belongs in the label only when it is NOT the obvious one.
+      // Naming the active host on every hover would train people to ignore
+      // the one case the words exist for.
+      label={tooltip}
+      side={placement?.side ?? "top"}
+      sideOffset={6}
+      align={placement?.align}
+    >
+      <PopoverTrigger asChild>
+        <Button
+          type="button"
+          data-testid="resource-monitor-header-button"
+          {...readingButtonLook(trigger.form, views, cpuPercent)}
+        />
+      </PopoverTrigger>
+    </TooltipWrapper>
   );
 }
 

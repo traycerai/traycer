@@ -60,7 +60,6 @@ function option(overrides: {
       label: "irrelevant to the word",
       detail: null,
       tone: "idle",
-      live: false,
     },
   });
 }
@@ -312,7 +311,6 @@ describe("hostOptionStatusWord - a sandbox's lifecycle word against its health",
         label: "irrelevant to the word",
         detail: null,
         tone: "idle",
-        live: false,
       },
       sandbox: {
         state: input.state,
@@ -410,7 +408,6 @@ describe("sandboxWordYieldsToHealth", () => {
         label: "irrelevant",
         detail: null,
         tone: "idle",
-        live: false,
       },
       sandbox: {
         state: input.state,

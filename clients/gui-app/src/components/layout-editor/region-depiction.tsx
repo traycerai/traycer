@@ -717,7 +717,7 @@ function depictRunningAgents(values: SizedValues): ReactNode {
   }
   return (
     <Collapsible open={false} variant="panel">
-      <ActiveAgentsHeader open={false} runningCount={1} />
+      <ActiveAgentsHeader open={false} runningCount={1} midTurn={false} />
     </Collapsible>
   );
 }
@@ -782,7 +782,11 @@ function depictBackground(values: SizedValues): ReactNode {
   }
   return (
     <Collapsible open={false} variant="panel">
-      <BackgroundItemsHeader open={false} headerSummary="1 running" />
+      <BackgroundItemsHeader
+        open={false}
+        headerSummary="1 running"
+        running={false}
+      />
     </Collapsible>
   );
 }
@@ -813,6 +817,7 @@ function depictTodo(values: SizedValues): ReactNode {
   return (
     <PinnedTodoPanel
       todo={SAMPLE_TODO}
+      turnRunning={false}
       scrollRegionMaxHeightClass={SPECIMEN_SCROLL_REGION_CLASS}
       separated={false}
     />

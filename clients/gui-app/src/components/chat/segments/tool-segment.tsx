@@ -181,6 +181,7 @@ function ToolBadge({ state, endState }: ToolBadgeProps) {
       <LivePulse
         size="xs"
         tone="active"
+        running
         ariaLabel="Tool running"
         className={undefined}
       />

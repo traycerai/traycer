@@ -163,7 +163,6 @@ function offlineComputer(
       label: "Offline",
       detail: null,
       tone: "idle",
-      live: false,
     },
     item: teamOwned
       ? {
@@ -541,7 +540,6 @@ describe("<HostSwitcher /> empty vs failed", () => {
               label: "Offline",
               detail: null,
               tone: "idle",
-              live: false,
             },
           }),
         ]}
@@ -620,7 +618,6 @@ describe("<HostSwitcher /> trigger layout", () => {
         label: "Offline",
         detail: null,
         tone: "idle",
-        live: false,
       },
     });
     renderSelectedHost(host, "rail");
@@ -767,7 +764,6 @@ describe("<HostSwitcher /> trigger status", () => {
         label: "Offline",
         detail: null,
         tone: "idle",
-        live: false,
       },
     });
     rerender(<HostSwitcher hosts={[offline]} selected={offline} {...common} />);
@@ -820,7 +816,6 @@ describe("<HostSwitcher /> trigger status", () => {
         label: "Offline",
         detail: null,
         tone: "idle",
-        live: false,
       },
       sandbox: {
         state: "awake",

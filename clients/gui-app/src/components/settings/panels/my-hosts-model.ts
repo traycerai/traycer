@@ -59,8 +59,8 @@ import { busyWorkPhrase } from "@/components/host/host-restart-copy";
  *
  * Two invariants the tests pin:
  *
- *   - NO green dot without live evidence. This one was WRITTEN here and
- *     violated here — see the `connectable` arm.
+ *   - NO "Online" without live evidence: a cloud report alone reads
+ *     `Reported reachable`.
  *   - NEVER a false "Offline" when the cloud is blind. `unknown` is its own
  *     rendering, and the retired `local-only` wire value reads as `unknown`.
  */
@@ -75,8 +75,6 @@ export type DtoPresenceReading =
 export interface DtoPresenceView {
   readonly reading: DtoPresenceReading;
   readonly label: string;
-  /** A green liveness dot renders ONLY when a live session backs it. */
-  readonly showLiveDot: boolean;
 }
 
 export interface DeriveHostPresenceOptions {
@@ -90,67 +88,31 @@ export function deriveHostPresence(
   const { status, hasLiveSession } = options;
   // This client is offline: we cannot claim anything about the host's liveness.
   if (status.clientCloud === "down") {
-    return {
-      reading: "client-offline",
-      label: "You're offline",
-      showLiveDot: false,
-    };
+    return { reading: "client-offline", label: "You're offline" };
   }
   // Live-session-evidence override (R4-B5): a client holding an open E2E
   // session to this host renders Online regardless of everything below.
   if (hasLiveSession) {
-    return { reading: "online", label: "Online", showLiveDot: true };
+    return { reading: "online", label: "Online" };
   }
   switch (status.connectivity) {
-    // The host's own leg is up - AS OF THE LAST LEASE REFRESH, which is the
-    // entire content of the claim; the previous wording said more.
-    //
-    // This arm returned `Online` with `showLiveDot: true`, and the dot is the
-    // part that mattered: the lease TTL is 15 minutes, so a host that died
-    // dirty kept a green "Online" for up to a quarter of an hour with nothing
-    // client-side narrowing it, and the 60s keep-warm linger extended even
-    // that. Nothing here has a VERDICT on the machine - by the time this arm
-    // is reached the local read said nothing, the authority has reached no
-    // conclusion (no lease, not attached, or a `connecting` lease, which is
-    // its non-committal state and the resting one for a host nothing has
-    // dialled), and the live-session override above declined - so the
-    // strongest honest sentence is that the ACCOUNT heard from it, not that it
-    // is up. It is deliberately not "nothing has dialled it": those three are
-    // indistinguishable here, and one of them is a dial in flight.
-    //
-    // The green dot was also a straight violation of this file's own stated
-    // invariant, four paragraphs up: "NO green dot without live evidence:
-    // `showLiveDot` is `true` only for a live session or a `connectable`
-    // lease." The second clause is what made the rule vacuous - it named the
-    // stale lease as live evidence, which is the thing it was written to
-    // exclude. The clause is gone and the dot with it; a live session still
-    // lights it, from the arm above, where the evidence actually is.
-    //
-    // There was a second arm here - "reachable, but THIS viewer's path to it
-    // is failing" - keyed on a per-viewer probe that was never built: the
-    // store behind it had a getter and no writer, so the arm was unreachable
-    // code and the pill it drew had never once rendered. Deleted with that
-    // machinery in P3.4; if a real viewer-path probe is ever built, it comes
-    // back with a producer this time.
+    // The account heard from the host within the lease TTL, and nothing here
+    // has a verdict on the machine: the local read said nothing, the authority
+    // reached none (no lease, not attached, or a `connecting` lease, which is
+    // also what a host reads while a dial is in flight), and no live session
+    // backs it. The row says that the report exists and no more. The TTL is 15
+    // minutes, so a host that died dirty stays reported that long.
     case "connectable":
-      return {
-        reading: "reported-reachable",
-        label: "Reported reachable",
-        showLiveDot: false,
-      };
+      return { reading: "reported-reachable", label: "Reported reachable" };
     case "offline":
-      return { reading: "offline", label: "Offline", showLiveDot: false };
+      return { reading: "offline", label: "Offline" };
     // `unknown`: the cloud could not read liveness. Blind is not the same as
     // absent. `local-only` is a retired wire value no server emits; it never
     // carried liveness evidence, so it reads as the absence of an answer too,
     // never as a death.
     case "unknown":
     case "local-only":
-      return {
-        reading: "unknown",
-        label: "Status unknown",
-        showLiveDot: false,
-      };
+      return { reading: "unknown", label: "Status unknown" };
   }
 }
 

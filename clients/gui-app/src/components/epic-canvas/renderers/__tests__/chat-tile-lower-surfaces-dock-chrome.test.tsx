@@ -257,6 +257,19 @@ function backgroundWakeupItem(taskId: string, title: string): BackgroundItem {
   };
 }
 
+function backgroundFallbackWaitItem(taskId: string): BackgroundItem {
+  return {
+    taskId,
+    kind: "fallback-wait",
+    title: "Waiting for the rate limit",
+    blockId: `${taskId}-block`,
+    parentTaskId: null,
+    scheduledFor: new Date(2026, 0, 2, 9, 30).getTime(),
+    providerId: "claude-code",
+    profileLabel: null,
+  };
+}
+
 /**
  * A live host-supervised shell.
  *
@@ -814,6 +827,41 @@ describe("useChatDockChrome via ChatDockCompactStrip", () => {
     ).not.toBeNull();
     expect(chip.querySelector("svg.lucide-layers")).toBeNull();
   });
+
+  // A chat parked on a provider rate-limit reset is counted as running but does
+  // nothing until the reset, so neither the chip nor the header draws activity.
+  it.each([
+    {
+      name: "parked on a rate-limit wait",
+      item: backgroundFallbackWaitItem("wait-1"),
+      working: false,
+    },
+    {
+      name: "running a command",
+      item: backgroundCommandItem("task-1", "bun test"),
+      working: true,
+    },
+  ])(
+    "draws the background chip and header as active only while work runs ($name)",
+    ({ item, working }) => {
+      const props = surfacesProps({
+        restoreContext: EMPTY_RESTORE,
+        queueItems: [],
+        backgroundItems: [item],
+      });
+
+      useLayoutStore.getState().setRegionValues("background", { size: "chip" });
+      renderSurfaces(props);
+      expect(chipText("background")).toBe("1");
+      expect(chipWorking("background")).toBe(working);
+      cleanup();
+
+      useLayoutStore.getState().setRegionValues("background", { size: "full" });
+      const { container } = renderSurfaces(props);
+      expect(screen.getByLabelText("Background activity")).not.toBeNull();
+      expect(container.querySelector(".status-ping") !== null).toBe(working);
+    },
+  );
 
   // The report that started this: a Traycer shell following a PR drew `⏸ 1` -
   // a pause glyph over a live process. The count was right all along (the host
