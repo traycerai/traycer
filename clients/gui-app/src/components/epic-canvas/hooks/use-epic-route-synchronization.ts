@@ -1062,9 +1062,9 @@ function replaceNestedFocusRoute(
  * them; a landing leaves out the chats only the task panes open: a thread
  * opens beside its bot, and a bot's agents have no tab. It also leaves out a
  * bot that is not settled, as the bot-tab seeding does: its parent has not
- * arrived and may make it an agent. And it leaves out a chat that carries a
- * migration reason on the status lane's host (`laneHostId`) as it chooses; a
- * reason that arrives later does not undo a landing already made.
+ * arrived and may make it an agent. And it leaves out a chat
+ * {@link landingMayChoose} does not admit as it chooses; a reason that
+ * arrives later does not undo a landing already made.
  */
 function autoOpenCandidates(
   records: ReadonlyArray<AutoOpenRecord>,
@@ -1083,19 +1083,37 @@ function autoOpenCandidates(
       return true;
     }
     const chat = chats[record.id];
-    if (
-      chatPowersIn(
-        epicState,
-        { chatId: record.id, hostId: chat.hostId },
-        laneHostId,
-        readChatPowersFacts(record.id, chat.hostId, laneHostId),
-      ) !== "full"
-    ) {
+    if (!landingMayChoose(epicState, record.id, chat.hostId, laneHostId)) {
       return false;
     }
     const role = settledTaskChatRole(classifiableChat(chat), census);
     return role !== null && role !== "thread" && role !== "agent";
   });
+}
+
+/**
+ * Whether a landing may choose a chat, read on its own host: an open chat,
+ * or a chat of the status lane's host (`laneHostId`, the task's own computer)
+ * that is read-only only for now, which the landing opens showing why:
+ * unchecked, being updated, not answered for yet, or on that computer while
+ * it runs an older Traycer. A chat set aside is left out, and so is another
+ * computer's chat that is not open.
+ */
+function landingMayChoose(
+  epicState: OpenEpicState,
+  chatId: string,
+  hostId: string | null,
+  laneHostId: string | null,
+): boolean {
+  const powers = chatPowersIn(
+    epicState,
+    { chatId, hostId },
+    laneHostId,
+    readChatPowersFacts(chatId, hostId, laneHostId),
+  );
+  if (powers === "full") return true;
+  if (hostId === null || hostId !== laneHostId) return false;
+  return powers !== "set-aside";
 }
 
 /**
@@ -1126,7 +1144,7 @@ function landingCloudChatAmong(args: {
     if (owner !== null) leftOut.add(landingCloudChatKey(record.id, owner));
   }
   const cloudChats = cloudChatList?.chats ?? [];
-  const named = chatsNamedWithReason(epicState.chatMigration.result);
+  const named = chatsNamedSetAside(epicState.chatMigration.result);
   for (const chat of cloudChats) {
     if (chat.ownerHostId !== laneHostId) continue;
     const key = landingCloudChatKey(
@@ -1139,18 +1157,18 @@ function landingCloudChatAmong(args: {
 }
 
 /**
- * The chats the status lane's result names set aside or unchecked, as
- * {@link landingCloudChatKey} of their own identity: a reason known before the
- * chat's record arrives, for a listed chat of the lane's host. A listed chat's
- * kind is not known, so the result's flag for every kind-less chat is no
- * reason here.
+ * The chats the status lane's result names set aside, as
+ * {@link landingCloudChatKey} of their own identity: known before the chat's
+ * record arrives, for a listed chat of the lane's host. Every other state of
+ * a chat of that host is read-only only for now, which a landing opens
+ * ({@link landingMayChoose}).
  */
-function chatsNamedWithReason(
+function chatsNamedSetAside(
   result: ChatMigrationResult | null,
 ): ReadonlySet<string> {
   const named = new Set<string>();
   if (result === null) return named;
-  for (const chat of [...result.setAsideChatIds, ...result.uncheckedChatIds]) {
+  for (const chat of result.setAsideChatIds) {
     named.add(landingCloudChatKey(chat.chatId, chat.ownerUserId));
   }
   return named;
@@ -1186,7 +1204,7 @@ function holdForLandingBotTabs(args: {
   // its published copy while its owner is not live here.
   const nodes = landingBotTiles({
     taskId: args.epicId,
-    chats: chatsWithoutReason(epicState, args.session.sessionHostId),
+    chats: landingChoosableChats(epicState, args.session.sessionHostId),
     artifactIds: taskArtifactIds(epicState),
     sessionHostId: args.handle.hostId,
   }).map(
@@ -1211,12 +1229,13 @@ function holdForLandingBotTabs(args: {
 }
 
 /**
- * The task's chats with every chat that carries a migration reason left out,
- * so the bot-tab seeding chooses among the rest, as `autoOpenCandidates`
- * does. A chat under one of them then has no parent here, which keeps it
- * unsettled and out of the seeding, as it was as that chat's agent or thread.
+ * The task's chats with every chat {@link landingMayChoose} does not admit
+ * left out, so the bot-tab seeding chooses among the rest, as
+ * `autoOpenCandidates` does. A chat under one of them then has no parent
+ * here, which keeps it unsettled and out of the seeding, as it was as that
+ * chat's agent or thread.
  */
-function chatsWithoutReason(
+function landingChoosableChats(
   epicState: OpenEpicState,
   laneHostId: string | null,
 ): OpenEpicState["chats"] {
@@ -1224,12 +1243,7 @@ function chatsWithoutReason(
   const allIds = epicState.chats.allIds.filter(
     (id) =>
       !Object.hasOwn(byId, id) ||
-      chatPowersIn(
-        epicState,
-        { chatId: id, hostId: byId[id].hostId },
-        laneHostId,
-        readChatPowersFacts(id, byId[id].hostId, laneHostId),
-      ) === "full",
+      landingMayChoose(epicState, id, byId[id].hostId, laneHostId),
   );
   return allIds.length === epicState.chats.allIds.length
     ? epicState.chats

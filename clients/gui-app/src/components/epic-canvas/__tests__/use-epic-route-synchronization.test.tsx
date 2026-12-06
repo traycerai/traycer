@@ -144,6 +144,8 @@ interface TestState {
   nodeRecency: Readonly<Record<string, number>>;
   /** The host directory rows `readHostDirectoryEntry` answers; absent = unlisted. */
   hostDirectory: Readonly<Record<string, HostDirectoryEntry>>;
+  /** The node the task remembers as last focused (`useEpicLastFocusedArtifactId`). */
+  lastFocusedNodeId: string | null;
   /**
    * The verdict `useCloudChatHasCloudAuthorization()` answers - whether this session
    * may SPEND the account's cloud capability. `false` models `unverified`: the
@@ -196,6 +198,7 @@ const testState = vi.hoisted<TestState>(() => ({
   cloudChatParents: {},
   nodeRecency: {},
   hostDirectory: {},
+  lastFocusedNodeId: null,
   cloudAuthorized: true,
   canvasStore: {
     renameTab: vi.fn(),
@@ -335,7 +338,7 @@ vi.mock("@/lib/epic-selectors", () => ({
   useEpicChatRecordListAuthoritative: () =>
     testState.chatRecordListAuthoritative,
   useEpicChatRecordListFailed: () => testState.chatRecordListFailed,
-  useEpicLastFocusedArtifactId: () => null,
+  useEpicLastFocusedArtifactId: () => testState.lastFocusedNodeId,
   useEpicSnapshotLoaded: () => true,
   useEpicTitle: () => "",
 }));
@@ -565,6 +568,7 @@ function resetStores(): void {
   testState.cloudChatParents = {};
   testState.nodeRecency = {};
   testState.hostDirectory = {};
+  testState.lastFocusedNodeId = null;
   testState.cloudAuthorized = true;
   vi.mocked(testState.canvasStore.renameTab).mockClear();
   tileNavigationMocks.openTile.mockClear();
@@ -2047,9 +2051,10 @@ describe("useEpicRouteSynchronization", () => {
 
         holdTaskChats(args.chats);
         if (args.result !== null) holdMigrationResult(args.result);
-        testState.records = args.chats.map((chat) =>
-          landingRecord(chat.id, "chat"),
-        );
+        testState.records = args.chats.map((chat) => ({
+          ...landingRecord(chat.id, "chat"),
+          ...(chat.hostId === null ? {} : { hostId: chat.hostId }),
+        }));
         if (args.cloudListed) {
           testState.cloudChatIds = new Set(args.chats.map((chat) => chat.id));
         }
@@ -2069,7 +2074,7 @@ describe("useEpicRouteSynchronization", () => {
       });
     }
 
-    it("opens no chat of a task whose chats all carry one, by the bot seeding, the single-target opener or the cloud", async () => {
+    it("opens the bot being updated, and never the one set aside, of a task whose chats all carry a reason", async () => {
       await landWith({
         chats: [
           { ...kindlessBotChat("bot-updating"), updatedAt: 2 },
@@ -2082,13 +2087,13 @@ describe("useEpicRouteSynchronization", () => {
         cloudListed: true,
         later: null,
         check: (botsPane) => {
-          expect(botsPane).toBeNull();
+          expect(botsPane).toEqual(["bot-updating"]);
           expect(openedTileIds()).toEqual([]);
         },
       });
     });
 
-    it("passes over the newest bot while it carries one, and opens the newest that does not", async () => {
+    it("opens the newest bot while it is unchecked, and not an older one", async () => {
       await landWith({
         chats: [
           { ...kindlessBotChat("bot-new"), updatedAt: 3 },
@@ -2100,7 +2105,7 @@ describe("useEpicRouteSynchronization", () => {
         cloudListed: false,
         later: null,
         check: (botsPane) => {
-          expect(botsPane).toEqual(["bot-old"]);
+          expect(botsPane).toEqual(["bot-new"]);
         },
       });
     });
@@ -2180,7 +2185,7 @@ describe("useEpicRouteSynchronization", () => {
       });
     });
 
-    it("passes over a bot with no kind before its host has given any answer, and opens the labelled bot beside it", async () => {
+    it("opens a bot with no kind before its host has given any answer, ahead of the older labelled bot", async () => {
       await landWith({
         chats: [
           { ...kindlessBotChat("bot-held"), updatedAt: 3 },
@@ -2190,38 +2195,38 @@ describe("useEpicRouteSynchronization", () => {
         cloudListed: false,
         later: null,
         check: (botsPane) => {
-          expect(botsPane).toEqual(["bot-labelled"]);
+          expect(botsPane).toEqual(["bot-held"]);
         },
       });
     });
 
-    it("opens no chat of a task whose only chat has no kind, before its host has given any answer", async () => {
+    it("opens the only chat of a task, with no kind, before its host has given any answer", async () => {
       await landWith({
         chats: [{ ...kindlessBotChat("bot-held"), updatedAt: 3 }],
         result: null,
         cloudListed: true,
         later: null,
         check: (botsPane) => {
-          expect(botsPane).toBeNull();
+          expect(botsPane).toEqual(["bot-held"]);
           expect(openedTileIds()).toEqual([]);
         },
       });
     });
 
-    it("opens no chat that a finished run never named, as one moved in after it", async () => {
+    it("opens a chat that a finished run never named, as one moved in after it, while it is updated", async () => {
       await landWith({
         chats: [{ ...kindlessBotChat("bot-moved-in"), updatedAt: 3 }],
         result: { outcome: "done" },
         cloudListed: true,
         later: null,
         check: (botsPane) => {
-          expect(botsPane).toBeNull();
+          expect(botsPane).toEqual(["bot-moved-in"]);
           expect(openedTileIds()).toEqual([]);
         },
       });
     });
 
-    it("opens no chat of a task whose own computer runs an older Traycer, a labelled bot's included", async () => {
+    it("opens the last-updated chat of a task whose own computer runs an older Traycer, a labelled bot's included", async () => {
       recordNegotiatedHostMethods("host-1", ["epic.status.subscribe"]);
       try {
         await landWith({
@@ -2230,13 +2235,134 @@ describe("useEpicRouteSynchronization", () => {
           cloudListed: true,
           later: null,
           check: (botsPane) => {
-            expect(botsPane).toBeNull();
+            expect(botsPane).toEqual(["bot-labelled"]);
             expect(openedTileIds()).toEqual([]);
           },
         });
       } finally {
         resetNegotiatedManifests();
       }
+    });
+
+    it("passes over another computer's chat with no kind, newest as it is, and opens the labelled bot of the task's own computer", async () => {
+      await landWith({
+        chats: [
+          {
+            ...kindlessBotChat("bot-elsewhere"),
+            hostId: "host-2",
+            updatedAt: 3,
+          },
+          { ...settledBotChat("bot-here"), updatedAt: 1 },
+        ],
+        result: null,
+        cloudListed: false,
+        later: null,
+        check: (botsPane) => {
+          expect(botsPane).toEqual(["bot-here"]);
+        },
+      });
+    });
+
+    it("passes over a chat of another computer that runs an older Traycer, newest as it is, and opens the task's own computer's bot", async () => {
+      recordNegotiatedHostMethods("host-2", ["epic.status.subscribe"]);
+      try {
+        await landWith({
+          chats: [
+            {
+              ...settledBotChat("bot-elsewhere"),
+              hostId: "host-2",
+              updatedAt: 3,
+            },
+            { ...settledBotChat("bot-here"), updatedAt: 1 },
+          ],
+          result: null,
+          cloudListed: false,
+          later: null,
+          check: (botsPane) => {
+            expect(botsPane).toEqual(["bot-here"]);
+          },
+        });
+      } finally {
+        resetNegotiatedManifests();
+      }
+    });
+
+    it("opens the bot being updated when the newest one is set aside", async () => {
+      await landWith({
+        chats: [
+          { ...settledBotChat("bot-set-aside"), updatedAt: 3 },
+          { ...kindlessBotChat("bot-updating"), updatedAt: 2 },
+        ],
+        result: {
+          kindlessAreUpdating: true,
+          setAsideChatIds: [{ ownerUserId: "user-1", chatId: "bot-set-aside" }],
+        },
+        cloudListed: false,
+        later: null,
+        check: (botsPane) => {
+          expect(botsPane).toEqual(["bot-updating"]);
+        },
+      });
+    });
+
+    it("opens a cloud-listed chat of the task's own computer that a result names unchecked, before its record arrives", async () => {
+      await withRealCanvas("Updated task", async ({ tabId, mount }) => {
+        testState.useRealResolver = true;
+        testState.records = [];
+        testState.cloudOwnerHostId = "host-1";
+        testState.cloudChatIds = new Set(["cloud-unchecked", "cloud-older"]);
+        testState.cloudChatActivity = {
+          "cloud-unchecked": 900,
+          "cloud-older": 100,
+        };
+        holdMigrationResult({
+          uncheckedChatIds: [
+            { ownerUserId: "user-1", chatId: "cloud-unchecked" },
+          ],
+        });
+
+        mount(routeIntent(tabId, undefined, undefined));
+
+        await waitFor(() => {
+          expect(openedTileIds()).toEqual([
+            `published-chat:${EPIC_ID}:user-1:cloud-unchecked`,
+          ]);
+        });
+      });
+    });
+
+    it("restores the chat the task remembers as last focused while that chat is being updated", async () => {
+      await withRealCanvas("Updated task", async ({ store, tabId, mount }) => {
+        testState.useRealResolver = true;
+        // An empty pane the person's own layout holds, not the opener a first
+        // visit seeds, so the landing is the single-target opener's.
+        act(() => {
+          store.getState().ensureEmptyPaneInTab(tabId);
+          store.getState().retireSeededOpenerPane(tabId);
+        });
+        holdTaskChats([
+          { ...settledBotChat("bot-newest"), updatedAt: 3 },
+          { ...kindlessBotChat("bot-remembered"), updatedAt: 1 },
+        ]);
+        holdMigrationResult({ kindlessAreUpdating: true });
+        testState.records = [
+          landingRecord("bot-newest", "chat"),
+          landingRecord("bot-remembered", "chat"),
+        ];
+        testState.lastFocusedNodeId = "bot-remembered";
+
+        mount(routeIntent(tabId, undefined, undefined));
+        await act(async () => {
+          await Promise.resolve();
+        });
+
+        await waitFor(() => {
+          expect([
+            ...(botsPaneChatIds(store, tabId) ?? []),
+            ...openedTileIds(),
+          ]).toEqual(["bot-remembered"]);
+        });
+      });
     });
 
     it("keeps a landing made while the chat was open after a reason arrives", async () => {
