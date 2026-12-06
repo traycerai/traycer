@@ -1938,6 +1938,7 @@ function codePasteReauthProviderState(): ProviderCliState {
 function pendingAmbientAwaitResponse(): unknown {
   return {
     codeRejected: false,
+    signInRecordingEnded: null,
     existingProfileId: null,
     state: {
       authPending: true,
@@ -2998,6 +2999,7 @@ describe("<ProvidersSettingsPanel />", () => {
           state: emptyEcho,
           existingProfileId: null,
           codeRejected: false,
+          signInRecordingEnded: null,
           refusal: null,
           installation: null,
           profileOutcome: {
@@ -3249,6 +3251,7 @@ describe("<ProvidersSettingsPanel />", () => {
                 state: echoState([updatedProfile]),
                 existingProfileId: null,
                 codeRejected: false,
+                signInRecordingEnded: null,
                 refusal: null,
                 installation: null,
                 profileOutcome: null,
@@ -3257,6 +3260,7 @@ describe("<ProvidersSettingsPanel />", () => {
                 state: echoState([updatedProfile]),
                 existingProfileId: null,
                 codeRejected: false,
+                signInRecordingEnded: null,
                 refusal: null,
                 installation: null,
                 profileOutcome: {
@@ -7776,7 +7780,10 @@ describe("<ProvidersSettingsPanel />", () => {
     // remounted (key-changed) field would still show the previous attempt's
     // stale error/pending state off the shared mutation.
     act(() => {
-      awaitOptions.onSuccess({ codeRejected: true });
+      awaitOptions.onSuccess({
+        codeRejected: true,
+        signInRecordingEnded: null,
+      });
     });
 
     await waitFor(() => {
@@ -7966,6 +7973,7 @@ describe("<ProvidersSettingsPanel />", () => {
     // the profile signed in - it must win over the earlier `noActiveLogin`.
     act(() => {
       awaitOptions.onSuccess({
+        signInRecordingEnded: null,
         state: {
           profiles: [
             profile({
@@ -7989,7 +7997,7 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(providerMocks.startLoginMutate).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps an authenticated profile result terminal even when awaitLogin also reports codeRejected", async () => {
+  it("restarts when awaitLogin reports codeRejected over an authenticated profile", async () => {
     providerMocks.listResult.data = {
       providers: [codePasteReauthProviderState()],
     };
@@ -8026,10 +8034,12 @@ describe("<ProvidersSettingsPanel />", () => {
     const [, submitOptions] = firstSubmitLoginCodeCall();
     const [, awaitOptions] = firstAwaitLoginCall();
 
-    // `awaitLogin` resolves successfully first.
+    // The legacy answer still has the old authenticated row, but the rejected
+    // code determines this attempt's result.
     act(() => {
       awaitOptions.onSuccess({
         codeRejected: true,
+        signInRecordingEnded: null,
         state: {
           profiles: [
             profile({
@@ -8046,14 +8056,16 @@ describe("<ProvidersSettingsPanel />", () => {
         },
       });
     });
-    expect(screen.getByText("Signed in as")).toBeDefined();
+    await waitFor(() => {
+      expect(providerMocks.startLoginMutate).toHaveBeenCalledTimes(2);
+    });
+    expect(screen.queryByText("Signed in as")).toBeNull();
 
-    // A late submit result cannot undo the already-terminal authenticated
-    // verdict either.
+    // A late submit result must not restore the rejected attempt's identity.
     act(() => submitOptions.onSuccess({ outcome: "noActiveLogin" }));
 
-    expect(screen.getByText("Signed in as")).toBeDefined();
-    expect(providerMocks.startLoginMutate).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText("Signed in as")).toBeNull();
+    expect(providerMocks.startLoginMutate).toHaveBeenCalledTimes(2);
   });
   it("re-polls awaitLogin instead of failing when the ambient row is still authPending after the login completes (terminal-account switch)", async () => {
     providerMocks.listResult.data = {
@@ -8132,6 +8144,7 @@ describe("<ProvidersSettingsPanel />", () => {
     act(() => {
       repollCall[1].onSuccess({
         codeRejected: false,
+        signInRecordingEnded: null,
         existingProfileId: null,
         state: {
           authPending: false,
@@ -8395,7 +8408,10 @@ describe("<ProvidersSettingsPanel />", () => {
     // generic failure, and with the session-expired notice, not the
     // rejected-code one.
     act(() => {
-      awaitOptions.onSuccess({ state: { profiles: [] } });
+      awaitOptions.onSuccess({
+        signInRecordingEnded: null,
+        state: { profiles: [] },
+      });
     });
 
     await waitFor(() => {
@@ -8497,6 +8513,7 @@ describe("<ProvidersSettingsPanel />", () => {
     // authenticated, so presence alone must not resolve to identity.
     act(() => {
       awaitOptions.onSuccess({
+        signInRecordingEnded: null,
         state: {
           profiles: [
             profile({
@@ -8613,6 +8630,7 @@ describe("<ProvidersSettingsPanel />", () => {
           state: null,
           existingProfileId: null,
           codeRejected: false,
+          signInRecordingEnded: null,
           refusal: null,
           profileOutcome: { kind: "signed-in", profileId: "new-profile" },
         }),
@@ -8788,6 +8806,7 @@ describe("<ProvidersSettingsPanel />", () => {
     };
     act(() => {
       retryAwait[1].onSuccess({
+        signInRecordingEnded: null,
         state: { profiles: [createdProfile] },
       });
     });
@@ -9368,6 +9387,7 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(awaitVariables.signal).toBeInstanceOf(AbortSignal);
     act(() => {
       awaitOptions.onSuccess({
+        signInRecordingEnded: null,
         state: {
           profiles: [
             profile({
@@ -9527,6 +9547,7 @@ describe("<ProvidersSettingsPanel />", () => {
     const [, awaitOptions] = firstAwaitLoginCall();
     act(() => {
       awaitOptions.onSuccess({
+        signInRecordingEnded: null,
         state: {
           profiles: [
             profile({
@@ -9616,6 +9637,7 @@ describe("<ProvidersSettingsPanel />", () => {
 
     act(() => {
       awaitOptions.onSuccess({
+        signInRecordingEnded: null,
         state: { profiles: [workProfileSignedInAs("personal@example.test")] },
       });
     });
@@ -9676,6 +9698,7 @@ describe("<ProvidersSettingsPanel />", () => {
     const [, awaitOptions] = firstAwaitLoginCall();
     act(() => {
       awaitOptions.onSuccess({
+        signInRecordingEnded: null,
         state: { profiles: [workProfileSignedInAs("personal@example.test")] },
       });
     });
@@ -9779,6 +9802,7 @@ describe("<ProvidersSettingsPanel />", () => {
     const [, awaitOptions] = firstAwaitLoginCall();
     act(() => {
       awaitOptions.onSuccess({
+        signInRecordingEnded: null,
         state: {
           profiles: [
             profile({
@@ -9898,6 +9922,7 @@ describe("<ProvidersSettingsPanel />", () => {
     // the inline flow's unmount.
     act(() => {
       awaitOptions.onSuccess({
+        signInRecordingEnded: null,
         state: {
           profiles: [
             profile({
@@ -10182,6 +10207,7 @@ describe("<ProvidersSettingsPanel />", () => {
     const [, awaitOptions] = firstAwaitLoginCall();
     act(() => {
       awaitOptions.onSuccess({
+        signInRecordingEnded: null,
         state: { profiles: [ambient, created] },
         existingProfileId: null,
       });
@@ -10697,6 +10723,7 @@ describe("<ProvidersSettingsPanel />", () => {
     const [, awaitOptions] = firstAwaitLoginCall();
     act(() => {
       awaitOptions.onSuccess({
+        signInRecordingEnded: null,
         state: {
           profiles: [
             profile({
@@ -10802,6 +10829,7 @@ describe("<ProvidersSettingsPanel />", () => {
     const [, awaitOptions] = firstAwaitLoginCall();
     act(() => {
       awaitOptions.onSuccess({
+        signInRecordingEnded: null,
         state: {
           profiles: [
             profileWithAccent(
