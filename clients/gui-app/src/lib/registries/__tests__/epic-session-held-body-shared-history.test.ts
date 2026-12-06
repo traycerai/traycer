@@ -1,8 +1,11 @@
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished } from "vitest";
 import * as Y from "yjs";
+import { isMainToWorkerFrame } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import {
   edits,
+  makeBodyFromUpdate,
   openReleaseRig,
   paragraphTexts,
   prepareHeldBodyReleaseWorld,
@@ -123,3 +126,90 @@ it.each([
     });
   },
 );
+
+it("carries dependent held edits natively across an intervening peer update", async () => {
+  const name = nextName();
+  const rig = await openReleaseRig({
+    name,
+    paragraphs: ["base", "tail"],
+    minors: CURRENT_MINORS,
+    staysOnComputer: false,
+  });
+  const source = __getOpenEpicRegistryForTests().peek(`epic-${name}`);
+  const target = source?.getDisplayedBodyTarget?.(rig.artifactId);
+  const pool = rig.transportSpy.workers.at(1);
+  if (!source || !target || !pool)
+    throw new Error("expected the mounted pool body");
+
+  const fragmentName = artifactBodyFragmentName(rig.artifactId);
+  const native = new Y.Doc();
+  onTestFinished(() => native.destroy());
+  Y.applyUpdate(native, rig.poolSavedUpdate());
+  const base = Y.encodeStateVector(native);
+  edits.append(1, "remote")(native.getXmlFragment(fragmentName));
+  const remote = Y.encodeStateAsUpdate(native, base);
+  edits.append(0, "peer")(native.getXmlFragment(fragmentName));
+  const seed = Y.encodeStateAsUpdate(native);
+
+  await rig.poolLeaves();
+  let heldSequence: number | undefined;
+  const release = pool.holdNextMainFrame((frame) => {
+    if (
+      !isMainToWorkerFrame(frame) ||
+      frame.frame !== "call" ||
+      frame.call.kind !== "body/update"
+    )
+      return false;
+    const request = frame.call.request;
+    if (
+      request.docKey !== rig.artifactId ||
+      request.docGuid !== target.docGuid ||
+      request.attachment !== target.attachment
+    )
+      return false;
+    heldSequence = request.localSequence;
+    return true;
+  });
+  onTestFinished(release);
+  await rig.computerSeeds({
+    paragraphs: ["base peer", "tail remote"],
+    position: 73,
+    makeBody: makeBodyFromUpdate(seed),
+    beforeSeed: async (lane) => {
+      expect(rig.snapshot().held).not.toBeNull();
+      await rig.type(edits.append(0, "X"));
+      // Y depends on X and the peer frame, so X's endpoint cannot be
+      // collapsed with Y's starting snapshot.
+      expect(heldSequence).toBe(1);
+      source.body.applyDocUpdate(
+        rig.artifactId,
+        remote,
+        target.docGuid,
+        target.attachment,
+      );
+      await rig.type(edits.append(0, "Y"));
+      rig.typeWithoutSending((root) => {
+        if (!root.doc) throw new Error("expected the held editor");
+        expect(paragraphTexts(root)).toEqual(["base X Y", "tail remote"]);
+        Y.applyUpdate(native, Y.encodeStateAsUpdate(root.doc));
+      });
+      return lane;
+    },
+  });
+  await rig.drive();
+  release();
+  await rig.reaches({
+    text: paragraphTexts(native.getXmlFragment(fragmentName)),
+    order: "exact",
+  });
+  const saved = new Y.Doc();
+  onTestFinished(() => saved.destroy());
+  Y.applyUpdate(saved, rig.computerSavedUpdate());
+  expect(Y.equalSnapshots(Y.snapshot(saved), Y.snapshot(native))).toBe(true);
+  expect(rig.snapshot()).toMatchObject({
+    computerWrites: 1,
+    unsynced: false,
+    held: null,
+    carrySources: 0,
+  });
+});

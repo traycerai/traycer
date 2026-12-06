@@ -662,21 +662,26 @@ export async function openWaitRig(options: {
   const flush = async (): Promise<void> => {
     for (let pass = 0; pass < 6; pass += 1) {
       await act(async () => {
-        for (const worker of spy.workers) {
-          if (poolReadsParked && worker === spy.workers.at(1)) continue;
-          const pending = { done: false };
-          const flushed = worker.flush().finally(() => {
-            pending.done = true;
-          });
-          // A round of the pipe ends on a timer, which a fake clock must be
-          // moved to; a real clock would wait for it instead.
-          for (let tick = 0; vi.isFakeTimers() && !pending.done; tick += 1) {
-            if (tick === 100)
-              throw new Error("the wait rig worker pipe did not settle");
-            await vi.advanceTimersByTimeAsync(1);
-          }
-          await flushed;
+        const workers = spy.workers.filter(
+          (worker) => !poolReadsParked || worker !== spy.workers.at(1),
+        );
+        if (!vi.isFakeTimers()) {
+          for (const worker of workers) await worker.flush();
+          return;
         }
+        // Each independent pipe settles at a timer boundary; advance them together.
+        const pending = { done: false };
+        const flushed = Promise.all(
+          workers.map((worker) => worker.flush()),
+        ).finally(() => {
+          pending.done = true;
+        });
+        for (let tick = 0; !pending.done; tick += 1) {
+          if (tick === 100)
+            throw new Error("the wait rig worker pipe did not settle");
+          await vi.advanceTimersByTimeAsync(1);
+        }
+        await flushed;
       });
     }
     followTiles();
