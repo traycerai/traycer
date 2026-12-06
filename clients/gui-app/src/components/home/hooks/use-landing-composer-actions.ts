@@ -1047,9 +1047,7 @@ export function useLandingComposerActions(
           seedRecovery.run = recover;
         },
         owner: args.owner,
-        ownerState: introDraftPinsOwner(attempt.draftId)
-          ? "settled"
-          : "resolve",
+        ownerState: landingOwnerStateOf(attempt.draftId),
         chat: {
           chatId,
           parentId: null,
@@ -2176,6 +2174,15 @@ function placeCreatedEpicInBackground(epicId: string, epicTitle: string): void {
   scheduleLandingImageReconcile();
   useEpicCanvasStore.getState().openEpicTabInBackground(epicId, epicTitle);
   toast.info("Epic created in the background.");
+}
+
+/**
+ * How a draft's create treats the owner it is sent: as it is for a draft whose
+ * owner was fixed when it opened (`introDraftPinsOwner`), otherwise resolved
+ * on the computer.
+ */
+function landingOwnerStateOf(draftId: string): "resolve" | "settled" {
+  return introDraftPinsOwner(draftId) ? "settled" : "resolve";
 }
 
 /** A title is generated only for a task created untitled, so only it waits for one. */

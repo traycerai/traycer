@@ -567,8 +567,14 @@ function isDeviceOnlyLandingDraft(draft: {
 }
 
 function parseIntroField(value: unknown): Pick<LandingDraftTab, "intro"> {
-  const intro = parseLandingDraftIntro(value);
-  return intro === null ? {} : { intro };
+  return introFieldOf(parseLandingDraftIntro(value) ?? undefined);
+}
+
+/** `intro` as a draft's field: absent when the draft has none. */
+function introFieldOf(
+  intro: LandingDraftIntro | undefined,
+): Pick<LandingDraftTab, "intro"> {
+  return intro === undefined ? {} : { intro };
 }
 
 /**
@@ -1611,7 +1617,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
           ...(input.sandboxSetupFixFile === undefined
             ? {}
             : { sandboxSetupFixFile: input.sandboxSetupFixFile }),
-          ...(input.intro === undefined ? {} : { intro: input.intro }),
+          ...introFieldOf(input.intro),
         };
         if (input.displacedRecovery !== undefined)
           return projectDisplacedRecovery(next, input.displacedRecovery);
