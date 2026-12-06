@@ -3,6 +3,7 @@
  * nor reports removed keeps that pin through model and rail clicks; only an
  * explicit account row replaces it.
  */
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -496,7 +497,14 @@ function renderPicker(profileId: string): RenderedPicker {
       </TooltipProvider>
     </SurfaceActivityProvider>
   );
-  const view = render(ui);
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const view = render(ui, {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    ),
+  });
   return { store, emitted, rerender: () => view.rerender(ui) };
 }
 
@@ -676,17 +684,22 @@ function seededStore(): ComposerToolbarStore {
 }
 
 function renderSeededPicker(pin: string): void {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
   render(
-    <SurfaceActivityProvider active>
-      <TooltipProvider delayDuration={0}>
-        <SeededPicker
-          pin={pin}
-          onStore={(store) => {
-            seeded.store = store;
-          }}
-        />
-      </TooltipProvider>
-    </SurfaceActivityProvider>,
+    <QueryClientProvider client={queryClient}>
+      <SurfaceActivityProvider active>
+        <TooltipProvider delayDuration={0}>
+          <SeededPicker
+            pin={pin}
+            onStore={(store) => {
+              seeded.store = store;
+            }}
+          />
+        </TooltipProvider>
+      </SurfaceActivityProvider>
+    </QueryClientProvider>,
   );
 }
 
