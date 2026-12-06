@@ -661,13 +661,19 @@ export function ChatTreePanelBody(props: ChatTreePanelBodyProps) {
     scopes,
     chatEpicIds,
   });
+  // The body reads only lit flags, so a count-only change stops here.
+  const selectedLitChats = useMemo(
+    () => selectLitChats(value.indicators),
+    [value.indicators],
+  );
+  const litChats = useStableValue(selectedLitChats, sameLitChats);
   return (
     <ChatIndicatorScopesProvider value={value}>
       <MemoChatTreePanelBody
         {...props}
         indicatorChatIds={indicatorChatIds}
         epicSessionHostId={epicSessionHostId}
-        indicators={value.indicators}
+        litChats={litChats}
         filterMatchIds={filterMatchIds}
         filterVisibleIds={filterVisibleIds}
       />
@@ -682,7 +688,7 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
   props: ChatTreePanelBodyProps & {
     readonly indicatorChatIds: readonly string[];
     readonly epicSessionHostId: string | null;
-    readonly indicators: SurfaceNotificationIndicators;
+    readonly litChats: ChatIndicatorRecords;
     readonly filterMatchIds: ReadonlySet<string> | null;
     readonly filterVisibleIds: ReadonlySet<string> | null;
   },
@@ -838,11 +844,7 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
     [allRootIds, revealVisibleIds],
   );
 
-  const selectedLitChats = useMemo(
-    () => selectLitChats(props.indicators),
-    [props.indicators],
-  );
-  const litChats = useStableValue(selectedLitChats, sameLitChats);
+  const { litChats } = props;
   const notificationIndicators = useMemo(
     () => ({ epics: {}, chats: litChats }),
     [litChats],

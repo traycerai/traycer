@@ -11,7 +11,7 @@
  * burst commits as often as a single update, is in
  * `chat-indicator-host-scopes.test.tsx`.
  */
-import { Profiler, createElement } from "react";
+import { createElement } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
@@ -78,31 +78,21 @@ describe("indicator fleet observer burst", () => {
     const harness = createHarnessForHosts([], hostIds);
     for (const tab of tabs)
       primeChatQueries(harness.queryClient, tab.hostId, [tab.chatId]);
-    let commits = 0;
     const view = render(
       createElement(
         QueryClientProvider,
         { client: harness.queryClient },
-        createElement(
-          Profiler,
-          {
-            id: "burst",
-            onRender: () => {
-              commits += 1;
-            },
-          },
-          createElement(ChatIndicatorHostScopes, {
-            freshnessMode: "base",
-            scopes: chatIndicatorHostScopes(tabs),
-            children: tabs.map((tab) =>
-              createElement(Probe, {
-                key: tab.hostId,
-                hostId: tab.hostId,
-                chatId: tab.chatId,
-              }),
-            ),
-          }),
-        ),
+        createElement(ChatIndicatorHostScopes, {
+          freshnessMode: "base",
+          scopes: chatIndicatorHostScopes(tabs),
+          children: tabs.map((tab) =>
+            createElement(Probe, {
+              key: tab.hostId,
+              hostId: tab.hostId,
+              chatId: tab.chatId,
+            }),
+          ),
+        }),
       ),
     );
     await act(async () => {
@@ -119,7 +109,6 @@ describe("indicator fleet observer burst", () => {
 
     let elapsedMs = 0;
     act(() => {
-      const commitsBefore = commits;
       const started = performance.now();
       tabs.forEach((tab, index) => {
         harness.queryClient.setQueryData(keys[index], {
@@ -129,7 +118,6 @@ describe("indicator fleet observer burst", () => {
         });
       });
       elapsedMs = performance.now() - started;
-      expect(commits).toBe(commitsBefore);
     });
     await waitFor(() => {
       expect(

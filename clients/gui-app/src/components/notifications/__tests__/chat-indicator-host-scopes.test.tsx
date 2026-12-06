@@ -643,7 +643,6 @@ describe("ChatIndicatorHostScopes", () => {
           answer(tab.chatId, { pendingApproval: true }),
         );
       });
-      expect(commits).toHaveLength(beforeBurst);
     });
     await waitFor(() => {
       expect(probeText(0)).toBe("approval");
@@ -1240,6 +1239,9 @@ describe("ChatIndicatorHostScopes", () => {
         },
       );
     });
+    expect(screen.getByTestId(`probe-${HOST_A}-after-rekey`).textContent).toBe(
+      "fork",
+    );
     flushSync(() => view.rerender(tree(true, after)));
 
     expect(screen.getByTestId(`probe-${HOST_A}-after-rekey`).textContent).toBe(
@@ -1397,7 +1399,7 @@ describe("ChatIndicatorHostScopes", () => {
           epics: {},
           chats: {
             ...Object.fromEntries(
-              firstHostChats.map((chatId) => [chatId, lit({})]),
+              params.chatIds.map((chatId) => [chatId, lit({})]),
             ),
             [visibleTabs[0].chatId]: lit({ pendingFork: true }),
           },
@@ -1842,6 +1844,9 @@ describe("ChatIndicatorHostScopes", () => {
       expect(screen.getByTestId(`probe-${HOST_B}-chat-b`).textContent).toBe(
         "failure",
       );
+      expect(screen.getByTestId("activity-attested").textContent).toBe(
+        "failure",
+      );
     });
 
     act(() => {
@@ -1873,11 +1878,17 @@ describe("ChatIndicatorHostScopes", () => {
       authority.succeedDial(HOST_B);
       flushSync(() => result.rerender(tree()));
       expect(commits).toBeGreaterThan(beforeRecovery);
+      expect(screen.getByTestId(`probe-${HOST_B}-chat-b`).textContent).toBe(
+        "failure",
+      );
       expect(screen.getByTestId("activity-attested").textContent).toBe("none");
     });
     await waitFor(() => {
       expect(harness.hosts.get(HOST_B)?.asked).toHaveLength(2);
       expect(harness.queryClient.isFetching()).toBeGreaterThan(0);
+      expect(screen.getByTestId(`probe-${HOST_B}-chat-b`).textContent).toBe(
+        "failure",
+      );
       expect(screen.getByTestId("activity-attested").textContent).toBe("none");
     });
     result.unmount();

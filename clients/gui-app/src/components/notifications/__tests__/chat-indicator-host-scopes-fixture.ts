@@ -28,7 +28,7 @@ import {
  * mode through `./chat-indicator-host-scopes-state`.
  */
 
-export interface HostStub {
+interface HostStub {
   /** Every chat id set this host was actually ASKED about, in order. */
   readonly asked: string[][];
   readonly requestIds: string[];
@@ -59,7 +59,7 @@ export function lit(
  * does, since it is computed over that host's own SQLite rows. A host asked
  * about someone else's chat returns nothing for it.
  */
-export type OwnedIndicatorRows = ReadonlyArray<
+type OwnedIndicatorRows = ReadonlyArray<
   readonly [string, Record<string, HostNotificationsIndicatorState>]
 >;
 

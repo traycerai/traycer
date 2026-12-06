@@ -1559,45 +1559,36 @@ function createRealIndicatorRuntime(
     localHostIdSeeder: () => Promise.resolve(null),
   });
   let requestId = 0;
-  const messenger = new MockHostMessenger<HostRpcRegistry>({
-    registry: hostRpcRegistry,
-    requestId: () => {
-      requestId += 1;
-      return `sidebar-indicator-${String(requestId)}`;
-    },
-    handlers: {
-      "host.notifications.indicatorState": (params) => {
-        const chatIds = [...params.chatIds];
-        const firstChatId = chatIds.at(0);
-        const ownerHostId =
-          firstChatId === undefined
-            ? null
-            : (testState.rowHostIdByNode[firstChatId] ?? testState.rowHostId);
-        testState.realIndicatorRequests.push({
-          ownerHostId: ownerHostId ?? "",
-          chatIds,
-        });
-        const available =
-          ownerHostId === null
-            ? {}
-            : (testState.indicatorChatsByHost[ownerHostId] ?? {});
-        return {
-          epics: {},
-          chats: Object.fromEntries(
-            chatIds.flatMap((chatId) =>
-              ownerHostId !== null &&
-              (testState.rowHostIdByNode[chatId] ?? testState.rowHostId) ===
-                ownerHostId &&
-              Object.hasOwn(available, chatId)
-                ? [[chatId, { ...available[chatId], unreadCount: null }]]
-                : [],
-            ),
-          ),
-          complete: true,
-        };
+  const messenger: MockHostMessenger<HostRpcRegistry> =
+    new MockHostMessenger<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      requestId: () => {
+        requestId += 1;
+        return `sidebar-indicator-${String(requestId)}`;
       },
-    },
-  });
+      handlers: {
+        "host.notifications.indicatorState": (params) => {
+          const chatIds = [...params.chatIds];
+          // The messenger records a call before it runs the handler, so the
+          // last call is this one, and its endpoint is the host that answers.
+          const ownerHostId =
+            messenger.calls.at(-1)?.authority.endpoint.hostId ?? "";
+          testState.realIndicatorRequests.push({ ownerHostId, chatIds });
+          const available = testState.indicatorChatsByHost[ownerHostId] ?? {};
+          return {
+            epics: {},
+            chats: Object.fromEntries(
+              chatIds.flatMap((chatId) =>
+                Object.hasOwn(available, chatId)
+                  ? [[chatId, { ...available[chatId], unreadCount: null }]]
+                  : [],
+              ),
+            ),
+            complete: true,
+          };
+        },
+      },
+    });
   const runtime = new HostRuntime<HostRpcRegistry>({
     runnerHost,
     onHostTokenRenewal: () => undefined,
@@ -6278,6 +6269,74 @@ describe("chat row archive", () => {
       );
     });
     expect(testState.realIndicatorRequests).toHaveLength(2);
+    expect(leadingStatusKinds("chat-child")).toEqual(["failure"]);
+    expect(chatArchiveHiddenHookCalls.count).toBe(settledBodyHookCalls);
+  });
+
+  it("keeps ChatTreePanelBody committed when only a lit chat's unread count changes", async () => {
+    seedGuiChatTree();
+    const owner = { ...mockRemoteHostEntry, hostId: "count-only-owner" };
+    testState.rowHostId = owner.hostId;
+    testState.rowHostIdByNode = {
+      "chat-root": owner.hostId,
+      "chat-child": owner.hostId,
+    };
+    testState.indicatorChatsByHost = {
+      [owner.hostId]: {
+        "chat-child": indicator({ unreadFailure: true }),
+      },
+    };
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "test-user", username: "Test user" },
+    });
+    const runtimeHarness = createRealIndicatorRuntime([owner]);
+    testState.realHostBinding = runtimeHarness.binding;
+    testState.disposeRealHostBinding = runtimeHarness.dispose;
+    testState.useRealFleetIndicators = true;
+    await runtimeHarness.refreshDirectory([owner]);
+
+    chatArchiveHiddenHookCalls.count = 0;
+    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    await waitFor(() => {
+      expect(
+        testState.realIndicatorRequests.some(
+          (request) => request.ownerHostId === owner.hostId,
+        ),
+      ).toBe(true);
+      expect(leadingStatusKinds("chat-child")).toEqual(["failure"]);
+    });
+    const settledBodyHookCalls = chatArchiveHiddenHookCalls.count;
+    const settledFleetHookCalls = testState.realFleetHookRenders;
+    const ownerQuery = queryClient
+      .getQueryCache()
+      .findAll()
+      .find(
+        (query) =>
+          query.queryKey[1] === owner.hostId &&
+          query.queryKey[2] === "host.notifications.indicatorState",
+      );
+    if (ownerQuery === undefined) {
+      throw new Error("The real owner indicator query was not mounted");
+    }
+
+    const countedFailure = {
+      ...indicator({ unreadFailure: true }),
+      unreadCount: 2,
+    };
+    act(() => {
+      queryClient.setQueryData(ownerQuery.queryKey, {
+        epics: {},
+        chats: { "chat-child": countedFailure },
+        complete: true,
+      });
+    });
+
+    await waitFor(() => {
+      expect(testState.realFleetHookRenders).toBeGreaterThan(
+        settledFleetHookCalls,
+      );
+    });
     expect(leadingStatusKinds("chat-child")).toEqual(["failure"]);
     expect(chatArchiveHiddenHookCalls.count).toBe(settledBodyHookCalls);
   });
