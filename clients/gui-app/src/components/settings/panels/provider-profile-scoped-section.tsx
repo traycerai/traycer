@@ -172,6 +172,14 @@ function labelledPin(
   return { kind: "row", profile: { ...pin.profile, label: ownLogin } };
 }
 
+/** Display the first row for an unresolved Settings focus without selecting it. */
+function settingsTriggerFallback(
+  pin: ProfilePinResolution,
+  profiles: readonly ProviderProfile[],
+): ProviderProfile | null {
+  return pin.kind === "row" ? null : (profiles.at(0) ?? null);
+}
+
 /**
  * What holds this section's controls, read once for all of them.
  *
@@ -455,6 +463,10 @@ export function ProviderProfileScopedSection(
             </div>
           </div>
           <ProfileDropdown
+            unresolvedTriggerProfile={settingsTriggerFallback(
+              selection.pin,
+              labelledProfiles,
+            )}
             providerLabel={providerLabel}
             profiles={labelledProfiles}
             pin={labelledPin(selection.pin, ownLogin)}

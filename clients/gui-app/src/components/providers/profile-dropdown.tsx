@@ -28,7 +28,7 @@ import {
 import { ProfileOtherNameChips } from "@/components/providers/profile-other-name-chips";
 import {
   otherNamesAccessibleText,
-  REMOVED_PROFILE_PIN_TEXT,
+  unlistedProfilePinText,
 } from "@/components/providers/profile-sync-copy";
 import {
   profileUsageAccessibleStatus,
@@ -94,6 +94,8 @@ interface ProfileDropdownProps {
   /** Whether to draw the dropdown at all is the caller's gate (`profileDropdownShown`). */
   readonly profiles: ReadonlyArray<ProviderProfile>;
   readonly pin: ProfilePinResolution;
+  /** Display-only fallback for a Settings selection whose pin has no row. */
+  readonly unresolvedTriggerProfile: ProviderProfile | null;
   readonly onSelectProfile: (profileId: string | null) => void;
   readonly onCreateProfile: (() => void) | null;
   readonly createProfileDisabled: boolean;
@@ -169,6 +171,7 @@ function ProfileDropdownView({
     providerLabel,
     profiles,
     pin,
+    unresolvedTriggerProfile,
     onSelectProfile,
     onCreateProfile,
     createProfileDisabled,
@@ -186,11 +189,11 @@ function ProfileDropdownView({
   } = props;
   const rowIdPrefix = useId();
   const triggerId = `${rowIdPrefix}-trigger`;
-  // A removed or unknown pin checks no row.
+  // A non-row pin never checks a row; Settings may still display its fallback.
   const checkedProfile = pin.kind === "row" ? pin.profile : null;
-  const triggerProfile = triggerRow(pin, profiles);
+  const triggerProfile = checkedProfile ?? unresolvedTriggerProfile;
   const unlistedLabel =
-    pin.kind === "terminal" ? "Terminal account" : REMOVED_PROFILE_PIN_TEXT;
+    pin.kind === "row" ? "" : unlistedProfilePinText(pin.kind);
   const activeCommitId =
     triggerProfile === null ? null : profileCommitId(triggerProfile);
   const [open, setOpen] = useState(false);
@@ -707,15 +710,6 @@ function ProfileShortcut(props: {
       </Kbd>
     </DropdownMenuShortcut>
   );
-}
-
-/** None for a removed account, even when the provider has no row left. */
-function triggerRow(
-  pin: ProfilePinResolution,
-  profiles: readonly ProviderProfile[],
-): ProviderProfile | null {
-  if (pin.kind === "removed" || pin.kind === "terminal") return null;
-  return pin.kind === "row" ? pin.profile : (profiles.at(0) ?? null);
 }
 
 function TriggerEnablementSwitch(props: {
