@@ -105,8 +105,8 @@ async function parkInCold(page: Page, steps: number): Promise<ChatScrollView> {
   await pointAtTranscript(page);
   await wheel(
     page,
-    Array.from({ length: steps }, () => -1200),
-    2,
+    Array.from({ length: steps }, () => -6000),
+    0,
   );
   await nextFrames(page, 2);
   const view = await restHydrated(page);
@@ -141,7 +141,7 @@ async function parkNearTail(page: Page): Promise<ChatScrollView> {
 
 async function park(page: Page, position: ParkPosition): Promise<AtIntent> {
   const view =
-    position === "cold" ? await parkInCold(page, 40) : await parkNearTail(page);
+    position === "cold" ? await parkInCold(page, 8) : await parkNearTail(page);
   const intent = intentOf(view);
   if (intent.kind !== "at") throw new Error("the reader is not parked");
   return intent;
@@ -397,15 +397,19 @@ async function expectStillAway(
   ).toEqual([]);
 }
 
+type PaneCheck = (
+  page: Page,
+  intent: AtIntent,
+  label: string,
+) => Promise<unknown>;
+
 interface PaneCase {
   readonly position: ParkPosition;
   readonly name: string;
+  readonly assertsNoFollow: boolean;
   readonly events: (page: Page) => Promise<void>;
-  readonly check: (
-    page: Page,
-    intent: AtIntent,
-    label: string,
-  ) => Promise<unknown>;
+  /** The at-rest claim about the reading row, or `null` to make none. */
+  readonly check: PaneCheck | null;
 }
 
 async function paneCase(page: Page, options: PaneCase): Promise<void> {
@@ -420,13 +424,22 @@ async function paneCase(page: Page, options: PaneCase): Promise<void> {
       type: `${label} follow watch`,
       description: JSON.stringify(watch),
     });
-    expect
-      .soft(
-        watch.followingFrames,
-        `${label}: frames the reader spent following the tail (max drift ${watch.maxDrift.toFixed(1)}px, ${String(watch.unmountedFrames)} unmounted frames)`,
-      )
-      .toBe(0);
-    await options.check(page, intent, label);
+    if (options.assertsNoFollow) {
+      expect
+        .soft(
+          watch.followingFrames,
+          `${label}: frames the reader spent following the tail (max drift ${watch.maxDrift.toFixed(1)}px, ${String(watch.unmountedFrames)} unmounted frames)`,
+        )
+        .toBe(0);
+    }
+    if (options.check !== null) await options.check(page, intent, label);
+  });
+}
+
+async function narrowAndWidenBack(page: Page): Promise<void> {
+  await runningTurn(page, async (p) => {
+    await setPane(p, 600, 700, 20);
+    await setPane(p, 900, 700, 40);
   });
 }
 
@@ -445,24 +458,40 @@ test.describe("R2: a reader parked while the pane changes under a running turn",
       await paneCase(page, {
         position,
         name: "the pane narrows",
+        assertsNoFollow: true,
         events: (p) => runningTurn(p, (q) => setPane(q, 600, 700, 40)),
         check: expectStillAway,
       });
     });
 
-    test(`the pane narrows and widens back (${position})`, async ({ page }) => {
+    test(`the pane narrows and widens back: never follows the tail (${position})`, async ({
+      page,
+    }) => {
+      await paneCase(page, {
+        position,
+        name: "the pane narrows and widens back",
+        assertsNoFollow: true,
+        events: narrowAndWidenBack,
+        check: null,
+      });
+    });
+
+    test(`the pane narrows and widens back: the reading row is held (${position})`, async ({
+      page,
+    }) => {
+      // Near the tail the reading row comes back at a different offset: no
+      // owner holds the reader's anchor at its screen coordinate while the
+      // width changes. The marker comes off when the list holds that anchor
+      // itself (the transcript-follow plan's list library patch).
       test.fail(
         position === "near the tail",
-        "a detached reader near the tail gets the reading row back at a different offset once the pane is its old width again",
+        "a detached reader near the tail loses the reading row's offset when the pane narrows and widens back",
       );
       await paneCase(page, {
         position,
         name: "the pane narrows and widens back",
-        events: (p) =>
-          runningTurn(p, async (q) => {
-            await setPane(q, 600, 700, 20);
-            await setPane(q, 900, 700, 40);
-          }),
+        assertsNoFollow: false,
+        events: narrowAndWidenBack,
         check: expectAtRest,
       });
     });
@@ -471,6 +500,7 @@ test.describe("R2: a reader parked while the pane changes under a running turn",
       await paneCase(page, {
         position,
         name: "the pane gets shorter",
+        assertsNoFollow: true,
         events: (p) => runningTurn(p, (q) => setPane(q, 900, 450, 40)),
         check: expectStillAway,
       });
@@ -482,6 +512,7 @@ test.describe("R2: a reader parked while the pane changes under a running turn",
       await paneCase(page, {
         position,
         name: "the pane is hidden and shown (collapse)",
+        assertsNoFollow: true,
         events: (p) => runningTurn(p, (q) => hideAndShow(q, "collapse")),
         check: expectAtRest,
       });
@@ -493,6 +524,7 @@ test.describe("R2: a reader parked while the pane changes under a running turn",
       await paneCase(page, {
         position,
         name: "the pane is hidden and shown (intact)",
+        assertsNoFollow: true,
         events: (p) => runningTurn(p, (q) => hideAndShow(q, "intact")),
         check: expectAtRest,
       });
@@ -501,13 +533,18 @@ test.describe("R2: a reader parked while the pane changes under a running turn",
     test(`the pane narrows while the index is void (${position})`, async ({
       page,
     }) => {
+      // Near the tail the reader rests on a later row on some runs and on the
+      // reading row on others, for the same missing anchor owner as the
+      // narrow-and-widen case. An intermittent result can be asserted neither
+      // way, so the case does not run until that owner exists.
       test.fixme(
         position === "near the tail",
-        "a detached reader near the tail is on a later row on some runs once the index returns at the narrower width",
+        "a detached reader near the tail intermittently loses the reading row when the index returns at the narrower width",
       );
       await paneCase(page, {
         position,
         name: "the pane narrows while the index is void",
+        assertsNoFollow: true,
         events: async (p) => {
           await narrowWhileIndexIsVoid(p);
           await turnEnds(p);
