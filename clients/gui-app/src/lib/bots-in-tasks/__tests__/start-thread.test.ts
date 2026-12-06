@@ -153,7 +153,7 @@ interface App {
    * `chatMigrationResult` frame does: the store's `chatMigration.result`.
    */
   readonly reportChatMigration: (
-    outcome: "waiting-for-next-open" | "done",
+    outcome: "waiting-for-next-open" | "done" | "updating" | "could-not-finish",
   ) => void;
   /** The chat shown in front in the bots pane, or null when none is. */
   readonly botsPaneFrontChatId: () => string | null;
@@ -514,8 +514,9 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
         runId: 1,
         quiet: false,
         outcome,
-        reason: null,
-        kindlessAreUpdating: false,
+        reason: outcome === "could-not-finish" ? ("storage" as const) : null,
+        // The file may still be old on every outcome but `done`.
+        kindlessAreUpdating: outcome !== "done",
         exemptChatIds: [],
         uncheckedChatIds: [],
         setAsideChatIds: [],
@@ -527,7 +528,7 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
             generation: "generation-1",
             seq: (held.seq ?? 0) + 1,
             result,
-            lastFinished: outcome === "done" ? result : held.lastFinished,
+            lastFinished: outcome === "updating" ? held.lastFinished : result,
           },
         });
       });
@@ -805,6 +806,27 @@ describe("the toast for a task whose chats are still being updated", () => {
     await settle();
 
     expect(await dismissedIds()).toEqual([]);
+  });
+
+  it("stays when the task reports the update could not finish: the file may still be old", async () => {
+    const app = await refusedOn("test-host");
+    expect(await raisedToastId()).toBeDefined();
+
+    app.reportChatMigration("could-not-finish");
+    await settle();
+
+    expect(await dismissedIds()).toEqual([]);
+  });
+
+  it("closes when the task reports a run labelling its chats: the file has stepped", async () => {
+    const app = await refusedOn("test-host");
+    const id = await raisedToastId();
+    expect(id).toBeDefined();
+
+    app.reportChatMigration("updating");
+    await settle();
+
+    expect(await dismissedIds()).toEqual([id]);
   });
 
   it("is not closed by the update of a task's file on another computer", async () => {

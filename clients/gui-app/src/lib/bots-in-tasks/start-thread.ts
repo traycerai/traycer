@@ -476,9 +476,11 @@ const taskUpdatingToastWatches = new Map<string, () => void>();
 /**
  * The refusal for a task whose chats are still being updated: one toast per
  * task and host, a repeat raising the same one. It closes as soon as the
- * task's status lane says the update is over, so it never outlives the
- * restart it asks for. That lane speaks only for its own host's file, so a
- * refusal from another host keeps the toast's own lifetime.
+ * task's status lane says the file has stepped (a run labelling or done), so
+ * it never outlives the restart it asks for; a run that could not finish may
+ * leave the file old, and the toast's sentence true, so that keeps it. That
+ * lane speaks only for its own host's file, so a refusal from another host
+ * keeps the toast's own lifetime.
  */
 function showTaskUpdatingToast(
   handle: OpenEpicStoreHandle,
@@ -499,10 +501,8 @@ function showTaskUpdatingToast(
   taskUpdatingToastWatches.set(
     id,
     handle.store.subscribe((state) => {
-      const result = state.chatMigration.result;
-      if (result === null || result.outcome === "waiting-for-next-open") {
-        return;
-      }
+      const outcome = state.chatMigration.result?.outcome;
+      if (outcome !== "done" && outcome !== "updating") return;
       stopWatching();
       toast.dismiss(id);
     }),
