@@ -18,6 +18,10 @@ import {
   remoteEntry,
   sandboxFacts,
 } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
 import type { RetainingChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
@@ -2174,6 +2178,65 @@ describe("useEpicRouteSynchronization", () => {
         });
         expect(reads).toBeLessThan(listed.length);
       });
+    });
+
+    it("passes over a bot with no kind before its host has given any answer, and opens the labelled bot beside it", async () => {
+      await landWith({
+        chats: [
+          { ...kindlessBotChat("bot-held"), updatedAt: 3 },
+          { ...settledBotChat("bot-labelled"), updatedAt: 1 },
+        ],
+        result: null,
+        cloudListed: false,
+        later: null,
+        check: (botsPane) => {
+          expect(botsPane).toEqual(["bot-labelled"]);
+        },
+      });
+    });
+
+    it("opens no chat of a task whose only chat has no kind, before its host has given any answer", async () => {
+      await landWith({
+        chats: [{ ...kindlessBotChat("bot-held"), updatedAt: 3 }],
+        result: null,
+        cloudListed: true,
+        later: null,
+        check: (botsPane) => {
+          expect(botsPane).toBeNull();
+          expect(openedTileIds()).toEqual([]);
+        },
+      });
+    });
+
+    it("opens no chat that a finished run never named, as one moved in after it", async () => {
+      await landWith({
+        chats: [{ ...kindlessBotChat("bot-moved-in"), updatedAt: 3 }],
+        result: { outcome: "done" },
+        cloudListed: true,
+        later: null,
+        check: (botsPane) => {
+          expect(botsPane).toBeNull();
+          expect(openedTileIds()).toEqual([]);
+        },
+      });
+    });
+
+    it("opens no chat of a task whose own computer runs an older Traycer, a labelled bot's included", async () => {
+      recordNegotiatedHostMethods("host-1", ["epic.status.subscribe"]);
+      try {
+        await landWith({
+          chats: [{ ...settledBotChat("bot-labelled"), updatedAt: 3 }],
+          result: null,
+          cloudListed: true,
+          later: null,
+          check: (botsPane) => {
+            expect(botsPane).toBeNull();
+            expect(openedTileIds()).toEqual([]);
+          },
+        });
+      } finally {
+        resetNegotiatedManifests();
+      }
     });
 
     it("keeps a landing made while the chat was open after a reason arrives", async () => {
