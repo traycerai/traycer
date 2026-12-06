@@ -396,6 +396,17 @@ export const RPC_ERROR_CODES = [
   // updated: a thread, or a chat under a parent. Nothing was created; it can
   // start once the task's chats finish updating. Additive, as above.
   "TASK_UPDATING",
+  // ─── A person's write to a chat that is closed to people ────────────────
+  //
+  // `agent.sendMessage` from a person's own sign-in, refused with the same
+  // codes and sentences the chat stream's ack carries for the same chat:
+  // an agent's chat (people talk to its bot), a chat whose host is still
+  // updating it, and one its host could not check. Nothing was written.
+  // Additive, as above: a client that predates them narrows each to
+  // RPC_ERROR and keeps the sentence.
+  "AGENT_CHAT_READ_ONLY",
+  "CHAT_BEING_UPDATED",
+  "CHAT_NOT_CHECKED",
 ] as const;
 
 export type RpcErrorCode = (typeof RPC_ERROR_CODES)[number];
