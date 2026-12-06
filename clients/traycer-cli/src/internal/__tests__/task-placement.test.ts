@@ -22,6 +22,7 @@ import {
   resolveHeldHostPqKey,
 } from "@traycer-clients/shared/host-client/host-key-pin";
 import {
+  invalidMlKemPqKeyWire,
   pqKeyWire,
   staticKeyHex,
 } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
@@ -72,6 +73,22 @@ vi.mock("../cli-host-tokens", async (importOriginal) => {
 });
 
 const remoteTransport = vi.hoisted(() => ({ create: vi.fn() }));
+const buildFloor = vi.hoisted(() => ({ enabled: true }));
+vi.mock(
+  "@traycer/protocol/host/minimum-host-version",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@traycer/protocol/host/minimum-host-version")
+      >();
+    return {
+      ...actual,
+      get APP_BUILD_PQ_FLOOR() {
+        return buildFloor.enabled;
+      },
+    };
+  },
+);
 vi.mock(
   "@traycer-clients/shared/host-transport/remote/index",
   async (importOriginal) => ({
@@ -126,6 +143,8 @@ function placedTarget() {
 }
 
 afterEach(() => {
+  buildFloor.enabled = true;
+  vi.unstubAllGlobals();
   vi.clearAllMocks();
   clearHostKeyPinStore();
 });
@@ -226,7 +245,18 @@ describe("readTaskHosts", () => {
           return pins.get(hostId) ?? key;
         },
         readPq: async () => null,
-        pinPq: async (_hostId, _publicKey, key) => key,
+        pinPq: async (
+          _hostId,
+          _publicKey,
+          key,
+          isCurrent,
+          claim,
+          committed,
+        ) => {
+          if (!isCurrent() || !claim()) return null;
+          committed();
+          return key;
+        },
         describeLocation: () => "/tmp/host-key-pins.json",
       },
       onMismatch: (error) => mismatches.push(error),
@@ -514,18 +544,74 @@ describe("openTaskPlacement on a remote computer", () => {
     placement.close();
   });
 
-  it("is unreachable, and releases its sign-in, when the shared factory builds no transport for the row", async () => {
-    const { dispose } = useSignIn();
-    remoteTransport.create.mockReturnValue(null);
+  it.each(["invalid S", "held K"] as const)(
+    "keeps the transport failure unchanged for an omitted K with %s",
+    async (kind) => {
+      useSignIn();
+      remoteTransport.create.mockReturnValue(null);
+      const hostId = "host-omitted-key";
+      const publicKey = kind === "invalid S" ? "invalid" : S_HEX;
+      if (kind === "held K") {
+        expect(
+          acceptHostPqKeyForDial(
+            hostId,
+            publicKey,
+            pqKeyWire("omitted-held-key"),
+          ),
+        ).toBe(true);
+      }
 
-    const error = await rejection(() =>
-      openTaskPlacement(
-        taskCloud(TASK_CLOUD_EMAIL),
-        hostRow("host-keyless", "keyless", { publicKey: S_HEX }),
-      ),
-    );
+      const error = await rejection(() =>
+        openTaskPlacement(
+          taskCloud(TASK_CLOUD_EMAIL),
+          hostRow(hostId, "omitted key", { publicKey }),
+        ),
+      );
 
-    expect(error.code).toBe(CLI_ERROR_CODES.HOST_UNREACHABLE);
-    expect(dispose).toHaveBeenCalledTimes(1);
-  });
+      expect(error.code).toBe(CLI_ERROR_CODES.HOST_UNREACHABLE);
+    },
+  );
+
+  it.each(["malformed", "conflicting"] as const)(
+    "keeps the existing unreachable result when the offered K is %s",
+    async (kind) => {
+      const { dispose } = useSignIn();
+      const hostId = "host-unusable-key";
+      if (kind === "conflicting") {
+        expect(
+          acceptHostPqKeyForDial(
+            hostId,
+            S_HEX,
+            pqKeyWire("held-placement-key"),
+          ),
+        ).toBe(true);
+      }
+      const key =
+        kind === "malformed"
+          ? invalidMlKemPqKeyWire()
+          : pqKeyWire("conflicting-placement-key");
+      const transport = await vi.importActual<
+        typeof import("@traycer-clients/shared/host-transport/remote/index")
+      >("@traycer-clients/shared/host-transport/remote/index");
+      remoteTransport.create.mockImplementationOnce(
+        transport.createRemoteHostTransport,
+      );
+      const fetchMock = vi.fn<typeof fetch>();
+      vi.stubGlobal("fetch", fetchMock);
+
+      const error = await rejection(() =>
+        openTaskPlacement(
+          taskCloud(TASK_CLOUD_EMAIL),
+          hostRow(hostId, "unusable key", {
+            publicKey: S_HEX,
+            pqPublicKey: key,
+          }),
+        ),
+      );
+
+      expect(error.code).toBe(CLI_ERROR_CODES.HOST_UNREACHABLE);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(dispose).toHaveBeenCalledTimes(1);
+    },
+  );
 });

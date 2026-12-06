@@ -13,6 +13,8 @@ import { createInertStreamSession } from "../../ws-stream-client";
 import { pqKeyWire, staticKeyHex } from "../../../test-fixtures/pq-public-keys";
 import {
   acceptHostPqKeyForDial,
+  applyHostKeyPinsGuarded,
+  installHostKeyPinStore,
   clearHostKeyPinStore,
   holdHostPqKeyDigest,
 } from "../../../host-client/host-key-pin";
@@ -2509,39 +2511,98 @@ describe("negotiated suite and key observation (rule 4)", () => {
     view.close();
   });
 
-  it("a stream opened before key retirement comes from the session, which the retirement closes; a stream requested after comes back already closed and never reaches the session", async () => {
-    const keyless: RemoteSessionIdentity = {
-      ...freshIdentity(),
-      hostPublicKey: NEGOTIATED_S_HEX,
-      hostPqPublicKey: null,
-    };
-    const session = fakeSession();
-    const live = createInertStreamSession("opened before retirement");
-    session.subscribe = vi.fn(() => live);
-    const createSession = vi.fn().mockReturnValue(session);
-    const view = acquireRemoteSession(keyless, ELIGIBLE_POLICY, createSession);
+  it.each(["success", "rejection"] as const)(
+    "retires keyless streams before a first-K save settles with %s, even when sign-in changes",
+    async (outcome) => {
+      const keyless: RemoteSessionIdentity = {
+        ...freshIdentity(),
+        hostPublicKey: NEGOTIATED_S_HEX,
+        hostPqPublicKey: null,
+      };
+      const session = fakeSession();
+      const live = createInertStreamSession("opened before retirement");
+      session.subscribe = vi.fn(() => live);
+      const createSession = vi.fn().mockReturnValue(session);
+      const view = acquireRemoteSession(
+        keyless,
+        ELIGIBLE_POLICY,
+        createSession,
+      );
 
-    expect(view.subscribe("s" as never, {} as never)).toBe(live);
-    expect(vi.mocked(session.subscribe)).toHaveBeenCalledTimes(1);
-    expect(session.closeCalls).toBe(0);
+      expect(view.subscribe("s" as never, {} as never)).toBe(live);
+      expect(vi.mocked(session.subscribe)).toHaveBeenCalledTimes(1);
+      expect(session.closeCalls).toBe(0);
 
-    acceptHostPqKeyForDial(
-      keyless.hostId,
-      keyless.hostPublicKey,
-      pqKeyWire("stream-retirement"),
-    );
+      const save = Promise.withResolvers<void>();
+      const writing = Promise.withResolvers<void>();
+      const mismatch = vi.fn();
+      const failed = vi.fn();
+      const key = pqKeyWire("stream-retirement");
+      installHostKeyPinStore({
+        store: {
+          read: async () => keyless.hostPublicKey,
+          pin: async (_id, publicKey) => publicKey,
+          readPq: async () => null,
+          pinPq: async (_id, _s, offered, isCurrent, claim, committed) => {
+            if (!isCurrent() || !claim()) return null;
+            writing.resolve();
+            committed();
+            await save.promise;
+            return offered;
+          },
+          describeLocation: () => "/tmp/stream-retirement.json",
+        },
+        onMismatch: mismatch,
+        onPinWriteFailed: failed,
+      });
+      let current = true;
+      const admission = applyHostKeyPinsGuarded(
+        [
+          {
+            hostId: keyless.hostId,
+            publicKey: keyless.hostPublicKey,
+            pqPublicKey: key,
+            displayName: null,
+            platform: null,
+            kind: "personal",
+            createdAt: "2026-01-01T00:00:00.000Z",
+            status: {
+              connectivity: "connectable",
+              viewerReachability: "unknown",
+              clientCloud: "ok",
+              updateState: "current",
+              appVersion: "2.0.0",
+              lastSeenAt: null,
+            },
+            updatePolicy: "manual",
+          },
+        ],
+        () => current,
+      );
+      await writing.promise;
 
-    expect(session.closeCalls).toBe(1);
-    const late = view.subscribe("s" as never, {} as never);
-    expect(late).not.toBe(live);
-    expect(vi.mocked(session.subscribe)).toHaveBeenCalledTimes(1);
-    const statuses: string[] = [];
-    late.onStatusChange((status) => statuses.push(status));
-    await Promise.resolve();
-    expect(statuses).toEqual(["closed"]);
-
-    view.close();
-  });
+      try {
+        expect(session.closeCalls).toBe(1);
+        const late = view.subscribe("s" as never, {} as never);
+        expect(late).not.toBe(live);
+        expect(vi.mocked(session.subscribe)).toHaveBeenCalledTimes(1);
+        const statuses: string[] = [];
+        late.onStatusChange((status) => statuses.push(status));
+        await Promise.resolve();
+        expect(statuses).toEqual(["closed"]);
+      } finally {
+        current = false;
+        if (outcome === "success") save.resolve();
+        else save.reject(new Error("read-only pin store"));
+        view.close();
+      }
+      const result = await admission;
+      result.notify();
+      expect(result.hosts).toEqual([]);
+      expect(mismatch).not.toHaveBeenCalled();
+      expect(failed).not.toHaveBeenCalled();
+    },
+  );
 
   it("ordinary auth-epoch supersession of a held session still delegates and keeps an in-flight unary's outcome", async () => {
     const first: RemoteSessionIdentity = {

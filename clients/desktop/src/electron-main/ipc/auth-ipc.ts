@@ -54,7 +54,7 @@ import {
 } from "@traycer-clients/shared/auth/devices-sessions-fetcher";
 import { validateAuthTokenIdentityAccessOnly } from "@traycer-clients/shared/auth/auth-validation";
 import { fetchRegisteredHostsUnpinned } from "@traycer-clients/shared/host-client/remote-fetcher";
-import { applyHostKeyPins } from "@traycer-clients/shared/host-client/host-key-pin";
+import { applyHostKeyPinsGuarded } from "@traycer-clients/shared/host-client/host-key-pin";
 import { updateHostVersionPolicyViaHttp } from "@traycer-clients/shared/host-client/host-version-policy-fetcher";
 import { deregisterHostViaHttp } from "@traycer-clients/shared/host-client/host-deregister-fetcher";
 import {
@@ -1298,10 +1298,18 @@ export function registerAuthIpc(bridge: RunnerIpcBridge): void {
       if (bridge.authSession.get() !== session)
         return { kind: "network-error" };
       if (result.kind !== "ok") return result;
-      const hosts = await applyHostKeyPins(result.response.hosts);
-      if (bridge.authSession.get() !== session)
-        return { kind: "network-error" };
-      return { kind: "ok", response: { ...result.response, hosts } };
+      const current = () => bridge.authSession.get() === session;
+      const pinned = await applyHostKeyPinsGuarded(
+        result.response.hosts,
+        current,
+      );
+      if (!current()) return { kind: "network-error" };
+      pinned.notify();
+      if (!current()) return { kind: "network-error" };
+      return {
+        kind: "ok",
+        response: { ...result.response, hosts: pinned.hosts },
+      };
     },
   );
 

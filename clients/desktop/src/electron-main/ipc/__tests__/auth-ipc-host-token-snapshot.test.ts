@@ -45,10 +45,12 @@ import {
 } from "@traycer-clients/shared/auth/token-refresh-scheduler";
 import { unsignedJwt } from "@traycer-clients/shared/test-fixtures/unsigned-jwt";
 import {
+  acceptHostPqKeyForDial,
   clearHostKeyPinStore,
   resolveHeldHostPqKey,
 } from "@traycer-clients/shared/host-client/host-key-pin";
 import { staticKeyHex } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
+import { holdStaticPinRead } from "../../host/__tests__/pin-admission-fixture";
 import { registerAuthIpc } from "../auth-ipc";
 import {
   RunnerIpcBridge,
@@ -1697,6 +1699,49 @@ describe("the listRegisteredHosts handler", () => {
 
     expect((await late).kind).toBe("network-error");
     expect(resolveHeldHostPqKey("host-listed", HOST_S, null)).toBeNull();
+  });
+
+  it("drops pin writes and mismatch alerts when sign-in changes during the disk read", async () => {
+    const authSession = await registered();
+    const row = listRow();
+    const mismatchRow = { ...row, hostId: "host-mismatch" };
+    const pins = holdStaticPinRead(row.hostId, {
+      [mismatchRow.hostId]: staticKeyHex("auth-ipc-incumbent"),
+    });
+    authSession.setVerified(
+      signedIn("user-a", "tok-a"),
+      authSession.beginSet(),
+    );
+    const fetchList = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ hosts: [mismatchRow, row] }))
+      .mockResolvedValueOnce(
+        Response.json({ hosts: [mismatchRow, { ...row, pqPublicKey: null }] }),
+      );
+    vi.stubGlobal("fetch", fetchList);
+    const stale = list("tok-a");
+    try {
+      await pins.started;
+      authSession.setVerified(
+        signedIn("user-b", "tok-b"),
+        authSession.beginSet(),
+      );
+    } finally {
+      pins.release();
+    }
+
+    expect((await stale).kind).toBe("network-error");
+    expect(pins.pins.has(row.hostId)).toBe(false);
+    expect(pins.pqPins.size).toBe(0);
+    expect(pins.mismatch).not.toHaveBeenCalled();
+    expect(acceptHostPqKeyForDial(row.hostId, HOST_S, null)).toBe(true);
+    expect(await list("tok-b")).toMatchObject({
+      kind: "ok",
+      response: { hosts: [{ hostId: row.hostId, pqPublicKey: null }] },
+    });
+    expect(pins.mismatch).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ hostId: mismatchRow.hostId }),
+    );
   });
 
   it("answers network-error without a request when the bearer is not the verified session's", async () => {

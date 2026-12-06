@@ -67,7 +67,7 @@ export function installDesktopHostKeyPins(): void {
   // resolve), and memoising the settled value let both start a load, both see
   // an empty map, and the second's write clobber the first's first-sight pin.
   let pins: Promise<Payload> | null = null;
-  const pendingStaticPins = new Map<string, Promise<string>>();
+  const pendingStaticPins = new Map<string, Promise<string | null>>();
   let writes: Promise<void> = Promise.resolve();
   const serialize = <T>(action: () => Promise<T>): Promise<T> => {
     const result = writes.then(action);
@@ -98,11 +98,20 @@ export function installDesktopHostKeyPins(): void {
       const entry = current.pqPins[hostId];
       return entry?.publicKey === publicKey ? entry.pqPublicKey : null;
     },
-    async pin(hostId, publicKey) {
+    async pin(hostId, publicKey, isCurrent) {
       const current = await loaded();
-      const pending = pendingStaticPins.get(hostId);
-      if (pending !== undefined) return pending;
-      const write = serialize(async (): Promise<string> => {
+      while (true) {
+        if (!isCurrent()) return null;
+        const pending = pendingStaticPins.get(hostId);
+        if (pending === undefined) break;
+        const claimed = await pending.catch(() => null);
+        if (!isCurrent()) return null;
+        if (claimed !== null) return claimed;
+        if (pendingStaticPins.get(hostId) === pending)
+          pendingStaticPins.delete(hostId);
+      }
+      const write = serialize(async (): Promise<string | null> => {
+        if (!isCurrent()) return null;
         const incumbent = current.pins[hostId];
         if (incumbent !== undefined) return incumbent;
         const previousPq = current.pqPins[hostId];
@@ -131,16 +140,26 @@ export function installDesktopHostKeyPins(): void {
           pendingStaticPins.delete(hostId);
       }
     },
-    async pinPq(hostId, publicKey, pqPublicKey) {
+    async pinPq(hostId, publicKey, pqPublicKey, isCurrent, claim, committed) {
       const current = await loaded();
       return serialize(async () => {
+        if (!isCurrent()) return null;
         if (current.pins[hostId] !== publicKey)
           throw new Error("static host key is not pinned");
         const incumbent = current.pqPins[hostId];
         if (incumbent?.publicKey === publicKey) return incumbent.pqPublicKey;
+        if (!claim()) return null;
         current.pqPins[hostId] = { publicKey, pqPublicKey };
         try {
-          await file.saveStrict(current);
+          let saving: Promise<void>;
+          try {
+            saving = file.saveStrict(current);
+          } catch (cause) {
+            committed();
+            throw cause;
+          }
+          committed();
+          await saving;
         } catch (cause) {
           if (incumbent === undefined) delete current.pqPins[hostId];
           else current.pqPins[hostId] = incumbent;

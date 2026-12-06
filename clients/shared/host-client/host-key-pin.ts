@@ -46,14 +46,25 @@ export interface HostKeyPinStore {
    * one-shot. A store that loses the race returns the winner's key and the
    * caller refuses the host.
    */
-  pin(hostId: string, publicKey: string): Promise<string>;
-  /** PQ pin access follows the same atomic first-write rule as the static pin. */
+  pin(
+    hostId: string,
+    publicKey: string,
+    isCurrent: () => boolean,
+  ): Promise<string | null>;
   readPq(hostId: string, publicKey: string): Promise<string | null>;
+  /**
+   * PQ first-write calls claim synchronously at the serialized mutation. If it
+   * succeeds, committed runs once after the mutation is claimed, before the
+   * first I/O wait, even if saving fails. Both callbacks must return normally.
+   */
   pinPq(
     hostId: string,
     publicKey: string,
     pqPublicKey: string,
-  ): Promise<string>;
+    isCurrent: () => boolean,
+    claim: () => boolean,
+    committed: () => void,
+  ): Promise<string | null>;
   /**
    * Where the pins live, for the recovery instruction. There is no UI for
    * un-pinning a host and this deliberately does not invent one: a key change
@@ -150,14 +161,17 @@ function holdPqKey(hostId: string, publicKey: string, key: string): void {
   const identity = identityKey(hostId, publicKey);
   const first = !heldPqKeys.has(identity);
   heldPqKeys.set(identity, key);
-  if (first)
-    for (const observer of keyObservers) {
-      try {
-        observer(hostId, publicKey);
-      } catch (error) {
-        console.error("[host-key-pin] key observer failed", error);
-      }
+  if (first) notifyPqKeyHeld(hostId, publicKey);
+}
+
+function notifyPqKeyHeld(hostId: string, publicKey: string): void {
+  for (const observer of keyObservers) {
+    try {
+      observer(hostId, publicKey);
+    } catch (error) {
+      console.error("[host-key-pin] key observer failed", error);
     }
+  }
 }
 
 export function resolveHeldHostPqKey(
@@ -317,14 +331,16 @@ export async function applyHostKeyPinsGuarded(
   const pinning = installed;
   const admitted: HostListItem[] = [];
   for (const host of hosts) {
-    if (!isCurrent()) return { hosts: [...hosts], notify: () => undefined };
+    if (!isCurrent()) return { hosts: [], notify: () => undefined };
     const offered = host.pqPublicKey ?? null;
     const identity = identityKey(host.hostId, host.publicKey);
     let staticPinEstablished = false;
     const report = (pinnedKey: string, offeredKey: string): void => {
       if (pinning === null) {
-        console.warn(
-          `[host-key-pin] refusing changed key for host ${host.hostId}: pinned digest ${pinnedKey}, offered digest ${offeredKey}`,
+        notices.push(() =>
+          console.warn(
+            `[host-key-pin] refusing changed key for host ${host.hostId}: pinned digest ${pinnedKey}, offered digest ${offeredKey}`,
+          ),
         );
         return;
       }
@@ -346,14 +362,21 @@ export async function applyHostKeyPinsGuarded(
         continue;
       }
       if (classical === null) {
-        if (!isCurrent()) return { hosts: [...hosts], notify: () => undefined };
+        if (!isCurrent()) return { hosts: [], notify: () => undefined };
         // A failed first write is reported and retried; nothing was pinned.
         try {
-          classical = await pinning.store.pin(host.hostId, host.publicKey);
+          const claimed = await pinning.store.pin(
+            host.hostId,
+            host.publicKey,
+            isCurrent,
+          );
+          if (claimed === null) return { hosts: [], notify: () => undefined };
+          classical = claimed;
         } catch (cause) {
           notices.push(() => pinning.onPinWriteFailed(host.hostId, cause));
         }
       }
+      if (!isCurrent()) return { hosts: [], notify: () => undefined };
       if (classical !== null && classical !== host.publicKey) {
         report(classical, host.publicKey);
         continue;
@@ -390,7 +413,7 @@ export async function applyHostKeyPinsGuarded(
     }
     // Re-read after the store awaits, then claim synchronously: a concurrent
     // first sight cannot replace a key held by this process.
-    if (!isCurrent()) return { hosts: [...hosts], notify: () => undefined };
+    if (!isCurrent()) return { hosts: [], notify: () => undefined };
     let held = heldPqKeys.get(identity) ?? durable;
     if (held !== null && offered !== null && held !== offered) {
       report(bytesToHex(pqDigest(held)), bytesToHex(pqDigest(offered)));
@@ -412,20 +435,65 @@ export async function applyHostKeyPinsGuarded(
       admitted.push(host);
       continue;
     }
-    holdPqKey(host.hostId, host.publicKey, held);
     if (pinning !== null && staticPinEstablished && durable === null) {
-      if (!isCurrent()) return { hosts: [...hosts], notify: () => undefined };
-      let effective: string;
+      const claimKey = held;
+      let reserved = false;
+      if (!isCurrent()) return { hosts: [], notify: () => undefined };
+      let effective: string | null;
       try {
         effective = await pinning.store.pinPq(
           host.hostId,
           host.publicKey,
           held,
+          isCurrent,
+          () => {
+            if (!isCurrent()) return false;
+            const currentKey = heldPqKeys.get(identity);
+            const currentDigest = heldPqDigests.get(identity);
+            if (
+              (currentKey !== undefined && currentKey !== claimKey) ||
+              (currentDigest !== undefined &&
+                !matchesDigest(claimKey, currentDigest))
+            )
+              return false;
+            if (currentKey === undefined) {
+              heldPqKeys.set(identity, claimKey);
+              reserved = true;
+            }
+            return true;
+          },
+          () => {
+            if (reserved) notifyPqKeyHeld(host.hostId, host.publicKey);
+          },
         );
       } catch (cause) {
-        // The validated key stays held even when the durable write failed.
+        if (!isCurrent()) return { hosts: [], notify: () => undefined };
+        const currentKey = heldPqKeys.get(identity);
+        const currentDigest = heldPqDigests.get(identity);
+        if (currentKey !== undefined && currentKey !== held) {
+          report(bytesToHex(pqDigest(currentKey)), bytesToHex(pqDigest(held)));
+          continue;
+        }
+        if (
+          currentDigest !== undefined &&
+          !matchesDigest(held, currentDigest)
+        ) {
+          admitted.push(host);
+          continue;
+        }
+        holdPqKey(host.hostId, host.publicKey, held);
         notices.push(() => pinning.onPinWriteFailed(host.hostId, cause));
         admitted.push({ ...host, pqPublicKey: held });
+        continue;
+      }
+      if (!isCurrent()) return { hosts: [], notify: () => undefined };
+      if (effective === null) {
+        const currentKey = heldPqKeys.get(identity);
+        if (currentKey !== undefined && currentKey !== held) {
+          report(bytesToHex(pqDigest(currentKey)), bytesToHex(pqDigest(held)));
+        } else {
+          admitted.push(host);
+        }
         continue;
       }
       if (effective !== held) {
@@ -439,13 +507,28 @@ export async function applyHostKeyPinsGuarded(
         continue;
       }
     }
+    if (!isCurrent()) return { hosts: [], notify: () => undefined };
+    const currentKey = heldPqKeys.get(identity);
+    if (currentKey !== undefined && currentKey !== held) {
+      report(bytesToHex(pqDigest(currentKey)), bytesToHex(pqDigest(held)));
+      continue;
+    }
+    const currentDigest = heldPqDigests.get(identity);
+    if (currentDigest !== undefined && !matchesDigest(held, currentDigest)) {
+      admitted.push(host);
+      continue;
+    }
+    holdPqKey(host.hostId, host.publicKey, held);
     admitted.push({ ...host, pqPublicKey: held });
   }
+  if (!isCurrent()) return { hosts: [], notify: () => undefined };
   return {
     hosts: admitted,
     notify: () => {
-      if (!isCurrent()) return;
-      for (const notice of notices) notice();
+      for (const notice of notices) {
+        if (!isCurrent()) return;
+        notice();
+      }
     },
   };
 }

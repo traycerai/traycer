@@ -104,7 +104,7 @@ import {
   relayFleetRoute,
   type HostListFetchResult,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
-import { applyHostKeyPins } from "@traycer-clients/shared/host-client/host-key-pin";
+import { applyHostKeyPinsGuarded } from "@traycer-clients/shared/host-client/host-key-pin";
 import {
   updateHostVersionPolicyViaHttp,
   type UpdateHostVersionPolicyFetchResult,
@@ -505,6 +505,7 @@ export class MobileRunnerHost implements IRunnerHost {
   readonly secureStorage: ISecureStorage = buildSecureStorage();
   readonly accountCaches = null;
   readonly tokenStore: ITokenStore;
+  private readonly mobileTokenStore: MobileTokenStore;
   readonly hostTokens: HostTokenSource;
   readonly notifications: INotificationHost;
   readonly tray: ITrayState = new MobileNoopTrayState();
@@ -633,7 +634,7 @@ export class MobileRunnerHost implements IRunnerHost {
     this.notifications = buildNotifications(options.pushRegistration);
     const hostPageView = options.hostPageView;
     this.hostPageView = hostPageView;
-    this.tokenStore = new MobileTokenStore(
+    this.mobileTokenStore = new MobileTokenStore(
       this.secureStorage,
       options.authnBaseUrl,
       hostPageView === null
@@ -642,6 +643,7 @@ export class MobileRunnerHost implements IRunnerHost {
             void hostPageView.close();
           },
     );
+    this.tokenStore = this.mobileTokenStore;
     this.hostTokens = createHostTokenSource({
       persistence: createSecureStorageHostTokenPersistence(
         this.secureStorage,
@@ -769,16 +771,23 @@ export class MobileRunnerHost implements IRunnerHost {
    */
   async refreshHostFleet(): Promise<FleetRefreshOutcome> {
     const identity = this.selectionIdentity.current();
+    const credentialSeq = this.mobileTokenStore.snapshotSequence();
     const read = this.startFleetRead();
     let rows: readonly FleetHostRow[] | null;
     try {
-      rows = await this.resolveFleetHostIds();
+      rows = await this.resolveFleetHostIds(credentialSeq);
     } catch {
-      if (this.selectionIdentity.current().generation !== identity.generation)
+      if (
+        this.selectionIdentity.current().generation !== identity.generation ||
+        !this.mobileTokenStore.isSnapshotCurrent(credentialSeq)
+      )
         return { kind: "superseded" };
       return { kind: "unavailable" };
     }
-    if (this.selectionIdentity.current().generation !== identity.generation) {
+    if (
+      this.selectionIdentity.current().generation !== identity.generation ||
+      !this.mobileTokenStore.isSnapshotCurrent(credentialSeq)
+    ) {
       return { kind: "superseded" };
     }
     if (rows === null) {
@@ -836,7 +845,9 @@ export class MobileRunnerHost implements IRunnerHost {
     return null;
   }
 
-  private async resolveFleetHostIds(): Promise<readonly FleetHostRow[] | null> {
+  private async resolveFleetHostIds(
+    credentialSeq: number,
+  ): Promise<readonly FleetHostRow[] | null> {
     if (this.fleetHostIds !== null) {
       // The dev entry's discovery: its loopback host plus the registry's.
       return this.fleetHostIds(await this.tokenStore.get());
@@ -848,7 +859,11 @@ export class MobileRunnerHost implements IRunnerHost {
       // the engine retire a previous account's derivation.
       return [];
     }
-    const result = await this.readAcceptedListing(stored.token, identity);
+    const result = await this.readAcceptedListing(
+      stored.token,
+      identity,
+      credentialSeq,
+    );
     if (result.kind !== "ok") {
       return null;
     }
@@ -882,14 +897,28 @@ export class MobileRunnerHost implements IRunnerHost {
    */
   async listRegisteredHosts(bearerToken: string): Promise<HostListFetchResult> {
     const identity = this.selectionIdentity.current();
+    const credentialSeq = this.mobileTokenStore.snapshotSequence();
     const read = this.startFleetRead();
     // In-process shell: no CORS boundary to escape, so the shared HTTP helper
     // runs directly (browser/dev parity with the validator above).
-    const result = await this.readAcceptedListing(bearerToken, identity);
+    const result = await this.readAcceptedListing(
+      bearerToken,
+      identity,
+      credentialSeq,
+    );
     if (result.kind === "ok" && this.fleetHostIds === null) {
-      await this.adoptListing(read, identity, bearerToken, result.response);
+      await this.adoptListing(
+        read,
+        identity,
+        bearerToken,
+        result.response,
+        credentialSeq,
+      );
     }
-    if (this.selectionIdentity.current().generation !== identity.generation)
+    if (
+      this.selectionIdentity.current().generation !== identity.generation ||
+      !this.mobileTokenStore.isSnapshotCurrent(credentialSeq)
+    )
       return { kind: "network-error" };
     return result;
   }
@@ -897,32 +926,50 @@ export class MobileRunnerHost implements IRunnerHost {
   private async readAcceptedListing(
     bearerToken: string,
     identity: { identityKey: string | null; generation: number },
+    credentialSeq: number,
   ): Promise<HostListFetchResult> {
-    const result = await fetchRegisteredHostsUnpinned(
-      this.authnBaseUrl,
-      bearerToken,
-    );
-    if (result.kind !== "ok") return result;
-    let stored: StoredCredentials | null;
+    let snapshot: { credentials: StoredCredentials | null; seq: number };
     try {
-      stored = await this.tokenStore.get();
+      snapshot = await this.mobileTokenStore.readSnapshot();
     } catch {
       return { kind: "network-error" };
     }
+    const stored = snapshot.credentials;
     const current = this.selectionIdentity.current();
     if (
       stored === null ||
       stored.token !== bearerToken ||
       stored.user.id !== identity.identityKey ||
+      snapshot.seq !== credentialSeq ||
       current.generation !== identity.generation ||
       current.identityKey !== identity.identityKey
     ) {
       return { kind: "network-error" };
     }
-    const hosts = await applyHostKeyPins(result.response.hosts);
-    if (this.selectionIdentity.current().generation !== identity.generation)
-      return { kind: "network-error" };
-    return { kind: "ok", response: { ...result.response, hosts } };
+    const result = await fetchRegisteredHostsUnpinned(
+      this.authnBaseUrl,
+      bearerToken,
+    );
+    if (result.kind !== "ok") return result;
+    const isCurrent = (): boolean => {
+      const live = this.selectionIdentity.current();
+      return (
+        this.mobileTokenStore.isSnapshotCurrent(snapshot.seq) &&
+        live.generation === identity.generation &&
+        live.identityKey === identity.identityKey
+      );
+    };
+    const admitted = await applyHostKeyPinsGuarded(
+      result.response.hosts,
+      isCurrent,
+    );
+    if (!isCurrent()) return { kind: "network-error" };
+    admitted.notify();
+    if (!isCurrent()) return { kind: "network-error" };
+    return {
+      kind: "ok",
+      response: { ...result.response, hosts: admitted.hosts },
+    };
   }
 
   /**
@@ -936,6 +983,7 @@ export class MobileRunnerHost implements IRunnerHost {
     identity: { identityKey: string | null; generation: number },
     bearerToken: string,
     response: HostListResponse,
+    credentialSeq: number,
   ): Promise<void> {
     let storedUserId: string | null;
     try {
@@ -948,6 +996,7 @@ export class MobileRunnerHost implements IRunnerHost {
     if (
       storedUserId === null ||
       storedUserId !== identity.identityKey ||
+      !this.mobileTokenStore.isSnapshotCurrent(credentialSeq) ||
       this.selectionIdentity.current().generation !== identity.generation
     ) {
       return;
@@ -2078,6 +2127,24 @@ class MobileTokenStore implements ITokenStore {
     return parseStoredCredentials(
       await this.secureStorage.get(MOBILE_TOKEN_STORE_KEY),
     );
+  }
+
+  readSnapshot(): Promise<{
+    credentials: StoredCredentials | null;
+    seq: number;
+  }> {
+    return this.serialize(async () => ({
+      credentials: await this.get(),
+      seq: this.commitSeq,
+    }));
+  }
+
+  isSnapshotCurrent(seq: number): boolean {
+    return this.commitSeq === seq;
+  }
+
+  snapshotSequence(): number {
+    return this.commitSeq;
   }
 
   async signIn(

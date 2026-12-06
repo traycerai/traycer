@@ -2,6 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { NOISE_V1_MESSAGE0_BYTES } from "@traycer/protocol/crypto/noise";
 import { writeCredentialsFile } from "@traycer/protocol/config/credentials";
 import { createEpicRequestSchemaV15 } from "@traycer/protocol/host/epic/unary-schemas";
 import {
@@ -17,6 +18,8 @@ import { retireAllRemoteSessions } from "../../../../shared/host-transport/remot
 import { createAuthenticatedUserFixture } from "../../../../shared/test-fixtures/authenticated-user";
 import { unsignedJwt } from "../../../../shared/test-fixtures/unsigned-jwt";
 import { PLAIN_DISPATCH } from "../host-rpc";
+import { clearHostKeyPinStore } from "@traycer-clients/shared/host-client/host-key-pin";
+import { HOST_UPDATE_COMPATIBILITY_HINT } from "../../host/compat-recovery";
 import { CliError, CLI_ERROR_CODES } from "../../runner/errors";
 import {
   openTaskPlacement,
@@ -27,6 +30,22 @@ import type { TaskBearerRequest } from "../cli-environment-cloud";
 import * as credentialsStore from "../../store/credentials-store";
 import { hostRow } from "./task-cloud-test-support";
 
+const buildFloor = vi.hoisted(() => ({ enabled: true }));
+vi.mock(
+  "@traycer/protocol/host/minimum-host-version",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@traycer/protocol/host/minimum-host-version")
+      >();
+    return {
+      ...actual,
+      get APP_BUILD_PQ_FLOOR() {
+        return buildFloor.enabled;
+      },
+    };
+  },
+);
 const paths = vi.hoisted(() => ({ credentials: "" }));
 const USER_ID = "relay-grant-recovery-user";
 const opaqueA = "opaque-sign-in-A";
@@ -159,12 +178,74 @@ beforeEach(async () => {
   paths.credentials = join(home, "credentials.json");
 });
 afterEach(async () => {
+  buildFloor.enabled = true;
+  clearHostKeyPinStore();
   vi.unstubAllGlobals();
   relayFactory.current = null;
   await rm(home, { recursive: true, force: true });
 });
 
 describe("remote placement attach-grant recovery", () => {
+  it("refuses a keyless row before mint or dial with the floor on, then opens it with the floor off", async () => {
+    await saveToken(opaqueA);
+    relay = new FakeRelayHost();
+    const manifests = splitConnectionManifest(
+      hostRpcRegistry,
+      RELEASED_FLOOR_METHOD_NAMES,
+      SERVES_EVERY_INSTALLED_MAJOR,
+    );
+    relay.floorRpcManifest = manifests.manifest;
+    relay.optionalRpcManifest = manifests.optionalManifest;
+    relayFactory.current = relay.factory;
+    const grants = vi.fn();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async (input) => {
+        if (!new URL(String(input)).pathname.endsWith("/attach-grant"))
+          return Response.json({}, { status: 404 });
+        grants();
+        return Response.json({
+          grant: "keyless-relay-grant",
+          role: "client",
+          expires_in: 3600,
+          session_grant: "keyless-host-token",
+          session_grant_expires_in: 3600,
+        });
+      }),
+    );
+    const cloud = await readTaskCloud({
+      token: opaqueA,
+      userId: USER_ID,
+      authnBaseUrl: "https://authn.test",
+    });
+    const row = hostRow("floor-keyless", "Keyless host", {
+      publicKey: Buffer.from(relay.hostStaticPublicKey).toString("base64url"),
+      pqPublicKey: null,
+    });
+    await expect(openTaskPlacement(cloud, row)).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_INCOMPATIBLE,
+      message: `traycer: ${HOST_UPDATE_COMPATIBILITY_HINT}.`,
+    });
+    expect(grants).not.toHaveBeenCalled();
+    expect(relay.attachGrants).toEqual([]);
+    expect(relay.firstMessageLengths).toEqual([]);
+
+    buildFloor.enabled = false;
+    const placement = await openTaskPlacement(cloud, row);
+    try {
+      // The peer's default RPC result need not match epic.create's schema.
+      await placement
+        .request("epic.create", createRequest(), dispatch)
+        .catch(() => undefined);
+      expect(grants).toHaveBeenCalledTimes(1);
+      expect(relay.attachGrants).toEqual(["keyless-relay-grant"]);
+      expect(relay.firstMessageLengths).toEqual([NOISE_V1_MESSAGE0_BYTES]);
+      expect(relay.unaryRequests).toHaveLength(1);
+    } finally {
+      placement.close();
+    }
+  });
+
   it("returns unavailable without starting the grant request when retirement wins before send", async () => {
     await saveToken(opaqueA);
     relay = new FakeRelayHost();

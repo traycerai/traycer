@@ -17,6 +17,7 @@ import type {
 import type { AuthorityLog } from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import type { HostListFetchResult } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
+  acceptHostPqKeyForDial,
   clearHostKeyPinStore,
   resolveHeldHostPqKey,
   installHostKeyPinStore,
@@ -65,10 +66,25 @@ import {
   DesktopLocalHostOutageSignal,
 } from "../desktop-selection-ports";
 import { startLocalHostInventorySubscription } from "../local-host-inventory-subscription";
+import { holdStaticPinRead } from "../../host/__tests__/pin-admission-fixture";
 import {
   registerRegisteredHostsBroadcast,
   type RegisteredHostsBroadcastBridge,
 } from "../../ipc/registered-hosts-broadcast";
+
+vi.mock("electron", () => ({
+  app: { isPackaged: false, getPath: () => tmpdir() },
+}));
+
+vi.mock("electron-log", () => ({
+  default: {
+    transports: { file: { level: "info" }, console: { level: "info" } },
+    info: vi.fn(),
+    warn: vi.fn(),
+    debug: vi.fn(),
+    error: vi.fn(),
+  },
+}));
 
 /**
  * Controllable stand-in for the fleet port's enrollment read. Default is the
@@ -541,6 +557,127 @@ function buildFleetSourceWithPublisher(overrides: {
 }
 
 describe("DesktopHostFleetSource", () => {
+  it.each(["bearer list", "pushed list"] as const)(
+    "drops pins from a %s when sign-in changes during the disk read",
+    async (source) => {
+      const authSession = new DesktopAuthSession();
+      setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+      const identity = new FakeIdentitySource("user-a", 0);
+      const host = new FakeHostLifecycle();
+      const hostId = "fleet-disk-switch";
+      const hostS = staticKeyHex(hostId);
+      const row = {
+        ...buildHostListItem(hostId),
+        publicKey: hostS,
+        pqPublicKey: pqKeyWire(hostId),
+      };
+      const pins = holdStaticPinRead(hostId, {});
+      const registry = vi.fn(
+        async (_url: string, bearer: string): Promise<HostListFetchResult> =>
+          bearer === "token-1"
+            ? { kind: "ok", response: { hosts: [row] } }
+            : { kind: "network-error" },
+      );
+      const { fleet, published } = buildFleetSourceWithPublisher({
+        identity,
+        authSession,
+        host,
+        listRegisteredHosts: registry,
+      });
+      try {
+        const stale =
+          source === "bearer list"
+            ? fleet.refresh()
+            : fleet.acceptPushedRows({
+                response: { hosts: [row] },
+                readAtMs: 1_000,
+                openedAtGeneration: 0,
+              });
+        try {
+          await pins.started;
+          setVerifiedSession(
+            authSession,
+            signedInSnapshot("user-b", "token-2"),
+          );
+          identity.set("user-b", 1);
+        } finally {
+          pins.release();
+        }
+        await stale;
+
+        expect(pins.pins.has(hostId)).toBe(false);
+        expect(pins.pqPins.size).toBe(0);
+        expect(acceptHostPqKeyForDial(hostId, hostS, null)).toBe(true);
+        expect(
+          published.find((push) => push.identityKey === "user-a"),
+        ).toBeUndefined();
+
+        await fleet.acceptPushedRows({
+          response: { hosts: [{ ...row, pqPublicKey: null }] },
+          readAtMs: 2_000,
+          openedAtGeneration: 1,
+        });
+        expect(published.at(-1)).toMatchObject({
+          identityKey: "user-b",
+          response: {
+            hosts: [{ hostId, publicKey: hostS, pqPublicKey: null }],
+          },
+        });
+      } finally {
+        fleet.dispose();
+        clearHostKeyPinStore();
+      }
+    },
+  );
+
+  it("keeps the independent local identity when a same-user rotation retires a registry pin read", async () => {
+    const dir = await makeTempDir();
+    const authSession = new DesktopAuthSession();
+    setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+    const identity = new FakeIdentitySource("user-a", 0);
+    const host = new FakeHostLifecycle();
+    host.identityEnrollmentFile = await writeEnrollment(dir, "local-host");
+    const hostId = "stale-remote";
+    const publicKey = staticKeyHex(hostId);
+    const pins = holdStaticPinRead(hostId, {});
+    const { fleet, published } = buildFleetSourceWithPublisher({
+      identity,
+      authSession,
+      host,
+      listRegisteredHosts: async () => ({
+        kind: "ok",
+        response: {
+          hosts: [
+            {
+              ...buildHostListItem(hostId),
+              publicKey,
+              pqPublicKey: pqKeyWire(hostId),
+            },
+          ],
+        },
+      }),
+    });
+    try {
+      const refresh = fleet.refresh();
+      try {
+        await pins.started;
+        setVerifiedSession(authSession, signedInSnapshot("user-a", "token-2"));
+      } finally {
+        pins.release();
+      }
+      await refresh;
+      expect(fleet.snapshot().hosts.map((row) => row.hostId)).toEqual([
+        "local-host",
+      ]);
+      expect(published).toEqual([]);
+      expect(pins.pins.has(hostId)).toBe(false);
+      expect(resolveHeldHostPqKey(hostId, publicKey, null)).toBeNull();
+    } finally {
+      fleet.dispose();
+      clearHostKeyPinStore();
+    }
+  });
+
   /**
    * A revoked bearer must not keep polling the ACCOUNT REGISTRY.
    *
@@ -2267,9 +2404,14 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
           return pins.get(hostId) ?? key;
         },
         readPq: async (hostId, _publicKey) => pqPins.get(hostId) ?? null,
-        pinPq: async (hostId, _publicKey, key) => {
-          if (!pqPins.has(hostId)) pqPins.set(hostId, key);
-          return pqPins.get(hostId) ?? key;
+        pinPq: async (hostId, _publicKey, key, isCurrent, claim, committed) => {
+          if (!isCurrent()) return null;
+          const incumbent = pqPins.get(hostId);
+          if (incumbent !== undefined) return incumbent;
+          if (!claim()) return null;
+          pqPins.set(hostId, key);
+          committed();
+          return key;
         },
         describeLocation: () => "/tmp/host-key-pins.json",
       },
@@ -2332,9 +2474,14 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
           return pins.get(hostId) ?? key;
         },
         readPq: async (hostId, _publicKey) => pqPins.get(hostId) ?? null,
-        pinPq: async (hostId, _publicKey, key) => {
-          if (!pqPins.has(hostId)) pqPins.set(hostId, key);
-          return pqPins.get(hostId) ?? key;
+        pinPq: async (hostId, _publicKey, key, isCurrent, claim, committed) => {
+          if (!isCurrent()) return null;
+          const incumbent = pqPins.get(hostId);
+          if (incumbent !== undefined) return incumbent;
+          if (!claim()) return null;
+          pqPins.set(hostId, key);
+          committed();
+          return key;
         },
         describeLocation: () => "/tmp/host-key-pins.json",
       },
@@ -2403,9 +2550,14 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
           return pins.get(hostId) ?? key;
         },
         readPq: async (hostId, _publicKey) => pqPins.get(hostId) ?? null,
-        pinPq: async (hostId, _publicKey, key) => {
-          if (!pqPins.has(hostId)) pqPins.set(hostId, key);
-          return pqPins.get(hostId) ?? key;
+        pinPq: async (hostId, _publicKey, key, isCurrent, claim, committed) => {
+          if (!isCurrent()) return null;
+          const incumbent = pqPins.get(hostId);
+          if (incumbent !== undefined) return incumbent;
+          if (!claim()) return null;
+          pqPins.set(hostId, key);
+          committed();
+          return key;
         },
         describeLocation: () => "/tmp/host-key-pins.json",
       },
@@ -2610,7 +2762,18 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
             }
             return heldK;
           },
-          pinPq: async (_hostId, _publicKey, key) => key,
+          pinPq: async (
+            _hostId,
+            _publicKey,
+            key,
+            isCurrent,
+            claim,
+            committed,
+          ) => {
+            if (!isCurrent() || !claim()) return null;
+            committed();
+            return key;
+          },
           describeLocation: () => "/tmp/host-key-pins.json",
         },
         onMismatch: (error) => mismatches.push(error),
@@ -2743,9 +2906,14 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
           return pins.get(hostId) ?? key;
         },
         readPq: async (hostId, _publicKey) => pqPins.get(hostId) ?? null,
-        pinPq: async (hostId, _publicKey, key) => {
-          if (!pqPins.has(hostId)) pqPins.set(hostId, key);
-          return pqPins.get(hostId) ?? key;
+        pinPq: async (hostId, _publicKey, key, isCurrent, claim, committed) => {
+          if (!isCurrent()) return null;
+          const incumbent = pqPins.get(hostId);
+          if (incumbent !== undefined) return incumbent;
+          if (!claim()) return null;
+          pqPins.set(hostId, key);
+          committed();
+          return key;
         },
         describeLocation: () => "/tmp/host-key-pins.json",
       },
@@ -2844,12 +3012,22 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
             return pins.get(hostId) ?? key;
           },
           readPq: async (hostId, _publicKey) => pqPins.get(hostId) ?? null,
-          pinPq: async (hostId, publicKey, key) => {
+          pinPq: async (
+            hostId,
+            publicKey,
+            key,
+            isCurrent,
+            claim,
+            committed,
+          ) => {
             pinPqCalls.push(`${hostId}:${publicKey}:${key}`);
-            if (!pqPins.has(hostId)) {
-              pqPins.set(hostId, key);
-            }
-            return pqPins.get(hostId) ?? key;
+            if (!isCurrent()) return null;
+            const incumbent = pqPins.get(hostId);
+            if (incumbent !== undefined) return incumbent;
+            if (!claim()) return null;
+            pqPins.set(hostId, key);
+            committed();
+            return key;
           },
           describeLocation: () => "/tmp/host-key-pins.json",
         },
@@ -3097,7 +3275,22 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
           read: async (hostId) => pins.get(hostId) ?? null,
           pin: async (hostId, key) => pins.get(hostId) ?? key,
           readPq: async (hostId, _publicKey) => pqPins.get(hostId) ?? null,
-          pinPq: async (hostId, _publicKey, key) => pqPins.get(hostId) ?? key,
+          pinPq: async (
+            hostId,
+            _publicKey,
+            key,
+            isCurrent,
+            claim,
+            committed,
+          ) => {
+            if (!isCurrent()) return null;
+            const incumbent = pqPins.get(hostId);
+            if (incumbent !== undefined) return incumbent;
+            if (!claim()) return null;
+            pqPins.set(hostId, key);
+            committed();
+            return key;
+          },
           describeLocation: () => "/tmp/host-key-pins.json",
         },
         onMismatch: (error) => mismatches.push(error),

@@ -59,9 +59,7 @@ function independentDigest(wire: string): Uint8Array {
   return sha256(concatBytes(utf8ToBytes(DIGEST_LABEL), wireBytes(wire)));
 }
 
-type PinPqMock = Mock<
-  (hostId: string, publicKey: string, pqPublicKey: string) => Promise<string>
->;
+type PinPqMock = Mock<HostKeyPinStore["pinPq"]>;
 
 function memoryStore(options: { readonly failPinPq: boolean }): {
   readonly store: HostKeyPinStore;
@@ -70,15 +68,18 @@ function memoryStore(options: { readonly failPinPq: boolean }): {
   const pins = new Map<string, string>([[HOST, S]]);
   const pqPins = new Map<string, string>();
   const pinPq: PinPqMock = vi.fn(
-    (
-      hostId: string,
-      _publicKey: string,
-      pqPublicKey: string,
-    ): Promise<string> => {
-      if (options.failPinPq)
-        return Promise.reject(new Error("read-only userData"));
-      if (!pqPins.has(hostId)) pqPins.set(hostId, pqPublicKey);
-      return Promise.resolve(pqPins.get(hostId) ?? pqPublicKey);
+    async (hostId, _publicKey, pqPublicKey, isCurrent, claim, committed) => {
+      if (!isCurrent()) return null;
+      const incumbent = pqPins.get(hostId);
+      if (incumbent !== undefined) return incumbent;
+      if (!claim()) return null;
+      pqPins.set(hostId, pqPublicKey);
+      committed();
+      if (options.failPinPq) {
+        pqPins.delete(hostId);
+        throw new Error("read-only userData");
+      }
+      return pqPublicKey;
     },
   );
   return {
@@ -258,7 +259,7 @@ describe("a read whose account or era is superseded before it is accepted", () =
 
     const result = await applyHostKeyPinsGuarded(hosts, () => false);
 
-    expect(result.hosts).toEqual(hosts);
+    expect(result.hosts).toEqual([]);
     expect(acceptHostPqKeyForDial("host-a", S, null)).toBe(true);
   });
 
