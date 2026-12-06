@@ -15,6 +15,10 @@ export type ChatMigrationResult = Omit<
  * on the same binding keeps: a run starting (`updating`) never takes a row
  * away, and only a finished result replaces it. Both are dropped when the
  * binding is lost.
+ *
+ * `running` is the run under way, kept across a snapshot of the same
+ * generation the same way, so the restatement's short gap neither closes the
+ * progress window nor blinks the row.
  */
 export interface ChatMigrationSlice {
   /**
@@ -27,6 +31,12 @@ export interface ChatMigrationSlice {
   readonly result: ChatMigrationResult | null;
   /** The newest accepted result that is not `updating`, on this binding. */
   readonly lastFinished: ChatMigrationResult | null;
+  /**
+   * The newest accepted `updating` result on this binding, until a finished
+   * result replaces it; a snapshot of another generation drops it. Absent
+   * reads as `null` (a slice built before this field, as tests build one).
+   */
+  readonly running?: ChatMigrationResult | null;
 }
 
 export const EMPTY_CHAT_MIGRATION_SLICE: ChatMigrationSlice = {
@@ -34,6 +44,7 @@ export const EMPTY_CHAT_MIGRATION_SLICE: ChatMigrationSlice = {
   seq: null,
   result: null,
   lastFinished: null,
+  running: null,
 };
 
 /**
@@ -55,7 +66,10 @@ export function applyChatMigrationChange(
     : applyChatMigrationFrame(slice, change.frame);
 }
 
-/** A snapshot on the current binding empties the result and keeps the row's. */
+/**
+ * A snapshot on the current binding empties the result and keeps the row's;
+ * it keeps the run under way only while the generation is the same.
+ */
 function chatMigrationSnapshot(
   slice: ChatMigrationSlice,
   generation: string | null,
@@ -65,6 +79,7 @@ function chatMigrationSnapshot(
     seq: null,
     result: null,
     lastFinished: slice.lastFinished,
+    running: generation === slice.generation ? (slice.running ?? null) : null,
   };
 }
 
@@ -86,5 +101,6 @@ function applyChatMigrationFrame(
     seq,
     result,
     lastFinished: result.outcome === "updating" ? slice.lastFinished : result,
+    running: result.outcome === "updating" ? result : null,
   };
 }

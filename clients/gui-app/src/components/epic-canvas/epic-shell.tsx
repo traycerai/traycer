@@ -22,6 +22,7 @@ import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { EpicResourcesFallbackMount } from "@/providers/resources-stream-mount";
 import { ChatGreetingWatcher } from "@/components/task-bots/chat-greeting-watcher";
 import { ChatMigrationRow } from "@/components/epic-canvas/chat-migration-row";
+import { ChatMigrationProgressWindow } from "@/components/epic-canvas/chat-migration-progress-window";
 import { CanvasColumn } from "@/components/epic-canvas/canvas-column";
 import { useResumedFactoryLanding } from "@/components/task-bots/factory-landing";
 import {
@@ -172,6 +173,7 @@ function EpicShellSessionBody(
   return (
     <SnapshotLoadingProvider value={snapshotContextValue}>
       {props.active ? <EpicConnectionToasts epicId={props.epicId} /> : null}
+      {props.active ? <ChatMigrationProgressWindow /> : null}
       {/* This epic's resource chips lease its stream themselves, so the pane
           opens one only to feed an old host's global fallback while a global
           monitor is up. */}

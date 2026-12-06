@@ -5,12 +5,14 @@ import { Button } from "@/components/ui/button";
 import {
   chatMigrationRowCopy,
   chatMigrationRowState,
+  chatMigrationRowStateWhileRunning,
   type ChatMigrationRowState,
 } from "@/components/epic-canvas/chat-migration-row-state";
 import {
   useChatMigrationRetry,
   type ChatMigrationRetry,
 } from "@/components/epic-canvas/use-chat-migration-retry";
+import { useChatMigrationRun } from "@/components/epic-canvas/use-chat-migration-run";
 import { useChatMigrationState } from "@/lib/epic-selectors";
 import { HostUpdateAction } from "@/components/settings/host-scope/host-update-required-action";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
@@ -18,18 +20,23 @@ import { useHostRunsOlderTraycer } from "@/lib/bots-in-tasks/older-computer";
 
 /**
  * The row at the top of a task that says why some of its chats are read-only,
- * from the last finished result on the status lane's current binding. Nothing
- * while there is nothing to say, and nothing from a host that sends no chat
- * migration state. Try again only where that host serves it.
+ * from the last finished result on the status lane's current binding, or
+ * that they are being updated while a run is still going after a moment.
+ * Nothing while there is nothing to say, and nothing from a host that sends
+ * no chat migration state. Try again only where that host serves it.
  */
 export function ChatMigrationRow(): ReactNode {
   const { lastFinished } = useChatMigrationState();
   const retry = useChatMigrationRetry();
   const laneHostId = useEpicSessionHostId();
   const laneHostRunsOlder = useHostRunsOlderTraycer(laneHostId ?? "");
-  const state = chatMigrationRowState(
-    lastFinished,
-    laneHostId !== null && laneHostRunsOlder ? laneHostId : null,
+  const runShown = useChatMigrationRun(null) !== null;
+  const state = chatMigrationRowStateWhileRunning(
+    chatMigrationRowState(
+      lastFinished,
+      laneHostId !== null && laneHostRunsOlder ? laneHostId : null,
+    ),
+    runShown,
   );
   if (state === null) return null;
   return <ChatMigrationRowView state={state} retry={retry} />;
@@ -54,6 +61,13 @@ export function ChatMigrationRowView(props: {
       data-state={props.state.kind}
       className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-warning/40 bg-warning/10 px-4 py-2 text-ui-sm"
     >
+      {props.state.kind === "updating" ? (
+        <AgentSpinningDots
+          className="shrink-0"
+          testId="chat-migration-updating"
+          variant={undefined}
+        />
+      ) : null}
       {/* The warning colour is the sentence's alone: Try again keeps a
           button's own foreground, so it reads as enabled in every theme. */}
       <span className="min-w-0 flex-1 text-warning-foreground">
