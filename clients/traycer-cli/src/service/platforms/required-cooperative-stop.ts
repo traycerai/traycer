@@ -10,6 +10,7 @@ import { CLI_ERROR_CODES, cliError, type CliError } from "../../runner/errors";
 import {
   ReleasedHostShutdownIdentityError,
   requestStrictCooperativeShutdown,
+  type UpdateRefusedOutcome,
 } from "./desktop-agent-shutdown";
 
 /** Keep the shutdown decision with a running host below the compatibility floor. */
@@ -45,6 +46,24 @@ export function updateShutdownDeferred(): CliError {
   });
 }
 
+function updateRefused(refused: UpdateRefusedOutcome): CliError {
+  return refused.denied === "update-unverified"
+    ? cliError({
+        code: CLI_ERROR_CODES.HOST_UPDATE_UNVERIFIED,
+        message:
+          "The update wasn't installed: its signature could not be verified.",
+        details: null,
+        exitCode: 1,
+      })
+    : cliError({
+        code: CLI_ERROR_CODES.HOST_UPDATE_UNCHECKED,
+        message:
+          "The update wasn't installed: its signature could not be checked now. Try again later.",
+        details: null,
+        exitCode: 1,
+      });
+}
+
 /** Only an acknowledged exit or a previously exited instance permits start-only recovery. */
 export async function requireCooperativeShutdown(
   environment: Environment,
@@ -61,5 +80,6 @@ export async function requireCooperativeShutdown(
   if (outcome.kind === "stopped" || outcome.kind === "no-host") {
     return outcome.kind;
   }
+  if (outcome.kind === "update-refused") throw updateRefused(outcome);
   throw updateShutdownDeferred();
 }
