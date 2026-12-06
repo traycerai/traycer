@@ -554,3 +554,56 @@ describe("a bot chat's pull request cards across repositories", () => {
     });
   });
 });
+
+describe("a bot chat's pull request cards when only some calls state a repository", () => {
+  it("never pairs a repository's cards worse than by number: a plain call first, then one naming the repository", () => {
+    query.items = [
+      repoPullRequest("acme", "a", 1),
+      repoPullRequest("acme", "a", 2),
+    ];
+    const { rows, bubbleOf } = exchanges([
+      createCommand("open-1", "gh pr create --fill"),
+      createCommand("open-2", "gh pr create --repo acme/a --fill"),
+    ]);
+
+    expect(placesOf(placementFor(rows))).toEqual({
+      "acme/a#1": bubbleOf(0),
+      "acme/a#2": bubbleOf(1),
+    });
+  });
+
+  it("gives the plain call to the repository no call names, and the named call to its own", () => {
+    query.items = [
+      repoPullRequest("acme", "b", 2),
+      repoPullRequest("acme", "a", 3),
+    ];
+    const { rows, bubbleOf } = exchanges([
+      createCommand("open-1", "gh pr create --fill"),
+      createCommand("open-2", "gh pr create --repo acme/b --fill"),
+    ]);
+
+    expect(placesOf(placementFor(rows))).toEqual({
+      "acme/a#3": bubbleOf(0),
+      "acme/b#2": bubbleOf(1),
+    });
+  });
+
+  it("keeps number order within one repository when two plain calls come before the one that names it", () => {
+    query.items = [
+      repoPullRequest("acme", "a", 1),
+      repoPullRequest("acme", "a", 2),
+      repoPullRequest("acme", "a", 3),
+    ];
+    const { rows, bubbleOf } = exchanges([
+      createCommand("open-1", "gh pr create --fill"),
+      createCommand("open-2", "gh pr create --fill"),
+      createCommand("open-3", "gh pr create --repo acme/a --fill"),
+    ]);
+
+    expect(placesOf(placementFor(rows))).toEqual({
+      "acme/a#1": bubbleOf(0),
+      "acme/a#2": bubbleOf(1),
+      "acme/a#3": bubbleOf(2),
+    });
+  });
+});

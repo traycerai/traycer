@@ -328,41 +328,76 @@ function pullRequestAnchors(
 }
 
 /**
- * Which call each pull request (`ordered`, by number) goes with. Within each
- * repository a call names, its pull requests go with its calls, in order.
- * The rest (a repository no call names, more pull requests than its calls)
- * go in number order with the calls that name none, and past the last of
- * those where the newest call's card does, or `fallback` with no call.
+ * Which call each pull request (`ordered`, by number) goes with, the calls
+ * taken in the order they ran, each taking the lowest-numbered pull request
+ * it may still have. A call that names a repository takes from that
+ * repository. One that names none takes the lowest of those no later call
+ * names a repository for, so within one repository the order is the number
+ * order, as it was before any call named one. Pull requests left over go
+ * where the newest call's card does, or `fallback` with no call.
  */
 function pairedAnchors(
   ordered: ReadonlyArray<PrLightItem>,
   calls: ReadonlyArray<PullRequestCall>,
   fallback: PullRequestAnchor,
 ): ReadonlyMap<PrLightItem, PullRequestAnchor> {
-  const named = new Map<string, PullRequestAnchor[]>();
-  const unnamed: PullRequestAnchor[] = [];
+  const remaining = new Map<string, PrLightItem[]>();
+  for (const pr of ordered) {
+    const repository = repositoryOfPullRequest(pr);
+    const prs = remaining.get(repository);
+    if (prs === undefined) remaining.set(repository, [pr]);
+    else prs.push(pr);
+  }
+  // How many calls still to come name each repository: what they reserve.
+  const namedAhead = new Map<string, number>();
   for (const call of calls) {
-    if (call.repository === null) {
-      unnamed.push(call.anchor);
-      continue;
-    }
-    const anchors = named.get(call.repository);
-    if (anchors === undefined) named.set(call.repository, [call.anchor]);
-    else anchors.push(call.anchor);
+    if (call.repository === null) continue;
+    namedAhead.set(call.repository, (namedAhead.get(call.repository) ?? 0) + 1);
   }
   const placed = new Map<PrLightItem, PullRequestAnchor>();
-  const rest: PrLightItem[] = [];
-  for (const pr of ordered) {
-    const anchors = named.get(
-      `${pr.repoIdentifier.owner}/${pr.repoIdentifier.repo}`.toLowerCase(),
-    );
-    const anchor = anchors?.shift();
-    if (anchor === undefined) rest.push(pr);
-    else placed.set(pr, anchor);
+  for (const call of calls) {
+    let pr: PrLightItem | undefined;
+    if (call.repository === null) {
+      pr = takeUnreserved(remaining, namedAhead);
+    } else {
+      namedAhead.set(
+        call.repository,
+        (namedAhead.get(call.repository) ?? 1) - 1,
+      );
+      pr = remaining.get(call.repository)?.shift();
+    }
+    if (pr !== undefined) placed.set(pr, call.anchor);
   }
   const newest = calls.at(-1)?.anchor ?? fallback;
-  rest.forEach((pr, index) => {
-    placed.set(pr, unnamed.at(Math.min(index, unnamed.length - 1)) ?? newest);
-  });
+  for (const pr of ordered) {
+    if (!placed.has(pr)) placed.set(pr, newest);
+  }
   return placed;
+}
+
+function repositoryOfPullRequest(pr: PrLightItem): string {
+  return `${pr.repoIdentifier.owner}/${pr.repoIdentifier.repo}`.toLowerCase();
+}
+
+/**
+ * The lowest-numbered pull request left that no call still to come names a
+ * repository for: a repository keeps as many as those calls, its highest.
+ * Taken out of `remaining`; `undefined` when every one left is reserved.
+ */
+function takeUnreserved(
+  remaining: ReadonlyMap<string, PrLightItem[]>,
+  namedAhead: ReadonlyMap<string, number>,
+): PrLightItem | undefined {
+  let best: PrLightItem[] | undefined;
+  for (const [repository, prs] of remaining) {
+    if (prs.length <= (namedAhead.get(repository) ?? 0)) continue;
+    if (best === undefined || prNumberOf(prs[0]) < prNumberOf(best[0])) {
+      best = prs;
+    }
+  }
+  return best?.shift();
+}
+
+function prNumberOf(pr: PrLightItem): number {
+  return pr.base?.prNumber ?? 0;
 }
