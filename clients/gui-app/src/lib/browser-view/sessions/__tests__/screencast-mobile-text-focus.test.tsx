@@ -1064,4 +1064,92 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
 
     expect(document.activeElement).toBe(address);
   });
+
+  it("settles an installed Android mouse click from its answer and keeps focus across a drag", () => {
+    setMobileApp(true);
+    setMobileAppPlatform("android");
+    const mounted = mountController(undefined);
+    const { controller, overlay, imeInput, sent } = mounted;
+    controller.noteTextFocusReady(true);
+    controller.setVisible(true);
+    controller.notePresentedFrame(presentedAt(28));
+    controller.noteArmed(23);
+
+    const mouseClick = (clientX: number, clientY: number) => {
+      const point = {
+        pointerId: 1,
+        pointerType: "mouse" as const,
+        clientX,
+        clientY,
+        button: 0,
+      };
+      fireEvent.pointerDown(overlay, { ...point, buttons: 1 });
+      fireEvent.pointerUp(overlay, { ...point, buttons: 0 });
+      const tap = sent.findLast(
+        (frame) => frame.kind === "pointer" && frame.type === "up",
+      );
+      if (tap?.kind !== "pointer" || tap.focusTapId === undefined)
+        throw new Error("mouse release did not carry its focus tap id");
+      return tap;
+    };
+    const answer = (
+      tap: { readonly focusTapId?: number },
+      editable: boolean,
+    ) => {
+      controller.noteTextFocus({
+        kind: "textFocus",
+        hasBinaryPayload: false,
+        armEpoch: 23,
+        documentRevision: 1,
+        settledTapId: tap.focusTapId ?? null,
+        editable,
+      });
+    };
+
+    const field = mouseClick(200, 300);
+    expect(document.activeElement).not.toBe(imeInput);
+    answer(field, true);
+    expect(document.activeElement).toBe(imeInput);
+
+    const blank = mouseClick(400, 300);
+    expect(blank.focusTapId).not.toBe(field.focusTapId);
+    answer(blank, false);
+    expect(document.activeElement).not.toBe(imeInput);
+
+    const reopened = mouseClick(200, 300);
+    expect(reopened.focusTapId).not.toBe(blank.focusTapId);
+    answer(reopened, true);
+    expect(document.activeElement).toBe(imeInput);
+
+    const beforeDrag = sent.length;
+    const dragFrom = {
+      pointerId: 1,
+      pointerType: "mouse" as const,
+      clientX: 200,
+      clientY: 300,
+      button: 0,
+    };
+    fireEvent.pointerDown(overlay, { ...dragFrom, buttons: 1 });
+    fireEvent.pointerMove(overlay, {
+      ...dragFrom,
+      clientX: dragFrom.clientX + 20,
+      buttons: 1,
+    });
+    fireEvent.pointerUp(overlay, {
+      ...dragFrom,
+      clientX: dragFrom.clientX + 20,
+      buttons: 0,
+    });
+    const drag = sent.slice(beforeDrag);
+    const dragUp = drag.findLast(
+      (frame) => frame.kind === "pointer" && frame.type === "up",
+    );
+    if (dragUp?.kind !== "pointer")
+      throw new Error("mouse drag did not emit its release");
+    expect(dragUp.focusTapId).toBeUndefined();
+    expect(
+      drag.some((frame) => frame.kind === "pointer" && frame.type === "move"),
+    ).toBe(true);
+    expect(document.activeElement).toBe(imeInput);
+  });
 });

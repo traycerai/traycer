@@ -32,6 +32,7 @@ import {
   isScreencastModChord,
   isScreencastPasteChord,
   nextPointerClickCount,
+  POINTER_CLICK_SLOP_PX,
   pointerButton,
   type PointerClickCount,
   type PointerLike,
@@ -473,6 +474,31 @@ interface ActiveTouch {
   scrolling: boolean;
 }
 
+/**
+ * A primary click of a non-touch pointer on a viewer that follows page
+ * focus, from its press until it lifts or travels into a drag. Its release
+ * carries a tap id, as a finger's does; the cursor keeps its own semantics
+ * for everything else.
+ */
+interface FocusPress {
+  readonly pointerId: number;
+  readonly startX: number;
+  readonly startY: number;
+  readonly localFocus: LocalTouchFocus;
+}
+
+/** The cursor left the click slop: the press is a drag. */
+function pressTravelled(
+  press: FocusPress,
+  clientX: number,
+  clientY: number,
+): boolean {
+  return (
+    Math.abs(clientX - press.startX) > POINTER_CLICK_SLOP_PX ||
+    Math.abs(clientY - press.startY) > POINTER_CLICK_SLOP_PX
+  );
+}
+
 interface HeldPointer extends PressPointer {
   readonly kind: "held";
   readonly frame: ScreencastPointerInput;
@@ -753,6 +779,7 @@ export function createScreencastController(options: {
   let frameSize: ScreencastFrameSize | null = null;
   let capturedPointer: CapturedPointer | null = null;
   let activeTouch: ActiveTouch | null = null;
+  let focusPress: FocusPress | null = null;
   let pendingInput: PendingInput[] = [];
   /**
    * The last press the person made never reached the page, so its focus is
@@ -1082,6 +1109,7 @@ export function createScreencastController(options: {
       textTargetLost = true;
     }
     activeTouch = null;
+    focusPress = null;
     pendingInput = [];
     setPendingKey(null);
     forwardedKeyDowns.clear();
@@ -1198,8 +1226,10 @@ export function createScreencastController(options: {
       return aimed;
     }
     const accepted = pointerDowns.get(gesture.frame.button);
-    if (accepted?.kind !== "live" || accepted.pointerId !== gesture.pointerId)
+    if (accepted?.kind !== "live" || accepted.pointerId !== gesture.pointerId) {
+      if (frame.type === "up") endUnsentFocusTap(frame.focusTapId);
       return true;
+    }
     if (frame.type === "up") pointerDowns.delete(gesture.frame.button);
     sendInput({
       ...frame,
@@ -1250,12 +1280,7 @@ export function createScreencastController(options: {
     const aimed = pressStillAimed(entry.surface);
     logTap(aimed ? "sent-on-arm" : "stale-on-arm", entry.surface.token);
     if (dropsStalePress(aimed)) {
-      const tap = pendingFocusTap;
-      if (tap !== null && tap.id === entry.up.focusTapId) {
-        pendingFocusTap = null;
-        undoGestureFocus(tap);
-        enforceTextFocus();
-      }
+      endUnsentFocusTap(entry.up.focusTapId);
       return false;
     }
     sendPointerClick(entry.down, entry.up, entry.press);
@@ -1589,6 +1614,7 @@ export function createScreencastController(options: {
 
   const hasPendingTextFocusTap = (): boolean =>
     pendingFocusTap !== null ||
+    focusPress !== null ||
     (activeTouch !== null && !activeTouch.scrolling);
 
   const enforceTextFocus = (): void => {
@@ -1599,6 +1625,15 @@ export function createScreencastController(options: {
     )
       return;
     closeTextKeyboard(null);
+  };
+
+  /** A tagged release that never reaches the host ends its tap here. */
+  const endUnsentFocusTap = (focusTapId: number | undefined): void => {
+    const tap = pendingFocusTap;
+    if (tap === null || tap.id !== focusTapId) return;
+    pendingFocusTap = null;
+    undoGestureFocus(tap);
+    enforceTextFocus();
   };
 
   const resetTextFocus = (): void => {
@@ -2093,6 +2128,10 @@ export function createScreencastController(options: {
     const ends = (id: number): boolean =>
       pointerId === null || id === pointerId;
     endLostPresses((pointer) => ends(pointer.pointerId), modifiers);
+    if (focusPress !== null && ends(focusPress.pointerId)) {
+      focusPress = null;
+      enforceTextFocus();
+    }
     if (pointerId === null) suppressedPointers.clear();
     else suppressedPointers.delete(pointerId);
     if (capturedPointer !== null && ends(capturedPointer.pointerId))
@@ -2102,6 +2141,7 @@ export function createScreencastController(options: {
   const abandonPointers = (): void => {
     if (activeTouch !== null && !activeTouch.scrolling) noteLostPress();
     activeTouch = null;
+    focusPress = null;
     enforceTextFocus();
     if (activeArmEpoch === null) {
       // Focus can leave before the physical button lifts. Keep that tail
@@ -2233,6 +2273,47 @@ export function createScreencastController(options: {
     pendingInput.push(entry);
   };
 
+  /** A primary click where the page follows focus is judged from its press. */
+  const beginFocusPress = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+    button: ScreencastPointerInput["button"],
+  ): void => {
+    if (button !== "left" || !followsPageTextFocus()) return;
+    focusPress = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      localFocus: {
+        holder: focusedLocalElement(event.currentTarget.ownerDocument),
+        version: localFocusVersion,
+      },
+    };
+  };
+
+  /** A click whose cursor leaves the slop is a drag: it asks the page nothing. */
+  const notePressTravel = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+  ): void => {
+    const press = focusPress;
+    if (
+      press?.pointerId !== event.pointerId ||
+      !pressTravelled(press, event.clientX, event.clientY)
+    )
+      return;
+    focusPress = null;
+    enforceTextFocus();
+  };
+
+  /**
+   * Where the page follows focus, the click's answer decides it: only a
+   * word's hand-off between the key inputs runs at the press.
+   */
+  const focusAtPress = (focus: PressImeFocus, aimed: boolean): void => {
+    if (!followsPageTextFocus()) focusImeAfterPress(focus, aimed);
+    else if (focus !== "current" && aimed) focus?.();
+    enforceTextFocus();
+  };
+
   const onPointerDown = (
     event: ReactPointerEvent<HTMLButtonElement>,
     chorded: boolean,
@@ -2263,7 +2344,10 @@ export function createScreencastController(options: {
         noteLostPress();
       }
     } else {
-      if (!chorded) capturePointer(event);
+      if (!chorded) {
+        capturePointer(event);
+        beginFocusPress(event, button);
+      }
       const press = pointerPress(event);
       const unaimed = namesNoSurface(frame);
       surface = unaimed ? unaimedSurface() : currentSurface();
@@ -2291,7 +2375,7 @@ export function createScreencastController(options: {
         if (unaimed) noteLostPress();
       }
     }
-    focusImeAfterPress(focusIme, surface !== null && pressStillAimed(surface));
+    focusAtPress(focusIme, surface !== null && pressStillAimed(surface));
   };
 
   // A mouse reports button changes inside a chord as pointer moves. Send
@@ -2322,6 +2406,7 @@ export function createScreencastController(options: {
 
   const onPointerMove = (event: ReactPointerEvent<HTMLButtonElement>): void => {
     if (event.buttons === 0) endPresses(event.pointerId, inputModifiers(event));
+    notePressTravel(event);
     if (suppressedPointers.has(event.pointerId) || !gestureArmed) return;
     if (handleChordedMouseButton(event)) return;
     let owner: HeldPointer | LivePointer | undefined;
@@ -2393,11 +2478,29 @@ export function createScreencastController(options: {
     const owner = pointerDowns.get(button);
     if (owner?.pointerId !== event.pointerId) return false;
     pointerDowns.delete(button);
+    const press =
+      button === "left" && focusPress?.pointerId === event.pointerId
+        ? focusPress
+        : null;
+    if (press !== null) focusPress = null;
+    const aimed =
+      owner.kind === "held" ? pressStillAimed(owner.surface) : !owner.pinned;
+    const tap =
+      press !== null && !pressTravelled(press, event.clientX, event.clientY)
+        ? focusTapFor(null, aimed, press.localFocus)
+        : {};
     if (owner.kind === "held") {
-      queueHeldPointer(owner, pointerRelease(event, owner.frame, true));
+      queueHeldPointer(owner, {
+        ...pointerRelease(event, owner.frame, true),
+        ...tap,
+      });
     } else {
-      sendInput(pointerRelease(event, owner.frame, owner.pinned));
+      sendInput({
+        ...pointerRelease(event, owner.frame, owner.pinned),
+        ...tap,
+      });
     }
+    enforceTextFocus();
     return true;
   };
 
@@ -2549,10 +2652,15 @@ export function createScreencastController(options: {
     return aimed ? "button-held" : "stale-frame";
   };
 
-  const touchFocusTap = (
+  /**
+   * A released click's tap id, for a finger or a cursor alike: the rule
+   * engine decides focus from its answer. On touch web it also focuses the
+   * key input inside the gesture, keeping what that move displaced.
+   */
+  const focusTapFor = (
     focus: PressImeFocus,
     aimed: boolean,
-    touch: ActiveTouch,
+    localFocus: LocalTouchFocus,
   ): Pick<ScreencastPointerInput, "focusTapId"> => {
     if (!aimed) return {};
     if (!followsPageTextFocus()) {
@@ -2564,15 +2672,11 @@ export function createScreencastController(options: {
     // The press's own word hand-off moves focus within the key inputs.
     if (focus !== "current") focus?.();
     const input = keyInput();
-    if (
-      !isMobileApp() &&
-      input !== null &&
-      tapStillOwnsLocalFocus(touch.localFocus)
-    )
+    if (!isMobileApp() && input !== null && tapStillOwnsLocalFocus(localFocus))
       focusTextKeyboard(input);
     pendingFocusTap = {
       id: focusTapId,
-      focus: touch.localFocus,
+      focus: localFocus,
       rollback:
         !isKeyInput(before) && isKeyInput(document.activeElement)
           ? { restore: before, version: localFocusVersion }
@@ -2633,7 +2737,7 @@ export function createScreencastController(options: {
       type: "up",
       buttons: 0,
       modifiers: inputModifiers(event),
-      ...touchFocusTap(focusIme, aimed, touch),
+      ...focusTapFor(focusIme, aimed, touch.localFocus),
     };
     enforceTextFocus();
     const press = pointerPress({
