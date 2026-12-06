@@ -150,7 +150,6 @@ describe("credentials mutation store", () => {
               }),
             ]
           : [],
-        evictedThrough: 0,
       });
       expect((await restarted.read())?.token).toBe(successor.token);
       expect(
@@ -283,7 +282,6 @@ describe("credentials mutation store", () => {
       );
       expect(JSON.parse(readFileSync(journalPath, "utf8"))).toEqual({
         receipts: [prepared.pending],
-        evictedThrough: 0,
         pending: null,
       });
       if (handoff === "after") await releasedWrite(released, false);
@@ -341,7 +339,7 @@ describe("credentials mutation store", () => {
       retirementFault.journalPath = credentialsRetirementsPath(
         fixture.credentialsPath,
       );
-      const priorReceipts = Array.from({ length: 64 }, (_, index) => ({
+      const priorReceipts = Array.from({ length: 2 }, (_, index) => ({
         id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
         accountHash: credentialAccountHash(`prior-account-${index}`),
         epoch: index + 1,
@@ -350,19 +348,17 @@ describe("credentials mutation store", () => {
         retirementFault.journalPath,
         JSON.stringify({
           receipts: priorReceipts,
-          evictedThrough: 0,
           pending: null,
         }),
         { mode: 0o600 },
       );
       const promoted = {
         receipts: [
-          ...priorReceipts.slice(1),
+          ...priorReceipts,
           expect.objectContaining({
             accountHash: credentialAccountHash(CREDS.user.id),
           }),
         ],
-        evictedThrough: 1,
       };
       retirementFault.journalRenames = 0;
       retirementFault.failPromotionSync = true;

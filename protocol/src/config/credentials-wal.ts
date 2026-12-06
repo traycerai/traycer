@@ -250,14 +250,10 @@ export async function commitMutation(args: {
     if (namedRemoval !== undefined)
       history = await retirementsForPrepare(paths, core);
     // A repaired core may start below an already published journal receipt.
-    const epoch =
-      history === null
-        ? currentState.epoch
-        : Math.max(
-            currentState.epoch,
-            history.evictedThrough,
-            ...history.receipts.map((receipt) => receipt.epoch),
-          );
+    let epoch = currentState.epoch;
+    for (const receipt of history?.receipts ?? []) {
+      epoch = Math.max(epoch, receipt.epoch);
+    }
     nextEpoch = nextEpochFor(op, epoch);
   } catch (err) {
     recordCredentialsCommitFailure(err);
