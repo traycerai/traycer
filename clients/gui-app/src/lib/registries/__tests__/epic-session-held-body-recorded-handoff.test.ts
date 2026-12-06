@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, onTestFinished } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import * as Y from "yjs";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import type { HeldArtifactBody } from "@/stores/epics/open-epic/session-registry";
@@ -16,6 +16,7 @@ import {
 } from "@/lib/registries/test-support/epic-session-held-body-release-rig";
 import { assertTestFixture } from "@/lib/registries/test-support/epic-session-pool-test-support";
 import {
+  type RuntimeWorkerCallMap,
   isMainToWorkerFrame,
   isWorkerToMainFrame,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
@@ -26,6 +27,58 @@ import type {
   OpenEpicStoreHandle,
   PreparedBodyEditorInstall,
 } from "@/stores/epics/open-epic/store";
+
+import * as carryReader from "@/stores/epics/open-epic/runtime/worker/body-carry-source-reader";
+import * as bodyReplay from "@/stores/epics/open-epic/runtime/worker/stage-artifact-body-replay";
+
+type CarryRequest = RuntimeWorkerCallMap["body/accept-carry"]["request"];
+
+const hydration = vi.hoisted(() => ({
+  observe: null as ((doc: Y.Doc) => void) | null,
+}));
+vi.mock("yjs", async (importOriginal) => {
+  const original = await importOriginal<typeof import("yjs")>();
+  return {
+    ...original,
+    applyUpdate(doc: Y.Doc, bytes: Uint8Array, origin: unknown) {
+      if (doc.store.clients.size === 0) hydration.observe?.(doc);
+      return original.applyUpdate(doc, bytes, origin);
+    },
+  };
+});
+
+function observeStaging() {
+  const hydrations = new Map<Y.Doc, number>();
+  const passes: { sequences: number[]; constructions: number }[] = [];
+  let current: (typeof passes)[number] | undefined;
+  hydration.observe = (doc) => {
+    hydrations.set(doc, (hydrations.get(doc) ?? 0) + 1);
+    if (current !== undefined) current.constructions++;
+  };
+  const read = carryReader.inspectBodyCarrySources;
+  const reader = vi
+    .spyOn(carryReader, "inspectBodyCarrySources")
+    .mockImplementation((artifactId, sources) => {
+      const pass = {
+        sequences: sources.map((s) => s.includedLocalSequence),
+        constructions: 0,
+      };
+      if (sources.length > 0) passes.push(pass);
+      current = pass;
+      try {
+        return read(artifactId, sources);
+      } finally {
+        current = undefined;
+      }
+    });
+  const checked = vi.spyOn(bodyReplay, "assertOwedBodyCandidateCanInstall");
+  onTestFinished(() => {
+    reader.mockRestore();
+    checked.mockRestore();
+    hydration.observe = null;
+  });
+  return { hydrations, passes, checked };
+}
 
 let restoreWorld: (() => void) | null = null;
 
@@ -42,6 +95,7 @@ function holdNextPrepareReply(): {
   readonly ready: Promise<void>;
   readonly cancelled: Promise<void>;
   requestUpdate(): Uint8Array | null | undefined;
+  requests: readonly CarryRequest[];
   release(): void;
 } {
   const spawn = getEpicRuntimeWorkerFactoryOverride();
@@ -60,6 +114,7 @@ function holdNextPrepareReply(): {
         readonly listener: (event: BridgeMessageEventLike) => void;
       }
     | undefined;
+  const requests: CarryRequest[] = [];
   let replyHeld = false;
   let preparedUpdate: Uint8Array | null | undefined;
   __setEpicRuntimeWorkerFactoryForTests(() => {
@@ -70,6 +125,8 @@ function holdNextPrepareReply(): {
       postMessage: (message, transfer) => {
         worker.postMessage(message, transfer);
         if (!isMainToWorkerFrame(message) || message.frame !== "call") return;
+        if (message.call.kind === "body/accept-carry")
+          requests.push(message.call.request);
         if (
           message.call.kind === "body/accept-carry" &&
           message.call.request.admission === "cancel"
@@ -105,6 +162,7 @@ function holdNextPrepareReply(): {
   return {
     ready,
     cancelled,
+    requests,
     requestUpdate: () => preparedUpdate,
     release: () => {
       assertTestFixture(held, "prepare reply was not held");
@@ -325,6 +383,54 @@ it("installs the recorded successor binding with the late real-store cut", async
   expect(handoff.handoff.ownsBinding(handoff.outgoing)).toBe(false);
   expect(JSON.stringify(installed.fragment.toJSON())).toContain("late-tail");
   expect(rig.snapshot().computerWrites).toBe(1);
+});
+
+it("stages contiguous cuts once per seed and installs the prepared document", async () => {
+  const name = "recorded-handoff-staging-construction-count";
+  const { rig, laggingSeed, deliverSaved } = await openRecordedRelease(name);
+  const gate = holdNextPrepareReply();
+  await rig.computerSeeds(laggingSeed);
+  await rig.type(edits.append(0, "vn2c"));
+  await rig.type(edits.append(0, "vn2d"));
+  const { held } = await heldSource(rig, name);
+  const handoff = prepareRecordingHandoff(
+    held.source,
+    rig.artifactId,
+    undefined,
+  );
+  onTestFinished(handoff.unregister);
+  const cuts = held.source.readOwedBodyCuts?.(rig.artifactId) ?? [];
+  expect(cuts).toHaveLength(2);
+  const staging = observeStaging();
+  const moved = deliverSaved();
+  await gate.ready;
+  gate.release();
+  await moved;
+  await rig.reaches({
+    text: ["published words vn2a vn2b vn2c vn2d"],
+    order: "exact",
+  });
+
+  const prepares = gate.requests.filter((r) => r.admission === "prepare");
+  const commits = gate.requests.filter((r) => r.admission === "commit");
+  expect(prepares).toHaveLength(2);
+  expect(prepares[1].seedSnapshot).not.toEqual(prepares[0].seedSnapshot);
+  expect(prepares[1].attemptId).not.toBe(prepares[0].attemptId);
+  expect(prepares[1].update?.length).toBeGreaterThan(0);
+  expect(commits).toEqual([{ ...prepares[1], admission: "commit" }]);
+  const pass = { sequences: cuts.map((c) => c.sequence), constructions: 1 };
+  expect(staging.passes).toEqual([pass, pass]);
+  const installed = handoff.installed();
+  assertTestFixture(
+    installed,
+    "expected the prepared document to be installed",
+  );
+  expect(staging.hydrations.get(installed.doc)).toBe(1);
+  expect(
+    staging.checked.mock.calls.filter(([, doc]) => doc === installed.doc),
+  ).toHaveLength(1);
+  expect(rig.snapshot()).toMatchObject({ computerWrites: 1, unsynced: false });
+  expect(held.source.readOwedBodyCuts?.(rig.artifactId)).toEqual([]);
 });
 
 it("wakes a source retirement pin when the editor installs the successor", async () => {

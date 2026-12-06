@@ -18721,7 +18721,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       gateNextRuntimeWorkerBodyCarryAdmissionSequence(rig.spy, [
         {
           point: "reply",
-          admission: undefined,
+          admission: "coverage",
           docGuidFilter: C_GUID,
           matches: (request) => request.update !== null,
         },
