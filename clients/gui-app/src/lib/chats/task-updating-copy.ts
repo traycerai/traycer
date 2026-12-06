@@ -4,4 +4,4 @@
  * create can run once it is updated.
  */
 export const TASK_UPDATING_MESSAGE =
-  "This task's chats are still being updated. Try again in a few minutes.";
+  "This task's chats are still being updated. Try again after Traycer restarts on its computer.";

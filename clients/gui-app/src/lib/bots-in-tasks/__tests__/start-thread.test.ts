@@ -643,7 +643,7 @@ describe("a thread the host refuses to make", () => {
     [
       "its chats are still being updated",
       "task-updating",
-      "This task's chats are still being updated. Try again in a few minutes.",
+      "This task's chats are still being updated. Try again after Traycer restarts on its computer.",
     ],
   ] as const)(
     "when %s, says so in one sentence with nothing to report, and leaves no tab, no thread row and no held click",
