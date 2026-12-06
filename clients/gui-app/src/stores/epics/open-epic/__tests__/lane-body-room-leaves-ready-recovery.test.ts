@@ -168,6 +168,7 @@ interface RecoveryRig {
   ): Promise<void>;
   /** Recover the body socket before its seed arrives. */
   recoverBodyTransport(): Promise<void>;
+  resetBodyTransport(): Promise<void>;
   /** A held physical attachment reconnects without replacing the body seed. */
   holdBodyTransport(): Promise<void>;
   continueBodyTransport(): Promise<void>;
@@ -777,6 +778,10 @@ function createRecoveryRig(): RecoveryRig {
     },
     async recoverBodyTransport(): Promise<void> {
       liveBody().onConnectionStatus("open", null, null, null);
+      await settle();
+    },
+    async resetBodyTransport(): Promise<void> {
+      liveBody().onConnectionStatus("reconnecting", null, null, null);
       await settle();
     },
     async holdBodyTransport(): Promise<void> {
@@ -1985,6 +1990,47 @@ describe("a body whose room leaves ready while a lease is still held", () => {
     expect(rig.handle.isClean()).toBe(true);
     tile.release();
   });
+
+  it.each([false, true])(
+    "resends outstanding edits after an artifact stream reset (first write saved: %s)",
+    async (firstWriteSaved) => {
+      const rig = rigUnderTest();
+      await rig.announceEpoch();
+      const tile = await rig.mountTile();
+      const authority = await rig.seed("base");
+      try {
+        await changeBodyText(rig, (text) => text.insert(text.length, " first"));
+        await changeBodyText(rig, (text) =>
+          text.insert(text.length, " second"),
+        );
+        expect(rig.writes()).toHaveLength(1);
+        if (firstWriteSaved)
+          applyFirstWriteWithoutAcknowledging(rig, authority);
+        await rig.resetBodyTransport();
+        await rig.recoverBodyTransport();
+        await rig.reseedFresh(authority);
+
+        const retry = rig.writes().at(1);
+        if (retry === undefined) throw new Error("expected a recovery write");
+        const savedClocks = Y.decodeStateVector(Y.encodeStateVector(authority));
+        for (const [client, start] of Y.parseUpdateMeta(retry.update).from) {
+          expect(start).toBe(savedClocks.get(client) ?? 0);
+        }
+        expect(rig.handle.isClean()).toBe(false);
+        await rig.applyAndAcknowledgeWrite(1, DOC_GUID, authority, EPOCH);
+        const saved = authority.getXmlFragment(
+          artifactBodyFragmentName(ARTIFACT),
+        );
+        expect(saved.toJSON()).toBe("<paragraph>base first second</paragraph>");
+        expect(residentFragment(rig).toJSON()).toBe(saved.toJSON());
+        expect(rig.writes()).toHaveLength(2);
+        expect(rig.handle.isClean()).toBe(true);
+      } finally {
+        tile.release();
+        authority.destroy();
+      }
+    },
+  );
 
   it("retains an offline edit across a retryable bodyUnavailable before the same-GUID reseed", async () => {
     const rig = rigUnderTest();
