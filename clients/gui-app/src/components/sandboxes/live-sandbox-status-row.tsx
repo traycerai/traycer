@@ -73,11 +73,7 @@ export function LiveSandboxStatusRow(
       ? sandboxOperationShown(operation, () => offer.stop)
       : null;
   const quiet = sandboxStatusQuiet(summary.state);
-  const idleTag = useSandboxIdleTag(
-    summary,
-    configuration,
-    density === "card" && !quiet,
-  );
+  const idleTag = useSandboxIdleTag(summary, configuration, !quiet);
   const shape = sandboxShapeTags(summary);
   return (
     <SandboxStatusRow

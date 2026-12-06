@@ -223,6 +223,7 @@ export interface LayoutValues {
   readonly runningAgents: SizedValues;
   readonly changedFiles: SizedValues;
   readonly background: SizedValues;
+  readonly sandboxes: SizedValues;
   readonly todo: SizedValues;
   readonly attachImage: ShownValues;
   readonly access: AccessValues;

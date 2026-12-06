@@ -32,6 +32,7 @@ import type {
   ChatRunSettings,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { InterviewAnswer } from "@traycer/protocol/persistence/epic/schemas";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { ChatForkMode } from "@/components/chat/chat-message";
 import {
   ChatComposer,
@@ -47,6 +48,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { ChatProviderFallbackState } from "@/components/chat/fallback/fallback-state";
 import { ChatLowerDock } from "@/components/chat/chat-lower-dock";
+import { CHAT_SANDBOXES_ROW_CLASS } from "@/components/chat/chat-sandboxes-panel";
+import { LiveSandboxStatusRow } from "@/components/sandboxes/live-sandbox-status-row";
 import { ChatDockCompactStripProvider } from "@/components/chat/chat-dock-compact-strip";
 import { useShortLandscape } from "@/hooks/ui/use-short-landscape";
 import {
@@ -75,10 +78,13 @@ import {
   chatBackgroundSectionVisible,
   lowerScrollRegionMaxHeightClass,
   lowerSurfaceFrame,
+  type LowerSurfaceFrame,
+  type LowerSurfaceFrameInput,
 } from "@/lib/chat/chat-lower-scroll-budget";
 import type { WorkspaceComposerAvailability } from "@/lib/composer/workspace-composer-availability";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import { usePortForwardsForChat } from "@/stores/port-forwards/port-forwards-for-chat";
+import { useChatAgentSandboxes } from "@/hooks/sandboxes/use-chat-agent-sandboxes";
 import {
   useHeldManagedCommandsForChat,
   useManagedCommandsForChat,
@@ -572,6 +578,8 @@ export function ChatLowerInteractionSurfaces(
     heldManagedCommandCount,
     portForwardCount,
   });
+  const sandboxes = useChatAgentSandboxes(props.epicId, props.chatId);
+  const sandboxRow = useChatSandboxRow(props.access.isViewer);
   const activeAgentsVisible =
     stopControls.self !== null && activeAgents.length > 0;
   // With the keyboard up on a short viewport and this chat's composer focused,
@@ -595,6 +603,7 @@ export function ChatLowerInteractionSurfaces(
     heldManagedCommands,
     backgroundFailureToken,
     portForwardCount,
+    sandboxes,
     queue: props.queue.value,
     todo: props.todo,
   });
@@ -607,20 +616,17 @@ export function ChatLowerInteractionSurfaces(
     queueVisible,
     dockAgentsVisible,
     dockBackgroundVisible,
+    dockSandboxesVisible,
     topSpacing: lowerSurfaceTopSpacing,
-  } = lowerSurfaceFrame({
+  } = drawnDockFrame(dockShown, {
     folded: chrome.folded,
-    // The dock is not drawn under a subagent's conversation (see
-    // `subagentView`) or on the focus layout, so none of its members shapes the
-    // spacing below it.
-    openSection: dockShown ? chrome.openSection : null,
-    todoHasContent:
-      dockShown && props.runtime.snapshotLoaded && props.todo !== null,
-    filesChangedHasContent:
-      dockShown && chrome.hotspots.filesChanged.hasContent,
-    activeAgentsHasContent: dockShown && activeAgentsVisible,
-    backgroundHasContent: dockShown && backgroundVisible,
-    queueItemCount: dockShown ? props.queue.value.items.length : 0,
+    openSection: chrome.openSection,
+    todoHasContent: props.runtime.snapshotLoaded && props.todo !== null,
+    filesChangedHasContent: chrome.hotspots.filesChanged.hasContent,
+    activeAgentsHasContent: activeAgentsVisible,
+    backgroundHasContent: backgroundVisible,
+    sandboxesHasContent: chrome.hotspots.sandboxes.hasContent,
+    queueItemCount: props.queue.value.items.length,
   });
   const approvalVisible = approvalSurfaceVisible(
     props.runtime.snapshotLoaded,
@@ -632,6 +638,7 @@ export function ChatLowerInteractionSurfaces(
     queueVisible,
     backgroundVisible: dockBackgroundVisible,
     activeAgentsVisible: dockAgentsVisible,
+    sandboxesVisible: dockSandboxesVisible,
     approvalVisible,
   });
   const pinnedStackTopSpacing: ChatPinnedStackTopSpacing = approvalVisible
@@ -730,6 +737,8 @@ export function ChatLowerInteractionSurfaces(
               dockOrder={chrome.dockOrder}
               hotspots={chrome.hotspots}
               backgroundItems={props.backgroundItems}
+              sandboxes={sandboxes}
+              sandboxRow={sandboxRow}
               runningManagedCommandCount={runningManagedCommandCount}
               heldManagedCommandCount={heldManagedCommandCount}
               portForwardCount={portForwardCount}
@@ -808,6 +817,52 @@ export function ChatLowerInteractionSurfaces(
         </ChatDockCompactStripProvider>
       </div>
     </ChatComposerBannerPortalProvider>
+  );
+}
+
+/**
+ * What the dock draws, given what each member has to show. The dock is not
+ * drawn under a subagent's conversation (see `subagentView`) or on the focus
+ * layout, so there none of its members shapes the spacing below it.
+ */
+function drawnDockFrame(
+  dockShown: boolean,
+  content: LowerSurfaceFrameInput,
+): LowerSurfaceFrame {
+  if (dockShown) return lowerSurfaceFrame(content);
+  return lowerSurfaceFrame({
+    folded: content.folded,
+    openSection: null,
+    todoHasContent: false,
+    filesChangedHasContent: false,
+    activeAgentsHasContent: false,
+    backgroundHasContent: false,
+    sandboxesHasContent: false,
+    queueItemCount: 0,
+  });
+}
+
+/**
+ * One sandbox in the dock's Sandboxes panel: the status row its chat card
+ * draws, at row density. No creation start to count from here, so a sandbox
+ * still coming up shows its state without an elapsed. A viewer of the chat
+ * sees the live state and is offered neither Open nor Stop.
+ */
+function useChatSandboxRow(
+  readOnly: boolean,
+): (sandbox: SandboxSummary) => ReactNode {
+  return useCallback(
+    (sandbox: SandboxSummary) => (
+      <LiveSandboxStatusRow
+        summary={sandbox}
+        density="row"
+        creatingSince={null}
+        readOnly={readOnly}
+        className={CHAT_SANDBOXES_ROW_CLASS}
+        testId="chat-sandboxes-row"
+      />
+    ),
+    [readOnly],
   );
 }
 

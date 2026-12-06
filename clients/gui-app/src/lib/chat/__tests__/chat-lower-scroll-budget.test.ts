@@ -15,6 +15,7 @@ describe("lowerScrollRegionMaxHeightClass", () => {
         queueVisible: true,
         backgroundVisible: false,
         activeAgentsVisible: false,
+        sandboxesVisible: false,
         approvalVisible: false,
       }),
     ).toBe("max-h-[min(40dvh,24rem)]");
@@ -27,6 +28,7 @@ describe("lowerScrollRegionMaxHeightClass", () => {
         queueVisible: true,
         backgroundVisible: false,
         activeAgentsVisible: false,
+        sandboxesVisible: false,
         approvalVisible: false,
       }),
     ).toBe("max-h-[min(24dvh,14rem)]");
@@ -39,6 +41,7 @@ describe("lowerScrollRegionMaxHeightClass", () => {
         queueVisible: true,
         backgroundVisible: false,
         activeAgentsVisible: false,
+        sandboxesVisible: false,
         approvalVisible: true,
       }),
     ).toBe("max-h-[min(18dvh,11rem)]");
@@ -51,6 +54,7 @@ describe("lowerScrollRegionMaxHeightClass", () => {
         queueVisible: true,
         backgroundVisible: true,
         activeAgentsVisible: false,
+        sandboxesVisible: false,
         approvalVisible: false,
       }),
     ).toBe("max-h-[min(18dvh,11rem)]");
@@ -63,6 +67,7 @@ describe("lowerScrollRegionMaxHeightClass", () => {
         queueVisible: false,
         backgroundVisible: true,
         activeAgentsVisible: true,
+        sandboxesVisible: false,
         approvalVisible: false,
       }),
     ).toBe("max-h-[min(24dvh,14rem)]");
@@ -75,6 +80,20 @@ describe("lowerScrollRegionMaxHeightClass", () => {
         queueVisible: true,
         backgroundVisible: true,
         activeAgentsVisible: true,
+        sandboxesVisible: false,
+        approvalVisible: false,
+      }),
+    ).toBe("max-h-[min(18dvh,11rem)]");
+  });
+
+  it("counts a drawn Sandboxes row as a scroll region", () => {
+    expect(
+      lowerScrollRegionMaxHeightClass({
+        pinnedStackVisible: true,
+        queueVisible: true,
+        backgroundVisible: false,
+        activeAgentsVisible: false,
+        sandboxesVisible: true,
         approvalVisible: false,
       }),
     ).toBe("max-h-[min(18dvh,11rem)]");
@@ -150,6 +169,7 @@ const NOTHING: LowerSurfaceFrameInput = {
   filesChangedHasContent: false,
   activeAgentsHasContent: false,
   backgroundHasContent: false,
+  sandboxesHasContent: false,
   queueItemCount: 0,
 };
 
@@ -159,6 +179,7 @@ const EVERY_MEMBER_WITH_CONTENT: LowerSurfaceFrameInput = {
   filesChangedHasContent: true,
   activeAgentsHasContent: true,
   backgroundHasContent: true,
+  sandboxesHasContent: true,
 };
 
 const EVERY_SECTION: ReadonlySet<ChatDockSection> = new Set<ChatDockSection>([
@@ -166,6 +187,7 @@ const EVERY_SECTION: ReadonlySet<ChatDockSection> = new Set<ChatDockSection>([
   "filesChanged",
   "activeAgents",
   "background",
+  "sandboxes",
 ]);
 
 function frameWith(overrides: Partial<LowerSurfaceFrameInput>) {
@@ -216,6 +238,7 @@ describe("lowerSurfaceFrame", () => {
       queueVisible: false,
       dockAgentsVisible: false,
       dockBackgroundVisible: false,
+      dockSandboxesVisible: false,
       topSpacing: "normal",
     });
   });
@@ -226,6 +249,7 @@ describe("lowerSurfaceFrame", () => {
       queueVisible: false,
       dockAgentsVisible: false,
       dockBackgroundVisible: false,
+      dockSandboxesVisible: false,
       topSpacing: "normal",
     });
   });
@@ -236,7 +260,8 @@ describe("lowerSurfaceFrame", () => {
     readonly drawn:
       | "pinnedStackVisible"
       | "dockAgentsVisible"
-      | "dockBackgroundVisible";
+      | "dockBackgroundVisible"
+      | "dockSandboxesVisible";
   }>([
     {
       member: "Todo",
@@ -257,6 +282,11 @@ describe("lowerSurfaceFrame", () => {
       member: "Background",
       input: { backgroundHasContent: true },
       drawn: "dockBackgroundVisible",
+    },
+    {
+      member: "Sandboxes",
+      input: { sandboxesHasContent: true },
+      drawn: "dockSandboxesVisible",
     },
   ])(
     "connects the composer to $member drawn as a full row",

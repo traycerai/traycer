@@ -19,6 +19,7 @@ interface ChipProps {
   readonly text: string;
   readonly working: boolean;
   readonly lineDeltas: DiffLineCounts | null;
+  readonly awake: boolean;
   readonly label: string;
   readonly tooltipLines: ChatDockChipTooltipLines | null;
   readonly pulseToken: string | null;
@@ -34,6 +35,7 @@ function baseProps(): ChipProps {
     text: "3",
     working: false,
     lineDeltas: null,
+    awake: false,
     label: "3 agents running. Show the active agents.",
     // `null` by default, which is the layout editor's picture: the tooltip
     // tests below pass lines where they mean to.
