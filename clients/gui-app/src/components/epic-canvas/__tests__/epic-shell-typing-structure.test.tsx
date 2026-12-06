@@ -11,7 +11,7 @@ import type { Editor } from "@tiptap/core";
 import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
 import { useSyncExternalStore } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import {
@@ -278,6 +278,7 @@ async function exerciseSlowPoolFallback(options: {
   const held = editor();
   const instance = (held as HTMLElement & { editor: Editor }).editor;
   act(() => {
+    held.focus();
     instance.commands.focus("end");
     instance.commands.insertContent(" first key");
   });
@@ -379,6 +380,7 @@ async function exerciseSlowPoolFallback(options: {
 
 describe("canvas structure during a server move", () => {
   useWaitRigHooks();
+  afterEach(() => vi.unstubAllGlobals());
 
   it.each([
     "viewer",
@@ -393,9 +395,17 @@ describe("canvas structure during a server move", () => {
   ])(
     "keeps the real document mounted during a move with the expected gate for %s",
     async (loss) => {
-      if (loss === "pool-fenced-deadline" || loss.startsWith("slow-pool-")) {
-        vi.useFakeTimers({ shouldAdvanceTime: true });
-      }
+      // Testing Library detects a Jest clock to advance its polling loop.
+      vi.useFakeTimers({
+        toFake: [
+          "setTimeout",
+          "clearTimeout",
+          "setInterval",
+          "clearInterval",
+          "Date",
+        ],
+      });
+      vi.stubGlobal("jest", { advanceTimersByTime: vi.advanceTimersByTime });
       const {
         name,
         rig,
