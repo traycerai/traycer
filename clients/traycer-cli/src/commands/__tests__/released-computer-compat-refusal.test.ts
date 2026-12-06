@@ -559,7 +559,7 @@ describe("cooperative update of a running 1.5.4 computer", () => {
     expect(computer.relaunch).toHaveBeenCalledOnce();
   });
 
-  it("keeps an unknown claim denial on the historical busy path and terminalizes the apply", async () => {
+  it("keeps an unknown claim denial on the historical busy waiting path", async () => {
     const released = releasedUpdatePeer();
     serveUpdateCalls(released, "restart", { denied: "future-denial" });
     const base = await installedUpdate(world.ctx.runtime.environment, false);
@@ -595,8 +595,8 @@ describe("cooperative update of a running 1.5.4 computer", () => {
     ).resolves.toMatchObject({
       kind: "valid",
       value: {
-        phase: "failed",
-        concluded: { error: { code: CLI_ERROR_CODES.HOST_BUSY } },
+        phase: "waiting-to-activate",
+        targetVersion: "2.0.0",
       },
     });
   });
