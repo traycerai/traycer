@@ -67,8 +67,6 @@ export const PAINT_HOLDING_LIMIT_MS = 5_000;
 /** How long a return to drawing waits for a frame newer than the block. */
 export const RECOVERY_FENCE_MS = 1_000;
 
-const TEXT_FOCUS_SETUP_TIMEOUT_MS = 2_000;
-
 /**
  * How far ahead of `Date.now()` a current stamp can read. Chromium stamps a
  * frame from the same wall clock, in this process, when it captures it, and
@@ -307,8 +305,8 @@ export class CdpScreencastSource implements NativeCaptureSource {
     readonly ready: (supported: boolean) => void;
   } | null = null;
   private textFocusContext: number | null = null;
+  /** Readiness goes out before the first frame, once the install is sent. */
   private awaitingTextFocusReadiness = false;
-  private textFocusSetupTimer: NodeJS.Timeout | null = null;
   /** The session the screencast runs on, once attached. */
   private cast: string | null = null;
   /** Which attaches may become {@link events} and {@link cast}. */
@@ -426,7 +424,6 @@ export class CdpScreencastSource implements NativeCaptureSource {
   stop(): void {
     if (this.stopped) return;
     this.stopped = true;
-    this.cancelTextFocusSetupTimer();
     this.endRecovery();
     this.endPreStep();
     this.liftFence();
@@ -463,29 +460,16 @@ export class CdpScreencastSource implements NativeCaptureSource {
   private openEvents(): void {
     const sessions = this.sessions;
     this.events = null;
-    this.cancelTextFocusSetupTimer();
     this.clearTextFocus();
     this.eventsOpens += 1;
     const open = this.eventsOpens;
     if (sessions === null) return;
-    if (this.textFocusReporter !== null) {
-      this.textFocusSetupTimer = setTimeout(
-        () => this.finishTextFocusSetup(open, false),
-        TEXT_FOCUS_SETUP_TIMEOUT_MS,
-      );
-      this.textFocusSetupTimer.unref();
-    }
     this.attachChild(
       sessions,
       () => this.eventsOpens === open,
       (sessionId) => {
         this.events = sessionId;
-        if (this.textFocusReporter !== null) {
-          void this.installTextFocus(sessions, sessionId).then(
-            () => this.finishTextFocusSetup(open, true),
-            () => this.finishTextFocusSetup(open, false),
-          );
-        }
+        this.installTextFocus(sessions, sessionId);
         // Only the current session's answer speaks for the page: an answer
         // can land after its session ended, or after the capture stopped.
         void sessions.send(sessionId, "Page.enable", {}).then(
@@ -513,57 +497,37 @@ export class CdpScreencastSource implements NativeCaptureSource {
     );
   }
 
-  private async installTextFocus(
-    sessions: CaptureSessions,
-    sessionId: string,
-  ): Promise<void> {
-    await sessions.send(sessionId, "Runtime.addBinding", {
-      name: BROWSER_DOCUMENT_SCOPE_BINDING,
-      executionContextName: BROWSER_DOCUMENT_OBSERVER_WORLD,
-    });
-    if (this.events !== sessionId || this.textFocusReporter === null) return;
-    await sessions.send(sessionId, "Runtime.enable", {});
-    if (this.events !== sessionId || this.textFocusReporter === null) return;
-    await sessions.send(sessionId, "Page.addScriptToEvaluateOnNewDocument", {
-      source: BROWSER_DOCUMENT_OBSERVER_SOURCE,
-      worldName: BROWSER_DOCUMENT_OBSERVER_WORLD,
-      runImmediately: true,
-    });
-  }
-
-  private finishTextFocusSetup(open: number, supported: boolean): void {
-    if (
-      this.eventsOpens !== open ||
-      this.stopped ||
-      this.textFocusSetupTimer === null
-    )
-      return;
-    this.cancelTextFocusSetupTimer();
+  /**
+   * Sends the observer's install and reports readiness then, never on its
+   * answer: a page sitting on a dialog answers nothing, not even the binding,
+   * until the dialog closes, and the observer reports the document once the
+   * page runs again. Only an install that answers with an error ends this
+   * producer: the host holds its generation ready, and that never goes back.
+   * The frame goes out on the capture socket ahead of its close.
+   */
+  private installTextFocus(sessions: CaptureSessions, sessionId: string): void {
     const reporter = this.textFocusReporter;
     if (reporter === null) return;
-    if (!this.awaitingTextFocusReadiness) {
-      // A renewed events session that cannot observe ends this producer:
-      // the host already holds this generation ready, and that never goes
-      // back. The frame goes out on the capture socket ahead of its close.
-      if (!supported) {
-        reporter.ready(false);
-        this.sink?.failed("source_unavailable");
-      }
-      return;
-    }
+    void Promise.all([
+      sessions.send(sessionId, "Runtime.addBinding", {
+        name: BROWSER_DOCUMENT_SCOPE_BINDING,
+        executionContextName: BROWSER_DOCUMENT_OBSERVER_WORLD,
+      }),
+      sessions.send(sessionId, "Runtime.enable", {}),
+      sessions.send(sessionId, "Page.addScriptToEvaluateOnNewDocument", {
+        source: BROWSER_DOCUMENT_OBSERVER_SOURCE,
+        worldName: BROWSER_DOCUMENT_OBSERVER_WORLD,
+        runImmediately: true,
+      }),
+    ]).catch(() => {
+      if (this.events !== sessionId || this.stopped) return;
+      reporter.ready(false);
+      this.sink?.failed("source_unavailable");
+    });
+    if (!this.awaitingTextFocusReadiness) return;
     this.awaitingTextFocusReadiness = false;
-    if (!supported) {
-      this.clearTextFocus();
-      this.textFocusReporter = null;
-    }
-    reporter.ready(supported);
+    reporter.ready(true);
     this.startScreencast();
-  }
-
-  private cancelTextFocusSetupTimer(): void {
-    if (this.textFocusSetupTimer === null) return;
-    clearTimeout(this.textFocusSetupTimer);
-    this.textFocusSetupTimer = null;
   }
 
   private clearTextFocus(): void {

@@ -165,64 +165,6 @@ describe("BrowserViewNativeCapture dialogs", () => {
 });
 
 describe("BrowserViewNativeCapture input reporting", () => {
-  it("starts capture after observer setup times out while binding installation is held", async () => {
-    const h = setup();
-    const source = h.capture.createSource(h.entry);
-    const order: string[] = [];
-    let attachment = 0;
-    let heldBindingSession: string | undefined;
-    h.contents.debugger.onSendCommand = (command) => {
-      if (command.method === "Target.attachToTarget") {
-        attachment += 1;
-        h.contents.debugger.responses.set("Target.attachToTarget", {
-          sessionId: `capture-${attachment}`,
-        });
-      }
-      if (command.method === "Runtime.addBinding") {
-        heldBindingSession = command.sessionId;
-        h.contents.debugger.deferResponse(
-          "Runtime.addBinding",
-          command.sessionId,
-        );
-      }
-    };
-    assert(source.enableTextFocus);
-    source.enableTextFocus(
-      () => undefined,
-      (supported) => {
-        order.push(`ready:${supported}`);
-      },
-    );
-    source.start(CAPTURE_PARAMS, SILENT_SINK);
-
-    await vi.waitFor(() =>
-      expect(
-        h.contents.debugger.commands.some(
-          (command) => command.method === "Runtime.addBinding",
-        ),
-      ).toBe(true),
-    );
-    if (heldBindingSession === undefined)
-      throw new Error("observer binding installation was not held");
-    await vi.waitFor(() =>
-      expect(
-        h.contents.debugger.commands.some(
-          (command) => command.method === "Page.startScreencast",
-        ),
-      ).toBe(true),
-    );
-    order.push("cast:start");
-
-    expect(order).toEqual(["ready:false", "cast:start"]);
-    expect(
-      h.contents.debugger.commands.find(
-        (command) => command.method === "Runtime.addBinding",
-      )?.sessionId,
-    ).toBe(heldBindingSession);
-    source.stop();
-    h.capture.forget(h.entry);
-  });
-
   it("forwards text-focus readiness and observations through the factory source", async () => {
     const h = setup();
     const source = h.capture.createSource(h.entry);

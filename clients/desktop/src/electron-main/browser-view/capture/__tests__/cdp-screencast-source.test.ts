@@ -21,6 +21,13 @@ interface DeferredStart {
   readonly reject: (reason: Error) => void;
 }
 
+const PAGE_ANSWERED_METHODS: ReadonlySet<string> = new Set([
+  "Page.enable",
+  "Runtime.addBinding",
+  "Runtime.enable",
+  "Page.addScriptToEvaluateOnNewDocument",
+]);
+
 class FakeDebugger implements BrowserViewDebugger {
   readonly commands: Array<{
     method: string;
@@ -44,10 +51,12 @@ class FakeDebugger implements BrowserViewDebugger {
   failTargetAttachAt: number | null = null;
   private targetAttaches = 0;
   /**
-   * While set, `Page.enable` answers only once it resolves, as it does while
-   * a JavaScript dialog is up.
+   * While set, `Page.enable` and the page focus observer's install answer
+   * only once it resolves, as they do while a JavaScript dialog is up.
    */
   enableGate: Promise<void> | null = null;
+  /** Methods that answer with an error, once `enableGate` lets them answer. */
+  readonly refused = new Set<string>();
   attachCalls = 0;
   failAttachAt: number | null = null;
   attached = true;
@@ -108,9 +117,10 @@ class FakeDebugger implements BrowserViewDebugger {
     if (method === "Target.getTargetInfo") {
       return { targetInfo: { targetId: "guest", type: "webview" } };
     }
-    if (method === "Page.enable" && this.enableGate !== null) {
+    if (PAGE_ANSWERED_METHODS.has(method) && this.enableGate !== null) {
       await this.enableGate;
     }
+    if (this.refused.has(method)) throw new Error(`${method} refused`);
     if (method === "Target.attachToTarget") {
       this.targetAttaches += 1;
       const failing = this.targetAttaches === this.failTargetAttachAt;
@@ -282,6 +292,8 @@ function setup(options: {
   failTargetAttachAt?: number;
   /** Stops the capture from inside its failure report, as a producer does. */
   stopOnFailure?: boolean;
+  /** Observes the page's text focus, reporting its readiness here. */
+  textFocusReady?: (supported: boolean) => void;
 }) {
   const debuggerPort = new FakeDebugger();
   debuggerPort.attachGate = options.attachGate ?? null;
@@ -381,6 +393,9 @@ function setup(options: {
       source.stop();
     },
   };
+  if (options.textFocusReady !== undefined) {
+    source.enableTextFocus(() => undefined, options.textFocusReady);
+  }
   source.start(params, sink);
   const emitFrame = (
     timestamp: number | undefined,
@@ -2666,5 +2681,41 @@ describe("CdpScreencastSource", () => {
     expect(h.counts()).toEqual({ released: 1, drawReleased: 1 });
     expect(h.debuggerPort.listeners.get("message")?.size).toBe(0);
     expect(h.drawListener()).toBeNull();
+  });
+
+  it("is ready once the focus observer's install is sent and keeps capturing through a dialog that holds every page answer, ending only on an install error", async () => {
+    vi.useFakeTimers();
+    const dialog = gate();
+    const readiness: boolean[] = [];
+    const h = setup({
+      enableGate: dialog.promise,
+      textFocusReady: (supported) => readiness.push(supported),
+    });
+    await waitForScreencastStarts(h.debuggerPort, undefined);
+    expect(readiness).toEqual([true]);
+    const installs = (): Array<string | undefined> =>
+      h.debuggerPort.commands
+        .filter((command) => command.method === "Runtime.addBinding")
+        .map((command) => command.sessionId);
+    expect(installs()).toEqual([h.debuggerPort.events()]);
+
+    h.frame(1);
+    expect(h.frames).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    h.renew();
+    await h.debuggerPort.until(() => installs().length === 2);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(readiness).toEqual([true]);
+    expect(h.failures).toEqual([]);
+
+    // The dialog closes and the renewed session's install answers an error;
+    // the first session's error is no longer the capture's.
+    h.debuggerPort.refused.add("Runtime.addBinding");
+    dialog.open();
+    await expect(h.waitForFailure()).resolves.toBe("source_unavailable");
+    expect(readiness).toEqual([true, false]);
+    expect(h.failures).toEqual(["source_unavailable"]);
+    h.source.stop();
   });
 });
