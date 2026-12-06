@@ -22,10 +22,8 @@ import {
   AMBIENT_AUTH_PENDING_REPOLL_CAP,
   AMBIENT_AUTH_PENDING_REPOLL_DELAY_MS,
 } from "@/lib/providers/provider-ambient-auth";
-import {
-  PERSON_NOTICE_TEXT,
-  REMOVED_PROFILE_PIN_TEXT,
-} from "@/components/providers/profile-sync-copy";
+import { PERSON_NOTICE_TEXT } from "@traycer-clients/shared/providers/profile-status";
+import { REMOVED_PROFILE_PIN_TEXT } from "@/components/providers/profile-sync-copy";
 import { PROVIDER_STATE_UNREADABLE_COPY } from "@/lib/providers/provider-settings-unreadable-error";
 import {
   profile,

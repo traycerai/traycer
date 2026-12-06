@@ -498,10 +498,16 @@ export function renderAddFlow(input: {
               providerId: "antigravity" as const,
             })),
           };
-    const withRemoved: ListResponse = input.removedProfiles.length === 0 ? result : { ...result, removedProfiles: input.removedProfiles };
+    const withRemoved: ListResponse =
+      input.removedProfiles.length === 0
+        ? result
+        : { ...result, removedProfiles: input.removedProfiles };
     return input.listEnvironmentId === undefined
       ? withRemoved
-      : { ...withRemoved, profileRecordsEnvironmentId: input.listEnvironmentId };
+      : {
+          ...withRemoved,
+          profileRecordsEnvironmentId: input.listEnvironmentId,
+        };
   };
   const { client, messenger } = buildEnvironmentClient({
     hostId: HOST_ID,

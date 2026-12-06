@@ -15,7 +15,7 @@ import {
   AMBIENT_AUTH_PENDING_REPOLL_CAP,
   AMBIENT_AUTH_PENDING_REPOLL_DELAY_MS,
 } from "@/lib/providers/provider-ambient-auth";
-import { PERSON_NOTICE_TEXT } from "@/components/providers/profile-sync-copy";
+import { PERSON_NOTICE_TEXT } from "@traycer-clients/shared/providers/profile-status";
 
 interface Held {
   readonly answer: Promise<AwaitResponse>;

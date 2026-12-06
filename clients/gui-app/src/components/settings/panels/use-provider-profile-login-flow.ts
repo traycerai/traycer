@@ -29,10 +29,8 @@ import {
   type ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
 import { resolveProfilePin } from "@/components/providers/provider-profile-model";
-import {
-  PERSON_NOTICE_TEXT,
-  REMOVED_PROFILE_PIN_TEXT,
-} from "@/components/providers/profile-sync-copy";
+import { PERSON_NOTICE_TEXT } from "@traycer-clients/shared/providers/profile-status";
+import { REMOVED_PROFILE_PIN_TEXT } from "@/components/providers/profile-sync-copy";
 import type {
   CachedProviderProfilesRead,
   CachedProviderProfilesReader,
