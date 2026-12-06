@@ -382,3 +382,47 @@ it("reads again a row another window changed, with this window's canvas annotati
     if (other !== key)
       expect(siblingDrafts.getState().drafts[other]).toBe(unchanged);
 });
+
+it("keeps the record's row order when a read mixes the rows the window holds with rows it decodes", async () => {
+  const {
+    main,
+    ledger,
+    renderer: editing,
+    answered,
+  } = await openTypingWindow();
+  const sibling = await harness.openRenderer(main, ledger, "w3");
+  const chats = ["a", "b", "c", "d"].map((chatId) => ({
+    epicId: address.epicId,
+    chatId,
+  }));
+  // The rows alternate between the windows, so the record's order is a, b, c, d.
+  for (const [index, chat] of chats.entries()) {
+    const window = index % 2 === 0 ? editing : sibling;
+    window.composer.useComposerDraftStore
+      .getState()
+      .setSnapshot(chat, doc(chat.chatId), null);
+    window.composer.recordComposerAuthoredEdit(chat);
+    await main.flush();
+  }
+  const keys = chats.map(chatDraftKey);
+  const rowKeys = () =>
+    Object.keys(sibling.composer.useComposerDraftStore.getState().drafts);
+  expect(rowKeys()).toEqual(keys);
+
+  // Row c changes in the other window: the sibling decodes it between the
+  // rows it holds.
+  editing.composer.useComposerDraftStore
+    .getState()
+    .setSnapshot(chats[2], doc("c edited"), null);
+  editing.composer.recordComposerAuthoredEdit(chats[2]);
+  await answered();
+  await main.flush();
+
+  expect(
+    JSON.stringify(
+      sibling.composer.useComposerDraftStore.getState().drafts[keys[2]]
+        ?.content,
+    ),
+  ).toContain("c edited");
+  expect(rowKeys()).toEqual(keys);
+});
