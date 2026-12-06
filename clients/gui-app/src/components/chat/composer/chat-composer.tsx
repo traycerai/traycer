@@ -124,6 +124,12 @@ import { ChatComposerAttachmentsStrip } from "./chat-composer-attachments-strip"
 import { QUEUE_EDIT_STEER_OFF_NOTE } from "./queue-edit-draft-pill";
 import { QUEUE_EDIT_FOLDERS_READ_ONLY_NOTE } from "@/components/home/host-workspace-selector/workspace-run-item";
 import { ChatComposerEditorSlot } from "./chat-composer-editor-slot";
+import {
+  ComposerStartupTextContext,
+  type ComposerStartupText,
+} from "./composer-startup-text-context";
+import { takeStartupKeys } from "@/lib/composer/startup-keys";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { ChatComposerToolbarSlot } from "./chat-composer-toolbar-slot";
 import { ComposerTileIdProvider } from "@/components/home/composer/composer-tile-context";
 import { createComposerPickerStore } from "./picker/composer-picker-store";
@@ -680,6 +686,12 @@ function ChatComposerImpl(props: ChatComposerProps) {
   const draftAddress = useMemo(
     () => ({ epicId: currentEpicId, chatId: taskId }),
     [currentEpicId, taskId],
+  );
+  // Text typed while the window was starting, if this is the chat it restored.
+  const signedInUserId = useAuthStore((state) => state.profile?.userId ?? null);
+  const startupText = useMemo<ComposerStartupText>(
+    () => ({ take: () => takeStartupKeys(draftAddress, signedInUserId) }),
+    [draftAddress, signedInUserId],
   );
   const readingWidth = useReadingWidthStyle();
   const focusLayout = use(ComposerFocusLayoutContext);
@@ -1377,30 +1389,32 @@ function ChatComposerImpl(props: ChatComposerProps) {
                     />
                   }
                   editor={
-                    <ChatComposerEditorSlot
-                      ref={editorRef}
-                      pickerStore={pickerStore}
-                      initialContent={initialContent}
-                      initialSelection={initialSelection}
-                      slashProviderId={harnessId}
-                      hasPastedImageBytes={hasPastedImageBytes}
-                      ingestPastedComposerImages={ingestPastedComposerImages}
-                      isActive={focused}
-                      disabled={false}
-                      onDocumentChange={handleDocumentChangeNotingEdit}
-                      onAuthoredDocumentChange={handleAuthoredDocumentChange}
-                      onUserInput={handleUserInput}
-                      onSelectionChange={handleSelectionChange}
-                      onSubmit={handleSubmitDraft}
-                      steerHintActive={steerHintActive}
-                      suggestedPrompt={offeredSuggestion}
-                      onAcceptSuggestion={fillSuggestedPrompt}
-                      onPaste={onPaste}
-                      onDragOver={onDragOver}
-                      onDrop={onDrop}
-                      onEditorReady={handleEditorReady}
-                      onFocus={handleComposerFocus}
-                    />
+                    <ComposerStartupTextContext value={startupText}>
+                      <ChatComposerEditorSlot
+                        ref={editorRef}
+                        pickerStore={pickerStore}
+                        initialContent={initialContent}
+                        initialSelection={initialSelection}
+                        slashProviderId={harnessId}
+                        hasPastedImageBytes={hasPastedImageBytes}
+                        ingestPastedComposerImages={ingestPastedComposerImages}
+                        isActive={focused}
+                        disabled={false}
+                        onDocumentChange={handleDocumentChangeNotingEdit}
+                        onAuthoredDocumentChange={handleAuthoredDocumentChange}
+                        onUserInput={handleUserInput}
+                        onSelectionChange={handleSelectionChange}
+                        onSubmit={handleSubmitDraft}
+                        steerHintActive={steerHintActive}
+                        suggestedPrompt={offeredSuggestion}
+                        onAcceptSuggestion={fillSuggestedPrompt}
+                        onPaste={onPaste}
+                        onDragOver={onDragOver}
+                        onDrop={onDrop}
+                        onEditorReady={handleEditorReady}
+                        onFocus={handleComposerFocus}
+                      />
+                    </ComposerStartupTextContext>
                   }
                   toolbar={
                     <ChatComposerToolbarSlot
