@@ -26,7 +26,7 @@ import {
   type SettingsItemEdit,
   type SettingsSave,
 } from "@traycer/protocol/host/environment/settings-save-mapping";
-import { useEnvironmentHostReadQuery } from "@/hooks/bots/use-environment-host-read-query";
+import { useEnvironmentHostReadQuery } from "@/hooks/environment/use-environment-host-read-query";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";

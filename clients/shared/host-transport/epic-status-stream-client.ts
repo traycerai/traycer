@@ -24,9 +24,9 @@
  * Retry button to a channel that no longer exists.
  */
 import {
-  epicStatusSubscribeServerFrameSchemaV12,
+  epicStatusSubscribeServerFrameSchemaV13,
   EPIC_STATUS_DURABILITY_LEGS_MINOR,
-  type EpicStatusSubscribeServerFrameV12,
+  type EpicStatusSubscribeServerFrameV13,
 } from "@traycer/protocol/host/epic/status-subscribe";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type {
@@ -38,8 +38,8 @@ import type { IStreamClient } from "./i-stream-client";
 
 export const EPIC_STATUS_SUBSCRIBE_METHOD = "epic.status.subscribe";
 
-type StatusServerFrame<Kind extends EpicStatusSubscribeServerFrameV12["kind"]> =
-  Extract<EpicStatusSubscribeServerFrameV12, { readonly kind: Kind }>;
+type StatusServerFrame<Kind extends EpicStatusSubscribeServerFrameV13["kind"]> =
+  Extract<EpicStatusSubscribeServerFrameV13, { readonly kind: Kind }>;
 
 export type EpicStatusSnapshotFrame = StatusServerFrame<"snapshot">;
 
@@ -54,7 +54,7 @@ export type EpicStatusSnapshotFrame = StatusServerFrame<"snapshot">;
  * two is what makes a cursor-less lane lossy.
  */
 export type EpicStatusTransitionFrame = Exclude<
-  EpicStatusSubscribeServerFrameV12,
+  EpicStatusSubscribeServerFrameV13,
   { readonly kind: "snapshot" } | { readonly kind: "pong" }
 >;
 
@@ -141,10 +141,11 @@ export class EpicStatusStreamClient {
     if (binaryPayload !== null) return;
     // The top schema, deliberately, even on an `@1.0` session: zod STRIPS
     // unknown keys, so parsing a negotiated-`@1.2` frame through an older
-    // union would silently drop the very legs this lane negotiated for. The
-    // superset parses them all, and the negotiated minor - not the frame - is what
-    // says whether an absent leg means unknown or unsupported.
-    const parsed = epicStatusSubscribeServerFrameSchemaV12.safeParse(envelope);
+    // union would silently drop the very legs this lane negotiated for, and a
+    // `@1.3` `chatMigrationResult` would not parse at all. The superset parses
+    // them all, and the negotiated minor - not the frame - is what says whether
+    // an absent leg means unknown or unsupported.
+    const parsed = epicStatusSubscribeServerFrameSchemaV13.safeParse(envelope);
     if (!parsed.success) return;
     const frame = parsed.data;
     if (frame.kind === "pong") return;

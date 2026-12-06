@@ -7,7 +7,6 @@ import {
 } from "@/lib/router-settled";
 import { tabNavigationController } from "@/lib/tab-navigation";
 import { isStartupNavigationIntent } from "@/lib/host/startup-navigation-intent";
-import { declareTracyPlaceLanding } from "@/lib/bots/tracy-place-traversal";
 import { useWindowsBridgeHydrated } from "@/providers/windows-bridge-context";
 import {
   consumeDesktopRestoredRoute,
@@ -179,9 +178,6 @@ export function TabNavigationRouteBridge(): null {
         // the rest of the session, long after the throw was handled upstream.
         skipRestoredRouteObservationRef.current = false;
       }
-      // The restored entry says where the Tracy surface was: it is read as a
-      // landing, not as an entry the app wrote for where the surface is now.
-      declareTracyPlaceLanding(router.history.location);
     });
     const cancelSynchronization = runWhenRouterSettled(router, () => {
       if (routersWithoutAuthAdmission.has(router)) return;

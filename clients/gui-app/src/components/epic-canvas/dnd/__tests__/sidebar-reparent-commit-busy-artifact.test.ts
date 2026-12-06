@@ -7,7 +7,6 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { QueryClient } from "@tanstack/react-query";
 import { commitSidebarReparentDrop } from "@/components/epic-canvas/dnd/root-dnd-commits";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { useEpicSidebarExpansionStore } from "@/stores/epics/epic-sidebar-expansion-store";
@@ -88,8 +87,6 @@ function newSession(
   return handle;
 }
 
-const queryClient = new QueryClient();
-
 describe("commitSidebarReparentDrop while the artifact's reparent is busy", () => {
   afterEach(() => {
     __getOpenEpicRegistryForTests().disposeAll();
@@ -124,17 +121,14 @@ describe("commitSidebarReparentDrop while the artifact's reparent is busy", () =
 
     const expand = vi.spyOn(useEpicSidebarExpansionStore.getState(), "expand");
     expand.mockClear();
-    await expect(
-      commitSidebarReparentDrop({
-        epicId: "epic-1",
-        sourceNodeId: sourceId,
-        newParentId: laterParentId,
-        panelId: "artifacts",
-        viewTabId: "tab-1",
-        queryClient,
-        hostBinding: null,
-      }),
-    ).resolves.toBeUndefined();
+    commitSidebarReparentDrop({
+      epicId: "epic-1",
+      sourceNodeId: sourceId,
+      newParentId: laterParentId,
+      panelId: "artifacts",
+      viewTabId: "tab-1",
+    });
+    await Promise.resolve();
 
     expect(expand).not.toHaveBeenCalled();
     expect(handle.store.getState().tree.nodeById[sourceId]?.parentId).toBe(

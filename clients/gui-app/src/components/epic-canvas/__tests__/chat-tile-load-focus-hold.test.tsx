@@ -50,7 +50,7 @@ vi.mock(
     ActiveHostWorkspaceControls: () => null,
   }),
 );
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({ data: undefined, error: null }),
 }));
 vi.mock("@/lib/host", () => ({
@@ -66,7 +66,10 @@ vi.mock("@/lib/host", () => ({
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
   useTabHostClient: () => MOCK_HOST_CLIENT,
 }));
-vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+vi.mock("@/hooks/host/use-host-client-for-host-id", async (importActual) => ({
+  ...(await importActual<
+    typeof import("@/hooks/host/use-host-client-for-host-id")
+  >()),
   useHostClientForHostId: (hostId: string | null) =>
     hostId === HOST_ID ? MOCK_HOST_CLIENT : null,
 }));

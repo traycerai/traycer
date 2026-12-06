@@ -292,9 +292,10 @@ const censusRows: ReadonlyArray<{
     route: "task-session-queue",
     sites: [
       {
+        // The tree's row and the task panel's Artifacts tab share one hook.
         name: "Tree artifact Rename",
         source:
-          "src/components/epic-canvas/sidebar/epic-sidebar-artifact-tree.tsx",
+          "src/components/epic-canvas/sidebar/use-artifact-rename-delete.ts",
         evidence: "useEpicRenameArtifact(nodeId, true)",
       },
       {
@@ -324,7 +325,7 @@ const censusRows: ReadonlyArray<{
         name: "Root/sidebar drag reparent",
         source: "src/components/epic-canvas/dnd/root-dnd-commits.ts",
         evidence:
-          'kind: "reparent-artifact",\n      artifactId: input.sourceNodeId,',
+          'kind: "reparent-artifact",\n    artifactId: input.sourceNodeId,',
         relatedEvidence: ["submitWriteCommand({"],
       },
     ],
@@ -352,7 +353,7 @@ const censusRows: ReadonlyArray<{
       {
         name: "Tree artifact Delete",
         source:
-          "src/components/epic-canvas/sidebar/epic-sidebar-artifact-tree.tsx",
+          "src/components/epic-canvas/sidebar/use-artifact-rename-delete.ts",
         evidence: "deleteArtifact.mutate(",
       },
       {

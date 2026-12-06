@@ -27,11 +27,15 @@ import {
   useSideStripCollapseOffered,
   useSideStripDrawnCollapsed,
 } from "../mobile-strip-form-context";
-import { useTabStripController } from "../tab-strip-controller";
+import {
+  useTabStripController,
+  type TabStripController,
+} from "../tab-strip-controller";
 import { TabStripIndicatorScope } from "../tab-strip-indicator-scope";
 import { SideStripFoot } from "./side-strip-foot";
 import { SideStripResizeHandle } from "./side-strip-resize-handle";
 import { SideStripRowList } from "./side-strip-row-list";
+import { TaskList } from "./task-list";
 import { SideStripSkeleton } from "./side-strip-skeleton";
 import { SideStripTopBlock } from "./side-strip-top-block";
 import { StripNeedsYouScope } from "./strip-needs-you-scope";
@@ -106,12 +110,13 @@ export function SideTabStrip(props: {
   );
   return (
     <ColumnEdgeContext.Provider value={edge}>
-      {/* One clock for every row's and tile's card, the home row's included:
-          the first waits, the next one along opens at once. */}
-      <HoverCardGroup>
+      {/* One clock for every row's and tile's card, the home row's included.
+          A task's card opens as soon as the pointer is on its row, and the
+          next one along replaces it. */}
+      <HoverCardGroup openDelayMs={0}>
         <nav
           ref={bindStrip}
-          aria-label="Tabs"
+          aria-label={mobileForm === null ? "Tasks" : "Tabs"}
           data-testid="side-tab-strip"
           data-edge={edge}
           data-collapsed={collapsed}
@@ -145,22 +150,27 @@ export function SideTabStrip(props: {
               homeTabDrawn={controller.homeTabDrawn}
               homeIsActive={controller.homeIsActive}
               onHomeTab={controller.onHomeTab}
-              tracy={controller.tracy}
               onNewTab={controller.onNewTab}
               onToggleCollapsed={collapseOffered ? widthEasing.toggle : null}
               taskCount={controller.tabs.length}
+              openTabRows={mobileForm !== null}
             />
             <TabStripIndicatorScope indicators={controller.indicators}>
               <StripSectionsScope controller={controller}>
-                {hydrated ? (
+                {mobileForm !== null && hydrated ? (
+                  // The phone shell switches and starts tasks from its rows,
+                  // so it keeps the open tabs, collapsed or not.
                   <SideStripRowList
                     controller={controller}
                     edge={edge}
                     variant={variant}
                   />
                 ) : (
-                  <SideStripSkeleton
-                    count={persistedStripCount}
+                  <TaskListBody
+                    controller={controller}
+                    edge={edge}
+                    hydrated={hydrated}
+                    skeletonCount={persistedStripCount}
                     variant={variant}
                   />
                 )}
@@ -192,6 +202,34 @@ export function SideTabStrip(props: {
       </HoverCardGroup>
     </ColumnEdgeContext.Provider>
   );
+}
+
+/**
+ * The open tabs, once the windows bridge has hydrated: the task list, or on
+ * the rail, which has no room for its titles, the tabs' tiles.
+ */
+function TaskListBody(props: {
+  readonly controller: TabStripController;
+  readonly edge: EdgeSide;
+  readonly hydrated: boolean;
+  readonly skeletonCount: number;
+  readonly variant: SideTabRowVariant;
+}): ReactNode {
+  if (!props.hydrated) {
+    return (
+      <SideStripSkeleton count={props.skeletonCount} variant={props.variant} />
+    );
+  }
+  if (props.variant === "collapsed") {
+    return (
+      <SideStripRowList
+        controller={props.controller}
+        edge={props.edge}
+        variant="collapsed"
+      />
+    );
+  }
+  return <TaskList controller={props.controller} edge={props.edge} />;
 }
 
 /**

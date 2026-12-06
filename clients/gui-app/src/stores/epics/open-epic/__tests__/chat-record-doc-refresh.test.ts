@@ -1,6 +1,6 @@
 /**
  * Regression pin for the doc-over-doc waiver in
- * `chatRowSupersedesOnSnapshot` (`runtime/chat-record-table.ts`).
+ * `snapshotReplacesHeld` (`runtime/chat-record-table.ts`).
  *
  * A doc-resident chat has no registry head seq, so the host reports
  * `revision: 0` on EVERY answer (`chat-record-summary.ts`, which says so).
@@ -21,15 +21,18 @@
  * header explains the `getCurrentUserId: () => null` convention.
  */
 import { describe, expect, it } from "vitest";
-import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV110 } from "@traycer/protocol/host/epic/chat-records";
 import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
-import { createChatRecordTable } from "../runtime/chat-record-table";
+import {
+  createChatRecordTable,
+  type ChatRecordTable,
+} from "../runtime/chat-record-table";
 
 const CHAT_ID = "chat-doc-1";
 
 function record(
-  overrides: Partial<ChatRecordSummaryV17>,
-): ChatRecordSummaryV17 {
+  overrides: Partial<ChatRecordSummaryV110>,
+): ChatRecordSummaryV110 {
   return {
     chatId: CHAT_ID,
     ownerUserId: "user-a",
@@ -48,6 +51,7 @@ function record(
     docResident: false,
     evicted: false,
     pendingMove: false,
+    publicId: null,
     ...overrides,
   };
 }
@@ -263,5 +267,87 @@ describe("createChatRecordTable - confirmed mutation caller revision guard", () 
     });
     expect(table.current().byId[CHAT_ID].title).toBe("Pushed");
     expect(table.current().byId[CHAT_ID].docResident).toBe(false);
+  });
+});
+
+/** How a row reaches the table, by each path one arrives by. */
+type Ingest = (table: ChatRecordTable, row: ChatRecordSummaryV110) => void;
+
+const INGEST_PATHS: readonly {
+  readonly path: string;
+  readonly ingest: Ingest;
+}[] = [
+  {
+    path: "a list answer",
+    ingest: (table, row) => table.applyRecords([row], table.ingestSeq()),
+  },
+  {
+    path: "a pushed row",
+    ingest: (table, row) =>
+      table.applyDelta({ kind: "upsert", epicId: "epic-doc", record: row }),
+  },
+  {
+    path: "a confirmed write",
+    ingest: (table, row) =>
+      table.applyConfirmedMutation({ kind: "upsert", record: row }),
+  },
+];
+
+/**
+ * A chat's kind is written once: a held kind survives every row that replaces
+ * the held one, and a row at the held revision that states a missing kind
+ * fills it and moves nothing else, on every path a row arrives by.
+ */
+describe("createChatRecordTable - a chat's kind", () => {
+  it.each(INGEST_PATHS)(
+    "fills a missing kind from $path at the held revision, keeping every other held field",
+    ({ ingest }) => {
+      const table = freshTable();
+      table.applyRecords([record({ revision: 4, title: "Held" })], null);
+
+      ingest(table, record({ revision: 4, title: "Other", chatKind: "bot" }));
+
+      expect(table.current().byId[CHAT_ID]).toMatchObject({
+        chatKind: "bot",
+        title: "Held",
+      });
+    },
+  );
+
+  it.each(INGEST_PATHS)(
+    "keeps a held kind when $path replaces the row without it or with another",
+    ({ ingest }) => {
+      const table = freshTable();
+      table.applyRecords([record({ revision: 4, chatKind: "bot" })], null);
+
+      ingest(table, record({ revision: 5, title: "Unlabelled" }));
+      expect(table.current().byId[CHAT_ID]).toMatchObject({
+        chatKind: "bot",
+        title: "Unlabelled",
+      });
+
+      ingest(table, record({ revision: 6, title: "Other", chatKind: "agent" }));
+      expect(table.current().byId[CHAT_ID]).toMatchObject({
+        chatKind: "bot",
+        title: "Other",
+      });
+    },
+  );
+
+  it("keeps a pushed row's kind when the list answer stating its home leaves it out", () => {
+    const table = freshTable();
+    table.applyDelta({
+      kind: "upsert",
+      epicId: "epic-doc",
+      record: record({ revision: 3, chatKind: "agent" }),
+    });
+    expect(table.current().byId[CHAT_ID].docResident).toBeNull();
+
+    table.applyRecords([record({ revision: 3 })], table.ingestSeq());
+
+    expect(table.current().byId[CHAT_ID]).toMatchObject({
+      docResident: false,
+      chatKind: "agent",
+    });
   });
 });

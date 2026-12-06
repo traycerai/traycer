@@ -10,6 +10,7 @@ import { newChatBoundHostId } from "@/lib/drafts/draft-mirror-coordinator";
 import type { DraftState } from "@/stores/composer/composer-draft-store";
 import type { NewConversationModalDraftPatch } from "@/stores/epics/new-conversation-modal-store";
 import {
+  landingDraftShownNow,
   landingRowIsForeign,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
@@ -160,6 +161,8 @@ function landingRows(
     )
       continue;
     if (isEmptyLandingDraftContent(draft.content)) continue;
+    // Another account's New task or New factory stays hidden, and kept.
+    if (!landingDraftShownNow(draft)) continue;
     rows.push({
       kind: "landing",
       ...commonFields(

@@ -127,11 +127,19 @@ export function parseLandingDraft(
   // a non-null object `content`; a legacy prompt-only entry has no `content`
   // and is dropped — intended (no back-compat; dev feature).
   const content = parseJsonValue(obj.content);
+  // A device-only draft keeps its text in `deviceOnly`, its `content` null.
+  const deviceOnly = parseJsonValue(obj.deviceOnly) ?? null;
+  const deviceOnlyRow =
+    content === null &&
+    deviceOnly !== null &&
+    typeof deviceOnly === "object" &&
+    !Array.isArray(deviceOnly);
   if (
-    content === undefined ||
-    content === null ||
-    typeof content !== "object" ||
-    Array.isArray(content)
+    !deviceOnlyRow &&
+    (content === undefined ||
+      content === null ||
+      typeof content !== "object" ||
+      Array.isArray(content))
   ) {
     return null;
   }
@@ -141,7 +149,7 @@ export function parseLandingDraft(
   const sandboxSetupStage = parseJsonValue(obj.sandboxSetupStage);
   return {
     id: obj.id,
-    content,
+    content: content ?? null,
     selection: parseJsonValue(obj.selection) ?? null,
     lastTouchedAt:
       typeof obj.lastTouchedAt === "number" &&
@@ -181,6 +189,7 @@ export function parseLandingDraft(
       : {}),
     ...(obj.retainedEdit === true ? { retainedEdit: true } : {}),
     ...(sandboxSetupFixFile === undefined ? {} : { sandboxSetupFixFile }),
+    ...(deviceOnlyRow ? { deviceOnly } : {}),
     ...(sandboxSetupOrigin === undefined ? {} : { sandboxSetupOrigin }),
     ...(sandboxSetupStage === undefined ? {} : { sandboxSetupStage }),
   };

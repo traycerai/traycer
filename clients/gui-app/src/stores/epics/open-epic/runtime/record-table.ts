@@ -297,6 +297,13 @@ export interface RecordTableRecencyRules<TRow> {
 }
 
 /**
+ * Which supersession rule admitted a row: an answer's
+ * ({@link RecordTablePlane.supersedesOnSnapshot}, a point read included) or a
+ * delta's ({@link RecordTablePlane.supersedesOnUpsert}).
+ */
+export type RecordAdmissionRule = "snapshot" | "upsert";
+
+/**
  * Everything the shared algorithm cannot know about one plane's rows.
  *
  * Every member here is a fact about the plane, not a tuning knob: a wrong
@@ -339,6 +346,16 @@ export interface RecordTablePlane<TRow, TSlice> {
   readonly supersedesOnSnapshot: (candidate: TRow, held: TRow) => boolean;
   /** Whether a row a DELTA carried replaces the one held. */
   readonly supersedesOnUpsert: (candidate: TRow, held: TRow) => boolean;
+  /**
+   * The row an admitted `candidate` leaves in the map: the one place a plane
+   * keeps a held value no replacement may move. `rule` names the supersession
+   * rule that admitted it; `held` is undefined for a row the table did not hold.
+   */
+  readonly landedRow: (
+    candidate: TRow,
+    held: TRow | undefined,
+    rule: RecordAdmissionRule,
+  ) => TRow;
   /**
    * How a RECENCY PATCH lands on this plane's rows, or `null` for a plane
    * whose rows have no recency a patch can name.
@@ -762,7 +779,7 @@ export function createRecordTable<TRow, TSlice>(
           }
           if (!plane.supersedesOnSnapshot(row, held)) continue;
         }
-        setRow(key, row);
+        setRow(key, plane.landedRow(row, held, "snapshot"));
       }
       snapshotFence = ingestSeq;
       if (fenceHeldBack) snapshotIncompleteSeq += 1;
@@ -822,7 +839,7 @@ export function createRecordTable<TRow, TSlice>(
       // Past the fence the last snapshot left: an answer already in flight
       // cannot carry this row's new version, so its omission - or its stale
       // copy, via the revision test above - must not defeat it.
-      setRow(key, row);
+      setRow(key, plane.landedRow(row, held, "upsert"));
       // AFTER admission, not before: a delta the supersession rules rejected
       // introduced nothing, so it left the representation exactly as complete
       // as it found it.
@@ -836,7 +853,7 @@ export function createRecordTable<TRow, TSlice>(
       const key = plane.rowKey(row);
       const held = rows.get(key);
       if (held === undefined || plane.supersedesOnSnapshot(row, held)) {
-        setRow(key, row);
+        setRow(key, plane.landedRow(row, held, "snapshot"));
       }
       return recompute(false);
     },

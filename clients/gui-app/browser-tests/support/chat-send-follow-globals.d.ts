@@ -34,6 +34,8 @@ interface ChatFollowDriver {
   ) => void;
   readonly lastMessageId: () => string | null;
   readonly probe: () => ChatFollowReading;
+  /** Parks a message as the tile parks one; nothing is sent. */
+  readonly park: (text: string) => void;
   readonly host: {
     readonly accept: (messageId: string) => void;
     readonly turnStarted: (messageId: string) => void;

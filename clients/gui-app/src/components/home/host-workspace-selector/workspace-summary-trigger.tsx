@@ -2,10 +2,10 @@ import { useState, type ButtonHTMLAttributes, type Ref } from "react";
 import { ChevronDown, TriangleAlert } from "lucide-react";
 import { Slot } from "radix-ui";
 import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
+  PickerPopover,
+  PickerPopoverContent,
+  PickerPopoverTrigger,
+} from "@/components/home/pickers/picker-popover";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { HoverCard } from "@/components/ui/hover-card";
 import { cn } from "@/lib/utils";
@@ -131,18 +131,18 @@ export function WorkspaceSummaryTrigger(
     if (items.length === 0) return trigger;
     return (
       <>
-        <Popover
+        <PickerPopover
           open={readOnlyPopoverOpen}
           onOpenChange={setReadOnlyPopoverOpen}
         >
           <HoverCard
             trigger={
-              <PopoverTrigger asChild>
+              <PickerPopoverTrigger asChild>
                 {/* Innermost, so the press guard runs BEFORE the popover's own
                     open handler and can prevent it - `Slot` composes a child's
                     handler ahead of the slot's. */}
                 <Slot.Root {...preview.triggerProps}>{trigger}</Slot.Root>
-              </PopoverTrigger>
+              </PickerPopoverTrigger>
             }
             content={<WorkspaceFolderHoverList items={items} />}
             appearance="preview"
@@ -156,7 +156,8 @@ export function WorkspaceSummaryTrigger(
             testId={null}
             className={null}
           />
-          <PopoverContent
+          <PickerPopoverContent
+            sheetTitle="Folder and branch"
             side="bottom"
             align="start"
             collisionPadding={12}
@@ -182,8 +183,8 @@ export function WorkspaceSummaryTrigger(
               recentWorkspaces={null}
               moveToRecent={false}
             />
-          </PopoverContent>
-        </Popover>
+          </PickerPopoverContent>
+        </PickerPopover>
         <WorkspaceFolderPreviewSheet
           items={items}
           open={preview.open}

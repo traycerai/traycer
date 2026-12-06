@@ -63,7 +63,7 @@ const openSettings = vi.hoisted(() => vi.fn());
 const environmentBinding = vi.hoisted(() => ({
   current: "local" as "local" | "team" | "unresolved",
 }));
-vi.mock("@/hooks/bots/use-host-environment-bindings-query", () => ({
+vi.mock("@/hooks/environment/use-host-environment-bindings-query", () => ({
   useHostEnvironmentBindings: () => ({
     ownSettingsHostIds:
       environmentBinding.current === "local" ? ["host-a"] : [],

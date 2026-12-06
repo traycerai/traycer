@@ -6,8 +6,7 @@ export type TabCloseLockPredicate = (ref: TabRef) => boolean;
 type TabStructuralLockListener = () => void;
 
 // Each feature runtime that locks refs installs its own predicate, and a ref
-// is locked while any of them says so: the phase migration's surfaces and
-// the fixed Tracy entry hold their locks side by side.
+// is locked while any of them says so.
 const structuralPredicates = new Set<TabStructuralLockPredicate>();
 const closePredicates = new Set<TabCloseLockPredicate>();
 let revision = 0;

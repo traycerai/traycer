@@ -15,7 +15,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 16
+              "const": 17
             }
           },
           "required": [
@@ -540,7 +540,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 16
+              "const": 17
             }
           },
           "required": [
@@ -1425,7 +1425,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 16
+              "const": 17
             }
           },
           "required": [
@@ -1500,7 +1500,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 16
+              "const": 17
             }
           },
           "required": [
@@ -4333,6 +4333,30 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                 "versionId",
                                                 "environmentId",
                                                 "repositories"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            "quotedPersonMessage": {
+                                              "type": "object",
+                                              "properties": {
+                                                "messageId": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 255
+                                                },
+                                                "text": {
+                                                  "type": "string"
+                                                },
+                                                "senderUserId": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 255
+                                                }
+                                              },
+                                              "required": [
+                                                "messageId",
+                                                "text",
+                                                "senderUserId"
                                               ],
                                               "additionalProperties": false
                                             }

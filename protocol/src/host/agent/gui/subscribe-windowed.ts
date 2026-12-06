@@ -11,6 +11,7 @@ import {
   openChatEventSchemaPreProviderSelection,
   openMessageSchema,
   openMessageSchemaPreSandboxSetupProposal,
+  openMessageSchemaPreQuotedPerson,
   openMessageSchemaPreFeedbackOrigin,
   openMessageSchemaPreConversationImages,
   openMessageSchemaPreFeedbackDraft,
@@ -885,9 +886,15 @@ export const openChatTranscriptWindowSchemaPreSandboxSetupProposal = lazySchema(
       messages: z.array(openMessageSchemaPreSandboxSetupProposal),
     }),
 );
-/** The live tail: `chat.subscribe@1.48` adds the setup proposal stamp. */
-export const openChatTranscriptWindowSchema = lazySchema(() =>
+/** The tail `chat.subscribe@1.48` ships: the setup proposal stamp, no quoted person message. */
+export const openChatTranscriptWindowSchemaPreQuotedPerson = lazySchema(() =>
   openChatTranscriptWindowSchemaPreSandboxSetupProposal.extend({
+    messages: z.array(openMessageSchemaPreQuotedPerson),
+  }),
+);
+/** The live tail: `chat.subscribe@1.50` adds a tool call's quoted person message. */
+export const openChatTranscriptWindowSchema = lazySchema(() =>
+  openChatTranscriptWindowSchemaPreQuotedPerson.extend({
     messages: z.array(openMessageSchema),
   }),
 );
@@ -1327,9 +1334,15 @@ export const openChatRangeResponseSchemaPreSandboxSetupProposal = lazySchema(
       messages: z.array(openMessageSchemaPreSandboxSetupProposal),
     }),
 );
-/** The live range response: `chat.subscribe@1.48` adds the setup proposal stamp. */
-export const openChatRangeResponseSchema = lazySchema(() =>
+/** The range response `chat.subscribe@1.48` ships: the setup proposal stamp, no quoted person message. */
+export const openChatRangeResponseSchemaPreQuotedPerson = lazySchema(() =>
   openChatRangeResponseSchemaPreSandboxSetupProposal.extend({
+    messages: z.array(openMessageSchemaPreQuotedPerson),
+  }),
+);
+/** The live range response: `chat.subscribe@1.50` adds a tool call's quoted person message. */
+export const openChatRangeResponseSchema = lazySchema(() =>
+  openChatRangeResponseSchemaPreQuotedPerson.extend({
     messages: z.array(openMessageSchema),
   }),
 );

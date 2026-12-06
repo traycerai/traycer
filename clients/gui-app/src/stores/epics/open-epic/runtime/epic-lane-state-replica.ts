@@ -500,6 +500,7 @@ export function createEpicLaneStateReplica(
           candidate.revision > held.revision,
         supersedesOnUpsert: (candidate, held) =>
           candidate.revision > held.revision,
+        landedRow: (candidate) => candidate,
         /**
          * No recency patch can reach this plane, and its rows have nowhere to
          * put one if it did.

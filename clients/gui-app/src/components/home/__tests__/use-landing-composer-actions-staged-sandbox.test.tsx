@@ -256,7 +256,7 @@ vi.mock("@/lib/host/runtime", () => ({
   }),
 }));
 
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({
     data: {
       environments: [

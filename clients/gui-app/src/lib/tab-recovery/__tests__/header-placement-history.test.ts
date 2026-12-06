@@ -124,7 +124,7 @@ describe("closed header placement history", () => {
     // carrying no `home` variant is what makes that unrepresentable rather than
     // merely unused - so adding one, or giving Home a close affordance that
     // reaches the recorder, fails here first instead of silently resurrecting a
-    // second Home on reopen. The READ half is `rejects a home ref` below.
+    // second Home on reopen. The READ half is `drops a persisted split` below.
     const journalledKinds = ["epic", "draft"] as const satisfies ReadonlyArray<
       ClosedHeaderTab["kind"]
     >;
@@ -142,12 +142,12 @@ describe("closed header placement history", () => {
     expect(journalledKinds).not.toContain("home");
   });
 
-  it("rejects a home ref on either side of a persisted split", () => {
+  it("drops a persisted split with a home ref on either side", () => {
     // The READ half. A journal is untrusted input - hand-edited, truncated, or
-    // written by a build where Home WAS recoverable - so the parser refuses a
-    // `home` ref rather than relying on nothing having produced one. Without
-    // this, `restoreSplit` would install a second Home as a split side, which
-    // the per-window singleton has no way to reconcile.
+    // written by a build where Home WAS recoverable - so the parser drops a
+    // split naming a `home` ref rather than relying on nothing having produced
+    // one. Without this, `restoreSplit` would install a second Home as a split
+    // side, which the per-window singleton has no way to reconcile.
     const split = (side: unknown) => ({
       split: {
         kind: "split",
@@ -161,28 +161,25 @@ describe("closed header placement history", () => {
     });
 
     expect(
-      closedHeaderPlacementSchema.safeParse(
+      closedHeaderPlacementSchema.parse(
         split({ kind: "tab", ref: { kind: "home", id: "home" } }),
-      ).success,
-    ).toBe(false);
+      ),
+    ).toEqual({});
     expect(
-      closedHeaderPlacementSchema.safeParse(
+      closedHeaderPlacementSchema.parse(
         split({
           kind: "unavailable",
           previousRef: { kind: "home", id: "home" },
           label: "Home",
         }),
-      ).success,
-    ).toBe(false);
+      ),
+    ).toEqual({});
 
     // Every recoverable kind still parses, so the subtraction removed exactly
     // one member and did not narrow the schema by accident.
     for (const kind of ["epic", "draft", "history", "settings"] as const) {
-      expect(
-        closedHeaderPlacementSchema.safeParse(
-          split({ kind: "tab", ref: { kind, id: `${kind}-1` } }),
-        ).success,
-      ).toBe(true);
+      const placement = split({ kind: "tab", ref: { kind, id: `${kind}-1` } });
+      expect(closedHeaderPlacementSchema.parse(placement)).toEqual(placement);
     }
   });
 });

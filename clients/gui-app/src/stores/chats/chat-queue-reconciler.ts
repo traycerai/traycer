@@ -1978,6 +1978,7 @@ export function addAcceptedAction(
         revertArtifacts: pending.revertArtifacts,
         interviewBlockId: pending.interviewBlockId,
         interviewDeliveryRetry: pending.interviewDeliveryRetry,
+        approvalId: pending.approvalId,
         messageId: pending.messageId,
         acceptedAt: now,
         sentAt: pending.createdAt,

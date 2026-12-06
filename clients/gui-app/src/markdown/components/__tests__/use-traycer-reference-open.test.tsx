@@ -2,7 +2,6 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useCallback, type MouseEvent } from "react";
 import { useTraycerReferenceOpenHandler } from "@/markdown/components/use-traycer-reference-open";
-import { TracyTranscriptOriginScope } from "@/components/bots/tracy-transcript-origin-scope";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
@@ -140,7 +139,7 @@ describe("useTraycerReferenceOpenHandler", () => {
     } satisfies Partial<EpicNodeRef>);
   });
 
-  it("leaves a cross-task reference without a Tracy origin outside a transcript", () => {
+  it("navigates to the other task for a cross-task reference", () => {
     render(<ReferenceButton epicId="epic-2" />);
 
     fireEvent.click(screen.getByRole("button", { name: "Open reference" }));
@@ -148,7 +147,6 @@ describe("useTraycerReferenceOpenHandler", () => {
     expect(testState.navigateToTabIntent.mock.calls[0]?.[1]).toMatchObject({
       kind: "open-epic",
       epicId: "epic-2",
-      tracyOrigin: null,
     });
   });
 
@@ -191,22 +189,6 @@ describe("useTraycerReferenceOpenHandler", () => {
     expect(testState.openTile.mock.results[0]?.value).toBeNull();
     expect(useEpicCanvasStore.getState().openTabOrder).toEqual(openTabsBefore);
     expect(testState.navigateToTabIntent).not.toHaveBeenCalled();
-  });
-
-  it("hands the controller the transcript's bot for a cross-task reference drawn in a Tracy transcript", () => {
-    render(
-      <TracyTranscriptOriginScope botId="bot-1">
-        <ReferenceButton epicId="epic-2" />
-      </TracyTranscriptOriginScope>,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "Open reference" }));
-
-    expect(testState.navigateToTabIntent.mock.calls[0]?.[1]).toMatchObject({
-      kind: "open-epic",
-      epicId: "epic-2",
-      tracyOrigin: { botId: "bot-1" },
-    });
   });
 });
 

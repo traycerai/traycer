@@ -72,7 +72,7 @@ function StopButtonShell(props: {
               variant={undefined}
             />
           ) : (
-            <Square aria-hidden className="size-3" />
+            <Square aria-hidden className="size-3 fill-current" />
           )}
           {props.iconOnly ? null : props.label}
         </Button>

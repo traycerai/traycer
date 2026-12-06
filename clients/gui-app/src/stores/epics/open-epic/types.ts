@@ -17,10 +17,15 @@
  * `OpenEpicState.getArtifactFragment(id)` - the editor escape hatch.
  */
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
+import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type { ChatRunSettings } from "@traycer/protocol/persistence/epic/schemas";
 import type { RoleClaim } from "@traycer/protocol/persistence/epic/role-claims";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
-import type { ChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
+import type {
+  ChatKind,
+  ChatRecordSummary,
+  ChatRecordSummaryV110,
+} from "@traycer/protocol/host/epic/chat-records";
 
 import type {
   ArtifactHead,
@@ -93,6 +98,16 @@ export interface ChatProjection {
   readonly id: string;
   readonly title: string;
   readonly parentId: string | null;
+  /**
+   * Bot facts the chat-record summary carries. Absent on a row whose plane
+   * predates them, which reads as "not a thread, no chosen look, no stated
+   * kind".
+   */
+  readonly appearance?: ChatAppearance | undefined;
+  readonly threadOf?: string | undefined;
+  readonly anchorMessageId?: string | undefined;
+  readonly anchorAt?: number | undefined;
+  readonly chatKind?: ChatKind | undefined;
   readonly createdAt: number;
   readonly updatedAt: number;
   readonly userId: string | null;
@@ -176,7 +191,13 @@ export interface ChatsSlice {
  * type serve both without either plane having to fabricate the other's fact -
  * see {@link ChatProjection.docResident}.
  */
-export interface HeldChatRecordRow extends ChatRecordSummary {
+export interface HeldChatRecordRow
+  extends
+    ChatRecordSummary,
+    Pick<
+      ChatRecordSummaryV110,
+      "appearance" | "threadOf" | "anchorMessageId" | "anchorAt" | "chatKind"
+    > {
   readonly docResident: boolean | null;
   /** See {@link ChatProjection.pendingMove}. */
   readonly pendingMove: boolean;

@@ -1,0 +1,243 @@
+import {
+  useCallback,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type RefObject,
+} from "react";
+import { useShallow } from "zustand/react/shallow";
+import { useDeletedArtifactsAvailable } from "@/hooks/epic/use-deleted-artifacts-available";
+import { useEpicNestedFocusNavigation } from "@/hooks/epic/use-epic-nested-focus-navigation";
+import {
+  useEpicDeleteArtifact,
+  useEpicRenameArtifact,
+} from "@/hooks/epic/use-epic-node-mutations";
+import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { readWriteFieldBusy } from "@/hooks/epic/use-write-field-busy";
+import { useEpicStore } from "@/hooks/use-epic-store";
+import {
+  describeTreeDeleteDisclosure,
+  type TreeDeleteDisclosure,
+} from "@/lib/epic-tree-cascade";
+import {
+  findOpenArtifactInTab,
+  useEpicCanvasStore,
+} from "@/stores/epics/canvas/store";
+import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { captureDeleteConfirmation } from "@/stores/epics/open-epic/runtime/epic-write-adoption-baseline";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+
+/** An artifact row's inline rename and its confirmed delete. */
+export interface ArtifactRenameDelete {
+  readonly isRenaming: boolean;
+  readonly renameValue: string;
+  readonly setRenameValue: (value: string) => void;
+  readonly renameInputRef: RefObject<HTMLInputElement | null>;
+  readonly startRename: () => void;
+  readonly commitRename: () => void;
+  readonly handleRenameKeyDown: (
+    event: KeyboardEvent<HTMLInputElement>,
+  ) => void;
+  readonly performDelete: () => void;
+  readonly confirmDelete: () => void;
+  readonly confirmDeleteOpen: boolean;
+  /** First-open latch: see the note beside `deleteDialogEverOpened`. */
+  readonly renderDeleteDialog: boolean;
+  readonly changeConfirmDeleteOpen: (open: boolean) => void;
+  readonly deleteDisclosure: TreeDeleteDisclosure;
+  readonly deletePending: boolean;
+  /** A rename of this artifact is in flight: the menu's Rename waits for it. */
+  readonly renameBusy: boolean;
+}
+
+export function useArtifactRenameDelete(args: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly nodeId: string;
+  readonly nodeName: string;
+  readonly canMutate: boolean;
+}): ArtifactRenameDelete {
+  const { epicId, tabId, nodeId, nodeName, canMutate } = args;
+  const navigateNested = useEpicNestedFocusNavigation();
+  const prepareCloseCanvasTabFocusTarget = useEpicCanvasStore(
+    (s) => s.prepareCloseCanvasTabFocusTarget,
+  );
+  const markArtifactSelfDeleted = useEpicCanvasStore(
+    (s) => s.markArtifactSelfDeleted,
+  );
+  const unmarkArtifactSelfDeleted = useEpicCanvasStore(
+    (s) => s.unmarkArtifactSelfDeleted,
+  );
+  const deleteArtifact = useEpicDeleteArtifact(nodeId);
+  const renameArtifact = useEpicRenameArtifact(nodeId, true);
+  const renameArtifactInTab = useEpicCanvasStore((s) => s.renameArtifactInTab);
+  const epicHandle = useOpenEpicHandle();
+
+  // `useShallow` is required, not decorative: a deriving selector returns a
+  // fresh object each call, so without it `useSyncExternalStore` sees a change
+  // on every notification and loops. See `epic-sidebar-filter.ts`.
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const restoreAvailable = useDeletedArtifactsAvailable(useEpicSessionHostId());
+  const { confirmedArtifacts, ...deleteDisclosure } = useEpicStore(
+    useShallow((state: OpenEpicState) => ({
+      ...describeTreeDeleteDisclosure({
+        tree: state.tree,
+        kind: "artifact",
+        nodeIds: [nodeId],
+        restoreAvailable,
+      }),
+      // The artifacts the person confirmed the delete against, read only
+      // while the dialog is open.
+      confirmedArtifacts: confirmDeleteOpen ? state.artifacts : null,
+    })),
+  );
+
+  const [isRenaming, setIsRenaming] = useState(false);
+  const [renameValue, setRenameValue] = useState("");
+  const renameInputRef = useRef<HTMLInputElement>(null);
+
+  // Mount the delete dialog on FIRST open and keep it mounted thereafter,
+  // rather than rendering it for every row unconditionally.
+  //
+  // Radix already keeps the dialog CONTENT unmounted while closed, but
+  // `ConfirmDestructiveDialog` itself still ran on every row render - forty
+  // rows' worth, during bursts nobody clicked, and ~105ms of self time in the
+  // burst profile. The latch is what makes gating safe: unmounting the moment
+  // `open` goes false would tear the dialog out from under Radix's exit
+  // transition. Rows never asked to delete anything - all of them, during a
+  // burst or a cold open - never pay for it.
+  const [deleteDialogEverOpened, setDeleteDialogEverOpened] = useState(false);
+  const changeConfirmDeleteOpen = useCallback((open: boolean) => {
+    if (open) setDeleteDialogEverOpened(true);
+    setConfirmDeleteOpen(open);
+  }, []);
+  const deletePending = deleteArtifact.isPending;
+
+  const startRename = useCallback(() => {
+    if (!canMutate || readWriteFieldBusy(epicHandle, "rename", nodeId)) return;
+    setRenameValue(nodeName);
+    setIsRenaming(true);
+    setTimeout(() => {
+      renameInputRef.current?.focus();
+      renameInputRef.current?.select();
+    }, 0);
+  }, [canMutate, epicHandle, nodeId, nodeName]);
+
+  const commitRename = useCallback(() => {
+    if (readWriteFieldBusy(epicHandle, "rename", nodeId)) return;
+    const trimmed = renameValue.trim();
+    if (trimmed.length === 0) {
+      setIsRenaming(false);
+      return;
+    }
+    if (trimmed === nodeName) {
+      setIsRenaming(false);
+      return;
+    }
+    // Settle the editor on COMMIT, not on the ack. The overlay stamped below
+    // IS the feedback, and `useInlineRename` — the shared state machine both
+    // tab strips rename through — already calls `setIsEditing(false)` before
+    // its `onCommit`. Holding the input open for the round trip made this row
+    // the one surface where a rename did not feel instant: every other surface
+    // bound to the node repainted from the overlay while the row the cursor
+    // was in sat there for the whole RPC (~1.2 s against a local host, and
+    // unbounded against a slow one).
+    //
+    // Failure is not silent: the mutation hook toasts (`Couldn't rename
+    // artifact.`) and `retire("failed")` rolls the overlay back to the old
+    // title, so the row reverts under a toast rather than never leaving edit
+    // mode. Deliberately NOT re-opening the editor on failure — that would
+    // steal focus seconds later, wherever the user had moved on to.
+    setIsRenaming(false);
+    // The command queue owns the optimistic overlay and its terminal record.
+    void renameArtifact
+      .mutateAsync({ epicId, artifactId: nodeId, title: trimmed })
+      .then(
+        (result) => {
+          if (result.updated) renameArtifactInTab(tabId, nodeId, trimmed, null);
+        },
+        () => {},
+      );
+  }, [
+    epicHandle,
+    epicId,
+    nodeName,
+    nodeId,
+    renameArtifactInTab,
+    renameArtifact,
+    renameValue,
+    tabId,
+  ]);
+
+  const handleRenameKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLInputElement>) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        commitRename();
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        setIsRenaming(false);
+      }
+    },
+    [commitRename],
+  );
+
+  const performDelete = () => {
+    if (!canMutate) return;
+    changeConfirmDeleteOpen(true);
+  };
+
+  const confirmDelete = () => {
+    markArtifactSelfDeleted(nodeId);
+    const handleDeleteSuccess = () => {
+      changeConfirmDeleteOpen(false);
+      const found = findOpenArtifactInTab(tabId, nodeId);
+      if (found !== null) {
+        navigateNested(
+          epicId,
+          tabId,
+          () =>
+            prepareCloseCanvasTabFocusTarget(
+              tabId,
+              found.paneId,
+              found.instanceId,
+            ),
+          "user",
+        );
+      }
+    };
+    const handleDeleteError = () => {
+      unmarkArtifactSelfDeleted(nodeId);
+    };
+    deleteArtifact.mutate(
+      {
+        epicId,
+        artifactId: nodeId,
+        ...captureDeleteConfirmation({
+          taskId: epicId,
+          artifactId: nodeId,
+          artifacts: confirmedArtifacts,
+        }),
+      },
+      { onSuccess: handleDeleteSuccess, onError: handleDeleteError },
+    );
+  };
+
+  return {
+    isRenaming,
+    renameValue,
+    setRenameValue,
+    renameInputRef,
+    startRename,
+    commitRename,
+    handleRenameKeyDown,
+    performDelete,
+    confirmDelete,
+    confirmDeleteOpen,
+    renderDeleteDialog: confirmDeleteOpen || deleteDialogEverOpened,
+    changeConfirmDeleteOpen,
+    deleteDisclosure,
+    deletePending,
+    renameBusy: renameArtifact.isPending,
+  };
+}

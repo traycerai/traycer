@@ -71,6 +71,12 @@ export function activeChatFilters(value: unknown): Record<string, ChatFilter> {
   return active;
 }
 
+// ─── Sidebar width (global) ────────────────────────────────────────────────
+// The default the store's persisted width starts at; see the store.
+export const DEFAULT_SIDEBAR_WIDTH_PX = 400;
+/** The default until v4; see `migrateLeftPanelPersistedState`. */
+const V3_DEFAULT_SIDEBAR_WIDTH_PX = 320;
+
 /**
  * v2 replaces the binary `chatShowArchivedByEpicId` preference with the full
  * three-state archive visibility model. A legacy `true` meant exactly what
@@ -78,8 +84,15 @@ export function activeChatFilters(value: unknown): Record<string, ChatFilter> {
  *
  * v3 adds ownership to each chat filter. An older filter without it defaults
  * to All.
+ *
+ * v4 widens the default. Every record carries a width whether or not its
+ * owner ever dragged the edge, so a record from before v4 still at the old
+ * default never chose it and moves to the new one; any other width is kept.
  */
-export function migrateLeftPanelPersistedState(persisted: unknown): unknown {
+export function migrateLeftPanelPersistedState(
+  persisted: unknown,
+  version: number,
+): unknown {
   if (!isRecord(persisted)) return persisted;
   const archiveVisibilityByEpicId: Record<string, ChatArchiveVisibility> = {};
   if (isRecord(persisted.chatArchiveVisibilityByEpicId)) {
@@ -106,10 +119,14 @@ export function migrateLeftPanelPersistedState(persisted: unknown): unknown {
   delete migrated.chatShowArchivedByEpicId;
   migrated.chatFilterByEpicId = activeChatFilters(persisted.chatFilterByEpicId);
   migrated.chatArchiveVisibilityByEpicId = archiveVisibilityByEpicId;
+  if (version < 4 && migrated.sidebarWidthPx === V3_DEFAULT_SIDEBAR_WIDTH_PX) {
+    migrated.sidebarWidthPx = DEFAULT_SIDEBAR_WIDTH_PX;
+  }
   return migrated;
 }
 
 export const LEFT_PANEL_MIGRATION = {
-  version: 3,
-  migrate: (persisted: unknown) => migrateLeftPanelPersistedState(persisted),
+  version: 4,
+  migrate: (persisted: unknown, version: number) =>
+    migrateLeftPanelPersistedState(persisted, version),
 } satisfies PersistMigration;

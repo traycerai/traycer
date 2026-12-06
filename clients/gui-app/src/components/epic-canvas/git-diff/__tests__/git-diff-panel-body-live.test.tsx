@@ -992,7 +992,7 @@ describe("<GitDiffPanelBodyLive /> workspace switcher integration", () => {
     // A broken worktree is a degrade, not "no folders" - the panel must not
     // reuse the empty "add folders" nudge, and must not hang on the skeleton.
     expect(screen.getByTestId("git-roots-unavailable")).toBeDefined();
-    expect(screen.queryByText("No git folders available")).toBeNull();
+    expect(screen.queryByText("Add a folder to see changes")).toBeNull();
     expect(screen.queryByTestId("diff-loading-skeleton")).toBeNull();
     // The picker SURVIVES the degrade. It used to be asserted absent here,
     // which codified the dead end: every degraded state is reached by a host
@@ -1148,7 +1148,7 @@ describe("<GitDiffPanelBodyLive /> workspace switcher integration", () => {
     renderPanel(rootSelected);
 
     expect(screen.getByTestId("diff-loading-skeleton")).toBeDefined();
-    expect(screen.queryByText("No git folders available")).toBeNull();
+    expect(screen.queryByText("Add a folder to see changes")).toBeNull();
   });
 
   it("keeps the dead empty state when every non-git row is a resolved fact", () => {
@@ -1162,10 +1162,7 @@ describe("<GitDiffPanelBodyLive /> workspace switcher integration", () => {
     ];
     renderPanel(rootSelected);
 
-    expect(screen.getByText("No git folders available")).toBeDefined();
-    expect(
-      screen.getByText("Add folders to the agent to get started"),
-    ).toBeDefined();
+    expect(screen.getByText("Add a folder to see changes")).toBeDefined();
     expect(screen.queryByTestId("diff-loading-skeleton")).toBeNull();
   });
 
@@ -1515,7 +1512,7 @@ describe("<GitDiffPanelBodyLive /> workspace switcher integration", () => {
       // "Add folders to the agent to get started" names a remedy on a
       // machine that never answered, and cannot be told apart from a host that
       // answered with nothing.
-      expect(screen.queryByText("No git folders available")).toBeNull();
+      expect(screen.queryByText("Add a folder to see changes")).toBeNull();
     });
 
     it("re-dials on Retry, since nothing else will", () => {
@@ -1675,7 +1672,7 @@ describe("<GitDiffPanelBodyLive /> workspace switcher integration", () => {
         screen.getByTestId("git-bindings-unreadable-message").textContent,
       ).toBe("worktree.listBindingsForEpic: not authorized");
       expect(screen.queryByTestId("git-host-unreachable")).toBeNull();
-      expect(screen.queryByText("No git folders available")).toBeNull();
+      expect(screen.queryByText("Add a folder to see changes")).toBeNull();
     });
 
     it("keeps the host picker reachable on an answered refusal too", () => {

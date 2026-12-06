@@ -60,6 +60,7 @@ const registryMock = vi.hoisted(() => {
     },
   };
   return {
+    // Modules subscribe to the registry's own change feed when they load.
     getOpenEpicRegistry: () => ({
       get: () => handle,
       peek: () => handle,
@@ -81,7 +82,10 @@ const registryMock = vi.hoisted(() => {
   };
 });
 
-vi.mock("@/lib/registries/epic-session-registry", () => ({
+vi.mock("@/lib/registries/epic-session-registry", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/registries/epic-session-registry")
+  >()),
   getOpenEpicRegistry: registryMock.getOpenEpicRegistry,
 }));
 

@@ -95,7 +95,7 @@ vi.mock(
     }),
   }),
 );
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({ data: undefined }),
 }));
 vi.mock("@/components/settings/move-sheet", () => ({
@@ -156,7 +156,7 @@ vi.mock("@/hooks/auth/use-registered-hosts-query", () => ({
 // The environment label resolver is a per-host query hook (Tracy Bots);
 // mocked here for the same reason the fleet views are: this suite mounts no
 // QueryClient and the label is not what it tests.
-vi.mock("@/hooks/bots/use-host-environment-labels", () => ({
+vi.mock("@/hooks/environment/use-host-environment-labels", () => ({
   useHostEnvironmentLabelResolver: () => () => null,
 }));
 vi.mock("@/hooks/host/use-fleet-update-views", async () => {

@@ -35,7 +35,7 @@
 import { marked } from "marked";
 
 /** Blocks read as one line, so they need a visible separator between them. */
-const BLOCK_SEPARATOR = " · ";
+export const BLOCK_SEPARATOR = " · ";
 
 const MERMAID_LABEL = "Diagram";
 const WIREFRAME_LABEL = "Wireframe";

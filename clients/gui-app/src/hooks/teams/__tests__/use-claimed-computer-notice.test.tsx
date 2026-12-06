@@ -128,7 +128,7 @@ vi.mock("@/hooks/auth/use-registered-hosts-query", () => ({
     dataUpdatedAt: mocks.hosts.updatedAt,
   }),
 }));
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({
     data: mocks.environments.current,
   }),

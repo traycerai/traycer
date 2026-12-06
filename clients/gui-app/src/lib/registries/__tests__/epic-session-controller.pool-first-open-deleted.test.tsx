@@ -425,7 +425,6 @@ describe("a first open of a task another desktop deleted", () => {
       openEpicFromList(router.navigate, EPIC_ID, "/epics", {
         title: TITLE,
         source: "message_task_chip",
-        tracyOrigin: null,
       });
     });
     const tabId = await openedTabId();

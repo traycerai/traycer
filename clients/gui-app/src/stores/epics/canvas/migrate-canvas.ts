@@ -22,6 +22,7 @@ import type {
   TileGroup,
   TileLayoutNode,
   TilePane,
+  TilePaneRole,
 } from "./tile-tree";
 import { normalizeSizes } from "./tile-tree";
 import { createEmptyCanvas, reconcileCanvasInvariants } from "./canvas-state";
@@ -80,14 +81,25 @@ function parsePane(
     seen,
     activeTabId,
   );
-  return {
+  const role = parsePaneRole(value.role);
+  const pane: TilePane = {
     kind: "pane",
     id: value.id,
     tabInstanceIds,
     activeTabId,
     previewTabId,
     activationHistory,
+    ...(role === null ? {} : { role }),
   };
+  // Only an opener still empty is waiting for its landing.
+  if (value.seededOpener !== true || tabInstanceIds.length > 0) return pane;
+  return { ...pane, seededOpener: true };
+}
+
+/** Only the two known roles survive a load. Anything else is a free pane. */
+function parsePaneRole(value: unknown): TilePaneRole | null {
+  if (value === "bots" || value === "threads") return value;
+  return null;
 }
 
 /** Retire legacy automatic picker tabs without collapsing their panes. */
@@ -283,6 +295,8 @@ export function serializeTileNode(node: TileLayoutNode): DesktopJsonValue {
       activeTabId: node.activeTabId,
       previewTabId: node.previewTabId,
       activationHistory: node.activationHistory,
+      ...(node.role === undefined ? {} : { role: node.role }),
+      ...(node.seededOpener === true ? { seededOpener: true } : {}),
     };
   }
   return {

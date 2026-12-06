@@ -92,6 +92,7 @@ export function PromptSuggestionAcceptKeyFixture(): ReactElement {
       <div className="flex border bg-card p-3">
         <ChatComposerEditorSlot
           ref={editorRef}
+          chatId="chat-1"
           pickerStore={pickerStore}
           initialContent={EMPTY_DOCUMENT}
           initialSelection={null}
@@ -104,6 +105,7 @@ export function PromptSuggestionAcceptKeyFixture(): ReactElement {
           onSelectionChange={NOOP}
           onSubmit={onSubmit}
           steerHintActive={false}
+          introPlaceholder={null}
           suggestedPrompt={offered}
           onAcceptSuggestion={fill}
           onPaste={NOOP}

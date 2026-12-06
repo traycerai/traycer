@@ -15,7 +15,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/hooks/rate-limits/use-profile-usage-comparison", () => ({
   useProfileUsageComparison: () => mocks.comparison,
 }));
-vi.mock("@/hooks/bots/use-host-environment-bindings-query", () => ({
+vi.mock("@/hooks/environment/use-host-environment-bindings-query", () => ({
   useHostEnvironmentBindings: () => ({
     ownSettingsHostIds: mocks.binding === "local" ? ["run-host"] : [],
     byHostId:

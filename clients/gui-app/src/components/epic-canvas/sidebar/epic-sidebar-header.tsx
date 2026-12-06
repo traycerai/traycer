@@ -60,7 +60,7 @@ function PanelHeaderSearchRow(props: {
   const unregisterSearchSlot = usePanelHeaderSearchStore(
     (state) => state.unregisterSearchSlot,
   );
-  const Actions = props.panel.Actions;
+  const { Add, Actions } = props.panel;
   const panelId = props.panel.id;
   const currentSlotRef = useRef<HTMLDivElement | null>(null);
   const setSlotRef = useCallback(
@@ -82,6 +82,9 @@ function PanelHeaderSearchRow(props: {
       data-testid={`epic-sidebar-header-search-slot-${panelId}`}
     >
       <div ref={setSlotRef} className="min-w-0 flex-1" />
+      {Add === null ? null : (
+        <Add epicId={props.epicId} tabId={props.tabId} mode="search" />
+      )}
       {Actions === null ? null : (
         <Actions epicId={props.epicId} tabId={props.tabId} mode="search" />
       )}
@@ -122,7 +125,7 @@ export function LeftPanelSectionHeader(props: LeftPanelSectionHeaderProps) {
   const toggleCollapsed = useEpicLeftPanelStore(
     (s) => s.togglePanelSectionCollapsed,
   );
-  const Actions = props.panel.Actions;
+  const { Add, Actions } = props.panel;
   const Subtitle = props.panel.Subtitle;
   const dragData = useMemo<EpicCanvasLeftPanelRailDragData>(
     () => ({
@@ -244,6 +247,9 @@ export function LeftPanelSectionHeader(props: LeftPanelSectionHeaderProps) {
             Subtitle={Subtitle}
           />
         </div>
+      )}
+      {Add === null ? null : (
+        <Add epicId={props.epicId} tabId={props.tabId} mode="normal" />
       )}
       {Actions === null ? null : (
         <Actions epicId={props.epicId} tabId={props.tabId} mode="normal" />

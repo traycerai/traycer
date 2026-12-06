@@ -3,7 +3,7 @@ import { openEnvironmentPage } from "@/components/settings/environment/open-envi
 import { hostOptionTeamOwner } from "@/components/settings/host-scope/host-option-model";
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
 import { Button } from "@/components/ui/button";
-import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import {
   PERSONAL_CONFIGURATION_ID,
   type ConfigurationId,

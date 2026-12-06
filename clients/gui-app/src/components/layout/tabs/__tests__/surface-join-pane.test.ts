@@ -16,10 +16,11 @@
  * never reads the stored layout, which stays open and maximized for a page whose
  * panel is not rendered at all.
  *
- * A top pair joins `surface` when any member that holds a tab paints
- * `--background` along the top, and `canvas` otherwise: an empty or unavailable
- * side shows the slot chooser, which paints neither, so History (or a draft
- * whose full panel covers its page) beside one keeps the canvas.
+ * A top pair joins `task` when either side is a task, `surface` when any member
+ * that holds a tab paints `--background` along the top, and `canvas` otherwise:
+ * an empty or unavailable side shows the slot chooser, which paints neither, so
+ * History (or a draft whose full panel covers its page) beside one keeps the
+ * canvas.
  */
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
@@ -53,9 +54,8 @@ const EDGES: ReadonlyArray<JoinEdge> = ["top", "left", "right"];
 const PANE_BY_KIND: ReadonlyArray<
   { readonly kind: HeaderTabKind } & Readonly<Record<JoinEdge, SheetJoinPane>>
 > = [
-  { kind: "epic", top: "surface", left: "canvas", right: "canvas" },
+  { kind: "epic", top: "task", left: "task", right: "task" },
   { kind: "draft", top: "surface", left: "surface", right: "surface" },
-  { kind: "tracy", top: "surface", left: "panel", right: "canvas" },
   { kind: "settings", top: "surface", left: "panel", right: "surface" },
   { kind: "home", top: "canvas", left: "canvas", right: "canvas" },
   { kind: "history", top: "canvas", left: "canvas", right: "canvas" },
@@ -163,23 +163,10 @@ const SAMPLE_WORKSPACE_TAB: HeaderTab = {
   canOpenInNewWindow: false,
 };
 
-const TRACY_TAB: HeaderTab = {
-  kind: "tracy",
-  id: "tracy",
-  hostId: "host-a",
-  botId: "bot_01ARZ3NDEKTSV4RRFFQ69G5FAV",
-  route: "/bot/bot_01ARZ3NDEKTSV4RRFFQ69G5FAV",
-  name: "Tracy",
-  icon: null,
-  canDuplicate: false,
-  canOpenInNewWindow: false,
-};
-
 /** One header tab of every kind, keyed by it: the strip's projection of each. */
 const HEADER_TAB_BY_KIND: Readonly<Record<HeaderTabKind, HeaderTab>> = {
   epic: EPIC_TAB,
   draft: DRAFT_TAB,
-  tracy: TRACY_TAB,
   settings: SETTINGS_TAB,
   home: HOME_TAB,
   history: HISTORY_TAB,
@@ -310,13 +297,22 @@ describe("splitPairJoinPane", () => {
     expect(splitPairJoinPane([], NO_COVERAGE)).toBe("canvas");
   });
 
-  it("History beside a task joins the surface pane, whichever side the task is on", () => {
+  it("History beside a task joins the task pane, whichever side the task is on", () => {
     expect(
       splitPairJoinPane([tabRef("history"), tabRef("epic")], NO_COVERAGE),
-    ).toBe("surface");
+    ).toBe("task");
     expect(
       splitPairJoinPane([tabRef("epic"), tabRef("history")], NO_COVERAGE),
-    ).toBe("surface");
+    ).toBe("task");
+  });
+
+  it("a task beside Settings or a draft joins the task pane: a task's ground wins over --background", () => {
+    expect(
+      splitPairJoinPane([tabRef("settings"), tabRef("epic")], NO_COVERAGE),
+    ).toBe("task");
+    expect(splitPairJoinPane([tabRef("epic"), DRAFT], NO_COVERAGE)).toBe(
+      "task",
+    );
   });
 
   it("History beside Settings or a draft joins the surface pane", () => {
@@ -328,10 +324,10 @@ describe("splitPairJoinPane", () => {
     );
   });
 
-  it("two tasks join the surface pane", () => {
+  it("two tasks join the task pane", () => {
     expect(
       splitPairJoinPane([tabRef("epic"), tabRef("epic")], NO_COVERAGE),
-    ).toBe("surface");
+    ).toBe("task");
   });
 
   describe("with a draft whose terminal panel is rendered", () => {
@@ -344,9 +340,9 @@ describe("splitPairJoinPane", () => {
       );
     });
 
-    it("a draft with a full panel beside a task joins the surface pane: the task still paints it", () => {
+    it("a draft with a full panel beside a task joins the task pane: the task paints its ground", () => {
       expect(splitPairJoinPane([DRAFT, tabRef("epic")], DRAFT_FULL)).toBe(
-        "surface",
+        "task",
       );
     });
 
@@ -393,52 +389,52 @@ describe("headerSplitJoinPane", () => {
     ).toBe("canvas");
   });
 
-  it("History beside a task joins the surface pane, whichever side the task is on", () => {
+  it("History beside a task joins the task pane, whichever side the task is on", () => {
     expect(
       headerSplitJoinPane(
         headerSplit(tabMember(HISTORY_TAB), tabMember(EPIC_TAB)),
         NO_COVERAGE,
       ),
-    ).toBe("surface");
+    ).toBe("task");
     expect(
       headerSplitJoinPane(
         headerSplit(tabMember(EPIC_TAB), tabMember(HISTORY_TAB)),
         NO_COVERAGE,
       ),
-    ).toBe("surface");
+    ).toBe("task");
   });
 
-  it("a task beside an empty slot joins the surface pane", () => {
+  it("a task beside an empty slot joins the task pane", () => {
     expect(
       headerSplitJoinPane(
         headerSplit(tabMember(EPIC_TAB), EMPTY_MEMBER),
         NO_COVERAGE,
       ),
-    ).toBe("surface");
+    ).toBe("task");
     expect(
       headerSplitJoinPane(
         headerSplit(EMPTY_MEMBER, tabMember(EPIC_TAB)),
         NO_COVERAGE,
       ),
-    ).toBe("surface");
+    ).toBe("task");
   });
 
-  it("a task beside an unavailable tab joins the surface pane", () => {
+  it("a task beside an unavailable tab joins the task pane", () => {
     expect(
       headerSplitJoinPane(
         headerSplit(tabMember(EPIC_TAB), UNAVAILABLE_MEMBER),
         NO_COVERAGE,
       ),
-    ).toBe("surface");
+    ).toBe("task");
   });
 
-  it("two tasks join the surface pane", () => {
+  it("two tasks join the task pane", () => {
     expect(
       headerSplitJoinPane(
         headerSplit(tabMember(EPIC_TAB), tabMember(EPIC_TAB)),
         NO_COVERAGE,
       ),
-    ).toBe("surface");
+    ).toBe("task");
   });
 
   it("a pair with no tab in it joins the canvas pane", () => {
@@ -474,13 +470,13 @@ describe("headerSplitJoinPane", () => {
     ).toBe("canvas");
   });
 
-  it("a draft with a full panel beside a task joins the surface pane", () => {
+  it("a draft with a full panel beside a task joins the task pane", () => {
     expect(
       headerSplitJoinPane(
         headerSplit(tabMember(DRAFT_TAB), tabMember(EPIC_TAB)),
         DRAFT_FULL,
       ),
-    ).toBe("surface");
+    ).toBe("task");
   });
 
   it("a docked draft beside History joins the surface pane", () => {
@@ -548,13 +544,13 @@ describe("headerItemJoinPane", () => {
   });
 
   describe("a split pair", () => {
-    it("two tasks join the surface pane", () => {
+    it("two tasks join the task pane", () => {
       expect(
         headerItemJoinPane(
           headerSplit(tabMember(EPIC_TAB), tabMember(EPIC_TAB)),
           NO_COVERAGE,
         ),
-      ).toBe("surface");
+      ).toBe("task");
     });
 
     it("History beside an empty slot joins the canvas pane: the slot paints no ground", () => {
@@ -581,37 +577,37 @@ describe("headerItemJoinPane", () => {
       ).toBe("canvas");
     });
 
-    it("History beside a task joins the surface pane, whichever side the task is on", () => {
+    it("History beside a task joins the task pane, whichever side the task is on", () => {
       expect(
         headerItemJoinPane(
           headerSplit(tabMember(HISTORY_TAB), tabMember(EPIC_TAB)),
           NO_COVERAGE,
         ),
-      ).toBe("surface");
+      ).toBe("task");
       expect(
         headerItemJoinPane(
           headerSplit(tabMember(EPIC_TAB), tabMember(HISTORY_TAB)),
           NO_COVERAGE,
         ),
-      ).toBe("surface");
+      ).toBe("task");
     });
 
-    it("a task beside an empty slot joins the surface pane", () => {
+    it("a task beside an empty slot joins the task pane", () => {
       expect(
         headerItemJoinPane(
           headerSplit(tabMember(EPIC_TAB), EMPTY_MEMBER),
           NO_COVERAGE,
         ),
-      ).toBe("surface");
+      ).toBe("task");
     });
 
-    it("a task beside an unavailable tab joins the surface pane", () => {
+    it("a task beside an unavailable tab joins the task pane", () => {
       expect(
         headerItemJoinPane(
           headerSplit(tabMember(EPIC_TAB), UNAVAILABLE_MEMBER),
           NO_COVERAGE,
         ),
-      ).toBe("surface");
+      ).toBe("task");
     });
 
     it("a draft beside History joins the surface pane while it shows no panel", () => {
@@ -642,13 +638,13 @@ describe("headerItemJoinPane", () => {
         ).toBe("canvas");
       });
 
-      it("a draft with a full panel beside a task joins the surface pane", () => {
+      it("a draft with a full panel beside a task joins the task pane", () => {
         expect(
           headerItemJoinPane(
             headerSplit(tabMember(DRAFT_TAB), tabMember(EPIC_TAB)),
             DRAFT_FULL,
           ),
-        ).toBe("surface");
+        ).toBe("task");
       });
 
       it("a docked draft beside History joins the surface pane", () => {
@@ -751,7 +747,7 @@ describe("the join hooks follow the coverage the panel publishes", () => {
 
       publish(DRAFT.id, "full");
 
-      expect(task.result.current).toBe("surface");
+      expect(task.result.current).toBe("task");
       expect(history.result.current).toBe("canvas");
     });
   });
@@ -802,7 +798,7 @@ describe("the join hooks follow the coverage the panel publishes", () => {
       expect(result.current).toBe("canvas");
 
       rerender({ item: headerTabItem(EPIC_TAB) });
-      expect(result.current).toBe("surface");
+      expect(result.current).toBe("task");
 
       rerender({ item: null });
       expect(result.current).toBeNull();
@@ -810,13 +806,13 @@ describe("the join hooks follow the coverage the panel publishes", () => {
   });
 
   describe("useHeaderSplitJoinPane", () => {
-    it("keeps a draft's pair with a task on the surface pane while the draft's panel is full", () => {
+    it("keeps a draft's pair with a task on the task pane while the draft's panel is full", () => {
       const item = headerSplit(tabMember(DRAFT_TAB), tabMember(EPIC_TAB));
       const { result } = renderHook(() => useHeaderSplitJoinPane(item));
 
       publish(DRAFT.id, "full");
 
-      expect(result.current).toBe("surface");
+      expect(result.current).toBe("task");
     });
 
     it("moves a draft's pair with an empty slot to the canvas pane only while the panel is full", () => {

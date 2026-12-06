@@ -57,6 +57,7 @@ import {
   toolCallBlockSchema,
   toolCallBlockSchemaPreFeedbackOrigin,
   toolCallBlockSchemaPreSandboxSetupProposal,
+  toolCallBlockSchemaPreQuotedPerson,
   toolCallBlockSchemaPreArtifact,
   toolCallBlockSchemaPreBotSendReceipt,
   toolCallBlockSchemaPreFeedbackDraft,
@@ -265,6 +266,13 @@ const openContentBlockSchemaPreSandboxSetupProposal = lazySchema(() =>
   z.discriminatedUnion("type", [
     ...openBlockOptionsBeforeToolCall,
     toolCallBlockSchemaPreSandboxSetupProposal,
+    ...openBlockOptionsAfterToolCall,
+  ]),
+);
+const openContentBlockSchemaPreQuotedPerson = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    ...openBlockOptionsBeforeToolCall,
+    toolCallBlockSchemaPreQuotedPerson,
     ...openBlockOptionsAfterToolCall,
   ]),
 );
@@ -531,6 +539,15 @@ export const openMessageSchemaPreSandboxSetupProposal = lazySchema(() =>
     openUserMessageSchema,
     openAssistantMessageSchema.extend({
       blocks: z.array(openContentBlockSchemaPreSandboxSetupProposal),
+    }),
+  ]),
+);
+/** The open rows `chat.subscribe@1.48` ships: no quoted person message. */
+export const openMessageSchemaPreQuotedPerson = lazySchema(() =>
+  z.discriminatedUnion("role", [
+    openUserMessageSchema,
+    openAssistantMessageSchema.extend({
+      blocks: z.array(openContentBlockSchemaPreQuotedPerson),
     }),
   ]),
 );

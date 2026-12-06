@@ -23,7 +23,6 @@
  * registry stays real.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { QueryClient } from "@tanstack/react-query";
 import * as Y from "yjs";
 import { commitSidebarReparentDrop } from "@/components/epic-canvas/dnd/root-dnd-commits";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
@@ -120,8 +119,6 @@ function newSession(): OpenedStoreForTest {
   return handle;
 }
 
-const queryClient = new QueryClient();
-
 describe("commitSidebarReparentDrop persists an artifact reparent on a live doc", () => {
   afterEach(() => {
     __getOpenEpicRegistryForTests().disposeAll();
@@ -133,7 +130,7 @@ describe("commitSidebarReparentDrop persists an artifact reparent on a live doc"
     seam.hasClient = true;
   });
 
-  it("moves the projected parent optimistically and leaves the doc to the queue", async () => {
+  it("moves the projected parent optimistically and leaves the doc to the queue", () => {
     const handle = newSession();
     const parent = createArtifactInDocForTests(handle.doc, "spec", null);
     const child = createArtifactInDocForTests(handle.doc, "spec", null);
@@ -143,16 +140,12 @@ describe("commitSidebarReparentDrop persists an artifact reparent on a live doc"
     if (childBefore === null) throw new Error("seeded child missing from doc");
     expect(childBefore.get("parentId")).toBeNull();
 
-    await commitSidebarReparentDrop({
+    commitSidebarReparentDrop({
       epicId: "epic-1",
       sourceNodeId: child,
       newParentId: parent,
       panelId: "artifacts",
       viewTabId: "tab-1",
-      queryClient,
-      // Artifacts never reach the agent-family owner-host resolution; `null`
-      // is the same "no binding mounted" default the routing suite uses.
-      hostBinding: null,
     });
 
     // The user sees the move immediately - that is the optimistic overlay the

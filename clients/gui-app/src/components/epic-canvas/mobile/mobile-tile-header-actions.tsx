@@ -1,55 +1,9 @@
 import type { ReactNode } from "react";
-import { ChevronLeft, SquareSplitHorizontal, X } from "lucide-react";
+import { SquareSplitHorizontal, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { MobileTileSelection } from "@/components/epic-canvas/mobile/mobile-tile-selection";
-import { useOpenBotChannel } from "@/hooks/bots/use-open-bot-channel";
 import { useEpicNestedFocusNavigation } from "@/hooks/epic/use-epic-nested-focus-navigation";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { useMobileTabOriginStore } from "@/stores/epics/mobile-tab-origin-store";
-import { TRACY_TAB_LABEL } from "@/stores/tabs/kinds/tracy";
-
-/**
- * The way back to the Tracy channel whose transcript link opened this task, in
- * the current tile's header. Nothing for a task opened any other way, once the
- * task has left the front, or once that channel or the surface is gone. It is
- * spent by being used: the channel is where the person is then.
- */
-export function MobileTileOriginCrumb(props: {
-  readonly tabId: string;
-}): ReactNode {
-  const { tabId } = props;
-  const botId = useMobileTabOriginStore((s) =>
-    s.origin?.tabId === tabId ? s.origin.botId : null,
-  );
-  if (botId === null) return null;
-  return <OriginCrumbButton tabId={tabId} botId={botId} />;
-}
-
-function OriginCrumbButton(props: {
-  readonly tabId: string;
-  readonly botId: string;
-}): ReactNode {
-  const { tabId, botId } = props;
-  const openChannel = useOpenBotChannel();
-  const clear = useMobileTabOriginStore((s) => s.clear);
-  return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="sm"
-      aria-label={`Back to ${TRACY_TAB_LABEL}`}
-      data-testid="mobile-tile-origin-crumb"
-      className="min-w-0 max-w-[40%] shrink"
-      onClick={() => {
-        clear(tabId);
-        openChannel(botId, null);
-      }}
-    >
-      <ChevronLeft aria-hidden="true" />
-      <span className="min-w-0 truncate">{TRACY_TAB_LABEL}</span>
-    </Button>
-  );
-}
 
 /**
  * Opens the second pane with the task's list in it, for the person to choose

@@ -1146,9 +1146,38 @@ export type ToolCallSandboxSetupProposalStamp = z.infer<
   typeof toolCallSandboxSetupProposalStampSchema
 >;
 
-export const toolCallBlockSchema = lazySchema(() =>
+/** The tool block `chat.subscribe@1.48` ships: no quoted person message. */
+export const toolCallBlockSchemaPreQuotedPerson = lazySchema(() =>
   toolCallBlockSchemaPreSandboxSetupProposal.extend({
     sandboxSetupProposal: toolCallSandboxSetupProposalStampSchema.optional(),
+  }),
+);
+
+/**
+ * The person's message a send to them answers, stamped by the host from that
+ * message's own row when it accepts the send: never from what the sender
+ * wrote.
+ */
+export const toolCallQuotedPersonMessageSchema = lazySchema(() =>
+  z.object({
+    messageId: z.string().min(1).max(255),
+    /** Its first line, or its attachments' names; `""` when it has neither. */
+    text: z.string(),
+    /** Who wrote it, as the row's sender names them. */
+    senderUserId: z.string().min(1).max(255),
+  }),
+);
+export type ToolCallQuotedPersonMessage = z.infer<
+  typeof toolCallQuotedPersonMessageSchema
+>;
+
+export const toolCallBlockSchema = lazySchema(() =>
+  toolCallBlockSchemaPreQuotedPerson.extend({
+    /**
+     * The person's message this send to them answers
+     * (`chat.subscribe@1.50`). Absent for every other call.
+     */
+    quotedPersonMessage: toolCallQuotedPersonMessageSchema.optional(),
   }),
 );
 

@@ -1,7 +1,7 @@
 /**
  * `EpicLaneUnaries` for a suite whose subject is not the lane unaries.
  *
- * Both members REJECT, and that is the considered default rather than a
+ * Every member REJECTS, and that is the considered default rather than a
  * convenience. The alternative - resolving `getWorkspaceContext` with an empty
  * context - would be projected into `snapshotMeta` as authoritative, so a suite
  * that never meant to exercise the read would assert against invented repos,
@@ -23,6 +23,10 @@ export function absentLaneUnaries(): EpicLaneUnaries {
     retryMigration: () =>
       Promise.reject(
         new Error("this suite declared no epic.retryMigration transport"),
+      ),
+    retryChatMigration: () =>
+      Promise.reject(
+        new Error("this suite declared no epic.retryChatMigration transport"),
       ),
   };
 }

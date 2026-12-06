@@ -49,7 +49,6 @@ import {
 import { usePublishConfirmedManualFallbackAction } from "./use-confirmed-manual-action";
 import { usePublishUnattendedFallbackOutcome } from "./use-unattended-fallback-outcome";
 import { RoutingDestinationPicker } from "./routing-destination-picker";
-import { useBotTurnMayChange } from "@/hooks/bots/use-reader-may-change-bot";
 
 /**
  * The failed-turn card's actions: Retry, Switch to…, and "Wait until <time>".
@@ -122,13 +121,7 @@ export function FallbackManualRungActions({
   );
 }
 
-/**
- * {@link FallbackManualRungActions} for a caller that names the chat itself:
- * a bot's channel, whose rows are not the failed session's transcript, offers
- * the actions of its trunk or a thread's session for the post that session
- * failed on.
- */
-export function ManualRungActions({
+function ManualRungActions({
   turnId,
   epicId,
   chatId,
@@ -426,8 +419,6 @@ function ManualRungAffordances({
   useHoldFailedTurnRefusal({ hostId, chatId }, attempt.turnId);
   const chatSettings = useChatPersistedSettings({ epicId, chatId, hostId });
   const seedTuple = failedTurnSwitchSeed(attempt, chatSettings);
-  // On a bot's chat a Switch writes the bot's run settings, which a team's Viewer may not change.
-  const mayChangeBot = useBotTurnMayChange(epicId);
   // Any rung in flight for this chat - a bare button here or a pick in the
   // picker - quiets every control, so one press cannot race another.
   const rungsInFlight =
@@ -473,9 +464,7 @@ function ManualRungAffordances({
       retry: attempt.eligibleRungs.includes("retry") && leaves.retry,
       // The composer's banner predicate asks the same function, so the card
       // and the banner cannot disagree about whether "Switch to…" is here.
-      switch:
-        mayChangeBot &&
-        failedTurnSwitchOffered({ attempt, refusal, seedTuple }),
+      switch: failedTurnSwitchOffered({ attempt, refusal, seedTuple }),
       wait: waitUntil !== null && leaves.wait,
     },
   });

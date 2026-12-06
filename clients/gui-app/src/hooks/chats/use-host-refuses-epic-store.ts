@@ -62,17 +62,27 @@ export function useHostRefusesEpicStore(
     [hostId, epicId],
   );
   const getSnapshot = useCallback(
-    () =>
-      hostId === null
-        ? false
-        : hostRefusesEpicStore({
-            hostId,
-            epicId,
-            hostVersion: readHostDirectoryEntry(hostId)?.version ?? null,
-          }),
+    () => readHostRefusesEpicStore(hostId, epicId),
     [hostId, epicId],
   );
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+/**
+ * {@link useHostRefusesEpicStore}'s answer read once, for an open decision
+ * made outside a render: a seed or an opener that mints tile refs for chats
+ * it holds no row component for.
+ */
+export function readHostRefusesEpicStore(
+  hostId: string | null,
+  epicId: string,
+): boolean {
+  if (hostId === null) return false;
+  return hostRefusesEpicStore({
+    hostId,
+    epicId,
+    hostVersion: readHostDirectoryEntry(hostId)?.version ?? null,
+  });
 }
 
 /**

@@ -92,8 +92,8 @@ beforeEach(async () => {
   liveUnary.door = unary;
   unary.serve = (method) => {
     switch (method) {
-      case "bot.list":
-        return { bots: [], mainBotIds: null };
+      case "agent.selectionGuide.getGlobal":
+        return { content: "", generatedDefaultContent: "" };
       case "providers.cancelLogin":
         return { cancelled: true };
       default:
@@ -124,14 +124,14 @@ function oneTurn(): Promise<void> {
 
 describe("a unary call with a held token past its end", () => {
   it("waits for the mint within its budget and presents the fresh token: the host sees one request", async () => {
-    const run = callHostRpc("bot.list", {});
+    const run = callHostRpc("agent.selectionGuide.getGlobal", {});
     await whenMintAsked();
     expect(unary.opens).toHaveLength(0);
     world.mint.respond("ok");
     await run;
     expect(unary.opens.map((open) => open.token)).toEqual([FRESH_HOST_TOKEN]);
     expect(unary.requests.map((request) => request.method)).toEqual([
-      "bot.list",
+      "agent.selectionGuide.getGlobal",
     ]);
     expect(world.mint.requests).toHaveLength(1);
   }, 30_000);
@@ -145,7 +145,7 @@ describe("a unary call with a held token past its end", () => {
     let run: Promise<unknown>;
     try {
       const startedAt = Date.now();
-      run = callHostRpc("bot.list", {});
+      run = callHostRpc("agent.selectionGuide.getGlobal", {});
       while (world.mint.requests.length === 0) await oneTurn();
       let wentAfterMs: number | null = null;
       void unary.whenOpenedAs([world.expiredHeld]).then(() => {
@@ -221,18 +221,24 @@ async function reopenWithoutHeldToken(): Promise<void> {
   world = await openWorld(home, "none");
   unary = new UnaryDoor(world.mint, world.expiredHeld);
   liveUnary.door = unary;
-  unary.serve = () => ({ bots: [], mainBotIds: null });
+  unary.serve = () => ({ content: "", generatedDefaultContent: "" });
 }
 
 function startCreateLikeCall(): Promise<unknown> {
-  return callHostRpcWithDispatch("bot.list", {}, CREATE_LIKE).then(
+  return callHostRpcWithDispatch(
+    "agent.selectionGuide.getGlobal",
+    {},
+    CREATE_LIKE,
+  ).then(
     (value) => ({ ok: value }),
     (error: unknown) => ({ error }),
   );
 }
 
 const botListRequests = (): number =>
-  unary.requests.filter((request) => request.method === "bot.list").length;
+  unary.requests.filter(
+    (request) => request.method === "agent.selectionGuide.getGlobal",
+  ).length;
 
 describe("a create-like call with no cached grant, on this person's own computer", () => {
   it("goes on the grant the mint bought once it is published in the process, before the host's owner_sign_in: the sign-in never leaves", async () => {
@@ -250,7 +256,7 @@ describe("a create-like call with no cached grant, on this person's own computer
         // What the choice reads: the grant is published in this process.
         await whenPublishedInProcess(person, world);
         invitation.settle();
-        expect(await run).toMatchObject({ ok: { bots: [] } });
+        expect(await run).toMatchObject({ ok: { content: "" } });
         expect(unary.opens.map((open) => open.token)).toEqual([
           NO_HOST_TOKEN_PROBE,
           FRESH_HOST_TOKEN,
@@ -287,12 +293,14 @@ describe("a create-like call with no cached grant, on this person's own computer
           NO_HOST_TOKEN_PROBE,
         ]);
         lag.release();
-        expect(await run).toMatchObject({ ok: { bots: [] } });
+        expect(await run).toMatchObject({ ok: { content: "" } });
         expect(unary.opens.map((open) => open.token)).toEqual([
           NO_HOST_TOKEN_PROBE,
           FRESH_HOST_TOKEN,
         ]);
-        expect(unary.requests).toEqual([{ index: 1, method: "bot.list" }]);
+        expect(unary.requests).toEqual([
+          { index: 1, method: "agent.selectionGuide.getGlobal" },
+        ]);
         expect(world.mint.requests).toHaveLength(1);
       } finally {
         lag.release();
@@ -318,12 +326,14 @@ describe("a create-like call with no cached grant, on this person's own computer
         NO_HOST_TOKEN_PROBE,
       ]);
       world.mint.respond("unavailable");
-      expect(await run).toMatchObject({ ok: { bots: [] } });
+      expect(await run).toMatchObject({ ok: { content: "" } });
       expect(unary.opens.map((open) => open.token)).toEqual([
         NO_HOST_TOKEN_PROBE,
         STORED_SIGN_IN,
       ]);
-      expect(unary.requests).toEqual([{ index: 1, method: "bot.list" }]);
+      expect(unary.requests).toEqual([
+        { index: 1, method: "agent.selectionGuide.getGlobal" },
+      ]);
       expect(world.mint.requests).toHaveLength(1);
     } finally {
       invitation.settle();

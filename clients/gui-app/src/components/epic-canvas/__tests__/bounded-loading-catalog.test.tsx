@@ -80,7 +80,7 @@ const MOCK_HOST_DIRECTORY = {
   findById: () => null,
 };
 
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({ data: undefined }),
 }));
 

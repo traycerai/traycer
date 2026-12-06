@@ -55,7 +55,8 @@ export async function openModalWindow(
   const { extractPlainTextFromComposerJSONContent } =
     await import("@/lib/composer/tiptap-json-content");
   const { persistKey, STORE_KEYS } = await import("@/lib/persist");
-  const box = await import("@/components/bots/__tests__/bot-box-test-support");
+  const box =
+    await import("@/components/chat/composer/__tests__/composer-editor-dom-support");
 
   const Modal: ComponentType = () => {
     const [transient] = React.useState(() => ({

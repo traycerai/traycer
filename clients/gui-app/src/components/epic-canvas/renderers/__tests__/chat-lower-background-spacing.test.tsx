@@ -180,6 +180,7 @@ function surfacesProps(): ChatLowerInteractionSurfacesProps {
       isCopy: false,
       canAct: true,
       readOnlyNotice: null,
+      messageInput: true,
     },
     turn: {
       activeTurnStatus: null,

@@ -144,6 +144,20 @@ function isSpacerShell(element: HTMLElement): boolean {
   );
 }
 
+/**
+ * A div with no content and no height of its own is 0 tall in a browser: the
+ * list's footer wrapper when the list has no footer (a bot's conversation).
+ * Measured at the viewport, it would end the content a whole pane below the
+ * last row.
+ */
+function isEmptyBlock(element: HTMLElement): boolean {
+  return (
+    element instanceof HTMLDivElement &&
+    element.childNodes.length === 0 &&
+    element.style.height === ""
+  );
+}
+
 function heightFor(element: HTMLElement): number {
   const itemShell = listItemShellFor(element);
   if (itemShell !== null) {
@@ -160,6 +174,9 @@ function heightFor(element: HTMLElement): number {
   }
   if (isSpacerShell(element)) {
     return SPACER_HEIGHT_PX;
+  }
+  if (isEmptyBlock(element)) {
+    return 0;
   }
   return VIEWPORT_HEIGHT_PX;
 }

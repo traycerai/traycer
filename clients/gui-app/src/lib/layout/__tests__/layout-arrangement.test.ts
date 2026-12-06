@@ -2192,9 +2192,9 @@ describe("resolvePersistedArrangement: the enum fields (L-133)", () => {
     },
     {
       field: "sidebarSide",
-      fallback: "right",
-      valid: ["left"],
-      junk: [0, "RIGHT", null, "top"],
+      fallback: "left",
+      valid: ["right"],
+      junk: [0, "LEFT", null, "top"],
     },
     {
       field: "readingWidth",

@@ -8,7 +8,7 @@ import {
 } from "@tanstack/react-query";
 import type { ClaimedComputersResult } from "@traycer-clients/shared/auth/claimed-computers";
 import type { HostDoorState } from "@traycer-clients/shared/host-transport/host-door-state";
-import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import type { AuthService } from "@/lib/auth/auth-service";
 import {
   markSignIn,

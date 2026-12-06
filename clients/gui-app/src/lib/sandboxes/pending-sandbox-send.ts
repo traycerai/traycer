@@ -84,6 +84,7 @@ import {
   flushLandingDraftProjection,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
+import { parseLandingDraftIntro } from "@/stores/home/landing-draft-intro";
 import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
 import { draftTakeRecordKey } from "@traycer-clients/shared/draft-take-operations";
 import { CURRENT_PERSIST_VERSION } from "@/lib/persist/persist-options";
@@ -266,6 +267,8 @@ export interface PendingSandboxSendInput {
   readonly content: JsonContent;
   readonly draftDeliveries?: PendingSandboxSend["draftDeliveries"];
   readonly sandboxSetupFixFile?: PendingSandboxSend["sandboxSetupFixFile"];
+  /** As {@link PendingSandboxSend.intro}. */
+  readonly intro?: PendingSandboxSend["intro"];
   readonly sandboxSetupOrigin?: PendingSandboxSend["sandboxSetupOrigin"];
   readonly sandboxSetupStage?: PendingSandboxSend["sandboxSetupStage"];
   readonly text: string;
@@ -283,12 +286,14 @@ function sandboxDraftSource(
   PendingSandboxSend,
   | "draftDeliveries"
   | "sandboxSetupFixFile"
+  | "intro"
   | "sandboxSetupOrigin"
   | "sandboxSetupStage"
 > {
   const {
     draftDeliveries,
     sandboxSetupFixFile,
+    intro,
     sandboxSetupOrigin,
     sandboxSetupStage,
   } = input;
@@ -303,6 +308,7 @@ function sandboxDraftSource(
           ),
         }),
     ...(sandboxSetupFixFile === undefined ? {} : { sandboxSetupFixFile }),
+    ...(intro === undefined ? {} : { intro }),
     ...(sandboxSetupOrigin === undefined ? {} : { sandboxSetupOrigin }),
     ...(sandboxSetupStage === undefined ? {} : { sandboxSetupStage }),
   };
@@ -1119,12 +1125,16 @@ function restoreSavedPendingMessage(
   return { kind: "landing-draft", draftId };
 }
 
-/** A closed start-task draft holding the message, on its sandbox when it has one. */
+/**
+ * A closed start-task draft holding the message, on its sandbox when it has
+ * one, and the New task or New factory it was when it came from one.
+ */
 function installReturnedLandingDraft(
   draftId: string,
   send: PendingSandboxSend,
   destination: ReturnedSandbox | null,
 ): void {
+  const intro = parseLandingDraftIntro(send.intro);
   useLandingDraftStore.getState().installLandingDraft({
     id: draftId,
     content: send.content,
@@ -1139,6 +1149,7 @@ function installReturnedLandingDraft(
     ...(send.sandboxSetupFixFile === undefined
       ? {}
       : { sandboxSetupFixFile: send.sandboxSetupFixFile }),
+    ...(intro === null ? {} : { intro }),
     ...(send.sandboxSetupOrigin === undefined
       ? {}
       : { sandboxSetupOrigin: send.sandboxSetupOrigin }),

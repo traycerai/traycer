@@ -7,6 +7,7 @@ import {
   waitFor,
   type RenderResult,
 } from "@testing-library/react";
+import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, onTestFinished, vi } from "vitest";
 import type { ComponentProps, ReactNode } from "react";
@@ -350,7 +351,7 @@ vi.mock(
   },
 );
 
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({
     data: environments.list,
     error: null,
@@ -1816,6 +1817,33 @@ export function mountPublishedChatCanvas() {
     );
   }
 
+  /**
+   * The owner's computer, serving the task's status lane, names the owner's
+   * chat set aside: the session is bound to it and holds the chat's row there.
+   */
+  function markCanvasChatSetAside(): void {
+    handleHostIds.set(session, OWNER_NODE.hostId);
+    seedOwnerRecord("u-1", OWNER_NODE.hostId);
+    session.store.setState({
+      chatMigration: {
+        generation: "canvas-generation",
+        seq: 1,
+        result: {
+          runId: 1,
+          quiet: false,
+          outcome: "done",
+          reason: null,
+          kindlessAreUpdating: false,
+          exemptChatIds: [],
+          uncheckedChatIds: [],
+          setAsideChatIds: [{ ownerUserId: "u-1", chatId: OWNER_NODE.id }],
+          counts: { labelled: 0, unchecked: 0, setAside: 1, waiting: 0 },
+        },
+        lastFinished: null,
+      },
+    });
+  }
+
   function seedOwnerRecord(ownerUserId: string, hostId: string): void {
     const chat: ChatProjection = {
       id: OWNER_NODE.id,
@@ -1979,6 +2007,9 @@ export function mountPublishedChatCanvas() {
   }
 
   beforeEach(async () => {
+    // A task's top-level chat draws as a conversation unless this device
+    // shows it in Detailed view; these cases read the transcript's rows.
+    setCourierDetailedView("chat-1", true);
     poolSessionFixtures = [];
     setPoolDirectoryEntryForTest = null;
     __resetEpicParkingForTests();
@@ -2060,6 +2091,7 @@ export function mountPublishedChatCanvas() {
   });
 
   afterEach(() => {
+    setCourierDetailedView("chat-1", false);
     restoreLegendListTestClock();
     setEpicSurfaceVisibility(TASK_ID, TAB_ID, true);
     __resetEpicParkingForTests();
@@ -2102,6 +2134,7 @@ export function mountPublishedChatCanvas() {
     createCanvasAuthority,
     markCanvasOwnerDead,
     restoreCanvasOwner,
+    markCanvasChatSetAside,
     canvasHandle,
     waitForCanvasHandle,
     openCanvasChat,

@@ -1,16 +1,14 @@
 import "fake-indexeddb/auto";
 import { JSDOM } from "jsdom";
 import { renderHook } from "@testing-library/react";
-import { afterEach, beforeEach, expect, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, expect, vi } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { canvasAnnotationRecordSchema } from "@traycer/protocol/persistence/epic/schemas";
 import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
-import { BOT_BOX_DRAFTS_ROUTE_KEY } from "@traycer-clients/shared/bot-box-draft-operations";
 import type { DesktopPerWindowLandingDraft } from "@/lib/windows/types";
-import type { BotThreadBoxDraft } from "@/stores/bots/bot-drafts-store";
 import {
   DesktopStateTestAuthSession,
   type DesktopStateTestBridge,
@@ -28,10 +26,6 @@ const COMPOSER_KEY = "traycer-gui-app:composer-drafts-by-task";
 const ACCOUNT_A = "account-a";
 
 const ACCOUNT_B = "account-b";
-
-const BOT = "bot-1";
-
-const ANCHOR = "anchor-1";
 
 const ADDRESS = { epicId: "epic-1", chatId: "chat-1" };
 
@@ -106,8 +100,6 @@ function canvasAnnotation(annotationId: string, imageHash: string | null) {
 /** What a launch of one desktop window loads, as the desktop entry loads it. */
 interface DraftWindow {
   readonly composer: typeof import("@/stores/composer/composer-draft-store");
-  readonly bots: typeof import("@/stores/bots/bot-drafts-store");
-  readonly storage: typeof import("@/lib/bots/bot-box-draft-storage");
   readonly budget: typeof import("@/lib/composer/landing-image-budget");
   readonly interviews: typeof import("@/stores/composer/interview-draft-store");
   readonly newConversations: typeof import("@/stores/epics/new-conversation-modal-store");
@@ -153,8 +145,6 @@ async function openDraftWindowWithImages(
   await launchDesktopDraftWindow(main, windowId, images);
   return {
     composer: await import("@/stores/composer/composer-draft-store"),
-    bots: await import("@/stores/bots/bot-drafts-store"),
-    storage: await import("@/lib/bots/bot-box-draft-storage"),
     budget: await import("@/lib/composer/landing-image-budget"),
     interviews: await import("@/stores/composer/interview-draft-store"),
     newConversations:
@@ -183,8 +173,6 @@ async function openDraftWindowLateAttach(
   );
   const draftWindow: DraftWindow = {
     composer: await import("@/stores/composer/composer-draft-store"),
-    bots: await import("@/stores/bots/bot-drafts-store"),
-    storage: await import("@/lib/bots/bot-box-draft-storage"),
     budget: await import("@/lib/composer/landing-image-budget"),
     interviews: await import("@/stores/composer/interview-draft-store"),
     newConversations:
@@ -228,29 +216,6 @@ async function renderLateComposer(late: { window: DraftWindow }) {
     }),
   );
   return { editor, view, EMPTY_COMPOSER_DOC };
-}
-
-/** An account's bot drafts as a build that kept them in Local Storage wrote them. */
-function writeOlderBuildBotDrafts(
-  accountId: string,
-  boxes: Readonly<Record<string, string>>,
-): void {
-  window.localStorage.setItem(
-    `traycer-gui-app:bot-box-drafts:${accountId}`,
-    JSON.stringify({
-      state: {
-        threadBoxes: {
-          [BOT]: Object.fromEntries(
-            Object.entries(boxes).map(([key, text]) => [
-              key,
-              { text, content: null, seedId: 0, replyTo: null },
-            ]),
-          ),
-        },
-      },
-      version: 1,
-    }),
-  );
 }
 
 /** A paste whose bytes are still being stored: its node carries them inline. */
@@ -316,95 +281,13 @@ async function relaunchAfterChromiumLoss(
   return { main: next, window: await openDraftWindow(next, windowId) };
 }
 
-/** The bot store's thread boxes, by bot and then by box key. */
-type StoredThreadBoxes = Readonly<
-  Partial<Record<string, Readonly<Partial<Record<string, BotThreadBoxDraft>>>>>
->;
-
-async function readAccountBoxes(
-  draftWindow: DraftWindow,
-  accountId: string,
-): Promise<StoredThreadBoxes> {
-  const { useBotDraftsStore } = draftWindow.bots;
-  const { botBoxDraftsKey } = await import("@/lib/persist");
-  useBotDraftsStore.persist.setOptions({ name: botBoxDraftsKey(accountId) });
-  await useBotDraftsStore.persist.rehydrate();
-  return useBotDraftsStore.getState().threadBoxes;
-}
-
-const mountedBotBridges = new WeakSet<DraftWindow>();
-
-/**
- * Makes `accountId` the signed-in account of the window through the real bot
- * drafts lifecycle bridge, and waits until that account's drafts are read.
- */
-async function switchBotDraftAccount(
-  draftWindow: DraftWindow,
-  accountId: string,
-): Promise<StoredThreadBoxes> {
-  const { createElement } = await import("react");
-  const { act, render } = await import("@testing-library/react");
-  const { QueryClient, QueryClientProvider } =
-    await import("@tanstack/react-query");
-  const { BotDraftsPersistLifecycleBridge } =
-    await import("@/providers/bot-drafts-persist-lifecycle-bridge");
-  const { useAuthStore } = await import("@/stores/auth/auth-store");
-  const { botBoxDraftsKey } = await import("@/lib/persist");
-  if (!mountedBotBridges.has(draftWindow)) {
-    mountedBotBridges.add(draftWindow);
-    const { unmount } = render(
-      createElement(
-        QueryClientProvider,
-        { client: new QueryClient() },
-        createElement(BotDraftsPersistLifecycleBridge, { children: null }),
-      ),
-    );
-    onTestFinished(unmount);
-  }
-  const { useBotDraftsStore } = draftWindow.bots;
-  const name = botBoxDraftsKey(accountId);
-  const read = Promise.withResolvers<void>();
-  const stop = useBotDraftsStore.persist.onFinishHydration(() => {
-    if (useBotDraftsStore.persist.getOptions().name === name) read.resolve();
-  });
-  act(() =>
-    useAuthStore.setState({
-      status: "signed-in",
-      profile: { userId: accountId, userName: accountId, email: accountId },
-    }),
-  );
-  await read.promise;
-  stop();
-  return useBotDraftsStore.getState().threadBoxes;
-}
-
-async function typeInBox(
-  draftWindow: DraftWindow,
-  text: string,
-): Promise<void> {
-  await typeInBoxAt(draftWindow, ANCHOR, text);
-}
-
-async function typeInBoxAt(
-  draftWindow: DraftWindow,
-  key: string,
-  text: string,
-): Promise<void> {
-  draftWindow.bots.useBotDraftsStore
-    .getState()
-    .typeThreadBox(BOT, key, { text, content: null, held: [] });
-  await vi.advanceTimersByTimeAsync(
-    draftWindow.storage.BOT_BOX_DRAFT_WRITE_DEBOUNCE_MS,
-  );
-}
-
 /**
  * The Local Storage keys a draft is kept under, routed or retired. Other
  * stores write their own keys as the window loads.
  */
 function draftKeysInLocalStorage(): string[] {
   return Object.keys(window.localStorage).filter((key) =>
-    /^traycer-gui-app:(composer-draft|composer-canvas-annotations|bot-box-drafts|interview-drafts|new-conversation-drafts)/u.test(
+    /^traycer-gui-app:(composer-draft|composer-canvas-annotations|interview-drafts|new-conversation-drafts)/u.test(
       key,
     ),
   );
@@ -513,105 +396,10 @@ async function typeThroughClearBeforeAttach(
   );
 }
 
-/**
- * Where the typing window's write is when the late notice comes: still
- * waiting on its timer, or sent and refused by main before or after it.
- */
-type StaleBoxTimer =
-  | "waiting"
-  | "refused-before-notice"
-  | "refused-after-notice";
-
-/**
- * A window types into a bot box, its write still waiting, while main
- * accepts a clear whose notice to that window is late, and another
- * window's box written after the clear reaches it first.
- */
-async function typedBeforeALateClear(
-  readNewerBeforeNotice: boolean,
-  timer: StaleBoxTimer,
-) {
-  const main = await launchMain();
-  const late = await openDraftWindowLateAttach(
-    main,
-    "late-clear-writer",
-    (bridge) => {
-      bridge.holdCleared = true;
-      // Exercise writes while every notice carrying the new revision is delayed.
-      bridge.onAdmission = () => ({ dispose: () => undefined });
-    },
-  );
-  await late.attach();
-  const writer = late.window;
-  await readAccountBoxes(writer, ACCOUNT_A);
-  writer.bots.useBotDraftsStore.getState().typeThreadBox(BOT, ANCHOR, {
-    text: "before Clear",
-    content: null,
-    held: [],
-  });
-  const { revision } = await main.service.clear({
-    requestId: "clear-notice-late",
-  });
-  await main.service.setItem({
-    requestId: "sibling-box-after-the-clear",
-    id: { key: BOT_BOX_DRAFTS_ROUTE_KEY, accountId: null },
-    clearRevision: revision,
-    edit: {
-      version: 1,
-      fields: [],
-      operation: {
-        kind: "bot-box-write",
-        account: ACCOUNT_A,
-        forgetBots: [],
-        boxes: [
-          {
-            botId: BOT,
-            key: "after",
-            next: JSON.stringify({
-              text: "after Clear",
-              content: null,
-              seedId: 0,
-              replyTo: null,
-            }),
-            when: { kind: "always" },
-          },
-        ],
-      },
-    },
-  });
-  if (readNewerBeforeNotice) {
-    const boxes = await readAccountBoxes(writer, ACCOUNT_A);
-    expect(boxes[BOT]?.after?.text).toBe("after Clear");
-  }
-  if (timer === "waiting") {
-    late.bridge.releaseCleared();
-    return { main, writer };
-  }
-  const setItem = vi.spyOn(late.bridge, "setItem");
-  late.bridge.holdReplies = timer === "refused-after-notice";
-  await vi.advanceTimersByTimeAsync(
-    writer.storage.BOT_BOX_DRAFT_WRITE_DEBOUNCE_MS,
-  );
-  expect(setItem).toHaveBeenCalledTimes(1);
-  const refusal: unknown = setItem.mock.results[0]?.value;
-  if (timer === "refused-before-notice") {
-    await expect(refusal).resolves.toMatchObject({ outcome: "refused" });
-    late.bridge.releaseCleared();
-  } else {
-    late.bridge.releaseCleared();
-    late.bridge.holdReplies = false;
-    late.bridge.releaseReplies();
-    await expect(refusal).resolves.toMatchObject({ outcome: "refused" });
-  }
-  return { main, writer };
-}
-
 export {
   COMPOSER_KEY,
   ACCOUNT_A,
   ACCOUNT_B,
-  BOT,
-  ANCHOR,
   ADDRESS,
   OTHER_ADDRESS,
   IMAGE_HASH,
@@ -627,21 +415,15 @@ export {
   openDraftWindowLateAttach,
   pendingImageDoc,
   relaunchAfterChromiumLoss,
-  readAccountBoxes,
-  switchBotDraftAccount,
-  typeInBox,
   draftKeysInLocalStorage,
   openLegacyComposerWindow,
   composerText,
   ANSWER,
   mains,
-  writeOlderBuildBotDrafts,
   openWindowFile,
   renderLateComposer,
-  typeInBoxAt,
   typeThroughClearBeforeAttach,
   BEFORE_CLEAR,
   type DraftWindow,
   openDraftWindowWithImages,
-  typedBeforeALateClear,
 };

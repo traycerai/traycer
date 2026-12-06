@@ -105,7 +105,7 @@ const STATUS_OF_KIND: Readonly<
 export function needsYouAgentKind(
   reason: NeedsYouReason,
 ): ChatDescendantStatusKind {
-  return reason === "approval" ? "approval" : "interview";
+  return reason === "reply" ? "interview" : "approval";
 }
 
 /**

@@ -12,13 +12,14 @@ import {
   subscribeNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { EnvironmentListResponse } from "@traycer/protocol/host/environment/contracts";
-import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { toastFromHostError } from "@/lib/host-error-toast";
+import { TASK_UPDATING_MESSAGE } from "@/lib/chats/task-updating-copy";
 import { chatContinueMutationKeys, hostQueryKeys } from "@/lib/query-keys";
 import {
   authorizesCloudCapability,
@@ -190,6 +191,16 @@ export function useChatContinueHere(args: {
       onError: (error) => {
         if (error.code === "E_HOST_UNSUPPORTED") {
           fallback();
+          return;
+        }
+        // The target refuses before the chat moves when its store cannot keep
+        // the chat's kind or thread: the chat stays where it was.
+        if (error.code === "CHAT_STORE_FEATURE_UNAVAILABLE") {
+          toast("This agent can't continue here yet.");
+          return;
+        }
+        if (error.code === "TASK_UPDATING") {
+          toast(TASK_UPDATING_MESSAGE);
           return;
         }
         toastFromHostError(error, "Couldn't continue this agent here.");

@@ -89,6 +89,19 @@ export function useHostMethodSupport(
   });
 }
 
+/**
+ * {@link useHostMethodSupport}'s answer read once, outside render: for a
+ * decision taken at the moment it is acted on.
+ */
+export function readHostMethodSupport(
+  hostId: string | null,
+  method: string,
+): boolean | null {
+  const manifestHostId = readServingTierHostId(method, hostId, null, null);
+  if (manifestHostId === null) return null;
+  return getNegotiatedHostMethods(manifestHostId)?.has(method) ?? null;
+}
+
 /** Canonical schema version advertised in the host's last handshake. */
 export function useHostMethodSchemaVersion(
   hostId: string | null,

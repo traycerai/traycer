@@ -11,7 +11,6 @@ import { ComposerMentionDecorator } from "@/components/chat/composer/nodes/compo
 import {
   stringValue,
   mentionAttachmentFromAttrs,
-  mentionChipText,
   mentionPlainTextFromAttrs,
   numberValue,
   slashCommandLabelFromAttrs,
@@ -79,7 +78,7 @@ function renderMention(
       clipboardTwin={
         <ComposerChipClipboardTwin
           node={node}
-          text={mentionChipText(node.attrs)}
+          text={mentionPlainTextFromAttrs(node.attrs)}
         />
       }
     />

@@ -1,0 +1,213 @@
+import type { ReactNode } from "react";
+import { ChevronRight } from "lucide-react";
+import { useShallow } from "zustand/react/shallow";
+import type { CourierChatScope } from "@/components/courier/courier-chat-scope";
+import { courierClockLabel } from "@/components/courier/courier-time-label";
+import { PersonAvatar } from "@/components/identity/person-avatar";
+import { TaskChatTabMascot } from "@/components/task-bots/bot-mascot";
+import { Button } from "@/components/ui/button";
+import { useEpicStore } from "@/hooks/use-epic-store";
+import { useAuthStore, type AuthProfile } from "@/stores/auth/auth-store";
+import { openThread } from "@/lib/bots-in-tasks/open-task-pane";
+import {
+  threadDisplayTitle,
+  threadTitleFromText,
+  viewersThreadAt,
+} from "@/lib/bots-in-tasks/start-thread";
+import { cn } from "@/lib/utils";
+import {
+  useCourierThreadSummary,
+  type CourierThreadNewest,
+  type CourierThreadSender,
+  type CourierThreadSummary,
+} from "@/stores/courier/courier-thread-summary-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { findPaneByRole } from "@/stores/epics/canvas/tile-tree";
+import { isPublishedChatTileRef } from "@/stores/epics/canvas/types";
+
+/**
+ * The row's direction, the elbow and the chip's gap from it, per bubble side: a
+ * person's bubble sits at the end, so its elbow drops from the end edge and
+ * turns back into the chip's end edge.
+ */
+const CHIP_SIDE = {
+  bot: { row: null, elbow: "ms-3 rounded-es-lg border-s-2", chip: "ms-1.5" },
+  person: {
+    row: "flex-row-reverse",
+    elbow: "me-3 rounded-ee-lg border-e-2",
+    chip: "me-1.5",
+  },
+} as const;
+
+/**
+ * The person's thread opened from one message, under its bubble and joined to
+ * it by an elbow on the bubble's side: its title, how many messages it holds
+ * once it has any, and who wrote last and what, or that nobody has yet. It
+ * opens the thread on the right.
+ */
+export function CourierThreadChip(props: {
+  readonly scope: CourierChatScope;
+  readonly anchorId: string;
+  /** The bubble's text, which names the thread until its first message does. */
+  readonly anchorText: string;
+  readonly side: "bot" | "person";
+}): ReactNode {
+  const { scope, anchorId } = props;
+  const thread = useEpicStore(
+    useShallow((s) => {
+      const chat = viewersThreadAt(s.chats.byId, scope.botChatId, anchorId);
+      return chat === null
+        ? null
+        : {
+            id: chat.id,
+            title: chat.title,
+            hostId: chat.hostId ?? scope.hostId,
+          };
+    }),
+  );
+  const summary = useCourierThreadSummary({
+    hostId: thread?.hostId ?? null,
+    chatId: thread?.id ?? "",
+  });
+  const inFront = useThreadInFront(scope.taskId, thread?.id ?? null);
+  if (thread === null) return null;
+  const count = summary?.count ?? null;
+  const side = CHIP_SIDE[props.side];
+  return (
+    <div className={cn("flex w-full min-w-0 items-start", side.row)}>
+      <span
+        aria-hidden
+        className={cn(
+          "-mt-2 h-7 w-5.5 shrink-0 border-b-2 border-border",
+          side.elbow,
+        )}
+      />
+      <Button
+        type="button"
+        variant="card-row"
+        size="thread-chip"
+        className={cn("w-fit max-w-lg min-w-0 shrink", side.chip)}
+        data-testid="courier-thread-chip"
+        aria-current={inFront ? "true" : undefined}
+        onClick={() => {
+          openThread(scope.taskId, thread.id);
+        }}
+      >
+        <span className="flex min-w-0 flex-1 flex-col gap-1">
+          <span className="flex min-w-0 items-center gap-2.5">
+            <span className="min-w-0 truncate font-semibold text-foreground">
+              {threadDisplayTitle(thread.title, props.anchorText)}
+            </span>
+            <span className="flex shrink-0 items-center gap-0.5 text-ui-sm font-semibold text-info-foreground">
+              {count === null || count === 0 ? null : messageCountLabel(count)}
+              <ChevronRight className="size-3.5" aria-hidden />
+            </span>
+          </span>
+          {summary === null ? null : (
+            <ThreadChipNewest scope={scope} summary={summary} />
+          )}
+        </span>
+      </Button>
+    </div>
+  );
+}
+
+/**
+ * Who wrote last in the thread, by picture and name, and what; or that nobody
+ * has yet, said only when the whole thread is loaded and holds nothing.
+ */
+function ThreadChipNewest(props: {
+  readonly scope: CourierChatScope;
+  readonly summary: CourierThreadSummary;
+}): ReactNode {
+  const newest = props.summary.newest;
+  if (newest === null) {
+    return props.summary.count === 0 ? (
+      <span className="truncate text-ui-xs text-muted-foreground">
+        Started by you. No replies yet.
+      </span>
+    ) : null;
+  }
+  return (
+    <span className="flex min-w-0 items-center gap-1.5 text-ui-xs text-muted-foreground">
+      <ThreadChipAuthor scope={props.scope} newest={newest} />
+      <span className="min-w-0 flex-1 truncate">
+        {threadTitleFromText(newest.text)}
+      </span>
+      {newest.at === null ? null : (
+        <span className="shrink-0 tabular-nums">
+          {courierClockLabel(newest.at)}
+        </span>
+      )}
+    </span>
+  );
+}
+
+/** The newest message's writer: the bot's mascot, or a person's picture, and the name. */
+function ThreadChipAuthor(props: {
+  readonly scope: CourierChatScope;
+  readonly newest: CourierThreadNewest;
+}): ReactNode {
+  const profile = useAuthStore((state) => state.profile);
+  const { newest } = props;
+  if (newest.author === "bot") {
+    return (
+      <>
+        <TaskChatTabMascot chatId={props.scope.botChatId} />
+        <ThreadChipName name={props.scope.botName} />
+      </>
+    );
+  }
+  const person =
+    newest.author === "someone" ? newest.sender : viewerAsSender(profile);
+  if (person === null) return <ThreadChipName name="You" />;
+  return (
+    <>
+      <PersonAvatar
+        userId={person.userId}
+        name={person.name}
+        avatarUrl={person.avatarUrl}
+        size="xs"
+      />
+      {person.name.length === 0 ? null : <ThreadChipName name={person.name} />}
+    </>
+  );
+}
+
+function viewerAsSender(
+  profile: AuthProfile | null,
+): CourierThreadSender | null {
+  if (profile === null) return null;
+  return {
+    userId: profile.userId,
+    name: profile.userName,
+    avatarUrl: profile.avatarUrl ?? null,
+  };
+}
+
+function ThreadChipName(props: { readonly name: string }): ReactNode {
+  return (
+    <b className="shrink-0 font-semibold text-foreground/80">{props.name}</b>
+  );
+}
+
+/** Whether `chatId` is the tab in front in the task's threads pane. */
+function useThreadInFront(taskId: string, chatId: string | null): boolean {
+  return useEpicCanvasStore((s) => {
+    if (chatId === null) return false;
+    const tabId = s.resolveTabIdForEpic(taskId);
+    const canvas = tabId === null ? undefined : s.canvasByTabId[tabId];
+    if (canvas === undefined) return false;
+    const pane = findPaneByRole(canvas.root, "threads");
+    if (pane === null || pane.activeTabId === null) return false;
+    const tile = canvas.tilesByInstanceId[pane.activeTabId];
+    if (tile === undefined) return false;
+    return isPublishedChatTileRef(tile)
+      ? tile.chatId === chatId
+      : tile.type === "chat" && tile.id === chatId;
+  });
+}
+
+function messageCountLabel(count: number): string {
+  return count === 1 ? "1 Message" : `${count} Messages`;
+}

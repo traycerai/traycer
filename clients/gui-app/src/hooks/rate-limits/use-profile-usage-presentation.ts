@@ -7,7 +7,7 @@ import {
   profileSignInWithheld,
 } from "@/components/providers/provider-profile-model";
 import { useMemo, useState } from "react";
-import { useHostEnvironmentBindings } from "@/hooks/bots/use-host-environment-bindings-query";
+import { useHostEnvironmentBindings } from "@/hooks/environment/use-host-environment-bindings-query";
 import type {
   ProviderId,
   ProviderProfile,

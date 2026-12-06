@@ -1,13 +1,21 @@
 import { createContext, useCallback, useContext } from "react";
 import { createStore, useStore, type StoreApi } from "zustand";
+import { useShallow } from "zustand/react/shallow";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import type { HostNotificationsEntityRef } from "@traycer/protocol/host/notifications/contracts";
+import {
+  hasUnreadNonTerminalFailure,
+  terminalFailureTone,
+} from "@/components/notifications/notification-indicator-tones";
+import { useStableValue } from "@/hooks/ui/use-stable-value";
 import {
   useAppLocalNotificationsStore,
   type AppLocalNotificationsState,
 } from "@/stores/notifications/app-local-notifications-store";
 import {
+  chatFailureKey,
   notificationIndicatorStateOf,
+  selectUnreadLocalChatFailures,
   selectUnreadLocalFailures,
   type NotificationIndicatorState,
   type SurfaceNotificationIndicators,
@@ -85,6 +93,103 @@ export function useSurfaceNotificationIndicatorState(
     [localFailures, epicId, chatId, originHostId],
   );
   return useNotificationIndicatorsSelector(select, sameIndicatorState);
+}
+
+/** A chat, read under the host it is served from. */
+export interface ChatFailureEntity {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly originHostId: string;
+}
+
+/**
+ * Whether each of `entities` shows the classic per-chat failure: what
+ * {@link useSurfaceNotificationIndicatorState} reads for that chat under its
+ * host (the host's unread turn failure, cleared when read or by a newer
+ * success, or the chat's unread app-local failure), wherever a chat's icon
+ * draws the failure tone. Keyed by `chatFailureKey`; an answer equal to the
+ * last is the same map, so a change to any other entity re-renders nothing.
+ */
+export function useChatFailures(
+  entities: ReadonlyArray<ChatFailureEntity>,
+): ReadonlyMap<string, boolean> {
+  const held = useStableValue(entities, sameEntities);
+  // One pass over the notices per change, not one per chat. Each answer is
+  // one of four shared objects, so a shallow compare of the list is a compare
+  // by value.
+  const selectLocalFailures = useCallback(
+    (state: AppLocalNotificationsState) =>
+      selectUnreadLocalChatFailures(state, held),
+    [held],
+  );
+  const localFailures = useAppLocalNotificationsStore(
+    useShallow(selectLocalFailures),
+  );
+  const select = useCallback(
+    (
+      indicators: SurfaceNotificationIndicators,
+    ): ReadonlyMap<string, boolean> => {
+      const failures = new Map<string, boolean>();
+      held.forEach((entity, index) => {
+        const local = localFailures.at(index);
+        if (local === undefined) return;
+        const state = notificationIndicatorStateOf(
+          local,
+          { epicId: entity.epicId, chatId: entity.chatId },
+          entity.originHostId,
+          indicators,
+        );
+        failures.set(
+          chatFailureKey(entity.originHostId, entity.chatId),
+          showsFailureTone(state),
+        );
+      });
+      return failures;
+    },
+    [held, localFailures],
+  );
+  return useNotificationIndicatorsSelector(select, sameFailures);
+}
+
+/**
+ * Whether a chat's icon draws the failure tone, in either place it does: an
+ * unread failure that is not a terminal outcome (first, as attention), or an
+ * unread terminal one, the host's failed turn (last).
+ */
+function showsFailureTone(state: NotificationIndicatorState): boolean {
+  return (
+    hasUnreadNonTerminalFailure(state) ||
+    terminalFailureTone(state, "gui") !== null
+  );
+}
+
+function sameEntities(
+  left: ReadonlyArray<ChatFailureEntity>,
+  right: ReadonlyArray<ChatFailureEntity>,
+): boolean {
+  return (
+    left.length === right.length &&
+    left.every((entity, index) => {
+      const other = right.at(index);
+      return (
+        other !== undefined &&
+        entity.epicId === other.epicId &&
+        entity.chatId === other.chatId &&
+        entity.originHostId === other.originHostId
+      );
+    })
+  );
+}
+
+function sameFailures(
+  left: ReadonlyMap<string, boolean>,
+  right: ReadonlyMap<string, boolean>,
+): boolean {
+  if (left.size !== right.size) return false;
+  for (const [key, failed] of left) {
+    if (right.get(key) !== failed) return false;
+  }
+  return true;
 }
 
 function entityRefOf(

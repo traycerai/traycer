@@ -73,7 +73,21 @@ async function open(page: Page, query: string): Promise<void> {
   await page.evaluate(async () => {
     await document.fonts.ready;
   });
-  await settled(page.getByRole("dialog", { name: "Select model" }));
+  const surface = await pickerSurface(page);
+  await expect(surface).toBeVisible();
+  await settled(surface);
+}
+
+/**
+ * The model picker as the viewport draws it: the desktop popover named
+ * "Select model", or below the phone breakpoint the bottom sheet headed
+ * "Model".
+ */
+async function pickerSurface(page: Page): Promise<Locator> {
+  const phone = await page.evaluate(
+    () => window.matchMedia("(width < 768px)").matches,
+  );
+  return page.getByRole("dialog", { name: phone ? "Model" : "Select model" });
 }
 
 interface Box {
@@ -236,7 +250,7 @@ async function settled(locator: Locator): Promise<void> {
 }
 
 async function frameOf(page: Page): Promise<Frame> {
-  const dialog = page.getByRole("dialog", { name: "Select model" });
+  const dialog = await pickerSurface(page);
   await settled(dialog);
   const [dialogBox, search, rail, effort] = await boxes([
     dialog,
@@ -323,8 +337,16 @@ async function unclipped(locator: Locator): Promise<boolean> {
   );
 }
 
+/**
+ * The model chip. On a phone the picker is a modal sheet, which hides the
+ * page behind it from the accessibility tree while it is open; the chip is
+ * still drawn there.
+ */
 function requestedChip(page: Page): Locator {
-  return page.getByRole("button", { name: /Ultracode requested/ });
+  return page.getByRole("button", {
+    name: /Ultracode requested/,
+    includeHidden: true,
+  });
 }
 
 test("the chip writes Ultracode after the model while the model is offered", async ({
@@ -366,7 +388,15 @@ test("the desktop chip reads model, effort, then Ultracode, and the name truncat
   await page.setViewportSize({ width: 1280, height: 720 });
   await open(page, "?offered=true&display=responsive");
   const chip = requestedChip(page);
-  expect(await chip.textContent()).toBe("ClaudeOpus 5.5·High·Ultracode");
+  // The text the chip draws, in order. The narrow container's family name is
+  // in the tree but hidden at this width, and the harness is its glyph.
+  expect(
+    await chip.evaluate((element) =>
+      element instanceof HTMLElement
+        ? element.innerText.split("\n").map((part) => part.trim())
+        : [],
+    ),
+  ).toEqual(["Opus 5.5", "·", "High", "·", "Ultracode"]);
 
   await open(page, "?offered=true&display=responsive&label=long");
   const longChip = requestedChip(page);
@@ -384,8 +414,10 @@ test("the desktop chip reads model, effort, then Ultracode, and the name truncat
 test("a narrow desktop composer keeps Ultracode beside the harness glyph", async ({
   page,
 }) => {
-  await page.setViewportSize({ width: 400, height: 720 });
-  await open(page, "?offered=true&display=responsive");
+  // A desktop window whose composer is 400px wide: a 400px window would be a
+  // phone's, which draws the picker as a sheet.
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await open(page, "?offered=true&display=responsive&composer=400");
   const chip = requestedChip(page);
   const text = chip.getByText("Ultracode", { exact: true });
 

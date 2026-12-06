@@ -64,7 +64,6 @@ import { buildEpicMentionSuggestionsFromTasks } from "@/lib/composer/mentions/lo
 import { taskMentionTitleFromRawTitle } from "@/lib/composer/mentions/task-mention-helpers";
 import { displayTitle } from "@/lib/display-title";
 import type {
-  BotMentionEntry,
   BrowserTabMentionEntry,
   EpicChatMentionEntry,
   EpicMentionEntry,
@@ -83,8 +82,6 @@ import {
   type TaskHomeDirectory,
 } from "@/lib/terminals/terminal-title";
 import { useTaskHomeDirectory } from "@/hooks/terminal/use-task-home-directory";
-import { useStandaloneBotsStore } from "@/stores/bots/standalone-bots-store";
-import { botMentionEntriesFromDirectory } from "@/lib/composer/mentions/bot-mention-entries";
 import type { CanonicalTerminalSessionInfo } from "@traycer/protocol/host/terminal/unary-schemas";
 
 import type {
@@ -271,17 +268,6 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     active,
   });
 
-  // Bots are not entities of the open Task: the Tracy category lists every
-  // bot the person can see, read from the standalone directory Home and the
-  // palette read, in any agent composer whichever task is open. A closed
-  // picker reads nothing off it.
-  const botDirectory = useStandaloneBotsStore((state) => state.directory);
-  const botEntries = useMemo<ReadonlyArray<BotMentionEntry>>(
-    () =>
-      active ? botMentionEntriesFromDirectory(botDirectory) : EMPTY_BOT_ENTRIES,
-    [active, botDirectory],
-  );
-
   // Which rows this host's user picked this session, for the root search's
   // recency nudge. The bucket identity only changes on a pick, so the map is
   // rebuilt once per pick, never per keystroke.
@@ -405,7 +391,6 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       agentEntries: EMPTY_AGENT_ENTRIES,
       terminalEntries: EMPTY_TERMINAL_ENTRIES,
       browserTabEntries: EMPTY_BROWSER_TAB_ENTRIES,
-      botEntries: EMPTY_BOT_ENTRIES,
       epicAttachedRoots,
       github: emptyGithubContext,
       recentPicks: EMPTY_RECENT_PICKS,
@@ -424,7 +409,6 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       agentEntries: EMPTY_AGENT_ENTRIES,
       terminalEntries: EMPTY_TERMINAL_ENTRIES,
       browserTabEntries: EMPTY_BROWSER_TAB_ENTRIES,
-      botEntries: EMPTY_BOT_ENTRIES,
       epicAttachedRoots,
       github: emptyGithubContext,
       recentPicks: EMPTY_RECENT_PICKS,
@@ -557,7 +541,6 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       agentEntries: epicAgentEntries,
       terminalEntries: epicTerminalEntries,
       browserTabEntries,
-      botEntries,
       epicAttachedRoots,
       github: github.context,
       recentPicks,
@@ -568,7 +551,6 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       epicTerminalEntries,
       epicAttachedRoots,
       browserTabEntries,
-      botEntries,
       epicEntries,
       epicRequests.length,
       github.context,
@@ -946,7 +928,6 @@ export function mentionNoMatchDismissVerdict(
 const EMPTY_AGENT_ENTRIES: ReadonlyArray<EpicChatMentionEntry> = [];
 const EMPTY_TERMINAL_ENTRIES: ReadonlyArray<EpicTerminalMentionEntry> = [];
 const EMPTY_BROWSER_TAB_ENTRIES: ReadonlyArray<BrowserTabMentionEntry> = [];
-const EMPTY_BOT_ENTRIES: ReadonlyArray<BotMentionEntry> = [];
 const EMPTY_BROWSER_TAB_SOURCES: ReadonlyArray<BrowserTabMentionSource> = [];
 const EMPTY_ATTACHED_ROOTS: ReadonlySet<string> = new Set();
 const EMPTY_ARTIFACT_ENTRIES: ReadonlyArray<EpicMentionArtifactSuggestion> = [];

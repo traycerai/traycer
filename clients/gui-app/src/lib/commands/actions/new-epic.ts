@@ -8,6 +8,7 @@
  * The controller creates the draft only after it captures the current selection,
  * keeping navigation cancellation able to restore the tab the user started on.
  */
+import { startNewTask } from "@/components/task-bots/new-conversation-actions";
 import { newDraftTabIntent } from "@/lib/tab-navigation/intents";
 import type { KeybindingRouter } from "@/lib/keybindings/dispatch";
 
@@ -18,5 +19,8 @@ export function openNewEpicIntent() {
 }
 
 export function openNewEpic(router: KeybindingRouter): void {
+  // With the task list showing, a new task opens as the list's New task opens
+  // it: with its bot's greeting.
+  if (startNewTask()) return;
   router.navigateToTabIntent(openNewEpicIntent());
 }

@@ -105,6 +105,7 @@ import type {
   OpenEpicStoreHandle,
   SnapshotFetchError,
 } from "@/stores/epics/open-epic/store";
+import type { ChatMigrationSlice } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import type {
   HeldArtifactBody,
   OpenEpicSessionRegistry,
@@ -940,6 +941,24 @@ export function useEpicMigrationState(): EpicMigrationSlice {
  */
 export function useEpicRetryMigration(): () => void {
   return useEpicStore((s) => s.retryMigration);
+}
+
+/**
+ * The task's chat migration on the status lane's host: the reasons M6d's
+ * read-only state reads (`result`), and the row's last finished result.
+ */
+export function useChatMigrationState(): ChatMigrationSlice {
+  return useEpicStore((s) => s.chatMigration);
+}
+
+/** Whether a Try again sent on the current binding is still unanswered. */
+export function useChatMigrationRetryPending(): boolean {
+  return useEpicStore((s) => s.chatMigrationRetryPending);
+}
+
+/** The chat migration's Try again. */
+export function useRetryChatMigration(): () => void {
+  return useEpicStore((s) => s.retryChatMigration);
 }
 
 export function useEpicLastFocusedArtifactId(): string | null {

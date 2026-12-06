@@ -6,7 +6,6 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
-import { v4 as uuidv4 } from "uuid";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { StatusGlyph } from "@/components/notifications/status-glyph";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -24,8 +23,7 @@ import {
 } from "@/components/epic-canvas/dnd/dnd";
 import { useDragSourceDisabled } from "@/components/epic-canvas/dnd/use-drag-source-disabled";
 import type { AgentRow } from "@/hooks/agent/use-agent-stop-controls";
-import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
-import { modifiersFromMouseEvent } from "@/lib/canvas/tile-open/intent";
+import { useOpenAgentTile } from "@/hooks/agent/use-open-agent-tile";
 import { cn } from "@/lib/utils";
 
 function ActivityDot(props: {
@@ -208,29 +206,12 @@ export function AgentStopList(props: {
   readonly self: AgentRow;
   readonly descendants: ReadonlyArray<AgentRow>;
 }) {
-  const { openTile } = useEpicTileNavigation();
+  const openAgentTile = useOpenAgentTile(props.viewTabId);
   const openAgent = useCallback(
     (agent: AgentRow, event: MouseEvent<HTMLButtonElement>) => {
-      openTile(
-        {
-          node: {
-            id: agent.id,
-            instanceId: uuidv4(),
-            type: "chat",
-            name: agent.title,
-            hostId: agent.hostId,
-          },
-          target: { tabId: props.viewTabId },
-          gesture: "explicit",
-          modifiers: modifiersFromMouseEvent(event),
-          placement: null,
-          dedupe: true,
-          source: "direct_ui",
-        },
-        "user",
-      );
+      openAgentTile(agent, event, null);
     },
-    [props.viewTabId, openTile],
+    [openAgentTile],
   );
   return (
     <ul className={cn("m-0 list-none", CHAT_DOCK_PANEL_LIST)}>

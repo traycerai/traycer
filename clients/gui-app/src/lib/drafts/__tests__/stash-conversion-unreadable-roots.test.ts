@@ -20,10 +20,12 @@ import {
   resetStashMigrationForTests,
   stashEntryIsConverted,
 } from "@/lib/drafts/stash-migration";
-import { IMAGE_B64 } from "@/stores/bots/__tests__/bot-box-draft-persist-support";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 
-/** Set while the image roots cannot be read, as the bot drafts' are when storage fails. */
+const IMAGE_B64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+
+/** Set while the image roots cannot be read, as a source's are when storage fails. */
 const unreadableRoots = { on: false };
 registerExtraImageRootSource({
   hashes: () => {

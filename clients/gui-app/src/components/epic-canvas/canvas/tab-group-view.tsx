@@ -62,6 +62,11 @@ import {
   useChatSessionHandle,
   usePoolChatLeaseTakenOver,
 } from "@/lib/registries/chat-session-registry";
+import {
+  readChatPowers,
+  usePublishedChatSetAside,
+} from "@/lib/bots-in-tasks/use-chat-powers";
+import { useSetAsideChat } from "@/lib/bots-in-tasks/use-set-aside-chat";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import {
   useHostRefusesEpicStore,
@@ -129,7 +134,11 @@ import { isTileRefRecordBacked } from "@/stores/epics/canvas/tile-schema";
 import { isWorkspaceFileRef } from "@/stores/epics/canvas/types";
 import { requestFileTreeReveal } from "@/stores/file-tree/file-tree-reveal-store";
 import { requestSidebarNodeReveal } from "@/stores/epics/sidebar-node-reveal-store";
-import { resolveActivePaneTab } from "@/stores/epics/canvas/tile-tree";
+import {
+  canvasHasFreePane,
+  paneLeadsTaskChrome,
+  resolveActivePaneTab,
+} from "@/stores/epics/canvas/tile-tree";
 import { surfaceOwnerFor } from "@/components/epic-canvas/surface-host/surface-owner";
 import { TileSurfaceSlot } from "@/components/epic-canvas/surface-host/tile-surface-slot";
 import { reportChatRemoteDeletionState } from "@/components/epic-canvas/surface-host/remote-deleted-chat-registry";
@@ -138,13 +147,17 @@ import { HOSTED_TILE_RECORD_SELECTOR } from "@/components/epic-canvas/surface-ho
 import {
   TILE_KIND_BROWSER_SESSION,
   TILE_KIND_GIT_DIFF,
-  TILE_KIND_PUBLISHED_CHAT,
   TILE_KIND_PR_DETAIL,
   TILE_KIND_PR_DIFF,
   TILE_KIND_SIMULATOR,
-  TILE_KIND_SNAPSHOT_DIFF,
 } from "@/stores/epics/canvas/tile-kinds";
 import { TabStrip } from "@/components/epic-canvas/canvas/tab-strip";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import {
+  revealChatInTaskPanel,
+  revealedChatIdOf,
+  revealSkillInTaskPanel,
+} from "@/components/task-bots/task-panel/task-panel-reveal";
 import { useRenameCanvasTab } from "@/components/epic-canvas/canvas/use-rename-canvas-tab";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { type LeftPanelId } from "@/lib/left-panel-ids";
@@ -169,14 +182,11 @@ function positionFor(
 function panelIdForTabType(
   tabType: EpicCanvasTileRef["type"] | undefined,
 ): LeftPanelId {
-  // A published chat is a chat: its row lives in the Chats tree, so "Reveal in
-  // sidebar" has to open that panel and not fall through to the default.
-  if (tabType === "chat" || tabType === TILE_KIND_PUBLISHED_CHAT) {
-    return "chats";
+  // A terminal's row is with the task's terminals, under Open.
+  if (tabType === "terminal") {
+    return "terminals";
   }
-  if (tabType === "terminal") return "terminals";
   if (tabType === TILE_KIND_GIT_DIFF) return "git-diff";
-  if (tabType === TILE_KIND_SNAPSHOT_DIFF) return "chats";
   if (tabType === WORKSPACE_FILE_TAB_KIND) return "file-tree";
   if (tabType === TILE_KIND_PR_DETAIL) return "pull-requests";
   if (tabType === TILE_KIND_PR_DIFF) return "pull-requests";
@@ -192,10 +202,6 @@ function sidebarRevealNodeIdForTab(tab: EpicCanvasTileRef): string | null {
       return tab.pending === undefined ? browserSessionTileId(tab) : null;
     case "terminal":
       return epicTerminalUiIdentityKey("session", tab.hostId, tab.id);
-    case TILE_KIND_PUBLISHED_CHAT:
-      return tab.chatId;
-    case TILE_KIND_SNAPSHOT_DIFF:
-      return tab.diff.chatId;
     case TILE_KIND_PR_DETAIL:
     case TILE_KIND_PR_DIFF:
       return prDetailTileId({
@@ -242,6 +248,9 @@ export const TabGroupView = memo(function TabGroupView(
   const prepareCloseCanvasPaneFocusTarget = useEpicCanvasStore(
     (s) => s.prepareCloseCanvasPaneFocusTarget,
   );
+  const prepareCloseFreePanesFocusTarget = useEpicCanvasStore(
+    (s) => s.prepareCloseFreePanesFocusTarget,
+  );
   const prepareCloseOtherCanvasTabsFocusTarget = useEpicCanvasStore(
     (s) => s.prepareCloseOtherCanvasTabsFocusTarget,
   );
@@ -264,6 +273,7 @@ export const TabGroupView = memo(function TabGroupView(
   const setActivePanelIdAndExpand = useLeftPanelStore(
     (s) => s.setActivePanelIdAndExpand,
   );
+  const epicHandle = useMaybeOpenEpicHandle();
   const renameTab = useRenameCanvasTab(epicId, tabId);
   const permissionRole = useEpicPermissionRole();
   const canRenameTabs = isEditableRole(permissionRole);
@@ -275,6 +285,13 @@ export const TabGroupView = memo(function TabGroupView(
   // Whether the canvas root is a group - i.e. more than one pane exists.
   const canvasIsSplit = useEpicCanvasStore(
     (s) => s.canvasByTabId[tabId]?.root?.kind === "group",
+  );
+  const taskPane = pane.role === "bots" || pane.role === "threads";
+  const taskTools = useEpicCanvasStore((s) =>
+    paneLeadsTaskChrome(s.canvasByTabId[tabId]?.root ?? null, pane.id),
+  );
+  const canCloseOtherTiles = useEpicCanvasStore((s) =>
+    canvasHasFreePane(s.canvasByTabId[tabId]?.root ?? null),
   );
   // Hide the strip only for a lone, empty root pane - there is nothing to
   // act on. Every other pane keeps its strip with the split + close
@@ -337,6 +354,15 @@ export const TabGroupView = memo(function TabGroupView(
     },
     [epicId, navigateNested, prepareCloseCanvasPaneFocusTarget, tabId],
   );
+
+  const handleCloseOtherTiles = useCallback(() => {
+    navigateNested(
+      epicId,
+      tabId,
+      () => prepareCloseFreePanesFocusTarget(tabId),
+      "user",
+    );
+  }, [epicId, navigateNested, prepareCloseFreePanesFocusTarget, tabId]);
 
   const handleOpenBlankTab = useCallback(
     (groupId: string) => {
@@ -451,14 +477,28 @@ export const TabGroupView = memo(function TabGroupView(
           filePath: tab.filePath,
         });
       }
+      const chatId = tab === undefined ? null : revealedChatIdOf(tab);
+      if (chatId !== null) {
+        if (epicHandle !== null) {
+          revealChatInTaskPanel(epicHandle, tabId, chatId);
+        }
+        return;
+      }
       const sidebarNodeId =
         tab === undefined ? null : sidebarRevealNodeIdForTab(tab);
+      if (
+        sidebarNodeId !== null &&
+        epicHandle !== null &&
+        revealSkillInTaskPanel(epicHandle, tabId, sidebarNodeId)
+      ) {
+        return;
+      }
       if (sidebarNodeId !== null) {
         requestSidebarNodeReveal(tabId, sidebarNodeId);
       }
       setActivePanelIdAndExpand(tabId, panelIdForTabType(tab?.type));
     },
-    [tabs, setActivePanelIdAndExpand, tabId],
+    [epicHandle, tabs, setActivePanelIdAndExpand, tabId],
   );
 
   const handleRename = useCallback(
@@ -530,6 +570,10 @@ export const TabGroupView = memo(function TabGroupView(
                 onCloseGroup={handleCloseGroup}
                 onOpenBlankTab={handleOpenBlankTab}
                 canRenameTabs={canRenameTabs}
+                taskPane={taskPane}
+                taskTools={taskTools}
+                canCloseOtherTiles={canCloseOtherTiles}
+                onCloseOtherTiles={handleCloseOtherTiles}
                 menuHandlers={{
                   onClose: handleCloseTab,
                   onCloseOthers: (gid, tid) =>
@@ -967,6 +1011,7 @@ function advancePoolCopyEpisode(args: {
 function useRetryPoolChatOnFreshHandshake(
   handle: ChatSessionStoreHandle | null,
   candidate: PoolChatStreamHandshake | null,
+  setAsideNow: () => boolean,
 ): void {
   const lastAttempt = useRef<{
     readonly handle: ChatSessionStoreHandle;
@@ -978,13 +1023,15 @@ function useRetryPoolChatOnFreshHandshake(
     if (state.poolStreamHandshake === candidate) return;
     const prior = lastAttempt.current;
     if (prior?.handle === handle && prior.handshake === candidate) return;
+    // A chat set aside reads nothing: its refused reader is not reopened.
+    if (setAsideNow()) return;
     lastAttempt.current = { handle, handshake: candidate };
     try {
       state.retryPoolStream(candidate);
     } catch (error) {
       console.error("Could not reopen the pool chat stream", error);
     }
-  }, [handle, candidate]);
+  }, [handle, candidate, setAsideNow]);
 }
 
 function boundPoolHandle(
@@ -1226,6 +1273,13 @@ function usePoolCopyFallback(args: PoolCopyFallbackOptions) {
     poolHandle,
   });
   const { handshake, context } = useReadyPoolChatHandshake(readsPool, viewer);
+  const epic = useMaybeOpenEpicHandle();
+  const setAsideNow = useCallback(
+    () =>
+      epic !== null &&
+      readChatPowers(epic, activeTab.id, hostId) === "set-aside",
+    [activeTab.id, epic, hostId],
+  );
   const { episode, replacementOpened } = selectPoolCopyEpisode({
     readsPool,
     prior: prior?.episode ?? null,
@@ -1259,6 +1313,7 @@ function usePoolCopyFallback(args: PoolCopyFallbackOptions) {
     epicId,
     setSaved,
     mayProbeOwner,
+    setAsideNow,
   });
 }
 
@@ -1278,6 +1333,8 @@ function usePoolCopyPresentation(args: {
   readonly epicId: string;
   readonly setSaved: Dispatch<SetStateAction<PoolFallbackState | null>>;
   readonly mayProbeOwner: boolean;
+  /** Whether the chat is set aside, read as a retry would start. */
+  readonly setAsideNow: () => boolean;
 }): PoolCopyPresentation {
   const {
     next,
@@ -1287,6 +1344,7 @@ function usePoolCopyPresentation(args: {
     epicId,
     setSaved,
     mayProbeOwner,
+    setAsideNow,
   } = args;
   const episode = next?.episode ?? null;
   const live = next?.live ?? null;
@@ -1304,7 +1362,11 @@ function usePoolCopyPresentation(args: {
       ? handshake
       : null;
   const parked = useEpicParked(attempt === null ? null : epicId);
-  useRetryPoolChatOnFreshHandshake(poolHandle, parked ? null : attempt);
+  useRetryPoolChatOnFreshHandshake(
+    poolHandle,
+    parked ? null : attempt,
+    setAsideNow,
+  );
   return {
     episode,
     handoff,
@@ -1402,8 +1464,13 @@ function PoolCopyOwnerProbe(props: {
   const { node } = props;
   const ownerLease = useHostLease(node.ownerHostId);
   const parked = useEpicParked(node.taskId);
+  // A chat set aside reads nothing: by its row, or by the copy's identity as
+  // the published tile beside this reads it.
+  const setAside = useSetAsideChat(node.chatId, node.ownerHostId);
+  const copySetAside = usePublishedChatSetAside(node);
   useChatSessionHandle(node.chatId, node.ownerHostId, {
-    enabled: ownerLease?.status === "ready" && !parked,
+    enabled:
+      ownerLease?.status === "ready" && !parked && !setAside && !copySetAside,
     instanceId: node.instanceId,
     ownerUserId: undefined,
     ownerProbe: true,
@@ -1422,8 +1489,10 @@ function PoolCopyStreamProbe(props: {
   const { liveTab, epicId, handshake, ownerUserId, handingOff, onAdopted } =
     props;
   const parked = useEpicParked(epicId);
+  // A chat set aside reads nothing, from its own host or from the pool.
+  const setAside = useSetAsideChat(liveTab.id, liveTab.hostId);
   const handle = useChatSessionHandle(liveTab.id, liveTab.hostId, {
-    enabled: !parked,
+    enabled: !parked && !setAside,
     instanceId: liveTab.instanceId,
     ownerUserId,
     poolRecoveryHandshake: handshake,

@@ -27,6 +27,7 @@ import {
  *   }
  */
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
+import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type { ChatRecordOrigin } from "@traycer/protocol/host/epic/chat-records";
 import type { ChatRunSettings } from "@traycer/protocol/persistence/epic/schemas";
 import { chatRunSettingsSchema } from "@traycer/protocol/persistence/epic/schemas";
@@ -428,8 +429,35 @@ export function chatProjectionsEq(
     // value it had before the answer arrived.
     a.docResident === b.docResident &&
     a.pendingMove === b.pendingMove &&
-    chatRunSettingsEq(a.settings, b.settings)
+    chatRunSettingsEq(a.settings, b.settings) &&
+    chatBotFactsEq(a, b)
   );
+}
+
+/**
+ * The mascot changes on a live row, so it is in the gate; the thread facts are
+ * fixed at creation but arrive with the first row that states them, which may
+ * follow one that did not.
+ */
+function chatBotFactsEq(a: ChatProjection, b: ChatProjection): boolean {
+  return (
+    chatAppearanceKey(a.appearance) === chatAppearanceKey(b.appearance) &&
+    a.threadOf === b.threadOf &&
+    a.anchorMessageId === b.anchorMessageId &&
+    a.anchorAt === b.anchorAt &&
+    a.chatKind === b.chatKind
+  );
+}
+
+function chatAppearanceKey(appearance: ChatAppearance | undefined): string {
+  if (appearance === undefined) return "";
+  return JSON.stringify([
+    appearance.mark?.shape ?? null,
+    appearance.color,
+    appearance.eyewear ?? null,
+    appearance.accessory ?? null,
+    appearance.createdColor ?? null,
+  ]);
 }
 
 function chatRunSettingsEq(
@@ -656,6 +684,11 @@ export function chatProjectionFromRecord(
       ? (record.archivedAt ?? record.updatedAt)
       : null,
     pendingMove: record.pendingMove,
+    appearance: record.appearance,
+    threadOf: record.threadOf,
+    anchorMessageId: record.anchorMessageId,
+    anchorAt: record.anchorAt,
+    chatKind: record.chatKind,
   };
 }
 

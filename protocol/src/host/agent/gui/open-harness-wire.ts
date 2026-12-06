@@ -96,6 +96,7 @@ import {
   todoUpdatedEventSchema,
   toolCallCompletedEventSchema,
   toolCallCompletedEventSchemaPreSandboxSetupProposal,
+  toolCallCompletedEventSchemaPreQuotedPerson,
   toolCallCompletedEventSchemaPreArtifact,
   toolCallCompletedEventSchemaPreMcpApp,
   toolCallCompletedEventSchemaPreDelivery,
@@ -139,6 +140,7 @@ export {
   openHarnessIdSchema,
   openMessageSchema,
   openMessageSchemaPreSandboxSetupProposal,
+  openMessageSchemaPreQuotedPerson,
   openMessageSchemaPreFeedbackOrigin,
   openMessageSchemaPreConversationImages,
   openMessageSchemaPreFeedbackDraft,
@@ -387,6 +389,7 @@ export const openRuntimeEventSchemaPreNotApplied = lazySchema(() =>
 function openRuntimeEvents<
   T extends
     | typeof toolCallCompletedEventSchema
+    | typeof toolCallCompletedEventSchemaPreQuotedPerson
     | typeof toolCallCompletedEventSchemaPreSandboxSetupProposal,
 >(toolCallCompleted: T) {
   return z.discriminatedUnion("type", [
@@ -439,6 +442,10 @@ function openRuntimeEvents<
 
 export const openRuntimeEventSchemaPreSandboxSetupProposal = lazySchema(() =>
   openRuntimeEvents(toolCallCompletedEventSchemaPreSandboxSetupProposal),
+);
+/** The open runtime events `chat.subscribe@1.48` ships: no quoted person message. */
+export const openRuntimeEventSchemaPreQuotedPerson = lazySchema(() =>
+  openRuntimeEvents(toolCallCompletedEventSchemaPreQuotedPerson),
 );
 export const openRuntimeEventSchema = lazySchema(() =>
   openRuntimeEvents(toolCallCompletedEventSchema),

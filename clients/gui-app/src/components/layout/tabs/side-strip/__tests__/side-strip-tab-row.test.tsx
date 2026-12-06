@@ -4,11 +4,9 @@
  * partly out is clipped by the scroller, so the join has to fall back to a
  * plain active row rather than draw a bridge the list would cut in half.
  *
- * The pane is "panel" when the active tab is an epic tab on the strip's own
- * side and its sidebar is expanded, "rail" when that sidebar is collapsed,
- * and "canvas" for an epic tab whose sidebar sits on the OTHER edge, where the
- * strip meets the content pane instead. A non-epic tab never reads the
- * sidebar: it takes what its own surface paints along the strip's edge
+ * The pane is "task" for an epic tab on either edge, its panel open or
+ * collapsed and on either side: a task's panel stands on the task's ground.
+ * Every tab takes what its own surface paints along the strip's edge
  * (`surfaceJoinPane`). A draft paints `--background` ("surface") until its
  * terminal panel RENDERS, which is canvas on the right (and everywhere once it
  * covers the page): the row reads what the panel publishes, never the stored
@@ -466,57 +464,9 @@ describe("useSideTabJoin", () => {
       expect(bridge().getAttribute("data-join-pane")).toBe("canvas");
     });
 
-    it("is canvas for an epic tab when the strip sits on the OTHER edge from the sidebar", () => {
-      act(() => {
-        useLayoutStore.setState({
-          arrangement: { ...DEFAULT_ARRANGEMENT, sidebarSide: "right" },
-        });
-      });
-
-      render(<Harness edge="left" tab={EPIC_TAB} />);
-
-      expect(joinedEdge()).toBe("left");
-      expect(joinedPane()).toBe("canvas");
-    });
-
-    it("is panel for an epic tab on the sidebar's own edge, expanded", () => {
-      act(() => {
-        useLayoutStore.setState({
-          arrangement: { ...DEFAULT_ARRANGEMENT, sidebarSide: "left" },
-        });
-        // Explicit per-tab expansion; shipped sidebarStartCollapsed is false.
-        useLeftPanelStore.setState({
-          mainCollapsedByTabId: { [EPIC_TAB.id]: false },
-        });
-      });
-
-      render(<Harness edge="left" tab={EPIC_TAB} />);
-
-      expect(joinedEdge()).toBe("left");
-      expect(joinedPane()).toBe("panel");
-      expect(bridge().getAttribute("data-join-pane")).toBe("panel");
-    });
-
-    it("is rail for an epic tab on the sidebar's own edge, collapsed", () => {
-      act(() => {
-        useLayoutStore.setState({
-          arrangement: { ...DEFAULT_ARRANGEMENT, sidebarSide: "left" },
-        });
-        useLeftPanelStore.setState({
-          mainCollapsedByTabId: { [EPIC_TAB.id]: true },
-        });
-      });
-
-      render(<Harness edge="left" tab={EPIC_TAB} />);
-
-      expect(joinedEdge()).toBe("left");
-      expect(joinedPane()).toBe("rail");
-      expect(bridge().getAttribute("data-join-pane")).toBe("rail");
-    });
-
     // The whole rule, written out as a table rather than computed: the join
-    // draws on the strip's own edge whatever side the sidebar is on, and takes
-    // the pane's fill only when the sidebar is on that same edge. This is the
+    // draws on the strip's own edge whatever side the sidebar is on, and a
+    // task's row takes the task's ground whatever its panel does. This is the
     // matrix the sheet-join browser driver used to walk one page load at a
     // time (side x strip x panel x split); which fill a join takes is decided
     // here, and the browser spec only measures where the arcs land.
@@ -524,21 +474,20 @@ describe("useSideTabJoin", () => {
       readonly edge: EdgeSide;
       readonly sidebar: EdgeSide;
       readonly collapsed: boolean;
-      readonly pane: "panel" | "rail" | "canvas";
     }> = [
-      { edge: "left", sidebar: "left", collapsed: false, pane: "panel" },
-      { edge: "left", sidebar: "left", collapsed: true, pane: "rail" },
-      { edge: "left", sidebar: "right", collapsed: false, pane: "canvas" },
-      { edge: "left", sidebar: "right", collapsed: true, pane: "canvas" },
-      { edge: "right", sidebar: "right", collapsed: false, pane: "panel" },
-      { edge: "right", sidebar: "right", collapsed: true, pane: "rail" },
-      { edge: "right", sidebar: "left", collapsed: false, pane: "canvas" },
-      { edge: "right", sidebar: "left", collapsed: true, pane: "canvas" },
+      { edge: "left", sidebar: "left", collapsed: false },
+      { edge: "left", sidebar: "left", collapsed: true },
+      { edge: "left", sidebar: "right", collapsed: false },
+      { edge: "left", sidebar: "right", collapsed: true },
+      { edge: "right", sidebar: "right", collapsed: false },
+      { edge: "right", sidebar: "right", collapsed: true },
+      { edge: "right", sidebar: "left", collapsed: false },
+      { edge: "right", sidebar: "left", collapsed: true },
     ];
 
     it.each(EPIC_PANES)(
-      "an epic tab on the $edge strip, sidebar $sidebar, panel collapsed=$collapsed: joins $edge on the $pane pane",
-      ({ edge, sidebar, collapsed, pane }) => {
+      "an epic tab on the $edge strip, sidebar $sidebar, panel collapsed=$collapsed: joins $edge on the task pane",
+      ({ edge, sidebar, collapsed }) => {
         act(() => {
           useLayoutStore.setState({
             arrangement: { ...DEFAULT_ARRANGEMENT, sidebarSide: sidebar },
@@ -551,12 +500,13 @@ describe("useSideTabJoin", () => {
         render(<Harness edge={edge} tab={EPIC_TAB} />);
 
         expect(joinedEdge()).toBe(edge);
-        expect(joinedPane()).toBe(pane);
+        expect(joinedPane()).toBe("task");
+        expect(bridge().getAttribute("data-join-pane")).toBe("task");
       },
     );
 
-    // The rail is the EPIC panel's collapsed state; a non-epic tab on the
-    // sidebar's own edge, panel collapsed, must not read it.
+    // A collapsed panel belongs to a task; a non-epic tab on the sidebar's own
+    // edge keeps what its own surface paints.
     it.each(NON_EPIC_PANES_BY_EDGE)(
       "a $tab.kind tab on the $edge strip joins the $pane pane even beside a collapsed panel on its own edge",
       ({ edge, tab, pane }) => {

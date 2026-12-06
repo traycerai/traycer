@@ -351,6 +351,99 @@ export function emitChatSnapshot(
 }
 
 /** Before each case: every store, capture and host-state field put back, and a fresh epic and chat. */
+/**
+ * The host's snapshot of the chat with `question` asked by its turn and
+ * waiting on the person, on the chat's open stream.
+ */
+export function emitPendingQuestion(question: string): void {
+  const callbacks = chatHarness.callbacks();
+  act(() => {
+    emitChatSnapshot(
+      {
+        ...callbacks,
+        onSnapshot: (frame) => {
+          callbacks.onSnapshot({
+            ...frame,
+            snapshot: {
+              ...frame.snapshot,
+              chat: {
+                ...frame.snapshot.chat,
+                messages: [
+                  ...frame.snapshot.chat.messages,
+                  {
+                    role: "assistant",
+                    messageId: "message-question",
+                    startedAt: 2,
+                    sender: {
+                      type: "agent",
+                      harnessId: "claude",
+                      agentId: "claude",
+                      displayName: "Claude",
+                      reply: { expectsReply: false },
+                      inReplyTo: null,
+                    },
+                    blocks: [
+                      {
+                        type: "interview",
+                        blockId: "question-1",
+                        status: "streaming",
+                        timestamp: 3,
+                        toolName: "AskUserQuestion",
+                        title: "Need input",
+                        description: "One decision is required.",
+                        questions: [
+                          {
+                            questionId: null,
+                            question,
+                            header: null,
+                            options: [
+                              {
+                                label: "Option A",
+                                description: null,
+                                preview: null,
+                              },
+                              {
+                                label: "Option B",
+                                description: null,
+                                preview: null,
+                              },
+                            ],
+                            multiSelect: false,
+                            allowsCustomAnswer: null,
+                          },
+                        ],
+                        answers: [],
+                        error: null,
+                        metadata: null,
+                        outcome: null,
+                        draftAnswers: [],
+                        settlement: null,
+                        diagnostics: [],
+                        delivery: null,
+                        settlementExtensions: {},
+                      },
+                    ],
+                    timestamp: 3,
+                    turnId: "turn-1",
+                    usage: null,
+                    reasoningEffort: null,
+                    serviceTier: null,
+                    envCredentialVar: null,
+                    imageResolutions: [],
+                  },
+                ],
+              },
+              pendingInterviews: [{ blockId: "question-1", requestedAt: 3 }],
+            },
+          });
+        },
+      },
+      "owner",
+      [],
+    );
+  });
+}
+
 export function resetQueueEditTileTest(): void {
   installLegendListViewportMetrics();
   installLegendListTestClock();

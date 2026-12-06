@@ -821,6 +821,56 @@ describe("returnPendingSandboxSend", () => {
     }
   });
 
+  it("gives a New task's message back as that New task, its marker whole, whoever returns it", () => {
+    const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
+    Reflect.deleteProperty(navigator, "locks");
+    try {
+      signInAsPendingSendOwner();
+      const intro = {
+        kind: "factory" as const,
+        environment: {
+          id: "personal",
+          bucket: "personal" as const,
+          ownerId: null,
+          hostId: null,
+        },
+        badgeColor: "green" as const,
+        openedAt: 7,
+        accountId: "user-1",
+        hostId: "host-a",
+      };
+      useStagedSandboxStore.getState().stage(SURFACE, NEW_TARGET);
+      const id = handPendingSandboxSend({
+        fromSurfaceKey: SURFACE,
+        epicId: "epic-1",
+        request: { kind: "chat", parentId: null, placement: null },
+        content: MESSAGE_CONTENT,
+        intro,
+        text: "fix the login bug",
+        settings: PICKED_SETTINGS,
+        epicConfirmed: false,
+        now: 5_000,
+      });
+      if (id === null) throw new Error("expected the message handed");
+
+      // A background Stop's return: not the sending window's callback.
+      const returned = returnPendingSandboxSendToDraft(id);
+
+      expect(returned.kind).toBe("landing-draft");
+      expect(useLandingDraftStore.getState().drafts).toMatchObject([
+        { content: MESSAGE_CONTENT, closed: true, intro },
+      ]);
+    } finally {
+      usePendingSandboxSendStore.setState({ sends: {} });
+      useStagedSandboxStore.setState({ bySurface: {} });
+      if (originalLocks === undefined) {
+        Reflect.deleteProperty(navigator, "locks");
+      } else {
+        Object.defineProperty(navigator, "locks", originalLocks);
+      }
+    }
+  });
+
   it("returns an unconfirmed setup send with its origin and opener target", () => {
     signInAsPendingSendOwner();
     const sandboxSetupOrigin = {

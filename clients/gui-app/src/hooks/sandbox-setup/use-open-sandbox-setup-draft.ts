@@ -1,6 +1,6 @@
 import { useNavigate } from "@tanstack/react-router";
 import type { SandboxSetupOs } from "@/components/sandbox-setup/sandbox-setup-account";
-import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { useSandboxDefaults } from "@/hooks/sandboxes/use-sandbox-defaults";
 import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";

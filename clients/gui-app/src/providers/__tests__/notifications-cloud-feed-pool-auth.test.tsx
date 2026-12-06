@@ -126,10 +126,6 @@ vi.mock("@/lib/host/runtime", async (importActual) => {
   };
 });
 
-vi.mock("@/hooks/bots/use-bot-list-changed-subscription", () => ({
-  useBotListChangedSubscriptionForHost: () => undefined,
-}));
-
 vi.mock("@/lib/host/stream-runtime-context", () => ({
   useStreamMethodSupport: () => "supported",
   useStreamMethodSchemaVersion: () => ({ major: 1, minor: 2 }),

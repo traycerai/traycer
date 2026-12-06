@@ -7,6 +7,8 @@ import {
 } from "@/lib/persist/landing-sends-port";
 import { landingDraftPresentation } from "@/lib/drafts/landing-draft-retirement";
 import { HomeHero } from "@/components/home/home-hero";
+import { IntroDraftHero } from "@/components/task-bots/intro-conversation";
+import { useIntroDraft } from "@/components/task-bots/intro-drafts";
 import { LandingComposer } from "@/components/home/composer/landing-composer";
 import { SurfaceActivityProvider } from "@/components/home/composer/surface-activity-context";
 import { HostUpdateBanner } from "@/components/home/host-update-banner";
@@ -59,7 +61,13 @@ export function LandingDraftSurface() {
     (state) => state.showRecentHistory,
   );
   const paneActivationFocusIntent = usePaneActivationFocusIntent();
-  const layout = startPageLayout(showGreeting, showRecentHistory);
+  // A new task or factory from the task list opens on the bot's greeting,
+  // whatever the Start Page settings, with nothing listed under it.
+  const intro = useIntroDraft(draftId);
+  const heroShown = showGreeting || intro !== null;
+  const listShown = showRecentHistory && intro === null;
+  const layout =
+    intro === null ? startPageLayout(heroShown, listShown) : INTRO_DRAFT_LAYOUT;
 
   const pendingDraftId = usePendingDraftId(draftId);
   const composerMountId = draftId ?? pendingDraftId;
@@ -197,12 +205,16 @@ export function LandingDraftSurface() {
 
         <section
           className={cn(
-            "relative mx-auto flex w-full max-w-3xl items-end justify-center px-6 pb-10 pt-3 max-md:px-4 max-md:pb-6 max-md:short-landscape:h-0 max-md:short-landscape:overflow-hidden max-md:short-landscape:p-0",
-            !showGreeting && "invisible",
+            "relative mx-auto flex w-full max-w-3xl items-end justify-center px-6 pb-10 pt-3 max-md:px-4 max-md:pb-6",
+            !heroShown && "invisible",
             layout.hero,
           )}
         >
-          <HomeHero workspaceFolders={workspaceFolders} />
+          {intro === null ? (
+            <HomeHero workspaceFolders={workspaceFolders} />
+          ) : (
+            <IntroDraftHero intro={intro} />
+          )}
         </section>
 
         {/* Composer and Current tasks share this row, so adding a folder grows
@@ -232,7 +244,7 @@ export function LandingDraftSurface() {
             workspaceFolders={workspaceFolders}
           />
 
-          {showRecentHistory && isMobile ? (
+          {listShown && isMobile ? (
             /* Recent tasks live in the hamburger drawer at this width, which is
                not discoverable from a landing page that is otherwise empty
                below the composer. `mt-auto` drops this into that dead space at
@@ -251,7 +263,7 @@ export function LandingDraftSurface() {
               View history
             </button>
           ) : null}
-          {showRecentHistory && !isMobile ? (
+          {listShown && !isMobile ? (
             <div className="flex min-h-0 flex-1 flex-col pb-6">
               {!systemModalOpen && activity.visible ? (
                 <CurrentTasksSection />
@@ -259,7 +271,7 @@ export function LandingDraftSurface() {
             </div>
           ) : null}
         </div>
-        <CustomizeStartPageButton />
+        <CustomizeStartPageButton greeting={intro !== null} />
       </div>
       {draftId === null ? null : (
         <LandingTerminalPaneAnchor draftId={draftId} />
@@ -291,6 +303,20 @@ function usePendingDraftId(draftId: string | null): string {
   return pendingDraftId;
 }
 
+interface StartPageLayout {
+  readonly rows: string;
+  readonly hero: string;
+  readonly composer: string;
+  readonly placement: "centered" | "top";
+}
+
+/**
+ * Below md in short landscape the Start Page's greeting collapses and the
+ * composer takes the height.
+ */
+const SHORT_LANDSCAPE_HERO_COLLAPSE =
+  "max-md:short-landscape:h-0 max-md:short-landscape:overflow-hidden max-md:short-landscape:p-0";
+
 /**
  * Where the composer sits, and the classes that put it there. With neither the
  * greeting nor the recent list there is no pair to balance above and below it,
@@ -306,19 +332,14 @@ function usePendingDraftId(draftId: string | null): string {
 function startPageLayout(
   showGreeting: boolean,
   showRecentHistory: boolean,
-): {
-  readonly rows: string;
-  readonly hero: string;
-  readonly composer: string;
-  readonly placement: "centered" | "top";
-} {
+): StartPageLayout {
   return showGreeting || showRecentHistory
     ? {
         rows: cn(
           "md:grid-rows-[auto_minmax(0,1fr)_minmax(0,1fr)]",
           "max-md:grid-rows-[auto_minmax(0,1fr)_minmax(min-content,1.4fr)] max-md:short-landscape:grid-rows-[auto_0_auto]",
         ),
-        hero: "",
+        hero: SHORT_LANDSCAPE_HERO_COLLAPSE,
         composer: "md:min-h-0",
         placement: "top",
       }
@@ -327,11 +348,29 @@ function startPageLayout(
           "md:grid-rows-[auto_minmax(0,0fr)_minmax(0,1fr)]",
           "max-md:grid-rows-[auto_0_minmax(min-content,1fr)] max-md:short-landscape:grid-rows-[auto_0_auto]",
         ),
-        hero: "h-0 overflow-hidden",
+        hero: cn("h-0 overflow-hidden", SHORT_LANDSCAPE_HERO_COLLAPSE),
         composer: "justify-center",
         placement: "centered",
       };
 }
+
+/**
+ * A new task's or factory's greeting takes every row above the composer, as
+ * a conversation does, so its choices fit; the composer keeps its own height
+ * at the bottom. The greeting starts at the top of its row, leaving the spare
+ * height below its choices. Below md it is the Start Page's own split, except
+ * in short landscape, where the greeting keeps its full height above the
+ * composer and the page scrolls to its choices.
+ */
+const INTRO_DRAFT_LAYOUT: StartPageLayout = {
+  rows: cn(
+    "md:grid-rows-[auto_minmax(0,1fr)_auto]",
+    "max-md:grid-rows-[auto_minmax(0,1fr)_minmax(min-content,1.4fr)] max-md:short-landscape:grid-rows-[auto_auto_auto]",
+  ),
+  hero: "items-start pb-6",
+  composer: "md:pb-6",
+  placement: "top",
+};
 
 /**
  * Publishes the composer's centre, as percentages of the artwork surface, in
@@ -380,12 +419,13 @@ function useComposerFocusPoint(
  * (wallpaper, greeting, recent tasks) lives in Settings, so this is a shortcut
  * into that panel rather than a second editor. It sits in the surface's
  * bottom-left corner, out of the composer's way. Phones have no room for it and
- * reach the same panel through the drawer.
+ * reach the same panel through the drawer. A new task's or factory's
+ * `greeting` is not the start page, so it has none of its settings.
  */
-function CustomizeStartPageButton() {
+function CustomizeStartPageButton(props: { readonly greeting: boolean }) {
   const { openSettings } = useSystemTabModalActions();
   const isMobile = useIsMobileViewport();
-  if (isMobile || isMobileApp()) return null;
+  if (props.greeting || isMobile || isMobileApp()) return null;
   return (
     <div className="absolute bottom-3 left-3 z-10">
       <TooltipWrapper

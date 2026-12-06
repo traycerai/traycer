@@ -80,7 +80,6 @@ import {
   type RecordingLimitId,
   type RecordingQuality,
 } from "@/lib/soundtrack/recording";
-import { isVoiceName } from "@traycer-clients/shared/host-client/voice-sessions";
 import type { DefaultOpenTarget } from "@/lib/editor/editor-menu-catalog";
 import type { TilePlacementCategory } from "@/lib/canvas/tile-open/intent";
 export type ThemeMode = "system" | "light" | "dark";
@@ -232,15 +231,9 @@ export interface SettingsState {
   startPageWallpaper: StartPageWallpaper | null;
   showGreeting: boolean;
   showRecentHistory: boolean;
-  /**
-   * Whether the personal Tracy bot keeps its fixed place in the tab strip,
-   * beside Home. Off, Tracy opens in an ordinary tab from the bots list.
-   */
-  showTracy: boolean;
   setStartPageWallpaper: (wallpaper: StartPageWallpaper | null) => void;
   setShowGreeting: (visible: boolean) => void;
   setShowRecentHistory: (visible: boolean) => void;
-  setShowTracy: (visible: boolean) => void;
   theme: ThemeMode;
   themePreset: ThemePreset;
   defaultSelection: HarnessModelSelection;
@@ -301,14 +294,6 @@ export interface SettingsState {
   voiceInputEnabled: boolean;
   /** BCP-47-ish dictation language hint, or "auto". */
   voiceLanguage: string;
-  /**
-   * The voice calls speak in on this device, as the provider names it, or
-   * `null` for the deployment's default. One choice for every bot, and
-   * device-local like the rest of this store: it is how the person hears
-   * calls here, not a fact about a bot or the account. A name the deployment
-   * no longer offers stays saved (`resolveCallVoice`).
-   */
-  callVoice: string | null;
   /**
    * Prefix prepended verbatim to the branch name pre-filled when creating a
    * new worktree (no separator is auto-appended - the user types it, e.g.
@@ -436,7 +421,6 @@ export interface SettingsState {
   setDefaultEditor: (id: DefaultOpenTarget | null) => void;
   setVoiceInputEnabled: (value: boolean) => void;
   setVoiceLanguage: (value: string) => void;
-  setCallVoice: (value: string | null) => void;
   setWorktreeBranchPrefix: (value: string) => void;
   setQuoteReplyEnabled: (value: boolean) => void;
   setMobileSwipeHistory: (value: boolean) => void;
@@ -473,7 +457,6 @@ type PersistedSettingsState = Pick<
   | "startPageWallpaper"
   | "showGreeting"
   | "showRecentHistory"
-  | "showTracy"
   | "theme"
   | "themePreset"
   | "defaultSelection"
@@ -497,7 +480,6 @@ type PersistedSettingsState = Pick<
   | "defaultEditor"
   | "voiceInputEnabled"
   | "voiceLanguage"
-  | "callVoice"
   | "worktreeBranchPrefix"
   | "quoteReplyEnabled"
   | "mobileSwipeHistory"
@@ -565,7 +547,6 @@ function partializeSettingsState(state: SettingsState): PersistedSettingsState {
     startPageWallpaper: state.startPageWallpaper,
     showGreeting: state.showGreeting,
     showRecentHistory: state.showRecentHistory,
-    showTracy: state.showTracy,
     theme: state.theme,
     themePreset: state.themePreset,
     defaultSelection: state.defaultSelection,
@@ -589,7 +570,6 @@ function partializeSettingsState(state: SettingsState): PersistedSettingsState {
     defaultEditor: state.defaultEditor,
     voiceInputEnabled: state.voiceInputEnabled,
     voiceLanguage: state.voiceLanguage,
-    callVoice: state.callVoice,
     worktreeBranchPrefix: state.worktreeBranchPrefix,
     quoteReplyEnabled: state.quoteReplyEnabled,
     mobileSwipeHistory: state.mobileSwipeHistory,
@@ -620,11 +600,9 @@ export const useSettingsStore = create<SettingsState>()(
       startPageWallpaper: null,
       showGreeting: true,
       showRecentHistory: true,
-      showTracy: true,
       setStartPageWallpaper: makeSetter(set, "startPageWallpaper"),
       setShowGreeting: makeSetter(set, "showGreeting"),
       setShowRecentHistory: makeSetter(set, "showRecentHistory"),
-      setShowTracy: makeSetter(set, "showTracy"),
       theme: "system",
       themePreset: DEFAULT_THEME_PRESET,
       defaultSelection: DEFAULT_SELECTION,
@@ -648,7 +626,6 @@ export const useSettingsStore = create<SettingsState>()(
       defaultEditor: "vscode",
       voiceInputEnabled: false,
       voiceLanguage: "auto",
-      callVoice: null,
       worktreeBranchPrefix: DEFAULT_WORKTREE_BRANCH_PREFIX,
       quoteReplyEnabled: true,
       mobileSwipeHistory: false,
@@ -744,7 +721,6 @@ export const useSettingsStore = create<SettingsState>()(
       },
       setVoiceInputEnabled: makeSetter(set, "voiceInputEnabled"),
       setVoiceLanguage: makeSetter(set, "voiceLanguage"),
-      setCallVoice: makeSetter(set, "callVoice"),
       setWorktreeBranchPrefix: makeSetter(set, "worktreeBranchPrefix"),
       setQuoteReplyEnabled: makeSetter(set, "quoteReplyEnabled"),
       setMobileSwipeHistory: makeSetter(set, "mobileSwipeHistory"),
@@ -889,10 +865,8 @@ export const useSettingsStore = create<SettingsState>()(
       // `resolvePersistedDefaultSelection`). `artifactIconColors` is
       // re-derived because a blob saved before a node kind existed (html,
       // canvas, file) has no colour for it, and that kind's glyph would render
-      // untinted forever while every other kind is coloured. `callVoice` is
-      // re-derived because only a provider voice name can be a choice:
-      // anything else comes back as none. Every other field keeps the
-      // default shallow merge behavior.
+      // untinted forever while every other kind is coloured. Every other field
+      // keeps the default shallow merge behavior.
       merge: (persistedState, currentState) => {
         const persisted: Record<string, unknown> = isRecord(persistedState)
           ? persistedState
@@ -918,9 +892,6 @@ export const useSettingsStore = create<SettingsState>()(
             typeof persisted.showRecentHistory === "boolean"
               ? persisted.showRecentHistory
               : true,
-          callVoice: isVoiceName(persisted.callVoice)
-            ? persisted.callVoice
-            : null,
           worktreeBranchPrefix:
             typeof merged.worktreeBranchPrefix === "string" &&
             worktreeBranchPrefixError(merged.worktreeBranchPrefix) === null

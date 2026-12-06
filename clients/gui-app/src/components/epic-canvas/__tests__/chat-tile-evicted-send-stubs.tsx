@@ -84,7 +84,7 @@ vi.mock("@/hooks/host/use-effective-host-id", async () => {
   const support = await import("./chat-tile-evicted-send-mock-state");
   return { useEffectiveHostId: () => support.HOST_ID };
 });
-vi.mock("@/hooks/bots/use-environment-list-query", async () => {
+vi.mock("@/hooks/environment/use-environment-list-query", async () => {
   const support = await import("./chat-tile-evicted-send-mock-state");
   return {
     useEnvironmentListQuery: () => ({

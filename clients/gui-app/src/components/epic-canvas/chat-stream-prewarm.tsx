@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useSetAsideChat } from "@/lib/bots-in-tasks/use-set-aside-chat";
 import { sessionKeyOf } from "@traycer-clients/shared/replica-runtime";
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import { selectChatPrewarmRefs } from "@/components/epic-canvas/chat-prewarm-selection";
@@ -143,10 +144,12 @@ function ChatStreamPrewarmLease(props: {
     const timer = setTimeout(() => setHandedOff(true), 30_000);
     return () => clearTimeout(timer);
   }, [props.snapshotLoaded, handedOff, startedBeforeSnapshot]);
+  // A chat set aside reads nothing, prewarm included.
+  const setAside = useSetAsideChat(props.chatId, props.hostId);
   useChatSessionHandle(
     props.chatId,
     props.hostId,
-    startedBeforeSnapshot && !handedOff,
+    startedBeforeSnapshot && !handedOff && !setAside,
   );
   return null;
 }

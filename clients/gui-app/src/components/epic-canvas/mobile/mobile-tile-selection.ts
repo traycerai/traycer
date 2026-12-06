@@ -1,10 +1,12 @@
+import type { TaskChatTabIdentity } from "@/components/task-bots/task-chat-tab-mark";
 import { collectPanes, findPaneById } from "@/stores/epics/canvas/tile-tree";
-import type {
-  EpicCanvasState,
-  EpicCanvasTileRef,
-  MobileSecondaryTile,
-  TilePane,
-  TilesByInstanceId,
+import {
+  isPublishedChatTileRef,
+  type EpicCanvasState,
+  type EpicCanvasTileRef,
+  type MobileSecondaryTile,
+  type TilePane,
+  type TilesByInstanceId,
 } from "@/stores/epics/canvas/types";
 
 export interface MobileTileSelection {
@@ -19,6 +21,35 @@ export interface MobileEpicTile {
 }
 
 const EMPTY_TILES: ReadonlyArray<MobileEpicTile> = [];
+
+/** The chat a tile shows, live or as its published copy, or `null`. */
+export function tileChatId(tile: EpicCanvasTileRef): string | null {
+  if (isPublishedChatTileRef(tile)) return tile.chatId;
+  return tile.type === "chat" ? tile.id : null;
+}
+
+/**
+ * The host that serves the chat a tile shows, or `null` for a tile that shows
+ * no chat: a live chat tile's own host; a published copy's owning host, which
+ * is the chat's, not the host reading the copy.
+ */
+export function tileChatHostId(tile: EpicCanvasTileRef): string | null {
+  if (isPublishedChatTileRef(tile)) return tile.ownerHostId;
+  return tile.type === "chat" ? tile.hostId : null;
+}
+
+/**
+ * The chat a tile shows and whose it is, or `null`: a live chat tile is the
+ * viewer's own (`ownerUserId: null`), a published copy names its owner.
+ */
+export function tileChatIdentity(
+  tile: EpicCanvasTileRef,
+): TaskChatTabIdentity | null {
+  if (isPublishedChatTileRef(tile)) {
+    return { chatId: tile.chatId, ownerUserId: tile.ownerUserId };
+  }
+  return tile.type === "chat" ? { chatId: tile.id, ownerUserId: null } : null;
+}
 
 /**
  * Every open tile across every pane, in tree order, as

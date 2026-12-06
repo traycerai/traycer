@@ -203,6 +203,7 @@ export function handoffFor(
     settings: PICKED_SETTINGS,
     worktreeIntent: null,
     placement: null,
+    opensNewTask: false,
     messageId: `message-${action}`,
     clientActionId: action,
     createdAt: 1,

@@ -652,14 +652,17 @@ vi.mock("@/hooks/host/use-host-client-for", async (importOriginal) => ({
   >()),
   buildDialableHostClient: () => host.originClient,
 }));
-vi.mock("@/hooks/bots/use-environment-list-query", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/hooks/bots/use-environment-list-query")
-  >()),
-  useEnvironmentListQuery: () => ({
-    data: { environments: host.environments },
+vi.mock(
+  "@/hooks/environment/use-environment-list-query",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/environment/use-environment-list-query")
+    >()),
+    useEnvironmentListQuery: () => ({
+      data: { environments: host.environments },
+    }),
   }),
-}));
+);
 vi.mock(
   "@/components/chat/composer/use-profile-rate-limit-switch-prompt",
   () => ({

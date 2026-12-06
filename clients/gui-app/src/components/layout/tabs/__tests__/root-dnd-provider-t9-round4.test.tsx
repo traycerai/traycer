@@ -43,10 +43,7 @@ import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
-import { useTracySurfaceStore } from "@/stores/bots/tracy-surface-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
-import { tabItemId } from "@/stores/tabs/layout";
-import { TRACY_TAB_REF } from "@/stores/tabs/kinds/tracy";
 import { useTabsStore } from "@/stores/tabs/store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import type { TabRef } from "@/stores/tabs/types";
@@ -54,7 +51,6 @@ import type { TabRef } from "@/stores/tabs/types";
 const SOURCE: TabRef = { kind: "draft", id: "source" };
 const TARGET: TabRef = { kind: "epic", id: "target" };
 const UNRELATED: TabRef = { kind: "draft", id: "unrelated-x" };
-const TRACY: TabRef = TRACY_TAB_REF;
 const SPLIT_ID = "split-source-target";
 const TILE: EpicNodeRef = {
   id: "spec-in-task",
@@ -227,7 +223,6 @@ describe("T9 round-4: RootDndProvider real wiring", () => {
   afterEach(() => {
     vi.useRealTimers();
     cleanup();
-    useTracySurfaceStore.setState(useTracySurfaceStore.getInitialState(), true);
     useTabsStore.setState(useTabsStore.getInitialState(), true);
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
@@ -291,92 +286,6 @@ describe("T9 round-4: RootDndProvider real wiring", () => {
       `/epics/target-epic/${duplicated.ref.id}`,
     );
   });
-
-  it.each([
-    {
-      label: "after the last drawn tab",
-      slot: { itemId: tabItemId(UNRELATED), index: 1 },
-      pointerX: 350,
-      drawnPosition: 2,
-      expected: ["tracy", "target", "unrelated", "torn-off"],
-    },
-    {
-      label: "before the first drawn tab, which is after the entry",
-      slot: { itemId: tabItemId(TARGET), index: 0 },
-      pointerX: 250,
-      drawnPosition: 0,
-      expected: ["tracy", "torn-off", "target", "unrelated"],
-    },
-  ])(
-    "tears a canvas tab onto the strip $label, where the pinned Tracy entry is not among the drawn slots",
-    async ({ slot, pointerX, drawnPosition, expected }) => {
-      const dragData = seedCanvasTearOffSource();
-      useTracySurfaceStore.getState().openSurface("host-a");
-      useTabsStore.setState({
-        version: 2,
-        items: [TRACY, TARGET, UNRELATED].map((ref) => ({
-          kind: "tab",
-          id: tabItemId(ref),
-          ref,
-        })),
-        activeItemId: tabItemId(TARGET),
-        stripOrder: [TRACY, TARGET, UNRELATED],
-        systemTabs: { history: null, settings: null },
-      });
-      const router = buildRouterWithHarness(
-        `/epics/target-epic/${TARGET.id}`,
-        () => <CanvasTearOffHarness source={dragData} slot={slot} />,
-      );
-      render(<RouterProvider router={router} />);
-      const source = await screen.findByTestId("canvas-tab-drag-source");
-      const target = await screen.findByTestId("header-slot-drop-target");
-      vi.spyOn(target, "getBoundingClientRect").mockReturnValue(
-        rect(200, 0, 400, 50),
-      );
-
-      act(() => {
-        fireEvent.pointerDown(source, {
-          pointerId: 4,
-          isPrimary: true,
-          button: 0,
-          clientX: 10,
-          clientY: 10,
-        });
-        fireEvent.pointerMove(source, {
-          pointerId: 4,
-          clientX: 30,
-          clientY: 10,
-        });
-        fireEvent.pointerMove(source, {
-          pointerId: 4,
-          clientX: pointerX,
-          clientY: 10,
-        });
-      });
-      // The line is drawn among the tabs the strip draws, Tracy not one.
-      expect(useEpicDndStore.getState().headerStripDropIndex).toBe(
-        drawnPosition,
-      );
-
-      act(() => {
-        fireEvent.pointerUp(source, {
-          pointerId: 4,
-          clientX: pointerX,
-          clientY: 10,
-        });
-      });
-
-      expect(
-        useTabsStore.getState().items.map((item) => {
-          if (item.kind !== "tab") return item.id;
-          if (item.ref.kind === "tracy") return "tracy";
-          if (item.ref.id === TARGET.id) return "target";
-          if (item.ref.id === UNRELATED.id) return "unrelated";
-          return "torn-off";
-        }),
-      ).toEqual(expected);
-    },
-  );
 
   // KEEP LAST: `installSourceReconciliation` subscribes the module-singleton
   // coordinator to the source stores and cannot be uninstalled, so it must

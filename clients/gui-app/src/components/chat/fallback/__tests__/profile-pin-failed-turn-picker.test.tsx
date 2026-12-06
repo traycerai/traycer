@@ -75,7 +75,7 @@ vi.mock("@/hooks/host/use-host-directory-list-query", async () =>
   (await import("./routing-picker-kit")).hostDirectoryListModule(),
 );
 // These picker fixtures do not connect to a host to read its environment.
-vi.mock("@/hooks/bots/use-host-environment-bindings-query", () => ({
+vi.mock("@/hooks/environment/use-host-environment-bindings-query", () => ({
   useHostEnvironmentBindings: () => ({
     ownSettingsHostIds: [],
     byHostId: new Map(),
@@ -108,11 +108,6 @@ vi.mock(
         typeof import("@/components/chat/fallback/fallback-identity")
       >(),
     ),
-);
-vi.mock("@/hooks/bots/use-bot-mutations", async (importOriginal) =>
-  (await import("./routing-picker-kit")).botMutationsModule(
-    await importOriginal<typeof import("@/hooks/bots/use-bot-mutations")>(),
-  ),
 );
 vi.mock("@/stores/tabs/use-system-tab-modal", async () =>
   (await import("./routing-picker-kit")).systemTabModalModule(),

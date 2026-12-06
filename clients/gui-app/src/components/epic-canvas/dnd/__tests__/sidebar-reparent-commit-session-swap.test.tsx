@@ -4,7 +4,6 @@
  * the notice's toast surface is a spy.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { QueryClient } from "@tanstack/react-query";
 import { commitSidebarReparentDrop } from "@/components/epic-canvas/dnd/root-dnd-commits";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import {
@@ -63,14 +62,12 @@ async function dropMoveWithoutAnswer(): Promise<PendingMove> {
     },
   }));
 
-  await commitSidebarReparentDrop({
+  commitSidebarReparentDrop({
     epicId: EPIC_ID,
     sourceNodeId: child,
     newParentId: parent,
     panelId: "artifacts",
     viewTabId: "tab-reparent-session-swap",
-    queryClient: new QueryClient(),
-    hostBinding: null,
   });
 
   // Whatever the commit attached to a submission has run once it has settled.

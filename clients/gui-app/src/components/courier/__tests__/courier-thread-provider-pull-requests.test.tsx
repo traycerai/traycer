@@ -1,0 +1,406 @@
+import { use, type ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, render } from "@testing-library/react";
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import type { PrLightItem } from "@traycer/protocol/host/pr-schemas";
+import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
+import {
+  CourierPullRequestCardsContext,
+  type CourierPullRequestCards,
+} from "@/components/courier/courier-thread-context";
+import { CourierThreadProvider } from "@/components/courier/courier-thread-provider";
+import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
+import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
+import type {
+  ChatMessage,
+  MessageSegment,
+  ToolSegment,
+} from "@/stores/composer/chat-store";
+
+/**
+ * Where the real provider places a bot chat's pull request card, over rows
+ * projected by the real bot-view projection: never only where the agent's own
+ * prose was drawn.
+ */
+
+const PULL_REQUEST: PrLightItem = {
+  githubHost: "github.com",
+  base: { owner: "acme", repo: "app", prNumber: 42 },
+  prUrl: "https://github.com/acme/app/pull/42",
+  state: "open",
+  liveness: "live",
+  observedAt: 1_000,
+  isDraft: false,
+  title: "Add the thing",
+  baseRefName: "main",
+  headRefName: "feature/thing",
+  additions: 10,
+  deletions: 2,
+  checksRollup: null,
+  reviewDecision: null,
+  commentCount: 0,
+  updatedAt: null,
+  repoIdentifier: { owner: "acme", repo: "app" },
+  repoRole: "superproject",
+  linkGroupKey: null,
+  owners: [],
+};
+
+/** What the chat's pull request query answers, per case. */
+const query = vi.hoisted(() => ({
+  items: new Array<PrLightItem>(),
+}));
+
+vi.mock("@/hooks/pr/use-owner-pr-references", () => ({
+  useOwnerPrItems: () => query.items,
+}));
+
+beforeEach(() => {
+  query.items = [PULL_REQUEST];
+});
+
+afterEach(() => {
+  cleanup();
+});
+
+function pullRequest(prNumber: number): PrLightItem {
+  return {
+    ...PULL_REQUEST,
+    base: { owner: "acme", repo: "app", prNumber },
+    prUrl: `https://github.com/acme/app/pull/${String(prNumber)}`,
+  };
+}
+
+function send(id: string, message: string): ToolSegment {
+  return tool({
+    id,
+    toolName: "mcp__traycer_a2a__traycer_send_message",
+    command: null,
+    send: message,
+  });
+}
+
+function openPr(id: string): ToolSegment {
+  return tool({
+    id,
+    toolName: "Bash",
+    command: "gh pr create --fill",
+    send: null,
+  });
+}
+
+function person(index: number, content: string): ChatMessage {
+  return { ...makeMessage(index, "user"), content };
+}
+
+function bot(
+  index: number,
+  segments: ReadonlyArray<MessageSegment>,
+  running: boolean,
+): ChatMessage {
+  return {
+    ...makeMessage(index, "assistant"),
+    segments: [...segments],
+    runState: running ? "running" : null,
+    completedAt: running ? null : index + 1,
+  };
+}
+
+/** Another agent's message into the chat, which the bot view does not draw. */
+function fromAgent(index: number, content: string): ChatMessage {
+  return {
+    ...makeMessage(index, "user"),
+    content,
+    agentSenderInfo: {
+      agentId: "agent-other",
+      senderTitle: "Another agent",
+      expectReply: false,
+      responseId: null,
+    },
+  };
+}
+
+/** The person's steer, between two rows of the turn it steered. */
+function steer(index: number, content: string): ChatMessage {
+  return {
+    ...person(index, content),
+    steerBadge: { status: "steered", mode: null },
+  };
+}
+
+/**
+ * One row of a turn a steer split, which all share the host's turn id; only
+ * the last carries the turn's end.
+ */
+function slice(
+  index: number,
+  segments: ReadonlyArray<MessageSegment>,
+  last: boolean,
+): ChatMessage {
+  return {
+    ...makeMessage(index, "assistant"),
+    segments: [...segments],
+    turnId: "steered-turn",
+    completedAt: last ? index + 1 : null,
+  };
+}
+
+function tool(input: {
+  readonly id: string;
+  readonly toolName: string;
+  readonly command: string | null;
+  readonly send: string | null;
+}): ToolSegment {
+  return {
+    id: input.id,
+    kind: "tool",
+    toolName: input.toolName,
+    inputSummary: input.command,
+    inputDetail:
+      input.command === null
+        ? null
+        : { kind: "command", command: input.command },
+    taskTodoItems: null,
+    error: null,
+    agentMessageSend:
+      input.send === null
+        ? null
+        : {
+            receiverAgentId: COURIER_PERSON_RECIPIENT,
+            message: input.send,
+            responseId: `${input.id}-response`,
+            expectReply: false,
+          },
+    managedCommand: null,
+    agentMessageReceipt: null,
+    agentMessageDelivery: null,
+    botSendReceipt: null,
+    status: "completed",
+    isStreaming: false,
+    endState: null,
+    stopped: false,
+    progress: null,
+    backgroundOutput: null,
+    backgroundTask: false,
+    imageResults: [],
+    artifact: null,
+    mcpApp: null,
+    feedbackDraft: null,
+    startedAt: 1,
+    durationMs: null,
+    parentId: null,
+  };
+}
+
+const OPEN_PR = tool({
+  id: "open-pr",
+  toolName: "Bash",
+  command: "gh pr create --fill",
+  send: null,
+});
+
+const PROSE: MessageSegment = {
+  id: "prose",
+  kind: "text",
+  markdown: "Opened the pull request.",
+  isStreaming: false,
+};
+
+function turn(
+  segments: ReadonlyArray<MessageSegment>,
+): ReadonlyArray<ChatMessage> {
+  return [
+    { ...makeMessage(0, "user"), content: "open a PR" },
+    { ...makeMessage(1, "assistant"), segments: [...segments], completedAt: 2 },
+  ];
+}
+
+/** The placement the provider hands the rows, for `sourceRows`. */
+function placementFor(
+  sourceRows: ReadonlyArray<ChatMessage>,
+): CourierPullRequestCards | null {
+  let seen: CourierPullRequestCards | null = null;
+  function Probe(): ReactNode {
+    seen = use(CourierPullRequestCardsContext);
+    return null;
+  }
+  const projected = projectCourierTranscript({
+    messages: sourceRows,
+    judgingApprovalIds: new Set(),
+  });
+  render(
+    <CourierThreadProvider
+      rows={transcriptListRows({
+        window: null,
+        rendered: projected,
+        splitLongTurns: true,
+      })}
+      sourceRows={sourceRows}
+      epicId="task"
+      hostId="host"
+      chatId="bot"
+    >
+      <Probe />
+    </CourierThreadProvider>,
+  );
+  return seen;
+}
+
+function cardsBy(
+  cards: CourierPullRequestCards | null,
+): ReadonlyArray<readonly [string, string, number]> {
+  if (cards === null) return [];
+  return [
+    ...[...cards.byBubble].map(
+      ([key, prs]) => ["bubble", key, prs.length] as const,
+    ),
+    ...[...cards.byMessageId].map(
+      ([key, prs]) => ["row", key, prs.length] as const,
+    ),
+    ...[...cards.aboveMessageId].map(
+      ([key, prs]) => ["above", key, prs.length] as const,
+    ),
+    ...(cards.standalone.length === 0
+      ? []
+      : [["standalone", "", cards.standalone.length] as const]),
+  ];
+}
+
+describe("a bot chat's pull request card", () => {
+  it("still shows for a turn that opened it and ended on prose the bot view does not draw, after the person's message", () => {
+    const rows = turn([OPEN_PR, PROSE]);
+    expect(
+      projectCourierTranscript({
+        messages: rows,
+        judgingApprovalIds: new Set(),
+      }).map((row) => row.role),
+    ).toEqual(["user"]);
+    expect(cardsBy(placementFor(rows))).toEqual([["row", rows[0].id, 1]]);
+  });
+
+  it("still follows the bot's send that reports it", () => {
+    const rows = turn([
+      OPEN_PR,
+      PROSE,
+      tool({
+        id: "send",
+        toolName: "mcp__traycer_a2a__traycer_send_message",
+        command: null,
+        send: "The pull request is up.",
+      }),
+    ]);
+    expect(cardsBy(placementFor(rows))).toEqual([
+      ["bubble", `${rows[1].id}:send`, 1],
+    ]);
+  });
+
+  it("keeps each card in the exchange that made it, though only the later exchange has a send", () => {
+    query.items = [pullRequest(42), pullRequest(43)];
+    const rows = [
+      person(0, "open a PR for the fix"),
+      bot(1, [openPr("open-42"), PROSE], false),
+      person(2, "and one for the docs"),
+      bot(
+        3,
+        [openPr("open-43"), PROSE, send("send-43", "PR 43 is up.")],
+        false,
+      ),
+    ];
+    expect(cardsBy(placementFor(rows))).toEqual([
+      ["bubble", `${rows[3].id}:send-43`, 1],
+      ["row", rows[0].id, 1],
+    ]);
+  });
+
+  it("draws one card for a pull request a send reports and the query finds", () => {
+    query.items = [pullRequest(42)];
+    const rows = [
+      person(0, "open a PR"),
+      bot(1, [openPr("open-42"), send("send-42", "PR 42 is up.")], false),
+    ];
+    expect(cardsBy(placementFor(rows))).toEqual([
+      ["bubble", `${rows[1].id}:send-42`, 1],
+    ]);
+  });
+
+  it("keeps an earlier turn's card in its exchange while a later turn runs", () => {
+    query.items = [pullRequest(42)];
+    const rows = [
+      person(0, "open a PR"),
+      bot(1, [openPr("open-42"), PROSE], false),
+      person(2, "now check the tests"),
+      bot(3, [send("send-running", "On it.")], true),
+    ];
+    expect(cardsBy(placementFor(rows))).toEqual([["row", rows[0].id, 1]]);
+  });
+
+  it("keeps the place of a pull request opened before any drawn row, above the first row, not under a later reply", () => {
+    query.items = [pullRequest(42), pullRequest(43)];
+    const rows = [
+      fromAgent(0, "Open a PR for the flaky test."),
+      bot(1, [openPr("open-42"), PROSE], false),
+      person(2, "and one for the docs"),
+      bot(3, [openPr("open-43"), send("send-43", "PR 43 is up.")], false),
+    ];
+    expect(cardsBy(placementFor(rows))).toEqual([
+      ["bubble", `${rows[3].id}:send-43`, 1],
+      ["above", rows[2].id, 1],
+    ]);
+  });
+
+  it("draws every card on its own while the conversation draws no row, and by the rules once one is drawn", () => {
+    query.items = [pullRequest(42)];
+    const started = [
+      fromAgent(0, "Open a PR for the flaky test."),
+      bot(1, [openPr("open-42"), PROSE], false),
+    ];
+    expect(cardsBy(placementFor(started))).toEqual([["standalone", "", 1]]);
+
+    cleanup();
+    const replied = [...started, person(2, "Thanks. What's in it?")];
+    expect(cardsBy(placementFor(replied))).toEqual([
+      ["above", replied[2].id, 1],
+    ]);
+  });
+
+  it("keeps a card with its own turn's send across a steer, when the bot view draws nothing of the turn before the steer", () => {
+    query.items = [pullRequest(42)];
+    const rows = [
+      person(0, "open a PR"),
+      slice(1, [openPr("open-42"), PROSE], false),
+      steer(2, "and mention the docs"),
+      slice(3, [send("send-42", "PR 42 is up.")], true),
+    ];
+    expect(cardsBy(placementFor(rows))).toEqual([
+      ["bubble", `${rows[3].id}:send-42`, 1],
+    ]);
+  });
+
+  it("ends the drawn row of its turn that holds the call, though the turn's send after a steer is in the next one", () => {
+    query.items = [pullRequest(42)];
+    const rows = [
+      person(0, "open a PR"),
+      slice(
+        1,
+        [send("send-start", "Opening it now."), openPr("open-42"), PROSE],
+        false,
+      ),
+      steer(2, "and mention the docs"),
+      slice(3, [send("send-42", "PR 42 is up.")], true),
+    ];
+    expect(cardsBy(placementFor(rows))).toEqual([["row", rows[1].id, 1]]);
+  });
+
+  it("puts a call after a steer that the bot view does not draw at its turn's last drawn row, not after the steer or under a later turn", () => {
+    query.items = [pullRequest(42)];
+    const rows = [
+      person(0, "open a PR"),
+      slice(1, [send("send-start", "Opening it now.")], false),
+      steer(2, "and mention the docs"),
+      slice(3, [openPr("open-42"), PROSE], true),
+      person(4, "thanks, now check the tests"),
+      bot(5, [send("send-next", "Tests pass.")], false),
+    ];
+    expect(cardsBy(placementFor(rows))).toEqual([["row", rows[1].id, 1]]);
+  });
+});

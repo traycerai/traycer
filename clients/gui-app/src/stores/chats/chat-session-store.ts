@@ -887,6 +887,12 @@ export interface PendingChatAction {
   readonly interviewBlockId: string | null;
   /** Immutable retry identity; null for all non-delivery-retry actions. */
   readonly interviewDeliveryRetry: InterviewDeliveryRetryIdentity | null;
+  /**
+   * For `approvalDecision`, the approval it decides; absent for every other
+   * action. While the decision is in flight or accepted, the approval takes no
+   * second one (`existingApprovalActionId`).
+   */
+  readonly approvalId?: string;
   readonly messageId: string | null;
   readonly restore: ChatSendRestore | null;
   /**
@@ -1118,6 +1124,8 @@ export interface AcceptedChatAction {
   // non-interview action.
   readonly interviewBlockId: string | null;
   readonly interviewDeliveryRetry: InterviewDeliveryRetryIdentity | null;
+  /** See {@link PendingChatAction.approvalId}. */
+  readonly approvalId?: string;
   readonly messageId: string | null;
   readonly acceptedAt: number;
   /** Original Enter time, retained across acknowledgement. */
@@ -13048,6 +13056,10 @@ export function createChatSessionStoreWithNotificationDependencies(
         });
       },
       approvalDecision: (approvalId, decision) => {
+        // One decision per approval: a second click, or Deny after Allow
+        // once, sends nothing while the first is in flight or accepted.
+        const existing = existingApprovalActionId(get(), approvalId);
+        if (existing !== null) return existing;
         const clientActionId = uuidv4();
         const frame: ChatOwnerActionFrame = {
           kind: "approvalDecision",
@@ -13062,7 +13074,10 @@ export function createChatSessionStoreWithNotificationDependencies(
           set,
           get,
           frame,
-          pending: basicPending(clientActionId, "approvalDecision"),
+          pending: {
+            ...basicPending(clientActionId, "approvalDecision"),
+            approvalId,
+          },
           pendingUserMessage: null,
         });
       },
@@ -15016,6 +15031,19 @@ function releasePendingWorktreeIntentDisplayByMessageId(
       messageConfirmedByHost: true,
     },
   };
+}
+
+// The client action id of an in-flight or accepted decision for
+// `approvalId`, or null: the one decision that approval takes.
+function existingApprovalActionId(
+  state: ChatSessionState,
+  approvalId: string,
+): string | null {
+  const action = [
+    ...Object.values(state.pendingActions),
+    ...Object.values(state.acceptedActions),
+  ].find((candidate) => candidate.approvalId === approvalId);
+  return action?.clientActionId ?? null;
 }
 
 // The client action id of an in-flight (pending) or accepted-but-unresolved

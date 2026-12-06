@@ -8,50 +8,13 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { nameReason } from "../../internal/__tests__/released-memory-test-support";
 import { FRAME_TIMEOUT_MS } from "../../internal/host-rpc";
-import {
-  BOT_SNAPSHOT_DEADLINE_MS,
-  readBotSnapshot,
-  withLocalBotStream,
-} from "../../internal/bot-host";
 import { CLI_ERROR_CODES } from "../../runner/errors";
 import { buildWorktreeDeleteCommand } from "../worktree-delete";
-import { waitForBotReply } from "../bot-post";
-import { buildBotListCommand } from "../bot-list";
-import {
-  assistantRow,
-  BOT_ID_A,
-  botRecord,
-  botSnapshotFrame,
-  chatSnapshotFrame,
-  CONVERSATION_ID,
-  makeCtx,
-  REPLY_MESSAGE_ID,
-  REQUEST_ID,
-  userRow,
-} from "./bot-test-support";
+import { makeCtx } from "./command-test-support";
 import { nextCasePerson } from "../../internal/__tests__/case-person-test-support";
 import { completeCredentialsReserve } from "../../internal/__tests__/credentials-reserve-test-support";
 import { createCliCredentialsStore } from "../../store/credentials-store";
 import type { Environment } from "../../runner/environment";
-import type { LocalStreamLimit } from "../../internal/local-stream";
-import type { CliRefusalEnding } from "../../internal/cli-host-tokens";
-import { refusalEndingCliError } from "../../internal/host-door-words";
-
-/** The dial a first read is made on: no redial, no admission watch. */
-const FIRST_DIAL = {
-  onAdmitted: (): void => undefined,
-  endsAt: 0,
-  redial: false,
-} as const;
-
-/** A bot read with no limit of its own: the tests end it themselves. */
-const NO_LIMIT: LocalStreamLimit<never> = {
-  span: { kind: "from-first-dial", ms: 3_600_000 },
-  ended: () => Promise.reject(new Error("no limit was expected")),
-};
-/** A refusal the gate ends the read on ends it with the gate's own line, as every bot command does. */
-const NO_REFUSAL = (ending: CliRefusalEnding): Promise<never> =>
-  Promise.reject(refusalEndingCliError(ending));
 
 /**
  * Each command here runs its real code over the real stream client, against a
@@ -124,8 +87,6 @@ const harness = vi.hoisted(() => {
       grantResponse: (): Promise<Response> =>
         new Promise<Response>(() => undefined),
     },
-    /** The host's unary answers `traycer bot list` asks for before it opens its reads. */
-    callHostRpc: vi.fn<(method: string, params: unknown) => Promise<unknown>>(),
     logger: {
       debug: () => undefined,
       info: () => undefined,
@@ -189,12 +150,6 @@ vi.mock("../../internal/cli-host-tokens", async (importOriginal) => {
       };
     },
   };
-});
-
-vi.mock("../../internal/host-rpc", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("../../internal/host-rpc")>();
-  return { ...actual, callHostRpc: harness.callHostRpc };
 });
 
 vi.mock(
@@ -420,37 +375,7 @@ beforeEach(() => {
   );
 });
 
-// A bot read's client, held open as the test drives it; the stream ends with
-// the test.
-const heldBotStreams: { release: () => void; ended: Promise<unknown> }[] = [];
-
-function openLocalStreamClient(): Promise<{
-  client: Parameters<Parameters<typeof withLocalBotStream>[3]>[0];
-}> {
-  let release: () => void = () => undefined;
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  return new Promise((resolve, reject) => {
-    const ended = withLocalBotStream(
-      null,
-      NO_LIMIT,
-      NO_REFUSAL,
-      async (client) => {
-        resolve({ client });
-        await held;
-      },
-    );
-    heldBotStreams.push({ release, ended });
-    ended.catch(reject);
-  });
-}
-
 afterEach(async () => {
-  for (const held of heldBotStreams.splice(0)) {
-    held.release();
-    await held.ended.catch(() => undefined);
-  }
   harness.state.onSocketCreated = null;
   harness.state.credentialsPath = "";
   harness.state.beforePostCloseSignInRead = null;
@@ -1083,56 +1008,21 @@ describe("traycer worktree delete against a released computer", () => {
   });
 });
 
-describe("a bot read against a released computer", () => {
-  it("waits out the stream finding its credential and reads the bot", async () => {
-    const { client } = await openLocalStreamClient();
-    const settled = settledOf(readBotSnapshot(client, BOT_ID_A, FIRST_DIAL));
-
-    await refuseProbeBare(0);
-    const subscribe = await admitSignIn(1);
-    expect(subscribe.method).toBe("bot.subscribe");
-    (await socketAt(1)).fireFrame(
-      botSnapshotFrame(botRecord({ botId: BOT_ID_A }), [], 0),
-    );
-
-    const outcome = await settled;
-    expect(outcome.error).toBeNull();
-    expect(outcome.value?.bot.botId).toBe(BOT_ID_A);
-    client.close("test complete");
-  });
-
-  it("still fails at once on a drop after the stream opened", async () => {
-    const { client } = await openLocalStreamClient();
-    const settled = settledOf(readBotSnapshot(client, BOT_ID_A, FIRST_DIAL));
-
-    await refuseProbeBare(0);
-    await admitSignIn(1);
-    (await socketAt(1)).drop();
-
-    expect((await settled).error).toMatchObject({
-      code: CLI_ERROR_CODES.HOST_UNREACHABLE,
-      message: expect.stringContaining("could not read the bot"),
-    });
-    client.close("test complete");
-  });
-
-  it("fails with the mint's line when a refusal that ends the command arrives", async () => {
+describe("a delete against a released computer whose mint refusal ends the command", () => {
+  it("fails with the mint's line before any stream is dialed", async () => {
     harness.state.grantResponse = () =>
       Promise.resolve(
         new Response(JSON.stringify({ code: "team_membership_required" }), {
           status: 403,
         }),
       );
-    // The mint is awaited before the work: the gate ends the read with the
-    // mint's line before any stream is dialed.
-    const opened = openLocalStreamClient().then(
-      () => null,
-      (caught: unknown) => caught,
+    const settled = settledOf(
+      buildWorktreeDeleteCommand({ worktreePath: "/wt/x" })(makeCtx()),
     );
 
     await vi.advanceTimersByTimeAsync(0);
 
-    expect(await opened).toMatchObject({
+    expect((await settled).error).toMatchObject({
       code: CLI_ERROR_CODES.TEAM_MEMBERSHIP_REQUIRED,
     });
     expect(harness.sockets).toHaveLength(0);
@@ -1173,31 +1063,6 @@ describe("a mint's not-admitted against a current personal host's invited sign-i
     }
   });
 
-  it("lets the bot read go on when the invited sign-in is admitted and no mint is out across its OPEN", async () => {
-    const mint = holdLaterMint();
-    const { client } = await openLocalStreamClient();
-    const settled = settledOf(readBotSnapshot(client, BOT_ID_A, FIRST_DIAL));
-    try {
-      await writeInvitedSignInOpen();
-
-      await vi.advanceTimersByTimeAsync(0);
-      await stillWaiting(settled);
-      expect(mint.requests()).toBe(1);
-      const subscribe = await admitSignIn(1);
-      expect(subscribe.method).toBe("bot.subscribe");
-      (await socketAt(1)).fireFrame(
-        botSnapshotFrame(botRecord({ botId: BOT_ID_A }), [], 0),
-      );
-
-      const outcome = await settled;
-      expect(outcome.error).toBeNull();
-      expect(outcome.value?.bot.botId).toBe(BOT_ID_A);
-      client.close("test complete");
-    } finally {
-      mint.answer(MINT_HAS_NO_ROW());
-    }
-  });
-
   it("ends the delete with the mint's line when the invited sign-in is refused and then the later mint's 404 lands", async () => {
     const mint = holdLaterMint();
     const settled = settledOf(
@@ -1214,176 +1079,6 @@ describe("a mint's not-admitted against a current personal host's invited sign-i
       expect((await settled).error).toMatchObject({
         code: CLI_ERROR_CODES.FORBIDDEN,
       });
-    } finally {
-      mint.answer(MINT_HAS_NO_ROW());
-    }
-  });
-
-  it("ends the bot read with the mint's line when the invited sign-in is refused and then the later mint's 404 lands", async () => {
-    const mint = holdLaterMint();
-    const { client } = await openLocalStreamClient();
-    const settled = settledOf(readBotSnapshot(client, BOT_ID_A, FIRST_DIAL));
-    try {
-      const invited = await writeInvitedSignInOpen();
-
-      invited.fireFrame(notAdmittedRefusal());
-      await vi.advanceTimersByTimeAsync(0);
-      await vi.waitFor(() => expect(mint.requests()).toBe(2), WAIT);
-      mint.answer(MINT_HAS_NO_ROW());
-
-      expect((await settled).error).toMatchObject({
-        code: CLI_ERROR_CODES.FORBIDDEN,
-      });
-      client.close("test complete");
-    } finally {
-      mint.answer(MINT_HAS_NO_ROW());
-      client.close("test cleanup");
-      await settled;
-    }
-  });
-});
-
-describe("a bot post's reply wait against a released computer", () => {
-  const REPLY_TEXT = "the answer";
-
-  function startWait() {
-    return openLocalStreamClient().then(({ client }) => ({
-      client,
-      settled: settledOf(
-        waitForBotReply({
-          client,
-          botId: BOT_ID_A,
-          requestChatId: CONVERSATION_ID,
-          replyChatId: null,
-          requestId: REQUEST_ID,
-          timeoutMs: 60_000,
-        }),
-      ),
-    }));
-  }
-
-  /** The conversation already holds the answer: the request resolved by a reply row. */
-  function answeredSnapshot() {
-    const rows = [
-      userRow({
-        messageId: "msg-sent",
-        requestId: REQUEST_ID,
-        resolvedAt: 5_000,
-        resolvedByMessageId: REPLY_MESSAGE_ID,
-      }),
-      assistantRow({ messageId: REPLY_MESSAGE_ID, texts: [REPLY_TEXT] }),
-    ];
-    return chatSnapshotFrame({
-      botId: BOT_ID_A,
-      conversationId: CONVERSATION_ID,
-      epoch: 1,
-      rowCount: rows.length,
-      indexRevision: null,
-      tailFromOrdinal: 0,
-      messages: rows,
-    });
-  }
-
-  it("gets the answer once the host admits the sign-in, though the mint answered not-admitted first", async () => {
-    harness.state.grantResponse = () =>
-      Promise.resolve(new Response("no row", { status: 404 }));
-    const { client, settled } = await startWait();
-
-    await refuseProbeBare(0);
-    const subscribe = await admitSignIn(1);
-    expect(subscribe.method).toBe("chat.subscribe");
-    (await socketAt(1)).fireFrame(answeredSnapshot());
-
-    const outcome = await settled;
-    expect(outcome.error).toBeNull();
-    expect(outcome.value).toEqual({
-      kind: "replied",
-      replyMessageId: REPLY_MESSAGE_ID,
-      text: REPLY_TEXT,
-    });
-    client.close("test complete");
-  });
-
-  it("re-subscribes after a drop and still gets the answer", async () => {
-    const { client, settled } = await startWait();
-
-    await refuseProbeBare(0);
-    await admitSignIn(1);
-    (await socketAt(1)).drop();
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect(await Promise.race([settled, Promise.resolve("waiting")])).toBe(
-      "waiting",
-    );
-    // The redial starts over: the placeholder, a bare refusal, the sign-in.
-    await refuseProbeBare(2);
-    await admitSignIn(3);
-    (await socketAt(3)).fireFrame(answeredSnapshot());
-
-    expect((await settled).value).toMatchObject({ kind: "replied" });
-    client.close("test complete");
-  });
-
-  it("rejects at once with the mint's line when a refusal ends the command", async () => {
-    harness.state.grantResponse = () =>
-      Promise.resolve(
-        new Response(JSON.stringify({ code: "team_membership_required" }), {
-          status: 403,
-        }),
-      );
-    // Ended by the gate before any stream is dialed.
-    const opened = openLocalStreamClient().then(
-      () => null,
-      (caught: unknown) => caught,
-    );
-
-    await vi.advanceTimersByTimeAsync(0);
-
-    expect(await opened).toMatchObject({
-      code: CLI_ERROR_CODES.TEAM_MEMBERSHIP_REQUIRED,
-    });
-    expect(harness.sockets).toHaveLength(0);
-  });
-
-  it("gets the answer when the invited sign-in is admitted and no mint is out across its OPEN", async () => {
-    const mint = holdLaterMint();
-    const { client, settled } = await startWait();
-    try {
-      await writeInvitedSignInOpen();
-
-      await vi.advanceTimersByTimeAsync(0);
-      await stillWaiting(settled);
-      expect(mint.requests()).toBe(1);
-      const subscribe = await admitSignIn(1);
-      expect(subscribe.method).toBe("chat.subscribe");
-      (await socketAt(1)).fireFrame(answeredSnapshot());
-
-      expect((await settled).value).toMatchObject({ kind: "replied" });
-      client.close("test complete");
-    } finally {
-      mint.answer(MINT_HAS_NO_ROW());
-    }
-  });
-
-  it("ends the wait as refused, with the mint's refusal, when the invited sign-in is refused and then the later mint's 404 lands", async () => {
-    const mint = holdLaterMint();
-    const { client, settled } = await startWait();
-    try {
-      const invited = await writeInvitedSignInOpen();
-
-      invited.fireFrame(notAdmittedRefusal());
-      await vi.advanceTimersByTimeAsync(0);
-      await vi.waitFor(() => expect(mint.requests()).toBe(2), WAIT);
-      mint.answer(MINT_HAS_NO_ROW());
-
-      expect(await settled).toMatchObject({
-        error: null,
-        value: {
-          kind: "refused",
-          refusal: { code: CLI_ERROR_CODES.FORBIDDEN },
-          replyMessageId: null,
-        },
-      });
-      client.close("test complete");
     } finally {
       mint.answer(MINT_HAS_NO_ROW());
     }
@@ -1461,28 +1156,6 @@ describe("a one-shot command against a team host that cannot yet check membershi
     });
   });
 
-  it("reads the bot once the next reconnect is admitted", async () => {
-    const { client } = await openLocalStreamClient();
-    const settled = settledOf(readBotSnapshot(client, BOT_ID_A, FIRST_DIAL));
-
-    await refuseOpenWith(
-      0,
-      teamAdmissionRefusal("TEAM_MEMBERSHIP_UNAVAILABLE", true, null),
-    );
-    await vi.advanceTimersByTimeAsync(5_000);
-    await stillWaiting(settled);
-    const subscribe = await admitOpenCarrying(1, HELD_TOKEN);
-    expect(subscribe.method).toBe("bot.subscribe");
-    (await socketAt(1)).fireFrame(
-      botSnapshotFrame(botRecord({ botId: BOT_ID_A }), [], 0),
-    );
-
-    const outcome = await settled;
-    expect(outcome.error).toBeNull();
-    expect(outcome.value?.bot.botId).toBe(BOT_ID_A);
-    client.close("test complete");
-  });
-
   it("ends the delete with the team-membership sentence when its deadline passes while the host still cannot check", async () => {
     const settled = settledOf(
       buildWorktreeDeleteCommand({ worktreePath: "/wt/x" })(makeCtx()),
@@ -1526,27 +1199,6 @@ describe("a one-shot command against a team host that cannot yet check membershi
     });
   });
 
-  it("ends the bot read with the team-membership sentence when its deadline passes while the host still cannot check", async () => {
-    const { client } = await openLocalStreamClient();
-    const settled = settledOf(readBotSnapshot(client, BOT_ID_A, FIRST_DIAL));
-
-    await refuseEveryOpenFor(
-      BOT_SNAPSHOT_DEADLINE_MS - 2_000,
-      teamAdmissionRefusal("TEAM_MEMBERSHIP_UNAVAILABLE", true, null),
-    );
-    await stillWaiting(settled);
-    await refuseEveryOpenFor(
-      4_000,
-      teamAdmissionRefusal("TEAM_MEMBERSHIP_UNAVAILABLE", true, null),
-    );
-
-    expect((await settled).error).toMatchObject({
-      code: CLI_ERROR_CODES.TEAM_MEMBERSHIP_UNAVAILABLE,
-      message: expect.stringContaining(TEAM_UNAVAILABLE_SENTENCE),
-    });
-    client.close("test complete");
-  });
-
   // A refusal no retry can answer ends the command at once, with the team's line.
   it.each(["not_admitted", "membership_removed"] as const)(
     "ends the delete at once with the team-membership line on a non-retryable TEAM_MEMBERSHIP_REQUIRED naming %s",
@@ -1567,28 +1219,6 @@ describe("a one-shot command against a team host that cannot yet check membershi
       });
       await vi.advanceTimersByTimeAsync(5_000);
       expect(harness.sockets).toHaveLength(1);
-    },
-  );
-
-  it.each(["not_admitted", "membership_removed"] as const)(
-    "ends the bot read at once with the team-membership line on a non-retryable TEAM_MEMBERSHIP_REQUIRED naming %s",
-    async (doorReason) => {
-      const { client } = await openLocalStreamClient();
-      const settled = settledOf(readBotSnapshot(client, BOT_ID_A, FIRST_DIAL));
-
-      await refuseOpenWith(
-        0,
-        teamAdmissionRefusal("TEAM_MEMBERSHIP_REQUIRED", false, doorReason),
-      );
-
-      expect((await settled).error).toMatchObject({
-        code: CLI_ERROR_CODES.TEAM_MEMBERSHIP_REQUIRED,
-        message: NOT_A_MEMBER_SENTENCE,
-        exitCode: 1,
-      });
-      await vi.advanceTimersByTimeAsync(5_000);
-      expect(harness.sockets).toHaveLength(1);
-      client.close("test complete");
     },
   );
 
@@ -1691,23 +1321,6 @@ describe("a released host that refuses the person's valid sign-in bare", () => {
     },
   );
 
-  it.each(RELEASED_REASONS)(
-    "ends the bot read with the host's reason: %s",
-    async (reason) => {
-      const { client } = await openLocalStreamClient();
-      const settled = settledOf(readBotSnapshot(client, BOT_ID_A, FIRST_DIAL));
-
-      await refuseEveryOpenBare(reason, settled);
-
-      expect((await settled).error).toMatchObject({
-        code: CLI_ERROR_CODES.HOST_UNREACHABLE,
-        message: `traycer: could not read the bot from this host - ${reason}. Try again.`,
-        exitCode: 1,
-      });
-      client.close("test complete");
-    },
-  );
-
   // Guards: a host that named a reason in this process is never handed the sign-in, so
   // its bare refusal of the host-only token is an older host's.
   it("still prints the older-host line for the delete's bare token refusal from a host that named a reason in this process", async () => {
@@ -1723,48 +1336,5 @@ describe("a released host that refuses the person's valid sign-in bare", () => {
       message: OLDER_HOST_SENTENCE,
       exitCode: 1,
     });
-  });
-
-  it("still prints the older-host line for the bot read's bare token refusal from a host that named a reason in this process", async () => {
-    holdUsableHostToken();
-    nameReason(harness.state.hostId);
-    const { client } = await openLocalStreamClient();
-    const settled = settledOf(readBotSnapshot(client, BOT_ID_A, FIRST_DIAL));
-
-    await refuseOpenWith(0, releasedRefusalWith("released-host-token-refusal"));
-
-    expect((await settled).error).toMatchObject({
-      message: OLDER_HOST_SENTENCE,
-      exitCode: 1,
-    });
-    client.close("test complete");
-  });
-});
-
-describe("traycer bot list against a computer whose mint refusal ends the command", () => {
-  // A guard: a refusal that ends the command's mint marks each bot it could
-  // not read, as c8b3e988 did.
-  it("marks each bot it could not read, as c8b3e988 did", async () => {
-    harness.state.grantResponse = () =>
-      Promise.resolve(
-        new Response(JSON.stringify({ code: "team_membership_required" }), {
-          status: 403,
-        }),
-      );
-    harness.callHostRpc.mockImplementation(async () => ({
-      bots: [botRecord({ botId: BOT_ID_A, title: "Tracy" })],
-      mainBotIds: null,
-    }));
-
-    const settled = settledOf(buildBotListCommand()(makeCtx()));
-    await vi.advanceTimersByTimeAsync(0);
-
-    const outcome = await settled;
-    expect(outcome.error).toBeNull();
-    expect(outcome.value?.exitCode).toBe(1);
-    expect(outcome.value?.data).toMatchObject({
-      environments: [{ bots: [{ botId: BOT_ID_A, readFailed: true }] }],
-    });
-    expect(outcome.value?.human).toContain("could not read Tracy");
   });
 });

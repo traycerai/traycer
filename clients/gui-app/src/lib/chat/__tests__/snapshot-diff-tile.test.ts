@@ -9,6 +9,7 @@ import {
   makeSnapshotHashDiffTile,
   makeSnapshotSegmentDiffTile,
   snapshotDiffTileId,
+  withSnapshotDiffChatHost,
 } from "@/lib/chat/snapshot-diff-tile";
 
 const HOST = "host-1";
@@ -227,6 +228,19 @@ describe("snapshot diff tile schema round-trip", () => {
     });
     const parsed = parseTileRef(serializeTileRef(tile));
     expect(parsed).toEqual(tile);
+  });
+
+  it("keeps the host its chat lives on, for a tile that reads the chat from another", () => {
+    const tile = withSnapshotDiffChatHost(
+      makeSnapshotCumulativeDiffTile({
+        hostId: "pool",
+        chatId: "chat-1",
+        filePath: "src/app.ts",
+      }),
+      HOST,
+    );
+    expect(tile.chatHostId).toBe(HOST);
+    expect(parseTileRef(serializeTileRef(tile))).toEqual(tile);
   });
 
   it("survives serialize -> parse for a cumulative bundle tile", () => {

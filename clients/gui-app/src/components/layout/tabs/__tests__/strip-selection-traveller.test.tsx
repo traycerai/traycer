@@ -302,8 +302,8 @@ describe("the sliding selection box follows its destination's pane live", () => 
 
     expect(framesRequested).toBe(1);
     expect(traveller().hidden).toBe(false);
-    expect(traveller().getAttribute("data-join-pane")).toBe("surface");
-    expect(bridgePane()).toBe("surface");
+    expect(traveller().getAttribute("data-join-pane")).toBe("task");
+    expect(bridgePane()).toBe("task");
   });
 
   it("names no pane once it lands, and leaves the join to the destination's own box", () => {

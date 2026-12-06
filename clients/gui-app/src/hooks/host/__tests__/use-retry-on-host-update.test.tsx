@@ -61,8 +61,6 @@ vi.mock("@/providers/use-runner-host", () => ({
 import { installHostRow } from "@/hooks/host/__tests__/installed-host-row";
 import { useSimulatorStream } from "@/components/simulator-tile/use-simulator-stream";
 import { useHostFileAsset } from "@/hooks/assets/use-file-asset";
-import { useBotListChangedSubscriptionForHost } from "@/hooks/bots/use-bot-list-changed-subscription";
-import { useBotSubscriptionForHost } from "@/hooks/bots/use-bot-subscription";
 import { useDraftMirrorForHost } from "@/hooks/drafts/use-draft-mirror-for-host";
 import { useGitListChangedFilesSubscription } from "@/hooks/git/use-git-list-changed-files-subscription";
 import { usePrListSubscriptionForClient } from "@/hooks/pr/use-pr-list-subscription";
@@ -125,16 +123,6 @@ function SimulatorTile(): ReactNode {
     visible: true,
     hostId: HOST_ID,
   });
-  return null;
-}
-
-function BotReader(): ReactNode {
-  useBotSubscriptionForHost({ hostId: HOST_ID, botId: "bot-1", enabled: true });
-  return null;
-}
-
-function BotList(): ReactNode {
-  useBotListChangedSubscriptionForHost(HOST_ID, true);
   return null;
 }
 
@@ -298,8 +286,6 @@ describe("useRetryOnHostUpdate, through the streams that keep their client acros
     { name: "picture in picture", Reader: PictureInPicture, readers: 1 },
     { name: "a simulator tile", Reader: SimulatorTile, readers: 1 },
     { name: "a file preview", Reader: FilePreview, readers: 1 },
-    { name: "a bot", Reader: BotReader, readers: 2 },
-    { name: "the bot list", Reader: BotList, readers: 2 },
     { name: "a pull request list", Reader: PullRequestList, readers: 2 },
     { name: "the Git panel", Reader: GitPanel, readers: 2 },
     { name: "a file tree", Reader: FileTree, readers: 2 },

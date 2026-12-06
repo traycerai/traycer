@@ -1,8 +1,5 @@
 import {
   COMPOSER_KEY,
-  ACCOUNT_A,
-  BOT,
-  ANCHOR,
   ADDRESS,
   OTHER_ADDRESS,
   doc,
@@ -10,9 +7,7 @@ import {
   mains,
   launchMain,
   openDraftWindow,
-  writeOlderBuildBotDrafts,
   relaunchAfterChromiumLoss,
-  readAccountBoxes,
   draftKeysInLocalStorage,
   composerText,
 } from "./durable-drafts.fixture";
@@ -95,7 +90,8 @@ describe("drafts an earlier build left in Local Storage", () => {
   }
 
   it("never takes in drafts an older build wrote after the drafts were taken in, and deletes them unread", async () => {
-    writeOlderBuildBotDrafts(ACCOUNT_A, { [ANCHOR]: "first" });
+    // Something to take in, so the first launch takes the drafts in and marks them.
+    writeInterviewSource("iv-first");
     const main = await launchMain();
     const first = await openDraftWindow(main, "w1");
     first.composer.useComposerDraftStore
@@ -103,10 +99,6 @@ describe("drafts an earlier build left in Local Storage", () => {
       .setSnapshot(ADDRESS, doc("kept"), null);
     await main.quit();
     // Downgraded: the older build writes its own keys again.
-    writeOlderBuildBotDrafts(ACCOUNT_A, {
-      [ANCHOR]: "older edit",
-      "anchor-2": "older new",
-    });
     window.localStorage.setItem(
       COMPOSER_KEY,
       JSON.stringify({
@@ -126,22 +118,16 @@ describe("drafts an earlier build left in Local Storage", () => {
     const next = await launchMain();
     const second = await openDraftWindow(next, "w1");
     // Owner ruling, "No, bring 1.5.x drafts once": nothing after the mark.
-    const boxes = await readAccountBoxes(second, ACCOUNT_A);
-    expect(boxes[BOT]?.[ANCHOR]?.text).toBe("first");
-    expect(boxes[BOT]?.["anchor-2"]).toBeUndefined();
     expect(composerText(second, ADDRESS)).toEqual(doc("kept"));
     expect(composerText(second, OTHER_ADDRESS)).toBeUndefined();
     expect(draftKeysInLocalStorage()).toEqual([]);
     expect(
-      read.mock.calls.filter(([key]) =>
-        /bot-box-drafts:|composer-drafts-by-task/u.test(key),
-      ),
+      read.mock.calls.filter(([key]) => /composer-drafts-by-task/u.test(key)),
     ).toEqual([]);
   });
 
   it("takes in none of them after main accepted the Clear and quit before Chromium's sweep, and removes them", async () => {
     writeInterviewSource("iv-before-clear");
-    writeOlderBuildBotDrafts(ACCOUNT_A, { [ANCHOR]: "before the clear" });
     window.localStorage.setItem(
       COMPOSER_KEY,
       JSON.stringify({
@@ -178,9 +164,6 @@ describe("drafts an earlier build left in Local Storage", () => {
     expect(
       relaunched.interviews.readInterviewDraftSnapshot(ADDRESS, "block-1"),
     ).toBeNull();
-    expect(
-      (await readAccountBoxes(relaunched, ACCOUNT_A))[BOT]?.[ANCHOR],
-    ).toBeUndefined();
     expect(window.localStorage.getItem(INTERVIEW_SOURCE)).toBeNull();
     await next.flush();
 
@@ -192,7 +175,6 @@ describe("drafts an earlier build left in Local Storage", () => {
 
   it("waits for the first launch's import when Clear is pressed during it, then empties everything", async () => {
     writeInterviewSource("iv-first-launch");
-    writeOlderBuildBotDrafts(ACCOUNT_A, { [ANCHOR]: "first launch" });
     const { main, held, release } = await launchHoldingWrites(
       /legacy-drafts\.staged/u,
     );
@@ -214,19 +196,15 @@ describe("drafts an earlier build left in Local Storage", () => {
     expect(
       after.window.interviews.readInterviewDraftSnapshot(ADDRESS, "block-1"),
     ).toBeNull();
-    expect(
-      (await readAccountBoxes(after.window, ACCOUNT_A))[BOT]?.[ANCHOR],
-    ).toBeUndefined();
   });
 
   it("takes in every source whatever room Local Storage has", async () => {
-    writeOlderBuildBotDrafts(ACCOUNT_A, { [ANCHOR]: "near quota" });
     writeInterviewSource("iv-near-quota");
     const setItem = Storage.prototype.setItem.bind(window.localStorage);
     const full = vi
       .spyOn(Storage.prototype, "setItem")
       .mockImplementation((key, value) => {
-        if (key === "traycer-gui-app:bot-box-drafts-by-account") {
+        if (key === "traycer-gui-app:interview-drafts-by-task") {
           throw new DOMException("full", "QuotaExceededError");
         }
         setItem(key, value);
@@ -235,9 +213,6 @@ describe("drafts an earlier build left in Local Storage", () => {
     const first = await openDraftWindow(main, "w1");
     full.mockRestore();
     expect(
-      (await readAccountBoxes(first, ACCOUNT_A))[BOT]?.[ANCHOR]?.text,
-    ).toBe("near quota");
-    expect(
       first.interviews.readInterviewDraftSnapshot(ADDRESS, "block-1")?.draftId,
     ).toBe("iv-near-quota");
     await main.quit();
@@ -245,15 +220,12 @@ describe("drafts an earlier build left in Local Storage", () => {
     // The next launch reads nothing of it again.
     const roomy = await launchMain();
     expect(
-      (await readAccountBoxes(await openDraftWindow(roomy, "w1"), ACCOUNT_A))[
-        BOT
-      ]?.[ANCHOR]?.text,
-    ).toBe("near quota");
+      (
+        await openDraftWindow(roomy, "w1")
+      ).interviews.readInterviewDraftSnapshot(ADDRESS, "block-1")?.draftId,
+    ).toBe("iv-near-quota");
 
     const after = await relaunchAfterChromiumLoss(roomy, "w1");
-    expect(
-      (await readAccountBoxes(after.window, ACCOUNT_A))[BOT]?.[ANCHOR]?.text,
-    ).toBe("near quota");
     expect(
       after.window.interviews.readInterviewDraftSnapshot(ADDRESS, "block-1")
         ?.draftId,
@@ -307,7 +279,6 @@ describe("drafts an earlier build left in Local Storage", () => {
 
   it("keeps a draft removed after the import gone when main stopped before the stage's removal was proven", async () => {
     writeInterviewSource("iv-removed");
-    writeOlderBuildBotDrafts(ACCOUNT_A, { [ANCHOR]: "whole record" });
     const sources: Record<string, string> = {};
     for (let index = 0; index < window.localStorage.length; index += 1) {
       const key = window.localStorage.key(index);
@@ -315,16 +286,11 @@ describe("drafts an earlier build left in Local Storage", () => {
     }
     const main = await launchMain();
     const first = await openDraftWindow(main, "w1");
-    // A named removal, and a whole record's.
+    // A named removal.
     first.interviews.useInterviewDraftStore
       .getState()
       .clearDraft(ADDRESS, "block-1");
     await main.flush();
-    await main.service.removeItem({
-      requestId: "remove-bot-boxes",
-      id: { key: "traycer-gui-app:bot-box-drafts-by-account", accountId: null },
-      clearRevision: main.service.publishedClearRevision(),
-    });
     await main.quit();
     // The batch the import staged, still there after the crash.
     for (const [key, value] of Object.entries(sources))
@@ -349,9 +315,6 @@ describe("drafts an earlier build left in Local Storage", () => {
     expect(
       relaunched.interviews.readInterviewDraftSnapshot(ADDRESS, "block-1"),
     ).toBeNull();
-    expect(
-      (await readAccountBoxes(relaunched, ACCOUNT_A))[BOT]?.[ANCHOR],
-    ).toBeUndefined();
     expect(await readdir(temporaryDirectories.preferences)).not.toContain(
       "legacy-drafts.staged.json",
     );

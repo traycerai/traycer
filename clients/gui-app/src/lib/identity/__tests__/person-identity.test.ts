@@ -3,9 +3,9 @@ import type { CollaboratorEntry } from "@traycer/protocol/host/epic/unary-schema
 import { flattenCollaborators } from "@/hooks/epics/use-epic-collaborators-query";
 import { collaboratorEntry } from "@/lib/identity/__tests__/collaborator-fixture";
 import {
-  UNRESOLVED_BOT_MEMBERS,
-  type BotMemberResolver,
-} from "@/lib/bots/bot-member-names";
+  UNRESOLVED_MEMBERS,
+  type MemberResolver,
+} from "@/lib/identity/member-directory";
 import {
   resolvePersonIdentity,
   type PersonIdentitySources,
@@ -15,7 +15,7 @@ import type { AuthProfile } from "@/stores/auth/auth-store";
 function sources(args: {
   readonly viewer: AuthProfile | null;
   readonly collaborators: ReadonlyArray<CollaboratorEntry>;
-  readonly resolveMember: BotMemberResolver;
+  readonly resolveMember: MemberResolver;
 }): PersonIdentitySources {
   return {
     viewer: args.viewer,
@@ -31,7 +31,7 @@ const VIEWER: AuthProfile = {
   avatarUrl: "https://example.com/viewer.png",
 };
 
-const everyoneKnown: BotMemberResolver = (userId) => ({
+const everyoneKnown: MemberResolver = (userId) => ({
   displayName: `Member ${userId}`,
   avatarUrl: `https://example.com/member-${userId}.png`,
 });
@@ -103,7 +103,7 @@ describe("resolvePersonIdentity", () => {
       sources({
         viewer: null,
         collaborators: [],
-        resolveMember: UNRESOLVED_BOT_MEMBERS,
+        resolveMember: UNRESOLVED_MEMBERS,
       }),
       "user-9",
     );
@@ -121,7 +121,7 @@ describe("resolvePersonIdentity", () => {
             avatarUrl: "",
           }),
         ],
-        resolveMember: UNRESOLVED_BOT_MEMBERS,
+        resolveMember: UNRESOLVED_MEMBERS,
       }),
       "user-2",
     );

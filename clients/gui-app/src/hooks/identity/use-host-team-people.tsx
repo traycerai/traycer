@@ -7,12 +7,15 @@ import {
 } from "react";
 import { queryOptions, useQueries } from "@tanstack/react-query";
 import type { EnvironmentPersonResult } from "@traycer-clients/shared/auth/environment-people";
-import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
-import { useEnvironmentMemberDirectory } from "@/hooks/bots/use-environment-members-query";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
+import { useEnvironmentMemberDirectory } from "@/hooks/environment/use-environment-members-query";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { PersonMembersContext } from "@/hooks/identity/use-person-identity";
 import { useHostOwnerTeamId } from "@/hooks/sandboxes/use-on-team-sandbox";
-import type { BotMember, BotMemberResolver } from "@/lib/bots/bot-member-names";
+import type {
+  DirectoryMember,
+  MemberResolver,
+} from "@/lib/identity/member-directory";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { useHostBinding } from "@/lib/host";
 import { SYSTEM_ACTOR_ID } from "@/lib/identity/person-identity";
@@ -39,7 +42,7 @@ export function HostTeamPeopleProvider(props: {
   );
 }
 
-function useHostTeamMembers(hostId: string): BotMemberResolver {
+function useHostTeamMembers(hostId: string): MemberResolver {
   const outer = use(PersonMembersContext);
   const teamId = useHostOwnerTeamId(hostId);
   const cloudAuthorized = useAuthStore((state) =>
@@ -122,7 +125,7 @@ class MissedPeople {
 function useFormerMembers(
   environmentId: string | null,
   readable: boolean,
-): BotMemberResolver {
+): MemberResolver {
   const auth = useHostBinding()?.auth ?? null;
   const viewerId = useAuthStore(
     (state) => state.contextMetadata?.userId ?? null,
@@ -176,8 +179,8 @@ function namedPeople(
   answers: ReadonlyArray<{
     readonly data: EnvironmentPersonResult | undefined;
   }>,
-): ReadonlyMap<string, BotMember> {
-  const byUserId = new Map<string, BotMember>();
+): ReadonlyMap<string, DirectoryMember> {
+  const byUserId = new Map<string, DirectoryMember>();
   for (const answer of answers) {
     if (answer.data?.kind !== "found") continue;
     const person = answer.data.person;

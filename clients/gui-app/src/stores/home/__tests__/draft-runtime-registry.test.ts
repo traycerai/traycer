@@ -7,6 +7,7 @@ import {
 } from "@/stores/home/draft-runtime-registry";
 import * as landingDraftContent from "@/stores/home/landing-draft-content";
 import {
+  LANDING_DRAFT_PERSIST_KEY,
   applyLandingDraftDesktopProjection,
   resetLandingDraftsForTests,
   useLandingDraftStore,
@@ -318,6 +319,56 @@ describe("DraftRuntimeRegistry", () => {
       kind: "content-changed",
     });
   });
+
+  it("settles content-changed for an edit after the submission: what keeps a New task draft's marker on its newer text", () => {
+    useLandingDraftStore.getState().createDraftWithId("draft-a", null);
+    const runtime = draftRuntimeRegistry.attach("draft-a");
+    if (runtime === null) throw new Error("expected keyed draft runtime");
+    runtime.setSnapshot(content("send me"), null);
+    const attempt = runtime.startSubmission(PLACEMENT, null);
+    if (attempt === null) throw new Error("expected submission attempt");
+    expect(runtime.markCreateStarted(attempt)).toBe(true);
+
+    runtime.setSnapshot(content("and then this"), null);
+
+    expect(draftRuntimeRegistry.settlement(attempt)).toEqual({
+      kind: "content-changed",
+    });
+  });
+
+  it.each([["pagehide"], ["beforeunload"]])(
+    "writes a draft's pending edit as the page goes (%s), inside its debounce, into the stored New task draft",
+    (event) => {
+      useLandingDraftStore.getState().createDraftWithId("draft-a", null);
+      useLandingDraftStore.getState().setDraftIntro("draft-a", {
+        kind: "task",
+        environment: {
+          id: "personal",
+          bucket: "personal",
+          ownerId: null,
+          hostId: null,
+        },
+        badgeColor: null,
+        openedAt: 1,
+        accountId: null,
+        hostId: null,
+      });
+      const runtime = draftRuntimeRegistry.attach("draft-a");
+      if (runtime === null) throw new Error("expected keyed draft runtime");
+      runtime.setSnapshot(content("typed just now"), null);
+
+      window.dispatchEvent(new Event(event));
+
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.find((draft) => draft.id === "draft-a")?.content,
+      ).toEqual(content("typed just now"));
+      expect(
+        window.localStorage.getItem(`${LANDING_DRAFT_PERSIST_KEY}:device-only`),
+      ).toContain("typed just now");
+    },
+  );
 
   it("settles closed when the runtime is closed even though the row remains", () => {
     useLandingDraftStore.getState().createDraftWithId("draft-a", null);

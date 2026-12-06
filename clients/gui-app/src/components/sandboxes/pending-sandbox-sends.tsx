@@ -2304,6 +2304,7 @@ function registerDispatchHandoff(
     settings: dispatch.input.settings,
     worktreeIntent: null,
     placement: send.request.placement,
+    opensNewTask: false,
     ...(send.draftDeliveries === undefined
       ? {}
       : { draftDeliveries: send.draftDeliveries }),

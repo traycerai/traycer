@@ -1649,6 +1649,7 @@ describe("a landing Send on the desktop", () => {
           settings: PICKED_SETTINGS,
           worktreeIntent: null,
           placement: null,
+          opensNewTask: true,
           createdAt: stamp.sentAt,
         }),
       ).toBe(true);

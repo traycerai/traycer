@@ -7,6 +7,12 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+} from "@/components/ui/dropdown-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useTabSurfaceActivity } from "@/components/layout/tab-surface-activity-hooks";
 import { SoundtrackTitle } from "./soundtrack-title";
@@ -82,21 +88,57 @@ function SoundtrackPlaybackControlsBody(props: {
 }): ReactNode {
   const pageControlsVisible = use(SoundtrackPageControlsContext);
   const activity = useTabSurfaceActivity();
-  const availability = useSettingsAvailabilityContext();
-  const asked = useSettingsStore((state) => state.soundtrackPlaybackControls);
-  const waiting = useSoundtrackStore((state) => state.waitingForLock);
+  const asked = usePlaybackControlsAsked();
   const ownsSlot =
     props.placement === "settings-modal" ||
     (pageControlsVisible && activity.visible && activity.focused);
-  if (
-    !isPlaybackControlsRowAvailable(availability) ||
-    !asked ||
-    waiting ||
-    !ownsSlot
-  ) {
-    return null;
-  }
+  if (!asked || !ownsSlot) return null;
   return <PlaybackControlsContent placement={props.placement} />;
+}
+
+/**
+ * The playback actions as rows of a menu the person has opened, offered while
+ * the controls are on and no Settings overlay holds them.
+ */
+export function SoundtrackMenuItems(): ReactNode {
+  return (
+    <StatusRowChromeBoundary label="playback menu items">
+      <SoundtrackMenuItemsBody />
+    </StatusRowChromeBoundary>
+  );
+}
+
+function SoundtrackMenuItemsBody(): ReactNode {
+  const pageControlsVisible = use(SoundtrackPageControlsContext);
+  const asked = usePlaybackControlsAsked();
+  const paused = useSettingsStore((state) => state.soundtrackPaused);
+  if (!asked || !pageControlsVisible) return null;
+  return (
+    <DropdownMenuGroup data-testid="soundtrack-menu-items">
+      <DropdownMenuSeparator />
+      <DropdownMenuLabel>Music</DropdownMenuLabel>
+      <DropdownMenuItem onSelect={paused ? playMusic : pauseMusic}>
+        {paused ? <Play /> : <Pause />}
+        {paused ? "Play" : "Pause"}
+      </DropdownMenuItem>
+      <DropdownMenuItem onSelect={nextTrack}>
+        <SkipForward />
+        Next track
+      </DropdownMenuItem>
+      <DropdownMenuItem onSelect={previousTrack}>
+        <SkipBack />
+        Previous track
+      </DropdownMenuItem>
+    </DropdownMenuGroup>
+  );
+}
+
+/** The person turned the controls on, and the music is not waiting its turn. */
+function usePlaybackControlsAsked(): boolean {
+  const availability = useSettingsAvailabilityContext();
+  const asked = useSettingsStore((state) => state.soundtrackPlaybackControls);
+  const waiting = useSoundtrackStore((state) => state.waitingForLock);
+  return isPlaybackControlsRowAvailable(availability) && asked && !waiting;
 }
 
 function PlaybackControlsContent(props: {

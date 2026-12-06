@@ -1,0 +1,23 @@
+import { createContext, useContext } from "react";
+
+/** Which bot a conversation belongs to, for the actions on its bubbles. */
+export interface CourierChatScope {
+  readonly taskId: string;
+  readonly chatId: string;
+  /** The host the conversation's tab is bound to. */
+  readonly hostId: string | null;
+  /** The bot itself in its own chat, or the bot a thread belongs to. */
+  readonly botChatId: string;
+  readonly botName: string;
+  /** Whether the bot's host can open a thread from a bubble here. */
+  readonly canCreateThread: boolean;
+}
+
+/** The conversation's scope below a bot chat or thread, `null` elsewhere. */
+export const CourierChatScopeContext = createContext<CourierChatScope | null>(
+  null,
+);
+
+export function useCourierChatScope(): CourierChatScope | null {
+  return useContext(CourierChatScopeContext);
+}

@@ -707,7 +707,7 @@ describe("desktop preference reset", () => {
     const clear = await service.clear({ requestId: "clear" });
     const cleared = layout.useLayoutStore.getState();
     expect(textField(cleared.arrangement, "tabStripPlacement")).toBe("left");
-    expect(textField(cleared.arrangement, "sidebarSide")).toBe("right");
+    expect(textField(cleared.arrangement, "sidebarSide")).toBe("left");
     expect(textField(cleared.arrangement, "sideStripView")).toBe("activity");
     expect(fileTreeShown(cleared.overrides)).toBeNull();
     const defaults = layout.DEFAULT_LAYOUT_SNAPSHOT;
@@ -727,7 +727,7 @@ describe("desktop preference reset", () => {
     await untilHydrated(() => reloaded.useLayoutStore.persist.hasHydrated());
     const again = reloaded.useLayoutStore.getState();
     expect(textField(again.arrangement, "tabStripPlacement")).toBe("left");
-    expect(textField(again.arrangement, "sidebarSide")).toBe("right");
+    expect(textField(again.arrangement, "sidebarSide")).toBe("left");
     expect(textField(again.arrangement, "sideStripView")).toBe("activity");
     expect(fileTreeShown(again.overrides)).toBeNull();
     expect(reopened.writes).toEqual([]);

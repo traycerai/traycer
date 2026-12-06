@@ -119,6 +119,12 @@ export interface DesktopPerWindowLandingDraft {
   readonly retainedEdit?: true;
   /** Source for rebuilding a setup log attachment on the receiving sandbox. */
   readonly sandboxSetupFixFile?: DesktopJsonValue;
+  /**
+   * A device-only draft (the task list's New task or New factory): its text
+   * and marker, `{ content, intro }`, with `content` above null so every
+   * reader that predates it drops the row.
+   */
+  readonly deviceOnly?: DesktopJsonValue;
   /** The offer that opened a setup draft; present only while set. */
   readonly sandboxSetupOrigin?: DesktopJsonValue;
   /** The new sandbox a setup draft was opened staged for; present only while set. */

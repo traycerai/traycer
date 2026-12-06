@@ -1,5 +1,5 @@
 import { classifyNotificationLifecycle } from "@/lib/notifications/notification-lifecycle";
-import { isTracyPath, readActiveEpicIdFromPath } from "@/lib/routes";
+import { readActiveEpicIdFromPath } from "@/lib/routes";
 import type { EpicAgentActivity } from "@/lib/agent-activity";
 import type { MergedNotificationRow } from "@/stores/notifications/merged-notifications";
 import { isSettingsPath } from "@/stores/tabs/kinds/settings";
@@ -28,7 +28,7 @@ type MixFeedSignals = Pick<MixSignals, "blocking" | "failure" | "done">;
 
 type FeedRow = Pick<
   MergedNotificationRow,
-  "source" | "severity" | "readAt" | "botAnswer" | "createdAt"
+  "source" | "severity" | "readAt" | "createdAt"
 >;
 
 /**
@@ -41,7 +41,6 @@ export function soundtrackViewOfLocation(
   settingsOverlay: boolean,
 ): SoundtrackView {
   if (settingsOverlay || isSettingsPath(pathname)) return "settings";
-  if (isTracyPath(pathname)) return "bot";
   if (readActiveEpicIdFromPath(pathname) !== null) return "task";
   return "home";
 }

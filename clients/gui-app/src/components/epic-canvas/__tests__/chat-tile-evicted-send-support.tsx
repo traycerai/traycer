@@ -67,6 +67,7 @@ import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harnes
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
+import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { TestEpicSessionWrapper } from "./test-epic-session";
 import { createEpicSessionTestHarness } from "./test-epic-session-harness";
 
@@ -629,8 +630,12 @@ export async function answerHydrate(index: number): Promise<void> {
   });
 }
 
+/**
+ * The marks of messages the host has not accepted yet: "Pending" on the
+ * transcript's sender line, "Sending…" under a bubble in a bot's conversation.
+ */
 export function pendingRows(): HTMLElement[] {
-  return screen.queryAllByText(/\bPending\b/);
+  return screen.queryAllByText(/\bPending\b|^Sending…$/);
 }
 
 export function rowsWithText(text: string): HTMLElement[] {
@@ -653,6 +658,14 @@ export function settleEvictedSendHostTier(): void {
 export function resetEvictedSendFixture(): void {
   installLegendListViewportMetrics();
   installLegendListTestClock();
+  // The chat is a bot's, which draws as a conversation (the Courier skin).
+  // That view's end-aligned list does not draw a row appended after mount
+  // under jsdom's layout. These files are about the parked send's delivery,
+  // so they read it in the Detailed view, which draws the same rows. The
+  // conversation's hand-off of the parked row is read at the renderer by
+  // `chat-tile-evicted-send-bubble.test.tsx`, and drawn in Chrome by
+  // `browser-tests/chat-send-courier-pending.spec.ts`.
+  setCourierDetailedView(CHAT_ARTIFACT.id, true);
   publishEnvironmentArmScope(null, false);
   window.localStorage.clear();
   useAuthStore.setState({
