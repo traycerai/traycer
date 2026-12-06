@@ -29,11 +29,14 @@ interface BotFacts {
 /**
  * The scope of `chatId`'s conversation: its bot, and whether a bubble there
  * can start a thread. `null` while the chat is not in the task's rows.
+ * `messageInput` is whether this chat's message box takes a person's message,
+ * as the tile answers it.
  */
 export function useCourierChatScopeValue(
   taskId: string,
   chatId: string,
   sessionHostId: string | null,
+  messageInput: boolean,
 ): CourierChatScope | null {
   const facts = useEpicStore(
     useShallow((s) => botFactsOf(s, chatId, sessionHostId)),
@@ -43,13 +46,16 @@ export function useCourierChatScopeValue(
     [facts],
   );
   const versions = useHostNegotiatedMethodVersions(hostIds, "epic.createChat");
-  // A thread is started only under a bot a person may write to, as its
-  // message box says. Its computer refuses one anyway.
-  const botOpen =
+  // A thread is started only under a bot a person may write to. In the bot's
+  // own conversation that is its message box's answer, where its computer's
+  // own word wins; in a thread's, the bot's powers as the task reads them.
+  // Its computer refuses one anyway.
+  const botPowersOpen =
     useChatPowers(facts?.botChatId ?? chatId, facts?.botHostId ?? null) ===
     "full";
   return useMemo(() => {
     if (facts === null) return null;
+    const botOpen = facts.botChatId === chatId ? messageInput : botPowersOpen;
     return {
       taskId,
       chatId,
@@ -62,7 +68,15 @@ export function useCourierChatScopeValue(
         facts.botHostId !== null &&
         createsThreads(versions.get(facts.botHostId) ?? null),
     };
-  }, [botOpen, chatId, facts, sessionHostId, taskId, versions]);
+  }, [
+    botPowersOpen,
+    chatId,
+    facts,
+    messageInput,
+    sessionHostId,
+    taskId,
+    versions,
+  ]);
 }
 
 function botFactsOf(

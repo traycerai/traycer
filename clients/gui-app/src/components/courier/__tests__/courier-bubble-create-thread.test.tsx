@@ -13,6 +13,7 @@ import {
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { useChatPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
@@ -42,7 +43,10 @@ afterEach(() => {
 });
 
 function BubbleOfBot(): React.ReactNode {
-  const scope = useCourierChatScopeValue(EPIC_ID, BOT, HOST);
+  // The tile's message-box answer for a bot whose computer states nothing on
+  // its stream: its powers as the task reads them.
+  const messageInput = useChatPowers(BOT, HOST) === "full";
+  const scope = useCourierChatScopeValue(EPIC_ID, BOT, HOST, messageInput);
   if (scope === null) return null;
   return (
     <CourierBubbleActions

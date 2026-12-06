@@ -2443,6 +2443,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                         <CourierWorkingContext value={courierWorking}>
                           <ChatSessionMessagesSurface
                             snapshotLoaded={view.snapshotLoaded}
+                            messageInput={view.lower.access.messageInput}
                             thinkingTokensSource={view.handle.store}
                             connectionStatus={view.connectionStatus}
                             fatalClose={view.fatalClose}
@@ -5607,6 +5608,8 @@ function useChatTileSessionViewModel(
 
 export interface ChatSessionMessagesSurfaceProps {
   readonly snapshotLoaded: boolean;
+  /** Whether the chat's message box takes a person's message: the tile's answer. */
+  readonly messageInput: boolean;
   /**
    * The chat session store, handed to the streaming "Thinking" label so it can
    * subscribe to the thinking-token estimate on its own - see
@@ -5803,6 +5806,7 @@ export function ChatSessionMessagesSurface(
                     taskId={props.epicId}
                     chatId={props.node.id}
                     sessionHostId={props.tabHostId}
+                    messageInput={props.messageInput}
                     loaded={props.fatalClose === null}
                     messages={props.messages}
                     transcriptWindow={props.transcriptWindow}

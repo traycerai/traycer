@@ -26,7 +26,10 @@ import { toastFromHostErrorWithDetail } from "@/lib/host-error-toast";
 import { deriveWorkspaceMode } from "@/lib/worktree/workspace-mode";
 import { queryClient } from "@/lib/query-client";
 import { reportEpicCreateRefusal } from "@/lib/epics/report-epic-create-refusal";
-import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import {
+  getEpicSessionHandleHostId,
+  getOpenEpicRegistry,
+} from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   forgetChatGreeting,
@@ -59,6 +62,8 @@ import {
   OlderTaskComputerError,
   refuseChatOnOlderTaskComputer,
 } from "./older-computer";
+import { CHAT_POWERS_NOTICE } from "./chat-powers";
+import { readChatPowers } from "./use-chat-powers";
 import { TASK_UPDATING_MESSAGE } from "@/lib/chats/task-updating-copy";
 
 /** The bot message a thread is branched from. */
@@ -178,7 +183,7 @@ function creationKey(
  * app-wide binding and query client the providers hand the rest of the app.
  * Does nothing when the task has no live session, the chat is not in it or
  * is not a settled bot of it (`isSettledBot`), or its host cannot make
- * threads.
+ * threads; says the bot's notice when a person may not write to it.
  */
 export function createBotThread(
   taskId: string,
@@ -208,6 +213,17 @@ export function createBotThread(
   const hostId = chats[botChatId].hostId ?? handle.hostId;
   if (!createsThreads(readNegotiatedMethodVersion(hostId, "epic.createChat")))
     return;
+  // Read again now: a click after the bot closed to people, or an action
+  // queued until its task opened, starts no thread, and says why as the
+  // bot's own notice does. The task's own computer on an older Traycer is
+  // said for the whole task by the create's own check.
+  const powers = readChatPowers(handle, botChatId, hostId);
+  const onOlderTaskComputer =
+    powers === "older" && hostId === getEpicSessionHandleHostId(handle);
+  if (powers !== "full" && !onOlderTaskComputer) {
+    toast.error(CHAT_POWERS_NOTICE[powers]);
+    return;
+  }
   const name = anchor === null ? "" : threadNameFromAnchor(anchor.text);
   const chatId = uuidv4();
   sendTaskChatCreate({

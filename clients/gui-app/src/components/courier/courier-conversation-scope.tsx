@@ -19,6 +19,8 @@ export function CourierConversationScope(props: {
   readonly taskId: string;
   readonly chatId: string;
   readonly sessionHostId: string | null;
+  /** Whether this chat's message box takes a person's message. */
+  readonly messageInput: boolean;
   readonly loaded: boolean;
   readonly messages: ReadonlyArray<ChatMessage>;
   /** `null` off the windowed line, where `messages` is the whole transcript. */
@@ -26,7 +28,12 @@ export function CourierConversationScope(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const { taskId, chatId, sessionHostId, transcriptWindow } = props;
-  const scope = useCourierChatScopeValue(taskId, chatId, sessionHostId);
+  const scope = useCourierChatScopeValue(
+    taskId,
+    chatId,
+    sessionHostId,
+    props.messageInput,
+  );
   const isThread = scope !== null && scope.botChatId !== chatId;
   const ownerHostId = useEpicStore((s) =>
     Object.hasOwn(s.chats.byId, chatId) ? s.chats.byId[chatId].hostId : null,
