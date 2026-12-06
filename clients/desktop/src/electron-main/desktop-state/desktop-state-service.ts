@@ -610,6 +610,16 @@ export class DesktopStateService {
   private readonly options: DesktopStateServiceOptions;
   private readonly routesByKey = new Map<string, DesktopStateRoute>();
   private readonly heldMirroredDraftRecords = new Set<RecordUnit>();
+  /**
+   * Each mirrored record's rows as the last admission pass parsed them, by
+   * key: a row whose stored string is unchanged is not parsed again. Rebuilt
+   * by every pass, so it holds only the keys that pass saw. Admission itself
+   * is asked of the ledger on every pass.
+   */
+  private readonly mirroredRowDraftIds = new WeakMap<
+    RecordUnit,
+    ReadonlyMap<string, MirroredRowDraftId>
+  >();
   private landingStagingRetirements: LandingStagingRetirements | null = null;
   private readonly draftTakeSlots = new Map<string, DraftTakeSlot>();
   private readonly pendingDraftSlots = new Set<string>();
@@ -4559,10 +4569,10 @@ export class DesktopStateService {
       throw new Error(`${unit.route.key} cannot be saved this launch`);
     }
     this.applyHeldEdits(unit);
-    const applied = this.applyEdit(unit, edit, requestId);
+    const { applied, published } = this.applyEdit(unit, edit, requestId);
     return {
       requestId,
-      record: this.servedRecord(unit, unit.current),
+      record: published ?? this.servedRecord(unit, unit.current),
       ...applied,
     };
   }
@@ -4578,12 +4588,19 @@ export class DesktopStateService {
     );
   }
 
-  /** Apply one edit to the live record and tell its window what became of it. */
+  /**
+   * Apply one edit to the live record and tell its window what became of it.
+   * `published` is the served record the notice carried, which is also the
+   * writer's answer: nothing runs between the two that could change it.
+   */
   private applyEdit(
     unit: RecordUnit,
     edit: RecordEdit,
     requestId: string,
-  ): DesktopStateEditOutcome {
+  ): {
+    readonly applied: DesktopStateEditOutcome;
+    readonly published: DesktopStateRecord | null;
+  } {
     const result: RecordEditResult = unit.blocked
       ? { kind: "refused", refusal: NEWER_FORMAT_REFUSAL }
       : edit(unit.current.value);
@@ -4609,8 +4626,8 @@ export class DesktopStateService {
         applied = { outcome: "refused", refusal: result.refusal };
         break;
     }
-    this.publishRecord(requestId, unit, applied, false);
-    return applied;
+    const published = this.publishRecord(requestId, unit, applied, false);
+    return { applied, published };
   }
 
   private applyHeldEdits(unit: RecordUnit): void {
@@ -5278,14 +5295,26 @@ export class DesktopStateService {
     if (state === null) return value;
     const rows = asRecordValue(state[field] ?? null);
     if (rows === null) return value;
+    const known = this.mirroredRowDraftIds.get(unit);
+    const seen = new Map<string, MirroredRowDraftId>();
     let changed = false;
     const entries = Object.entries(rows).flatMap(([key, raw]) => {
-      const chatId = mirroredComposerChatId(unit, key);
-      const row = serializedDraftRow(raw, chatId);
-      if (row === null) return [[key, raw] as const];
-      const admission = retirements.retiredState(row.draftId);
+      const previous = known?.get(key);
+      const parsed =
+        previous !== undefined && previous.raw === raw
+          ? previous
+          : {
+              raw,
+              draftId:
+                serializedDraftRow(raw, mirroredComposerChatId(unit, key))
+                  ?.draftId ?? null,
+            };
+      seen.set(key, parsed);
+      const { draftId } = parsed;
+      if (draftId === null) return [[key, raw] as const];
+      const admission = retirements.retiredState(draftId);
       if (purpose === "serve" && admission === "live")
-        retirements.noteServedMirroredDraft?.(row.draftId);
+        retirements.noteServedMirroredDraft?.(draftId);
       if (
         admission === "live" ||
         (admission === "unknown" && purpose === "persist")
@@ -5294,6 +5323,7 @@ export class DesktopStateService {
       changed = true;
       return [];
     });
+    this.mirroredRowDraftIds.set(unit, seen);
     return changed
       ? { ...value, state: { ...state, [field]: Object.fromEntries(entries) } }
       : value;
@@ -5417,14 +5447,19 @@ export class DesktopStateService {
     this.publishRecord(requestId, unit, null, false);
   }
 
-  /** The record notice, carrying what became of `requestId`'s edit when `applied` says. */
+  /**
+   * The record notice, carrying what became of `requestId`'s edit when
+   * `applied` says. Returns the served record it carried, or `null` when an
+   * account record with no account publishes nothing.
+   */
   private publishRecord(
     requestId: string | null,
     unit: RecordUnit,
     applied: DesktopStateEditOutcome | null,
     draftProjection: boolean,
-  ): void {
-    if (unit.route.scope === "account" && unit.accountId === null) return;
+  ): DesktopStateRecord | null {
+    if (unit.route.scope === "account" && unit.accountId === null) return null;
+    const served = this.servedRecord(unit, unit.current);
     this.emit({
       kind: "record",
       requestId,
@@ -5433,11 +5468,12 @@ export class DesktopStateService {
         accountId: unit.route.scope === "account" ? unit.accountId : null,
       },
       record: {
-        ...this.servedRecord(unit, unit.current),
+        ...served,
         ...(draftProjection ? { draftProjection: true } : {}),
       },
       ...(applied === null ? {} : { applied }),
     });
+    return served;
   }
 
   /** A listener that throws is logged; it never fails or undoes the turn. */
@@ -5628,6 +5664,11 @@ function mirroredComposerChatId(
 type SerializedMirroredDraftRow = Readonly<Record<string, unknown>> & {
   readonly draftId: string;
 };
+
+interface MirroredRowDraftId {
+  readonly raw: JsonValue;
+  readonly draftId: string | null;
+}
 
 function serializedDraftRow(
   raw: JsonValue | undefined,

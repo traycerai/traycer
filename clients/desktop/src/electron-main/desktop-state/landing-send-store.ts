@@ -296,6 +296,10 @@ export class LandingSendStore {
     { readonly revision: number; readonly accountId: string }
   >();
   private readonly heldChatSends = new Map<string, HeldChatSend>();
+  private openTakenIds: {
+    readonly sends: readonly TrackedChatSend[];
+    readonly ids: ReadonlySet<string>;
+  } | null = null;
   private readonly preparingImageRetries = new Map<string, string>();
   private displacedDraftRevision = 0;
   private readRecoveryWrite:
@@ -891,10 +895,17 @@ export class LandingSendStore {
     return "live";
   }
 
+  /**
+   * Asked once per stored draft row by every admission pass, so the set is
+   * kept while the committed sends are the same array and none is held.
+   */
   private openTakenDraftIds(): ReadonlySet<string> {
-    return new Set(
+    const sends = this.knownChatSends;
+    if (this.heldChatSends.size === 0 && this.openTakenIds?.sends === sends)
+      return this.openTakenIds.ids;
+    const ids = new Set(
       [
-        ...this.knownChatSends,
+        ...sends,
         ...[...this.heldChatSends.values()].map(({ send }) => send),
       ].flatMap(({ drafts }) =>
         drafts.flatMap(({ take }) =>
@@ -902,6 +913,8 @@ export class LandingSendStore {
         ),
       ),
     );
+    this.openTakenIds = this.heldChatSends.size === 0 ? { sends, ids } : null;
+    return ids;
   }
 
   retirementSnapshot(): LandingDraftRetirementSnapshot {

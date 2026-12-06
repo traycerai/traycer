@@ -11,8 +11,8 @@ import { createJSONStorage } from "zustand/middleware";
 import {
   persistRouted,
   projectRoutedStore,
+  routedRecordStorage,
 } from "@/lib/persist/routed-persist";
-import { preferenceStorage } from "@/lib/persist/preference-storage";
 import {
   desktopLandingDraftAdmission,
   type DesktopDraftDelivery,
@@ -402,12 +402,21 @@ function savedWindowAnnotations(
   );
 }
 
-/** The saved draft rows, each read back from its own string on the desktop. */
-function savedDraftRows(persistedState: unknown): Record<string, unknown> {
+/**
+ * The saved draft rows, each read back from its own string on the desktop,
+ * except the rows in `held`, which the read keeps as this window holds them.
+ */
+function savedDraftRows(
+  persistedState: unknown,
+  held: Partial<Record<string, DraftState>>,
+): Record<string, unknown> {
   if (!hasDraftMap(persistedState)) return {};
-  return draftHome.kind === "desktop"
-    ? deserializedEntries(persistedState.drafts)
-    : persistedState.drafts;
+  if (draftHome.kind !== "desktop") return persistedState.drafts;
+  const rows: Record<string, unknown> = {};
+  for (const [key, row] of Object.entries(persistedState.drafts)) {
+    if (held[key] === undefined) rows[key] = row;
+  }
+  return deserializedEntries(rows);
 }
 
 /**
@@ -442,11 +451,41 @@ function isDraftSelection(value: unknown): value is DraftSelection {
 
 /**
  * The saved form of each row, kept per row value: `partialize` prepares only
- * the rows a write changed (strip, serialize), while the record itself is
- * still serialized whole. Rows are never mutated, so a value's saved form
- * never changes.
+ * the rows a write changed (strip, serialize). Rows are never mutated, so a
+ * value's saved form never changes.
  */
 const savedRows = new WeakMap<DraftState, DraftState | string>();
+
+interface ReadRow {
+  readonly raw: unknown;
+  readonly draft: DraftState;
+}
+
+/**
+ * On the desktop, each saved row the last read decoded, by key, with the
+ * draft it was read as. Reading a row depends on nothing but its saved
+ * string and its key, so a row still saved as the same string, which this
+ * window still holds as that draft, is the draft a new read would give.
+ */
+let readRows = new Map<string, ReadRow>();
+
+/** Keeps `readRows` to the rows of the record just read. */
+function rememberReadRows(
+  persistedState: unknown,
+  held: Partial<Record<string, DraftState>>,
+  decoded: Partial<Record<string, DraftState>>,
+): void {
+  if (draftHome.kind !== "desktop" || !hasDraftMap(persistedState)) return;
+  const next = new Map<string, ReadRow>();
+  for (const [key, raw] of Object.entries(persistedState.drafts)) {
+    const draft = decoded[key];
+    const read = readRows.get(key);
+    if (draft !== undefined) next.set(key, { raw, draft });
+    else if (read !== undefined && held[key] === read.draft)
+      next.set(key, read);
+  }
+  readRows = next;
+}
 
 /** `draft` as the record keeps it: a string on the desktop, a row elsewhere. */
 function savedRow(draft: DraftState): DraftState | string {
@@ -735,11 +774,15 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
       // retired chat-id-keyed record, row by row (`adoptLegacyComposerDrafts`).
       // On the read, not at module load, so a rehydrate meets the same rule
       // as the first launch.
-      storage: createJSONStorage<PersistedComposerDrafts>(() =>
+      // On the desktop the record is handed over as a value: a keystroke's
+      // write and the read that follows it never serialize or parse every
+      // stored draft.
+      storage:
         draftHome.kind === "desktop"
-          ? preferenceStorage
-          : composerDraftStorage(window.localStorage),
-      ),
+          ? routedRecordStorage<PersistedComposerDrafts>()
+          : createJSONStorage<PersistedComposerDrafts>(() =>
+              composerDraftStorage(window.localStorage),
+            ),
       // Serialization boundary: a persisted chat draft NEVER carries base64.
       // The in-memory `drafts` map is canonical and DOES hold a paste's
       // still-pending b64 node - that node is the work token its background
@@ -771,15 +814,14 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
             draftHome.windowId,
           );
         }
+        const drafts: Record<string, DraftState | string> = {};
+        for (const [key, draft] of Object.entries(state.drafts)) {
+          if (draft !== undefined) drafts[key] = savedRow(draft);
+        }
         return {
           ...(canvasByWindow === undefined ? {} : { canvasByWindow }),
           pendingSubmittedDraftDeletes: state.pendingSubmittedDraftDeletes,
-          drafts: Object.fromEntries(
-            Object.entries(state.drafts).map(([key, draft]) => [
-              key,
-              draft === undefined ? draft : savedRow(draft),
-            ]),
-          ),
+          drafts,
         };
       },
       // Synchronous localStorage hydration can finish during `create(...)`,
@@ -792,11 +834,25 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           Object.keys(windowAnnotations).length === 0
         )
           return currentState;
-        const drafts = parsePersistedComposerDrafts(
-          savedDraftRows(persistedState),
+        // A row this window holds is kept before anything is decoded, so a
+        // read decodes only the rows that are not this window's own.
+        const held = rowsServedAsHeld(persistedState, currentState.drafts);
+        const decoded = parsePersistedComposerDrafts(
+          savedDraftRows(persistedState, held),
         );
+        rememberReadRows(persistedState, held, decoded);
+        // In the record's order, as a read that decoded every row gave them:
+        // a lookup by draft id takes the first row that matches.
+        const drafts: Partial<Record<string, DraftState>> = {};
+        for (const key of hasDraftMap(persistedState)
+          ? Object.keys(persistedState.drafts)
+          : []) {
+          const draft = held[key] ?? decoded[key];
+          if (draft !== undefined) drafts[key] = draft;
+        }
         for (const [key, annotations] of Object.entries(windowAnnotations)) {
           if (annotations === undefined || annotations.length === 0) continue;
+          if (held[key] !== undefined) continue;
           if (chatDraftAddressFromKey(key) === null) continue;
           const draft = drafts[key] ?? EMPTY_COMPOSER_DRAFT;
           drafts[key] = {
@@ -804,10 +860,6 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
             browserAnnotations: [...draft.browserAnnotations, ...annotations],
           };
         }
-        Object.assign(
-          drafts,
-          rowsServedAsHeld(persistedState, currentState.drafts),
-        );
         const { pendingSubmittedDraftDeletes, movedFences } =
           savedFences(persistedState);
         sendFenceMoves(movedFences);
@@ -866,7 +918,8 @@ function persistedDraftRow(draft: DraftState): DraftState {
  * record became known late: an open answered after the store loaded, or a
  * held ledger released) keeps those rows as held, since only memory has a
  * pasted image still pending and the caret around it. A row whose saved copy
- * is anything else is read from the record.
+ * is anything else is read from the record, except one the last read
+ * decoded from the same string, which is already what it reads as.
  */
 function rowsServedAsHeld(
   persistedState: unknown,
@@ -879,9 +932,19 @@ function rowsServedAsHeld(
   for (const [key, draft] of Object.entries(held)) {
     if (draft === undefined) continue;
     const saved = persistedState.drafts[key];
+    if (saved === undefined) continue;
+    const read = readRows.get(key);
+    if (read !== undefined && read.draft === draft && read.raw === saved) {
+      kept[key] = draft;
+      continue;
+    }
+    // The same string is this window's own write; only a different one is
+    // decoded, to compare it without main's admission stamp.
+    const own = savedRow(draft);
     if (
+      saved === own ||
       serializeUnstampedMirroredDraft(saved) ===
-      serializeUnstampedMirroredDraft(savedRow(draft))
+        serializeUnstampedMirroredDraft(own)
     )
       kept[key] = draft;
   }
