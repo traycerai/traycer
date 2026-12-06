@@ -122,8 +122,10 @@ export function readsOnServingHost(
  * that has none; else the host's own row. Where it is kept, highest first:
  * in the cloud once anything trusted has said so (`cloudTaskIds`, or the
  * listing now), for good; then the host's last word; then, for the list's
- * own host, its listing's "local"; and with none of those, not on a computer
- * (Personal).
+ * own host, its listing's "local". A task another computer serves that
+ * nothing has spoken for yet (that computer has not answered, or its read
+ * failed) stays on that computer, never under Personal, until a word moves
+ * it.
  */
 export function placedOpenTask(input: {
   readonly id: string;
@@ -145,11 +147,12 @@ export function placedOpenTask(input: {
     listedRow === undefined ? hostRow : kindFilled(listedRow, hostRow);
   const cloud =
     listing.cloudHomedIds.has(id) || Object.hasOwn(input.cloudTaskIds, id);
+  // Off the list's host the listing speaks only for a cloud task (`cloud`).
   const local =
     hostId !== null &&
     !cloud &&
     (read?.local ??
-      (hostId === listing.listHostId && listedRow?.homeLocal === true));
+      (hostId !== listing.listHostId || listedRow?.homeLocal === true));
   const localHostId = local ? hostId : null;
   return {
     row: row === null ? null : { ...row, homeLocal: local, localHostId },
@@ -393,8 +396,10 @@ function useLocalGroupHosts(rows: ReadonlyArray<TaskListGroupInput>): void {
 /**
  * The strip's items in strip order, each with the facts that place it.
  *
- * A task's tab takes its task's row; one no read has answered yet stands under
- * Personal until one does. A new task or factory draft goes where it was
+ * A task's tab takes its task's row; one no read has a row for yet stands
+ * under the computer it is kept on (`localHostById`, which holds a task
+ * another computer serves until anything says otherwise), and under Personal
+ * otherwise. A new task or factory draft goes where it was
  * started, and any other tab (a draft from elsewhere, a layout session) under
  * the first ticked environment, as a new task would.
  */

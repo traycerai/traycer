@@ -1,8 +1,6 @@
 import { useState, type ComponentPropsWithRef, type ReactNode } from "react";
 import { ChevronsUpDown, LogIn } from "lucide-react";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
-import type { HostLeaseStatus } from "@traycer-clients/shared/host-selection/selection-authority-contract";
-import type { HostStatusCrossHostMessaging } from "@traycer/protocol/host/status/contracts";
 import { UserMenu, UserMenuAvatar } from "@/components/auth/user-menu";
 import { AppUpdateHeaderButton } from "@/components/layout/header/app-update-button";
 import {
@@ -34,6 +32,11 @@ import { showsAccountMenu, useAuthStore } from "@/stores/auth/auth-store";
 import { useHostDoorState } from "@/stores/host/host-door-state-store";
 import type { SideTabRowVariant } from "./side-tab-row";
 import { NavRowButton } from "./side-strip-nav-rows";
+import {
+  HOST_HEALTH_WORD,
+  hostHealthOf,
+  type HostHealth,
+} from "./side-strip-host-health";
 import {
   SIDE_STRIP_ACCOUNT_ROW_CLASS,
   SIDE_STRIP_FOOT_CLASS,
@@ -354,8 +357,6 @@ function AccountHostLine(props: {
   );
 }
 
-type HostHealth = "ready" | "degraded" | "pending" | "down" | "unknown";
-
 const HOST_DEGRADED_LINE = "Degraded: cross-host messages paused";
 
 const HOST_HEALTH_FILL: Readonly<Record<HostHealth, string>> = {
@@ -373,32 +374,6 @@ const HOST_HEALTH_LABEL: Readonly<Record<HostHealth, string>> = {
   down: "Host unavailable",
   unknown: "No host",
 };
-
-const HOST_HEALTH_WORD: Readonly<Record<HostHealth, string>> = {
-  ready: "Connected",
-  degraded: "Connected",
-  pending: "Connecting",
-  down: "Unavailable",
-  unknown: "No host",
-};
-
-function hostHealthOf(
-  status: HostLeaseStatus | null,
-  messaging: HostStatusCrossHostMessaging | null,
-): HostHealth {
-  switch (status) {
-    case "ready":
-      return messaging?.state === "paused" ? "degraded" : "ready";
-    case "connecting":
-    case "degraded":
-    case "restarting-expected":
-      return "pending";
-    case "dead":
-      return "down";
-    case null:
-      return "unknown";
-  }
-}
 
 /** The app-wide host's health and name, for the account row. */
 function useAccountHostReading(): {

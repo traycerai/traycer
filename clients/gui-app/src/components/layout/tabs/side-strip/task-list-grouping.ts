@@ -111,6 +111,8 @@ export interface TaskListSection<
   readonly key: string;
   /** Hidden when the tick set names exactly one environment. */
   readonly heading: string | null;
+  /** The computer of a group of computer-only tasks; `null` for any other. */
+  readonly hostId: string | null;
   readonly rows: readonly Row[];
 }
 
@@ -361,6 +363,7 @@ function categoryOf<Row extends TaskListGroupInput>(input: {
       sections.push({
         key: `${kind}:${environment.id}`,
         heading: showEnvironmentHeadings ? environment.label : null,
+        hostId: environment.hostId,
         rows: own,
       });
     }
@@ -369,6 +372,7 @@ function categoryOf<Row extends TaskListGroupInput>(input: {
     sections.push({
       key: `${kind}:shared`,
       heading: SHARED_HEADING,
+      hostId: null,
       rows: shared,
     });
   }

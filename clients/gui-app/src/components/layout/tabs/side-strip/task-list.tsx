@@ -15,6 +15,7 @@ import { useNewConversationTargets } from "@/components/task-bots/intro-draft-li
 import { NewConversationActionsHost } from "@/components/task-bots/new-conversation-actions-host";
 import { TaskCardDialogsHost } from "./task-card-status";
 import { HostLocalTasksProbes } from "./host-local-tasks-probe";
+import { TaskListSectionHeading } from "./task-list-section-heading";
 import { startNewTask } from "@/components/task-bots/new-conversation-actions";
 import { showTaskPanel } from "@/components/task-bots/task-panel/task-panel-open";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -603,9 +604,10 @@ function TaskListSectionRows(props: {
   if (props.heading === null) return rows;
   return (
     <>
-      <div className="flex h-6 shrink-0 items-center px-2 text-ui-xs text-muted-foreground">
-        <span className="truncate">{props.heading}</span>
-      </div>
+      <TaskListSectionHeading
+        heading={props.heading}
+        hostId={section.hostId}
+      />
       {/* Under its heading, so the guide says whose rows these are. */}
       <div data-strip-section className={TASK_LIST_ENVIRONMENT_ROWS_CLASS}>
         {rows}

@@ -40,6 +40,7 @@ import { TaskListEnvironmentSwitcher } from "../task-list-environment-switcher";
 import {
   groupTaskList,
   localEnvironmentId,
+  TASK_LIST_PERSONAL_ID,
   taskListEnvironments,
   tickedEnvironmentIds,
   type TaskListGroupInput,
@@ -583,6 +584,23 @@ async function answeredByA(
   return rerender;
 }
 
+/**
+ * A task A serves and does not keep only on itself, answered to USER_1: the
+ * answer says "not on a computer", which files it under Personal. What any
+ * other account would be left with, with no answer, is A's group.
+ */
+async function answeredNotLocalByA(
+  task: string,
+): Promise<(next: readonly OpenTab[]) => void> {
+  connect(HOST_A, "Ada's Mac");
+  const rerender = renderList([{ epicId: task, hostId: HOST_A }]);
+  await waitFor(() => {
+    expect(filedGroups()).toEqual([["Personal", [task]]]);
+  });
+  expect(heldRead(USER_1, HOST_A, task)?.local).toBe(false);
+  return rerender;
+}
+
 beforeEach(() => {
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -664,7 +682,7 @@ describe("a task kept only on one computer, seen from the app on another", () =>
     expect(askedOf(HOST_A)).toHaveLength(askedBefore);
   });
 
-  it("keeps an answered task under its computer when a second tab of that host opens while it is away, and the new one under Personal", async () => {
+  it("keeps an answered task under its computer when a second tab of that host opens while it is away, and the new one under it too", async () => {
     const rerender = await answeredByA("epic-a1");
     disconnect(HOST_A);
     hosts.get(HOST_A)?.keeps.add("epic-a2");
@@ -675,15 +693,12 @@ describe("a task kept only on one computer, seen from the app on another", () =>
     ]);
 
     await waitFor(() => {
-      expect(filedGroups()).toEqual([
-        ["Personal", ["epic-a2"]],
-        ["Ada's Mac", ["epic-a1"]],
-      ]);
+      expect(filedGroups()).toEqual([["Ada's Mac", ["epic-a1", "epic-a2"]]]);
     });
     expect(askedOf(HOST_A).flat()).not.toContain("epic-a2");
   });
 
-  it("asks no host anything without a cloud verdict, and files its tasks under Personal", async () => {
+  it("asks no host anything without a cloud verdict, and files its tasks under the computer that serves them", async () => {
     connect(HOST_A, "Ada's Mac").keeps.add("epic-a1");
     useAuthStore.getState().setSignedOut();
 
@@ -691,7 +706,7 @@ describe("a task kept only on one computer, seen from the app on another", () =>
 
     await laterOn();
     expect(askedOf(HOST_A)).toEqual([]);
-    expect(groupKeys()).not.toContain(`task:${localEnvironmentId(HOST_A)}`);
+    expect(groupKeys()).toEqual([`task:${localEnvironmentId(HOST_A)}`]);
   });
 
   it("asks again once the open tasks change after a failed first answer", async () => {
@@ -704,7 +719,8 @@ describe("a task kept only on one computer, seen from the app on another", () =>
       expect(askedOf(HOST_A)).toEqual([["epic-a1"]]);
     });
     await laterOn();
-    expect(groupKeys()).not.toContain(`task:${localEnvironmentId(HOST_A)}`);
+    // The failed answer places nothing: the task stays under its computer.
+    expect(groupKeys()).toEqual([`task:${localEnvironmentId(HOST_A)}`]);
 
     rerender([
       { epicId: "epic-a1", hostId: HOST_A },
@@ -726,10 +742,7 @@ describe("a task kept only on one computer, seen from the app on another", () =>
       { epicId: "epic-a2", hostId: HOST_A },
     ]);
     await waitFor(() => {
-      expect(filedGroups()).toEqual([
-        ["Personal", ["epic-a2"]],
-        ["Ada's Mac", ["epic-a1"]],
-      ]);
+      expect(filedGroups()).toEqual([["Ada's Mac", ["epic-a1", "epic-a2"]]]);
     });
     const asked = askedOf(HOST_A).length;
 
@@ -783,7 +796,7 @@ describe("a task kept only on one computer, seen from the app on another", () =>
     expect(askedOf(HOST_A).length).toBeGreaterThan(asked);
   });
 
-  it("is under Personal while its host has been away since the start", async () => {
+  it("is under its computer while its host has been away since the start", async () => {
     hosts.set(HOST_A, fakeHost(HOST_A));
     hosts.get(HOST_A)?.keeps.add("epic-a1");
     world.change(() => {
@@ -792,15 +805,15 @@ describe("a task kept only on one computer, seen from the app on another", () =>
     renderList([{ epicId: "epic-a1", hostId: HOST_A }]);
 
     await waitFor(() => {
-      expect(filedGroups()).toEqual([["Personal", ["epic-a1"]]]);
+      expect(filedGroups()).toEqual([["Ada's Mac", ["epic-a1"]]]);
     });
     await laterOn();
-    expect(filedGroups()).toEqual([["Personal", ["epic-a1"]]]);
+    expect(filedGroups()).toEqual([["Ada's Mac", ["epic-a1"]]]);
     expect(askedOf(HOST_A)).toEqual([]);
     expect(askedOf(HOST_B).flat()).not.toContain("epic-a1");
   });
 
-  it("is under Personal when its host is older, which says nothing about where it lives, never that it is not local", async () => {
+  it("is under its computer when its host is older, which says nothing about where it lives, never that it is not local", async () => {
     const hostA = connect(HOST_A, "Ada's Mac");
     hostA.keeps.add("epic-a1");
     hostA.mode.older = true;
@@ -810,7 +823,7 @@ describe("a task kept only on one computer, seen from the app on another", () =>
       expect(askedOf(HOST_A)).toContainEqual(["epic-a1"]);
     });
     await waitFor(() => {
-      expect(filedGroups()).toEqual([["Personal", ["epic-a1"]]]);
+      expect(filedGroups()).toEqual([["Ada's Mac", ["epic-a1"]]]);
     });
     // Its row, and no answer at all about home, rather than "not local".
     await waitFor(() => {
@@ -835,8 +848,8 @@ describe("a task kept only on one computer, seen from the app on another", () =>
     expect(heldRead(USER_1, HOST_A, "epic-a1")?.local).toBe(true);
   });
 
-  it("does not use one account's cached answers for another: after a switch while its host is away, it is under Personal", async () => {
-    await answeredByA("epic-a1");
+  it("does not use one account's cached answers for another: after a switch while its host is away, it is under its computer", async () => {
+    await answeredNotLocalByA("epic-a1");
     disconnect(HOST_A);
 
     world.change(() => {
@@ -845,7 +858,7 @@ describe("a task kept only on one computer, seen from the app on another", () =>
     signIn(USER_2);
 
     await waitFor(() => {
-      expect(filedGroups()).toEqual([["Personal", ["epic-a1"]]]);
+      expect(filedGroups()).toEqual([["Ada's Mac", ["epic-a1"]]]);
     });
     expect(heldRead(USER_2, HOST_A, "epic-a1")).toBeUndefined();
     // Nothing the other account was told is kept.
@@ -854,7 +867,7 @@ describe("a task kept only on one computer, seen from the app on another", () =>
   });
 
   it("never files it by another account's answer, not even in the first model committed after the switch", async () => {
-    await answeredByA("epic-a1");
+    await answeredNotLocalByA("epic-a1");
     disconnect(HOST_A);
     commits = [];
 
@@ -864,12 +877,14 @@ describe("a task kept only on one computer, seen from the app on another", () =>
     signIn(USER_2);
 
     await waitFor(() => {
-      expect(filedGroups()).toEqual([["Personal", ["epic-a1"]]]);
+      expect(filedGroups()).toEqual([["Ada's Mac", ["epic-a1"]]]);
     });
     const afterSwitch = commits.filter((commit) => commit.viewerId === USER_2);
     expect(afterSwitch.length).toBeGreaterThan(0);
+    // USER_1's answer put it under Personal; the new account's model never
+    // does, in any commit, the first included.
     for (const commit of afterSwitch) {
-      expect(commit.keys).not.toContain(`task:${localEnvironmentId(HOST_A)}`);
+      expect(commit.keys).not.toContain(`task:${TASK_LIST_PERSONAL_ID}`);
     }
   });
 
