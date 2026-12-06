@@ -15,8 +15,10 @@ import {
   forceStopHostProcessReporting,
   requestCooperativeShutdown,
   requestCooperativeShutdownReporting,
+  requestShutdownClaimReporting,
   requestStrictCooperativeShutdown,
 } from "../desktop-agent-shutdown";
+import { requireCooperativeShutdown } from "../required-cooperative-stop";
 import { ownProcessStartIdentity } from "../../../store/process-identity";
 import { hostHomeDir, hostStopIntentPath } from "../../../store/paths";
 import {
@@ -1796,4 +1798,133 @@ describe("onHostAddressed", () => {
     expect(killSpy).not.toHaveBeenCalled();
     expect(onHostAddressed).not.toHaveBeenCalled();
   });
+});
+
+describe("the host refuses the update's claim as unverified or unchecked", () => {
+  const exactHost = {
+    ...LIVE_METADATA,
+    processStartIdentity: "linux:fixture-boot 44",
+    processStartIdentityRead: "present" as const,
+  };
+  const refusals = [
+    {
+      denied: "update-unverified",
+      code: CLI_ERROR_CODES.HOST_UPDATE_UNVERIFIED,
+      message:
+        "The update wasn't installed: its signature could not be verified.",
+    },
+    {
+      denied: "update-unchecked",
+      code: CLI_ERROR_CODES.HOST_UPDATE_UNCHECKED,
+      message:
+        "The update wasn't installed: its signature could not be checked now. Try again later.",
+    },
+  ] as const;
+
+  beforeEach(() => {
+    MOCKS.readHostPidMetadata.mockResolvedValue(exactHost);
+    MOCKS.readHostPidMetadataEvidence.mockResolvedValue({
+      kind: "read",
+      metadata: exactHost,
+    });
+    MOCKS.getPublishedProcessIdentityVerdict.mockResolvedValue("current");
+  });
+
+  it.each(refusals)(
+    "the strict update lane reads $denied as a refusal after one claim carrying the update cause",
+    async ({ denied }) => {
+      MOCKS.callHostRpcAtEndpoint.mockResolvedValueOnce({ denied });
+
+      await expect(
+        requestStrictCooperativeShutdown(
+          "production",
+          "restart",
+          null,
+          undefined,
+          undefined,
+        ),
+      ).resolves.toEqual({ kind: "update-refused", denied });
+
+      expect(MOCKS.callHostRpcAtEndpoint).toHaveBeenCalledTimes(1);
+      expect(MOCKS.callHostRpcAtEndpoint).toHaveBeenCalledWith(
+        "lifecycle.claimShutdown",
+        expect.objectContaining({ restartCause: "update" }),
+        expect.objectContaining({ hostId: exactHost.hostId }),
+      );
+    },
+  );
+
+  it.each(refusals)(
+    "requireCooperativeShutdown ends the update with $code for $denied",
+    async ({ denied, code, message }) => {
+      MOCKS.callHostRpcAtEndpoint.mockResolvedValueOnce({ denied });
+
+      const rejection = requireCooperativeShutdown("production", "restart", {
+        force: false,
+      });
+
+      await expect(rejection).rejects.toMatchObject({ code, message });
+      await expect(rejection).rejects.toSatisfy(
+        (error: Error) => !error.message.includes("--force"),
+      );
+    },
+  );
+
+  it("requireCooperativeShutdown still reads busy as a deferral", async () => {
+    MOCKS.callHostRpcAtEndpoint.mockResolvedValueOnce({ denied: "busy" });
+
+    await expect(
+      requireCooperativeShutdown("production", "restart", { force: false }),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_BUSY,
+      message: "The host isn't ready to restart. The update is still waiting.",
+    });
+  });
+
+  const lanes = [
+    {
+      lane: "requestCooperativeShutdown",
+      run: () => requestCooperativeShutdown("production", "stop", "shutdown"),
+    },
+    {
+      lane: "requestCooperativeShutdownReporting",
+      run: () =>
+        requestCooperativeShutdownReporting(
+          "production",
+          "stop",
+          "shutdown",
+          null,
+        ),
+    },
+    {
+      lane: "requestShutdownClaimReporting",
+      run: () =>
+        requestShutdownClaimReporting(
+          "production",
+          "stop",
+          "shutdown",
+          null,
+          30_000,
+        ),
+    },
+  ] as const;
+  const cases = lanes.flatMap(({ lane, run }) =>
+    refusals.map(({ denied }) => ({ lane, run, denied })),
+  );
+
+  it.each(cases)(
+    "$lane folds $denied to busy and logs it once",
+    async ({ run, denied }) => {
+      MOCKS.callHostRpcAtEndpoint.mockResolvedValueOnce({ denied });
+
+      await expect(run()).resolves.toEqual({ kind: "busy" });
+
+      expect(MOCKS.callHostRpcAtEndpoint).toHaveBeenCalledTimes(1);
+      expect(MOCKS.loggerWarn).toHaveBeenCalledTimes(1);
+      expect(MOCKS.loggerWarn).toHaveBeenCalledWith(expect.any(String), {
+        lane: "stop",
+        denied,
+      });
+    },
+  );
 });

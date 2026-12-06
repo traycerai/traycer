@@ -366,6 +366,7 @@ beforeEach(async () => {
 function serveUpdateCalls(
   peer: ComputerDoor,
   intent: "restart" | "shutdown",
+  claimResponse: { readonly denied: string } | null,
 ): void {
   peer.serve = (method, params) => {
     switch (method) {
@@ -390,9 +391,12 @@ function serveUpdateCalls(
         };
       case "lifecycle.claimShutdown":
         expect(params).toMatchObject({ intent });
-        return computer.busy
-          ? { denied: "busy" }
-          : { granted: { token: "claim-token" } };
+        return (
+          claimResponse ??
+          (computer.busy
+            ? { denied: "busy" }
+            : { granted: { token: "claim-token" } })
+        );
       case "lifecycle.commitShutdown":
         expect(params).toEqual({ token: "claim-token" });
         computer.live = false;
@@ -410,7 +414,7 @@ function releasedUpdatePeer(): ComputerDoor {
   computerAt(COMPUTER_1_5_4);
   door.optionalManifest = RELEASED_SHUTDOWN_METHODS;
   world.mint.respond("unavailable");
-  serveUpdateCalls(door, "restart");
+  serveUpdateCalls(door, "restart", null);
   return door;
 }
 
@@ -454,7 +458,7 @@ async function installedUpdate(
   computer.relaunch.mockImplementation(async () => {
     computerAt(TODAYS_LIST);
     computer.live = true;
-    serveUpdateCalls(door, "restart");
+    serveUpdateCalls(door, "restart", null);
     await publishComputer(environment);
   });
   return {
@@ -555,6 +559,48 @@ describe("cooperative update of a running 1.5.4 computer", () => {
     expect(computer.relaunch).toHaveBeenCalledOnce();
   });
 
+  it("keeps an unknown claim denial on the historical busy waiting path", async () => {
+    const released = releasedUpdatePeer();
+    serveUpdateCalls(released, "restart", { denied: "future-denial" });
+    const base = await installedUpdate(world.ctx.runtime.environment, false);
+    const unexpectedTransfer = async (): Promise<never> => {
+      throw new Error("the installed update should need no transfer");
+    };
+    const args: HostUpdateRunArgs = {
+      ...base,
+      registryClient: {
+        fetchManifest: async () => ({
+          schemaVersion: 1,
+          generatedAt: "2026-01-01T00:00:00.000Z",
+          latest: "2.0.0",
+          versions: [],
+        }),
+        resolveAsset: unexpectedTransfer,
+        downloadAndVerify: unexpectedTransfer,
+      },
+    };
+
+    await expect(runHostUpdate(args, {})).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_BUSY,
+      message: "The host isn't ready to restart. The update is still waiting.",
+    });
+    expect(
+      released.requests
+        .filter(({ method }) => method.startsWith("lifecycle."))
+        .map(({ method }) => method),
+    ).toEqual(["lifecycle.claimShutdown"]);
+    expect(computer.relaunch).not.toHaveBeenCalled();
+    await expect(
+      readUpdateAttemptRecord(hostHomeDir(args.environment)),
+    ).resolves.toMatchObject({
+      kind: "valid",
+      value: {
+        phase: "waiting-to-activate",
+        targetVersion: "2.0.0",
+      },
+    });
+  });
+
   it("releases a granted claim on the frozen floor when authorization is withdrawn before commit", async () => {
     const released = releasedUpdatePeer();
     await expect(
@@ -581,7 +627,7 @@ describe("cooperative update of a running 1.5.4 computer", () => {
       computerAt(TODAYS_LIST);
       computer.version = version;
       world.mint.respond("unavailable");
-      serveUpdateCalls(door, "restart");
+      serveUpdateCalls(door, "restart", null);
       await expect(
         callHostUpdateRpcAtEndpoint(
           "host.status",
@@ -627,7 +673,7 @@ async function installManagedAuth(hostHome: string): Promise<string> {
 it("requires guarded dispatch proof on the managed claim for an unforced stop", async () => {
   computerAt(TODAYS_LIST);
   const incumbent = door;
-  serveUpdateCalls(incumbent, "shutdown");
+  serveUpdateCalls(incumbent, "shutdown", null);
   await installManagedAuth(hostHomeDir(config.environment));
   await publishComputer(config.environment);
   const metadata = await readHostPidMetadata(config.environment);
@@ -657,7 +703,7 @@ it("requires guarded dispatch proof on the managed claim for an unforced stop", 
 it("resumes a managed machine's staged update through cooperative stop", async () => {
   computerAt(TODAYS_LIST);
   const incumbent = door;
-  serveUpdateCalls(incumbent, "restart");
+  serveUpdateCalls(incumbent, "restart", null);
   const base = await installedUpdate(config.environment, false);
   const { environment } = base;
   const hostHome = hostHomeDir(environment);
@@ -686,7 +732,7 @@ it("resumes a managed machine's staged update through cooperative stop", async (
     computerAt(TODAYS_LIST);
     computer.version = target;
     computer.live = true;
-    serveUpdateCalls(door, "restart");
+    serveUpdateCalls(door, "restart", null);
     await publishComputer(environment);
   });
   const unexpectedTransfer = async (): Promise<never> => {
