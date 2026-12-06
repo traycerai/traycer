@@ -13,9 +13,13 @@ import {
   createInitialChatTileUiState,
   type ChatTileUiAction,
 } from "@/components/epic-canvas/renderers/chat-tile-session-state";
-import { CourierSettledApprovalCard } from "@/components/courier/courier-cards";
+import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-body";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { A2AOpenStoreProvider } from "@/stores/chats/a2a-open-store";
+import { ActivityGroupOpenStoreProvider } from "@/stores/chats/activity-group-open-store";
+import { ChatFindForceStoreProvider } from "@/stores/chats/chat-find-force-store";
+import { ChatOpenStoreScopeProvider } from "@/stores/chats/open-store-scope";
 import type { ApprovalSegment } from "@/stores/composer/chat-store";
 import "@/lib/theme-applier";
 import "@/index.css";
@@ -155,6 +159,49 @@ function RevertQuestion(): ReactNode {
   );
 }
 
+/**
+ * One assistant turn holding a settled approval, drawn by the real assistant
+ * body under the Courier skin: a bot's chat shows it as any chat does.
+ */
+function SettledApprovalRow(props: {
+  readonly messageId: string;
+  readonly segment: ApprovalSegment;
+}): ReactNode {
+  const tileInstanceId = "bot-chat-approval-fixture";
+  return (
+    <ChatOpenStoreScopeProvider value={tileInstanceId}>
+      <ActivityGroupOpenStoreProvider store={null}>
+        <A2AOpenStoreProvider store={null}>
+          <ChatFindForceStoreProvider tileInstanceId={tileInstanceId}>
+            <AssistantMessageBody
+              turnId={null}
+              segments={[props.segment]}
+              backgroundToolBlockIds={new Set<string>()}
+              runState={null}
+              messageId={props.messageId}
+              elapsedStartedAt={0}
+              turnHasOnlyAutonomousResumeSegments={false}
+              autonomousResumeOwed={false}
+              foldedBackgroundEvents={undefined}
+              showCompletionFooter={false}
+              pausedDurationMs={0}
+              pausedSinceMs={null}
+              completedAt={null}
+              stopped={null}
+              meta={null}
+              manualRungAnchorId={null}
+              nextStepActions={null}
+              forkAction={null}
+              interviewDeliveryRetry={null}
+              routingSettledNoticeId={null}
+            />
+          </ChatFindForceStoreProvider>
+        </A2AOpenStoreProvider>
+      </ActivityGroupOpenStoreProvider>
+    </ChatOpenStoreScopeProvider>
+  );
+}
+
 export function BotChatApprovals(): ReactNode {
   const [pending, setPending] = useState(PENDING);
   return (
@@ -165,10 +212,12 @@ export function BotChatApprovals(): ReactNode {
           aria-label="Conversation"
           className="flex flex-col gap-2"
         >
-          <CourierSettledApprovalCard
+          <SettledApprovalRow
+            messageId="assistant:settled-approved"
             segment={settled("settled-approved", "bun install", true)}
           />
-          <CourierSettledApprovalCard
+          <SettledApprovalRow
+            messageId="assistant:settled-denied"
             segment={settled("settled-denied", "rm -rf node_modules", false)}
           />
         </section>

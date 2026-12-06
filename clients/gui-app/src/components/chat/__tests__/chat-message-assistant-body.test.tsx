@@ -16,7 +16,9 @@ import {
   queryOpenAsChatControl,
   type OpenSubagentAsChat,
 } from "@/components/chat/segments/subagent-open-as-chat";
+import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
 import { formatMessageTimeWithSeconds } from "@/lib/relative-time";
 import type { AutonomousResumeTrigger } from "@traycer/protocol/persistence/epic/content-blocks";
 import { useSubagentOpenStore } from "@/stores/chats/subagent-open-store";
@@ -1174,4 +1176,41 @@ describe("AssistantMessageBody shared block ids", () => {
     expect(sameKey).toEqual([]);
     errors.mockRestore();
   });
+});
+
+function decidedApproval(approved: boolean): ApprovalSegment {
+  return {
+    id: "decided-approval",
+    kind: "approval",
+    toolName: "Bash",
+    description: "Install the dependencies",
+    inputSummary: "bun install",
+    inputDetail: deriveToolInputDetail("bash", { command: "bun install" }),
+    decision: { approved, reason: null },
+  };
+}
+
+describe("AssistantMessageBody decided approvals in a bot's chat", () => {
+  it.each([
+    { approved: true, verdict: "Approved" },
+    { approved: false, verdict: "Denied" },
+  ])(
+    "draws a decision of approved=$approved as the classic settled approval",
+    ({ approved, verdict }) => {
+      render(
+        <CourierSkinContext value>
+          <AssistantMessageBody
+            turnId={null}
+            {...bodyProps({ segments: [decidedApproval(approved)] })}
+          />
+        </CourierSkinContext>,
+      );
+
+      // A decided approval folds into the turn's activity group; open it.
+      fireEvent.click(screen.getByRole("button", { name: /1 request/ }));
+      expect(screen.getByText(verdict)).toBeTruthy();
+      // The classic verdict line is titled by the tool's name.
+      expect(screen.getByText("Bash")).toBeTruthy();
+    },
+  );
 });

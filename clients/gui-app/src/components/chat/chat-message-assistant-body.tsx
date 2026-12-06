@@ -64,7 +64,6 @@ import { cn } from "@/lib/utils";
 import {
   CourierBotBubble,
   CourierPullRequestCard,
-  CourierSettledApprovalCard,
 } from "@/components/courier/courier-cards";
 import { CourierAnsweredQuestionCard } from "@/components/courier/courier-answered-question-card";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
@@ -522,13 +521,6 @@ export function AssistantMessageBody({
                 nextStepActions={nextStepActions}
                 sentAt={completedAt ?? elapsedStartedAt}
               />
-            );
-          }
-          if (courierSkin && item.segment.kind === "approval") {
-            return (
-              <ChatBlockNavigationAnchor key={key} blockId={item.id}>
-                <CourierSettledApprovalCard segment={item.segment} />
-              </ChatBlockNavigationAnchor>
             );
           }
           if (courierSkin && item.segment.kind === "interview") {

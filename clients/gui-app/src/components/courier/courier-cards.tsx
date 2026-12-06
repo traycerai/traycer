@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Check, FileText, X } from "lucide-react";
+import { FileText } from "lucide-react";
 import type {
   PrChecksRollup,
   PrLightItem,
@@ -7,7 +7,6 @@ import type {
 import { Button } from "@/components/ui/button";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { cn } from "@/lib/utils";
-import type { ApprovalSegment } from "@/stores/composer/chat-store";
 
 /**
  * The frame every card under a bot bubble is drawn in, on the bot's hairline.
@@ -52,29 +51,6 @@ export function CourierCardRow(props: {
         )}
       </div>
       {props.action}
-    </div>
-  );
-}
-
-/**
- * The command a card is about. A `whole` one, which the person is deciding
- * on, keeps every line and wraps, scrolling past a few lines; otherwise one
- * line.
- */
-export function CourierCardCommand(props: {
-  readonly command: string;
-  readonly whole: boolean;
-}) {
-  return (
-    <div
-      className={cn(
-        "mx-3 mb-2.5 rounded-md bg-foreground/6 px-2.5 py-2 font-mono text-code-sm text-foreground",
-        props.whole
-          ? "max-h-48 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere]"
-          : "truncate",
-      )}
-    >
-      {props.command}
     </div>
   );
 }
@@ -129,45 +105,6 @@ export function CourierBotBubble(props: {
       {props.children}
     </div>
   );
-}
-
-/**
- * A decided approval, under the bubble of the turn that asked for it, in the
- * words the approval queue's settled row uses: Approved or Denied.
- */
-export function CourierSettledApprovalCard(props: {
-  readonly segment: ApprovalSegment;
-}) {
-  const { segment } = props;
-  if (segment.decision === null) return null;
-  const approved = segment.decision.approved;
-  const command =
-    segment.inputDetail?.kind === "command"
-      ? segment.inputDetail.command
-      : null;
-  return (
-    <CourierCard tone="plain" shape="card" testId="courier-settled-approval">
-      <CourierCardRow
-        icon={
-          approved ? (
-            <Check className="size-4 text-success-foreground" aria-hidden />
-          ) : (
-            <X className="size-4 text-destructive" aria-hidden />
-          )
-        }
-        title={settledApprovalTitle(segment)}
-        detail={approved ? "Approved" : "Denied"}
-        action={null}
-      />
-      {command === null ? null : (
-        <CourierCardCommand command={command} whole={false} />
-      )}
-    </CourierCard>
-  );
-}
-
-function settledApprovalTitle(segment: ApprovalSegment): string {
-  return segment.description ?? segment.toolName ?? "A tool call";
 }
 
 /**
