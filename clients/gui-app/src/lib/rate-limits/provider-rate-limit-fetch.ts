@@ -97,16 +97,27 @@ export interface ProviderRateLimitFetchTarget {
   readonly profileId: string | null;
 }
 
-interface PendingProviderRateLimitFetch {
+/**
+ * One read's two endings. `settled` is the whole read, including its one
+ * delayed collection after a response budget spent on a read the host was
+ * still running. `answered` is the read's own request: it settles when that
+ * request has an answer, or has failed or spent its response budget
+ * (`RATE_LIMIT_USAGE_RESPONSE_TIMEOUT_MS`) - never later than `settled`.
+ */
+interface ProviderRateLimitRead {
+  readonly answered: Promise<void>;
+  readonly settled: Promise<void>;
+}
+
+interface PendingProviderRateLimitFetch extends ProviderRateLimitRead {
   readonly force: boolean;
-  readonly promise: Promise<void>;
 }
 
 // One entry per cache key with a fetch of ours in flight. It lets a forced call
 // tell an automatic fetch (wait, then ask again) from a forced one (join it),
 // and lets a fetch that was cancelled while waiting to collect see that it no
-// longer owns the key. Removed BEFORE the entry's promise resolves, so a forced
-// call chained behind it always finds the slot empty and issues a real
+// longer owns the key. Removed BEFORE the entry's `settled` resolves, so a
+// forced call chained behind it always finds the slot empty and issues a real
 // request. A newer entry can replace one whose fetch was cancelled, which is
 // why removal checks identity.
 const pendingFetches = new Map<string, PendingProviderRateLimitFetch>();
@@ -135,20 +146,25 @@ export function fetchProviderRateLimits(
     force: opts.force,
     respectRendererFreshness: true,
     onWaveResponse: null,
-  });
+  }).settled;
 }
 
 /**
  * The background poll's wave: {@link fetchProviderRateLimits} with
  * `force: false` for each target in turn, the next one asked only once the
- * one before has settled, so the accounts a wave reads start their host
- * probes one after another rather than together. Then ONE `providers.list`
- * convergence once the last read has settled, if any read of the wave brought
- * back usage it could change. A read of the wave converges nothing on its
- * own, so a wave of N accounts refetches `providers.list` once rather than N
- * times. A read the wave joins (another trigger's, already in flight)
- * converges as that trigger's does, and one this renderer read meanwhile is
- * skipped as fresh when its turn comes.
+ * one before has been answered, so the accounts a wave reads start their host
+ * probes one after another rather than together. Each account holds the wave
+ * for at most its read's response budget
+ * (`RATE_LIMIT_USAGE_RESPONSE_TIMEOUT_MS`): a read the host is still running
+ * at the end of it is collected later on its own, as any read's is, while the
+ * wave moves on. Then ONE `providers.list` convergence once the last read has
+ * been answered, if any read of the wave brought back usage it could change.
+ * A read of the wave converges nothing on its own, so a wave of N accounts
+ * refetches `providers.list` once rather than N times; a late collection,
+ * landing when the wave may be over, converges as any single read does. A
+ * read the wave joins (another trigger's, already in flight) converges as
+ * that trigger's does, and one this renderer read meanwhile is skipped as
+ * fresh when its turn comes.
  *
  * Resolves when the convergence has been asked for; never rejects.
  */
@@ -166,7 +182,7 @@ export async function fetchProviderRateLimitsWave(
       force: false,
       respectRendererFreshness: true,
       onWaveResponse,
-    });
+    }).answered;
   }
   if (responses.some(isProvidersListConvergingResponse))
     convergeProvidersList(scope.queryClient);
@@ -196,7 +212,7 @@ export function collectProviderRateLimits(
     force: false,
     respectRendererFreshness: false,
     onWaveResponse: null,
-  });
+  }).settled;
 }
 
 function readProviderRateLimits(
@@ -206,15 +222,20 @@ function readProviderRateLimits(
     readonly force: boolean;
     readonly respectRendererFreshness: boolean;
     /**
-     * A wave's sink for each response, which then converges `providers.list`
-     * once for the whole wave; `null` converges per response.
+     * A wave's sink for the read's own response, which then converges
+     * `providers.list` once for the whole wave; `null` converges per
+     * response. A delayed collection always converges per response.
      */
     readonly onWaveResponse:
       | ((response: RateLimitUsageResponse) => void)
       | null;
   },
-): Promise<void> {
-  if (scope === null) return Promise.resolve();
+): ProviderRateLimitRead {
+  const done: ProviderRateLimitRead = {
+    answered: Promise.resolve(),
+    settled: Promise.resolve(),
+  };
+  if (scope === null) return done;
   const { hostId, queryClient, request } = scope;
   if (target.providerId === "antigravity") {
     const version = readNegotiatedMethodVersion(
@@ -222,7 +243,7 @@ function readProviderRateLimits(
       "host.getRateLimitUsage",
     );
     if (!supportsAntigravityUsage(version)) {
-      return Promise.resolve();
+      return done;
     }
   }
   const params: RateLimitUsageParams = {
@@ -247,16 +268,17 @@ function readProviderRateLimits(
     queryState !== undefined &&
     queryState.fetchStatus !== "idle"
   ) {
-    if (!opts.force || pending.force) return pending.promise;
-    return pending.promise.then(() =>
+    if (!opts.force || pending.force) return pending;
+    const forced = pending.settled.then(() =>
       fetchProviderRateLimits(scope, target, { force: true }),
     );
+    return { answered: forced, settled: forced };
   }
 
   if (!opts.force && opts.respectRendererFreshness) {
     const updatedAt = queryClient.getQueryState(queryKey)?.dataUpdatedAt ?? 0;
     if (Date.now() - updatedAt < PROVIDER_RATE_LIMITS_STALE_TIME_MS) {
-      return Promise.resolve();
+      return done;
     }
   }
 
@@ -270,26 +292,31 @@ function readProviderRateLimits(
     );
   }
 
-  let resolveSettled = (): void => undefined;
-  const settled = new Promise<void>((resolve) => {
-    resolveSettled = resolve;
-  });
-  const entry: PendingProviderRateLimitFetch = { force, promise: settled };
+  const answered = Promise.withResolvers<void>();
+  const settled = Promise.withResolvers<void>();
+  const entry: PendingProviderRateLimitFetch = {
+    force,
+    answered: answered.promise,
+    settled: settled.promise,
+  };
 
   // Named, so the host-scoped key stays the sole cache identity.
   // Boundary-wrapped because this writes the same entry the HostRpcError-typed
   // observers read.
   function queryFn(): Promise<ProviderRateLimitEnvelope> {
     return withHostQueryErrorBoundary("host.getRateLimitUsage", async () => {
-      const response = await requestUsage(force).catch(
-        async (error: unknown): Promise<RateLimitUsageResponse> => {
+      const answer = await requestUsage(force).then(
+        (response) => ({ response, collected: false }),
+        async (error: unknown) => {
           // We stopped waiting, but the host is still reading and will keep
           // what it reads in its gauge. Collect it once, a little later, from
           // that gauge (`force: false`) instead of reporting a failure now and
           // spawning a second probe for an answer already on its way. The
           // entry stays in its fetching state meanwhile, so nothing reads this
-          // window as an error.
+          // window as an error. The read's own request is over: a wave moves
+          // on to its next account.
           if (!isRateLimitReadStillRunningOnHost(error)) throw error;
+          answered.resolve();
           await waitFor(RATE_LIMIT_READ_FOLLOW_UP_DELAY_MS);
           // Cancelled meanwhile (`cancelQueries`): the fetch has settled and
           // left the registry, or a newer fetch of this key has taken its
@@ -299,20 +326,20 @@ function readProviderRateLimits(
           // observer unmounts, and these observers are passive, so closing
           // the popover would throw away a refresh the host already ran.
           if (pendingFetches.get(pendingKey) !== entry) throw error;
-          return requestUsage(false);
+          return { response: await requestUsage(false), collected: true };
         },
       );
-      if (opts.onWaveResponse === null) {
+      if (opts.onWaveResponse === null || answer.collected) {
         return mapResponseToProviderRateLimitEnvelope({
-          response,
+          response: answer.response,
           queryClient,
           queryKey,
         });
       }
-      opts.onWaveResponse(response);
+      opts.onWaveResponse(answer.response);
       return buildProviderRateLimitEnvelope(
         queryClient.getQueryData<ProviderRateLimitEnvelope>(queryKey),
-        response,
+        answer.response,
         Date.now(),
       );
     });
@@ -340,9 +367,10 @@ function readProviderRateLimits(
       if (pendingFetches.get(pendingKey) === entry) {
         pendingFetches.delete(pendingKey);
       }
-      resolveSettled();
+      answered.resolve();
+      settled.resolve();
     });
-  return settled;
+  return entry;
 }
 
 /** Test-only: forget every in-flight fetch so each test starts clean. */
