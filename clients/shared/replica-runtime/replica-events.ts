@@ -18,6 +18,7 @@ import type { EpicCloudSyncDurability } from "@traycer-clients/shared/host-trans
 import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type {
   EpicChatMigrationChat,
+  EpicChatMigrationExemptChat,
   EpicChatMigrationOutcome,
   EpicChatMigrationReason,
 } from "@traycer/protocol/host/epic/status-subscribe";
@@ -715,7 +716,7 @@ export interface ChatMigrationFrame {
   readonly outcome: EpicChatMigrationOutcome;
   readonly reason: EpicChatMigrationReason | null;
   readonly kindlessAreUpdating: boolean;
-  readonly exemptChatIds: readonly EpicChatMigrationChat[];
+  readonly exemptChatIds: readonly EpicChatMigrationExemptChat[];
   readonly uncheckedChatIds: readonly EpicChatMigrationChat[];
   readonly setAsideChatIds: readonly EpicChatMigrationChat[];
   readonly counts: {

@@ -1716,6 +1716,11 @@ export const CHAT_SUBSCRIBE_CHECKPOINT_ARTIFACT_KINDS_MINOR = 33;
  * Older peers receive a send to the person without the message of theirs it
  * answers (`tool_call.quotedPersonMessage`), on rows and on
  * `tool_call.completed`; the host deletes the key below it.
+ *
+ * 1.50 is unreleased: no release tag speaks it. If `main` reaches its own
+ * 1.50 first, this line is renumbered above main's at the merge, and this
+ * threshold moves with it. Once a released host speaks 1.50, a new field
+ * needs a new minor, a strip below it and a `COMPATIBILITY.md` entry.
  */
 export const CHAT_SUBSCRIBE_QUOTED_PERSON_MESSAGE_MINOR = 50;
 

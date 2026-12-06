@@ -780,6 +780,12 @@ export type EpicStatusSubscribeServerFrameV12 = z.infer<
  * The first `epic.status.subscribe` minor carrying the chat migration: the
  * `chatMigrationResult` frame and the snapshot's `chatMigrationGeneration`.
  * The floor the host must clear before sending either.
+ *
+ * 1.3 is unreleased: no release tag speaks it, so its frame still grows in
+ * place (an exempt entry's `kind`). If `main` reaches its own 1.3 first, this
+ * line is renumbered above main's at the merge, and this floor moves with
+ * it. Once a released host speaks 1.3, a new field needs a new minor, a strip
+ * below it and a `COMPATIBILITY.md` entry.
  */
 export const EPIC_STATUS_CHAT_MIGRATION_MINOR = 3;
 
@@ -795,6 +801,20 @@ export const epicChatMigrationChatSchema = lazySchema(() =>
   }),
 );
 export type EpicChatMigrationChat = z.infer<typeof epicChatMigrationChatSchema>;
+
+/**
+ * An exempt chat, with the kind it was made as: a held file stores no kind,
+ * so the frame states it. `agent` is answered as an agent's chat is. Absent
+ * or `null` means not stated, as a host before this field sends it.
+ */
+export const epicChatMigrationExemptChatSchema = lazySchema(() =>
+  epicChatMigrationChatSchema.extend({
+    kind: z.enum(["bot", "agent"]).nullable().optional(),
+  }),
+);
+export type EpicChatMigrationExemptChat = z.infer<
+  typeof epicChatMigrationExemptChatSchema
+>;
 
 /**
  * Where the task's chats stand:
@@ -865,7 +885,8 @@ const epicChatMigrationCountSchema = lazySchema(() =>
  * - `kindlessAreUpdating`: every chat of this host with no kind is being
  *   updated, except `exemptChatIds`. True while the file is held in its old
  *   format, or while a run is labelling;
- * - `exemptChatIds`: chats created while the file is held, which work at once;
+ * - `exemptChatIds`: chats created while the file is held, which work at once,
+ *   each with the kind it was made as where the host states it;
  * - `uncheckedChatIds`: chats a run could not label (Try again applies);
  * - `setAsideChatIds`: chats whose stored data could not be converted.
  */
@@ -884,7 +905,7 @@ const epicStatusSubscribeChatMigrationResultFrameSchemaV13 = lazySchema(() =>
     /** Set only on `could-not-finish`. */
     reason: epicChatMigrationReasonSchema.nullable(),
     kindlessAreUpdating: z.boolean(),
-    exemptChatIds: z.array(epicChatMigrationChatSchema),
+    exemptChatIds: z.array(epicChatMigrationExemptChatSchema),
     uncheckedChatIds: z.array(epicChatMigrationChatSchema),
     setAsideChatIds: z.array(epicChatMigrationChatSchema),
     counts: z.object({
