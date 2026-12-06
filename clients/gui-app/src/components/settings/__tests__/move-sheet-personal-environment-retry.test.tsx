@@ -117,9 +117,11 @@ const runningHost: EnvironmentHostRecordV12 = {
   hasLocalRow: false,
 };
 
-function renderMoveSheet(): {
+function renderMoveSheet(hostRefused: boolean): {
   readonly environmentListCalls: number[];
   readonly hostListEnvironmentIds: string[];
+  readonly hostListErrors: () => number;
+  readonly hostListError: () => unknown;
 } {
   const environmentListCalls: number[] = [];
   const hostListEnvironmentIds: string[] = [];
@@ -151,6 +153,18 @@ function renderMoveSheet(): {
       }),
     },
   );
+  if (hostRefused) {
+    harness.cloudResponses.set(
+      `GET /api/v3/environments/${ENVIRONMENT_ID}/hosts`,
+      () => {
+        hostListEnvironmentIds.push(ENVIRONMENT_ID);
+        return {
+          status: 403,
+          text: JSON.stringify({ code: "environment_action_forbidden" }),
+        };
+      },
+    );
+  }
   reads.scope = hostScopeFixture({ host: null, hosts: [] });
   recordNegotiatedHostMethods(HOST_ID, [
     "environment.move.plan",
@@ -165,7 +179,28 @@ function renderMoveSheet(): {
     });
   });
 
-  return { environmentListCalls, hostListEnvironmentIds };
+  return {
+    environmentListCalls,
+    hostListEnvironmentIds,
+    hostListError: () =>
+      harness.queryClient
+        .getQueryCache()
+        .findAll()
+        .find((query) =>
+          JSON.stringify(query.queryKey).includes("environment.host.list"),
+        )?.state.error,
+    hostListErrors: () =>
+      Math.max(
+        0,
+        ...harness.queryClient
+          .getQueryCache()
+          .findAll()
+          .filter((query) =>
+            JSON.stringify(query.queryKey).includes("environment.host.list"),
+          )
+          .map((query) => query.state.errorUpdateCount),
+      ),
+  };
 }
 
 beforeEach(() => {
@@ -182,8 +217,31 @@ afterEach(() => {
 });
 
 describe("MoveSheet retry while Personal is unresolved", () => {
+  it("shows Retry when the host list refuses authority", async () => {
+    const { hostListEnvironmentIds, hostListErrors, hostListError } =
+      renderMoveSheet(true);
+    await screen.findByText("Couldn't read which computers run Personal.");
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(hostListEnvironmentIds).toEqual([ENVIRONMENT_ID]),
+    );
+    await waitFor(() => expect(hostListErrors()).toBe(1));
+    expect(hostListError()).toMatchObject({
+      code: "E_ENVIRONMENT_NOT_A_MEMBER",
+    });
+    await screen.findByText("Couldn't read which computers run Personal.");
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(screen.queryByTestId("move-sheet-loading")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(hostListEnvironmentIds.length).toBeGreaterThan(1),
+    );
+    await waitFor(() => expect(hostListErrors()).toBeGreaterThan(1));
+  });
+
   it("retries the Personal lookup before requesting hosts and then enables the move", async () => {
-    const { environmentListCalls, hostListEnvironmentIds } = renderMoveSheet();
+    const { environmentListCalls, hostListEnvironmentIds } =
+      renderMoveSheet(false);
 
     await screen.findByText("Couldn't read which computers run Personal.");
     expect(environmentListCalls).toHaveLength(1);

@@ -50,6 +50,19 @@ export function useHostsRunningConfiguration(
     | { readonly kind: "team"; readonly environmentId: string },
   enabled: boolean,
 ): HostsRunningConfiguration {
+  return useHostsRunningConfigurationForEntry(target, enabled).membership;
+}
+
+/** The entry may distinguish a new authority refusal without changing other consumers. */
+export function useHostsRunningConfigurationForEntry(
+  target:
+    | { readonly kind: "personal" }
+    | { readonly kind: "team"; readonly environmentId: string },
+  enabled: boolean,
+): {
+  readonly membership: HostsRunningConfiguration;
+  readonly refusalCount: number;
+} {
   const personalTarget = target.kind === "personal";
   const personal = usePersonalEnvironment(personalTarget);
   const environmentId =
@@ -113,11 +126,20 @@ export function useHostsRunningConfiguration(
   )
     state = "failed";
   return {
-    hosts: model.hosts,
-    thisComputerUnread: unreadHostIds.size > 0,
-    collisions: model.collisions,
-    state,
-    retry,
+    membership: {
+      hosts: model.hosts,
+      thisComputerUnread: unreadHostIds.size > 0,
+      collisions: model.collisions,
+      state,
+      retry,
+    },
+    refusalCount:
+      enabled &&
+      environmentId !== null &&
+      list.error !== null &&
+      environmentReadData({ data: true, error: list.error }) === undefined
+        ? list.errorUpdateCount
+        : 0,
   };
 }
 
