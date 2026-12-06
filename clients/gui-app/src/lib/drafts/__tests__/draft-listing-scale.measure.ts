@@ -12,9 +12,8 @@
  */
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { IStreamSession } from "@traycer-clients/shared/host-transport/i-stream-session";
-import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
-import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import { signallingDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
+import type { DraftDocument } from "@traycer/protocol/host";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
   acquireDraftMirrorSession,
@@ -29,12 +28,15 @@ import {
 } from "@/lib/tab-recovery/history";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import {
+  applyComposerHostDocument,
   composerDraftIsDirty,
   composerDraftRememberSynced,
   useComposerDraftStore,
   type DraftState,
 } from "@/stores/composer/composer-draft-store";
 import {
+  applyInterviewHostDelete,
+  interviewDraftIsDirty,
   useInterviewDraftStore,
   type StoredInterviewDraft,
 } from "@/stores/composer/interview-draft-store";
@@ -91,26 +93,9 @@ function seedComposerRows(count: number): void {
   });
 }
 
-/** `STORED_DRAFTS` split over the four stores; every id is `<store>-<n>`. */
-function seedStores(): void {
-  const perStore = STORED_DRAFTS / 4;
-
-  seedComposerRows(perStore);
-
-  const landingId = useLandingDraftStore.getState().createDraft(null);
-  const landingSeed = useLandingDraftStore
-    .getState()
-    .drafts.find((entry) => entry.id === landingId);
-  if (landingSeed === undefined)
-    throw new Error("createDraft installed no row");
-  const landingRows: LandingDraftTab[] = [];
-  for (let n = 0; n < perStore; n += 1) {
-    landingRows.push({ ...landingSeed, id: `landing-${String(n)}` });
-  }
-  useLandingDraftStore.setState({ drafts: landingRows, activeDraftId: null });
-
+function seedInterviewRows(count: number): void {
   const interviews: Record<string, Record<string, StoredInterviewDraft>> = {};
-  for (let n = 0; n < perStore; n += 1) {
+  for (let n = 0; n < count; n += 1) {
     interviews[
       chatDraftKey({
         epicId: `iepic-${String(n % 50)}`,
@@ -129,6 +114,27 @@ function seedStores(): void {
     };
   }
   useInterviewDraftStore.setState({ draftsByAddress: interviews });
+}
+
+/** `STORED_DRAFTS` split over the four stores; every id is `<store>-<n>`. */
+function seedStores(): void {
+  const perStore = STORED_DRAFTS / 4;
+
+  seedComposerRows(perStore);
+
+  const landingId = useLandingDraftStore.getState().createDraft(null);
+  const landingSeed = useLandingDraftStore
+    .getState()
+    .drafts.find((entry) => entry.id === landingId);
+  if (landingSeed === undefined)
+    throw new Error("createDraft installed no row");
+  const landingRows: LandingDraftTab[] = [];
+  for (let n = 0; n < perStore; n += 1) {
+    landingRows.push({ ...landingSeed, id: `landing-${String(n)}` });
+  }
+  useLandingDraftStore.setState({ drafts: landingRows, activeDraftId: null });
+
+  seedInterviewRows(perStore);
 
   const patches: Record<string, NewConversationModalDraftPatch> = {};
   for (let n = 0; n < perStore; n += 1) {
@@ -150,6 +156,40 @@ function seedStores(): void {
   useNewConversationModalStore.setState({ draftPatchesByEpicId: patches });
 }
 
+/** A host document for a chat address no stored row occupies, under a new id. */
+function composerInsertDocument(n: number): DraftDocument {
+  return {
+    draftId: `inserted-${String(n)}`,
+    kind: "chat-composer",
+    target: {
+      epicId: "insert-epic",
+      chatId: `insert-chat-${String(n)}`,
+      blockId: null,
+    },
+    revision: 1,
+    lastTouchedAt: 1,
+    workspace: null,
+    supersedes: null,
+    ownerHostId: HOST_ID,
+    origin: "own",
+    adoption: { state: "adopted", hostId: HOST_ID },
+    publication: {
+      status: "current",
+      lastPublishedAt: 1,
+      publishedRevision: 1,
+      halted: null,
+    },
+    portable: {
+      content: typed("inserted"),
+      selection: null,
+      runSettings: null,
+      composerMode: "chat",
+      blobHashes: [],
+      closed: false,
+    },
+  };
+}
+
 function resetStores(): void {
   resetDraftMirrorCoordinatorForTests();
   useComposerDraftStore.setState({
@@ -165,21 +205,6 @@ function resetStores(): void {
 /** Milliseconds from the `drafts.list` answer to the `drafts.subscribe` call. */
 async function timeTombstoneListing(): Promise<number> {
   const subscribed = Promise.withResolvers<number>();
-  const session: IStreamSession = {
-    sendClientFrame: () => undefined,
-    onServerFrame: () => undefined,
-    onStatusChange: () => undefined,
-    hasSentOpenRequest: () => false,
-    requestReconnect: () => undefined,
-    close: () => undefined,
-    getNegotiatedSchemaVersion: () => ({ major: 1, minor: 0 }),
-  };
-  const streamClient: IHostStreamClient<HostStreamRpcRegistry> = {
-    subscribeAtVersion: () => {
-      subscribed.resolve(performance.now());
-      return session;
-    },
-  } as never;
   const tombstones = Array.from({ length: TOMBSTONES }, (_, index) => ({
     draftId: `gone-${String(index)}`,
     revision: index + 1,
@@ -200,7 +225,9 @@ async function timeTombstoneListing(): Promise<number> {
         });
       },
     }) as never,
-    streamClient,
+    streamClient: signallingDraftStreamClient(() => {
+      subscribed.resolve(performance.now());
+    }),
     timing: { debounceMs: 60_000, maxWaitMs: 60_000 },
   });
   return (await subscribed.promise) - answeredAt;
@@ -234,8 +261,8 @@ describe("drafts listing cost against stored drafts", () => {
   }, 60_000);
 });
 
-describe("a lookup after a write that kept every draft id", () => {
-  it(`takes ${String(WRITES)} lookups within ${String(LOOKUP_BUDGET_MS)} ms over ${String(STORED_DRAFTS)} stored composer rows`, () => {
+describe("a lookup after a write to the stored drafts", () => {
+  it(`after a write that kept every id, takes ${String(WRITES)} lookups within ${String(LOOKUP_BUDGET_MS)} ms over ${String(STORED_DRAFTS)} stored composer rows`, () => {
     seedComposerRows(STORED_DRAFTS);
     // Builds the index the writes below must carry forward.
     composerDraftIsDirty("held-by-no-row");
@@ -250,6 +277,36 @@ describe("a lookup after a write that kept every draft id", () => {
       );
       const startedAt = performance.now();
       composerDraftIsDirty("held-by-no-row");
+      lookupMs += performance.now() - startedAt;
+    }
+
+    expect(lookupMs).toBeLessThan(LOOKUP_BUDGET_MS);
+  }, 60_000);
+
+  it(`after an insert, takes ${String(WRITES)} lookups within ${String(LOOKUP_BUDGET_MS)} ms over ${String(STORED_DRAFTS)} stored composer rows`, () => {
+    seedComposerRows(STORED_DRAFTS);
+    composerDraftIsDirty("held-by-no-row");
+
+    let lookupMs = 0;
+    for (let write = 0; write < WRITES; write += 1) {
+      applyComposerHostDocument(composerInsertDocument(write));
+      const startedAt = performance.now();
+      composerDraftIsDirty("held-by-no-row");
+      lookupMs += performance.now() - startedAt;
+    }
+
+    expect(lookupMs).toBeLessThan(LOOKUP_BUDGET_MS);
+  }, 60_000);
+
+  it(`after a removal, takes ${String(WRITES)} lookups within ${String(LOOKUP_BUDGET_MS)} ms over ${String(STORED_DRAFTS)} stored interviews`, () => {
+    seedInterviewRows(STORED_DRAFTS);
+    interviewDraftIsDirty("held-by-no-row");
+
+    let lookupMs = 0;
+    for (let write = 0; write < WRITES; write += 1) {
+      applyInterviewHostDelete(`interview-${String(write)}`);
+      const startedAt = performance.now();
+      interviewDraftIsDirty("held-by-no-row");
       lookupMs += performance.now() - startedAt;
     }
 

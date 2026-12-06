@@ -79,6 +79,7 @@ import {
   recordDesktopLandingDraftRetirement,
   retireLandingDraft,
 } from "@/lib/drafts/landing-draft-retirement";
+import { DraftIdIndex } from "@/lib/drafts/draft-id-index";
 import {
   resolvePrimaryPath,
   trimFoldersPreservingPrimary,
@@ -1167,7 +1168,7 @@ function destroyLandingDraft(
     notifyDraftLocalDelete(id);
   }
   set({
-    drafts: drafts.filter((d) => d.id !== id),
+    drafts: withoutLandingDraft(drafts, id),
     activeDraftId: activeDraftId === id ? null : activeDraftId,
   });
   scheduleLandingImageReconcile();
@@ -1590,7 +1591,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
         }
         draftRuntimeRegistry.close(id);
         set({
-          drafts: drafts.filter((d) => d.id !== id),
+          drafts: withoutLandingDraft(drafts, id),
           activeDraftId: activeDraftId === id ? null : activeDraftId,
         });
         scheduleLandingImageReconcile();
@@ -1598,7 +1599,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
 
       setActiveDraft: (id) => {
         if (!landingDraftMayRestore(id)) return;
-        const draft = get().drafts.find((d) => d.id === id);
+        const draft = findLandingDraftById(get().drafts, id);
         if (draft === undefined || !isOpenLandingDraft(draft)) return;
         set({ activeDraftId: id });
       },
@@ -2979,51 +2980,64 @@ function nonNegativeNumber(value: unknown): number {
     : 0;
 }
 
-/**
- * Each draft id's position, by `drafts` array: a write replaces the array, so
- * an index can never describe an array other than its own. A drafts listing
- * looks up every listed row and tombstone by id, and a scan per lookup made
- * the listing cost grow with the rows stored here. An array
- * `withLandingDraftFields` made shares the index of the array it was made
- * from, so a lookup after such a write builds nothing.
- */
-const landingPositionByIdOfList = new WeakMap<
+/** Each draft id's row in the current `drafts` array. */
+const landingIndex = new DraftIdIndex<
   ReadonlyArray<LandingDraftTab>,
-  ReadonlyMap<string, number>
->();
+  LandingDraftTab
+>((drafts, add) => {
+  for (const draft of drafts) add(draft.id, draft);
+});
 
 /** The row `drafts` holds for `draftId`, the first where two carry it. */
 export function findLandingDraftById(
   drafts: ReadonlyArray<LandingDraftTab>,
   draftId: string,
 ): LandingDraftTab | undefined {
-  let positions = landingPositionByIdOfList.get(drafts);
-  if (positions === undefined) {
-    const indexed = new Map<string, number>();
-    for (const [position, draft] of drafts.entries()) {
-      if (!indexed.has(draft.id)) indexed.set(draft.id, position);
-    }
-    landingPositionByIdOfList.set(drafts, indexed);
-    positions = indexed;
-  }
-  const position = positions.get(draftId);
-  return position === undefined ? undefined : drafts[position];
+  return landingIndex.find(drafts, draftId);
 }
 
 /**
- * `drafts` with `fields` written onto the row carrying `draftId`. No id or
- * position moves, so the result shares the id index of `drafts`.
+ * `drafts` with `fields` written onto the row carrying `draftId`, telling the
+ * id index about the row it replaced so a lookup after it builds nothing.
  */
 function withLandingDraftFields(
   drafts: ReadonlyArray<LandingDraftTab>,
   draftId: string,
   fields: Omit<Partial<LandingDraftTab>, "id">,
 ): ReadonlyArray<LandingDraftTab> {
-  const next = drafts.map((draft) =>
-    draft.id === draftId ? { ...draft, ...fields } : draft,
-  );
-  const positions = landingPositionByIdOfList.get(drafts);
-  if (positions !== undefined) landingPositionByIdOfList.set(next, positions);
+  const next: LandingDraftTab[] = [];
+  let first: LandingDraftTab | null = null;
+  for (const draft of drafts) {
+    if (draft.id !== draftId) {
+      next.push(draft);
+      continue;
+    }
+    const row = { ...draft, ...fields };
+    first ??= row;
+    next.push(row);
+  }
+  if (first === null) landingIndex.carry(drafts, next, null, null);
+  else landingIndex.carry(drafts, next, draftId, { draftId, location: first });
+  return next;
+}
+
+/** `drafts` with `row` last, in place of any row carrying its id. */
+function withLandingDraftLast(
+  drafts: ReadonlyArray<LandingDraftTab>,
+  row: LandingDraftTab,
+): ReadonlyArray<LandingDraftTab> {
+  const next = [...drafts.filter((draft) => draft.id !== row.id), row];
+  landingIndex.carry(drafts, next, row.id, { draftId: row.id, location: row });
+  return next;
+}
+
+/** `drafts` without the row carrying `draftId`. */
+function withoutLandingDraft(
+  drafts: ReadonlyArray<LandingDraftTab>,
+  draftId: string,
+): ReadonlyArray<LandingDraftTab> {
+  const next = drafts.filter((draft) => draft.id !== draftId);
+  landingIndex.carry(drafts, next, draftId, null);
   return next;
 }
 
@@ -3210,11 +3224,9 @@ export function reopenLandingDraftView(draftId: string): void {
 
 export function adoptLandingDraft(draftId: string, hostId: string): void {
   useLandingDraftStore.setState((state) => ({
-    drafts: state.drafts.map((draft) =>
-      draft.id === draftId
-        ? { ...draft, adoption: { state: "adopted", hostId } }
-        : draft,
-    ),
+    drafts: withLandingDraftFields(state.drafts, draftId, {
+      adoption: { state: "adopted", hostId },
+    }),
   }));
 }
 
@@ -3435,9 +3447,7 @@ export function applyLandingHostDocument(
     if (importedEdit) {
       const edit = landingContentEdit(existing);
       useLandingDraftStore.setState((state) => ({
-        drafts: state.drafts.map((draft) =>
-          draft.id === document.draftId ? { ...draft, ...edit } : draft,
-        ),
+        drafts: withLandingDraftFields(state.drafts, document.draftId, edit),
       }));
     }
     // A local edit in flight wins on content; the host wins on placement.
@@ -3455,8 +3465,9 @@ export function applyLandingHostDocument(
   }
   const next = landingRowFromHostDocument(document, content, existing);
   useLandingDraftStore.setState((state) => {
-    const without = state.drafts.filter((draft) => draft.id !== next.id);
-    const drafts = evictAdoptedLandingMirrors([...without, next]);
+    const drafts = evictAdoptedLandingMirrors(
+      withLandingDraftLast(state.drafts, next),
+    );
     const activeDraftId =
       next.closed && state.activeDraftId === next.id
         ? null

@@ -32,6 +32,7 @@ import {
   type ChatDraftAddress,
 } from "@/lib/drafts/chat-draft-address";
 import { notifyDraftLocalEdit } from "@/lib/drafts/draft-local-edits";
+import { DraftIdIndex } from "@/lib/drafts/draft-id-index";
 import type { LandingDraftDeleteTarget } from "@traycer-clients/shared/landing-send-operations";
 import {
   desktopLandingDraftAdmission,
@@ -437,15 +438,20 @@ export const useInterviewDraftStore = create<InterviewDraftStore>()((set) => ({
       const otherChatEntries = Object.entries(state.draftsByAddress).filter(
         ([candidateKey]) => candidateKey !== addressKey,
       );
-      if (nextChatEntries.length === 0) {
-        return { draftsByAddress: Object.fromEntries(otherChatEntries) };
-      }
-      return {
-        draftsByAddress: Object.fromEntries([
-          ...otherChatEntries,
-          [addressKey, Object.fromEntries(nextChatEntries)],
-        ]),
-      };
+      const draftsByAddress: StoredInterviewDraftsByAddress =
+        nextChatEntries.length === 0
+          ? Object.fromEntries(otherChatEntries)
+          : Object.fromEntries([
+              ...otherChatEntries,
+              [addressKey, Object.fromEntries(nextChatEntries)],
+            ]);
+      interviewIndex.carry(
+        state.draftsByAddress,
+        draftsByAddress,
+        ownValue(chatDrafts, blockId)?.draftId ?? null,
+        null,
+      );
+      return { draftsByAddress };
     });
   },
   pruneChatDrafts: (address, keepBlockIds, target) => {
@@ -568,17 +574,27 @@ function withStoredDraft(
     ...draftsByAddress,
     [addressKey]: { ...chatDrafts, [blockId]: draft },
   };
-  // A draft that keeps the id of the one it replaces leaves every address,
-  // block and id where they were: the result shares the id index.
-  const locations = interviewLocationsOfRecord.get(draftsByAddress);
-  const replaced =
-    chatDrafts === undefined ? undefined : ownValue(chatDrafts, blockId);
-  if (
-    locations !== undefined &&
-    replaced !== undefined &&
-    replaced.draftId === draft.draftId
-  )
-    interviewLocationsOfRecord.set(next, locations);
+  const left =
+    chatDrafts === undefined
+      ? null
+      : (ownValue(chatDrafts, blockId)?.draftId ?? null);
+  if (left === draft.draftId) {
+    interviewIndex.carry(draftsByAddress, next, null, null);
+    return next;
+  }
+  // The index holds only rows whose key reads back as an address.
+  const indexed = chatDraftAddressFromKey(addressKey);
+  interviewIndex.carry(
+    draftsByAddress,
+    next,
+    left,
+    indexed === null
+      ? null
+      : {
+          draftId: draft.draftId,
+          location: { addressKey, address: indexed, blockId },
+        },
+  );
   return next;
 }
 
@@ -759,44 +775,27 @@ interface InterviewDraftLocation {
   readonly blockId: string;
 }
 
-/**
- * Where each draft id's interview is, by `draftsByAddress` record: a write
- * replaces the record, so an index can never describe a record other than its
- * own. A drafts listing looks up every listed row and tombstone by id, and a
- * scan per lookup made the listing cost grow with the interviews stored here.
- * A record `withStoredDraft` made without moving any id shares the index of
- * the record it was made from, so a lookup after such a write builds nothing.
- */
-const interviewLocationsOfRecord = new WeakMap<
+/** Where each draft id's interview is in the current `draftsByAddress`. */
+const interviewIndex = new DraftIdIndex<
   StoredInterviewDraftsByAddress,
-  ReadonlyMap<string, InterviewDraftLocation>
->();
-
-function interviewLocations(
-  draftsByAddress: StoredInterviewDraftsByAddress,
-): ReadonlyMap<string, InterviewDraftLocation> {
-  const indexed = interviewLocationsOfRecord.get(draftsByAddress);
-  if (indexed !== undefined) return indexed;
-  const locations = new Map<string, InterviewDraftLocation>();
+  InterviewDraftLocation
+>((draftsByAddress, add) => {
   for (const [addressKey, chatDrafts] of Object.entries(draftsByAddress)) {
     if (chatDrafts === undefined) continue;
     const address = chatDraftAddressFromKey(addressKey);
     if (address === null) continue;
     for (const [blockId, draft] of Object.entries(chatDrafts)) {
-      // The first interview in record order answers for an id two carry.
-      if (draft === undefined || locations.has(draft.draftId)) continue;
-      locations.set(draft.draftId, { addressKey, address, blockId });
+      if (draft !== undefined)
+        add(draft.draftId, { addressKey, address, blockId });
     }
   }
-  interviewLocationsOfRecord.set(draftsByAddress, locations);
-  return locations;
-}
+});
 
 export function findInterviewByDraftId(
   draftId: string,
 ): FoundInterviewDraft | null {
   const draftsByAddress = useInterviewDraftStore.getState().draftsByAddress;
-  const at = interviewLocations(draftsByAddress).get(draftId);
+  const at = interviewIndex.find(draftsByAddress, draftId);
   if (at === undefined) return null;
   const draft = draftsByAddress[at.addressKey]?.[at.blockId];
   return draft === undefined

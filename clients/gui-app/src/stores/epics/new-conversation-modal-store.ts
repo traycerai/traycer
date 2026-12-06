@@ -25,6 +25,7 @@ import { deserializedEntries } from "@/lib/persist/serialized-entries";
 
 import { isJsonContent } from "@/lib/editor/prosemirror-json";
 import { sameJsonContent } from "@/stores/home/landing-draft-content";
+import { DraftIdIndex } from "@/lib/drafts/draft-id-index";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 import { mintSendableComposerDraftId } from "@/lib/drafts/draft-ids";
 import { runSettingsFromDraftEcho } from "@/lib/drafts/draft-write-codec";
@@ -947,8 +948,14 @@ export function applyNewChatHostDelete(draftId: string): void {
   const found = findNewChatByDraftId(draftId);
   if (found === null) return;
   useNewConversationModalStore.setState((state) => {
-    const { [found.epicId]: _removed, ...draftPatchesByEpicId } =
+    const { [found.epicId]: removed, ...draftPatchesByEpicId } =
       state.draftPatchesByEpicId;
+    epicIndex.carry(
+      state.draftPatchesByEpicId,
+      draftPatchesByEpicId,
+      removed?.draftId ?? null,
+      null,
+    );
     return { draftPatchesByEpicId };
   });
   sendDraftRemoval(found.epicId);
@@ -1027,38 +1034,20 @@ interface FoundNewChatDraft {
   readonly patch: NewConversationModalDraftPatch;
 }
 
-/**
- * Each draft id's epic, by `draftPatchesByEpicId` record: a write replaces the
- * record, so an index can never describe a record other than its own. A
- * drafts listing looks up every listed row and tombstone by id, and a scan per
- * lookup made the listing cost grow with the patches stored here. A record
- * `withPatchAt` made without moving any id shares the index of the record it
- * was made from, so a lookup after such a write builds nothing.
- */
-const epicByDraftIdOfRecord = new WeakMap<
+/** Each draft id's epic in the current `draftPatchesByEpicId`. */
+const epicIndex = new DraftIdIndex<
   NewConversationModalStore["draftPatchesByEpicId"],
-  ReadonlyMap<string, string>
->();
-
-function epicByDraftId(
-  patches: NewConversationModalStore["draftPatchesByEpicId"],
-): ReadonlyMap<string, string> {
-  const indexed = epicByDraftIdOfRecord.get(patches);
-  if (indexed !== undefined) return indexed;
-  const epics = new Map<string, string>();
+  string
+>((patches, add) => {
   for (const [epicId, patch] of Object.entries(patches)) {
-    if (patch === undefined || patch.draftId === null) continue;
-    // The first patch in record order answers for an id two carry.
-    if (!epics.has(patch.draftId)) epics.set(patch.draftId, epicId);
+    if (patch !== undefined && patch.draftId !== null)
+      add(patch.draftId, epicId);
   }
-  epicByDraftIdOfRecord.set(patches, epics);
-  return epics;
-}
+});
 
 /**
- * `patches` with `patch` for `epicId`. A patch that keeps the draft id of the
- * one it replaces leaves every epic, its order and its id as they were, so
- * the result shares the id index of `patches`.
+ * `patches` with `patch` for `epicId`, telling the id index which id the
+ * write moved so a lookup after it builds nothing.
  */
 function withPatchAt(
   patches: NewConversationModalStore["draftPatchesByEpicId"],
@@ -1066,14 +1055,17 @@ function withPatchAt(
   patch: NewConversationModalDraftPatch,
 ): NewConversationModalStore["draftPatchesByEpicId"] {
   const next = { ...patches, [epicId]: patch };
-  const epics = epicByDraftIdOfRecord.get(patches);
-  const replaced = patches[epicId];
-  if (
-    epics !== undefined &&
-    replaced !== undefined &&
-    replaced.draftId === patch.draftId
-  )
-    epicByDraftIdOfRecord.set(next, epics);
+  const left = patches[epicId]?.draftId ?? null;
+  if (left === patch.draftId) epicIndex.carry(patches, next, null, null);
+  else
+    epicIndex.carry(
+      patches,
+      next,
+      left,
+      patch.draftId === null
+        ? null
+        : { draftId: patch.draftId, location: epicId },
+    );
   return next;
 }
 
@@ -1081,7 +1073,7 @@ export function findNewChatByDraftId(
   draftId: string,
 ): FoundNewChatDraft | null {
   const patches = useNewConversationModalStore.getState().draftPatchesByEpicId;
-  const epicId = epicByDraftId(patches).get(draftId);
+  const epicId = epicIndex.find(patches, draftId);
   if (epicId === undefined) return null;
   const patch = patches[epicId];
   return patch === undefined ? null : { epicId, patch };

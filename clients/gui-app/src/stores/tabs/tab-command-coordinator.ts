@@ -372,9 +372,11 @@ function sourceHasRef(ref: TabRef): boolean {
     );
   }
   if (ref.kind === "draft") {
-    return useLandingDraftStore
-      .getState()
-      .drafts.some((draft) => draft.id === ref.id && isOpenLandingDraft(draft));
+    const draft = findLandingDraftById(
+      useLandingDraftStore.getState().drafts,
+      ref.id,
+    );
+    return draft !== undefined && isOpenLandingDraft(draft);
   }
   if (ref.kind === "tracy") return isTracySurfaceOpen();
   // Home owns no source record and no strip item, so it is never a placement
@@ -1377,12 +1379,11 @@ export class TabCommandCoordinator {
       });
     }
     if (ref.kind === "draft") {
-      const exists = useLandingDraftStore
-        .getState()
-        .drafts.some(
-          (draft) => draft.id === ref.id && isOpenLandingDraft(draft),
-        );
-      if (!exists) return null;
+      const draft = findLandingDraftById(
+        useLandingDraftStore.getState().drafts,
+        ref.id,
+      );
+      if (draft === undefined || !isOpenLandingDraft(draft)) return null;
       return this.activationForRef(layout, ref, () => {
         useLandingDraftStore.getState().setActiveDraft(ref.id);
       });
@@ -1670,9 +1671,10 @@ export class TabCommandCoordinator {
           ),
       );
       draftRuntimeRegistry.flush(replaceEmptyDraftId);
-      const draft = useLandingDraftStore
-        .getState()
-        .drafts.find((candidate) => candidate.id === replaceEmptyDraftId);
+      const draft = findLandingDraftById(
+        useLandingDraftStore.getState().drafts,
+        replaceEmptyDraftId,
+      );
       // A standalone blank landing page is the fallback after the last tab
       // closes. Keep deliberate split slots and drafts containing user work.
       if (
@@ -1778,9 +1780,10 @@ export class TabCommandCoordinator {
     let recovery: ClosedHeaderTab | null = null;
     if (ref.kind === "draft") {
       draftRuntimeRegistry.flush(ref.id);
-      const draft = useLandingDraftStore
-        .getState()
-        .drafts.find((candidate) => candidate.id === ref.id);
+      const draft = findLandingDraftById(
+        useLandingDraftStore.getState().drafts,
+        ref.id,
+      );
       if (draft !== undefined && !isEmptyLandingDraftContent(draft.content))
         recovery = {
           kind: "draft",
@@ -2331,13 +2334,16 @@ export class TabCommandCoordinator {
       });
     }
 
-    const currentDrafts = useLandingDraftStore.getState().drafts;
+    const selectedDraft =
+      selected?.kind === "draft"
+        ? findLandingDraftById(
+            useLandingDraftStore.getState().drafts,
+            selected.id,
+          )
+        : undefined;
     const activeDraftId =
-      selected?.kind === "draft" &&
-      currentDrafts.some(
-        (draft) => draft.id === selected.id && isOpenLandingDraft(draft),
-      )
-        ? selected.id
+      selectedDraft !== undefined && isOpenLandingDraft(selectedDraft)
+        ? selectedDraft.id
         : null;
     if (activeDraftId !== useLandingDraftStore.getState().activeDraftId) {
       this.applyExpectedSourceMutation(() => {

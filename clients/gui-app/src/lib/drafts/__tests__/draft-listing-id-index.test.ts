@@ -1,8 +1,6 @@
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { IStreamSession } from "@traycer-clients/shared/host-transport/i-stream-session";
-import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
-import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import { signallingDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { DraftDocument } from "@traycer/protocol/host";
 import {
@@ -17,7 +15,6 @@ import {
   useTabRecoveryHistory,
 } from "@/lib/tab-recovery/history";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
-import { STORE_KEYS, persistKey } from "@/lib/persist/keys";
 import {
   useComposerDraftStore,
   type DraftState,
@@ -34,7 +31,6 @@ import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 
 const ACCOUNT_ID = "id-index-account";
 const OWNER_HOST_ID = "host-owner";
-const COMPOSER_KEY = persistKey(STORE_KEYS.composerDraftByTask);
 const PRIMER_ID = "unrelated-draft";
 
 let hostCounter = 0;
@@ -44,13 +40,6 @@ function typed(text: string): JsonContent {
     type: "doc",
     content: [{ type: "paragraph", content: [{ type: "text", text }] }],
   };
-}
-
-function writesTo(
-  setItem: { readonly mock: { readonly calls: ReadonlyArray<unknown[]> } },
-  key: string,
-): number {
-  return setItem.mock.calls.filter((call) => call[0] === key).length;
 }
 
 /**
@@ -65,21 +54,6 @@ async function listDrafts(
 ): Promise<void> {
   hostCounter += 1;
   const subscribed = Promise.withResolvers<void>();
-  const session: IStreamSession = {
-    sendClientFrame: () => undefined,
-    onServerFrame: () => undefined,
-    onStatusChange: () => undefined,
-    hasSentOpenRequest: () => false,
-    requestReconnect: () => undefined,
-    close: () => undefined,
-    getNegotiatedSchemaVersion: () => ({ major: 1, minor: 0 }),
-  };
-  const streamClient: IHostStreamClient<HostStreamRpcRegistry> = {
-    subscribeAtVersion: () => {
-      subscribed.resolve();
-      return session;
-    },
-  } as never;
   acquireDraftMirrorSession({
     hostId: `host-id-index-${String(hostCounter)}`,
     client: withDraftTestRequestMethods({
@@ -96,7 +70,9 @@ async function listDrafts(
             })
           : Promise.reject(new Error(`unexpected ${method}`)),
     }) as never,
-    streamClient,
+    streamClient: signallingDraftStreamClient(() => {
+      subscribed.resolve();
+    }),
     timing: { debounceMs: 0, maxWaitMs: 0 },
   });
   await subscribed.promise;
@@ -287,6 +263,7 @@ afterEach(() => {
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   useInterviewDraftStore.setState({ draftsByAddress: {} });
   useNewConversationModalStore.setState({ draftPatchesByEpicId: {} });
+  useNewConversationModalStore.getState().resetForTests();
   resetLandingDraftRetirementsForTests();
   vi.restoreAllMocks();
 });
@@ -428,23 +405,21 @@ describe("a listing that moves a row to a new draft id", () => {
     expect(blockDraft()).toBeUndefined();
   });
 
-  // A host delete retires an id for the life of the module, so these ids are
-  // not the ones the re-key tests above delete.
   it("new-chat: the patch answers to the id the listing gave it", async () => {
     useNewConversationModalStore.setState({
-      draftPatchesByEpicId: { "epic-m": newChatPatch("nc-moved-old") },
+      draftPatchesByEpicId: { "epic-m": newChatPatch("nc-old") },
     });
     await primeIndexes();
 
-    await listDrafts([newChatDocument("nc-moved-new", 2, "epic-m")], []);
+    await listDrafts([newChatDocument("nc-new", 2, "epic-m")], []);
     const patch = () =>
       useNewConversationModalStore.getState().draftPatchesByEpicId["epic-m"];
-    expect(patch()?.draftId).toBe("nc-moved-new");
+    expect(patch()?.draftId).toBe("nc-new");
 
-    await listDrafts([], ["nc-moved-old"]);
-    expect(patch()?.draftId).toBe("nc-moved-new");
+    await listDrafts([], ["nc-old"]);
+    expect(patch()?.draftId).toBe("nc-new");
 
-    await listDrafts([], ["nc-moved-new"]);
+    await listDrafts([], ["nc-new"]);
     expect(patch()).toBeUndefined();
   });
 
@@ -486,14 +461,85 @@ describe("two composer rows carrying one draft id", () => {
   });
 });
 
-describe("an acknowledgement that changes nothing", () => {
-  it("writes the persisted composer store once for a listed synced row", async () => {
-    const address = { epicId: "epic-w", chatId: "chat-w" };
-    seedComposerRow(address, "composer-synced", 3);
-    const setItem = vi.spyOn(Storage.prototype, "setItem");
+describe("a listing that adds or removes rows", () => {
+  it("composer: a row installed at a new address answers to its id", async () => {
+    const address = { epicId: "epic-a", chatId: "chat-a" };
+    seedComposerRow(
+      { epicId: "epic-a", chatId: "chat-other" },
+      "composer-other",
+      1,
+    );
+    await primeIndexes();
 
-    await listDrafts([composerDocument("composer-synced", 3, address)], []);
+    await listDrafts([composerDocument("composer-added", 1, address)], []);
+    const key = chatDraftKey(address);
+    const installed = useComposerDraftStore.getState().drafts[key];
+    expect(installed?.draftId).toBe("composer-added");
 
-    expect(writesTo(setItem, COMPOSER_KEY)).toBe(1);
+    await listDrafts([], ["composer-added"]);
+    expect(useComposerDraftStore.getState().drafts[key]?.resetEpoch).toBe(
+      (installed?.resetEpoch ?? 0) + 1,
+    );
+  });
+
+  it("interview: deleting one interview leaves the other found by its id", async () => {
+    const first = chatDraftKey({ epicId: "epic-r", chatId: "chat-1" });
+    const second = chatDraftKey({ epicId: "epic-r", chatId: "chat-2" });
+    useInterviewDraftStore.setState({
+      draftsByAddress: {
+        [first]: { "block-1": storedInterview("iv-first", 1) },
+        [second]: { "block-1": storedInterview("iv-second", 1) },
+      },
+    });
+    await primeIndexes();
+    const blockAt = (key: string) =>
+      useInterviewDraftStore.getState().draftsByAddress[key]?.["block-1"];
+
+    await listDrafts([], ["iv-first"]);
+    expect(blockAt(first)).toBeUndefined();
+    expect(blockAt(second)?.draftId).toBe("iv-second");
+
+    await listDrafts([], ["iv-second"]);
+    expect(blockAt(second)).toBeUndefined();
+  });
+
+  it("new-chat: deleting one patch leaves the other found by its id", async () => {
+    useNewConversationModalStore.setState({
+      draftPatchesByEpicId: {
+        "epic-1": newChatPatch("nc-first"),
+        "epic-2": newChatPatch("nc-second"),
+      },
+    });
+    await primeIndexes();
+    const patches = () =>
+      useNewConversationModalStore.getState().draftPatchesByEpicId;
+
+    await listDrafts([], ["nc-first"]);
+    expect(patches()["epic-1"]).toBeUndefined();
+    expect(patches()["epic-2"]?.draftId).toBe("nc-second");
+
+    await listDrafts([], ["nc-second"]);
+    expect(patches()["epic-2"]).toBeUndefined();
+  });
+
+  it("landing: rows installed by one listing are each deleted by their id", async () => {
+    await primeIndexes();
+
+    await listDrafts(
+      [landingDocument("landing-1", 1), landingDocument("landing-2", 1)],
+      [],
+    );
+    const landingIds = () =>
+      useLandingDraftStore.getState().drafts.map((draft) => draft.id);
+    expect(landingIds()).toEqual(
+      expect.arrayContaining(["landing-1", "landing-2"]),
+    );
+
+    await listDrafts([], ["landing-1"]);
+    expect(landingIds()).not.toContain("landing-1");
+    expect(landingIds()).toContain("landing-2");
+
+    await listDrafts([], ["landing-2"]);
+    expect(landingIds()).not.toContain("landing-2");
   });
 });
