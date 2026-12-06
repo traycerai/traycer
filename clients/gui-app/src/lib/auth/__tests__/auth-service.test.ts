@@ -350,17 +350,18 @@ describe("AuthService", () => {
       projectedSignedIn("user-2", "account-b-token"),
     );
     await bStarted.promise;
-    const firstUsersAfterB: Array<string | null> = [];
-    const stopFirstUsers = first.auth.useAuthStore.subscribe((state) => {
-      firstUsersAfterB.push(state.profile?.userId ?? null);
+    const secondUsers: Array<string | null> = [];
+    const stopSecondUsers = second.auth.useAuthStore.subscribe((state) => {
+      secondUsers.push(state.profile?.userId ?? null);
     });
     holdA.resolve(await okWithProfileForUser("user-1"));
     await inbound[0];
     holdB.resolve(await okWithProfileForUser("user-2"));
     await inbound[1];
-    stopFirstUsers();
-    // A's late validation must never project A over the window showing B.
-    expect(firstUsersAfterB).not.toContain("user-1");
+    stopSecondUsers();
+    // The sibling's held A validation answers after B reached it: A must never
+    // be projected into that window.
+    expect(secondUsers).not.toContain("user-1");
 
     await vi.waitFor(() => {
       expect(first.auth.useAuthStore.getState().profile?.userId).toBe("user-2");
