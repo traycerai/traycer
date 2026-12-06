@@ -40,6 +40,11 @@ export function ActiveAgentsPanel(props: {
   // idling while its sub-agents work).
   const runningCount =
     props.descendants.length + (props.self.activity === false ? 0 : 1);
+  // Mid-turn is what lights the header, as it lights the compact chip: an agent
+  // kept alive by background work alone is counted but has nothing running.
+  const midTurn =
+    props.self.activity === "turn" ||
+    props.descendants.some((agent) => agent.activity === "turn");
 
   const list = (
     <AgentStopList
@@ -76,7 +81,11 @@ export function ActiveAgentsPanel(props: {
       variant="panel"
     >
       <div className="flex items-stretch">
-        <ActiveAgentsHeader open={open} runningCount={runningCount} />
+        <ActiveAgentsHeader
+          open={open}
+          runningCount={runningCount}
+          midTurn={midTurn}
+        />
         {open ? null : (
           // Collapsed: a one-click "Stop all" lives in the header (like the
           // accumulated-changes "Undo all"). Expanding moves it onto the
@@ -112,9 +121,12 @@ export function ActiveAgentsPanel(props: {
 export function ActiveAgentsHeader({
   open,
   runningCount,
+  midTurn,
 }: {
   open: boolean;
   runningCount: number;
+  /** An agent in the list is mid-turn. */
+  midTurn: boolean;
 }) {
   return (
     <CollapsibleTrigger
@@ -131,6 +143,7 @@ export function ActiveAgentsHeader({
       <LivePulse
         size="xs"
         tone="active"
+        running={midTurn}
         ariaLabel="Agents running"
         className={undefined}
       />

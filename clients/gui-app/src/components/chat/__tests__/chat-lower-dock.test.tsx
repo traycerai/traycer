@@ -151,6 +151,31 @@ describe("<ChatLowerDock />", () => {
     );
   });
 
+  it.each([
+    { selfActive: true, rings: true },
+    { selfActive: false, rings: false },
+  ])(
+    "rings the todo's in-progress dot only while the chat's own agent is mid-turn (mid-turn: $selfActive)",
+    ({ selfActive, rings }) => {
+      renderDock({
+        folded: undefined,
+        queue: queueState([]),
+        todo: todoSnapshot([todoItem("Current task")]),
+        changes: [],
+        backgroundItems: undefined,
+        heldManagedCommandCount: 0,
+        selfAgent: agentRow("parent", "Parent agent", selfActive),
+        activeAgents: [],
+        onBackgroundItemClick: () => undefined,
+        onBackgroundItemStop: () => null,
+        onBackgroundItemsStopAll: () => null,
+      });
+
+      const todo = screen.getByTestId("pinned-todo-panel");
+      expect(todo.querySelector(".status-ping") !== null).toBe(rings);
+    },
+  );
+
   it("keeps the first visible section flush to the rounded top frame", () => {
     renderDock({
       folded: undefined,

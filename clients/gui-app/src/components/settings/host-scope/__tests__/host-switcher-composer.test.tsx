@@ -945,7 +945,6 @@ describe("<HostSwitcher /> composer mode computers", () => {
         label: "Offline",
         detail: null,
         tone: "idle",
-        live: false,
       },
       item: {
         hostId,
@@ -1111,7 +1110,6 @@ describe("<HostSwitcher /> composer mode computers", () => {
         label: "Offline",
         detail: null,
         tone: "idle" as const,
-        live: false,
       },
     }));
     renderSwitcher({
@@ -1268,7 +1266,6 @@ describe("<HostSwitcher /> composer mode computers", () => {
         label: "Offline",
         detail: null,
         tone: "idle",
-        live: false,
       },
       item: {
         hostId: "remote-mac",
@@ -1315,7 +1312,6 @@ describe("<HostSwitcher /> composer mode computers", () => {
         label: "Offline",
         detail: null,
         tone: "idle",
-        live: false,
       },
       item: {
         hostId: "remote-mac",

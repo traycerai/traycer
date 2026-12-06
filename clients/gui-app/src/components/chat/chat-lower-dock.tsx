@@ -472,6 +472,7 @@ function dockPanelContent(
     return (
       <PinnedTodoPanel
         todo={dock.todo}
+        turnRunning={dock.selfAgent?.activity === "turn"}
         scrollRegionMaxHeightClass={dock.scrollRegionMaxHeightClass}
         separated={separated}
       />

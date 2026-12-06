@@ -686,6 +686,7 @@ export function QueuedMessageHeader(props: {
             <LivePulse
               size="xs"
               tone="active"
+              running
               ariaLabel="Queue running"
               className={undefined}
             />
@@ -1855,6 +1856,7 @@ function QueuedMessageStatusBadge(props: {
           <LivePulse
             size="xs"
             tone="active"
+            running
             ariaLabel={`${props.label} queued message`}
             className={undefined}
           />

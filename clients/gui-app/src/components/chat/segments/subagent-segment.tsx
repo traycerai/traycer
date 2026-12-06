@@ -538,6 +538,7 @@ function PromotedSubagentTrigger(props: PromotedSubagentTriggerProps) {
               <LivePulse
                 size="xs"
                 tone="active"
+                running
                 ariaLabel="Subagent running"
                 className={undefined}
               />
@@ -925,6 +926,7 @@ function WorkflowCardSegment(props: WorkflowCardSegmentProps) {
           <LivePulse
             size="xs"
             tone="active"
+            running
             ariaLabel="Workflow running"
             className={undefined}
           />

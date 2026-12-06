@@ -716,6 +716,8 @@ function CommGraphFollowLiveButton(props: {
       <LivePulse
         size="xs"
         tone={transport.following ? "active" : "idle"}
+        // Following is a mode, not work: the dot holds still in both.
+        running={false}
         ariaLabel={
           transport.following ? "Following live" : "Detached from live"
         }

@@ -358,39 +358,50 @@ describe("PingRing", () => {
 });
 
 describe("LivePulse", () => {
-  it("renders a .status-ping child only for the active tone", () => {
-    const { rerender } = render(
+  function renderPulse(tone: "active" | "idle", running: boolean): void {
+    render(
       <LivePulse
         size="sm"
-        tone="active"
+        tone={tone}
+        running={running}
         ariaLabel="status"
         className={undefined}
       />,
     );
-    expect(queryStatusPing()).not.toBeNull();
+  }
 
-    rerender(
-      <LivePulse
-        size="sm"
-        tone="idle"
-        ariaLabel="status"
-        className={undefined}
-      />,
-    );
-    expect(queryStatusPing()).toBeNull();
+  it.each(["active", "idle"] as const)(
+    "draws the ring for a %s dot only while running",
+    (tone) => {
+      renderPulse(tone, true);
+      expect(queryStatusPing()).not.toBeNull();
+      cleanup();
+
+      renderPulse(tone, false);
+      expect(queryStatusPing()).toBeNull();
+    },
+  );
+
+  it("keeps the tone's colour whether or not it is running", () => {
+    const dotClasses = (): DOMTokenList | undefined =>
+      screen.getByLabelText("status").lastElementChild?.classList;
+
+    renderPulse("active", false);
+    expect(dotClasses()?.contains("bg-emerald-500")).toBe(true);
+    cleanup();
+
+    renderPulse("idle", false);
+    expect(dotClasses()?.contains("bg-muted-foreground/50")).toBe(true);
+    expect(dotClasses()?.contains("bg-emerald-500")).toBe(false);
   });
 });
 
 describe("HostPresenceDot", () => {
-  it("renders a .status-ping child only when animate is true", () => {
-    const { rerender } = render(
-      <HostPresenceDot tone="live" animate className={undefined} />,
-    );
-    expect(queryStatusPing()).not.toBeNull();
-
-    rerender(
-      <HostPresenceDot tone="live" animate={false} className={undefined} />,
-    );
-    expect(queryStatusPing()).toBeNull();
+  it("never draws a ring, whatever the tone", () => {
+    for (const tone of ["live", "warn", "idle"] as const) {
+      render(<HostPresenceDot tone={tone} className={undefined} />);
+      expect(queryStatusPing()).toBeNull();
+      cleanup();
+    }
   });
 });

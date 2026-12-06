@@ -395,10 +395,13 @@ function ConnectionPillDot(props: { indicator: PillIndicator }) {
     );
   }
   if (indicator.pulse !== null) {
+    // Still in every state. The dot reads a state, and the states it reads
+    // last: a ring here ran for as long as a task stayed synced.
     return (
       <LivePulse
         size="xs"
         tone={indicator.pulse}
+        running={false}
         ariaLabel={indicator.ariaLabel}
         className={cn("shrink-0", indicator.dotClassName)}
       />
@@ -843,7 +846,7 @@ function indicatorFor(
 ): PillIndicator {
   switch (state) {
     // Icon-only: the steady state is the one users see ~always, so it earns no
-    // permanent copy in the status row - the pulse plus its tooltip say it.
+    // permanent copy in the status row - the green dot plus its tooltip say it.
     // Every OTHER state keeps its label: they are transient or alerting, and
     // the amber/red ones are precisely the ones that must not be reduced to a
     // glyph the user has to hover to read.

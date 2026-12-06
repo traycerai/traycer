@@ -536,6 +536,7 @@ function DockRowMetrics(): ReactNode {
               <OneRowPanel section="todo" name={null}>
                 <PinnedTodoPanel
                   todo={ONE_TODO}
+                  turnRunning
                   scrollRegionMaxHeightClass={SPECIMEN_SCROLL_REGION_CLASS}
                   separated={false}
                 />

@@ -75,8 +75,6 @@ export type DtoPresenceReading =
 export interface DtoPresenceView {
   readonly reading: DtoPresenceReading;
   readonly label: string;
-  /** A green liveness dot renders ONLY when a live session backs it. */
-  readonly showLiveDot: boolean;
 }
 
 export interface DeriveHostPresenceOptions {
@@ -90,22 +88,18 @@ export function deriveHostPresence(
   const { status, hasLiveSession } = options;
   // This client is offline: we cannot claim anything about the host's liveness.
   if (status.clientCloud === "down") {
-    return {
-      reading: "client-offline",
-      label: "You're offline",
-      showLiveDot: false,
-    };
+    return { reading: "client-offline", label: "You're offline" };
   }
   // Live-session-evidence override (R4-B5): a client holding an open E2E
   // session to this host renders Online regardless of everything below.
   if (hasLiveSession) {
-    return { reading: "online", label: "Online", showLiveDot: true };
+    return { reading: "online", label: "Online" };
   }
   switch (status.connectivity) {
     // The host's own leg is up - AS OF THE LAST LEASE REFRESH, which is the
     // entire content of the claim; the previous wording said more.
     //
-    // This arm returned `Online` with `showLiveDot: true`, and the dot is the
+    // This arm returned `Online` with its green dot, and the dot is the
     // part that mattered: the lease TTL is 15 minutes, so a host that died
     // dirty kept a green "Online" for up to a quarter of an hour with nothing
     // client-side narrowing it, and the 60s keep-warm linger extended even
@@ -120,7 +114,7 @@ export function deriveHostPresence(
     //
     // The green dot was also a straight violation of this file's own stated
     // invariant, four paragraphs up: "NO green dot without live evidence:
-    // `showLiveDot` is `true` only for a live session or a `connectable`
+    // a green dot only for a live session or a `connectable`
     // lease." The second clause is what made the rule vacuous - it named the
     // stale lease as live evidence, which is the thing it was written to
     // exclude. The clause is gone and the dot with it; a live session still
@@ -133,24 +127,16 @@ export function deriveHostPresence(
     // machinery in P3.4; if a real viewer-path probe is ever built, it comes
     // back with a producer this time.
     case "connectable":
-      return {
-        reading: "reported-reachable",
-        label: "Reported reachable",
-        showLiveDot: false,
-      };
+      return { reading: "reported-reachable", label: "Reported reachable" };
     case "offline":
-      return { reading: "offline", label: "Offline", showLiveDot: false };
+      return { reading: "offline", label: "Offline" };
     // `unknown`: the cloud could not read liveness. Blind is not the same as
     // absent. `local-only` is a retired wire value no server emits; it never
     // carried liveness evidence, so it reads as the absence of an answer too,
     // never as a death.
     case "unknown":
     case "local-only":
-      return {
-        reading: "unknown",
-        label: "Status unknown",
-        showLiveDot: false,
-      };
+      return { reading: "unknown", label: "Status unknown" };
   }
 }
 

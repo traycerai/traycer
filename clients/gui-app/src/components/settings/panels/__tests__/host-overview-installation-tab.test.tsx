@@ -133,10 +133,6 @@ function registryItem(overrides: Partial<HostListItem>): HostListItem {
   };
 }
 
-function healthLive(live: boolean): HostScopeOption["health"] {
-  return { ...hostScopeOptionFixture({ hostId: HOST_ID }).health, live };
-}
-
 function cliManifest(
   withUpgrade: boolean,
 ): Promise<CliInstallManifestSnapshot> {
@@ -234,7 +230,6 @@ function bindingWith(fixture: OverviewHostFixture): HostBindingMock {
 interface ReadyOptions {
   readonly isLocalMachine: boolean;
   readonly item: HostListItem | null;
-  readonly live: boolean;
   readonly fixture: OverviewHostFixture;
   readonly methods: readonly string[];
 }
@@ -252,7 +247,6 @@ function setReadyScope(options: ReadyOptions): void {
       connectable: true,
       isActive: true,
       item: options.item,
-      health: healthLive(options.live),
     }),
     hostId: HOST_ID,
     status: "ready",
@@ -276,7 +270,6 @@ function setRoutelessScope(options: {
       registered: true,
       connectable: false,
       item: options.item,
-      health: healthLive(false),
     }),
     hostId: HOST_ID,
     status: options.status,
@@ -364,7 +357,6 @@ describe("Overview ▸ Installation — account facts", () => {
     setReadyScope({
       isLocalMachine: false,
       item,
-      live: true,
       fixture: fixtureFor(false, undefined, undefined),
       methods: [...OVERVIEW_METHODS, ...SERVICE_METHODS],
     });
@@ -405,7 +397,6 @@ describe("Overview ▸ Installation — account facts", () => {
     setReadyScope({
       isLocalMachine: false,
       item: registryItem({}),
-      live: true,
       fixture: fixtureFor(
         false,
         undefined,
@@ -444,7 +435,6 @@ describe("Overview ▸ Installation — account facts", () => {
           lastSeenAt: new Date(NOW_MS - THREE_HOURS_MS).toISOString(),
         },
       }),
-      live: true,
       fixture: fixtureFor(
         false,
         undefined,
@@ -477,7 +467,6 @@ describe("Overview ▸ Installation — account facts", () => {
     setReadyScope({
       isLocalMachine: false,
       item: registryItem({}),
-      live: true,
       fixture: fixtureFor(false, undefined, undefined),
       methods: [...OVERVIEW_METHODS, ...SERVICE_METHODS],
     });
@@ -519,7 +508,6 @@ describe("Overview ▸ Installation — account facts", () => {
           label: "Offline",
           detail: "last seen 3h ago",
           tone: "idle",
-          live: false,
         },
       },
     };
@@ -565,7 +553,6 @@ describe("Overview ▸ Installation — account facts", () => {
         registered: true,
         connectable: false,
         item: unseen,
-        health: healthLive(false),
         version: null,
       }),
     };
@@ -620,7 +607,6 @@ describe("Overview ▸ Installation — account facts", () => {
     setReadyScope({
       isLocalMachine: false,
       item: null,
-      live: true,
       fixture: fixtureFor(false, undefined, undefined),
       methods: [...OVERVIEW_METHODS, ...SERVICE_METHODS],
     });
@@ -723,7 +709,6 @@ describe("Overview ▸ Installation — Install record, open with no click", () 
     setReadyScope({
       isLocalMachine: false,
       item: registryItem({}),
-      live: true,
       fixture: fixtureFor(false, overrides, installation),
       methods,
     });
@@ -981,7 +966,6 @@ describe("Overview ▸ Installation — OS service group", () => {
     setReadyScope({
       isLocalMachine: false,
       item: registryItem({}),
-      live: true,
       fixture: fixtureFor(false, undefined, undefined),
       methods: [...OVERVIEW_METHODS, ...SERVICE_METHODS],
     });
@@ -1017,7 +1001,6 @@ describe("Overview ▸ Installation — OS service group", () => {
     setReadyScope({
       isLocalMachine: false,
       item: registryItem({}),
-      live: true,
       fixture: fixtureFor(false, undefined, undefined),
       methods: [...OVERVIEW_METHODS],
     });
@@ -1050,7 +1033,6 @@ describe("Overview ▸ Installation — the command-line tools dot follows the C
     setReadyScope({
       isLocalMachine: true,
       item: registryItem({}),
-      live: true,
       fixture: fixtureFor(true, undefined, undefined),
       methods: [...OVERVIEW_METHODS, ...SERVICE_METHODS],
     });
@@ -1117,7 +1099,6 @@ describe("Overview ▸ Installation — the command-line tools dot follows the C
     setReadyScope({
       isLocalMachine: false,
       item: registryItem({}),
-      live: true,
       fixture: fixtureFor(false, undefined, undefined),
       methods: [...OVERVIEW_METHODS, ...SERVICE_METHODS],
     });
@@ -1197,7 +1178,6 @@ describe("Overview ▸ Installation — a host restarting to finish an update", 
     label: "Restarting…",
     detail: "Expected restart — reconnecting.",
     tone: "idle",
-    live: false,
   };
 
   /** Asserts the Restarting state's shape. */
@@ -1244,7 +1224,6 @@ describe("Overview ▸ Installation — a host restarting to finish an update", 
     setReadyScope({
       isLocalMachine: false,
       item: registryItem({}),
-      live: false,
       fixture: fixtureFor(false, undefined, undefined),
       methods: [...OVERVIEW_METHODS, ...SERVICE_METHODS],
     });

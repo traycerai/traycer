@@ -749,6 +749,7 @@ function UserMessageSteerBadge({
         <LivePulse
           size="xs"
           tone="active"
+          running
           ariaLabel="Steering queued message"
           className={undefined}
         />

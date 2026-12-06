@@ -716,7 +716,6 @@ export function unavailableHostOption(
       label: "Offline",
       detail: null,
       tone: "idle",
-      live: false,
     },
     updateState: null,
     entry: null,
@@ -741,7 +740,6 @@ export function connectingHostOption(
       label: "Connecting…",
       detail: null,
       tone: "idle",
-      live: false,
     },
   };
 }

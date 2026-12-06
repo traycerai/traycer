@@ -18,6 +18,7 @@
  * regression back to calling them directly throws instead of silently
  * passing.
  */
+import { Profiler } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -5625,6 +5626,44 @@ describe("ResourceMonitorPopover · custom trigger", () => {
     expect(screen.getByRole("dialog").getAttribute("data-side")).toBe("top");
   });
 
+  it("does not re-render the wrapper when a new resource sample lands", () => {
+    const stub = installStubFactory();
+    const commits = vi.fn();
+    render(
+      <TooltipProvider>
+        <EpicLease epicId="epic-1" />
+        <Profiler id="resource-monitor" onRender={commits}>
+          <ResourceMonitorPopover
+            trigger="custom"
+            claimsOpenAction
+            contentSide="top"
+            triggerNode={
+              <button type="button" data-testid="status-bar-trigger">
+                cpu
+              </button>
+            }
+          />
+        </Profiler>
+      </TooltipProvider>,
+    );
+    act(() => {
+      stub.emit().onSnapshot(projection({ app: app(), owners: [owner({})] }));
+    });
+    commits.mockClear();
+
+    act(() => {
+      stub.emit().onUpdate(
+        projection({
+          sampledAt: 2_000,
+          app: { ...app(), sampledAt: 2_000, cpuPercent: 80 },
+          owners: [owner({ sampledAt: 2_000, cpuPercent: 40 })],
+        }),
+      );
+    });
+
+    expect(commits).not.toHaveBeenCalled();
+  });
+
   it("leaves the header's own panel opening downward", () => {
     installStubFactory();
     renderPopover();
@@ -5705,6 +5744,28 @@ describe("ResourceMonitorPopover · header-button forms (G6)", () => {
     expect(button.getAttribute("aria-label")).toBe(
       "Resources: mem 20.0 MB, procs 1",
     );
+  });
+
+  it("redraws the header button's reading when a new sample lands", () => {
+    const stub = renderPopoverForm("inline");
+    act(() => {
+      stub.emit().onSnapshot(projection({ app: app(), owners: [owner({})] }));
+    });
+    const button = screen.getByTestId("resource-monitor-header-button");
+    const before = button.getAttribute("aria-label");
+
+    act(() => {
+      stub.emit().onUpdate(
+        projection({
+          sampledAt: 2_000,
+          app: { ...app(), sampledAt: 2_000, cpuPercent: 160 },
+          owners: [owner({})],
+        }),
+      );
+    });
+
+    expect(button.getAttribute("aria-label")).not.toBe(before);
+    expect(button.getAttribute("aria-label")).toContain("cpu 10");
   });
 
   it("is not w-full in the header's own form, unlike the strip's readout", () => {

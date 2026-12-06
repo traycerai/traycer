@@ -140,6 +140,7 @@ export function ManagedCommandStartSegment(
             <LivePulse
               size="xs"
               tone="active"
+              running
               ariaLabel="Shell running"
               className={undefined}
             />
