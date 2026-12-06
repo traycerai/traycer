@@ -1,9 +1,9 @@
-import { getTraycerStreamingHighlighter } from "@/markdown/traycer-streaming-highlighter";
+import { createCodeBlockHighlighter } from "@/markdown/traycer-streaming-highlighter";
 
 /** Resolves once the shared streaming highlighter has a ready core and active
  * theme, so `highlight()` returns output synchronously. */
 export async function waitForHighlighterReady(): Promise<void> {
-  const hl = getTraycerStreamingHighlighter();
+  const hl = createCodeBlockHighlighter();
   await new Promise<void>((resolve, reject) => {
     const timeout = window.setTimeout(() => {
       unsub();

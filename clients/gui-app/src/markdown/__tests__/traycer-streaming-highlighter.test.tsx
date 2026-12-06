@@ -1,26 +1,14 @@
 import { waitFor } from "@testing-library/react";
-import {
-  afterEach,
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-} from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import * as shikiHighlighter from "@/markdown/shiki-highlighter";
 import {
   getOrCreateHighlighter,
   MAX_HIGHLIGHT_CHARS,
 } from "@/markdown/shiki-highlighter";
-import {
-  highlightCacheSizeForTests,
-  resetHighlightCacheForTests,
-} from "@/markdown/shiki-highlight-cache";
 import { waitForHighlighterReady } from "@/markdown/test-support/wait-for-highlighter-ready";
 import {
-  getTraycerStreamingHighlighter,
-  type TraycerHighlightEngine,
+  createCodeBlockHighlighter,
+  type CodeBlockHighlighter,
   resetTraycerStreamingHighlighterForTests,
 } from "@/markdown/traycer-streaming-highlighter";
 
@@ -30,17 +18,13 @@ beforeAll(async () => {
   await getOrCreateHighlighter();
 });
 
-beforeEach(() => {
-  resetHighlightCacheForTests();
-});
-
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
-function highlighter(): TraycerHighlightEngine {
-  return getTraycerStreamingHighlighter();
+function highlighter(): CodeBlockHighlighter {
+  return createCodeBlockHighlighter();
 }
 
 describe("curated core highlighter (smoke)", () => {
@@ -64,33 +48,30 @@ describe("curated core highlighter (smoke)", () => {
   });
 });
 
-describe("Traycer highlight engine", () => {
-  it("highlights a settled block without touching the cache", async () => {
+describe("code block highlighter engine", () => {
+  it("highlights a block", async () => {
     await waitForHighlighterReady();
     const hl = highlighter();
 
     const output = hl.highlight("const a = 1;", "ts");
 
     expect(output).not.toBeNull();
-    expect(highlightCacheSizeForTests()).toBe(0);
   });
 
-  it("renders out-of-set languages as plain (null) without caching", async () => {
+  it("renders out-of-set languages as plain (null)", async () => {
     await waitForHighlighterReady();
     const hl = highlighter();
     expect(hl.highlight("main = putStrLn", "haskell")).toBeNull();
-    expect(highlightCacheSizeForTests()).toBe(0);
   });
 
   it("skips highlighting past the char cap", async () => {
     await waitForHighlighterReady();
     const hl = highlighter();
     expect(hl.highlight("x".repeat(MAX_HIGHLIGHT_CHARS + 1), "ts")).toBeNull();
-    expect(highlightCacheSizeForTests()).toBe(0);
   });
 });
 
-describe("TraycerStreamingHighlighter boot retry", () => {
+describe("code block highlighter boot retry", () => {
   afterEach(() => {
     resetTraycerStreamingHighlighterForTests();
   });

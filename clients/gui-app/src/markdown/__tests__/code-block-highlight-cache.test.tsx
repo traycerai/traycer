@@ -1,3 +1,4 @@
+import { StrictMode } from "react";
 import { act, cleanup, render } from "@testing-library/react";
 import {
   afterEach,
@@ -18,6 +19,7 @@ import {
   MAX_HIGHLIGHT_CHARS,
   resolveActiveShikiTheme,
 } from "@/markdown/shiki-highlighter";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import { TraycerMarkdown } from "@/markdown/traycer-markdown";
 import { waitForHighlighterReady } from "@/markdown/test-support/wait-for-highlighter-ready";
 
@@ -30,12 +32,15 @@ beforeAll(async () => {
   await waitForHighlighterReady();
 });
 
+const originalTheme = useSettingsStore.getState().theme;
+
 beforeEach(() => {
   resetHighlightCacheForTests();
   vi.useFakeTimers();
 });
 
 afterEach(() => {
+  useSettingsStore.setState({ theme: originalTheme });
   cleanup();
   vi.useRealTimers();
 });
@@ -205,5 +210,90 @@ describe("streamed fenced code blocks in a hidden chat", () => {
     const streaming = render(<Message content={openFence(2)} isStreaming />);
 
     expect(streaming.container.querySelector(".shiki")).not.toBeNull();
+  });
+
+  it("leaves one entry for a block cut mid-line across many remounts", () => {
+    const tokens = [
+      "const",
+      " alpha",
+      " =",
+      " 1",
+      ";\nconst",
+      " beta",
+      " =",
+      " 2",
+      ";\nlet",
+      " c",
+    ];
+    let content = "```ts\n";
+    for (const token of tokens) {
+      content += token;
+      const visit = render(<Message content={content} isStreaming />);
+      pause();
+      visit.unmount();
+    }
+
+    render(<Message content={`${content}\n\`\`\`\n`} isStreaming={false} />);
+    pause();
+
+    expect(highlightCacheSizeForTests()).toBe(1);
+  });
+
+  it("paints both blocks highlighted when a remounted reply's earlier fence extends its later one", () => {
+    const content =
+      "```bash\nbun install\nbun run dev\n```\n\ntext\n\n```bash\nbun install\n```\n\nmore";
+    const first = render(<Message content={content} isStreaming />);
+    pause();
+    first.unmount();
+
+    const second = render(<Message content={content} isStreaming />);
+
+    expect(second.container.querySelectorAll(".traycer-md-shiki")).toHaveLength(
+      2,
+    );
+  });
+
+  it("keeps a settled block's entry through a theme switch and back", async () => {
+    useSettingsStore.setState({ theme: "dark" });
+    const content = closedFence(2);
+    const settled = render(<Message content={content} isStreaming={false} />);
+    pause();
+    const theme = resolveActiveShikiTheme();
+
+    // The theme change re-highlights the block under the other theme.
+    await act(async () => {
+      useSettingsStore.setState({ theme: "light" });
+      await Promise.resolve();
+    });
+    pause();
+    expect(resolveActiveShikiTheme()).not.toBe(theme);
+    expect(highlightCacheSizeForTests()).toBe(2);
+    await act(async () => {
+      useSettingsStore.setState({ theme: "dark" });
+      await Promise.resolve();
+    });
+    pause();
+    settled.unmount();
+
+    const streaming = render(<Message content={openFence(2)} isStreaming />);
+
+    expect(streaming.container.querySelector(".shiki")).not.toBeNull();
+  });
+
+  it("leaves one entry for a settled block edited twice under StrictMode", () => {
+    const strict = (count: number) => (
+      <StrictMode>
+        <Message content={closedFence(count)} isStreaming={false} />
+      </StrictMode>
+    );
+    const { rerender } = render(strict(1));
+    pause();
+    for (const count of [2, 3]) {
+      rerender(strict(count));
+      pause();
+    }
+
+    expect(highlightCacheSizeForTests()).toBe(1);
+    expect(cached(`${LINES.join("\n")}\n`)).not.toBe(undefined);
   });
 });

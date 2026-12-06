@@ -52,13 +52,17 @@ function FencedCodeBlock({
   containerClassName: string | undefined;
 }) {
   // Kept for the block's life: the cache entry the block shows is owned
-  // through it, and given up when the block moves on or unmounts.
+  // through it once the block commits, and given up when the block moves on
+  // or unmounts. Declared before tailmark's hook so these effects run first.
   const [highlighter] = useState(createCodeBlockHighlighter);
   const isStreaming = useIsMarkdownStreaming();
   useEffect(() => {
     highlighter.setStreaming(isStreaming);
   }, [highlighter, isStreaming]);
-  useEffect(() => () => highlighter.detach(), [highlighter]);
+  useEffect(() => {
+    highlighter.attach();
+    return () => highlighter.detach();
+  }, [highlighter]);
   // Empty fence info stays unhighlighted (plain path) but still quoteable.
   const highlightLang = language.length > 0 ? language : null;
   const highlightedNodes = useThrottledHighlight(

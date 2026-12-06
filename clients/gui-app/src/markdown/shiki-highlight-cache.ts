@@ -30,8 +30,10 @@ import { contentFingerprint } from "@/lib/text-hash";
  * shows now. Tailmark caches a streaming block's highlighted prefix whenever
  * the code holds still for its settle window, and a hidden chat's flush cadence
  * outlasts that window, so a block would otherwise leave one entry per prefix.
- * An entry goes when the last block that owns it moves to other code; a
- * settled block's entry outlives its block, for the block's next mount.
+ * A streamed prefix goes when no committed block shows it any more; finished
+ * code (shown by a block that is not streaming) stays for the block's next
+ * mount and, like an old theme's entries, leaves only by the budget, unless
+ * the block showing it is edited to other code.
  */
 
 /**
@@ -62,8 +64,13 @@ export function estimatedHighlightBytes(htmlChars: number): number {
 interface HighlightCacheEntry {
   node: ReactNode;
   bytes: number;
-  /** Slots whose block shows this entry now. */
+  /** Committed slots whose block shows this entry now. */
   owners: number;
+  /**
+   * Shown by a block whose markdown is not streaming: finished code, which
+   * stays for that block's next mount and leaves only by the budget.
+   */
+  settled: boolean;
 }
 
 // Map iteration order is insertion order; a slot read re-inserts to mark MRU, so
@@ -113,7 +120,12 @@ function storeEntry(
   // A single block larger than the whole budget would evict everything and
   // then exceed the bound anyway; just skip caching it.
   if (bytes > HIGHLIGHT_CACHE_BYTE_BUDGET) return null;
-  const entry = cache.get(key) ?? { node: null, bytes: 0, owners: 0 };
+  const entry = cache.get(key) ?? {
+    node: null,
+    bytes: 0,
+    owners: 0,
+    settled: false,
+  };
   cache.delete(key);
   totalBytes += bytes - entry.bytes;
   entry.node = render.node;
@@ -134,16 +146,26 @@ interface OrphanedPrefix {
 }
 
 /**
- * Entries a block left behind when it unmounted mid-stream, oldest first: kept
- * so the block highlights at once if it comes back before its code grows. Each
- * goes once a block reads or writes code that extends it (that block's later
- * prefix, or its settled code), or once {@link MAX_ORPHANED_PREFIXES} newer
- * ones are left; the budget's eviction can take it before either.
+ * Prefixes a block left behind when it unmounted mid-stream, oldest first:
+ * kept so the block highlights at once if it comes back before its code grows.
+ * Each goes once a block misses on, or writes, code that extends it (that
+ * block's later prefix, or its finished code), or once
+ * {@link MAX_ORPHANED_PREFIXES} newer ones are left; the budget's eviction can
+ * take it before either.
  */
 const orphans = new Map<string, OrphanedPrefix>();
 const MAX_ORPHANED_PREFIXES = 64;
 
+/** Removes a streamed prefix no committed block shows any more. */
 function dropIfUnowned(key: string): void {
+  const entry = cache.get(key);
+  if (entry !== undefined && entry.owners === 0 && !entry.settled) {
+    removeEntry(key);
+  }
+}
+
+/** Removes finished code no block shows once the block showing it was edited. */
+function dropSupersededIfUnowned(key: string): void {
   const entry = cache.get(key);
   if (entry !== undefined && entry.owners === 0) removeEntry(key);
 }
@@ -157,13 +179,23 @@ function orphan(key: string, prefix: OrphanedPrefix): void {
   }
 }
 
+/**
+ * Markdown ends an open fence's text with a newline, so a prefix cut mid-line
+ * ("const a\n") is not a prefix of the code it grew into ("const a = 1;\n")
+ * until that newline is set aside.
+ */
+function extendsPrefix(code: string, prefix: string): boolean {
+  if (code.length <= prefix.length) return false;
+  const body = prefix.endsWith("\n") ? prefix.slice(0, -1) : prefix;
+  return code.startsWith(body);
+}
+
 function dropExtendedOrphans(theme: string, lang: string, code: string): void {
   for (const [key, prefix] of orphans) {
     if (
       prefix.theme === theme &&
       prefix.lang === lang &&
-      code.length > prefix.code.length &&
-      code.startsWith(prefix.code)
+      extendsPrefix(code, prefix.code)
     ) {
       orphans.delete(key);
       dropIfUnowned(key);
@@ -172,90 +204,144 @@ function dropExtendedOrphans(theme: string, lang: string, code: string): void {
 }
 
 /**
- * One fenced block's way into the cache. The slot owns the entry its block
- * shows now, and gives it up the moment the block asks for other code.
+ * One fenced block's way into the cache. Once its block has committed
+ * (`attach`) the slot owns the entry the block shows now, and gives it up the
+ * moment the block shows other code. A streamed prefix goes when no committed
+ * block shows it; finished code stays.
  */
 export interface HighlightCacheSlot {
-  /** The cached render of `code`, which the slot then owns. */
+  /** The cached render of `code`, which the block now shows. */
   read(theme: string, lang: string, code: string): ReactNode | undefined;
-  /** Caches `render` for `code` and owns it. */
+  /** Caches `render` for `code`, which the block now shows. */
   write(
     theme: string,
     lang: string,
     code: string,
     render: HighlightRender,
   ): void;
+  /** Whether the block's markdown is streaming. */
+  setStreaming(streaming: boolean): void;
+  /** The block committed: from now on the slot owns what it shows. */
+  attach(): void;
   /**
-   * The block unmounted. A settled block's entry stays for its next mount; a
-   * streaming block's stays only as an orphaned prefix.
+   * The block unmounted. Finished code stays for its next mount; a streamed
+   * prefix stays only as an orphaned prefix.
    */
-  detach(streaming: boolean): void;
+  detach(): void;
 }
 
-interface OwnedEntry extends OrphanedPrefix {
+interface ShownCode extends OrphanedPrefix {
   readonly key: string;
+}
+
+interface OwnedEntry {
+  readonly shown: ShownCode;
   readonly entry: HighlightCacheEntry;
 }
 
 export function createHighlightCacheSlot(): HighlightCacheSlot {
+  let attached = false;
+  let streaming = false;
+  /** The code the block asked for last, cached or not. */
+  let requested: OrphanedPrefix | null = null;
+  let shown: ShownCode | null = null;
   let owned: OwnedEntry | null = null;
 
-  /** Gives up the owned entry; whether it is still the cached one for its key. */
+  /** The owned entry, released; null when the cache no longer holds it. */
   function disown(): OwnedEntry | null {
     const previous = owned;
     owned = null;
-    if (previous === null || cache.get(previous.key) !== previous.entry) {
-      return null;
-    }
+    if (previous === null) return null;
+    if (cache.get(previous.shown.key) !== previous.entry) return null;
     previous.entry.owners -= 1;
     return previous;
   }
 
-  function own(
-    key: string,
-    entry: HighlightCacheEntry,
-    prefix: OrphanedPrefix,
-  ): void {
-    if (owned !== null && owned.entry === entry) return;
-    const previous = disown();
-    if (previous !== null) dropIfUnowned(previous.key);
-    entry.owners += 1;
-    orphans.delete(key);
-    owned = { key, entry, ...prefix };
+  /**
+   * After the block moved off `previous`: a streamed prefix goes once no one
+   * shows it. Finished code stays (an old theme's render, or code a streaming
+   * block only passed through), unless this settled block was edited away
+   * from it.
+   */
+  function release(previous: OwnedEntry): void {
+    if (!previous.entry.settled) {
+      dropIfUnowned(previous.shown.key);
+      return;
+    }
+    const edited =
+      !streaming &&
+      requested !== null &&
+      (requested.lang !== previous.shown.lang ||
+        requested.code !== previous.shown.code);
+    if (edited) dropSupersededIfUnowned(previous.shown.key);
   }
 
-  function moveTo(key: string): void {
-    if (owned === null || owned.key === key) return;
+  /** Owns the entry for `shown`, once committed, in place of the last one. */
+  function claim(): void {
+    if (!attached) return;
+    const entry = shown === null ? undefined : cache.get(shown.key);
+    if (owned !== null && owned.entry === entry) {
+      if (!streaming) owned.entry.settled = true;
+      return;
+    }
     const previous = disown();
-    if (previous !== null) dropIfUnowned(previous.key);
+    if (previous !== null) release(previous);
+    if (shown === null || entry === undefined) return;
+    entry.owners += 1;
+    if (!streaming) entry.settled = true;
+    orphans.delete(shown.key);
+    owned = { shown, entry };
   }
 
   return {
     read(theme, lang, code) {
+      requested = { theme, lang, code };
       const key = cacheKey(theme, lang, code);
-      moveTo(key);
-      if (orphans.size > 0) dropExtendedOrphans(theme, lang, code);
       const entry = cache.get(key);
-      if (entry === undefined) return undefined;
+      if (entry === undefined) {
+        // A miss means the block's code moved past what it showed: a hit does
+        // not, since equal code may also be another block's finished render.
+        if (orphans.size > 0) dropExtendedOrphans(theme, lang, code);
+        shown = null;
+        claim();
+        return undefined;
+      }
       cache.delete(key);
       cache.set(key, entry);
-      own(key, entry, { theme, lang, code });
+      shown = { key, theme, lang, code };
+      claim();
       return entry.node;
     },
     write(theme, lang, code, render) {
-      const key = cacheKey(theme, lang, code);
-      moveTo(key);
+      requested = { theme, lang, code };
       if (orphans.size > 0) dropExtendedOrphans(theme, lang, code);
-      const entry = storeEntry(key, render);
-      if (entry !== null) own(key, entry, { theme, lang, code });
+      const key = cacheKey(theme, lang, code);
+      shown =
+        storeEntry(key, render) === null ? null : { key, theme, lang, code };
+      claim();
     },
-    detach(streaming) {
+    setStreaming(next) {
+      streaming = next;
+      if (!streaming && owned !== null) owned.entry.settled = true;
+    },
+    attach() {
+      attached = true;
+      claim();
+    },
+    detach() {
+      attached = false;
       const previous = disown();
-      if (previous === null || previous.entry.owners > 0 || !streaming) return;
-      orphan(previous.key, {
-        theme: previous.theme,
-        lang: previous.lang,
-        code: previous.code,
+      if (
+        previous === null ||
+        previous.entry.owners > 0 ||
+        previous.entry.settled
+      ) {
+        return;
+      }
+      orphan(previous.shown.key, {
+        theme: previous.shown.theme,
+        lang: previous.shown.lang,
+        code: previous.shown.code,
       });
     },
   };

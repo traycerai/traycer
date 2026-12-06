@@ -13,13 +13,6 @@ import {
 
 type ReadyListener = () => void;
 
-/** Highlights with the shared engine and reports when it becomes ready. */
-export interface TraycerHighlightEngine {
-  highlight(code: string, lang: string): HighlightOutput | null;
-  /** Calls `onReadyChange` when the engine or the active theme becomes ready. */
-  subscribe(onReadyChange: () => void): () => void;
-}
-
 /**
  * Theme-aware highlighting over Traycer's multi-preset Shiki core. Theme is
  * resolved live so light/dark and preset swaps stay correct.
@@ -28,7 +21,7 @@ export interface TraycerHighlightEngine {
  * workspace surface. Caching is per block, through
  * {@link createCodeBlockHighlighter}.
  */
-class TraycerStreamingHighlighter implements TraycerHighlightEngine {
+class TraycerStreamingHighlighter {
   private core: HighlighterCore | null = null;
   private readonly listeners = new Set<ReadyListener>();
   private unsubscribeTheme: (() => void) | null = null;
@@ -146,15 +139,13 @@ class TraycerStreamingHighlighter implements TraycerHighlightEngine {
 
 const traycerStreamingHighlighter = new TraycerStreamingHighlighter();
 
-export function getTraycerStreamingHighlighter(): TraycerHighlightEngine {
-  return traycerStreamingHighlighter;
-}
-
 /** One fenced block's highlighter, kept for the block's life. */
 export interface CodeBlockHighlighter extends StreamingHighlighter {
-  /** Whether the block's markdown is still streaming. */
+  /** Whether the block's markdown is streaming (see the cache slot). */
   setStreaming(streaming: boolean): void;
-  /** The block unmounted. */
+  /** The block committed (see the cache slot). */
+  attach(): void;
+  /** The block unmounted (see the cache slot). */
   detach(): void;
 }
 
@@ -165,7 +156,6 @@ export interface CodeBlockHighlighter extends StreamingHighlighter {
  */
 export function createCodeBlockHighlighter(): CodeBlockHighlighter {
   const slot = createHighlightCacheSlot();
-  let streaming = false;
   return {
     highlight: (code, lang) =>
       traycerStreamingHighlighter.highlight(code, lang),
@@ -182,10 +172,9 @@ export function createCodeBlockHighlighter(): CodeBlockHighlighter {
     },
     subscribe: (onReadyChange) =>
       traycerStreamingHighlighter.subscribe(onReadyChange),
-    setStreaming: (next) => {
-      streaming = next;
-    },
-    detach: () => slot.detach(streaming),
+    setStreaming: (streaming) => slot.setStreaming(streaming),
+    attach: () => slot.attach(),
+    detach: () => slot.detach(),
   };
 }
 
