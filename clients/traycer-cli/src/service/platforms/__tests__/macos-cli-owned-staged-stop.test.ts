@@ -2,10 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CLI_ERROR_CODES } from "../../../runner/errors";
 import { serviceLabelFor, smAppServiceAgentLabelId } from "../../label";
-import {
-  createMacosController,
-  type ProcessRunner,
-} from "../macos";
+import { createMacosController, type ProcessRunner } from "../macos";
 
 // A staged update's stop on a CLI-owned Mac, through the real controller,
 // the real cooperative stop, and the real claim. launchctl is the only
