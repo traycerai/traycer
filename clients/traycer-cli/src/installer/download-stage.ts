@@ -244,14 +244,18 @@ async function discardIneligibleStagedVersion(
   manifest: HostVersionsManifest,
   logger: ILogger,
   verifyMutationCapability: () => Promise<void>,
-): Promise<void> {
+): Promise<{
+  readonly version: string;
+  readonly reason: "yanked" | "absent";
+} | null> {
   // The stage on disk: a verified feed withdrawing its version decides on
   // its own, whatever this build can read of the stage's ML-DSA evidence.
   const staged = await readHostStagedRecordAt(hostStagedDir(environment));
-  if (staged === null) return;
+  if (staged === null) return null;
   const entry = manifest.versions.find((v) => v.version === staged.version);
   const ineligible = entry === undefined || entry.yanked;
-  if (!ineligible) return;
+  if (!ineligible) return null;
+  const reason = entry === undefined ? "absent" : "yanked";
   // This runs under the caller's short promote/precheck lock. Do not delete
   // only canonical `staged/`: normal reconcile would restore a valid
   // `staged.old-*` aside and resurrect this withdrawn artifact.
@@ -259,8 +263,9 @@ async function discardIneligibleStagedVersion(
   logger.info("Host download discarded an ineligible staged version", {
     environment,
     version: staged.version,
-    reason: entry === undefined ? "absent" : "yanked",
+    reason,
   });
+  return { version: staged.version, reason };
 }
 
 async function replaceStagedDir(
@@ -559,6 +564,32 @@ export async function downloadAndStageHostInSegment(
           exitCode: 1,
         });
       }
+      // A positional request purges a withdrawn stage before the keep
+      // check, and names that version on the progress channel only.
+      // Latest mode keeps the purge after the keep check.
+      const purgedBeforeKeep =
+        !requestedLatest && repairStageId === null
+          ? await discardIneligibleStagedVersion(
+              opts.environment,
+              manifest,
+              logger,
+              verifyMutationCapability,
+            )
+          : null;
+      if (purgedBeforeKeep !== null) {
+        opts.onProgress({
+          stage: "purge",
+          message: `withdrew staged host ${purgedBeforeKeep.version}`,
+          percent: null,
+          bytes: null,
+          totalBytes: null,
+          workUnits: null,
+          purge: {
+            version: purgedBeforeKeep.version,
+            reason: purgedBeforeKeep.reason,
+          },
+        });
+      }
       // Positional automatic keeps any different eligible stage. Latest
       // mode does not short-circuit here: a strictly newer candidate
       // replaces an older eligible stage at promote time.
@@ -586,7 +617,7 @@ export async function downloadAndStageHostInSegment(
           };
         }
       }
-      if (repairStageId === null) {
+      if (requestedLatest && repairStageId === null) {
         await discardIneligibleStagedVersion(
           opts.environment,
           manifest,

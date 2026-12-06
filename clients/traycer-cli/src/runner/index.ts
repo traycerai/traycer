@@ -13,6 +13,7 @@ export type {
   Output,
   ProgressEvent,
   ProgressInfo,
+  ProgressPurge,
   ResultErrorEvent,
   ResultOkEvent,
   RunnerEvent,
