@@ -344,8 +344,8 @@ describe("named body custody in the app", () => {
     const manifest = await pin.manifest;
     expect(manifest.bodies).toHaveLength(1);
     expect(manifest.bodies[0]?.rendererCuts).toEqual([published]);
-    expect(manifest.bodies[0]?.source.baseUpdate).toEqual(
-      captureAtPublish.baseUpdate,
+    expect(Array.from(manifest.bodies[0]?.source.baseUpdate ?? [])).toEqual(
+      Array.from(captureAtPublish.baseUpdate),
     );
     expect(manifest.bodies[0]?.source.localUpdate).toEqual(
       captureAtPublish.localUpdate,
