@@ -106,6 +106,31 @@ function foldedCreateIds(): {
   return { epicId, chatId };
 }
 
+/** Resolves once `settled()` holds, on a store's own change notification. */
+function whenStoreSettles(
+  subscribe: (listener: () => void) => () => void,
+  settled: () => boolean,
+): Promise<void> {
+  return new Promise<void>((resolve) => {
+    if (settled()) {
+      resolve();
+      return;
+    }
+    const unsubscribe = subscribe(() => {
+      if (!settled()) return;
+      unsubscribe();
+      resolve();
+    });
+  });
+}
+
+/** Whether the folded create's chat is marked landed on the test host. */
+function foldedChatMarkedLanded(): boolean {
+  const { epicId, chatId } = foldedCreateIds();
+  return renderHook(() => useInitialChatLanded(TEST_HOST_ID, epicId, chatId))
+    .result.current;
+}
+
 describe("useLandingComposerActions", () => {
   setupLandingComposerActions();
 
@@ -554,9 +579,10 @@ describe("useLandingComposerActions", () => {
         toolbar: defaultToolbar(),
       });
     });
-    await waitFor(() => {
-      expect(useEpicCanvasStore.getState().openTabOrder).toHaveLength(1);
-    });
+    await whenStoreSettles(
+      useEpicCanvasStore.subscribe,
+      () => useEpicCanvasStore.getState().openTabOrder.length === 1,
+    );
     const { epicId, chatId } = foldedCreateIds();
 
     const onCreateHost = renderHook(() =>
@@ -569,57 +595,6 @@ describe("useLandingComposerActions", () => {
     expect(onOtherHost.result.current).toBe(false);
 
     clearLandedInitialChats();
-    queryClient.clear();
-  });
-
-  it("does not mark the folded chat landed when the create is refused", async () => {
-    clearLandedInitialChats();
-    setSingleWorkspace();
-    landingMocks.request.mockImplementation((method) =>
-      method === "epic.create"
-        ? Promise.resolve({
-            roomInfo: null,
-            refusal: {
-              kind: "local-store-unavailable",
-              message: "Traycer can't open this device's local store.",
-              remedy: "Quit the other Traycer on this machine, then rebind.",
-            },
-          })
-        : Promise.resolve({}),
-    );
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false, gcTime: 0 } },
-    });
-    const { result } = renderHook(
-      () => useLandingComposerActions(useTestPlacementTarget()),
-      { wrapper: queryClientWrapper(queryClient) },
-    );
-    act(() => {
-      result.current.submit({
-        draftId: null,
-        editor: editorHandleForPrompt(SUBMITTED_PROMPT),
-        slashCatalog: null,
-        owner: null,
-        teamSandboxHarnessBlocked: false,
-        settled: null,
-        toolbar: defaultToolbar(),
-      });
-    });
-    // The refusal arm settles the handoff to `failed`, which ends the
-    // continuation that would otherwise have marked the chat.
-    await waitFor(() => {
-      expect(
-        Object.values(useInitialChatHandoffStore.getState().handoffs).at(0)
-          ?.status,
-      ).toBe("failed");
-    });
-    const { epicId, chatId } = foldedCreateIds();
-
-    const landed = renderHook(() =>
-      useInitialChatLanded(TEST_HOST_ID, epicId, chatId),
-    );
-    expect(landed.result.current).toBe(false);
-
     queryClient.clear();
   });
 
@@ -658,10 +633,12 @@ describe("useLandingComposerActions", () => {
 
     draftRuntimeRegistry.teardown();
     createGate.resolve({ roomInfo: null });
-    // The retired arm unmarks the epic's create marker: its completion.
-    await waitFor(() => {
-      expect(wasEpicCreatedThisSession(epicId)).toBe(false);
-    });
+    // The retired arm clears the chat's pending-title mark: its completion.
+    await whenStoreSettles(
+      useEpicCanvasStore.subscribe,
+      () =>
+        !Object.hasOwn(useEpicCanvasStore.getState().pendingChatTitles, chatId),
+    );
 
     const landed = renderHook(() =>
       useInitialChatLanded(TEST_HOST_ID, epicId, chatId),
@@ -3121,6 +3098,8 @@ describe("useLandingComposerActions", () => {
         refusedEpicId,
       ),
     ).toBe(false);
+    // A refused create never landed, so its chat is not marked landed.
+    expect(foldedChatMarkedLanded()).toBe(false);
     queryClient.clear();
   });
 
@@ -3577,57 +3556,6 @@ describe("useLandingComposerActions", () => {
       pollMocks.pollEpicExistence.mockResolvedValue("unknown");
     });
 
-    it("does not mark the chat landed when a lost response's create is found by the poll", async () => {
-      clearLandedInitialChats();
-      setSingleWorkspace();
-      landingMocks.request.mockImplementation((method) =>
-        method === "epic.create"
-          ? Promise.reject(
-              new HostTransportFailureError({
-                code: "RPC_ERROR",
-                message: "WebSocket closed before next frame",
-                requestId: "req-drop-marker",
-                method: "epic.create",
-                fatalDetails: null,
-              }),
-            )
-          : Promise.resolve({}),
-      );
-      pollMocks.pollEpicExistence.mockResolvedValue("exists");
-      const queryClient = new QueryClient({
-        defaultOptions: { queries: { retry: false, gcTime: 0 } },
-      });
-      const { result } = renderHook(
-        () => useLandingComposerActions(useTestPlacementTarget()),
-        { wrapper: queryClientWrapper(queryClient) },
-      );
-      act(() => {
-        result.current.submit({
-          draftId: null,
-          editor: editorHandleForPrompt(SUBMITTED_PROMPT),
-          slashCatalog: null,
-          owner: null,
-          teamSandboxHarnessBlocked: false,
-          settled: null,
-          toolbar: defaultToolbar(),
-        });
-      });
-
-      await waitFor(() => {
-        expect(useEpicCanvasStore.getState().openTabOrder).toHaveLength(1);
-      });
-      const { epicId, chatId } = foldedCreateIds();
-
-      const landed = renderHook(() =>
-        useInitialChatLanded(TEST_HOST_ID, epicId, chatId),
-      );
-      // The poll proves only that the task exists, not that the chat does.
-      expect(landed.result.current).toBe(false);
-
-      clearLandedInitialChats();
-      queryClient.clear();
-    });
-
     it("restores the binding seed and arms the backstop when a lost response's create actually landed", async () => {
       // The ambiguous post-send drop `createOutcomeIsDecidable` accepts -
       // checked directly here so the rest of this test is built on a real
@@ -3712,6 +3640,8 @@ describe("useLandingComposerActions", () => {
       if (epicId === null || chatId === null) {
         throw new Error("expected epic and chat ids");
       }
+      // The poll proves only that the task exists, not that the chat does.
+      expect(foldedChatMarkedLanded()).toBe(false);
 
       // (a) the entry is back, and matches the submit-time entry -
       // `heldForDeferredCreate` especially: a recovery that re-registered

@@ -653,8 +653,9 @@ function useChatTileTranscript(
   const { epicId } = servingKey;
   const createLanded = useInitialChatLanded(hostId, epicId, chatId);
   useEffect(() => {
-    if (canOpen) retireInitialChatLanded(hostId, epicId, chatId);
-  }, [canOpen, hostId, epicId, chatId]);
+    if (canOpen && createLanded)
+      retireInitialChatLanded(hostId, epicId, chatId);
+  }, [canOpen, createLanded, hostId, epicId, chatId]);
   const enabled =
     !parked && (canOpen || createLanded || ownerPoolState !== "legacy");
   const handle = useChatSessionHandle(chatId, hostId, {

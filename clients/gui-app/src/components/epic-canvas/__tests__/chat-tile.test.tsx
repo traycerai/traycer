@@ -4056,6 +4056,23 @@ describe("<ChatTile />", () => {
     });
   });
 
+  it("retires a landed marker that arrives after the chat's own record", async () => {
+    clearLandedInitialChats();
+    renderChatTile();
+    await waitFor(() => {
+      expect(chatHarness.streamCreations()).toBe(1);
+    });
+    const marker = renderHook(() =>
+      useInitialChatLanded(HOST_ID, EPIC_ID, CHAT_ARTIFACT.id),
+    );
+
+    act(() => {
+      markInitialChatLanded(HOST_ID, EPIC_ID, CHAT_ARTIFACT.id);
+    });
+
+    expect(marker.result.current).toBe(false);
+  });
+
   it("keeps the wait's start when the session handle arrives mid-wait (G2)", async () => {
     // The body renders in two subtrees - before the handle, and inside the
     // session view - so the wait is recorded above both, in `ChatTile`. A body
