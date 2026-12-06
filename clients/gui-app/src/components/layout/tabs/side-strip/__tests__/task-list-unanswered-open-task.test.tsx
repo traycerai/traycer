@@ -29,10 +29,12 @@ const OTHER_HOST = "host-b";
 const USER_ID = "user-test";
 const TASK_ID = "task-open";
 
-const listPage = vi.hoisted((): { tasks: unknown[]; hostId: string } => ({
-  tasks: [],
-  hostId: "",
-}));
+const listPage = vi.hoisted(
+  (): { tasks: unknown[]; hostId: string | null } => ({
+    tasks: [],
+    hostId: null,
+  }),
+);
 
 vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
   useCloudEpicTasksQuery: () => ({
@@ -186,6 +188,22 @@ describe("an open task whose serving computer has not answered about it", () => 
     useHostLocalTasksStore
       .getState()
       .report(USER_ID, OTHER_HOST, { [TASK_ID]: { row: null, local: false } });
+    expect(sectionKeysOfOpenTask(OTHER_HOST, epicTab(TASK_ID, null))).toEqual([
+      PERSONAL_SECTION,
+    ]);
+  });
+
+  it("is under Personal while the listing has not loaded, though its tab is served by a computer", () => {
+    listPage.hostId = null;
+
+    expect(sectionKeysOfOpenTask(OTHER_HOST, epicTab(TASK_ID, null))).toEqual([
+      PERSONAL_SECTION,
+    ]);
+  });
+
+  it("is under Personal once the listing has loaded from the computer that serves its tab, with no row for it: the list's own computer speaks", () => {
+    listPage.hostId = OTHER_HOST;
+
     expect(sectionKeysOfOpenTask(OTHER_HOST, epicTab(TASK_ID, null))).toEqual([
       PERSONAL_SECTION,
     ]);

@@ -125,7 +125,8 @@ export function readsOnServingHost(
  * own host, its listing's "local". A task another computer serves that
  * nothing has spoken for yet (that computer has not answered, or its read
  * failed) stays on that computer, never under Personal, until a word moves
- * it.
+ * it. Before the listing has loaded, which computer is the list's is not
+ * known, and such a task stands under Personal as before.
  */
 export function placedOpenTask(input: {
   readonly id: string;
@@ -148,11 +149,14 @@ export function placedOpenTask(input: {
   const cloud =
     listing.cloudHomedIds.has(id) || Object.hasOwn(input.cloudTaskIds, id);
   // Off the list's host the listing speaks only for a cloud task (`cloud`).
+  // Until the listing has loaded no host is known to be off it, so nothing is
+  // filed under a computer on that ground.
   const local =
     hostId !== null &&
     !cloud &&
     (read?.local ??
-      (hostId !== listing.listHostId || listedRow?.homeLocal === true));
+      ((listing.listHostId !== null && hostId !== listing.listHostId) ||
+        listedRow?.homeLocal === true));
   const localHostId = local ? hostId : null;
   return {
     row: row === null ? null : { ...row, homeLocal: local, localHostId },
