@@ -44,7 +44,13 @@ import { isRecord } from "@/lib/editor/prosemirror-json";
  * `scrollToEnd()` on the list. `__retireOnRead` makes the next reading
  * element a candidate's `node` function returns (anchors captured with their
  * node) first retire the anchor's generation, as an app does when the reader's
- * input lands while the list is reading the anchor.
+ * input lands while the list is reading the anchor; `__retireOnViewable`
+ * does the same from the list's `onViewableItemsChanged`, which a scroll
+ * command reaches while it is being issued. `__reindexWithoutHeader` removes
+ * the header in the commit that re-keys. `__scrollToOffset` is a non-animated
+ * `scrollToOffset`; `__recheck` is the app's `recheckReaderAnchor`;
+ * `__setOverflow` makes the scroller's overflow reach past its content with
+ * no box change.
  */
 
 type Block = "media" | "tail";
@@ -68,6 +74,11 @@ interface WheelPlan {
   readonly resize: BlockResize | null;
 }
 
+/** A held report; `refused` is absent from lists that predate it. */
+type HeldDetail = Omit<LegendListReaderAnchorHeld, "refused"> & {
+  readonly refused: boolean | undefined;
+};
+
 interface ScrollerMetrics {
   readonly scrollTop: number;
   readonly scrollHeight: number;
@@ -79,7 +90,7 @@ type LogEntry =
       readonly kind: "held";
       readonly frame: number;
       readonly scrollTop: number;
-      readonly detail: LegendListReaderAnchorHeld;
+      readonly detail: HeldDetail;
     }
   | {
       readonly kind: "moved";
@@ -116,6 +127,18 @@ declare global {
     __setPaneHeight?: (height: number) => void;
     /** Sets the list header's height on its element, with no React commit. */
     __setHeaderHeight?: (height: number) => void;
+    /** Same as `__reindex`, with the list header removed in the same commit. */
+    __reindexWithoutHeader?: () => void;
+    /** The next `onViewableItemsChanged` the list calls retires the anchor first. */
+    __retireOnViewable?: () => void;
+    /** Non-animated `scrollToOffset` on the list. */
+    __scrollToOffset?: (offset: number) => void;
+    /** `recheckReaderAnchor` on the list for the generation last supplied. */
+    __recheck?: () => boolean;
+    /** Sets how far past the list's content an absolutely positioned child
+     *  makes the scroller's overflow reach (0 removes it): no React commit and
+     *  no change to any box the list observes. */
+    __setOverflow?: (extent: number) => void;
     /** Queues `scrollToEnd()` on the list. */
     __scrollToEnd?: () => void;
     /** The next node function the list calls retires the anchor first. */
@@ -169,19 +192,20 @@ function readingElement(contentId: string): HTMLElement | null {
   return document.querySelector<HTMLElement>(`[data-reading="${contentId}"]`);
 }
 
-function readHeld(detail: unknown): LegendListReaderAnchorHeld | null {
+function readHeld(detail: unknown): HeldDetail | null {
   if (!isRecord(detail)) return null;
-  const { generation, candidate, key, remainder, pending } = detail;
+  const { generation, candidate, key, remainder, pending, refused } = detail;
   if (
     typeof generation !== "number" ||
     typeof candidate !== "number" ||
     (typeof key !== "string" && key !== null) ||
     typeof remainder !== "number" ||
-    typeof pending !== "boolean"
+    typeof pending !== "boolean" ||
+    (typeof refused !== "boolean" && refused !== undefined)
   ) {
     return null;
   }
-  return { generation, candidate, key, remainder, pending };
+  return { generation, candidate, key, remainder, pending, refused };
 }
 
 function TranscriptRow({ row }: { readonly row: Row }) {
@@ -213,14 +237,16 @@ function TranscriptRow({ row }: { readonly row: Row }) {
 }
 
 export function Harness() {
-  const [{ rows, anchor }, setView] = useState<{
+  const [{ rows, anchor, header }, setView] = useState<{
     rows: readonly Row[];
     anchor: LegendListReaderAnchor | undefined;
-  }>({ rows: rowsFor(0), anchor: undefined });
+    header: boolean;
+  }>({ rows: rowsFor(0), anchor: undefined, header: true });
   const listRef = useRef<LegendListRef>(null);
   const keyGeneration = useRef(0);
   const anchorGeneration = useRef(0);
   const retireOnRead = useRef(false);
+  const retireOnViewable = useRef(false);
 
   useEffect(() => {
     const list = listRef.current;
@@ -370,7 +396,7 @@ export function Harness() {
     window.__retireGeneration = (generation) =>
       listRef.current?.retireReaderAnchor(generation) ?? false;
     window.__resizeBlock = resizeBlock;
-    window.__reindex = () => {
+    const reindex = (withHeader: boolean): void => {
       keyGeneration.current += 1;
       const next = rowsFor(keyGeneration.current);
       flushSync(() => {
@@ -389,10 +415,17 @@ export function Harness() {
                     return { ...candidate, key: next[index].key };
                   }),
                 };
-          return { rows: next, anchor: remapped };
+          return { rows: next, anchor: remapped, header: withHeader };
         });
       });
     };
+    window.__reindex = () => {
+      reindex(true);
+    };
+    window.__reindexWithoutHeader = () => {
+      reindex(false);
+    };
+    let overflow: HTMLElement | null = null;
     window.__setPaneWidth = (width) => {
       const pane = document.querySelector<HTMLElement>('[data-testid="pane"]');
       if (pane === null) throw new Error("no pane");
@@ -415,6 +448,29 @@ export function Harness() {
     };
     window.__retireOnRead = () => {
       retireOnRead.current = true;
+    };
+    window.__retireOnViewable = () => {
+      retireOnViewable.current = true;
+    };
+    window.__scrollToOffset = (offset) => {
+      listRef.current
+        ?.scrollToOffset({ offset, animated: false })
+        .catch(() => undefined);
+    };
+    window.__recheck = () =>
+      listRef.current?.recheckReaderAnchor(anchorGeneration.current) ?? false;
+    window.__setOverflow = (extent) => {
+      overflow?.remove();
+      overflow = null;
+      if (extent <= 0) return;
+      overflow = document.createElement("div");
+      overflow.dataset.testid = "overflow";
+      // Taller than the content by `extent`: only the scroller's overflow
+      // grows, not the box of the list or its content.
+      overflow.style.cssText = `position:absolute;left:0;width:1px;top:${String(
+        scroller.scrollHeight,
+      )}px;height:${String(extent)}px`;
+      scroller.append(overflow);
     };
     window.__reading = (contentId) => {
       const reading = readingElement(contentId);
@@ -450,12 +506,20 @@ export function Harness() {
         maintainVisibleContentPosition={MVCP}
         readerAnchor={anchor}
         ListHeaderComponent={
-          <div
-            data-testid="header"
-            style={{ height: 40, background: "#fee" }}
-          />
+          header ? (
+            <div
+              data-testid="header"
+              style={{ height: 40, background: "#fee" }}
+            />
+          ) : null
         }
-        style={{ height: "100%" }}
+        onViewableItemsChanged={() => {
+          if (retireOnViewable.current) {
+            retireOnViewable.current = false;
+            listRef.current?.retireReaderAnchor(anchorGeneration.current);
+          }
+        }}
+        style={{ height: "100%", position: "relative" }}
         data-testid="list"
       />
     </div>

@@ -18,6 +18,7 @@ interface HeldDetail {
   readonly key: string | null;
   readonly remainder: number;
   readonly pending: boolean;
+  readonly refused: boolean | undefined;
 }
 
 type LogEntry =
@@ -59,6 +60,11 @@ declare global {
     __setHeaderHeight?: (height: number) => void;
     __scrollToEnd?: () => void;
     __retireOnRead?: () => void;
+    __retireOnViewable?: () => void;
+    __scrollToOffset?: (offset: number) => void;
+    __recheck?: () => boolean;
+    __setOverflow?: (extent: number) => void;
+    __reindexWithoutHeader?: () => void;
     __retireGeneration?: (generation: number) => boolean;
     __setAnchorKeys?: (generation: number, keys: readonly string[]) => void;
     __resizeBlock?: (resize: BlockResize) => void;
@@ -256,6 +262,7 @@ test.describe("a reader anchor held by the list", () => {
         key: "g0-45",
         remainder: 0,
         pending: false,
+        refused: false,
       },
     ]);
   });
@@ -574,6 +581,7 @@ test.describe("a reader anchor held by the list", () => {
         key: null,
         remainder: 0,
         pending: false,
+        refused: false,
       });
     }
     // What the list does with no anchor at all: the reader drifts by the growth.
@@ -674,6 +682,7 @@ test.describe("the hold and the list's other writes", () => {
         key: "g0-40",
         remainder: 0,
         pending: false,
+        refused: false,
       },
     ]);
   });
@@ -757,6 +766,183 @@ test.describe("the hold and the list's other writes", () => {
     await expectReadingAt(page, "c45", 700);
   });
 
+  test("an anchor with a stable short range reports a remainder, nothing pending and nothing refused", async ({
+    page,
+  }) => {
+    await open(page);
+    await place(page, "c58", 150);
+    await capture(page, { generation: 1, contentIds: ["c58"], withNode: true });
+    await nextFrames(page, 4);
+    const start = await logLength(page);
+    await resize(
+      page,
+      blocks([58, 59], "tail", () => 0),
+    );
+    await waitForHeld(page, start, (held) => held.remainder > 0);
+    await nextFrames(page, 4);
+    const last = (await heldSince(page, start)).at(-1);
+    expect(last).toMatchObject({
+      candidate: 0,
+      key: "g0-58",
+      pending: false,
+      refused: false,
+    });
+    expect(last?.remainder).toBeGreaterThan(0);
+  });
+
+  test("a header removed in the commit that re-keys leaves the reader held by the remapped keys only", async ({
+    page,
+  }) => {
+    await open(page);
+    await place(page, "c40", 300);
+    await capture(page, {
+      generation: 1,
+      contentIds: ["c40", "c41", "c39"],
+      withNode: true,
+    });
+    await nextFrames(page, 4);
+    const start = await logLength(page);
+    await page.evaluate(() => {
+      if (window.__reindexWithoutHeader === undefined) {
+        throw new Error("no fixture");
+      }
+      window.__reindexWithoutHeader();
+    });
+    await waitForHeld(page, start, () => true);
+    await nextFrames(page, 4);
+    // A hold from the header's size change that read the anchor before the
+    // commit published its keys would name the keys the commit replaced.
+    for (const report of await heldSince(page, start)) {
+      expect(report).toMatchObject({ candidate: 0, key: "g1-40" });
+    }
+    await expectSettled(page, start);
+    await expectReadingAt(page, "c40", 300);
+  });
+
+  test("a command retired from a callback while it is issued never writes", async ({
+    page,
+  }) => {
+    await open(page);
+    await place(page, "c45", 300);
+    await capture(page, { generation: 1, contentIds: ["c45"], withNode: true });
+    await nextFrames(page, 4);
+    const before = await metrics(page);
+    const start = await logLength(page);
+    await page.evaluate(() => {
+      if (
+        window.__retireOnViewable === undefined ||
+        window.__scrollToOffset === undefined
+      ) {
+        throw new Error("no fixture");
+      }
+      // The list reports the rows the command's target makes viewable while
+      // the command is being issued; the app retires from that callback.
+      window.__retireOnViewable();
+      window.__scrollToOffset(0);
+    });
+    await nextFrames(page, 20);
+    expect(await writesSince(page, start)).toEqual([]);
+    expect((await metrics(page)).scrollTop).toBe(before.scrollTop);
+    // The rows around the reader are still laid out, not the target's.
+    await expectReadingAt(page, "c45", 300);
+
+    // The same command, with nothing retiring it, does move the view.
+    await page.evaluate(() => {
+      if (window.__scrollToOffset === undefined) throw new Error("no fixture");
+      window.__scrollToOffset(0);
+    });
+    await expect.poll(async () => (await metrics(page)).scrollTop).toBe(0);
+  });
+
+  test("an overflow-only range change under an anchor is held again when the app names it", async ({
+    page,
+  }) => {
+    await open(page);
+    await page.evaluate(() => {
+      const scroller = document.querySelector<HTMLElement>(
+        '[data-testid="list"]',
+      );
+      if (scroller === null || window.__setOverflow === undefined) {
+        throw new Error("no fixture");
+      }
+      scroller.scrollTop = scroller.scrollHeight;
+    });
+    await nextFrames(page, 12);
+    const setOverflow = (extent: number): Promise<void> =>
+      page.evaluate((next) => {
+        if (window.__setOverflow === undefined) throw new Error("no fixture");
+        window.__setOverflow(next);
+      }, extent);
+    // The overflow lets the reader stand past the end of the content.
+    await setOverflow(1200);
+    await nextFrames(page, 4);
+    await place(page, "c59", 150);
+    await capture(page, { generation: 1, contentIds: ["c59"], withNode: true });
+    await nextFrames(page, 4);
+    const start = await logLength(page);
+    await setOverflow(0);
+    // The browser clamps the view; no box the list observes changed.
+    await expect
+      .poll(() => reading(page, "c59"))
+      .toBeGreaterThan(150 + POSITION_TOLERANCE);
+    await setOverflow(1200);
+    await nextFrames(page, 10);
+    expect(await heldSince(page, start)).toEqual([]);
+    const displaced = await reading(page, "c59");
+    if (displaced === null) throw new Error("c59 is not mounted");
+    expect(displaced).toBeGreaterThan(150 + POSITION_TOLERANCE);
+
+    expect(
+      await page.evaluate(() => {
+        if (window.__recheck === undefined) throw new Error("no fixture");
+        return window.__recheck();
+      }),
+    ).toBe(true);
+    await waitForWrite(page, start);
+    await waitForHeld(
+      page,
+      start,
+      (held) => held.remainder === 0 && !held.pending,
+    );
+    await nextFrames(page, 4);
+    await expectReadingAt(page, "c59", 150);
+  });
+
+  test("an anchor is held again once the command that blocked it completes, and by later resizes", async ({
+    page,
+  }) => {
+    await open(page);
+    await place(page, "c45", 300);
+    await capture(page, { generation: 1, contentIds: ["c45"], withNode: true });
+    await nextFrames(page, 4);
+    const start = await logLength(page);
+    await page.evaluate(() => {
+      if (
+        window.__scrollToOffset === undefined ||
+        window.__metrics === undefined ||
+        window.__resizeBlock === undefined
+      ) {
+        throw new Error("no fixture");
+      }
+      // A command in flight blocks the anchor; the growth lands under it.
+      window.__scrollToOffset(window.__metrics().scrollTop);
+      window.__resizeBlock({ contentId: "c45", block: "media", height: 380 });
+    });
+    await waitForHeld(
+      page,
+      start,
+      (held) => held.remainder === 0 && !held.pending,
+    );
+    await nextFrames(page, 4);
+    await expectReadingAt(page, "c45", 300);
+
+    const laterStart = await logLength(page);
+    await resize(page, [{ contentId: "c45", block: "media", height: 480 }]);
+    await waitForHeld(page, laterStart, () => true);
+    await nextFrames(page, 4);
+    await expectReadingAt(page, "c45", 300);
+  });
+
   test("a generation retired before any anchor of it is supplied is never held, and the next generation is", async ({
     page,
   }) => {
@@ -836,5 +1022,41 @@ test.describe("a hold the layout absorbs under a touch", () => {
     await expectReadingAt(page, "c45", 300);
     expect(await writesSince(page, retiredAt)).toHaveLength(1);
     expect(await heldSince(page, retiredAt)).toEqual([]);
+  });
+
+  test("a header growing under a finger is absorbed in the layout and committed once at release", async ({
+    page,
+  }) => {
+    await open(page);
+    await place(page, "c45", 300);
+    await capture(page, { generation: 1, contentIds: ["c45"], withNode: true });
+    await nextFrames(page, 4);
+    const box = await page.locator('[data-testid="list"]').boundingBox();
+    if (box === null) throw new Error("no layout box");
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }],
+    });
+    const start = await logLength(page);
+    await page.evaluate(() => {
+      if (window.__setHeaderHeight === undefined) throw new Error("no fixture");
+      window.__setHeaderHeight(140);
+    });
+    await waitForHeld(page, start, (held) => held.pending);
+    // Under the finger the rows moved with the absorbed correction.
+    await expectReadingAt(page, "c45", 300);
+    expect(await writesSince(page, start)).toEqual([]);
+
+    const releasedAt = await logLength(page);
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchEnd",
+      touchPoints: [],
+    });
+    await waitForWrite(page, releasedAt);
+    await nextFrames(page, 4);
+    await cdp.detach();
+    await expectReadingAt(page, "c45", 300);
+    expect(await writesSince(page, releasedAt)).toHaveLength(1);
   });
 });
