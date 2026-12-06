@@ -51,7 +51,7 @@ export function SandboxCreatedSegment(
       data-presence={presence.kind}
       className={cn(
         "rounded-md border border-border/40",
-        quiet ? null : "bg-foreground/3",
+        quiet ? null : "bg-muted/30",
       )}
     >
       {presence.kind === "present" ? (
