@@ -23,9 +23,9 @@ if (ORIGINAL_PLATFORM_DESCRIPTOR === undefined) {
   throw new Error("process.platform has no own property descriptor");
 }
 
-function stubWin32Platform(): void {
+function stubPlatform(platform: NodeJS.Platform): void {
   Object.defineProperty(process, "platform", {
-    value: "win32",
+    value: platform,
     configurable: true,
   });
 }
@@ -44,7 +44,7 @@ describe("windowsRenameRetryDelayMs", () => {
 
   for (const code of transientCodes) {
     it(`returns the scheduled delay for ${code} at every retry index on win32`, () => {
-      stubWin32Platform();
+      stubPlatform("win32");
       schedule.forEach((delay, retryIndex) => {
         expect(windowsRenameRetryDelayMs(errnoError(code), retryIndex)).toBe(
           delay,
@@ -54,22 +54,22 @@ describe("windowsRenameRetryDelayMs", () => {
   }
 
   it("returns null once the schedule is spent (index 5)", () => {
-    stubWin32Platform();
+    stubPlatform("win32");
     expect(windowsRenameRetryDelayMs(errnoError("EPERM"), 5)).toBeNull();
   });
 
   it("returns null for a non-transient code (ENOENT) on win32", () => {
-    stubWin32Platform();
+    stubPlatform("win32");
     expect(windowsRenameRetryDelayMs(errnoError("ENOENT"), 0)).toBeNull();
   });
 
   it("returns null for an error with no code on win32", () => {
-    stubWin32Platform();
+    stubPlatform("win32");
     expect(windowsRenameRetryDelayMs(new Error("no code"), 0)).toBeNull();
   });
 
   it("returns null off win32, even for a transient code at retry index 0", () => {
-    expect(process.platform).not.toBe("win32");
+    stubPlatform("linux");
     expect(windowsRenameRetryDelayMs(errnoError("EPERM"), 0)).toBeNull();
   });
 });
