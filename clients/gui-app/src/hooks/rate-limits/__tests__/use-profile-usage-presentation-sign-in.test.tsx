@@ -123,6 +123,7 @@ describe("useProfileUsagePresentation Antigravity sign-in", () => {
   });
 
   it.each([
+    ["waiting", { personNotice: "waiting", presence: { kind: "no-home" } }],
     ["unreadable", { readability: { kind: "unreadable", reason: "damaged" } }],
     [
       "disconnecting",

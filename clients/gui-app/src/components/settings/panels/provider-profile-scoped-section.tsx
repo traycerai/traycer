@@ -527,7 +527,9 @@ export function ProviderProfileScopedSection(
             state={state}
             profile={selectedProfile}
             held={managementHeldReason !== null}
-            canSignIn={canAddProfile}
+            canSignIn={
+              canAddProfile ? !profileSignInWithheld(selectedProfile) : false
+            }
             onSignIn={() => openEdit("sign-in")}
           />
         </div>
