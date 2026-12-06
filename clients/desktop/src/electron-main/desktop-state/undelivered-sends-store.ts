@@ -954,7 +954,7 @@ export class UndeliveredSendsStore {
           },
           fence,
         );
-        if (committed !== null) return unavailable(committed);
+        if (committed.kind === "refused") return unavailable(committed.reason);
         if (
           applied.changedKeys.some((key) => {
             const value = entries.get(key);
@@ -989,6 +989,15 @@ export class UndeliveredSendsStore {
           entries,
           caller.windowId,
         );
+        // Memory holds the change the disk shows, so every window is told
+        // of it. The answer says it is not proven saved: a value read back
+        // afterwards proves nothing.
+        if (committed.kind === "unproven")
+          return {
+            ...undecided("the change could not be proven saved"),
+            changedKeys: applied.changedKeys,
+            evictedKeys: applied.evictedKeys,
+          };
         return written;
       }
     }
@@ -1460,13 +1469,17 @@ export class UndeliveredSendsStore {
   }
 
   /**
-   * Make `next` the store's state once it is on disk. Answers `null` when it
-   * is, or why it is not; then memory holds what the disk holds.
+   * Make `next` the store's state once it is on disk, and answer how far it
+   * got; memory holds what the disk holds. `unproven`: `next` is in place
+   * and could not be put back, so it is the state without being proven
+   * durable.
    */
   private commit(
     next: ReadyState,
     fence: UndeliveredSendsClearFence,
-  ): string | null {
+  ):
+    | { readonly kind: "saved" | "unproven" }
+    | { readonly kind: "refused"; readonly reason: string } {
     const text = fileText(next, fence.generation, this.replayedJournals);
     const outcome = this.writeText(text);
     if (outcome.kind === "committed") {
@@ -1474,14 +1487,14 @@ export class UndeliveredSendsStore {
       this.state = next;
       this.text = text;
       this.settleRewrite();
-      return null;
+      return { kind: "saved" };
     }
     if (outcome.kind === "failed") {
       this.noteWriteFailure(
         "[desktop-state] could not save undelivered sends; refused",
         outcome.error,
       );
-      return "the change could not be saved";
+      return { kind: "refused", reason: "the change could not be saved" };
     }
     // The new file is in place but not proven durable. Put the old text
     // back, then serve what is there, as a confirmed save does.
@@ -1499,7 +1512,7 @@ export class UndeliveredSendsStore {
       this.state = next;
       this.text = text;
       this.settleRewrite();
-      return null;
+      return { kind: "unproven" };
     }
     this.text = liveText;
     const parsed = parseFile(liveText, fence.cutoff);
@@ -1519,7 +1532,7 @@ export class UndeliveredSendsStore {
       "[desktop-state] could not prove undelivered sends saved; rolled back",
       outcome.error,
     );
-    return "the change could not be proven saved";
+    return { kind: "refused", reason: "the change could not be proven saved" };
   }
 
   private noteWriteFailure(message: string, error: unknown): void {
