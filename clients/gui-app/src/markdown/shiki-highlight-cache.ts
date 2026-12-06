@@ -25,13 +25,13 @@ import { contentFingerprint } from "@/lib/text-hash";
  * 20M-character bound therefore admitted a cache measured in hundreds of
  * megabytes while reporting itself as bounded.
  *
- * A fenced block writes through its own {@link HighlightCacheSlot}, which owns
- * at most one entry: each write replaces the slot's previous one. A streaming
- * block's highlighted prefixes are written whenever the code holds still for
- * tailmark's settle window, and a hidden chat's flush cadence outlasts that
- * window, so a shared writer would keep every prefix of every streamed block;
- * through its slot a block keeps only its latest prefix, which its settled
- * code then replaces.
+ * Every fenced block reads and writes through its own
+ * {@link HighlightCacheSlot}, which owns at most one entry: the one its block
+ * shows now. Tailmark caches a streaming block's highlighted prefix whenever
+ * the code holds still for its settle window, and a hidden chat's flush cadence
+ * outlasts that window, so a block would otherwise leave one entry per prefix.
+ * An entry goes when the last block that owns it moves to other code; a
+ * settled block's entry outlives its block, for the block's next mount.
  */
 
 /**
@@ -60,11 +60,13 @@ export function estimatedHighlightBytes(htmlChars: number): number {
 }
 
 interface HighlightCacheEntry {
-  readonly node: ReactNode;
-  readonly bytes: number;
+  node: ReactNode;
+  bytes: number;
+  /** Slots whose block shows this entry now. */
+  owners: number;
 }
 
-// Map iteration order is insertion order; get() re-inserts to mark MRU, so
+// Map iteration order is insertion order; a slot read re-inserts to mark MRU, so
 // the first key is always the least-recently-used entry.
 const cache = new Map<string, HighlightCacheEntry>();
 let totalBytes = 0;
@@ -81,19 +83,6 @@ function cacheKey(theme: string, lang: string, code: string): string {
   return `${theme}\u0000${lang}\u0000${contentFingerprint(code)}`;
 }
 
-export function getCachedHighlight(
-  theme: string,
-  lang: string,
-  code: string,
-): ReactNode | undefined {
-  const key = cacheKey(theme, lang, code);
-  const entry = cache.get(key);
-  if (entry === undefined) return undefined;
-  cache.delete(key);
-  cache.set(key, entry);
-  return entry.node;
-}
-
 export interface HighlightRender {
   readonly node: ReactNode;
   /**
@@ -107,55 +96,184 @@ function removeEntry(key: string): void {
   const existing = cache.get(key);
   if (existing === undefined) return;
   cache.delete(key);
+  orphans.delete(key);
   totalBytes -= existing.bytes;
 }
 
-/** Whether the entry was stored: one larger than the whole budget is not. */
-function storeEntry(key: string, render: HighlightRender): boolean {
+/**
+ * Stores `render` under `key` as the most recent entry, or returns null when it
+ * is larger than the whole budget. Re-storing a key keeps its entry object, so
+ * the slots that own it keep owning it.
+ */
+function storeEntry(
+  key: string,
+  render: HighlightRender,
+): HighlightCacheEntry | null {
   const bytes = estimatedHighlightBytes(render.htmlChars);
   // A single block larger than the whole budget would evict everything and
   // then exceed the bound anyway; just skip caching it.
-  if (bytes > HIGHLIGHT_CACHE_BYTE_BUDGET) return false;
-  removeEntry(key);
-  cache.set(key, { node: render.node, bytes });
-  totalBytes += bytes;
+  if (bytes > HIGHLIGHT_CACHE_BYTE_BUDGET) return null;
+  const entry = cache.get(key) ?? { node: null, bytes: 0, owners: 0 };
+  cache.delete(key);
+  totalBytes += bytes - entry.bytes;
+  entry.node = render.node;
+  entry.bytes = bytes;
+  cache.set(key, entry);
   while (totalBytes > HIGHLIGHT_CACHE_BYTE_BUDGET) {
     const oldestKey = cache.keys().next().value;
     if (oldestKey === undefined) break;
     removeEntry(oldestKey);
   }
-  return true;
+  return cache.get(key) ?? null;
 }
 
-export function setCachedHighlight(
-  theme: string,
-  lang: string,
-  code: string,
-  render: HighlightRender,
-): void {
-  storeEntry(cacheKey(theme, lang, code), render);
+interface OrphanedPrefix {
+  readonly theme: string;
+  readonly lang: string;
+  readonly code: string;
 }
 
-/** A writer that owns at most one cache entry. */
+/**
+ * Entries a block left behind when it unmounted mid-stream, oldest first: kept
+ * so the block highlights at once if it comes back before its code grows. Each
+ * goes once a block reads or writes code that extends it (that block's later
+ * prefix, or its settled code), or once {@link MAX_ORPHANED_PREFIXES} newer
+ * ones are left; the budget's eviction can take it before either.
+ */
+const orphans = new Map<string, OrphanedPrefix>();
+const MAX_ORPHANED_PREFIXES = 64;
+
+function dropIfUnowned(key: string): void {
+  const entry = cache.get(key);
+  if (entry !== undefined && entry.owners === 0) removeEntry(key);
+}
+
+function orphan(key: string, prefix: OrphanedPrefix): void {
+  orphans.set(key, prefix);
+  for (const oldest of orphans.keys()) {
+    if (orphans.size <= MAX_ORPHANED_PREFIXES) break;
+    orphans.delete(oldest);
+    dropIfUnowned(oldest);
+  }
+}
+
+function dropExtendedOrphans(theme: string, lang: string, code: string): void {
+  for (const [key, prefix] of orphans) {
+    if (
+      prefix.theme === theme &&
+      prefix.lang === lang &&
+      code.length > prefix.code.length &&
+      code.startsWith(prefix.code)
+    ) {
+      orphans.delete(key);
+      dropIfUnowned(key);
+    }
+  }
+}
+
+/**
+ * One fenced block's way into the cache. The slot owns the entry its block
+ * shows now, and gives it up the moment the block asks for other code.
+ */
 export interface HighlightCacheSlot {
-  /** Stores `render`, dropping the entry this slot stored before it. */
-  set(theme: string, lang: string, code: string, render: HighlightRender): void;
+  /** The cached render of `code`, which the slot then owns. */
+  read(theme: string, lang: string, code: string): ReactNode | undefined;
+  /** Caches `render` for `code` and owns it. */
+  write(
+    theme: string,
+    lang: string,
+    code: string,
+    render: HighlightRender,
+  ): void;
+  /**
+   * The block unmounted. A settled block's entry stays for its next mount; a
+   * streaming block's stays only as an orphaned prefix.
+   */
+  detach(streaming: boolean): void;
+}
+
+interface OwnedEntry extends OrphanedPrefix {
+  readonly key: string;
+  readonly entry: HighlightCacheEntry;
 }
 
 export function createHighlightCacheSlot(): HighlightCacheSlot {
-  let ownedKey: string | null = null;
+  let owned: OwnedEntry | null = null;
+
+  /** Gives up the owned entry; whether it is still the cached one for its key. */
+  function disown(): OwnedEntry | null {
+    const previous = owned;
+    owned = null;
+    if (previous === null || cache.get(previous.key) !== previous.entry) {
+      return null;
+    }
+    previous.entry.owners -= 1;
+    return previous;
+  }
+
+  function own(
+    key: string,
+    entry: HighlightCacheEntry,
+    prefix: OrphanedPrefix,
+  ): void {
+    if (owned !== null && owned.entry === entry) return;
+    const previous = disown();
+    if (previous !== null) dropIfUnowned(previous.key);
+    entry.owners += 1;
+    orphans.delete(key);
+    owned = { key, entry, ...prefix };
+  }
+
+  function moveTo(key: string): void {
+    if (owned === null || owned.key === key) return;
+    const previous = disown();
+    if (previous !== null) dropIfUnowned(previous.key);
+  }
+
   return {
-    set(theme, lang, code, render) {
+    read(theme, lang, code) {
       const key = cacheKey(theme, lang, code);
-      if (ownedKey !== null && ownedKey !== key) removeEntry(ownedKey);
-      ownedKey = storeEntry(key, render) ? key : null;
+      moveTo(key);
+      if (orphans.size > 0) dropExtendedOrphans(theme, lang, code);
+      const entry = cache.get(key);
+      if (entry === undefined) return undefined;
+      cache.delete(key);
+      cache.set(key, entry);
+      own(key, entry, { theme, lang, code });
+      return entry.node;
+    },
+    write(theme, lang, code, render) {
+      const key = cacheKey(theme, lang, code);
+      moveTo(key);
+      if (orphans.size > 0) dropExtendedOrphans(theme, lang, code);
+      const entry = storeEntry(key, render);
+      if (entry !== null) own(key, entry, { theme, lang, code });
+    },
+    detach(streaming) {
+      const previous = disown();
+      if (previous === null || previous.entry.owners > 0 || !streaming) return;
+      orphan(previous.key, {
+        theme: previous.theme,
+        lang: previous.lang,
+        code: previous.code,
+      });
     },
   };
 }
 
 export function resetHighlightCacheForTests(): void {
   cache.clear();
+  orphans.clear();
   totalBytes = 0;
+}
+
+/** The cached render of `code`, without touching its recency or owners. */
+export function cachedHighlightForTests(
+  theme: string,
+  lang: string,
+  code: string,
+): ReactNode | undefined {
+  return cache.get(cacheKey(theme, lang, code))?.node;
 }
 
 export function highlightCacheSizeForTests(): number {

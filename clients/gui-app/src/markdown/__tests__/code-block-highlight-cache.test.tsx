@@ -9,12 +9,13 @@ import {
   vi,
 } from "vitest";
 import {
-  getCachedHighlight,
+  cachedHighlightForTests,
   highlightCacheSizeForTests,
   resetHighlightCacheForTests,
 } from "@/markdown/shiki-highlight-cache";
 import {
   getOrCreateHighlighter,
+  MAX_HIGHLIGHT_CHARS,
   resolveActiveShikiTheme,
 } from "@/markdown/shiki-highlighter";
 import { TraycerMarkdown } from "@/markdown/traycer-markdown";
@@ -62,7 +63,7 @@ function Message({
 }
 
 function cached(code: string): unknown {
-  return getCachedHighlight(resolveActiveShikiTheme(), "ts", code);
+  return cachedHighlightForTests(resolveActiveShikiTheme(), "ts", code);
 }
 
 function pause(): void {
@@ -130,5 +131,79 @@ describe("streamed fenced code blocks in a hidden chat", () => {
     expect(highlightCacheSizeForTests()).toBe(2);
     expect(cached(`${LINES.slice(0, 2).join("\n")}\n`)).not.toBe(undefined);
     expect(cached(`${LINES.join("\n")}\n`)).not.toBe(undefined);
+  });
+
+  it("keeps a prefix another block still shows when its twin grows past it", () => {
+    const at = openFence(2);
+    const a = render(<Message content={at} isStreaming />);
+    const b = render(<Message content={at} isStreaming />);
+    pause();
+
+    a.rerender(<Message content={openFence(3)} isStreaming />);
+    pause();
+    b.unmount();
+
+    const remounted = render(<Message content={at} isStreaming />);
+
+    expect(remounted.container.querySelector(".shiki")).not.toBeNull();
+  });
+
+  it("leaves one entry for a block that streamed, unmounted, came back and finished", () => {
+    const first = render(<Message content={openFence(1)} isStreaming />);
+    pause();
+    expect(highlightCacheSizeForTests()).toBe(1);
+    first.unmount();
+
+    const second = render(<Message content={openFence(2)} isStreaming />);
+    pause();
+    second.rerender(<Message content={openFence(3)} isStreaming />);
+    pause();
+    second.rerender(<Message content={closedFence(3)} isStreaming={false} />);
+    pause();
+
+    expect(highlightCacheSizeForTests()).toBe(1);
+    expect(cached(`${LINES.join("\n")}\n`)).not.toBe(undefined);
+    expect(cached(`${LINES[0]}\n`)).toBe(undefined);
+  });
+
+  it("replaces the last prefix when the final code was already cached", () => {
+    render(<Message content={closedFence(3)} isStreaming={false} />);
+    pause();
+    expect(highlightCacheSizeForTests()).toBe(1);
+
+    const streamed = render(<Message content={openFence(2)} isStreaming />);
+    pause();
+    expect(highlightCacheSizeForTests()).toBe(2);
+    streamed.rerender(<Message content={closedFence(3)} isStreaming={false} />);
+    pause();
+
+    expect(highlightCacheSizeForTests()).toBe(1);
+    expect(cached(`${LINES.join("\n")}\n`)).not.toBe(undefined);
+    expect(cached(`${LINES.slice(0, 2).join("\n")}\n`)).toBe(undefined);
+  });
+
+  it("drops the last prefix when the final code is too long to cache", () => {
+    const { rerender } = render(<Message content={openFence(2)} isStreaming />);
+    pause();
+    expect(highlightCacheSizeForTests()).toBe(1);
+
+    const huge = `\`\`\`ts\n${"x".repeat(MAX_HIGHLIGHT_CHARS + 1)}\n\`\`\`\n`;
+    rerender(<Message content={huge} isStreaming={false} />);
+    pause();
+
+    expect(highlightCacheSizeForTests()).toBe(0);
+  });
+
+  it("shows a settled block's entry on the first render of a streaming remount", () => {
+    const settled = render(
+      <Message content={closedFence(2)} isStreaming={false} />,
+    );
+    pause();
+    settled.unmount();
+    expect(highlightCacheSizeForTests()).toBe(1);
+
+    const streaming = render(<Message content={openFence(2)} isStreaming />);
+
+    expect(streaming.container.querySelector(".shiki")).not.toBeNull();
   });
 });

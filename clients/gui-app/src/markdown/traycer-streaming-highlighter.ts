@@ -1,13 +1,8 @@
 import type { HighlightOutput, StreamingHighlighter } from "@tailmark/react";
-import type { ReactNode } from "react";
 import type { HighlighterCore } from "shiki/core";
 import { trustedMarkupToReactNodes } from "@/lib/trusted-markup";
 import { subscribeResolvedTheme } from "@/lib/theme-applier";
-import {
-  createHighlightCacheSlot,
-  getCachedHighlight,
-  setCachedHighlight,
-} from "./shiki-highlight-cache";
+import { createHighlightCacheSlot } from "./shiki-highlight-cache";
 import {
   ensureActiveThemePair,
   getOrCreateHighlighter,
@@ -18,15 +13,22 @@ import {
 
 type ReadyListener = () => void;
 
+/** Highlights with the shared engine and reports when it becomes ready. */
+export interface TraycerHighlightEngine {
+  highlight(code: string, lang: string): HighlightOutput | null;
+  /** Calls `onReadyChange` when the engine or the active theme becomes ready. */
+  subscribe(onReadyChange: () => void): () => void;
+}
+
 /**
- * Theme-aware StreamingHighlighter over Traycer's multi-preset Shiki core and
- * byte-budgeted MRU cache. Tailmark's cache key is (code, lang); theme is
+ * Theme-aware highlighting over Traycer's multi-preset Shiki core. Theme is
  * resolved live so light/dark and preset swaps stay correct.
  *
  * Module singleton: one readiness bus and one engine for every markdown and
- * workspace surface.
+ * workspace surface. Caching is per block, through
+ * {@link createCodeBlockHighlighter}.
  */
-class TraycerStreamingHighlighter implements StreamingHighlighter {
+class TraycerStreamingHighlighter implements TraycerHighlightEngine {
   private core: HighlighterCore | null = null;
   private readonly listeners = new Set<ReadyListener>();
   private unsubscribeTheme: (() => void) | null = null;
@@ -129,23 +131,6 @@ class TraycerStreamingHighlighter implements StreamingHighlighter {
     };
   }
 
-  getCached(code: string, lang: string): ReactNode | null {
-    this.ensureBoot();
-    if (lang.length === 0) return null;
-    const theme = resolveActiveShikiTheme();
-    return getCachedHighlight(theme, lang, code) ?? null;
-  }
-
-  setCached(code: string, lang: string, output: HighlightOutput): void {
-    this.ensureBoot();
-    if (lang.length === 0) return;
-    const theme = resolveActiveShikiTheme();
-    setCachedHighlight(theme, lang, code, {
-      node: output.node,
-      htmlChars: output.weight,
-    });
-  }
-
   subscribe(onReadyChange: () => void): () => void {
     this.ensureBoot();
     this.listeners.add(onReadyChange);
@@ -161,32 +146,46 @@ class TraycerStreamingHighlighter implements StreamingHighlighter {
 
 const traycerStreamingHighlighter = new TraycerStreamingHighlighter();
 
-/** Shared adapter for StreamingMarkdown's highlighter context. */
-export function getTraycerStreamingHighlighter(): StreamingHighlighter {
+export function getTraycerStreamingHighlighter(): TraycerHighlightEngine {
   return traycerStreamingHighlighter;
 }
 
+/** One fenced block's highlighter, kept for the block's life. */
+export interface CodeBlockHighlighter extends StreamingHighlighter {
+  /** Whether the block's markdown is still streaming. */
+  setStreaming(streaming: boolean): void;
+  /** The block unmounted. */
+  detach(): void;
+}
+
 /**
- * One fenced block's highlighter: the shared engine, readiness bus and cache,
- * with cache writes that replace each other, so the block owns at most one
- * entry however many of its streaming prefixes tailmark writes.
+ * The shared engine and readiness bus, with the cache reached through one
+ * {@link createHighlightCacheSlot} slot, so the block owns only the entry it
+ * shows now however many of its streaming prefixes tailmark caches.
  */
-export function createCodeBlockHighlighter(): StreamingHighlighter {
+export function createCodeBlockHighlighter(): CodeBlockHighlighter {
   const slot = createHighlightCacheSlot();
+  let streaming = false;
   return {
     highlight: (code, lang) =>
       traycerStreamingHighlighter.highlight(code, lang),
-    getCached: (code, lang) =>
-      traycerStreamingHighlighter.getCached(code, lang),
+    getCached: (code, lang) => {
+      if (lang.length === 0) return null;
+      return slot.read(resolveActiveShikiTheme(), lang, code) ?? null;
+    },
     setCached: (code, lang, output) => {
       if (lang.length === 0) return;
-      slot.set(resolveActiveShikiTheme(), lang, code, {
+      slot.write(resolveActiveShikiTheme(), lang, code, {
         node: output.node,
         htmlChars: output.weight,
       });
     },
     subscribe: (onReadyChange) =>
       traycerStreamingHighlighter.subscribe(onReadyChange),
+    setStreaming: (next) => {
+      streaming = next;
+    },
+    detach: () => slot.detach(streaming),
   };
 }
 

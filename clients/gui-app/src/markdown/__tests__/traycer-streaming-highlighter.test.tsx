@@ -1,4 +1,4 @@
-import { renderHook, waitFor } from "@testing-library/react";
+import { waitFor } from "@testing-library/react";
 import {
   afterEach,
   beforeAll,
@@ -8,10 +8,6 @@ import {
   it,
   vi,
 } from "vitest";
-import {
-  useThrottledHighlight,
-  type StreamingHighlighter,
-} from "@tailmark/react";
 import * as shikiHighlighter from "@/markdown/shiki-highlighter";
 import {
   getOrCreateHighlighter,
@@ -24,6 +20,7 @@ import {
 import { waitForHighlighterReady } from "@/markdown/test-support/wait-for-highlighter-ready";
 import {
   getTraycerStreamingHighlighter,
+  type TraycerHighlightEngine,
   resetTraycerStreamingHighlighterForTests,
 } from "@/markdown/traycer-streaming-highlighter";
 
@@ -42,7 +39,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function highlighter(): StreamingHighlighter {
+function highlighter(): TraycerHighlightEngine {
   return getTraycerStreamingHighlighter();
 }
 
@@ -67,24 +64,15 @@ describe("curated core highlighter (smoke)", () => {
   });
 });
 
-describe("Traycer StreamingHighlighter adapter", () => {
-  it("highlights settled blocks and writes the theme-aware cache once", async () => {
+describe("Traycer highlight engine", () => {
+  it("highlights a settled block without touching the cache", async () => {
     await waitForHighlighterReady();
-    const core = await getOrCreateHighlighter();
-    const codeToHtml = vi.spyOn(core, "codeToHtml");
     const hl = highlighter();
 
-    const first = hl.highlight("const a = 1;", "ts");
-    expect(first).not.toBeNull();
-    if (first === null) return;
-    hl.setCached("const a = 1;", "ts", first);
-    expect(highlightCacheSizeForTests()).toBe(1);
-    const firstCalls = codeToHtml.mock.calls.length;
-    expect(firstCalls).toBeGreaterThan(0);
+    const output = hl.highlight("const a = 1;", "ts");
 
-    // Cache hit - no extra codeToHtml.
-    expect(hl.getCached("const a = 1;", "ts")).toBe(first.node);
-    expect(codeToHtml.mock.calls.length).toBe(firstCalls);
+    expect(output).not.toBeNull();
+    expect(highlightCacheSizeForTests()).toBe(0);
   });
 
   it("renders out-of-set languages as plain (null) without caching", async () => {
@@ -99,33 +87,6 @@ describe("Traycer StreamingHighlighter adapter", () => {
     const hl = highlighter();
     expect(hl.highlight("x".repeat(MAX_HIGHLIGHT_CHARS + 1), "ts")).toBeNull();
     expect(highlightCacheSizeForTests()).toBe(0);
-  });
-});
-
-describe("useThrottledHighlight + Traycer adapter", () => {
-  it("highlights settled blocks synchronously through the adapter cache", async () => {
-    await waitForHighlighterReady();
-    const core = await getOrCreateHighlighter();
-    const codeToHtml = vi.spyOn(core, "codeToHtml");
-    const hl = highlighter();
-
-    const { result, rerender } = renderHook(
-      ({ code }: { code: string }) => useThrottledHighlight(code, "ts", hl),
-      { initialProps: { code: "const a = 1;" } },
-    );
-
-    await waitFor(() => {
-      expect(result.current).not.toBeNull();
-    });
-    // Effect-time cache write for settled renders.
-    await waitFor(() => {
-      expect(highlightCacheSizeForTests()).toBe(1);
-    });
-    const firstCalls = codeToHtml.mock.calls.length;
-
-    rerender({ code: "const a = 1;" });
-    expect(result.current).not.toBeNull();
-    expect(codeToHtml.mock.calls.length).toBe(firstCalls);
   });
 });
 
