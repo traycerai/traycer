@@ -1178,7 +1178,8 @@ export function useLandingComposerActions(
               draftRuntimeRegistry.complete(attempt);
             },
           );
-        });
+        })
+        .finally(() => reserved?.release());
     },
     [createLandingEpic, navigate, submitClient],
   );

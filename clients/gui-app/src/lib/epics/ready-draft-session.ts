@@ -19,6 +19,15 @@ type DraftReservation = { readonly epicId: string; readonly chatId: string };
 /** Task and chat ids a draft's ready runtime was started under, by draft. */
 const reservations = new Map<string, DraftReservation>();
 
+/** The draft's open `chat.readyDraft.subscribe`, by draft. */
+const openSessions = new Map<string, { readonly close: () => void }>();
+
+/**
+ * How long a stream handed to a create stays open when the create path never
+ * releases it (a submit refused after taking the reservation).
+ */
+const HANDED_STREAM_CEILING_MS = 30_000;
+
 function reserveDraftIds(draftId: string): DraftReservation {
   const existing = reservations.get(draftId);
   if (existing !== undefined) return existing;
@@ -27,17 +36,38 @@ function reserveDraftIds(draftId: string): DraftReservation {
   return minted;
 }
 
-/** The ids Send creates with when the draft's runtime was started under them. */
-export function takeDraftReservation(draftId: string): DraftReservation | null {
+/**
+ * The ids Send creates with when the draft's runtime was started under them.
+ * The draft's stream is handed to the create: clearing the composer no longer
+ * closes it, so the host's hold on the runtime (taken when `epic.create`
+ * arrives) cannot lose a race with the close. `release` closes it once the
+ * create has settled.
+ */
+export function takeDraftReservation(
+  draftId: string,
+): (DraftReservation & { readonly release: () => void }) | null {
   if (!READY_BEFORE_SEND) return null;
   const reservation = reservations.get(draftId) ?? null;
   reservations.delete(draftId);
-  return reservation;
+  if (reservation === null) return null;
+  const session = openSessions.get(draftId) ?? null;
+  openSessions.delete(draftId);
+  let released = false;
+  const release = (): void => {
+    if (released) return;
+    released = true;
+    clearTimeout(ceiling);
+    session?.close();
+  };
+  const ceiling = setTimeout(release, HANDED_STREAM_CEILING_MS);
+  return { ...reservation, release };
 }
 
 /** Drops every reservation with the outgoing identity. */
 export function clearDraftReservations(): void {
   reservations.clear();
+  for (const session of openSessions.values()) session.close();
+  openSessions.clear();
 }
 
 /**
@@ -82,6 +112,13 @@ export function useReadyDraftSession(input: {
       settings,
       workspacePaths: [...workspacePaths],
     });
-    return () => session.close();
+    openSessions.set(draftId, session);
+    return () => {
+      // A stream handed to a create (`takeDraftReservation`) is no longer
+      // this effect's to close.
+      if (openSessions.get(draftId) !== session) return;
+      openSessions.delete(draftId);
+      session.close();
+    };
   }, [wanted, client, support, draftId, settings, workspacePaths]);
 }
