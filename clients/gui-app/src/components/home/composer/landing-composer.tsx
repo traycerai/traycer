@@ -1,6 +1,5 @@
 import { useReadyDraftSession } from "@/lib/epics/ready-draft-session";
 import { orderFoldersPrimaryFirst } from "@/lib/worktree/resolve-primary-path";
-import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
 import {
   accountPreferencesServedByMainProcess,
@@ -701,15 +700,6 @@ function ComputerLandingComposer(
           ),
     [landingEditMark.workspace],
   );
-  useReadyDraftSession({
-    draftId,
-    hostId: resolvedHostId,
-    hasText:
-      landingEditMark.content !== null &&
-      !isEmptyLandingDraftContent(landingEditMark.content),
-    settings: landingEditMark.settings ?? settingsSeed,
-    workspacePaths: readyDraftWorkspacePaths,
-  });
   // `settingsSeed` may carry a frozen `profileId` from an old landing draft
   // (`landing-draft-store` persists a draft's settings snapshot indefinitely,
   // independent of the current provider state) or the cross-session
@@ -810,6 +800,15 @@ function ComputerLandingComposer(
   const mutationsDisabled = isSubmitting;
 
   const hasSubmittableContent = contentIsSubmittable(runtimeState.content);
+  // Keyed like the draft the first edit creates (`ensureBoundDraftId`), so a
+  // window's first draft, still unbound while it is written, starts too.
+  useReadyDraftSession({
+    draftId: draftId ?? props.pendingCreateId,
+    hostId: resolvedHostId,
+    hasText: hasSubmittableContent,
+    settings: landingEditMark.settings ?? settingsSeed,
+    workspacePaths: readyDraftWorkspacePaths,
+  });
   const draftWorkspace = useLandingDraftStore((state) => {
     if (draftId === null) return null;
     return (
