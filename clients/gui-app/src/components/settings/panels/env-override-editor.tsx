@@ -909,7 +909,7 @@ function EnvDraftFields(props: {
           onChange={(event) => props.onName(event.target.value)}
           onBlur={onBlur}
           onKeyDown={(event) => {
-            if (event.key === "Enter") event.currentTarget.blur();
+            if (isPlainEnter(event)) event.currentTarget.blur();
           }}
         />
       </label>
@@ -924,7 +924,7 @@ function EnvDraftFields(props: {
         onValueChange={props.onValue}
         onBlur={onBlur}
         onKeyDown={(event) => {
-          if (event.key === "Enter") event.currentTarget.blur();
+          if (isPlainEnter(event)) event.currentTarget.blur();
         }}
       />
     </>

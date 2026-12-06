@@ -753,29 +753,8 @@ describe("config env direct environment storage", () => {
       hostId: "host-test-1",
       websocketUrl: "ws://127.0.0.1:4321/rpc",
     });
-    const originalFetch = globalThis.fetch;
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: RequestInfo | URL, init: RequestInit | undefined) => {
-        const url = new URL(String(input));
-        if (`${url.pathname}${url.search}` === HOSTS_PATH) {
-          await writeCredentialsFile(
-            cliCredentialsPath(config.environment),
-            {
-              token: "replacement-token",
-              refreshToken: "replacement-refresh-token",
-              savedAt: "2026-01-02T00:00:00.000Z",
-              user: {
-                id: "replacement-user",
-                email: "replacement@example.invalid",
-                name: "Replacement",
-              },
-            },
-            0,
-          );
-        }
-        return originalFetch(input, init);
-      }),
+    await replaceStoredSignInOnHostsRead(
+      Response.json({ hosts: hostPlacements }),
     );
 
     const error = await buildConfigEnvSetCommand({

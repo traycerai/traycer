@@ -983,7 +983,7 @@ function EditableTextRow(props: {
   // commits through the blur.
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
     if (!isNew) {
-      if (event.key === "Enter") event.currentTarget.blur();
+      if (isPlainEnter(event)) event.currentTarget.blur();
       return;
     }
     if (!applyEnabled(props.busy, props.name) || !isPlainEnter(event)) return;

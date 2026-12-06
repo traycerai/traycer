@@ -674,6 +674,28 @@ describe("EnvOverrideEditor saved values that look like a key", () => {
   });
 });
 
+describe("EnvOverrideEditor saved row Enter", () => {
+  it.each([
+    ["an IME composition", { isComposing: true }],
+    ["Safari's IME confirmation", { keyCode: 229 }],
+  ])("keeps the edit open on an Enter that confirms %s", (_name, init) => {
+    const onCommit = vi.fn<EnvCommit>();
+    renderEditor({
+      overrides: [{ key: "NODE_ENV", value: "development" }],
+      onCommit,
+      onDelete: vi.fn<EnvDelete>(),
+    });
+    const field = screen.getByLabelText("Value for NODE_ENV");
+    field.focus();
+    fireEvent.change(field, { target: { value: "production" } });
+
+    fireEvent.keyDown(field, { key: "Enter", ...init });
+
+    expect(document.activeElement).toBe(field);
+    expect(onCommit).not.toHaveBeenCalled();
+  });
+});
+
 describe("EnvOverrideEditor add row Enter", () => {
   function openAddRow(input: EditorInput): void {
     renderEditor(input);
