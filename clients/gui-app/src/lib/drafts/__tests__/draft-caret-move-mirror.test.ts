@@ -1,7 +1,8 @@
 /**
  * A caret move on a mirrored draft is not an edit: it never outranks the
- * host's delete, and it reaches the host with the next content edit. Each
- * draft store the mirror covers is driven through a real mirror session.
+ * host's delete, survives the host listing the same content again, and
+ * reaches the host with the next content edit. Each draft store the mirror
+ * covers is driven through a real mirror session.
  */
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -28,13 +29,22 @@ import {
 import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft-retirement";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import {
+  emptyLandingDraftWorkspaceSnapshot,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
 
 const HOST_ID = "host-caret";
 const DRAFT_ID = "caret-draft";
 const ADDRESS = { epicId: "epic-caret", chatId: "chat-caret" };
 const LISTED_CARET = { from: 1, to: 1 };
 const MOVED_CARET = { from: 3, to: 3 };
+const REMOTE_CARET = { from: 2, to: 2 };
+const REMOTE_FOLDERS: DraftDocument["workspace"] = {
+  ...emptyLandingDraftWorkspaceSnapshot(),
+  folders: ["/workspace/remote"],
+  primaryPath: "/workspace/remote",
+};
 
 type Caret = { readonly from: number; readonly to: number } | null;
 
@@ -73,6 +83,33 @@ const ROW: Omit<
   },
 };
 
+/** What a host copy may change on a local draft; absent where not kept. */
+interface LocalDraft {
+  readonly content: JsonContent | null;
+  readonly selection: Caret;
+  readonly lastTouchedAt: number;
+  readonly generation: number;
+  readonly revision?: number;
+  readonly resetEpoch?: number;
+  readonly workspace?: unknown;
+}
+
+function landingDraft() {
+  return useLandingDraftStore
+    .getState()
+    .drafts.find(({ id }) => id === DRAFT_ID);
+}
+
+function chatDraft() {
+  return useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)];
+}
+
+function newChatPatch() {
+  return useNewConversationModalStore.getState().draftPatchesByEpicId[
+    ADDRESS.epicId
+  ];
+}
+
 interface MirroredStore {
   readonly name: string;
   readonly document: DraftDocument;
@@ -81,6 +118,8 @@ interface MirroredStore {
   readonly moveCaret: () => void;
   /** The next content edit, as this composer's editor makes it. */
   readonly edit: () => void;
+  /** The local row or patch, as the store holds it. */
+  readonly local: () => LocalDraft | undefined;
   /** Whether this device still holds the listed draft. */
   readonly holdsDraft: () => boolean;
   readonly movedTo: Caret;
@@ -104,10 +143,8 @@ function newChat(
       useNewConversationModalStore
         .getState()
         .setContent(ADDRESS.epicId, typed("edited")),
-    holdsDraft: () =>
-      useNewConversationModalStore.getState().draftPatchesByEpicId[
-        ADDRESS.epicId
-      ]?.draftId === DRAFT_ID,
+    local: newChatPatch,
+    holdsDraft: () => newChatPatch()?.draftId === DRAFT_ID,
     movedTo,
   };
 }
@@ -126,9 +163,13 @@ const STORES: ReadonlyArray<MirroredStore> = [
     edit: () =>
       useLandingDraftStore
         .getState()
-        .setDraftContent(DRAFT_ID, typed("edited"), MOVED_CARET),
-    holdsDraft: () =>
-      useLandingDraftStore.getState().drafts.some(({ id }) => id === DRAFT_ID),
+        .setDraftContent(
+          DRAFT_ID,
+          typed("edited"),
+          landingDraft()?.selection ?? null,
+        ),
+    local: landingDraft,
+    holdsDraft: () => landingDraft() !== undefined,
     movedTo: MOVED_CARET,
   },
   {
@@ -146,11 +187,11 @@ const STORES: ReadonlyArray<MirroredStore> = [
     edit: () =>
       useComposerDraftStore
         .getState()
-        .setSnapshot(ADDRESS, typed("edited"), MOVED_CARET),
+        .setSnapshot(ADDRESS, typed("edited"), chatDraft()?.selection ?? null),
+    local: chatDraft,
     // A chat's row outlives its draft: a host delete empties it.
     holdsDraft: () => {
-      const content =
-        useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.content;
+      const content = chatDraft()?.content;
       return content !== undefined && !isEmptyLandingDraftContent(content);
     },
     movedTo: MOVED_CARET,
@@ -261,6 +302,7 @@ describe.each(STORES)("a caret move on a mirrored $name", (store) => {
 
     store.moveCaret();
     await host.session.flush([DRAFT_ID]);
+    expect(store.local()?.selection).toEqual(store.movedTo);
     expect(host.upserts).toEqual([]);
 
     store.edit();
@@ -272,3 +314,111 @@ describe.each(STORES)("a caret move on a mirrored $name", (store) => {
     ).toEqual([store.movedTo]);
   });
 });
+
+const [START_PAGE, CHAT, NEW_AGENT] = STORES;
+
+describe.each([START_PAGE, CHAT, NEW_AGENT])(
+  "a host listing after a caret move on a mirrored $name",
+  (store) => {
+    beforeEach(() => {
+      installFreshIndexedDb();
+      resetStores();
+    });
+
+    afterEach(resetStores);
+
+    it.each([
+      { listing: "the same revision", revision: ROW.revision },
+      { listing: "a newer revision", revision: ROW.revision + 1 },
+    ])(
+      "keeps the local caret when a reconnect lists the same content at $listing",
+      async ({ revision }) => {
+        store.mount();
+        let listed = store.document;
+        const host = mirror(() => Promise.resolve(listed));
+        await host.listingApplied;
+        store.moveCaret();
+        const moved = store.local();
+        if (moved === undefined) throw new Error("expected a local draft");
+
+        listed = { ...store.document, revision, lastTouchedAt: 5 };
+        // The bootstrap a reconnect runs.
+        await host.session.refresh();
+
+        expect(store.local()).toMatchObject({
+          selection: MOVED_CARET,
+          lastTouchedAt: moved.lastTouchedAt,
+          generation: moved.generation,
+          ...(moved.revision === undefined ? {} : { revision: moved.revision }),
+          ...(moved.resetEpoch === undefined
+            ? {}
+            : { resetEpoch: moved.resetEpoch }),
+        });
+      },
+    );
+  },
+);
+
+function remoteCopy(
+  store: MirroredStore,
+  content: JsonContent,
+  workspace: DraftDocument["workspace"],
+): DraftDocument {
+  if (!("composerMode" in store.document.portable))
+    throw new Error("expected a composer draft");
+  return {
+    ...ROW,
+    kind: store.document.kind,
+    target: store.document.target,
+    revision: 8,
+    lastTouchedAt: 5,
+    workspace,
+    portable: { ...ROW.portable, content, selection: REMOTE_CARET },
+  } as DraftDocument;
+}
+
+describe.each([
+  { store: START_PAGE, changed: "text", text: "remote", workspace: null },
+  {
+    store: START_PAGE,
+    changed: "folders",
+    text: "listed",
+    workspace: REMOTE_FOLDERS,
+  },
+  { store: CHAT, changed: "text", text: "remote", workspace: null },
+  { store: NEW_AGENT, changed: "text", text: "remote", workspace: null },
+  {
+    store: NEW_AGENT,
+    changed: "folders",
+    text: "listed",
+    workspace: REMOTE_FOLDERS,
+  },
+])(
+  "a host copy of a mirrored $store.name with different $changed",
+  ({ store, text, workspace }) => {
+    beforeEach(() => {
+      installFreshIndexedDb();
+      resetStores();
+    });
+
+    afterEach(resetStores);
+
+    it("replaces the clean draft whole, the host's caret included", async () => {
+      store.mount();
+      let listed = store.document;
+      const host = mirror(() => Promise.resolve(listed));
+      await host.listingApplied;
+      store.moveCaret();
+
+      listed = remoteCopy(store, typed(text), workspace);
+      await host.session.refresh();
+
+      expect(store.local()).toMatchObject({
+        content: typed(text),
+        selection: REMOTE_CARET,
+        lastTouchedAt: 5,
+        ...(workspace === null ? {} : { workspace }),
+      });
+    });
+  },
+);

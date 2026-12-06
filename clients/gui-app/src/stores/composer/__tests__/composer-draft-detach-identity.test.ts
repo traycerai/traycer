@@ -366,14 +366,21 @@ describe("composer draft store: setSelection on an own row adopted by another ho
     const notified: string[] = [];
     setDraftLocalEditListener((draftId) => notified.push(draftId));
 
+    // A later clock, so a touch could not go unseen.
+    const now = vi
+      .spyOn(Date, "now")
+      .mockReturnValue(before.lastTouchedAt + 1_000);
+
     useComposerDraftStore
       .getState()
       .setSelection(epic1Chat(chatId), { from: 2, to: 4 }, "host-a");
+    now.mockRestore();
 
     const after =
       useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(chatId))];
     if (after === undefined) throw new Error("expected the row to remain");
     expect(after.selection).toEqual({ from: 2, to: 4 });
+    expect(after.lastTouchedAt).toBe(before.lastTouchedAt);
     expect(after.generation).toBe(before.generation);
     expect(notified).toEqual([]);
     expect(

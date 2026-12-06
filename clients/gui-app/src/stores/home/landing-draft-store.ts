@@ -1620,13 +1620,12 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
         // serialization seams instead — the persist `partialize` and
         // `projectLandingDraftForDesktop` — never here (a store that feeds a
         // remount is not a serialization sink).
-        const contentChanged = !sameJsonContent(draft.content, content);
-        if (!contentChanged && sameDraftSelection(draft.selection, selection)) {
+        // Unchanged text leaves only a caret move, which is not an edit.
+        if (sameJsonContent(draft.content, content)) {
+          get().setDraftSelection(id, selection);
           return;
         }
-        const edit = contentChanged
-          ? landingContentEdit(draft)
-          : { generation: draft.generation + 1 };
+        const edit = landingContentEdit(draft);
         set((state) => ({
           drafts: state.drafts.map((d) =>
             d.id === id
@@ -3286,16 +3285,28 @@ function landingRowFromHostDocument(
   content: JsonContent,
   existing: LandingDraftTab | undefined,
 ): LandingDraftTab {
+  const preferences = localDraftPreferencesForHostDocument(document, existing);
+  const workspace =
+    document.workspace === null
+      ? emptyLandingDraftWorkspaceSnapshot()
+      : document.workspace;
+  // A copy whose content (text, images, folders, run settings) equals the
+  // clean row's keeps the local caret: it reaches the host with the next
+  // content edit.
+  const sameContent =
+    existing !== undefined &&
+    sameJsonContent(existing.content, content) &&
+    sameLandingDraftWorkspace(existing.workspace, workspace) &&
+    sameNullableChatRunSettings(existing.settings, preferences.settings);
   return {
     id: document.draftId,
     content,
-    selection: document.portable.selection,
-    lastTouchedAt: document.lastTouchedAt,
-    ...localDraftPreferencesForHostDocument(document, existing),
-    workspace:
-      document.workspace === null
-        ? emptyLandingDraftWorkspaceSnapshot()
-        : document.workspace,
+    selection: sameContent ? existing.selection : document.portable.selection,
+    lastTouchedAt: sameContent
+      ? existing.lastTouchedAt
+      : document.lastTouchedAt,
+    ...preferences,
+    workspace,
     adoption: { state: "adopted", hostId: document.adoption.hostId },
     localContentEditId:
       existing !== undefined && sameJsonContent(existing.content, content)

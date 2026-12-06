@@ -38,6 +38,7 @@ import {
   mintSendableComposerDraftId,
 } from "@/lib/drafts/draft-ids";
 import { notifyDraftLocalEdit } from "@/lib/drafts/draft-local-edits";
+import { sameJsonContent } from "@/stores/home/landing-draft-content";
 import {
   chatDraftAddressFromKey,
   chatDraftKey,
@@ -324,8 +325,9 @@ export function selectComposerDraft(
 /**
  * A chat row the tab's host does not own: a replica, or an own row adopted
  * on another host. The one predicate behind every chat-side decision that
- * must not act under the row's current identity - the caret write, the
- * fork rule on the first edit, and submit's retract-not-delete.
+ * must not act under the row's current identity - the fork rule on the
+ * first edit and submit's retract-not-delete - and behind whether a caret
+ * move counts as a touch.
  */
 export function composerDraftRowIsForeign(
   row: DraftState,
@@ -1257,7 +1259,14 @@ export function applyComposerHostDocument(document: DraftDocument): boolean {
   }
   useComposerDraftStore.setState((state) => {
     const current = ensureDraft(state.drafts, key);
-    if (current.generation > current.syncedGeneration) {
+    // A dirty row keeps its content. A copy whose content equals the clean
+    // row's changes nothing local either: the caret moved here reaches the
+    // host with the next content edit.
+    if (
+      current.generation > current.syncedGeneration ||
+      (state.drafts[key] !== undefined &&
+        sameJsonContent(current.content, document.portable.content))
+    ) {
       return {
         drafts: {
           ...state.drafts,
@@ -1354,12 +1363,9 @@ export function collectComposerDirtyWrites(): ReadonlyArray<{
 
 /**
  * A draft nobody has typed into has nothing to back up, and minting a row for
- * it is not free. `setSelection` - a CARET MOVE alone - mints a `draftId` and
- * bumps `generation`, so merely clicking into an empty composer makes it
- * dirty and publishable; submit then retires the id
- * (`fenceAndDetachSubmittedDraft`) and the next caret move mints another. That
- * is one cloud row per idle composer per host, and every one of them showed up
- * on the landing page as an "Untitled draft" row.
+ * it is not free: an empty row with no content edit recorded is never
+ * published, so an idle composer never becomes a cloud row or an "Untitled
+ * draft" on the landing page.
  *
  * The condition is `revision === 0` - no content edit recorded on this chat's
  * composer yet - and deliberately not "has no host row yet". The two differ
