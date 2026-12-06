@@ -40,7 +40,6 @@ import {
 import { acquireCredentialsLock } from "@traycer/protocol/config/credentials-lock";
 import {
   credentialAccountHash,
-  readSidecar,
   type CredentialRetirementHistory,
 } from "@traycer/protocol/config/credentials-wal";
 import { credentialsSignOutGenerationPath } from "@traycer/protocol/config/credentials-sign-out";
@@ -97,7 +96,6 @@ import { PerWindowState } from "../../windows/per-window-state";
 import {
   UNDELIVERED_SEND_STORE_NAMES,
   undeliveredSendRecordKey,
-  type UndeliveredSendsRequest,
 } from "@traycer-clients/shared/undelivered-sends-operations";
 
 const AUTHN_BASE_URL = "http://authn.file-token-store.test";
@@ -2126,19 +2124,6 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         stillAdmitted: () => true,
       });
       return loaded?.records[key]?.value;
-    }
-
-    async function savePick(
-      state: DesktopStateService,
-      accountId: string,
-    ): Promise<void> {
-      await state.load();
-      await state.setItem({
-        requestId: `pick-${accountId}`,
-        id: { key, accountId },
-        value: pick,
-      });
-      await state.flush();
     }
 
     it("keeps the picks of an account that never signed out when an older build's journal dropped a receipt while the desktop was quit", async () => {
