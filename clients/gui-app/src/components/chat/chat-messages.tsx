@@ -4464,15 +4464,20 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     activeNavigationSettleCleanupRef.current = null;
     reissuingScrollRequestIdRef.current = null;
   }, []);
-  // What a hide records for its show. A kept box that has an area answers from
-  // what the list already knows rather than from the node: the box is not
-  // collapsing, so the node would answer the same at the cost of laying the
-  // document out. It is `null` exactly where the node read is - a free reader
-  // with no reported position - and otherwise opens the kept concealment. A
-  // box that may collapse, or that is already 0x0, is read as before.
+  // What a hide records for its show. A list in a kept box that has an area
+  // answers from what it already knows rather than from the node: the box is
+  // not collapsing, so the node would answer the same at the cost of laying
+  // the document out. It is `null` exactly where the node read is - a free
+  // reader with no reported position - and otherwise opens the kept
+  // concealment. A box that may collapse or is already 0x0, or a transcript
+  // with no list (an empty chat draws none), is read as before.
   const concealScrollGeometry =
     useCallback((): ConcealedScrollGeometry | null => {
-      if (keptBoxHasArea === null || !keptBoxHasArea()) {
+      if (
+        keptBoxHasArea === null ||
+        !keptBoxHasArea() ||
+        chatTimelineRef.current === null
+      ) {
         return readIntactConcealedGeometry(
           chatTimelineRef.current?.getScrollableNode(),
           lastVisibleScrollTopRef.current,
@@ -4499,7 +4504,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     keptConcealmentRef.current = null;
     if (kept === null || kept.scrolled) return false;
     if (
-      activeNavigationSettleCleanupRef.current !== null ||
+      inFlightNavigationSettleRef.current !== null ||
       followLatchRef.current?.hasPendingEndCorrection() === true
     ) {
       return false;

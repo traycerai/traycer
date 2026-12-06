@@ -130,9 +130,11 @@ async function open(page: Page, warm: boolean): Promise<void> {
     .toBe(true);
   await clickSwitch(page, "short");
   if (!warm) return;
-  // A warm-up round trip: the claim is about switches after the first.
-  await clickSwitch(page, "long");
-  await clickSwitch(page, "short");
+  // A warm-up round trip: the claim is about switches after the first. Each
+  // leg settles, so no landing is still in flight when the timed switch shows
+  // the thread again - a show with one in flight takes the live check.
+  await switchTo(page, "long");
+  await switchTo(page, "short");
 }
 
 /** The reader wheels into the middle of the long transcript and rests there. */

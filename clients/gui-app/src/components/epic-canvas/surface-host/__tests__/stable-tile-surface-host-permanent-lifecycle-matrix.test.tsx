@@ -16,6 +16,7 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import * as Y from "yjs";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
+import { CHAT_ANCHOR_SETTLE_FALLBACK_MS } from "@/components/chat/chat-messages";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -27,6 +28,7 @@ import {
   __setChatStreamClientFactoryForTests,
 } from "@/lib/registries/chat-session-registry";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
@@ -2837,7 +2839,7 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
     expect(hideReads.length).toBeGreaterThan(0);
   });
 
-  it("row 34 - a free reader whose navigation is still settling at the hide takes the live check on show", async () => {
+  it("row 34 - a free reader whose navigation is still landing at the show takes the live check on show", async () => {
     const { container, scrollNode } = await mountLongTrackedChat(80);
     await parkFreeReader(scrollNode);
     await advanceLegendListTime(PILL_SHOW_DEBOUNCE_MS + 40);
@@ -2846,12 +2848,13 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
     ).getByRole("button", { name: "Scroll to end" });
     const geometry = observeScrollGeometryReads(scrollNode);
 
-    // The pick is issued and has not landed when the record is hidden.
     act(() => {
       fireEvent.click(pill);
     });
     setTopLevelVisible(CHAT_TRACKED.instanceId, false);
-    await settleLegendList();
+    // No clock advance since the click: its loop has not validated and
+    // settled, so it is still in flight when the record is shown (row 35 is
+    // the same sequence after the loop has ended).
     const showReads = geometry.capture(() =>
       setTopLevelVisible(CHAT_TRACKED.instanceId, true),
     );
@@ -2862,5 +2865,89 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
     // at the strict bottom, as the old read-on-show path ends too.
     expect(scrollNode.dataset.scrollMode).toBe("following-end");
     expect(scrollNode.scrollTop).toBe(maxScrollTopFor(scrollNode));
+  });
+
+  it("row 35 - a navigation that has fully settled at the strict bottom, then a hide and show with nothing between, reads no scroll geometry", async () => {
+    const { container, scrollNode } = await mountLongTrackedChat(80);
+    await parkFreeReader(scrollNode);
+    await advanceLegendListTime(PILL_SHOW_DEBOUNCE_MS + 40);
+    const pill = within(
+      hostedRecord(container, CHAT_TRACKED.instanceId),
+    ).getByRole("button", { name: "Scroll to end" });
+    act(() => {
+      fireEvent.click(pill);
+    });
+    await settleLegendList();
+    await advanceLegendListTime(CHAT_ANCHOR_SETTLE_FALLBACK_MS * 4);
+    expect(scrollNode.dataset.scrollMode).toBe("following-end");
+    expect(scrollNode.scrollTop).toBe(maxScrollTopFor(scrollNode));
+    const atBottom = scrollNode.scrollTop;
+    const geometry = observeScrollGeometryReads(scrollNode);
+
+    const hideReads = geometry.capture(() =>
+      setTopLevelVisible(CHAT_TRACKED.instanceId, false),
+    );
+    const showReads = geometry.capture(() =>
+      setTopLevelVisible(CHAT_TRACKED.instanceId, true),
+    );
+    await settleLegendList();
+
+    expect(hideReads).toEqual([]);
+    expect(showReads).toEqual([]);
+    expect(scrollNode.dataset.scrollMode).toBe("following-end");
+    expect(scrollNode.scrollTop).toBe(atBottom);
+  });
+  it("row 36 - an empty loaded chat hidden while a cross-tile jump waits for its first row: the landing stays parked until the show, then lands", async () => {
+    const stream = installChatStreamFactory(new Map([[CHAT_TRACKED.id, []]]));
+    enableLegendListBrowserScrollEvents();
+    seedCanvas(pane("p1", [CHAT_TRACKED.instanceId]), [CHAT_TRACKED], "p1");
+    const { container } = renderMatrix(undefined);
+    await waitFor(() => {
+      const record = queryHostedRecord(container, CHAT_TRACKED.instanceId);
+      expect(record?.querySelector('[data-testid="chat-tile"]')).not.toBeNull();
+    });
+    await settleLegendList();
+    const record = hostedRecord(container, CHAT_TRACKED.instanceId);
+    expect(
+      record.querySelector('[data-testid="chat-messages-scroll"]'),
+    ).toBeNull();
+
+    const target = `${CHAT_TRACKED.id}-message-40`;
+    act(() => {
+      useChatTranscriptJumpStore
+        .getState()
+        .requestJump(CHAT_TRACKED.hostId, CHAT_TRACKED.id, {
+          kind: "message",
+          messageId: target,
+        });
+    });
+    setTopLevelVisible(CHAT_TRACKED.instanceId, false);
+    await settleLegendList();
+
+    const messages = buildLongTranscriptMessages(CHAT_TRACKED, 80);
+    setLegendListScrollContainerScrollHeightOverride(
+      transcriptScrollHeightPx(messages.length),
+    );
+    stream.pushMessages(CHAT_TRACKED.id, messages);
+    await settleLegendList();
+
+    const highlighted = (): Element | null =>
+      hostedRecord(container, CHAT_TRACKED.instanceId).querySelector(
+        '[class*="ring-primary/80"]',
+      );
+    const scrollNode = messagesScroll(container, CHAT_TRACKED.instanceId);
+    // Parked while hidden: the list sits at its bootstrap end, nothing has
+    // landed on the target row and its highlight is not spent.
+    expect(highlighted()).toBeNull();
+    expect(scrollNode.scrollTop).toBe(maxScrollTopFor(scrollNode));
+
+    setTopLevelVisible(CHAT_TRACKED.instanceId, true);
+    await settleLegendList();
+
+    const targetTop = LEGEND_LIST_HEADER_PX + 40 * LEGEND_LIST_ROW_HEIGHT_PX;
+    expect(highlighted()).not.toBeNull();
+    expect(Math.abs(scrollNode.scrollTop - targetTop)).toBeLessThan(
+      LEGEND_LIST_ROW_HEIGHT_PX,
+    );
   });
 });
