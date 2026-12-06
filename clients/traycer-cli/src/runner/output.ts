@@ -8,7 +8,12 @@ import { writeStderr, writeStdout } from "./std-write";
 // `type`. Terminal events use `type: "result"` and discriminate further
 // on `status`.
 
-export interface ProgressEvent {
+export interface ProgressPurge {
+  readonly version: string;
+  readonly reason: "yanked" | "absent";
+}
+
+interface ProgressEventBase {
   readonly type: "progress";
   readonly stage: string;
   readonly percent: number | null;
@@ -36,6 +41,13 @@ export interface ProgressEvent {
   readonly timestamp: string;
 }
 
+export type ProgressEvent =
+  | ProgressEventBase
+  | (ProgressEventBase & {
+      readonly stage: "purge";
+      readonly purge: ProgressPurge;
+    });
+
 export interface ResultOkEvent {
   readonly type: "result";
   readonly status: "ok";
@@ -61,7 +73,7 @@ export type RunnerEvent = ProgressEvent | ResultOkEvent | ResultErrorEvent;
 // Every field is required (no optional `?:` per project style); pass
 // `null` for unknowns. `stage` is the only field a caller is required
 // to populate with a meaningful value.
-export interface ProgressInfo {
+interface ProgressInfoBase {
   readonly stage: string;
   readonly message: string | null;
   readonly percent: number | null;
@@ -86,6 +98,13 @@ export interface ProgressInfo {
    */
   readonly workUnits: number | null;
 }
+
+export type ProgressInfo =
+  | ProgressInfoBase
+  | (ProgressInfoBase & {
+      readonly stage: "purge";
+      readonly purge: ProgressPurge;
+    });
 
 // Output sink the runner hands to each command. In JSON mode it writes
 // NDJSON events to stdout; in human mode it writes free-form text. The
@@ -235,6 +254,21 @@ export function createOutput(runtime: RuntimeContext): Output {
     return {
       progress: (info) => {
         if (runtime.noProgress) return;
+        if ("purge" in info) {
+          const event: ProgressEvent = {
+            type: "progress",
+            stage: info.stage,
+            percent: info.percent,
+            bytes: info.bytes,
+            totalBytes: info.totalBytes,
+            workUnits: info.workUnits,
+            message: info.message,
+            timestamp: now(),
+            purge: info.purge,
+          };
+          writeStdoutLine(JSON.stringify(event));
+          return;
+        }
         const event: ProgressEvent = {
           type: "progress",
           stage: info.stage,
