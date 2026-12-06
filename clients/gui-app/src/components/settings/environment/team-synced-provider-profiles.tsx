@@ -92,7 +92,6 @@ export function TeamSyncedProviderProfiles(props: {
   const [acceptedRequest, setAcceptedRequest] =
     useState<typeof signInRequest>(null);
   const [session, setSession] = useState(0);
-  const environmentId = source.kind === "pool" ? source.environmentId : null;
   useEffect(() => {
     if (acceptedRequest !== null && acceptedRequest === signInRequest) {
       onSignInHandled();

@@ -68,7 +68,9 @@ describe("a team sign-in whose row is not listed yet", () => {
       within(dialog).getByRole("button", { name: "Sign in" }),
     );
 
-    expect(await within(dialog).findByText("Couldn't confirm sign-in.")).toBeTruthy();
+    expect(
+      await within(dialog).findByText("Couldn't confirm sign-in."),
+    ).toBeTruthy();
     expect(within(dialog).getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(colourWrites()).toEqual([]);
 
@@ -215,18 +217,28 @@ async function startSwitchBeforeDestinationIsListed(
 
 describe("a team Switch account whose destination is not listed yet", () => {
   it("keeps an unresolved Switch open without selecting or writing a color", async () => {
-    const { harness } =
-      await startSwitchBeforeDestinationIsListed("signed-in");
+    const { harness } = await startSwitchBeforeDestinationIsListed("signed-in");
     const dialog = screen.getByRole("dialog", { name: "Add a profile" });
-    expect(await within(dialog).findByText("Couldn't confirm sign-in.")).toBeTruthy();
+    expect(
+      await within(dialog).findByText("Couldn't confirm sign-in."),
+    ).toBeTruthy();
     expect(within(dialog).getByRole("button", { name: "Retry" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Claude Code profile: Team login profile", hidden: true })).toBeTruthy();
+    expect(
+      screen.getByRole("button", {
+        name: "Claude Code profile: Team login profile",
+        hidden: true,
+      }),
+    ).toBeTruthy();
     expect(colourWrites()).toEqual([]);
     expect(harness.paramsOf("providers.cancelLogin")).toEqual([]);
 
     await userEvent.click(within(dialog).getByRole("button", { name: "Done" }));
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(screen.getByRole("button", { name: "Claude Code profile: Team login profile" })).toBeTruthy();
+    expect(
+      screen.getByRole("button", {
+        name: "Claude Code profile: Team login profile",
+      }),
+    ).toBeTruthy();
     expect(colourWrites()).toEqual([]);
   });
 
@@ -294,5 +306,4 @@ describe("a team Switch account whose destination is not listed yet", () => {
       }),
     ).toBeTruthy();
   });
-
 });

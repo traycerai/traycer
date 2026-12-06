@@ -442,21 +442,43 @@ describe("a team sign-in result that names an id the list folded into another ro
     const oldId = "offered-alias";
     const list = teamProfileRecordsBodyWithHistory([ACCOUNT_A, ACCOUNT_B], {
       removed: [],
-      aliases: [{ harnessId: "claude", sourceScope: "environment", oldProfileId: oldId, profileId: ACCOUNT_B.profileId }],
+      aliases: [
+        {
+          harnessId: "claude",
+          sourceScope: "environment",
+          oldProfileId: oldId,
+          profileId: ACCOUNT_B.profileId,
+        },
+      ],
     });
-    await mountSignInThatReads({ kind: "already-signed-in", profileId: oldId }, list);
-    await userEvent.click(await screen.findByRole("button", { name: "Manage" }));
-    await userEvent.click(await screen.findByRole("button", { name: "Switch account" }));
+    await mountSignInThatReads(
+      { kind: "already-signed-in", profileId: oldId },
+      list,
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Manage" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Switch account" }),
+    );
     const dialog = await screen.findByRole("dialog", { name: "Add a profile" });
-    await userEvent.click(within(dialog).getByRole("button", { name: "Sign in" }));
-    expect(await within(dialog).findByText("Already signed in as Account B")).toBeTruthy();
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Sign in" }),
+    );
+    expect(
+      await within(dialog).findByText("Already signed in as Account B"),
+    ).toBeTruthy();
     showList(list);
     revision = "11";
     await advance(POLL_MS);
-    expect(within(dialog).getAllByRole("button", { name: "Use" })).toHaveLength(1);
+    expect(within(dialog).getAllByRole("button", { name: "Use" })).toHaveLength(
+      1,
+    );
     await userEvent.click(within(dialog).getByRole("button", { name: "Use" }));
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(screen.getByRole("button", { name: "Claude Code profile: Account B" })).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Claude Code profile: Account B" }),
+    ).toBeTruthy();
     expect(colourWrites()).toEqual([]);
   });
 

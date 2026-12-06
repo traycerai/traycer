@@ -38,7 +38,9 @@ export async function mountTeamProviders(options: {
   readonly answerAfterRequest: () => TeamAwaitLoginWireAnswer;
   readonly startAnswer?: TeamStartLoginWireAnswer;
   readonly startAnswerAt?: (startIndex: number) => TeamStartLoginWireAnswer;
-  readonly answerAfterStart?: (startIndex: number) => TeamAwaitLoginWireAnswer | Promise<TeamAwaitLoginWireAnswer>;
+  readonly answerAfterStart?: (
+    startIndex: number,
+  ) => TeamAwaitLoginWireAnswer | Promise<TeamAwaitLoginWireAnswer>;
 }): Promise<TeamBoundaryPageHarness> {
   teamProfileRecordHttpBoundary.list = {
     status: 200,
@@ -62,12 +64,17 @@ export async function mountTeamProviders(options: {
       "providers.startLogin": () => {
         starts += 1;
         awaits = 0;
-        return options.startAnswerAt?.(starts) ?? options.startAnswer ?? teamLoginStartedAnswer();
+        return (
+          options.startAnswerAt?.(starts) ??
+          options.startAnswer ??
+          teamLoginStartedAnswer()
+        );
       },
       "providers.awaitLogin": () => {
         awaits += 1;
         return awaits === 1
-          ? (starts > 1 ? options.answerAfterStart?.(starts) : undefined) ?? teamAwaitLoginSignInRequestAnswer()
+          ? ((starts > 1 ? options.answerAfterStart?.(starts) : undefined) ??
+              teamAwaitLoginSignInRequestAnswer())
           : options.answerAfterRequest();
       },
     },

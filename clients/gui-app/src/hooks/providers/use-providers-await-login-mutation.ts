@@ -128,7 +128,8 @@ function withoutLoginCapability(
             ...cached,
             ...parsed,
             auth:
-              parsed.profileId === awaitedProfileId && parsed.auth.status !== "authenticated"
+              parsed.profileId === awaitedProfileId &&
+              parsed.auth.status !== "authenticated"
                 ? cached.auth
                 : parsed.auth,
             enabled: cached.enabled,

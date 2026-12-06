@@ -1515,6 +1515,15 @@ export function useProviderDestinationLoginFlow(
             }, AMBIENT_AUTH_PENDING_REPOLL_DELAY_MS);
             return true;
           };
+          const settleRecordingEnd = (): void => {
+            awaitOutcomeRef.current = null;
+            if (mode === "reauth" && existingProfileId === null) {
+              releaseEndedAttempt();
+              setState({ kind: "start" });
+            } else {
+              fail(failureMessages.notFinished, "authentication", null, false);
+            }
+          };
           const settleAwaitAnswer = (
             result: AwaitLoginAnswer,
             profileOutcome: SettledProfileOutcome | null,
@@ -1558,13 +1567,7 @@ export function useProviderDestinationLoginFlow(
               return;
             }
             if (target === null && result.signInRecordingEnded !== null) {
-              awaitOutcomeRef.current = null;
-              if (mode === "reauth" && existingProfileId === null) {
-                releaseEndedAttempt();
-                setState({ kind: "start" });
-              } else {
-                fail(failureMessages.notFinished, "authentication", null, false);
-              }
+              settleRecordingEnd();
               return;
             }
             const resolution = classifyAwaitResultForAttempt(result, {
@@ -1734,6 +1737,7 @@ export function useProviderDestinationLoginFlow(
       profileOutcomes,
       target,
       reportCancellation,
+      releaseEndedAttempt,
       restart,
       settleAttempt,
       settleProfileOutcome,

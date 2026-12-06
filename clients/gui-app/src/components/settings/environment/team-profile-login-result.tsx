@@ -400,7 +400,11 @@ function MissingTeamLoginProfile(props: {
       <ResultFooter
         message="Couldn't confirm sign-in."
         onDone={props.onClose}
-        action={<Button type="button" size="sm" onClick={props.onRetry}>Retry</Button>}
+        action={
+          <Button type="button" size="sm" onClick={props.onRetry}>
+            Retry
+          </Button>
+        }
       />
     );
   const isExistingAccountSwitch =

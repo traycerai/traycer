@@ -8000,22 +8000,54 @@ describe("<ProvidersSettingsPanel />", () => {
   it.each(["submit-first", "recording-first"] as const)(
     "does not restart a refused recording when noActiveLogin arrives %s",
     async (order) => {
-      providerMocks.listResult.data = { providers: [codePasteReauthProviderState()] };
-      render(<TooltipProvider><ProvidersSettingsPanel /></TooltipProvider>);
+      providerMocks.listResult.data = {
+        providers: [codePasteReauthProviderState()],
+      };
+      render(
+        <TooltipProvider>
+          <ProvidersSettingsPanel />
+        </TooltipProvider>,
+      );
       openProfilesTab();
       fireEvent.click(screen.getByRole("menuitem", { name: "Work" }));
       fireEvent.click(screen.getByRole("button", { name: "Manage profile" }));
       fireEvent.click(screen.getByRole("button", { name: "Switch account" }));
-      await waitFor(() => expect(providerMocks.startLoginMutate).toHaveBeenCalledTimes(1));
+      await waitFor(() =>
+        expect(providerMocks.startLoginMutate).toHaveBeenCalledTimes(1),
+      );
       const [, start] = firstStartLoginCall();
-      await act(() => { start.onSuccess({ url: "https://login.example.test", started: true, profileId: "managed-1" }); return Promise.resolve(); });
-      fireEvent.paste(screen.getByLabelText("Paste the code"), { clipboardData: { getData: () => "abc123#xyz789" } });
+      await act(() => {
+        start.onSuccess({
+          url: "https://login.example.test",
+          started: true,
+          profileId: "managed-1",
+        });
+        return Promise.resolve();
+      });
+      fireEvent.paste(screen.getByLabelText("Paste the code"), {
+        clipboardData: { getData: () => "abc123#xyz789" },
+      });
       const [, submit] = firstSubmitLoginCodeCall();
       const [, answer] = firstAwaitLoginCall();
       const finishSubmit = () => submit.onSuccess({ outcome: "noActiveLogin" });
-      const finishRecording = () => answer.onSuccess({ codeRejected: false, signInRecordingEnded: "forbidden", state: null });
-      act(() => { if (order === "submit-first") { finishSubmit(); finishRecording(); } else { finishRecording(); finishSubmit(); } });
-      expect(await screen.findByText("Sign-in did not finish. Try again.")).toBeDefined();
+      const finishRecording = () =>
+        answer.onSuccess({
+          codeRejected: false,
+          signInRecordingEnded: "forbidden",
+          state: null,
+        });
+      act(() => {
+        if (order === "submit-first") {
+          finishSubmit();
+          finishRecording();
+        } else {
+          finishRecording();
+          finishSubmit();
+        }
+      });
+      expect(
+        await screen.findByText("Sign-in did not finish. Try again."),
+      ).toBeDefined();
       expect(providerMocks.startLoginMutate).toHaveBeenCalledTimes(1);
       expect(screen.queryByText(/sign-in link expired/i)).toBeNull();
       expect(screen.queryByText("Signed in as")).toBeNull();
