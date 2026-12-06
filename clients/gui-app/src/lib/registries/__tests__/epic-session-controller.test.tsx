@@ -23060,7 +23060,6 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
       // without ever being sealed.
       describe("held by two carry sources", () => {
         const A_WORD = "tk1";
-        // B's window typed the same word: its archive holds what A's does.
         const B_WORD = "tk1 by B";
 
         function shownDoc(
@@ -23159,7 +23158,7 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
         async function takeOverFromB(
           opened: TwoSources,
           name: string,
-          beforeSeed: (() => void) | undefined,
+          lateWord: string | undefined,
         ) {
           const { rig, b, aGuid, bPosition } = opened;
           const epoch = `${name}-c-epoch`;
@@ -23167,6 +23166,19 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
           const seed = new Y.Doc();
           onTestFinished(() => seed.destroy());
           Y.applyUpdate(seed, Y.encodeStateAsUpdate(shownDoc(b.handle, rig)));
+          const bGuid = `${name}-b-guid`;
+          const writesBeforeTyping = b.firstLane.updates.length;
+          if (lateWord !== undefined) {
+            const fragment = b.handle.store
+              .getState()
+              .getArtifactFragment(rig.artifactId);
+            assertTestFixture(fragment, "expected B's displayed body");
+            appendArtifactParagraph(fragment, lateWord);
+            await flushSuccessor(b);
+            await waitFor(() =>
+              expect(b.firstLane.updates).toHaveLength(writesBeforeTyping + 1),
+            );
+          }
           const receipt = snapshotCoverage(
             aGuid,
             shownDoc(rig.sourceHandle, rig),
@@ -23202,23 +23214,54 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
           assertTestFixture(firstLane, "expected C's body lane");
           const worker = rig.spy.workers.at(2);
           assertTestFixture(worker, "expected C's worker");
-          const frame = artifactSubscribeServerFrameSchemaV15.parse({
-            kind: "doc",
-            hasBinaryPayload: true,
-            authorityEpoch: epoch,
-            artifactId: rig.artifactId,
-            docGuid: guid,
-            stateVectorBase64: encodeDocStateVectorBase64(seed),
-            readOnly: true,
-            ...(bPosition === undefined ? {} : { publishedSeq: bPosition + 1 }),
-            seedCoverage: receipt,
-          });
-          if (frame.kind !== "doc") throw new Error("expected doc frame");
-          beforeSeed?.();
-          await act(async () => {
-            firstLane.callbacks.onDoc(frame, Y.encodeStateAsUpdate(seed));
-            await worker.flush();
-          });
+          const serve = async (readOnly: boolean) => {
+            const frame = artifactSubscribeServerFrameSchemaV15.parse({
+              kind: "doc",
+              hasBinaryPayload: true,
+              authorityEpoch: epoch,
+              artifactId: rig.artifactId,
+              docGuid: guid,
+              stateVectorBase64: encodeDocStateVectorBase64(seed),
+              ...(readOnly ? { readOnly: true } : {}),
+              ...(bPosition === undefined ? {} : { publishedSeq: bPosition }),
+              seedCoverage: receipt,
+            });
+            if (frame.kind !== "doc") throw new Error("expected doc frame");
+            await act(async () => {
+              firstLane.callbacks.onDoc(frame, Y.encodeStateAsUpdate(seed));
+              await worker.flush();
+            });
+          };
+          await serve(true);
+          if (lateWord !== undefined) {
+            expect(firstLane.updates).toHaveLength(0);
+            const write = b.firstLane.updates[writesBeforeTyping];
+            assertTestFixture(write, "expected B's unacknowledged edit");
+            expect(write.docGuid).toBe(bGuid);
+            const saved = new Y.Doc();
+            onTestFinished(() => saved.destroy());
+            Y.applyUpdate(saved, Y.encodeStateAsUpdate(seed));
+            Y.applyUpdate(saved, write.update);
+            expect(
+              artifactParagraphTexts(
+                saved.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
+              ),
+            ).toEqual([PUBLISHED, A_WORD, B_WORD, lateWord]);
+            expect(b.handle.readBodyDelivery?.(rig.artifactId).inFlight).toBe(
+              true,
+            );
+            if (bPosition === undefined)
+              throw new Error("expected B's earlier acknowledged position");
+            // C's seed still names the earlier position when B answers for the late word.
+            await act(async () => {
+              deliverPositionedDocAck(b.firstLane, `${name}-b-epoch`, {
+                docGuid: bGuid,
+                coverageStateVectorBase64: encodeDocStateVectorBase64(saved),
+                publishedSeq: bPosition + 1,
+              });
+              await b.worker.flush();
+            });
+          }
           await waitFor(() => {
             const current = rig.registry.peek(rig.epicId);
             expect(current).not.toBeNull();
@@ -23234,30 +23277,6 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
             handle,
             worker,
             firstLane,
-          };
-          const serve = async (readOnly: boolean) => {
-            const frame = artifactSubscribeServerFrameSchemaV15.parse({
-              kind: "doc",
-              hasBinaryPayload: true,
-              authorityEpoch: epoch,
-              artifactId: rig.artifactId,
-              docGuid: guid,
-              stateVectorBase64: encodeDocStateVectorBase64(seed),
-              ...(readOnly ? { readOnly: true } : {}),
-              ...(bPosition === undefined
-                ? {}
-                : { publishedSeq: bPosition + 1 }),
-              seedCoverage: receipt,
-            });
-            if (frame.kind !== "doc") throw new Error("expected doc frame");
-            await act(async () => {
-              pool.firstLane.callbacks.onDoc(
-                frame,
-                Y.encodeStateAsUpdate(seed),
-              );
-              await pool.worker.flush();
-            });
-            await flushSuccessor(pool);
           };
           await flushSuccessor(pool);
           return { pool, epoch, guid, seed, serve };
@@ -23280,39 +23299,42 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
           expect(shownBy(pool.handle, rig.artifactId)).toEqual([
             PUBLISHED,
             A_WORD,
+            B_WORD,
           ]);
         });
 
-        it("keeps a word typed before a read-only handoff until a writable copy takes it once", async () => {
-          const name = "unpositioned-two-rebind";
+        async function verifyLateWordOnWritableReturn(
+          opened: TwoSources,
+          name: string,
+        ) {
+          const { rig, writer, b } = opened;
           const word = "typed before the rebind";
-          const opened = await openTwoSources(name, 1451, 5);
-          const { rig, writer } = opened;
-          const served = await takeOverFromB(opened, name, () => {
-            expect(
-              rig.registry.heldArtifactBody(rig.epicId, rig.artifactId)?.source,
-            ).toBe(rig.sourceHandle);
-            appendArtifactParagraph(sourceFragment(rig), word);
-          });
+          const bWrites = b.firstLane.updates.length;
+          const served = await takeOverFromB(opened, name, word);
           const { pool, guid } = served;
-          expect(
-            rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
-          ).not.toBeNull();
-          await flushSuccessor(pool);
-          expect(writer.suspensions).not.toContain(true);
-          await flushSource(rig);
           writer.stop();
           await flushSource(rig);
           await flushSuccessor(pool);
-          // No read-only copy can take the word: it is kept, and nothing is sent.
-          expect(rig.registry.bodyCarrySources(rig.epicId)).toContain(
-            rig.sourceHandle,
-          );
           expect(sentOnLane(pool, guid)).toHaveLength(0);
-          // The same copy, now writable: the word is carried once.
           await served.serve(false);
-          await expectCarriedOnce(rig, served, word);
+          await waitFor(() => expect(sentOnLane(pool, guid)).toHaveLength(1));
+          expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(true);
+          expect(await expectCarriedOnce(rig, served, word)).toEqual([
+            PUBLISHED,
+            A_WORD,
+            B_WORD,
+            word,
+          ]);
+          // B sent the late word while serving and may not send again after handoff.
+          expect(b.firstLane.updates).toHaveLength(bWrites + 1);
+          expect(sentOnLane(pool, guid)).toHaveLength(1);
           expect(writer.suspensions).not.toContain(true);
+        }
+
+        it("keeps a word typed before a read-only handoff until a writable copy takes it once", async () => {
+          const name = "unpositioned-two-rebind";
+          const opened = await openTwoSources(name, 1451, 5);
+          await verifyLateWordOnWritableReturn(opened, name);
         });
 
         /**
@@ -23381,43 +23403,16 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
           expect(shownBy(pool.handle, rig.artifactId)).toEqual([
             PUBLISHED,
             A_WORD,
+            B_WORD,
           ]);
         });
 
         it("keeps a word typed before a stale writer-open capture until a writable copy takes it once", async () => {
           const name = "unpositioned-two-stale-rebind";
-          const word = "typed before the rebind";
           const opened = await openTwoSources(name, 1471, 5);
-          const { rig, writer } = opened;
           const seen = goStaleOnce(opened);
-          const served = await takeOverFromB(opened, name, () => {
-            expect(
-              rig.registry.heldArtifactBody(rig.epicId, rig.artifactId)?.source,
-            ).toBe(rig.sourceHandle);
-            appendArtifactParagraph(sourceFragment(rig), word);
-          });
-          const { pool, guid } = served;
-          await waitFor(() =>
-            expect(seen.staleReads).toBeGreaterThanOrEqual(1),
-          );
-          await served.serve(true);
-          expect(
-            rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
-          ).not.toBeNull();
-          expect(seen.staleReads).toBeGreaterThanOrEqual(1);
-          await flushSuccessor(pool);
-          expect(writer.suspensions).not.toContain(true);
-          await flushSource(rig);
-          writer.stop();
-          await flushSource(rig);
-          await flushSuccessor(pool);
-          expect(rig.registry.bodyCarrySources(rig.epicId)).toContain(
-            rig.sourceHandle,
-          );
-          expect(sentOnLane(pool, guid)).toHaveLength(0);
-          await served.serve(false);
-          await expectCarriedOnce(rig, served, word);
-          expect(writer.suspensions).not.toContain(true);
+          await verifyLateWordOnWritableReturn(opened, name);
+          expect(seen.staleReads).toBe(1);
         });
       });
     });
