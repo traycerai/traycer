@@ -168,6 +168,10 @@ import {
   stageBodyObligation,
 } from "./runtime/worker/stage-artifact-body-replay";
 import {
+  inspectBodyCarrySources,
+  type BodyCarryInterval,
+} from "./runtime/worker/body-carry-source-reader";
+import {
   stageBodyCarries,
   type StagedBodyCarryBatch,
 } from "./runtime/worker/stage-body-carries";
@@ -3078,10 +3082,15 @@ export function createOpenEpicStore(
       docGuid,
       authority,
       keepCandidate = false,
+      intervals,
     }: {
       readonly docGuid: string;
       readonly authority: Y.Snapshot | null;
       readonly keepCandidate?: boolean;
+      readonly intervals?: ReadonlyMap<
+        ArtifactBodyReplaySource,
+        BodyCarryInterval
+      >;
     },
   ): StagedBodyCarries | null {
     const candidate = new Y.Doc({ guid: docGuid });
@@ -3091,7 +3100,7 @@ export function createOpenEpicStore(
       const attempt = new BodyCarryAttempt();
       const staged = stageBodyCarries(
         artifactId,
-        { candidate, authority, attempt },
+        { candidate, authority, attempt, intervals },
         captures,
       );
       assertOwedBodyCandidateCanInstall(artifactId, candidate);
@@ -3430,11 +3439,9 @@ export function createOpenEpicStore(
         const accepted = { value: false };
         const prepared: PreparedBodyEditorInstall[] = [];
         try {
-          if (staged.update !== null) {
-            if (staged.candidate === undefined) {
-              Y.applyUpdate(candidate, Y.encodeStateAsUpdate(resident));
-              Y.applyUpdate(candidate, staged.update);
-            }
+          if (staged.update !== null && staged.candidate === undefined) {
+            Y.applyUpdate(candidate, Y.encodeStateAsUpdate(resident));
+            Y.applyUpdate(candidate, staged.update);
             assertOwedBodyCandidateCanInstall(artifactId, candidate);
           }
           const currentAwareness = bodyDocs.awareness(artifactId);
@@ -4368,18 +4375,18 @@ export function createOpenEpicStore(
             if (isCurrent()) capture.covered();
             return { settlement: { kind: "wait", for: "coverage" } };
           }
-          const unreadableCapture = undeclaredBodyContentIn(
+          const { unreadable, intervals } = inspectBodyCarrySources(
             artifactId,
             capture.placements.flatMap((carry) =>
               carry.acknowledged !== undefined &&
               archives.has(carry.acknowledged.origin)
                 ? []
-                : replaySourceUpdates(carry.source),
+                : [carry.source],
             ),
           );
-          if (unreadableCapture !== null)
+          if (unreadable !== null)
             return {
-              settlement: { kind: "unreadable", content: unreadableCapture },
+              settlement: { kind: "unreadable", content: unreadable },
             };
           const generation = writableCarryGeneration(
             artifactId,
@@ -4432,6 +4439,7 @@ export function createOpenEpicStore(
               docGuid: target.docGuid,
               authority: seed === null ? null : completeSnapshot(seed.update),
               keepCandidate,
+              intervals,
             });
           }
           const prefix = tryAcknowledgeArchivePrefix(generation, capture);

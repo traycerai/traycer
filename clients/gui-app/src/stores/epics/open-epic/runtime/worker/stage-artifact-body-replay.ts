@@ -547,18 +547,25 @@ export function findUndeclaredBodyContent(
   const doc = new Y.Doc();
   try {
     Y.applyUpdate(doc, update);
-    if (!hasCompleteHistory(doc)) return null;
-    const bodyName = artifactBodyFragmentName(artifactId);
-    if (!doc.share.has(bodyName)) return null;
-    return undeclaredArtifactContent(
-      doc.getXmlFragment(bodyName),
-      artifactReplaySchema,
-    );
+    return undeclaredBodyContentInDoc(artifactId, doc);
   } catch {
     return null;
   } finally {
     doc.destroy();
   }
+}
+
+export function undeclaredBodyContentInDoc(
+  artifactId: string,
+  doc: Y.Doc,
+): string | null {
+  if (!hasCompleteHistory(doc)) return null;
+  const bodyName = artifactBodyFragmentName(artifactId);
+  if (!doc.share.has(bodyName)) return null;
+  return undeclaredArtifactContent(
+    doc.getXmlFragment(bodyName),
+    artifactReplaySchema,
+  );
 }
 
 /**

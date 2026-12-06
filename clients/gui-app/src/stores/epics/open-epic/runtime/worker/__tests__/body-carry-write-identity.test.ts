@@ -3,6 +3,7 @@ import * as Y from "yjs";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import type { OwedSource } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import {
+  AcknowledgedBodyCutReader,
   authoredBodyCut,
   captureRendererBodyCut,
   combineBodyCutCaptures,
@@ -1003,6 +1004,65 @@ it("resends a missing native prefix when a retry still contains the cut's basis"
   expect(Y.equalSnapshots(Y.snapshot(host), final)).toBe(true);
   Y.applyUpdate(host, firstWrite);
   expect(Y.equalSnapshots(Y.snapshot(host), final)).toBe(true);
+});
+
+it("can reoffer only the middle cut of an offered native sequence", () => {
+  const { base, cut, work } = authored("append");
+  const author = replica(301, base);
+  const peer = replica(201, base);
+  leaf(peer, 1).insert(0, "remote ");
+  const seed = Y.encodeStateAsUpdate(peer);
+  const reader = new AcknowledgedBodyCutReader();
+  onTestFinished(() => reader.destroy());
+  const cuts = [" A", " B", " C"].map((word, index) => {
+    const sequence = index + 1;
+    const basis = { previous: null, update: Y.encodeStateAsUpdate(author) };
+    const text = leaf(author, 0);
+    const update = transactionUpdate(author, () =>
+      text.insert(text.length, word),
+    );
+    const source = reader.capture(history, sequence, basis, update);
+    return {
+      work,
+      sourceBinding: cut.binding,
+      source,
+      authored: {
+        ...cut,
+        cutId: String(sequence),
+        sequence,
+        capture: () => source,
+      },
+    };
+  });
+  const attempt = new BodyCarryAttempt();
+  const first = stageBodyCarries(
+    artifactId,
+    {
+      candidate: replica(401, seed),
+      authority: Y.snapshot(peer),
+      attempt,
+    },
+    cuts,
+  );
+  expect(first.placedCarries).toEqual(cuts);
+  Y.applyUpdate(peer, requireWrite(first.update));
+  expect(leaf(peer, 0).toJSON()).toBe("base A B C");
+  attempt.offered();
+
+  for (const revision of [seed, base]) {
+    const receiver = replica(501, revision);
+    const retry = stageBodyCarries(artifactId, replica(601, revision), [
+      cuts[1],
+    ]);
+    expect(retry.placedCarries).toEqual([cuts[1]]);
+    Y.applyUpdate(receiver, requireWrite(retry.update));
+    expect(receiver.store.pendingStructs).toBeNull();
+    expect(receiver.store.pendingDs).toBeNull();
+    expect([leaf(receiver, 0).toJSON(), leaf(receiver, 1).toJSON()]).toEqual([
+      "base A B",
+      revision === seed ? "remote peer" : "peer",
+    ]);
+  }
 });
 
 it.each(["named", "held"] as const)(
