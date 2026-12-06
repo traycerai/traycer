@@ -1519,6 +1519,29 @@ describe("TeamTextItems editor", () => {
     ]);
   });
 
+  it.each([
+    ["an IME composition", { isComposing: true }],
+    ["Safari's IME confirmation", { keyCode: 229 }],
+  ])(
+    "keeps a saved value's edit open on an Enter that confirms %s",
+    async (_name, init) => {
+      const harness = mountEditor(
+        () => ({ items: [variable("development", 1)] }),
+        () => ({ outcome: "saved", revision: 2 }),
+      );
+      render(<TextItemsPage />, { wrapper: harness.Wrapper });
+      const row = await screen.findByRole("region", { name: "NODE_ENV" });
+      const field = within(row).getByLabelText("Value for NODE_ENV");
+      field.focus();
+      fireEvent.change(field, { target: { value: "next" } });
+      fireEvent.keyDown(field, { key: "Enter", ...init });
+      expect(document.activeElement).toBe(field);
+      expect(
+        harness.paramsOf("environment.configuration.items.put"),
+      ).toHaveLength(0);
+    },
+  );
+
   it("masks a saved key-shaped team variable", async () => {
     const item = configurationItem({
       kind: "variable",
