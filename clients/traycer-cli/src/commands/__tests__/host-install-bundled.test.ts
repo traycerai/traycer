@@ -10,11 +10,23 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createServer, type Server } from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { config } from "../../config";
 import { SERVICE_SETTLE_TIMEOUT_MS } from "../../host/swap-quiescence";
 import { buildProgram } from "../../index";
 import { makeKey, signBytes } from "../../installer/__tests__/minisign-fixture";
+import { createRegistryClient } from "../../registry/client";
+import {
+  startFaultServer,
+  closeFaultServer,
+} from "../../registry/__tests__/fault-server-test-helpers";
+import { makeSignatureFile } from "../../registry/__tests__/minisign-test-helpers";
+import { mldsaSignature } from "../../registry/__tests__/mldsa-test-helpers";
+import {
+  createFeedSigningKey,
+  signFeedPayload,
+} from "../../registry/__tests__/signed-feed-test-helpers";
 import { readHostInstallRecord } from "../../manifest/host-install";
 import {
   makeMldsaKey,
@@ -35,6 +47,7 @@ import { noopLogger } from "../../logger";
 
 const fake = vi.hoisted(() => ({
   dataRoot: "",
+  manifestUrl: "",
   createServiceInstallLifecycle: vi.fn(() => {
     throw new Error("The bytes-only install reached service registration");
   }),
@@ -42,6 +55,10 @@ const fake = vi.hoisted(() => ({
   registryClient:
     vi.fn<() => Pick<RegistryClient, "resolveAsset" | "downloadAndVerify">>(),
   serviceManagerUnreachable: vi.fn<() => Promise<boolean>>(),
+}));
+
+vi.mock("../../registry/manifest-url", () => ({
+  resolveManifestUrl: () => ({ url: fake.manifestUrl }),
 }));
 
 vi.mock("@traycer/protocol/config/data-root", async (importOriginal) => ({
@@ -112,6 +129,7 @@ let work: string;
 let archive: string;
 let descriptor: string;
 let originalPin: string | null;
+const servers: Server[] = [];
 
 beforeEach(() => {
   work = mkdtempSync(join(tmpdir(), "host-install-bundled-"));
@@ -137,11 +155,121 @@ beforeEach(() => {
   });
 });
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
   config.supportedHostVersion = originalPin;
   rmSync(work, { recursive: true, force: true });
+  fake.manifestUrl = "";
+  await Promise.all(servers.splice(0).map(closeFaultServer));
 });
+
+async function makeRegistryClientWithMissingArchiveSidecar(): Promise<void> {
+  const archiveBytes = readFileSync(archive);
+  const minisign = createFeedSigningKey();
+  const mldsa = makeMldsaKey();
+  const trusted: TrustedKeySet = {
+    keys: [minisign.key.trustedPublicKey],
+    sources: ["fixture"],
+    mldsaKeys: [parseMldsaPublicKey(mldsa.publicKeyText, "fixture")],
+  };
+  fake.loadTrustedKeys.mockResolvedValue(trusted);
+  let baseUrl = "";
+  const versionEntry: Record<string, unknown> = {
+    version: VERSION,
+    releasedAt: "2026-05-15T12:00:00Z",
+    releaseNotesUrl: "https://example.invalid/release-notes",
+    yanked: false,
+    deprecationReason: null,
+    requiredCliVersion: null,
+    platforms: {
+      [currentHostPlatformKey()]: {
+        available: true,
+        unavailableReason: null,
+        url: "",
+        sizeBytes: archiveBytes.byteLength,
+        sha256: createHash("sha256").update(archiveBytes).digest("hex"),
+        signatureUrl: "",
+        signatureAlgorithm: "minisign",
+        publicKeyId: minisign.keyId,
+        mirrors: [],
+      },
+    },
+  };
+  const platforms = versionEntry.platforms as Record<
+    string,
+    Record<string, unknown>
+  >;
+  const asset = platforms[currentHostPlatformKey()];
+  if (asset === undefined) throw new Error("fixture platform is unavailable");
+  baseUrl = await startFaultServer((request, response) => {
+    const path = request.url ?? "";
+    let status = 200;
+    let body = "";
+    if (path === "/versions.signed.json") {
+      Object.assign(asset, {
+        url: `${baseUrl}/archive`,
+        signatureUrl: `${baseUrl}/archive.minisig`,
+      });
+      const envelope = JSON.parse(
+        signFeedPayload(
+          JSON.stringify({
+            latest: VERSION,
+            versions: [
+              {
+                ...versionEntry,
+                platforms: { [currentHostPlatformKey()]: asset },
+              },
+            ],
+            schemaVersion: 2,
+            feed: "host",
+            target: "production",
+            policyRevision: 1,
+            policyDigest: "a".repeat(64),
+            generatedAt: new Date().toISOString(),
+            expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+          }),
+          minisign,
+        ),
+      ) as Record<string, unknown>;
+      envelope.mldsa = mldsaSignature(
+        Buffer.from(String(envelope.payload)),
+        String(envelope.signature),
+        mldsa,
+      );
+      body = JSON.stringify(envelope);
+    } else if (path === "/archive") {
+      response.writeHead(200, {
+        "content-length": String(archiveBytes.byteLength),
+      });
+      response.end(archiveBytes);
+      return;
+    } else if (path === "/archive.minisig") {
+      body = makeSignatureFile({
+        message: archiveBytes,
+        key: minisign.key,
+        trustedComment: "archive",
+        prehashed: true,
+      });
+    } else if (path === "/archive.minisig.mldsa") {
+      status = 404;
+    } else {
+      status = 404;
+    }
+    response.writeHead(status, {
+      "content-length": String(Buffer.byteLength(body)),
+    });
+    response.end(body);
+  }, servers);
+  fake.manifestUrl = `${baseUrl}/versions.signed.json`;
+  fake.registryClient.mockResolvedValue(
+    await createRegistryClient({
+      environment: "production",
+      transport: null,
+      onProgress: null,
+      requireTrustedKeys: true,
+    }),
+  );
+}
 
 function writeBundleArchive(): void {
   const runtime = join(work, "host-runtime");
@@ -334,6 +462,26 @@ describe("host install --bundled", () => {
     await expect(install(["--bundled", archive])).rejects.toMatchObject({
       code: CLI_ERROR_CODES.HOST_VERIFY_FAILED,
     });
+    expect(existsSync(hostInstallDir("production"))).toBe(false);
+  });
+});
+
+describe("host install from the signed registry", () => {
+  it("refuses a missing ML-DSA archive signature before service lifecycle or install", async () => {
+    writeBundleArchive();
+    await makeRegistryClientWithMissingArchiveSidecar();
+
+    let refusal: unknown;
+    try {
+      await install(["--release", VERSION]);
+    } catch (error) {
+      refusal = error;
+    }
+    expect(refusal).toMatchObject({
+      code: CLI_ERROR_CODES.HOST_VERIFY_FAILED,
+      message: expect.stringContaining("archive.minisig.mldsa"),
+    });
+    expect(fake.createServiceInstallLifecycle).not.toHaveBeenCalled();
     expect(existsSync(hostInstallDir("production"))).toBe(false);
   });
 });
