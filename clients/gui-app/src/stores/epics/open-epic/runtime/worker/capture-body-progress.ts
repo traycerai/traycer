@@ -127,8 +127,8 @@ export async function captureBodyProgress<Origin extends CaptureSource>(
     if (pin === undefined) return { kind: "blocked" };
     const manifest = await pin.manifest;
     if (isAborted()) return { kind: "wait", for: "proof" };
-    if (manifest.blocked === "unattributed-order")
-      return { kind: "wait", for: "capture" };
+    if (manifest.blocked === "unattributed-order" && pin.isCurrent())
+      return { kind: "unplaced" };
     if (manifest.bodyComplete !== true || !pin.isCurrent()) {
       return { kind: "wait", for: "capture" };
     }
