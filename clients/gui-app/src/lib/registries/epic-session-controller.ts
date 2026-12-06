@@ -2178,6 +2178,11 @@ function createEpicSessionController(): EpicSessionController {
           retryAtCapacity,
         });
       },
+      onExhausted: () => {
+        delete run.retryPoolMove;
+        entry.poolRetry = null;
+        present(entry, "failed", POOL_HOST_ID);
+      },
       onDecision: (winner) => {
         delete run.retryPoolMove;
         watchRepoint(args, winner);

@@ -294,6 +294,22 @@ async function exerciseConcurrentFailure({
     instance.commands.insertContent(" before failure");
   });
   expect(held.contains(document.activeElement)).toBe(true);
+  if (loss === "slow-pool-early-local-failure") {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(rig.spy.sessions).toHaveLength(4);
+    await closeCandidateStatus(rig, 3, "POOL_TASK_UNAVAILABLE");
+    expect(result.getByTestId("epic-repoint-failure")).toBeTruthy();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(rig.spy.sessions).toHaveLength(4);
+    fireEvent.click(result.getByRole("button", { name: "Retry" }));
+    await rig.flush();
+    expect(rig.spy.sessions).toHaveLength(5);
+    return;
+  }
   await act(async () => {
     await vi.advanceTimersByTimeAsync(16_000);
   });
@@ -534,6 +550,7 @@ export async function exerciseMountedMove(loss: string): Promise<void> {
   if (
     [
       "slow-pool-local-failure",
+      "slow-pool-early-local-failure",
       "slow-pool-both-fail",
       "slow-pool-task-refusal",
     ].includes(loss)
