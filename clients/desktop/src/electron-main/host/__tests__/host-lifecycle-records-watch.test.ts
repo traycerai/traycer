@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
-import { rm } from "node:fs/promises";
-import { basename, dirname } from "node:path";
+import { realpathSync } from "node:fs";
+import { rm, symlink } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("electron", () => ({
@@ -158,7 +159,7 @@ describe("HostLifecycle.onLifecycleRecordsChanged", () => {
     lifecycle.onLifecycleRecordsChanged(listener);
     await lifecycle.watchLifecycleRecords();
     expect(fsState.watchers).toHaveLength(1);
-    expect(fsState.watchers[0]?.directory).toBe(rootDir);
+    expect(fsState.watchers[0]?.directory).toBe(realpathSync.native(rootDir));
 
     const policyName = basename(hostLifecyclePolicyPath(rootDir));
     const supervisorName = basename(supervisorRecordPath(rootDir));
@@ -197,12 +198,42 @@ describe("HostLifecycle.onLifecycleRecordsChanged", () => {
     expect(kept).toHaveBeenCalledTimes(2);
   });
 
+  it("watches the real directory of a root reached through a symlinked parent", async () => {
+    const layout = await freshHostFsLayout(roots, "lifecycle-records-watch-");
+    const root = dirname(layout.rootDir);
+    const alias = join(root, "alias");
+    await symlink(root, alias, "junction");
+    const rootDir = join(alias, basename(layout.rootDir));
+    const lifecycle = new HostLifecycle({
+      layout: {
+        ...layout,
+        rootDir,
+        pidMetadataFile: join(rootDir, basename(layout.pidMetadataFile)),
+      },
+      bundledBinaryPath: null,
+      label: PRODUCTION_LABEL,
+      readyTimeoutMs: 1_000,
+      reachabilityProbe: undefined,
+    });
+    lifecycles.push(lifecycle);
+
+    await lifecycle.watchLifecycleRecords();
+
+    const canonical = realpathSync.native(layout.rootDir);
+    expect(canonical).not.toBe(rootDir);
+    expect(fsState.watchers.map((watcher) => watcher.directory)).toEqual([
+      canonical,
+    ]);
+  });
+
   it("installs one shared watcher however many times watchLifecycleRecords is called", async () => {
     const { lifecycle } = await newLifecycle();
     await lifecycle.watchLifecycleRecords();
     await lifecycle.watchLifecycleRecords();
     expect(fsState.watchers).toHaveLength(1);
-    expect(dirname(fsState.pidFile)).toBe(fsState.watchers[0]?.directory);
+    expect(fsState.watchers[0]?.directory).toBe(
+      realpathSync.native(dirname(fsState.pidFile)),
+    );
   });
 
   it("re-installs a fresh watcher on the next watchLifecycleRecords() call after the current one errors", async () => {
@@ -221,7 +252,9 @@ describe("HostLifecycle.onLifecycleRecordsChanged", () => {
 
     await lifecycle.watchLifecycleRecords();
     expect(fsState.watchers).toHaveLength(2);
-    expect(dirname(fsState.pidFile)).toBe(fsState.watchers[1]?.directory);
+    expect(fsState.watchers[1]?.directory).toBe(
+      realpathSync.native(dirname(fsState.pidFile)),
+    );
 
     // The re-installed watcher is live: a records edge on IT still notifies.
     const listener = vi.fn();

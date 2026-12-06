@@ -20,6 +20,7 @@ import {
 } from "@traycer/protocol/host/lifecycle";
 import { hostLifecyclePolicyPath } from "@traycer/protocol/config/host-lifecycle-policy";
 import { supervisorRecordPath } from "@traycer/protocol/config/supervisor-record";
+import { resolveWatchPath } from "@traycer-clients/shared/platform/watch-path";
 import type {
   DesktopLocalHostSnapshot,
   DesktopPublishedHostSnapshot,
@@ -821,7 +822,7 @@ export class HostLifecycle extends EventEmitter {
     // `HostLifecycleTransitions.startObserving`'s poll is the backstop for the
     // lifecycle-record edges.
     try {
-      const watcher = watch(rootDir, (_event, filename) => {
+      const watcher = watch(resolveWatchPath(rootDir), (_event, filename) => {
         if (filename === null) {
           this.notifyLifecycleRecordsChanged();
           if (this.pidWatchArmed) this.reloadSnapshotFromWatcher();
