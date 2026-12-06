@@ -45,6 +45,7 @@ import {
   providerNoticeToneSchema,
   toolCallManagedCommandSchema,
   toolCallSandboxSetupProposalStampSchema,
+  toolCallSandboxCreatedSchema,
   toolCallMcpAppStampSchema,
   toolCallArtifactStampSchema,
   workflowActivityEntrySchema,
@@ -596,9 +597,14 @@ export const toolCallCompletedEventSchemaPreSandboxSetupProposal = lazySchema(
       mcpApp: toolCallMcpAppStampSchema.nullable().optional(),
     }),
 );
-export const toolCallCompletedEventSchema = lazySchema(() =>
+export const toolCallCompletedEventSchemaPreSandbox = lazySchema(() =>
   toolCallCompletedEventSchemaPreSandboxSetupProposal.extend({
     sandboxSetupProposal: toolCallSandboxSetupProposalStampSchema.optional(),
+  }),
+);
+export const toolCallCompletedEventSchema = lazySchema(() =>
+  toolCallCompletedEventSchemaPreSandbox.extend({
+    sandbox: toolCallSandboxCreatedSchema.nullable().optional(),
   }),
 );
 // Frozen through chat.subscribe@1.30.
@@ -2111,7 +2117,8 @@ export type ImageResolutionUpdatedEvent = z.infer<
 function runtimeEventOptions<
   T extends
     | typeof toolCallCompletedEventSchema
-    | typeof toolCallCompletedEventSchemaPreSandboxSetupProposal,
+    | typeof toolCallCompletedEventSchemaPreSandboxSetupProposal
+    | typeof toolCallCompletedEventSchemaPreSandbox,
   A extends
     | typeof artifactOperationEventSchema
     | typeof artifactOperationEventSchemaPreHtml,
@@ -2172,7 +2179,8 @@ export const runtimeEventSchemaV12 = lazySchema(() =>
 function runtimeEvents<
   T extends
     | typeof toolCallCompletedEventSchema
-    | typeof toolCallCompletedEventSchemaPreSandboxSetupProposal,
+    | typeof toolCallCompletedEventSchemaPreSandboxSetupProposal
+    | typeof toolCallCompletedEventSchemaPreSandbox,
 >(toolCallCompleted: T) {
   return z.discriminatedUnion("type", [
     ...runtimeEventOptions(toolCallCompleted, artifactOperationEventSchema),
@@ -2187,6 +2195,9 @@ function runtimeEvents<
 
 export const runtimeEventSchemaPreSandboxSetupProposal = lazySchema(() =>
   runtimeEvents(toolCallCompletedEventSchemaPreSandboxSetupProposal),
+);
+export const runtimeEventSchemaPreSandbox = lazySchema(() =>
+  runtimeEvents(toolCallCompletedEventSchemaPreSandbox),
 );
 export const runtimeEventSchema = lazySchema(() =>
   runtimeEvents(toolCallCompletedEventSchema),

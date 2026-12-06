@@ -11,6 +11,7 @@ import {
   openChatEventSchemaPreProviderSelection,
   openMessageSchema,
   openMessageSchemaPreSandboxSetupProposal,
+  openMessageSchemaPreSandbox,
   openMessageSchemaPreFeedbackOrigin,
   openMessageSchemaPreConversationImages,
   openMessageSchemaPreFeedbackDraft,
@@ -24,6 +25,7 @@ import {
   openMessageSchemaPreDelivery,
 } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import {
+  messageSchema,
   messageSchemaPreFeedbackOrigin,
   messageSchemaPreMessageDelivery,
   messageSchemaPreBrowser,
@@ -806,6 +808,7 @@ export const chatTranscriptWindowSchemaPreProviderSelection = lazySchema(() =>
 /** Provider dispatch provenance first rides chat.subscribe@1.44. */
 export const chatTranscriptWindowSchema = lazySchema(() =>
   chatTranscriptWindowSchemaPreProviderSelection.extend({
+    messages: z.array(messageSchema),
     events: z.array(chatEventSchema),
   }),
 );
@@ -886,6 +889,11 @@ export const openChatTranscriptWindowSchemaPreSandboxSetupProposal = lazySchema(
     }),
 );
 /** The live tail: `chat.subscribe@1.48` adds the setup proposal stamp. */
+export const openChatTranscriptWindowSchemaPreSandbox = lazySchema(() =>
+  openChatTranscriptWindowSchemaPreSandboxSetupProposal.extend({
+    messages: z.array(openMessageSchemaPreSandbox),
+  }),
+);
 export const openChatTranscriptWindowSchema = lazySchema(() =>
   openChatTranscriptWindowSchemaPreSandboxSetupProposal.extend({
     messages: z.array(openMessageSchema),
@@ -1231,6 +1239,7 @@ export const chatRangeResponseSchemaPreProviderSelection = lazySchema(() =>
 /** Provider dispatch provenance first rides chat.subscribe@1.44. */
 export const chatRangeResponseSchema = lazySchema(() =>
   chatRangeResponseSchemaPreProviderSelection.extend({
+    messages: z.array(messageSchema),
     events: z.array(chatEventSchema),
   }),
 );
@@ -1328,6 +1337,11 @@ export const openChatRangeResponseSchemaPreSandboxSetupProposal = lazySchema(
     }),
 );
 /** The live range response: `chat.subscribe@1.48` adds the setup proposal stamp. */
+export const openChatRangeResponseSchemaPreSandbox = lazySchema(() =>
+  openChatRangeResponseSchemaPreSandboxSetupProposal.extend({
+    messages: z.array(openMessageSchemaPreSandbox),
+  }),
+);
 export const openChatRangeResponseSchema = lazySchema(() =>
   openChatRangeResponseSchemaPreSandboxSetupProposal.extend({
     messages: z.array(openMessageSchema),

@@ -39,6 +39,7 @@ import {
   chatSubscribeV147,
   chatSubscribeV148,
   chatSubscribeV149,
+  chatSubscribeV150,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -17063,7 +17064,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: 49,
+      latestMinor: 50,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -17295,6 +17296,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // @1.49: the open request's `expected` (owner key and public id); a
         // tile carrying one pins this minor, since an older host strips it.
         49: { contract: chatSubscribeV149 },
+        50: { contract: chatSubscribeV150 },
       },
     },
   },
