@@ -10,6 +10,7 @@ import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   FakeStreamClient,
+  ScreencastLineStreamClient,
   PEEK_NODE,
   clearScreencastOwner,
   hostDirectoryEntryModule,
@@ -41,6 +42,7 @@ vi.mock("sonner", () => ({
 // `browser-peek-tile-touch.test.tsx` covers it.
 vi.mock("@/hooks/ui/use-coarse-pointer", () => ({
   useCoarsePointer: () => true,
+  isCoarsePointer: () => true,
 }));
 
 vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () =>
@@ -63,15 +65,59 @@ function liveStream(): FakeStreamSession {
   return fixtureLiveStream(hookState);
 }
 
-function overlayButton(): HTMLElement {
-  return screen.getByRole("button", { name: "Browser screencast controls" });
-}
-
 function framesOfKind(
   stream: FakeStreamSession,
   kind: string,
 ): Array<Record<string, unknown>> {
   return stream.sentFrames.filter((frame) => frame.kind === kind);
+}
+
+function addressInput(): HTMLInputElement {
+  return screen.getByRole("textbox", { name: "Browser address" });
+}
+
+function imeInput(): HTMLInputElement {
+  return screen.getByRole("textbox", { name: "Browser IME input" });
+}
+
+function submitAddress(value: string): void {
+  const input = addressInput();
+  act(() => input.focus());
+  expect(document.activeElement).toBe(input);
+  fireEvent.change(input, { target: { value } });
+  const form = input.closest("form");
+  if (!(form instanceof HTMLFormElement))
+    throw new Error("expected the address form");
+  fireEvent.submit(form);
+}
+
+function emitAddressNavigation(stream: FakeStreamSession): void {
+  act(() => {
+    for (const loading of [true, false])
+      stream.emit(
+        {
+          kind: "navState",
+          hasBinaryPayload: false,
+          url: "https://landed.example",
+          canGoBack: false,
+          canGoForward: false,
+          loading,
+        },
+        null,
+      );
+  });
+}
+
+function emitTextFocusReadiness(
+  stream: FakeStreamSession,
+  supported: boolean,
+): void {
+  act(() => {
+    stream.emit(
+      { kind: "textFocusReady", hasBinaryPayload: false, supported },
+      null,
+    );
+  });
 }
 
 function emitStarted(stream: FakeStreamSession): void {
@@ -132,20 +178,6 @@ function presentLiveFrame(
   return loadScreencastImage();
 }
 
-/**
- * Focusing the overlay button re-focuses the hidden IME input (same relay the
- * desktop tile uses), which arms - identical handshake for both viewers, so
- * this mirrors `browser-peek-tile-chrome.test.tsx`'s `armPeekTile` rather
- * than simulating a tap for it (a tap before the arm epoch exists is
- * buffered pending a matching up, so it would not resolve here anyway).
- */
-function armPeekTile(stream: FakeStreamSession): void {
-  fireEvent.focus(overlayButton());
-  act(() => {
-    stream.emit({ kind: "armed", hasBinaryPayload: false, armEpoch: 1 }, null);
-  });
-}
-
 describe("BrowserPeekTile on a coarse pointer", () => {
   beforeEach(() => {
     hookState.visible = true;
@@ -198,8 +230,7 @@ describe("BrowserPeekTile on a coarse pointer", () => {
     ).toBe(true);
 
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
-    // A nav action arms first (queued until the host confirms) and only then
-    // sends - same handshake `armPeekTile` drives for input.
+    // The nav action waits for the host to grant control.
     act(() => {
       stream.emit(
         { kind: "armed", hasBinaryPayload: false, armEpoch: 1 },
@@ -209,45 +240,108 @@ describe("BrowserPeekTile on a coarse pointer", () => {
     expect(framesOfKind(stream, "goBack")).toHaveLength(1);
   });
 
-  it("a dialog renders as a sheet and answers dialogResponse", async () => {
-    renderPeekTile(
-      <BrowserPeekTile
-        scope={{ kind: "epic", epicId: "epic-1" }}
-        visible={hookState.visible}
-        onConvertToPip={() => {}}
-        onRequestNewTab={null}
-        onRequestCloseTab={null}
-        node={PEEK_NODE}
-        completeMeans="ended"
-      />,
-    );
-    const stream = liveStream();
-    presentLiveFrame(stream, 7, new Uint8Array([1, 2, 3]));
-    armPeekTile(stream);
-
-    act(() => {
-      stream.emit(
-        {
-          kind: "dialogOpened",
-          hasBinaryPayload: false,
-          generation: 1,
-          type: "confirm",
-          message: "Leave the page?",
-          defaultValue: "",
-        },
-        null,
+  it.each([true, false])(
+    "uses address Enter focus behavior for text-focus readiness=%s",
+    (supported) => {
+      hookState.streamClient = new ScreencastLineStreamClient(true, {
+        major: 2,
+        minor: 4,
+      });
+      renderPeekTile(
+        <BrowserPeekTile
+          scope={{ kind: "epic", epicId: "epic-1" }}
+          visible={hookState.visible}
+          onConvertToPip={() => {}}
+          onRequestNewTab={null}
+          onRequestCloseTab={null}
+          node={PEEK_NODE}
+          completeMeans="ended"
+        />,
       );
-    });
+      const stream = liveStream();
+      emitTextFocusReadiness(stream, supported);
+      submitAddress("https://landed.example");
+      act(() => {
+        stream.emit(
+          { kind: "armed", hasBinaryPayload: false, armEpoch: 1 },
+          null,
+        );
+      });
+      expect(framesOfKind(stream, "navigate")).toHaveLength(1);
+      expect(framesOfKind(stream, "navigate")[0]).toMatchObject({
+        url: "https://landed.example",
+      });
+      emitAddressNavigation(stream);
 
-    await waitFor(() => {
-      expect(
-        screen.getByRole("dialog", { name: "Confirm" }).textContent,
-      ).toContain("Leave the page?");
-    });
-    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+      if (supported) {
+        expect(document.activeElement).toBe(document.body);
+        expect(document.activeElement).not.toBe(imeInput());
+      } else {
+        expect(document.activeElement).toBe(imeInput());
+      }
+    },
+  );
 
-    const responses = framesOfKind(stream, "dialogResponse");
-    expect(responses).toHaveLength(1);
-    expect(responses[0]).toMatchObject({ generation: 1, accept: true });
-  });
+  it.each([true, false])(
+    "handles focus after dismissing a dialog with text focus supported=%s",
+    async (supported) => {
+      hookState.streamClient = new ScreencastLineStreamClient(true, {
+        major: 2,
+        minor: 4,
+      });
+      renderPeekTile(
+        <BrowserPeekTile
+          scope={{ kind: "epic", epicId: "epic-1" }}
+          visible={hookState.visible}
+          onConvertToPip={() => {}}
+          onRequestNewTab={null}
+          onRequestCloseTab={null}
+          node={PEEK_NODE}
+          completeMeans="ended"
+        />,
+      );
+      const stream = liveStream();
+      emitTextFocusReadiness(stream, supported);
+      presentLiveFrame(stream, 7, new Uint8Array([1, 2, 3]));
+      fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+      const arm = framesOfKind(stream, "arm").at(-1);
+      expect(arm).toMatchObject({ armEpoch: 1 });
+      act(() => {
+        stream.emit(
+          { kind: "armed", hasBinaryPayload: false, armEpoch: 1 },
+          null,
+        );
+      });
+      expect(framesOfKind(stream, "reload")).toHaveLength(1);
+      const proxy = imeInput();
+
+      act(() => {
+        stream.emit(
+          {
+            kind: "dialogOpened",
+            hasBinaryPayload: false,
+            generation: 1,
+            type: "confirm",
+            message: "Leave the page?",
+            defaultValue: "",
+          },
+          null,
+        );
+      });
+
+      await waitFor(() => {
+        expect(
+          screen.getByRole("dialog", { name: "Confirm" }).textContent,
+        ).toContain("Leave the page?");
+      });
+      const refocusPage = vi.spyOn(proxy, "focus");
+      fireEvent.click(screen.getByRole("button", { name: "OK" }));
+
+      const responses = framesOfKind(stream, "dialogResponse");
+      expect(responses).toHaveLength(1);
+      expect(responses[0]).toMatchObject({ generation: 1, accept: true });
+      expect(refocusPage).toHaveBeenCalledTimes(supported ? 0 : 1);
+      if (supported) expect(document.activeElement).not.toBe(proxy);
+    },
+  );
 });

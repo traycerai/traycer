@@ -488,8 +488,14 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
     onReload: () => {
       session.requestNav({ kind: "reload" });
     },
-    // Focusing the stream's key input arms it, as a click into the page does.
     focusPage: () => {
+      if (coarsePointer && session.hasTextFocusSupport()) {
+        const tile = tileRef.current;
+        const focused = tile?.ownerDocument.activeElement;
+        if (focused instanceof HTMLInputElement && tile?.contains(focused))
+          focused.blur();
+        return;
+      }
       const keyInput = session.refs.imeInputRef.current;
       if (keyInput === null) return;
       if (keyInput.disabled) {

@@ -1,3 +1,10 @@
+import {
+  BROWSER_DOCUMENT_OBSERVER_SOURCE,
+  BROWSER_DOCUMENT_OBSERVER_WORLD,
+  BROWSER_DOCUMENT_SCOPE_BINDING,
+  browserDocumentScopeSchema,
+} from "@traycer/protocol/host/browser/document-observer";
+import type { NativeCaptureFocusObservation } from "@traycer/protocol/host/browser/native-capture";
 import type {
   BrowserScreencastMetadata,
   NativeCaptureParams,
@@ -59,6 +66,8 @@ export const PAINT_HOLDING_LIMIT_MS = 5_000;
 
 /** How long a return to drawing waits for a frame newer than the block. */
 export const RECOVERY_FENCE_MS = 1_000;
+
+const TEXT_FOCUS_SETUP_TIMEOUT_MS = 2_000;
 
 /**
  * How far ahead of `Date.now()` a current stamp can read. Chromium stamps a
@@ -291,6 +300,12 @@ export class CdpScreencastSource implements NativeCaptureSource {
   private sessions: CaptureSessions | null = null;
   /** The session for the page's dialog and lifecycle events, once attached. */
   private events: string | null = null;
+  private reportTextFocus:
+    | ((observation: NativeCaptureFocusObservation | null) => void)
+    | null = null;
+  private textFocusContext: number | null = null;
+  private textFocusReady: ((supported: boolean) => void) | null = null;
+  private textFocusSetupTimer: NodeJS.Timeout | null = null;
   /** The session the screencast runs on, once attached. */
   private cast: string | null = null;
   /** Which attaches may become {@link events} and {@link cast}. */
@@ -317,6 +332,14 @@ export class CdpScreencastSource implements NativeCaptureSource {
 
   constructor(deps: CdpScreencastSourceDeps) {
     this.deps = deps;
+  }
+
+  enableTextFocus(
+    report: (observation: NativeCaptureFocusObservation | null) => void,
+    ready: (supported: boolean) => void,
+  ): void {
+    this.reportTextFocus = report;
+    this.textFocusReady = ready;
   }
 
   start(params: NativeCaptureParams, sink: NativeCaptureSourceSink): void {
@@ -400,6 +423,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
   stop(): void {
     if (this.stopped) return;
     this.stopped = true;
+    this.cancelTextFocusSetupTimer();
     this.endRecovery();
     this.endPreStep();
     this.liftFence();
@@ -436,14 +460,29 @@ export class CdpScreencastSource implements NativeCaptureSource {
   private openEvents(): void {
     const sessions = this.sessions;
     this.events = null;
+    this.cancelTextFocusSetupTimer();
+    this.clearTextFocus();
     this.eventsOpens += 1;
     const open = this.eventsOpens;
     if (sessions === null) return;
+    if (this.textFocusReady !== null) {
+      this.textFocusSetupTimer = setTimeout(
+        () => this.finishTextFocusSetup(open, false),
+        TEXT_FOCUS_SETUP_TIMEOUT_MS,
+      );
+      this.textFocusSetupTimer.unref();
+    }
     this.attachChild(
       sessions,
       () => this.eventsOpens === open,
       (sessionId) => {
         this.events = sessionId;
+        if (this.reportTextFocus !== null) {
+          void this.installTextFocus(sessions, sessionId).then(
+            () => this.finishTextFocusSetup(open, true),
+            () => this.finishTextFocusSetup(open, false),
+          );
+        }
         // Only the current session's answer speaks for the page: an answer
         // can land after its session ended, or after the capture stopped.
         void sessions.send(sessionId, "Page.enable", {}).then(
@@ -469,6 +508,80 @@ export class CdpScreencastSource implements NativeCaptureSource {
         this.queryDocument();
       },
     );
+  }
+
+  private async installTextFocus(
+    sessions: CaptureSessions,
+    sessionId: string,
+  ): Promise<void> {
+    await sessions.send(sessionId, "Runtime.addBinding", {
+      name: BROWSER_DOCUMENT_SCOPE_BINDING,
+      executionContextName: BROWSER_DOCUMENT_OBSERVER_WORLD,
+    });
+    if (this.events !== sessionId || this.reportTextFocus === null) return;
+    await sessions.send(sessionId, "Runtime.enable", {});
+    if (this.events !== sessionId || this.reportTextFocus === null) return;
+    await sessions.send(sessionId, "Page.addScriptToEvaluateOnNewDocument", {
+      source: BROWSER_DOCUMENT_OBSERVER_SOURCE,
+      worldName: BROWSER_DOCUMENT_OBSERVER_WORLD,
+      runImmediately: true,
+    });
+  }
+
+  private finishTextFocusSetup(open: number, supported: boolean): void {
+    if (this.eventsOpens !== open || this.stopped) return;
+    const report = this.textFocusReady;
+    if (report === null) return;
+    this.textFocusReady = null;
+    this.cancelTextFocusSetupTimer();
+    if (!supported) {
+      this.clearTextFocus();
+      this.reportTextFocus = null;
+    }
+    report(supported);
+    this.startScreencast();
+  }
+
+  private cancelTextFocusSetupTimer(): void {
+    if (this.textFocusSetupTimer === null) return;
+    clearTimeout(this.textFocusSetupTimer);
+    this.textFocusSetupTimer = null;
+  }
+
+  private clearTextFocus(): void {
+    if (this.textFocusContext === null) return;
+    this.textFocusContext = null;
+    this.reportTextFocus?.(null);
+  }
+
+  private handleTextFocusBinding(params: unknown): void {
+    if (
+      this.reportTextFocus === null ||
+      !isRecord(params) ||
+      params.name !== BROWSER_DOCUMENT_SCOPE_BINDING ||
+      typeof params.payload !== "string" ||
+      params.payload.length > 2048 ||
+      typeof params.executionContextId !== "number"
+    )
+      return;
+    try {
+      const scope = browserDocumentScopeSchema.safeParse(
+        JSON.parse(params.payload),
+      );
+      if (!scope.success) return;
+      const { documentToken, editable, revision, lastNonEditableRevision } =
+        scope.data;
+      this.textFocusContext = params.executionContextId;
+      this.reportTextFocus?.({
+        documentToken,
+        revision,
+        editable,
+        lastNonEditableRevision,
+        executionContextId: params.executionContextId,
+      });
+    } catch {
+      // A malformed binding report cannot move the input target.
+    }
   }
 
   /** Attaches a fresh session for the screencast, and starts it there. */
@@ -790,6 +903,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
   }
 
   private startScreencast(): void {
+    if (this.textFocusReady !== null) return;
     const sessions = this.sessions;
     const cast = this.cast;
     const params = this.params;
@@ -865,6 +979,16 @@ export class CdpScreencastSource implements NativeCaptureSource {
       return;
     }
     if (from !== this.events || this.events === null) return;
+    if (method === "Runtime.bindingCalled")
+      this.handleTextFocusBinding(args[2]);
+    if (
+      method === "Runtime.executionContextsCleared" ||
+      (method === "Runtime.executionContextDestroyed" &&
+        isRecord(args[2]) &&
+        args[2].executionContextId === this.textFocusContext)
+    ) {
+      this.clearTextFocus();
+    }
     if (
       method === "Page.javascriptDialogOpening" ||
       method === "Page.javascriptDialogClosed"

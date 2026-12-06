@@ -1,0 +1,914 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent } from "@testing-library/react";
+import { setMobileApp, setMobileAppPlatform } from "@/lib/mobile-app";
+import {
+  armViaGesture,
+  fireTap,
+  mountController,
+  presentedAt,
+} from "@/lib/browser-view/sessions/__tests__/screencast-controller-harness";
+
+afterEach(() => {
+  cleanup();
+  setMobileApp(false);
+  setMobileAppPlatform(null);
+  vi.restoreAllMocks();
+});
+
+beforeEach(() => {
+  const matchMedia = window.matchMedia.bind(window);
+  vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
+    ...matchMedia(query),
+    matches: query === "(pointer: coarse)",
+  }));
+});
+
+describe("mobile screencast keyboard follows the settled remote field", () => {
+  it("keeps the current keyboard until the matching settled tap names an editable", async () => {
+    setMobileAppPlatform("ios");
+    const mounted = mountController(undefined);
+    const { controller, overlay, imeInput, imeSpareInput, sent } = mounted;
+    armViaGesture(mounted, 4);
+    controller.noteTextFocusReady(true);
+    controller.noteTextFocus({
+      kind: "textFocus",
+      hasBinaryPayload: false,
+      armEpoch: 4,
+      documentRevision: 1,
+      settledTapId: null,
+      editable: true,
+    });
+    controller.setVisible(true);
+    controller.notePresentedFrame(presentedAt(7));
+
+    fireTap(overlay, { clientX: 200, clientY: 300 });
+    const tap = sent.findLast(
+      (frame) => frame.kind === "pointer" && frame.type === "up",
+    );
+    if (tap?.kind !== "pointer" || tap.focusTapId === undefined)
+      throw new Error("touch release did not carry its focus tap id");
+    expect(document.activeElement).toBe(imeInput);
+
+    controller.noteTextFocus({
+      kind: "textFocus",
+      hasBinaryPayload: false,
+      armEpoch: 4,
+      documentRevision: 1,
+      settledTapId: tap.focusTapId + 1,
+      editable: false,
+    });
+    expect(document.activeElement).toBe(imeInput);
+
+    controller.noteTextFocus({
+      kind: "textFocus",
+      hasBinaryPayload: false,
+      armEpoch: 4,
+      documentRevision: 1,
+      settledTapId: tap.focusTapId,
+      editable: true,
+    });
+    expect(document.activeElement).toBe(imeInput);
+
+    controller.noteViewportEpoch(2);
+    expect(document.activeElement).toBe(imeInput);
+
+    fireEvent.compositionStart(imeInput);
+    controller.noteTextFocus({
+      kind: "textFocus",
+      hasBinaryPayload: false,
+      armEpoch: 4,
+      documentRevision: 1,
+      settledTapId: null,
+      editable: false,
+    });
+    expect(document.activeElement).toBe(imeInput);
+    await act(async () => {
+      fireEvent.compositionEnd(imeInput, { data: "done" });
+      await Promise.resolve();
+    });
+    expect(document.activeElement).not.toBe(imeInput);
+    expect(document.activeElement).not.toBe(imeSpareInput);
+  });
+
+  it("ignores a focus reply from the wrong arm or an older document", () => {
+    setMobileAppPlatform("ios");
+    const mounted = mountController(undefined);
+    const { controller, overlay, imeInput, sent } = mounted;
+    armViaGesture(mounted, 5);
+    controller.noteTextFocusReady(true);
+    controller.noteTextFocus({
+      kind: "textFocus",
+      hasBinaryPayload: false,
+      armEpoch: 5,
+      documentRevision: 3,
+      settledTapId: null,
+      editable: true,
+    });
+    controller.setVisible(true);
+    controller.notePresentedFrame(presentedAt(8));
+    fireTap(overlay, { clientX: 200, clientY: 300 });
+    const tap = sent.findLast(
+      (frame) => frame.kind === "pointer" && frame.type === "up",
+    );
+    if (tap?.kind !== "pointer" || tap.focusTapId === undefined)
+      throw new Error("touch release did not carry its focus tap id");
+
+    controller.noteTextFocus({
+      kind: "textFocus",
+      hasBinaryPayload: false,
+      armEpoch: 4,
+      documentRevision: 3,
+      settledTapId: tap.focusTapId,
+      editable: true,
+    });
+    controller.noteTextFocus({
+      kind: "textFocus",
+      hasBinaryPayload: false,
+      armEpoch: 5,
+      documentRevision: 2,
+      settledTapId: tap.focusTapId,
+      editable: false,
+    });
+    expect(document.activeElement).toBe(imeInput);
+  });
+
+  it("keeps the installed app on the window body until a tap settles non-editable", () => {
+    setMobileApp(true);
+    setMobileAppPlatform("ios");
+    const mounted = mountController(undefined);
+    const { controller, overlay, sent } = mounted;
+    controller.noteTextFocusReady(true);
+    controller.noteTextFocus({
+      kind: "textFocus",
+      hasBinaryPayload: false,
+      armEpoch: null,
+      documentRevision: 1,
+      settledTapId: null,
+      editable: false,
+    });
+    controller.setVisible(true);
+    controller.notePresentedFrame(presentedAt(9));
+
+    expect(document.activeElement).toBe(document.body);
+    fireTap(overlay, { clientX: 200, clientY: 300 });
+    expect(document.activeElement).toBe(document.body);
+    const arm = sent.findLast((frame) => frame.kind === "arm");
+    if (arm?.kind !== "arm") throw new Error("touch did not request control");
+    controller.noteArmed(arm.armEpoch);
+    const tap = sent.findLast(
+      (frame) => frame.kind === "pointer" && frame.type === "up",
+    );
+    if (tap?.kind !== "pointer" || tap.focusTapId === undefined)
+      throw new Error("touch release did not carry its focus tap id");
+    expect(document.activeElement).toBe(document.body);
+
+    controller.noteTextFocus({
+      kind: "textFocus",
+      hasBinaryPayload: false,
+      armEpoch: arm.armEpoch,
+      documentRevision: 1,
+      settledTapId: tap.focusTapId,
+      editable: false,
+    });
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("focuses the installed app input only after the matching tap settles editable", () => {
+    setMobileApp(true);
+    setMobileAppPlatform("ios");
+    const mounted = mountController(undefined);
+    const { controller, overlay, imeInput, sent } = mounted;
+    controller.noteTextFocusReady(true);
+    controller.noteTextFocus({
+      kind: "textFocus",
+      hasBinaryPayload: false,
+      armEpoch: null,
+      documentRevision: 1,
+      settledTapId: null,
+      editable: false,
+    });
+    controller.setVisible(true);
+    controller.notePresentedFrame(presentedAt(10));
+
+    expect(document.activeElement).toBe(document.body);
+    fireTap(overlay, { clientX: 200, clientY: 300 });
+    expect(document.activeElement).toBe(document.body);
+    const arm = sent.findLast((frame) => frame.kind === "arm");
+    if (arm?.kind !== "arm") throw new Error("touch did not request control");
+    controller.noteArmed(arm.armEpoch);
+    const tap = sent.findLast(
+      (frame) => frame.kind === "pointer" && frame.type === "up",
+    );
+    if (tap?.kind !== "pointer" || tap.focusTapId === undefined)
+      throw new Error("touch release did not carry its focus tap id");
+    expect(document.activeElement).toBe(document.body);
+
+    controller.noteTextFocus({
+      kind: "textFocus",
+      hasBinaryPayload: false,
+      armEpoch: arm.armEpoch,
+      documentRevision: 1,
+      settledTapId: tap.focusTapId,
+      editable: true,
+    });
+    expect(document.activeElement).toBe(imeInput);
+  });
+
+  it("does not raise the keyboard for a wrong-arm editable reply", () => {
+    setMobileApp(true);
+    setMobileAppPlatform("ios");
+    const mounted = mountController(undefined);
+    const { controller, overlay, imeInput, sent } = mounted;
+    controller.noteTextFocusReady(true);
+    controller.noteTextFocus({
+      kind: "textFocus",
+      hasBinaryPayload: false,
+      armEpoch: null,
+      documentRevision: 1,
+      settledTapId: null,
+      editable: false,
+    });
+    controller.setVisible(true);
+    controller.notePresentedFrame(presentedAt(12));
+    fireTap(overlay, { clientX: 200, clientY: 300 });
+    const arm = sent.findLast((frame) => frame.kind === "arm");
+    if (arm?.kind !== "arm") throw new Error("touch did not request control");
+    controller.noteArmed(arm.armEpoch);
+    const tap = sent.findLast(
+      (frame) => frame.kind === "pointer" && frame.type === "up",
+    );
+    if (tap?.kind !== "pointer" || tap.focusTapId === undefined)
+      throw new Error("touch release did not carry its focus tap id");
+    expect(document.activeElement).toBe(document.body);
+
+    controller.noteTextFocus({
+      kind: "textFocus",
+      hasBinaryPayload: false,
+      armEpoch: arm.armEpoch + 1,
+      documentRevision: 1,
+      settledTapId: tap.focusTapId,
+      editable: true,
+    });
+    expect(document.activeElement).toBe(document.body);
+    expect(imeInput).not.toBe(document.activeElement);
+  });
+
+  it("does not open the keyboard from an untapped editable observation", () => {
+    setMobileApp(true);
+    setMobileAppPlatform("ios");
+    const { controller } = mountController(undefined);
+    controller.noteTextFocusReady(true);
+    controller.setVisible(true);
+    controller.noteArmed(8);
+    controller.noteTextFocus({
+      kind: "textFocus",
+      hasBinaryPayload: false,
+      armEpoch: 8,
+      documentRevision: 1,
+      settledTapId: null,
+      editable: true,
+    });
+
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("closes its owned page keyboard when the local arm is cleared", () => {
+    setMobileApp(true);
+    setMobileAppPlatform("ios");
+    const mounted = mountController(undefined);
+    const { controller, overlay, imeInput, sent } = mounted;
+    controller.noteTextFocusReady(true);
+    controller.noteTextFocus({
+      kind: "textFocus",
+      hasBinaryPayload: false,
+      armEpoch: null,
+      documentRevision: 1,
+      settledTapId: null,
+      editable: false,
+    });
+    controller.setVisible(true);
+    controller.notePresentedFrame(presentedAt(20));
+    controller.noteArmed(15);
+    fireTap(overlay, { clientX: 200, clientY: 300 });
+    const tap = sent.findLast(
+      (frame) => frame.kind === "pointer" && frame.type === "up",
+    );
+    if (tap?.kind !== "pointer" || tap.focusTapId === undefined)
+      throw new Error("touch release did not carry its focus tap id");
+    controller.noteTextFocus({
+      kind: "textFocus",
+      hasBinaryPayload: false,
+      armEpoch: 15,
+      documentRevision: 1,
+      settledTapId: tap.focusTapId,
+      editable: true,
+    });
+    expect(document.activeElement).toBe(imeInput);
+
+    controller.clearLocalArm(false);
+
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("blurs the address-submit proxy after a matching blank tap on Android", () => {
+    setMobileApp(true);
+    setMobileAppPlatform("android");
+    const mounted = mountController(undefined);
+    const { controller, overlay, imeInput, sent } = mounted;
+    controller.noteTextFocusReady(true);
+    controller.setVisible(true);
+    controller.notePresentedFrame(presentedAt(22));
+
+    // Address submission hands the installed browser's toolbar focus to its
+    // existing IME proxy before the page has reported an editable target.
+    imeInput.focus();
+    controller.noteArmed(17);
+    expect(document.activeElement).toBe(imeInput);
+
+    fireTap(overlay, { clientX: 200, clientY: 300 });
+    const tap = sent.findLast(
+      (frame) => frame.kind === "pointer" && frame.type === "up",
+    );
+    if (tap?.kind !== "pointer" || tap.focusTapId === undefined)
+      throw new Error("touch release did not carry its focus tap id");
+    controller.noteTextFocus({
+      kind: "textFocus",
+      hasBinaryPayload: false,
+      armEpoch: 17,
+      documentRevision: 1,
+      settledTapId: tap.focusTapId,
+      editable: false,
+    });
+
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("keeps the installed keyboard through intermediate button focus before the matching field answer", () => {
+    setMobileApp(true);
+    setMobileAppPlatform("android");
+    const mounted = mountController(undefined);
+    const { controller, overlay, imeInput, sent } = mounted;
+    controller.noteTextFocusReady(true);
+    controller.setVisible(true);
+    controller.notePresentedFrame(presentedAt(23));
+    controller.noteArmed(18);
+
+    fireTap(overlay, { clientX: 200, clientY: 300 });
+    const firstTap = sent.findLast(
+      (frame) => frame.kind === "pointer" && frame.type === "up",
+    );
+    if (firstTap?.kind !== "pointer" || firstTap.focusTapId === undefined)
+      throw new Error("touch release did not carry its focus tap id");
+    controller.noteTextFocus({
+      kind: "textFocus",
+      hasBinaryPayload: false,
+      armEpoch: 18,
+      documentRevision: 1,
+      settledTapId: firstTap.focusTapId,
+      editable: true,
+    });
+    expect(document.activeElement).toBe(imeInput);
+
+    fireEvent.pointerDown(overlay, {
+      pointerId: 2,
+      pointerType: "touch",
+      clientX: 200,
+      clientY: 300,
+      button: 0,
+      buttons: 1,
+    });
+    controller.noteTextFocus({
+      kind: "textFocus",
+      hasBinaryPayload: false,
+      armEpoch: 18,
+      documentRevision: 1,
+      settledTapId: null,
+      editable: false,
+    });
+    expect(document.activeElement).toBe(imeInput);
+
+    fireEvent.pointerUp(overlay, {
+      pointerId: 2,
+      pointerType: "touch",
+      clientX: 200,
+      clientY: 300,
+      button: 0,
+      buttons: 0,
+    });
+    const secondTap = sent.findLast(
+      (frame) => frame.kind === "pointer" && frame.type === "up",
+    );
+    if (secondTap?.kind !== "pointer" || secondTap.focusTapId === undefined)
+      throw new Error("touch release did not carry its focus tap id");
+    controller.noteTextFocus({
+      kind: "textFocus",
+      hasBinaryPayload: false,
+      armEpoch: 18,
+      documentRevision: 1,
+      settledTapId: secondTap.focusTapId,
+      editable: true,
+    });
+
+    expect(document.activeElement).toBe(imeInput);
+  });
+
+  it.each([false, null] as const)(
+    "keeps the first web tap rollback anchor when the second answer is %s",
+    (secondAnswer) => {
+      const mounted = mountController(undefined);
+      const { controller, overlay, imeInput, sent } = mounted;
+      controller.noteTextFocusReady(true);
+      controller.noteTextFocus({
+        kind: "textFocus",
+        hasBinaryPayload: false,
+        armEpoch: null,
+        documentRevision: 1,
+        settledTapId: null,
+        editable: false,
+      });
+      controller.setVisible(true);
+      controller.notePresentedFrame(presentedAt(24));
+      controller.noteArmed(19);
+      const address = document.createElement("input");
+      address.setAttribute("aria-label", "Browser address");
+      overlay.parentElement?.append(address);
+      address.focus();
+      controller.noteLocalFocusChange();
+
+      fireTap(overlay, { clientX: 200, clientY: 300 });
+      const firstTap = sent.findLast(
+        (frame) => frame.kind === "pointer" && frame.type === "up",
+      );
+      if (firstTap?.kind !== "pointer" || firstTap.focusTapId === undefined)
+        throw new Error("first touch release did not carry its focus tap id");
+      expect(document.activeElement).toBe(imeInput);
+
+      fireTap(overlay, { clientX: 200, clientY: 300 });
+      const secondTap = sent.findLast(
+        (frame) => frame.kind === "pointer" && frame.type === "up",
+      );
+      if (secondTap?.kind !== "pointer" || secondTap.focusTapId === undefined)
+        throw new Error("second touch release did not carry its focus tap id");
+      controller.noteTextFocus({
+        kind: "textFocus",
+        hasBinaryPayload: false,
+        armEpoch: 19,
+        documentRevision: 1,
+        settledTapId: secondTap.focusTapId,
+        editable: secondAnswer,
+      });
+      expect(document.activeElement).toBe(
+        secondAnswer === null ? address : document.body,
+      );
+
+      controller.noteTextFocus({
+        kind: "textFocus",
+        hasBinaryPayload: false,
+        armEpoch: 19,
+        documentRevision: 1,
+        settledTapId: firstTap.focusTapId,
+        editable: true,
+      });
+      expect(document.activeElement).toBe(
+        secondAnswer === null ? address : document.body,
+      );
+    },
+  );
+
+  it("restores the address after a null tap answer waits for the marked word to end", async () => {
+    const mounted = mountController(undefined);
+    const { controller, overlay, imeInput, sent } = mounted;
+    controller.noteTextFocusReady(true);
+    controller.noteTextFocus({
+      kind: "textFocus",
+      hasBinaryPayload: false,
+      armEpoch: null,
+      documentRevision: 1,
+      settledTapId: null,
+      editable: false,
+    });
+    controller.setVisible(true);
+    controller.notePresentedFrame(presentedAt(24));
+    controller.noteArmed(19);
+    const address = document.createElement("input");
+    address.setAttribute("aria-label", "Browser address");
+    overlay.parentElement?.append(address);
+    address.focus();
+    controller.noteLocalFocusChange();
+
+    fireTap(overlay, { clientX: 200, clientY: 300 });
+    const tap = sent.findLast(
+      (frame) => frame.kind === "pointer" && frame.type === "up",
+    );
+    if (tap?.kind !== "pointer" || tap.focusTapId === undefined)
+      throw new Error("touch release did not carry its focus tap id");
+    expect(document.activeElement).toBe(imeInput);
+
+    controller.noteCompositionCapability({
+      kind: "compositionCapability",
+      hasBinaryPayload: false,
+      supported: true,
+      target: {
+        targetToken: "editable-original",
+        aim: { kind: "jpeg", castSequence: 24 },
+      },
+    });
+    fireEvent.compositionStart(imeInput);
+    imeInput.value = "字";
+    fireEvent(
+      imeInput,
+      new InputEvent("input", {
+        bubbles: true,
+        inputType: "insertCompositionText",
+        data: "字",
+        isComposing: true,
+      }),
+    );
+    expect(sent.some((frame) => frame.kind === "composition")).toBe(true);
+
+    controller.noteTextFocus({
+      kind: "textFocus",
+      hasBinaryPayload: false,
+      armEpoch: 19,
+      documentRevision: 1,
+      settledTapId: tap.focusTapId,
+      editable: null,
+    });
+    expect(document.activeElement).toBe(imeInput);
+
+    await act(async () => {
+      fireEvent.compositionEnd(imeInput, { data: "字" });
+      await Promise.resolve();
+    });
+    expect(document.activeElement).toBe(address);
+  });
+
+  it("closes a proxy that unexpectedly refocuses after the latest noneditable report", () => {
+    setMobileApp(true);
+    setMobileAppPlatform("android");
+    const mounted = mountController(undefined);
+    const { controller, overlay, imeInput, sent } = mounted;
+    controller.noteTextFocusReady(true);
+    controller.setVisible(true);
+    controller.notePresentedFrame(presentedAt(25));
+    controller.noteArmed(20);
+    document.addEventListener("focusin", controller.noteLocalFocusChange, true);
+    try {
+      fireTap(overlay, { clientX: 200, clientY: 300 });
+      const tap = sent.findLast(
+        (frame) => frame.kind === "pointer" && frame.type === "up",
+      );
+      if (tap?.kind !== "pointer" || tap.focusTapId === undefined)
+        throw new Error("touch release did not carry its focus tap id");
+      controller.noteTextFocus({
+        kind: "textFocus",
+        hasBinaryPayload: false,
+        armEpoch: 20,
+        documentRevision: 1,
+        settledTapId: tap.focusTapId,
+        editable: true,
+      });
+      expect(document.activeElement).toBe(imeInput);
+
+      controller.noteTextFocus({
+        kind: "textFocus",
+        hasBinaryPayload: false,
+        armEpoch: 20,
+        documentRevision: 1,
+        settledTapId: null,
+        editable: false,
+      });
+      expect(document.activeElement).toBe(document.body);
+
+      imeInput.focus();
+
+      expect(document.activeElement).toBe(document.body);
+    } finally {
+      document.removeEventListener(
+        "focusin",
+        controller.noteLocalFocusChange,
+        true,
+      );
+    }
+  });
+
+  it.each([
+    ["touch-activated tab", "Browser tab", true],
+    ["focused toolbar button", "Toolbar action", false],
+  ] as const)(
+    "lets a matching field tap yield from an unchanged %s",
+    (_kind, label, activateByTouch) => {
+      setMobileApp(true);
+      setMobileAppPlatform("ios");
+      const mounted = mountController(undefined);
+      const { controller, overlay, imeInput, sent } = mounted;
+      controller.noteTextFocusReady(true);
+      controller.noteTextFocus({
+        kind: "textFocus",
+        hasBinaryPayload: false,
+        armEpoch: null,
+        documentRevision: 1,
+        settledTapId: null,
+        editable: false,
+      });
+      controller.setVisible(true);
+      controller.notePresentedFrame(presentedAt(14));
+      controller.noteArmed(9);
+
+      const localButton = document.createElement("button");
+      localButton.textContent = label;
+      overlay.parentElement?.append(localButton);
+      if (activateByTouch) {
+        fireEvent.pointerDown(localButton, { pointerType: "touch" });
+        localButton.focus();
+        fireEvent.pointerUp(localButton, { pointerType: "touch" });
+        fireEvent.click(localButton);
+      } else {
+        localButton.focus();
+      }
+      controller.noteLocalFocusChange();
+      expect(document.activeElement).toBe(localButton);
+
+      fireTap(overlay, { clientX: 200, clientY: 300 });
+      const tap = sent.findLast(
+        (frame) => frame.kind === "pointer" && frame.type === "up",
+      );
+      if (tap?.kind !== "pointer" || tap.focusTapId === undefined)
+        throw new Error("touch release did not carry its focus tap id");
+      controller.noteTextFocus({
+        kind: "textFocus",
+        hasBinaryPayload: false,
+        armEpoch: 9,
+        documentRevision: 1,
+        settledTapId: tap.focusTapId,
+        editable: true,
+      });
+
+      expect(document.activeElement).toBe(imeInput);
+    },
+  );
+
+  it("blurs an unchanged address bar when the matching tap settles non-editable", () => {
+    setMobileApp(true);
+    setMobileAppPlatform("ios");
+    const mounted = mountController(undefined);
+    const { controller, overlay, imeInput, sent } = mounted;
+    controller.noteTextFocusReady(true);
+    controller.noteTextFocus({
+      kind: "textFocus",
+      hasBinaryPayload: false,
+      armEpoch: null,
+      documentRevision: 1,
+      settledTapId: null,
+      editable: false,
+    });
+    controller.setVisible(true);
+    controller.notePresentedFrame(presentedAt(15));
+    controller.noteArmed(10);
+    const address = document.createElement("input");
+    address.setAttribute("aria-label", "Browser address");
+    overlay.parentElement?.append(address);
+    address.focus();
+    controller.noteLocalFocusChange();
+
+    fireTap(overlay, { clientX: 200, clientY: 300 });
+    const tap = sent.findLast(
+      (frame) => frame.kind === "pointer" && frame.type === "up",
+    );
+    if (tap?.kind !== "pointer" || tap.focusTapId === undefined)
+      throw new Error("touch release did not carry its focus tap id");
+    controller.noteTextFocus({
+      kind: "textFocus",
+      hasBinaryPayload: false,
+      armEpoch: 10,
+      documentRevision: 1,
+      settledTapId: tap.focusTapId,
+      editable: false,
+    });
+
+    expect(document.activeElement).toBe(document.body);
+    expect(document.activeElement).not.toBe(imeInput);
+  });
+
+  it("hands an unchanged address bar directly to the key input for an editable tap", () => {
+    setMobileApp(true);
+    setMobileAppPlatform("ios");
+    const mounted = mountController(undefined);
+    const { controller, overlay, imeInput, sent } = mounted;
+    controller.noteTextFocusReady(true);
+    controller.noteTextFocus({
+      kind: "textFocus",
+      hasBinaryPayload: false,
+      armEpoch: null,
+      documentRevision: 1,
+      settledTapId: null,
+      editable: false,
+    });
+    controller.setVisible(true);
+    controller.notePresentedFrame(presentedAt(17));
+    controller.noteArmed(12);
+    const address = document.createElement("input");
+    address.setAttribute("aria-label", "Browser address");
+    overlay.parentElement?.append(address);
+    let addressBlurTarget: EventTarget | null | undefined;
+    address.addEventListener("focusout", (event) => {
+      addressBlurTarget = event.relatedTarget;
+    });
+    address.focus();
+    controller.noteLocalFocusChange();
+
+    fireTap(overlay, { clientX: 200, clientY: 300 });
+    const tap = sent.findLast(
+      (frame) => frame.kind === "pointer" && frame.type === "up",
+    );
+    if (tap?.kind !== "pointer" || tap.focusTapId === undefined)
+      throw new Error("touch release did not carry its focus tap id");
+    controller.noteTextFocus({
+      kind: "textFocus",
+      hasBinaryPayload: false,
+      armEpoch: 12,
+      documentRevision: 1,
+      settledTapId: tap.focusTapId,
+      editable: true,
+    });
+
+    expect(document.activeElement).toBe(imeInput);
+    expect(addressBlurTarget).toBe(imeInput);
+  });
+
+  it("preserves an unchanged address bar when the matching tap read is unavailable", () => {
+    setMobileApp(true);
+    setMobileAppPlatform("ios");
+    const mounted = mountController(undefined);
+    const { controller, overlay, sent } = mounted;
+    controller.noteTextFocusReady(true);
+    controller.noteTextFocus({
+      kind: "textFocus",
+      hasBinaryPayload: false,
+      armEpoch: null,
+      documentRevision: 1,
+      settledTapId: null,
+      editable: false,
+    });
+    controller.setVisible(true);
+    controller.notePresentedFrame(presentedAt(18));
+    controller.noteArmed(13);
+    const address = document.createElement("input");
+    address.setAttribute("aria-label", "Browser address");
+    overlay.parentElement?.append(address);
+    address.focus();
+    controller.noteLocalFocusChange();
+
+    fireTap(overlay, { clientX: 200, clientY: 300 });
+    const tap = sent.findLast(
+      (frame) => frame.kind === "pointer" && frame.type === "up",
+    );
+    if (tap?.kind !== "pointer" || tap.focusTapId === undefined)
+      throw new Error("touch release did not carry its focus tap id");
+    controller.noteTextFocus({
+      kind: "textFocus",
+      hasBinaryPayload: false,
+      armEpoch: 13,
+      documentRevision: 1,
+      settledTapId: tap.focusTapId,
+      editable: null,
+    });
+
+    expect(document.activeElement).toBe(address);
+  });
+
+  it("restores the address editor when an unavailable web tap rolls back gesture focus", () => {
+    setMobileAppPlatform("ios");
+    const mounted = mountController(undefined);
+    const { controller, overlay, imeInput, sent } = mounted;
+    controller.noteTextFocusReady(true);
+    controller.noteTextFocus({
+      kind: "textFocus",
+      hasBinaryPayload: false,
+      armEpoch: null,
+      documentRevision: 1,
+      settledTapId: null,
+      editable: false,
+    });
+    controller.setVisible(true);
+    controller.notePresentedFrame(presentedAt(19));
+    controller.noteArmed(14);
+    const address = document.createElement("input");
+    address.setAttribute("aria-label", "Browser address");
+    overlay.parentElement?.append(address);
+    address.focus();
+    controller.noteLocalFocusChange();
+
+    fireTap(overlay, { clientX: 200, clientY: 300 });
+    const tap = sent.findLast(
+      (frame) => frame.kind === "pointer" && frame.type === "up",
+    );
+    if (tap?.kind !== "pointer" || tap.focusTapId === undefined)
+      throw new Error("touch release did not carry its focus tap id");
+    expect(document.activeElement).toBe(imeInput);
+    controller.noteTextFocus({
+      kind: "textFocus",
+      hasBinaryPayload: false,
+      armEpoch: 14,
+      documentRevision: 1,
+      settledTapId: tap.focusTapId,
+      editable: null,
+    });
+
+    expect(document.activeElement).toBe(address);
+  });
+
+  it("leaves an installed keyboard open when the tapped read is unavailable", () => {
+    setMobileApp(true);
+    setMobileAppPlatform("ios");
+    const mounted = mountController(undefined);
+    const { controller, overlay, imeInput, sent } = mounted;
+    controller.noteTextFocusReady(true);
+    controller.noteTextFocus({
+      kind: "textFocus",
+      hasBinaryPayload: false,
+      armEpoch: 16,
+      documentRevision: 1,
+      settledTapId: null,
+      editable: false,
+    });
+    controller.setVisible(true);
+    controller.notePresentedFrame(presentedAt(21));
+    controller.noteArmed(16);
+    fireTap(overlay, { clientX: 200, clientY: 300 });
+    const firstTap = sent.findLast(
+      (frame) => frame.kind === "pointer" && frame.type === "up",
+    );
+    if (firstTap?.kind !== "pointer" || firstTap.focusTapId === undefined)
+      throw new Error("touch release did not carry its focus tap id");
+    controller.noteTextFocus({
+      kind: "textFocus",
+      hasBinaryPayload: false,
+      armEpoch: 16,
+      documentRevision: 1,
+      settledTapId: firstTap.focusTapId,
+      editable: true,
+    });
+    expect(document.activeElement).toBe(imeInput);
+
+    fireTap(overlay, { clientX: 200, clientY: 300 });
+    const tap = sent.findLast(
+      (frame) => frame.kind === "pointer" && frame.type === "up",
+    );
+    if (tap?.kind !== "pointer" || tap.focusTapId === undefined)
+      throw new Error("touch release did not carry its focus tap id");
+
+    controller.noteTextFocus({
+      kind: "textFocus",
+      hasBinaryPayload: false,
+      armEpoch: 16,
+      documentRevision: 1,
+      settledTapId: tap.focusTapId,
+      editable: null,
+    });
+
+    expect(document.activeElement).toBe(imeInput);
+  });
+
+  it("keeps a late field reply from taking an address bar focused while it was pending", () => {
+    setMobileApp(true);
+    setMobileAppPlatform("ios");
+    const mounted = mountController(undefined);
+    const { controller, overlay, sent } = mounted;
+    controller.noteTextFocusReady(true);
+    controller.noteTextFocus({
+      kind: "textFocus",
+      hasBinaryPayload: false,
+      armEpoch: null,
+      documentRevision: 1,
+      settledTapId: null,
+      editable: false,
+    });
+    controller.setVisible(true);
+    controller.notePresentedFrame(presentedAt(16));
+    controller.noteArmed(11);
+
+    fireTap(overlay, { clientX: 200, clientY: 300 });
+    const tap = sent.findLast(
+      (frame) => frame.kind === "pointer" && frame.type === "up",
+    );
+    if (tap?.kind !== "pointer" || tap.focusTapId === undefined)
+      throw new Error("touch release did not carry its focus tap id");
+    const address = document.createElement("input");
+    address.setAttribute("aria-label", "Browser address");
+    overlay.parentElement?.append(address);
+    address.focus();
+    controller.noteLocalFocusChange();
+
+    controller.noteTextFocus({
+      kind: "textFocus",
+      hasBinaryPayload: false,
+      armEpoch: 11,
+      documentRevision: 1,
+      settledTapId: tap.focusTapId,
+      editable: true,
+    });
+
+    expect(document.activeElement).toBe(address);
+  });
+});
