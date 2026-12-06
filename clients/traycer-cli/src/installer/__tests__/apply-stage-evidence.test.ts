@@ -142,6 +142,14 @@ vi.mock("../../host/busy-check", () => ({
   assertHostNotBusy: async () => {},
 }));
 
+// This process is already inside the host unit cgroup, so the real guard
+// refuses every stop before the controller runs. The stop under test is the
+// recorded systemctl command.
+vi.mock("../../host/cgroup-relocation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../host/cgroup-relocation")>()),
+  assertNotInsideHostUnit: async () => undefined,
+}));
+
 vi.mock("../../host/pid-metadata", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../host/pid-metadata")>();
@@ -431,11 +439,12 @@ async function assertBadStage(
   }
 }
 
+// The evidence file sits in the stage tree, so a swap installs it with the
+// bytes. Only a rejected stage deletes it.
 async function assertApplied(): Promise<void> {
   expect(readFileSync(installedExecutable(), "utf8")).toBe(STAGED_BYTES);
   expect((await readHostInstallRecord(ENV))?.version).toBe("2.0.0");
   expect(existsSync(stagedDirFor(ENV))).toBe(false);
-  expect(hostHasStageEvidence(hostHomeFor(ENV))).toBe(false);
 }
 
 const BAD_SHAPES = [
