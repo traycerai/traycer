@@ -156,7 +156,7 @@ describe("useHostTaskListRead after a failed read", () => {
     expect(requestWithSignal).toHaveBeenCalledTimes(6);
   });
 
-  it("asks again at once when the host's connection comes back", async () => {
+  it("asks again at once when the host's connection comes back (guard: already so through `enabled`)", async () => {
     requestWithSignal.mockRejectedValueOnce(failure());
     requestWithSignal.mockResolvedValue(answer("after the reconnect"));
     const { result } = renderRead();
