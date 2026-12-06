@@ -3,6 +3,7 @@ import type { ComposerTopBannerKind } from "@/components/chat/composer/chat-comp
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
   isPromptSuggestionAcceptEvent,
+  isSuggestionPlaceholderDocument,
   promptSuggestionAllowed,
   suggestionOfferableWhilePending,
 } from "@/components/chat/composer/prompt-suggestion";
@@ -19,14 +20,14 @@ const ALLOWED_INPUT: {
   readonly workspaceBlocked: boolean;
   readonly draftHasText: boolean;
   readonly draftHasImages: boolean;
-  readonly draftContent: JsonContent;
+  readonly draftIsPlaceholder: boolean;
 } = {
   topBannerKind: "none",
   sendDisabled: false,
   workspaceBlocked: false,
   draftHasText: false,
   draftHasImages: false,
-  draftContent: EMPTY_DOC,
+  draftIsPlaceholder: true,
 };
 
 const BLANK_DRAFT_CONTENTS: ReadonlyArray<{
@@ -89,7 +90,12 @@ const OTHER_BANNER_KINDS: ReadonlyArray<ComposerTopBannerKind> = [
 
 describe("promptSuggestionAllowed", () => {
   it("is true when no banner is up, sending is possible and the draft is empty", () => {
-    expect(promptSuggestionAllowed(ALLOWED_INPUT)).toBe(true);
+    expect(
+      promptSuggestionAllowed({
+        ...ALLOWED_INPUT,
+        draftIsPlaceholder: isSuggestionPlaceholderDocument(EMPTY_DOC),
+      }),
+    ).toBe(true);
   });
 
   it.each(BLANK_DRAFT_CONTENTS)(
@@ -99,7 +105,7 @@ describe("promptSuggestionAllowed", () => {
         promptSuggestionAllowed({
           ...ALLOWED_INPUT,
           draftHasText: false,
-          draftContent: content,
+          draftIsPlaceholder: isSuggestionPlaceholderDocument(content),
         }),
       ).toBe(false);
     },

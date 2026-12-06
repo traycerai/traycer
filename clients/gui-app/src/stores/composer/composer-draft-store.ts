@@ -168,6 +168,18 @@ interface ComposerDraftStore {
     selection: DraftSelection | null,
   ) => void;
   /**
+   * `setSnapshot` for a change the person made in the editor. On the desktop
+   * the row goes to main as an authored edit first, in the same task; once
+   * main admits it, main holds the row and the window only shows it, so the
+   * keystroke does not write the whole record. Otherwise the row is written
+   * as `setSnapshot` writes it.
+   */
+  readonly setAuthoredSnapshot: (
+    address: ChatDraftAddress,
+    content: JsonContent,
+    selection: DraftSelection | null,
+  ) => void;
+  /**
    * Persists a caret move alone. Never touches `revision` - a selection-only
    * change is not a content edit - and never compares/serializes `content`.
    * `tabHostId` is the host the composer's tab is bound to: on a row that
@@ -439,6 +451,24 @@ function isDraftSelection(value: unknown): value is DraftSelection {
   );
 }
 
+/**
+ * The saved form of each row, kept per row value: a write re-serializes only
+ * the rows it changed, so a keystroke's write costs its own row, not every
+ * draft the window holds. Rows are never mutated, so a value's saved form
+ * never changes.
+ */
+const savedRows = new WeakMap<DraftState, DraftState | string>();
+
+/** `draft` as the record keeps it: a string on the desktop, a row elsewhere. */
+function savedRow(draft: DraftState): DraftState | string {
+  const saved = savedRows.get(draft);
+  if (saved !== undefined) return saved;
+  const row = persistedDraftRow(draft);
+  const next = draftHome.kind === "desktop" ? JSON.stringify(row) : row;
+  savedRows.set(draft, next);
+  return next;
+}
+
 export const useComposerDraftStore = create<ComposerDraftStore>()(
   persistRouted(
     (set, get) => ({
@@ -454,6 +484,40 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           bumpResetEpoch: false,
         });
         notifyDraftLocalEdit(draftId);
+      },
+      setAuthoredSnapshot: (address, content, selection) => {
+        const key = writableChatDraftKey(address);
+        if (key === null) return;
+        const next = touchedDraft(ensureDraft(get().drafts, key), {
+          content,
+          selection,
+          bumpRevision: true,
+          bumpResetEpoch: false,
+        });
+        const { returnedDraftDeliveries: debts, ...row } =
+          persistedDraftRow(next);
+        // The row main admits leaves returned deliveries out, so a row that
+        // carries them is written first and authored after.
+        const draftEditId =
+          debts === undefined
+            ? authoredDesktopDraft(
+                { kind: "chat-composer", key },
+                next.draftId,
+                row,
+              )
+            : null;
+        if (draftEditId === null) {
+          set((state) => ({ drafts: { ...state.drafts, [key]: next } }));
+          notifyDraftLocalEdit(next.draftId);
+          if (debts !== undefined) recordComposerAuthoredEdit(address);
+          return;
+        }
+        projectRoutedStore(COMPOSER_DRAFTS_KEY, () => {
+          set((state) => ({
+            drafts: { ...state.drafts, [key]: { ...next, draftEditId } },
+          }));
+        });
+        notifyDraftLocalEdit(next.draftId);
       },
       setSelection: (address, selection, tabHostId) => {
         const key = writableChatDraftKey(address);
@@ -756,14 +820,10 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           ...(canvasByWindow === undefined ? {} : { canvasByWindow }),
           pendingSubmittedDraftDeletes: state.pendingSubmittedDraftDeletes,
           drafts: Object.fromEntries(
-            Object.entries(state.drafts).map(([key, draft]) => {
-              if (draft === undefined) return [key, draft];
-              const row = persistedDraftRow(draft);
-              return [
-                key,
-                draftHome.kind === "desktop" ? JSON.stringify(row) : row,
-              ];
-            }),
+            Object.entries(state.drafts).map(([key, draft]) => [
+              key,
+              draft === undefined ? draft : savedRow(draft),
+            ]),
           ),
         };
       },
@@ -820,19 +880,26 @@ export function composerDraftTakeSource(address: ChatDraftAddress) {
 export function recordComposerAuthoredEdit(address: ChatDraftAddress): void {
   const key = chatDraftKey(address);
   const draft = readComposerDraftSnapshot(address);
-  const { returnedDraftDeliveries: _debts, ...row } = persistedDraftRow(draft);
+  const { returnedDraftDeliveries: debts, ...row } = persistedDraftRow(draft);
   const draftEditId = authoredDesktopDraft(
     { kind: "chat-composer", key },
     draft.draftId,
     row,
   );
-  if (draftEditId !== null)
+  if (draftEditId === null) return;
+  const stamp = (): void => {
     useComposerDraftStore.setState((state) => ({
       drafts: {
         ...state.drafts,
         [key]: { ...draft, draftEditId },
       },
     }));
+  };
+  // Main admitted the edit by keeping `row` under `draftEditId` in this
+  // record, so the stamped row is already saved and the window only shows it.
+  // Returned deliveries are not in the admitted row: that row is written.
+  if (debts === undefined) projectRoutedStore(COMPOSER_DRAFTS_KEY, stamp);
+  else stamp();
 }
 
 function persistedDraftRow(draft: DraftState): DraftState {
@@ -866,7 +933,7 @@ function rowsServedAsHeld(
     const saved = persistedState.drafts[key];
     if (
       serializeUnstampedMirroredDraft(saved) ===
-      serializeUnstampedMirroredDraft(JSON.stringify(persistedDraftRow(draft)))
+      serializeUnstampedMirroredDraft(savedRow(draft))
     )
       kept[key] = draft;
   }
@@ -1070,40 +1137,40 @@ export function restoreComposerDraftIdentity(
   notifyDraftLocalEdit(original.draftId);
 }
 
-function touchLocalComposerDraft(
-  key: string,
-  patch: {
-    readonly content: JsonContent;
-    readonly selection: DraftSelection | null;
-    readonly bumpRevision: boolean;
-    readonly bumpResetEpoch: boolean;
-  },
-): string {
+function touchLocalComposerDraft(key: string, patch: DraftTouch): string {
   let draftId = "";
   useComposerDraftStore.setState((state) => {
-    const current = ensureDraft(state.drafts, key);
-    draftId = current.draftId ?? mintSendableComposerDraftId();
-    return {
-      drafts: {
-        ...state.drafts,
-        [key]: {
-          ...current,
-          content: patch.content,
-          selection: patch.selection,
-          draftId,
-          lastTouchedAt: Date.now(),
-          generation: current.generation + 1,
-          revision: patch.bumpRevision
-            ? current.revision + 1
-            : current.revision,
-          resetEpoch: patch.bumpResetEpoch
-            ? current.resetEpoch + 1
-            : current.resetEpoch,
-        },
-      },
-    };
+    const next = touchedDraft(ensureDraft(state.drafts, key), patch);
+    draftId = next.draftId;
+    return { drafts: { ...state.drafts, [key]: next } };
   });
   return draftId;
+}
+
+interface DraftTouch {
+  readonly content: JsonContent;
+  readonly selection: DraftSelection | null;
+  readonly bumpRevision: boolean;
+  readonly bumpResetEpoch: boolean;
+}
+
+/** `current` after a local edit, under its own id or a newly minted one. */
+function touchedDraft(
+  current: DraftState,
+  patch: DraftTouch,
+): DraftState & { readonly draftId: string } {
+  return {
+    ...current,
+    content: patch.content,
+    selection: patch.selection,
+    draftId: current.draftId ?? mintSendableComposerDraftId(),
+    lastTouchedAt: Date.now(),
+    generation: current.generation + 1,
+    revision: patch.bumpRevision ? current.revision + 1 : current.revision,
+    resetEpoch: patch.bumpResetEpoch
+      ? current.resetEpoch + 1
+      : current.resetEpoch,
+  };
 }
 
 export function composerDraftIsDirty(draftId: string): boolean {

@@ -207,9 +207,11 @@ vi.mock("@/components/chat/composer/use-chat-composer-draft", () => ({
   useChatComposerDraft: () => ({
     initialContent: EMPTY_DOCUMENT,
     initialSelection: null,
-    draftContent: EMPTY_DOCUMENT,
     draftHasText: true,
     draftHasImages: false,
+    draftHasFiles: false,
+    draftHasPendingFile: false,
+    draftIsPlaceholder: true,
     handleDocumentChange: () => undefined,
     handleSelectionChange: () => undefined,
   }),

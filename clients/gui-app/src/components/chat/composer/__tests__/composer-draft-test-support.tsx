@@ -50,9 +50,9 @@ export function ComposerDraftEditorHarness(
       ingestPastedComposerImages={null}
       stabilizeImageAttachmentCaret={false}
       onDocumentChange={draft.handleDocumentChange}
-      onSelectionChange={(selection) => {
+      onSelectionChange={(selection, documentChanged) => {
         selectionRef.current = selection;
-        draft.handleSelectionChange(selection);
+        draft.handleSelectionChange(selection, documentChanged);
       }}
       onSubmit={() => undefined}
       onPaste={() => undefined}
