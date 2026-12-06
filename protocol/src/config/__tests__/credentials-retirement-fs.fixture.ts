@@ -32,7 +32,11 @@ const retirementFault = vi.hoisted(() => ({
     | "prepare-io"
     | "unlink"
     | "finalize"
-    | "promotion",
+    | "promotion"
+    | "after-unlink"
+    | "finalize-once"
+    | "finalize-eio"
+    | "quarantine",
   credentialsPath: "",
   metaPath: "",
   journalPath: "",
@@ -49,6 +53,7 @@ const retirementFault = vi.hoisted(() => ({
     complete: () => Promise<void>;
   } | null,
   reportMalformedAfterUnlink: false,
+  onQuarantineUnlinked: null as (() => void) | null,
   rejectStageUntilReserveReleased: false,
   stageSpaceFailures: 0,
   transientWrite: null as {
@@ -219,6 +224,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       )
         throw Object.assign(new Error("test unlink fault"), { code: "EACCES" });
       await actual.unlink(path);
+      if (String(path) === `${retirementFault.credentialsPath}.quarantine.json`)
+        retirementFault.onQuarantineUnlinked?.();
       if (String(path).startsWith(retirementFault.metaPath + ".retirement-"))
         retirementFault.abandonedStage = true;
       const release = retirementFault.reserveRelease;
@@ -264,16 +271,39 @@ vi.mock("node:fs/promises", async (importOriginal) => {
             code: "EIO",
           }),
         );
+      const coreFinalize =
+        dst === retirementFault.metaPath && !src.includes(".retirement-");
+      if (retirementFault.phase === "finalize-eio" && coreFinalize)
+        return Promise.reject(
+          Object.assign(new Error("test core finalize fault"), {
+            code: "EIO",
+          }),
+        );
+      if (
+        (retirementFault.phase === "finalize-once" && coreFinalize) ||
+        (retirementFault.phase === "quarantine" &&
+          dst === `${retirementFault.credentialsPath}.quarantine.json`)
+      ) {
+        if (retirementFault.phase === "finalize-once")
+          retirementFault.phase = "";
+        return Promise.reject(
+          Object.assign(new Error("test retirement write fault"), {
+            code: "ENOSPC",
+          }),
+        );
+      }
       if (
         (retirementFault.phase === "prepare" &&
           dst === retirementFault.metaPath) ||
         (retirementFault.phase === "prepare-io" &&
           dst === retirementFault.metaPath &&
           src.includes(".retirement-")) ||
-        (retirementFault.phase === "finalize" &&
+        ((retirementFault.phase === "finalize" ||
+          retirementFault.phase === "after-unlink") &&
           dst === retirementFault.metaPath &&
           !src.includes(".retirement-")) ||
-        (retirementFault.phase === "promotion" &&
+        ((retirementFault.phase === "promotion" ||
+          retirementFault.phase === "after-unlink") &&
           dst === retirementFault.journalPath &&
           retirementFault.journalRenames > 1)
       )

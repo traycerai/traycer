@@ -679,8 +679,8 @@ describe("traycer CLI entrypoint registration", () => {
         .join("");
       expect(printedHelp).not.toContain("exits 0");
       // The sign-out arm must not be described as a certainty in EITHER
-      // direction: `commitMutation` deletes the file before it finalizes, so a
-      // failed commit can leave the user signed out after all.
+      // direction: `commitMutation` records the sign-out before its delete, so
+      // a failed commit can leave the user signed out after all.
       expect(printedHelp).not.toContain("STILL SIGNED IN");
       expect(printedHelp).toContain("could not be CONFIRMED");
       expect(printedHelp).toContain("may or may not still be signed in");

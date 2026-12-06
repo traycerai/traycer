@@ -1,5 +1,12 @@
 import { act, renderHook } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import type { ModelOption } from "@/components/home/data/landing-options";
 
@@ -28,6 +35,10 @@ vi.mock("@/hooks/providers/use-providers-read-model-routes-query", () => ({
   }),
 }));
 
+import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
+import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
+import { createAppQueryClient } from "@/lib/query-client";
 import {
   type ProfileRateLimitSwitchPrompt,
   useProfileRateLimitSwitchPrompt,
@@ -43,9 +54,28 @@ import {
 
 const FABLE = model("claude-fable-5[1m]", "Fable");
 
+function clientForUsageVersion(minor: number) {
+  recordNegotiatedHostManifest(mockLocalHostEntry.hostId, {
+    "host.getRateLimitUsage": { major: 6, minor },
+  });
+  const spine = new HostClient<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    schedulingPolicy: hostRpcSchedulingPolicy,
+    invalidator: createHostQueryInvalidator(createAppQueryClient()),
+    findHostById: () => mockLocalHostEntry,
+    messenger: new MockHostMessenger<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      requestId: () => "switch-prompt-req",
+      handlers: {},
+    }),
+  });
+  return spine.createRequester(mockLocalHostEntry);
+}
+
 function currentPromptForHarness(
   profileId: string | null,
   harnessId: "claude" | "antigravity",
+  client: HostClient<HostRpcRegistry> | null,
 ) {
   return renderHook(() =>
     useProfileRateLimitSwitchPrompt({
@@ -55,13 +85,13 @@ function currentPromptForHarness(
       profileId,
       selectedModel: null,
       active: true,
-      client: null,
+      client,
     }),
   );
 }
 
 function currentPrompt(profileId: string | null) {
-  return currentPromptForHarness(profileId, "claude");
+  return currentPromptForHarness(profileId, "claude", null);
 }
 
 function currentPromptForModel(
@@ -84,6 +114,10 @@ function currentPromptForModel(
 }
 
 describe("useProfileRateLimitSwitchPrompt", () => {
+  afterEach(() => {
+    resetNegotiatedManifests();
+  });
+
   beforeEach(() => {
     mocks.providers = [];
     useRateLimitSwitchPromptDismissalsStore.setState({
@@ -170,7 +204,10 @@ describe("useProfileRateLimitSwitchPrompt", () => {
     expect(result.current.kind).toBe("hidden");
   });
 
-  it("does not project a cached hard limit from an older Antigravity provider profile", () => {
+  it.each([
+    ["hides the cached Antigravity hard limit of a 6.0 host", 0, "hidden"],
+    ["warns about an Antigravity hard limit from a 6.1 host", 1, "visible"],
+  ] as const)("%s", (_name, minor, kind) => {
     const current = profile({
       profileId: "current",
       kind: "managed",
@@ -191,9 +228,13 @@ describe("useProfileRateLimitSwitchPrompt", () => {
       { ...claudeState([current, available]), providerId: "antigravity" },
     ];
 
-    const { result } = currentPromptForHarness("current", "antigravity");
+    const { result } = currentPromptForHarness(
+      "current",
+      "antigravity",
+      clientForUsageVersion(minor),
+    );
 
-    expect(result.current.kind).toBe("hidden");
+    expect(result.current.kind).toBe(kind);
   });
 
   it("projects a visible near-limit warning with ordered destinations and the first KNOWN-healthy primary", () => {

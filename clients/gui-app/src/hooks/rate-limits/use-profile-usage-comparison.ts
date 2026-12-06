@@ -1,3 +1,5 @@
+import { supportsAntigravityUsage } from "@/lib/rate-limits/antigravity-usage-capability";
+import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
 import { useEffect, useMemo, useState } from "react";
 import { DEFAULT_ACCOUNT_CONTEXT } from "@traycer/protocol/common/schemas";
 import type {
@@ -14,7 +16,6 @@ import { useRunTargetHost } from "@/hooks/rate-limits/use-run-target-host";
 import type { HostRpcRegistry } from "@/lib/host";
 import { startVisibleInterval } from "@/lib/dom/visible-interval";
 import {
-  isProviderUsageAllowed,
   isRateLimitCapableProvider,
   isRateLimitProfileFetchEligible,
   rateLimitFetchLane,
@@ -77,7 +78,7 @@ const EMPTY_RATE_LIMIT_REQUESTS: ReadonlyArray<
  * `fetchProviderRateLimits` with `target.fetchScope` - the tab's pinned host,
  * never the default-host-bound `useProviderRateLimitFetchScope` - so a
  * refresh from a tab-scoped picker reads and writes the host that tab runs
- * on; the `httpFetch` lane refetches this profile's own passive query directly.
+ * on; the `httpFetch` lane refetches the profile's passive query directly.
  * Refresh is independent of profile selection and
  * picker/menu open state - each entry's `refresh` is a plain function a
  * caller invokes for whichever profile it is previewing.
@@ -88,10 +89,15 @@ export function useProfileUsageComparison({
   profiles,
 }: UseProfileUsageComparisonArgs): ProfileUsageComparison {
   const target = useRunTargetHost(runTargetHostId);
-  const usageAllowed = isProviderUsageAllowed(providerId);
+  const version = useHostNegotiatedMethodVersion(
+    target.client,
+    "host.getRateLimitUsage",
+  );
+  const usageAllowed =
+    providerId !== "antigravity" || supportsAntigravityUsage(version);
   const providersQuery = useProvidersListForClient(target.client, {
-    enabled: usageAllowed && target.isReady,
-    subscribed: usageAllowed,
+    enabled: target.isReady,
+    subscribed: true,
   });
   const rateLimitProviderId: RateLimitProviderId | null =
     isRateLimitCapableProvider(providerId) ? providerId : null;

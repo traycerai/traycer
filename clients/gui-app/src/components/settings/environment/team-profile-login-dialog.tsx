@@ -1,3 +1,4 @@
+import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
 import {
   createContext,
@@ -67,6 +68,7 @@ interface TeamLoginProps {
   readonly profile: ProviderProfile | null;
   readonly switchSourceProfileId: string | null;
   readonly environmentId: string;
+  readonly targetHostId: string | null;
   readonly onClose: () => void;
   readonly onSelect: (profileId: string) => void;
   readonly onCompletedUnlisted: (
@@ -78,7 +80,9 @@ interface TeamLoginProps {
 
 export function TeamProfileLoginDialog(props: TeamLoginProps): ReactNode {
   const caller = useHostClient();
-  const [loginHostId] = useState(() => caller.getActiveHostId());
+  const [loginHostId] = useState(
+    () => props.targetHostId ?? caller.getActiveHostId(),
+  );
   const client = useHostClientForHostId(loginHostId);
   const localHostId = useReactiveLocalHostId();
   const isLocalHost = loginHostId !== null && loginHostId === localHostId;
@@ -256,6 +260,7 @@ function TeamProfileReauthDialog(
   },
 ): ReactNode {
   const client = props.client;
+  const startLoginHostId = useRequesterHostId(client);
   const openLink = useOpenLink();
   const startLogin = useProvidersStartLoginForClient(client);
   const awaitLogin = useProvidersDestinationAwaitLoginForClient(
@@ -278,6 +283,7 @@ function TeamProfileReauthDialog(
     {
       hostBlock: null,
       supportsLoginOwnership,
+      startLoginHostId,
       mode: "reauth",
       providerId: props.providerId,
       existingProfileId: null,

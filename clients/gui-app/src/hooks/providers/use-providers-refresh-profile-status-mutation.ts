@@ -1,3 +1,4 @@
+import { ANTIGRAVITY_USAGE_REQUIREMENT } from "@/lib/rate-limits/antigravity-usage-capability";
 import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
 import { DEFAULT_ACCOUNT_CONTEXT } from "@traycer/protocol/common/schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -18,10 +19,16 @@ import {
   buildProviderRateLimitEnvelopeFromSnapshot,
   type ProviderRateLimitEnvelope,
 } from "@/lib/rate-limits/rate-limit-envelope";
+import {
+  beginProfileUsageRefresh,
+  profileUsageGeneration,
+} from "@/lib/rate-limits/retire-profile-usage";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 
 interface RefreshProfileStatusContext {
   readonly hostId: string | null;
+  readonly usageGeneration: number;
+  readonly releaseUsageRefresh: () => void;
 }
 
 export function useProvidersRefreshProfileStatusForClient(
@@ -42,13 +49,47 @@ export function useProvidersRefreshProfileStatusForClient(
     client,
     method: "providers.refreshProfileStatus",
     mapVariables: (variables) => variables,
+    requiredHostMethodVersion: (variables) =>
+      variables.providerId === "antigravity"
+        ? ANTIGRAVITY_USAGE_REQUIREMENT
+        : null,
     options: {
       mutationKey: providersMutationKeys.refreshProfileStatus(requesterHostId),
-      onMutate: () => ({
-        hostId: client?.getActiveHostId() ?? null,
-      }),
+      onMutate: (variables) => {
+        const hostId = client?.getActiveHostId() ?? null;
+        return {
+          hostId,
+          releaseUsageRefresh:
+            hostId === null
+              ? () => undefined
+              : beginProfileUsageRefresh(
+                  queryClient,
+                  hostId,
+                  variables.providerId,
+                  variables.profileId,
+                ),
+          usageGeneration:
+            hostId === null
+              ? 0
+              : profileUsageGeneration(
+                  queryClient,
+                  hostId,
+                  variables.providerId,
+                  variables.profileId,
+                ),
+        };
+      },
       onSuccess: async (data, variables, context) => {
         if (context.hostId === null) return;
+        const hostId = context.hostId;
+        const isCurrent = (): boolean =>
+          profileUsageGeneration(
+            queryClient,
+            hostId,
+            variables.providerId,
+            variables.profileId,
+          ) === context.usageGeneration;
+        if (!isCurrent()) return;
         const rateLimitKey = hostQueryKeys.method<
           HostRpcRegistry,
           "host.getRateLimitUsage"
@@ -62,6 +103,7 @@ export function useProvidersRefreshProfileStatusForClient(
           queryKey: rateLimitKey,
           exact: true,
         });
+        if (!isCurrent()) return;
         queryClient.setQueryData<ProviderRateLimitEnvelope>(
           rateLimitKey,
           (previous) =>
@@ -76,6 +118,8 @@ export function useProvidersRefreshProfileStatusForClient(
           exact: true,
         });
       },
+      onSettled: (_data, _error, _variables, context) =>
+        context?.releaseUsageRefresh(),
       onError: (error) =>
         toastFromHostError(error, "Couldn't refresh this profile."),
     },
