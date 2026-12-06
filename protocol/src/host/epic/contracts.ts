@@ -195,6 +195,10 @@ import {
   setCloudChatVisibilityResponseSchema,
 } from "@traycer/protocol/host/epic/cloud-chat";
 import {
+  LIST_CLOUD_CHATS_KIND_MINOR,
+  listCloudChatsResponseV13Schema,
+} from "@traycer/protocol/host/epic/cloud-chat-kind";
+import {
   listChatPublicationTargetsRequestSchema,
   listChatPublicationTargetsResponseSchema,
 } from "@traycer/protocol/host/epic/chat-publication-identity";
@@ -1864,6 +1868,27 @@ export const epicListCloudChatsUpgradeV11ToV12 = defineUpgradePath<
 >({
   from: epicListCloudChatsV11.schemaVersion,
   to: epicListCloudChatsV12.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+// Each row states what the chat is (`chatKind`, `threadOf`), so the task panel
+// can list a teammate's bots and threads by kind. Unreleased: see the renumber
+// note at `LIST_CLOUD_CHATS_KIND_MINOR`.
+export const epicListCloudChatsV13 = defineRpcContract({
+  method: "epic.listCloudChats",
+  schemaVersion: { major: 1, minor: LIST_CLOUD_CHATS_KIND_MINOR } as const,
+  requestSchema: listCloudChatsRequestSchema,
+  responseSchema: listCloudChatsResponseV13Schema,
+});
+
+/** A 1.2 row is a 1.3 row that states no kind. */
+export const epicListCloudChatsUpgradeV12ToV13 = defineUpgradePath<
+  typeof epicListCloudChatsV12,
+  typeof epicListCloudChatsV13
+>({
+  from: epicListCloudChatsV12.schemaVersion,
+  to: epicListCloudChatsV13.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });

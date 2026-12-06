@@ -927,6 +927,8 @@ import {
   epicListCloudChatsV11,
   epicListCloudChatsV12,
   epicListCloudChatsUpgradeV11ToV12,
+  epicListCloudChatsV13,
+  epicListCloudChatsUpgradeV12ToV13,
   epicListCloudChatsUpgradeV10ToV11,
   epicListCollaboratorsV10,
   epicListTaskHostsV10,
@@ -10510,7 +10512,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // has nothing a user can do about except update it.,
   "epic.listCloudChats": {
     1: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: epicListCloudChatsV10,
@@ -10523,6 +10525,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         2: {
           contract: epicListCloudChatsV12,
           upgradeFromPreviousVersion: epicListCloudChatsUpgradeV11ToV12,
+        },
+        3: {
+          contract: epicListCloudChatsV13,
+          upgradeFromPreviousVersion: epicListCloudChatsUpgradeV12ToV13,
         },
       },
       downgradePathsFromLatest: {},
