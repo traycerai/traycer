@@ -1391,10 +1391,7 @@ describe("host activation-handoff command", () => {
       true,
     )(commandContext());
     expect(command.exitCode).toBe(0);
-    expect(command.data).toEqual({
-      outcome: "nothing-to-do",
-      targetRunning: true,
-    });
+    expect(command.data).toEqual({ outcome: "nothing-to-do" });
     for (const params of claims) {
       expect(params).toMatchObject({
         intent: "restart",
