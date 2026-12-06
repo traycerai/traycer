@@ -5,13 +5,14 @@ import { LiveSandboxStatusRow } from "@/components/sandboxes/live-sandbox-status
 import { SandboxStatusRow } from "@/components/sandboxes/sandbox-status-row";
 import { useSandboxPresence } from "@/hooks/sandboxes/use-sandbox-presence";
 import {
-  SANDBOX_DESTROYED_PILL,
   SANDBOX_STATUS_UNAVAILABLE_PILL,
+  sandboxDestroyedPills,
   sandboxShapeTags,
   sandboxStatusQuiet,
   type SandboxStatusPill,
 } from "@/lib/sandboxes/sandbox-status-row";
 import { cn } from "@/lib/utils";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 interface SandboxCreatedSegmentProps {
   /** What the call created, stamped at its completion; survives the sandbox. */
@@ -32,16 +33,18 @@ const ROW_PADDING = "px-2.5 py-2.5";
  * after its call finished: state is read LIVE off the app's sandbox list by
  * the id the host stamped on the block, and the one card updates in place
  * for the sandbox's whole life. The stamp names it where the list cannot: a
- * list that has not answered, and a sandbox that is gone.
+ * list that has not answered, and a sandbox the list no longer holds, which
+ * reads Destroyed only once something says it was.
  */
 export function SandboxCreatedSegment(
   props: SandboxCreatedSegmentProps,
 ): ReactNode {
   const { sandbox } = props;
-  const presence = useSandboxPresence(sandbox.sandboxId);
+  const presence = useSandboxPresence(sandbox);
   const readOnly = useContext(ChatStatusReadOnlyContext);
+  const viewerUserId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
   const quiet =
-    presence.kind === "absent" ||
+    presence.kind === "ended" ||
     (presence.kind === "present" && sandboxStatusQuiet(presence.summary.state));
   return (
     <div
@@ -74,7 +77,11 @@ export function SandboxCreatedSegment(
               ? presence.summary.displayName
               : sandbox.name
           }
-          pills={UNLISTED_PILLS[presence.kind]}
+          pills={
+            presence.kind === "ended"
+              ? sandboxDestroyedPills(presence.end, viewerUserId)
+              : UNLISTED_PILLS[presence.kind]
+          }
           timer={null}
           details={sandboxShapeTags(sandbox)}
           actions={null}
@@ -89,15 +96,15 @@ export function SandboxCreatedSegment(
 }
 
 /**
- * What the card says without a live row. Only an authoritative absence
- * reads as destroyed; a row kept through a failed read says its status is
- * unavailable, and a list that has not answered claims nothing.
+ * What the card says of a sandbox nothing says was destroyed, without a live
+ * row: a row kept through a failed read says its status is unavailable; and
+ * a list that has not answered, or answers without the sandbox, claims
+ * nothing, so the card keeps the stamp's name and size.
  */
 const UNLISTED_PILLS: Record<
-  "stale" | "absent" | "unknown",
+  "stale" | "unknown",
   readonly SandboxStatusPill[]
 > = {
   stale: [SANDBOX_STATUS_UNAVAILABLE_PILL],
-  absent: [SANDBOX_DESTROYED_PILL],
   unknown: [],
 };

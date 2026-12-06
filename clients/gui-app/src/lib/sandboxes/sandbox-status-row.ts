@@ -4,15 +4,18 @@ import {
   type HostSandboxState,
 } from "@traycer/protocol/host/host-status";
 import type {
+  SandboxMember,
   SandboxOs,
   SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import { formatMemory } from "@/lib/sandboxes/sandbox-pricing";
+import { facingMemberName } from "@/lib/sandboxes/sandbox-row-lines";
 import {
   burstIdleShortLine,
   idleLine,
   sandboxOsLabel,
 } from "@/lib/sandboxes/sandbox-strings";
+import { taskSandboxEndCause } from "@/lib/sandboxes/task-sandbox-end";
 
 /**
  * The sandbox status row as data: what the chat's sandbox card and the
@@ -67,11 +70,47 @@ const STATE_LOOK: Record<
   failed: { tone: "destructive", dot: "solid" },
 };
 
-/** The pill of a sandbox that is gone, whether listed as destroyed or no longer listed. */
-export const SANDBOX_DESTROYED_PILL: SandboxStatusPill = {
+/** The pill of a destroyed sandbox. */
+const SANDBOX_DESTROYED_PILL: SandboxStatusPill = {
   word: sandboxRowStateWord({ state: "destroyed", updating: false }),
   ...STATE_LOOK.destroyed,
 };
+
+/** What ended a sandbox: the operation that destroyed it, and the idle period it had. */
+export interface SandboxEnd {
+  readonly cause: string;
+  /** The member who destroyed it; `null` when the system did. */
+  readonly actor: SandboxMember | null;
+  readonly idleMinutes: number | null;
+}
+
+/**
+ * `Destroyed`, and beside it what ended the sandbox in the words an ended
+ * task sandbox has: `By you`, `After 30 idle minutes`. `Destroyed` alone
+ * where the end is not known or has no words.
+ */
+export function sandboxDestroyedPills(
+  end: SandboxEnd | null,
+  viewerUserId: string | null,
+): readonly SandboxStatusPill[] {
+  const cause =
+    end === null
+      ? ""
+      : taskSandboxEndCause({
+          cause: end.cause,
+          actor:
+            end.actor === null
+              ? null
+              : facingMemberName(end.actor, viewerUserId),
+          idleMinutes: end.idleMinutes,
+        });
+  return cause.length === 0
+    ? [SANDBOX_DESTROYED_PILL]
+    : [
+        SANDBOX_DESTROYED_PILL,
+        { word: sentenceCase(cause), tone: "muted", dot: "none" },
+      ];
+}
 
 /**
  * The pill of a sandbox whose row was kept through a failed read: its state

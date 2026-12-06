@@ -150,6 +150,10 @@ function SandboxOpenStopButtons(props: {
   const pending = operation?.kind === "pending";
   const stopPending = pending && operation.verb === "stop";
   const [confirmingStop, setConfirmingStop] = useState(false);
+  // The confirmation closes once Stop is no longer offered, as the Settings
+  // row's does. Cleared during render, not masked, so a sandbox that wakes
+  // again never reopens it.
+  if (confirmingStop && !stopOffered) setConfirmingStop(false);
   return (
     <>
       <SandboxOpenStopButtonsView

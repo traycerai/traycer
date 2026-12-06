@@ -6,9 +6,10 @@ import {
   SandboxOpenStopButtonsView,
   SandboxStatusRow,
 } from "@/components/sandboxes/sandbox-status-row";
-import type {
-  SandboxStatusPill,
-  SandboxStatusTimer,
+import {
+  sandboxDestroyedPills,
+  type SandboxStatusPill,
+  type SandboxStatusTimer,
 } from "@/lib/sandboxes/sandbox-status-row";
 import { cn } from "@/lib/utils";
 import "@/index.css";
@@ -122,7 +123,7 @@ const CASES: readonly Case[] = [
   },
   {
     id: "unknown",
-    caption: "The list has not answered",
+    caption: "The list has not answered, or does not list it",
     os: "linux",
     name: "api-tests",
     pills: [],
@@ -133,10 +134,13 @@ const CASES: readonly Case[] = [
   },
   {
     id: "destroyed",
-    caption: "Destroyed",
+    caption: "Destroyed, with what ended it",
     os: "linux",
     name: "api-tests",
-    pills: [{ word: "Destroyed", tone: "muted", dot: "ring" }],
+    pills: sandboxDestroyedPills(
+      { cause: "burst-idle", actor: null, idleMinutes: 45 },
+      null,
+    ),
     timer: null,
     details: LINUX,
     actions: null,
