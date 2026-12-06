@@ -981,6 +981,7 @@ export interface IRemoteSession<
 
 type SessionPhase =
   | "idle"
+  | "resting"
   | "connecting"
   | "handshaking"
   | "opening"
@@ -1276,6 +1277,9 @@ export class RemoteSession<
   private readonly clientIdentity: ClientHandshakeIdentity;
 
   private phase: SessionPhase = "idle";
+  // A client grant can be issued while the guest is stopped. Only a live
+  // authenticated channel invalidates the relay's observation of rest.
+  private peerSuspended = false;
   private connectGeneration = 0;
   private reconnectAttempt = 0;
   /**
@@ -1694,9 +1698,9 @@ export class RemoteSession<
     return accounting === null ? null : accounting.snapshot.bind(accounting);
   }
 
-  /** Kicks off the first connect if the session is idle. Idempotent. */
+  /** Starts one attachment on demand, including after a sandbox rest. */
   start(): void {
-    if (this.phase === "idle") {
+    if (this.phase === "idle" || this.phase === "resting") {
       this.beginConnectGuarded();
     }
   }
@@ -1713,6 +1717,7 @@ export class RemoteSession<
       leg.socket.hasOpened();
     if (parked) this.clearStandingTimer();
     listener(parked);
+    if (this.phase === "resting") this.start();
     return () => {
       this.parkObserver = null;
       if (
@@ -1931,10 +1936,13 @@ export class RemoteSession<
     const requiredHostMethodVersion = selectedCaller
       ? versionSelection.requiredHostMethodVersion
       : versionSelection;
-    this.start();
     const requestId = this.options.requestId();
     if (abortSignal !== null && abortSignal.aborted) {
       throw abortedRequestError(requestId, method);
+    }
+    this.start();
+    if (this.peerSuspended && !this.isClosed()) {
+      throw this.notReadyRejection(requestId, method);
     }
     if (this.phase !== "ready" || this.connection === null) {
       // Throws on a terminal session, a failed attach, or the caller's
@@ -2239,6 +2247,13 @@ export class RemoteSession<
     requestId: string,
     method: string,
   ): HostTransportFailureError {
+    if (this.peerSuspended && !this.isClosed()) {
+      return unsentUnaryFailure(
+        requestId,
+        method,
+        "Remote sandbox is suspended or stopped",
+      );
+    }
     const fatalDetails = this.isClosed() ? this.terminalFatalDetails : null;
     const notReady = {
       code: remoteTerminalRpcErrorCode(fatalDetails?.code),
@@ -2610,6 +2625,10 @@ export class RemoteSession<
 
   /** See {@link IRemoteSession.forceReconnect}. */
   forceReconnect(reason: string): void {
+    if (this.phase === "resting") {
+      this.start();
+      return;
+    }
     if (this.phase === "closed" || this.phase === "idle") {
       return;
     }
@@ -2679,6 +2698,7 @@ export class RemoteSession<
       return () => undefined;
     }
     this.availabilityRecoveredListeners.add(listener);
+    if (this.phase === "resting") this.start();
     return () => {
       this.availabilityRecoveredListeners.delete(listener);
     };
@@ -5628,6 +5648,26 @@ export class RemoteSession<
     if (!this.isCurrent(generation)) {
       return;
     }
+    if (reason === "suspended") {
+      this.peerSuspended = true;
+      this.dropConnection("peer-gone:suspended", null, false, null);
+      this.reportEvidenceOutcome(
+        `${this.dialAttemptId(generation)}-lost`,
+        "indeterminate",
+      );
+      if (this.isClosed() || generation !== this.connectGeneration) return;
+      this.phase = "resting";
+      // An observer needs a new client leg to receive host_attached when
+      // somebody else wakes the guest. A cached, unused session can wait.
+      if (
+        this.subscriptions.size > 0 ||
+        this.availabilityRecoveredListeners.size > 0 ||
+        this.parkObserver !== null
+      ) {
+        this.start();
+      }
+      return;
+    }
     if (reason === "revoked") {
       this.goTerminalFatal({
         code: "UNAUTHORIZED",
@@ -7661,6 +7701,7 @@ export class RemoteSession<
       return;
     }
     this.readyBoundaryGeneration = this.connectGeneration;
+    this.peerSuspended = false;
     // A force recorded against this generation is satisfied by reaching
     // ready: a fresh attach is everything it could have bought. Consumed
     // unspent, so it cannot leak onto a later, unrelated loss.
