@@ -67,7 +67,9 @@ function without(
   ids: Readonly<Record<string, true>>,
   chatId: string,
 ): Record<string, true> {
-  return Object.fromEntries(Object.entries(ids).filter(([id]) => id !== chatId));
+  return Object.fromEntries(
+    Object.entries(ids).filter(([id]) => id !== chatId),
+  );
 }
 
 const useCourierDetailedViewStore = create<CourierDetailedViewState>()(
