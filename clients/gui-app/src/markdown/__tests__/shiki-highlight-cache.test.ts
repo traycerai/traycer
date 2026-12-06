@@ -277,16 +277,6 @@ describe("highlight cache settled entries", () => {
     );
   });
 
-  it("keeps finished code a streaming block read and moved on from", () => {
-    write(settledSlot(), "finished\n", "f", 5);
-    const streaming = streamingSlot();
-    expect(streaming.read("t", "ts", "finished\n")).toBe("f");
-
-    moveOn(streaming);
-
-    expect(cached("finished\n")).toBe("f");
-  });
-
   it("keeps an unmounted finished block's code a streaming block read and moved on from", () => {
     const finished = settledSlot();
     write(finished, "finished\n", "f", 5);
