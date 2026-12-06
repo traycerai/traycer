@@ -1510,6 +1510,8 @@ test.describe("a row that loads while the anchor lock waits", () => {
     await writeScrollTop(page, parked + 30);
     await expectRowTopAt(page, ANCHOR, -30);
 
+    // The lock still lands on row-30: the 30px move's pass stays in the list's
+    // cached range and returns before recomputing which rows are in view.
     await loadUnderLockWithReaderScroll(
       page,
       [{ index: 29, height: 100 }],

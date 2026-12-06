@@ -343,6 +343,7 @@ function adjustFixture(scrollTop: number): AdjustFixture {
 function twoRowList() {
   const data: SizedItem[] = [{ type: "assistant" }, { type: "assistant" }];
   const averageSizes: Partial<Record<string, AverageEntry>> = {};
+  const itemTypeChangedInBatch = new Set<string>();
   const state = {
     indexByKey: new Map([
       ["a", 0],
@@ -350,6 +351,7 @@ function twoRowList() {
     ]),
     sizesKnown: new Map<string, number>(),
     averageSizes,
+    itemTypeChangedInBatch,
     props: {
       data,
       horizontal: false,
@@ -372,7 +374,7 @@ function twoRowList() {
       return value;
     },
   });
-  return { ctx: { state: proxy }, data, averageSizes };
+  return { ctx: { state: proxy }, data, averageSizes, itemTypeChangedInBatch };
 }
 
 describe("@legendapp/list web patch", () => {
@@ -666,7 +668,7 @@ describe("@legendapp/list web patch", () => {
     it(`${file} counts a key's size once, under the item type it was measured as`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
       const updateOneItemSize = loadUpdateOneItemSize(source);
-      const { ctx, data, averageSizes } = twoRowList();
+      const { ctx, data, averageSizes, itemTypeChangedInBatch } = twoRowList();
       const measure = (key: string, height: number) =>
         updateOneItemSize(ctx, key, { height, width: 0 }, undefined);
 
@@ -678,6 +680,7 @@ describe("@legendapp/list web patch", () => {
         measure("k", 700);
         data[1].type = "assistant";
         measure("k", 100);
+        expect(itemTypeChangedInBatch.has("k")).toBe(true);
         expect(averageSizes.assistant).toMatchObject({ avg: 100, num: 2 });
         expect(averageSizes["placeholder:assistant"]?.num ?? 0).toBe(0);
       }

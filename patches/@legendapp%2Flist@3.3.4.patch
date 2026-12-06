@@ -75,7 +75,7 @@ index b6c7481..26bd686 100644
       * Sets whether scroll processing is enabled.
       * @param enabled - If true, scroll processing is enabled.
 diff --git a/react-native.web.js b/react-native.web.js
-index ea03488..06a46df 100644
+index ea03488..282bb60 100644
 --- a/react-native.web.js
 +++ b/react-native.web.js
 @@ -789,7 +789,15 @@ function recalculateSettledScroll(ctx) {
@@ -703,7 +703,7 @@ index ea03488..06a46df 100644
 +  // size pass's to know of only when the batch defers to it
 +  // (`runOrScheduleMVCPRecalculate`); a batch that recalculates nothing, or
 +  // runs its pass now, drops them.
-+  const replacedInBatch = state.itemTypeChangedInBatch.size > 0 ? new Set(state.itemTypeChangedInBatch.keys()) : void 0;
++  const replacedInBatch = state.itemTypeChangedInBatch.size > 0 ? new Set(state.itemTypeChangedInBatch) : void 0;
 +  state.itemTypeChangedInBatch.clear();
    if (result.needsRecalculate) {
      state.scrollForNextCalculateItemsInView = void 0;
@@ -835,7 +835,7 @@ index ea03488..06a46df 100644
 +      // as had its content replaced since - a placeholder that loaded. The
 +      // size batch this measurement belongs to keeps the key
 +      // (`flushItemSizeUpdates`).
-+      state.itemTypeChangedInBatch.set(itemKey, itemType);
++      state.itemTypeChangedInBatch.add(itemKey);
 +      const previous = averageSizes[counted.itemType];
 +      if (previous && previous.num > 1) {
 +        previous.avg = (previous.avg * previous.num - counted.size) / (previous.num - 1);
@@ -1359,7 +1359,7 @@ index ea03488..06a46df 100644
      onMetricsChange,
      onLayout: onLayoutProp,
      onLoad,
-@@ -7845,6 +8699,13 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7845,6 +8699,12 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
        ctx.values.set("adaptiveRender", (_m = experimental_adaptiveRender == null ? void 0 : experimental_adaptiveRender.initialMode) != null ? _m : "normal");
        ctx.state = {
          averageSizes: {},
@@ -1367,13 +1367,12 @@ index ea03488..06a46df 100644
 +        // in averageSizes.
 +        averagedSizeByKey: /* @__PURE__ */ new Map(),
 +        // Patched: the keys the size batch being applied measured under
-+        // another type than they were counted as, with that type
-+        // (`flushItemSizeUpdates`).
-+        itemTypeChangedInBatch: /* @__PURE__ */ new Map(),
++        // another type than they were counted as (`flushItemSizeUpdates`).
++        itemTypeChangedInBatch: /* @__PURE__ */ new Set(),
          columnSpans: [],
          columns: [],
          containerItemGenerations: [],
-@@ -7978,6 +8839,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7978,6 +8838,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      onEndReachedThreshold,
      onFirstVisibleItemChanged,
      onItemSizeChanged,
@@ -1382,7 +1381,7 @@ index ea03488..06a46df 100644
      onMomentumScrollEnd,
      onScroll: throttleScrollFn,
 diff --git a/react-native.web.mjs b/react-native.web.mjs
-index c96345b..719d2b8 100644
+index c96345b..da5ac2e 100644
 --- a/react-native.web.mjs
 +++ b/react-native.web.mjs
 @@ -768,7 +768,15 @@ function recalculateSettledScroll(ctx) {
@@ -2010,7 +2009,7 @@ index c96345b..719d2b8 100644
 +  // size pass's to know of only when the batch defers to it
 +  // (`runOrScheduleMVCPRecalculate`); a batch that recalculates nothing, or
 +  // runs its pass now, drops them.
-+  const replacedInBatch = state.itemTypeChangedInBatch.size > 0 ? new Set(state.itemTypeChangedInBatch.keys()) : void 0;
++  const replacedInBatch = state.itemTypeChangedInBatch.size > 0 ? new Set(state.itemTypeChangedInBatch) : void 0;
 +  state.itemTypeChangedInBatch.clear();
    if (result.needsRecalculate) {
      state.scrollForNextCalculateItemsInView = void 0;
@@ -2142,7 +2141,7 @@ index c96345b..719d2b8 100644
 +      // as had its content replaced since - a placeholder that loaded. The
 +      // size batch this measurement belongs to keeps the key
 +      // (`flushItemSizeUpdates`).
-+      state.itemTypeChangedInBatch.set(itemKey, itemType);
++      state.itemTypeChangedInBatch.add(itemKey);
 +      const previous = averageSizes[counted.itemType];
 +      if (previous && previous.num > 1) {
 +        previous.avg = (previous.avg * previous.num - counted.size) / (previous.num - 1);
@@ -2666,7 +2665,7 @@ index c96345b..719d2b8 100644
      onMetricsChange,
      onLayout: onLayoutProp,
      onLoad,
-@@ -7824,6 +8678,13 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7824,6 +8678,12 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
        ctx.values.set("adaptiveRender", (_m = experimental_adaptiveRender == null ? void 0 : experimental_adaptiveRender.initialMode) != null ? _m : "normal");
        ctx.state = {
          averageSizes: {},
@@ -2674,13 +2673,12 @@ index c96345b..719d2b8 100644
 +        // in averageSizes.
 +        averagedSizeByKey: /* @__PURE__ */ new Map(),
 +        // Patched: the keys the size batch being applied measured under
-+        // another type than they were counted as, with that type
-+        // (`flushItemSizeUpdates`).
-+        itemTypeChangedInBatch: /* @__PURE__ */ new Map(),
++        // another type than they were counted as (`flushItemSizeUpdates`).
++        itemTypeChangedInBatch: /* @__PURE__ */ new Set(),
          columnSpans: [],
          columns: [],
          containerItemGenerations: [],
-@@ -7957,6 +8818,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7957,6 +8817,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      onEndReachedThreshold,
      onFirstVisibleItemChanged,
      onItemSizeChanged,
@@ -2765,7 +2763,7 @@ index b6c7481..26bd686 100644
       * Sets whether scroll processing is enabled.
       * @param enabled - If true, scroll processing is enabled.
 diff --git a/react.js b/react.js
-index ea03488..c30f560 100644
+index ea03488..9a7ce19 100644
 --- a/react.js
 +++ b/react.js
 @@ -785,11 +785,31 @@ function checkThresholds(ctx, allowedEdge) {
@@ -3652,7 +3650,7 @@ index ea03488..c30f560 100644
 +  // size pass's to know of only when the batch defers to it
 +  // (`runOrScheduleMVCPRecalculate`); a batch that recalculates nothing, or
 +  // runs its pass now, drops them.
-+  const replacedInBatch = state.itemTypeChangedInBatch.size > 0 ? new Set(state.itemTypeChangedInBatch.keys()) : void 0;
++  const replacedInBatch = state.itemTypeChangedInBatch.size > 0 ? new Set(state.itemTypeChangedInBatch) : void 0;
 +  state.itemTypeChangedInBatch.clear();
    if (result.needsRecalculate) {
      state.scrollForNextCalculateItemsInView = void 0;
@@ -3792,7 +3790,7 @@ index ea03488..c30f560 100644
 +      // as had its content replaced since - a placeholder that loaded. The
 +      // size batch this measurement belongs to keeps the key
 +      // (`flushItemSizeUpdates`).
-+      state.itemTypeChangedInBatch.set(itemKey, itemType);
++      state.itemTypeChangedInBatch.add(itemKey);
 +      const previous = averageSizes[counted.itemType];
 +      if (previous && previous.num > 1) {
 +        previous.avg = (previous.avg * previous.num - counted.size) / (previous.num - 1);
@@ -4333,7 +4331,7 @@ index ea03488..c30f560 100644
      onMetricsChange,
      onLayout: onLayoutProp,
      onLoad,
-@@ -7845,6 +8834,13 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7845,6 +8834,12 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
        ctx.values.set("adaptiveRender", (_m = experimental_adaptiveRender == null ? void 0 : experimental_adaptiveRender.initialMode) != null ? _m : "normal");
        ctx.state = {
          averageSizes: {},
@@ -4341,13 +4339,12 @@ index ea03488..c30f560 100644
 +        // in averageSizes.
 +        averagedSizeByKey: /* @__PURE__ */ new Map(),
 +        // Patched: the keys the size batch being applied measured under
-+        // another type than they were counted as, with that type
-+        // (`flushItemSizeUpdates`).
-+        itemTypeChangedInBatch: /* @__PURE__ */ new Map(),
++        // another type than they were counted as (`flushItemSizeUpdates`).
++        itemTypeChangedInBatch: /* @__PURE__ */ new Set(),
          columnSpans: [],
          columns: [],
          containerItemGenerations: [],
-@@ -7978,6 +8974,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7978,6 +8973,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      onEndReachedThreshold,
      onFirstVisibleItemChanged,
      onItemSizeChanged,
@@ -4356,7 +4353,7 @@ index ea03488..c30f560 100644
      onMomentumScrollEnd,
      onScroll: throttleScrollFn,
 diff --git a/react.mjs b/react.mjs
-index c96345b..4f91c58 100644
+index c96345b..50e9723 100644
 --- a/react.mjs
 +++ b/react.mjs
 @@ -764,11 +764,31 @@ function checkThresholds(ctx, allowedEdge) {
@@ -5243,7 +5240,7 @@ index c96345b..4f91c58 100644
 +  // size pass's to know of only when the batch defers to it
 +  // (`runOrScheduleMVCPRecalculate`); a batch that recalculates nothing, or
 +  // runs its pass now, drops them.
-+  const replacedInBatch = state.itemTypeChangedInBatch.size > 0 ? new Set(state.itemTypeChangedInBatch.keys()) : void 0;
++  const replacedInBatch = state.itemTypeChangedInBatch.size > 0 ? new Set(state.itemTypeChangedInBatch) : void 0;
 +  state.itemTypeChangedInBatch.clear();
    if (result.needsRecalculate) {
      state.scrollForNextCalculateItemsInView = void 0;
@@ -5383,7 +5380,7 @@ index c96345b..4f91c58 100644
 +      // as had its content replaced since - a placeholder that loaded. The
 +      // size batch this measurement belongs to keeps the key
 +      // (`flushItemSizeUpdates`).
-+      state.itemTypeChangedInBatch.set(itemKey, itemType);
++      state.itemTypeChangedInBatch.add(itemKey);
 +      const previous = averageSizes[counted.itemType];
 +      if (previous && previous.num > 1) {
 +        previous.avg = (previous.avg * previous.num - counted.size) / (previous.num - 1);
@@ -5924,7 +5921,7 @@ index c96345b..4f91c58 100644
      onMetricsChange,
      onLayout: onLayoutProp,
      onLoad,
-@@ -7824,6 +8813,13 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7824,6 +8813,12 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
        ctx.values.set("adaptiveRender", (_m = experimental_adaptiveRender == null ? void 0 : experimental_adaptiveRender.initialMode) != null ? _m : "normal");
        ctx.state = {
          averageSizes: {},
@@ -5932,13 +5929,12 @@ index c96345b..4f91c58 100644
 +        // in averageSizes.
 +        averagedSizeByKey: /* @__PURE__ */ new Map(),
 +        // Patched: the keys the size batch being applied measured under
-+        // another type than they were counted as, with that type
-+        // (`flushItemSizeUpdates`).
-+        itemTypeChangedInBatch: /* @__PURE__ */ new Map(),
++        // another type than they were counted as (`flushItemSizeUpdates`).
++        itemTypeChangedInBatch: /* @__PURE__ */ new Set(),
          columnSpans: [],
          columns: [],
          containerItemGenerations: [],
-@@ -7957,6 +8953,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7957,6 +8952,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      onEndReachedThreshold,
      onFirstVisibleItemChanged,
      onItemSizeChanged,
