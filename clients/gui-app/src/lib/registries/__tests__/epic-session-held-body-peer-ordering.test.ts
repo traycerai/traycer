@@ -267,22 +267,48 @@ it("restages when the renderer receives the peer key before the prepare reply", 
   expect(bridge.commits).not.toContain(bridge.prepared.attempt);
 }, 10_000);
 
-it.each(["peer first", "carry first"] as const)(
-  "places a key typed during the hold in the unique equal successor paragraph (%s)",
-  async (order) => {
+// The acknowledged source prefix is the base for later typing in either
+// paragraph. A peer can edit that paragraph or its unchanged neighbour.
+function acknowledgedPrefixCases() {
+  const cases = [];
+  for (const paragraphs of [["base"], ["left", "right"]]) {
+    for (const localIndex of paragraphs.keys()) {
+      for (const peerIndex of paragraphs.keys()) {
+        for (const order of ["peer first", "carry first"] as const) {
+          const name =
+            paragraphs.length === 1
+              ? order
+              : `${order}, local ${localIndex}, peer ${peerIndex}`;
+          cases.push({ name, order, paragraphs, localIndex, peerIndex });
+        }
+      }
+    }
+  }
+  return cases;
+}
+
+it.each(acknowledgedPrefixCases())(
+  "places a key typed during the hold in the unique equal successor paragraph ($name)",
+  async ({ name, order, paragraphs, localIndex, peerIndex }) => {
     const rig = await openReleaseRig({
-      name: `unique-paragraph-${order.replace(" ", "-")}`,
-      paragraphs: ["base"],
+      name: `unique-paragraph-${name.replaceAll(" ", "-")}`,
+      paragraphs,
       staysOnComputer: false,
       minors: { pool: 5, computer: 5 },
     });
-    await rig.type(edits.append(0, "saved"));
+    const saved = paragraphs.map((text, i) =>
+      i === localIndex ? `${text} saved` : text,
+    );
+    const authored = saved.map((text, i) =>
+      i === localIndex ? `${text} local` : text,
+    );
+    await rig.type(edits.append(localIndex, "saved"));
     await rig.poolAnswers(72, undefined);
     await rig.poolLeaves();
     const bridge = interceptCarry(rig.artifactId, "forward");
-    await rig.computerSeeds({ paragraphs: ["base saved"], position: 71 });
+    await rig.computerSeeds({ paragraphs: saved, position: 71 });
     expect(rig.snapshot().held).not.toBeNull();
-    await rig.type(edits.append(0, "local"));
+    await rig.type(edits.append(localIndex, "local"));
 
     const peer = new Y.Doc();
     onTestFinished(() => peer.destroy());
@@ -291,9 +317,9 @@ it.each(["peer first", "carry first"] as const)(
     const fragment = peer.getXmlFragment(
       artifactBodyFragmentName(rig.artifactId),
     );
-    expect(paragraphTexts(fragment)).toEqual(["base saved"]);
+    expect(paragraphTexts(fragment)).toEqual(saved);
     const beforePeer = Y.encodeStateVector(peer);
-    insert(fragment, 0, 0, "PEER ");
+    insert(fragment, peerIndex, 0, "PEER ");
     const peerEdit = edits.applyUpdate(Y.encodeStateAsUpdate(peer, beforePeer));
 
     await rig.computerEdits(() => {}, 72, "now");
@@ -304,16 +330,16 @@ it.each(["peer first", "carry first"] as const)(
     if (order === "peer first") await rig.computerEdits(peerEdit, 73, "now");
     release(bridge.prepared.deliver);
     if (order === "carry first") {
-      await rig.reaches({ text: ["base saved local"], order: "exact" });
+      await rig.reaches({ text: authored, order: "exact" });
       await rig.computerEdits(peerEdit, 73, "now");
     }
-    await rig.reaches({
-      text:
-        order === "peer first"
-          ? ["PEER base saved", "base saved local"]
-          : ["PEER base saved local"],
-      order: "exact",
+    const expected = authored.flatMap((text, index) => {
+      if (index !== peerIndex) return [text];
+      if (order === "peer first" && peerIndex === localIndex)
+        return [`PEER ${saved[index]}`, text];
+      return [`PEER ${text}`];
     });
+    await rig.reaches({ text: expected, order: "exact" });
     expect(bridge.commits).toHaveLength(1);
   },
 );

@@ -640,6 +640,48 @@ describe("authored paragraph continuity across body writes", () => {
     }
   });
 
+  it("credits one matched cut on its proved destination while other peer matches stay independent", () => {
+    const version = (left: string, right: string): Body => [
+      ["left", left],
+      ["right", right],
+    ];
+    const { successive } = authoredHistory(version("L", "R"), [
+      version("L1", "R"),
+      version("L1", "R1"),
+      version("L2", "R2"),
+    ]);
+    const content = version("L1", "R1");
+    const credited = makeAuthority(content);
+    const independent = new Y.Doc();
+    independent.clientID = 106;
+    writeVersion(independent, [], content);
+    const work = new OwedBodyWork();
+    try {
+      for (const authority of [credited, independent]) {
+        for (const source of successive.slice(0, 2)) {
+          const result = stage(authority, { source, sourceBinding, work });
+          expect(result.placedCarries).toHaveLength(1);
+          expect(result.update).toBeNull();
+        }
+      }
+      work.creditArchive(sourceBinding, successive[0], Y.snapshot(credited));
+      for (const authority of [credited, independent]) {
+        const result = stage(authority, {
+          source: successive[2],
+          sourceBinding,
+          work,
+        });
+        expect(result.placedCarries).toHaveLength(1);
+        apply(authority, result.update);
+      }
+      expect(bodyText(credited)).toEqual(["L2", "R1", "R2"]);
+      expect(bodyText(independent)).toEqual(["L1", "L2", "R1", "R2"]);
+    } finally {
+      credited.destroy();
+      independent.destroy();
+    }
+  });
+
   it("drops peer alignment when the source binding is released", () => {
     const triple = { ...namedTriple, peer: [["slot", first] as const] };
     const { successive } = sourceHistory(triple);

@@ -330,6 +330,32 @@ export class OwedBodyWork {
       this.retainBinding(binding).covered.set(key, sequence);
   }
 
+  /** Archive credit establishes the authored basis behind an earlier content match. */
+  creditArchive(
+    binding: string | undefined,
+    source: ArtifactBodyReplaySource,
+    authority: Y.Snapshot,
+  ): void {
+    const entries = this.bindings.get(binding)?.correspondence;
+    if (!entries?.size) return;
+    const before = completeSnapshot(source.baseUpdate);
+    const after = completeSnapshot(source.localUpdate);
+    if (before === null || after === null) return;
+    const credited = ({ proof }: BlockCorrespondence) =>
+      proof.kind === "peer-match" &&
+      proof.sourceGuid === source.sourceDocGuid &&
+      snapshotContainsSnapshot(proof.after, before) &&
+      !Y.equalSnapshots(proof.after, before) &&
+      snapshotContainsSnapshot(after, proof.after) &&
+      snapshotContainsSnapshot(authority, proof.seed);
+    for (const [block, matches] of entries) {
+      const remaining = matches.filter((entry) => !credited(entry));
+      if (remaining.length === 0) entries.delete(block);
+      else if (remaining.length !== matches.length)
+        entries.set(block, remaining);
+    }
+  }
+
   place(
     doc: Y.Doc,
     source: ArtifactBodyReplaySource,
