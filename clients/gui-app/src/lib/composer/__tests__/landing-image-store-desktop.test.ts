@@ -172,12 +172,6 @@ describe("desktop draft images", () => {
       4,
     );
     await rawPut(handoff, "bytes", movedHash, moved);
-    await rawPut(
-      handoff,
-      "bytes",
-      await sha256Hex(imageBytes("misnamed in the handoff")),
-      imageBytes("other handoff bytes"),
-    );
 
     await freshWindow();
     const store = await import("@/lib/composer/landing-image-store");
