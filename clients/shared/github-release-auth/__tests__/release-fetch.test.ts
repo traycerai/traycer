@@ -1,9 +1,7 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import type { CliAuthMode } from "@traycer/protocol/config/managed-cli-auth";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createReleaseFetch, ReleaseAuthRequiredError } from "../release-fetch";
+import { clearGitHubReleaseListingCache } from "..";
 import { discardStagingCdnGrant } from "../staging-cdn";
 import { STAGING_RELEASE_TOKEN_ENV } from "../types";
 
@@ -19,7 +17,6 @@ const FAKE_HOST_TOKEN = "fake-host-token";
 const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform");
 const originalToken = process.env[STAGING_RELEASE_TOKEN_ENV];
 const originalPath = process.env.PATH;
-const emptyDirs: string[] = [];
 
 interface Recorded {
   readonly url: string;
@@ -61,16 +58,15 @@ function staging(
   hostToken: string | null,
   releaseRepo: string,
 ) {
-  const readAuthMode = vi.fn(() => mode);
   const readManagedHostToken = vi.fn(async () => hostToken);
   const releaseFetch = createReleaseFetch({
     environment: "staging",
     releaseRepo,
     authnBaseUrl: AUTHN_BASE_URL,
-    readAuthMode,
+    readAuthMode: () => mode,
     readManagedHostToken,
   });
-  return { releaseFetch, readAuthMode, readManagedHostToken };
+  return { releaseFetch, readManagedHostToken };
 }
 
 async function rejection(request: Promise<unknown>): Promise<unknown> {
@@ -89,10 +85,12 @@ function expectRefusal(error: unknown, managed: boolean): void {
 
 beforeEach(() => {
   discardStagingCdnGrant();
+  clearGitHubReleaseListingCache();
 });
 
 afterEach(() => {
   discardStagingCdnGrant();
+  clearGitHubReleaseListingCache();
   vi.unstubAllGlobals();
   if (originalPlatform !== undefined) {
     Object.defineProperty(process, "platform", originalPlatform);
@@ -107,7 +105,6 @@ afterEach(() => {
   } else {
     process.env.PATH = originalPath;
   }
-  for (const dir of emptyDirs.splice(0)) rmSync(dir, { recursive: true });
 });
 
 describe("createReleaseFetch", () => {
@@ -226,11 +223,33 @@ describe("createReleaseFetch", () => {
     expect(readManagedHostToken).not.toHaveBeenCalled();
   });
 
+  it("holds one GitHub credential lease for the life of one created fetch", async () => {
+    const first = "fake-github-token-first";
+    process.env[STAGING_RELEASE_TOKEN_ENV] = first;
+    const seen = stubFetch((url) =>
+      url.includes("/tags/")
+        ? Response.json({
+            assets: [{ name: "versions.json", url: `${API}/assets/17` }],
+          })
+        : new Response("{}", { status: 200 }),
+    );
+    const { releaseFetch } = staging("interactive", null, REPO);
+    const download = (tag: string) =>
+      `https://github.com/${REPO}/releases/download/${tag}/versions.json`;
+    await releaseFetch(download("host-v1.0.0"), {});
+    process.env[STAGING_RELEASE_TOKEN_ENV] = "fake-github-token-second";
+    await releaseFetch(download("host-v2.0.0"), {});
+    expect(seen.map(({ url, authorization }) => [url, authorization])).toEqual([
+      [`${API}/tags/host-v1.0.0`, `token ${first}`],
+      [`${API}/assets/17`, `token ${first}`],
+      [`${API}/tags/host-v2.0.0`, `token ${first}`],
+      [`${API}/assets/17`, `token ${first}`],
+    ]);
+  });
+
   it("refuses an interactive machine with no GitHub credential as not managed", async () => {
     Reflect.deleteProperty(process.env, STAGING_RELEASE_TOKEN_ENV);
-    const empty = mkdtempSync(join(tmpdir(), "traycer-empty-path-"));
-    emptyDirs.push(empty);
-    process.env.PATH = empty;
+    process.env.PATH = "/path/that/does/not/exist";
     Object.defineProperty(process, "platform", {
       configurable: true,
       value: "win32",

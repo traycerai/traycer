@@ -5,7 +5,6 @@ import {
 import {
   createReleaseFetch,
   ReleaseAuthRequiredError,
-  type ReleaseFetch,
 } from "@traycer-clients/shared/github-release-auth/release-fetch";
 import { config, configuredReleaseRepo } from "../config";
 import {
@@ -14,39 +13,21 @@ import {
 } from "../internal/managed-host-auth";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 
-let built: {
-  readonly environment: string;
-  readonly fetch: ReleaseFetch;
-} | null = null;
-
-/**
- * Each request follows the environment `config` holds when it is made. A
- * shipped build never changes it, so this builds once and keeps one GitHub
- * credential lease for the process.
- */
-function releaseFetch(): ReleaseFetch {
-  const { environment } = config;
-  if (built === null || built.environment !== environment) {
-    built = {
-      environment,
-      fetch: createReleaseFetch({
-        environment,
-        releaseRepo: configuredReleaseRepo(),
-        authnBaseUrl: config.authnBaseUrl,
-        readAuthMode: currentCliAuthMode,
-        readManagedHostToken,
-      }),
-    };
-  }
-  return built.fetch;
-}
+const stagingFetch = createReleaseFetch({
+  environment: "staging",
+  releaseRepo: configuredReleaseRepo(),
+  authnBaseUrl: config.authnBaseUrl,
+  readAuthMode: currentCliAuthMode,
+  readManagedHostToken,
+});
 
 export async function registryFetch(
   url: string,
   init: RequestInit,
 ): Promise<Response> {
+  if (config.environment !== "staging") return fetch(url, init);
   try {
-    return await releaseFetch()(url, init);
+    return await stagingFetch(url, init);
   } catch (error) {
     if (error instanceof ReleaseAuthRequiredError) {
       throw authenticationCliError(error.managed);

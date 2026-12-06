@@ -47,6 +47,7 @@ export class ReleaseAuthRequiredError extends Error {
   }
 }
 
+/** Build once per process: the returned fetch holds one GitHub credential lease. */
 export function createReleaseFetch(options: ReleaseFetchOptions): ReleaseFetch {
   const { environment, authnBaseUrl, readAuthMode, readManagedHostToken } =
     options;
