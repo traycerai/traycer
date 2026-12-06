@@ -121,6 +121,8 @@ export interface CreateRemoteTransportOptions<
   readonly showsLocalRecordStalled?: boolean;
   /** `RemoteSessionOptions.takesOwnDeleteVerdict`: absent where the session feeds no task tabs that close on a delete. */
   readonly takesOwnDeleteVerdict?: boolean;
+  /** `RemoteSessionOptions.readsProfileRefusalCodes`: absent where no consumer reads a profile refusal by its code. */
+  readonly readsProfileRefusalCodes?: boolean;
   readonly onState: HostTokenStateSink;
   /**
    * Whether this client currently holds a CLOUD capability - a session the
@@ -613,6 +615,7 @@ export function createRemoteHostTransport<
         showsNobodySignedIn: options.showsNobodySignedIn,
         showsLocalRecordStalled: options.showsLocalRecordStalled === true,
         takesOwnDeleteVerdict: options.takesOwnDeleteVerdict,
+        readsProfileRefusalCodes: options.readsProfileRefusalCodes,
         ...hostTokenSessionAuth(
           {
             tokens: options.hostTokens,
