@@ -9,10 +9,10 @@ import { useStreamMethodSupportFor } from "@/lib/host/stream-runtime-context";
 /**
  * PROBE build switch (probe/P07-ready-before-send only): a Start-page draft
  * being written keeps one agent runtime ready on its host. Off unless the
- * renderer is built with VITE_P07_READY_BEFORE_SEND=1.
+ * renderer is built with VITE_DESKTOP_P07_READY_BEFORE_SEND=1.
  */
 export const READY_BEFORE_SEND =
-  String(import.meta.env["VITE_P07_READY_BEFORE_SEND"]) === "1";
+  String(import.meta.env["VITE_DESKTOP_P07_READY_BEFORE_SEND"]) === "1";
 
 type DraftReservation = { readonly epicId: string; readonly chatId: string };
 
