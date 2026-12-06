@@ -151,14 +151,12 @@ it("ends a Team link after a cached membership refusal is refused again", async 
     .catch(() => undefined);
   const pending = Promise.withResolvers<never>();
   fixture.deferred = pending;
-  useProvidersFocusStore
-    .getState()
-    .setProfileFocus({
-      harnessId: "codex",
-      hostId: "host-a",
-      profileId: "work",
-      startSignIn: true,
-    });
+  useProvidersFocusStore.getState().setProfileFocus({
+    harnessId: "codex",
+    hostId: "host-a",
+    profileId: "work",
+    startSignIn: true,
+  });
   render(
     <QueryClientProvider client={client}>
       <ProvidersDeepLink shownHostId={null}>
@@ -207,14 +205,12 @@ it("keeps a Local link when a disabled membership observer has a cached refusal"
       retry: false,
     }),
   );
-  useProvidersFocusStore
-    .getState()
-    .setProfileFocus({
-      harnessId: "codex",
-      hostId: "host-a",
-      profileId: "work",
-      startSignIn: true,
-    });
+  useProvidersFocusStore.getState().setProfileFocus({
+    harnessId: "codex",
+    hostId: "host-a",
+    profileId: "work",
+    startSignIn: true,
+  });
   render(
     <QueryClientProvider client={client}>
       <ProvidersDeepLink shownHostId={null}>

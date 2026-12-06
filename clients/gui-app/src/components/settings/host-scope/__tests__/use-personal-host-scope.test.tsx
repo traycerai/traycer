@@ -100,19 +100,26 @@ vi.mock("@/hooks/host/use-host-negotiated-method-version", () => {
 });
 vi.mock(
   "@/components/settings/environment/use-hosts-running-configuration",
-  () => ({
-    useHostsRunningPersonal: () => ({
-      state: "ready",
-      hosts: [],
-      collisions: [],
-    }),
-    useHostsRunningConfiguration: () => ({
+  () => {
+    const membership = () => ({
       state: "ready",
       hosts: [],
       collisions: [],
       retry: () => undefined,
-    }),
-  }),
+    });
+    return {
+      useHostsRunningPersonal: () => ({
+        state: "ready",
+        hosts: [],
+        collisions: [],
+      }),
+      useHostsRunningConfiguration: membership,
+      useHostsRunningConfigurationForEntry: () => ({
+        membership: membership(),
+        refusalCount: 0,
+      }),
+    };
+  },
 );
 vi.mock("@/hooks/environment/use-environment-invitations", () => ({
   useEnvironmentInvitationsQuery: () => ({ data: { invitations: [] } }),
