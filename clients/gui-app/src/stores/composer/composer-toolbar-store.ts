@@ -177,6 +177,9 @@ interface ComposerToolbarDerived {
 export interface ComposerToolbarState extends ComposerToolbarDerived {
   readonly onUserSettingsChange?: (settings: ChatRunSettings) => void;
   readonly seedKey: string;
+  /** Destination for the carried account validation and whether it awaits a list. */
+  readonly accountValidationHostId: string | null;
+  readonly accountValidationPending: boolean;
   readonly values: ComposerToolbarValues;
   readonly catalog: ComposerToolbarCatalog;
   readonly onSettingsChange: ((settings: ChatRunSettings) => void) | null;
@@ -529,6 +532,8 @@ export function createComposerToolbarStore(
 
     return {
       seedKey: input.seedKey,
+      accountValidationHostId: input.hostId,
+      accountValidationPending: false,
       values: input.values,
       catalog: initialCatalog,
       ...deriveToolbarState(input.values, initialCatalog, null, policy),
@@ -628,6 +633,7 @@ export function createComposerToolbarStore(
         accountUnchecked = false;
         set({
           seedKey,
+          accountValidationPending: false,
           values,
           ...derived,
           // A new seed supersedes any edit queued under the previous one.
@@ -671,13 +677,25 @@ export function createComposerToolbarStore(
         } else if (following) {
           nextProfileId = profileId;
         }
-        if (nextProfileId === current.profileId) return;
+        const validationChanged =
+          state.accountValidationHostId !== seedAccountHostId ||
+          state.accountValidationPending !== accountUnchecked;
+        if (nextProfileId === current.profileId) {
+          if (validationChanged)
+            set({
+              accountValidationHostId: seedAccountHostId,
+              accountValidationPending: accountUnchecked,
+            });
+          return;
+        }
         const values = {
           ...state.values,
           selection: { ...current, profileId: nextProfileId },
         };
         set({
           values,
+          accountValidationHostId: seedAccountHostId,
+          accountValidationPending: accountUnchecked,
           ...deriveToolbarState(values, state.catalog, state, policyFor(state)),
         });
       },

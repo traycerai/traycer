@@ -609,6 +609,13 @@ describe("ChatForkDialog explicit account pick", () => {
     await chooseBetaAccount();
     fireEvent.click(screen.getByRole("button", { name: "Select other host" }));
     expect(committedAccount()).toBe("row-b");
+    titleTheFork();
+    const fork = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Fork",
+    });
+    expect(fork.disabled).toBe(true);
+    fireEvent.click(fork);
+    expect(dialogMocks.createRequests).toHaveLength(0);
     await deliverLists({
       profiles: [rowD],
       removed: [],
