@@ -1,8 +1,7 @@
 import {
   Component as ReactComponent,
-  createElement,
   Profiler,
-  type ComponentType,
+  StrictMode,
   type ReactNode,
 } from "react";
 import { act, cleanup, render, screen } from "@testing-library/react";
@@ -42,6 +41,8 @@ function controlledLoad(): {
   readonly load: () => Promise<typeof Hello>;
   readonly resolve: () => void;
   readonly reject: (error: Error) => void;
+  /** Settles after the load's promise has, and after what the primitive hung on it. */
+  readonly settled: Promise<void>;
 } {
   let resolve: (component: typeof Hello) => void = () => undefined;
   let reject: (error: Error) => void = () => undefined;
@@ -55,6 +56,10 @@ function controlledLoad(): {
       resolve(Hello);
     },
     reject,
+    settled: pending.then(
+      () => undefined,
+      () => undefined,
+    ),
   };
 }
 
@@ -90,14 +95,14 @@ describe("deferredComponent", () => {
 
   it("renders nothing until the load resolves, then the component", async () => {
     const controlled = controlledLoad();
-    const { Component } = deferredComponent(controlled.load);
+    const { Component, preload } = deferredComponent(controlled.load);
 
     const { container } = render(<Component name="Ada" />);
 
     expect(container.innerHTML).toBe("");
     await act(async () => {
       controlled.resolve();
-      await Promise.resolve();
+      await preload();
     });
     expect(screen.getByText("Hello Ada")).toBeTruthy();
   });
@@ -118,52 +123,6 @@ describe("deferredComponent", () => {
     });
 
     expect(screen.getByText("Failed: chunk missing")).toBeTruthy();
-  });
-
-  describe("useLoaded", () => {
-    function Frame({
-      useLoaded,
-    }: {
-      readonly useLoaded: () => ComponentType<HelloProps> | null;
-    }): ReactNode {
-      const Loaded = useLoaded();
-      return (
-        <section>
-          {Loaded === null ? "waiting" : createElement(Loaded, { name: "Ada" })}
-        </section>
-      );
-    }
-
-    it("returns null until the code arrives, then the component", async () => {
-      const controlled = controlledLoad();
-      const { useLoaded } = deferredComponent(controlled.load);
-
-      render(<Frame useLoaded={useLoaded} />);
-
-      expect(screen.getByText("waiting")).toBeTruthy();
-      await act(async () => {
-        controlled.resolve();
-        await Promise.resolve();
-      });
-      expect(screen.getByText("Hello Ada")).toBeTruthy();
-    });
-
-    it("throws into the boundary when the load fails, rather than waiting for ever", async () => {
-      const controlled = controlledLoad();
-      const { useLoaded } = deferredComponent(controlled.load);
-
-      render(
-        <Boundary>
-          <Frame useLoaded={useLoaded} />
-        </Boundary>,
-      );
-      await act(async () => {
-        controlled.reject(new Error("chunk missing"));
-        await Promise.resolve();
-      });
-
-      expect(screen.getByText("Failed: chunk missing")).toBeTruthy();
-    });
   });
 
   describe("timeout", () => {
@@ -209,11 +168,11 @@ describe("deferredComponent", () => {
       expect(container.innerHTML).toBe("");
     });
 
-    it("renders the component for a mount after a slow load succeeds late", async () => {
+    it("answers preload and a fresh mount once a slow load succeeds late", async () => {
       vi.stubEnv("DEV", false);
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const controlled = controlledLoad();
-      const { Component } = deferredComponent(controlled.load);
+      const { Component, preload } = deferredComponent(controlled.load);
       render(
         <Boundary>
           <Component name="Ada" />
@@ -227,7 +186,7 @@ describe("deferredComponent", () => {
 
       await act(async () => {
         controlled.resolve();
-        await Promise.resolve();
+        await controlled.settled;
       });
       render(
         <Boundary>
@@ -235,7 +194,32 @@ describe("deferredComponent", () => {
         </Boundary>,
       );
 
+      await expect(preload()).resolves.toBeUndefined();
       expect(screen.getByText("Hello Grace")).toBeTruthy();
+    });
+
+    it("leaves no timeout behind once the load has succeeded", async () => {
+      vi.stubEnv("DEV", false);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const timersBefore = vi.getTimerCount();
+      const controlled = controlledLoad();
+      const { Component, preload } = deferredComponent(controlled.load);
+      render(
+        <Boundary>
+          <Component name="Ada" />
+        </Boundary>,
+      );
+
+      await act(async () => {
+        controlled.resolve();
+        await preload();
+      });
+
+      expect(vi.getTimerCount()).toBe(timersBefore);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(screen.getByText("Hello Ada")).toBeTruthy();
     });
   });
 
@@ -254,6 +238,45 @@ describe("deferredComponent", () => {
 
       expect(second).toBe(first);
       expect(controlled.load).toHaveBeenCalledTimes(1);
+    });
+
+    it("loads once for a component mounted under StrictMode, then draws it", async () => {
+      const controlled = controlledLoad();
+      const { Component, preload } = deferredComponent(controlled.load);
+      render(
+        <StrictMode>
+          <Component name="Ada" />
+        </StrictMode>,
+      );
+
+      await act(async () => {
+        controlled.resolve();
+        await preload();
+      });
+
+      expect(controlled.load).toHaveBeenCalledTimes(1);
+      expect(screen.getByText("Hello Ada")).toBeTruthy();
+    });
+
+    it("sends a load that throws at once to the boundary, without waiting for the timeout", async () => {
+      vi.stubEnv("DEV", false);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const failure = new Error("could not start");
+      const { Component, preload } = deferredComponent<HelloProps>(() => {
+        throw failure;
+      });
+      render(
+        <Boundary>
+          <Component name="Ada" />
+        </Boundary>,
+      );
+
+      await act(async () => {
+        await preload().catch(() => undefined);
+      });
+
+      expect(screen.getByText("Failed: could not start")).toBeTruthy();
+      await expect(preload()).rejects.toBe(failure);
     });
 
     it("rejects when the load fails", async () => {

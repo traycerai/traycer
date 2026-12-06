@@ -26,8 +26,6 @@ const LOAD_TIMEOUT_MS = 10_000;
  *   static import would;
  * - before that, `Component` renders nothing, starts the load, and renders
  *   again when the code arrives;
- * - `useLoaded` lets a container wait for the code, so a frame around the body
- *   is never drawn empty;
  * - a load that fails, or in a built app takes longer than `LOAD_TIMEOUT_MS`,
  *   is thrown from the render waiting for it to the nearest error boundary, as
  *   a failed `React.lazy` import is. As with `React.lazy`, the failure stays
@@ -40,8 +38,6 @@ export interface DeferredComponent<Props extends object> {
    * promise; it rejects when the load fails or times out.
    */
   readonly preload: () => Promise<void>;
-  /** The loaded component, or `null` while its code is not here yet. */
-  readonly useLoaded: () => ComponentType<Props> | null;
 }
 
 interface DeferredState<Props extends object> {
@@ -89,10 +85,17 @@ export function deferredComponent<Props extends object>(
               ),
             );
           }, LOAD_TIMEOUT_MS);
-      load().then(
+      // A synchronous throw from `load` takes the same road as a rejection.
+      new Promise<ComponentType<Props>>((settle) => {
+        settle(load());
+      }).then(
         (component) => {
           if (timer !== null) window.clearTimeout(timer);
+          const timedOut = state.failure !== null;
           publish({ component, failure: null });
+          // A load that succeeds after its timeout clears the failure, and
+          // `preload` answers as for any loaded view from then on.
+          if (timedOut) loading = Promise.resolve();
           resolve();
         },
         (error: unknown) => {
@@ -104,22 +107,19 @@ export function deferredComponent<Props extends object>(
     return loading;
   };
 
-  const useLoaded = (): ComponentType<Props> | null => {
+  const Component = (props: Props): ReactNode => {
     const current = useSyncExternalStore(subscribe, snapshot);
     useEffect(() => {
       if (current.component === null && current.failure === null) {
-        // The render reports a failure; this caller only starts the load.
+        // The render reports a failure; this effect only starts the load.
         preload().catch(() => undefined);
       }
     }, [current]);
     if (current.failure !== null) throw current.failure.error;
-    return current.component;
+    return current.component === null
+      ? null
+      : createElement(current.component, props);
   };
 
-  const Component = (props: Props): ReactNode => {
-    const Loaded = useLoaded();
-    return Loaded === null ? null : createElement(Loaded, props);
-  };
-
-  return { Component, preload, useLoaded };
+  return { Component, preload };
 }
