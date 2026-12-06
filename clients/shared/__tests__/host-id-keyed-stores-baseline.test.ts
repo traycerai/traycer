@@ -204,7 +204,7 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
   "desktop/src/electron-main/host/host-key-pins.ts::pendingStaticPins": {
     class: "NOT-AN-ANSWER",
     reason:
-      "An in-flight registry first-sight static pin write per host, not a host-process answer. The serialized store chooses the incumbent S, each caller compares its offered S and fences its sign-in, and the entry is removed when the write settles.",
+      "An in-flight registry first-sight static pin write per host, not a host-process answer. The serialized store checks sign-in at the queued claim and chooses the incumbent S; each caller compares its offered S and fences its sign-in. The entry is removed when the write settles, allowing a current caller to retry an unclaimed write.",
   },
   "desktop/src/electron-main/host/host-controller.ts::inFlightMutations": {
     class: "NOT-AN-ANSWER",

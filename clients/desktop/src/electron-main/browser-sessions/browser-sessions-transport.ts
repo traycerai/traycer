@@ -1,7 +1,7 @@
 import {
   acceptHostPqKeyForDial,
   admittedHostKeyIdentity,
-  applyHostKeyPins,
+  applyHostKeyPinsGuarded,
   holdHostPqKeyDigest,
   observeHostPqKey,
   resolveHeldHostPqKey,
@@ -202,8 +202,16 @@ export function createBrowserSessionsHostDirectory(
       result.kind !== "ok"
     )
       return;
-    const hosts = await applyHostKeyPins(result.response.hosts);
-    if (startedIn !== generation || deps.bearerToken() !== bearerToken) return;
+    const current = () =>
+      startedIn === generation && deps.bearerToken() === bearerToken;
+    const pinned = await applyHostKeyPinsGuarded(
+      result.response.hosts,
+      current,
+    );
+    if (!current()) return;
+    pinned.notify();
+    if (!current()) return;
+    const hosts = pinned.hosts;
     const next = new Map<string, HostDirectoryEntry>();
     for (const item of hosts) {
       next.set(

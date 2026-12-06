@@ -1183,11 +1183,15 @@ describe("MobileRunnerHost", () => {
 
     vi.stubGlobal(
       "fetch",
-      vi.fn<typeof fetch>().mockResolvedValue(
-        Response.json({
-          token: "rotated-access-token",
-          refreshToken: "rotated-refresh-token",
-        }),
+      vi.fn<typeof fetch>((input) =>
+        Promise.resolve(
+          String(input).endsWith("/api/v3/auth/refresh")
+            ? Response.json({
+                token: "rotated-access-token",
+                refreshToken: "rotated-refresh-token",
+              })
+            : Response.json({ hosts: [] }),
+        ),
       ),
     );
 
@@ -1568,6 +1572,49 @@ describe("MobileRunnerHost", () => {
     expect(resolveHeldHostPqKey("a-host", hostS, null)).toBeNull();
     expect(fleetRoutes(host)).toEqual([]);
   });
+
+  it.each(["list", "fleet"] as const)(
+    "rejects an old %s answer after the same user commits B and then the original bearer",
+    async (source) => {
+      const publicKey = staticKeyHex("mobile-bearer-aba");
+      const row = { ...registryRow("a-host", "connectable", null), publicKey };
+      const { host, held, hold } = await signedInOverRegistry([]);
+      const { generation } = host.selectionIdentity.current();
+      hold();
+      const read =
+        source === "list"
+          ? host.listRegisteredHosts("access-token")
+          : host.refreshHostFleet();
+      await vi.waitFor(() => expect(held).toHaveLength(1));
+      const person = { id: "user-1", email: "user@example.com", name: "User" };
+      await host.tokenStore.signIn(
+        { token: "rotated", refreshToken: "rotated-refresh" },
+        person,
+      );
+      await host.tokenStore.signIn(
+        { token: "access-token", refreshToken: "new-refresh" },
+        person,
+      );
+      expect(host.selectionIdentity.current().generation).toBe(generation);
+      expect((await host.tokenStore.get())?.refreshToken).toBe("new-refresh");
+      held[0]?.([{ ...row, pqPublicKey: pqKeyWire("mobile-bearer-aba") }]);
+      await expect(read).resolves.toEqual({
+        kind: source === "list" ? "network-error" : "superseded",
+      });
+      expect(resolveHeldHostPqKey(row.hostId, publicKey, null)).toBeNull();
+      expect(fleetRoutes(host)).toEqual([]);
+
+      const next = host.listRegisteredHosts("access-token");
+      await vi.waitFor(() => expect(held).toHaveLength(2));
+      held[1]?.([{ ...row, pqPublicKey: null }]);
+      const result = await next;
+      expect(result).toMatchObject({
+        kind: "ok",
+        response: { hosts: [{ hostId: row.hostId, pqPublicKey: null }] },
+      });
+      expect(fleetRoutes(host)).toEqual([[row.hostId, "relay"]]);
+    },
+  );
 
   it("listRegisteredHosts answered for the current account holds the K it carries", async () => {
     const hostS = staticKeyHex("mobile-current");

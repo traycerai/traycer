@@ -16,6 +16,7 @@ import {
 } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import { createBrowserSessionsHostDirectory } from "../browser-sessions-transport";
 import { hostListResultForOwner } from "./browser-sessions-stream-fixture";
+import { holdStaticPinRead } from "../../host/__tests__/pin-admission-fixture";
 
 /**
  * Main resolves a host id itself (H10 ruling 1).
@@ -275,8 +276,8 @@ describe("main resolves the browser.sessions host itself", () => {
     function keyedResponse(
       hostId: string,
       publicKey: string,
-      pqPublicKey: string,
-    ): HostListFetchResult {
+      pqPublicKey: string | null,
+    ): Extract<HostListFetchResult, { kind: "ok" }> {
       const base = remoteResponse(hostId);
       if (base.kind !== "ok") throw new Error("expected a listing");
       const [item] = base.response.hosts;
@@ -336,6 +337,67 @@ describe("main resolves the browser.sessions host itself", () => {
 
       expect(entry).toMatchObject({ pqPublicKey: key });
       expect(resolveHeldHostPqKey("host-current", hostS, null)).toBe(key);
+    });
+
+    it("drops pin writes and mismatch alerts when the account changes during the disk read", async () => {
+      const hostId = "browser-disk-switch";
+      const hostS = staticKeyHex(hostId);
+      const key = pqKeyWire(hostId);
+      const mismatchId = "browser-disk-mismatch";
+      const pins = holdStaticPinRead(hostId, {
+        [mismatchId]: staticKeyHex("browser-incumbent"),
+      });
+      const mismatchRows = keyedResponse(mismatchId, hostS, key).response.hosts;
+      let bearer = "bearer-a";
+      const directory = createBrowserSessionsHostDirectory({
+        authnBaseUrl: () => "https://authn.test",
+        relayBaseUrl: "wss://relay.test/attach",
+        localHost: () => null,
+        bearerToken: () => bearer,
+        listRegisteredHosts: vi
+          .fn<() => Promise<HostListFetchResult>>()
+          .mockResolvedValueOnce({
+            kind: "ok",
+            response: {
+              hosts: [
+                ...mismatchRows,
+                ...keyedResponse(hostId, hostS, key).response.hosts,
+              ],
+            },
+          })
+          .mockResolvedValueOnce({
+            kind: "ok",
+            response: {
+              hosts: [
+                ...mismatchRows,
+                ...keyedResponse(hostId, hostS, null).response.hosts,
+              ],
+            },
+          }),
+        now: () => now,
+      });
+      const stale = directory.resolve(hostId);
+      try {
+        await pins.started;
+        bearer = "bearer-b";
+        directory.reset();
+      } finally {
+        pins.release();
+      }
+
+      expect(await stale).toBeNull();
+      expect(pins.pins.has(hostId)).toBe(false);
+      expect(pins.pqPins.size).toBe(0);
+      expect(pins.mismatch).not.toHaveBeenCalled();
+      expect(acceptHostPqKeyForDial(hostId, hostS, null)).toBe(true);
+      expect(await directory.resolve(hostId)).toMatchObject({
+        hostId,
+        publicKey: hostS,
+        pqPublicKey: null,
+      });
+      expect(pins.mismatch).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ hostId: mismatchId }),
+      );
     });
   });
 

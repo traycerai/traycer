@@ -20,7 +20,7 @@ import {
   type HostListFetchResult,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
-  applyHostKeyPinsDeferred,
+  applyHostKeyPinsGuarded,
   resolveHeldHostPqKey,
   sameHostStaticKey,
 } from "@traycer-clients/shared/host-client/host-key-pin";
@@ -587,6 +587,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
         scopeRows(response, PUSH_SCOPES),
         readAtMs,
         false,
+        () => this.options.authSession.get() === authSnapshot,
       );
       return this.fleetOutcome(generation, PUSH_SCOPES);
     }
@@ -625,6 +626,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
       scopeRows(result.response, REGISTRY_SCOPES),
       readAtMs,
       true,
+      () => this.options.authSession.get() === authSnapshot,
     );
     return this.fleetOutcome(generation, REGISTRY_SCOPES);
   }
@@ -648,12 +650,16 @@ export class DesktopHostFleetSource implements HostFleetSource {
     scoped: ScopedRows,
     readAtMs: number,
     bearer: boolean,
+    isAuthCurrent: () => boolean,
   ): Promise<void> {
-    if (
-      this.disposed ||
-      generation !== this.options.identity.current().generation
-    )
+    const isCurrentRead = () =>
+      !this.disposed &&
+      generation === this.options.identity.current().generation &&
+      isAuthCurrent();
+    if (!isCurrentRead()) {
+      this.adoptLocalIdentityRead(generation, identitySeq, localHostId);
       return;
+    }
     const current = generation === this.options.identity.current().generation;
     let admitted: ScopedRows = {
       personal: this.admitScope("personal", scoped, current, seq, readAtMs, {
@@ -698,18 +704,19 @@ export class DesktopHostFleetSource implements HostFleetSource {
             : [];
         });
         if (candidates.length === 0) continue;
-        const observed = await applyHostKeyPinsDeferred(candidates);
-        if (
-          this.disposed ||
-          generation !== this.options.identity.current().generation
-        )
+        const observed = await applyHostKeyPinsGuarded(
+          candidates,
+          isCurrentRead,
+        );
+        if (!isCurrentRead()) {
+          this.adoptLocalIdentityRead(generation, identitySeq, localHostId);
           return;
+        }
         observed.notify();
-        if (
-          this.disposed ||
-          generation !== this.options.identity.current().generation
-        )
+        if (!isCurrentRead()) {
+          this.adoptLocalIdentityRead(generation, identitySeq, localHostId);
           return;
+        }
       }
     }
     if (admitted.personal === null && admitted.team === null) {
@@ -719,35 +726,31 @@ export class DesktopHostFleetSource implements HostFleetSource {
     const personal =
       admitted.personal === null
         ? null
-        : await applyHostKeyPinsDeferred(admitted.personal);
-    if (
-      this.disposed ||
-      generation !== this.options.identity.current().generation
-    )
+        : await applyHostKeyPinsGuarded(admitted.personal, isCurrentRead);
+    if (!isCurrentRead()) {
+      this.adoptLocalIdentityRead(generation, identitySeq, localHostId);
       return;
+    }
     const team =
       admitted.team === null
         ? null
-        : await applyHostKeyPinsDeferred(admitted.team);
-    if (
-      this.disposed ||
-      generation !== this.options.identity.current().generation
-    )
+        : await applyHostKeyPinsGuarded(admitted.team, isCurrentRead);
+    if (!isCurrentRead()) {
+      this.adoptLocalIdentityRead(generation, identitySeq, localHostId);
       return;
+    }
     // Trust observations belong to the accepted read, even if its membership
     // loses the later ordering check while the pin operations are in flight.
     personal?.notify();
-    if (
-      this.disposed ||
-      generation !== this.options.identity.current().generation
-    )
+    if (!isCurrentRead()) {
+      this.adoptLocalIdentityRead(generation, identitySeq, localHostId);
       return;
+    }
     team?.notify();
-    if (
-      this.disposed ||
-      generation !== this.options.identity.current().generation
-    )
+    if (!isCurrentRead()) {
+      this.adoptLocalIdentityRead(generation, identitySeq, localHostId);
       return;
+    }
     const stillCurrent =
       generation === this.options.identity.current().generation;
     admitted = {
@@ -806,11 +809,10 @@ export class DesktopHostFleetSource implements HostFleetSource {
           }
         : { hosts: [...(personal?.hosts ?? []), ...(team?.hosts ?? [])] },
     });
-    if (
-      this.disposed ||
-      generation !== this.options.identity.current().generation
-    )
+    if (!isCurrentRead()) {
+      this.adoptLocalIdentityRead(generation, identitySeq, localHostId);
       return;
+    }
     this.applyFetched(
       generation,
       seq,

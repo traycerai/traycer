@@ -22,10 +22,22 @@ import {
   AUTH_FETCH_MAX_ATTEMPTS,
   authRetryDelayMs,
 } from "@traycer-clients/shared/auth/auth-validation";
+import {
+  clearHostKeyPinStore,
+  installHostKeyPinStore,
+  resolveHeldHostPqKey,
+} from "@traycer-clients/shared/host-client/host-key-pin";
+import {
+  pqKeyWire,
+  staticKeyHex,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import { HostRuntime } from "@traycer-clients/shared/host-client/host-runtime";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
-import { hostUnavailability } from "@traycer-clients/shared/host-client/remote-fetcher";
+import {
+  fetchRegisteredHostsUnpinned,
+  hostUnavailability,
+} from "@traycer-clients/shared/host-client/remote-fetcher";
 import type {
   AuthenticatedUser,
   SubscriptionStatus,
@@ -195,7 +207,12 @@ function userResponse(userId: string): Response {
   });
 }
 
-function hostsResponse(hostId: string): Response {
+function hostsResponse(
+  hostId: string,
+  keys:
+    | { readonly publicKey: string; readonly pqPublicKey: string | null }
+    | undefined,
+): Response {
   return new Response(
     JSON.stringify({
       hosts: [
@@ -206,6 +223,7 @@ function hostsResponse(hostId: string): Response {
           kind: "personal",
           publicKey: `pk-${hostId}`,
           pqPublicKey: "pq-k",
+          ...keys,
           createdAt: "2026-08-01T00:00:00.000Z",
           updatePolicy: "manual",
           status: {
@@ -292,7 +310,7 @@ function hostsEndpoint(): HostsEndpoint {
         return Promise.resolve(
           hostId === undefined
             ? new Response(null, { status: 401 })
-            : hostsResponse(hostId),
+            : hostsResponse(hostId, undefined),
         );
       }
       return Promise.resolve(new Response(null, { status: 500 }));
@@ -426,6 +444,81 @@ describe("auth-era composition — the credential a refresh actually uses", () =
     useAuthStore.getState().setSignedOut();
     restoreFetch();
     restoreFetch = () => undefined;
+  });
+
+  it("drops a registry key if the renderer's bearer rotates while its pin read is held", async () => {
+    const endpoint = hostsEndpoint();
+    restoreFetch = installFetch(endpoint.handler);
+    const composition = buildComposition();
+    await startSignedInAs(composition, TOKEN_A, "user-a");
+    await vi.waitFor(async () => {
+      expect(await directoryHostIds(composition.directory)).toEqual([
+        "account-a-host",
+      ]);
+    });
+
+    await composition.directory.refresh();
+    vi.spyOn(composition.runnerHost, "listRegisteredHosts").mockImplementation(
+      (bearer) => fetchRegisteredHostsUnpinned(AUTHN_BASE_URL, bearer),
+    );
+    const hostId = "renderer-pin-switch";
+    const publicKey = staticKeyHex(hostId);
+    const entered = Promise.withResolvers<void>();
+    const disk = Promise.withResolvers<void>();
+    const saveS = vi.fn((_hostId: string, key: string) => Promise.resolve(key));
+    const saveK = vi.fn(() => Promise.resolve(null));
+    const mismatch = vi.fn();
+    installHostKeyPinStore({
+      store: {
+        read: async (id) => {
+          if (id === hostId) {
+            entered.resolve();
+            await disk.promise;
+          }
+          return null;
+        },
+        pin: saveS,
+        readPq: () => Promise.resolve(null),
+        pinPq: saveK,
+        describeLocation: () => "/tmp/renderer-pin-test",
+      },
+      onMismatch: mismatch,
+      onPinWriteFailed: vi.fn(),
+    });
+    endpoint.hold(TOKEN_A);
+    const mark = endpoint.bearers.length;
+    const stale = composition.directory.refresh();
+    try {
+      await vi.waitFor(() =>
+        expect(bearersSince(endpoint, mark)).toEqual([TOKEN_A]),
+      );
+      endpoint.release(
+        TOKEN_A,
+        hostsResponse(hostId, { publicKey, pqPublicKey: pqKeyWire(hostId) }),
+      );
+      await entered.promise;
+      await composition.runnerHost.tokenStore.signIn(
+        { token: TOKEN_A_ROTATED, refreshToken: "rotated-refresh" },
+        { id: "user-a", email: "user-a@example.com", name: "User user-a" },
+      );
+      await vi.waitFor(() =>
+        expect(composition.auth.getCurrentSessionSnapshot().token).toBe(
+          TOKEN_A_ROTATED,
+        ),
+      );
+      disk.resolve();
+      await stale;
+      expect(saveS.mock.calls.map(([id]) => id)).not.toContain(hostId);
+      expect(saveK).not.toHaveBeenCalled();
+      expect(mismatch).not.toHaveBeenCalled();
+      expect(resolveHeldHostPqKey(hostId, publicKey, null)).toBeNull();
+      expect(await directoryHostIds(composition.directory)).not.toContain(
+        hostId,
+      );
+    } finally {
+      disk.resolve();
+      clearHostKeyPinStore();
+    }
   });
 
   it("issues the mandatory A→B refresh with B's bearer, and commits B's hosts", async () => {

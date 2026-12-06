@@ -2,15 +2,18 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   MALFORMED_PQ_KEYS,
   pqKeyWire,
+  staticKeyHex,
 } from "../../test-fixtures/pq-public-keys";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import {
   applyHostKeyPins,
+  applyHostKeyPinsGuarded,
   clearHostKeyPinStore,
   HostKeyPinMismatchError,
   installHostKeyPinStore,
   type HostKeyPinStore,
   acceptHostPqKeyForDial,
+  observeHostPqKey,
 } from "../host-key-pin";
 import { fetchRegisteredHostsViaHttp } from "../remote-fetcher";
 
@@ -66,18 +69,22 @@ function memoryStore(
         Promise.resolve(
           pqBoundTo[hostId] === publicKey ? (pqPins[hostId] ?? null) : null,
         ),
-      pinPq: (hostId, publicKey, pqPublicKey) => {
+      pinPq: (hostId, publicKey, pqPublicKey, isCurrent, claim, committed) => {
+        if (!isCurrent()) return Promise.resolve(null);
         // A K under another S is ignored: the first sight under this S replaces it.
         const incumbent = pqPins[hostId];
         if (incumbent !== undefined && pqBoundTo[hostId] === publicKey) {
           return Promise.resolve(incumbent);
         }
+        if (!claim()) return Promise.resolve(null);
         pqPins[hostId] = pqPublicKey;
         pqBoundTo[hostId] = publicKey;
+        committed();
         return Promise.resolve(pqPublicKey);
       },
       read: (hostId) => Promise.resolve(pins[hostId] ?? null),
-      pin: (hostId, publicKey) => {
+      pin: (hostId, publicKey, isCurrent) => {
+        if (!isCurrent()) return Promise.resolve(null);
         // First sight only, and answers with whoever holds the pin now - the
         // contract `applyHostKeyPins` refuses a race loser on.
         const incumbent = pins[hostId];
@@ -93,6 +100,94 @@ function memoryStore(
 afterEach(() => {
   clearHostKeyPinStore();
   vi.unstubAllGlobals();
+});
+
+it("returns no rows when observing the final row invalidates the read", async () => {
+  const publicKey = staticKeyHex("last-row");
+  const key = pqKeyWire("last-row");
+  const { store, pqPins } = memoryStore({ last: publicKey }, {});
+  installHostKeyPinStore({
+    store,
+    onMismatch: vi.fn(),
+    onPinWriteFailed: vi.fn(),
+  });
+  let current = true;
+  const stop = observeHostPqKey(() => {
+    current = false;
+  });
+  try {
+    const result = await applyHostKeyPinsGuarded(
+      [
+        item("first", staticKeyHex("first"), null),
+        item("last", publicKey, key),
+      ],
+      () => current,
+    );
+    expect(result.hosts).toEqual([]);
+    expect(pqPins.last).toBe(key);
+  } finally {
+    stop();
+  }
+});
+
+it("stops delivery when the first mismatch notice invalidates its read", async () => {
+  const { store } = memoryStore(
+    { first: "known-first", second: "known-second" },
+    {},
+  );
+  const delivered: string[] = [];
+  let current = true;
+  installHostKeyPinStore({
+    store,
+    onMismatch: (error) => {
+      delivered.push(error.hostId);
+      current = false;
+    },
+    onPinWriteFailed: vi.fn(),
+  });
+  const result = await applyHostKeyPinsGuarded(
+    [
+      item("first", "offered-first", null),
+      item("second", "offered-second", null),
+    ],
+    () => current,
+  );
+  expect(delivered).toEqual([]);
+  result.notify();
+  expect(delivered).toEqual(["first"]);
+});
+
+it("an invalidated guarded read returns no rows even after admitting an earlier row", async () => {
+  const firstS = staticKeyHex("guarded-first");
+  const staleS = staticKeyHex("guarded-stale");
+  const staleK = pqKeyWire("guarded-stale");
+  const started = Promise.withResolvers<void>();
+  const disk = Promise.withResolvers<string | null>();
+  const { store, pqPins } = memoryStore({ first: firstS, stale: staleS }, {});
+  installHostKeyPinStore({
+    store: {
+      ...store,
+      readPq: (hostId, publicKey) => {
+        if (hostId !== "stale") return store.readPq(hostId, publicKey);
+        started.resolve();
+        return disk.promise;
+      },
+    },
+    onMismatch: vi.fn(),
+    onPinWriteFailed: vi.fn(),
+  });
+  let current = true;
+  const admission = applyHostKeyPinsGuarded(
+    [item("first", firstS, null), item("stale", staleS, staleK)],
+    () => current,
+  );
+  await started.promise;
+  current = false;
+  disk.resolve(null);
+
+  expect((await admission).hosts).toEqual([]);
+  expect(pqPins).toEqual({});
+  expect(acceptHostPqKeyForDial("stale", staleS, null)).toBe(true);
 });
 
 describe("host Noise static key TOFU pin", () => {

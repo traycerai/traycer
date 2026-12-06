@@ -1,7 +1,9 @@
 import {
   applyHostKeyPinsGuarded,
   holdHostPqKeyDigest,
+  resolveHeldHostPqKey,
 } from "@traycer-clients/shared/host-client/host-key-pin";
+import { APP_BUILD_PQ_FLOOR } from "@traycer/protocol/host/minimum-host-version";
 import { resolveHostSelector } from "@traycer/protocol/common/resolve-host-selector";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -33,6 +35,7 @@ import {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   createRemoteHostTransport,
+  decodeHostPublicKey,
   retireAllRemoteSessions,
 } from "@traycer-clients/shared/host-transport/remote/index";
 import type { RelayPassMintOutcome } from "@traycer-clients/shared/host-transport/remote/grant-client";
@@ -41,6 +44,7 @@ import { confirmRowWithin } from "@traycer-clients/shared/host-transport/row-con
 import { createCliStreamWebSocketFactory } from "./cli-websocket";
 import { CLI_CLIENT_IDENTITY } from "../cli-version";
 import { config } from "../config";
+import { HOST_UPDATE_COMPATIBILITY_HINT } from "../host/compat-recovery";
 import { CliError, cliError, CLI_ERROR_CODES } from "../runner/errors";
 import {
   createTaskEnvironmentCloud,
@@ -210,6 +214,11 @@ async function readTaskHostsWithin(
     throw signInUnavailable();
   }
   admitted.notify();
+  if (!current()) {
+    if (signal?.aborted) throw signInUnavailable();
+    await checkedTaskBearer(cloud);
+    throw signInUnavailable();
+  }
   return admitted.hosts;
 }
 
@@ -475,6 +484,23 @@ export async function openTaskPlacement(
   if (transport === null) {
     lifetime.abort();
     signIn.dispose();
+    if (
+      APP_BUILD_PQ_FLOOR &&
+      resolveHeldHostPqKey(entry.hostId, entry.publicKey, entry.pqPublicKey) ===
+        null
+    ) {
+      try {
+        decodeHostPublicKey(entry.publicKey);
+      } catch {
+        throw unreachableTaskHost();
+      }
+      throw cliError({
+        code: CLI_ERROR_CODES.HOST_INCOMPATIBLE,
+        message: `traycer: ${HOST_UPDATE_COMPATIBILITY_HINT}.`,
+        details: null,
+        exitCode: 1,
+      });
+    }
     throw unreachableTaskHost();
   }
   transport.session.start();
