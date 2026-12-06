@@ -10,6 +10,7 @@ import {
   taskArtifactIds,
 } from "@/lib/bots-in-tasks";
 import { createsThreads } from "@/lib/bots-in-tasks/start-thread";
+import { useChatPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 
 const BOT_NAME_FALLBACK = "Bot";
@@ -42,6 +43,11 @@ export function useCourierChatScopeValue(
     [facts],
   );
   const versions = useHostNegotiatedMethodVersions(hostIds, "epic.createChat");
+  // A thread is started only under a bot a person may write to, as its
+  // message box says. Its computer refuses one anyway.
+  const botOpen =
+    useChatPowers(facts?.botChatId ?? chatId, facts?.botHostId ?? null) ===
+    "full";
   return useMemo(() => {
     if (facts === null) return null;
     return {
@@ -52,10 +58,11 @@ export function useCourierChatScopeValue(
       botName: facts.botName,
       canCreateThread:
         facts.settledBot &&
+        botOpen &&
         facts.botHostId !== null &&
         createsThreads(versions.get(facts.botHostId) ?? null),
     };
-  }, [chatId, facts, sessionHostId, taskId, versions]);
+  }, [botOpen, chatId, facts, sessionHostId, taskId, versions]);
 }
 
 function botFactsOf(

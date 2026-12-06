@@ -376,6 +376,10 @@ function TaskBotRow(props: {
   const powers = useChatPowers(bot.chat.id, bot.chat.hostId);
   // A set-aside row offers Report and nothing else, so it is always shown.
   const controlsShown = revealed || powers === "set-aside";
+  // A thread is started only under a chat a person may write to, as its
+  // message box says: not while it is being updated, could not be checked,
+  // or is not answered for yet. Its computer refuses one anyway.
+  const offersThread = startsThreads && powers === "full";
   const {
     setNodeRef: dragRef,
     onPointerDown,
@@ -413,11 +417,8 @@ function TaskBotRow(props: {
       <div
         className={cn(
           "flex min-w-0 flex-1 flex-col gap-px",
-          // A set-aside row offers no New thread, so it keeps no room for one.
-          botControlsInset(
-            startsThreads && powers !== "set-aside",
-            controlsShown,
-          ),
+          // A row that offers no New thread keeps no room for one.
+          botControlsInset(offersThread, controlsShown),
         )}
       >
         <div className="flex min-w-0 items-center gap-1.5">
@@ -477,7 +478,7 @@ function TaskBotRow(props: {
             <Settings />
           </PanelIconButton>
         )}
-        {startsThreads && powers !== "set-aside" ? (
+        {offersThread ? (
           <TooltipWrapper
             label="New thread"
             side="top"

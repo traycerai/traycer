@@ -46,6 +46,9 @@ import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { displayTitle } from "@/lib/display-title";
 import { startFreshThread, taskArtifactIds } from "@/lib/bots-in-tasks";
+import { chatPowers } from "@/lib/bots-in-tasks/chat-powers";
+import { readChatPowersFacts } from "@/lib/bots-in-tasks/use-chat-powers";
+import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useSampledNow } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
@@ -109,6 +112,10 @@ function OpenTaskCard(props: {
   readonly handle: OpenEpicStoreHandle;
 }): ReactNode {
   const chats = useStore(props.handle.store, (state) => state.chats);
+  const migrationResult = useStore(
+    props.handle.store,
+    (state) => state.chatMigration.result,
+  );
   const artifacts = useStore(props.handle.store, (state) => state.artifacts);
   const deletedArtifacts = useStore(
     props.handle.store,
@@ -134,6 +141,7 @@ function OpenTaskCard(props: {
       loading={false}
       unavailable={false}
       sessionHostId={props.handle.hostId}
+      migrationResult={migrationResult}
     />
   );
 }
@@ -210,6 +218,7 @@ function ClosedTaskCard(props: { readonly task: TaskCardTask }): ReactNode {
       loading={!viewerKnown || (data === undefined && fetching)}
       unavailable={unavailable}
       sessionHostId={hostId ?? ""}
+      migrationResult={null}
     />
   );
 }
@@ -257,9 +266,44 @@ interface TaskCardViewProps {
   /** The task's computer could not be reached or could not answer. */
   readonly unavailable: boolean;
   readonly sessionHostId: string;
+  /**
+   * The chat migration's current result on the open task's status lane;
+   * `null` for a task that is not open, whose chats with no stated kind are
+   * then not known to be open.
+   */
+  readonly migrationResult: ChatMigrationResult | null;
 }
 
 /** The card, under the notification indicators of the task's chats, which its bots' states read. */
+/**
+ * Whether a person may write to the task's chat `row`, as its message box
+ * would say: a thread is started only under such a bot. Its computer refuses
+ * one anyway.
+ */
+function rowOpenToPerson(
+  row: TaskChatRow,
+  laneHostId: string,
+  result: ChatMigrationResult | null,
+): boolean {
+  const lane = laneHostId.length === 0 ? null : laneHostId;
+  return (
+    chatPowers(
+      {
+        chatId: row.id,
+        hostId: row.hostId,
+        record: {
+          chatId: row.id,
+          ownerUserId: row.userId,
+          chatKind: row.chatKind,
+          threadOf: row.threadOf,
+        },
+      },
+      { laneHostId: lane, result },
+      readChatPowersFacts(row.id, row.hostId, lane),
+    ) === "full"
+  );
+}
+
 function TaskCardView(props: TaskCardViewProps): ReactNode {
   return (
     <TaskChatIndicatorScope epicId={props.task.id} chats={props.chats}>
@@ -359,7 +403,14 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
         <CardBotRow
           key={bot.chat.id}
           bot={bot}
-          startsThreads={botStartsThreads(bot.chat.hostId, props.sessionHostId)}
+          startsThreads={
+            botStartsThreads(bot.chat.hostId, props.sessionHostId) &&
+            rowOpenToPerson(
+              bot.chat,
+              props.sessionHostId,
+              props.migrationResult,
+            )
+          }
           word={botStateWord(bot.state, bot.chat, readState, now)}
           // An action on a task that is not open waits for the task to open
           // and the bot's row to arrive, then runs on the session's own view

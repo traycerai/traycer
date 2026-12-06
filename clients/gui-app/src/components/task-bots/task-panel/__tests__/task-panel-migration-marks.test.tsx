@@ -6,14 +6,7 @@
  */
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  act,
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-  within,
-} from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   recordNegotiatedHostManifest,
@@ -33,15 +26,6 @@ import {
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { TaskPanelBotsTab } from "../task-panel-bots-tab";
 import { useOpenTaskBots } from "../use-task-bots";
-
-const freshThreads = vi.hoisted(() => ({ startedFor: [] as string[] }));
-
-vi.mock("@/lib/bots-in-tasks", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/bots-in-tasks")>()),
-  startFreshThread: (_taskId: string, botChatId: string) => {
-    freshThreads.startedFor.push(botChatId);
-  },
-}));
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => null,
@@ -212,7 +196,6 @@ function offersNewThread(chatId: string): boolean {
 }
 
 beforeEach(() => {
-  freshThreads.startedFor = [];
   warmTask();
 });
 
@@ -265,15 +248,16 @@ describe("the task panel's Bots list while chats carry a reason", () => {
     expect(offersNewThread("set-aside")).toBe(true);
   });
 
-  it("still offers New thread under a top-level chat that could not be checked", () => {
+  it("offers no New thread under a top-level chat that could not be checked, and offers it once the chat is a stated bot", () => {
     renderBotsTab();
     setResult(HELD);
 
-    fireEvent.click(
-      within(rowOf("unchecked")).getByRole("button", { name: "New thread" }),
-    );
+    expect(offersNewThread("unchecked")).toBe(false);
 
-    expect(freshThreads.startedFor).toEqual(["unchecked"]);
+    setResult({});
+    stateEveryKind();
+
+    expect(offersNewThread("unchecked")).toBe(true);
   });
 
   it("offers no New thread for a nested unchecked chat, which has no row, or for a set-aside one", () => {
@@ -339,7 +323,9 @@ describe("the task panel's set-aside bot row keeps its Report in view", () => {
       expect(actions.className).toContain("opacity-0");
       expect(actions.className).toContain("group-hover/bot:opacity-100");
       expect(actions.className).toContain("group-focus-within/bot:opacity-100");
-      expect(textColumnOf(chatId).className).toContain("group-hover/bot:pe-14");
+      // Room for the gear alone: neither row offers New thread while it is
+      // being updated or could not be checked.
+      expect(textColumnOf(chatId).className).toContain("group-hover/bot:pe-7");
     }
   });
 });
