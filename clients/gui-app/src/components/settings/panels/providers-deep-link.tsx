@@ -138,9 +138,9 @@ function ProvidersDeepLinkPlacing(props: {
   });
   useLayoutEffect(() => {
     if (!failed) return;
-    if (watching || entry.authorityRefused) endWait();
+    if (watching) endWait();
     else readAgain();
-  }, [failed, watching, entry.authorityRefused]);
+  }, [failed, watching]);
   return (
     <div className="flex-1" data-testid="providers-deep-link-pending">
       <MutedAgentSpinner />

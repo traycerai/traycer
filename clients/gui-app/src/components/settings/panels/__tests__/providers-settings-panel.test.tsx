@@ -1398,11 +1398,6 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
   };
 });
 
-const entryReadMocks = vi.hoisted(() => ({
-  refused: false,
-  cachedRefusal: false,
-}));
-
 // A Providers link naming another computer enters it through the Settings
 // host entry (`useSettingsHostEntry`), which places a computer by its
 // Environment row. Every computer here has a Local row: the page this file
@@ -1422,17 +1417,15 @@ vi.mock(
         readonly hosts: readonly HostScopeOption[];
       }) => ({
         picker: {
-          localRows: (entryReadMocks.refused ? [] : scope.hosts).map(
-            (host) => ({
-              kind: "local",
-              hostId: host.hostId,
-              name: host.name,
-              subtitle: "",
-              verb: null,
-              needsUpdate: false,
-              defaultsToLocal: true,
-            }),
-          ),
+          localRows: scope.hosts.map((host) => ({
+            kind: "local",
+            hostId: host.hostId,
+            name: host.name,
+            subtitle: "",
+            verb: null,
+            needsUpdate: false,
+            defaultsToLocal: true,
+          })),
           defaultPick: { kind: "personal" },
         },
         statuses: new Map(
@@ -1452,14 +1445,7 @@ vi.mock(
       typeof import("@/hooks/bots/use-host-environment-bindings-query")
     >()),
     useHostEnvironmentBindings: () => ({
-      byHostId: entryReadMocks.refused
-        ? new Map([
-            [
-              "host-a",
-              { explicit: true, environment: { environmentId: "team-env" } },
-            ],
-          ])
-        : new Map(),
+      byHostId: new Map(),
       ownSettingsHostIds: [],
       failedHostIds: [],
       retryFailed: () => undefined,
@@ -1474,10 +1460,7 @@ vi.mock(
     >()),
     useHostsRunningConfiguration: () => ({
       hosts: [],
-      state:
-        entryReadMocks.refused || entryReadMocks.cachedRefusal
-          ? "refused"
-          : "loading",
+      state: "loading",
       collisions: [],
       retry: () => undefined,
       thisComputerUnread: false,
@@ -3016,8 +2999,6 @@ describe("<ProvidersSettingsPanel />", () => {
     hostScopeMocks.hostId = "host-a";
     hostScopeMocks.host = undefined;
     hostScopeMocks.hosts = undefined;
-    entryReadMocks.refused = false;
-    entryReadMocks.cachedRefusal = false;
     // Reset alongside the rest: a test that pins an unusable status would
     // otherwise leave every later one scoped to a host with no client.
     hostScopeMocks.status = undefined;
@@ -3771,21 +3752,6 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
   });
 
-  it("ends a link hold when the membership read refuses authority", async () => {
-    rememberTeamPage();
-    entryReadMocks.refused = true;
-    useProvidersFocusStore.getState().setProfileFocus({
-      harnessId: "codex",
-      hostId: "host-a",
-      profileId: "managed-1",
-      startSignIn: true,
-    });
-    render(<PickedProvidersPage />);
-    await screen.findByTestId("team-providers-page");
-    expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
-    expect(providerMocks.startLoginMutate).not.toHaveBeenCalled();
-  });
-
   it("applies a deep link armed AFTER mount — the keep-alive case", () => {
     // The top-level keep-alive host retains this panel while its tab is
     // hidden, so a re-auth banner click arms the intent against an
@@ -4021,43 +3987,6 @@ describe("<ProvidersSettingsPanel />", () => {
       kind: "local",
       hostId: "host-a",
       hostName: "host-a",
-    });
-  });
-
-  it("retries a Local host status despite an unrelated cached membership refusal", async () => {
-    rememberTeamPage();
-    entryReadMocks.cachedRefusal = true;
-    providerMocks.listResult.data = {
-      providers: [codePasteReauthProviderState()],
-    };
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-    const status = await seedFailedStatusRead(queryClient, "answers");
-    useProvidersFocusStore.getState().setProfileFocus({
-      harnessId: "codex",
-      hostId: "host-a",
-      profileId: "managed-1",
-      startSignIn: true,
-    });
-    rtlRender(
-      <QueryClientProvider client={queryClient}>
-        <PickedProvidersPage />
-      </QueryClientProvider>,
-    );
-    await waitFor(() =>
-      expect(providerMocks.startLoginMutate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          providerId: "codex",
-          profileId: "managed-1",
-        }),
-        expect.anything(),
-      ),
-    );
-    expect(status.reads()).toBe(2);
-    expect(useSettingsEnvironmentPickStore.getState().pick).toMatchObject({
-      kind: "local",
-      hostId: "host-a",
     });
   });
 

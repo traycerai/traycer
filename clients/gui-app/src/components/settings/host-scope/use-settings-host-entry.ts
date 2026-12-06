@@ -24,7 +24,6 @@ import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope
 /** Resolves a named entry before letting any Settings host panel read. */
 export function useSettingsHostEntry(): {
   readonly failed: boolean;
-  readonly authorityRefused: boolean;
   readonly retryStatus: (() => void) | null;
   readonly retry: () => void;
   /**
@@ -92,14 +91,12 @@ export function useSettingsHostEntry(): {
     binding?.explicit === true
       ? { kind: "team", environmentId: binding.environment.environmentId }
       : { kind: "personal" };
-  const membershipApplicable =
-    targetHostId !== null &&
-    local === undefined &&
-    !unread &&
-    binding !== undefined;
   const membership = useHostsRunningConfiguration(
     candidate,
-    membershipApplicable,
+    targetHostId !== null &&
+      local === undefined &&
+      !unread &&
+      binding !== undefined,
   );
   const resolved = resolveSettingsHostEntry({
     targetHostId,
@@ -141,15 +138,10 @@ export function useSettingsHostEntry(): {
   };
   return {
     retryStatus: statusState === "failed" ? retryStatus : null,
-    authorityRefused: isApplicableMembershipRefusal(
-      membershipApplicable,
-      membership.state,
-    ),
     failed:
       targetHostId !== null &&
       (bindings.failedHostIds.includes(targetHostId) ||
-        (binding !== undefined &&
-          ["failed", "refused"].includes(membership.state))),
+        (binding !== undefined && membership.state === "failed")),
     retry: () => {
       bindings.retryFailed();
       membership.retry();
@@ -157,13 +149,6 @@ export function useSettingsHostEntry(): {
     undecided: resolved === null,
     defaultResolved: status.picker.defaultPick.kind !== "unresolved",
   };
-}
-
-function isApplicableMembershipRefusal(
-  applicable: boolean,
-  state: HostsRunningConfiguration["state"],
-): boolean {
-  return applicable && state === "refused";
 }
 
 /** Only a completed handshake can release the legacy host from a status wait. */
