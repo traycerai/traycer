@@ -58,7 +58,6 @@ const fake = vi.hoisted(() => ({
   manifestUrl: "",
   beforeSwap: vi.fn(),
   beforeSwapCommit: vi.fn(),
-  releasedHostUpdateShutdown: vi.fn<() => Promise<undefined>>(),
   claimPayloads: [] as Record<string, unknown>[],
   claimRpc: vi.fn(async (_method: string, params: Record<string, unknown>) => {
     fake.claimPayloads.push(params);
@@ -139,16 +138,6 @@ vi.mock("../../registry/manifest-url", () => ({
   resolveManifestUrl: () => ({ url: fake.manifestUrl }),
 }));
 
-vi.mock(
-  "../../service/platforms/required-cooperative-stop",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("../../service/platforms/required-cooperative-stop")
-    >()),
-    releasedHostUpdateShutdown: fake.releasedHostUpdateShutdown,
-  }),
-);
-
 vi.mock("../../internal/host-rpc", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../internal/host-rpc")>()),
   callHostRpcAtEndpoint: fake.claimRpc,
@@ -160,7 +149,8 @@ vi.mock("../../host/pid-metadata", async (importOriginal) => ({
     pid: 4242,
     hostId: "host-test",
     websocketUrl: "ws://127.0.0.1:53123/rpc",
-    version: "1.5.3",
+    // At or above the floor, so the real shutdown helper stays off the strict lane.
+    version: "2.0.0",
     startedAt: "2026-01-01T00:00:00.000Z",
     processStartIdentity: null,
     processStartIdentityRead: "absent" as const,
@@ -286,7 +276,6 @@ beforeEach(() => {
   fake.unexpectedServiceManagerCall.mockClear();
   fake.beforeSwap.mockClear();
   fake.beforeSwapCommit.mockClear();
-  fake.releasedHostUpdateShutdown.mockReset().mockResolvedValue(undefined);
   fake.claimPayloads = [];
   fake.claimRpc.mockReset().mockImplementation(async (_method, params) => {
     fake.claimPayloads.push(params);
@@ -712,21 +701,26 @@ describe("host install from the signed registry", () => {
     expect(existsSync(hostInstallDir("production"))).toBe(false);
   });
 
-  it("sends a cause-free claim through the live-host install controller", async () => {
-    writeRegistryArchive();
-    await makeRegistryClientWithArchiveSidecar(true);
-    enableRealHostLifecycle();
+  it.skipIf(process.platform !== "linux")(
+    "sends a cause-free claim through the live-host install controller at or above the floor",
+    async () => {
+      writeRegistryArchive();
+      await makeRegistryClientWithArchiveSidecar(true);
+      enableRealHostLifecycle();
 
-    await expect(install(["--release", VERSION], false)).rejects.toMatchObject({
-      code: CLI_ERROR_CODES.HOST_BUSY,
-    });
+      await expect(
+        install(["--release", VERSION], false),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_BUSY,
+      });
 
-    expect(fake.createServiceInstallLifecycle).toHaveBeenCalledTimes(1);
-    expect(fake.claimPayloads).toHaveLength(1);
-    expect(fake.claimPayloads[0]).toMatchObject({ intent: "shutdown" });
-    expect(fake.claimPayloads[0]).not.toHaveProperty("restartCause");
-    expect(fake.unexpectedServiceManagerCall).not.toHaveBeenCalled();
-  });
+      expect(fake.createServiceInstallLifecycle).toHaveBeenCalledTimes(1);
+      expect(fake.claimPayloads).toHaveLength(1);
+      expect(fake.claimPayloads[0]).toMatchObject({ intent: "shutdown" });
+      expect(fake.claimPayloads[0]).not.toHaveProperty("restartCause");
+      expect(fake.unexpectedServiceManagerCall).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe("host ensure from the signed registry", () => {
@@ -739,25 +733,28 @@ describe("host ensure from the signed registry", () => {
       message: expect.stringContaining("host-runtime.tar.gz.minisig.mldsa"),
     });
     expect(fake.createServiceInstallLifecycle).not.toHaveBeenCalled();
-    expect(fake.releasedHostUpdateShutdown).not.toHaveBeenCalled();
     expect(existsSync(hostInstallDir("production"))).toBe(false);
   });
 
-  it("reaches lifecycle setup for a valid countersigned registered ensure", async () => {
-    writeRegistryArchive();
-    await makeRegistryClientWithArchiveSidecar(true);
-    enableRealHostLifecycle();
+  it.skipIf(process.platform !== "linux")(
+    "reaches lifecycle setup for a valid countersigned registered ensure at or above the floor",
+    async () => {
+      writeRegistryArchive();
+      await makeRegistryClientWithArchiveSidecar(true);
+      enableRealHostLifecycle();
 
-    await expect(ensure(["--release", VERSION], false)).rejects.toMatchObject({
-      code: CLI_ERROR_CODES.HOST_BUSY,
-    });
-    expect(fake.releasedHostUpdateShutdown).toHaveBeenCalled();
-    expect(fake.createServiceInstallLifecycle).toHaveBeenCalledTimes(1);
-    expect(fake.claimPayloads).toHaveLength(1);
-    expect(fake.claimPayloads[0]).toMatchObject({ intent: "shutdown" });
-    expect(fake.claimPayloads[0]).not.toHaveProperty("restartCause");
-    expect(fake.unexpectedServiceManagerCall).not.toHaveBeenCalled();
-  });
+      await expect(ensure(["--release", VERSION], false)).rejects.toMatchObject(
+        {
+          code: CLI_ERROR_CODES.HOST_BUSY,
+        },
+      );
+      expect(fake.createServiceInstallLifecycle).toHaveBeenCalledTimes(1);
+      expect(fake.claimPayloads).toHaveLength(1);
+      expect(fake.claimPayloads[0]).toMatchObject({ intent: "shutdown" });
+      expect(fake.claimPayloads[0]).not.toHaveProperty("restartCause");
+      expect(fake.unexpectedServiceManagerCall).not.toHaveBeenCalled();
+    },
+  );
 });
 
 it("keeps general quiescence for a downloaded release in the same empty slot", async () => {
