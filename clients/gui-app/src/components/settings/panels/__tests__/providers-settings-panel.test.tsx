@@ -1398,7 +1398,10 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
   };
 });
 
-const entryReadMocks = vi.hoisted(() => ({ refused: false }));
+const entryReadMocks = vi.hoisted(() => ({
+  refused: false,
+  cachedRefusal: false,
+}));
 
 // A Providers link naming another computer enters it through the Settings
 // host entry (`useSettingsHostEntry`), which places a computer by its
@@ -1471,7 +1474,10 @@ vi.mock(
     >()),
     useHostsRunningConfiguration: () => ({
       hosts: [],
-      state: entryReadMocks.refused ? "refused" : "loading",
+      state:
+        entryReadMocks.refused || entryReadMocks.cachedRefusal
+          ? "refused"
+          : "loading",
       collisions: [],
       retry: () => undefined,
       thisComputerUnread: false,
@@ -3011,6 +3017,7 @@ describe("<ProvidersSettingsPanel />", () => {
     hostScopeMocks.host = undefined;
     hostScopeMocks.hosts = undefined;
     entryReadMocks.refused = false;
+    entryReadMocks.cachedRefusal = false;
     // Reset alongside the rest: a test that pins an unusable status would
     // otherwise leave every later one scoped to a host with no client.
     hostScopeMocks.status = undefined;
@@ -4014,6 +4021,43 @@ describe("<ProvidersSettingsPanel />", () => {
       kind: "local",
       hostId: "host-a",
       hostName: "host-a",
+    });
+  });
+
+  it("retries a Local host status despite an unrelated cached membership refusal", async () => {
+    rememberTeamPage();
+    entryReadMocks.cachedRefusal = true;
+    providerMocks.listResult.data = {
+      providers: [codePasteReauthProviderState()],
+    };
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const status = await seedFailedStatusRead(queryClient, "answers");
+    useProvidersFocusStore.getState().setProfileFocus({
+      harnessId: "codex",
+      hostId: "host-a",
+      profileId: "managed-1",
+      startSignIn: true,
+    });
+    rtlRender(
+      <QueryClientProvider client={queryClient}>
+        <PickedProvidersPage />
+      </QueryClientProvider>,
+    );
+    await waitFor(() =>
+      expect(providerMocks.startLoginMutate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          providerId: "codex",
+          profileId: "managed-1",
+        }),
+        expect.anything(),
+      ),
+    );
+    expect(status.reads()).toBe(2);
+    expect(useSettingsEnvironmentPickStore.getState().pick).toMatchObject({
+      kind: "local",
+      hostId: "host-a",
     });
   });
 

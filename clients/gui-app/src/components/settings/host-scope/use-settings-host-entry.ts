@@ -92,12 +92,14 @@ export function useSettingsHostEntry(): {
     binding?.explicit === true
       ? { kind: "team", environmentId: binding.environment.environmentId }
       : { kind: "personal" };
+  const membershipApplicable =
+    targetHostId !== null &&
+    local === undefined &&
+    !unread &&
+    binding !== undefined;
   const membership = useHostsRunningConfiguration(
     candidate,
-    targetHostId !== null &&
-      local === undefined &&
-      !unread &&
-      binding !== undefined,
+    membershipApplicable,
   );
   const resolved = resolveSettingsHostEntry({
     targetHostId,
@@ -139,7 +141,10 @@ export function useSettingsHostEntry(): {
   };
   return {
     retryStatus: statusState === "failed" ? retryStatus : null,
-    authorityRefused: membership.state === "refused",
+    authorityRefused: isApplicableMembershipRefusal(
+      membershipApplicable,
+      membership.state,
+    ),
     failed:
       targetHostId !== null &&
       (bindings.failedHostIds.includes(targetHostId) ||
@@ -152,6 +157,13 @@ export function useSettingsHostEntry(): {
     undecided: resolved === null,
     defaultResolved: status.picker.defaultPick.kind !== "unresolved",
   };
+}
+
+function isApplicableMembershipRefusal(
+  applicable: boolean,
+  state: HostsRunningConfiguration["state"],
+): boolean {
+  return applicable && state === "refused";
 }
 
 /** Only a completed handshake can release the legacy host from a status wait. */
