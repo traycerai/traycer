@@ -565,6 +565,109 @@ describe("useProvidersAwaitLogin overlay merge", () => {
     expect(queryClient.getQueryData(other)).toBe("other");
   });
 
+  it("keeps cached auth for an unfinished managed target while merging its label", async () => {
+    const { queryClient, wrapper } = makeWrapper();
+    const listKey = hostQueryKeys.method<HostRpcRegistry, "providers.list">(
+      HOST_ID,
+      "providers.list",
+      { native: null },
+    );
+    const seeded = seededProvidersList();
+    const cachedProfile = legacyV21Profile();
+    queryClient.setQueryData(listKey, {
+      ...seeded,
+      providers: seeded.providers.map((provider) => ({
+        ...provider,
+        auth: { ...provider.auth, status: "authenticated" },
+        profiles: [cachedProfile],
+      })),
+    });
+    mocks.requestWithOptions.mockResolvedValueOnce({
+      ...ordinaryAwaitAnswer(),
+      state: v21Echo({
+        providerId: "copilot",
+        profiles: [
+          {
+            ...cachedProfile,
+            label: "Renamed on host",
+            auth: { ...cachedProfile.auth, status: "unauthenticated" },
+          },
+        ],
+      }),
+    });
+
+    const { result } = renderHook(() => useProvidersAwaitLogin(), { wrapper });
+    await act(async () => {
+      await result.current.mutateAsync({
+        request: { providerId: "copilot", profileId: "managed-1" },
+        signal: new AbortController().signal,
+        readsProfileOutcome: false,
+      });
+    });
+
+    const cached = queryClient.getQueryData<ProvidersListResponse>(listKey);
+    const copilot = cached?.providers.find(
+      (entry) => entry.providerId === "copilot",
+    );
+    expect(copilot?.profiles[0]?.auth.status).toBe("authenticated");
+    expect(copilot?.profiles[0]?.label).toBe("Renamed on host");
+  });
+
+  it("updates provider and row auth for a named ambient target", async () => {
+    const { queryClient, wrapper } = makeWrapper();
+    const listKey = hostQueryKeys.method<HostRpcRegistry, "providers.list">(
+      HOST_ID,
+      "providers.list",
+      { native: null },
+    );
+    const seeded = seededProvidersList();
+    const ambientProfile = {
+      ...legacyV21Profile(),
+      profileId: "ambient",
+      kind: "ambient" as const,
+    };
+    queryClient.setQueryData(listKey, {
+      ...seeded,
+      providers: seeded.providers.map((provider) => ({
+        ...provider,
+        auth: { ...provider.auth, status: "authenticated" },
+        profiles: [ambientProfile],
+      })),
+    });
+    const unauthenticated = {
+      status: "unauthenticated" as const,
+      badgeText: null,
+      label: null,
+      detail: null,
+    };
+    mocks.requestWithOptions.mockResolvedValueOnce({
+      state: v21Echo({
+        providerId: "copilot",
+        auth: unauthenticated,
+        profiles: [{ ...ambientProfile, auth: unauthenticated }],
+      }),
+      existingProfileId: null,
+      codeRejected: false,
+      refusal: null,
+    });
+
+    const { result } = renderHook(() => useProvidersAwaitLogin(), { wrapper });
+    await act(async () => {
+      await result.current.mutateAsync({
+        request: { providerId: "copilot", profileId: "ambient" },
+        signal: new AbortController().signal,
+        readsProfileOutcome: false,
+      });
+    });
+
+    const cached = queryClient.getQueryData<ProvidersListResponse>(listKey);
+    const copilot = cached?.providers.find(
+      (entry) => entry.providerId === "copilot",
+    );
+    expect(copilot?.auth.status).toBe("unauthenticated");
+    expect(copilot?.profiles[0]?.auth.status).toBe("unauthenticated");
+  });
+
   it("keeps usage when the ambient reconnect is cancelled before its answer", async () => {
     recordNegotiatedHostManifest(HOST_ID, {
       "host.getRateLimitUsage": { major: 6, minor: 1 },

@@ -7997,6 +7997,45 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(providerMocks.startLoginMutate).toHaveBeenCalledTimes(1);
   });
 
+  it("shows Was removed when a Personal sign-in target is removed without a listed reader", async () => {
+    providerMocks.listResult.data = {
+      providers: [codePasteReauthProviderState()],
+    };
+    render(
+      <TooltipProvider>
+        <ProvidersSettingsPanel />
+      </TooltipProvider>,
+    );
+    openProfilesTab();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Work" }));
+    fireEvent.click(screen.getByRole("button", { name: "Manage profile" }));
+    fireEvent.click(screen.getByRole("button", { name: "Switch account" }));
+    await waitFor(() =>
+      expect(providerMocks.startLoginMutate).toHaveBeenCalledTimes(1),
+    );
+    const [, start] = firstStartLoginCall();
+    await act(() => {
+      start.onSuccess({
+        url: "https://login.example.test",
+        started: true,
+        profileId: "managed-1",
+      });
+      return Promise.resolve();
+    });
+    const [, answer] = firstAwaitLoginCall();
+    act(() =>
+      answer.onSuccess({
+        codeRejected: false,
+        signInRecordingEnded: null,
+        state: null,
+        profileOutcome: { kind: "target-refused", reason: "target-removed" },
+      }),
+    );
+    expect(await screen.findByText("Was removed")).toBeDefined();
+    expect(screen.getByRole("button", { name: "Done" })).toBeDefined();
+    expect(screen.queryByText("Signed in as")).toBeNull();
+  });
+
   it.each(["submit-first", "recording-first"] as const)(
     "does not restart a refused recording when noActiveLogin arrives %s",
     async (order) => {
