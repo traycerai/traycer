@@ -23,6 +23,7 @@ import {
 } from "@traycer/protocol/framework/index";
 import type { ConnectionManifest } from "@traycer/protocol/framework/ws-protocol";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
+import { isJsonObject } from "@traycer/protocol/persistence/chat-sync/json";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import {
   encodeManagedCliOpen,
@@ -986,93 +987,85 @@ describe("a staged update whose running host refuses the claim", () => {
       }
     });
 
-    it(
-      "reports both refused applies from host status with their code and sentence and names no --force",
-      async () => {
-        for (let index = 0; index < refusals.length; index += 1) {
-          const refusal = refusals[index];
-          if (refusal === undefined) throw new Error("expected a refusal");
-          if (index > 0) {
-            await world.close();
-            world = await openWorld(home, null);
-            computer.live = true;
-            computer.busy = false;
-            computer.relaunch.mockReset();
-          }
-          const homePath = home.path;
-          if (homePath === null) throw new Error("expected the temporary home");
-          const { denied, code, message } = refusal;
-          computerAt(TODAYS_LIST);
-          const incumbent = door;
-          serveUpdateCalls(incumbent, "restart", { denied });
-          const base = await installedUpdate(config.environment, false);
-          const { environment } = base;
-          const hostHome = hostHomeDir(environment);
-          const stage = hostStagedDir(environment);
-          const target = "2.1.0";
-          const executable = "verified staged bytes";
-          await mkdir(stage, { recursive: true });
-          await writeFile(join(stage, "traycer-host"), executable, {
-            mode: 0o755,
-          });
-          await writeHostStagedRecordAt(stage, {
-            schemaVersion: HOST_STAGED_RECORD_SCHEMA_VERSION,
-            stageId: "refused-update-stage",
-            version: target,
-            runtimeVersion: target,
-            platform: currentInstallPlatform(),
-            arch: currentInstallArch(),
-            source: { kind: "registry", value: target },
-            signatureVerifiedAt: "2026-01-01T00:00:00.000Z",
-            signatureKeyId: "fixture-key",
-            archiveSha256: "c".repeat(64),
-            sizeBytes: executable.length,
-            executablePath: "traycer-host",
-            executableSha256: createHash("sha256")
-              .update(executable)
-              .digest("hex"),
-          });
-          await installManagedAuth(hostHome);
-          const unexpectedTransfer = async (): Promise<never> => {
-            throw new Error("the staged update should need no transfer");
-          };
-          const args: HostUpdateRunArgs = {
-            ...base,
-            versionRequest: target,
-            registryClient: {
-              fetchManifest: async () => ({
-                schemaVersion: 1,
-                generatedAt: "2026-01-01T00:00:00.000Z",
-                latest: target,
-                versions: [],
-              }),
-              resolveAsset: unexpectedTransfer,
-              downloadAndVerify: unexpectedTransfer,
-            },
-          };
-
-          await expect(
-            runHostUpdate(args, { TRAYCER_HOST_UPDATE_TRIGGER: "automatic" }),
-          ).rejects.toMatchObject({ code, message });
-
-          const reported = await readHostStatusProcess(homePath, bundlePath);
-          expect(reported.code, reported.stderr.slice(0, 500)).toBe(0);
-          expect(reported.stdout.includes("--force")).toBe(false);
-          expect(lastUpdateFromStatus(reported.stdout)).toEqual({
-            outcome: "failed",
-            code,
-            message,
-          });
+    it("reports both refused applies from host status with their code and sentence and names no --force", async () => {
+      for (let index = 0; index < refusals.length; index += 1) {
+        const refusal = refusals[index];
+        if (refusal === undefined) throw new Error("expected a refusal");
+        if (index > 0) {
+          await world.close();
+          world = await openWorld(home, null);
+          computer.live = true;
+          computer.busy = false;
+          computer.relaunch.mockReset();
         }
-      },
-      40_000,
-    );
+        const homePath = home.path;
+        if (homePath === null) throw new Error("expected the temporary home");
+        const { denied, code, message } = refusal;
+        computerAt(TODAYS_LIST);
+        const incumbent = door;
+        serveUpdateCalls(incumbent, "restart", { denied });
+        const base = await installedUpdate(config.environment, false);
+        const { environment } = base;
+        const hostHome = hostHomeDir(environment);
+        const stage = hostStagedDir(environment);
+        const target = "2.1.0";
+        const executable = "verified staged bytes";
+        await mkdir(stage, { recursive: true });
+        await writeFile(join(stage, "traycer-host"), executable, {
+          mode: 0o755,
+        });
+        await writeHostStagedRecordAt(stage, {
+          schemaVersion: HOST_STAGED_RECORD_SCHEMA_VERSION,
+          stageId: "refused-update-stage",
+          version: target,
+          runtimeVersion: target,
+          platform: currentInstallPlatform(),
+          arch: currentInstallArch(),
+          source: { kind: "registry", value: target },
+          signatureVerifiedAt: "2026-01-01T00:00:00.000Z",
+          signatureKeyId: "fixture-key",
+          archiveSha256: "c".repeat(64),
+          sizeBytes: executable.length,
+          executablePath: "traycer-host",
+          executableSha256: createHash("sha256")
+            .update(executable)
+            .digest("hex"),
+        });
+        await installManagedAuth(hostHome);
+        const unexpectedTransfer = async (): Promise<never> => {
+          throw new Error("the staged update should need no transfer");
+        };
+        const args: HostUpdateRunArgs = {
+          ...base,
+          versionRequest: target,
+          registryClient: {
+            fetchManifest: async () => ({
+              schemaVersion: 1,
+              generatedAt: "2026-01-01T00:00:00.000Z",
+              latest: target,
+              versions: [],
+            }),
+            resolveAsset: unexpectedTransfer,
+            downloadAndVerify: unexpectedTransfer,
+          },
+        };
+
+        await expect(
+          runHostUpdate(args, { TRAYCER_HOST_UPDATE_TRIGGER: "automatic" }),
+        ).rejects.toMatchObject({ code, message });
+
+        const reported = await readHostStatusProcess(homePath, bundlePath);
+        expect(reported.code, reported.stderr.slice(0, 500)).toBe(0);
+        expect(reported.stdout.includes("--force")).toBe(false);
+        expect(lastUpdateFromStatus(reported.stdout)).toEqual({
+          outcome: "failed",
+          code,
+          message,
+        });
+      }
+    }, 40_000);
   });
 });
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 // The child does not see this file's homedir mock. HOME is the apply's
 // temporary home. A dev slot, when this process has one, is what moves the
@@ -1104,15 +1097,15 @@ function lastUpdateFromStatus(stdout: string): {
       continue;
     }
     if (
-      !isRecord(parsed) ||
+      !isJsonObject(parsed) ||
       parsed.type !== "result" ||
       parsed.status !== "ok" ||
-      !isRecord(parsed.data)
+      !isJsonObject(parsed.data)
     ) {
       continue;
     }
     const attempt = parsed.data.lastUpdateAttempt;
-    if (!isRecord(attempt)) {
+    if (!isJsonObject(attempt)) {
       throw new Error("host status result has no last update");
     }
     const { outcome, code, message } = attempt;
