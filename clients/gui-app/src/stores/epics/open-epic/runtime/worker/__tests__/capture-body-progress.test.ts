@@ -618,8 +618,8 @@ function rendererAndWorkerCuts(
   );
 }
 
-describe("equivalent worker representation of an authored body cut", () => {
-  it("can prove the whole terminal chain while keeping the worker cut and both renderer receipts", async () => {
+describe("worker and renderer cuts retain separate owners", () => {
+  it("keeps equal worker bytes separate from the renderer receipt and preserves ACK coverage", async () => {
     const chain = authoredCuts([addFirstWord, addSecondWord], undefined);
     const [first, second] = chain.cuts;
     const worker = workerRepresentation(second);
@@ -627,11 +627,15 @@ describe("equivalent worker representation of an authored body cut", () => {
     expect(manifest.bodies.map(({ cutId }) => cutId)).toEqual([
       first.cutId,
       worker.cutId,
+      second.cutId,
     ]);
     const represented = manifest.bodies[1];
     expect(represented.source).toBe(worker.source);
-    expect(represented.rendererCuts).toEqual([second]);
-    expect(represented.equivalentRendererCut).toBe(second);
+    expect(represented.rendererCuts).toBeUndefined();
+    expect(manifest.bodies[2]?.rendererCuts).toEqual([second]);
+    expect(manifest.bodies[1]?.source.localUpdate).toEqual(
+      manifest.bodies[2]?.source.localUpdate,
+    );
     expect(authoredBodyCut(represented, "unrelated-binding")).toBeUndefined();
 
     const retained = origin(first.binding, manifest);
@@ -760,10 +764,12 @@ describe("equivalent worker representation of an authored body cut", () => {
     const represented = bodies.find((item) => item.source === body.source);
     if (represented === undefined)
       throw new Error("Missing original worker item");
-    const expectedRefs =
-      kind === "worker-only" || kind === "wrong-guid" ? undefined : selected;
-    expect(represented.rendererCuts).toEqual(expectedRefs);
-    expect(represented.equivalentRendererCut).toBeUndefined();
+    expect(represented.rendererCuts).toBeUndefined();
+    expect(
+      bodies
+        .filter((item) => item.rendererCuts !== undefined)
+        .flatMap((item) => item.rendererCuts ?? []),
+    ).toEqual(selected);
     expect(authoredBodyCut(represented, second.binding)).toBeUndefined();
   });
 });

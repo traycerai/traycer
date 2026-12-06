@@ -790,6 +790,7 @@ it("reuses the authored key across incomparable real worker and renderer capture
       update,
       localSequence,
       binding,
+      rendererOwned: true,
     });
   expect(admit(deletion, 1, "superseded")).toBe("refused");
 
@@ -834,25 +835,26 @@ it("reuses the authored key across incomparable real worker and renderer capture
   });
   const keyCut = cut(2, beforeKey, key);
   const cuts = [cut(1, bytes, deletion), keyCut];
-  const withWorker = combineBodyCutCaptures(
-    tier.readCarryManifest({ artifactId }),
-    cuts,
-  );
+  const manifest = tier.readCarryManifest({ artifactId });
+  expect(manifest.bodies).toEqual([]);
+  expect(manifest.admittedCuts).toEqual([
+    { artifactId, binding, sequences: [2] },
+  ]);
+  const withWorker = combineBodyCutCaptures(manifest, cuts);
   const rendererOnly = combineBodyCutCaptures(
     { bodies: [], complete: false, bodyComplete: true },
     cuts,
   );
-  const workerKey = withWorker.bodies.find((body) =>
-    body.rendererCuts?.includes(keyCut),
+  expect(withWorker.bodies.map((body) => body.cutId)).toEqual(
+    cuts.map((item) => item.cutId),
   );
-  const rendererKey = rendererOnly.bodies.find((body) =>
-    body.rendererCuts?.includes(keyCut),
-  );
-  if (workerKey === undefined || rendererKey === undefined)
-    throw new Error("expected both real reads to represent the authored key");
-  const a = completeSnapshot(workerKey.source.localUpdate);
-  const b = completeSnapshot(rendererKey.source.localUpdate);
-  if (a === null || b === null)
+  const worker = tier.peek(artifactId);
+  const rendererKey = keyCut.capture();
+  if (worker === null || rendererKey === null)
+    throw new Error("expected both endpoints of the authored key");
+  const a = Y.snapshot(worker.doc);
+  const b = completeSnapshot(rendererKey.localUpdate);
+  if (b === null)
     throw new Error("expected both endpoints to decode completely");
   expect([
     snapshotContainsSnapshot(a, b),
