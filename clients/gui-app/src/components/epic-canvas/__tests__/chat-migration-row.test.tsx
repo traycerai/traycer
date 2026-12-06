@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { ChatMigrationRowView } from "@/components/epic-canvas/chat-migration-row";
 import type { ChatMigrationRetry } from "@/components/epic-canvas/use-chat-migration-retry";
 import {
+  chatMigrationRowCopy,
   chatMigrationRowState,
   type ChatMigrationRowState,
 } from "@/components/epic-canvas/chat-migration-row-state";
@@ -22,7 +23,7 @@ const DONE: ChatMigrationResult = {
 };
 
 function stateOf(result: Partial<ChatMigrationResult>): ChatMigrationRowState {
-  const state = chatMigrationRowState({ ...DONE, ...result });
+  const state = chatMigrationRowState({ ...DONE, ...result }, null);
   if (state === null) throw new Error("the result shows no row");
   return state;
 }
@@ -59,9 +60,30 @@ afterEach(() => {
 
 describe("the chat migration row", () => {
   it("shows nothing before a finished result, while only a run is in progress, or after a run that left nothing", () => {
-    expect(chatMigrationRowState(null)).toBeNull();
-    expect(chatMigrationRowState({ ...DONE, outcome: "updating" })).toBeNull();
-    expect(chatMigrationRowState(DONE)).toBeNull();
+    expect(chatMigrationRowState(null, null)).toBeNull();
+    expect(
+      chatMigrationRowState({ ...DONE, outcome: "updating" }, null),
+    ).toBeNull();
+    expect(chatMigrationRowState(DONE, null)).toBeNull();
+  });
+
+  it("a task whose own computer runs an older Traycer says so first, with no Try again or Report", () => {
+    const state = chatMigrationRowState(
+      {
+        ...DONE,
+        counts: { labelled: 0, unchecked: 2, setAside: 0, waiting: 0 },
+      },
+      "host-a",
+    );
+
+    expect(state).toEqual({ kind: "older-computer", hostId: "host-a" });
+    expect(chatMigrationRowState(null, "host-a")).toEqual(state);
+    if (state === null) throw new Error("expected the row");
+    expect(chatMigrationRowCopy(state)).toEqual({
+      text: "This task's computer runs an older Traycer. Update Traycer there to work in this task from here.",
+      offersRetry: false,
+      report: null,
+    });
   });
 
   it("waiting for the next open says why chats are read-only, with no button", () => {

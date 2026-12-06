@@ -52,13 +52,6 @@ export type ChatPowers =
   | "set-aside";
 
 /**
- * Q1, open with the owner: a kind-less chat of the task's own host when that
- * host runs an older Traycer. Until he answers, as before: that host sends no
- * result and refuses nothing, and its chats keep the powers they had.
- */
-export const OLDER_LANE_HOST_CHAT_POWERS: ChatPowers = "full";
-
-/**
  * Q12, open with the owner: a kind-less chat owned by an environment, which
  * lives on a team computer or team sandbox. Those do not migrate. Until he
  * answers, as before: they keep the powers they had.
@@ -175,7 +168,11 @@ function lanePowers(
   result: ChatMigrationResult | null,
   facts: ChatPowersFacts,
 ): ChatPowers {
-  if (facts.laneHostRunsOlder) return OLDER_LANE_HOST_CHAT_POWERS;
+  // The task's own computer runs an older Traycer (owner, Q1: "read-only with
+  // a note and Update now, like any other old computer").
+  // The task's own computer runs an older Traycer (owner, Q1: "read-only with
+  // a note and Update now, like any other old computer").
+  if (facts.laneHostRunsOlder) return "older";
   if (result === null) return "unknown";
   if (names(result.uncheckedChatIds, chatId, owner)) return "unchecked";
   if (names(result.exemptChatIds, chatId, owner)) return "full";
@@ -188,13 +185,12 @@ function lanePowers(
 /**
  * Whether a chat may have what only a stated bot or thread has, such as the
  * conversation view: it states a kind or a thread origin, or this window made
- * it, or a branch point keeps it as before (a team computer's, Q12; the lane's
- * host running an older Traycer, Q1). Its position alone decides only where it
- * is listed.
+ * it, or a branch point keeps it as before (a team computer's, Q12). Its
+ * position alone decides only where it is listed.
  */
 export function hasStatedOrKeptRole(
   record: ChatPowersRecord | null,
-  facts: ChatPowersFacts & { readonly onLaneHost: boolean },
+  createdHere: boolean,
 ): boolean {
   if (
     record !== null &&
@@ -202,9 +198,7 @@ export function hasStatedOrKeptRole(
   ) {
     return true;
   }
-  if (facts.createdHere) return true;
-  if (isEnvironmentOwner(record?.ownerUserId ?? null)) return true;
-  return facts.onLaneHost && facts.laneHostRunsOlder;
+  return createdHere || isEnvironmentOwner(record?.ownerUserId ?? null);
 }
 
 /**

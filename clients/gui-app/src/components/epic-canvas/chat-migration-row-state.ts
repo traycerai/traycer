@@ -1,4 +1,5 @@
 import type { EpicChatMigrationReason } from "@traycer/protocol/host/epic/status-subscribe";
+import { OLDER_TASK_COMPUTER_NOTICE } from "@/lib/bots-in-tasks/older-computer";
 import {
   createReportIssueContext,
   type ReportIssueContext,
@@ -7,6 +8,7 @@ import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-
 
 /** What the row at the top of a task says about its chats' update. */
 export type ChatMigrationRowState =
+  | { readonly kind: "older-computer"; readonly hostId: string }
   | { readonly kind: "waiting" }
   | {
       readonly kind: "could-not-finish";
@@ -26,11 +28,17 @@ const COULD_NOT_FINISH_COPY =
 
 /**
  * The row for the last finished result, or `null` when there is nothing to
- * say: no result yet, or a finished run that left nothing behind.
+ * say: no result yet, or a finished run that left nothing behind. A task whose
+ * own computer (`olderTaskHostId`) runs an older Traycer says that first: such
+ * a host sends no result, and nothing can be typed into the task from here.
  */
 export function chatMigrationRowState(
   lastFinished: ChatMigrationResult | null,
+  olderTaskHostId: string | null,
 ): ChatMigrationRowState | null {
+  if (olderTaskHostId !== null) {
+    return { kind: "older-computer", hostId: olderTaskHostId };
+  }
   if (lastFinished === null) return null;
   switch (lastFinished.outcome) {
     case "updating":
@@ -61,6 +69,12 @@ export function chatMigrationRowCopy(
   state: ChatMigrationRowState,
 ): ChatMigrationRowCopy {
   switch (state.kind) {
+    case "older-computer":
+      return {
+        text: OLDER_TASK_COMPUTER_NOTICE,
+        offersRetry: false,
+        report: null,
+      };
     case "waiting":
       return { text: WAITING_COPY, offersRetry: false, report: null };
     case "could-not-finish":

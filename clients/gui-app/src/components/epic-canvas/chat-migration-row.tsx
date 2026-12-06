@@ -12,6 +12,9 @@ import {
   type ChatMigrationRetry,
 } from "@/components/epic-canvas/use-chat-migration-retry";
 import { useChatMigrationState } from "@/lib/epic-selectors";
+import { HostUpdateAction } from "@/components/settings/host-scope/host-update-required-action";
+import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { useHostRunsOlderTraycer } from "@/lib/bots-in-tasks/older-computer";
 
 /**
  * The row at the top of a task that says why some of its chats are read-only,
@@ -22,7 +25,12 @@ import { useChatMigrationState } from "@/lib/epic-selectors";
 export function ChatMigrationRow(): ReactNode {
   const { lastFinished } = useChatMigrationState();
   const retry = useChatMigrationRetry();
-  const state = chatMigrationRowState(lastFinished);
+  const laneHostId = useEpicSessionHostId();
+  const laneHostRunsOlder = useHostRunsOlderTraycer(laneHostId ?? "");
+  const state = chatMigrationRowState(
+    lastFinished,
+    laneHostId !== null && laneHostRunsOlder ? laneHostId : null,
+  );
   if (state === null) return null;
   return <ChatMigrationRowView state={state} retry={retry} />;
 }
@@ -69,6 +77,13 @@ export function ChatMigrationRowView(props: {
             />
           ) : null}
         </Button>
+      ) : null}
+      {props.state.kind === "older-computer" ? (
+        <HostUpdateAction
+          hostId={props.state.hostId}
+          testId="chat-migration-update"
+          buttonVariant="outline"
+        />
       ) : null}
       {copy.report === null ? null : (
         <ReportIssueAction

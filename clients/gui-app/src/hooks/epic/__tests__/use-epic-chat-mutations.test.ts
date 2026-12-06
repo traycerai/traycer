@@ -171,6 +171,19 @@ vi.mock("@/hooks/host/use-host-query", () => ({
 }));
 
 import { toast } from "sonner";
+import {
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { OLDER_TASK_COMPUTER_NOTICE } from "@/lib/bots-in-tasks/older-computer";
+import {
+  __getOpenEpicRegistryForTests,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
+import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import {
   QueryClient,
@@ -389,6 +402,36 @@ describe("useEpicCreateChatForHostClient", () => {
     vi.useRealTimers();
     clearEpicCreateSeedPending("e2", "c2");
     clearEpicCreateSeedPending("e-none", "c-none");
+  });
+
+  it("starts no chat on the task's own computer while it runs an older Traycer", () => {
+    warmEpic("e-older", []);
+    const handle = __getOpenEpicRegistryForTests().peek("e-older");
+    if (handle === null) throw new Error("expected the task's session");
+    handleHostIds.set(handle, "host-older");
+    recordNegotiatedHostMethods("host-older", ["epic.status.subscribe"]);
+    try {
+      renderHook(() => useEpicCreateChatForHostClient(null), {
+        wrapper: makeWrapper(),
+      });
+      const mapVariables = getCapturedMutation("epic.createChat").mapVariables;
+      if (!isCreateChatMapper(mapVariables)) {
+        throw new Error("expected createChat mapVariables");
+      }
+
+      expect(() =>
+        mapVariables({
+          hostId: "host-older",
+          epicId: "e-older",
+          chatId: "c-older",
+          parentId: null,
+          title: "",
+        }),
+      ).toThrow(OLDER_TASK_COMPUTER_NOTICE);
+    } finally {
+      coolAllEpics();
+      resetNegotiatedManifests();
+    }
   });
 
   it("retains the created chat on success", () => {

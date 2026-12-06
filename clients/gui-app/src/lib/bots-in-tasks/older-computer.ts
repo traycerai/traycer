@@ -35,6 +35,13 @@ export function useHostRunsOlderTraycer(hostId: string): boolean {
   );
 }
 
+/**
+ * What a task whose own computer runs an older Traycer says, at its top and
+ * when a chat would be started there: nothing can be typed into it from here.
+ */
+export const OLDER_TASK_COMPUTER_NOTICE =
+  "This task's computer runs an older Traycer. Update Traycer there to work in this task from here.";
+
 /** What a chat on such a host says in place of its message box. */
 export function olderComputerNotice(computerName: string | null): string {
   return `This chat is on ${computerName ?? "another computer"}, which runs an older Traycer. Update Traycer there to use it from here.`;
