@@ -6098,10 +6098,10 @@ export class RemoteSession<
     // ride an unbounded number of further attempts inside one call.
     this.settleReadyWaiters(false, updateRefusedWaiters);
     // Loss observers can synchronously start a new dial after the old work settles.
-    if (cause === "peer-gone:suspended") {
-      // A return-only owner can release the destroyed park before any redial.
+    if (cause === "peer-gone:suspended" && !this.isClosed()) {
+      this.phase = "idle";
+      // The park owner may close or start new work synchronously.
       this.parkObserver?.(false);
-      if (!this.isClosed()) this.phase = "idle";
     }
     this.markStreamsReconnecting(retryCause);
     // The DOWN edge, from the funnel every drop passes through. `isReady()`
