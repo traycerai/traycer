@@ -561,6 +561,40 @@ describe("tab recovery history", () => {
     expect(remaining()).toEqual(["c"]);
   });
 
+  it("hands no held ids to an array a listener wrote inside the prune's own publish", () => {
+    const [tabA, tabB, tabC] = ["A", "B", "C"].map(draft);
+    batchHeaderTabRecovery(
+      () => {
+        recordClosedHeaderTab(tabA);
+        recordClosedHeaderTab(tabB);
+      },
+      layoutForRefs([
+        { kind: "draft", id: "A" },
+        { kind: "draft", id: "B" },
+      ]),
+    );
+    const unsubscribe = useTabRecoveryHistory.subscribe(() => {
+      unsubscribe();
+      useTabRecoveryHistory.setState({
+        entries: [
+          { kind: "header", id: "listener", items: [tabC], bulk: true },
+        ],
+      });
+    });
+    const items = () =>
+      useTabRecoveryHistory.getState().entries.flatMap((entry) => entry.items);
+
+    pruneRecoveryDraft("A");
+
+    expect(recoveryDraftIds()).toEqual(new Set(["C"]));
+    expect(items()).toEqual([tabC]);
+
+    pruneRecoveryDraft("C");
+
+    expect(recoveryDraftIds()).toEqual(new Set());
+    expect(items()).toEqual([]);
+  });
+
   it("closes peer connections on database deletion and drops stale queued writes", async () => {
     await resetTabRecoveryHistory();
     installFreshIndexedDb();

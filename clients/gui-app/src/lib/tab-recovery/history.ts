@@ -224,7 +224,11 @@ function persistHistory(): void {
     });
 }
 function replaceEntries(entries: readonly TabRecoveryEntry[]): void {
-  useTabRecoveryHistory.setState({ entries: bounded(entries) });
+  storeEntries(bounded(entries));
+}
+/** Publish and save `entries` as they are; the caller has bounded them. */
+function storeEntries(entries: readonly TabRecoveryEntry[]): void {
+  useTabRecoveryHistory.setState({ entries });
   persistHistory();
 }
 const HISTORY_READ_RETRY_DELAYS = [100, 300] as const;
@@ -471,16 +475,19 @@ export function pruneRecoveryDraft(draftId: string): void {
     if (items.length === entry.items.length) return [entry];
     return items.length === 0 ? [] : [{ ...entry, items }];
   });
-  replaceEntries(pruned);
-  // `bounded` only ever removes entries, so an equal count means it kept
-  // every entry the prune left, and the held ids are the old ones without
-  // this one.
-  const stored = useTabRecoveryHistory.getState().entries;
+  const stored = bounded(pruned);
+  // Handed on before publishing, to the exact array published: a listener
+  // can write the history again inside `setState`, and its array then builds
+  // its own set. `bounded` only ever removes entries, so an equal count means
+  // it kept every entry the prune left, and the held ids are the old ones
+  // without this one.
   const draftIds = draftIdsOfEntries.get(entries);
-  if (draftIds === undefined || stored.length !== pruned.length) return;
-  draftIdsOfEntries.delete(entries);
-  draftIds.delete(draftId);
-  draftIdsOfEntries.set(stored, draftIds);
+  if (draftIds !== undefined && stored.length === pruned.length) {
+    draftIdsOfEntries.delete(entries);
+    draftIds.delete(draftId);
+    draftIdsOfEntries.set(stored, draftIds);
+  }
+  storeEntries(stored);
 }
 
 export function recoveryEpicIds(
