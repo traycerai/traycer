@@ -2096,7 +2096,10 @@ export function projectChatServerFrameForVersion(
       projectFeedbackDraftFrame(
         projectProviderSelectionFrame(
           projectQueuedWorktreeIntentFrame(
-            projectSandboxSetupProposalFrame(frame, negotiated),
+            projectSandboxSetupProposalFrame(
+              projectSandboxFrame(frame, negotiated),
+              negotiated,
+            ),
             negotiated,
           ),
           negotiated,
@@ -2189,6 +2192,64 @@ function projectSandboxSetupProposalFrame(
   const original = frame.snapshot;
   const chat = dropSandboxSetupProposalContainer(original.chat);
   const tail = dropSandboxSetupProposalContainer(original.tail);
+  if (chat === original.chat && tail === original.tail) return frame;
+  const snapshot = { ...original };
+  if (chat !== original.chat) snapshot.chat = chat;
+  if (tail !== original.tail) snapshot.tail = tail;
+  return { ...frame, snapshot };
+}
+
+// Older streams keep the ordinary tool row, without the sandbox stamp.
+function projectSandboxFrame(
+  frame: ProjectedChatSubscribeServerFrame,
+  negotiated: SchemaVersion | null,
+): ProjectedChatSubscribeServerFrame {
+  if (negotiated?.major === 1 && negotiated.minor >= 50) return frame;
+  if (
+    frame.kind === "blockDelta" &&
+    isRecord(frame.event) &&
+    "sandbox" in frame.event
+  ) {
+    const { sandbox: _sandbox, ...event } = frame.event;
+    return { ...frame, event };
+  }
+  function projectContainer(value: unknown): unknown {
+    if (!isRecord(value) || !Array.isArray(value.messages)) return value;
+    const originalMessages = value.messages;
+    const messages = originalMessages.map((row: unknown) => {
+      if (
+        !isRecord(row) ||
+        row.role !== "assistant" ||
+        !Array.isArray(row.blocks)
+      )
+        return row;
+      const originalBlocks = row.blocks;
+      const blocks = originalBlocks.map((block: unknown) => {
+        if (
+          !isRecord(block) ||
+          block.type !== "tool_call" ||
+          !("sandbox" in block)
+        )
+          return block;
+        const { sandbox: _sandbox, ...rest } = block;
+        return rest;
+      });
+      return blocks.every((block, index) => block === originalBlocks[index])
+        ? row
+        : { ...row, blocks };
+    });
+    return messages.every((row, index) => row === originalMessages[index])
+      ? value
+      : { ...value, messages };
+  }
+  if (frame.kind === "range") {
+    const range = projectContainer(frame.range);
+    return range === frame.range ? frame : { ...frame, range };
+  }
+  if (frame.kind !== "snapshot" || !isRecord(frame.snapshot)) return frame;
+  const original = frame.snapshot;
+  const chat = projectContainer(original.chat);
+  const tail = projectContainer(original.tail);
   if (chat === original.chat && tail === original.tail) return frame;
   const snapshot = { ...original };
   if (chat !== original.chat) snapshot.chat = chat;

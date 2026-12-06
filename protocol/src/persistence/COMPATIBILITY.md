@@ -724,3 +724,9 @@ unchanged, and the live stamped leaf is used by the chat store and chat-sync.
 `chat.subscribe@1.48` carries the optional stamp in tool completions and
 message blocks. Earlier negotiated streams receive the ordinary tool call.
 The offer's task links belong to the origin host's local offer record.
+
+### Sandbox creation stamps (chat-sync 1.17)
+
+A successful sandbox creation may stamp the tool-call block with the created
+sandbox's identity and size. Older readers retain unknown block fields in the
+raw message envelope; the minimum reader floor is unchanged.

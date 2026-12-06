@@ -1920,6 +1920,7 @@ describe("chat.subscribe@1.6 (image generation)", () => {
     error: null,
     agentMessageSend: null,
     managedCommand: null,
+    sandbox: null,
     agentMessageReceipt: null,
     agentMessageDelivery: null,
     botSendReceipt: null,
@@ -2399,8 +2400,9 @@ describe("chat.subscribe registry membership", () => {
     // Ultracode request; all earlier settings tuples remain frozen. `42` adds
     // the delivery's `worktreeIntent`, stripped for every `<=1.41` peer, and
     // `43` the `slack` user message, degraded to a plain user row for every
-    // `<=1.42` peer. `48` adds a sandbox setup proposal stamp to a tool call.
-    expect(entry[1].latestMinor).toBe(49);
+    // `<=1.42` peer. `48` adds a sandbox setup proposal stamp; `50` adds the
+    // created sandbox stamp to a tool call.
+    expect(entry[1].latestMinor).toBe(50);
     expect(entry[1].versions[6].contract).toBe(chatSubscribeV16);
     expect(entry[1].versions[7].contract).toBe(chatSubscribeV17);
     expect(entry[1].versions[8].contract).toBe(chatSubscribeV18);
