@@ -25,9 +25,7 @@ const CLOSED_TASK = "task-hover-closed";
 const SESSION_HOST = "test-host";
 const OWNER = "owner-1";
 
-const closedTask = vi.hoisted(
-  (): { rows: unknown[] } => ({ rows: [] }),
-);
+const closedTask = vi.hoisted((): { rows: unknown[] } => ({ rows: [] }));
 
 vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
   useCloudChatViewerId: () => "owner-1",
@@ -87,7 +85,12 @@ function renderCard(taskId: string): void {
             servingHostId: null,
             tabId: "tab-1",
             factoryBadge: null,
-            close: { label: "Close", onClose: () => undefined },
+            close: {
+              label: "Close",
+              testId: "tab-close-task-1",
+              disabled: false,
+              onClose: () => undefined,
+            },
           }}
         />
       </TooltipProvider>
@@ -145,7 +148,10 @@ function openTaskWithKindlessBot(): void {
 
 describe("the hover card of an open task", () => {
   it.each([
-    ["is named unchecked", { uncheckedChatIds: [{ ownerUserId: OWNER, chatId: "bot-1" }] }],
+    [
+      "is named unchecked",
+      { uncheckedChatIds: [{ ownerUserId: OWNER, chatId: "bot-1" }] },
+    ],
     ["is being updated", { kindlessAreUpdating: true }],
   ] as const)(
     "offers no New thread under a kind-less bot that %s, and offers it once the bot is stated",

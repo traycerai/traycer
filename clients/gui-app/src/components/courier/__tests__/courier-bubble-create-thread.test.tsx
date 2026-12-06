@@ -48,7 +48,7 @@ function BubbleOfBot(): React.ReactNode {
     <CourierBubbleActions
       scope={scope}
       author="Bot"
-      anchor={{ messageId: "m-1", text: "hello" }}
+      anchor={{ messageId: "m-1", at: null, text: "hello" }}
       more={{ kind: "none" }}
     />
   );
