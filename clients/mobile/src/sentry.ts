@@ -11,11 +11,16 @@ import {
 /**
  * The slice of the baked config that decides crash reporting. Narrowed so the
  * helper (and its tests) never depend on the rest of the shape.
+ *
+ * Spelled out, not picked from the shell's ambient `TraycerMobileBakedConfig`:
+ * gui-app's tests import `push-registration.ts`, which imports this module, and
+ * gui-app's type-check does not load the shell's ambient declarations. The
+ * shell passing its whole config to `sentryInitOptions` keeps the two in step.
  */
-export type SentryBakedConfig = Pick<
-  TraycerMobileBakedConfig,
-  "sentryDsn" | "environment"
->;
+export interface SentryBakedConfig {
+  readonly sentryDsn: string;
+  readonly environment: "dev" | "staging" | "production";
+}
 
 /**
  * Crash-reporting options for the mobile shell, or `null` when reporting is

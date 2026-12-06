@@ -10,6 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { GIT_OUTPUT_MAX_BUFFER_BYTES } from "../../../scripts/git-output-limit.cjs";
 import { checkoutCommit } from "../scripts/checkout-commit";
 
 const GIT_CONFIG = [
@@ -30,6 +31,7 @@ function git(cwd: string, args: readonly string[]): string {
   return execFileSync("git", [...GIT_CONFIG, ...args], {
     cwd,
     encoding: "utf8",
+    maxBuffer: GIT_OUTPUT_MAX_BUFFER_BYTES,
     stdio: ["ignore", "pipe", "pipe"],
   }).trim();
 }
