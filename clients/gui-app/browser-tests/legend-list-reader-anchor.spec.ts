@@ -29,7 +29,14 @@ type LogEntry =
       readonly detail: HeldDetail;
     }
   | {
-      readonly kind: "moved" | "scroll" | "wheel";
+      readonly kind: "moved";
+      readonly frame: number;
+      readonly scrollTop: number;
+      readonly from: number;
+      readonly to: number;
+    }
+  | {
+      readonly kind: "scroll" | "wheel";
       readonly frame: number;
       readonly scrollTop: number;
     };
@@ -65,6 +72,7 @@ declare global {
     __recheck?: () => boolean;
     __setOverflow?: (extent: number) => void;
     __reindexWithoutHeader?: () => void;
+    __refill?: () => void;
     __retireGeneration?: (generation: number) => boolean;
     __setAnchorKeys?: (generation: number, keys: readonly string[]) => void;
     __resizeBlock?: (resize: BlockResize) => void;
@@ -213,9 +221,12 @@ async function expectSettled(page: Page, start: number): Promise<void> {
   expect(last).toMatchObject({ remainder: 0, pending: false });
 }
 
-async function writesSince(page: Page, start: number): Promise<LogEntry[]> {
+async function writesSince(
+  page: Page,
+  start: number,
+): Promise<Extract<LogEntry, { kind: "moved" }>[]> {
   const entries = await logSince(page, start);
-  return entries.filter((entry) => entry.kind === "moved");
+  return entries.flatMap((entry) => (entry.kind === "moved" ? [entry] : []));
 }
 
 /** The wait for a write the list made since `start`: the positive event that
@@ -790,9 +801,16 @@ test.describe("the hold and the list's other writes", () => {
     expect(last?.remainder).toBeGreaterThan(0);
   });
 
-  test("a header removed in the commit that re-keys leaves the reader held by the remapped keys only", async ({
-    page,
-  }) => {
+  /** Re-keys the list with the anchor held, through the handle named, and
+   *  resolves with every report and write it made. */
+  async function rekey(
+    page: Page,
+    handle: "plain" | "without-header",
+  ): Promise<{
+    readonly reports: HeldDetail[];
+    readonly writes: number;
+    readonly start: number;
+  }> {
     await open(page);
     await place(page, "c40", 300);
     await capture(page, {
@@ -802,21 +820,39 @@ test.describe("the hold and the list's other writes", () => {
     });
     await nextFrames(page, 4);
     const start = await logLength(page);
-    await page.evaluate(() => {
-      if (window.__reindexWithoutHeader === undefined) {
-        throw new Error("no fixture");
-      }
-      window.__reindexWithoutHeader();
-    });
+    await page.evaluate((which) => {
+      const reindex =
+        which === "plain" ? window.__reindex : window.__reindexWithoutHeader;
+      if (reindex === undefined) throw new Error("no fixture");
+      reindex();
+    }, handle);
     await waitForHeld(page, start, () => true);
     await nextFrames(page, 4);
+    return {
+      reports: await heldSince(page, start),
+      writes: (await writesSince(page, start)).length,
+      start,
+    };
+  }
+
+  test("a header removed in the commit that re-keys leaves the reader held by the remapped keys only, with no write of its own", async ({
+    page,
+  }) => {
+    // What the re-key makes by itself.
+    const plain = await rekey(page, "plain");
+    expect(plain.writes).toBeGreaterThan(0);
+
+    const removed = await rekey(page, "without-header");
     // A hold from the header's size change that read the anchor before the
     // commit published its keys would name the keys the commit replaced.
-    for (const report of await heldSince(page, start)) {
+    for (const report of removed.reports) {
       expect(report).toMatchObject({ candidate: 0, key: "g1-40" });
     }
-    await expectSettled(page, start);
+    await expectSettled(page, removed.start);
     await expectReadingAt(page, "c40", 300);
+    // The header's removal adds no write to the re-key's own: the anchor's
+    // hold takes it, not a separate header adjust.
+    expect(removed.writes).toBe(plain.writes);
   });
 
   test("a command retired from a callback while it is issued never writes", async ({
@@ -943,6 +979,79 @@ test.describe("the hold and the list's other writes", () => {
     await expectReadingAt(page, "c45", 300);
   });
 
+  test("a stale retire returns false and leaves a queued scrollToEnd to run", async ({
+    page,
+  }) => {
+    await open(page);
+    await place(page, "c40", 300);
+    await capture(page, { generation: 2, contentIds: ["c40"], withNode: true });
+    await nextFrames(page, 4);
+    const start = await logLength(page);
+    const retired = await page.evaluate(() => {
+      if (
+        window.__scrollToEnd === undefined ||
+        window.__retireGeneration === undefined
+      ) {
+        throw new Error("no fixture");
+      }
+      window.__scrollToEnd();
+      // Generation 1 is older than the anchor committed: it retires nothing.
+      return window.__retireGeneration(1);
+    });
+    expect(retired).toBe(false);
+    // The command's own write takes the view most of a list's length.
+    await expect
+      .poll(async () =>
+        (await writesSince(page, start)).some(
+          (write) => write.to - write.from > 1000,
+        ),
+      )
+      .toBe(true);
+  });
+
+  test("fresh data under a committed anchor keeps the reader where they are and does not take the view to the end", async ({
+    page,
+  }) => {
+    await page.goto(`${fixture("legend-list-reader-anchor")}?initial=end`);
+    await expect(page.locator("[data-reading]").first()).toBeAttached();
+    await nextFrames(page, 30);
+    await place(page, "c30", 300);
+    await capture(page, { generation: 1, contentIds: ["c30"], withNode: true });
+    await nextFrames(page, 4);
+    const start = await logLength(page);
+    await page.evaluate(() => {
+      if (window.__refill === undefined) throw new Error("no fixture");
+      window.__refill();
+    });
+    await waitForHeld(page, start, (held) => held.candidate === 0);
+    await nextFrames(page, 10);
+    await expectReadingAt(page, "c30", 300);
+    const view = await metrics(page);
+    expect(view.scrollTop).toBeLessThan(
+      view.scrollHeight - view.clientHeight - 1000,
+    );
+  });
+
+  test("fresh data with no anchor takes the view to the end", async ({
+    page,
+  }) => {
+    await page.goto(`${fixture("legend-list-reader-anchor")}?initial=end`);
+    await expect(page.locator("[data-reading]").first()).toBeAttached();
+    await nextFrames(page, 30);
+    await place(page, "c30", 300);
+    await nextFrames(page, 4);
+    await page.evaluate(() => {
+      if (window.__refill === undefined) throw new Error("no fixture");
+      window.__refill();
+    });
+    await expect
+      .poll(async () => {
+        const view = await metrics(page);
+        return view.scrollTop >= view.scrollHeight - view.clientHeight - 5;
+      })
+      .toBe(true);
+  });
+
   test("a generation retired before any anchor of it is supplied is never held, and the next generation is", async ({
     page,
   }) => {
@@ -1054,9 +1163,23 @@ test.describe("a hold the layout absorbs under a touch", () => {
       touchPoints: [],
     });
     await waitForWrite(page, releasedAt);
+    await waitForHeld(page, releasedAt, (held) => !held.pending);
     await nextFrames(page, 4);
     await cdp.detach();
     await expectReadingAt(page, "c45", 300);
     expect(await writesSince(page, releasedAt)).toHaveLength(1);
+    // The release is settled, not refused, and reported after the write
+    // landed and the layout followed.
+    const reports = await heldSince(page, releasedAt);
+    expect(reports.at(-1)).toMatchObject({
+      candidate: 0,
+      remainder: 0,
+      pending: false,
+      refused: false,
+    });
+    const entries = await logSince(page, releasedAt);
+    const lastWrite = entries.map((entry) => entry.kind).lastIndexOf("moved");
+    const lastReport = entries.map((entry) => entry.kind).lastIndexOf("held");
+    expect(lastReport).toBeGreaterThan(lastWrite);
   });
 });

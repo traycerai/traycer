@@ -50,7 +50,10 @@ import { isRecord } from "@/lib/editor/prosemirror-json";
  * the header in the commit that re-keys. `__scrollToOffset` is a non-animated
  * `scrollToOffset`; `__recheck` is the app's `recheckReaderAnchor`;
  * `__setOverflow` makes the scroller's overflow reach past its content with
- * no box change.
+ * no box change. `__refill` is `__reindex` as fresh data (the list's
+ * `dataKey` changes with the rows and the remapped anchor), and `?initial=end`
+ * loads the list with its first-paint scroll to the end, which fresh data
+ * arms again.
  */
 
 type Block = "media" | "tail";
@@ -127,6 +130,8 @@ declare global {
     __setPaneHeight?: (height: number) => void;
     /** Sets the list header's height on its element, with no React commit. */
     __setHeaderHeight?: (height: number) => void;
+    /** Same as `__reindex`, as fresh data: the list's `dataKey` changes too. */
+    __refill?: () => void;
     /** Same as `__reindex`, with the list header removed in the same commit. */
     __reindexWithoutHeader?: () => void;
     /** The next `onViewableItemsChanged` the list calls retires the anchor first. */
@@ -160,6 +165,9 @@ interface Row {
 }
 
 const ROW_COUNT = 60;
+/** `?initial=end` loads the list with its first-paint scroll to the end. */
+const startsAtEnd =
+  new URLSearchParams(window.location.search).get("initial") === "end";
 const MVCP: MaintainVisibleContentPositionConfig<Row> = {
   data: true,
   size: true,
@@ -237,11 +245,12 @@ function TranscriptRow({ row }: { readonly row: Row }) {
 }
 
 export function Harness() {
-  const [{ rows, anchor, header }, setView] = useState<{
+  const [{ rows, anchor, header, dataKey }, setView] = useState<{
     rows: readonly Row[];
     anchor: LegendListReaderAnchor | undefined;
     header: boolean;
-  }>({ rows: rowsFor(0), anchor: undefined, header: true });
+    dataKey: number;
+  }>({ rows: rowsFor(0), anchor: undefined, header: true, dataKey: 0 });
   const listRef = useRef<LegendListRef>(null);
   const keyGeneration = useRef(0);
   const anchorGeneration = useRef(0);
@@ -396,7 +405,7 @@ export function Harness() {
     window.__retireGeneration = (generation) =>
       listRef.current?.retireReaderAnchor(generation) ?? false;
     window.__resizeBlock = resizeBlock;
-    const reindex = (withHeader: boolean): void => {
+    const reindex = (withHeader: boolean, freshData: boolean): void => {
       keyGeneration.current += 1;
       const next = rowsFor(keyGeneration.current);
       flushSync(() => {
@@ -415,15 +424,23 @@ export function Harness() {
                     return { ...candidate, key: next[index].key };
                   }),
                 };
-          return { rows: next, anchor: remapped, header: withHeader };
+          return {
+            rows: next,
+            anchor: remapped,
+            header: withHeader,
+            dataKey: freshData ? current.dataKey + 1 : current.dataKey,
+          };
         });
       });
     };
     window.__reindex = () => {
-      reindex(true);
+      reindex(true, false);
     };
     window.__reindexWithoutHeader = () => {
-      reindex(false);
+      reindex(false, false);
+    };
+    window.__refill = () => {
+      reindex(true, true);
     };
     let overflow: HTMLElement | null = null;
     window.__setPaneWidth = (width) => {
@@ -505,6 +522,8 @@ export function Harness() {
         drawDistance={500}
         maintainVisibleContentPosition={MVCP}
         readerAnchor={anchor}
+        dataKey={String(dataKey)}
+        initialScrollAtEnd={startsAtEnd}
         ListHeaderComponent={
           header ? (
             <div
