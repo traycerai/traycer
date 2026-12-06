@@ -1,7 +1,9 @@
 import type { ReactNode } from "react";
 import { Grid2x2, SquareTerminal } from "lucide-react";
 import type { SandboxOs } from "@traycer/protocol/host/sandbox-control";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { useElapsedSeconds } from "@/hooks/use-elapsed-seconds";
 import { formatClockDuration } from "@/lib/format-duration";
 import { useSampledNow } from "@/lib/relative-time";
@@ -190,5 +192,62 @@ function SandboxStatusDetails(props: {
         </li>
       ))}
     </ul>
+  );
+}
+
+/**
+ * Open and Stop as the row's actions draw them, reading nothing: the listed
+ * row wires them to a sandbox, and a surface with sample data draws the same
+ * two buttons over handlers of its own.
+ */
+export function SandboxOpenStopButtonsView(props: {
+  readonly name: string;
+  readonly openOffered: boolean;
+  readonly stopOffered: boolean;
+  /** An action on this sandbox is in flight: both buttons hold. */
+  readonly pending: boolean;
+  /** That action is Stop, which shows it on its own button. */
+  readonly stopPending: boolean;
+  readonly onOpen: () => void;
+  readonly onStop: () => void;
+}): ReactNode {
+  return (
+    <>
+      {props.openOffered ? (
+        <Button
+          type="button"
+          // The one filled button on the row while there is a second action
+          // beside it; alone, Open is the quiet outline every resting row has.
+          variant={props.stopOffered ? "default" : "outline"}
+          size="sm"
+          disabled={props.pending}
+          aria-label={`Open ${props.name}`}
+          data-testid="sandbox-status-row-open"
+          onClick={props.onOpen}
+        >
+          Open
+        </Button>
+      ) : null}
+      {props.stopOffered ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={props.pending}
+          aria-label={`Stop ${props.name}`}
+          data-testid="sandbox-status-row-stop"
+          onClick={props.onStop}
+        >
+          {props.stopPending ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId={undefined}
+              variant={undefined}
+            />
+          ) : null}
+          Stop
+        </Button>
+      ) : null}
+    </>
   );
 }

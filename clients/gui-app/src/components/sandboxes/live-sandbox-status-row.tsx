@@ -4,12 +4,11 @@ import { SandboxStopDialog } from "@/components/hosts/sandbox-confirm-dialogs";
 import { toastSandboxVerbOutcome } from "@/components/hosts/sandbox-confirm-model";
 import { SandboxOperationFailure } from "@/components/hosts/sandbox-operation-failure";
 import {
+  SandboxOpenStopButtonsView,
   SandboxStatusRow,
   type SandboxStatusRowDensity,
 } from "@/components/sandboxes/sandbox-status-row";
 import { useOpenSandboxOnLanding } from "@/components/settings/panels/use-open-sandbox-on-landing";
-import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
-import { Button } from "@/components/ui/button";
 import {
   sandboxConfigurationOf,
   useSandboxConfigurations,
@@ -131,44 +130,23 @@ function SandboxOpenStopButtons(props: {
   const openOnLanding = useOpenSandboxOnLanding();
   const operation = useSandboxOperation(summary.id);
   const pending = operation?.kind === "pending";
+  const stopPending = pending && operation.verb === "stop";
   const [confirmingStop, setConfirmingStop] = useState(false);
   return (
     <>
-      {openWith === null ? null : (
-        <Button
-          type="button"
-          // The one filled button on the row while there is a second action
-          // beside it; alone, Open is the quiet outline every resting row has.
-          variant={stopOffered ? "default" : "outline"}
-          size="sm"
-          disabled={pending}
-          aria-label={`Open ${summary.displayName}`}
-          data-testid="sandbox-status-row-open"
-          onClick={() => openOnLanding(summary, openWith, { terminal: false })}
-        >
-          Open
-        </Button>
-      )}
-      {stopOffered ? (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={pending}
-          aria-label={`Stop ${summary.displayName}`}
-          data-testid="sandbox-status-row-stop"
-          onClick={() => setConfirmingStop(true)}
-        >
-          {pending && operation.verb === "stop" ? (
-            <AgentSpinningDots
-              className={undefined}
-              testId={undefined}
-              variant={undefined}
-            />
-          ) : null}
-          Stop
-        </Button>
-      ) : null}
+      <SandboxOpenStopButtonsView
+        name={summary.displayName}
+        openOffered={openWith !== null}
+        stopOffered={stopOffered}
+        pending={pending}
+        stopPending={stopPending}
+        onOpen={() => {
+          if (openWith !== null) {
+            openOnLanding(summary, openWith, { terminal: false });
+          }
+        }}
+        onStop={() => setConfirmingStop(true)}
+      />
       <SandboxStopDialog
         sandbox={summary}
         open={confirmingStop}
