@@ -31,13 +31,15 @@ import type { FailedProviderProfileAttempt } from "./add-provider-profile-dialog
 import {
   duplicateProfileLabel,
   listOffersSignIns,
+  profileAuthStatusText,
   profileEligibilityToggleDisabledReason,
   profileInventorySummary,
   profileInventoryAttributes,
   profileCommitId,
   profileDisplayLabel,
   profileOtherNames,
-  profilePersonNoticeText,
+  profileSignInReconnects,
+  profileSignInWithheld,
   profileTerminalAccountLine,
   removedProfilesForProvider,
   resolveProfilePin,
@@ -46,10 +48,7 @@ import {
 } from "@/components/providers/provider-profile-model";
 import { useProvidersList } from "@/hooks/providers/use-providers-list-query";
 import { ProfileOtherNames } from "./provider-profile-other-names";
-import {
-  NOT_ON_THIS_COMPUTER_YET_TEXT,
-  SIGN_IN_TO_USE_EVERYWHERE_TEXT,
-} from "@/components/providers/profile-sync-copy";
+import { SIGN_IN_TO_USE_EVERYWHERE_TEXT } from "@/components/providers/profile-sync-copy";
 import { isProviderAmbientSignedOut } from "@/lib/providers/provider-ambient-auth";
 import {
   isRateLimitProfileFetchEligible,
@@ -171,6 +170,14 @@ function labelledPin(
 ): ProfilePinResolution {
   if (pin.kind !== "row" || pin.profile.kind !== "ambient") return pin;
   return { kind: "row", profile: { ...pin.profile, label: ownLogin } };
+}
+
+/** Display the first row for an unresolved Settings focus without selecting it. */
+function settingsTriggerFallback(
+  pin: ProfilePinResolution,
+  profiles: readonly ProviderProfile[],
+): ProviderProfile | null {
+  return pin.kind === "row" ? null : (profiles.at(0) ?? null);
 }
 
 /**
@@ -456,6 +463,10 @@ export function ProviderProfileScopedSection(
             </div>
           </div>
           <ProfileDropdown
+            unresolvedTriggerProfile={settingsTriggerFallback(
+              selection.pin,
+              labelledProfiles,
+            )}
             providerLabel={providerLabel}
             profiles={labelledProfiles}
             pin={labelledPin(selection.pin, ownLogin)}
@@ -487,6 +498,7 @@ export function ProviderProfileScopedSection(
             admissionByProfileId={null}
             showTerminalBadge={false}
             terminalComputerName={hostName}
+            offersSignIns={offersSignIns}
           />
           <ProviderOnHostOnlyLine
             providerId={state.providerId}
@@ -523,23 +535,15 @@ export function ProviderProfileScopedSection(
             duplicateLabel={duplicateLabel}
           />
 
-          <div
-            className={cn(
-              "flex flex-col",
-              managementHeldReason !== null && "pointer-events-none opacity-50",
-            )}
-            {...(managementHeldReason !== null ? { inert: true } : {})}
-          >
-            <EmbeddedProviderRateLimitForProvider
-              providerId={state.providerId}
-              profileId={profileCommitId(selectedProfile)}
-              usageUpdatedAt={selectedProfile.usageUpdatedAt}
-              fetchEligible={profileRateLimitFetchEligible(
-                state,
-                selectedProfile,
-              )}
-            />
-          </div>
+          <SelectedProfileUsage
+            state={state}
+            profile={selectedProfile}
+            held={managementHeldReason !== null}
+            canSignIn={
+              canAddProfile ? !profileSignInWithheld(selectedProfile) : false
+            }
+            onSignIn={() => openEdit("sign-in")}
+          />
         </div>
       )}
 
@@ -566,6 +570,36 @@ export function ProviderProfileScopedSection(
         />
       )}
     </section>
+  );
+}
+
+/** The selected profile's usage, held with the other profile controls. */
+function SelectedProfileUsage(props: {
+  readonly state: ProviderCliState;
+  readonly profile: ProviderProfile;
+  readonly held: boolean;
+  readonly canSignIn: boolean;
+  readonly onSignIn: () => void;
+}): ReactNode {
+  return (
+    <div
+      className={cn(
+        "flex flex-col",
+        props.held && "pointer-events-none opacity-50",
+      )}
+      {...(props.held ? { inert: true } : {})}
+    >
+      <EmbeddedProviderRateLimitForProvider
+        providerId={props.state.providerId}
+        onSignIn={props.canSignIn ? props.onSignIn : null}
+        profileId={profileCommitId(props.profile)}
+        usageUpdatedAt={props.profile.usageUpdatedAt}
+        fetchEligible={profileRateLimitFetchEligible(
+          props.state,
+          props.profile,
+        )}
+      />
+    </div>
   );
 }
 
@@ -658,9 +692,9 @@ function profileOffersSignIn(
   state: ProviderCliState,
   profile: ProviderProfile,
 ): boolean {
+  if (profileSignInWithheld(profile)) return false;
   return (
-    profilePersonNoticeText(profile) !== null ||
-    profileReadsSignedOut(state, profile)
+    profileSignInReconnects(profile) || profileReadsSignedOut(state, profile)
   );
 }
 
@@ -738,7 +772,13 @@ function ProfileSummary({
   const tier = profile.identity?.tier;
   const planText =
     tier === null || tier === undefined || tier.length === 0 ? null : tier;
-  const inventory = profileInventorySummary(profile);
+  const inventory = profileInventorySummary(
+    profile,
+    offersSignIns,
+    profileReadsSignedOut(state, profile)
+      ? "Signed out"
+      : profileAuthStatusText(profile),
+  );
   const terminalLine = profileTerminalAccountLine(profile, computerName);
 
   return (
@@ -754,12 +794,8 @@ function ProfileSummary({
           hold everything, and the email truncates only once it has a line
           largely to itself. */}
         <ProfileIdentity profile={profile} />
-        <Badge variant="outline" size="xs" className="shrink-0">
-          {profile.kind === "ambient" &&
-          isProviderAmbientSignedOut(state) &&
-          profilePersonNoticeText(profile) === null
-            ? "Signed out"
-            : inventory.badge}
+        <Badge variant="outline" size="xs" wrap className="shrink-0">
+          {inventory.badge}
         </Badge>
         {planText !== null ? (
           <TooltipWrapper
@@ -784,13 +820,6 @@ function ProfileSummary({
             {terminalLine}
           </p>
         )}
-        {profile.presence?.kind === "no-home" ? (
-          <p className="min-w-0 whitespace-normal break-words">
-            {offersSignIns
-              ? NOT_ON_THIS_COMPUTER_YET_TEXT
-              : "Not on this device yet"}
-          </p>
-        ) : null}
         {profile.presence?.kind === "placeholder-only" ? (
           <p className="min-w-0 whitespace-normal break-words">
             Used from the environment. Nothing is kept on this sandbox.

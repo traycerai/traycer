@@ -109,6 +109,7 @@ export type RelayKillReason =
   | "reauth_timeout"
   | "revoked"
   | "host_gone"
+  | "suspended"
   | "policy_violation"
   /**
    * The host asked the relay to drop this client leg because it can no longer

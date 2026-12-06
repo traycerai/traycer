@@ -53,7 +53,6 @@ export function testNamedSignOutIo(
           expect(existsSync(fixture.credentialsPath)).toBe(false);
           expect(JSON.parse(readFileSync(journalPath, "utf8"))).toEqual({
             receipts: [result.accountRetirement],
-            evictedThrough: 0,
             pending: null,
           });
         } finally {

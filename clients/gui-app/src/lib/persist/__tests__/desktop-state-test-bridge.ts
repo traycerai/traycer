@@ -406,6 +406,16 @@ export class DesktopStateTestMain {
     this.admissions.dispose();
   }
 
+  /** Quits, then launches the next main process over the same folder. */
+  async relaunch(): Promise<DesktopStateTestMain> {
+    await this.quit();
+    return DesktopStateTestMain.createIn(
+      this.directory,
+      new DesktopStateTestAuthSession(),
+      nodeDesktopStateFs,
+    );
+  }
+
   async close(): Promise<void> {
     await this.quit();
     for (const service of this.reopened) await service.flush();

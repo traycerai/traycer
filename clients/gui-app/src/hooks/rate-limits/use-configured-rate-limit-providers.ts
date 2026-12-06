@@ -1,4 +1,7 @@
+import { supportsAntigravityUsage } from "@/lib/rate-limits/antigravity-usage-capability";
 import { useMemo } from "react";
+import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
+import { useHostClient } from "@/lib/host";
 import type {
   ProviderId,
   ProviderAuthStatus,
@@ -8,7 +11,6 @@ import type {
 import { type ProviderRateLimitTanstackOptions } from "@/hooks/host/provider-rate-limit-query-options";
 import { useProvidersList } from "@/hooks/providers/use-providers-list-query";
 import {
-  isProviderUsageAllowed,
   isRateLimitCapableProvider,
   isRateLimitProfileFetchEligible,
   PROVIDER_RATE_LIMITS_STALE_TIME_MS,
@@ -104,7 +106,6 @@ function rateLimitProviderCandidates(
     .filter(
       (state) =>
         state.enabled &&
-        isProviderUsageAllowed(state.providerId) &&
         (state.usageReporting ?? isRateLimitCapableProvider(state.providerId)),
     )
     .map((state) =>
@@ -128,15 +129,22 @@ function configuredRateLimitProvider(
 export function useConfiguredRateLimitProviders(): ReadonlyArray<ConfiguredRateLimitProvider> {
   const providersQuery = useProvidersList({ enabled: true, subscribed: true });
   const providers = providersQuery.data?.providers;
+  const version = useHostNegotiatedMethodVersion(
+    useHostClient(),
+    "host.getRateLimitUsage",
+  );
+  const antigravitySupported = supportsAntigravityUsage(version);
   return useMemo(() => {
     if (providers === undefined) return [];
     return rateLimitProviderCandidates(providers, undefined).flatMap(
       (provider) =>
-        provider.lane !== null && hasEligibleFetchTarget(provider)
+        (provider.providerId !== "antigravity" || antigravitySupported) &&
+        provider.lane !== null &&
+        hasEligibleFetchTarget(provider)
           ? [configuredRateLimitProvider(provider)]
           : [],
     );
-  }, [providers]);
+  }, [providers, antigravitySupported]);
 }
 
 /** What a host says it has, and whether it has said anything at all. */
@@ -195,6 +203,11 @@ export function useRateLimitAccountInventory(): RateLimitAccountInventory {
 export function useVisibleRateLimitProviders(): ReadonlyArray<VisibleRateLimitProvider> {
   const providersQuery = useProvidersList({ enabled: true, subscribed: true });
   const list = providersQuery.data;
+  const version = useHostNegotiatedMethodVersion(
+    useHostClient(),
+    "host.getRateLimitUsage",
+  );
+  const antigravitySupported = supportsAntigravityUsage(version);
   return useMemo(
     () =>
       list === undefined
@@ -202,7 +215,10 @@ export function useVisibleRateLimitProviders(): ReadonlyArray<VisibleRateLimitPr
         : rateLimitProviderCandidates(
             list.providers,
             list.profileRecordsEnvironmentId,
+          ).filter(
+            (provider) =>
+              provider.providerId !== "antigravity" || antigravitySupported,
           ),
-    [list],
+    [list, antigravitySupported],
   );
 }

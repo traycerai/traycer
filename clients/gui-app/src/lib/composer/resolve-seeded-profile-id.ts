@@ -28,10 +28,33 @@ export function resolveSeededProfileId(
   removedProfiles: readonly RemovedProviderProfile[],
   settled: boolean,
 ): string | null {
-  if (profileId === null) return null;
-  if (!settled) return profileId;
+  const account = accountOnList(profileId, profiles, removedProfiles, settled);
+  if (account.kind === "unanswered") return profileId;
+  return account.kind === "kept" ? account.profileId : null;
+}
+
+/**
+ * What a computer's answered list says about an account, by the rule above:
+ * `kept` as the id to carry (the Terminal login, a listed row's id, or a
+ * removed account as given), or `unlisted`. A shared account's id is the same
+ * on every computer of its environment, so another computer can list it too.
+ */
+export type AccountOnList =
+  | { readonly kind: "unanswered" }
+  | { readonly kind: "kept"; readonly profileId: string | null }
+  | { readonly kind: "unlisted" };
+
+export function accountOnList(
+  profileId: string | null,
+  profiles: ReadonlyArray<ProviderProfile> | undefined,
+  removedProfiles: readonly RemovedProviderProfile[],
+  settled: boolean,
+): AccountOnList {
+  if (profileId === null) return { kind: "kept", profileId: null };
+  if (!settled) return { kind: "unanswered" };
   const pin = resolveProfilePin(profiles ?? [], removedProfiles, profileId);
-  if (pin.kind === "row") return profileCommitId(pin.profile);
-  if (pin.kind === "removed") return profileId;
-  return null;
+  if (pin.kind === "row")
+    return { kind: "kept", profileId: profileCommitId(pin.profile) };
+  if (pin.kind === "removed") return { kind: "kept", profileId };
+  return { kind: "unlisted" };
 }

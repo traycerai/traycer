@@ -17,7 +17,7 @@ import {
   type NetworkHeartbeatListener,
 } from "./fetch-resource";
 import type { MldsaSidecarCheck } from "./minisign";
-import { MLDSA_SIDECAR_SUFFIX } from "./mldsa";
+import { MLDSA_SIDECAR_SUFFIX } from "@traycer-clients/shared/release-verify/mldsa";
 import { resolveCliVersion } from "../cli-version";
 import {
   evaluateHostClientFloor,

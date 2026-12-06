@@ -1,6 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { z } from "zod";
+import { hostDescriptorBindingFields } from "@traycer-clients/shared/release-verify/descriptor";
+import { MLDSA_SIDECAR_SUFFIX } from "@traycer-clients/shared/release-verify/mldsa";
 import { config } from "../config";
 import { currentHostPlatformKey } from "../registry/platform-key";
 import { loadTrustedKeys, type TrustedKeySet } from "../registry/trusted-keys";
@@ -8,7 +10,7 @@ import {
   verifyMinisignArchive,
   type MldsaSidecarCheck,
 } from "../registry/minisign";
-import { MLDSA_SIDECAR_SUFFIX, readMldsaSidecarFile } from "../registry/mldsa";
+import { readMldsaSidecarFile } from "../registry/mldsa";
 import { verifyLocalAsset } from "../registry/verify-local-asset";
 import {
   evaluateHostClientFloor,
@@ -20,17 +22,7 @@ import { CLI_ERROR_CODES, CliError, cliError } from "../runner/errors";
 
 const descriptorSchema = z
   .object({
-    version: z.string().min(1),
-    platformKey: z.enum([
-      "darwin-arm64",
-      "darwin-x64",
-      "linux-arm64",
-      "linux-x64",
-      "win32-x64",
-      "win32-arm64",
-    ]),
-    sha256: z.string().regex(/^[a-f0-9]{64}$/i),
-    sizeBytes: z.number().int().positive().safe(),
+    ...hostDescriptorBindingFields,
     publicKeyId: z.string().regex(/^[a-f0-9]{16}$/i),
     requiredCliVersion: z.string().min(1).nullable(),
     minimumEpoch: z.number().int().positive().safe().nullable(),

@@ -1,4 +1,7 @@
-import type { ProvidersListResponse } from "@traycer/protocol/host/provider-schemas";
+import {
+  providerProfileSchema,
+  type ProvidersListResponse,
+} from "@traycer/protocol/host/provider-schemas";
 import { toast } from "sonner";
 import type {
   EnvironmentMovePersonalProfile,
@@ -24,7 +27,16 @@ import {
   usePersonalLeaveSupport,
 } from "./use-personal-leave";
 import { providerDisplayName } from "@/lib/provider-ordering";
-import { useMemo, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
+import { useProvidersAwaitLoginForClient } from "@/hooks/providers/use-providers-await-login-mutation";
+import { profileAuthStatusText } from "@/components/providers/provider-profile-model";
+import { PERSON_NOTICE_TEXT } from "@traycer-clients/shared/providers/profile-status";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
   stopManagedFromPreview,
@@ -52,12 +64,122 @@ interface StopSharingSessionProps {
 }
 
 export function StopSharingSession(props: StopSharingSessionProps): ReactNode {
-  return props.open ? (
-    <OpenStopSharingSession key={props.hostId} {...props} />
-  ) : null;
+  return <StopSharingOwner key={props.hostId} {...props} />;
 }
 
-function OpenStopSharingSession(props: StopSharingSessionProps): ReactNode {
+function StopSharingOwner(props: StopSharingSessionProps): ReactNode {
+  const [pending, setPending] = useState<
+    readonly EnvironmentMovePersonalProfile[]
+  >([]);
+  const done = useCallback((address: string): void => {
+    setPending((current) =>
+      current.filter((row) => personalLeaveAddress(row) !== address),
+    );
+  }, []);
+  return (
+    <>
+      {props.open ? (
+        <OpenStopSharingSession {...props} onPending={setPending} />
+      ) : null}
+      {pending.map((row) => (
+        <PendingLeaveSignIn
+          key={personalLeaveAddress(row)}
+          row={row}
+          client={props.client}
+          hostId={props.hostId}
+          onDone={done}
+        />
+      ))}
+    </>
+  );
+}
+
+/**
+ * Follows the install a Stop left pending for `row`'s folder. The folder, not
+ * this sheet's staged admission, names it: a Stop joined to another window's
+ * may have installed that window's admission instead.
+ */
+function PendingLeaveSignIn(props: {
+  readonly row: EnvironmentMovePersonalProfile;
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly hostId: string | null;
+  readonly onDone: (address: string) => void;
+}): ReactNode {
+  const { row, client, hostId, onDone } = props;
+  const wait = useProvidersAwaitLoginForClient({
+    client,
+    getCacheHostId: () => hostId,
+  }).mutateAsync;
+  useEffect(() => {
+    const abort = new AbortController();
+    const cancelled = (): boolean => abort.signal.aborted;
+    let finished = false;
+    const address = personalLeaveAddress(row);
+    const id = toast(`${row.label}: ${PERSON_NOTICE_TEXT.waiting}`, {
+      duration: Infinity,
+    });
+    const follow = async (): Promise<void> => {
+      let count: number | null = null;
+      let target = row.profileId;
+      try {
+        while (!cancelled()) {
+          const answer = await wait({
+            request: {
+              providerId: row.providerId,
+              profileId: target,
+              lastSeenReaderCount: count,
+            },
+            signal: abort.signal,
+            readsProfileOutcome: false,
+          });
+          if (cancelled()) return;
+          if (
+            answer.installation !== null &&
+            answer.installation !== undefined
+          ) {
+            count = answer.installation.count;
+            target = answer.installation.admissionId;
+            continue;
+          }
+          const profile = answer.state?.profiles.find(
+            (item) => item.profileId === row.profileId,
+          );
+          if (profile !== undefined)
+            toast(
+              `${row.label}: ${profileAuthStatusText(providerProfileSchema.parse(profile))}`,
+              {
+                id,
+                duration: 4000,
+              },
+            );
+          else toast.dismiss(id);
+          finished = true;
+          onDone(address);
+          return;
+        }
+      } catch {
+        if (!abort.signal.aborted) {
+          toast.dismiss(id);
+          onDone(address);
+        }
+      }
+    };
+    void follow();
+    return () => {
+      abort.abort();
+      if (!finished) toast.dismiss(id);
+    };
+  }, [row, onDone, wait]);
+  return null;
+}
+
+function OpenStopSharingSession(
+  props: StopSharingSessionProps & {
+    readonly onPending: (
+      rows: readonly EnvironmentMovePersonalProfile[],
+    ) => void;
+  },
+): ReactNode {
   const offersLeave = usePersonalLeaveSupport(props.client);
   const accounts = usePersonalLeaveAccounts(props.client);
   const [signingIn, setSigningIn] =
@@ -148,8 +270,24 @@ function OpenStopSharingSession(props: StopSharingSessionProps): ReactNode {
             void preview.refetch();
             return;
           }
+          if (data.outcome === "sign-ins-stale") {
+            accounts.releaseStale(data.staleSignIns);
+            return;
+          }
           announceUnkeptSignIns(data, personalProfiles ?? [], accounts.states);
-          accounts.committed();
+          props.onPending(
+            (personalProfiles ?? []).filter((row) => {
+              const address = personalLeaveAddress(row);
+              const result = data.profileResults?.find(
+                (item) => personalLeaveAddress(item) === address,
+              );
+              return (
+                accounts.states.get(address)?.kind === "signed-in" &&
+                result?.signIn === "installation-pending"
+              );
+            }),
+          );
+          accounts.settle(data.profileResults ?? []);
           onOpenChange(false);
         },
         onError: () => {
@@ -239,7 +377,8 @@ function announceUnkeptSignIns(
   for (const result of data.profileResults ?? []) {
     if (
       result.signIn !== "sign-in-unavailable" &&
-      result.signIn !== "installation-failed"
+      result.signIn !== "installation-failed" &&
+      result.signIn !== "skipped"
     )
       continue;
     const address = personalLeaveAddress(result);
