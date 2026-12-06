@@ -323,13 +323,34 @@ async function deliveredLock(
   from: number,
   index: number,
 ): Promise<LockSample> {
-  const samples = await lockSamples(page, from);
-  if (index >= samples.length) {
-    throw new Error(
-      `${String(samples.length)} scroll events since the test began, wanted ${String(index + 1)}`,
-    );
+  await expect
+    .poll(async () => (await lockSamples(page, from)).length)
+    .toBeGreaterThan(index);
+  return (await lockSamples(page, from))[index];
+}
+
+/** Sets the scroller's offset (a number, or the end of its range) and resolves
+ *  once the scroll event for it has been delivered. A write that leaves the
+ *  offset where it was makes no scroll event, so it resolves at once. */
+async function writeScrollTop(
+  page: Page,
+  target: number | "end",
+): Promise<void> {
+  const from = await sampleCount(page);
+  const changed = await page.evaluate(
+    ([selector, wanted]) => {
+      const scroller = document.querySelector<HTMLElement>(selector);
+      if (scroller === null) throw new Error("no scroller");
+      const before = scroller.scrollTop;
+      scroller.scrollTop =
+        wanted === "end" ? scroller.scrollHeight : Number(wanted);
+      return scroller.scrollTop !== before;
+    },
+    [SCROLLER, String(target)] as const,
+  );
+  if (changed) {
+    await expect.poll(() => sampleCount(page)).toBeGreaterThan(from);
   }
-  return samples[index];
 }
 
 function sampleCount(page: Page): Promise<number> {
@@ -550,14 +571,7 @@ test.describe("the element the view's top edge holds across a list adjust", () =
   }) => {
     await page.goto(fixture("legend-list-deferred-size-lock"));
     await expect(page.locator('[data-row="row-0"]')).toBeAttached();
-    await page.evaluate(
-      ([selector, top]) => {
-        const scroller = document.querySelector<HTMLElement>(selector);
-        if (scroller === null) throw new Error("no scroller");
-        scroller.scrollTop = top;
-      },
-      [SCROLLER, 30 * ROW] as const,
-    );
+    await writeScrollTop(page, 30 * ROW);
     await expect.poll(() => rowTop(page, HELD_ROW)).toBe(0);
     await viewSettled(page);
     const blocksFrom = await sizeLogLength(page);
@@ -691,6 +705,7 @@ test.describe("reports the lock's release reads", () => {
   }) => {
     await open(page);
     const tallFrom = await sizeLogLength(page);
+    const toEndFrom = await sampleCount(page);
     await page.evaluate(async () => {
       const scroller = document.querySelector<HTMLElement>(
         '[data-testid="list"]',
@@ -709,17 +724,11 @@ test.describe("reports the lock's release reads", () => {
       });
       window.__resizeRow(59, 900);
     });
+    await expect.poll(() => sampleCount(page)).toBeGreaterThan(toEndFrom);
     await waitForRowSize(page, "row-59", 900, tallFrom);
     await viewSettled(page);
     // The view top at row-58: the row the structural commit locks.
-    await page.evaluate(
-      ([selector, top]) => {
-        const scroller = document.querySelector<HTMLElement>(selector);
-        if (scroller === null) throw new Error("no scroller");
-        scroller.scrollTop = top;
-      },
-      [SCROLLER, 58 * ROW] as const,
-    );
+    await writeScrollTop(page, 58 * ROW);
     await expect.poll(() => rowTop(page, "row-58")).toBe(0);
     await viewSettled(page);
     const samplesFrom = await sampleCount(page);
@@ -755,6 +764,7 @@ test.describe("reports the lock's release reads", () => {
   }) => {
     await open(page);
     const tallFrom = await sizeLogLength(page);
+    const toRowFrom = await sampleCount(page);
     await page.evaluate(async () => {
       const scroller = document.querySelector<HTMLElement>(
         '[data-testid="list"]',
@@ -773,18 +783,12 @@ test.describe("reports the lock's release reads", () => {
       });
       window.__resizeRow(40, 900);
     });
+    await expect.poll(() => sampleCount(page)).toBeGreaterThan(toRowFrom);
     await waitForRowSize(page, "row-40", 900, tallFrom);
     await viewSettled(page);
     // The view top 100px into row-40: the 400px view ends inside it, and
     // row-41 starts 400px past the view's bottom.
-    await page.evaluate(
-      ([selector, top]) => {
-        const scroller = document.querySelector<HTMLElement>(selector);
-        if (scroller === null) throw new Error("no scroller");
-        scroller.scrollTop = top;
-      },
-      [SCROLLER, 40 * ROW + 100] as const,
-    );
+    await writeScrollTop(page, 40 * ROW + 100);
     await expect.poll(() => rowTop(page, "row-40")).toBe(-100);
     await viewSettled(page);
     const samplesFrom = await sampleCount(page);
@@ -889,15 +893,7 @@ test.describe("reports the lock's release reads", () => {
     second: number,
     row: number,
   ): Promise<void> {
-    const toEnd = (): Promise<void> =>
-      page.evaluate(
-        ([selector]) => {
-          const scroller = document.querySelector<HTMLElement>(selector);
-          if (scroller === null) throw new Error("no scroller");
-          scroller.scrollTop = scroller.scrollHeight;
-        },
-        [SCROLLER] as const,
-      );
+    const toEnd = (): Promise<void> => writeScrollTop(page, "end");
     await toEnd();
     await expect
       .poll(() => page.locator('[data-row="row-59"]').count())
@@ -1143,14 +1139,7 @@ test.describe("reports the lock's release reads", () => {
     });
     await waitForRowSize(page, "row-30", 480, sizesFrom);
     await viewSettled(page);
-    await page.evaluate(
-      ([selector, top]) => {
-        const scroller = document.querySelector<HTMLElement>(selector);
-        if (scroller === null) throw new Error("no scroller");
-        scroller.scrollTop = top;
-      },
-      [SCROLLER, 30 * ROW + 250] as const,
-    );
+    await writeScrollTop(page, 30 * ROW + 250);
     await expect.poll(() => rowTop(page, "row-30")).toBe(-250);
     await viewSettled(page);
     // Where P1 starts in the row: the row's own text sits above the blocks.
@@ -1243,14 +1232,7 @@ test.describe("reports the lock's release reads", () => {
       return b.getBoundingClientRect().top - row.getBoundingClientRect().top;
     });
     const edge = 30 * ROW + Math.round(bOffset) - 1;
-    await page.evaluate(
-      ([selector, top]) => {
-        const scroller = document.querySelector<HTMLElement>(selector);
-        if (scroller === null) throw new Error("no scroller");
-        scroller.scrollTop = top;
-      },
-      [SCROLLER, edge] as const,
-    );
+    await writeScrollTop(page, edge);
     await expect.poll(() => scrollTop(page)).toBe(edge);
     await viewSettled(page);
     // The list's own write: row-29 above the view grows 60.
@@ -1265,39 +1247,41 @@ test.describe("reports the lock's release reads", () => {
     return edge + 60;
   }
 
-  /** A grows 50 at its bottom, or a 50px block goes in above it. */
-  async function growRowBlocks(
+  /** Block A takes a new height at its bottom, and the row with it. */
+  async function resizeBlockA(
     page: Page,
-    how: "a-bottom" | "above-a",
+    block: number,
+    row: number,
   ): Promise<void> {
     const from = await sizeLogLength(page);
-    await page.evaluate((mode) => {
-      const row = document.querySelector<HTMLElement>('[data-row="row-30"]');
-      const a = row?.querySelector<HTMLElement>('[data-block="a"]');
-      if (row === null || a === null || a === undefined) {
-        throw new Error("no blocks");
-      }
-      if (mode === "a-bottom") {
-        a.style.height = "150px";
-      } else {
-        const inserted = document.createElement("div");
-        inserted.dataset.block = "inserted";
-        inserted.style.height = "50px";
-        row.insertBefore(inserted, a);
-      }
-      row.style.height = "450px";
-    }, how);
-    await waitForRowSize(page, "row-30", 450, from);
+    await page.evaluate(
+      ([blockHeight, rowHeight]) => {
+        const rowElement = document.querySelector<HTMLElement>(
+          '[data-row="row-30"]',
+        );
+        const a = rowElement?.querySelector<HTMLElement>('[data-block="a"]');
+        if (rowElement === null || a === null || a === undefined) {
+          throw new Error("no blocks");
+        }
+        a.style.height = `${String(blockHeight)}px`;
+        rowElement.style.height = `${String(rowHeight)}px`;
+      },
+      [block, row] as const,
+    );
+    await waitForRowSize(page, "row-30", row, from);
     await viewSettled(page);
   }
 
-  test("a repeat report of the list's own landing keeps the record, and the block above the edge is held through growth above it", async ({
+  test("a repeat report of the list's own landing keeps the record: the block it names is held when the block below it moves", async ({
     page,
   }) => {
     await landOneAboveB(page);
+    // A shrinks 2px, so the edge now falls inside B, though the record is A.
+    await resizeBlockA(page, 98, 398);
     const before = await blockTop(page, "row-30", "a");
     if (before === null) throw new Error("no block A");
-    // The scroller reports the landing once more: no offset change.
+    // The scroller reports the landing once more: no offset change. A report
+    // that took the record again would name B.
     const samplesFrom = await sampleCount(page);
     await page.evaluate(() => {
       document
@@ -1305,7 +1289,10 @@ test.describe("reports the lock's release reads", () => {
         ?.dispatchEvent(new Event("scroll"));
     });
     await expect.poll(() => sampleCount(page)).toBeGreaterThan(samplesFrom);
-    await growRowBlocks(page, "above-a");
+    await viewSettled(page);
+    // A grows at its bottom: B moves down. Held by A, A stays; held by B,
+    // the view would follow B and A would move up.
+    await resizeBlockA(page, 150, 450);
     const after = await blockTop(page, "row-30", "a");
     if (after === null) throw new Error("no block A");
     expect(Math.abs(after - before)).toBeLessThanOrEqual(1);
@@ -1316,22 +1303,13 @@ test.describe("reports the lock's release reads", () => {
   }) => {
     const landed = await landOneAboveB(page);
     // The reader moves 1px: the edge is now at B's top.
-    const samplesFrom = await sampleCount(page);
-    await page.evaluate(
-      ([selector, top]) => {
-        const scroller = document.querySelector<HTMLElement>(selector);
-        if (scroller === null) throw new Error("no scroller");
-        scroller.scrollTop = top;
-      },
-      [SCROLLER, landed + 1] as const,
-    );
-    await expect.poll(() => sampleCount(page)).toBeGreaterThan(samplesFrom);
+    await writeScrollTop(page, landed + 1);
     await viewSettled(page);
     const before = await blockTop(page, "row-30", "b");
     if (before === null) throw new Error("no block B");
     // A grows 50 at its bottom: B moves down in the row, and B is what the
     // reader is on.
-    await growRowBlocks(page, "a-bottom");
+    await resizeBlockA(page, 150, 450);
     const after = await blockTop(page, "row-30", "b");
     if (after === null) throw new Error("no block B");
     expect(Math.abs(after - before)).toBeLessThanOrEqual(1);
@@ -1398,11 +1376,13 @@ test.describe("reports the lock's release reads", () => {
     // is left once the list has taken it.
     expect(await lockSamples(page, samplesFrom)).toHaveLength(1);
     expectDeferredAtDelivery(await deliveredLock(page, samplesFrom, 0));
-    const [afterReport] = await page.evaluate(
+    // The two sample arrays stay aligned: one after-report for the one event.
+    const afterReports = await page.evaluate(
       (from) => (window.__afterReports ?? []).slice(from),
       samplesFrom,
     );
-    expect(afterReport).toEqual({ lock: null, framePending: false });
+    expect(afterReports).toHaveLength(1);
+    expect(afterReports[0]).toEqual({ lock: null, framePending: false });
   });
 
   test("a reader who reverses further than the render buffer while the pass waits is still compensated from the right row", async ({
