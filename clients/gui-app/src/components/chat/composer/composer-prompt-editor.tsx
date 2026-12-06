@@ -610,14 +610,19 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
     markStartupComposerReady();
   }, [editor]);
 
+  // The caret restored here was read from the draft at mount, so it is not
+  // reported back: a newer draft that arrived while the editor was being
+  // built keeps its own caret.
   useEffect(() => {
     if (editor === null) return;
     const selection = initialSelectionRef.current;
     if (selection === null) return;
-    editor.commands.setTextSelection({
-      from: selection.from,
-      to: selection.to,
-    });
+    withEditorGuard(projectingContentRef, () =>
+      editor.commands.setTextSelection({
+        from: selection.from,
+        to: selection.to,
+      }),
+    );
   }, [editor]);
 
   // Text typed while the window was starting lands at the draft's caret, in

@@ -577,7 +577,8 @@ describe("text typed before the chat's host answers", () => {
     await waitFor(() => {
       expect(editor.textContent).toBe("abc");
     });
-    await user.type(editor, "def");
+    expect(editor.contains(document.activeElement)).toBe(true);
+    await user.keyboard("def");
 
     expect(composerText()).toBe("abcdef");
     await waitFor(() => {
@@ -656,6 +657,7 @@ describe("a draft that arrives while the editor is being built", () => {
     return null;
   }
 
+  // The newer draft is longer, so the older caret would land inside it.
   it("takes the typed text at the newer draft's caret", async () => {
     const user = userEvent.setup();
     draftStore.useComposerDraftStore.setState((state) => ({
@@ -667,16 +669,16 @@ describe("a draft that arrives while the editor is being built", () => {
     view.rerender(
       <>
         {tileUi(TILE, true)}
-        <ReplaceDraftOnMount text="newer" />
+        <ReplaceDraftOnMount text="much newer" />
       </>,
     );
     const editor = await screen.findByRole("textbox");
 
     await waitFor(() => {
-      expect(editor.textContent).toBe("newerabc");
+      expect(editor.textContent).toBe("much newerabc");
     });
     await waitFor(() => {
-      expect(savedText()).toContain("newerabc");
+      expect(savedText()).toContain("much newerabc");
     });
     expect(savedText()).not.toContain("older");
   });
