@@ -336,14 +336,10 @@ function TeamNamedLoginResult(props: {
     );
   if (profile === null)
     return (
-      <MissingTeamLoginProfile
-        readFailed={target === null}
-        unknown={target?.kind === "unknown"}
-        liveReadFailed={records?.readFailed}
-        already={props.already}
-        switchSourceProfileId={props.switchSourceProfileId}
-        onClose={props.onClose}
-        onRetry={answered.retry}
+      <ResultFooter
+        message={target === null || records?.readFailed ? PROVIDER_STATE_UNREADABLE_COPY : "Couldn't confirm sign-in."}
+        onDone={props.onClose}
+        action={<Button type="button" size="sm" onClick={answered.retry}>Retry</Button>}
       />
     );
   if (saveFailed)
@@ -384,53 +380,6 @@ function TeamNamedLoginResult(props: {
       saving={saving}
     />
   );
-}
-
-function MissingTeamLoginProfile(props: {
-  readonly readFailed: boolean;
-  readonly liveReadFailed: boolean | undefined;
-  readonly unknown: boolean;
-  readonly already: boolean;
-  readonly switchSourceProfileId: string | null;
-  readonly onClose: () => void;
-  readonly onRetry: () => void;
-}): ReactNode {
-  if (props.unknown && !props.liveReadFailed)
-    return (
-      <ResultFooter
-        message="Couldn't confirm sign-in."
-        onDone={props.onClose}
-        action={
-          <Button type="button" size="sm" onClick={props.onRetry}>
-            Retry
-          </Button>
-        }
-      />
-    );
-  const isExistingAccountSwitch =
-    props.already && props.switchSourceProfileId !== null;
-  if (props.readFailed || props.liveReadFailed)
-    return (
-      <ResultFooter
-        message={PROVIDER_STATE_UNREADABLE_COPY}
-        onDone={props.onClose}
-        action={
-          <Button type="button" size="sm" onClick={props.onRetry}>
-            Retry
-          </Button>
-        }
-      />
-    );
-  if (props.already && !isExistingAccountSwitch)
-    return (
-      <ResultFooter
-        message="Sign-in did not finish. Retry when you are ready."
-        onDone={props.onClose}
-        action={null}
-      />
-    );
-  // A switch to an existing account waits for its row to show the Use confirmation; a restored profile waits for its row to select it.
-  return <MutedAgentSpinner />;
 }
 
 function TeamNamedSuccessFooter(props: {
