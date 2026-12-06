@@ -30,6 +30,10 @@ import {
   useEpicRouteSynchronization,
 } from "@/components/epic-canvas/hooks/use-epic-route-synchronization";
 import { markOptionalFocusRequest } from "@/lib/optional-focus-requests";
+import {
+  forgetChatCreatedHere,
+  noteChatCreatedHere,
+} from "@/lib/bots-in-tasks/created-here";
 import { isRouteBookkeepingState } from "@/lib/tab-navigation/route-bookkeeping";
 import type {
   EpicCanvasTileRef,
@@ -2575,6 +2579,68 @@ describe("useEpicRouteSynchronization", () => {
           expect(openedTileRefs()).toMatchObject([
             { id: "theirs-1", type: "chat", hostId: "owner-host" },
           ]);
+        });
+      });
+    });
+
+    describe("the viewer's own chat on another computer, which only the cloud lists", () => {
+      const OTHER_HOST: HostDirectoryEntry = {
+        hostId: "host-b",
+        label: "Another computer",
+        kind: "remote",
+        websocketUrl: "ws://host-b.test",
+        version: null,
+        transportDialability: "dialable",
+      };
+
+      afterEach(() => {
+        forgetChatCreatedHere("own-1");
+      });
+
+      it("is passed over: nothing states its kind, so it is not open, and the landing opens nothing", async () => {
+        await withRealCanvas("Shared task", async ({ tabId, mount }) => {
+          testState.useRealResolver = true;
+          testState.cloudChatIds = new Set(["own-1"]);
+          testState.cloudOwnerHostId = "host-b";
+          testState.hostDirectory = { "host-b": OTHER_HOST };
+
+          mount(routeIntent(tabId, undefined, undefined));
+          await act(async () => {
+            await Promise.resolve();
+          });
+
+          expect(openedTileIds()).toEqual([]);
+        });
+      });
+
+      it("is landed on once this window made it", async () => {
+        noteChatCreatedHere("own-1");
+        await withRealCanvas("Shared task", async ({ tabId, mount }) => {
+          testState.useRealResolver = true;
+          testState.cloudChatIds = new Set(["own-1"]);
+          testState.cloudOwnerHostId = "host-b";
+          testState.hostDirectory = { "host-b": OTHER_HOST };
+
+          mount(routeIntent(tabId, undefined, undefined));
+
+          await waitFor(() => {
+            expect(openedTileIds()).toEqual(["own-1"]);
+          });
+        });
+      });
+
+      it("leaves a teammate's chat on that computer landed on, as before", async () => {
+        await withRealCanvas("Shared task", async ({ tabId, mount }) => {
+          testState.useRealResolver = true;
+          testState.cloudCollaboratorChatIds = new Set(["theirs-1"]);
+          testState.cloudOwnerHostId = "host-b";
+          testState.hostDirectory = { "host-b": OTHER_HOST };
+
+          mount(routeIntent(tabId, undefined, undefined));
+
+          await waitFor(() => {
+            expect(openedTileIds()).toEqual(["theirs-1"]);
+          });
         });
       });
     });
