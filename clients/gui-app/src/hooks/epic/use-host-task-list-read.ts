@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import {
   GET_TASK_CONTEXTS_MAX_IDS,
@@ -24,8 +24,18 @@ const preflight = cloudVerdictPreflight("epic.getTaskContexts");
  * the host left undecided included.
  */
 const askedForAnswer = new WeakMap<GetTaskContextsResponse, string>();
-/** What each failed request asked about, by its error: it is not asked again in a loop. */
+/**
+ * What each failed request asked about, and in which round of asking, by its
+ * error: the same tasks are asked again only once the next round begins, so
+ * a failure is never retried in a loop.
+ */
 const askedForFailure = new WeakMap<object, string>();
+
+/**
+ * How long a failed read waits before the next round asks again, round by
+ * round; every later round waits the last of these.
+ */
+const RETRY_DELAYS_MS = [5_000, 15_000, 45_000, 60_000] as const;
 
 /**
  * The task list's one read of host `hostId`'s open tasks `taskIds`, for
@@ -47,6 +57,10 @@ export function useHostTaskListRead(
   );
   const queryKey = taskListReadKey(hostId, userId ?? "");
   const asking = JSON.stringify(taskIds);
+  // The round of asking for these tasks: a new set of tasks starts at 0.
+  const [retry, setRetry] = useState({ asking, round: 0 });
+  const round = retry.asking === asking ? retry.round : 0;
+  const askingInRound = `${round}:${asking}`;
   const enabled =
     cloudAuthorized &&
     client !== null &&
@@ -80,7 +94,7 @@ export function useHostTaskListRead(
           return answer;
         } catch (error) {
           if (typeof error === "object" && error !== null) {
-            askedForFailure.set(error, asking);
+            askedForFailure.set(error, askingInRound);
           }
           throw error;
         }
@@ -95,15 +109,34 @@ export function useHostTaskListRead(
   const { data, error, isFetching, refetch } = query;
   // A new request whenever the open tasks differ from what the answer shown
   // was asked about, or, with none shown, whenever there are open tasks;
-  // never again for the very tasks whose request just failed. An answer
-  // patched in place (a rename) has no ask recorded, so it is asked once.
+  // not again in the same round for the very tasks whose request just
+  // failed. An answer patched in place (a rename) has no ask recorded, so it
+  // is asked once.
   const shownAsked = data === undefined ? undefined : askedForAnswer.get(data);
   const failedAsked = error === null ? undefined : askedForFailure.get(error);
+  const failedInRound = failedAsked === askingInRound;
   const needsAsk =
-    enabled && !isFetching && shownAsked !== asking && failedAsked !== asking;
+    enabled && !isFetching && shownAsked !== asking && !failedInRound;
   useEffect(() => {
     if (needsAsk) void refetch();
   }, [needsAsk, refetch]);
+  // A failed round opens the next after its delay (`RETRY_DELAYS_MS`). No
+  // timer is held while the read cannot be made (no client for the host, or
+  // its connection down: a reconnect asks again through `enabled`), once the
+  // hook is gone, or once an answer is shown for these tasks.
+  const waitsToRetry =
+    enabled && !isFetching && failedInRound && shownAsked !== asking;
+  useEffect(() => {
+    if (!waitsToRetry) return undefined;
+    const delay =
+      RETRY_DELAYS_MS[Math.min(round, RETRY_DELAYS_MS.length - 1)];
+    const timer = setTimeout(() => {
+      setRetry({ asking, round: round + 1 });
+    }, delay);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [asking, round, waitsToRetry]);
   return data;
 }
 
