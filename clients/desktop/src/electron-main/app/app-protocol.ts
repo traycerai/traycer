@@ -41,10 +41,13 @@ const WHOLE_FILE_TYPES: Readonly<Record<string, string>> = {
  * `https://` does. `secure: true` exempts the scheme from mixed-content
  * blocking. `supportFetchAPI` and `corsEnabled` keep fetch/import paths
  * inside the renderer working. `stream: true` enables ReadableStream
- * responses (required for large assets to stream). `codeCache: true` lets
- * V8 keep the compiled renderer scripts in the session's code cache
- * (`configureV8CodeCache`); Chromium caches only http(s) scripts without it,
- * so every launch would parse and compile the whole renderer again.
+ * responses (required for large assets to stream).
+ *
+ * No `codeCache`: it would keep the renderer's compiled scripts in the
+ * user-writable profile, and nothing authenticates an entry there - Blink
+ * checks only that it names the SHA-256 of the script's source, and V8 only
+ * build constants and the source length - so any program running as the user
+ * could plant compiled code that the signed app then runs.
  *
  * The sandbox scheme rides the same call because Electron keeps only the
  * last raw registration (see `runPreReady`).
@@ -59,7 +62,6 @@ export function registerAppScheme(): void {
         supportFetchAPI: true,
         corsEnabled: true,
         stream: true,
-        codeCache: true,
         bypassCSP: false,
       },
     },
