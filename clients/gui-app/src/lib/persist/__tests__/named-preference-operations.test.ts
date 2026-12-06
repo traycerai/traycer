@@ -138,6 +138,10 @@ function lightTheme(id: string) {
   };
 }
 
+afterEach(() => {
+  sentWrites.length = 0;
+});
+
 describe("named preference operations across windows", () => {
   beforeEach(() => {
     window.localStorage.clear();
@@ -145,7 +149,6 @@ describe("named preference operations across windows", () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
-    sentWrites.length = 0;
     for (const main of mains.splice(0)) await main.close();
   });
 
@@ -601,7 +604,6 @@ describe("a window that hears another window's Clear shows it", () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
-    sentWrites.length = 0;
     for (const main of mains.splice(0)) await main.close();
   });
 

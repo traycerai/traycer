@@ -1,7 +1,7 @@
 import "fake-indexeddb/auto";
 import { JSDOM } from "jsdom";
 import { renderHook } from "@testing-library/react";
-import { afterEach, beforeEach, expect, vi } from "vitest";
+import { afterEach, beforeEach, expect, onTestFinished, vi } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -352,13 +352,14 @@ async function switchBotDraftAccount(
   const { botBoxDraftsKey } = await import("@/lib/persist");
   if (!mountedBotBridges.has(draftWindow)) {
     mountedBotBridges.add(draftWindow);
-    render(
+    const { unmount } = render(
       createElement(
         QueryClientProvider,
         { client: new QueryClient() },
         createElement(BotDraftsPersistLifecycleBridge, { children: null }),
       ),
     );
+    onTestFinished(unmount);
   }
   const { useBotDraftsStore } = draftWindow.bots;
   const name = botBoxDraftsKey(accountId);
