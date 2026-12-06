@@ -160,6 +160,7 @@ vi.mock("@/components/home/pickers/harness-model-picker", async () => {
             admissionByProfileId={null}
             showTerminalBadge
             terminalComputerName={null}
+            offersSignIns
           />
           <output aria-label="Committed account">{committed ?? "none"}</output>
           <button

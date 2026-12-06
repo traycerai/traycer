@@ -72,6 +72,7 @@ function renderDropdown(input: {
         providerLabel="Antigravity"
         profiles={profiles}
         pin={resolveProfilePin(profiles, [], null)}
+        unresolvedTriggerProfile={null}
         onSelectProfile={input.onSelectProfile}
         onCreateProfile={null}
         createProfileDisabled={false}
