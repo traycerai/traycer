@@ -3,8 +3,34 @@
 
 const { readFileSync } = require("node:fs");
 const path = require("node:path");
+const esbuild = require("esbuild");
 
 const workspaceRoot = path.resolve(__dirname, "..");
+
+/**
+ * Every bundle the main process and its windows load: `entry` from the
+ * desktop root, `output` from `dist/`. Output layout matches what
+ * `main-process.ts:resolvePreloadPath`,
+ * `first-launch-setup.ts:resolveSplashPreloadPath`, and `package.json:main`
+ * expect.
+ */
+const desktopBundles = [
+  {
+    label: "electron-main",
+    entry: "src/electron-main/main-process.ts",
+    output: "main/index.js",
+  },
+  {
+    label: "electron-preload",
+    entry: "src/electron-preload/preload-bridge.ts",
+    output: "preload/index.js",
+  },
+  {
+    label: "guest-prompt-preload",
+    entry: "src/electron-preload/guest-prompt-preload.ts",
+    output: "preload/guest-prompt.js",
+  },
+];
 
 /**
  * The esbuild options shared by the main-process and preload bundles.
@@ -38,7 +64,7 @@ const bundleOptions = {
   // character only while every character is Latin-1: one character above
   // U+00FF stores the whole bundle as UTF-16. `charset` escapes strings and
   // untagged templates; esbuild keeps comments in unminified output, so
-  // whitespace is minified to drop them. `assertAsciiBundle` catches the rest.
+  // whitespace is minified to drop them. `assertAsciiBundle` refuses the rest.
   charset: "ascii",
   minifyWhitespace: true,
   // Sentry's proxy module emits this warning for entry points with no
@@ -58,8 +84,8 @@ const bundleOptions = {
  * Refuses a written bundle holding any byte outside ASCII. esbuild prints a
  * regular expression literal and a tagged template verbatim, since an escape
  * would change what `.source` or `String.raw` reads back, so those reach the
- * output unless the source spells the character as an escape. Names the
- * position only: the bundle inlines build-time values.
+ * output as written. Names the position only: the bundle inlines build-time
+ * values.
  */
 function assertAsciiBundle(file) {
   const bytes = readFileSync(file);
@@ -74,8 +100,20 @@ function assertAsciiBundle(file) {
     .codePointAt(0);
   const name = `U+${(codePoint ?? 0).toString(16).toUpperCase().padStart(4, "0")}`;
   throw new Error(
-    `${file}:${line}:${column} holds ${name}, which makes V8 keep the whole bundle as UTF-16. Write it as an escape in the source.`,
+    `${file}:${line}:${column} holds ${name}; desktop bundles must be ASCII, because one character above U+00FF makes V8 keep a whole bundle as UTF-16. esbuild prints a regular expression literal or a tagged template as written: escape the character in a regular expression, and build a tagged template's text without it.`,
   );
 }
 
-module.exports = { bundleOptions, assertAsciiBundle };
+/** Builds one bundle with the shared options, then refuses it unless ASCII. */
+async function buildDesktopBundle({ entry, outfile, plugins }) {
+  await esbuild.build({
+    ...bundleOptions,
+    entryPoints: [entry],
+    outfile,
+    absWorkingDir: workspaceRoot,
+    plugins,
+  });
+  assertAsciiBundle(outfile);
+}
+
+module.exports = { desktopBundles, buildDesktopBundle };

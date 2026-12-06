@@ -1,34 +1,43 @@
 // @vitest-environment node
-import { buildSync } from "esbuild";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 
-type BuildOptions = Parameters<typeof buildSync>[0];
+interface DesktopBundle {
+  label: string;
+  entry: string;
+  output: string;
+}
+
+interface BundleConfig {
+  desktopBundles: DesktopBundle[];
+  buildDesktopBundle: (args: {
+    entry: string;
+    outfile: string;
+    plugins: never[];
+  }) => Promise<void>;
+}
 
 const require = createRequire(import.meta.url);
 const config: unknown = require("../main-bundle-config.cjs");
 
-function isBundleConfig(value: unknown): value is {
-  bundleOptions: BuildOptions;
-  assertAsciiBundle: (file: string) => void;
-} {
+function isBundleConfig(value: unknown): value is BundleConfig {
   return (
     typeof value === "object" &&
     value !== null &&
-    "bundleOptions" in value &&
-    typeof value.bundleOptions === "object" &&
-    "assertAsciiBundle" in value &&
-    typeof value.assertAsciiBundle === "function"
+    "desktopBundles" in value &&
+    Array.isArray(value.desktopBundles) &&
+    "buildDesktopBundle" in value &&
+    typeof value.buildDesktopBundle === "function"
   );
 }
 
 if (!isBundleConfig(config)) {
   throw new Error("main-bundle-config.cjs has an unexpected export shape");
 }
-const { bundleOptions, assertAsciiBundle } = config;
+const { desktopBundles, buildDesktopBundle } = config;
 
 const desktopRoot = join(__dirname, "..", "..");
 const tempDir = mkdtempSync(join(tmpdir(), "main-bundle-config-"));
@@ -37,57 +46,72 @@ afterAll(() => {
   rmSync(tempDir, { recursive: true, force: true });
 });
 
-function build(entry: string, name: string): string {
-  const outfile = join(tempDir, `${name}.cjs`);
-  buildSync({
-    ...bundleOptions,
-    absWorkingDir: desktopRoot,
-    entryPoints: [entry],
-    outfile,
-    write: true,
-  });
-  return outfile;
-}
-
 function fixture(name: string, source: string): string {
   const entry = join(tempDir, `${name}-entry.js`);
   writeFileSync(entry, source, "utf8");
   return entry;
 }
 
-describe("main bundle config", () => {
-  it("writes the real main entry as pure ASCII", () => {
-    const outfile = build(
-      join(desktopRoot, "src", "electron-main", "main-process.ts"),
-      "main",
-    );
-    const bytes = readFileSync(outfile);
-    expect(bytes.length).toBeGreaterThan(0);
-    expect(bytes.findIndex((byte) => byte > 0x7f)).toBe(-1);
-  });
+function hasNonAscii(bytes: Uint8Array): boolean {
+  return bytes.some((byte) => byte > 0x7f);
+}
 
-  it("escapes a string and drops a comment holding non-ASCII, and Node loads the same value", () => {
-    const entry = fixture(
-      "string",
-      '// a — comment\nmodule.exports = { title: "Loading…" };\n',
-    );
-    const outfile = build(entry, "string");
-    const bytes = readFileSync(outfile);
-    expect(bytes.findIndex((byte) => byte > 0x7f)).toBe(-1);
+describe("desktop bundle build", () => {
+  it.each(desktopBundles)(
+    "writes the $label bundle as non-empty ASCII",
+    async ({ entry, output }) => {
+      const outfile = join(tempDir, output);
+
+      await buildDesktopBundle({
+        entry: join(desktopRoot, entry),
+        outfile,
+        plugins: [],
+      });
+
+      const bytes = readFileSync(outfile);
+      expect(bytes.length).toBeGreaterThan(0);
+      expect(hasNonAscii(bytes)).toBe(false);
+    },
+    120_000,
+  );
+
+  it("escapes a string and drops a comment holding non-ASCII, and Node loads the same value", async () => {
+    const outfile = join(tempDir, "string.cjs");
+
+    await buildDesktopBundle({
+      entry: fixture(
+        "string",
+        '// a — comment\nmodule.exports = { title: "Loading…" };\n',
+      ),
+      outfile,
+      plugins: [],
+    });
+
+    expect(hasNonAscii(readFileSync(outfile))).toBe(false);
     expect(require(outfile)).toEqual({ title: "Loading…" });
   });
 
-  it("names the file, line, column and character of a regex literal esbuild prints verbatim", () => {
-    const entry = fixture("regex", "module.exports = /…/;\n");
-    const outfile = build(entry, "regex");
+  it("refuses a regex literal esbuild prints verbatim, naming the file, line, column and character", async () => {
+    const outfile = join(tempDir, "regex.cjs");
+
+    const build = buildDesktopBundle({
+      entry: fixture("regex", "module.exports = /…/;\n"),
+      outfile,
+      plugins: [],
+    });
+
+    // The refused bundle stays on disk: the position comes from its bytes.
+    await expect(build).rejects.toThrow();
     const bytes = readFileSync(outfile);
     const at = bytes.findIndex((byte) => byte > 0x7f);
     expect(at).toBeGreaterThanOrEqual(0);
     const before = bytes.subarray(0, at);
     const line = before.filter((byte) => byte === 0x0a).length + 1;
     const column = at - (before.lastIndexOf(0x0a) + 1) + 1;
-    expect(() => assertAsciiBundle(outfile)).toThrow(
-      `${outfile}:${line}:${column} holds U+2026, which makes V8 keep the whole bundle as UTF-16. Write it as an escape in the source.`,
+    await expect(build).rejects.toThrow(
+      new Error(
+        `${outfile}:${line}:${column} holds U+2026; desktop bundles must be ASCII, because one character above U+00FF makes V8 keep a whole bundle as UTF-16. esbuild prints a regular expression literal or a tagged template as written: escape the character in a regular expression, and build a tagged template's text without it.`,
+      ),
     );
   });
 });
