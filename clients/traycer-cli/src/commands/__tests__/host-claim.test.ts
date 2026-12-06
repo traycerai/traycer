@@ -124,13 +124,8 @@ let ownership: HostOwnership = {
 let claimUserId = "member-1";
 // What the signed-in account is to the team that owns the computer. A seat
 // puts the computer in the account's directory.
-let signedIn:
-  | "has a seat"
-  | "was removed after giving the computer"
-  | "was removed and did not give the computer" = "has a seat";
-// Whether the cloud takes a read that names the computer (`claimHostId`); an
-// older cloud ignores the name.
-let cloudTakesNamedComputer = true;
+let signedIn: "has a seat" | "was removed after giving the computer" =
+  "has a seat";
 let ownershipStatus = 200;
 let ownershipReread:
   | { readonly status: number; readonly body?: unknown }
@@ -193,9 +188,7 @@ function claimedRow(): HostOwnership {
 function listedRows(namedHostId: string | null): unknown[] {
   if (ownership.owner.kind !== "team" || signedIn === "has a seat")
     return [ownership];
-  return cloudTakesNamedComputer &&
-    signedIn === "was removed after giving the computer" &&
-    namedHostId === ownership.hostId
+  return namedHostId === ownership.hostId
     ? [{ ...ownership, claimOnly: true }]
     : [];
 }
@@ -533,7 +526,6 @@ beforeEach(() => {
   ownershipReread = null;
   claimUserId = "member-1";
   signedIn = "has a seat";
-  cloudTakesNamedComputer = true;
   ownershipRefusedBearers = [];
   releaseStatus = 204;
   cloudTakesHeldRelease = false;
@@ -702,40 +694,23 @@ describe("buildHostClaimCommand", () => {
     );
   });
 
-  it.each([
-    {
-      who: "did not give the computer for its current tenure",
-      arrange: () => {
-        signedIn = "was removed and did not give the computer";
-      },
-    },
-    {
-      who: "gave the computer, on a cloud that ignores the named computer",
-      arrange: () => {
-        signedIn = "was removed after giving the computer";
-        cloudTakesNamedComputer = false;
-      },
-    },
-  ])(
-    "tells an account the team removed, which $who, who can claim it, and sends no release",
-    async ({ arrange }) => {
-      arrange();
-      ownership = { ...ownership, environmentId: ENVIRONMENT_ID };
+  it("tells a removed giver whose computer changed hands before the release that it is no longer available", async () => {
+    signedIn = "was removed after giving the computer";
+    ownership = { ...ownership, environmentId: ENVIRONMENT_ID };
+    releaseStatus = 404;
 
-      await expect(
-        makeClaimCommand(true)(fakeCtx(false)),
-      ).rejects.toMatchObject({
-        code: CLI_ERROR_CODES.INVALID_ARGUMENT,
-        message:
-          "This sign-in cannot claim this computer. Sign in as a member of its team, or ask one of its admins to claim it.",
-        exitCode: 1,
-      });
-      expect(requests.map(({ url }) => url)).toEqual([
-        `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2Cbinding&claimHostId=${HOST_ID}`,
-      ]);
-      expect(mocks.callHostRpcAtResolvedEndpointMock).not.toHaveBeenCalled();
-    },
-  );
+    await expect(makeClaimCommand(true)(fakeCtx(false))).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+      message: "This computer is no longer available to claim.",
+      exitCode: 1,
+    });
+    expect(requests.map(({ url }) => url)).toEqual([
+      `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2Cbinding&claimHostId=${HOST_ID}`,
+      `${AUTHN}/api/v3/hosts/${HOST_ID}/team-release`,
+      `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2Cbinding`,
+    ]);
+    expect(mocks.confirmClaimedHostCredentialMock).not.toHaveBeenCalled();
+  });
 
   // Every way a claim goes on from the cloud's row, not from the release's
   // own 204: the row shows the claimant at the next generation.
@@ -988,6 +963,10 @@ describe("buildHostClaimCommand", () => {
     {
       row: "still shows the team, naming no generation",
       reread: rowAnswer(TEAM_ROW_OWNER, null),
+    },
+    {
+      row: "is not listed to this sign-in",
+      reread: { status: 200, body: { hosts: [] } },
     },
   ];
   // A release the cloud may still take leaves its ownership unconfirmed; one
