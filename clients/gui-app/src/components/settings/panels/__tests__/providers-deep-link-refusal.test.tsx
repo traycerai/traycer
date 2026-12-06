@@ -22,7 +22,7 @@ import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-envi
 const fixture = vi.hoisted(() => ({
   local: false,
   teamId: "team-a",
-  listCalls: 0,
+  reads: [] as string[],
   statusReads: 0,
   deferred: null as {
     readonly promise: Promise<never>;
@@ -106,7 +106,7 @@ vi.mock(
         queryOptions({
           queryKey: ["membership-test", args.params.environmentId],
           queryFn: async () => {
-            fixture.listCalls += 1;
+            fixture.reads.push(args.params.environmentId);
             if (fixture.deferred !== null) return fixture.deferred.promise;
             throw refusal();
           },
@@ -127,7 +127,7 @@ vi.mock("@/lib/host/session-connectivity", () => ({
 beforeEach(() => {
   fixture.local = false;
   fixture.teamId = "team-a";
-  fixture.listCalls = 0;
+  fixture.reads = [];
   fixture.statusReads = 0;
   fixture.deferred = null;
   useProvidersFocusStore.setState(useProvidersFocusStore.getInitialState());
@@ -172,7 +172,7 @@ it("ends a Team link after a cached membership refusal is refused again", async 
       </ProvidersDeepLink>
     </QueryClientProvider>,
   );
-  await waitFor(() => expect(fixture.listCalls).toBeGreaterThan(0));
+  await waitFor(() => expect(fixture.reads).toEqual(["team-a"]));
   expect(screen.queryByText("Remembered page")).toBeNull();
   await act(async () => {
     pending.reject(refusal());
@@ -260,14 +260,12 @@ it("keeps waiting for the current membership read when the binding changes", asy
   }
   const pending = Promise.withResolvers<never>();
   fixture.deferred = pending;
-  useProvidersFocusStore
-    .getState()
-    .setProfileFocus({
-      harnessId: "codex",
-      hostId: "host-a",
-      profileId: "work",
-      startSignIn: true,
-    });
+  useProvidersFocusStore.getState().setProfileFocus({
+    harnessId: "codex",
+    hostId: "host-a",
+    profileId: "work",
+    startSignIn: true,
+  });
   const page = () => (
     <QueryClientProvider client={client}>
       <ProvidersDeepLink shownHostId={null}>
@@ -276,13 +274,15 @@ it("keeps waiting for the current membership read when the binding changes", asy
     </QueryClientProvider>
   );
   const control = render(page());
-  await waitFor(() => expect(fixture.listCalls).toBeGreaterThan(0));
+  await waitFor(() => expect(fixture.reads).toEqual(["team-a"]));
   expect(screen.queryByText("Remembered page")).toBeNull();
   fixture.teamId = "team-b";
   control.rerender(page());
   expect(screen.queryByText("Remembered page")).toBeNull();
   expect(useSettingsHostScopeStore.getState().pendingHostId).toBe("host-a");
-  await waitFor(() => expect(fixture.listCalls).toBeGreaterThan(1));
+  // An errored query is always stale, so the key change reads team-b while the
+  // link holds; its cached refusals do not end the hold.
+  await waitFor(() => expect(fixture.reads).toContain("team-b"));
   await act(async () => {
     pending.reject(refusal());
     await pending.promise.catch(() => undefined);
