@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { upgradeRequestToVersion } from "@traycer/protocol/framework/versioned-rpc";
 import {
   claimShutdownRequestSchema,
   claimShutdownRequestSchemaV11,
@@ -180,6 +181,60 @@ describe("shutdown lifecycle contracts", () => {
           intent: "shutdown",
         }).success,
       ).toBe(false);
+    });
+
+    it("projects a @1.2 claim through the registry onto @1.3 unchanged, and the installed @1.2 contract rejects both update refusals", () => {
+      const entry = hostRpcRegistry["lifecycle.claimShutdown"];
+      const line = entry[1];
+      const installedAt12 = line.versions[2].contract;
+      const installedAt13 = line.versions[3].contract;
+      const withCause = {
+        transitionId: "transition-update",
+        ttl: 30_000,
+        intent: "restart" as const,
+        restartCause: "update" as const,
+      };
+      expect(
+        upgradeRequestToVersion(
+          entry,
+          { major: 1, minor: 2 },
+          { major: 1, minor: 3 },
+          withCause,
+        ),
+      ).toStrictEqual(withCause);
+
+      const withoutCause = {
+        transitionId: "transition-restart",
+        ttl: 30_000,
+        intent: "restart" as const,
+      };
+      // `toStrictEqual` fails if the upgrade adds `restartCause: undefined`.
+      // `toEqual` ignores a key whose value is undefined.
+      expect(
+        upgradeRequestToVersion(
+          entry,
+          { major: 1, minor: 2 },
+          { major: 1, minor: 3 },
+          withoutCause,
+        ),
+      ).toStrictEqual(withoutCause);
+
+      const refusals = [
+        { denied: "update-unverified" },
+        { denied: "update-unchecked" },
+      ];
+      for (const response of [
+        { granted: { token: "claim-token" } },
+        { denied: "busy" },
+        ...refusals,
+      ]) {
+        expect(installedAt13.responseSchema.parse(response)).toEqual(response);
+      }
+      for (const response of refusals) {
+        expect(installedAt12.responseSchema.safeParse(response).success).toBe(
+          false,
+        );
+      }
     });
   });
 });
