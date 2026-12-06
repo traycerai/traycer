@@ -436,6 +436,7 @@ export async function applyHost(
         // denied the cooperative shutdown claim and `--force` aborted
         // anyway.
         force: opts.force,
+        stagedUpdate: true,
         ...(shutdown === undefined ? {} : { shutdown }),
         ...(opts.reportPostSwapDeferralInResult === true
           ? { reportPostSwapDeferralInResult: true }

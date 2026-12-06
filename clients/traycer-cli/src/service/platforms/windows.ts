@@ -47,7 +47,9 @@ import {
   isShutdownClaimAddressedProcessError,
   requestCooperativeShutdown,
   requestCooperativeShutdownReporting,
+  requestCooperativeShutdownReportingWithCause,
   requestShutdownClaimReporting,
+  requestShutdownClaimReportingWithCause,
   type ShutdownClaimOutcome,
 } from "./desktop-agent-shutdown";
 import {
@@ -234,7 +236,11 @@ export function createWindowsController(
       }
       return stopService(label, run, deps, createRunner, {
         force: options.force,
-        standDown: { intent: "shutdown", operation: "stop" },
+        standDown: {
+          intent: options.stagedUpdate ? "restart" : "shutdown",
+          operation: "stop",
+          ...(options.stagedUpdate ? { restartCause: "update" } : {}),
+        },
         onHostAddressed: options.onHostAddressed ?? null,
       });
     },
@@ -1299,6 +1305,7 @@ interface WindowsStandDownRequest {
   readonly intent: ShutdownClaimIntent;
   /** A diagnostic label only, carried in the claim's `transitionId`. */
   readonly operation: "stop" | "restart" | "uninstall";
+  readonly restartCause?: "update";
 }
 
 interface WindowsHostStop {
@@ -1359,25 +1366,42 @@ async function askHostToStandDown(
     return null;
   }
   const outcome = holdForSweep
-    ? await requestShutdownClaimReporting(
-        label.environment,
-        request.operation,
-        request.intent,
-        onHostAddressed,
-        SHUTDOWN_CLAIM_MAX_TTL_MS,
-      )
+    ? request.restartCause === undefined
+      ? await requestShutdownClaimReporting(
+          label.environment,
+          request.operation,
+          request.intent,
+          onHostAddressed,
+          SHUTDOWN_CLAIM_MAX_TTL_MS,
+        )
+      : await requestShutdownClaimReportingWithCause(
+          label.environment,
+          request.operation,
+          request.intent,
+          onHostAddressed,
+          SHUTDOWN_CLAIM_MAX_TTL_MS,
+          request.restartCause,
+        )
     : request.operation === "uninstall"
       ? await requestCooperativeShutdown(
           label.environment,
           request.operation,
           request.intent,
         )
-      : await requestCooperativeShutdownReporting(
-          label.environment,
-          request.operation,
-          request.intent,
-          onHostAddressed,
-        );
+      : request.restartCause === undefined
+        ? await requestCooperativeShutdownReporting(
+            label.environment,
+            request.operation,
+            request.intent,
+            onHostAddressed,
+          )
+        : await requestCooperativeShutdownReportingWithCause(
+            label.environment,
+            request.operation,
+            request.intent,
+            onHostAddressed,
+            request.restartCause,
+          );
   logger.info(
     holdForSweep
       ? "Asked for a shutdown claim before ending the host task"

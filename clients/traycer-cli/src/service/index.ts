@@ -276,6 +276,7 @@ export interface UpdateShutdownOptions {
 }
 
 export interface StopServiceOptions extends UpdateShutdownOptions {
+  readonly stagedUpdate?: true;
   readonly force: boolean;
   /** Announces a granted strict stop immediately before commit. */
   readonly onBeforeCooperativeCommit?: BeforeCooperativeCommit;

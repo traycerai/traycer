@@ -1,3 +1,4 @@
+import { updateRefused } from "./update-refusal";
 import type { RestartTargetHost } from "@traycer-clients/shared/host-lock/restart-target";
 import type { HostRpcRegistry } from "@traycer/protocol/host/registry";
 import type { RequestOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -184,11 +185,27 @@ export async function requestCooperativeShutdown(
  * The read the report comes from is the read the claim acts on; a separate
  * read taken earlier by a caller would miss a host that publishes in between.
  */
-export async function requestCooperativeShutdownReporting(
+export function requestCooperativeShutdownReporting(
   environment: Environment,
   operation: string,
   intent: ShutdownClaimIntent,
   onHostAddressed: (() => void) | null,
+): Promise<CooperativeShutdownOutcome> {
+  return requestCooperativeShutdownReportingWithCause(
+    environment,
+    operation,
+    intent,
+    onHostAddressed,
+    undefined,
+  );
+}
+
+export async function requestCooperativeShutdownReportingWithCause(
+  environment: Environment,
+  operation: string,
+  intent: ShutdownClaimIntent,
+  onHostAddressed: (() => void) | null,
+  restartCause: "update" | undefined,
 ): Promise<CooperativeShutdownOutcome> {
   const outcome = await claimAndCommitShutdown(
     environment,
@@ -198,7 +215,7 @@ export async function requestCooperativeShutdownReporting(
     false,
     undefined,
     undefined,
-    undefined,
+    restartCause,
   );
   if (outcome.kind === "commit-denied") {
     throw cliError({
@@ -208,6 +225,7 @@ export async function requestCooperativeShutdownReporting(
       exitCode: 1,
     });
   }
+  if (outcome.kind === "update-refused") throw updateRefused(outcome);
   return outcome;
 }
 
@@ -327,14 +345,32 @@ type PendingShutdownClaim =
     });
 
 /** Keep the host closed to new work without committing its own shutdown. */
-export async function requestShutdownClaimReporting(
+export function requestShutdownClaimReporting(
   environment: Environment,
   operation: string,
   intent: ShutdownClaimIntent,
   onHostAddressed: (() => void) | null,
   ttlMs: number,
 ): Promise<ShutdownClaimOutcome> {
-  return beginShutdownClaim(
+  return requestShutdownClaimReportingWithCause(
+    environment,
+    operation,
+    intent,
+    onHostAddressed,
+    ttlMs,
+    undefined,
+  );
+}
+
+export async function requestShutdownClaimReportingWithCause(
+  environment: Environment,
+  operation: string,
+  intent: ShutdownClaimIntent,
+  onHostAddressed: (() => void) | null,
+  ttlMs: number,
+  restartCause: "update" | undefined,
+): Promise<ShutdownClaimOutcome> {
+  const claim = await beginShutdownClaim(
     environment,
     operation,
     intent,
@@ -343,8 +379,10 @@ export async function requestShutdownClaimReporting(
     false,
     undefined,
     undefined,
-    undefined,
+    restartCause,
   );
+  if (claim.kind === "update-refused") throw updateRefused(claim);
+  return claim;
 }
 
 async function beginShutdownClaim(

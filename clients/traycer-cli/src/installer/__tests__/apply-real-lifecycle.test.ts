@@ -9,7 +9,12 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ServiceController, ServiceLabel } from "../../service";
+import { CLI_ERROR_CODES, cliError } from "../../runner/errors";
+import type {
+  ServiceController,
+  ServiceLabel,
+  StopServiceOptions,
+} from "../../service";
 
 // Cold review A, finding R2. `apply.test.ts` replaces
 // `service/install-lifecycle` with a stub that forwards the phase hooks
@@ -322,6 +327,7 @@ interface ControllerHarness {
   // it has NOT been entered while an earlier barrier is still open.
   readonly stopEntered: BarrierGate;
   readonly registerEntered: BarrierGate;
+  readonly stopOptions: { current: StopServiceOptions | undefined };
 }
 
 // A controller whose pre-swap stop is held open by `stopGate`, and whose
@@ -330,6 +336,9 @@ function makeController(stopGate: Promise<void>): ControllerHarness {
   const order: string[] = [];
   const stopEntered = makeBarrierGate();
   const registerEntered = makeBarrierGate();
+  const stopOptions: { current: StopServiceOptions | undefined } = {
+    current: undefined,
+  };
   const controller: ServiceController = {
     status: async () => ({
       state: "running",
@@ -348,8 +357,9 @@ function makeController(stopGate: Promise<void>): ControllerHarness {
       registerEntered.release();
     },
     uninstall: async () => undefined,
-    stop: async () => {
+    stop: async (_label, options) => {
       order.push("controller.stop");
+      stopOptions.current = options;
       stopEntered.release();
       await stopGate;
     },
@@ -369,7 +379,7 @@ function makeController(stopGate: Promise<void>): ControllerHarness {
     retireCompetingRegistration: async () => ({ kind: "nothing-to-retire" }),
     takeoverDesktopRegistration: async () => ({ kind: "not-applicable" }),
   };
-  return { controller, order, stopEntered, registerEntered };
+  return { controller, order, stopEntered, registerEntered, stopOptions };
 }
 
 describe("applyHostWithAttempt through the REAL service install lifecycle", () => {
@@ -530,6 +540,54 @@ describe("applyHostWithAttempt through the REAL service install lifecycle", () =
     // Falsification: forward `beforeSwapCommit` from the lifecycle's
     // `beforeSwap` instead of its own member, or move its await ahead of
     // the stop in `commitInstallFromSource`, and this flips to `true`.
+  });
+
+  it("carries the staged update intent and keeps a typed stop refusal ahead of the swap", async () => {
+    await writeInstall("1.0.0");
+    await writeStaged("2.0.0");
+    const harness = makeController(Promise.resolve());
+    const typedRefusal = cliError({
+      code: CLI_ERROR_CODES.HOST_UPDATE_UNVERIFIED,
+      message: "update verification refused",
+      details: null,
+      exitCode: 1,
+    });
+    mocks.controller = {
+      ...harness.controller,
+      stop: async (_label, options) => {
+        harness.order.push("controller.stop");
+        harness.stopOptions.current = options;
+        throw typedRefusal;
+      },
+    };
+    let beforeSwapCommitCalled = false;
+
+    await expect(
+      applyHostWithAttempt(fakeCapability, fakeContenderOptions, "terminal", {
+        environment: ENV,
+        command: "host apply",
+        force: false,
+        noService: false,
+        expectedStageFingerprint: null,
+        acceptStoreFormatLoss: false,
+        onProgress: () => {},
+        expectedStagedVersion: null,
+        onWillCommitStaged: null,
+        onWillDisruptHost: null,
+        hooks: {
+          beforeSwapCommit: async () => {
+            beforeSwapCommitCalled = true;
+          },
+          afterSwap: async () => {},
+        },
+      }),
+    ).rejects.toMatchObject({ code: CLI_ERROR_CODES.HOST_UPDATE_UNVERIFIED });
+
+    expect(harness.stopOptions.current).toHaveProperty("stagedUpdate", true);
+    expect(harness.order).toEqual(["controller.stop"]);
+    expect(beforeSwapCommitCalled).toBe(false);
+    expect(installedBytes()).toBe(INSTALLED_BYTES);
+    expect(existsSync(stagedDirFor(ENV))).toBe(true);
   });
 
   it("T6: beforeSwapCommit REJECTING after the stop still swaps and restarts, then surfaces the error", async () => {
