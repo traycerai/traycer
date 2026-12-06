@@ -17,7 +17,8 @@ import { isMac } from "@/lib/keybindings/platform";
  *   and Option with one printable character is text, except Option with a
  *   digit key, the app's own shortcut (`epic.switch.byDigit`), which ends
  *   keeping. It is told by the physical key, since the character differs by
- *   layout.
+ *   layout, so a character a layout types with Option and a digit (German
+ *   `[ ] { } |`, Spanish `@`) ends keeping too.
  * - Any other key (a shortcut, paste, Enter, Escape, Tab, Backspace, Delete,
  *   arrows, Home/End, PageUp/PageDown, function keys), a pointer press, a
  *   composition start or a dead key ends keeping. That key is not kept and

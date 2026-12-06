@@ -626,6 +626,37 @@ describe("text typed before the chat's host answers", () => {
   });
 });
 
+describe("Command+Enter pressed before the chat's host answers", () => {
+  it("does not send what was typed when Command is released while Enter is still held", async () => {
+    const user = userEvent.setup();
+    const view = render(tileUi(TILE, false));
+    await user.keyboard("abc");
+    document.body.dispatchEvent(keyEvent("keydown", "Meta", { metaKey: true }));
+    document.body.dispatchEvent(
+      keyEvent("keydown", "Enter", { metaKey: true }),
+    );
+    window.dispatchEvent(keyEvent("keyup", "Meta", {}));
+    seen = [];
+
+    view.rerender(tileUi(TILE, true));
+    const editor = await screen.findByRole("textbox");
+    await waitFor(() => {
+      expect(editor.textContent).toBe("abc");
+    });
+    const repeat = keyEvent("keydown", "Enter", { repeat: true });
+    editor.dispatchEvent(repeat);
+
+    expect(repeat.defaultPrevented).toBe(true);
+    expect(seen).toEqual([]);
+    expect(answers.submitDraft).not.toHaveBeenCalled();
+    expect(composerText()).toBe("abc");
+
+    window.dispatchEvent(keyEvent("keyup", "Enter", {}));
+    editor.dispatchEvent(keyEvent("keydown", "Enter", {}));
+    expect(answers.submitDraft).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("a draft that arrives while the editor is being built", () => {
   function docWith(text: string) {
     return {

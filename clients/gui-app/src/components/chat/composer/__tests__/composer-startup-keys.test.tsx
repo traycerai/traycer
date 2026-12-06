@@ -580,7 +580,7 @@ describe("text typed while the window starts", () => {
       );
     }
 
-    it("lets go of a key pressed with Meta down when Meta is released, as macOS sends no keyup for it", () => {
+    it("holds a key pressed with Meta down until it is pressed afresh, as macOS sends no keyup for it", () => {
       bindRestoredChat();
       typeText("ab");
       press("Meta", { metaKey: true });
@@ -590,10 +590,14 @@ describe("text typed while the window starts", () => {
       const dom = editorOf(mounted);
       seen = [];
 
-      const repeat = pressAt(dom, "k", { repeat: true });
+      const stale = pressAt(dom, "k", { repeat: true });
+      const fresh = pressAt(dom, "k", {});
+      const later = pressAt(dom, "k", { repeat: true });
 
-      expect(repeat.defaultPrevented).toBe(false);
-      expect(seen).toEqual([repeat]);
+      expect(stale.defaultPrevented).toBe(true);
+      expect(fresh.defaultPrevented).toBe(false);
+      expect(later.defaultPrevented).toBe(false);
+      expect(seen).toEqual([fresh, later]);
     });
 
     it("still swallows a plain held key after a Meta release", () => {
