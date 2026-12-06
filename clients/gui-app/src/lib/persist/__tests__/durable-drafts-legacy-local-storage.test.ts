@@ -90,6 +90,8 @@ describe("drafts an earlier build left in Local Storage", () => {
   }
 
   it("never takes in drafts an older build wrote after the drafts were taken in, and deletes them unread", async () => {
+    // Something to take in, so the first launch takes the drafts in and marks them.
+    writeInterviewSource("iv-first");
     const main = await launchMain();
     const first = await openDraftWindow(main, "w1");
     first.composer.useComposerDraftStore
@@ -120,9 +122,7 @@ describe("drafts an earlier build left in Local Storage", () => {
     expect(composerText(second, OTHER_ADDRESS)).toBeUndefined();
     expect(draftKeysInLocalStorage()).toEqual([]);
     expect(
-      read.mock.calls.filter(([key]) =>
-        /composer-drafts-by-task/u.test(key),
-      ),
+      read.mock.calls.filter(([key]) => /composer-drafts-by-task/u.test(key)),
     ).toEqual([]);
   });
 
