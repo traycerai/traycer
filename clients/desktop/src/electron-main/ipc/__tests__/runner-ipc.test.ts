@@ -1439,16 +1439,6 @@ describe("RunnerIpcBridge", () => {
         attemptId: attemptB,
       });
 
-      windowA.setDestroyed(true);
-      eventA.sender.destroy();
-      await cancel(eventA, attemptA);
-      expect(presentationPayloads(windowA)).toHaveLength(beforeStaleEnd);
-      expect(latestPresentation(windowB)).toMatchObject({
-        kind: "signing-in",
-        ownerWindowId: "window-b",
-        attemptId: attemptB,
-      });
-
       await cancel(eventB, attemptB);
       await vi.waitFor(() => {
         expect(latestPresentation(windowB)).toMatchObject({

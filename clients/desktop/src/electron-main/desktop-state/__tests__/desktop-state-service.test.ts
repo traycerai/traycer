@@ -4156,7 +4156,7 @@ describe("DesktopStateService", () => {
       return snapshot.records[LAYOUT_KEY]?.value ?? null;
     }
 
-    it("answers a write applied at once, and awaitDurable answers durable only once the rename lands", async () => {
+    it("answers a write applied at once, and awaitDurable answers durable only once the folder sync after the rename lands", async () => {
       const dir = requireDirectory();
       await writeMarkedStore(dir, "layout", 1, themeRecord("on-disk"));
       const control = new FsControl();
