@@ -29,6 +29,11 @@ interface ArmPlan {
   readonly release: Release;
 }
 
+interface RowChange {
+  readonly index: number;
+  readonly height: number;
+}
+
 interface LockSample {
   readonly id: string | null;
   readonly ttl: number | null;
@@ -49,6 +54,8 @@ declare global {
     __lateResize?: { index: number; height: number } | null;
     __scrollLocks?: LockSample[];
     __afterReports?: ListView[];
+    __makePlaceholders?: (changes: readonly RowChange[]) => void;
+    __loadRows?: (changes: readonly RowChange[]) => void;
     __sizeLog?: { key: string; size: number }[];
     __scrollToIndex?: (index: number) => void;
     __commandInFlight?: () => boolean;
@@ -1408,5 +1415,134 @@ test.describe("reports the lock's release reads", () => {
     expectDeferredAtDelivery(await deliveredLock(page, samplesFrom, 0));
     await viewSettled(page);
     await expectRowTopAt(page, "row-27", 0);
+  });
+});
+
+// A row that loads replaces the content under the reader: its own size change
+// is not where the reader is. When one straddles the view's top as the lock's
+// deferred pass is released, the pass holds the first row that starts inside
+// the view and did not just load.
+test.describe("a row that loads while the anchor lock waits", () => {
+  /** The rows become placeholders at the given heights, and the list has
+   *  measured them as such: it counts a row's type when it measures it. */
+  async function becomePlaceholders(
+    page: Page,
+    changes: readonly RowChange[],
+  ): Promise<void> {
+    const from = await sizeLogLength(page);
+    await page.evaluate((rows) => {
+      if (window.__makePlaceholders === undefined)
+        throw new Error("no fixture");
+      window.__makePlaceholders(rows);
+    }, changes);
+    for (const change of changes) {
+      await waitForRowSize(
+        page,
+        `row-${String(change.index)}`,
+        change.height,
+        from,
+      );
+    }
+    await viewSettled(page);
+  }
+
+  /** A structural commit takes the lock, the rows load in one content commit
+   *  whose size batch defers the pass, and the reader scrolls up before that
+   *  frame. Resolves once the pass has run and the view has rested. */
+  async function loadUnderLockWithReaderScroll(
+    page: Page,
+    changes: readonly RowChange[],
+    readerDelta: number,
+  ): Promise<void> {
+    const samplesFrom = await sampleCount(page);
+    await page.evaluate(
+      ([rows, delta]) => {
+        if (
+          window.__structural === undefined ||
+          window.__arm === undefined ||
+          window.__loadRows === undefined
+        ) {
+          throw new Error("no fixture");
+        }
+        window.__structural();
+        window.__arm({
+          rowIndex: rows[0].index,
+          readerDelta: delta,
+          release: "none",
+        });
+        window.__loadRows(rows);
+      },
+      [changes, readerDelta] as const,
+    );
+    await settle(page);
+    await expectDeferredUnderLock(page);
+    expectDeferredAtDelivery(await deliveredLock(page, samplesFrom, 0));
+    await viewSettled(page);
+  }
+
+  test("a row above the edge that loads smaller moves the row below it by the reader's scroll only", async ({
+    page,
+  }) => {
+    await open(page);
+    await becomePlaceholders(page, [{ index: 29, height: 200 }]);
+    await expectRowTopAt(page, ANCHOR, 0);
+
+    // The reader scrolls 150, further than the row shrinks by, so the view's
+    // top still stands inside the row that loaded.
+    await loadUnderLockWithReaderScroll(
+      page,
+      [{ index: 29, height: 100 }],
+      150,
+    );
+
+    // The loaded row shrank by 100 above it; the first row inside the view
+    // moved by the 150px the reader scrolled.
+    await expectRowTopAt(page, ANCHOR, 150);
+  });
+
+  test("a scroll up from the row below into a row that loads holds the row below", async ({
+    page,
+  }) => {
+    await open(page);
+    await becomePlaceholders(page, [{ index: 29, height: 200 }]);
+    const parked = await scrollTop(page);
+    if (parked === null) throw new Error("no scroller");
+    await writeScrollTop(page, parked + 30);
+    await expectRowTopAt(page, ANCHOR, -30);
+
+    await loadUnderLockWithReaderScroll(
+      page,
+      [{ index: 29, height: 100 }],
+      180,
+    );
+
+    await expectRowTopAt(page, ANCHOR, 150);
+  });
+
+  test("when every row inside the view loaded, the row under the view's top is held", async ({
+    page,
+  }) => {
+    await open(page);
+    await becomePlaceholders(page, [
+      { index: 29, height: 200 },
+      { index: 30, height: 200 },
+      { index: 31, height: 200 },
+    ]);
+    const before = await rowTop(page, "row-29");
+    if (before === null) throw new Error("row-29 is not mounted");
+
+    await loadUnderLockWithReaderScroll(
+      page,
+      [
+        { index: 29, height: 100 },
+        { index: 30, height: 100 },
+        { index: 31, height: 100 },
+      ],
+      150,
+    );
+
+    // No row inside the view is left that did not load: the row under the
+    // top stays where the reader's scroll put it.
+    await expectRowTopAt(page, "row-29", before + 150);
   });
 });

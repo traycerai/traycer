@@ -49,7 +49,11 @@ import { isRecord } from "@/lib/editor/prosemirror-json";
  * list reported;
  * `__afterReports` is the lock and the deferred frame once it has.
  * `?height=` and `?draw=` set the scroller's height and the list's
- * `drawDistance`.
+ * `drawDistance`. The list types each row by its kind (`getItemType`):
+ * `__makePlaceholders` swaps rows to a placeholder, and `__loadRows` swaps
+ * rows from a placeholder to their content, each in one content commit with a
+ * new height. The list counts a row's type when it measures it, so a row is
+ * made a placeholder and measured before it loads.
  */
 
 /** What an armed run does once the measure has deferred its pass. */
@@ -107,6 +111,11 @@ declare global {
     /** `__listView()` just before the reader's scroll of an
      *  `after-deferred-frame` release. */
     __lockAtReader?: ListView | null;
+    /** One content commit: the rows swap to a placeholder, at a new height. */
+    __makePlaceholders?: (changes: readonly RowChange[]) => void;
+    /** One content commit: the rows swap from a placeholder to their content,
+     *  at a new height. */
+    __loadRows?: (changes: readonly RowChange[]) => void;
     /** One-shot: a row resized in the frame callback of an
      *  `after-deferred-frame` release, after the reader's scroll. */
     __lateResize?: LateResize | null;
@@ -141,8 +150,18 @@ interface SizeChange {
   readonly size: number;
 }
 
+/** What a row shows: a placeholder, or the content that replaces it. The list
+ *  types each row by it (`getItemType`). */
+type RowKind = "placeholder" | "row";
+
+interface RowChange {
+  readonly index: number;
+  readonly height: number;
+}
+
 interface Row {
   readonly id: string;
+  readonly kind: RowKind;
   readonly height: number;
   readonly label: string;
 }
@@ -155,6 +174,7 @@ interface Rows {
 
 const INITIAL_ROWS: readonly Row[] = Array.from({ length: 60 }, (_, index) => ({
   id: `row-${String(index)}`,
+  kind: "row",
   height: 100,
   label: `row ${String(index)}`,
 }));
@@ -309,7 +329,7 @@ export function Harness() {
       replaceRows((current) => {
         const id = `row-${String(nextId.current)}`;
         nextId.current += 1;
-        return [...current, { id, height: 100, label: id }];
+        return [...current, { id, kind: "row", height: 100, label: id }];
       });
     };
     const scroller = scrollerNode();
@@ -385,11 +405,32 @@ export function Harness() {
       finishArmed(node, armed);
     };
     window.__structural = appendRow;
+    const setKinds = (kind: RowKind, changes: readonly RowChange[]): void => {
+      flushSync(() => {
+        setRows((current) => ({
+          rows: current.rows.map((row, index) => {
+            const change = changes.find((entry) => entry.index === index);
+            return change === undefined
+              ? row
+              : { ...row, kind, height: change.height };
+          }),
+          // The list's configuration stays as the commit before this left
+          // it: a lock the data channel took is not this commit's to drop.
+          structural: current.structural,
+        }));
+      });
+    };
+    window.__makePlaceholders = (changes) => {
+      setKinds("placeholder", changes);
+    };
+    window.__loadRows = (changes) => {
+      setKinds("row", changes);
+    };
     window.__structuralPrepend = () => {
       replaceRows((current) => {
         const id = `row-${String(nextId.current)}`;
         nextId.current += 1;
-        return [{ id, height: 100, label: id }, ...current];
+        return [{ id, kind: "row", height: 100, label: id }, ...current];
       });
     };
     window.__scrollToIndex = (index) => {
@@ -438,6 +479,7 @@ export function Harness() {
       renderItem={({ item }) => (
         <div
           data-row={item.id}
+          data-kind={item.kind}
           style={{
             height: item.height,
             boxSizing: "border-box",
@@ -445,9 +487,14 @@ export function Harness() {
             padding: 8,
           }}
         >
-          {item.label}
+          {item.kind === "placeholder" ? (
+            <span data-placeholder="" />
+          ) : (
+            item.label
+          )}
         </div>
       )}
+      getItemType={(item) => item.kind}
       estimatedItemSize={100}
       drawDistance={DRAW_DISTANCE}
       maintainVisibleContentPosition={
