@@ -42,14 +42,16 @@ function resolveTombstonedProfileLabel(
   // what makes that a property of the code instead of a property of uuids.
   // Do not "simplify" it back below the match.
   if (anchor.hostId !== hostId) return { label, removedOnThisHost: false };
-  // A profile folded into a row that lists the anchor's id as an alias is the same account.
+  // A profile folded into a row that lists the anchor's id as an alias is the
+  // same account. Only a removal this host records is called removed: an id
+  // the list neither lists nor records proves nothing about the account.
   const pin = resolveProfilePin(
     state.profiles,
     removedProfiles.filter((entry) => entry.providerId === providerId),
     anchor.profileId,
   );
   if (pin.kind === "row") return null;
-  return { label, removedOnThisHost: true };
+  return { label, removedOnThisHost: pin.kind === "removed" };
 }
 
 /**

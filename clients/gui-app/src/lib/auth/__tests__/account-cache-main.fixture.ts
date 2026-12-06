@@ -212,7 +212,6 @@ async function launchMain(
             epoch: 1,
           },
         ],
-        evictedThrough: 0,
       });
       await service.flush();
     },

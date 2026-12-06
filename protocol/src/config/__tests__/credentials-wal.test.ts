@@ -103,11 +103,11 @@ describe("credentials WAL", () => {
   });
 
   async function history() {
-    const { receipts, evictedThrough } = await reconcileRetirements(
+    const { receipts } = await reconcileRetirements(
       paths,
       await readSidecar(paths.metaPath),
     );
-    return { receipts, evictedThrough };
+    return { receipts };
   }
 
   it("keeps token-free receipt hashes across a core-only writer", async () => {
@@ -142,7 +142,6 @@ describe("credentials WAL", () => {
           epoch: signedOut.epoch,
         },
       ],
-      evictedThrough: 0,
     };
     expect(await history()).toEqual(expected);
     const core = readFileSync(paths.metaPath, "utf8");
@@ -173,76 +172,6 @@ describe("credentials WAL", () => {
     expect((await readCredentialsFile(paths.credentialsPath))?.user).toEqual(
       CREDS.user,
     );
-  });
-
-  it("records the newest receipt epoch its cap drops, and nothing for a superseded one", async () => {
-    const receipts = Array.from({ length: 64 }, (_, index) => ({
-      accountHash: credentialAccountHash(`user-${index}`),
-      id: `00000000-0000-4000-8000-${index.toString(16).padStart(12, "0")}`,
-      epoch: index + 1,
-    }));
-    writeFileSync(
-      `${paths.credentialsPath}.retirements.json`,
-      JSON.stringify({ receipts, evictedThrough: 0, pending: null }),
-    );
-    let state: SidecarState = {
-      epoch: receipts.length,
-      lastMutation: "signOut",
-      mtimeFloorMs: 0,
-      pending: null,
-    };
-    await writeSidecarState(paths.metaPath, state);
-    const signOut = async (accountId: string): Promise<SidecarState> => {
-      state = committed(
-        await commitMutation({
-          paths,
-          op: "signIn",
-          target: {
-            kind: "write",
-            credentials: { ...CREDS, user: { ...CREDS.user, id: accountId } },
-          },
-          currentState: state,
-        }),
-      ).state;
-      state = committed(
-        await commitMutation({
-          paths,
-          op: "signOut",
-          target: {
-            kind: "delete",
-            retirementAccountHash: credentialAccountHash(accountId),
-          },
-          currentState: state,
-        }),
-      ).state;
-      return state;
-    };
-    const [first] = receipts;
-    // A second sign-out of a retained account replaces its receipt: no
-    // sign-out is lost, so nothing is recorded as dropped.
-    await signOut("user-1");
-    expect((await history()).receipts).toHaveLength(64);
-    // A full list says it has dropped nothing.
-    expect((await history()).evictedThrough).toBe(0);
-
-    await signOut("user-64");
-    expect((await history()).receipts).toHaveLength(64);
-    expect((await history()).receipts[0]?.accountHash).not.toBe(
-      first?.accountHash,
-    );
-    expect((await history()).evictedThrough).toBe(first?.epoch);
-
-    await writeCredentialsFile(
-      paths.credentialsPath,
-      CREDS,
-      state.mtimeFloorMs,
-    );
-    await writeSidecarState(paths.metaPath, {
-      ...state,
-      epoch: state.epoch + 1,
-      lastMutation: "signIn",
-    });
-    expect((await history()).evictedThrough).toBe(first?.epoch);
   });
 
   describe("digestCredentials", () => {

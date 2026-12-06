@@ -350,10 +350,18 @@ describe("AuthService", () => {
       projectedSignedIn("user-2", "account-b-token"),
     );
     await bStarted.promise;
+    const secondUsers: Array<string | null> = [];
+    const stopSecondUsers = second.auth.useAuthStore.subscribe((state) => {
+      secondUsers.push(state.profile?.userId ?? null);
+    });
     holdA.resolve(await okWithProfileForUser("user-1"));
     await inbound[0];
     holdB.resolve(await okWithProfileForUser("user-2"));
     await inbound[1];
+    stopSecondUsers();
+    // The sibling's held A validation answers after B reached it: A must never
+    // be projected into that window.
+    expect(secondUsers).not.toContain("user-1");
 
     await vi.waitFor(() => {
       expect(first.auth.useAuthStore.getState().profile?.userId).toBe("user-2");
@@ -470,6 +478,7 @@ describe("AuthService", () => {
     expect(window.storage.boundAccountPreferences()).toBeNull();
     await main.flush();
     const reopened = await freshAccountRecords(main, "user-1");
+    expect(reopened).not.toBeNull();
     for (const key of ACCOUNT_PREFERENCE_KEYS) {
       expect(reopened?.records[key]?.value ?? null).toBeNull();
     }
@@ -907,8 +916,9 @@ describe("AuthService", () => {
     });
     expect(secondStorage.boundAccountPreferences()?.accountId).toBe("user-1");
     const reopened = await freshAccountRecords(main, "user-1");
+    expect(reopened).not.toBeNull();
     for (const key of ACCOUNT_PREFERENCE_KEYS) {
-      expect(reopened?.records[key]?.value).not.toBeNull();
+      expect(reopened?.records[key]?.value ?? null).not.toBeNull();
     }
     expect(main.admissions.current()).toEqual(admissionA);
 

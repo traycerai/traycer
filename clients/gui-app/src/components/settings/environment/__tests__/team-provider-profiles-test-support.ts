@@ -10,6 +10,14 @@ import {
   resetTeamPageHarness,
 } from "./team-configuration-test-support";
 
+const links = vi.hoisted(() => ({
+  openLink:
+    vi.fn<(url: string, kind: string, event: unknown) => Promise<void>>(),
+}));
+
+/** The link seam every team Providers page opens its links through. */
+export const teamOpenLink = links.openLink;
+
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostClient: () => requireTeamHostClient(),
@@ -32,7 +40,7 @@ vi.mock("@/components/settings/secrets/secret-row", () => ({
   SecretRow: () => null,
 }));
 vi.mock("@/lib/links/open-link", () => ({
-  useOpenLink: () => () => Promise.resolve(),
+  useOpenLink: () => links.openLink,
 }));
 vi.mock("sonner", () => ({
   toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), message: vi.fn() },
@@ -50,4 +58,6 @@ afterEach(() => {
 
 beforeEach(() => {
   resetNegotiatedManifests();
+  links.openLink.mockReset();
+  links.openLink.mockResolvedValue(undefined);
 });

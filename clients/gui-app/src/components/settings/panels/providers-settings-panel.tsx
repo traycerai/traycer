@@ -91,10 +91,7 @@ import { ProviderMcpTab } from "./provider-mcp-tab";
 import { ProviderModelProvidersTab } from "./provider-model-providers-tab";
 import { ProviderPluginsTab } from "./provider-plugins-tab";
 import { ProviderSkillsTab } from "./provider-skills-tab";
-import {
-  isProviderUsageAllowed,
-  resolveRateLimitFetchEligibility,
-} from "@/lib/rate-limit-providers";
+import { resolveRateLimitFetchEligibility } from "@/lib/rate-limit-providers";
 import {
   AddProviderProfileDialog,
   type FailedProviderProfileAttempt,
@@ -389,8 +386,7 @@ const PROVIDER_DESCRIPTIONS: Record<ProviderId, string> = {
   omp: "Oh My Pi - can1357's coding CLI via your linked provider subscriptions.",
   reasonix:
     "Reasonix - a coding CLI you point at your own model provider; keys live in Reasonix's own store, set up from its terminal wizard.",
-  antigravity:
-    "Antigravity - Google's agent server via your Google account; Traycer can sign the terminal account in or switch its Google account, but never signs it out.",
+  antigravity: "Antigravity agent via your Google account.",
   commandcode:
     "Command Code - a coding CLI via your Command Code account; install it yourself and sign in from a terminal.",
 };
@@ -1612,12 +1608,13 @@ function ProviderDetail({
     useContext(ProvidersPanelViewContext),
   );
   const tabLabel = (tab: ProviderTabKey): string =>
-    tab === "usage" && !isProviderUsageAllowed(providerId)
+    tab === "usage" && providerId === "antigravity"
       ? "Profiles"
       : PROVIDER_TAB_LABELS[tab];
   // Bundled once here (rather than threaded as eight separate props) since
   // only the "usage" ("Profiles & Limits") tab body needs the profile-
   // management surface - the other tabs never see it.
+  const openAddProfile = (): void => setAddProfileOpen(true);
   const profileTab: ProviderProfileTabProps = {
     profileRecordsEnvironmentId,
     hostId,
@@ -1626,7 +1623,8 @@ function ProviderDetail({
     credentialRefusal,
     startInReauth: shouldStartInReauth,
     failedAttempt: failedProfileAttempt,
-    onAddProfile: () => setAddProfileOpen(true),
+    onAddProfile: openAddProfile,
+    onUsageSignIn: canAddProfile ? openAddProfile : null,
     onDismissFailedAttempt: () => setFailedProfileAttempt(null),
     selectedProfileId,
     onSelectedProfileIdChange: setSelectedProfileId,
@@ -1854,6 +1852,7 @@ interface ProviderProfileTabProps {
   readonly hostId: string | null;
   readonly isSelectedHostLocal: boolean;
   readonly canAddProfile: boolean;
+  readonly onUsageSignIn: (() => void) | null;
   /** `useHostCredentialRefusal` for the scoped host; see `canAddProfile`. */
   readonly credentialRefusal: string | null;
   readonly startInReauth: boolean;
@@ -2049,6 +2048,7 @@ function ProviderTabBody({
             {state.profiles.length === 0 ? (
               <ProviderRateLimitForProvider
                 providerId={state.providerId}
+                onSignIn={profileTab.onUsageSignIn}
                 profileId={null}
                 usageUpdatedAt={null}
                 fetchEligible={resolveRateLimitFetchEligibility(state).ambient}

@@ -425,7 +425,6 @@ describe("main owns retirement: sign-out lifecycle", () => {
 
         await pair.main.service.observeAccountRetirements({
           receipts: [],
-          evictedThrough: 0,
         });
         await vi.waitFor(() => {
           expect(firstSurface.getState().selections.surface).toBe("saved-a");
@@ -544,7 +543,7 @@ describe("main owns retirement: sign-out lifecycle", () => {
         expect(pair.session.get().profile).toBeNull();
         expect(shared.browserPrincipal(pair.session)).toBeNull();
         expect(shared.trayUserId(pair.session)).toBeNull();
-        expect(await shared.accountPresent(pair.main, "user-1")).toBe(false);
+        expect(await shared.accountAbsent(pair.main, "user-1")).toBe(true);
         expect(await shared.credentialsUser(pair.file.environment)).toBeNull();
       } finally {
         dispose();
@@ -593,7 +592,7 @@ describe("main owns retirement: sign-out lifecycle", () => {
         expect(shared.windowFace(pair.second).status).toBe("signed-out");
         expect(shared.browserPrincipal(pair.session)).toBeNull();
         expect(shared.trayUserId(pair.session)).toBeNull();
-        expect(await shared.accountPresent(pair.main, "user-1")).toBe(false);
+        expect(await shared.accountAbsent(pair.main, "user-1")).toBe(true);
         expect(await shared.accountPresent(pair.main, "user-2")).toBe(true);
       } finally {
         dispose();
@@ -793,7 +792,7 @@ describe("main owns retirement: sign-out lifecycle", () => {
         await blockingWrite;
         await pair.main.flush();
         await vi.waitFor(async () => {
-          expect(await shared.accountPresent(pair.main, "user-1")).toBe(false);
+          expect(await shared.accountAbsent(pair.main, "user-1")).toBe(true);
           await expectNoStagedIntents();
           expect(shared.mountedStaging(pair.first)).toBeNull();
           expect(shared.mountedStaging(pair.second)).toBeNull();

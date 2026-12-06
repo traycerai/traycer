@@ -46,7 +46,6 @@ import {
   normalizeLegacySendHeaders,
   orphanedSendKeys,
   sendEntryOwnedBy,
-  undeliveredSendAccountHashes,
 } from "./undelivered-send-retirement";
 
 export const UNDELIVERED_SENDS_FILE_NAME = "undelivered-sends.json";
@@ -269,9 +268,8 @@ export class UndeliveredSendsStore {
   private expiry: DesktopStateTimer | null = null;
   private readonly retiredAccounts = new Set<string>();
   private accountEvidenceReady = (): boolean => true;
-  private legacyRetiredAccounts: (
-    entries: ReadonlyMap<string, string>,
-  ) => ReadonlySet<string> = () => NO_RETIRED_ACCOUNTS;
+  private legacyRetiredAccounts: () => ReadonlySet<string> = () =>
+    NO_RETIRED_ACCOUNTS;
   private retryAttempt = 0;
   private unreadableJournalReported = false;
   private writeFailures = 0;
@@ -376,9 +374,7 @@ export class UndeliveredSendsStore {
 
   setAccountRetirementEvidence(
     ready: () => boolean,
-    retiredAccounts: (
-      entries: ReadonlyMap<string, string>,
-    ) => ReadonlySet<string>,
+    retiredAccounts: () => ReadonlySet<string>,
   ): void {
     this.accountEvidenceReady = ready;
     this.legacyRetiredAccounts = retiredAccounts;
@@ -387,60 +383,6 @@ export class UndeliveredSendsStore {
   accountRetirementEvidenceChanged(): void {
     if (this.accountEvidenceReady() && this.state.kind !== "ready") this.load();
     else this.emitAll();
-  }
-
-  /** Read the owners before the account evidence lets the records load. */
-  accountOwnerHashes(cutoff: number): ReadonlySet<string> | null {
-    const live = this.readRecoverableLive(cutoff);
-    if (live === null) return null;
-    const { parsed } = live;
-    const hashes = new Set(undeliveredSendAccountHashes(parsed.entries));
-    if (this.state.kind === "ready") {
-      for (const hash of undeliveredSendAccountHashes(this.state.entries))
-        hashes.add(hash);
-    }
-    let names: readonly string[];
-    try {
-      names = this.sendDirectoryFiles();
-    } catch {
-      return null;
-    }
-    const quarantined = this.quarantinedImportReceipt(parsed.imported, names);
-    if (quarantined === null) return null;
-    // Retirement can rewrite the file from this ready snapshot after discovery.
-    if (quarantined && this.state.kind === "ready" && !this.state.imported)
-      this.state = { ...this.state, imported: true };
-    try {
-      for (const name of names) {
-        if (isSendRecoveryFile(name)) {
-          const archive = this.readQuarantinedFile(name);
-          if (archive === null) continue;
-          for (const hash of undeliveredSendAccountHashes(archive.entries))
-            hashes.add(hash);
-          continue;
-        }
-        if (
-          !name.startsWith(HELD_JOURNAL_PREFIX) ||
-          (!name.endsWith(".json") && !name.endsWith(".json.prev")) ||
-          parsed.replayed.includes(name) ||
-          this.options.ledger.clearOwes(name)
-        )
-          continue;
-        const read = this.readJournal(name);
-        if (read.kind === "error") return null;
-        const entries =
-          read.kind === "journal"
-            ? read.journal.writes
-            : read.text === null
-              ? []
-              : recoverQuarantinedSends(read.text);
-        for (const hash of undeliveredSendAccountHashes(entries))
-          hashes.add(hash);
-      }
-    } catch {
-      return null;
-    }
-    return hashes;
   }
 
   /** Read the file. Called once the service has loaded, before any window exists. */
@@ -761,7 +703,7 @@ export class UndeliveredSendsStore {
   } {
     const entries = new Map(Object.entries(offered));
     normalizeLegacySendHeaders(entries);
-    const accounts = this.legacyRetiredAccounts(entries);
+    const accounts = this.legacyRetiredAccounts();
     for (const key of accountSendKeys(entries, accounts)) entries.delete(key);
     return { entries, accounts };
   }
@@ -1012,7 +954,7 @@ export class UndeliveredSendsStore {
           },
           fence,
         );
-        if (committed !== null) return unavailable(committed);
+        if (committed.kind === "refused") return unavailable(committed.reason);
         if (
           applied.changedKeys.some((key) => {
             const value = entries.get(key);
@@ -1047,6 +989,15 @@ export class UndeliveredSendsStore {
           entries,
           caller.windowId,
         );
+        // Memory holds the change the disk shows, so every window is told
+        // of it. The answer says it is not proven saved: a value read back
+        // afterwards proves nothing.
+        if (committed.kind === "unproven")
+          return {
+            ...undecided("the change could not be proven saved"),
+            changedKeys: applied.changedKeys,
+            evictedKeys: applied.evictedKeys,
+          };
         return written;
       }
     }
@@ -1518,13 +1469,17 @@ export class UndeliveredSendsStore {
   }
 
   /**
-   * Make `next` the store's state once it is on disk. Answers `null` when it
-   * is, or why it is not; then memory holds what the disk holds.
+   * Make `next` the store's state once it is on disk, and answer how far it
+   * got; memory holds what the disk holds. `unproven`: `next` is in place
+   * and could not be put back, so it is the state without being proven
+   * durable.
    */
   private commit(
     next: ReadyState,
     fence: UndeliveredSendsClearFence,
-  ): string | null {
+  ):
+    | { readonly kind: "saved" | "unproven" }
+    | { readonly kind: "refused"; readonly reason: string } {
     const text = fileText(next, fence.generation, this.replayedJournals);
     const outcome = this.writeText(text);
     if (outcome.kind === "committed") {
@@ -1532,14 +1487,14 @@ export class UndeliveredSendsStore {
       this.state = next;
       this.text = text;
       this.settleRewrite();
-      return null;
+      return { kind: "saved" };
     }
     if (outcome.kind === "failed") {
       this.noteWriteFailure(
         "[desktop-state] could not save undelivered sends; refused",
         outcome.error,
       );
-      return "the change could not be saved";
+      return { kind: "refused", reason: "the change could not be saved" };
     }
     // The new file is in place but not proven durable. Put the old text
     // back, then serve what is there, as a confirmed save does.
@@ -1557,7 +1512,7 @@ export class UndeliveredSendsStore {
       this.state = next;
       this.text = text;
       this.settleRewrite();
-      return null;
+      return { kind: "unproven" };
     }
     this.text = liveText;
     const parsed = parseFile(liveText, fence.cutoff);
@@ -1577,7 +1532,7 @@ export class UndeliveredSendsStore {
       "[desktop-state] could not prove undelivered sends saved; rolled back",
       outcome.error,
     );
-    return "the change could not be proven saved";
+    return { kind: "refused", reason: "the change could not be proven saved" };
   }
 
   private noteWriteFailure(message: string, error: unknown): void {

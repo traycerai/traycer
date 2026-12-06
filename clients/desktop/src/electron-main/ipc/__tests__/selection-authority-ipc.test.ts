@@ -66,7 +66,6 @@ import {
   credentialAccountHash,
   type CredentialAccountRetirement,
 } from "@traycer/protocol/config/credentials-wal";
-import { keptReceipts } from "../../desktop-state/__tests__/desktop-state-test-support";
 import {
   DesktopStateService,
   nodeDesktopStateFs,
@@ -1111,7 +1110,7 @@ describe("local auth-session restore", () => {
             warn: () => undefined,
             error: () => undefined,
           },
-          readAccountRetirements: () => Promise.resolve(keptReceipts(receipts)),
+          readAccountRetirements: () => Promise.resolve({ receipts }),
         });
       const open = async () => {
         const desktopState = newService();
@@ -1147,9 +1146,7 @@ describe("local auth-session restore", () => {
         });
         const first = await open();
         try {
-          await first.desktopState.observeAccountRetirements(
-            keptReceipts(receipts),
-          );
+          await first.desktopState.observeAccountRetirements({ receipts });
           const restored = await attach();
           expect(restored.snapshot.preferredHostId).toBeNull();
           if (saveFresh) {
@@ -1160,9 +1157,7 @@ describe("local auth-session restore", () => {
                 epoch: 2,
               },
             ];
-            await first.desktopState.observeAccountRetirements(
-              keptReceipts(receipts),
-            );
+            await first.desktopState.observeAccountRetirements({ receipts });
             await expect(
               activateHandler()(sender(101), restored.incarnationId, remote),
             ).resolves.toEqual({ ok: false, reason: "persist-failed" });
@@ -1212,7 +1207,7 @@ describe("local auth-session restore", () => {
           error: () => undefined,
         },
         readAccountRetirements: () =>
-          Promise.resolve(keptReceipts([...receipts])),
+          Promise.resolve({ receipts: [...receipts] }),
       });
       await desktopState.load();
       const { bridge, registry, authSession } = buildBridge({
@@ -1259,9 +1254,7 @@ describe("local auth-session restore", () => {
         // The file cannot be replaced during the sign-out; the deletion waits.
         const blocked = `${preferredPath}.tmp`;
         await mkdir(blocked);
-        await first.desktopState.observeAccountRetirements(
-          keptReceipts(receipts),
-        );
+        await first.desktopState.observeAccountRetirements({ receipts });
         expect(await savedIdentities()).toEqual(["user-a", "user-b"]);
         await rm(blocked, { recursive: true });
         // The first retry is a second out.
