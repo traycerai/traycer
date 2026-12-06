@@ -124,6 +124,13 @@ import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import { QUEUE_EDIT_STEER_OFF_NOTE } from "./queue-edit-draft-pill";
 import { QUEUE_EDIT_FOLDERS_READ_ONLY_NOTE } from "@/components/home/host-workspace-selector/workspace-run-item";
 import { ChatComposerEditorSlot } from "./chat-composer-editor-slot";
+import {
+  ComposerStartupTextContext,
+  ComposerStartupTileContext,
+  type ComposerStartupText,
+} from "./composer-startup-text-context";
+import { takeStartupKeys } from "@/lib/composer/startup-keys";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { ChatComposerToolbarSlot } from "./chat-composer-toolbar-slot";
 import { ComposerTileIdProvider } from "@/components/home/composer/composer-tile-context";
 import { createComposerPickerStore } from "./picker/composer-picker-store";
@@ -805,6 +812,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
     draftIsPlaceholder,
     handleDocumentChange,
     handleSelectionChange,
+    applyPendingDraft,
   } = useChatComposerDraft({
     address: draftAddress,
     hostId: tabHostId,
@@ -813,6 +821,22 @@ function ChatComposerImpl(props: ChatComposerProps) {
     chatTitle,
     epicTitle,
   });
+  // Text typed while the window was starting, when this composer is in the
+  // tile the window restored. It goes into the draft as it is now: one that
+  // arrived while the editor was being built is applied first.
+  const startupTile = use(ComposerStartupTileContext);
+  const signedInUserId = useAuthStore((state) => state.profile?.userId ?? null);
+  const startupText = useMemo<ComposerStartupText>(
+    () => ({
+      take: () => {
+        if (startupTile === null) return null;
+        const text = takeStartupKeys(startupTile, signedInUserId);
+        if (text !== null) applyPendingDraft();
+        return text;
+      },
+    }),
+    [applyPendingDraft, signedInUserId, startupTile],
+  );
 
   const { dictationControl, dictationPreparing } = useComposerDictation({
     editorRef,
@@ -1370,30 +1394,32 @@ function ChatComposerImpl(props: ChatComposerProps) {
                     />
                   }
                   editor={
-                    <ChatComposerEditorSlot
-                      ref={editorRef}
-                      pickerStore={pickerStore}
-                      initialContent={initialContent}
-                      initialSelection={initialSelection}
-                      slashProviderId={harnessId}
-                      hasPastedImageBytes={hasPastedImageBytes}
-                      ingestPastedComposerImages={ingestPastedComposerImages}
-                      isActive={focused}
-                      disabled={false}
-                      onDocumentChange={handleDocumentChangeNotingEdit}
-                      onAuthoredDocumentChange={handleAuthoredDocumentChange}
-                      onUserInput={handleUserInput}
-                      onSelectionChange={handleSelectionChange}
-                      onSubmit={handleSubmitDraft}
-                      steerHintActive={steerHintActive}
-                      suggestedPrompt={offeredSuggestion}
-                      onAcceptSuggestion={fillSuggestedPrompt}
-                      onPaste={onPaste}
-                      onDragOver={onDragOver}
-                      onDrop={onDrop}
-                      onEditorReady={handleEditorReady}
-                      onFocus={handleComposerFocus}
-                    />
+                    <ComposerStartupTextContext value={startupText}>
+                      <ChatComposerEditorSlot
+                        ref={editorRef}
+                        pickerStore={pickerStore}
+                        initialContent={initialContent}
+                        initialSelection={initialSelection}
+                        slashProviderId={harnessId}
+                        hasPastedImageBytes={hasPastedImageBytes}
+                        ingestPastedComposerImages={ingestPastedComposerImages}
+                        isActive={focused}
+                        disabled={false}
+                        onDocumentChange={handleDocumentChangeNotingEdit}
+                        onAuthoredDocumentChange={handleAuthoredDocumentChange}
+                        onUserInput={handleUserInput}
+                        onSelectionChange={handleSelectionChange}
+                        onSubmit={handleSubmitDraft}
+                        steerHintActive={steerHintActive}
+                        suggestedPrompt={offeredSuggestion}
+                        onAcceptSuggestion={fillSuggestedPrompt}
+                        onPaste={onPaste}
+                        onDragOver={onDragOver}
+                        onDrop={onDrop}
+                        onEditorReady={handleEditorReady}
+                        onFocus={handleComposerFocus}
+                      />
+                    </ComposerStartupTextContext>
                   }
                   toolbar={
                     <ChatComposerToolbarSlot
