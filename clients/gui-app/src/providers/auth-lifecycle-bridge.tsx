@@ -1,3 +1,4 @@
+import { clearDraftReservations } from "@/lib/epics/ready-draft-session";
 import { useCallback, useRef, type ReactNode } from "react";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { disposeAllChatSessions } from "@/lib/registries/chat-session-registry";
@@ -86,6 +87,7 @@ export function EpicSessionLifecycleBridge(
       // identity's create markers.
       clearSessionCreatedEpics();
       clearLandedInitialChats();
+      clearDraftReservations();
       // A released computer this window remembered was the outgoing person's.
       processReleasedHosts.forgetAll();
       // Settings selections and pending entries belong to this account.

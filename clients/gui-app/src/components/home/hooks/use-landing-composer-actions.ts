@@ -1,3 +1,4 @@
+import { takeDraftReservation } from "@/lib/epics/ready-draft-session";
 import {
   applyAccountWrite,
   captureAccountWriteLifetime,
@@ -733,8 +734,9 @@ export function useLandingComposerActions(
       // rides as a sibling of the per-chat settings on the initial message.
       const accountContext = useAccountContextStore.getState().accountContext;
 
-      const epicId = uuidv4();
-      const chatId = uuidv4();
+      const reserved = takeDraftReservation(attempt.draftId);
+      const epicId = reserved?.epicId ?? uuidv4();
+      const chatId = reserved?.chatId ?? uuidv4();
       // Pre-mint so the same ids ride on `epic.createChat`'s `initialMessage`
       // (turn-overlap) and any fallback `send`; the host dedupes on them.
       const messageId = uuidv4();

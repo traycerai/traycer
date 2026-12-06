@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";
-import { chatRunSettingsSchema } from "@traycer/protocol/persistence/epic/schemas";
+import { chatRunSettingsSchema } from "@traycer/protocol/persistence/epic/foundation";
 
 /**
  * A Start-page draft being written: the task and chat ids it reserved, the

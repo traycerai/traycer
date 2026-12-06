@@ -1,3 +1,6 @@
+import { useReadyDraftSession } from "@/lib/epics/ready-draft-session";
+import { orderFoldersPrimaryFirst } from "@/lib/worktree/resolve-primary-path";
+import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
 import {
   accountPreferencesServedByMainProcess,
@@ -604,6 +607,25 @@ function ComputerLandingComposer(
       };
     }),
   );
+  const readyDraftWorkspacePaths = useMemo(
+    () =>
+      landingEditMark.workspace === null
+        ? []
+        : orderFoldersPrimaryFirst(
+            landingEditMark.workspace.folders,
+            landingEditMark.workspace.primaryPath,
+          ),
+    [landingEditMark.workspace],
+  );
+  useReadyDraftSession({
+    draftId,
+    hostId: resolvedHostId,
+    hasText:
+      landingEditMark.content !== null &&
+      !isEmptyLandingDraftContent(landingEditMark.content),
+    settings: landingEditMark.settings,
+    workspacePaths: readyDraftWorkspacePaths,
+  });
   const seenEditMark = useRef<typeof landingEditMark | null>(null);
   useEffect(() => {
     const seen = seenEditMark.current;

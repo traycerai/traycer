@@ -1154,6 +1154,7 @@ export const HOST_STREAM_RPC_ROUTES = {
   "providers.changed": "target-host",
   "resources.subscribe": "target-host",
   "sandboxSetup.subscribe": "target-host",
+  "chat.readyDraft.subscribe": "target-host",
   "sessionImport.run": "target-host",
   "sessionImport.scan": "target-host",
   "simulator.sessions": "target-host",

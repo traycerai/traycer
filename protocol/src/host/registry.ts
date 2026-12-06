@@ -1417,6 +1417,7 @@ import {
   sandboxSetupRecordTaskStartedV10,
   sandboxSetupSubscribeV10,
 } from "@traycer/protocol/host/sandbox-setup";
+import { chatReadyDraftSubscribeV10 } from "@traycer/protocol/host/agent/gui/ready-draft";
 import {
   environmentBindingReadV10,
   environmentHostBindV10,
@@ -16044,6 +16045,14 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       latestMinor: 0,
       versions: {
         0: { contract: sandboxSetupSubscribeV10 },
+      },
+    },
+  },
+  "chat.readyDraft.subscribe": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: chatReadyDraftSubscribeV10 },
       },
     },
   },
