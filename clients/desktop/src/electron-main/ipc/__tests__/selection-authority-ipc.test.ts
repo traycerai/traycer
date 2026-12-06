@@ -1167,7 +1167,12 @@ describe("local auth-session restore", () => {
             RunnerHostInvoke.desktopStateClear,
           );
           if (clear === undefined) throw new Error("clear handler missing");
-          await clear(sender(101), { requestId: "clear" });
+          await expect(
+            clear(sender(101), { requestId: "clear" }),
+          ).resolves.toMatchObject({
+            requestId: "clear",
+            revision: expect.any(Number),
+          });
         } finally {
           first.bridge.dispose();
         }
@@ -1275,7 +1280,12 @@ describe("local auth-session restore", () => {
           RunnerHostInvoke.desktopStateClear,
         );
         if (clear === undefined) throw new Error("clear handler missing");
-        await clear(sender(101), { requestId: "clear" });
+        await expect(
+          clear(sender(101), { requestId: "clear" }),
+        ).resolves.toMatchObject({
+          requestId: "clear",
+          revision: expect.any(Number),
+        });
         expect(await savedIdentities()).toEqual(["user-b", "user-a"]);
       } finally {
         second.bridge.dispose();

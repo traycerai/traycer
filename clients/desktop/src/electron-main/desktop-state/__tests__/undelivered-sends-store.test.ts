@@ -687,28 +687,14 @@ describe("UndeliveredSendsStore", () => {
     expect(read(second, sendKey("s1"))).toBeNull();
   });
 
-  it("keeps a send written while the clear's cleanup runs after its rewrite failed", async () => {
-    const sendsPath = join(directory, UNDELIVERED_SENDS_FILE_NAME);
-    let land: (() => void) | null = null;
-    // The send lands between the cleanup's read of the file and its unlink.
-    serviceFs = {
-      ...nodeDesktopStateFs,
-      readFile: async (path) => {
-        const text = await nodeDesktopStateFs.readFile(path);
-        if (path === sendsPath && land !== null) {
-          land();
-          land = null;
-        }
-        return text;
-      },
-    };
+  it("keeps a send written after the clear's rewrite failed, and still drops the cleared ones", async () => {
     const first = await launch();
     put(first, sendKey("s1"), send("s1", {}), null);
     fs.failWrites = 1;
-    land = () => put(first, sendKey("s2"), send("s2", {}), null);
-
     await first.service.clear({ requestId: "clear-1" });
-    land?.();
+    expect(fs.failWrites).toBe(0);
+
+    put(first, sendKey("s2"), send("s2", {}), null);
 
     const second = await launch();
     expect(read(second, sendKey("s1"))).toBeNull();

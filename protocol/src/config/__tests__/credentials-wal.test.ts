@@ -5,6 +5,7 @@ import {
   rmSync,
   statSync,
   writeFileSync,
+  existsSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -388,7 +389,7 @@ describe("credentials WAL", () => {
       expect(out.state.lastMutation).toBe("signOut");
       expect(out.mtimeMs).toBeNull();
       expect(hasTombstone(out.state)).toBe(true);
-      expect(await readCredentialsFile(paths.credentialsPath)).toBeNull();
+      expect(existsSync(paths.credentialsPath)).toBe(false);
     });
 
     it("keeps the mtime floor strictly increasing across signIn -> signOut -> signIn", async () => {
@@ -445,7 +446,7 @@ describe("credentials WAL", () => {
         mtimeFloorMs: 12345,
         pending: null,
       });
-      expect(await readCredentialsFile(paths.credentialsPath)).toBeNull();
+      expect(existsSync(paths.credentialsPath)).toBe(false);
     });
 
     it("completes a pending sign-out with F already absent (no throw)", async () => {
@@ -591,7 +592,7 @@ describe("credentials WAL", () => {
           pending: null,
           undoTokenDigest: "a".repeat(64),
         });
-        expect(await readCredentialsFile(paths.credentialsPath)).toBeNull();
+        expect(existsSync(paths.credentialsPath)).toBe(false);
       },
     );
 
@@ -655,7 +656,7 @@ describe("credentials WAL", () => {
           kind: "present",
           state,
         });
-        expect(await readCredentialsFile(paths.credentialsPath)).toBeNull();
+        expect(existsSync(paths.credentialsPath)).toBe(false);
         expect(readFileSync(markerPath, "utf8")).toBe(previousMarker);
       },
     );
@@ -706,7 +707,7 @@ describe("credentials WAL", () => {
       expect(recovered.lastMutation).toBe("signOut");
       expect(recovered.epoch).toBeGreaterThan(6);
       expect(recovered.pending).toBeNull();
-      expect(await readCredentialsFile(paths.credentialsPath)).toBeNull();
+      expect(existsSync(paths.credentialsPath)).toBe(false);
     });
 
     it("recovers when a rollback deletes future-dated credentials before a disk-full write", async () => {
@@ -740,7 +741,7 @@ describe("credentials WAL", () => {
       await expect(recoverPending({ paths, state })).rejects.toMatchObject({
         code: "ENOSPC",
       });
-      expect(await readCredentialsFile(paths.credentialsPath)).toBeNull();
+      expect(existsSync(paths.credentialsPath)).toBe(false);
       expect(readFileSync(markerPath, "utf8")).toBe(previousMarker);
 
       const pendingAfterFailure = await readSidecar(paths.metaPath);
