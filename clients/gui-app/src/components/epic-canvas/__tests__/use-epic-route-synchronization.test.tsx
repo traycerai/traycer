@@ -2241,51 +2241,62 @@ describe("useEpicRouteSynchronization", () => {
     });
   });
 
-  it("opens the projected environment-owned team sandbox record with its environment owner key", async () => {
-    await withRealCanvas("Team sandbox record", async ({ tabId, mount }) => {
-      const owner = remoteEntry("team-sandbox", {
-        ...sandboxFacts("team-1"),
-        state: "suspended",
-      });
-      testState.useRealResolver = true;
-      testState.records = [
-        { ...landingRecord("environment-chat", "chat"), hostId: owner.hostId },
-      ];
-      testState.hostDirectory = { [owner.hostId]: owner };
-      testState.openEpicState.chats = {
-        allIds: ["environment-chat"],
-        byId: {
-          "environment-chat": {
-            id: "environment-chat",
-            title: "Environment chat",
-            parentId: null,
-            createdAt: 1,
-            updatedAt: 2,
-            userId: "env_team",
-            ownedByViewer: true,
-            hostId: owner.hostId,
-            isTitleEditedByUser: false,
-            docResident: false,
-            pendingMove: false,
-            archivedAt: null,
-            settings: null,
-          },
-        },
-      } satisfies OpenEpicState["chats"];
-
-      mount(routeIntent(tabId, undefined, undefined));
-
-      await waitFor(() => {
-        expect(openedTileRefs()).toMatchObject([
+  it("opens the projected environment-owned team sandbox record with its environment owner key, in the bots pane", async () => {
+    await withRealCanvas(
+      "Team sandbox record",
+      async ({ store, tabId, mount }) => {
+        const owner = remoteEntry("team-sandbox", {
+          ...sandboxFacts("team-1"),
+          state: "suspended",
+        });
+        testState.useRealResolver = true;
+        testState.records = [
           {
-            id: "environment-chat",
-            type: "chat",
+            ...landingRecord("environment-chat", "chat"),
             hostId: owner.hostId,
-            ownerUserId: "env_team",
           },
-        ]);
-      });
-    });
+        ];
+        testState.hostDirectory = { [owner.hostId]: owner };
+        testState.openEpicState.chats = {
+          allIds: ["environment-chat"],
+          byId: {
+            "environment-chat": {
+              id: "environment-chat",
+              title: "Environment chat",
+              parentId: null,
+              createdAt: 1,
+              updatedAt: 2,
+              userId: "env_team",
+              ownedByViewer: true,
+              hostId: owner.hostId,
+              isTitleEditedByUser: false,
+              docResident: false,
+              pendingMove: false,
+              archivedAt: null,
+              settings: null,
+            },
+          },
+        } satisfies OpenEpicState["chats"];
+
+        mount(routeIntent(tabId, undefined, undefined));
+
+        // A top-level chat is a bot here: it lands in the bots pane, under
+        // its environment owner as a tile would be.
+        await waitFor(() => {
+          expect(botsPaneChatIds(store, tabId)).toEqual(["environment-chat"]);
+        });
+        const tiles = store.getState().canvasByTabId[tabId]?.tilesByInstanceId;
+        expect(
+          Object.values(tiles ?? {}).find(
+            (tile) => tile?.id === "environment-chat",
+          ),
+        ).toMatchObject({
+          type: "chat",
+          hostId: owner.hostId,
+          ownerUserId: "env_team",
+        });
+      },
+    );
   });
 
   describe("a task whose chats only the cloud lists", () => {
