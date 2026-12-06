@@ -10,6 +10,8 @@ import {
 } from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Server } from "node:http";
+import { createHash } from "node:crypto";
 import {
   afterAll,
   afterEach,
@@ -24,6 +26,15 @@ import {
 import { HOST_STORE_FORMAT_REFUSAL_MESSAGE } from "@traycer-clients/shared/host-update/store-format-refusal-copy";
 import { config } from "../../config";
 import { makeMldsaKey } from "../../registry/__tests__/mldsa-test-helpers";
+import { createRegistryClient } from "../../registry/client";
+import {
+  makeSignatureFile,
+  makeKey as makeMinisignKey,
+} from "../../registry/__tests__/minisign-test-helpers";
+import {
+  startFaultServer,
+  closeFaultServer,
+} from "../../registry/__tests__/fault-server-test-helpers";
 import { SERVICE_RUNS_ANOTHER_HOME } from "../../service/home-binding";
 import type { stopHostForRestartWithAttempt } from "../update-mutation";
 import type {
@@ -11338,4 +11349,93 @@ describe("the host refuses the update's claim as unverified or unchecked", () =>
       expect(JSON.stringify(result.data)).not.toContain("--force");
     },
   );
+});
+
+describe("forced host update verifies a registry archive before apply", () => {
+  it("refuses a missing listed ML-DSA archive sidecar without stopping or changing the install", async () => {
+    await seedInstalled("1.0.0");
+    world.runningVersion = "1.0.0";
+    const originalMinisignKeys = config.hostTrustedPubkeys;
+    const originalMldsaKeys = config.hostTrustedMldsaPubkeys;
+    const signingKey = makeMinisignKey();
+    const mldsaKey = makeMldsaKey();
+    config.hostTrustedPubkeys = [signingKey.trustedPublicKey.raw];
+    config.hostTrustedMldsaPubkeys = [mldsaKey.publicKeyText];
+    const archive = Buffer.from("valid minisign archive bytes");
+    const signature = makeSignatureFile({
+      message: archive,
+      key: signingKey,
+      trustedComment: "host archive",
+      prehashed: true,
+    });
+    let baseUrl = "";
+    const servers: Server[] = [];
+    try {
+      baseUrl = await startFaultServer((request, response) => {
+        const path = request.url ?? "";
+        if (path === "/archive") {
+          response.writeHead(200, { "content-length": String(archive.length) });
+          response.end(archive);
+        } else if (path === "/archive.minisig") {
+          response.writeHead(200, {
+            "content-length": String(Buffer.byteLength(signature)),
+          });
+          response.end(signature);
+        } else {
+          response.writeHead(404, { "content-length": "0" });
+          response.end();
+        }
+      }, servers);
+      const verifier = await createRegistryClient({
+        environment: ENVIRONMENT,
+        transport: null,
+        onProgress: null,
+        requireTrustedKeys: true,
+      });
+      const base = fakeRegistry();
+      const registryClient: RegistryClient = {
+        ...verifier,
+        fetchManifest: base.fetchManifest,
+        async resolveAsset(versionRequest, platformKey) {
+          const resolved = await base.resolveAsset(versionRequest, platformKey);
+          return {
+            ...resolved,
+            asset: {
+              ...resolved.asset,
+              url: `${baseUrl}/archive`,
+              signatureUrl: `${baseUrl}/archive.minisig`,
+              sizeBytes: archive.length,
+              sha256: createHash("sha256").update(archive).digest("hex"),
+              publicKeyId: signingKey.trustedPublicKey.keyId,
+            },
+          };
+        },
+      };
+      mocks.downloadAndStageHostInSegment.mockImplementationOnce(
+        async (
+          ...args: Parameters<
+            typeof import("../../installer/download-stage").downloadAndStageHostInSegment
+          >
+        ) => {
+          const actual = await vi.importActual<
+            typeof import("../../installer/download-stage")
+          >("../../installer/download-stage");
+          return actual.downloadAndStageHostInSegment(...args);
+        },
+      );
+      await expect(
+        runUpdate({ force: true, registryClient }),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_VERIFY_FAILED,
+      });
+      expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
+      expect(mocks.stopHostForRestartWithAttempt).not.toHaveBeenCalled();
+      expect(world.installedVersion).toBe("1.0.0");
+      expect(world.runningVersion).toBe("1.0.0");
+    } finally {
+      config.hostTrustedPubkeys = originalMinisignKeys;
+      config.hostTrustedMldsaPubkeys = originalMldsaKeys;
+      await Promise.all(servers.map(closeFaultServer));
+    }
+  });
 });
