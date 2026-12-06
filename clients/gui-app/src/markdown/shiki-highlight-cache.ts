@@ -25,8 +25,13 @@ import { contentFingerprint } from "@/lib/text-hash";
  * 20M-character bound therefore admitted a cache measured in hundreds of
  * megabytes while reporting itself as bounded.
  *
- * Streaming intermediates must never be written (they would churn the whole
- * budget every frame); callers cache only settled blocks.
+ * A fenced block writes through its own {@link HighlightCacheSlot}, which owns
+ * at most one entry: each write replaces the slot's previous one. A streaming
+ * block's highlighted prefixes are written whenever the code holds still for
+ * tailmark's settle window, and a hidden chat's flush cadence outlasts that
+ * window, so a shared writer would keep every prefix of every streamed block;
+ * through its slot a block keeps only its latest prefix, which its settled
+ * code then replaces.
  */
 
 /**
@@ -98,32 +103,54 @@ export interface HighlightRender {
   readonly htmlChars: number;
 }
 
+function removeEntry(key: string): void {
+  const existing = cache.get(key);
+  if (existing === undefined) return;
+  cache.delete(key);
+  totalBytes -= existing.bytes;
+}
+
+/** Whether the entry was stored: one larger than the whole budget is not. */
+function storeEntry(key: string, render: HighlightRender): boolean {
+  const bytes = estimatedHighlightBytes(render.htmlChars);
+  // A single block larger than the whole budget would evict everything and
+  // then exceed the bound anyway; just skip caching it.
+  if (bytes > HIGHLIGHT_CACHE_BYTE_BUDGET) return false;
+  removeEntry(key);
+  cache.set(key, { node: render.node, bytes });
+  totalBytes += bytes;
+  while (totalBytes > HIGHLIGHT_CACHE_BYTE_BUDGET) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey === undefined) break;
+    removeEntry(oldestKey);
+  }
+  return true;
+}
+
 export function setCachedHighlight(
   theme: string,
   lang: string,
   code: string,
   render: HighlightRender,
 ): void {
-  const { node, htmlChars } = render;
-  const bytes = estimatedHighlightBytes(htmlChars);
-  // A single block larger than the whole budget would evict everything and
-  // then exceed the bound anyway; just skip caching it.
-  if (bytes > HIGHLIGHT_CACHE_BYTE_BUDGET) return;
-  const key = cacheKey(theme, lang, code);
-  const existing = cache.get(key);
-  if (existing !== undefined) {
-    cache.delete(key);
-    totalBytes -= existing.bytes;
-  }
-  cache.set(key, { node, bytes });
-  totalBytes += bytes;
-  while (totalBytes > HIGHLIGHT_CACHE_BYTE_BUDGET) {
-    const oldestKey = cache.keys().next().value;
-    if (oldestKey === undefined) break;
-    const oldest = cache.get(oldestKey);
-    cache.delete(oldestKey);
-    if (oldest !== undefined) totalBytes -= oldest.bytes;
-  }
+  storeEntry(cacheKey(theme, lang, code), render);
+}
+
+/** A writer that owns at most one cache entry. */
+export interface HighlightCacheSlot {
+  /** Stores `render`, dropping the entry this slot stored before it. */
+  set(theme: string, lang: string, code: string, render: HighlightRender): void;
+}
+
+export function createHighlightCacheSlot(): HighlightCacheSlot {
+  let ownedKey: string | null = null;
+  return {
+    set(theme, lang, code, render) {
+      const key = cacheKey(theme, lang, code);
+      if (ownedKey !== null && ownedKey !== key) removeEntry(ownedKey);
+      ownedKey = storeEntry(key, render) ? key : null;
+    },
+  };
 }
 
 export function resetHighlightCacheForTests(): void {

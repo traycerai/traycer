@@ -4,6 +4,7 @@ import type { HighlighterCore } from "shiki/core";
 import { trustedMarkupToReactNodes } from "@/lib/trusted-markup";
 import { subscribeResolvedTheme } from "@/lib/theme-applier";
 import {
+  createHighlightCacheSlot,
   getCachedHighlight,
   setCachedHighlight,
 } from "./shiki-highlight-cache";
@@ -160,9 +161,33 @@ class TraycerStreamingHighlighter implements StreamingHighlighter {
 
 const traycerStreamingHighlighter = new TraycerStreamingHighlighter();
 
-/** Shared adapter for StreamingMarkdown and product CodeBlock chrome. */
+/** Shared adapter for StreamingMarkdown's highlighter context. */
 export function getTraycerStreamingHighlighter(): StreamingHighlighter {
   return traycerStreamingHighlighter;
+}
+
+/**
+ * One fenced block's highlighter: the shared engine, readiness bus and cache,
+ * with cache writes that replace each other, so the block owns at most one
+ * entry however many of its streaming prefixes tailmark writes.
+ */
+export function createCodeBlockHighlighter(): StreamingHighlighter {
+  const slot = createHighlightCacheSlot();
+  return {
+    highlight: (code, lang) =>
+      traycerStreamingHighlighter.highlight(code, lang),
+    getCached: (code, lang) =>
+      traycerStreamingHighlighter.getCached(code, lang),
+    setCached: (code, lang, output) => {
+      if (lang.length === 0) return;
+      slot.set(resolveActiveShikiTheme(), lang, code, {
+        node: output.node,
+        htmlChars: output.weight,
+      });
+    },
+    subscribe: (onReadyChange) =>
+      traycerStreamingHighlighter.subscribe(onReadyChange),
+  };
 }
 
 /** Drop singleton readiness state between tests that mock the Shiki boot path. */

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  createHighlightCacheSlot,
   estimatedHighlightBytes,
   getCachedHighlight,
   HIGHLIGHT_CACHE_BYTE_BUDGET,
@@ -109,5 +110,53 @@ describe("shiki highlight MRU cache", () => {
 
     expect(highlightCacheSizeForTests()).toBe(1);
     expect(getCachedHighlight("t", "ts", "same-code")).toBe("v2");
+  });
+});
+
+describe("highlight cache slot", () => {
+  it("replaces the slot's previous entry on its next set", () => {
+    const slot = createHighlightCacheSlot();
+    slot.set("t", "ts", "code-1", { node: "one", htmlChars: 5 });
+    slot.set("t", "ts", "code-2", { node: "two", htmlChars: 5 });
+
+    expect(highlightCacheSizeForTests()).toBe(1);
+    expect(getCachedHighlight("t", "ts", "code-1")).toBe(undefined);
+    expect(getCachedHighlight("t", "ts", "code-2")).toBe("two");
+  });
+
+  it("does not drop another slot's or a direct writer's entry", () => {
+    const a = createHighlightCacheSlot();
+    const b = createHighlightCacheSlot();
+    setCachedHighlight("t", "ts", "direct", { node: "d", htmlChars: 5 });
+    a.set("t", "ts", "a-1", { node: "a1", htmlChars: 5 });
+    b.set("t", "ts", "b-1", { node: "b1", htmlChars: 5 });
+    a.set("t", "ts", "a-2", { node: "a2", htmlChars: 5 });
+
+    expect(highlightCacheSizeForTests()).toBe(3);
+    expect(getCachedHighlight("t", "ts", "direct")).toBe("d");
+    expect(getCachedHighlight("t", "ts", "b-1")).toBe("b1");
+    expect(getCachedHighlight("t", "ts", "a-2")).toBe("a2");
+  });
+
+  it("drops the previous entry and stores nothing for an over-budget render", () => {
+    const slot = createHighlightCacheSlot();
+    slot.set("t", "ts", "small", { node: "small", htmlChars: 5 });
+    slot.set("t", "ts", "huge", {
+      node: "oversized",
+      htmlChars: htmlCharsForBudgetFraction(1) + 1,
+    });
+
+    expect(highlightCacheSizeForTests()).toBe(0);
+    expect(highlightCacheBytesForTests()).toBe(0);
+  });
+
+  it("keeps one entry when the same code is set again", () => {
+    const slot = createHighlightCacheSlot();
+    slot.set("t", "ts", "same", { node: "v1", htmlChars: 5 });
+    slot.set("t", "ts", "same", { node: "v2", htmlChars: 5 });
+
+    expect(highlightCacheSizeForTests()).toBe(1);
+    expect(getCachedHighlight("t", "ts", "same")).toBe("v2");
+    expect(highlightCacheBytesForTests()).toBe(estimatedHighlightBytes(5));
   });
 });
