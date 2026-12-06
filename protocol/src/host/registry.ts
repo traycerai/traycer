@@ -1156,7 +1156,10 @@ import {
   loopbackGrantReleaseV10,
   loopbackTunnelOpenV10,
 } from "@traycer/protocol/host/loopback-tunnel";
-import { nativeCaptureOpenV10 } from "@traycer/protocol/host/browser/native-capture";
+import {
+  nativeCaptureOpenV10,
+  nativeCaptureOpenV11,
+} from "@traycer/protocol/host/browser/native-capture";
 import {
   terminalCreateDowngradeV21ToV10,
   terminalCreateV10,
@@ -1193,6 +1196,7 @@ import {
   browserScreencastV21,
   browserScreencastV22,
   browserScreencastV23,
+  browserScreencastV24,
   browserSessionsV20,
   browserSessionsV21,
   browserSessionsV22,
@@ -16392,7 +16396,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 3,
+      latestMinor: 4,
       versions: {
         0: {
           contract: browserScreencastV20,
@@ -16405,6 +16409,9 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         },
         3: {
           contract: browserScreencastV23,
+        },
+        4: {
+          contract: browserScreencastV24,
         },
       },
     },
@@ -16544,10 +16551,13 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   // streams. Rationale in `browser/native-capture.ts`'s file-level doc.
   "nativeCapture.open": {
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: nativeCaptureOpenV10,
+        },
+        1: {
+          contract: nativeCaptureOpenV11,
         },
       },
     },

@@ -2513,8 +2513,8 @@ export const browserScreencastServerFrameV22Schema = lazySchema(() =>
   ]),
 );
 
-export const browserScreencastServerFrameSchema = lazySchema(() =>
-  z.discriminatedUnion("kind", [
+const browserScreencastV23ServerSchemas = () =>
+  [
     ...browserScreencastSharedServerFrameSchemas,
     browserScreencastViewportEpochSchema,
     z
@@ -2536,6 +2536,24 @@ export const browserScreencastServerFrameSchema = lazySchema(() =>
         armEpoch: z.number().int().nonnegative(),
         compositionId: z.number().int().nonnegative(),
         targetToken: browserCompositionTargetFields.targetToken,
+      })
+      .strict(),
+  ] as const;
+
+export const browserScreencastServerFrameV23Schema = lazySchema(() =>
+  z.discriminatedUnion("kind", browserScreencastV23ServerSchemas()),
+);
+export const browserScreencastServerFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...browserScreencastV23ServerSchemas(),
+    z
+      .object({
+        kind: z.literal("textFocus"),
+        ...textFrameFields,
+        armEpoch: z.number().int().nonnegative().nullable(),
+        documentRevision: z.number().int().nonnegative(),
+        settledTapId: z.number().int().nonnegative().nullable(),
+        editable: z.boolean().nullable(),
       })
       .strict(),
   ]),
@@ -2594,7 +2612,47 @@ const browserScreencastInsertTextV21Schema = lazySchema(() =>
     .strict(),
 );
 
-const browserScreencastOtherClientFrameSchemas = () =>
+const browserScreencastPointerSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("pointer"),
+      ...textFrameFields,
+      ...browserScreencastControlIdentitySchema,
+      type: browserScreencastPointerTypeSchema,
+      // Exactly one correlation token is set, per display plane: JPEG tiles
+      // name the painted frame, video tiles name the host's viewport epoch
+      // (see the `viewportEpoch` server frame). Neither set is unmappable
+      // and the host rejects it.
+      castSequence: z.number().int().nonnegative().nullable().default(null),
+      viewportEpoch: z.number().int().nonnegative().nullable().default(null),
+      normalizedX: z.number(),
+      normalizedY: z.number(),
+      button: browserScreencastPointerButtonSchema,
+      buttons: z.number().int().min(0).max(31),
+      modifiers: z.number().int().min(0).max(15),
+      // Local click tracker; 0 for move/wheel.
+      clickCount: z.number().int().min(0).max(8),
+      deltaX: z.number(),
+      deltaY: z.number(),
+    })
+    .strict(),
+);
+
+const browserScreencastFocusPointerSchema = lazySchema(() =>
+  browserScreencastPointerSchema.extend({
+    focusTapId: z.number().int().nonnegative().optional(),
+  }),
+);
+
+type ScreencastPointerSchema =
+  | typeof browserScreencastPointerSchema
+  | typeof browserScreencastFocusPointerSchema;
+
+const browserScreencastOtherClientFrameSchemas = <
+  Pointer extends ScreencastPointerSchema,
+>(
+  pointer: Pointer,
+) =>
   [
     z
       .object({
@@ -2647,29 +2705,7 @@ const browserScreencastOtherClientFrameSchemas = () =>
         armEpoch: z.number().int().nonnegative(),
       })
       .strict(),
-    z
-      .object({
-        kind: z.literal("pointer"),
-        ...textFrameFields,
-        ...browserScreencastControlIdentitySchema,
-        type: browserScreencastPointerTypeSchema,
-        // Exactly one correlation token is set, per display plane: JPEG tiles
-        // name the painted frame, video tiles name the host's viewport epoch
-        // (see the `viewportEpoch` server frame). Neither set is unmappable
-        // and the host rejects it.
-        castSequence: z.number().int().nonnegative().nullable().default(null),
-        viewportEpoch: z.number().int().nonnegative().nullable().default(null),
-        normalizedX: z.number(),
-        normalizedY: z.number(),
-        button: browserScreencastPointerButtonSchema,
-        buttons: z.number().int().min(0).max(31),
-        modifiers: z.number().int().min(0).max(15),
-        // Local click tracker; 0 for move/wheel.
-        clickCount: z.number().int().min(0).max(8),
-        deltaX: z.number(),
-        deltaY: z.number(),
-      })
-      .strict(),
+    pointer,
     z
       .object({
         kind: z.literal("navigate"),
@@ -2804,19 +2840,23 @@ const browserScreencastOtherClientFrameSchemas = () =>
 
 export const browserScreencastClientFrameV21Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
-    ...browserScreencastOtherClientFrameSchemas(),
+    ...browserScreencastOtherClientFrameSchemas(browserScreencastPointerSchema),
     browserScreencastKeyboardV21Schema,
     browserScreencastInsertTextV21Schema,
   ]),
 );
 
-const browserScreencastStampedClientFrameSchemas = () => {
+const browserScreencastStampedClientFrameSchemas = <
+  Pointer extends ScreencastPointerSchema,
+>(
+  pointer: Pointer,
+) => {
   // Input typed on a JPEG names what the viewer painted, and explicit null
   // means it had no painted frame. Input typed on the video plane names
   // nothing, whichever plane the viewer shows by the time it is sent.
   const castSequence = z.number().int().nonnegative().nullable().optional();
   return [
-    ...browserScreencastOtherClientFrameSchemas(),
+    ...browserScreencastOtherClientFrameSchemas(pointer),
     browserScreencastKeyboardV21Schema
       .extend({ castSequence })
       .refine(
@@ -2831,12 +2871,19 @@ const browserScreencastStampedClientFrameSchemas = () => {
 };
 
 export const browserScreencastClientFrameV22Schema = lazySchema(() =>
-  z.discriminatedUnion("kind", browserScreencastStampedClientFrameSchemas()),
+  z.discriminatedUnion(
+    "kind",
+    browserScreencastStampedClientFrameSchemas(browserScreencastPointerSchema),
+  ),
 );
 
-export const browserScreencastClientFrameSchema = lazySchema(() =>
-  z.discriminatedUnion("kind", [
-    ...browserScreencastStampedClientFrameSchemas(),
+const browserScreencastV23ClientSchemas = <
+  Pointer extends ScreencastPointerSchema,
+>(
+  pointer: Pointer,
+) =>
+  [
+    ...browserScreencastStampedClientFrameSchemas(pointer),
     z
       .object({
         kind: z.literal("composition"),
@@ -2847,7 +2894,19 @@ export const browserScreencastClientFrameSchema = lazySchema(() =>
         operation: browserCompositionOperationSchema,
       })
       .strict(),
-  ]),
+  ] as const;
+
+export const browserScreencastClientFrameV23Schema = lazySchema(() =>
+  z.discriminatedUnion(
+    "kind",
+    browserScreencastV23ClientSchemas(browserScreencastPointerSchema),
+  ),
+);
+export const browserScreencastClientFrameSchema = lazySchema(() =>
+  z.discriminatedUnion(
+    "kind",
+    browserScreencastV23ClientSchemas(browserScreencastFocusPointerSchema),
+  ),
 );
 export type BrowserScreencastClientFrame = z.infer<
   typeof browserScreencastClientFrameSchema
@@ -2897,6 +2956,14 @@ export const browserScreencastV22 = defineStreamRpcContract({
 export const browserScreencastV23 = defineStreamRpcContract({
   method: "browser.screencast",
   schemaVersion: { major: 2, minor: 3 } as const,
+  openRequestSchema: browserScreencastOpenRequestSchema,
+  serverFrameSchema: browserScreencastServerFrameV23Schema,
+  clientFrameSchema: browserScreencastClientFrameV23Schema,
+});
+
+export const browserScreencastV24 = defineStreamRpcContract({
+  method: "browser.screencast",
+  schemaVersion: { major: 2, minor: 4 } as const,
   openRequestSchema: browserScreencastOpenRequestSchema,
   serverFrameSchema: browserScreencastServerFrameSchema,
   clientFrameSchema: browserScreencastClientFrameSchema,
