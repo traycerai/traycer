@@ -98,9 +98,11 @@ import {
 import {
   applyComposerHostDelete,
   applyComposerHostDocument,
+  applyComposerHostDocuments,
   collectComposerDirtyWrites,
   composerDraftIsDirty,
   composerDraftRememberSynced,
+  composerDraftsRememberSynced,
   composerDraftRowIsForeign,
   composerSubmittedDraftDeleteIsPending,
   dropComposerAbsentFromList,
@@ -165,6 +167,7 @@ import {
   type DraftDeleteOutcome,
   type DraftDirtyWrite,
   type DraftMirrorSink,
+  type DraftSync,
   type QueuedDraftUpsert,
 } from "./draft-mirror-session";
 import type { DraftMirrorTiming } from "./draft-mirror-timing";
@@ -704,8 +707,16 @@ const sink: DraftMirrorSink = {
     // writes bytes on the strength of the apply.
     await applyHostDocument(document, null, null, stillCurrent);
   },
-  queueUpsert(document, stillCurrent) {
-    return queueHostDocument(document, stillCurrent);
+  openListing() {
+    const composerInstalls = new ComposerListingInstalls();
+    return {
+      queueUpsert: (document, stillCurrent) =>
+        queueHostDocument(document, stillCurrent, composerInstalls),
+      install: () => {
+        composerInstalls.install();
+      },
+      rememberSynced: rememberListedSyncs,
+    };
   },
   applyDelete(draftId) {
     rememberInheritableLandingTab(draftId);
@@ -773,6 +784,90 @@ const sink: DraftMirrorSink = {
     setCloudScopeId(hostId, scopeId);
   },
 };
+
+/**
+ * A listing's acknowledgements, each as `rememberSynced` would record it, with
+ * the chat composer's in one store write.
+ */
+function rememberListedSyncs(syncs: ReadonlyArray<DraftSync>): void {
+  for (const sync of syncs) {
+    landingDraftRememberSynced(
+      sync.draftId,
+      sync.hostRevision,
+      sync.collectedGeneration,
+      sync.ownerHostId,
+    );
+    interviewDraftRememberSynced(
+      sync.draftId,
+      sync.hostRevision,
+      sync.collectedGeneration,
+    );
+    newChatDraftRememberSynced(
+      sync.draftId,
+      sync.hostRevision,
+      sync.collectedGeneration,
+    );
+  }
+  composerDraftsRememberSynced(syncs);
+}
+
+/** How a caller applying a listing's rows one after another hears of each. */
+interface ApplyQueue {
+  /** The row has passed its reads and waits for its install. */
+  readonly queued: () => void;
+  /** Where a chat-composer row waits for the listing's install. */
+  readonly composerInstalls: ComposerListingInstalls;
+}
+
+/**
+ * The chat-composer rows one drafts listing queued. Each waits, past its
+ * reads, until the listing has queued them all (`install`), and then they
+ * land in one store write: every write saves the whole composer store.
+ */
+class ComposerListingInstalls {
+  private readonly waiting: Array<{
+    readonly document: DraftDocument;
+    readonly stillCurrent: () => boolean;
+    readonly settle: (taken: boolean) => void;
+    readonly fail: (error: unknown) => void;
+  }> = [];
+
+  /** Whether the row took `document`, once `install` has run. */
+  wait(document: DraftDocument, stillCurrent: () => boolean): Promise<boolean> {
+    const { promise, resolve, reject } = Promise.withResolvers<boolean>();
+    this.waiting.push({
+      document,
+      stillCurrent,
+      settle: resolve,
+      fail: reject,
+    });
+    return promise;
+  }
+
+  install(): void {
+    const waiting = this.waiting.splice(0);
+    // Checked again at the install, as a landing row is after its turn: the
+    // lifetime can end, or a delete retire the row, while the others read.
+    const live = waiting.filter((row) => {
+      if (
+        !applyWasAbandoned(row.stillCurrent, row.document) &&
+        !rejectRetiredDraftDocument(row.document)
+      )
+        return true;
+      row.settle(false);
+      return false;
+    });
+    if (live.length === 0) return;
+    try {
+      const taken = applyComposerHostDocuments(live.map((row) => row.document));
+      live.forEach((row, index) => {
+        row.settle(taken[index]);
+      });
+    } catch (error: unknown) {
+      for (const row of live) row.fail(error);
+    }
+  }
+}
 
 function rejectRetiredDraftDocument(document: DraftDocument): boolean {
   if (document.kind === "stash-entry") return false;
@@ -1048,13 +1143,14 @@ export async function settleLandingAppliesForTests(): Promise<void> {
  * The document's hashes are held until the apply has installed it or given it
  * up, so custody passes to the document's own root with no gap.
  *
- * `onQueued` is called once a landing document has passed its reads and is
- * waiting for its turn, for a caller that need not wait for the install.
+ * `queue` is for a caller that need not wait for the install: its `queued`
+ * is called once a landing document has passed its reads and is waiting for
+ * its turn, or a chat-composer document for its listing's install.
  */
 async function applyHostDocument(
   document: DraftDocument,
   stashImages: ReadonlyMap<string, ImageBlob> | null,
-  onQueued: (() => void) | null,
+  queue: ApplyQueue | null,
   stillCurrent: () => boolean,
 ): Promise<boolean> {
   if (!stillCurrent()) return false;
@@ -1063,7 +1159,7 @@ async function applyHostDocument(
     return await applyHeldHostDocument(
       document,
       stashImages,
-      onQueued,
+      queue,
       stillCurrent,
     );
   } finally {
@@ -1073,14 +1169,16 @@ async function applyHostDocument(
 
 /**
  * Apply a host document for a caller that need not wait for its install:
- * resolves once a landing document is queued for its turn, so a caller
- * applying rows one after another does not wait a window per row and its rows
- * land together; anything else resolves once applied. It never rejects:
- * `installed` settles when the apply has, and carries its failure.
+ * resolves once a landing document is queued for its turn, or a chat-composer
+ * document for `composerInstalls`, so a caller applying rows one after
+ * another does not wait per row and its rows land together; anything else
+ * resolves once applied. It never rejects: `installed` settles when the apply
+ * has, and carries its failure.
  */
 function queueHostDocument(
   document: DraftDocument,
   stillCurrent: () => boolean,
+  composerInstalls: ComposerListingInstalls,
 ): Promise<QueuedDraftUpsert> {
   return new Promise((resolve) => {
     const queued = (): void => {
@@ -1089,7 +1187,7 @@ function queueHostDocument(
     const installed = applyHostDocument(
       document,
       null,
-      queued,
+      { queued, composerInstalls },
       stillCurrent,
     ).then(() => undefined);
     installed.then(queued, queued);
@@ -1112,7 +1210,7 @@ async function applyHeldHostDocument(
    * host's blobs and converts the row itself, answering `"ingested"` above.
    */
   stashImages: ReadonlyMap<string, ImageBlob> | null,
-  onQueued: (() => void) | null,
+  queue: ApplyQueue | null,
   stillCurrent: () => boolean,
 ): Promise<boolean> {
   if (document.kind === "landing") {
@@ -1156,10 +1254,17 @@ async function applyHeldHostDocument(
     return true;
   }
   if (document.kind === "landing") {
-    return installLandingHostDocument(document, stillCurrent, onQueued);
+    return installLandingHostDocument(
+      document,
+      stillCurrent,
+      queue === null ? null : queue.queued,
+    );
   }
   if (document.kind === "chat-composer") {
-    return applyComposerHostDocument(document);
+    if (queue === null) return applyComposerHostDocument(document);
+    const taken = queue.composerInstalls.wait(document, stillCurrent);
+    queue.queued();
+    return taken;
   }
   return applyNewChatHostDocument(document);
 }

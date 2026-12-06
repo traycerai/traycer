@@ -485,6 +485,36 @@ export interface QueuedDraftUpsert {
   readonly installed: Promise<void>;
 }
 
+/** One acknowledgement, as `DraftMirrorSink.rememberSynced` takes it. */
+export interface DraftSync {
+  readonly draftId: string;
+  readonly hostRevision: number;
+  readonly collectedGeneration: number;
+  readonly ownerHostId: string | null;
+}
+
+/**
+ * One drafts listing's rows on their way into the stores. A row each store
+ * writes as a whole lands with the listing's others in one write: every
+ * write saves the whole store, so a listing of N rows would save it N times.
+ */
+export interface DraftListing {
+  /**
+   * `applyUpsert` for a caller applying rows one after another: resolves once
+   * the row has been read and is waiting to be installed with the rows around
+   * it, so the next row need not wait for this one's install. It never
+   * rejects: a failure arrives through `installed`.
+   */
+  queueUpsert(
+    document: DraftDocument,
+    stillCurrent: () => boolean,
+  ): Promise<QueuedDraftUpsert>;
+  /** Install the rows queued so far, in the order they were queued. */
+  install(): void;
+  /** `DraftMirrorSink.rememberSynced` for each of `syncs`, in order. */
+  rememberSynced(syncs: ReadonlyArray<DraftSync>): void;
+}
+
 export interface DraftMirrorSink {
   isDirty(draftId: string): boolean;
   isDeletePending(draftId: string): boolean;
@@ -503,16 +533,7 @@ export interface DraftMirrorSink {
     document: DraftDocument,
     stillCurrent: () => boolean,
   ): Promise<void>;
-  /**
-   * `applyUpsert` for a caller applying rows one after another: resolves once
-   * the row has been read and is waiting to be installed with the rows around
-   * it, so the next row need not wait for this one's install. It never
-   * rejects: a failure arrives through `installed`.
-   */
-  queueUpsert(
-    document: DraftDocument,
-    stillCurrent: () => boolean,
-  ): Promise<QueuedDraftUpsert>;
+  openListing(): DraftListing;
   applyDelete(draftId: string): void;
   collectDirtyWrites(hostId: string): Promise<readonly DraftDirtyWrite[]>;
   /**
@@ -1147,13 +1168,14 @@ export class DraftMirrorSession {
       revision: frame.revision,
       storeSeq: frame.storeSeq,
     });
-    this.sink.applyDelete(frame.draftId);
+    // Acknowledged before the delete lands, as a listed tombstone is.
     this.sink.rememberSynced(
       frame.draftId,
       frame.revision,
       Number.POSITIVE_INFINITY,
       null,
     );
+    this.sink.applyDelete(frame.draftId);
   }
 
   private schedule(draftId: string): void {
@@ -1175,6 +1197,18 @@ export class DraftMirrorSession {
   }
 
   private rememberIncomingSynced(document: DraftDocument): void {
+    const sync = this.incomingSync(document);
+    if (sync === null) return;
+    this.sink.rememberSynced(
+      sync.draftId,
+      sync.hostRevision,
+      sync.collectedGeneration,
+      sync.ownerHostId,
+    );
+  }
+
+  /** The acknowledgement an applied host document earns, if any. */
+  private incomingSync(document: DraftDocument): DraftSync | null {
     const held = this.held.get(document.draftId);
     // Awaiting images can admit a newer frame or local edit. An old apply
     // must neither lower the frontier nor acknowledge those unsent edits.
@@ -1185,13 +1219,13 @@ export class DraftMirrorSession {
       held.revision !== document.revision ||
       this.sink.isDirty(document.draftId)
     )
-      return;
-    this.sink.rememberSynced(
-      document.draftId,
-      document.revision,
-      Number.POSITIVE_INFINITY,
-      document.ownerHostId,
-    );
+      return null;
+    return {
+      draftId: document.draftId,
+      hostRevision: document.revision,
+      collectedGeneration: Number.POSITIVE_INFINITY,
+      ownerHostId: document.ownerHostId,
+    };
   }
 
   private armTimer(entry: PendingFlush): void {
@@ -1454,7 +1488,9 @@ export class DraftMirrorSession {
    * with the apply itself correctly abandoned.
    *
    * The loop waits for each row's reads, not its install, so the rows land
-   * together rather than one install after another. A row is acknowledged only
+   * together rather than one install after another: the listing installs the
+   * rows queued so far when the loop ends, however it ends, and acknowledges
+   * them together once every install has landed. A row is acknowledged only
    * once its install has landed - the install tells a newer revision from an
    * echo of the one it holds, and an acknowledgement ahead of it would erase
    * the difference - and only while this bootstrap still holds the window.
@@ -1465,36 +1501,53 @@ export class DraftMirrorSession {
     bootOwner: string | null,
     listedIds: Set<string>,
   ): Promise<boolean> {
-    const acknowledged: Promise<void>[] = [];
-    // The first row whose install or acknowledgement failed after the loop
-    // moved past it. It fails the listing at the next row and after the last,
-    // as the row's own awaited apply did when each was awaited in turn.
+    const listing = this.sink.openListing();
+    const queued: Array<{
+      readonly document: DraftDocument;
+      readonly landed: Promise<boolean>;
+    }> = [];
+    // The first row whose install failed after the loop moved past it. It
+    // fails the listing at the next row and after the last, as the row's own
+    // awaited apply did when each was awaited in turn.
     const failure: { first: Promise<void> | null } = { first: null };
-    for (const document of drafts) {
-      listedIds.add(document.draftId);
-      this.held.set(document.draftId, {
-        kind: "row",
-        revision: document.revision,
-      });
-      if (this.sink.isDirty(document.draftId)) continue;
-      if (failure.first !== null) await failure.first;
-      const { installed } = await this.sink.queueUpsert(
-        document,
-        this.applyIsCurrent,
-      );
-      const acknowledgement = installed.then(() => {
-        if (this.isSupersededBoot(generation, bootOwner)) return;
-        this.rememberIncomingSynced(document);
-      });
-      acknowledged.push(
-        acknowledgement.then(undefined, () => {
-          failure.first ??= acknowledgement;
+    try {
+      for (const document of drafts) {
+        listedIds.add(document.draftId);
+        this.held.set(document.draftId, {
+          kind: "row",
+          revision: document.revision,
+        });
+        if (this.sink.isDirty(document.draftId)) continue;
+        if (failure.first !== null) await failure.first;
+        const { installed } = await listing.queueUpsert(
+          document,
+          this.applyIsCurrent,
+        );
+        queued.push({
+          document,
+          landed: installed.then(
+            () => true,
+            () => {
+              failure.first ??= installed;
+              return false;
+            },
+          ),
+        });
+        if (this.isSupersededBoot(generation, bootOwner)) return false;
+      }
+    } finally {
+      listing.install();
+    }
+    if (queued.length === 0) return true;
+    const landed = await Promise.all(queued.map((row) => row.landed));
+    if (!this.isSupersededBoot(generation, bootOwner)) {
+      listing.rememberSynced(
+        queued.flatMap(({ document }, index) => {
+          const sync = landed[index] ? this.incomingSync(document) : null;
+          return sync === null ? [] : [sync];
         }),
       );
-      if (this.isSupersededBoot(generation, bootOwner)) return false;
     }
-    if (acknowledged.length === 0) return true;
-    await Promise.all(acknowledged);
     if (failure.first !== null) await failure.first;
     return true;
   }
@@ -1516,13 +1569,16 @@ export class DraftMirrorSession {
         storeSeq: snapshotSeq,
       });
       if (this.sink.isDirty(tombstone.draftId)) continue;
-      this.sink.applyDelete(tombstone.draftId);
+      // Acknowledged before the delete lands: the delete takes the id off the
+      // row it clears, and an acknowledgement after it would reach another
+      // row still holding the id.
       this.sink.rememberSynced(
         tombstone.draftId,
         tombstone.revision,
         Number.POSITIVE_INFINITY,
         null,
       );
+      this.sink.applyDelete(tombstone.draftId);
     }
   }
 

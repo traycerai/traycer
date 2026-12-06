@@ -24,6 +24,7 @@ import {
   DraftMirrorSession,
   type DraftDeleteOutcome,
   type DraftDirtyWrite,
+  type DraftListing,
   type DraftMirrorSink,
   type QueuedDraftUpsert,
   type DraftsHostRpc,
@@ -238,18 +239,43 @@ function createRpc(handlers: {
 }
 
 /**
- * A fake sink's `queueUpsert`. A fake apply has no install apart from itself,
+ * A fake sink's queue for `openListing`. A fake apply has no install apart from itself,
  * so its queue waits for it and, like the coordinator's, never rejects but
  * hands back the outcome as `installed`.
  */
 function queueThroughApply(
   applyUpsert: DraftMirrorSink["applyUpsert"],
-): DraftMirrorSink["queueUpsert"] {
+): DraftListing["queueUpsert"] {
   return async (document, stillCurrent) => {
     const installed = applyUpsert(document, stillCurrent);
     await installed.then(undefined, () => undefined);
     return { installed };
   };
+}
+
+/**
+ * A fake sink's `openListing`: rows queue through `queueUpsert`, a listing's
+ * install has nothing to do for a fake apply, and the acknowledgements reach
+ * the fake's own `rememberSynced` one by one.
+ */
+function openListingThrough(
+  queueUpsert: DraftListing["queueUpsert"],
+  rememberSynced: DraftMirrorSink["rememberSynced"],
+): DraftMirrorSink["openListing"] {
+  return () => ({
+    queueUpsert,
+    install: () => undefined,
+    rememberSynced: (syncs) => {
+      for (const sync of syncs) {
+        rememberSynced(
+          sync.draftId,
+          sync.hostRevision,
+          sync.collectedGeneration,
+          sync.ownerHostId,
+        );
+      }
+    },
+  });
 }
 
 function createSink(options: {
@@ -293,6 +319,11 @@ function createSink(options: {
       upserts.push(document);
       return Promise.resolve();
     });
+  const rememberSynced: DraftMirrorSink["rememberSynced"] =
+    options.rememberSynced ??
+    ((draftId, hostRevision) => {
+      synced.push({ draftId, hostRevision });
+    });
   return {
     upserts,
     deletes,
@@ -311,17 +342,16 @@ function createSink(options: {
       options.pendingDeletes?.delete(draftId);
     },
     applyUpsert,
-    queueUpsert: queueThroughApply(applyUpsert),
+    openListing: openListingThrough(
+      queueThroughApply(applyUpsert),
+      rememberSynced,
+    ),
     applyDelete: (draftId) => {
       deletes.push(draftId);
     },
     collectDirtyWrites:
       options.collectDirtyWrites ?? (() => Promise.resolve(options.writes)),
-    rememberSynced:
-      options.rememberSynced ??
-      ((draftId, hostRevision) => {
-        synced.push({ draftId, hostRevision });
-      }),
+    rememberSynced,
     prepareWrite:
       options.prepareWrite ?? ((_hostId, write) => Promise.resolve(write)),
     dropAbsentFromList:
@@ -391,7 +421,10 @@ function createRetractTrackingSink(
       if (index !== -1) pendingEntries.splice(index, 1);
     },
     applyUpsert,
-    queueUpsert: queueThroughApply(applyUpsert),
+    openListing: openListingThrough(
+      queueThroughApply(applyUpsert),
+      () => undefined,
+    ),
     applyDelete: (_draftId) => {
       void _draftId;
     },
@@ -720,7 +753,7 @@ describe("DraftMirrorSession", () => {
 
     function startListing(input: {
       readonly rows: ReadonlyArray<DraftDocument>;
-      readonly queueUpsert: DraftMirrorSink["queueUpsert"];
+      readonly queueUpsert: DraftListing["queueUpsert"];
       readonly rememberSynced: DraftMirrorSink["rememberSynced"];
     }): {
       readonly dropped: readonly string[];
@@ -753,7 +786,10 @@ describe("DraftMirrorSession", () => {
               dropped.push(hostId);
             },
           }),
-          queueUpsert: input.queueUpsert,
+          openListing: openListingThrough(
+            input.queueUpsert,
+            input.rememberSynced,
+          ),
         },
         timing: { debounceMs: 0, maxWaitMs: 0 },
         now: () => 0,
@@ -825,7 +861,7 @@ describe("DraftMirrorSession", () => {
       expect(listing.dropped).toEqual([]);
     });
 
-    it("stops at the row after one whose acknowledgement failed", async () => {
+    it("fails the listing when an acknowledgement fails, after every row was queued", async () => {
       const queued: string[] = [];
       const second = heldRead();
       const listing = startListing({
@@ -847,7 +883,7 @@ describe("DraftMirrorSession", () => {
       await vi.waitFor(listing.failed);
       await drainRejections();
       listing.failed();
-      expect(queued).toEqual(["d1", "d2"]);
+      expect(queued).toEqual(["d1", "d2", "d3"]);
       expect(listing.dropped).toEqual([]);
     });
 
@@ -878,7 +914,7 @@ describe("DraftMirrorSession", () => {
     });
   });
 
-  it("acknowledges a listed row once its install lands, and not when the account moved before it did", async () => {
+  it("acknowledges the listed rows once every install has landed, and not when the account moved before they did", async () => {
     useAuthStore.setState({
       status: "signed-in",
       contextMetadata: { userId: "user-a", username: "a" },
@@ -888,13 +924,18 @@ describe("DraftMirrorSession", () => {
     const base = createSink({ dirty: new Set(), writes: [] });
     const sink: DraftMirrorSink = {
       ...base,
-      queueUpsert: (document) => {
-        const landing = new Promise<void>((resolve) => {
-          installs.set(document.draftId, resolve);
-        });
-        installed.set(document.draftId, landing);
-        return Promise.resolve({ installed: landing });
-      },
+      openListing: openListingThrough(
+        (document) => {
+          const landing = new Promise<void>((resolve) => {
+            installs.set(document.draftId, resolve);
+          });
+          installed.set(document.draftId, landing);
+          return Promise.resolve({ installed: landing });
+        },
+        (...sync) => {
+          base.rememberSynced(...sync);
+        },
+      ),
     };
     const session = new DraftMirrorSession({
       hostId: HOST_ID,
@@ -932,7 +973,7 @@ describe("DraftMirrorSession", () => {
 
     installs.get("d1")?.();
     await installed.get("d1");
-    expect(base.synced.map((entry) => entry.draftId)).toEqual(["d1"]);
+    expect(base.synced).toEqual([]);
 
     // The account moves between d2's queue and its install, with no close.
     useAuthStore.setState({
@@ -941,7 +982,7 @@ describe("DraftMirrorSession", () => {
     });
     installs.get("d2")?.();
     await installed.get("d2");
-    expect(base.synced.map((entry) => entry.draftId)).toEqual(["d1"]);
+    expect(base.synced).toEqual([]);
     session.close();
   });
 
@@ -1667,7 +1708,10 @@ describe("DraftMirrorSession", () => {
         void _outcome;
       },
       applyUpsert: applyComposerUpsert,
-      queueUpsert: queueThroughApply(applyComposerUpsert),
+      openListing: openListingThrough(
+        queueThroughApply(applyComposerUpsert),
+        () => undefined,
+      ),
       applyDelete: (draftId) => {
         applyComposerHostDelete(draftId);
       },
@@ -1822,7 +1866,10 @@ describe("DraftMirrorSession", () => {
         void _outcome;
       },
       applyUpsert: applyComposerUpsert,
-      queueUpsert: queueThroughApply(applyComposerUpsert),
+      openListing: openListingThrough(
+        queueThroughApply(applyComposerUpsert),
+        () => undefined,
+      ),
       applyDelete: (draftId) => {
         applyComposerHostDelete(draftId);
       },
@@ -2025,7 +2072,10 @@ describe("DraftMirrorSession", () => {
       },
       isDirty: (draftId) => landingDraftIsDirty(draftId),
       applyUpsert: () => Promise.resolve(),
-      queueUpsert: queueThroughApply(() => Promise.resolve()),
+      openListing: openListingThrough(
+        queueThroughApply(() => Promise.resolve()),
+        landingDraftRememberSynced,
+      ),
       applyDelete: () => undefined,
       collectDirtyWrites: (hostId) =>
         Promise.resolve(
