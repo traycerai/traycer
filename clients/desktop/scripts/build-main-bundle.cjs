@@ -23,16 +23,7 @@
  *   dist/preload/index.js                       - bundled preload bridge (main window)
  *   dist/preload/guest-prompt.js                - browser guests' `window.prompt`
  *
- * Externals:
- *   - `electron`            (Electron runtime - provided at load time)
- *   - `*.node`              (native bindings, future-proofing - none today)
- *   - `font-list`           (spawns a compiled sidecar binary/script via
- *     `__dirname`-relative `execFile` - inlining it breaks both that path
- *     resolution and its ESM `createRequire(import.meta.url)` entry, which
- *     esbuild reduces to `createRequire(undefined)` when squashed into a
- *     CJS bundle. Left as a real `require("font-list")` so Node resolves it
- *     from `node_modules` at runtime; `package.json`'s `files`/`asarUnpack`
- *     ship it alongside the packaged app.)
+ * The esbuild options and the output check are in `main-bundle-config.cjs`.
  */
 
 const { existsSync, mkdirSync, rmSync } = require("node:fs");
@@ -42,10 +33,13 @@ const { sentryEsbuildPlugin } = require("@sentry/esbuild-plugin");
 const {
   generate: generateAnnotationOverlay,
 } = require("./bundle-annotation-overlay.cjs");
+const {
+  assertAsciiBundle,
+  bundleOptions,
+} = require("./main-bundle-config.cjs");
 
 const workspaceRoot = path.resolve(__dirname, "..");
 const distDir = path.resolve(workspaceRoot, "dist");
-const tsconfigPath = path.resolve(workspaceRoot, "tsconfig.main.json");
 const mainEntry = path.resolve(
   workspaceRoot,
   "src",
@@ -67,14 +61,6 @@ const guestPromptEntry = path.resolve(
 const mainOutFile = path.resolve(distDir, "main", "index.js");
 const preloadOutFile = path.resolve(distDir, "preload", "index.js");
 const guestPromptOutFile = path.resolve(distDir, "preload", "guest-prompt.js");
-const envDefines = {
-  "process.env.VITE_TRAYCER_DESKTOP_UPDATE_REPO": JSON.stringify(
-    process.env.VITE_TRAYCER_DESKTOP_UPDATE_REPO ?? "",
-  ),
-  "process.env.VITE_TRAYCER_DESKTOP_UPDATE_TOKEN": JSON.stringify(
-    process.env.VITE_TRAYCER_DESKTOP_UPDATE_TOKEN ?? "",
-  ),
-};
 
 if (!existsSync(mainEntry)) {
   throw new Error(`Main entry not found: ${mainEntry}`);
@@ -93,26 +79,6 @@ for (const dir of outDirs) {
 for (const dir of outDirs) {
   mkdirSync(dir, { recursive: true });
 }
-
-const sharedConfig = {
-  bundle: true,
-  platform: "node",
-  target: "node20",
-  format: "cjs",
-  tsconfig: tsconfigPath,
-  external: ["electron", "*.node", "font-list"],
-  // Its CommonJS entry is a UMD wrapper that loads its siblings through a
-  // `require` parameter, which esbuild cannot follow.
-  alias: { "jsonc-parser": "jsonc-parser/lib/esm/main.js" },
-  // Source maps are useful when the packaged app surfaces a stack trace
-  // through electron-log; "external" keeps them out of app.asar.
-  sourcemap: "external",
-  legalComments: "none",
-  // Sentry's proxy module emits this warning for entry points with no
-  // default export. The proxy is never imported for its default.
-  logOverride: { "import-is-undefined": "silent" },
-  define: envDefines,
-};
 
 async function build() {
   generateAnnotationOverlay();
@@ -159,12 +125,13 @@ async function build() {
   for (const { entry, outfile, label, plugins } of bundles) {
     const start = Date.now();
     await esbuild.build({
-      ...sharedConfig,
+      ...bundleOptions,
       entryPoints: [entry],
       outfile,
       absWorkingDir: workspaceRoot,
       plugins,
     });
+    assertAsciiBundle(outfile);
     const ms = Date.now() - start;
     console.log(
       `[desktop] bundled ${label} → ${path.relative(workspaceRoot, outfile)} (${ms}ms)`,
