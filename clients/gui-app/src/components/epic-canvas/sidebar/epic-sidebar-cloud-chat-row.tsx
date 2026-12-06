@@ -370,7 +370,7 @@ function cloudRowAriaLabel(
   return `${title}${lock}${reach}`;
 }
 
-interface LockedRowCopy {
+export interface LockedRowCopy {
   readonly tooltip: string;
   readonly ariaLabel: string;
   /** Whether `ariaLabel` already says the owner is out of reach. */
@@ -412,7 +412,8 @@ function useCloudRowLockCopy(
  * their machine is never in this account's directory, so "offline" would be
  * read off a machine this device cannot observe, even while it runs.
  */
-function lockedRowCopy(
+// oxlint-disable-next-line react/only-export-components -- the task panel marks a teammate's chat with these same words.
+export function lockedRowCopy(
   ownerLabel: string,
   sandboxLine: string | null,
   collaborator: { readonly name: string | null } | null,

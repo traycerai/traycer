@@ -37,6 +37,8 @@ import {
 } from "./task-thread-state";
 import { usePanelNodeReveal } from "./use-panel-node-reveal";
 import { useTaskPanelChatDrag } from "./use-task-panel-chat-drag";
+import { TeammateThreadGroups } from "./task-panel-teammate-rows";
+import { useTeammateThreadsListed } from "./use-teammate-task-bots";
 import { useInFrontOnCanvas } from "./use-task-bots";
 import { useThreadDisplayTitle } from "./use-thread-display-title";
 
@@ -69,6 +71,10 @@ export function TaskPanelThreadsTab(props: {
     .filter((group) => group.threads.length > 0);
   const region = usePanelNodeReveal<HTMLDivElement>(groups);
   const listId = useId();
+  // A teammate's threads are listed under All threads only: the person
+  // follows none of them.
+  const teammateThreads = useTeammateThreadsListed();
+  const teammateGroupsShown = filter === "all" && teammateThreads;
   return (
     <div
       ref={region}
@@ -97,10 +103,11 @@ export function TaskPanelThreadsTab(props: {
         ))}
       </div>
       <div id={listId} className="flex flex-col">
-        {groups.length === 0 ? (
+        {groups.length === 0 && !teammateGroupsShown ? (
           <PanelEmpty
             text={
-              props.bots.some((bot) => bot.threads.length > 0)
+              props.bots.some((bot) => bot.threads.length > 0) ||
+              teammateThreads
                 ? "You don't follow any threads in this task. All threads shows the rest."
                 : "No threads yet. Start one with + Thread on a bot, or hover a message and choose Create thread."
             }
@@ -129,6 +136,9 @@ export function TaskPanelThreadsTab(props: {
             </div>
           ))
         )}
+        {teammateGroupsShown ? (
+          <TeammateThreadGroups epicId={props.epicId} />
+        ) : null}
       </div>
     </div>
   );

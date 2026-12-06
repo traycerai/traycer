@@ -261,7 +261,7 @@ export function useChatsOpenerItems(ctx: CommandContext): ChatsOpenerItems {
   ]);
 }
 
-function poolChatOpenerRef(args: {
+export function poolChatOpenerRef(args: {
   readonly chat: CloudChatSummary;
   readonly name: string;
   readonly directory: HostDirectoryService | null;

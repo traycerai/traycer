@@ -84,6 +84,10 @@ import {
 } from "./task-panel-sections";
 import { TaskPanelSkillsTab } from "./task-panel-skills-tab";
 import { TaskPanelThreadsTab } from "./task-panel-threads-tab";
+import {
+  TeammateTaskBotsContext,
+  useTeammateTaskBots,
+} from "./use-teammate-task-bots";
 import { TaskChatIndicatorScope } from "./task-chat-indicator-scope";
 import {
   useArchivedTaskBots,
@@ -169,6 +173,7 @@ function TaskPanelBody(props: {
   const moreRegion = useRef<HTMLElement>(null);
   useFocusFollowsView({ tabList, moreRegion }, view);
   const bots = useOpenTaskBots(epicId);
+  const teammateBots = useTeammateTaskBots(epicId);
   const frontBotId = useFrontBotChatId(tabId);
   useApplyPendingView(epicId, tabId);
   return (
@@ -248,13 +253,15 @@ function TaskPanelBody(props: {
             </TabsList>
           </DrawerTabRow>
           <ScrollContent value="bots">
-            <TaskPanelBotsTab
-              epicId={epicId}
-              tabId={tabId}
-              sessionHostId={handle.hostId}
-              bots={bots}
-              frontBotId={frontBotId}
-            />
+            <TeammateTaskBotsContext value={teammateBots}>
+              <TaskPanelBotsTab
+                epicId={epicId}
+                tabId={tabId}
+                sessionHostId={handle.hostId}
+                bots={bots}
+                frontBotId={frontBotId}
+              />
+            </TeammateTaskBotsContext>
           </ScrollContent>
           <ScrollContent value="artifacts">
             <TaskPanelArtifactsTab
@@ -272,7 +279,9 @@ function TaskPanelBody(props: {
             />
           </ScrollContent>
           <ScrollContent value="threads">
-            <TaskPanelThreadsTab epicId={epicId} tabId={tabId} bots={bots} />
+            <TeammateTaskBotsContext value={teammateBots}>
+              <TaskPanelThreadsTab epicId={epicId} tabId={tabId} bots={bots} />
+            </TeammateTaskBotsContext>
           </ScrollContent>
           <SectionContent value="changes">
             <TaskPanelChangesTab

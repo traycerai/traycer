@@ -61,6 +61,7 @@ import {
 } from "./task-thread-state";
 import { usePanelNodeReveal } from "./use-panel-node-reveal";
 import { stopRowDrag, useTaskPanelChatDrag } from "./use-task-panel-chat-drag";
+import { TeammateBotRows } from "./task-panel-teammate-rows";
 import { useArchivedTaskBots, useInFrontOnCanvas } from "./use-task-bots";
 import { useThreadDisplayTitle } from "./use-thread-display-title";
 
@@ -115,6 +116,7 @@ export function TaskPanelBotsTab(props: {
           />
         ))
       )}
+      <TeammateBotRows epicId={epicId} />
       {showArchived ? (
         <ArchivedBots epicId={epicId} sessionHostId={props.sessionHostId} />
       ) : null}
