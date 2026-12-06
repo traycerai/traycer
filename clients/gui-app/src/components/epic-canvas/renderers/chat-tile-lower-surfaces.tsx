@@ -1133,7 +1133,7 @@ function ComposerSurface(props: {
           interviews={model.interview.unanswerable}
           isBusy={model.interview.unanswerableBusy}
           onDismiss={
-            model.access.canAct
+            interviewAnswerable(model.access)
               ? (blockId, reason) =>
                   model.interview.onSkip(blockId, reason, undefined)
               : null
