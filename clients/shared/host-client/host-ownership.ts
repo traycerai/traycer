@@ -44,19 +44,43 @@ export function readHostOwnershipViaHttp(
   bearer: string,
   hostId: string,
 ): Promise<HostOwnershipResult> {
-  return readHostOwnershipWithin(authnBaseUrl, bearer, hostId, 10_000);
+  return readOwnership(authnBaseUrl, bearer, hostId, 10_000, false);
+}
+
+/**
+ * {@link readHostOwnershipViaHttp} for a claim of `hostId`. Naming the
+ * computer lets the cloud answer a team's computer to the account that gave
+ * it, after the team removed that account.
+ */
+export function readClaimableHostOwnershipViaHttp(
+  authnBaseUrl: string,
+  bearer: string,
+  hostId: string,
+): Promise<HostOwnershipResult> {
+  return readOwnership(authnBaseUrl, bearer, hostId, 10_000, true);
 }
 
 /** {@link readHostOwnershipViaHttp} for a caller with less than its wait left. */
-export async function readHostOwnershipWithin(
+export function readHostOwnershipWithin(
   authnBaseUrl: string,
   bearer: string,
   hostId: string,
   timeoutMs: number,
 ): Promise<HostOwnershipResult> {
+  return readOwnership(authnBaseUrl, bearer, hostId, timeoutMs, false);
+}
+
+async function readOwnership(
+  authnBaseUrl: string,
+  bearer: string,
+  hostId: string,
+  timeoutMs: number,
+  forClaim: boolean,
+): Promise<HostOwnershipResult> {
   const base = authnBaseUrl.endsWith("/") ? authnBaseUrl : `${authnBaseUrl}/`;
   const url = new URL("api/v3/hosts", base);
   url.searchParams.set("include", "owner,remoteAccess,sandboxState,binding");
+  if (forClaim) url.searchParams.set("claimHostId", hostId);
   const abort = composeRequestAbort(null, timeoutMs);
   try {
     const response = await untilAborted(

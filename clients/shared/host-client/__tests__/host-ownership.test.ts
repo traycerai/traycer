@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import { createOpaqueRedirectResponse } from "../../test-fixtures/opaque-redirect";
-import { readHostOwnershipViaHttp } from "../host-ownership";
+import {
+  readClaimableHostOwnershipViaHttp,
+  readHostOwnershipViaHttp,
+} from "../host-ownership";
 
 const AUTHN = "https://authn.example.test";
 const BEARER = "member-session-token";
@@ -81,6 +84,41 @@ describe("readHostOwnershipViaHttp", () => {
     );
     expect(new Headers(init?.headers).get("Accept")).toBe("application/json");
     expect(init?.body).toBeUndefined();
+  });
+
+  it("names the computer for a claim and returns the row the cloud answers to the account that gave it", async () => {
+    const fetchMock = stubFetch(() =>
+      Promise.resolve(
+        jsonResponse(200, {
+          hosts: [
+            localHost({
+              owner: { kind: "team", id: "team-a", name: "Acme" },
+              environmentId: "environment-team-a",
+              sharingGeneration: 3,
+              claimOnly: true,
+            }),
+          ],
+        }),
+      ),
+    );
+
+    await expect(
+      readClaimableHostOwnershipViaHttp(AUTHN, BEARER, HOST_ID),
+    ).resolves.toEqual({
+      kind: "ok",
+      host: {
+        hostId: HOST_ID,
+        owner: { kind: "team", id: "team-a", name: "Acme" },
+        kind: "personal",
+        remoteAccess: false,
+        sharingGeneration: 3,
+        environmentId: "environment-team-a",
+      },
+    });
+
+    expect(fetchMock.mock.calls.map(([input]) => String(input))).toEqual([
+      `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2Cbinding&claimHostId=${HOST_ID}`,
+    ]);
   });
 
   it("keeps a transferred host personal with remote access off and narrows extra fields", async () => {
