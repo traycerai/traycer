@@ -10,6 +10,7 @@ interface PoolSuccessorOptions {
   readonly backoff: SessionRebuildBackoff;
   readonly deadline: number;
   readonly onDelay: (atCapacity: boolean) => void;
+  readonly onExhausted: () => void;
   readonly onBuildError: (cause: unknown) => void;
   readonly onDecision: (handle: OpenEpicStoreHandle) => void;
 }
@@ -24,6 +25,7 @@ export function createPoolSuccessors(options: PoolSuccessorOptions) {
   const attempts = new Map<OpenEpicStoreHandle, () => void>();
   let active = true;
   let delayed = false;
+  let hadConcurrentAttempts = false;
   let deadlineTimer: number | undefined;
 
   function showDelay(): void {
@@ -49,6 +51,27 @@ export function createPoolSuccessors(options: PoolSuccessorOptions) {
     for (const handle of attempts.keys()) remove(handle);
   }
 
+  function endAttempt(
+    handle: OpenEpicStoreHandle,
+    localFailure: boolean,
+  ): void {
+    if (
+      localFailure &&
+      attempts.size === 1 &&
+      !hadConcurrentAttempts &&
+      Date.now() < options.deadline &&
+      !options.backoff.isScheduled()
+    ) {
+      stop(undefined);
+      options.onExhausted();
+      return;
+    }
+    remove(handle);
+    showDelay();
+    if (!localFailure || attempts.size === 0)
+      options.backoff.request(handle, open);
+  }
+
   function decide(handle: OpenEpicStoreHandle): void {
     if (!active || !attempts.has(handle)) return;
     const state = handle.store.getState();
@@ -56,19 +79,18 @@ export function createPoolSuccessors(options: PoolSuccessorOptions) {
       state.accessLost ||
       state.epicDeleted !== null ||
       state.poolTaskStatus === "replace" ||
-      state.poolTaskStatus === "failed" ||
+      state.poolTaskStatus === "refused" ||
       (state.snapshotLoaded && state.poolTaskStatus === "status-ready")
     ) {
       stop(handle);
       options.onDecision(handle);
     } else if (
+      state.poolTaskStatus === "failed" ||
       isEpicSessionHandleDead(handle) ||
       (state.recordsTransportStatus === "closed" &&
         state.controlTransportStatus === "closed")
     ) {
-      remove(handle);
-      showDelay();
-      options.backoff.request(handle, open);
+      endAttempt(handle, state.poolTaskStatus === "failed");
     }
   }
 
@@ -88,6 +110,7 @@ export function createPoolSuccessors(options: PoolSuccessorOptions) {
       handle,
       handle.store.subscribe(() => decide(handle)),
     );
+    if (attempts.size === 2) hadConcurrentAttempts = true;
     decide(handle);
     showDelay();
   }

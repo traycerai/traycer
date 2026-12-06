@@ -4992,7 +4992,9 @@ export function createOpenEpicStore(
         availability !== undefined &&
         availability !== "ready" &&
         !(
-          rooms?.reconnectingByArtifactId?.[key] === true &&
+          (rooms?.reconnectingByArtifactId?.[key] === true ||
+            (availability === "unavailable" &&
+              options.isDisplayedMovePending?.(key) === true)) &&
           (viewedBodies.has(key) || ownsMountedBodyEditor(key))
         )
       );
@@ -6306,6 +6308,9 @@ export function createOpenEpicStore(
     refreshDisplayedWriterAuthority: () => {
       const state = storeApi?.getState();
       if (state === undefined) return;
+      // Canceling a move can leave a terminally refused editor without a
+      // successor even though the worker has no further frame to publish.
+      if (state.installedArm === "lanes") namedBodies.updateProofs();
       propagateHeldWriterAuthority(state, {
         accessLost: state.accessLost,
         permissionRole: state.permissionRole,

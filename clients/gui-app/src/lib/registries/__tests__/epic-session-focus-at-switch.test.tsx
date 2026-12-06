@@ -461,7 +461,7 @@ describe("the document stays typeable while the window moves from the pool to th
     20_000,
   );
 
-  it("a key while the pool's document still shows under the computer's session, and one after the computer's takes over", async () => {
+  it("keeps typing in the computer's document before and after it replays the pool edit", async () => {
     const rig = await open([BASE], undefined);
     rig.servers.otherWindowTypesOnPool("vn2a");
     const lagging = rig.servers.poolSavedUpdate();
@@ -474,11 +474,13 @@ describe("the document stays typeable while the window moves from the pool to th
     });
     expect(
       rig.servers.snapshot().held,
-      "the pool's document is held",
-    ).not.toBeNull();
+      "the pool edit is incorporated without parking the pool document",
+    ).toBeNull();
+    expect(rig.text()).toEqual([`${BASE} vn2a vn2b`]);
 
     expectInTheEditor(rig);
     await rig.press(" vdc");
+    expect(rig.servers.computerSaved()).toEqual([`${BASE} vn2a vn2b vdc`]);
     await rig.servers.computerEdits(
       edits.applyUpdate(rig.servers.poolSavedUpdate()),
       72,
@@ -486,8 +488,10 @@ describe("the document stays typeable while the window moves from the pool to th
     );
     expect(
       rig.servers.snapshot().held,
-      "the computer's document is shown",
+      "the computer update is current without a parked body",
     ).toBeNull();
+    expect(rig.text()).toEqual([`${BASE} vn2a vn2b vdc`]);
+    expect(rig.servers.snapshot().computer).toEqual([`${BASE} vn2a vn2b vdc`]);
 
     expectInTheEditor(rig);
     await rig.press(" vdd");

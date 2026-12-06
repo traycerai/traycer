@@ -347,7 +347,7 @@ export function createEpicRoomsReplica(
         stateByArtifactId[artifactId] = availability;
         if (availability === "unavailable") {
           // A terminal socket can still leave a named editor's resident in custody.
-          if (tier.holdsBody(artifactRoomId))
+          if (tier.holdsBodyWork(artifactRoomId))
             reconnectingByArtifactId[artifactId] = true;
           else delete reconnectingByArtifactId[artifactId];
         }
@@ -690,16 +690,23 @@ export function createEpicRoomsReplica(
     const current = availabilityByRoom.get(artifactRoomId);
     const clearedSync =
       availability !== "ready" && bodySyncingByRoom.has(artifactRoomId);
-    // A subscription can end between a renderer install and the worker commit.
-    // Keep that resident for the commit, even if the host ends this socket.
-    const retain = retryingNamedBody && tier.holdsBody(artifactRoomId);
+    // A retry still owes the leased editor a seed. After a terminal refusal
+    // only local edits or an admitted carry need the worker replica.
+    const retain =
+      retryingNamedBody &&
+      (availability === "retrying"
+        ? tier.holdsBody(artifactRoomId)
+        : tier.holdsBodyWork(artifactRoomId));
     if (retain && current === "ready" && availability === "retrying") return;
     if (availability !== "ready") {
       // Unconditional, even when availability is unchanged: the local replica
       // is invalid the moment the host says the room is not ready, and the next
       // snapshot rebuilds it.
       if (!retain) {
-        tier.invalidate(artifactRoomId, retryingNamedBody);
+        tier.invalidate(
+          artifactRoomId,
+          retryingNamedBody && availability === "retrying",
+        );
         readOnlyByRoom.delete(artifactRoomId);
       }
       bodySyncingByRoom.delete(artifactRoomId);

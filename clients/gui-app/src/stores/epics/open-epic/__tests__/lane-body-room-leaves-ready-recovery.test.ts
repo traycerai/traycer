@@ -49,7 +49,7 @@
  *      the fix leaving a phantom holder that pins the subscription for the
  *      rest of the session.
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import type {
   ArtifactStreamClientFactory,
@@ -267,7 +267,7 @@ function appendUnsupportedXmlElement(
   return result;
 }
 
-function appendText(fragment: Y.XmlFragment, suffix: string): void {
+function firstBodyText(fragment: Y.XmlFragment): Y.XmlText {
   const paragraph = fragment.get(0);
   if (!(paragraph instanceof Y.XmlElement)) {
     throw new Error("expected the seeded paragraph");
@@ -276,6 +276,11 @@ function appendText(fragment: Y.XmlFragment, suffix: string): void {
   if (!(text instanceof Y.XmlText)) {
     throw new Error("expected the seeded paragraph text");
   }
+  return text;
+}
+
+function appendText(fragment: Y.XmlFragment, suffix: string): void {
+  const text = firstBodyText(fragment);
   text.insert(text.length, suffix);
 }
 
@@ -1289,6 +1294,95 @@ describe("a body whose room leaves ready while a lease is still held", () => {
 
     tile.release();
   });
+
+  it.each([
+    { keys: "XY", peer: true, archive: false },
+    { keys: "XYZ", peer: false, archive: false },
+    { keys: "XYZ", peer: true, archive: true },
+    { keys: "XY", peer: false, archive: true },
+  ])(
+    "replays consecutive old-grant keys $keys on a same-GUID regrant (peer=$peer, archive=$archive)",
+    async ({ keys, peer, archive }) => {
+      const rig = rigUnderTest();
+      await rig.announceEpoch();
+      const tile = await rig.mountTile();
+      const authority = await rig.seed("base");
+      const old = residentFragment(rig);
+      if (archive) await editBody(rig, "A");
+      const before = rig.writes().length;
+      expect(before).toBe(archive ? 1 : 0);
+      const authorityBody = authority.getXmlFragment(
+        artifactBodyFragmentName(ARTIFACT),
+      );
+      if (peer) firstBodyText(authorityBody).insert(0, "peer ");
+      const intermediate = archive ? rig.holdNextBodyMaterialize() : null;
+      if (intermediate !== null) {
+        // Rotating away archives the outgoing attachment while the renderer
+        // still holds it. The later regrant returns to its original GUID.
+        const interimBody = bodyDocument("intermediate");
+        try {
+          await rig.reseed(interimBody, "intermediate-guid", EPOCH);
+        } finally {
+          interimBody.destroy();
+        }
+        await (await intermediate).runWorker();
+      }
+      // The worker grants the re-seeded body before its peer update reaches the old editor.
+      const delayed: (() => void)[] = [];
+      const applyDocUpdate = rig.handle.body.applyDocUpdate.bind(
+        rig.handle.body,
+      );
+      const inbound = vi
+        .spyOn(rig.handle.body, "applyDocUpdate")
+        .mockImplementation((...args) => {
+          delayed.push(() => applyDocUpdate(...args));
+        });
+      const pending = rig.holdNextBodyMaterialize();
+      await rig.reseedFresh(authority);
+      const materialize = await pending;
+      const grant = await materialize.runWorker();
+      if (intermediate !== null) await (await intermediate).deliver();
+      expect(grant.docGuid).toBe(DOC_GUID);
+      expect(old.toJSON()).toBe(
+        archive
+          ? "<paragraph>baseA</paragraph>"
+          : "<paragraph>base</paragraph>",
+      );
+      const frames: Uint8Array[] = [];
+      for (const key of keys) {
+        expect(residentFragment(rig)).toBe(old);
+        const pendingUpdate = rig.holdNextBodyUpdate();
+        await editBody(rig, key);
+        const call = await pendingUpdate;
+        frames.push(call.request.update);
+        expect(
+          grant.sources?.some(
+            (source) => source.sourceAttachment === call.request.attachment,
+          ) ?? false,
+        ).toBe(archive);
+        expect(call.request.attachment).not.toBe(grant.attachment);
+        expectAdmission(await call.deliver(), "refused");
+      }
+      const expected = `<paragraph>${peer ? "peer " : ""}base${archive ? "A" : ""}${keys}</paragraph>`;
+      const current = rig.holdNextBodyUpdate();
+      await materialize.deliver();
+      const replay = await current;
+      expect(replay.request.attachment).toBe(grant.attachment);
+      expectAdmission(await replay.deliver(), "worker-owned");
+      inbound.mockRestore();
+      for (const deliver of delayed) deliver();
+      expect(rig.writes()).toHaveLength(before + 1);
+      expect(rig.handle.store.getState().isDirty).toBe(true);
+      expect.soft(residentFragment(rig).toJSON()).toBe(expected);
+      await rig.applyAndAcknowledgeWrite(before, DOC_GUID, authority, EPOCH);
+      expect(authorityBody.toJSON()).toBe(expected);
+      const saved = Y.snapshot(authority);
+      for (const frame of frames)
+        expect(Y.snapshotContainsUpdate(saved, frame)).toBe(true);
+      expect(rig.handle.isClean()).toBe(true);
+      tile.release();
+    },
+  );
 
   it("keeps A's cut on C when a late zero-byte B completion is superseded", async () => {
     const rig = rigUnderTest();

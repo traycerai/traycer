@@ -1,13 +1,18 @@
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { waitFor } from "@testing-library/react";
+import { act, waitFor } from "@testing-library/react";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import {
   edits,
+  makeBodyFromUpdate,
   openReleaseRig,
   refuseBodyLane,
   prepareHeldBodyReleaseWorld,
 } from "@/lib/registries/test-support/epic-session-held-body-release-rig";
-import { assertTestFixture } from "@/lib/registries/test-support/epic-session-pool-test-support";
+import {
+  assertPoolTaskLanes,
+  assertTestFixture,
+} from "@/lib/registries/test-support/epic-session-pool-test-support";
 
 let restore: (() => void) | null = null;
 beforeEach(() => {
@@ -102,3 +107,148 @@ it("keeps an outgoing edit held through terminal candidate refusals until a new-
   expect(owed.isOwed()).toBe(false);
   expect(rig.snapshot().computerWrites).toBe(1);
 }, 20_000);
+
+async function openMountedPool(name: string) {
+  const rig = await openReleaseRig({
+    name,
+    paragraphs: ["saved"],
+    staysOnComputer: false,
+    minors: { pool: 5, computer: 5 },
+  });
+  const handle = __getOpenEpicRegistryForTests().peek(`epic-${name}`);
+  assertTestFixture(handle, "expected the installed pool");
+  const session = rig.transportSpy.sessions.at(-1);
+  assertPoolTaskLanes(session, "expected the pool session");
+  const body = () => {
+    const lane = session.bodyLanes.findLast(
+      (item) => item.artifactId === rig.artifactId && !item.closed,
+    );
+    assertTestFixture(lane, "expected an open pool body lane");
+    return lane;
+  };
+  expect(rig.snapshot().shown).toEqual(["saved"]);
+  return { rig, session, handle, body };
+}
+
+it.each(["role downgrade", "body move"] as const)(
+  "drops the clean mounted pool body after a terminal refusal following a %s",
+  async (change) => {
+    const { rig, session, handle, body } = await openMountedPool(
+      `refused-clean-${change.replace(" ", "-")}`,
+    );
+    const first = body();
+    if (change === "role downgrade") {
+      expect(handle.store.getState().permissionRole).toBe("owner");
+      act(() =>
+        session.status.onTransition(
+          {
+            kind: "permissionChanged",
+            hasBinaryPayload: false,
+            authorityEpoch: first.authorityEpoch,
+            securityEpoch: 1,
+            permissionRole: "editor",
+          },
+          true,
+        ),
+      );
+      await waitFor(() =>
+        expect(handle.store.getState().permissionRole).toBe("editor"),
+      );
+    } else {
+      act(() =>
+        first.callbacks.onUnavailable({
+          kind: "unavailable",
+          hasBinaryPayload: false,
+          artifactId: first.artifactId,
+          authorityEpoch: first.authorityEpoch,
+          code: "bodyMoved",
+          terminal: true,
+          reason: "the pool moved this document",
+        }),
+      );
+      await waitFor(() => expect(body()).not.toBe(first));
+      expect(rig.snapshot().shown).toEqual(["saved"]);
+    }
+    const refused = body();
+    refuseBodyLane(refused);
+    await waitFor(() => {
+      expect(
+        handle.store.getState().getArtifactBodyAvailability(rig.artifactId),
+      ).toBe("unavailable");
+      expect(
+        handle.store.getState().isArtifactBodyReconnecting(rig.artifactId),
+      ).toBe(false);
+      expect(rig.snapshot().shown).toBeNull();
+    });
+    expect(session.bodyLanes.filter((item) => !item.closed)).toHaveLength(0);
+  },
+);
+
+it("preserves an unanswered pool edit after a terminal refusal", async () => {
+  const { rig, handle, body } = await openMountedPool("refused-dirty-pool");
+  await rig.type(edits.append(0, "pending"));
+  expect(rig.poolDelivery().inFlight).toBe(true);
+  refuseBodyLane(body());
+  await waitFor(() => {
+    expect(
+      handle.store.getState().getArtifactBodyAvailability(rig.artifactId),
+    ).toBe("unavailable");
+    expect(
+      handle.store.getState().isArtifactBodyReconnecting(rig.artifactId),
+    ).toBe(true);
+  });
+  expect(rig.snapshot()).toMatchObject({
+    shown: ["saved pending"],
+    unsynced: true,
+  });
+});
+
+it.each(["finish", "cancel"] as const)(
+  "keeps a refused clean incumbent writable while a pending move can %s",
+  async (outcome) => {
+    const name = `pending-return-refusal-${outcome}`;
+    const { rig, handle, body } = await openMountedPool(name);
+    const before = handle.store.getState().getArtifactFragment(rig.artifactId);
+    assertTestFixture(before, "expected the mounted incumbent");
+    const authority = rig.poolSavedUpdate();
+    await rig.beginComputerReturn();
+    expect(
+      getEpicSessionController().readEntryStatusForTests(`epic-${name}`)
+        ?.hasPendingSuccessor,
+    ).toBe(true);
+    refuseBodyLane(body());
+    await waitFor(() =>
+      expect(
+        handle.store.getState().artifactRooms.stateByArtifactId[rig.artifactId],
+      ).toBe("unavailable"),
+    );
+    expect(handle.store.getState().getArtifactFragment(rig.artifactId)).toBe(
+      before,
+    );
+    expect(
+      handle.store.getState().isArtifactBodyReconnecting(rig.artifactId),
+    ).toBe(true);
+    expect(
+      handle.store.getState().displayedWriterByArtifactId[rig.artifactId],
+    ).toBe("writable");
+    if (outcome === "cancel") {
+      await rig.abandonComputerReturn();
+      await waitFor(() => {
+        expect(
+          handle.store.getState().isArtifactBodyReconnecting(rig.artifactId),
+        ).toBe(false);
+        expect(rig.snapshot().shown).toBeNull();
+      });
+    } else {
+      await rig.type(edits.append(0, "late"));
+      expect(rig.snapshot().shown).toEqual(["saved late"]);
+      await rig.poolLeaves();
+      await rig.computerSeeds({
+        paragraphs: ["saved"],
+        makeBody: makeBodyFromUpdate(authority),
+        position: 71,
+      });
+      await rig.reaches({ text: ["saved late"], order: "exact" });
+    }
+  },
+);

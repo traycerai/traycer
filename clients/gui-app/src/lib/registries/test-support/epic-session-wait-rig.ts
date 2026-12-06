@@ -322,6 +322,8 @@ export interface WaitRig {
   computerDies(computer: WaitRigComputer): void;
   /** The candidate session the controller opened at that index, with no lane opened. */
   candidateAt(sessionIndex: number): WaitRigComputer;
+  /** Opens a candidate's records lane without publishing a task status. */
+  candidatePublishesRecords(computer: WaitRigComputer): void;
   /** The pool's task state changes: a record is revised and the lane sends it. */
   poolTaskStateChanges(artifactId: string): Promise<void>;
   /** The computer goes away: the pool serves the task again. */
@@ -664,21 +666,26 @@ export async function openWaitRig(options: {
   const flush = async (): Promise<void> => {
     for (let pass = 0; pass < 6; pass += 1) {
       await act(async () => {
-        for (const worker of spy.workers) {
-          if (poolReadsParked && worker === spy.workers.at(1)) continue;
-          const pending = { done: false };
-          const flushed = worker.flush().finally(() => {
-            pending.done = true;
-          });
-          // A round of the pipe ends on a timer, which a fake clock must be
-          // moved to; a real clock would wait for it instead.
-          for (let tick = 0; vi.isFakeTimers() && !pending.done; tick += 1) {
-            if (tick === 100)
-              throw new Error("the wait rig worker pipe did not settle");
-            await vi.advanceTimersByTimeAsync(1);
-          }
-          await flushed;
+        const workers = spy.workers.filter(
+          (worker) => !poolReadsParked || worker !== spy.workers.at(1),
+        );
+        if (!vi.isFakeTimers()) {
+          for (const worker of workers) await worker.flush();
+          return;
         }
+        // Each independent pipe settles at a timer boundary; advance them together.
+        const pending = { done: false };
+        const flushed = Promise.all(
+          workers.map((worker) => worker.flush()),
+        ).finally(() => {
+          pending.done = true;
+        });
+        for (let tick = 0; !pending.done; tick += 1) {
+          if (tick === 100)
+            throw new Error("the wait rig worker pipe did not settle");
+          await vi.advanceTimersByTimeAsync(1);
+        }
+        await flushed;
       });
     }
     followTiles();
@@ -1032,6 +1039,16 @@ export async function openWaitRig(options: {
         epoch: `${name}-computer-${String(sessionIndex)}`,
         index: sessionIndex,
       };
+    },
+    candidatePublishesRecords: (computer) => {
+      const { session } = computer;
+      assertPoolTaskLanes(session, "expected the candidate lanes");
+      act(() => {
+        session.state.onConnectionStatus("open", null, null, null);
+        session.state.onSnapshot(
+          stateSnapshot(computer.epoch, artifactIds, []),
+        );
+      });
     },
     poolTaskStateChanges: async (artifactId) => {
       assertPoolTaskLanes(poolSession, "expected the pool's lanes");
