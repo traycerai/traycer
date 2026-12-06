@@ -1,3 +1,10 @@
+import {
+  descriptorEvidenceStatus,
+  type DescriptorEvidenceStatus,
+} from "../registry/descriptor-eligibility";
+import { currentHostPlatformKey } from "../registry/platform-key";
+import { CLI_ERROR_CODES, cliError } from "../runner/errors";
+import { hashFileSha256 } from "./sha256";
 import { access, readFile, rm, stat } from "node:fs/promises";
 import { isAbsolute, join, relative } from "node:path";
 import { compareHostVersions } from "@traycer-clients/shared/host-version/compare-host-versions";
@@ -20,11 +27,8 @@ import {
   listAsideDirsNewestFirst,
   sweepDeadAsideDirs,
 } from "./aside-dirs";
-import {
-  currentInstallArch,
-  currentInstallPlatform,
-  sweepOldTrash,
-} from "./install";
+import { sweepOldTrash } from "./install";
+import { currentInstallArch, currentInstallPlatform } from "./platform";
 import { renameWithRetry } from "./rename-retry";
 
 // CLI-owned stage reconciliation - Host Update Layer Redesign Tech Plan,
@@ -222,6 +226,43 @@ function newerThanInstalled(
   return !cmp.comparable || cmp.ordering === "greater";
 }
 
+export async function protectedStageStatus(
+  dir: string,
+  record: HostStagedRecord,
+): Promise<DescriptorEvidenceStatus> {
+  if (
+    record.source.kind !== "registry" ||
+    record.stageId === null ||
+    record.archiveSha256 === null ||
+    record.executableSha256 === null ||
+    record.platform !== currentInstallPlatform() ||
+    record.arch !== currentInstallArch()
+  )
+    return "ineligible";
+  const evidence = await descriptorEvidenceStatus(dir, record.stageId, {
+    version: record.version,
+    platformKey: currentHostPlatformKey(),
+    sha256: record.archiveSha256,
+    sizeBytes: record.sizeBytes,
+  });
+  if (evidence !== "eligible") return evidence;
+  try {
+    return (await hashFileSha256(join(dir, record.executablePath), null)) ===
+      record.executableSha256
+      ? "eligible"
+      : "ineligible";
+  } catch {
+    return "unavailable";
+  }
+}
+
+export async function protectedStageEligible(
+  dir: string,
+  record: HostStagedRecord,
+): Promise<boolean> {
+  return (await protectedStageStatus(dir, record)) === "eligible";
+}
+
 // Step 4. Mirrors step 1's aside-recovery shape but for `staged/`: when
 // `staged/` already exists the asides are pure litter (redundant, always
 // deleted); when it's missing, restore the newest valid one so a crash
@@ -233,6 +274,8 @@ async function reconcileStagedAside(
   installRecord: HostInstallRecord | null,
   logger: ILogger,
   verifyMutationCapability: () => Promise<void>,
+  protectedMode: boolean,
+  expectedStageId: string | null,
 ): Promise<StagedAsideOutcome> {
   const stagedDir = hostStagedDir(environment);
   const candidates = await listOldAsideDirsNewestFirst(stagedDir);
@@ -253,6 +296,21 @@ async function reconcileStagedAside(
     for (const candidate of candidates) {
       const record = await readHostStagedRecordAt(candidate);
       if (record === null) continue;
+      if (expectedStageId !== null && record.stageId !== expectedStageId)
+        continue;
+      const status = protectedMode
+        ? await protectedStageStatus(candidate, record)
+        : "eligible";
+      if (status !== "eligible")
+        throw cliError({
+          code:
+            status === "unavailable"
+              ? CLI_ERROR_CODES.REGISTRY_UNAVAILABLE
+              : CLI_ERROR_CODES.HOST_VERIFY_FAILED,
+          message: "staged host recovery evidence could not be verified",
+          details: { targetVersion: record.version },
+          exitCode: 1,
+        });
       if (
         record.platform !== currentInstallPlatform() ||
         record.arch !== currentInstallArch()
@@ -293,6 +351,9 @@ async function reconcileStagedAside(
       return "restored";
     }
   }
+  // An invocation pinned to one generation has no authority to discard other
+  // recoverable generations, even when its own candidate is absent.
+  if (expectedStageId !== null) return "none";
   for (const candidate of candidates) {
     await verifyMutationCapability();
     await invalidateAsideDir(
@@ -377,6 +438,8 @@ export async function purgeHostStage(
 async function reconcileHostStageWithVerifier(
   environment: Environment,
   verifyMutationCapability: () => Promise<void>,
+  protectedMode: boolean,
+  expectedStageId: string | null,
 ): Promise<StageReconcileResult> {
   const logger = createCliLogger(environment);
   const targetMissingRecovered = await recoverMissingInstallTarget(
@@ -390,6 +453,27 @@ async function reconcileHostStageWithVerifier(
     verifyMutationCapability,
   );
   const installRecord = await readHostInstallRecord(environment);
+  if (protectedMode && (await pathExists(hostStagedDir(environment)))) {
+    const record = await readHostStagedRecordAt(hostStagedDir(environment));
+    const status =
+      record === null
+        ? "ineligible"
+        : await protectedStageStatus(hostStagedDir(environment), record);
+    if (status !== "eligible") {
+      throw cliError({
+        code:
+          status === "unavailable"
+            ? CLI_ERROR_CODES.REGISTRY_UNAVAILABLE
+            : CLI_ERROR_CODES.HOST_VERIFY_FAILED,
+        message: "existing staged host lacks valid descriptor evidence",
+        details: {
+          targetVersion: record?.version ?? null,
+          stageId: record?.stageId ?? null,
+        },
+        exitCode: 1,
+      });
+    }
+  }
   let stageDeletedReason = await evaluateStageForDeletion(
     environment,
     installRecord,
@@ -407,6 +491,8 @@ async function reconcileHostStageWithVerifier(
     installRecord,
     logger,
     verifyMutationCapability,
+    protectedMode,
+    expectedStageId,
   );
   // Unconditional and independent of `stagedAsideOutcome` above -
   // `.dead-*` siblings are litter `invalidateAsideDir`'s layer-1
@@ -471,12 +557,35 @@ async function reconcileHostStageWithVerifier(
 export async function reconcileHostStage(
   environment: Environment,
 ): Promise<StageReconcileResult> {
-  return reconcileHostStageWithVerifier(environment, legacyMutationVerifier);
+  return reconcileHostStageWithVerifier(
+    environment,
+    legacyMutationVerifier,
+    false,
+    null,
+  );
 }
 
 export async function reconcileHostStageWithAttempt(
   environment: Environment,
   verifyMutationCapability: () => Promise<void>,
 ): Promise<StageReconcileResult> {
-  return reconcileHostStageWithVerifier(environment, verifyMutationCapability);
+  return reconcileHostStageWithVerifier(
+    environment,
+    verifyMutationCapability,
+    false,
+    null,
+  );
+}
+
+export async function reconcileProtectedHostStageWithAttempt(
+  environment: Environment,
+  verifyMutationCapability: () => Promise<void>,
+  expectedStageId: string | null,
+): Promise<StageReconcileResult> {
+  return reconcileHostStageWithVerifier(
+    environment,
+    verifyMutationCapability,
+    true,
+    expectedStageId,
+  );
 }

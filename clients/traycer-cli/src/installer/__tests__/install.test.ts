@@ -292,8 +292,6 @@ vi.mock("../../host/swap-quiescence", async (importOriginal) => {
 import {
   commitHostInstallSource as commitHostInstallSourceWithAuthority,
   commitInstallFromSource as commitInstallFromSourceWithAuthority,
-  currentInstallArch,
-  currentInstallPlatform,
   discardStagedHostInstallSource,
   installHost,
   setSwapRenameDelaysForTests,
@@ -303,6 +301,7 @@ import {
   sweepOldTrash,
   type StagedHostInstallSource,
 } from "../install";
+import { currentInstallArch, currentInstallPlatform } from "../platform";
 import {
   readHostInstallRecord,
   writeHostInstallRecord,

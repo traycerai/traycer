@@ -1,4 +1,11 @@
-import { access, rm } from "node:fs/promises";
+import { access, lstat, rm, stat } from "node:fs/promises";
+import type { HostDescriptorBinding } from "@traycer-clients/shared/release-verify/descriptor";
+import {
+  fetchVerifiedDescriptorEvidence,
+  descriptorEvidenceStatus,
+  descriptorBindingsMatch,
+  writeDescriptorEvidence,
+} from "../registry/descriptor-eligibility";
 import { randomUUID } from "node:crypto";
 import { relative } from "node:path";
 import {
@@ -47,11 +54,8 @@ import {
   type UpdateMutationCapability,
 } from "@traycer-clients/shared/host-update";
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
-import {
-  currentInstallArch,
-  currentInstallPlatform,
-  stageVerifiedSource,
-} from "./install";
+import { stageVerifiedSource } from "./install";
+import { currentInstallArch, currentInstallPlatform } from "./platform";
 import { hashFileSha256 } from "./sha256";
 import { installedFloorVersion } from "../host/store-format-floor";
 import { refuseOlderHostWhileDataMoved } from "./moved-data-root-guard";
@@ -60,6 +64,8 @@ import { renameWithRetry } from "./rename-retry";
 import {
   purgeHostStage,
   reconcileHostStageWithAttempt,
+  reconcileProtectedHostStageWithAttempt,
+  protectedStageStatus,
 } from "./stage-reconcile";
 
 // `host download` - the CLI's half of the two-phase split (Host Update
@@ -301,7 +307,10 @@ export interface StageMaintenanceContenderOptions {
   readonly reason: string;
   readonly waitMs: number;
   readonly pollIntervalMs: number;
-  readonly admission: "stage-maintenance" | "attempt-executor";
+  readonly admission:
+    | "stage-maintenance"
+    | "protected-stage-maintenance"
+    | "attempt-executor";
 }
 
 /** The stage-promotion actuator; capability is checked at the rename edge. */
@@ -333,11 +342,14 @@ async function ensureHostInstalledPrecondition(
   environment: Environment,
   capability: UpdateMutationCapability,
   contenderOptions: StageMaintenanceContenderOptions,
+  protectedMode: boolean,
 ): Promise<void> {
   await withCliAttemptMutation(capability, contenderOptions, async () => {
-    await reconcileHostStageWithAttempt(environment, () =>
-      requireCliUpdateMutationCapability(capability, contenderOptions),
-    );
+    if (!protectedMode) {
+      await reconcileHostStageWithAttempt(environment, () =>
+        requireCliUpdateMutationCapability(capability, contenderOptions),
+      );
+    }
     const installed = await readHostInstallRecord(environment);
     if (installed === null) {
       throw cliError({
@@ -350,15 +362,22 @@ async function ensureHostInstalledPrecondition(
   });
 }
 
+type ProtectedDownloadOptions = DownloadAndStageHostOptions & {
+  readonly expectedBinding: HostDescriptorBinding | null;
+};
+
 export async function downloadAndStageHost(
-  opts: DownloadAndStageHostOptions,
+  opts: DownloadAndStageHostOptions | ProtectedDownloadOptions,
 ): Promise<HostDownloadOutcome> {
   const contenderOptions = {
     environment: opts.environment,
     reason: "host-download",
     waitMs: 30_000,
     pollIntervalMs: 100,
-    admission: "stage-maintenance" as const,
+    admission:
+      "expectedBinding" in opts
+        ? ("protected-stage-maintenance" as const)
+        : ("stage-maintenance" as const),
   };
   return withCliUpdateExecutionSegment(contenderOptions, (capability) =>
     downloadAndStageHostInSegment(opts, capability, contenderOptions),
@@ -377,16 +396,26 @@ export async function downloadAndStageHost(
 // precede both this function's name and `downloadAndVerify(`. Hoisting the
 // definition above the wrapper reddens it.
 export async function downloadAndStageHostInSegment(
-  opts: DownloadAndStageHostOptions,
+  opts: DownloadAndStageHostOptions | ProtectedDownloadOptions,
   capability: UpdateMutationCapability,
   contenderOptions: StageMaintenanceContenderOptions,
 ): Promise<HostDownloadOutcome> {
   const logger = createCliLogger(opts.environment);
+  const reconcile =
+    "expectedBinding" in opts
+      ? (environment: Environment, verify: () => Promise<void>) =>
+          reconcileProtectedHostStageWithAttempt(environment, verify, null)
+      : reconcileHostStageWithAttempt;
 
-  await ensureHostInstalledPrecondition(opts.environment, capability, {
-    ...contenderOptions,
-    reason: "host-download-precondition",
-  });
+  await ensureHostInstalledPrecondition(
+    opts.environment,
+    capability,
+    {
+      ...contenderOptions,
+      reason: "host-download-precondition",
+    },
+    "expectedBinding" in opts,
+  );
 
   const client =
     opts.registryClient ??
@@ -412,6 +441,29 @@ export async function downloadAndStageHostInSegment(
     });
   }
 
+  const expectedBinding =
+    "expectedBinding" in opts ? opts.expectedBinding : null;
+  const checked =
+    "expectedBinding" in opts
+      ? await fetchVerifiedDescriptorEvidence(
+          targetVersion,
+          currentHostPlatformKey(),
+          AbortSignal.timeout(30_000),
+        )
+      : null;
+  if (
+    checked !== null &&
+    expectedBinding !== null &&
+    !descriptorBindingsMatch(checked.binding, expectedBinding)
+  ) {
+    throw cliError({
+      code: CLI_ERROR_CODES.HOST_VERIFY_FAILED,
+      message: "host descriptor does not match the expected binding",
+      details: { targetVersion },
+      exitCode: 1,
+    });
+  }
+
   // Phase 1 - brief lock: locked install re-read + yank-heal + short-
   // circuit evaluation. Runs even when no download follows. The install
   // record is read HERE, under the lock, rather than before it - a
@@ -420,6 +472,7 @@ export async function downloadAndStageHostInSegment(
   // gap), and every phase-1 decision (missing-record, short-circuits,
   // automatic incomparable refusal) must be judged against the same
   // consistent snapshot.
+  let repairStageId: string | null = null;
   const preDownload = await withCliAttemptMutation(
     capability,
     { ...contenderOptions, reason: "host-download-precheck" },
@@ -429,10 +482,95 @@ export async function downloadAndStageHostInSegment(
           ...contenderOptions,
           reason: "host-download-precheck",
         });
-      await reconcileHostStageWithAttempt(
-        opts.environment,
-        verifyMutationCapability,
-      );
+      if (checked === null) {
+        await reconcile(opts.environment, verifyMutationCapability);
+      } else {
+        const stageDir = hostStagedDir(opts.environment);
+        let exists = true;
+        try {
+          await lstat(stageDir);
+        } catch (error) {
+          if (
+            error !== null &&
+            typeof error === "object" &&
+            "code" in error &&
+            error.code === "ENOENT"
+          )
+            exists = false;
+          else throw error;
+        }
+        if (exists) {
+          const existing = await readHostStagedRecordAt(stageDir);
+          if (existing === null || existing.stageId === null)
+            throw cliError({
+              code: CLI_ERROR_CODES.HOST_VERIFY_FAILED,
+              message: "staged host identity cannot be verified",
+              details: { targetVersion },
+              exitCode: 1,
+            });
+          const stageStatus = await protectedStageStatus(stageDir, existing);
+          if (stageStatus === "unavailable")
+            throw cliError({
+              code: CLI_ERROR_CODES.REGISTRY_UNAVAILABLE,
+              message: "staged host evidence is temporarily unavailable",
+              details: { targetVersion },
+              exitCode: 1,
+            });
+          if (stageStatus === "ineligible") {
+            if (existing.source.kind !== "registry")
+              throw cliError({
+                code: CLI_ERROR_CODES.HOST_VERIFY_FAILED,
+                message:
+                  "a non-registry staged host cannot be replaced automatically",
+                details: { targetVersion },
+                exitCode: 1,
+              });
+            const evidenceStatus =
+              existing.archiveSha256 === null
+                ? "ineligible"
+                : await descriptorEvidenceStatus(stageDir, existing.stageId, {
+                    version: existing.version,
+                    platformKey: currentHostPlatformKey(),
+                    sha256: existing.archiveSha256,
+                    sizeBytes: existing.sizeBytes,
+                  });
+            if (evidenceStatus === "unavailable")
+              throw cliError({
+                code: CLI_ERROR_CODES.REGISTRY_UNAVAILABLE,
+                message: "staged host evidence is temporarily unavailable",
+                details: { targetVersion },
+                exitCode: 1,
+              });
+            if (
+              existing.archiveSha256 === null ||
+              evidenceStatus !== "ineligible"
+            )
+              throw cliError({
+                code: CLI_ERROR_CODES.HOST_VERIFY_FAILED,
+                message:
+                  "staged host evidence cannot be verified for replacement",
+                details: { targetVersion },
+                exitCode: 1,
+              });
+            const attempt = await readUpdateAttemptRecord(
+              hostHomeDir(opts.environment),
+            );
+            if (
+              attempt.kind !== "absent" &&
+              (attempt.kind !== "valid" ||
+                attempt.value.execution !== "terminal")
+            )
+              throw cliError({
+                code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+                message:
+                  "staged host cannot be replaced while an update attempt may own it",
+                details: { targetVersion },
+                exitCode: 75,
+              });
+            repairStageId = existing.stageId;
+          }
+        }
+      }
       const installed = await readHostInstallRecord(opts.environment);
       if (installed === null) {
         throw cliError({
@@ -442,13 +580,18 @@ export async function downloadAndStageHostInSegment(
           exitCode: 1,
         });
       }
-      await discardIneligibleStagedVersion(
-        opts.environment,
-        manifest,
-        logger,
-        verifyMutationCapability,
-      );
-      const stagedAfterYankHeal = await readHostStagedRecord(opts.environment);
+      if (repairStageId === null) {
+        await discardIneligibleStagedVersion(
+          opts.environment,
+          manifest,
+          logger,
+          verifyMutationCapability,
+        );
+      }
+      const stagedAfterYankHeal =
+        repairStageId === null
+          ? await readHostStagedRecord(opts.environment)
+          : null;
       const installedVsTarget = compareHostVersions(
         installed.version,
         targetVersion,
@@ -512,6 +655,43 @@ export async function downloadAndStageHostInSegment(
           installedVersion,
           stagedVersion,
         };
+      }
+      if (alreadyStagedAtTarget && checked !== null) {
+        const record = stagedAfterYankHeal;
+        const status =
+          record.archiveSha256 === null || record.stageId === null
+            ? "ineligible"
+            : await descriptorEvidenceStatus(
+                hostStagedDir(opts.environment),
+                record.stageId,
+                {
+                  version: record.version,
+                  platformKey: currentHostPlatformKey(),
+                  sha256: record.archiveSha256,
+                  sizeBytes: record.sizeBytes,
+                },
+              );
+        if (
+          record.archiveSha256 === null ||
+          record.stageId === null ||
+          status !== "eligible" ||
+          !descriptorBindingsMatch(checked.binding, {
+            version: record.version,
+            platformKey: currentHostPlatformKey(),
+            sha256: record.archiveSha256,
+            sizeBytes: record.sizeBytes,
+          })
+        ) {
+          throw cliError({
+            code:
+              status === "unavailable"
+                ? CLI_ERROR_CODES.REGISTRY_UNAVAILABLE
+                : CLI_ERROR_CODES.HOST_VERIFY_FAILED,
+            message: "existing staged host lacks valid descriptor evidence",
+            details: { targetVersion },
+            exitCode: 1,
+          });
+        }
       }
       if (alreadyStagedAtTarget) {
         return {
@@ -590,6 +770,26 @@ export async function downloadAndStageHostInSegment(
   // retry can reuse as-is. See the `finally`.
   let archiveConsumed = false;
   try {
+    if (checked !== null) {
+      const actual = {
+        version: entry.version,
+        platformKey,
+        sha256: verified.archiveSha256,
+        sizeBytes: (await stat(verified.archivePath)).size,
+      };
+      if (
+        !descriptorBindingsMatch(checked.binding, actual) ||
+        asset.sizeBytes !== actual.sizeBytes
+      ) {
+        throw cliError({
+          code: CLI_ERROR_CODES.HOST_VERIFY_FAILED,
+          message: "host archive does not match its signed descriptor",
+          details: { targetVersion },
+          exitCode: 1,
+        });
+      }
+    }
+
     const owned = await createOwnedTempDir(opts.environment, "dl-");
     ownedPath = owned.path;
     // `const` alias so the closures below (captured by `withCliLock`)
@@ -636,6 +836,12 @@ export async function downloadAndStageHostInSegment(
     });
     // Before the record, so a stage never exists without its evidence.
     await writeStageCountersignatureEvidence(tempPath, stagedRecord);
+    if (checked !== null && stagedRecord.stageId !== null)
+      await writeDescriptorEvidence(
+        tempPath,
+        stagedRecord.stageId,
+        checked.evidence,
+      );
     await writeHostStagedRecordAt(tempPath, stagedRecord);
 
     // Phase 3 - brief lock: reconcile, re-read, re-check the install
@@ -714,12 +920,58 @@ export async function downloadAndStageHostInSegment(
           });
         }
 
-        await reconcileHostStageWithAttempt(opts.environment, () =>
-          requireCliUpdateMutationCapability(capability, {
-            ...contenderOptions,
-            reason: "host-download-promote",
-          }),
-        );
+        if (repairStageId !== null) {
+          if (
+            attempt.kind === "valid" &&
+            attempt.value.execution !== "terminal"
+          )
+            throw cliError({
+              code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+              message: "staged host is owned by an update attempt",
+              details: { targetVersion },
+              exitCode: 75,
+            });
+          const existing = await readHostStagedRecordAt(
+            hostStagedDir(opts.environment),
+          );
+          const status =
+            existing === null ||
+            existing.stageId !== repairStageId ||
+            existing.archiveSha256 === null
+              ? "ineligible"
+              : await descriptorEvidenceStatus(
+                  hostStagedDir(opts.environment),
+                  existing.stageId,
+                  {
+                    version: existing.version,
+                    platformKey: currentHostPlatformKey(),
+                    sha256: existing.archiveSha256,
+                    sizeBytes: existing.sizeBytes,
+                  },
+                );
+          if (
+            existing === null ||
+            existing.stageId !== repairStageId ||
+            existing.archiveSha256 === null ||
+            status !== "ineligible"
+          )
+            throw cliError({
+              code:
+                status === "unavailable"
+                  ? CLI_ERROR_CODES.REGISTRY_UNAVAILABLE
+                  : CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+              message: "staged host changed while preparing replacement",
+              details: { targetVersion },
+              exitCode: 1,
+            });
+        } else {
+          await reconcile(opts.environment, () =>
+            requireCliUpdateMutationCapability(capability, {
+              ...contenderOptions,
+              reason: "host-download-promote",
+            }),
+          );
+        }
         const freshInstalled = await readHostInstallRecord(opts.environment);
         if (freshInstalled === null) {
           // A download finishing after an uninstall must not resurrect a
@@ -758,7 +1010,10 @@ export async function downloadAndStageHostInSegment(
         // download must not regress a faster one that already promoted.
         // Read in both modes, so a stage whose evidence became unreadable
         // during the transfer stops the promotion either way.
-        const lockedStaged = await readHostStagedRecord(opts.environment);
+        const lockedStaged =
+          repairStageId === null
+            ? await readHostStagedRecord(opts.environment)
+            : null;
         const freshStaged = explicitVersionRequested ? null : lockedStaged;
         const promotionDecision = decideHostDownloadPromotion({
           candidateVersion: stagedRecord.version,

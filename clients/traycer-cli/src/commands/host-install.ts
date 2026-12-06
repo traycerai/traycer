@@ -1,10 +1,10 @@
 import {
-  currentInstallPlatform,
   discardStagedHostInstallSource,
   NO_INSTALL_PHASE_HOOKS,
   stageHostInstallSource,
   type InstallSourceArg,
 } from "../installer";
+import { currentInstallPlatform } from "../installer/platform";
 import { assertHostNotBusy } from "../host/busy-check";
 import { refuseDesktopDisruptionOfForegroundRun } from "../host/foreground-host-run";
 import {

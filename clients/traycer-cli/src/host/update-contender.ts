@@ -333,6 +333,17 @@ export async function withCliExecutorRecoveryEvidence<T>(
  * for the short reconcile/promotion/service operation. It verifies after the
  * inner lock wins so a released or stolen capability cannot run an actuator.
  */
+const protectedMutationLocks = new WeakMap<
+  UpdateMutationCapability,
+  CliLockHandle
+>();
+
+export function currentProtectedCliMutationLock(
+  capability: UpdateMutationCapability,
+): CliLockHandle | null {
+  return protectedMutationLocks.get(capability) ?? null;
+}
+
 export async function withCliAttemptMutation<T>(
   capability: UpdateMutationCapability,
   options: WithCliUpdateContenderOptions,
@@ -341,7 +352,18 @@ export async function withCliAttemptMutation<T>(
   await requireCliUpdateMutationCapability(capability, options);
   return withCliLock(cliLockOptions(options), async (cliLock) => {
     await requireCliUpdateMutationCapability(capability, options);
-    return run(cliLock);
+    const protectedMode =
+      options.admission === "protected-stage-maintenance" ||
+      options.admission === "protected-recovery-maintenance";
+    if (!protectedMode) return run(cliLock);
+    if (protectedMutationLocks.has(capability))
+      throw new Error("protected CLI mutation lock is already registered");
+    protectedMutationLocks.set(capability, cliLock);
+    try {
+      return await run(cliLock);
+    } finally {
+      protectedMutationLocks.delete(capability);
+    }
   });
 }
 

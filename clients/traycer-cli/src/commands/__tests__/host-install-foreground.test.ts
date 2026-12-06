@@ -72,7 +72,6 @@ const mocks = vi.hoisted(() => ({
 let stagingCounter = 0;
 
 vi.mock("../../installer", () => ({
-  currentInstallPlatform: () => "darwin" as const,
   NO_INSTALL_PHASE_HOOKS: {
     beforeSwapCommit: async () => {},
     afterSwap: async () => {},
@@ -107,6 +106,9 @@ vi.mock("../../installer", () => ({
   discardStagedHostInstallSource: async () => {
     mocks.discardCalls.push("discard");
   },
+}));
+vi.mock("../../installer/platform", () => ({
+  currentInstallPlatform: () => "darwin" as const,
 }));
 
 // The contender-aware facade (`host/update-mutation.ts`, unmocked) imports

@@ -1,4 +1,10 @@
-import { publishHostStartAdoption } from "@traycer-clients/shared/host-start-adoption";
+import type { DesktopCliLockHandle } from "./desktop-cli-lock";
+import { readOwnedLockToken } from "@traycer-clients/shared/host-lock/cross-process-lock";
+import {
+  publishHostStartAdoption,
+  publishProtectedHostStartAdoption,
+  type ProtectedHostStartAdmission,
+} from "@traycer-clients/shared/host-start-adoption";
 import { mkdir, open, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
@@ -72,18 +78,77 @@ export async function registerHostLoginItemWithStartGrant(
   serviceLabel: string,
   confirmTargetBeforeBootout: (() => Promise<boolean>) | null,
 ): Promise<RegisterHostLoginItemResult> {
-  await requireLiveCapability(capability, hostHomeDir);
-  const lease = await publishHostStartAdoption(
+  return registerHostLoginItemWithAdmission(
     capability,
     hostHomeDir,
     serviceLabel,
-    "desktop",
+    confirmTargetBeforeBootout,
+    null,
+    null,
+    null,
   );
+}
+
+export async function registerProtectedHostLoginItemWithStartGrant(
+  capability: UpdateMutationCapability,
+  hostHomeDir: string,
+  serviceLabel: string,
+  confirmTargetBeforeBootout: (() => Promise<boolean>) | null,
+  admission: ProtectedHostStartAdmission,
+  innerLock: DesktopCliLockHandle,
+  expectedInnerPath: string,
+): Promise<RegisterHostLoginItemResult> {
+  return registerHostLoginItemWithAdmission(
+    capability,
+    hostHomeDir,
+    serviceLabel,
+    confirmTargetBeforeBootout,
+    admission,
+    innerLock,
+    expectedInnerPath,
+  );
+}
+
+async function registerHostLoginItemWithAdmission(
+  capability: UpdateMutationCapability,
+  hostHomeDir: string,
+  serviceLabel: string,
+  confirmTargetBeforeBootout: (() => Promise<boolean>) | null,
+  admission: ProtectedHostStartAdmission | null,
+  innerLock: DesktopCliLockHandle | null,
+  expectedInnerPath: string | null,
+): Promise<RegisterHostLoginItemResult> {
+  await requireLiveCapability(capability, hostHomeDir);
+  const lease =
+    admission === null
+      ? await publishHostStartAdoption(
+          capability,
+          hostHomeDir,
+          serviceLabel,
+          "desktop",
+        )
+      : innerLock !== null && expectedInnerPath !== null
+        ? await publishProtectedHostStartAdoption(
+            capability,
+            hostHomeDir,
+            serviceLabel,
+            "desktop",
+            admission,
+            innerLock,
+            expectedInnerPath,
+          )
+        : (() => {
+            throw new Error("protected host-start inner lock is unavailable");
+          })();
   try {
     const result = await registerHostLoginItemWithAttempt(
       capability,
       hostHomeDir,
-      async () => true,
+      async () =>
+        admission === null ||
+        (innerLock !== null &&
+          expectedInnerPath !== null &&
+          (await readOwnedLockToken(innerLock, expectedInnerPath)) !== null),
       confirmTargetBeforeBootout,
     );
     // A parked, refused or approval-gated registration cannot spawn a child.

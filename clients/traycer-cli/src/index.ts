@@ -100,6 +100,10 @@ import { buildConfigShellRemoveCommand } from "./commands/config-shell-remove";
 import { configShellResetCommand } from "./commands/config-shell-reset";
 import { buildConfigShellRevertArgsCommand } from "./commands/config-shell-revert-args";
 import { buildConfigShellSetCommand } from "./commands/config-shell-set";
+import {
+  assertProtectedAutomaticRecovery,
+  readProtectedInstallAdmission,
+} from "./host/protected-automatic-recovery";
 import { buildHostApplyCommand } from "./commands/host-apply";
 import { buildHostStoreFormatsCommand } from "./commands/host-store-formats";
 import { buildHostPurgeStageCommand } from "./commands/host-purge-stage";
@@ -1443,6 +1447,12 @@ function registerHostCommands(program: Command): void {
           "Internal: when a parked packaged activation makes a generic restart unsafe, refuse without stopping the service instead of stopping it",
         ).hideHelp(),
       )
+      .addOption(
+        new Option(
+          "--require-descriptor-recovery-v1",
+          "Internal: defer unverified automatic recovery",
+        ).hideHelp(),
+      )
       .addOption(expectHostPidOption())
       .addOption(expectHostStartIdentityOption())
       .addOption(lifecycleOriginOption()),
@@ -1451,6 +1461,9 @@ function registerHostCommands(program: Command): void {
         ifIdle: opts.ifIdle === true,
         force: opts.force === true,
         deferIfParked: opts.deferIfParked === true,
+        ...(opts.requireDescriptorRecoveryV1 === true
+          ? { protectedAutomaticRecovery: true as const }
+          : {}),
         expectedHost: expectedRestartHostArg("host restart", opts),
         lifecycleOrigin: hostStartOriginFromOption(opts.lifecycleOrigin),
       })(ctx),
@@ -1634,6 +1647,12 @@ function registerHostCommands(program: Command): void {
         "--keep-installed",
         "Liveness only: keep whatever non-yanked host is installed, whatever its version, instead of converging to this build's default. Ignored when --release names a version. The default when nothing is installed still installs the packaged/pinned host.",
       )
+      .addOption(
+        new Option(
+          "--require-descriptor-recovery-v1",
+          "Internal: guard automatic recovery",
+        ).hideHelp(),
+      )
       .addOption(attemptAdoptionOption())
       .addOption(lifecycleOriginOption()),
     (opts) => {
@@ -1655,6 +1674,9 @@ function registerHostCommands(program: Command): void {
           });
         }
         return buildHostEnsureCommand({
+          ...(opts.requireDescriptorRecoveryV1 === true
+            ? { protectedAutomaticRecovery: true as const }
+            : {}),
           attemptAdoption: attemptAdoptionNonce(opts),
           lifecycleOrigin: hostStartOriginFromOption(opts.lifecycleOrigin),
           versionRequest: explicitVersion,
@@ -1687,6 +1709,12 @@ function registerHostCommands(program: Command): void {
         new Option(
           "--expected-stage-fingerprint <fingerprint>",
           "Internal: expected staged archive handoff identity",
+        ).hideHelp(),
+      )
+      .addOption(
+        new Option(
+          "--require-descriptor-eligibility-v1",
+          "Internal: require signed descriptor eligibility",
         ).hideHelp(),
       )
       // Hidden: the desktop-owned packaged-macOS path, which drives its own
@@ -1738,6 +1766,9 @@ function registerHostCommands(program: Command): void {
             ? opts.expectedStageFingerprint
             : null,
         respectHold: opts.respectHold === true,
+        ...(opts.requireDescriptorEligibilityV1 === true
+          ? { requireDescriptorEligibility: true as const }
+          : {}),
         attemptAdoption: attemptAdoptionNonce(opts),
         lifecycleOrigin: hostStartOriginFromOption(opts.lifecycleOrigin),
       }),
@@ -2007,6 +2038,28 @@ function registerHostCommands(program: Command): void {
   );
 
   withRunner(
+    host.command("descriptor-eligibility-capability", { hidden: true }),
+    () => async () => ({
+      data: { descriptorEligibilityVersion: 1 },
+      human: "descriptor eligibility v1",
+      exitCode: 0,
+    }),
+  );
+
+  withRunner(
+    host.command("check-protected-recovery", { hidden: true }),
+    () => async (ctx) => {
+      await assertProtectedAutomaticRecovery(ctx.runtime.environment, false);
+      const admission = await readProtectedInstallAdmission(
+        ctx.runtime.environment,
+      );
+      if (admission === null)
+        throw new Error("protected recovery admission unavailable");
+      return { data: { eligible: true, admission }, human: null, exitCode: 0 };
+    },
+  );
+
+  withRunner(
     host
       .command("download")
       .description(
@@ -2021,8 +2074,30 @@ function registerHostCommands(program: Command): void {
           "--automatic",
           "Internal: the controller's contract",
         ).hideHelp(),
+      )
+      .addOption(
+        new Option(
+          "--require-descriptor-eligibility-v1",
+          "Internal: require signed descriptor eligibility",
+        ).hideHelp(),
+      )
+      .addOption(
+        new Option(
+          "--expected-archive-binding <json>",
+          "Internal: expected signed archive binding",
+        ).hideHelp(),
       ),
     (opts, args) => {
+      if (
+        typeof opts.expectedArchiveBinding === "string" &&
+        opts.requireDescriptorEligibilityV1 !== true
+      ) {
+        return async () => {
+          throw new Error(
+            "expected archive binding requires descriptor eligibility v1",
+          );
+        };
+      }
       const versionArg = typeof args[0] === "string" ? args[0] : null;
       // "latest" is not a registry version - it's the same request as
       // omitting the positional entirely. Normalizing it here (rather
@@ -2032,6 +2107,14 @@ function registerHostCommands(program: Command): void {
       return buildHostDownloadCommand({
         versionRequest: requestedLatest ? null : versionArg,
         automatic: opts.automatic === true,
+        ...(opts.requireDescriptorEligibilityV1 === true
+          ? {
+              expectedBindingJson:
+                typeof opts.expectedArchiveBinding === "string"
+                  ? opts.expectedArchiveBinding
+                  : null,
+            }
+          : {}),
       });
     },
   );

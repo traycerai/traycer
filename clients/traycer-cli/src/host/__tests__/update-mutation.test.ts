@@ -75,6 +75,7 @@ vi.mock("../busy-check", () => ({
   assertHostIdleForStop: busyMock.assertIdle,
 }));
 vi.mock("../host-start-adoption", () => ({
+  requireProtectedStartInnerLock: async () => undefined,
   publishHostStartAdoption: adoptionMock.publish,
 }));
 

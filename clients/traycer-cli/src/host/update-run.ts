@@ -110,7 +110,7 @@ import {
   type AttemptRecoveryEvidenceObservation,
 } from "./update-recovery-evidence";
 import { VERIFY_BUDGET_MS } from "./update-budget";
-import { currentInstallPlatform } from "../installer/install";
+import { currentInstallPlatform } from "../installer/platform";
 
 // `traycer host update`, on the schema-v2 attempt executor (Plan D1).
 //

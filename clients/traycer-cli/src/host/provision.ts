@@ -1,3 +1,5 @@
+import { reconcileProtectedHostStageWithAttempt } from "../installer/stage-reconcile";
+import { assertProtectedAutomaticRecovery } from "./protected-automatic-recovery";
 import type { UpdateMutationCapabilityAdoption } from "@traycer-clients/shared/host-update";
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
 import {
@@ -181,7 +183,7 @@ export type HostSatisfactionPolicy =
   | { readonly kind: "own-build-minimum"; readonly version: string }
   | { readonly kind: "implicit-registry-minimum"; readonly version: string };
 
-export interface ProvisionHostOptions {
+interface BaseProvisionHostOptions {
   readonly runtime: RuntimeContext;
   // Invoked only when an install is actually required.
   readonly resolveInstallSource: () => Promise<InstallSourceArg>;
@@ -304,6 +306,10 @@ interface ProvisionState {
   readonly runtimeVersion: string | null;
 }
 
+export type ProvisionHostOptions =
+  | BaseProvisionHostOptions
+  | (BaseProvisionHostOptions & { readonly protectedAutomaticRecovery: true });
+
 export async function provisionHost(
   opts: ProvisionHostOptions,
 ): Promise<HostProvisionResult> {
@@ -367,7 +373,10 @@ export async function provisionHost(
     reason: opts.lockReason,
     waitMs: 30_000,
     pollIntervalMs: 100,
-    admission: "legacy-update-shadow" as const,
+    admission:
+      "protectedAutomaticRecovery" in opts
+        ? ("protected-recovery-maintenance" as const)
+        : ("legacy-update-shadow" as const),
     adoption: opts.adoption,
   };
   let beforeMutateRan = false;
@@ -444,7 +453,9 @@ async function provisionOrStartOverUpdateAttempt(
   fast: ProvisionState,
   yankLookup: RegistryYankLookup,
   contenderOptions: ProvisionSegmentOptions & {
-    readonly admission: "legacy-update-shadow";
+    readonly admission:
+      | "legacy-update-shadow"
+      | "protected-recovery-maintenance";
     readonly adoption: UpdateMutationCapabilityAdoption | undefined;
   },
   beforeMutate: () => Promise<void>,
@@ -462,6 +473,7 @@ async function provisionOrStartOverUpdateAttempt(
     );
   } catch (cause) {
     if (
+      "protectedAutomaticRecovery" in opts ||
       !isYieldToUpdateAttempt(cause) ||
       !(await predictsStartOnly(opts, fast, yankLookup))
     ) {
@@ -694,7 +706,9 @@ async function restartServiceOverStalledSupervisor(
   progress: (info: ProgressInfo) => void,
   yankLookup: RegistryYankLookup,
   contenderOptions: ProvisionSegmentOptions & {
-    readonly admission: "legacy-update-shadow";
+    readonly admission:
+      | "legacy-update-shadow"
+      | "protected-recovery-maintenance";
     readonly adoption: UpdateMutationCapabilityAdoption | undefined;
   },
   stalledSupervisorPid: number,
@@ -715,6 +729,11 @@ async function restartServiceOverStalledSupervisor(
         capability,
         contenderOptions,
         async (): Promise<ProvisionUnderLockOutcome> => {
+          if ("protectedAutomaticRecovery" in opts)
+            await assertProtectedAutomaticRecovery(
+              opts.runtime.environment,
+              false,
+            );
           const state = await readProvisionState(
             controller,
             label,
@@ -823,7 +842,9 @@ async function provisionInSegment(
     readonly reason: string;
     readonly waitMs: number;
     readonly pollIntervalMs: number;
-    readonly admission: "legacy-update-shadow";
+    readonly admission:
+      | "legacy-update-shadow"
+      | "protected-recovery-maintenance";
     readonly adoption: UpdateMutationCapabilityAdoption | undefined;
   },
   beforeMutate: () => Promise<void>,
@@ -833,6 +854,11 @@ async function provisionInSegment(
     // start something. Keep the outer capability from that decision through
     // source resolution and staging, while preserving the short CLI-lock
     // scope around only the final lifecycle mutation.
+    if ("protectedAutomaticRecovery" in opts) {
+      await withCliAttemptMutation(capability, contenderOptions, async () =>
+        assertProtectedAutomaticRecovery(opts.runtime.environment, true),
+      );
+    }
     await beforeMutate();
     const predictedInstall =
       opts.force ||
@@ -866,6 +892,19 @@ async function provisionInSegment(
           "host ensure",
           opts.acceptStoreFormatLoss,
         );
+    if (predictedInstall && "protectedAutomaticRecovery" in opts) {
+      await withCliAttemptMutation(capability, contenderOptions, async () => {
+        await assertProtectedAutomaticRecovery(opts.runtime.environment, true);
+        if ((await readHostInstallRecord(opts.runtime.environment)) !== null)
+          throw cliError({
+            code: CLI_ERROR_CODES.HOST_VERIFY_FAILED,
+            message:
+              "automatic host replacement requires verified descriptor eligibility",
+            details: null,
+            exitCode: 1,
+          });
+      });
+    }
     const preStaged = predictedInstall
       ? await prepareInstallStage(opts, progress, capability, contenderOptions)
       : null;
@@ -985,7 +1024,9 @@ async function provisionUnderLock(
     readonly reason: string;
     readonly waitMs: number;
     readonly pollIntervalMs: number;
-    readonly admission: "legacy-update-shadow";
+    readonly admission:
+      | "legacy-update-shadow"
+      | "protected-recovery-maintenance";
   },
   storeFormatFloor: StoreFormatFloorEvidence,
 ): Promise<ProvisionUnderLockOutcome> {
@@ -1001,6 +1042,34 @@ async function provisionUnderLock(
       capability,
       contenderOptions,
       async (): Promise<ProvisionAttemptOutcome> => {
+        if ("protectedAutomaticRecovery" in opts) {
+          await assertProtectedAutomaticRecovery(
+            opts.runtime.environment,
+            true,
+          );
+          if (preStaged !== null) {
+            await reconcileProtectedHostStageWithAttempt(
+              opts.runtime.environment,
+              () =>
+                requireCliUpdateMutationCapability(
+                  capability,
+                  contenderOptions,
+                ),
+              null,
+            );
+          }
+          if (
+            preStaged !== null &&
+            (await readHostInstallRecord(opts.runtime.environment)) !== null
+          )
+            throw cliError({
+              code: CLI_ERROR_CODES.HOST_VERIFY_FAILED,
+              message:
+                "automatic host replacement requires verified descriptor eligibility",
+              details: null,
+              exitCode: 1,
+            });
+        }
         // Re-read inside the lock so a caller that lost the race observes the
         // now-provisioned state and short-circuits instead of redundantly
         // downloading.
@@ -1079,6 +1148,18 @@ async function provisionUnderLock(
         );
         const reinstall =
           opts.force || !state.installed || !reinstallVersionSatisfied;
+        if (
+          reinstall &&
+          state.installed &&
+          "protectedAutomaticRecovery" in opts
+        )
+          throw cliError({
+            code: CLI_ERROR_CODES.HOST_VERIFY_FAILED,
+            message:
+              "automatic host replacement requires verified descriptor eligibility",
+            details: null,
+            exitCode: 1,
+          });
         // A desktop ensure never replaces a host a person started in a
         // terminal. Refused here, before the busy guard below and before the
         // install branch releases the lock to stage, so nothing is probed,
@@ -1274,7 +1355,9 @@ async function prepareInstallStage(
     readonly reason: string;
     readonly waitMs: number;
     readonly pollIntervalMs: number;
-    readonly admission: "legacy-update-shadow";
+    readonly admission:
+      | "legacy-update-shadow"
+      | "protected-recovery-maintenance";
   },
 ): Promise<StagedHostInstallSource> {
   const source = await opts.resolveInstallSource();
@@ -1320,7 +1403,9 @@ async function commitInstall(
     readonly reason: string;
     readonly waitMs: number;
     readonly pollIntervalMs: number;
-    readonly admission: "legacy-update-shadow";
+    readonly admission:
+      | "legacy-update-shadow"
+      | "protected-recovery-maintenance";
   },
   storeFormatFloor: StoreFormatFloorEvidence,
 ): Promise<HostProvisionResult> {
@@ -1451,7 +1536,9 @@ async function runServiceRegister(
     readonly reason: string;
     readonly waitMs: number;
     readonly pollIntervalMs: number;
-    readonly admission: "legacy-update-shadow";
+    readonly admission:
+      | "legacy-update-shadow"
+      | "protected-recovery-maintenance";
   },
 ): Promise<HostProvisionResult> {
   progress({
@@ -1555,6 +1642,7 @@ async function runStart(
   contenderOptions: ProvisionSegmentOptions & {
     readonly admission:
       | "legacy-update-shadow"
+      | "protected-recovery-maintenance"
       | "supervisor-relaunch-maintenance";
   },
 ): Promise<ProvisionUnderLockOutcome> {

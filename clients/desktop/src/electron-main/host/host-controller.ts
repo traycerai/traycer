@@ -1,3 +1,5 @@
+import type { DesktopCliLockHandle } from "./desktop-cli-lock";
+import type { ProtectedHostStartAdmission } from "@traycer-clients/shared/host-start-adoption";
 import { randomUUID } from "node:crypto";
 import { app } from "electron";
 import { constants } from "node:fs";
@@ -42,6 +44,7 @@ import {
 import {
   registerHostLoginItemWithAttempt,
   registerHostLoginItemWithStartGrant,
+  registerProtectedHostLoginItemWithStartGrant,
   unregisterHostLoginItemWithAttempt,
   publishRestartTombstoneWithAttempt,
   clearRestartTombstoneWithAttempt,
@@ -1982,6 +1985,12 @@ export class HostController {
     return hostManagesHostLoginItem();
   }
 
+  private descriptorEligibilityArgs(): readonly string[] {
+    return app.isPackaged && this.environment !== "dev"
+      ? ["--require-descriptor-eligibility-v1"]
+      : [];
+  }
+
   // Dev environment needs the staged wrapper / self-invocation flag so
   // service (re)register resolves without a per-run dev manifest (Ticket
   // f0ae4530) - `make dev-desktop` stages a CLI wrapper the packaged CLI
@@ -2397,6 +2406,8 @@ export class HostController {
      * lock can still publish between here and there.
      */
     target: RestartTargetHost | null,
+    protectedAdmission: ProtectedHostStartAdmission | null,
+    protectedInnerLock: DesktopCliLockHandle | null,
   ): Promise<LockedMacActivationStep> {
     // Re-read install/pid state after acquisition (lock rule 3) - a
     // superseding mutation may have landed while we waited.
@@ -2464,13 +2475,30 @@ export class HostController {
             if (!current) targetChanged = true;
             return current;
           };
+    const serviceLabel = smAppServiceAgentLabelId(
+      labelForEnvironment(this.environment).id,
+    );
     const registerResult: RegisterHostLoginItemResult = publishStartGrant
-      ? await registerHostLoginItemWithStartGrant(
-          capability,
-          this.layout.rootDir,
-          smAppServiceAgentLabelId(labelForEnvironment(this.environment).id),
-          confirmTarget,
-        )
+      ? protectedAdmission === null
+        ? await registerHostLoginItemWithStartGrant(
+            capability,
+            this.layout.rootDir,
+            serviceLabel,
+            confirmTarget,
+          )
+        : protectedInnerLock !== null
+          ? await registerProtectedHostLoginItemWithStartGrant(
+              capability,
+              this.layout.rootDir,
+              serviceLabel,
+              confirmTarget,
+              protectedAdmission,
+              protectedInnerLock,
+              cliLockPath(this.environment),
+            )
+          : (() => {
+              throw new Error("protected host-start inner lock is unavailable");
+            })()
       : await registerHostLoginItemWithAttempt(
           capability,
           this.layout.rootDir,
@@ -2555,6 +2583,7 @@ export class HostController {
     publishStartGrant: boolean,
     /** The host process a force restart was confirmed for, or null. */
     target: RestartTargetHost | null,
+    protectedAutomatic: boolean,
   ): Promise<MutationOutcome<{ readonly activated: boolean }>> {
     const first = await this.runLockedMacActivationCycleOnce(
       force,
@@ -2562,6 +2591,7 @@ export class HostController {
       isConvergeReady,
       publishStartGrant,
       target,
+      protectedAutomatic,
     );
     if (first.kind !== "retryable-readiness-timeout") return first;
     // Re-probe before paying for a second DISRUPTIVE cycle.
@@ -2595,6 +2625,7 @@ export class HostController {
       isConvergeReady,
       publishStartGrant,
       target,
+      protectedAutomatic,
     );
     if (second.kind !== "retryable-readiness-timeout") return second;
     return this.failedAfterServiceCycle(second.message);
@@ -2914,6 +2945,7 @@ export class HostController {
     isConvergeReady: boolean,
     publishStartGrant: boolean,
     target: RestartTargetHost | null,
+    protectedAutomatic: boolean,
   ): Promise<MacActivationCycleAttempt> {
     const outcome = await withDesktopUpdateContender(
       {
@@ -2922,19 +2954,65 @@ export class HostController {
         reason: "host-controller-activate",
         waitMs: this.desktopLockWaitMs,
         pollIntervalMs: this.desktopLockPollIntervalMs,
-        admission: "desktop-activation-maintenance",
+        admission: protectedAutomatic
+          ? "protected-recovery-maintenance"
+          : "desktop-activation-maintenance",
       },
-      async (capability): Promise<LockedMacActivationStep> =>
-        this.runMacActivationStepWithCapability(
+      async (capability, cliLock): Promise<LockedMacActivationStep> => {
+        let protectedAdmission: ProtectedHostStartAdmission | null = null;
+        if (protectedAutomatic) {
+          try {
+            const check = await this.runBundled<unknown>([
+              "host",
+              "check-protected-recovery",
+            ]);
+            if (
+              check === null ||
+              typeof check !== "object" ||
+              !("eligible" in check) ||
+              check.eligible !== true ||
+              !("admission" in check) ||
+              check.admission === null ||
+              typeof check.admission !== "object" ||
+              !("kind" in check.admission) ||
+              (check.admission.kind !== "verified-install" &&
+                check.admission.kind !== "ordinary-recovery") ||
+              !("installGeneration" in check.admission) ||
+              typeof check.admission.installGeneration !== "string" ||
+              check.admission.installGeneration.length === 0
+            )
+              throw new Error("protected recovery check failed");
+            protectedAdmission = {
+              kind: check.admission.kind,
+              installGeneration: check.admission.installGeneration,
+            };
+          } catch {
+            return {
+              phase: "terminal",
+              outcome: {
+                kind: "deferred",
+                message: HOST_UPDATE_ACTIVATING_MESSAGE,
+              },
+            };
+          }
+        }
+        return this.runMacActivationStepWithCapability(
           capability,
           force,
           postCommitContinuation,
           publishStartGrant,
           target,
-        ),
+          protectedAdmission,
+          protectedAutomatic ? cliLock : null,
+        );
+      },
     );
     if (outcome.kind !== "acquired") {
-      if (isConvergeReady && outcome.kind === "nonterminal-attempt") {
+      if (
+        !protectedAutomatic &&
+        isConvergeReady &&
+        outcome.kind === "nonterminal-attempt"
+      ) {
         return this.startPackagedMacOverUpdateAttempt(
           force,
           postCommitContinuation,
@@ -2943,6 +3021,12 @@ export class HostController {
       }
       return this.desktopContenderRefusal(outcome);
     }
+    if (
+      protectedAutomatic &&
+      (outcome.result.phase === "parked" ||
+        outcome.result.phase === "register-failed")
+    )
+      return { kind: "deferred", message: HOST_UPDATE_ACTIVATING_MESSAGE };
     return this.completeMacActivationStep(outcome.result, force, true, target);
   }
 
@@ -3153,6 +3237,8 @@ export class HostController {
           force,
           postCommitContinuation,
           false,
+          null,
+          null,
           null,
         ),
     );
@@ -3954,9 +4040,20 @@ export class HostController {
         // and call the repair applied - see `ConvergeReadyVersionPolicy`.
         const keepInstalled = versionPolicy === "keep-installed";
         this.ensureFailureCode = null;
+        const protectedAutomatic =
+          intent.kind === "background" &&
+          this.descriptorEligibilityArgs().length > 0;
         const outcome = (await this.isPackagedMacOwned())
-          ? await this.convergeReadyPackagedMac(force, keepInstalled)
-          : await this.convergeReadyCliOwned(force, keepInstalled);
+          ? await this.convergeReadyPackagedMac(
+              force,
+              keepInstalled,
+              protectedAutomatic,
+            )
+          : await this.convergeReadyCliOwned(
+              force,
+              keepInstalled,
+              protectedAutomatic,
+            );
         this.recordEnsureOutcome(outcome);
         return outcome;
       },
@@ -4113,6 +4210,7 @@ export class HostController {
   private async convergeReadyCliOwned(
     force: boolean,
     keepInstalled: boolean,
+    protectedAutomatic: boolean,
   ): Promise<MutationOutcome<ConvergeReadyOk>> {
     const prePid = (await readRunningHostIdentity(this.layout))?.pid ?? null;
     const bundledHostFrom = await resolveWindowsBundledHostArchive();
@@ -4124,6 +4222,7 @@ export class HostController {
       "ensure",
       ...(force ? ["--force"] : []),
       ...(keepInstalled ? ["--keep-installed"] : []),
+      ...(protectedAutomatic ? ["--require-descriptor-recovery-v1"] : []),
       ...(bundledHostFrom !== null ? ["--from", bundledHostFrom] : []),
     ];
     let raw: unknown;
@@ -4175,6 +4274,7 @@ export class HostController {
   private async convergeReadyPackagedMac(
     force: boolean,
     keepInstalled: boolean,
+    protectedAutomatic: boolean,
   ): Promise<MutationOutcome<ConvergeReadyOk>> {
     let raw: unknown;
     try {
@@ -4183,6 +4283,7 @@ export class HostController {
         "ensure",
         ...(force ? ["--force"] : []),
         ...(keepInstalled ? ["--keep-installed"] : []),
+        ...(protectedAutomatic ? ["--require-descriptor-recovery-v1"] : []),
         "--no-service-register",
       ]);
     } catch (err) {
@@ -4224,6 +4325,7 @@ export class HostController {
       true,
       false,
       null,
+      protectedAutomatic,
     );
     if (activation.kind !== "ok") {
       return activation as MutationOutcome<ConvergeReadyOk>;
@@ -4662,8 +4764,18 @@ export class HostController {
       try {
         const args =
           explicitVersion !== null
-            ? ["host", "download", explicitVersion]
-            : ["host", "download", "--automatic"];
+            ? [
+                "host",
+                "download",
+                explicitVersion,
+                ...this.descriptorEligibilityArgs(),
+              ]
+            : [
+                "host",
+                "download",
+                "--automatic",
+                ...this.descriptorEligibilityArgs(),
+              ];
         await streamBundledTraycerCliJson<unknown>({
           args,
           env: null,
@@ -4980,6 +5092,7 @@ export class HostController {
         "apply",
         "--expected-stage-fingerprint",
         expectedStageFingerprint,
+        ...this.descriptorEligibilityArgs(),
         ...(force ? ["--force"] : []),
         ...(respectHold ? ["--respect-hold"] : []),
       ]);
@@ -5089,6 +5202,7 @@ export class HostController {
         "--no-service",
         "--expected-stage-fingerprint",
         expectedStageFingerprint,
+        ...this.descriptorEligibilityArgs(),
         ...(respectHold ? ["--respect-hold"] : []),
       ]);
     } catch (err) {
@@ -5115,6 +5229,7 @@ export class HostController {
       false,
       false,
       null,
+      respectHold && this.descriptorEligibilityArgs().length > 0,
     );
     if (activation.kind !== "ok") {
       return activation as MutationOutcome<ApplyStagedOk>;
@@ -5266,6 +5381,7 @@ export class HostController {
                   false,
                   false,
                   null,
+                  false,
                 );
               }
               return this.activateInstalledCliOwned(force);
@@ -5429,6 +5545,7 @@ export class HostController {
       false,
       false,
       null,
+      false,
     );
     if (activation.kind !== "ok") {
       return activation as MutationOutcome<InstallVersionOk>;
@@ -6053,6 +6170,8 @@ export class HostController {
             // segment, as a lost authority is: the tombstone is withdrawn and
             // the record terminalized with its bytes left placed.
             target,
+            null,
+            null,
           );
           if (step.phase === "registered") return { kind: "activated" };
           if (step.phase === "parked") {
@@ -6394,6 +6513,9 @@ export class HostController {
         if (await isHostRemovedByUser()) {
           return { kind: "deferred", message: HOST_REMOVED_BY_USER_MESSAGE };
         }
+        const protectedAutomatic =
+          intent.kind === "background" &&
+          this.descriptorEligibilityArgs().length > 0;
         if (mode === "if-idle") {
           // No force-restart continuation: it overrides the drain on the strength of a
           // Force confirmation this mode never had. `--defer-if-parked`
@@ -6413,6 +6535,9 @@ export class HostController {
               "restart",
               "--if-idle",
               "--defer-if-parked",
+              ...(protectedAutomatic
+                ? ["--require-descriptor-recovery-v1"]
+                : []),
               ...targetArgs,
             ],
             prePid,
@@ -6429,10 +6554,9 @@ export class HostController {
         // continuation makes that announcement itself at its own claim point.
         // Returns null for every state that is not a pending packaged-macOS
         // activation, so the sequence below stays byte-identical.
-        const continuation = await this.routeForceRestartContinuation(
-          true,
-          target,
-        );
+        const continuation = protectedAutomatic
+          ? null
+          : await this.routeForceRestartContinuation(true, target);
         if (continuation !== null) {
           // A completed continuation IS a relaunch — verification reported
           // `complete`, so the host restarted onto the new bytes. It must
@@ -6452,14 +6576,18 @@ export class HostController {
         // The flag moves the parked-activation decision INSIDE the command's
         // own contender lock, so it is made from the record as it stands when
         // the action runs rather than from a snapshot taken here beforehand.
-        const recovery = (await this.hasNoLaunchdJobToRestart())
-          ? await this.registerAgentInsteadOfRestart(target)
+        const noLaunchdJob = await this.hasNoLaunchdJobToRestart();
+        const recovery = noLaunchdJob
+          ? await this.registerAgentInsteadOfRestart(target, protectedAutomatic)
           : await this.runCliRecoveryServiceCycle(
               [
                 "host",
                 "restart",
                 "--force",
                 "--defer-if-parked",
+                ...(protectedAutomatic
+                  ? ["--require-descriptor-recovery-v1"]
+                  : []),
                 ...targetArgs,
               ],
               prePid,
@@ -6513,7 +6641,10 @@ export class HostController {
           return { kind: "deferred", message: HOST_REMOVED_BY_USER_MESSAGE };
         }
         if (await this.hasNoLaunchdJobToRestart()) {
-          return this.registerAgentInsteadOfRestart(null);
+          return this.registerAgentInsteadOfRestart(
+            null,
+            this.descriptorEligibilityArgs().length > 0,
+          );
         }
         // The CLI attests the committed install record while it owns the
         // restart lock. Desktop only contributes its pre-cycle pid, then
@@ -6524,7 +6655,14 @@ export class HostController {
         // back, so stopping one without relaunching is the one result it must
         // never produce.
         return this.runCliRecoveryServiceCycle(
-          ["host", "restart", "--defer-if-parked"],
+          [
+            "host",
+            "restart",
+            "--defer-if-parked",
+            ...(this.descriptorEligibilityArgs().length > 0
+              ? ["--require-descriptor-recovery-v1"]
+              : []),
+          ],
           prePid,
         );
       },
@@ -6579,6 +6717,7 @@ export class HostController {
      * host in that wait.
      */
     target: RestartTargetHost | null,
+    protectedAutomatic: boolean,
   ): Promise<MutationOutcome<ActivateInstalledOk>> {
     const loginItemStatus = readHostLoginItemStatus();
     if (loginItemStatus === "requires-approval") {
@@ -6597,6 +6736,7 @@ export class HostController {
       false,
       true,
       target,
+      protectedAutomatic,
     );
   }
 
@@ -6652,7 +6792,7 @@ export class HostController {
               );
             }
           }
-          return this.registerAgentInsteadOfRestart(null);
+          return this.registerAgentInsteadOfRestart(null, false);
         }
         // The port repair reaches the identical `stop-only` branch, so it is
         // the same stop-without-relaunch hazard by another entry point.

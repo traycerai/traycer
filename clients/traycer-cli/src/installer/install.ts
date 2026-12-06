@@ -1,12 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { access, mkdir, readFile, rm, stat } from "node:fs/promises";
 import type { Stats } from "node:fs";
-import { arch as osArch, platform as osPlatform } from "node:os";
+import { platform as osPlatform } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
 import {
-  type HostInstallArch,
-  type HostInstallPlatform,
   type HostInstallRecord,
   type HostInstallSource,
   readHostInstallRecord,
@@ -31,6 +29,7 @@ import { extractHostSource, resolveHostExecutable } from "./extract";
 import { preserveLegacyProviders } from "./legacy-providers";
 import { createExtractHeartbeat } from "./extract-heartbeat";
 import { hashFileSha256 } from "./sha256";
+import { currentInstallArch, currentInstallPlatform } from "./platform";
 import { refuseOlderHostWhileDataMoved } from "./moved-data-root-guard";
 import type { HostStartAdoptionPublisher } from "../host/host-start-adoption";
 import type { HostStoreFormats } from "@traycer/protocol/host/store-formats";
@@ -1797,33 +1796,6 @@ function deriveLocalVersion(sourcePath: string): string {
   const base = sourcePath.replace(/.*[\\/]/, "");
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   return `local-${base}-${stamp}`;
-}
-
-// Exported so the stage reconcile helper can validate a staged/aside
-// candidate's `platform`/`arch` against the CURRENT machine without
-// duplicating this resolution.
-export function currentInstallPlatform(): HostInstallPlatform {
-  const platform = osPlatform();
-  if (platform === "darwin" || platform === "linux" || platform === "win32") {
-    return platform;
-  }
-  throw cliError({
-    code: CLI_ERROR_CODES.SERVICE_UNSUPPORTED_PLATFORM,
-    message: `host install: unsupported platform '${platform}'`,
-    details: { platform },
-    exitCode: 1,
-  });
-}
-
-export function currentInstallArch(): HostInstallArch {
-  const arch = osArch();
-  if (arch === "arm64" || arch === "x64") return arch;
-  throw cliError({
-    code: CLI_ERROR_CODES.SERVICE_UNSUPPORTED_PLATFORM,
-    message: `host install: unsupported arch '${arch}' (expected arm64|x64)`,
-    details: { arch },
-    exitCode: 1,
-  });
 }
 
 /**
