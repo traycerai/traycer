@@ -115,16 +115,18 @@ export class BodyCarrySourceReader {
     return verdict;
   }
 
+  /** Undeclared content found before a failed proof read stays found. */
   private readDoc(doc: Y.Doc): DocRead {
+    let unreadable: string | null = null;
     try {
-      const unreadable = undeclaredBodyContentInDoc(this.artifactId, doc);
+      unreadable = undeclaredBodyContentInDoc(this.artifactId, doc);
       return {
         unreadable,
         snapshot:
           readArtifactBodyReplayProof(doc, this.artifactId)?.snapshot ?? null,
       };
     } catch {
-      return { unreadable: null, snapshot: null };
+      return { unreadable, snapshot: null };
     }
   }
 }
