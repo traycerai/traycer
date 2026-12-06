@@ -267,6 +267,7 @@ const RELEASED_SHUTDOWN_METHODS: ConnectionManifest = {
 /** The computer's door: the sign-in is admitted or refused by the version check on `list`. */
 class ComputerDoor extends UnaryDoor {
   readonly signInManifests: ConnectionManifest[] = [];
+  readonly claimShutdowns: { schemaVersion: unknown; params: unknown }[] = [];
   optionalManifest: ConnectionManifest | null = null;
   managedGuardedDispatch = false;
 
@@ -280,6 +281,15 @@ class ComputerDoor extends UnaryDoor {
 
   override heard(...args: Parameters<UnaryDoor["heard"]>): void {
     const [socket, frame] = args;
+    if (
+      frame.kind === "request" &&
+      frame.method === "lifecycle.claimShutdown"
+    ) {
+      this.claimShutdowns.push({
+        schemaVersion: frame.schemaVersion,
+        params: frame.params,
+      });
+    }
     if (
       frame.kind === "open" &&
       typeof frame.token === "string" &&
@@ -801,6 +811,103 @@ it("resumes a managed machine's staged update through cooperative stop", async (
       targetVersion: target,
     },
   });
+});
+
+describe("a staged update whose running host refuses the claim", () => {
+  const refusals = [
+    {
+      denied: "update-unverified",
+      code: CLI_ERROR_CODES.HOST_UPDATE_UNVERIFIED,
+      message:
+        "The update wasn't installed: its signature could not be verified.",
+    },
+    {
+      denied: "update-unchecked",
+      code: CLI_ERROR_CODES.HOST_UPDATE_UNCHECKED,
+      message:
+        "The update wasn't installed: its signature could not be checked now. Try again later.",
+    },
+  ] as const;
+
+  it.each(refusals)(
+    "$denied ends the real apply failed with its sentence after one @1.3 claim",
+    async ({ denied, code, message }) => {
+      computerAt(TODAYS_LIST);
+      const incumbent = door;
+      serveUpdateCalls(incumbent, "restart", { denied });
+      const base = await installedUpdate(config.environment, false);
+      const { environment } = base;
+      const hostHome = hostHomeDir(environment);
+      const stage = hostStagedDir(environment);
+      const target = "2.1.0";
+      const executable = "verified staged bytes";
+      await mkdir(stage, { recursive: true });
+      await writeFile(join(stage, "traycer-host"), executable, { mode: 0o755 });
+      await writeHostStagedRecordAt(stage, {
+        schemaVersion: HOST_STAGED_RECORD_SCHEMA_VERSION,
+        stageId: "refused-update-stage",
+        version: target,
+        runtimeVersion: target,
+        platform: currentInstallPlatform(),
+        arch: currentInstallArch(),
+        source: { kind: "registry", value: target },
+        signatureVerifiedAt: "2026-01-01T00:00:00.000Z",
+        signatureKeyId: "fixture-key",
+        archiveSha256: "c".repeat(64),
+        sizeBytes: executable.length,
+        executablePath: "traycer-host",
+        executableSha256: createHash("sha256").update(executable).digest("hex"),
+      });
+      await installManagedAuth(hostHome);
+      const unexpectedTransfer = async (): Promise<never> => {
+        throw new Error("the staged update should need no transfer");
+      };
+      const args: HostUpdateRunArgs = {
+        ...base,
+        versionRequest: target,
+        registryClient: {
+          fetchManifest: async () => ({
+            schemaVersion: 1,
+            generatedAt: "2026-01-01T00:00:00.000Z",
+            latest: target,
+            versions: [],
+          }),
+          resolveAsset: unexpectedTransfer,
+          downloadAndVerify: unexpectedTransfer,
+        },
+      };
+
+      await expect(
+        runHostUpdate(args, { TRAYCER_HOST_UPDATE_TRIGGER: "automatic" }),
+      ).rejects.toMatchObject({ code, message });
+
+      expect(
+        incumbent.requests
+          .filter(({ method }) => method.startsWith("lifecycle."))
+          .map(({ method }) => method),
+      ).toEqual(["lifecycle.claimShutdown"]);
+      expect(incumbent.claimShutdowns).toHaveLength(1);
+      const claim = incumbent.claimShutdowns[0];
+      if (claim === undefined) throw new Error("expected the shutdown claim");
+      expect(claim.schemaVersion).toEqual({ major: 1, minor: 3 });
+      expect(claim.params).toMatchObject({
+        intent: "restart",
+        restartCause: "update",
+      });
+      expect(computer.relaunch).not.toHaveBeenCalled();
+
+      const recorded = await readUpdateAttemptRecord(hostHome);
+      if (
+        recorded.kind !== "valid" ||
+        recorded.value.phase !== "failed" ||
+        recorded.value.error === null
+      ) {
+        throw new Error("expected the attempt to fail");
+      }
+      expect(recorded.value.error).toMatchObject({ code, message });
+      expect(recorded.value.error.message.includes("--force")).toBe(false);
+    },
+  );
 });
 
 afterEach(async () => {
