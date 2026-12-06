@@ -53,6 +53,7 @@ import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import {
+  installTestOwedBodyWorkOwner,
   openStoreForTest,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
@@ -1218,6 +1219,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     hostSeeds: Map<string, HostBodySeed>,
   ): BodyRig {
     const rig = createBodyRig(hostSeeds, null);
+    installTestOwedBodyWorkOwner(rig.handle);
     opened.push(rig.handle);
     return rig;
   }
