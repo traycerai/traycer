@@ -80,6 +80,7 @@ import {
   RELAY_DIAL_TIMEOUT_MS,
   RESUME_HOLD_MS,
   RESUME_MASK_MS,
+  RECONNECT_INITIAL_BACKOFF_MS,
   RECONNECT_MAX_BACKOFF_MS,
 } from "../config";
 import type { AttachGrantProvider, AttachGrantProvision } from "../grant";
@@ -1088,31 +1089,46 @@ describe("RemoteSession relink on an own-leg loss", () => {
     expect(relay.legs).toHaveLength(1);
   });
 
-  it("coalesces fresh demand from readiness loss with start and forceReconnect", async () => {
-    const fixture = await readyFixture(LIVE);
-    const { relay, session, grants } = fixture;
-    const read = deferred<CallOutcome>();
-    session.subscribeReadinessLost(() => {
-      session.start();
-      session.forceReconnect("readiness-lost");
-      read.resolve(track(callStatus(session)));
-    });
-    relay.expireRows = true;
-    relay.onFreshAck = (leg) => {
-      relay.host().hostAway = true;
-      leg.deliverControl("host_detached");
-    };
-    relay.currentLeg().deliverKilled("suspended");
-    const outcome = await read.promise;
-    await until(() => outcome.settled);
-    const error = outcome.error;
-
-    expect(error).toBeInstanceOf(RetryableTransportError);
-    expect(mayHaveReachedHost(error)).toBe(false);
-    expect(grants).toHaveBeenCalledTimes(2);
-    expect(relay.legs).toHaveLength(2);
-    expect(relay.requestStreamIds).toHaveLength(0);
-  });
+  it.each(["start-before-force", "force-before-start"])(
+    "%s during suspension loss leaves the next failed grant on its ordinary retry tier",
+    async (order) => {
+      const { relay, session, grants } = await readyFixture(LIVE);
+      // Spend the healthy session's immediate recovery rung before testing the next one.
+      relay.currentLeg().deliverKilled("session_reset");
+      await advanceUntil(
+        () => session.isReady(),
+        RECONNECT_INITIAL_BACKOFF_MS * 2,
+      );
+      const grantsBeforeKill = grants.mock.calls.length;
+      const legsBeforeKill = relay.legs.length;
+      grants.mockResolvedValueOnce({
+        kind: "unavailable",
+        detail: "replacement grant unavailable",
+        context: "",
+      });
+      const read = deferred<CallOutcome>();
+      session.subscribeReadinessLost(() => {
+        if (order === "start-before-force") session.start();
+        session.forceReconnect("readiness-lost");
+        if (order === "force-before-start") session.start();
+        read.resolve(track(callStatus(session)));
+      });
+      relay.currentLeg().deliverKilled("suspended");
+      const outcome = await read.promise;
+      await until(() => outcome.settled);
+      expect(outcome.error).toBeInstanceOf(RetryableTransportError);
+      expect(mayHaveReachedHost(outcome.error)).toBe(false);
+      await step(RECONNECT_INITIAL_BACKOFF_MS / 2 - 1);
+      expect(grants).toHaveBeenCalledTimes(grantsBeforeKill + 1);
+      await advanceUntil(
+        () => session.isReady(),
+        RECONNECT_INITIAL_BACKOFF_MS * 2,
+      );
+      expect(grants).toHaveBeenCalledTimes(grantsBeforeKill + 2);
+      expect(relay.legs).toHaveLength(legsBeforeKill + 1);
+      expect(relay.requestStreamIds).toHaveLength(0);
+    },
+  );
 
   it.each(["policy_violation", "future-kill-reason"])(
     "keeps %s behind the full 15-second retry floor",

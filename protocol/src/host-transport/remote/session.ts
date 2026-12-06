@@ -5609,6 +5609,15 @@ export class RemoteSession<
     const lostAttempt = `${this.dialAttemptId(generation)}-lost`;
     const endedPark = this.takeReportedPark();
     this.dropConnection(cause, null, false, null);
+    // A replacement started inside a suspension-loss listener also serves any
+    // Retry issued by that notification. Its own later failure uses normal backoff.
+    if (
+      cause === "peer-gone:suspended" &&
+      this.connectGeneration !== generation &&
+      this.pendingForceGeneration === this.connectGeneration
+    ) {
+      this.pendingForceGeneration = null;
+    }
     this.syncReadinessLatch();
     this.reportEvidenceOutcome(lostAttempt, "indeterminate");
     this.endPark(endedPark);
@@ -5621,8 +5630,6 @@ export class RemoteSession<
       if (
         !observed &&
         this.subscriptions.size === 0 &&
-        this.pendingUnary.size === 0 &&
-        this.readyWaiters.size === 0 &&
         this.pendingForceGeneration !== generation
       ) {
         return;
