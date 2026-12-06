@@ -26,15 +26,21 @@ import { ToolSegment } from "@/components/chat/segments/tool-segment";
 import { configurationItem } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import {
   createFakeSandboxBinding,
+  refusal,
   type FakeSandboxBinding,
 } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
-import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import {
+  sandboxOperationFixture,
+  sandboxSummaryFixture,
+} from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { sandboxListQueryOptions } from "@/hooks/sandboxes/use-sandbox-list-query";
+import { sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   composerSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
+import { useEndedSandboxHostsStore } from "@/stores/sandboxes/ended-sandbox-hosts-store";
 
 const NOW = 1_800_000_000_000;
 const PERSONAL_ENV = "env-personal";
@@ -135,6 +141,7 @@ beforeEach(() => {
   boundary.navigate.mockReset();
   boundary.activateTab.mockReset();
   useSurfaceHostSelectionStore.setState({ selections: {} });
+  useEndedSandboxHostsStore.setState({ byHostId: {} });
   useAuthStore.setState({
     status: "signed-in",
     contextMetadata: { userId: "u1", username: "ada" },
@@ -179,6 +186,27 @@ function serveList(sandboxes: SandboxSummary[]): void {
   auth.listSandboxes.mockImplementation(() =>
     Promise.resolve({ kind: "ok", response: { sandboxes } }),
   );
+}
+
+/**
+ * Mounts the card, then lets the list answer without the sandbox. The cached
+ * read predates the card, so the answer that counts is the one sent after it.
+ */
+async function mountOmitted(sandboxId: string): Promise<void> {
+  await queryClient.fetchQuery(sandboxListQueryOptions(auth, "u1", true));
+  vi.setSystemTime(NOW + 10_000);
+  const reread = Promise.withResolvers<SandboxListFetchResult>();
+  auth.listSandboxes.mockImplementation(() => reread.promise);
+  mount(<CreateCallRegion sandboxId={sandboxId} />);
+  await waitFor(() => expect(auth.listSandboxes).toHaveBeenCalledTimes(2));
+  await act(async () => {
+    reread.resolve({ kind: "ok", response: { sandboxes: [] } });
+    await reread.promise;
+  });
+}
+
+function endQueryState(sandboxId: string) {
+  return queryClient.getQueryState(sandboxQueryKeys.end(auth, "u1", sandboxId));
 }
 
 /** The `traycer_sandbox_create` call as the transcript mounts it. */
@@ -351,24 +379,152 @@ describe("the sandbox card of a create call", () => {
     ).toBeDefined();
   });
 
-  it("says Destroyed only once a list read sent after the card appeared omits the sandbox", async () => {
-    await queryClient.fetchQuery(sandboxListQueryOptions(auth, "u1", true));
-    vi.setSystemTime(NOW + 10_000);
-    const reread = Promise.withResolvers<SandboxListFetchResult>();
-    auth.listSandboxes.mockImplementation(() => reread.promise);
+  it("says Destroyed, and what ended it, from the row itself once the list no longer holds it", async () => {
+    const sandboxId = "sbx-row-ended";
+    auth.getSandbox.mockResolvedValue({
+      kind: "ok",
+      sandbox: row(sandboxId, {
+        state: "destroyed",
+        idleMinutes: 45,
+        operation: sandboxOperationFixture({
+          state: "destroyed",
+          cause: "burst-idle",
+          outcomeCause: "burst-idle",
+          actor: null,
+        }),
+      }),
+    });
+    await mountOmitted(sandboxId);
 
-    mount(<CreateCallRegion sandboxId="sbx-destroyed" />);
+    await waitFor(() =>
+      expect(statesOf(sandboxId)).toEqual([
+        "Destroyed",
+        "After 45 idle minutes",
+      ]),
+    );
+    expect(buttonsOf(sandboxId)).toEqual([]);
+    expect(auth.getSandbox).toHaveBeenCalledTimes(1);
+    expect(auth.getSandbox).toHaveBeenCalledWith(sandboxId);
 
-    await waitFor(() => expect(auth.listSandboxes).toHaveBeenCalledTimes(2));
-    expect(statesOf("sbx-destroyed")).toEqual([]);
+    // The file's client keeps every query fresh. Drop that before the remount
+    // so only the destroyed read's own infinite stale time can hold this at one.
+    cleanup();
+    queryClient.setDefaultOptions({
+      queries: { retry: false, staleTime: 0 },
+    });
+    mount(<CreateCallRegion sandboxId={sandboxId} />);
 
-    await act(async () => {
-      reread.resolve({ kind: "ok", response: { sandboxes: [] } });
-      await reread.promise;
+    expect(await region(sandboxId).findByText("Destroyed")).toBeDefined();
+    await waitFor(() =>
+      expect(endQueryState(sandboxId)?.fetchStatus).toBe("idle"),
+    );
+    expect(statesOf(sandboxId)).toEqual(["Destroyed", "After 45 idle minutes"]);
+    expect(auth.getSandbox).toHaveBeenCalledTimes(1);
+  });
+
+  it("claims nothing when the row is not the viewer's to read", async () => {
+    const sandboxId = "sbx-omitted";
+    auth.getSandbox.mockResolvedValue(refusal(404, "sandbox_not_found"));
+    await mountOmitted(sandboxId);
+
+    await waitFor(() => {
+      const state = endQueryState(sandboxId);
+      expect(state?.status).toBe("success");
+      expect(state?.data).toBeNull();
     });
 
-    expect(await region("sbx-destroyed").findByText("Destroyed")).toBeDefined();
-    expect(buttonsOf("sbx-destroyed")).toEqual([]);
+    expect(region(sandboxId).getByText(`stamped-${sandboxId}`)).toBeDefined();
+    expect(tagsOf(sandboxId)).toEqual(["Linux", "4 vCPU", "8 GB"]);
+    expect(statesOf(sandboxId)).toEqual([]);
+    expect(region(sandboxId).queryByText("Destroyed")).toBeNull();
+    expect(buttonsOf(sandboxId)).toEqual([]);
+  });
+
+  it("claims nothing when the read of the row fails", async () => {
+    const sandboxId = "sbx-read-failed";
+    auth.getSandbox.mockResolvedValue({
+      kind: "network-error",
+      detail: "the read failed",
+    });
+    await mountOmitted(sandboxId);
+
+    await waitFor(() => expect(endQueryState(sandboxId)?.status).toBe("error"));
+    // This client sets retry: false, so the failed read is one call.
+    expect(auth.getSandbox).toHaveBeenCalledTimes(1);
+    expect(region(sandboxId).getByText(`stamped-${sandboxId}`)).toBeDefined();
+    expect(tagsOf(sandboxId)).toEqual(["Linux", "4 vCPU", "8 GB"]);
+    expect(statesOf(sandboxId)).toEqual([]);
+    expect(region(sandboxId).queryByText("Destroyed")).toBeNull();
+    expect(buttonsOf(sandboxId)).toEqual([]);
+  });
+
+  it("does not ask for the row while the list holds it", async () => {
+    const sandboxId = "sbx-listed-awake";
+    serveList([row(sandboxId, { state: "awake" })]);
+    mount(<CreateCallRegion sandboxId={sandboxId} />);
+
+    expect(await region(sandboxId).findByText("Awake")).toBeDefined();
+    expect(auth.getSandbox).not.toHaveBeenCalled();
+  });
+
+  it("says Destroyed from the app's record once a later list omits a sandbox a member was destroying", async () => {
+    // The list query records the destroy off the row's operation. The card
+    // reads that record; this test never writes the ended store itself.
+    // The actor is the signed-in user, so the cause pill is "By you".
+    const sandboxId = "sbx-member-destroy";
+    serveList([
+      row(sandboxId, {
+        state: "destroying",
+        operation: sandboxOperationFixture({
+          state: "destroying",
+          cause: "verb",
+          actor: { userId: "u1", displayName: "Ada" },
+          at: NOW,
+        }),
+      }),
+    ]);
+    mount(<CreateCallRegion sandboxId={sandboxId} />);
+    expect(await region(sandboxId).findByText("Destroying")).toBeDefined();
+
+    serveList([]);
+    await act(() => queryClient.refetchQueries());
+
+    expect(await region(sandboxId).findByText("Destroyed")).toBeDefined();
+    expect(statesOf(sandboxId)).toEqual(["Destroyed", "By you"]);
+    expect(region(sandboxId).getByText(`stamped-${sandboxId}`)).toBeDefined();
+    expect(buttonsOf(sandboxId)).toEqual([]);
+    expect(auth.getSandbox).not.toHaveBeenCalled();
+  });
+
+  it("closes the Stop confirmation, and sends no stop, when the sandbox leaves Awake while it is open", async () => {
+    const sandboxId = "sbx-leave-awake";
+    serveList([row(sandboxId, { state: "awake" })]);
+    mount(<CreateCallRegion sandboxId={sandboxId} />);
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: `Stop ${sandboxId}` }),
+    );
+    expect(
+      screen.getByRole("dialog", { name: `Stop ${sandboxId}?` }),
+    ).toBeDefined();
+
+    serveList([row(sandboxId, { state: "suspended" })]);
+    await act(() => queryClient.refetchQueries());
+    // The open dialog hides the card, so the list's move is the dialog going.
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: `Stop ${sandboxId}?` }),
+      ).toBeNull(),
+    );
+
+    expect(region(sandboxId).getByText("Suspended")).toBeDefined();
+    expect(
+      region(sandboxId).getByRole("button", { name: `Open ${sandboxId}` }),
+    ).toBeDefined();
+    expect(
+      region(sandboxId).queryByRole("button", { name: `Stop ${sandboxId}` }),
+    ).toBeNull();
+    expect(auth.runSandboxVerb).not.toHaveBeenCalled();
   });
 
   it("shows the stamped name and size and claims no state while the list has not answered", async () => {
