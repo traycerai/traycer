@@ -5297,22 +5297,36 @@ export class DesktopStateService {
     if (rows === null) return value;
     const known = this.mirroredRowDraftIds.get(unit);
     const seen = new Map<string, MirroredRowDraftId>();
+    const composer = unit.route.file === "composer-drafts-by-task";
+    const fences = asRecordValue(state.pendingSubmittedDraftDeletes ?? null);
+    const leases = asRecordValue(state.draftSlotsByAddress ?? null);
     let changed = false;
     const entries = Object.entries(rows).flatMap(([key, raw]) => {
       const previous = known?.get(key);
       const parsed =
         previous !== undefined && previous.raw === raw
           ? previous
-          : {
+          : mirroredRowDraftId(
               raw,
-              draftId:
-                serializedDraftRow(raw, mirroredComposerChatId(unit, key))
-                  ?.draftId ?? null,
-            };
+              mirroredComposerChatId(unit, key),
+              composer,
+            );
       seen.set(key, parsed);
       const { draftId } = parsed;
       if (draftId === null) return [[key, raw] as const];
       const admission = retirements.retiredState(draftId);
+      if (
+        admission === "live" &&
+        parsed.neverTyped &&
+        fences?.[draftId] === undefined &&
+        leases?.[key] === undefined &&
+        !this.draftTakeSlots.has(
+          draftTakeSlotKey({ kind: "chat-composer", key }),
+        )
+      ) {
+        changed = true;
+        return [];
+      }
       if (purpose === "serve" && admission === "live")
         retirements.noteServedMirroredDraft?.(draftId);
       if (
@@ -5668,6 +5682,61 @@ type SerializedMirroredDraftRow = Readonly<Record<string, unknown>> & {
 interface MirroredRowDraftId {
   readonly raw: JsonValue;
   readonly draftId: string | null;
+  /** The row is one `neverTypedComposerRow` matches. */
+  readonly neverTyped: boolean;
+}
+
+function mirroredRowDraftId(
+  raw: JsonValue,
+  composerChatId: string | undefined,
+  composer: boolean,
+): MirroredRowDraftId {
+  const row = serializedDraftRow(raw, composerChatId);
+  return {
+    raw,
+    draftId: row?.draftId ?? null,
+    neverTyped: composer && row !== null && neverTypedComposerRow(row),
+  };
+}
+
+/**
+ * A chat composer row nothing was typed into, from a caret placed in an empty
+ * composer by a build that saved a row for it: no content edit, no host copy,
+ * no annotation, stamp, delivery or identity of its own. No composer shows it
+ * and nothing published it, so the record does not keep it.
+ */
+function neverTypedComposerRow(row: SerializedMirroredDraftRow): boolean {
+  return (
+    row.revision === 0 &&
+    row.hostRevision === 0 &&
+    isEmptyComposerDocument(row.content) &&
+    Array.isArray(row.browserAnnotations) &&
+    row.browserAnnotations.length === 0 &&
+    row.draftEditId === undefined &&
+    row.returnedDraftDeliveries === undefined &&
+    (row.publication ?? null) === null &&
+    (row.origin ?? null) === null &&
+    (row.supersedes ?? null) === null &&
+    (row.ownerHostId ?? null) === null
+  );
+}
+
+/** Exactly the document an empty composer holds: one empty paragraph. */
+function isEmptyComposerDocument(content: unknown): boolean {
+  if (
+    !isFieldRecord(content) ||
+    content.type !== "doc" ||
+    Object.keys(content).length !== 2
+  )
+    return false;
+  const blocks = content.content;
+  if (!Array.isArray(blocks) || blocks.length !== 1) return false;
+  const paragraph: unknown = blocks[0];
+  return (
+    isFieldRecord(paragraph) &&
+    paragraph.type === "paragraph" &&
+    Object.keys(paragraph).length === 1
+  );
 }
 
 function serializedDraftRow(
