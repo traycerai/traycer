@@ -607,25 +607,6 @@ function ComputerLandingComposer(
       };
     }),
   );
-  const readyDraftWorkspacePaths = useMemo(
-    () =>
-      landingEditMark.workspace === null
-        ? []
-        : orderFoldersPrimaryFirst(
-            landingEditMark.workspace.folders,
-            landingEditMark.workspace.primaryPath,
-          ),
-    [landingEditMark.workspace],
-  );
-  useReadyDraftSession({
-    draftId,
-    hostId: resolvedHostId,
-    hasText:
-      landingEditMark.content !== null &&
-      !isEmptyLandingDraftContent(landingEditMark.content),
-    settings: landingEditMark.settings,
-    workspacePaths: readyDraftWorkspacePaths,
-  });
   const seenEditMark = useRef<typeof landingEditMark | null>(null);
   useEffect(() => {
     const seen = seenEditMark.current;
@@ -710,6 +691,25 @@ function ComputerLandingComposer(
       ),
     [globalLastRunSettings, draftId, props.initialSettings],
   );
+  const readyDraftWorkspacePaths = useMemo(
+    () =>
+      landingEditMark.workspace === null
+        ? []
+        : orderFoldersPrimaryFirst(
+            landingEditMark.workspace.folders,
+            landingEditMark.workspace.primaryPath,
+          ),
+    [landingEditMark.workspace],
+  );
+  useReadyDraftSession({
+    draftId,
+    hostId: resolvedHostId,
+    hasText:
+      landingEditMark.content !== null &&
+      !isEmptyLandingDraftContent(landingEditMark.content),
+    settings: landingEditMark.settings ?? settingsSeed,
+    workspacePaths: readyDraftWorkspacePaths,
+  });
   // `settingsSeed` may carry a frozen `profileId` from an old landing draft
   // (`landing-draft-store` persists a draft's settings snapshot indefinitely,
   // independent of the current provider state) or the cross-session
