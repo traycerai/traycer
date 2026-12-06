@@ -9,7 +9,6 @@ import {
   type LandingDraftLineageEdit,
   type LandingDraftLineage,
 } from "@traycer-clients/shared/landing-draft-lineage";
-import { readdirSync, readFileSync } from "node:fs";
 import { mkdir, readFile, readdir, rename, unlink } from "node:fs/promises";
 import { recoverJsonProperties } from "../desktop-state/recover-json-properties";
 import {
@@ -449,31 +448,6 @@ export class DesktopStateStore {
       ]);
     }
     return next;
-  }
-
-  accountOwnerHashes(): ReadonlySet<string> | null {
-    if (this.unread !== null) {
-      // Use the normal read-and-merge path so edits made during the hold survive.
-      void this.scheduleWrite().catch(() => undefined);
-      return null;
-    }
-    const owners = new Set<string>();
-    for (const owner of organizationAccountHashes(this.payload.windows))
-      owners.add(owner);
-    try {
-      const directory = dirname(this.filePath);
-      for (const name of readdirSync(directory)) {
-        if (!this.isWindowArchive(name)) continue;
-        const raw = readFileSync(join(directory, name), "utf8");
-        for (const owner of organizationAccountHashes(
-          recoverWindowArchive(raw).windows,
-        ))
-          owners.add(owner);
-      }
-    } catch (error) {
-      if (!isRecord(error) || error.code !== "ENOENT") return null;
-    }
-    return owners;
   }
 
   async retireAccount(hash: string): Promise<void> {
@@ -1504,22 +1478,6 @@ function recoverWindowArchive(raw: string): DesktopStatePayload {
   } catch {
     return parseDesktopStatePayload(recoverJsonProperties(raw, []));
   }
-}
-
-function organizationAccountHashes(
-  windows: Readonly<Record<string, PerWindowSnapshot>>,
-): ReadonlySet<string> {
-  const owners = new Set<string>();
-  for (const { tabStripLayout: layout } of Object.values(windows)) {
-    if (!isRecord(layout)) continue;
-    for (const field of ORGANIZATION_LAYOUT_FIELDS) {
-      for (const [, row] of layoutRows(layout[field])) {
-        const owner = organizationOwner(row);
-        if (owner !== null) owners.add(credentialAccountHash(owner));
-      }
-    }
-  }
-  return owners;
 }
 
 function parseDesktopStatePayload(value: unknown): DesktopStatePayload {

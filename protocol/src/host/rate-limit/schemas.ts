@@ -458,7 +458,7 @@ const cursorRateLimitsSchema = lazySchema(() =>
     }),
 );
 
-// Legacy Antigravity quota bucket. Released hosts include the upstream bucket
+// Antigravity quota bucket. The host includes the upstream bucket
 // identity and window token. The token is open-ended, and `durationMinutes`
 // is null for an unknown duration.
 const antigravityRateLimitWindowSchema = lazySchema(() =>
@@ -468,10 +468,7 @@ const antigravityRateLimitWindowSchema = lazySchema(() =>
   }),
 );
 
-// Compatibility arm for older hosts that report Antigravity usage. The GUI
-// no longer requests these readings, and released peers still decode them.
-//
-// Older replies keep model groups in provider order and sort each group's
+// Model groups are in provider order and each group sorts its
 // windows from shortest to longest, with unknown durations last.
 const antigravityRateLimitsSchema = lazySchema(() =>
   z.object({

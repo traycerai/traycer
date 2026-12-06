@@ -372,26 +372,6 @@ export class LandingSendStore {
     });
   }
 
-  accountOwnerHashes(cutoff: number): ReadonlySet<string> | null {
-    let text: string | null;
-    try {
-      text = this.options.fs.readFile(this.path);
-    } catch (error) {
-      if (!isMissing(error)) return null;
-      text = null;
-    }
-    const parsed = parseFile(text, cutoff, this.options.clock.now());
-    if (parsed.kind !== "ok") return null;
-    // A delivery's account route outlives sign-out, including an evicted receipt.
-    return new Set(
-      [
-        ...parsed.state.stamps.values(),
-        ...parsed.state.chatSends,
-        ...[...this.heldChatSends.values()].map(({ send }) => send),
-      ].map(({ accountId }) => credentialAccountHash(accountId)),
-    );
-  }
-
   /** Read the file. Called once the service has loaded, and again until it reads. */
   load(): void {
     const fence = this.options.ledger.clearFence();

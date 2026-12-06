@@ -9,14 +9,9 @@
 // the actual HTTP fetch + minisign verifier.
 
 import type { HostStoreFormats } from "@traycer/protocol/host/store-formats";
+import type { HostPlatformKey } from "@traycer-clients/shared/release-verify/platform-key";
 
-export type HostPlatformKey =
-  | "darwin-arm64"
-  | "darwin-x64"
-  | "linux-arm64"
-  | "linux-x64"
-  | "win32-arm64"
-  | "win32-x64";
+export type { HostPlatformKey };
 
 export interface HostPlatformAsset {
   readonly mirrors?: readonly {

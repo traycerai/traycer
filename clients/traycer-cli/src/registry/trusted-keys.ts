@@ -1,9 +1,17 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { CLI_ERROR_CODES, cliError } from "../runner/errors";
+import {
+  parseMinisignPublicKey as parseSharedMinisignPublicKey,
+  type ParsedMinisignPublicKey,
+  type ParsedMldsaPublicKey,
+  type ReleaseTrustRoots,
+} from "@traycer-clients/shared/release-verify/keys";
 import { config } from "../config";
 import { cliSharedHomeDir } from "../store/paths";
-import { parseMldsaPublicKey, type ParsedMldsaPublicKey } from "./mldsa";
+import { parseMldsaPublicKey } from "./mldsa";
+import { toCliError } from "./release-verify-error";
+
+export type { ParsedMinisignPublicKey };
 
 // Trusted minisign public keys the CLI accepts when verifying host
 // archive signatures. Keys come from two sources:
@@ -24,26 +32,10 @@ import { parseMldsaPublicKey, type ParsedMldsaPublicKey } from "./mldsa";
 // build without a trust root fails loud and early instead of trusting
 // whatever signature arrives over the wire.
 //
-// Each entry is a base64 string encoding the standard minisign public key
-// payload: `Ed` algorithm tag (2 bytes), 8-byte key id, 32-byte Ed25519
-// public key.
+// Each entry is a minisign public key as `parseMinisignPublicKey` reads it.
 
-export interface ParsedMinisignPublicKey {
-  readonly raw: string;
-  // 8-byte key id, hex-encoded (lowercase, 16 chars). Matches the
-  // identifier embedded in the signature.
-  readonly keyId: string;
-  // 32-byte Ed25519 public key.
-  readonly publicKey: Uint8Array;
-}
-
-export interface TrustedKeySet {
-  readonly keys: readonly ParsedMinisignPublicKey[];
+export interface TrustedKeySet extends ReleaseTrustRoots {
   readonly sources: readonly string[];
-  // ML-DSA-65 keys, one of which must countersign every minisign signature.
-  // Null when this build bakes none: such a build looks for no
-  // countersignature at all.
-  readonly mldsaKeys: readonly ParsedMldsaPublicKey[] | null;
 }
 
 /** The operator overlay file of extra trusted keys, under the data root. */
@@ -151,64 +143,13 @@ async function loadMldsaKeys(): Promise<
   return keys;
 }
 
-// Parse a minisign public key string. Accepts either a bare base64
-// payload (one line) or the standard `minisign -G` two-line format:
-//
-//   untrusted comment: minisign public key XXXX
-//   <base64 payload>
-//
-// We tolerate either form so operators can paste straight from
-// `minisign.pub` or stash just the payload in env vars.
 export function parseMinisignPublicKey(
   raw: string,
   sourceLabel: string,
 ): ParsedMinisignPublicKey {
-  const lines = raw
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0);
-  const payloadLine =
-    lines.find((line) => !line.startsWith("untrusted comment:")) ?? "";
-  if (payloadLine.length === 0) {
-    throw cliError({
-      code: CLI_ERROR_CODES.CONFIG_INVALID,
-      message: `host trusted pubkey (${sourceLabel}): payload line is empty`,
-      details: { sourceLabel },
-      exitCode: 1,
-    });
-  }
-  let decoded: Buffer;
   try {
-    decoded = Buffer.from(payloadLine, "base64");
-  } catch (err) {
-    throw cliError({
-      code: CLI_ERROR_CODES.CONFIG_INVALID,
-      message: `host trusted pubkey (${sourceLabel}): payload is not valid base64`,
-      details: {
-        sourceLabel,
-        error: err instanceof Error ? err.message : String(err),
-      },
-      exitCode: 1,
-    });
+    return parseSharedMinisignPublicKey(raw, sourceLabel);
+  } catch (error) {
+    throw toCliError(error);
   }
-  if (decoded.length !== 42) {
-    throw cliError({
-      code: CLI_ERROR_CODES.CONFIG_INVALID,
-      message: `host trusted pubkey (${sourceLabel}): decoded length=${decoded.length}, expected 42 (2 algo + 8 keyId + 32 pubkey)`,
-      details: { sourceLabel, length: decoded.length },
-      exitCode: 1,
-    });
-  }
-  const algo = decoded.subarray(0, 2).toString("ascii");
-  if (algo !== "Ed") {
-    throw cliError({
-      code: CLI_ERROR_CODES.CONFIG_INVALID,
-      message: `host trusted pubkey (${sourceLabel}): unsupported algorithm tag '${algo}' (expected 'Ed')`,
-      details: { sourceLabel, algo },
-      exitCode: 1,
-    });
-  }
-  const keyId = decoded.subarray(2, 10).toString("hex");
-  const publicKey = new Uint8Array(decoded.subarray(10, 42));
-  return { raw: payloadLine, keyId, publicKey };
 }

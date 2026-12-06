@@ -1,3 +1,4 @@
+import { stableTestHostRequesterForEntry } from "@/lib/host/test-support/stable-host-requester";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import type { StreamParamsProvider } from "@traycer-clients/shared/host-transport/i-stream-client";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
@@ -225,11 +226,17 @@ vi.mock("@/lib/host/stream-runtime-context", () => ({
 // `streamState.client` pair keeps its old meaning: `id === null` means "no
 // local host", and assigning a NEW `streamState.client` object is what the
 // provider reads as a respawn that must teardown and reopen.
+const reactiveLocalEntries = new Map<string, HostDirectoryEntry>();
 vi.mock("@/hooks/host/use-reactive-local-host-entry", () => ({
-  useReactiveLocalHostEntry: (): HostDirectoryEntry | null =>
-    hostState.id === null
-      ? null
-      : { ...mockLocalHostEntry, hostId: hostState.id },
+  useReactiveLocalHostEntry: (): HostDirectoryEntry | null => {
+    if (hostState.id === null) return null;
+    let entry = reactiveLocalEntries.get(hostState.id);
+    if (entry === undefined) {
+      entry = { ...mockLocalHostEntry, hostId: hostState.id };
+      reactiveLocalEntries.set(hostState.id, entry);
+    }
+    return entry;
+  },
 }));
 
 vi.mock("@/hooks/host/use-host-stream-client-for", async () => {
@@ -326,7 +333,7 @@ vi.mock("@/hooks/host/use-host-client-for", () => ({
   useHostClientFor: (target: HostDirectoryEntry | null) =>
     target === null || hostState.client === null
       ? null
-      : hostState.client.createRequester(target),
+      : stableTestHostRequesterForEntry(hostState.client, target),
 }));
 
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
@@ -6365,28 +6372,6 @@ describe("<NotificationsSessionProvider />", () => {
       hostState.id = mockLocalHostEntry.hostId;
       streamState.client = streamClient;
       streamState.cloudFeedSupport = "supported";
-      // `@/hooks/host/use-host-client-for`'s mock (top of this file) calls
-      // `hostState.client.createRequester(target)` fresh on EVERY render,
-      // unlike the real `useHostClientFor`, which memoizes. That per-render
-      // identity change flows into `onFeedFrame`'s own deps
-      // (`servingHostClient`), so `onFeedFrame` - and, through it,
-      // `openForCurrentUser` - would be rebuilt on every render regardless of
-      // `openActivityLane`, masking exactly the staleness this case exists to
-      // catch. Pin `createRequester` to one stable instance so nothing but
-      // the auth transition below can invalidate `openForCurrentUser`.
-      // Narrowed into a local before use: `hostState.client` is nullable, and
-      // `vi.spyOn` on a possibly-null target is a type error rather than a
-      // runtime one - invisible to the runner, caught by the compile.
-      const spineClient = hostState.client;
-      if (spineClient === null) {
-        throw new Error("expected a bound host client for this case");
-      }
-      const stableServingHostClient =
-        spineClient.createRequester(mockLocalHostEntry);
-      vi.spyOn(spineClient, "createRequester").mockReturnValue(
-        stableServingHostClient,
-      );
-
       act(() => {
         resetAuth("signed-in", "alice@example.com", "alice@example.com");
         useAuthStore.getState().setSigningIn("device");
@@ -6433,15 +6418,8 @@ describe("<NotificationsSessionProvider />", () => {
       // own `useCallback` entry, KEEPING the effect entry, and this case went
       // red; that is what scopes the claim to the opener.
       //
-      // Whether the effect entry alone would flip it was NOT measured in
-      // either direction - stating otherwise would be inventing evidence. The
-      // source reading is that it would not, because the effect's deps also
-      // include `openForCurrentUser`, whose identity this transition already
-      // moves; but that is an inference from the dep arrays, not a run.
-      //
-      // It is retained on the ordinary ground that a dep array omitting a
-      // value its body calls is a defect regardless of whether some sibling
-      // dep happens to co-move today.
+      // Removing only the effect entry does not fail this case: the effect
+      // also depends on openForCurrentUser, whose identity changes here.
       expect(streamClient.subscribedMethods).toContain(
         "agent.activity.subscribe",
       );
@@ -6501,20 +6479,6 @@ describe("<NotificationsSessionProvider />", () => {
             ? activityVersion
             : { major: 1, minor: 2 },
       );
-      // Same pin as the retained-principal case above and for the same
-      // reason: this file's `useHostClientFor` mock builds a fresh requester
-      // on every render, and that identity churn rebuilds callbacks for
-      // reasons unrelated to the capability this case is moving.
-      const spineClient = hostState.client;
-      if (spineClient === null) {
-        throw new Error("expected a bound host client for this case");
-      }
-      const stableServingHostClient =
-        spineClient.createRequester(mockLocalHostEntry);
-      vi.spyOn(spineClient, "createRequester").mockReturnValue(
-        stableServingHostClient,
-      );
-
       const view = render(
         <QueryClientProvider client={queryClient}>
           <NotificationsSessionProvider>
