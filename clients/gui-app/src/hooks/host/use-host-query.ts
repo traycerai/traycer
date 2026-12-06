@@ -420,7 +420,8 @@ export function useHostQueryWithResponseMap<
   });
   const checkAnswerer =
     readProcessHostRpcTierPlan().pool !== null &&
-    hostRpcRouteOf(method) === "account-wide";
+    (hostRpcRouteOf(method) === "account-wide" ||
+      hostRpcRouteOf(method) === "account-wide-stream");
   const baseOptions = args.options ?? {};
   useProvidersChangedHost(
     (method === "agent.gui.listModels" ||

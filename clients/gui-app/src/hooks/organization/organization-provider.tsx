@@ -80,6 +80,18 @@ interface OrganizationIdentityScope {
   historyInvalidation: string | undefined | null;
 }
 
+function mayMountOrganizationStreams(
+  authorized: boolean,
+  ownAccount: boolean,
+  hostSupport: boolean | null,
+): boolean {
+  return (
+    authorized &&
+    ownAccount &&
+    (readProcessHostRpcTierPlan().pool !== null || hostSupport === true)
+  );
+}
+
 /** One host-owned projection. React only subscribes and sends commands; it never queues edits. */
 export function OrganizationProvider({
   children,
@@ -197,6 +209,11 @@ export function OrganizationProvider({
   // whose request context belongs to someone else must never be drawn.
   const ownAccount = userId !== null && userId === accountUserId;
   const supported = hostSupport === true && authorized && ownAccount;
+  const streamAdmitted = mayMountOrganizationStreams(
+    authorized,
+    ownAccount,
+    hostSupport,
+  );
   const key = useMemo(
     () => organizationKeys.view(viewHostId, userId),
     [viewHostId, userId],
@@ -537,7 +554,7 @@ export function OrganizationProvider({
       {openIds.map((taskId) => (
         <OrganizationOpenTask key={taskId} taskId={taskId} />
       ))}
-      {supported
+      {streamAdmitted
         ? chunks.map((ids) => (
             <OrganizationSubscription
               key={ids.join(",")}
@@ -584,6 +601,8 @@ function OrganizationSubscription(props: {
     },
   );
   const poolBuild = readProcessHostRpcTierPlan().pool !== null;
+  const { hostId } = useReactiveHostReadiness(client);
+  const refreshSupported = useHostMethodSupport(hostId, "organization.refresh");
   const legacyClient = poolBuild ? null : client;
   const legacyAccept = poolBuild ? null : accept;
   const refresh = useHostQuery({
@@ -596,7 +615,11 @@ function OrganizationSubscription(props: {
       props.userId,
       "organization.refresh",
     ),
-    options: { staleTime: Infinity, refetchOnMount: "always" },
+    options: {
+      enabled: !poolBuild || refreshSupported === true,
+      staleTime: Infinity,
+      refetchOnMount: "always",
+    },
   });
   // Only this mount's own successful answer is accepted. A task set that was
   // subscribed before keeps its earlier answer in the query cache, and a
