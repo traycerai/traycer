@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { useNewConversationModalStore } from "../new-conversation-modal-store";
+import {
+  collectNewChatDirtyWrites,
+  useNewConversationModalStore,
+} from "../new-conversation-modal-store";
+import { setDraftLocalEditListener } from "@/lib/drafts/draft-local-edits";
 import { emptyLandingDraftWorkspaceSnapshot } from "@/stores/home/landing-draft-store";
 import { useWorkspaceFoldersStore } from "@/stores/workspace/workspace-folders-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
@@ -25,9 +29,28 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setDraftLocalEditListener(null);
   useNewConversationModalStore.getState().resetForTests();
   useWorkspaceFoldersStore.setState({ byHost: {} });
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+});
+
+describe("useNewConversationModalStore setSelection", () => {
+  it("keeps a caret in an untouched modal without minting a draft or reporting an edit", () => {
+    const notified: string[] = [];
+    setDraftLocalEditListener((draftId) => notified.push(draftId));
+
+    useNewConversationModalStore
+      .getState()
+      .setSelection("epic-1", { from: 1, to: 1 });
+
+    const patch =
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"];
+    expect(patch?.selection).toEqual({ from: 1, to: 1 });
+    expect(patch?.draftId).toBeNull();
+    expect(collectNewChatDirtyWrites()).toEqual([]);
+    expect(notified).toEqual([]);
+  });
 });
 
 describe("useNewConversationModalStore setPrimaryFolder", () => {

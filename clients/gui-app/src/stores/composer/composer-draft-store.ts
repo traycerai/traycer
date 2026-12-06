@@ -38,6 +38,7 @@ import {
   mintSendableComposerDraftId,
 } from "@/lib/drafts/draft-ids";
 import { notifyDraftLocalEdit } from "@/lib/drafts/draft-local-edits";
+import { sameJsonContent } from "@/stores/home/landing-draft-content";
 import {
   chatDraftAddressFromKey,
   chatDraftKey,
@@ -168,12 +169,13 @@ interface ComposerDraftStore {
     selection: DraftSelection | null,
   ) => void;
   /**
-   * Persists a caret move alone. Never touches `revision` - a selection-only
-   * change is not a content edit - and never compares/serializes `content`.
-   * `tabHostId` is the host the composer's tab is bound to: on a row that
-   * host does not own (`composerDraftRowIsForeign`) the caret stays local,
-   * since a caret move is not an edit and must neither fork the row nor
-   * queue an upsert through the old identity.
+   * Persists a caret move alone, on this device. A caret move is not an edit:
+   * it never compares or serializes `content`, mints no identity, and never
+   * dirties the row, so it can neither fork a row nor outrank the host's
+   * later documents and deletes. The caret reaches the host with the next
+   * content edit. `tabHostId` is the host the composer's tab is bound to: on
+   * a row that host owns (not `composerDraftRowIsForeign`) the move also
+   * counts as a touch.
    */
   readonly setSelection: (
     address: ChatDraftAddress,
@@ -323,8 +325,9 @@ export function selectComposerDraft(
 /**
  * A chat row the tab's host does not own: a replica, or an own row adopted
  * on another host. The one predicate behind every chat-side decision that
- * must not act under the row's current identity - the caret write, the
- * fork rule on the first edit, and submit's retract-not-delete.
+ * must not act under the row's current identity - the fork rule on the
+ * first edit and submit's retract-not-delete - and behind whether a caret
+ * move counts as a touch.
  */
 export function composerDraftRowIsForeign(
   row: DraftState,
@@ -465,24 +468,18 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         ) {
           return;
         }
-        // A caret move on a row the tab's host does not own stays local: it
-        // is not an edit, must not fork, and must not queue an upsert through
-        // the stale identity - the same predicate the fork rule reads, so an
-        // own row adopted on another host is not bumped dirty and collected
-        // under its old id before any edit forks it.
-        if (composerDraftRowIsForeign(current, tabHostId)) {
-          set((state) => ({
-            drafts: { ...state.drafts, [key]: { ...current, selection } },
-          }));
-          return;
-        }
-        const draftId = touchLocalComposerDraft(key, {
-          content: current.content,
-          selection,
-          bumpRevision: false,
-          bumpResetEpoch: false,
-        });
-        notifyDraftLocalEdit(draftId);
+        // Never dirty: a dirty row outranks the host's later documents and
+        // deletes, so a caret click would bring back a draft deleted
+        // elsewhere.
+        const touched = composerDraftRowIsForeign(current, tabHostId)
+          ? {}
+          : { lastTouchedAt: Date.now() };
+        set((state) => ({
+          drafts: {
+            ...state.drafts,
+            [key]: { ...current, selection, ...touched },
+          },
+        }));
       },
       replaceDraft: (address, content, selection) => {
         const key = writableChatDraftKey(address);
@@ -1262,7 +1259,14 @@ export function applyComposerHostDocument(document: DraftDocument): boolean {
   }
   useComposerDraftStore.setState((state) => {
     const current = ensureDraft(state.drafts, key);
-    if (current.generation > current.syncedGeneration) {
+    // A dirty row keeps its content. A copy whose content equals the clean
+    // row's changes nothing local either: the caret moved here reaches the
+    // host with the next content edit.
+    if (
+      current.generation > current.syncedGeneration ||
+      (state.drafts[key] !== undefined &&
+        sameJsonContent(current.content, document.portable.content))
+    ) {
       return {
         drafts: {
           ...state.drafts,
@@ -1359,12 +1363,9 @@ export function collectComposerDirtyWrites(): ReadonlyArray<{
 
 /**
  * A draft nobody has typed into has nothing to back up, and minting a row for
- * it is not free. `setSelection` - a CARET MOVE alone - mints a `draftId` and
- * bumps `generation`, so merely clicking into an empty composer makes it
- * dirty and publishable; submit then retires the id
- * (`fenceAndDetachSubmittedDraft`) and the next caret move mints another. That
- * is one cloud row per idle composer per host, and every one of them showed up
- * on the landing page as an "Untitled draft" row.
+ * it is not free: an empty row with no content edit recorded is never
+ * published, so an idle composer never becomes a cloud row or an "Untitled
+ * draft" on the landing page.
  *
  * The condition is `revision === 0` - no content edit recorded on this chat's
  * composer yet - and deliberately not "has no host row yet". The two differ
