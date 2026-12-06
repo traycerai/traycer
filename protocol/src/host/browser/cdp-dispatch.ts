@@ -70,7 +70,7 @@ export const MARKED_COMPOSITION_WATCH_POLICY_SOURCE = `(() => {
       frames.push(active);
       const child = active.contentDocument;
       if (!child) return { editable: true, roots, frames };
-      roots.push(child);
+      if (child.defaultView) roots.push(child.defaultView);
       active = child.activeElement;
     }
     return { editable: isEditable(active, true), roots, frames };

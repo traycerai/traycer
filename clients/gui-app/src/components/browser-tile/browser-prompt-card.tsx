@@ -83,6 +83,7 @@ function PromptCard(props: {
           defaultValue: prompt.defaultValue,
         }}
         sheet={false}
+        onCloseAutoFocus={undefined}
         promptAnswerMaxChars={null}
         acceptOnEnter
         onRespond={(_generation, accept, text) => {

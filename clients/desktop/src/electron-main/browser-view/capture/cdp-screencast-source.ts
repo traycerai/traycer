@@ -300,11 +300,14 @@ export class CdpScreencastSource implements NativeCaptureSource {
   private sessions: CaptureSessions | null = null;
   /** The session for the page's dialog and lifecycle events, once attached. */
   private events: string | null = null;
-  private reportTextFocus:
-    | ((observation: NativeCaptureFocusObservation | null) => void)
-    | null = null;
+  private textFocusReporter: {
+    readonly observation: (
+      observation: NativeCaptureFocusObservation | null,
+    ) => void;
+    readonly ready: (supported: boolean) => void;
+  } | null = null;
   private textFocusContext: number | null = null;
-  private textFocusReady: ((supported: boolean) => void) | null = null;
+  private awaitingTextFocusReadiness = false;
   private textFocusSetupTimer: NodeJS.Timeout | null = null;
   /** The session the screencast runs on, once attached. */
   private cast: string | null = null;
@@ -338,8 +341,8 @@ export class CdpScreencastSource implements NativeCaptureSource {
     report: (observation: NativeCaptureFocusObservation | null) => void,
     ready: (supported: boolean) => void,
   ): void {
-    this.reportTextFocus = report;
-    this.textFocusReady = ready;
+    this.textFocusReporter = { observation: report, ready };
+    this.awaitingTextFocusReadiness = true;
   }
 
   start(params: NativeCaptureParams, sink: NativeCaptureSourceSink): void {
@@ -465,7 +468,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
     this.eventsOpens += 1;
     const open = this.eventsOpens;
     if (sessions === null) return;
-    if (this.textFocusReady !== null) {
+    if (this.textFocusReporter !== null) {
       this.textFocusSetupTimer = setTimeout(
         () => this.finishTextFocusSetup(open, false),
         TEXT_FOCUS_SETUP_TIMEOUT_MS,
@@ -477,7 +480,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
       () => this.eventsOpens === open,
       (sessionId) => {
         this.events = sessionId;
-        if (this.reportTextFocus !== null) {
+        if (this.textFocusReporter !== null) {
           void this.installTextFocus(sessions, sessionId).then(
             () => this.finishTextFocusSetup(open, true),
             () => this.finishTextFocusSetup(open, false),
@@ -518,9 +521,9 @@ export class CdpScreencastSource implements NativeCaptureSource {
       name: BROWSER_DOCUMENT_SCOPE_BINDING,
       executionContextName: BROWSER_DOCUMENT_OBSERVER_WORLD,
     });
-    if (this.events !== sessionId || this.reportTextFocus === null) return;
+    if (this.events !== sessionId || this.textFocusReporter === null) return;
     await sessions.send(sessionId, "Runtime.enable", {});
-    if (this.events !== sessionId || this.reportTextFocus === null) return;
+    if (this.events !== sessionId || this.textFocusReporter === null) return;
     await sessions.send(sessionId, "Page.addScriptToEvaluateOnNewDocument", {
       source: BROWSER_DOCUMENT_OBSERVER_SOURCE,
       worldName: BROWSER_DOCUMENT_OBSERVER_WORLD,
@@ -529,16 +532,31 @@ export class CdpScreencastSource implements NativeCaptureSource {
   }
 
   private finishTextFocusSetup(open: number, supported: boolean): void {
-    if (this.eventsOpens !== open || this.stopped) return;
-    const report = this.textFocusReady;
-    if (report === null) return;
-    this.textFocusReady = null;
+    if (
+      this.eventsOpens !== open ||
+      this.stopped ||
+      this.textFocusSetupTimer === null
+    )
+      return;
     this.cancelTextFocusSetupTimer();
+    const reporter = this.textFocusReporter;
+    if (reporter === null) return;
+    if (!this.awaitingTextFocusReadiness) {
+      // A renewed events session that cannot observe ends this producer:
+      // the host already holds this generation ready, and that never goes
+      // back. The frame goes out on the capture socket ahead of its close.
+      if (!supported) {
+        reporter.ready(false);
+        this.sink?.failed("source_unavailable");
+      }
+      return;
+    }
+    this.awaitingTextFocusReadiness = false;
     if (!supported) {
       this.clearTextFocus();
-      this.reportTextFocus = null;
+      this.textFocusReporter = null;
     }
-    report(supported);
+    reporter.ready(supported);
     this.startScreencast();
   }
 
@@ -551,12 +569,12 @@ export class CdpScreencastSource implements NativeCaptureSource {
   private clearTextFocus(): void {
     if (this.textFocusContext === null) return;
     this.textFocusContext = null;
-    this.reportTextFocus?.(null);
+    this.textFocusReporter?.observation(null);
   }
 
   private handleTextFocusBinding(params: unknown): void {
     if (
-      this.reportTextFocus === null ||
+      this.textFocusReporter === null ||
       !isRecord(params) ||
       params.name !== BROWSER_DOCUMENT_SCOPE_BINDING ||
       typeof params.payload !== "string" ||
@@ -572,7 +590,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
       const { documentToken, editable, revision, lastNonEditableRevision } =
         scope.data;
       this.textFocusContext = params.executionContextId;
-      this.reportTextFocus?.({
+      this.textFocusReporter?.observation({
         documentToken,
         revision,
         editable,
@@ -903,7 +921,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
   }
 
   private startScreencast(): void {
-    if (this.textFocusReady !== null) return;
+    if (this.awaitingTextFocusReadiness) return;
     const sessions = this.sessions;
     const cast = this.cast;
     const params = this.params;

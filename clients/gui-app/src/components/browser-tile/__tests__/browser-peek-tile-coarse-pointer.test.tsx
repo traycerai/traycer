@@ -282,6 +282,51 @@ describe("BrowserPeekTile on a coarse pointer", () => {
     },
   );
 
+  it("drops an address handoff queued before text-focus readiness", () => {
+    hookState.streamClient = new ScreencastLineStreamClient(true, {
+      major: 2,
+      minor: 4,
+    });
+    renderPeekTile(
+      <BrowserPeekTile
+        scope={{ kind: "epic", epicId: "epic-1" }}
+        visible={hookState.visible}
+        onConvertToPip={() => {}}
+        onRequestNewTab={null}
+        onRequestCloseTab={null}
+        node={PEEK_NODE}
+        completeMeans="ended"
+      />,
+    );
+    const stream = liveStream();
+    submitAddress("https://landed.example");
+    act(() => {
+      stream.emit(
+        { kind: "armed", hasBinaryPayload: false, armEpoch: 1 },
+        null,
+      );
+    });
+    expect(framesOfKind(stream, "navigate")).toHaveLength(1);
+    emitTextFocusReadiness(stream, true);
+    emitAddressNavigation(stream);
+    // The landed page focuses its own field, with no tap behind it.
+    act(() => {
+      stream.emit(
+        {
+          kind: "textFocus",
+          hasBinaryPayload: false,
+          armEpoch: 1,
+          documentRevision: 1,
+          settledTapId: null,
+          editable: true,
+        },
+        null,
+      );
+    });
+
+    expect(document.activeElement).not.toBe(imeInput());
+  });
+
   it.each([true, false])(
     "handles focus after dismissing a dialog with text focus supported=%s",
     async (supported) => {
@@ -314,6 +359,44 @@ describe("BrowserPeekTile on a coarse pointer", () => {
       });
       expect(framesOfKind(stream, "reload")).toHaveLength(1);
       const proxy = imeInput();
+      if (supported) {
+        const surface = screen.getByRole("button", {
+          name: "Browser screencast controls",
+        });
+        fireEvent.pointerDown(surface, {
+          pointerId: 5,
+          pointerType: "touch",
+          button: 0,
+          buttons: 1,
+          clientX: 200,
+          clientY: 300,
+        });
+        fireEvent.pointerUp(surface, {
+          pointerId: 5,
+          pointerType: "touch",
+          button: 0,
+          buttons: 0,
+          clientX: 200,
+          clientY: 300,
+        });
+        const release = framesOfKind(stream, "pointer").at(-1);
+        if (typeof release?.focusTapId !== "number")
+          throw new Error("settled touch release did not carry its tap id");
+        act(() => {
+          stream.emit(
+            {
+              kind: "textFocus",
+              hasBinaryPayload: false,
+              armEpoch: 1,
+              documentRevision: 1,
+              settledTapId: release.focusTapId,
+              editable: true,
+            },
+            null,
+          );
+        });
+        expect(document.activeElement).toBe(proxy);
+      }
 
       act(() => {
         stream.emit(
@@ -336,12 +419,17 @@ describe("BrowserPeekTile on a coarse pointer", () => {
       });
       const refocusPage = vi.spyOn(proxy, "focus");
       fireEvent.click(screen.getByRole("button", { name: "OK" }));
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog")).toBeNull();
+      });
+      // The Sheet returns focus on a timer queued as it unmounts.
+      await act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
 
       const responses = framesOfKind(stream, "dialogResponse");
       expect(responses).toHaveLength(1);
       expect(responses[0]).toMatchObject({ generation: 1, accept: true });
       expect(refocusPage).toHaveBeenCalledTimes(supported ? 0 : 1);
-      if (supported) expect(document.activeElement).not.toBe(proxy);
+      if (supported) expect(document.activeElement).toBe(document.body);
     },
   );
 });

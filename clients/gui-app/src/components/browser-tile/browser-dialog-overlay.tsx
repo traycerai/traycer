@@ -24,6 +24,7 @@ export function BrowserDialogOverlay(props: {
     "generation" | "type" | "message" | "defaultValue"
   >;
   readonly sheet: boolean;
+  readonly onCloseAutoFocus: ((event: Event) => void) | undefined;
   /** The longest answer the dialog's route accepts, `null` when unbounded. */
   readonly promptAnswerMaxChars: number | null;
   /** Enter in a prompt's field answers OK. */
@@ -98,6 +99,7 @@ export function BrowserDialogOverlay(props: {
         <SheetContent
           side="bottom"
           showCloseButton={false}
+          onCloseAutoFocus={props.onCloseAutoFocus}
           className="pb-safe-bottom"
         >
           <SheetHeader>
