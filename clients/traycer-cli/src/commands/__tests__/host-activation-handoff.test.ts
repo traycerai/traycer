@@ -1381,17 +1381,20 @@ describe("host activation-handoff command", () => {
       true,
     );
 
-    const allowed =
-      handoff.outcome === "activated" ||
-      (handoff.outcome === "nothing-to-do" && handoff.targetRunning);
-    expect(allowed).toBe(true);
+    expect(handoff).toEqual({
+      outcome: "nothing-to-do",
+      targetRunning: true,
+    });
     const command = await buildHostActivationHandoffCommand(
       INSTALLED_VERSION,
       encodeInstallGeneration(installed),
       true,
     )(commandContext());
     expect(command.exitCode).toBe(0);
-    expect(command.data).toMatchObject({ outcome: handoff.outcome });
+    expect(command.data).toEqual({
+      outcome: "nothing-to-do",
+      targetRunning: true,
+    });
     for (const params of claims) {
       expect(params).toMatchObject({
         intent: "restart",
