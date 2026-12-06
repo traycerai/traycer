@@ -33,6 +33,8 @@ const publicWorkerEnvironment = {
   ELECTRON_CACHE: "/synthetic/electron-cache",
   electron_config_cache: "fixture-electron-config-cache",
   ELECTRON_CONFIG_CACHE: "fixture-electron-config-cache",
+  NO_PROXY: "127.0.0.1,localhost",
+  no_proxy: "127.0.0.1,localhost",
 };
 const adjacentFakeSecrets = Object.fromEntries(
   Object.keys(publicWorkerEnvironment).flatMap((name) =>

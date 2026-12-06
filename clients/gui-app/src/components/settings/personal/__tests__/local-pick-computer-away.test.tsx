@@ -900,8 +900,19 @@ function setActiveAwayHostLists(input: {
   world.localHostId = WINDOW_HOST_ID;
   world.activeHostId = AWAY_HOST_ID;
   world.options = null;
-  // The ambient requester follows the effective host, which is G itself.
-  useSelectionAuthorityStore.setState({ effectiveHostId: AWAY_HOST_ID });
+  // The ambient requester follows the effective host, which is G itself. The
+  // selection authority reaches the store only by the kernel snapshot its
+  // bridge applies.
+  useSelectionAuthorityStore.getState().applyKernelSnapshot({
+    attached: true,
+    preferredHostId: AWAY_HOST_ID,
+    targetHostId: AWAY_HOST_ID,
+    effectiveHostId: AWAY_HOST_ID,
+    servingPeer: { kind: "computer", hostId: AWAY_HOST_ID },
+    noPeerPresentation: null,
+    leases: [],
+    selectionRevision: 1,
+  });
 }
 
 const DEFINITION = { name: "reviewer", text: "Review the diff.", revision: 3 };
