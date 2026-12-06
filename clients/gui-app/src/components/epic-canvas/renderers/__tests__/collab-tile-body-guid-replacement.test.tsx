@@ -305,7 +305,7 @@ interface BodyWrite {
 }
 
 interface MaterializeReplyHold {
-  readonly held: Promise<void>;
+  wasHeld(): boolean;
   release(): void;
 }
 
@@ -475,13 +475,9 @@ function createGuidReplacementRig(): GuidReplacementRig {
     },
     holdMaterializeReply(docGuid: string): MaterializeReplyHold {
       const originalCall = handle.workerPort.call.bind(handle.workerPort);
-      let notifyHeld: () => void = () => undefined;
       let releaseGate: () => void = () => undefined;
       let intercepted = false;
       let released = false;
-      const held = new Promise<void>((resolve) => {
-        notifyHeld = resolve;
-      });
       const gate = new Promise<void>((resolve) => {
         releaseGate = resolve;
       });
@@ -498,13 +494,12 @@ function createGuidReplacementRig(): GuidReplacementRig {
             .docGuid === docGuid
         ) {
           intercepted = true;
-          notifyHeld();
           await gate;
         }
         return response;
       };
       return {
-        held,
+        wasHeld: () => intercepted,
         release(): void {
           if (released) return;
           released = true;
@@ -1000,34 +995,46 @@ describe("body-only reconnect with a mounted editor", () => {
         }
 
         await rig.seed(replacementAuthority, "guid-2");
-        await replyHold.held;
+        if (recoveryOrder === "seed before transport opens") {
+          expect(replyHold.wasHeld()).toBe(false);
+          await rig.recoverBodyTransport();
+        }
+        expect(replyHold.wasHeld()).toBe(true);
+        expect(screen.getByTestId("sync-pill-state").dataset.state).toBe(
+          "reconnecting",
+        );
 
         // The worker has encoded guid-2 and attached its observer, while main
-        // is still waiting to install that materialize reply. The peer receives
-        // the same authored update in this GUID during that gap.
+        // is still waiting to install that materialize reply. The peer update
+        // carries the authored edit plus a separate edit made after receiving
+        // it, so replaying only local bytes cannot create the peer text.
+        const peerState = new Y.Doc();
+        Y.applyUpdate(peerState, Y.encodeStateAsUpdate(originalAuthority));
+        Y.applyUpdate(peerState, authoredEdit);
+        const beforePeerSuffix = Y.encodeStateVector(peerState);
+        appendAuthorityText(peerState, " peer suffix");
+        const peerFrameUpdate = Y.mergeUpdates([
+          authoredEdit,
+          Y.encodeStateAsUpdate(peerState, beforePeerSuffix),
+        ]);
+        peerState.destroy();
         await rig.deliverPeerUpdate(
           replacementAuthority,
           "guid-2",
-          authoredEdit,
+          peerFrameUpdate,
         );
         replyHold.release();
         await rig.settle();
 
         await waitFor(() =>
           expect(currentEditor().getText()).toBe(
-            "base typed while reconnecting",
+            "base typed while reconnecting peer suffix",
           ),
         );
         expect(currentEditor()).not.toBe(firstEditor);
         expect(screen.getByTestId("editor-content").dataset.editorText).toBe(
-          "base typed while reconnecting",
+          "base typed while reconnecting peer suffix",
         );
-        if (recoveryOrder === "seed before transport opens") {
-          expect(screen.getByTestId("sync-pill-state").dataset.state).toBe(
-            "reconnecting",
-          );
-          await rig.recoverBodyTransport();
-        }
         await waitFor(() =>
           expect(screen.getByTestId("sync-pill-state").dataset.state).toBe(
             "connected",

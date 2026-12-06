@@ -26,6 +26,7 @@ import {
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import {
+  CALL_RESPONSE_PARSERS,
   isStreamProxyEvent,
   isWorkerToMainFrame,
   MAIN_CALL_KINDS,
@@ -260,6 +261,55 @@ describe("the bridge vocabulary and its version", () => {
       "attachment/await",
       "attachment/cancel",
     ]);
+  });
+});
+
+describe("body carry admission bridge response", () => {
+  it("round-trips admitted cut identity and rejects malformed admissions", () => {
+    const parse = CALL_RESPONSE_PARSERS["body/read-carry"];
+    const response = {
+      complete: true,
+      bodyComplete: true,
+      bodies: [
+        {
+          artifactId: "artifact-a",
+          source: {
+            sourceDocGuid: "doc-a",
+            workerUpdate: Uint8Array.of(3),
+            baseUpdate: Uint8Array.of(1),
+            localUpdate: Uint8Array.of(2),
+            includedLocalSequence: 4,
+          },
+        },
+      ],
+      admittedCuts: [
+        { artifactId: "artifact-a", binding: "binding-a", sequences: [1, 3] },
+      ],
+    };
+    expect(parse(response)).toEqual(response);
+    const [body] = response.bodies;
+    expect(
+      parse({
+        ...response,
+        bodies: [{ ...body, source: { ...body.source, workerUpdate: [3] } }],
+      }),
+    ).toBeNull();
+    expect(
+      parse({
+        ...response,
+        admittedCuts: [
+          { artifactId: "artifact-a", binding: "binding-a", sequences: [1, 1] },
+        ],
+      }),
+    ).toBeNull();
+    expect(
+      parse({
+        ...response,
+        admittedCuts: [
+          { artifactId: "artifact-a", binding: "", sequences: [1] },
+        ],
+      }),
+    ).toBeNull();
   });
 });
 

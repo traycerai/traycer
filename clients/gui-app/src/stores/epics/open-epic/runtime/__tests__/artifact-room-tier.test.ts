@@ -2302,7 +2302,7 @@ describe("atomic named body admission", () => {
       }
     },
   );
-  it("validates the carried subset before changing the target or rekeying the source", () => {
+  it("rejects a malformed carry and retains each accepted edit across eviction", () => {
     const { tier, sent } = createHarness();
     trackTierDisposal(tier);
     const room = "malformed-carried-subset";
@@ -2361,11 +2361,11 @@ describe("atomic named body admission", () => {
       const entry = requireHotEntry(tier, room);
       const before = Y.encodeStateAsUpdate(entry.doc);
       const sentBefore = sent.length;
-      expect(() =>
+      const admit = (carriedUpdate: Uint8Array) =>
         tier.admitReplay(
           room,
           {
-            id: "truncated-claim",
+            id: "cutless-tail",
             target: {
               docGuid: "target-guid",
               attachment: targetAttachment,
@@ -2381,16 +2381,50 @@ describe("atomic named body admission", () => {
             rendererUpdates: [
               { cutId: cut.cutId, sequences: [2], update: tail },
             ],
-            placement: { kind: "write", carriedUpdate: Uint8Array.of(255) },
+            placement: { kind: "write", carriedUpdate },
           },
           placed,
           undefined,
-        ),
-      ).toThrow();
+        );
+      expect(() => admit(Uint8Array.of(255))).toThrow();
       expect(Y.encodeStateAsUpdate(entry.doc)).toEqual(before);
       expect(entry.inFlightUpdate).toBeNull();
       expect(sent).toHaveLength(sentBefore);
       expect(tier.readOwedSources(room)).toEqual(sources);
+
+      expect(admit(placed)).toBe("worker-owned");
+      expect(entry.doc.getText("body").toJSON()).toBe(
+        "target worker edit renderer tail",
+      );
+      expect(sent).toHaveLength(sentBefore + 1);
+      tier.destroyAll(true);
+      tier.applySnapshot({
+        artifactRoomId: room,
+        snapshotBytes: targetSeed.bytes,
+        hostStateVectorBase64: targetSeed.hostStateVectorBase64,
+        seed: "full",
+        docGuid: "target-guid",
+      });
+      const original = tier
+        .readOwedSources(room)
+        .filter((source) => source.sourceDocGuid === "source-guid");
+      expect(
+        original.map(({ includedLocalSequence }) => includedLocalSequence),
+      ).toEqual([1, 2]);
+      const [first, second] = original;
+      expect(first.cutId).toBe(cut.cutId);
+      expect(second.cutId).not.toBe(cut.cutId);
+      expect(second.workerUpdate).toEqual(tail);
+      const recovered = new Y.Doc();
+      try {
+        for (const source of original)
+          Y.applyUpdate(recovered, source.localUpdate);
+        expect(recovered.getText("body").toJSON()).toBe(
+          "source worker edit renderer tail",
+        );
+      } finally {
+        recovered.destroy();
+      }
     } finally {
       sourceEditor.destroy();
       targetEditor.destroy();
@@ -2650,6 +2684,78 @@ describe("hot-growth accounting survives a transport that TRANSFERS the update",
     expect(Object.is(laterObserverUpdate, transferredUpdate)).toBe(false);
   });
 });
+
+it.each([true, false])(
+  "settles a reset transport copy only when the same-GUID full seed contains the deletion (covered=%s)",
+  async (coversDeletion) => {
+    const { tier, sent } = createHarness();
+    trackTierDisposal(tier);
+    const room = "reset-transport-copy";
+    const docGuid = "regranted-guid";
+    const server = new Y.Doc();
+    onTestFinished(() => server.destroy());
+    const body = server.getText("body");
+    body.insert(0, "hello old");
+    const initial = Y.encodeStateAsUpdate(server);
+    const vector = encodeDocStateVectorBase64(server);
+    const receive = (bytes: Uint8Array) =>
+      tier.applySnapshot({
+        artifactRoomId: room,
+        docGuid,
+        seed: "full",
+        snapshotBytes: bytes,
+        hostStateVectorBase64: vector,
+      });
+    tier.acquireSync(room);
+    receive(initial);
+    const originalSeed = Y.encodeSnapshot(Y.snapshot(server));
+    body.delete(5, 4);
+    const deletion = Y.encodeStateAsUpdate(
+      server,
+      Y.encodeStateVectorFromUpdate(initial),
+    );
+    expect(encodeDocStateVectorBase64(server)).toBe(vector);
+    const offer = () => {
+      const attachment = tier.statedAttachment(room);
+      if (attachment === null)
+        throw new Error("expected the serving attachment");
+      return tier.acceptExternalCarry(
+        {
+          artifactId: room,
+          docGuid,
+          binding: "outgoing-binding",
+          target: { docGuid, attachment, hold: "held-editor" },
+          generation: 1,
+          seedSnapshot: originalSeed,
+          update: deletion,
+        },
+        () => tier.statedAttachment(room) === attachment,
+      );
+    };
+    const first = offer();
+    expect(sent).toHaveLength(1);
+    tier.invalidate(room, true);
+    expect(await first).toBe(false);
+    receive(coversDeletion ? Y.encodeStateAsUpdate(server) : initial);
+    expect(sent).toHaveLength(1);
+    expect(tier.encodeColdState(room)?.workerOwesBodyWork).toBeUndefined();
+    expect(tier.readCarryManifest({ artifactId: room }).bodies).toHaveLength(0);
+    expect(tier.hasDivergence()).toBe(!coversDeletion);
+    if (!coversDeletion) {
+      const resend = offer();
+      expect(sent).toHaveLength(2);
+      tier.applyCoverage(room, vector, docGuid, undefined);
+      expect(await resend).toBe(true);
+    }
+    expect(tier.hasDivergence()).toBe(false);
+    const covered = tier.encodeCoveredBody(room);
+    if (covered === null) throw new Error("expected the covered body");
+    const saved = new Y.Doc();
+    onTestFinished(() => saved.destroy());
+    Y.applyUpdate(saved, covered);
+    expect(saved.getText("body").toJSON()).toBe("hello");
+  },
+);
 
 it.each(["insertion", "delete only"] as const)(
   "reads a same-GUID full rollback as current authority before reconciliation ACK (%s)",

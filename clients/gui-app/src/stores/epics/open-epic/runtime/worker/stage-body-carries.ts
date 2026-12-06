@@ -85,7 +85,7 @@ function stageCarry(
       attempt,
       readSource: (source) =>
         readArtifactBodyReplayProof(source, artifactId)?.snapshot ?? null,
-      raw: carry.authored?.capture()?.rawUpdate,
+      raw: carry.authored?.capture()?.rawUpdate ?? carry.source.workerUpdate,
       authority,
       destinationGuid: doc.guid,
       binding: carry.sourceBinding,
