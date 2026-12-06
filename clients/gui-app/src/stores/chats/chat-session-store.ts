@@ -1906,10 +1906,12 @@ export interface ChatSessionState {
   readonly portForwards: ReadonlyArray<ChatPortForward>;
   /**
    * What the chat's own host answers a person's write (`chat.subscribe@1.50`),
-   * from its snapshot and each `personWriteChanged`: seated on arrival, since
-   * nothing in the transcript depends on it. `null` while that host has not
-   * said: a host below `1.50`, a copy another serves, or a value that could not
-   * be read. A reader takes `null` as unknown, never as open.
+   * from its snapshot and each `personWriteChanged`. A snapshot's answer lands
+   * in the same notification as the transcript it was stated beside, on its
+   * fold or its deferral; a held snapshot's later fold leaves it as the
+   * latest `personWriteChanged` set it. `null` while that host has not said: a
+   * host below `1.50`, a copy another serves, or a value that could not be
+   * read. A reader takes `null` as unknown, never as open.
    */
   readonly personWrite: ChatPersonWriteAnswer | null;
   /**
@@ -7819,7 +7821,8 @@ export function createChatSessionStoreWithNotificationDependencies(
         // it and later recover it.
         applyAuthoritativeSnapshot(
           frame,
-          null,
+          // The host's answer to a person's write lands with the transcript.
+          { personWrite: personWriteOf(frame.snapshot) },
           latestAssistantAuthFailureTurnKey(frame.snapshot.chat.messages),
         );
         commitLegacyTranscriptBudget();
@@ -7864,6 +7867,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       applyAuthoritativeSnapshot(
         frame,
         {
+          personWrite: personWriteOf(frame.snapshot),
           transcriptWindow: emptyTranscriptWindow(),
           transcriptDerived: null,
           // The rest of the windowed line's aux state, back to its initial
@@ -9301,7 +9305,6 @@ export function createChatSessionStoreWithNotificationDependencies(
         }
         if (!acceptPoolSnapshot(frame.snapshot.access.ownerUserId)) return;
         noteSendSnapshot(frame.snapshot.tail.messages, frame.snapshot.queue);
-        set({ personWrite: personWriteOf(frame.snapshot) });
         windowedLine = true;
         // NEITHER the dedup slot nor the ledger is cleared here, and both
         // decisions are deferred to below for the same reason. A snapshot is
@@ -9468,6 +9471,9 @@ export function createChatSessionStoreWithNotificationDependencies(
         // renderer suppression of a real row.
         applyOrDeferWindowedSnapshot(frame, window, {
           transcriptWindow: window,
+          // The chat's own host's answer to a person's write lands with the
+          // transcript it was stated beside, in the same notification.
+          personWrite: personWriteOf(frame.snapshot),
           ...poolSnapshotProof(snapshotAccepted),
           transcriptDerived: frame.snapshot.derived,
           accumulatedFileChangeCount: frame.snapshot.accumulatedFileChangeCount,
@@ -11462,7 +11468,6 @@ export function createChatSessionStoreWithNotificationDependencies(
               frame.snapshot.chat.messages,
               frame.snapshot.queue,
             );
-            set({ personWrite: personWriteOf(frame.snapshot) });
           }
           callbacks.onSnapshot(frame);
           const activeTurnId = get().activeTurn?.turnId ?? null;
