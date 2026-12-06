@@ -6,6 +6,7 @@ import type { ComposerPromptEditorHandle } from "@/components/chat/composer/comp
 import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
 import {
   fillComposerWithSuggestion,
+  isSuggestionPlaceholderDocument,
   promptSuggestionAllowed,
 } from "@/components/chat/composer/prompt-suggestion";
 import type { ChordString } from "@/lib/keybindings/chord";
@@ -79,7 +80,7 @@ export function PromptSuggestionAcceptKeyFixture(): ReactElement {
     workspaceBlocked: false,
     draftHasText: false,
     draftHasImages: false,
-    draftContent,
+    draftIsPlaceholder: isSuggestionPlaceholderDocument(draftContent),
   })
     ? SUGGESTION
     : null;

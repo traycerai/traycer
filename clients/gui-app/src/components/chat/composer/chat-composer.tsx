@@ -21,6 +21,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ComponentProps,
   type ReactNode,
 } from "react";
 import {
@@ -48,14 +49,12 @@ import {
   useComposerHashPaste,
 } from "@/hooks/composer/use-composer-paste";
 import { useTypedPathsReach } from "@/hooks/composer/use-typed-paths-reach";
-import {
-  containsFileAttachments,
-  containsPendingFileAttachment,
-  settleFileNodeInContent,
-} from "@/lib/composer/file-attachments";
+import { settleFileNodeInContent } from "@/lib/composer/file-attachments";
 import type { FileNodeSettle } from "@/lib/composer/file-attachment-upload";
 import {
+  EMPTY_COMPOSER_DRAFT,
   readComposerDraftSnapshot,
+  selectComposerDraft,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
 import { useDraftsPutFileBlob } from "@/hooks/drafts/use-drafts-put-file-blob-mutation";
@@ -121,6 +120,7 @@ import { useChatComposerDraftAuthority } from "@/hooks/drafts/use-chat-composer-
 
 import type { ComposerPromptEditorHandle } from "./composer-prompt-editor";
 import { ChatComposerAttachmentsStrip } from "./chat-composer-attachments-strip";
+import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import { QUEUE_EDIT_STEER_OFF_NOTE } from "./queue-edit-draft-pill";
 import { QUEUE_EDIT_FOLDERS_READ_ONLY_NOTE } from "@/components/home/host-workspace-selector/workspace-run-item";
 import { ChatComposerEditorSlot } from "./chat-composer-editor-slot";
@@ -798,9 +798,11 @@ function ChatComposerImpl(props: ChatComposerProps) {
   const {
     initialContent,
     initialSelection,
-    draftContent,
     draftHasText,
     draftHasImages,
+    draftHasFiles,
+    draftHasPendingFile,
+    draftIsPlaceholder,
     handleDocumentChange,
     handleSelectionChange,
   } = useChatComposerDraft({
@@ -811,14 +813,6 @@ function ChatComposerImpl(props: ChatComposerProps) {
     chatTitle,
     epicTitle,
   });
-  const draftHasFiles = useMemo(
-    () => containsFileAttachments(draftContent),
-    [draftContent],
-  );
-  const draftHasPendingFile = useMemo(
-    () => containsPendingFileAttachment(draftContent),
-    [draftContent],
-  );
 
   const { dictationControl, dictationPreparing } = useComposerDictation({
     editorRef,
@@ -1223,7 +1217,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
       workspaceBlocked,
       draftHasText,
       draftHasImages,
-      draftContent,
+      draftIsPlaceholder,
     })
       ? suggestedPrompt
       : null;
@@ -1367,9 +1361,8 @@ function ChatComposerImpl(props: ChatComposerProps) {
                   utilityRail={null}
                   expansion={composerExpansion}
                   attachmentsStrip={
-                    <ChatComposerAttachmentsStrip
+                    <ChatComposerDraftAttachmentsStrip
                       draftAddress={draftAddress}
-                      content={draftContent}
                       editingQueueItemId={editingQueueItemId}
                       onCancelQueueEdit={onCancelQueueEdit}
                       queueEditNote={queueEditNote}
@@ -1499,6 +1492,31 @@ function focusedProviderRefreshInputs(
 }
 
 export const ChatComposer = memo(ChatComposerImpl);
+
+/**
+ * The strip over the chat's own draft. It reads the document itself, so a
+ * keystroke re-renders the strip and not the composer around it.
+ */
+function ChatComposerDraftAttachmentsStrip(
+  props: Omit<
+    ComponentProps<typeof ChatComposerAttachmentsStrip>,
+    "content" | "draftAddress"
+  > & { readonly draftAddress: ChatDraftAddress },
+) {
+  const { draftAddress, ...strip } = props;
+  const content = useComposerDraftStore(
+    (state) =>
+      selectComposerDraft(state.drafts, draftAddress)?.content ??
+      EMPTY_COMPOSER_DRAFT.content,
+  );
+  return (
+    <ChatComposerAttachmentsStrip
+      {...strip}
+      draftAddress={draftAddress}
+      content={content}
+    />
+  );
+}
 
 // Narrowed props for `ProviderReauthBanner`, resolved once so neither the
 // `topBannerKind` derivation nor the JSX re-derives the same three-way
