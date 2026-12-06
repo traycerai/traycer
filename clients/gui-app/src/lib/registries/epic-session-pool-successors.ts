@@ -56,19 +56,21 @@ export function createPoolSuccessors(options: PoolSuccessorOptions) {
       state.accessLost ||
       state.epicDeleted !== null ||
       state.poolTaskStatus === "replace" ||
-      state.poolTaskStatus === "failed" ||
+      state.poolTaskStatus === "refused" ||
       (state.snapshotLoaded && state.poolTaskStatus === "status-ready")
     ) {
       stop(handle);
       options.onDecision(handle);
     } else if (
+      state.poolTaskStatus === "failed" ||
       isEpicSessionHandleDead(handle) ||
       (state.recordsTransportStatus === "closed" &&
         state.controlTransportStatus === "closed")
     ) {
       remove(handle);
       showDelay();
-      options.backoff.request(handle, open);
+      if (state.poolTaskStatus !== "failed" || attempts.size === 0)
+        options.backoff.request(handle, open);
     }
   }
 

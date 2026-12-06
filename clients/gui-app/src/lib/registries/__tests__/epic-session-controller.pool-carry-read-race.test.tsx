@@ -100,8 +100,9 @@ function seedLanes(
   });
 }
 
-function closeUnavailable(
+function closePoolStatus(
   status: NonNullable<CapturedPoolTaskSession["status"]>,
+  code: "EPIC_NOT_FOUND" | "POOL_TASK_UNAVAILABLE",
 ): void {
   act(() => {
     status.onConnectionStatus(
@@ -109,7 +110,7 @@ function closeUnavailable(
       {
         kind: "fatalError",
         details: {
-          code: "POOL_TASK_UNAVAILABLE",
+          code,
           reason: "The pool cannot serve this task",
           incompatibleMethods: null,
           upgradeGuidance: null,
@@ -181,7 +182,7 @@ async function parkCarryRead(
   if (replacement === "late-rollout")
     vi.useFakeTimers({ shouldAdvanceTime: true });
   if (replacement === "retry") {
-    closeUnavailable(outgoing.status);
+    closePoolStatus(outgoing.status, "POOL_TASK_UNAVAILABLE");
     expect(controller.readTabSnapshot(EPIC_ID, TAB_ID).presentation.kind).toBe(
       "failed",
     );
@@ -260,10 +261,10 @@ describe("a pool candidate that changes while the outgoing chat read is parked",
     vi.restoreAllMocks();
   });
 
-  it("presents failed, installs nothing and disposes the candidate when it fails during the read", async () => {
+  it("presents failed, installs nothing and disposes the candidate when the task is refused during the read", async () => {
     const swap = await parkCarryRead("rollout");
 
-    closeUnavailable(swap.candidate.status);
+    closePoolStatus(swap.candidate.status, "EPIC_NOT_FOUND");
     await releaseRead(swap);
     await waitFor(() => expect(swap.presented).toContain("failed"));
 
@@ -283,21 +284,26 @@ describe("a pool candidate that changes while the outgoing chat read is parked",
     expect(swap.candidateTerminated()).toBe(true);
   });
 
-  it("replaces the candidate without installing it when its worker dies during the read", async () => {
-    const swap = await parkCarryRead("rollout");
+  it.each(["worker dies", "status fails locally"])(
+    "replaces the candidate without installing it when its %s during the read",
+    async (failure) => {
+      const swap = await parkCarryRead("rollout");
 
-    act(() => {
-      swap.candidateFatal();
-    });
-    await releaseRead(swap);
-    await waitFor(() => expect(swap.sessions).toHaveLength(3));
+      if (failure === "worker dies")
+        act(() => {
+          swap.candidateFatal();
+        });
+      else closePoolStatus(swap.candidate.status, "POOL_TASK_UNAVAILABLE");
+      await releaseRead(swap);
+      await waitFor(() => expect(swap.sessions).toHaveLength(3));
 
-    expect(__getOpenEpicRegistryForTests().peek(EPIC_ID)).toBe(
-      swap.outgoingHandle,
-    );
-    expect(swap.installed.size).toBe(0);
-    expect(swap.candidateTerminated()).toBe(true);
-  });
+      expect(__getOpenEpicRegistryForTests().peek(EPIC_ID)).toBe(
+        swap.outgoingHandle,
+      );
+      expect(swap.installed.size).toBe(0);
+      expect(swap.candidateTerminated()).toBe(true);
+    },
+  );
 
   it("installs a candidate that proves the task deleted during the read, and the tab closes with its notice", async () => {
     const swap = await parkCarryRead("rollout");
