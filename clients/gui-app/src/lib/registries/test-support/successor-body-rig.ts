@@ -45,6 +45,7 @@ import {
   type TestEpicSessionEnvironment,
 } from "@/lib/registries/test-support/epic-session-controller-test-support";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { RETURN_TO_TARGET_STABILITY_MS } from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import { fakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
 import {
   assertTestFixture,
@@ -696,6 +697,7 @@ export async function openProofScenario(
     })),
     savedPick: computers.at(0) ?? null,
     readyComputers: first.hostId === POOL_HOST_ID ? [] : [first.hostId],
+    authenticatedSessions: true,
   });
   openTestEpicTab(tabId, epicId, "Proof task");
   getEpicSessionController().attachSurface(epicId, tabId);
@@ -1085,7 +1087,9 @@ export async function openProofScenario(
         if (previous.hostId === target.hostId)
           authority.loseSession(target.hostId);
         authority.connectComputer(target.hostId);
-        authority.finishReturnDamping();
+        if (hosts.slice(0, index).some((host) => host.hostId === target.hostId))
+          authority.advance(RETURN_TO_TARGET_STABILITY_MS);
+        else authority.finishReturnDamping();
       }
       return (await openSession(index, seedOf(move))).server;
     },

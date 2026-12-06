@@ -116,7 +116,10 @@ type ProfileNameReply =
   | "retry-once";
 export type ListResponse = ResponseOfMethod<HostRpcRegistry, "providers.list">;
 type StartResponse = ResponseOfMethod<HostRpcRegistry, "providers.startLogin">;
-type AwaitResponse = ResponseOfMethod<HostRpcRegistry, "providers.awaitLogin">;
+export type AwaitResponse = ResponseOfMethod<
+  HostRpcRegistry,
+  "providers.awaitLogin"
+>;
 type SubmitLoginCodeResponse = ResponseOfMethod<
   HostRpcRegistry,
   "providers.submitLoginCode"
@@ -131,7 +134,7 @@ interface RecordedCall {
   readonly params: unknown;
 }
 
-interface AddFlowHarness {
+export interface AddFlowHarness {
   readonly created: Mock<(profileId: string) => void>;
   readonly calls: RecordedCall[];
   readonly messenger: MockHostMessenger<HostRpcRegistry>;
@@ -167,6 +170,8 @@ export const ADD_FLOW_DEFAULTS = {
   holdListRefresh: false,
   unknownProfileOutcome: false,
   codePaste: false,
+  startMinor: 5,
+  acceptsCode: null,
   holdStart: false,
   holdAwait: false,
   failRecolor: false,
@@ -176,6 +181,8 @@ export const ADD_FLOW_DEFAULTS = {
   authService: null,
   recordEnvironment: false,
   listEnvironmentId: undefined,
+  harness: "claude",
+  removedProfiles: [],
 } satisfies {
   readonly echoedProfiles: readonly ProviderProfile[] | undefined;
   readonly echoedExistingProfileId: string | null | undefined;
@@ -190,15 +197,19 @@ export const ADD_FLOW_DEFAULTS = {
   readonly holdListRefresh: boolean;
   readonly unknownProfileOutcome: boolean;
   readonly codePaste: boolean;
+  readonly startMinor: number;
+  readonly acceptsCode: boolean | null;
   readonly holdStart: boolean;
   readonly holdAwait: boolean;
   readonly failRecolor: boolean;
   readonly failRename: boolean;
   readonly freshlyLinkedProfile: boolean;
-  readonly awaitAnswers: readonly AwaitResponse[];
+  readonly awaitAnswers: readonly (AwaitResponse | Promise<AwaitResponse>)[];
   readonly authService: AuthService | null;
   readonly recordEnvironment: boolean;
   readonly listEnvironmentId: string | undefined;
+  readonly harness: "claude" | "antigravity";
+  readonly removedProfiles: NonNullable<ListResponse["removedProfiles"]>;
 };
 
 afterEach(() => {
@@ -356,6 +367,7 @@ function startedBody(): StartResponse {
     pending: null,
     pack: null,
     targetRefusal: null,
+    acceptsCode: null,
   };
 }
 
@@ -446,16 +458,20 @@ export function renderAddFlow(input: {
   readonly holdListRefresh: boolean;
   readonly unknownProfileOutcome: boolean;
   readonly codePaste: boolean;
+  readonly startMinor: number;
+  readonly acceptsCode: boolean | null;
   readonly holdStart: boolean;
   readonly holdAwait: boolean;
   readonly submitOutcome: SubmitLoginCodeResponse["outcome"];
   readonly failRecolor: boolean;
   readonly failRename: boolean;
   readonly freshlyLinkedProfile: boolean;
-  readonly awaitAnswers: readonly AwaitResponse[];
+  readonly awaitAnswers: readonly (AwaitResponse | Promise<AwaitResponse>)[];
   readonly authService: AuthService | null;
   readonly recordEnvironment: boolean;
   readonly listEnvironmentId: string | undefined;
+  readonly harness: "claude" | "antigravity";
+  readonly removedProfiles: NonNullable<ListResponse["removedProfiles"]>;
 }): AddFlowHarness {
   const calls: RecordedCall[] = [];
   const created = vi.fn<(profileId: string) => void>();
@@ -471,10 +487,27 @@ export function renderAddFlow(input: {
   let released = false;
   const failuresAfterAwait = input.listFailuresAfterAwait;
   const readList = (profiles: readonly ProviderProfile[]): ListResponse => {
-    const result = listBody(input.offers, profiles, input.codePaste);
+    const listed = listBody(input.offers, profiles, input.codePaste);
+    const result: ListResponse =
+      input.harness === "claude"
+        ? listed
+        : {
+            ...listed,
+            providers: listed.providers.map((state) => ({
+              ...state,
+              providerId: "antigravity" as const,
+            })),
+          };
+    const withRemoved: ListResponse =
+      input.removedProfiles.length === 0
+        ? result
+        : { ...result, removedProfiles: input.removedProfiles };
     return input.listEnvironmentId === undefined
-      ? result
-      : { ...result, profileRecordsEnvironmentId: input.listEnvironmentId };
+      ? withRemoved
+      : {
+          ...withRemoved,
+          profileRecordsEnvironmentId: input.listEnvironmentId,
+        };
   };
   const { client, messenger } = buildEnvironmentClient({
     hostId: HOST_ID,
@@ -498,11 +531,12 @@ export function renderAddFlow(input: {
         calls.push({ method: "providers.startLogin", params });
         if (input.holdStart) {
           return new Promise<StartResponse>((resolve) => {
-            releaseStart = () => resolve(startedBody());
+            releaseStart = () =>
+              resolve({ ...startedBody(), acceptsCode: input.acceptsCode });
             settleHeldStart = () => releaseStart?.();
           });
         }
-        return startedBody();
+        return { ...startedBody(), acceptsCode: input.acceptsCode };
       },
       "providers.awaitLogin": (params) => {
         calls.push({ method: "providers.awaitLogin", params });
@@ -609,11 +643,14 @@ export function renderAddFlow(input: {
     },
     "providers.startLogin": {
       major: 1,
-      minor: input.offers === "10.11" || input.offers === "absent" ? 4 : 5,
+      minor:
+        input.offers === "10.11" || input.offers === "absent"
+          ? 4
+          : input.startMinor,
     },
     "providers.awaitLogin": {
       major: 2,
-      minor: input.offers === "10.11" || input.offers === "absent" ? 2 : 6,
+      minor: input.offers === "10.11" || input.offers === "absent" ? 2 : 7,
     },
     "providers.cancelLogin": { major: 1, minor: 2 },
     "providers.submitLoginCode": { major: 1, minor: 0 },
@@ -650,7 +687,7 @@ export function renderAddFlow(input: {
   }
   useProviderProfileAddFlowStore
     .getState()
-    .openForHarness("claude", null, created);
+    .openForHarness(input.harness, null, created);
   render(
     createElement(
       QueryClientProvider,

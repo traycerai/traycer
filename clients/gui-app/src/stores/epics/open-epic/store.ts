@@ -135,10 +135,12 @@ import {
 } from "./runtime/worker/capture-body-progress";
 import {
   positionProvesArchive,
+  positionCoversAcknowledgement,
   proveAcknowledgedArchive,
   type AcknowledgedArchiveProof,
   readReceiptedReplayBase,
 } from "./runtime/artifact-seed-coverage";
+import { isUncoveredBodyCarry } from "./runtime/worker/body-carry-coverage";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   servesOnlyTheRoom,
@@ -1293,6 +1295,7 @@ export interface OpenEpicBodyCarryScope {
   readonly exclude?: ReadonlySet<string>;
   readonly cuts?: readonly RendererBodyCutRef[];
   readonly heldPrefix?: true;
+  readonly acknowledged?: readonly AcknowledgedBodyCarry[];
 }
 
 export interface OpenEpicBodyCarryPin {
@@ -2941,8 +2944,9 @@ export function createOpenEpicStore(
         function includeAcknowledged(
           manifest: CapturedBodyCarryManifest,
         ): CapturedBodyCarryManifest {
-          const bodies = namedBodies
-            .readAcknowledgedCarry(includes)
+          const bodies = (
+            scope?.acknowledged ?? namedBodies.readAcknowledgedCarry(includes)
+          )
             .filter((capture) => capture.binding === binding)
             .map(({ artifactId, cutId, source }) => ({
               artifactId,
@@ -3765,7 +3769,18 @@ export function createOpenEpicStore(
     }
     const watch = {};
 
-    let seedRead: Promise<ArtifactBodyTakeoverSeed | null> | null = null;
+    interface ArchiveReading {
+      readonly sources: ReadonlyMap<object, AcknowledgedSource>;
+      readonly current: () => boolean;
+    }
+    interface BodySeedReading {
+      readonly seed: Promise<ArtifactBodyTakeoverSeed | null>;
+      continuation?: ArchiveReading;
+    }
+    function beginSeedRead(): BodySeedReading {
+      return { seed: readBodyProgressSeed(artifactId, watch, null) };
+    }
+    let seedRead: BodySeedReading | null = null;
     const readGeneration = () =>
       storeApi?.getState().artifactRooms.bodyGenerationByArtifactId?.[
         artifactId
@@ -3785,17 +3800,9 @@ export function createOpenEpicStore(
     }
 
     interface AcknowledgedSource {
-      readonly origin: OpenEpicStoreHandle;
       readonly archive: readonly AcknowledgedBodyCarry[];
+      proof: AcknowledgedArchiveProof | null;
     }
-
-    function readAcknowledgedSources(): AcknowledgedSource[] {
-      return heldContext.readCarrySources().flatMap((origin) => {
-        const archive = origin.readAcknowledgedBodyCarry?.(artifactId) ?? [];
-        return archive.length === 0 ? [] : [{ origin, archive }];
-      });
-    }
-
     /** Recheck at adoption because the outgoing editor can still receive a key. */
     function heldDisplayOwesNothing(
       held: HeldArtifactBody,
@@ -3811,14 +3818,14 @@ export function createOpenEpicStore(
     function positionProvesHeldDisplay(
       held: HeldArtifactBody,
       owedCuts: number,
-      archived: readonly AcknowledgedSource[],
+      archived: ReadonlyMap<object, AcknowledgedSource>,
       seed: ArtifactBodyTakeoverSeed,
     ): boolean {
       return (
         owedCuts === 0 &&
         held.source.mountedBodyOwesUnacknowledgedWork?.(artifactId) === false &&
-        archived.length > 0 &&
-        archived.every(({ archive }) =>
+        archived.size > 0 &&
+        [...archived.values()].every(({ archive }) =>
           positionProvesArchive(archive, seed.publishedSeq),
         )
       );
@@ -3862,7 +3869,7 @@ export function createOpenEpicStore(
     }: {
       readonly held: HeldArtifactBody | null;
       readonly owedCuts: number;
-      readonly archived: readonly AcknowledgedSource[];
+      readonly archived: ReadonlyMap<object, AcknowledgedSource>;
       readonly seed: ArtifactBodyTakeoverSeed;
       readonly isFresh: () => boolean;
     }): HeldBodyFollow | null {
@@ -3879,13 +3886,9 @@ export function createOpenEpicStore(
         seed,
         isFresh,
         releasable: () =>
+          isFresh() &&
           !awaitsService() &&
-          positionProvesHeldDisplay(
-            held,
-            owedCuts,
-            readAcknowledgedSources(),
-            seed,
-          ),
+          positionProvesHeldDisplay(held, owedCuts, archived, seed),
         awaitsService,
       };
     }
@@ -3967,7 +3970,8 @@ export function createOpenEpicStore(
       | {
           readonly kind: "ready";
           readonly seed: ArtifactBodyTakeoverSeed | null;
-          readonly archives: ReadonlyMap<object, AcknowledgedArchiveProof>;
+          readonly archives: ReadonlyMap<object, AcknowledgedSource>;
+          readonly continueReading: () => void;
           readonly isFresh: () => boolean;
         }
       | HeldBodyFollow
@@ -3978,21 +3982,17 @@ export function createOpenEpicStore(
         origin,
         revision: origin.readAcknowledgedCarryRevision?.(artifactId),
       }));
-      const archived = readAcknowledgedSources();
-      const archives = new Map<object, AcknowledgedArchiveProof>();
+      const binding = getBodyWriteBinding();
       if (held === null && revisions.length === 0 && owedCuts === 0)
         return {
           kind: "ready",
           seed: null,
-          archives,
+          archives: new Map(),
+          continueReading: () => undefined,
           isFresh: isCurrent,
         };
-      const reading = (seedRead ??= readBodyProgressSeed(
-        artifactId,
-        watch,
-        null,
-      ));
-      const seed = await reading;
+      const reading = (seedRead ??= beginSeedRead());
+      const seed = await reading.seed;
       if (seed === null) {
         if (seedRead === reading) seedRead = null;
         return { kind: "wait", for: "proof" };
@@ -4004,22 +4004,54 @@ export function createOpenEpicStore(
           sources.every((origin, index) => revisions[index].origin === origin)
         );
       };
-      const isFresh = () =>
-        isCurrent() &&
-        (held === null || held.ownsBinding()) &&
-        heldContext.getHeldBody() === held &&
+      const sameArchives = () =>
         sameSources() &&
         revisions.every(
           ({ origin, revision }) =>
             origin.readAcknowledgedCarryRevision?.(artifactId) === revision,
-        ) &&
+        );
+      const isFresh = () =>
+        isCurrent() &&
+        (held === null || held.ownsBinding()) &&
+        heldContext.getHeldBody() === held &&
+        sameArchives() &&
         seedRead === reading &&
         seed.generation === readGeneration() &&
         seed.docGuid === target.docGuid;
       if (!isFresh()) return { kind: "wait", for: "proof" };
+      // A covered prefix or a released editor wakes the same seed again. Pass
+      // that operation's qualified intervals forward only through this wake.
+      const previous = reading.continuation;
+      delete reading.continuation;
+      const resumed = previous?.current() === true;
+      const archives: ReadonlyMap<object, AcknowledgedSource> = resumed
+        ? previous.sources
+        : new Map(
+            revisions.flatMap(({ origin }) => {
+              const archive =
+                origin.readAcknowledgedBodyCarry?.(artifactId) ?? [];
+              return archive.length === 0
+                ? []
+                : [[origin, { archive, proof: null }] as const];
+            }),
+          );
+      const continueReading = () => {
+        if (
+          seedRead === reading &&
+          revisions.every(({ revision }) => revision !== undefined)
+        ) {
+          reading.continuation = {
+            sources: archives,
+            current: () =>
+              sameArchives() &&
+              getBodyWriteBinding() === binding &&
+              isSameCarryTarget(readTarget(), target),
+          };
+        }
+      };
       // Nothing to place and nothing to prove: the display takes the seed as
       // served, whatever it holds.
-      const following = heldDisplayToFollow(held, archived.length, owedCuts);
+      const following = heldDisplayToFollow(held, archives.size, owedCuts);
       if (following !== null)
         return {
           kind: "follow",
@@ -4033,27 +4065,40 @@ export function createOpenEpicStore(
       // A body holding content the replay schema does not declare can never
       // be proved or placed by this app version. Said here, instead of
       // waiting for a proof that no later seed with the same content gives.
-      const unreadableInput = undeclaredBodyContentIn(artifactId, [
-        seed.update,
-        ...archived.flatMap(({ archive }) =>
-          archive.flatMap(({ source }) => replaySourceUpdates(source)),
-        ),
-      ]);
-      if (unreadableInput !== null)
-        return { kind: "unreadable", content: unreadableInput };
+      const outstanding = (cut: AcknowledgedBodyCarry) =>
+        isUncoveredBodyCarry(heldContext.work, cut.binding, cut);
+      if (!resumed) {
+        const unreadable = undeclaredBodyContentIn(artifactId, [
+          seed.update,
+          ...[...archives.values()].flatMap(({ archive }) =>
+            archive
+              .filter(outstanding)
+              .flatMap(({ source, publishedSeq }) =>
+                positionCoversAcknowledgement(publishedSeq, seed.publishedSeq)
+                  ? []
+                  : replaySourceUpdates(source),
+              ),
+          ),
+        ]);
+        if (unreadable !== null)
+          return { kind: "unreadable", content: unreadable };
+      }
       const byPosition = followByPosition({
         held,
         owedCuts,
-        archived,
+        archived: archives,
         seed,
         isFresh,
       });
       if (byPosition !== null) return byPosition;
-      for (const { origin, archive } of archived) {
-        const proof = proveAcknowledgedArchive(artifactId, archive, seed);
-        if (proof !== null) archives.set(origin, proof);
-      }
-      return { kind: "ready", seed, archives, isFresh };
+      if (!resumed)
+        for (const source of archives.values())
+          source.proof = proveAcknowledgedArchive(
+            artifactId,
+            source.archive.filter(outstanding),
+            seed,
+          );
+      return { kind: "ready", seed, archives, continueReading, isFresh };
     }
 
     return createBodyProgressDestination({
@@ -4112,7 +4157,7 @@ export function createOpenEpicStore(
               state.installedArm === "lanes" &&
               heldContext.getHeldBody() !== null
             )
-              seedRead = readBodyProgressSeed(artifactId, watch, null);
+              seedRead = beginSeedRead();
             wake("demand");
           }
           if (
@@ -4139,7 +4184,7 @@ export function createOpenEpicStore(
         const current = storeApi?.getState();
         if (current !== undefined) retryHeldRefusal(current);
         if (heldContext.getHeldBody() !== null) {
-          seedRead = readBodyProgressSeed(artifactId, watch, null);
+          seedRead = beginSeedRead();
         }
         return () => {
           releaseEditorWait?.();
@@ -4175,14 +4220,21 @@ export function createOpenEpicStore(
         if (qualified.kind === "follow")
           return followHeldBody(qualified, signal);
         if (qualified.kind !== "ready") return qualified;
-        const { seed, archives, isFresh } = qualified;
+        const { seed, archives, continueReading, isFresh } = qualified;
+        const readAcknowledged = (origin: OpenEpicStoreHandle) =>
+          archives.get(origin)?.archive;
         if (!isFresh()) return { kind: "wait", for: "proof" };
-        if (held !== null && seed !== null && archives.size > 0) {
+        if (
+          held !== null &&
+          seed !== null &&
+          [...archives.values()].some(({ proof }) => proof !== null)
+        ) {
           const handedOff = await handOffProvedArchive(held, seed);
           if (handedOff !== null) return handedOff;
         }
         if (signal.aborted) return { kind: "wait", for: "proof" };
         const capture = await captureBodyProgress({
+          readAcknowledged,
           work: heldContext.work,
           artifactId,
           binding,
@@ -4224,6 +4276,7 @@ export function createOpenEpicStore(
             false;
           if (cuts.length > 0 || !owesNoUnacknowledged()) return null;
           const capture = await captureBodyProgress({
+            readAcknowledged,
             work: heldContext.work,
             artifactId,
             binding,
@@ -4254,7 +4307,7 @@ export function createOpenEpicStore(
           const awaitsService = () =>
             servedCarryGeneration(artifactId, heldSeed.docGuid) !==
             heldSeed.generation;
-          return followHeldBody(
+          const result = await followHeldBody(
             {
               kind: "follow",
               held: heldBody,
@@ -4268,6 +4321,8 @@ export function createOpenEpicStore(
             },
             signal,
           );
+          if (heldContext.getHeldBody() !== heldBody) continueReading();
+          return result;
         }
 
         async function placeCaptured(
@@ -4306,8 +4361,11 @@ export function createOpenEpicStore(
           }
           const unreadableCapture = undeclaredBodyContentIn(
             artifactId,
-            capture.placements.flatMap(({ source }) =>
-              replaySourceUpdates(source),
+            capture.placements.flatMap((carry) =>
+              carry.acknowledged !== undefined &&
+              archives.has(carry.acknowledged.origin)
+                ? []
+                : replaySourceUpdates(carry.source),
             ),
           );
           if (unreadableCapture !== null)
@@ -4451,7 +4509,7 @@ export function createOpenEpicStore(
           for (const carry of capture.placements) {
             if (carry.acknowledged === undefined) continue;
             const { origin, cutId } = carry.acknowledged;
-            const proof = archives.get(origin);
+            const proof = archives.get(origin)?.proof;
             if (proof?.cuts.get(cutId) !== true) continue;
             seedSnapshot = proof.seedSnapshot;
             covered.push(carry);
@@ -4480,6 +4538,7 @@ export function createOpenEpicStore(
             () => isFresh() && capture.isCurrent(),
             () => {
               credited = true;
+              if (covered.length < capture.placements.length) continueReading();
               finishArchiveCredit(covered, archiveSeed, capture);
               if (isCurrent())
                 bodyProgressDestinations.get(artifactId)?.onCaptureReady();
@@ -4566,7 +4625,7 @@ export function createOpenEpicStore(
           let seedSnapshot: Uint8Array | null = null;
           for (const { acknowledged } of placements) {
             if (acknowledged === undefined) return null;
-            const proof = archives.get(acknowledged.origin);
+            const proof = archives.get(acknowledged.origin)?.proof;
             if (proof?.cuts.get(acknowledged.cutId) !== true) return null;
             seedSnapshot = proof.seedSnapshot;
           }

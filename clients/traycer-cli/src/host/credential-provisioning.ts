@@ -51,6 +51,11 @@ import {
   type HostPidMetadata,
 } from "./pid-metadata";
 import { CLI_CLIENT_IDENTITY } from "../cli-version";
+import { generationsAgree } from "@traycer-clients/shared/host-client/host-ownership";
+import {
+  callHostRpcAtResolvedEndpoint,
+  PLAIN_DISPATCH,
+} from "../internal/host-rpc";
 import {
   hostFloorRefusal,
   isHostBelowCompatibilityFloor,
@@ -123,6 +128,8 @@ export interface ClaimedHostHandoff {
   readonly endpoint: HostTransportEndpoint;
   readonly beforeRelease: HostPidMetadata | null;
   readonly claimantUserId: string;
+  /** A repeated claim may confirm the already running personal process. */
+  readonly allowCurrentProcess: boolean;
   /** The ownership the claim ended, `null` when the computer cannot name it. */
   readonly endedGeneration: number | null;
 }
@@ -252,9 +259,10 @@ export async function provisionInstalledHostCredential(
         if (metadata.hostId !== afterClaim.endpoint.hostId) return;
         const previous = afterClaim.beforeRelease;
         if (
-          previous === null
+          !afterClaim.allowCurrentProcess &&
+          (previous === null
             ? metadata.websocketUrl === afterClaim.endpoint.websocketUrl
-            : samePublishedHostProcess(previous, metadata)
+            : samePublishedHostProcess(previous, metadata))
         )
           return;
         claimProcess = metadata;
@@ -724,6 +732,41 @@ export async function provisionInstalledHostCredential(
         );
       };
       if (!(await claimantStored())) return { kind: "unauthorized" };
+      if (afterClaim.allowCurrentProcess) {
+        const remainingMs = remaining();
+        try {
+          const binding = await callHostRpcAtResolvedEndpoint(
+            "environment.host.read",
+            {},
+            { hostId: observed.hostId, websocketUrl: observed.websocketUrl },
+            options.auth,
+            {
+              ...PLAIN_DISPATCH,
+              signal: AbortSignal.any([
+                probeAbort.signal,
+                AbortSignal.timeout(remainingMs),
+              ]),
+              responseTimeoutMs: Math.min(2_000, remainingMs),
+            },
+          );
+          // A personal binding at another generation than the claim's is an
+          // earlier tenure's process, not the one this claim brought back.
+          if (
+            binding.explicit ||
+            binding.environment.ownerKind !== "user" ||
+            binding.environment.ownerId !== claimantUserId ||
+            !generationsAgree(
+              binding.sharingGeneration,
+              afterClaim.endedGeneration === null
+                ? null
+                : afterClaim.endedGeneration + 1,
+            )
+          )
+            return null;
+        } catch {
+          return null;
+        }
+      }
       // The owner invite is tied to the /stream open. Check the process again
       // after its ack, including a restart the endpoint poll has not seen yet.
       const current = await readHostPidMetadata(options.environment);

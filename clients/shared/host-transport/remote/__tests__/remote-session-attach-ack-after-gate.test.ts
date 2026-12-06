@@ -36,6 +36,7 @@ import type {
   PoolSessionAuth,
   RemoteSessionAuth,
 } from "@traycer/protocol/host-transport/remote/auth";
+import { HostRequestAbortedError } from "@traycer/protocol/host-transport/remote/rpc-types";
 import {
   encodeResumeFrame,
   parseResumeFrame,
@@ -915,6 +916,61 @@ describe("RemoteSession attach-ack budget and the dial gate", () => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  it("lets a killed, unheld cache entry stay idle until the next authenticated acquire", async () => {
+    const provider = newProvider();
+    signIn(provider, USER_A, "token-a");
+    stubGrantEndpoint();
+    const bearer = liveBearer(provider);
+    const acquire = () => buildHostTransport("cache-rest", bearer, () => true);
+    const first = acquire();
+    first.start();
+    await advanceUntil(() => first.isReady(), 10_000);
+    const oldLeg = relay.host().leg;
+    if (oldLeg === null) throw new Error("expected an admitted client leg");
+    // A lingering messenger may still have a passive listener at zero references.
+    const unsubscribe = first.subscribeAvailabilityRecovered(() => undefined);
+    const mints = mintAuthorizations.length;
+    const legs = relay.legs.length;
+    first.close();
+    for (let push = 0; push < 3; push++) {
+      oldLeg.onmessage?.({
+        type: "text",
+        data: JSON.stringify({ type: "killed", reason: "suspended" }),
+      });
+    }
+    await step(30_001);
+    expect(mintAuthorizations).toHaveLength(mints);
+    expect(relay.legs).toHaveLength(legs);
+
+    const abort = new AbortController();
+    abort.abort();
+    const cancelledRead = (view: typeof first) =>
+      view.sendUnary(
+        "already-aborted",
+        {},
+        null,
+        abort.signal,
+        null,
+        undefined,
+        false,
+        null,
+      );
+    await expect(cancelledRead(first)).rejects.toBeInstanceOf(
+      HostRequestAbortedError,
+    );
+    const next = acquire();
+    await expect(cancelledRead(next)).rejects.toBeInstanceOf(
+      HostRequestAbortedError,
+    );
+    expect(mintAuthorizations).toHaveLength(mints);
+    expect(relay.legs).toHaveLength(legs);
+    next.start();
+    await advanceUntil(() => next.isReady(), 10_000);
+    expect(mintAuthorizations).toHaveLength(mints + 1);
+    expect(relay.legs).toHaveLength(legs + 1);
+    unsubscribe();
   });
 
   it("does not count time queued for a dial slot against an initial relay attach", async () => {

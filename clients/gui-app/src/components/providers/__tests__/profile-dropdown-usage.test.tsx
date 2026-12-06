@@ -125,6 +125,7 @@ function profile(
 
 const AMBIENT = profile("ambient", "ambient", "Terminal account");
 const WORK = profile("work", "managed", "Work profile with a very long label");
+const PROFILES = [AMBIENT, WORK];
 
 function detailEntry(
   profileId: string | null,
@@ -214,14 +215,16 @@ function semanticEntry(
 }
 
 function renderDropdown(
+  profiles: ReadonlyArray<ProviderProfile>,
   usagePresentation: ProfileDropdownUsagePresentation | null,
   onSelectProfile: (profileId: string | null) => void,
 ) {
   return render(
     <ProfileDropdown
+      unresolvedTriggerProfile={null}
       providerLabel="Codex"
-      profiles={[AMBIENT, WORK]}
-      pin={resolveProfilePin([AMBIENT, WORK], [], "work")}
+      profiles={profiles}
+      pin={resolveProfilePin(profiles, [], "work")}
       onSelectProfile={onSelectProfile}
       onCreateProfile={vi.fn()}
       createProfileDisabled={false}
@@ -238,6 +241,7 @@ function renderDropdown(
       admissionByProfileId={null}
       showTerminalBadge
       terminalComputerName={null}
+      offersSignIns={false}
     />,
   );
 }
@@ -264,7 +268,7 @@ describe("ProfileDropdown picker usage opt-in", () => {
   });
 
   it("keeps Settings/default rows identity-only with no bars or sidecar", async () => {
-    renderDropdown(null, vi.fn());
+    renderDropdown(PROFILES, null, vi.fn());
     await screen.findByRole("menuitem", { name: "Terminal account, Terminal" });
     expect(screen.queryByTestId("profile-usage-bar-null")).toBeNull();
     expect(screen.queryByRole("complementary")).toBeNull();
@@ -291,7 +295,7 @@ describe("ProfileDropdown picker usage opt-in", () => {
         ],
       ]),
     } satisfies ProfileDropdownUsagePresentation;
-    renderDropdown(usagePresentation, vi.fn());
+    renderDropdown(PROFILES, usagePresentation, vi.fn());
 
     const selected = await screen.findByRole("menuitem", {
       name: "Work profile with a very long label, Signed in, Selected, Running low",
@@ -317,6 +321,49 @@ describe("ProfileDropdown picker usage opt-in", () => {
     expect(sidecar.textContent).toContain("Fable · Current session");
   });
 
+  it("names a revoking row by its disconnect status ahead of the sign-in probe, beside the selection and usage words", async () => {
+    const usagePresentation = {
+      isHostReady: true,
+      entries: new Map([
+        [
+          null,
+          semanticEntry(
+            vi.fn(() => Promise.resolve()),
+            true,
+          ),
+        ],
+        [
+          "work",
+          detailEntry(
+            "work",
+            vi.fn(() => Promise.resolve()),
+            true,
+          ),
+        ],
+      ]),
+    } satisfies ProfileDropdownUsagePresentation;
+    renderDropdown(
+      [
+        AMBIENT,
+        {
+          ...WORK,
+          presence: { kind: "revoking", cause: "signed-out-by-person" },
+        },
+      ],
+      usagePresentation,
+      vi.fn(),
+    );
+
+    const revoking = await screen.findByRole("menuitem", {
+      name: /Work profile with a very long label/,
+    });
+    const name = revoking.getAttribute("aria-label");
+    expect(name).toContain("Disconnecting: signed out.");
+    expect(name).not.toContain("Signed in");
+    expect(name).toContain("Selected");
+    expect(name).toContain("Running low");
+  });
+
   it("follows pointer and keyboard preview without selecting", async () => {
     const onSelect = vi.fn();
     const usagePresentation = {
@@ -339,7 +386,7 @@ describe("ProfileDropdown picker usage opt-in", () => {
         ],
       ]),
     } satisfies ProfileDropdownUsagePresentation;
-    renderDropdown(usagePresentation, onSelect);
+    renderDropdown(PROFILES, usagePresentation, onSelect);
     const ambient = await screen.findByRole("menuitem", {
       name: "Terminal account, Terminal, Signed in, Not selected, Limited",
     });
@@ -375,7 +422,7 @@ describe("ProfileDropdown picker usage opt-in", () => {
         ["work", detailEntry("work", refreshWork, true)],
       ]),
     } satisfies ProfileDropdownUsagePresentation;
-    renderDropdown(usagePresentation, onSelect);
+    renderDropdown(PROFILES, usagePresentation, onSelect);
     await screen.findByRole("complementary", {
       name: "Usage details for Work profile with a very long label",
     });
@@ -424,7 +471,7 @@ describe("ProfileDropdown picker usage opt-in", () => {
         ],
       ]),
     } satisfies ProfileDropdownUsagePresentation;
-    renderDropdown(usagePresentation, vi.fn());
+    renderDropdown(PROFILES, usagePresentation, vi.fn());
 
     const ambient = await screen.findByRole("menuitem", {
       name: /Terminal account/,

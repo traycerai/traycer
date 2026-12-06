@@ -172,17 +172,16 @@ export function readReceiptedReplayBase(
  * from every revision at or below `s`, and an entry acknowledged in the
  * revision at `p <= s` is in it. Local to this seed: it retires nothing.
  */
-function positionCoveredCuts(
-  archive: readonly AcknowledgedBodyCarry[],
+export function positionCoversAcknowledgement(
+  publishedSeq: number | null,
   seedPublishedSeq: number | undefined,
-): ReadonlySet<string> {
-  const covered = new Set<string>();
-  if (seedPublishedSeq === undefined) return covered;
-  for (const { cutId, publishedSeq } of archive) {
-    if (publishedSeq !== null && seedPublishedSeq >= publishedSeq)
-      covered.add(cutId);
-  }
-  return covered;
+): boolean {
+  // Both producers name positions on the artifact's cloud revision chain.
+  return (
+    publishedSeq !== null &&
+    seedPublishedSeq !== undefined &&
+    seedPublishedSeq >= publishedSeq
+  );
 }
 
 /**
@@ -194,8 +193,12 @@ export function positionProvesArchive(
   archive: readonly AcknowledgedBodyCarry[],
   seedPublishedSeq: number | undefined,
 ): boolean {
-  const covered = positionCoveredCuts(archive, seedPublishedSeq);
-  return archive.length > 0 && archive.every(({ cutId }) => covered.has(cutId));
+  return (
+    archive.length > 0 &&
+    archive.every(({ publishedSeq }) =>
+      positionCoversAcknowledgement(publishedSeq, seedPublishedSeq),
+    )
+  );
 }
 
 /** The seed an archive is proved against: its bytes, receipt and position. */
@@ -212,12 +215,15 @@ export function proveAcknowledgedArchive(
 ): AcknowledgedArchiveProof | null {
   const destination = decodeArchiveAuthority(artifactId, seed.update);
   if (destination === null || archive.length === 0) return null;
-  const receipted = receiptCoveredCuts(artifactId, archive, seed.receipt);
-  const positioned = positionCoveredCuts(archive, seed.publishedSeq);
+  const unpositioned = archive.filter(
+    ({ publishedSeq }) =>
+      !positionCoversAcknowledgement(publishedSeq, seed.publishedSeq),
+  );
+  const receipted = receiptCoveredCuts(artifactId, unpositioned, seed.receipt);
   const cuts = new Map(
-    archive.map(({ cutId, source }) => [
+    archive.map(({ cutId, source, publishedSeq }) => [
       cutId,
-      positioned.has(cutId) ||
+      positionCoversAcknowledgement(publishedSeq, seed.publishedSeq) ||
         receipted.has(cutId) ||
         snapshotContainsBodyUpdate(destination.snapshot, source.localUpdate),
     ]),

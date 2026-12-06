@@ -30,6 +30,7 @@ import {
   type ServiceTier,
 } from "@/components/home/data/landing-options";
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
+import type { AccountOnList } from "@/lib/composer/resolve-seeded-profile-id";
 import { sortGuiHarnessesByProviderOrder } from "@/lib/provider-ordering";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 
@@ -176,6 +177,9 @@ interface ComposerToolbarDerived {
 export interface ComposerToolbarState extends ComposerToolbarDerived {
   readonly onUserSettingsChange?: (settings: ChatRunSettings) => void;
   readonly seedKey: string;
+  /** Destination for the carried account validation and whether it awaits a list. */
+  readonly accountValidationHostId: string | null;
+  readonly accountValidationPending: boolean;
   readonly values: ComposerToolbarValues;
   readonly catalog: ComposerToolbarCatalog;
   readonly onSettingsChange: ((settings: ChatRunSettings) => void) | null;
@@ -256,6 +260,31 @@ export interface ComposerToolbarActions {
    * Never emits.
    */
   readonly applySeed: (seedKey: string, values: ComposerToolbarValues) => void;
+  /**
+   * The seed's account as `hostId`'s list resolves it (an alias folded into
+   * another row, or an account the list no longer has). The selection follows
+   * it while it is still on the seed's account and the person did not pick
+   * that account (`recordAccountPick`); every other edit stays.
+   *
+   * A new `hostId` is a new destination. An account the selection holds off
+   * the seed's is checked once that computer's list answers for it
+   * (`selection`: the selection's account and what the list says about it):
+   * one it keeps stays, a pick included, as the id the list gives it; one it
+   * does not list gives way to the seed's account there, or the Terminal
+   * login on another provider, and the pick ends. Never emits.
+   */
+  readonly followSeedProfile: (
+    seedKey: string,
+    hostId: string | null,
+    profileId: string | null,
+    selection: SelectionOnList,
+  ) => void;
+  /**
+   * The person picked the selection's account. A list correction of the
+   * seed's account never replaces it while this seed and destination last.
+   * Never emits.
+   */
+  readonly recordAccountPick: () => void;
   /** Push fresh catalog data; flushes a deferred emit once the model resolves. */
   readonly setCatalog: (catalog: ComposerToolbarCatalog) => void;
   readonly setOnSettingsChange: (
@@ -369,6 +398,15 @@ export function createComposerToolbarStore(
   return createStore<ComposerToolbarStoreState>((set, get) => {
     let pendingSettingsLifetime: AccountWriteLifetime | null = null;
     let keptPickLifetime: AccountWriteLifetime | null = null;
+    // The account the current seed carries, as last corrected by
+    // `followSeedProfile`. A selection still on it is following the seed.
+    let seedAccount: SelectionAccount = accountOf(input.values);
+    // The computer that correction was for.
+    let seedAccountHostId = input.hostId;
+    let accountPick: SelectionAccount | null = null;
+    // The selection holds an account off the seed's that the current
+    // destination's list has not answered for yet.
+    let accountUnchecked = false;
     const settleKeptPick = (
       state: ComposerToolbarStoreState,
       input: {
@@ -494,6 +532,8 @@ export function createComposerToolbarStore(
 
     return {
       seedKey: input.seedKey,
+      accountValidationHostId: input.hostId,
+      accountValidationPending: false,
       values: input.values,
       catalog: initialCatalog,
       ...deriveToolbarState(input.values, initialCatalog, null, policy),
@@ -588,14 +628,80 @@ export function createComposerToolbarStore(
         );
         pendingSettingsLifetime = null;
         keptPickLifetime = null;
+        seedAccount = accountOf(values);
+        accountPick = null;
+        accountUnchecked = false;
         set({
           seedKey,
+          accountValidationPending: false,
           values,
           ...derived,
           // A new seed supersedes any edit queued under the previous one.
           pendingSettingsEmit: false,
           keptPickUnwritten: false,
         });
+      },
+
+      followSeedProfile: (seedKey, hostId, profileId, selection) => {
+        const state = get();
+        if (state.seedKey !== seedKey) return;
+        const current = state.values.selection;
+        const picked =
+          accountPick !== null && sameAccount(current, accountPick);
+        const following = sameAccount(current, seedAccount) && !picked;
+        if (hostId !== seedAccountHostId) {
+          seedAccountHostId = hostId;
+          accountUnchecked = !following;
+        }
+        const seedHarness = current.harnessId === seedAccount.harnessId;
+        seedAccount = { harnessId: seedAccount.harnessId, profileId };
+        // An answer read for another account than the one held now says
+        // nothing about it.
+        const onList: AccountOnList = sameAccount(current, selection.account)
+          ? selection.onList
+          : { kind: "unanswered" };
+        let nextProfileId = current.profileId;
+        if (accountUnchecked && onList.kind !== "unanswered") {
+          accountUnchecked = false;
+          if (onList.kind === "kept") {
+            nextProfileId = onList.profileId;
+            if (picked)
+              accountPick = {
+                harnessId: current.harnessId,
+                profileId: nextProfileId,
+              };
+          } else {
+            nextProfileId = seedHarness ? profileId : null;
+            accountPick = null;
+          }
+        } else if (following) {
+          nextProfileId = profileId;
+        }
+        const validationChanged =
+          state.accountValidationHostId !== seedAccountHostId ||
+          state.accountValidationPending !== accountUnchecked;
+        if (nextProfileId === current.profileId) {
+          if (validationChanged)
+            set({
+              accountValidationHostId: seedAccountHostId,
+              accountValidationPending: accountUnchecked,
+            });
+          return;
+        }
+        const values = {
+          ...state.values,
+          selection: { ...current, profileId: nextProfileId },
+        };
+        set({
+          values,
+          accountValidationHostId: seedAccountHostId,
+          accountValidationPending: accountUnchecked,
+          ...deriveToolbarState(values, state.catalog, state, policyFor(state)),
+        });
+      },
+
+      recordAccountPick: () => {
+        accountPick = accountOf(get().values);
       },
 
       setCatalog: (catalog) => {
@@ -730,6 +836,26 @@ function catalogMatchesSelection(
     catalog.modelsHarnessId === selection.harnessId &&
     catalog.modelsProfileId === selection.profileId
   );
+}
+
+export type SelectionAccount = Pick<
+  HarnessModelSelection,
+  "harnessId" | "profileId"
+>;
+
+/** The selection's account, and what the destination's list says about it. */
+export interface SelectionOnList {
+  readonly account: SelectionAccount;
+  readonly onList: AccountOnList;
+}
+
+function accountOf(values: ComposerToolbarValues): SelectionAccount {
+  const { harnessId, profileId } = values.selection;
+  return { harnessId, profileId };
+}
+
+function sameAccount(a: SelectionAccount, b: SelectionAccount): boolean {
+  return a.harnessId === b.harnessId && a.profileId === b.profileId;
 }
 
 function presentedAccount(

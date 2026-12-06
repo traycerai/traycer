@@ -22,16 +22,19 @@ import {
   withCredentialsLock,
 } from "./credentials-lock";
 import {
+  completedRetirementHistory,
+  coreLostRetirementProof,
+  reconcileRetirements,
+  RetirementJournalReadError,
+} from "./credentials-retirements";
+import {
   commitMutation,
   credentialAccountHash,
-  currentAccountRetirement,
   defaultSidecarState,
   digestCredentials,
-  EMPTY_RETIREMENT_HISTORY,
   hasTombstone,
   readSidecar,
-  recoverPending,
-  retirementHistoryOf,
+  recoverCredentialsCore,
   type CommitPaths,
   type CredentialAccountRetirement,
   type CredentialRetirementHistory,
@@ -319,16 +322,18 @@ export interface CredentialsStoreObservation {
   readonly served: StoredCredentials | null;
   readonly accountRetirement?: CredentialAccountRetirement;
   readonly retirementHistory?: CredentialRetirementHistory;
+  readonly retirementReadDeferred?: true;
 }
 
 export interface SignInFileChange {
   readonly saved: StoredCredentials;
   readonly displaced: StoredCredentials | null;
-  readonly retirementHistory: CredentialRetirementHistory;
+  readonly retirementHistory: CredentialRetirementHistory | undefined;
 }
 
 export interface ObservableCredentialsMutationStore extends CredentialsMutationStore {
   observe(precedingToken: string | null): Promise<CredentialsStoreObservation>;
+  readAccountRetirements(waitMs: number): Promise<CredentialRetirementHistory>;
   hasCredentialUndo(token: string): Promise<boolean>;
   signOutIfTokenObserved(
     expectedToken: string,
@@ -791,7 +796,11 @@ export function createCredentialsMutationStore(
   }
 
   async function loadState(interactive: boolean): Promise<SidecarState> {
-    const read = await readSidecar(paths.metaPath);
+    const read = await recoverCredentialsCore(
+      commitPaths,
+      await readSidecar(paths.metaPath),
+      "mutation",
+    );
     if (read.kind === "missing") {
       return defaultSidecarState(
         await fileMtimeMsOrZero(paths.credentialsPath),
@@ -809,9 +818,6 @@ export function createCredentialsMutationStore(
         "credentials sidecar is malformed",
         null,
       );
-    }
-    if (read.state.pending !== null) {
-      return recoverPending({ paths: commitPaths, state: read.state });
     }
     return read.state;
   }
@@ -1076,6 +1082,30 @@ export function createCredentialsMutationStore(
     );
   }
 
+  async function readAccountRetirements(
+    waitMs: number,
+  ): Promise<CredentialRetirementHistory> {
+    const result = await withCredentialsLock(
+      {
+        lockPath: paths.lockPath,
+        reason: "retirements-read",
+        waitMs,
+        pollIntervalMs: options.lockPollIntervalMs,
+        signal: null,
+      },
+      async () => {
+        const core = await readSidecar(paths.metaPath);
+        const journal = await reconcileRetirements(commitPaths, core);
+        const history = completedRetirementHistory(journal);
+        if (history === undefined || core.kind === "malformed")
+          throw new Error("Credential retirement evidence is unresolved");
+        return history;
+      },
+    );
+    if (!result.acquired) throw new Error("Credential retirement lock is busy");
+    return result.value;
+  }
+
   async function observe(
     precedingToken: string | null,
   ): Promise<CredentialsStoreObservation> {
@@ -1085,39 +1115,27 @@ export function createCredentialsMutationStore(
       if (observed.kind === "unavailable") return observed;
       const absence =
         observed.kind === "absent" || observed.kind === "undo-absent";
-      // Classify an unlink and attach its account evidence within one WAL revision.
-      // A present pair is still usable for auth when its WAL can't be read.
       const after =
         absence && precedingToken !== null
           ? await readSidecar(paths.metaPath)
           : await readSidecar(paths.metaPath).catch(() => null);
       if (isDeepStrictEqual(before, after)) {
-        if (after?.kind === "present") {
-          const state = after.state;
-          const history = retirementHistoryOf(state);
-          const receipt =
-            observed.kind === "absent"
-              ? currentAccountRetirement(state)
-              : undefined;
-          return receipt === undefined
-            ? { ...observed, retirementHistory: history }
-            : {
-                ...observed,
-                accountRetirement: receipt,
-                retirementHistory: {
-                  ...history,
-                  receipts: [
-                    ...history.receipts.filter(
-                      (item) => item.accountHash !== receipt.accountHash,
-                    ),
-                    receipt,
-                  ],
-                },
-              };
+        if (after !== null && after.kind !== "malformed") {
+          const attached = await attachRetirementEvidence(observed, after);
+          if (
+            attached !== null &&
+            !(
+              observed.kind === "absent" &&
+              precedingToken !== null &&
+              attached.retirementReadDeferred
+            )
+          )
+            return attached;
+          if (observed.kind !== "absent" || precedingToken === null)
+            return observed;
+        } else if (!absence || precedingToken === null) {
+          return observed;
         }
-        if (after?.kind === "missing")
-          return { ...observed, retirementHistory: EMPTY_RETIREMENT_HISTORY };
-        if (!absence || precedingToken === null) return observed;
         break;
       }
       if (attempt === WATCH_OBSERVATION_ATTEMPTS - 1 && !absence)
@@ -1125,6 +1143,56 @@ export function createCredentialsMutationStore(
       before = after;
     }
     return { kind: "unresolved-absence", file: null, served: null };
+  }
+
+  async function attachRetirementEvidence(
+    observed: CredentialsStoreObservation,
+    core: SidecarReadResult,
+  ): Promise<CredentialsStoreObservation | null> {
+    const result = await withCredentialsLock(
+      {
+        lockPath: paths.lockPath,
+        reason: "retirements-observe",
+        waitMs: 0,
+        pollIntervalMs: options.lockPollIntervalMs,
+        signal: null,
+      },
+      async () => {
+        if (!isDeepStrictEqual(core, await readSidecar(paths.metaPath)))
+          return { ...observed, retirementReadDeferred: true as const };
+        const journal = await reconcileRetirements(commitPaths, core);
+        if (journal.pending !== null) {
+          return journal.pending.unavailable ||
+            coreLostRetirementProof(core, journal.pending)
+            ? null
+            : { ...observed, retirementReadDeferred: true as const };
+        }
+        const history = completedRetirementHistory(journal);
+        const state = core.kind === "present" ? core.state : null;
+        let epoch: number | undefined;
+        if (observed.kind === "absent") {
+          if (state?.pending?.op === "signOut") epoch = state.pending.nextEpoch;
+          else if (state?.lastMutation === "signOut") epoch = state.epoch;
+        }
+        const receipt = journal.receipts.find((entry) => entry.epoch === epoch);
+        return {
+          ...observed,
+          ...(history === undefined ? {} : { retirementHistory: history }),
+          ...(receipt === undefined ? {} : { accountRetirement: receipt }),
+        };
+      },
+    ).catch((error: unknown) =>
+      error instanceof RetirementJournalReadError
+        ? null
+        : {
+            acquired: true as const,
+            value: { ...observed, retirementReadDeferred: true as const },
+          },
+    );
+    if (result === null) return null;
+    return result.acquired
+      ? result.value
+      : { ...observed, retirementReadDeferred: true };
   }
 
   async function observeFile(
@@ -1151,7 +1219,9 @@ export function createCredentialsMutationStore(
         state?.pending?.op === "signOut"
           ? state.pending.undoTokenDigest
           : state?.undoTokenDigest;
-      if (undoDigest === digest || quarantined.has(digest)) {
+      // A conditional undo may remove a successor this observer never adopted.
+      // Its absence still carries no authority to retire the preceding account.
+      if (undoDigest !== undefined || quarantined.has(digest)) {
         return { kind: "undo-absent", file: null, served };
       }
     }
@@ -1368,7 +1438,12 @@ export function createCredentialsMutationStore(
           onSaved?.({
             saved: resolved,
             displaced,
-            retirementHistory: retirementHistoryOf(commit.state),
+            retirementHistory: await reconcileRetirements(commitPaths, {
+              kind: "present",
+              state: commit.state,
+            })
+              .then(completedRetirementHistory)
+              .catch(() => undefined),
           });
           await clearSpentBaseMarker(paths.credentialsPath);
           return { outcome: "applied", credentials: resolved, rejection: null };
@@ -1485,7 +1560,13 @@ export function createCredentialsMutationStore(
         if (commit.kind === "committed") {
           await clearSpentBaseMarker(paths.credentialsPath);
           quarantined.delete(digest);
-          await writeQuarantinedDigests(qPath, quarantined);
+          try {
+            await writeQuarantinedDigests(qPath, quarantined);
+          } catch (error) {
+            if (errorCode(error) === null) throw error;
+            // The pair is gone; the drain drops its digest as residue.
+            scheduleQuarantineRetry();
+          }
           return { outcome: "deleted", credentials: null, rejection: null };
         }
         scheduleQuarantineRetry();
@@ -1584,7 +1665,7 @@ export function createCredentialsMutationStore(
         if (file === null) {
           captured.decision = { kind: "absent" };
         } else {
-          const accountRetirement = currentAccountRetirement(commit.state);
+          const { accountRetirement } = commit;
           const removed: RemovedAccountCredentials = {
             accountId: file.user.id,
             token: file.token,
@@ -1899,6 +1980,7 @@ export function createCredentialsMutationStore(
   return {
     read,
     observe,
+    readAccountRetirements,
     hasCredentialUndo,
     rotate,
     signIn: (credentials, preserveRefreshTokenIfBlank, signal) =>

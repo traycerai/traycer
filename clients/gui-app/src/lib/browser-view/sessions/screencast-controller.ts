@@ -120,6 +120,7 @@ export interface ScreencastSessionRefs {
 
 export interface ScreencastOverlayHandlers {
   readonly onFocus: (event: ReactFocusEvent<HTMLButtonElement>) => void;
+  readonly onMouseDown: (event: ReactMouseEvent<HTMLButtonElement>) => void;
   /** Hover pre-arms, so the click that follows costs no arm round trip. */
   readonly onPointerEnter: () => void;
   /**
@@ -2903,6 +2904,12 @@ export function createScreencastController(options: {
       onFocus: (event) => {
         if (isWindowFocusRestore(event.target)) return;
         keyInput()?.focus();
+      },
+      // iOS WebKit still sends a compatibility mousedown after we cancel
+      // touch pointerdown. Its default takes focus from the key input. The
+      // controller sets focus itself on an aimed press.
+      onMouseDown: (event) => {
+        event.preventDefault();
       },
       onPointerEnter: preArm,
       // A speculative claim the pointer merely raised is released the moment

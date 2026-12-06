@@ -83,6 +83,11 @@ export function ProviderNativeSubagentsGroup(props: {
     >
       <SettingsRow
         row={PROVIDERS.definitions.nativeSubagentsEnabled}
+        status={
+          providerId === "antigravity"
+            ? "When off, accounts added in Traycer use Traycer agents instead of native subagents."
+            : undefined
+        }
         control={
           <div className="flex items-center gap-2">
             {settling ? <MutedAgentSpinner /> : null}

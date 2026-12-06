@@ -5,6 +5,7 @@ import { StatusBarProviderSegment } from "@/components/layout/status-bar/status-
 import {
   STATUS_BAR_TRANSIENT_LABEL,
   STATUS_BAR_TRANSIENT_RUNNING_LABEL,
+  statusBarUsageTriggerName,
   type StatusBarUsageDisplay,
 } from "@/components/layout/status-bar/status-bar-usage-display";
 import type {
@@ -638,6 +639,43 @@ describe("<StatusBarProviderSegment /> states", () => {
     expect(
       screen.getByTestId("status-bar-provider-unavailable"),
     ).not.toBeNull();
+  });
+
+  it("says Sign in to see usage in the tooltip of an Antigravity account that is not signed in", async () => {
+    renderSegment(
+      segmentFixture({
+        providerId: "antigravity",
+        state: "unavailable",
+        reason: "not_signed_in",
+      }),
+      DISPLAY,
+    );
+
+    fireEvent.focus(screen.getByTestId("status-bar-provider-tooltip-target"));
+    expect((await screen.findByRole("tooltip")).textContent).toContain(
+      "Sign in to see usage",
+    );
+  });
+
+  it("names Sign in to see usage in the trigger's accessible name for a not-signed-in Antigravity account", () => {
+    const name = statusBarUsageTriggerName(
+      {
+        kind: "segments",
+        segments: [
+          segmentFixture({
+            providerId: "antigravity",
+            state: "unavailable",
+            reason: "not_signed_in",
+          }),
+          singleWindowSegment("healthy", 41, null),
+        ],
+      },
+      "used",
+    );
+
+    expect(name).toBe(
+      "Usage limits: Antigravity · Sign in to see usage, Codex 41% used",
+    );
   });
 
   it("names the chat credential in the tooltip of an unavailable claude-code segment, not the reason", async () => {

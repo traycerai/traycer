@@ -40,7 +40,7 @@ describe("main owns retirement: switch and cleanup", () => {
         expect(localStorage.getItem(keyA)).toBe("staged-a");
         expect(localStorage.getItem(keyB)).toBeNull();
         expect(await shared.accountPresent(pair.main, "user-1")).toBe(true);
-        expect(await shared.accountPresent(pair.main, "user-2")).toBe(false);
+        expect(await shared.accountAbsent(pair.main, "user-2")).toBe(true);
         expect(shared.browserPrincipal(pair.session)).toBeNull();
       } finally {
         dispose();
@@ -80,7 +80,7 @@ describe("main owns retirement: switch and cleanup", () => {
         expect(localStorage.getItem(legacyEmailB)).toBeNull();
         expect(localStorage.getItem(keyB)).toBeNull();
         expect(await shared.accountPresent(pair.main, "user-1")).toBe(true);
-        expect(await shared.accountPresent(pair.main, "user-2")).toBe(false);
+        expect(await shared.accountAbsent(pair.main, "user-2")).toBe(true);
         expect(await shared.credentialsUser(pair.file.environment)).toBeNull();
       } finally {
         dispose();
@@ -120,7 +120,7 @@ describe("main owns retirement: switch and cleanup", () => {
           expect(pair.session.get().status).toBe("signed-out");
           expect(shared.windowFace(pair.first).status).toBe("signed-out");
           expect(shared.windowFace(pair.second).status).toBe("signed-out");
-          expect(await shared.accountPresent(pair.main, "user-1")).toBe(false);
+          expect(await shared.accountAbsent(pair.main, "user-1")).toBe(true);
           expect(localStorage.getItem(keyA)).toBeNull();
         });
         await shared.signInAs(pair.first, pair.host, "account-a2-token");
@@ -131,9 +131,15 @@ describe("main owns retirement: switch and cleanup", () => {
           );
         });
         await shared.signInAs(pair.second, pair.host, "account-b-token");
+        await vi.waitFor(() => {
+          expect(pair.session.get().token).toBe("account-b-token");
+          expect(shared.browserPrincipal(pair.session)).toBe("user-2");
+        });
         await shared.signInAs(pair.first, pair.host, "account-a3-token");
 
-        expect(await shared.accountPresent(pair.main, "user-1")).toBe(false);
+        expect(await shared.presentRoutes(pair.main, "user-1")).toEqual([
+          shared.STAGING,
+        ]);
         expect(shared.windowFace(pair.first).userId).toBe("user-1");
         expect(shared.windowFace(pair.second).userId).toBe("user-1");
         expect(await shared.stagedOnDisk(pair.main, "user-1")).toContain(

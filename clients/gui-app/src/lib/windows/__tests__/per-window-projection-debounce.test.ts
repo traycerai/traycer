@@ -211,21 +211,27 @@ describe("createDesktopPerWindowProjectionBridge", () => {
       canvasByTabId: { "tab-a": { layout: "acknowledged" } },
     });
     main.state.landingDrafts = ["pruned-by-main"];
+    const sentBefore = main.sent.length;
 
+    // Two versions of one tab queue behind the same unapplied send.
     main.ignoreNext = true;
     await expect(
-      bridge.update({ canvasByTabId: { "tab-b": { layout: "ignored" } } }),
+      Promise.all([
+        bridge.update({ canvasByTabId: { "tab-b": { layout: "older" } } }),
+        bridge.update({ canvasByTabId: { "tab-b": { layout: "latest" } } }),
+      ]),
     ).rejects.toThrow("main did not apply");
     await bridge.flush();
 
     expect(main.state.landingDrafts).toEqual(["pruned-by-main"]);
     expect(main.state.canvasByTabId).toEqual({
       "tab-a": { layout: "acknowledged" },
-      "tab-b": { layout: "ignored" },
+      "tab-b": { layout: "latest" },
     });
-    expect(main.sent.at(-1)).toEqual({
-      canvasByTabId: { "tab-b": { layout: "ignored" } },
-    });
+    expect(main.sent.slice(sentBefore)).toEqual([
+      { canvasByTabId: { "tab-b": { layout: "latest" } } },
+      { canvasByTabId: { "tab-b": { layout: "latest" } } },
+    ]);
     bridge.dispose();
   });
 });

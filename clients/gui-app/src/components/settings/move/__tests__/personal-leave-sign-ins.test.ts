@@ -102,7 +102,14 @@ describe("personalLeaveSignIns", () => {
       personalLeaveSignIns(
         [answeredRow, keyRow],
         statesOf([
-          [answeredRow, { kind: "signed-in", admissionId: "held-admission" }],
+          [
+            answeredRow,
+            {
+              kind: "signed-in",
+              admissionId: "held-admission",
+              holderId: "held-holder",
+            },
+          ],
           [keyRow, { kind: "skip" }],
         ]),
       ),

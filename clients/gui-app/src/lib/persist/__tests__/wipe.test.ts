@@ -1611,6 +1611,7 @@ describe("clearAllPersistedStores — preference files", () => {
     );
     writeEveryRoutedChoice(gui.preferenceStorage);
     await service.flush();
+    expect(await routedFileNames(directory)).not.toEqual([]);
     bridge.holdCleared = true;
 
     await gui.clearAllPersistedStores({ hostClear: null });
