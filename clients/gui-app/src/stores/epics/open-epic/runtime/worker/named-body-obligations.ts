@@ -1058,6 +1058,7 @@ export function createNamedBodyObligations(options: Options) {
           ...rendererTail
             .filter(
               (edit) =>
+                edit.cut !== undefined ||
                 edit.source.attachment === target.attachment ||
                 sourceAttachments.has(edit.source.attachment),
             )
@@ -1640,7 +1641,7 @@ export function createNamedBodyObligations(options: Options) {
       return (
         room !== undefined &&
         room.displayed !== null &&
-        usableDisplay(room) === null
+        (room.installing !== null || usableDisplay(room) === null)
       );
     },
     hasOwedWork(): boolean {

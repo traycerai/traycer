@@ -73,12 +73,21 @@ async function holdFirstNamedWrite(
 ) {
   const scenario = await openProofScenario({
     name,
-    hosts: [0, 1].map(() => ({ hostId: COMPUTER_HOST_ID, minor: 5 })),
+    hosts: [0, 1, 2].map(() => ({ hostId: COMPUTER_HOST_ID, minor: 5 })),
     seed: paragraphs,
     seedPosition: 10,
     openedByApp: new Map([
       [
         1,
+        {
+          paragraphs,
+          seedPosition: 10,
+          answerPosition: 11,
+          answers: false,
+        },
+      ],
+      [
+        2,
         {
           savedByPrevious: true,
           retainDocumentIdentity: true,
@@ -103,10 +112,14 @@ async function holdFirstNamedWrite(
   });
   await scenario.settle();
   expect(server.guid).not.toBe(guid);
-  expect(server.received()).toHaveLength(2);
-  const first = server.received().at(1);
-  assertTestFixture(first, "expected W1 to reach the old host transport");
-  expect(first.docGuid).toBe(server.guid);
+  expect(server.received()).toHaveLength(1);
+  const current = scenario.servers().at(1);
+  assertTestFixture(current, "expected the fresh task opened for its new guid");
+  expect(current.guid).not.toBe(guid);
+  expect(current.received()).toHaveLength(1);
+  const first = current.received().at(0);
+  assertTestFixture(first, "expected W1 on the fresh task transport");
+  expect(first.docGuid).toBe(current.guid);
   const originalClients = new Set(
     clocks(original.update).map(([client]) => client),
   );
@@ -115,9 +128,22 @@ async function holdFirstNamedWrite(
   expect(translatedClients.some((client) => originalClients.has(client))).toBe(
     false,
   );
-  expect(textOf(server.doc, scenario.artifactId)).toEqual(paragraphs);
+  const projected = new Y.Doc();
+  onTestFinished(() => projected.destroy());
+  Y.applyUpdate(projected, Y.encodeStateAsUpdate(current.doc));
+  Y.applyUpdate(projected, first.update);
+  expect(textOf(projected, scenario.artifactId)).toEqual([
+    `${paragraphs[0]} key`,
+    ...paragraphs.slice(1),
+  ]);
+  expect(current.answers).toBe(false);
+  expect(textOf(current.doc, scenario.artifactId)).toEqual(paragraphs);
+  expect(scenario.shown()).toEqual([
+    `${paragraphs[0]} key`,
+    ...paragraphs.slice(1),
+  ]);
   expect(scenario.unsynced()).toBe(true);
-  return { scenario, server, w1: first.update };
+  return { scenario, server: current, w1: first.update };
 }
 
 function independentEdit(
@@ -144,12 +170,14 @@ async function replaceWorker(
   scenario: ProofScenario,
   server: ProofServer,
 ): Promise<ProofServer> {
+  const replacementIndex = scenario.servers().indexOf(server) + 1;
+  expect(replacementIndex).toBeGreaterThan(0);
   const registry = __getOpenEpicRegistryForTests();
   const original = registry.peek(`epic-${name}`);
   assertTestFixture(original, "expected original handle");
   scenario.retryAfterWorkerFault(server);
   await scenario.settle();
-  const replacement = scenario.servers().at(1);
+  const replacement = scenario.servers().at(replacementIndex);
   assertTestFixture(
     replacement,
     "expected replacement to open the same authority",
@@ -307,10 +335,20 @@ it.each(["receipt", "discard"] as const)(
     try {
       scenario = await openProofScenario({
         name,
-        hosts: [{ hostId: COMPUTER_HOST_ID, minor: 5 }],
+        hosts: [0, 1].map(() => ({ hostId: COMPUTER_HOST_ID, minor: 5 })),
         seed: ["base"],
         seedPosition: 10,
-        openedByApp: new Map(),
+        openedByApp: new Map([
+          [
+            1,
+            {
+              paragraphs: ["base"],
+              seedPosition: 10,
+              answerPosition: 11,
+              answers: false,
+            },
+          ],
+        ]),
       });
     } finally {
       intercept.mockRestore();
@@ -346,22 +384,38 @@ it.each(["receipt", "discard"] as const)(
       seedPosition: 10,
     });
     await scenario.settle();
-    expect(handle.readOwedBodyCuts?.(scenario.artifactId)).toEqual([]);
+    const currentServer = scenario.servers().at(1);
+    assertTestFixture(currentServer, "expected the fresh task server");
+    const currentHandle = registry.peek(epicId);
+    assertTestFixture(currentHandle, "expected the current real handle");
+    const currentTarget = currentHandle.getBodyTarget?.(scenario.artifactId);
+    assertTestFixture(currentTarget, "expected the current body target");
+    expect(currentTarget.docGuid).toBe(currentServer.guid);
+    expect(currentServer.answers).toBe(false);
+    const replay = currentServer.received().at(0);
+    assertTestFixture(replay, "expected the worker archive on the fresh task");
+    expect(replay.docGuid).toBe(currentTarget.docGuid);
+    const projected = new Y.Doc();
+    onTestFinished(() => projected.destroy());
+    Y.applyUpdate(projected, Y.encodeStateAsUpdate(currentServer.doc));
+    Y.applyUpdate(projected, replay.update);
+    expect(textOf(projected, scenario.artifactId)).toEqual(["base archived"]);
+    expect(textOf(currentServer.doc, scenario.artifactId)).toEqual(["base"]);
+    expect(currentHandle.readOwedBodyCuts?.(scenario.artifactId)).toEqual([]);
     expect(registry.hasBodyProgress(epicId, scenario.artifactId)).toBe(true);
     expect(scenario.unsynced()).toBe(true);
-    expect(server.received()).toHaveLength(2);
-    expect(textOf(server.doc, scenario.artifactId)).toEqual(["base"]);
+    expect(currentServer.received()).toHaveLength(1);
     expect(scenario.shown()).toEqual(["base archived"]);
 
     if (outcome === "receipt") {
-      server.answers = true;
+      currentServer.answers = true;
     } else {
       act(() => registry.drainUnsyncedEdits(epicId));
     }
     await scenario.settle();
     expect(registry.hasBodyProgress(epicId, scenario.artifactId)).toBe(false);
     expect(scenario.unsynced()).toBe(false);
-    expect(textOf(server.doc, scenario.artifactId)).toEqual(
+    expect(textOf(currentServer.doc, scenario.artifactId)).toEqual(
       outcome === "receipt" ? ["base archived"] : ["base"],
     );
   },

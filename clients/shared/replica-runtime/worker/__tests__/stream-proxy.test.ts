@@ -198,7 +198,8 @@ describe("the bridge vocabulary and its version", () => {
     // host is still converting as an openable chat.
     // 25 states and clears a candidate body's published-position demand.
     // 26 allows the renderer to repeat an unanswered held-body prepare.
-    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(26);
+    // 27 returns only captured bodies and their completeness in a carry manifest.
+    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(27);
     expect(MAIN_TO_WORKER_EVENT_KINDS).toEqual([
       "bootstrap",
       "current-user",

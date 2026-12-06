@@ -1,70 +1,7 @@
 /**
- * `collabTileNotice` is a pure function, and its own test file
- * (`collab-tile-availability-copy.test.ts`) exhaustively covers its
- * four-argument truth table. This suite covers what that pure-function test
- * cannot: the tile component reacting to a REAL run through the open-epic
- * store's lane pipeline, not a hand-mocked selector map.
- *
- * ## Why the store is real
- *
- * An earlier version of this suite mocked `useEpicArtifactFragment`,
- * `useEpicArtifactBodyAwareness`, `useEpicArtifactBodyAvailability` and
- * `useEpicArtifactBodySubscribeAnswered` with a mutable map and forced
- * `rerender()` calls to move between states. That bypasses
- * the exact path the suite claims to cover: a non-terminal
- * `unavailable` body-lane frame (`terminal: false`) ->
- * `lane-body-translation.ts`'s `laneBodyTranslationOf` (-> `"retrying"`) ->
- * `epic-rooms-replica.ts`'s `applyAvailability` -> `tier.invalidate` (which
- * discards the local replica, so the fragment goes `null` UNDER a mounted
- * editor) -> a store publish -> the tile's own selectors picking that up and
- * re-rendering. A mocked-selector version can only prove the pure function and
- * the component agree on an outcome the TEST invented; it cannot tell a
- * correct translation from a broken one.
- *
- * So this suite opens a REAL store (`openStoreForTest`) with a REAL
- * in-process runtime, host and core, and fakes only the wire beneath the
- * typed stream clients - the same seam `lane-body-lease-survives-mount.test.ts`
- * and `lane-body-terminal-refusal-recovery.test.ts` fake. `CollabTileBody`
- * mounts for real inside `<EpicSessionContext.Provider value={handle}>`; its
- * own hooks take the body lease (nothing here calls
- * `acquireArtifactBodyLease` directly), and every frame delivered below
- * crosses the real lane adapter and translation layer before the tile ever
- * sees it.
- *
- * Case 2 is the transition a pure helper test cannot represent even with a
- * real store: a room leaving `ready` mid-mount, discarding its replica while
- * the SAME component instance is showing an editor over it, AND THEN COMING
- * BACK while the tile's lease was held continuously throughout - never
- * released, exactly as `useEpicArtifactBodyLease` holds it for a stable
- * artifact id. Case 1 is the adjacent trap - a COLD open reported `retrying`
- * must keep the skeleton, never jump straight to "Reconnecting…". Case 3 is
- * the id-scoping half: a tile handed a DIFFERENT artifact must not carry the
- * previous one's `bodyBoundOnce` history into the new document's first open.
- *
- * ## The recovery case 2's third beat pins
- *
- * A still-held lease used to have no way back once its room left `ready`:
- * `dropBodiesWhoseRoomIsGone` calls `bodyLeases.forget(docKey)`
- * (`store.ts`), and `forget()` used to delete the lease bridge's `entries`
- * record outright without moving it into the `awaiting` bucket
- * (`artifact-body-lease-bridge.ts`) - so `retryBodiesWhoseRoomBecameReady`,
- * which only ever walks `awaiting`, could never revive it, and nothing in
- * `CollabTileBody`'s hooks issues a fresh acquire for an artifact id that
- * never changed. `forget` now moves a still-held body into `awaiting` with
- * its lease count intact, so the very next `doc` frame re-materializes it
- * through the SAME lease the tile has held the whole time. Case 2's third
- * beat below re-seeds after the reconnect notice and asserts the editor
- * comes back - the component-level half of that fix; the store-level half,
- * including the observer-rebind proof that the recovered body keeps
- * receiving live updates, is
- * `lane-body-room-leaves-ready-recovery.test.ts`.
- *
- * The editor hook and Tiptap editor are real. The test `EditorContent` reads
- * the editor's live state. The transport and unrelated comments, host client
- * and attachment dependencies use fixtures. The store harness follows
- * `lane-body-lease-survives-mount.test.ts` /
- * `lane-body-terminal-refusal-recovery.test.ts` for the store harness and
- * frame construction.
+ * A mounted CollabTileBody owns a document lease. These tests deliver host
+ * frames through the real store and worker so that the rendered status,
+ * editable fragment, outgoing writes and acknowledgements agree.
  */
 import {
   act,
@@ -2288,34 +2225,53 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     view.unmount();
   });
 
-  it("a real reconnect: editor, then 'Reconnecting…' once retrying is reached after a body was bound", async () => {
+  it("keeps the editor and saves typing through a nonterminal body reconnect", async () => {
     const rig = rigUnderTest();
     await rig.announceEpoch("editor");
     await mountTile(rig.handle, NODE_A);
     await rig.seedDoc(NODE_A.id, "guid-1", false);
+    const editor = latestBodyEditor();
+    const state = rig.handle.store.getState();
+    const fragment = state.getArtifactFragment(NODE_A.id);
+    const attachment = state.artifactRooms.attachmentByArtifactId?.[NODE_A.id];
+    if (!editor || !fragment || attachment === undefined)
+      throw new Error("Expected the editor bound to the first attachment");
 
-    expect(rig.handle.store.getState().hostTransportStatus).toBe("open");
-    expect(screen.getByTestId("editor-content")).toBeTruthy();
-
-    // THE TRANSITION a pure helper test cannot represent: the room leaves
-    // `ready` while this exact component instance is showing the editor. If
-    // `applyAvailability` -> `tier.invalidate` did not really discard the
-    // replica, the editor marker would still be here and this assertion
-    // would fail rather than the loading testid appearing.
     await rig.deliverUnavailable(NODE_A.id, false);
+    expect(rig.handle.store.getState().hostTransportStatus).toBe("open");
+    expect(screen.getByRole("status").textContent).toBe(
+      "Reconnecting to this document…",
+    );
+    expect(latestBodyEditor()).toBe(editor);
+    expect(rig.handle.store.getState().getArtifactFragment(NODE_A.id)).toBe(
+      fragment,
+    );
+    act(() => {
+      editor.commands.insertContentAt(1, "still here, ");
+    });
+    await settleLeaseAttach(rig.handle);
+    expect(editor.getText()).toBe("still here, hello");
+    expect(rig.outboundWrites).toHaveLength(0);
 
-    const loading = screen.getByTestId(`${TEST_ID}-loading`);
-    expect(loading.dataset.bodyBoundOnce).toBe("true");
-    const status = screen.getByRole("status");
-    expect(status.textContent).toBe("Reconnecting to this document…");
-
-    // THE THIRD BEAT: the SAME held lease recovers once the room is ready
-    // again, with no remount and no fresh acquire - `forget` moving the
-    // still-held body back into `awaiting` is what makes this reachable.
     await rig.seedDoc(NODE_A.id, "guid-1", false);
-
-    expect(screen.getByTestId("editor-content")).toBeTruthy();
+    const rebound =
+      rig.handle.store.getState().artifactRooms.attachmentByArtifactId?.[
+        NODE_A.id
+      ];
+    expect(rebound).toBeDefined();
+    expect(rebound).not.toBe(attachment);
+    expect(latestBodyEditor()).toBe(editor);
     expect(screen.queryByRole("status")).toBeNull();
+    await waitFor(() => expect(rig.outboundWrites).toHaveLength(1));
+    expect(rig.handle.store.getState().isDirty).toBe(true);
+    await rig.applyAndAcknowledgeFirstWrite(NODE_A.id);
+    expect(rig.readBodyAfterOutboundWrites(NODE_A.id, 1).text).toBe(
+      "still here, hello",
+    );
+    await waitFor(() =>
+      expect(rig.handle.store.getState().isDirty).toBe(false),
+    );
+    expect(rig.outboundWrites).toHaveLength(1);
   });
 
   it("keeps a shared anchor when one of two panes closes without a document change", async () => {

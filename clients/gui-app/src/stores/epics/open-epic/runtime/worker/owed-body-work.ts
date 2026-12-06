@@ -20,6 +20,7 @@ type Placement =
     };
 
 interface BodyWrite {
+  readonly native: boolean;
   readonly kind: "write";
   readonly sequence: number;
   readonly sourceGuid: string;
@@ -27,7 +28,6 @@ interface BodyWrite {
   readonly after: Y.Snapshot;
   readonly start: Uint8Array;
   readonly endpoint: Uint8Array;
-  readonly destinationGuid: string;
   readonly destination: Y.Snapshot;
   readonly bytes: Uint8Array;
   readonly proof: BodyBatchProof;
@@ -56,22 +56,6 @@ function containsPlacement(seed: Y.Snapshot, placement: PlacementProof) {
   return placement.kind === "write"
     ? snapshotContainsBodyProof(seed, placement.proof)
     : snapshotContainsSnapshot(seed, placement.seed);
-}
-
-function reusableWrites(
-  writes: readonly BodyWrite[],
-  sourceGuid: string,
-  destinationGuid: string,
-  seed: Y.Snapshot,
-): BodyWrite[] {
-  return writes.filter(
-    (write) =>
-      write.sourceGuid === sourceGuid &&
-      (write.destinationGuid === destinationGuid ||
-        snapshotContainsBodyProof(seed, write.proof) ||
-        (write.destination.sv.size > 0 &&
-          snapshotContainsSnapshot(seed, write.destination))),
-  );
 }
 
 type ReadSnapshot = (doc: Y.Doc) => Y.Snapshot | null;
@@ -253,7 +237,6 @@ function placedBlocks(input: {
 interface PlacementTarget {
   readonly attempt?: BodyCarryAttempt | undefined;
   readonly readSource: ReadSnapshot;
-  readonly currentAttachment?: true;
   readonly raw: Uint8Array | undefined;
   readonly authority: Y.Snapshot | null;
   readonly destinationGuid: string;
@@ -347,6 +330,32 @@ export class OwedBodyWork {
       this.retainBinding(binding).covered.set(key, sequence);
   }
 
+  /** Archive credit establishes the authored basis behind an earlier content match. */
+  creditArchive(
+    binding: string | undefined,
+    source: ArtifactBodyReplaySource,
+    authority: Y.Snapshot,
+  ): void {
+    const entries = this.bindings.get(binding)?.correspondence;
+    if (!entries?.size) return;
+    const before = completeSnapshot(source.baseUpdate);
+    const after = completeSnapshot(source.localUpdate);
+    if (before === null || after === null) return;
+    const credited = ({ proof }: BlockCorrespondence) =>
+      proof.kind === "peer-match" &&
+      proof.sourceGuid === source.sourceDocGuid &&
+      snapshotContainsSnapshot(proof.after, before) &&
+      !Y.equalSnapshots(proof.after, before) &&
+      snapshotContainsSnapshot(after, proof.after) &&
+      snapshotContainsSnapshot(authority, proof.seed);
+    for (const [block, matches] of entries) {
+      const remaining = matches.filter((entry) => !credited(entry));
+      if (remaining.length === 0) entries.delete(block);
+      else if (remaining.length !== matches.length)
+        entries.set(block, remaining);
+    }
+  }
+
   place(
     doc: Y.Doc,
     source: ArtifactBodyReplaySource,
@@ -391,13 +400,11 @@ export class OwedBodyWork {
     translate: Translate,
     plan: { target: PlacementTarget; reserved: PlannedPlacement[] },
   ): Placement {
-    const { raw, authority, destinationGuid, binding } = plan.target;
+    const { raw, authority, binding } = plan.target;
     const seed = Y.snapshot(doc);
     const before = readSnapshot(source.baseUpdate, plan.target.readSource);
     const after = readSnapshot(source.localUpdate, plan.target.readSource);
     if (
-      doc.store.pendingStructs !== null ||
-      doc.store.pendingDs !== null ||
       before === null ||
       after === null ||
       !snapshotContainsSnapshot(after, before)
@@ -408,16 +415,21 @@ export class OwedBodyWork {
     const evidence: Uint8Array[] = [];
     const owner = this.bindings.get(binding);
     const pending = plan.target.attempt?.placements(owner) ?? [];
-    const prior = reusableWrites(
-      [
-        ...(owner?.writes ?? []),
-        ...pending.flatMap(({ proof }) =>
-          proof.kind === "write" ? [proof] : [],
-        ),
-      ],
-      source.sourceDocGuid,
-      destinationGuid,
-      seed,
+    const pendingWrites = new Set(
+      pending.flatMap(({ proof }) => (proof.kind === "write" ? [proof] : [])),
+    );
+    const prior = [...(owner?.writes ?? []), ...pendingWrites].filter(
+      (write) => {
+        if (write.sourceGuid !== source.sourceDocGuid) return false;
+        const available = pendingWrites.has(write) ? seed : authority;
+        if (available === null) return false;
+        if (write.native)
+          return snapshotContainsSnapshot(available, write.before);
+        return (
+          snapshotContainsBodyProof(available, write.proof) ||
+          snapshotContainsSnapshot(available, write.destination)
+        );
+      },
     );
     const account = (bytes: Uint8Array, proof: BodyBatchProof) => {
       if (authority !== null && snapshotContainsBodyProof(authority, proof))
@@ -425,13 +437,24 @@ export class OwedBodyWork {
       else updates.push(bytes);
     };
     const reuse = (write: BodyWrite): boolean => {
-      if (!snapshotContainsBodyProof(Y.snapshot(doc), write.proof)) {
-        Y.applyUpdate(doc, write.bytes);
+      // A native offer may have omitted a prefix already present on its
+      // former authority. This seed can contain the held basis but lack that
+      // prefix. Send the original authored IDs that this authority lacks.
+      const needsPrefix =
+        write.native &&
+        authority !== null &&
+        !snapshotContainsSnapshot(authority, write.destination);
+      const bytes = needsPrefix
+        ? Y.diffUpdate(write.endpoint, Y.encodeStateVector(authority.sv))
+        : write.bytes;
+      const proof = needsPrefix ? readBodyBatchProof(bytes) : write.proof;
+      if (!snapshotContainsBodyProof(Y.snapshot(doc), proof)) {
+        Y.applyUpdate(doc, bytes);
         // This detached candidate is discarded if the write lacks a dependency.
         if (doc.store.pendingStructs !== null || doc.store.pendingDs !== null)
           return false;
       }
-      account(write.bytes, write.proof);
+      account(bytes, proof);
       return true;
     };
     const writeInterval = (
@@ -441,18 +464,17 @@ export class OwedBodyWork {
       to: Y.Snapshot,
     ): boolean => {
       const native =
-        plan.target.currentAttachment === true ||
-        destinationGuid === source.sourceDocGuid ||
-        (from.sv.size > 0 && snapshotContainsSnapshot(Y.snapshot(doc), from));
+        authority !== null && snapshotContainsSnapshot(authority, from);
       let bytes: Uint8Array | null;
       let blocks: BodyBlockTargets | undefined;
       if (native) {
         bytes =
           raw !== undefined &&
           start === source.baseUpdate &&
-          end === source.localUpdate
+          end === source.localUpdate &&
+          Y.equalSnapshots(authority, from)
             ? raw
-            : Y.diffUpdate(end, Y.encodeStateVectorFromUpdate(start));
+            : Y.diffUpdate(end, Y.encodeStateVector(authority.sv));
         Y.applyUpdate(doc, bytes);
         if (doc.store.pendingStructs !== null || doc.store.pendingDs !== null)
           return false;
@@ -515,8 +537,8 @@ export class OwedBodyWork {
             after: to,
             start,
             endpoint: end,
-            destinationGuid,
-            destination: seed,
+            native,
+            destination: authority ?? seed,
             bytes,
             proof: coverage,
           },

@@ -5,6 +5,8 @@
  */
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { cleanup, waitFor } from "@testing-library/react";
+import * as Y from "yjs";
+import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import {
@@ -15,6 +17,7 @@ import {
   edits,
   openReleaseRig,
   makeBodyFromUpdate,
+  paragraphTexts,
   prepareHeldBodyReleaseWorld,
   type BodyEdit,
   type ReleaseRig,
@@ -62,16 +65,14 @@ afterEach(() => {
   restoreWorld = null;
 });
 
-/** The window is held on the pool, which confirmed `vn2b`; `vn2c` is unsent. */
-async function holdUnsentWord(
+/** Type on the live Pool editor, then seed the returning computer at position 71. */
+async function prepareLateKeyHandoff(
   name: string,
-  beforeComputerOpens: () => void,
-): Promise<{
-  readonly rig: ReleaseRig;
-  readonly applySavedB: BodyEdit;
-  readonly isOutgoingBound: () => boolean;
-  readonly typeInOutgoing: (edit: BodyEdit) => void;
-}> {
+  beforeComputerOpens: (
+    rig: ReleaseRig,
+    isOutgoingBound: () => boolean,
+  ) => void | Promise<void>,
+) {
   const rig = await openReleaseRig({
     name,
     paragraphs: ["published words"],
@@ -82,36 +83,27 @@ async function holdUnsentWord(
   const lagging = rig.poolSavedUpdate();
   await rig.type(edits.append(0, "vn2b"));
   await rig.poolAnswers(72, undefined);
+  const applySavedB = edits.applyUpdate(rig.poolSavedUpdate());
   await rig.poolLeaves();
-  beforeComputerOpens();
+  const outgoing = __getOpenEpicRegistryForTests().peek(`epic-${name}`);
+  assertTestFixture(outgoing, "expected the mounted pool editor before return");
+  await beforeComputerOpens(
+    rig,
+    () => outgoing.mountedBodyIds?.().includes(rig.artifactId) === true,
+  );
   await rig.computerSeeds({
     paragraphs: ["published words vn2a"],
     position: 71,
     makeBody: makeBodyFromUpdate(lagging),
   });
-  await rig.type(edits.append(0, "vn2c"));
-  const outgoing = __getOpenEpicRegistryForTests().heldArtifactBody(
-    `epic-${name}`,
-    rig.artifactId,
-  )?.source;
-  assertTestFixture(outgoing, "expected the pool's body to be held");
-  const outgoingBody = outgoing.store
-    .getState()
-    .getArtifactFragment(rig.artifactId);
-  assertTestFixture(outgoingBody, "expected the outgoing editor's body");
-  return {
-    rig,
-    applySavedB: edits.applyUpdate(rig.poolSavedUpdate()),
-    isOutgoingBound: () =>
-      outgoing.mountedBodyIds?.().includes(rig.artifactId) === true,
-    typeInOutgoing: (edit) => edit(outgoingBody),
-  };
+  return { rig, applySavedB };
 }
 
 async function expectPlacedOnce(rig: ReleaseRig, line: string): Promise<void> {
   await rig.reaches({ text: [line], order: "exact" });
   const end = rig.snapshot();
   expect(end.poolWrites, "the pool was sent b and nothing else").toBe(1);
+  expect(end.unsynced, "the covering ACK settled the placed edits").toBe(false);
   expect(
     end.suspensions.filter((call) => call.endsWith(":true")),
     "the editor was never stopped",
@@ -265,51 +257,56 @@ it.each(
 )(
   "$label and a next word, typed right $boundary, land once",
   async ({ label, edit, line, boundary }) => {
-    const reached: { bound: boolean | null; type: () => void } = {
-      bound: null,
-      type: () => undefined,
-    };
-    const { rig, isOutgoingBound, typeInOutgoing, applySavedB } =
-      await holdUnsentWord(
-        `late-key-${label}-${boundary}`.replaceAll(" ", "-"),
-        () => tapNextAdoption(boundary, () => reached.type()),
-      );
-    reached.type = () => {
-      reached.bound = isOutgoingBound();
-      typeInOutgoing(edit);
-      typeInOutgoing(edits.append(0, "vn2e"));
-    };
+    let bound: boolean | null = null;
+    const { rig, applySavedB } = await prepareLateKeyHandoff(
+      `late-key-${label}-${boundary}`.replaceAll(" ", "-"),
+      async (editor, isOutgoingBound) => {
+        await editor.type(edits.append(0, "vn2c"));
+        tapNextAdoption(boundary, () => {
+          bound =
+            boundary === "before the adoption"
+              ? isOutgoingBound()
+              : editor.snapshot().shown !== null;
+          editor.typeWithoutSending(edit);
+          editor.typeWithoutSending(edits.append(0, "vn2e"));
+        });
+      },
+    );
     await rig.computerEdits(applySavedB, 72, "now");
-    expect(reached.bound, "the outgoing editor is still bound").toBe(true);
+    await rig.send();
+    expect(bound, "the live editor crosses the adoption boundary").toBe(true);
     await expectPlacedOnce(rig, line);
   },
   20_000,
 );
 
 it("a word typed right after the adoption lands once when the computer drops before it answers", async () => {
-  const { rig, isOutgoingBound, typeInOutgoing, applySavedB } =
-    await holdUnsentWord("late-key-computer-drops", () =>
-      tapNextAdoption("after the adoption", () => reached.type()),
-    );
-  const reached = {
-    bound: false,
-    type: () => {
-      reached.bound = isOutgoingBound();
-      typeInOutgoing(edits.append(0, "vn2d"));
+  let bound: boolean | null = null;
+  const { rig, applySavedB } = await prepareLateKeyHandoff(
+    "late-key-computer-drops",
+    async (editor) => {
+      await editor.type(edits.append(0, "vn2c"));
+      editor.computerStopsAnswering();
+      tapNextAdoption("after the adoption", () => {
+        bound = editor.snapshot().shown !== null;
+        editor.typeWithoutSending(edits.append(0, "vn2d"));
+      });
     },
-  };
-  rig.computerStopsAnswering();
+  );
   await rig.computerEdits(applySavedB, 72, "now");
-  expect(reached.bound, "the outgoing editor is still bound").toBe(true);
-  expect(rig.computerSaved(), "the computer took c").toEqual([`${LINE} vn2c`]);
-
+  await rig.send();
+  expect(bound, "the live editor crosses the adoption boundary").toBe(true);
+  expect(rig.computerSaved()).toEqual([`${LINE} vn2c`]);
+  expect(rig.snapshot().shown).toEqual([`${LINE} vn2c vn2d`]);
+  expect(rig.successorAcknowledgementCount()).toBe(0);
+  expect(rig.snapshot().unsynced).toBe(true);
   rig.computerAway();
-  await rig.drive();
+  await rig.flushComputerWorker();
   await rig.computerComesBack(73, undefined);
   await expectPlacedOnce(rig, `${LINE} vn2c vn2d`);
 }, 20_000);
 
-it("a second edit the pool answered before the move stays unplaced until the copy holds it", async () => {
+it("late C stays dirty until the returned computer covers position 73", async () => {
   const rig = await openReleaseRig({
     name: "late-key-second-answer",
     paragraphs: ["published words"],
@@ -324,18 +321,44 @@ it("a second edit the pool answered before the move stays unplaced until the cop
   await rig.type(edits.append(0, "vn2d"));
   await rig.poolAnswers(73, undefined);
   await rig.poolLeaves();
+  rig.computerStopsAnswering();
+  await rig.type(edits.append(0, "vn2c"));
   await rig.computerSeeds({
     paragraphs: ["published words vn2a"],
     position: 71,
     makeBody: makeBodyFromUpdate(lagging),
   });
-  await rig.type(edits.append(0, "vn2c"));
   await rig.computerEdits(edits.applyUpdate(savedB), 72, "now");
   await rig.drive();
-  expect(rig.snapshot()).toMatchObject({ held: "pool", computerWrites: 0 });
+  const pending = rig.snapshot();
+  expect(pending.computerWrites).toBe(1);
+  expect(pending.unsynced, "the unanswered computer write is still owed").toBe(
+    true,
+  );
+  expect(rig.computerSaved()).toEqual([`${LINE} vn2d vn2c`]);
+
+  const writes = rig.computerBodyLanes().flatMap((lane) => lane.updates);
+  expect(writes).toHaveLength(1);
+  const probe = makeBodyFromUpdate(lagging)(rig.artifactId, [], 7999);
+  const probeBody = probe.getXmlFragment(
+    artifactBodyFragmentName(rig.artifactId),
+  );
+  const applyBToProbe = edits.applyUpdate(savedB);
+  applyBToProbe(probeBody);
+  for (const frame of writes) Y.applyUpdate(probe, frame.update);
+  const carried = paragraphTexts(probeBody);
+  expect(carried).toEqual([`${LINE} vn2d vn2c`]);
+  probe.destroy();
 
   await rig.computerEdits(edits.applyUpdate(rig.poolSavedUpdate()), 73, "now");
+  expect(rig.snapshot().unsynced).toBe(true);
+  rig.computerAway();
+  await rig.flushComputerWorker();
+  await rig.computerComesBack(73, undefined);
+  expect(rig.successorAcknowledgementCount()).toBe(0);
   await rig.reaches({ text: [`${LINE} vn2d vn2c`], order: "exact" });
+  expect(rig.computerSaved()).toEqual([`${LINE} vn2d vn2c`]);
+  expect(rig.snapshot().computerWrites).toBe(1);
 }, 20_000);
 
 it("keeps grouped unanswered keys through a second move before the first answer", async () => {
@@ -726,18 +749,24 @@ it.each(LATE_KEYS)(
       {
         prepare: null,
       };
-    const { rig, isOutgoingBound, typeInOutgoing, applySavedB } =
-      await holdUnsentWord(`late-key-${label.replaceAll(" ", "-")}`, () => {
+    const { rig, applySavedB } = await prepareLateKeyHandoff(
+      `late-key-${label.replaceAll(" ", "-")}`,
+      (editor) => {
+        editor.typeWithoutSending(edits.append(0, "vn2c"));
         gate.prepare = holdNextPrepareResult();
-      });
+      },
+    );
     const prepare = gate.prepare;
     assertTestFixture(prepare, "expected the prepare gate");
     await rig.computerEdits(applySavedB, 72, "frame-only");
     const moved = rig.drive();
     await prepare.ready;
-    expect(isOutgoingBound(), "the outgoing editor is still bound").toBe(true);
-    typeInOutgoing(edit);
-    typeInOutgoing(edits.append(0, "vn2e"));
+    expect(
+      rig.snapshot().shown !== null,
+      "the tile still shows a mounted body",
+    ).toBe(true);
+    rig.typeWithoutSending(edit);
+    rig.typeWithoutSending(edits.append(0, "vn2e"));
     prepare.release();
     await moved;
     await expectPlacedOnce(rig, line);
