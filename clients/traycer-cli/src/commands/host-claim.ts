@@ -91,6 +91,8 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
     const owner = ownership.host.owner;
     if (owner.kind !== "team") {
       if (owner.id === auth.userId) {
+        if (await servesClaimant(ctx, endpoint.hostId, auth))
+          return alreadyYours(endpoint.hostId);
         const currentProcess = await readHostPidMetadata(
           ctx.runtime.environment,
         );
@@ -201,6 +203,9 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
       },
       { refusedAgain: notMember, notConfirmed: ownershipUnconfirmed },
     );
+    // Another claim of this person's took the computer first: the process
+    // read before the release may already be the one that replaced the team's.
+    let claimedElsewhere = false;
     switch (released.kind) {
       case "ok":
         break;
@@ -226,8 +231,10 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
           checked.host.owner.id === auth.userId &&
           claimedGeneration !== null &&
           checked.host.sharingGeneration === claimedGeneration
-        )
+        ) {
+          claimedElsewhere = true;
           break;
+        }
         if (checked.kind === "network-error") throw ownershipUnconfirmed();
         throw claimRefused(
           CLI_ERROR_CODES.INVALID_ARGUMENT,
@@ -268,7 +275,32 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
           throw ownershipUnconfirmed();
         break;
       }
+      case "no-answer": {
+        // The cloud may still take a release it has not answered, so only the
+        // claimant at the next generation ends this claim, as taken.
+        const checked = await askWithStoredSignIn(
+          auth.userId,
+          now,
+          (token) =>
+            readHostOwnershipViaHttp(now.authnBaseUrl, token, endpoint.hostId),
+          {
+            refusedAgain: ownershipUnconfirmed,
+            notConfirmed: ownershipUnconfirmed,
+          },
+        );
+        if (
+          checked.kind !== "ok" ||
+          checked.host.owner.kind !== "user" ||
+          checked.host.owner.id !== auth.userId ||
+          claimedGeneration === null ||
+          checked.host.sharingGeneration !== claimedGeneration
+        )
+          throw ownershipUnconfirmed();
+        break;
+      }
     }
+    if (claimedElsewhere && (await servesClaimant(ctx, endpoint.hostId, now)))
+      return alreadyYours(endpoint.hostId);
     await wakeOutgoingHost(
       metadata?.hostId === endpoint.hostId &&
         isValidLocalHostWebsocketUrl(metadata.websocketUrl)
@@ -279,7 +311,7 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
       endpoint,
       beforeRelease: metadata?.hostId === endpoint.hostId ? metadata : null,
       claimantUserId: auth.userId,
-      allowCurrentProcess: false,
+      allowCurrentProcess: claimedElsewhere,
       endedGeneration,
     });
     await confirmClaimantOwnership(auth, endpoint.hostId);
@@ -298,6 +330,56 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
       exitCode: 0,
     };
   };
+}
+
+function alreadyYours(hostId: string): CommandResult {
+  return {
+    data: { claimed: true, hostId, team: null, credentialProvision: null },
+    human: CLAIM_WORDS.alreadyYours,
+    exitCode: 0,
+  };
+}
+
+/** How long the one ask in {@link servesClaimant} may take. */
+const SERVES_CLAIMANT_ASK_MS = 3_000;
+
+/**
+ * One bounded ask of the process published now: whether the computer already
+ * answers this person as their own. A computer that does needs no wait for a
+ * replacement process.
+ */
+async function servesClaimant(
+  ctx: CommandContext,
+  hostId: string,
+  auth: HostAuth,
+): Promise<boolean> {
+  const published = await readHostPidMetadata(ctx.runtime.environment);
+  if (
+    published === null ||
+    published.hostId !== hostId ||
+    !isValidLocalHostWebsocketUrl(published.websocketUrl)
+  )
+    return false;
+  try {
+    const binding = await callHostRpcAtResolvedEndpoint(
+      "environment.host.read",
+      {},
+      { hostId, websocketUrl: published.websocketUrl },
+      auth,
+      {
+        ...PLAIN_DISPATCH,
+        signal: AbortSignal.timeout(SERVES_CLAIMANT_ASK_MS),
+        responseTimeoutMs: SERVES_CLAIMANT_ASK_MS,
+      },
+    );
+    return (
+      !binding.explicit &&
+      binding.environment.ownerKind === "user" &&
+      binding.environment.ownerId === auth.userId
+    );
+  } catch {
+    return false;
+  }
 }
 
 /**

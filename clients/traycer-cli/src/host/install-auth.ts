@@ -920,6 +920,14 @@ export async function useInstalledHostTeam(
     team,
     ownershipUnconfirmedCliError,
   );
+  // Every line about this give names the team as the sign-in does, by the
+  // slug the person typed. The server labels the team's environment with the
+  // same slug, so a computer answering from an older saved copy cannot make
+  // the served line and the still-recovering line differ.
+  const named = (binding: EnvironmentHostBinding): EnvironmentHostBinding => ({
+    ...binding,
+    environment: { ...binding.environment, label: target.label },
+  });
   const endpoint = await resolveEndpoint();
   const auth = await resolveHostAuth("required");
   if (auth === null) {
@@ -1001,7 +1009,7 @@ export async function useInstalledHostTeam(
         current.environment.environmentId === target.environmentId &&
         generationsAgree(current.sharingGeneration, expectedGeneration)
       )
-        return await confirmBinding(current);
+        return named(await confirmBinding(current));
       const binding = await awaitGivenBinding(
         endpoint.hostId,
         auth,
@@ -1009,7 +1017,7 @@ export async function useInstalledHostTeam(
         null,
         expectedGeneration,
       );
-      if (binding !== null) return await confirmBinding(binding);
+      if (binding !== null) return named(await confirmBinding(binding));
       const checked = await sendAs(
         userId,
         auth,
@@ -1089,13 +1097,15 @@ export async function useInstalledHostTeam(
     totalBytes: null,
     workUnits: null,
   });
-  return giveInstalledHostToTeam(
-    endpoint,
-    auth,
-    target,
-    moveTarget,
-    plan.planHash,
-    startedAt,
+  return named(
+    await giveInstalledHostToTeam(
+      endpoint,
+      auth,
+      target,
+      moveTarget,
+      plan.planHash,
+      startedAt,
+    ),
   );
 }
 
