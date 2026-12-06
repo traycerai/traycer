@@ -922,6 +922,27 @@ describe("host serving record states", () => {
     expect(result.human).not.toContain("has not been serving");
     expect(result.exitCode).toBe(1);
   });
+
+  it("does not print the previous account's sentence after a hold read that answers not held", async () => {
+    writeNotServingRecord("previous_account_settings");
+    mocks.holdProbeMock.mockResolvedValue(true);
+    mocks.readPreviousAccountMock.mockResolvedValue({ held: false });
+    const result = await hostDoctorCommand(makeCtx());
+    expect(mocks.readPreviousAccountMock).toHaveBeenCalledOnce();
+    expect(result.human).not.toContain("has not been serving");
+    expect(result.human).not.toContain("PREVIOUS_ACCOUNT_SETTINGS");
+  });
+
+  it("still prints another reason after a hold read that answers not held", async () => {
+    writeNotServingRecord("restarting");
+    mocks.holdProbeMock.mockResolvedValue(true);
+    mocks.readPreviousAccountMock.mockResolvedValue({ held: false });
+    const result = await hostDoctorCommand(makeCtx());
+    expect(mocks.readPreviousAccountMock).toHaveBeenCalledOnce();
+    expect(result.human).toContain(
+      "because it is restarting. Check again shortly.",
+    );
+  });
 });
 
 it("reports the team refusal from the local record when RPC is refused", async () => {

@@ -100,8 +100,14 @@ export const hostDoctorCommand: CommandFn = async (
     serving?.state === "serving" && serving.authorizationRefused === "team";
   const personalRefusal =
     serving?.state === "serving" && serving.authorizationRefused === "personal";
+  // A hold read that answers not held is the host saying there is no hold:
+  // a record still naming the previous account's settings is not repeated.
   const servingIssues: readonly HostDoctorIssue[] =
-    serving?.state === "not_serving"
+    serving?.state === "not_serving" &&
+    !(
+      running?.kind === "not_held" &&
+      serving.reason === "previous_account_settings"
+    )
       ? [
           {
             code: "HOST_NOT_SERVING",
@@ -207,6 +213,7 @@ function withThisProcessPathIssue(
 async function readRunningHostIssues(): Promise<
   | { readonly kind: "issues"; readonly issues: readonly HostDoctorIssue[] }
   | { readonly kind: "held"; readonly issue: HostDoctorIssue }
+  | { readonly kind: "not_held" }
   | null
 > {
   const metadata = await readHostPidMetadata(config.environment);
@@ -254,7 +261,8 @@ async function readRunningHostIssues(): Promise<
     const hold = (await previousAccountHoldMayBePresent(config.environment))
       ? await readPreviousAccount().catch(() => null)
       : null;
-    return hold?.held === true
+    if (hold === null) return null;
+    return hold.held
       ? {
           kind: "held",
           issue: {
@@ -267,7 +275,7 @@ async function readRunningHostIssues(): Promise<
             details: null,
           },
         }
-      : null;
+      : { kind: "not_held" };
   }
 }
 
