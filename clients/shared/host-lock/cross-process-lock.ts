@@ -4,7 +4,7 @@ import { lstat, open, rename, stat, unlink, writeFile } from "node:fs/promises";
 import type { Stats } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 import { hostname as osHostname } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { windowsRenameRetryDelayMs } from "@traycer/protocol/config/credentials-fs";
 import {
   isProcessStartIdentity,
@@ -91,6 +91,49 @@ export interface LockHandle {
   readonly path: string;
   readonly metadata: LockMetadata;
   release(): Promise<void>;
+}
+
+interface IssuedLockState {
+  readonly path: string;
+  readonly token: string | null;
+  released: boolean;
+}
+const issuedLockStates = new WeakMap<LockHandle, IssuedLockState>();
+
+// Only an issuer-owned live handle at the independently derived path can
+// authorize a protected child handoff. Recheck local state after disk I/O.
+export async function readOwnedLockToken(
+  handle: LockHandle,
+  expectedPath: string,
+): Promise<string | null> {
+  const state = issuedLockStates.get(handle);
+  if (
+    state === undefined ||
+    state.released ||
+    state.token === null ||
+    resolve(state.path) !== resolve(expectedPath)
+  )
+    return null;
+  const observed = await readLockHolder(state.path);
+  if (
+    state.released ||
+    issuedLockStates.get(handle) !== state ||
+    observed.kind !== "held" ||
+    observed.holder.token !== state.token
+  )
+    return null;
+  return state.token;
+}
+
+// A child reads the canonical path derived from its own effective slot, never
+// a path supplied by the grant. Its parent grant separately proves liveness.
+export async function lockTokenMatches(
+  expectedPath: string,
+  token: string,
+): Promise<boolean> {
+  if (token.length === 0) return false;
+  const observed = await readLockHolder(expectedPath);
+  return observed.kind === "held" && observed.holder.token === token;
 }
 
 export interface AcquireLockOptions {
@@ -956,13 +999,13 @@ async function tryAcquireOnce(
     }
     throw err;
   }
-  let released = false;
-  return {
+  const state: IssuedLockState = { path, token: meta.token, released: false };
+  const issued: LockHandle = {
     path,
     metadata: meta,
     release: async () => {
-      if (released) return;
-      released = true;
+      if (state.released) return;
+      state.released = true;
       // Compare-and-delete: unlink ONLY on positive proof this handle
       // still owns the file - a successful, parseable read whose token
       // matches the one this handle wrote. Every lock this code writes
@@ -1033,6 +1076,8 @@ async function tryAcquireOnce(
       }
     },
   };
+  issuedLockStates.set(issued, state);
+  return issued;
 }
 
 function sleep(ms: number): Promise<void> {

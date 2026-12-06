@@ -50,7 +50,10 @@ import {
 } from "../service/spawn-edge";
 import { rearmStopTarget } from "../service/stop-target";
 import { assertHostIdleForStop } from "./busy-check";
-import { publishHostStartAdoption } from "./host-start-adoption";
+import {
+  publishHostStartAdoption,
+  requireProtectedStartInnerLock,
+} from "./host-start-adoption";
 import { findLiveIncumbentHost } from "./incumbent-check";
 import {
   defaultSupervisorRelaunchWaitDeps,
@@ -83,10 +86,12 @@ export async function applyHostWithAttempt(
   capability: UpdateMutationCapability,
   contenderOptions: WithCliUpdateContenderOptions,
   origin: HostStartOrigin,
-  options: Omit<
-    ApplyHostOptions,
-    "verifyMutationCapability" | "lifecycleOrigin"
-  >,
+  options:
+    | Omit<ApplyHostOptions, "verifyMutationCapability" | "lifecycleOrigin">
+    | (Omit<
+        ApplyHostOptions,
+        "verifyMutationCapability" | "lifecycleOrigin"
+      > & { readonly requireDescriptorEligibility: true }),
 ): Promise<ApplyHostOutcome> {
   const verify = (): Promise<void> =>
     requireCliUpdateMutationCapability(capability, contenderOptions);
@@ -599,7 +604,10 @@ async function runWithHostStartAdoption(
         serviceLabel,
         origin,
       ),
-    start,
+    async () => {
+      await requireProtectedStartInnerLock(capability, contenderOptions);
+      await start();
+    },
   );
 }
 

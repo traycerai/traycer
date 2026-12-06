@@ -151,11 +151,8 @@ vi.mock("../../host/incumbent-check", async (importOriginal) => {
 
 import { applyHost as applyHostRaw, type ApplyHostOptions } from "../apply";
 import { findForegroundHostRun } from "../../host/foreground-host-run";
-import {
-  NO_INSTALL_PHASE_HOOKS,
-  currentInstallArch,
-  currentInstallPlatform,
-} from "../install";
+import { NO_INSTALL_PHASE_HOOKS } from "../install";
+import { currentInstallArch, currentInstallPlatform } from "../platform";
 import { CLI_ERROR_CODES } from "../../runner/errors";
 import { hostHomeDir, hostInstallDir, hostStagedDir } from "../../store/paths";
 import {

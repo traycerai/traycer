@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { app } from "electron";
 import electronLog from "electron-log";
 import { sandboxHome } from "../../__tests__/sandbox-home";
 import { exitedChildPid } from "./child-pid-test-support";
@@ -310,7 +311,9 @@ import {
 import { unresponsiveHostRestartIntent } from "../../ipc/host-ipc";
 import { probeHostActivityBusy } from "@traycer-clients/shared/host-client/host-activity-probe";
 import { ownProcessStartIdentity } from "@traycer-clients/shared/host-lock/process-identity";
+import { readLockHolder } from "@traycer-clients/shared/host-lock/cross-process-lock";
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
+import { updateAttemptLockPath } from "@traycer-clients/shared/host-update";
 import {
   DESKTOP_LOCK_POLL_INTERVAL_MS,
   DESKTOP_LOCK_WAIT_MS,
@@ -329,6 +332,8 @@ import {
   SERVICE_TASK_LEFT_IN_PLACE_MESSAGE,
   SERVICE_TASK_NOT_OWNED_CODE,
   SERVICE_TASK_NOT_OWNED_MESSAGE,
+  type ConvergeReadyOk,
+  type GuardedMutationOutcome,
   type LifecycleAdmissionBlock,
   type LocalAttemptFacts,
   type LocalHostMutationIntent,
@@ -401,6 +406,10 @@ const readSupervisorRunMock = vi.fn<() => Promise<SupervisorRunRead>>();
 beforeEach(() => {
   workHome = mkdtempSync(join(tmpdir(), "traycer-host-controller-"));
   sandboxHome(workHome);
+  Object.defineProperty(app, "isPackaged", {
+    value: false,
+    configurable: true,
+  });
   delete process.env[DEV_DESKTOP_SLOT_ENV];
   // `withDesktopCliLock`'s `open(path, "wx", ...)` needs the lock file's
   // parent directory to already exist (production always has it - the CLI
@@ -1534,6 +1543,52 @@ describe("coalescing: duplicate in-flight submissions join rather than re-execut
     expect(downloadCalls).toBe(1);
   });
 
+  it("packaged production automatic stage download forwards descriptor eligibility", async () => {
+    const packagedDescriptor = Object.getOwnPropertyDescriptor(
+      app,
+      "isPackaged",
+    );
+    Object.defineProperty(app, "isPackaged", {
+      value: true,
+      configurable: true,
+    });
+    try {
+      const controller = newController("production");
+      writeInstallRecord("production", {
+        version: "1.7.0",
+        runtimeVersion: "1.7.0",
+      });
+      vi.mocked(runBundledTraycerCliJson).mockImplementation(async (args) => {
+        if (args.includes("available")) {
+          return availableSnapshotFixture("1.8.0", ["1.8.0"]);
+        }
+        return {};
+      });
+      vi.mocked(streamBundledTraycerCliJson).mockResolvedValue({ data: {} });
+
+      await controller.stageLatest();
+
+      const downloadCall = vi
+        .mocked(streamBundledTraycerCliJson)
+        .mock.calls.map(([input]) => input.args)
+        .find((args) => args[0] === "host" && args[1] === "download");
+      expect(downloadCall).toEqual(
+        expect.arrayContaining([
+          "--automatic",
+          "--require-descriptor-eligibility-v1",
+        ]),
+      );
+    } finally {
+      if (packagedDescriptor)
+        Object.defineProperty(app, "isPackaged", packagedDescriptor);
+      else
+        Object.defineProperty(app, "isPackaged", {
+          value: false,
+          configurable: true,
+        });
+    }
+  });
+
   it("two simultaneous respawn() calls execute the restart once; both callers resolve with the same outcome", async () => {
     const controller = newController("production");
     writeInstallRecord("production", {
@@ -2121,6 +2176,144 @@ describe("desktop-held lock vs CLI subprocess: sequenced, not nested (fixup A7)"
 // milliseconds instead of asserting on code shape.
 // ---------------------------------------------------------------------------
 describe("desktop-held lock: exhausted-wait terminal contract is deferred (fixup A9)", () => {
+  it("packaged production CLI-owned background ensure forwards protected recovery", async () => {
+    const packagedDescriptor = Object.getOwnPropertyDescriptor(
+      app,
+      "isPackaged",
+    );
+    Object.defineProperty(app, "isPackaged", {
+      value: true,
+      configurable: true,
+    });
+    try {
+      vi.mocked(hostManagesHostLoginItem).mockResolvedValue(false);
+      const controller = newController("production");
+      writeInstallRecord("production", {
+        version: "1.7.0",
+        runtimeVersion: "1.7.0",
+      });
+      writePidMetadata("production", { version: "1.7.0", pid: process.pid });
+      vi.mocked(streamBundledTraycerCliJson).mockResolvedValue({
+        data: {
+          running: true,
+          runtimeVersion: "1.7.0",
+          version: "1.7.0",
+          action: "noop",
+        },
+      });
+
+      await controller.convergeReady(
+        false,
+        { kind: "background" },
+        "keep-installed",
+      );
+
+      const ensure = vi
+        .mocked(streamBundledTraycerCliJson)
+        .mock.calls.map(([input]) => input.args)
+        .find((args) => args[0] === "host" && args[1] === "ensure");
+      expect(ensure).toEqual(
+        expect.arrayContaining([
+          "--keep-installed",
+          "--require-descriptor-recovery-v1",
+        ]),
+      );
+      expect(ensure).not.toContain("--no-service-register");
+    } finally {
+      if (packagedDescriptor)
+        Object.defineProperty(app, "isPackaged", packagedDescriptor);
+      else
+        Object.defineProperty(app, "isPackaged", {
+          value: false,
+          configurable: true,
+        });
+    }
+  });
+
+  it("packaged background respawn forwards protected recovery to host restart", async () => {
+    const packagedDescriptor = Object.getOwnPropertyDescriptor(
+      app,
+      "isPackaged",
+    );
+    Object.defineProperty(app, "isPackaged", {
+      value: true,
+      configurable: true,
+    });
+    try {
+      writeInstallRecord("production", {
+        version: "1.7.0",
+        runtimeVersion: "1.7.0",
+      });
+      const controller = newController("production");
+      vi.mocked(streamBundledTraycerCliJson).mockResolvedValue({ data: {} });
+
+      await controller.respawn({ kind: "background" }, "force");
+
+      const restart = vi
+        .mocked(streamBundledTraycerCliJson)
+        .mock.calls.map(([input]) => input.args)
+        .find((args) => args[0] === "host" && args[1] === "restart");
+      expect(restart).toEqual(
+        expect.arrayContaining([
+          "--force",
+          "--defer-if-parked",
+          "--require-descriptor-recovery-v1",
+        ]),
+      );
+    } finally {
+      if (packagedDescriptor)
+        Object.defineProperty(app, "isPackaged", packagedDescriptor);
+      else
+        Object.defineProperty(app, "isPackaged", {
+          value: false,
+          configurable: true,
+        });
+    }
+  });
+
+  it("does not add the protected recovery option to packaged dev-slot ensure", async () => {
+    const packagedDescriptor = Object.getOwnPropertyDescriptor(
+      app,
+      "isPackaged",
+    );
+    Object.defineProperty(app, "isPackaged", {
+      value: true,
+      configurable: true,
+    });
+    try {
+      writeInstallRecord("dev", {
+        version: "1.7.0",
+        runtimeVersion: "1.7.0",
+      });
+      const controller = newControllerWithLockTiming(
+        "dev",
+        async () => true,
+        100,
+        10,
+      );
+      await controller.convergeReady(
+        true,
+        { kind: "background" },
+        "keep-installed",
+      );
+
+      const ensureCalls = vi
+        .mocked(streamBundledTraycerCliJson)
+        .mock.calls.map(([input]) => input.args)
+        .filter((args) => args[0] === "host" && args[1] === "ensure");
+      expect(ensureCalls).toHaveLength(1);
+      expect(ensureCalls[0]).not.toContain("--require-descriptor-recovery-v1");
+    } finally {
+      if (packagedDescriptor)
+        Object.defineProperty(app, "isPackaged", packagedDescriptor);
+      else
+        Object.defineProperty(app, "isPackaged", {
+          value: false,
+          configurable: true,
+        });
+    }
+  });
+
   it("resolves 'deferred' once the injected lock wait is genuinely exhausted against a held lock, without hanging or throwing", async () => {
     vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
     const controller = newControllerWithLockTiming(
@@ -2149,6 +2342,185 @@ describe("desktop-held lock: exhausted-wait terminal contract is deferred (fixup
 
     expect(outcome.kind).toBe("deferred");
     await held.handle.release();
+  });
+
+  it("protected automatic packaged converge defers after the desktop lock wait without native fallback", async () => {
+    const packagedDescriptor = Object.getOwnPropertyDescriptor(
+      app,
+      "isPackaged",
+    );
+    Object.defineProperty(app, "isPackaged", {
+      value: true,
+      configurable: true,
+    });
+    try {
+      vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+      writeInstallRecord("production", {
+        version: "1.7.0",
+        runtimeVersion: "1.7.0",
+      });
+      const controller = newControllerWithLockTiming(
+        "production",
+        async () => true,
+        100,
+        10,
+      );
+      const held = await acquireDesktopCliLock({
+        lockPath: cliLockPath("production"),
+        reason: "protected-respawn-lock-wait-test",
+        waitMs: 0,
+        pollIntervalMs: 10,
+      });
+      if (held.kind !== "acquired")
+        throw new Error("failed to hold desktop CLI lock");
+      try {
+        const outcome = await controller.convergeReady(
+          true,
+          { kind: "background" },
+          "keep-installed",
+        );
+
+        expect(outcome.kind).toBe("deferred");
+        expect(
+          vi
+            .mocked(streamBundledTraycerCliJson)
+            .mock.calls.some(([input]) =>
+              input.args.includes("--require-descriptor-recovery-v1"),
+            ),
+        ).toBe(true);
+        expect(vi.mocked(registerHostLoginItem)).not.toHaveBeenCalled();
+        expect(
+          vi.mocked(unregisterHostLoginItemGuarded),
+        ).not.toHaveBeenCalled();
+      } finally {
+        await held.handle.release();
+      }
+    } finally {
+      if (packagedDescriptor)
+        Object.defineProperty(app, "isPackaged", packagedDescriptor);
+      else
+        Object.defineProperty(app, "isPackaged", {
+          value: false,
+          configurable: true,
+        });
+    }
+  });
+
+  it("protected automatic activation rechecks changed generation under both locks after wait and bypasses fallback", async () => {
+    const packagedDescriptor = Object.getOwnPropertyDescriptor(
+      app,
+      "isPackaged",
+    );
+    Object.defineProperty(app, "isPackaged", {
+      value: true,
+      configurable: true,
+    });
+    const layout = getHostFsLayout("production");
+    const guardReads: Array<{
+      generation: string;
+      attempt: string;
+      cli: string;
+    }> = [];
+    try {
+      vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+      writeInstallRecord("production", {
+        installId: "before-lock-wait",
+        version: "1.7.0",
+        runtimeVersion: "1.7.0",
+      });
+      vi.mocked(runBundledTraycerCliJson).mockImplementation(async (args) => {
+        if (args[1] !== "check-protected-recovery") return {};
+        const install = JSON.parse(
+          readFileSync(layout.installRecordFile, "utf8"),
+        ) as {
+          installId: string;
+          installedAt: string;
+          archiveSha256: string;
+          version: string;
+        };
+        const [attempt, cli] = await Promise.all([
+          readLockHolder(updateAttemptLockPath(layout.rootDir)),
+          readLockHolder(cliLockPath("production")),
+        ]);
+        guardReads.push({
+          generation: encodeInstallGeneration(install),
+          attempt: attempt.kind,
+          cli: cli.kind,
+        });
+        return {
+          eligible: false,
+          reason: "generation-changed-during-lock-wait",
+        };
+      });
+      const controller = newControllerWithLockTiming(
+        "production",
+        async () => true,
+        500,
+        10,
+      );
+      const held = await acquireDesktopCliLock({
+        lockPath: cliLockPath("production"),
+        reason: "protected-generation-wait-test",
+        waitMs: 0,
+        pollIntervalMs: 10,
+      });
+      if (held.kind !== "acquired")
+        throw new Error("failed to hold desktop CLI lock");
+      let outcomePromise: Promise<GuardedMutationOutcome<ConvergeReadyOk>>;
+      try {
+        outcomePromise = controller.convergeReady(
+          true,
+          { kind: "background" },
+          "keep-installed",
+        );
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        writeInstallRecord("production", {
+          installId: "after-lock-wait",
+          version: "1.7.1",
+          runtimeVersion: "1.7.1",
+        });
+      } finally {
+        await held.handle.release();
+      }
+      const outcome = await outcomePromise!;
+
+      expect(outcome.kind).toBe("deferred");
+      expect(guardReads).toEqual([
+        {
+          generation: "id:after-lock-wait",
+          attempt: "held",
+          cli: "held",
+        },
+      ]);
+      expect(
+        vi
+          .mocked(runBundledTraycerCliJson)
+          .mock.calls.filter(
+            ([args]) => args[1] === "check-protected-recovery",
+          ),
+      ).toHaveLength(1);
+      expect(
+        vi.mocked(runBundledTraycerCliJson).mock.calls.map(([args]) => args),
+      ).toEqual([["host", "check-protected-recovery"]]);
+      expect(
+        vi
+          .mocked(streamBundledTraycerCliJson)
+          .mock.calls.some(
+            ([input]) =>
+              input.args[1] === "restart" || input.args[1] === "update-verify",
+          ),
+      ).toBe(false);
+      expect(vi.mocked(registerHostLoginItem)).not.toHaveBeenCalled();
+      expect(vi.mocked(unregisterHostLoginItemGuarded)).not.toHaveBeenCalled();
+    } finally {
+      if (packagedDescriptor)
+        Object.defineProperty(app, "isPackaged", packagedDescriptor);
+      else
+        Object.defineProperty(app, "isPackaged", {
+          value: false,
+          configurable: true,
+        });
+    }
   });
 });
 
@@ -2950,6 +3322,61 @@ describe("readLocalAttemptFacts: probed liveness (D13, Ticket 05)", () => {
 // `updateReady`, so a yanked stage is never applied post-refresh.
 // ---------------------------------------------------------------------------
 describe("yank/apply ordering", () => {
+  it("packaged launch apply forwards descriptor eligibility and exact stage fingerprint", async () => {
+    const packagedDescriptor = Object.getOwnPropertyDescriptor(
+      app,
+      "isPackaged",
+    );
+    Object.defineProperty(app, "isPackaged", {
+      value: true,
+      configurable: true,
+    });
+    try {
+      vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+      const controller = newController("production");
+      writeInstallRecord("production", {
+        version: "1.7.0",
+        runtimeVersion: "1.7.0",
+      });
+      writeStagedRecord("production", "1.8.0", "1.8.0");
+      vi.mocked(runBundledTraycerCliJson).mockResolvedValue(
+        availableSnapshotFixture("1.8.0", ["1.8.0"]),
+      );
+      vi.mocked(streamBundledTraycerCliJson).mockImplementation(
+        async (input) => {
+          if (input.args.includes("apply")) {
+            return { data: { outcome: "no-op", installedVersion: "1.7.0" } };
+          }
+          return { data: {} };
+        },
+      );
+
+      await controller.applyStaged("launch", false);
+
+      const applyCall = vi
+        .mocked(streamBundledTraycerCliJson)
+        .mock.calls.map(([input]) => input.args)
+        .find((args) => args[0] === "host" && args[1] === "apply");
+      expect(applyCall).toEqual(
+        expect.arrayContaining([
+          "--no-service",
+          "--expected-stage-fingerprint",
+          "stage-1.8.0",
+          "--require-descriptor-eligibility-v1",
+          "--respect-hold",
+        ]),
+      );
+    } finally {
+      if (packagedDescriptor)
+        Object.defineProperty(app, "isPackaged", packagedDescriptor);
+      else
+        Object.defineProperty(app, "isPackaged", {
+          value: false,
+          configurable: true,
+        });
+    }
+  });
+
   it("passes the download-lane stage fingerprint to the real apply command", async () => {
     const controller = newController("production");
     writeInstallRecord("production", {

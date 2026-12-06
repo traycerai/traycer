@@ -8,10 +8,13 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DataRootResolution } from "@traycer/protocol/config/data-root";
 import type { HostStartAdoptionPublisher } from "../../host/host-start-adoption";
+import { createOutput } from "../../runner/output";
+import type { CliErrorCode } from "../../runner/errors";
 
 type Environment = "dev" | "production";
 
@@ -32,7 +35,12 @@ function stagedDirFor(environment: Environment): string {
 
 const mocks = vi.hoisted(() => ({
   platformOverride: null as "win32" | null,
-  busyOverride: null as "busy" | null,
+  busyOverride: null as "busy" | "unverifiable" | "generic" | null,
+  protectedEvidenceStatus: null as
+    | "eligible"
+    | "ineligible"
+    | "unavailable"
+    | null,
   lifecycleCalls: [] as Array<{ bootstrap: unknown; force: boolean }>,
   // What `applyHost` handed the lifecycle as its pre-stop boundary, so a
   // pin can assert the SAME function reaches both actuators.
@@ -136,14 +144,47 @@ vi.mock("../../service", async (importOriginal) => {
 });
 mocks.serviceManagerMayRespawnMock.mockResolvedValue(false);
 
-vi.mock("../../host/busy-check", () => ({
-  assertHostNotBusy: async () => {
-    mocks.callOrder.push("busy-check");
-    if (mocks.busyOverride === "busy") {
-      throw Object.assign(new Error("host is busy"), { code: "E_HOST_BUSY" });
-    }
-  },
-}));
+vi.mock("../../host/busy-check", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../host/busy-check")>();
+  return {
+    ...actual,
+    assertHostNotBusy: async () => {
+      mocks.callOrder.push("busy-check");
+      if (mocks.busyOverride === "generic")
+        throw new Error("later generic failure");
+      if (
+        mocks.busyOverride === "busy" ||
+        mocks.busyOverride === "unverifiable"
+      ) {
+        const { cliError, CLI_ERROR_CODES } =
+          await import("../../runner/errors");
+        throw cliError({
+          code: CLI_ERROR_CODES.HOST_BUSY,
+          message: "host is busy",
+          details:
+            mocks.busyOverride === "unverifiable"
+              ? { reason: "host-state-unverifiable" }
+              : null,
+          exitCode: 75,
+        });
+      }
+    },
+  };
+});
+
+vi.mock("../../registry/descriptor-eligibility", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("../../registry/descriptor-eligibility")
+    >();
+  return {
+    ...actual,
+    descriptorEvidenceStatus: async (
+      ...args: Parameters<typeof actual.descriptorEvidenceStatus>
+    ) =>
+      mocks.protectedEvidenceStatus ?? actual.descriptorEvidenceStatus(...args),
+  };
+});
 
 // Real by default - the sandboxed `hostHomeDir` above points it at an empty
 // temp tree, which the floor clears unconditionally, so every existing test
@@ -273,20 +314,20 @@ vi.mock("../../store/paths", async () => {
 });
 
 import { applyHost as applyHostWithAuthority } from "../apply";
-import {
-  currentInstallArch,
-  currentInstallPlatform,
-  NO_INSTALL_PHASE_HOOKS,
-  type InstallPhaseHooks,
-} from "../install";
+import { NO_INSTALL_PHASE_HOOKS, type InstallPhaseHooks } from "../install";
+import { currentInstallArch, currentInstallPlatform } from "../platform";
 import { config } from "../../config";
 import { makeMldsaKey } from "../../registry/__tests__/mldsa-test-helpers";
 import { applyHostWithAttempt } from "../../host/update-mutation";
 import type { WithCliUpdateContenderOptions } from "../../host/update-contender";
-import type { UpdateMutationCapability } from "@traycer-clients/shared/host-update";
+import {
+  readUpdateAttemptRecord,
+  type UpdateMutationCapability,
+} from "@traycer-clients/shared/host-update";
 import { readHostInstallRecord } from "../../manifest/host-install";
 import {
   HOST_STAGED_RECORD_SCHEMA_VERSION,
+  readHostStagedRecordAt,
   writeHostStagedRecordAt,
   type HostStagedRecord,
 } from "../../manifest/host-staged";
@@ -336,10 +377,11 @@ type ApplyDefaultedOptions =
   | "hooks"
   | "acceptStoreFormatLoss"
   | "lifecycleOrigin";
-const applyHost = (
-  options: Omit<ApplyOptions, ApplyDefaultedOptions> &
-    Partial<Pick<ApplyOptions, ApplyDefaultedOptions>>,
-) =>
+type ApplyTestOptions<T = ApplyOptions> = T extends ApplyOptions
+  ? Omit<T, ApplyDefaultedOptions> &
+      Partial<Pick<T, Extract<keyof T, ApplyDefaultedOptions>>>
+  : never;
+const applyHost = (options: ApplyTestOptions) =>
   applyHostWithAuthority({
     ...options,
     verifyMutationCapability:
@@ -419,6 +461,7 @@ describe("applyHost", () => {
   afterEach(() => {
     mocks.platformOverride = null;
     mocks.busyOverride = null;
+    mocks.protectedEvidenceStatus = null;
     mocks.lifecycleCalls = [];
     mocks.lifecycleBeforeSwapShouldThrow = false;
     mocks.lifecyclePostSwapAction = "restart";
@@ -913,6 +956,362 @@ describe("applyHost", () => {
 
     expect(existsSync(stagedDirFor(ENV))).toBe(true);
     expect(existsSync(installDirFor(ENV))).toBe(true);
+  });
+
+  describe("protected host-busy attribution", () => {
+    async function setupVerifiedStage() {
+      await writeInstall("1.0.0", {});
+      const executableSha256 = createHash("sha256")
+        .update("binary")
+        .digest("hex");
+      const staged = await writeStaged("2.0.0", { executableSha256 });
+      mocks.protectedEvidenceStatus = "eligible";
+      return { staged };
+    }
+
+    it("attributes only the exact under-lock verified busy result to the stage", async () => {
+      const { staged } = await setupVerifiedStage();
+      mocks.busyOverride = "busy";
+      try {
+        await expect(
+          applyHost({
+            environment: ENV,
+            force: false,
+            noService: false,
+            expectedStageFingerprint: staged.stageId,
+            requireDescriptorEligibility: true,
+            onProgress: () => {},
+          }),
+        ).rejects.toMatchObject({
+          code: "E_HOST_BUSY",
+          details: {
+            targetVersion: "2.0.0",
+            stageId: staged.stageId,
+            reason: "host-busy",
+          },
+        });
+        expect(mocks.callOrder).toContain("busy-check");
+      } finally {
+        mocks.protectedEvidenceStatus = null;
+      }
+    });
+
+    it("attributes host-state-unverifiable separately", async () => {
+      const { staged } = await setupVerifiedStage();
+      mocks.busyOverride = "unverifiable";
+      try {
+        await expect(
+          applyHost({
+            environment: ENV,
+            force: false,
+            noService: false,
+            expectedStageFingerprint: staged.stageId,
+            requireDescriptorEligibility: true,
+            onProgress: () => {},
+          }),
+        ).rejects.toMatchObject({
+          code: "E_HOST_BUSY",
+          details: {
+            targetVersion: "2.0.0",
+            stageId: staged.stageId,
+            reason: "host-state-unverifiable",
+          },
+        });
+      } finally {
+        mocks.protectedEvidenceStatus = null;
+      }
+    });
+
+    it("serializes protected busy attribution in the JSON result error envelope", async () => {
+      const { staged } = await setupVerifiedStage();
+      mocks.busyOverride = "busy";
+      let caught: unknown;
+      try {
+        await applyHost({
+          environment: ENV,
+          force: false,
+          noService: false,
+          expectedStageFingerprint: staged.stageId,
+          requireDescriptorEligibility: true,
+          onProgress: () => {},
+        });
+      } catch (error) {
+        caught = error;
+      } finally {
+        mocks.protectedEvidenceStatus = null;
+      }
+      expect(caught).toMatchObject({
+        code: "E_HOST_BUSY",
+        details: {
+          targetVersion: "2.0.0",
+          stageId: staged.stageId,
+          reason: "host-busy",
+        },
+      });
+      const error = caught as {
+        code: string;
+        message: string;
+        details: Record<string, unknown> | null;
+      };
+      const write = vi
+        .spyOn(process.stdout, "write")
+        .mockImplementation(() => true);
+      try {
+        createOutput({ json: true } as Parameters<
+          typeof createOutput
+        >[0]).emitError(
+          error.code as CliErrorCode,
+          error.message,
+          error.details,
+        );
+        const event = JSON.parse(String(write.mock.calls[0]?.[0])) as Record<
+          string,
+          unknown
+        >;
+        expect(event).toMatchObject({
+          type: "result",
+          status: "error",
+          error: {
+            code: "E_HOST_BUSY",
+            details: {
+              targetVersion: "2.0.0",
+              stageId: staged.stageId,
+              reason: "host-busy",
+            },
+          },
+        });
+      } finally {
+        write.mockRestore();
+      }
+    });
+
+    it("serializes protected stage fingerprint mismatch as a result envelope", async () => {
+      await writeInstall("1.0.0", {});
+      await writeStaged("2.0.0", { stageId: "actual-generation" });
+      const outcome = await applyHost({
+        environment: ENV,
+        force: false,
+        noService: false,
+        expectedStageFingerprint: "requested-generation",
+        requireDescriptorEligibility: true,
+        onProgress: () => {},
+      });
+      expect(outcome).toEqual({
+        outcome: "stage-fingerprint-mismatch",
+        installedVersion: "1.0.0",
+        expectedStageFingerprint: "requested-generation",
+        actualStageFingerprint: "actual-generation",
+      });
+      const write = vi
+        .spyOn(process.stdout, "write")
+        .mockImplementation(() => true);
+      try {
+        createOutput({ json: true } as Parameters<
+          typeof createOutput
+        >[0]).emitResult(outcome);
+        const event = JSON.parse(String(write.mock.calls[0]?.[0])) as Record<
+          string,
+          unknown
+        >;
+        expect(event).toMatchObject({
+          type: "result",
+          status: "ok",
+          data: {
+            outcome: "stage-fingerprint-mismatch",
+            expectedStageFingerprint: "requested-generation",
+            actualStageFingerprint: "actual-generation",
+          },
+        });
+      } finally {
+        write.mockRestore();
+      }
+    });
+
+    it("does not attribute refused descriptor evidence or generic errors", async () => {
+      const { staged } = await setupVerifiedStage();
+      mocks.protectedEvidenceStatus = "ineligible";
+      mocks.busyOverride = "busy";
+      try {
+        await expect(
+          applyHost({
+            environment: ENV,
+            force: false,
+            noService: false,
+            expectedStageFingerprint: staged.stageId,
+            requireDescriptorEligibility: true,
+            onProgress: () => {},
+          }),
+        ).rejects.toMatchObject({ code: "E_HOST_VERIFY_FAILED" });
+        expect(mocks.callOrder).not.toContain("busy-check");
+        mocks.protectedEvidenceStatus = "eligible";
+        mocks.busyOverride = "generic";
+        await expect(
+          applyHost({
+            environment: ENV,
+            force: false,
+            noService: false,
+            expectedStageFingerprint: staged.stageId,
+            requireDescriptorEligibility: true,
+            onProgress: () => {},
+          }),
+        ).rejects.toThrow("later generic failure");
+      } finally {
+        mocks.protectedEvidenceStatus = null;
+      }
+    });
+
+    it("preserves a changed canonical generation before reconciliation can prune it", async () => {
+      await writeInstall("2.0.0", {});
+      const staged = await writeStaged("1.0.0", {
+        stageId: "current-generation",
+      });
+      const status = vi.spyOn(
+        await import("../stage-reconcile"),
+        "protectedStageStatus",
+      );
+      try {
+        const result = await applyHost({
+          environment: ENV,
+          force: false,
+          noService: false,
+          expectedStageFingerprint: "previous-generation",
+          requireDescriptorEligibility: true,
+          onProgress: () => {},
+        });
+        expect(result).toMatchObject({
+          outcome: "stage-fingerprint-mismatch",
+          expectedStageFingerprint: "previous-generation",
+          actualStageFingerprint: "current-generation",
+        });
+        expect((await readHostStagedRecordAt(stagedDirFor(ENV)))?.stageId).toBe(
+          staged.stageId,
+        );
+        expect(status).not.toHaveBeenCalled();
+      } finally {
+        status.mockRestore();
+      }
+    });
+
+    it("restores only a matching signed aside generation, then applies busy attribution", async () => {
+      await writeInstall("1.0.0", {});
+      const staged = await writeStaged("2.0.0", {
+        stageId: "pinned-aside",
+        executableSha256: createHash("sha256").update("binary").digest("hex"),
+      });
+      const aside = `${stagedDirFor(ENV)}.old-${Date.now()}`;
+      renameSync(stagedDirFor(ENV), aside);
+      mocks.protectedEvidenceStatus = "eligible";
+      mocks.busyOverride = "busy";
+      await expect(
+        applyHost({
+          environment: ENV,
+          force: false,
+          noService: false,
+          expectedStageFingerprint: "pinned-aside",
+          requireDescriptorEligibility: true,
+          onProgress: () => {},
+        }),
+      ).rejects.toMatchObject({
+        code: "E_HOST_BUSY",
+        details: {
+          targetVersion: "2.0.0",
+          stageId: "pinned-aside",
+          reason: "host-busy",
+        },
+      });
+      expect((await readHostStagedRecordAt(stagedDirFor(ENV)))?.stageId).toBe(
+        staged.stageId,
+      );
+      expect(existsSync(aside)).toBe(false);
+    });
+
+    it("leaves a different-generation aside untouched", async () => {
+      await writeInstall("1.0.0", {});
+      await writeStaged("2.0.0", { stageId: "other-aside-generation" });
+      const aside = `${stagedDirFor(ENV)}.old-${Date.now()}`;
+      renameSync(stagedDirFor(ENV), aside);
+      mocks.protectedEvidenceStatus = "eligible";
+      const result = await applyHost({
+        environment: ENV,
+        force: false,
+        noService: false,
+        expectedStageFingerprint: "requested-generation",
+        requireDescriptorEligibility: true,
+        onProgress: () => {},
+      });
+      expect(result).toMatchObject({
+        outcome: "stage-fingerprint-mismatch",
+        expectedStageFingerprint: "requested-generation",
+        actualStageFingerprint: null,
+      });
+      expect(existsSync(stagedDirFor(ENV))).toBe(false);
+      expect(existsSync(aside)).toBe(true);
+    });
+
+    it("keeps a matching aside untouched when signed evidence is unavailable", async () => {
+      await writeInstall("1.0.0", {});
+      await writeStaged("2.0.0", {
+        stageId: "unavailable-aside-generation",
+        executableSha256: createHash("sha256").update("binary").digest("hex"),
+      });
+      const aside = `${stagedDirFor(ENV)}.old-${Date.now()}`;
+      renameSync(stagedDirFor(ENV), aside);
+      mocks.protectedEvidenceStatus = "unavailable";
+      await expect(
+        applyHost({
+          environment: ENV,
+          force: false,
+          noService: false,
+          expectedStageFingerprint: "unavailable-aside-generation",
+          requireDescriptorEligibility: true,
+          onProgress: () => {},
+        }),
+      ).rejects.toMatchObject({ code: "E_REGISTRY_UNAVAILABLE" });
+      expect(existsSync(stagedDirFor(ENV))).toBe(false);
+      expect(existsSync(aside)).toBe(true);
+    });
+
+    it("refuses protected apply before placement after busy succeeds", async () => {
+      const { staged } = await setupVerifiedStage();
+      const installBefore = await readHostInstallRecord(ENV);
+      if (installBefore === null)
+        throw new Error("expected installed host fixture");
+      const installedExecutableBytes = readFileSync(
+        installBefore.executablePath,
+      );
+      const stagedExecutablePath = join(
+        stagedDirFor(ENV),
+        staged.executablePath,
+      );
+      const stagedExecutableBytes = readFileSync(stagedExecutablePath);
+      const attemptBefore = await readUpdateAttemptRecord(hostHomeFor(ENV));
+      expect(attemptBefore.kind).toBe("absent");
+      const record = await applyHost({
+        environment: ENV,
+        force: false,
+        noService: false,
+        expectedStageFingerprint: staged.stageId,
+        requireDescriptorEligibility: true,
+        onProgress: () => {},
+      }).catch((error: unknown) => error);
+      expect(record).toMatchObject({
+        code: "E_HOST_UPDATE_ATTEMPT_ACTIVE",
+        details: { reason: "protected-supervisor-unverified" },
+      });
+      expect(mocks.callOrder).toEqual(["busy-check"]);
+      expect(await readHostStagedRecordAt(stagedDirFor(ENV))).toEqual(staged);
+      expect(readFileSync(stagedExecutablePath)).toEqual(stagedExecutableBytes);
+      expect(await readHostInstallRecord(ENV)).toEqual(installBefore);
+      expect(readFileSync(installBefore.executablePath)).toEqual(
+        installedExecutableBytes,
+      );
+      expect(await readUpdateAttemptRecord(hostHomeFor(ENV))).toEqual(
+        attemptBefore,
+      );
+      expect(mocks.lifecycleCalls).toHaveLength(0);
+      expect(mocks.lifecycleStopHooks).toHaveLength(0);
+      expect(mocks.hostStartAdoptionPublisher).toBeNull();
+    });
   });
 
   describe("onWillCommitStaged", () => {

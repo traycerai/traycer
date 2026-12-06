@@ -106,7 +106,11 @@ export interface HostApplyArgs {
   readonly lifecycleOrigin: HostStartOrigin;
 }
 
-export function buildHostApplyCommand(args: HostApplyArgs): CommandFn {
+export function buildHostApplyCommand(
+  args:
+    | HostApplyArgs
+    | (HostApplyArgs & { readonly requireDescriptorEligibility: true }),
+): CommandFn {
   return async (ctx): Promise<CommandResult> => {
     // Set when the actuator is about to stop the host or swap its bytes, which
     // is what separates an apply that changed nothing from one that failed.
@@ -232,7 +236,10 @@ async function runHostApply(
     reason: "host-apply",
     waitMs: 30_000,
     pollIntervalMs: 100,
-    admission: "legacy-update-shadow",
+    admission:
+      "requireDescriptorEligibility" in args
+        ? "protected-stage-maintenance"
+        : "legacy-update-shadow",
     adoption,
   };
   const outcome = await withCliUpdateContender(
@@ -299,6 +306,9 @@ async function runHostApply(
           force: args.force,
           noService: args.noService,
           expectedStageFingerprint: args.expectedStageFingerprint,
+          ...("requireDescriptorEligibility" in args
+            ? { requireDescriptorEligibility: true as const }
+            : {}),
           expectedStagedVersion: null,
           acceptStoreFormatLoss: args.acceptStoreFormatLoss,
           onProgress: (info) => ctx.progress(info),

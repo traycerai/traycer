@@ -1,3 +1,6 @@
+import type { HostDescriptorBinding } from "@traycer-clients/shared/release-verify/descriptor";
+import { parseExpectedArchiveBinding } from "../registry/descriptor-eligibility";
+import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import {
   clearHostDownloadFailure,
   writeHostUpdateLastAttempt,
@@ -26,7 +29,13 @@ export interface HostDownloadArgs {
   readonly automatic: boolean;
 }
 
-export function buildHostDownloadCommand(args: HostDownloadArgs): CommandFn {
+type ProtectedHostDownloadArgs = HostDownloadArgs & {
+  readonly expectedBindingJson: string | null;
+};
+
+export function buildHostDownloadCommand(
+  args: HostDownloadArgs | ProtectedHostDownloadArgs,
+): CommandFn {
   return async (ctx): Promise<CommandResult> => {
     ctx.runtime.logger.info("Host download command started", {
       environment: ctx.runtime.environment,
@@ -37,10 +46,24 @@ export function buildHostDownloadCommand(args: HostDownloadArgs): CommandFn {
     const target = { version: args.versionRequest, transferring: false };
     let outcome: HostDownloadOutcome;
     try {
+      let binding: HostDescriptorBinding | null = null;
+      if ("expectedBindingJson" in args && args.expectedBindingJson !== null) {
+        try {
+          binding = parseExpectedArchiveBinding(args.expectedBindingJson);
+        } catch {
+          throw cliError({
+            code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+            message: "invalid expected archive binding",
+            details: { targetVersion: args.versionRequest },
+            exitCode: 1,
+          });
+        }
+      }
       outcome = await downloadAndStageHost({
         environment: ctx.runtime.environment,
         versionRequest: args.versionRequest,
         automatic: args.automatic,
+        ...("expectedBindingJson" in args ? { expectedBinding: binding } : {}),
         onProgress: (info) => ctx.progress(info),
         registryClient: null,
         // No marker to publish from here: `host download` never touches the

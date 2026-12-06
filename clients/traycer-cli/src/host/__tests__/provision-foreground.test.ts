@@ -154,6 +154,7 @@ vi.mock("../busy-check", () => ({
 }));
 
 vi.mock("../host-start-adoption", () => ({
+  requireProtectedStartInnerLock: async () => undefined,
   publishHostStartAdoption: async () => ({
     waitForSpawn: async () => undefined,
     cancel: async () => undefined,

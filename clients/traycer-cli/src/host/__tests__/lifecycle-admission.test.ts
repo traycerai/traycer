@@ -184,6 +184,9 @@ describe("admitSupervisorLifecycle", () => {
         kind: "grant",
         grant: {
           origin,
+          protectedAdmission: null,
+          validateLive: async () => true,
+          validateInnerLock: async () => true,
           acknowledgeSpawn: () => Promise.resolve(true),
           abandon: () => Promise.resolve(),
         },

@@ -10,20 +10,33 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   updateAttemptLockPath,
   withUpdateContender,
 } from "@traycer-clients/shared/host-update";
+import { publishProtectedHostStartAdoption } from "@traycer-clients/shared/host-start-adoption";
 import {
   readLockHolder,
   type LockHolderProbe,
 } from "@traycer-clients/shared/host-lock/cross-process-lock";
+import { acquireLock } from "@traycer-clients/shared/host-lock/cross-process-lock";
+import type { LockHandle } from "@traycer-clients/shared/host-lock/cross-process-lock";
+import { cliLockPath } from "../../store/paths";
 
 const homeRef = vi.hoisted(() => ({ current: "" }));
 vi.mock("../../store/paths", () => ({
   hostHomeDir: () => homeRef.current,
+  // Match production's sibling layout: host runtime data is <data-root>/host
+  // and the production CLI mutation lock is <data-root>/cli/.lock.
+  cliLockPath: (environment: string) =>
+    join(
+      dirname(homeRef.current),
+      "cli",
+      ...(environment === "production" ? [] : [environment]),
+      ".lock",
+    ),
 }));
 
 import { defaultRunHostStartDeps } from "../../commands/host-start";
@@ -43,6 +56,12 @@ async function freshHome(): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "host-start-adoption-test-"));
   roots.push(root);
   return join(root, "host-home");
+}
+
+async function acquireCanonicalCliLock(reason: string) {
+  const lockPath = cliLockPath("production");
+  await mkdir(dirname(lockPath), { recursive: true });
+  return acquireLock({ lockPath, reason, waitMs: 0, pollIntervalMs: 10 });
 }
 
 const options = (hostHomeDir: string) => ({
@@ -77,6 +96,150 @@ afterEach(async () => {
 });
 
 describe("host-start parent adoption", () => {
+  it("consumes one protected grant bound to the exact install generation", async () => {
+    const hostHomeDir = await freshHome();
+    homeRef.current = hostHomeDir;
+    const admission = {
+      kind: "verified-install" as const,
+      installGeneration: "install-generation-42",
+    };
+    await withUpdateContender(options(hostHomeDir), async (capability) => {
+      const innerPath = cliLockPath("production");
+      const inner = await acquireCanonicalCliLock("protected-adoption-test");
+      if (inner.kind !== "acquired") throw new Error("inner lock not acquired");
+      try {
+        await publishProtectedHostStartAdoption(
+          capability,
+          hostHomeDir,
+          serviceLabel,
+          "terminal",
+          admission,
+          inner.handle,
+          innerPath,
+        );
+        const nonce = await readAdoptionNonce(hostHomeDir);
+        const consumed = await consumeHostStartAdoption(
+          "production",
+          serviceLabel,
+          nonce,
+        );
+        expect(consumed.kind).toBe("grant");
+        if (consumed.kind !== "grant")
+          throw new Error("protected grant missing");
+        expect(consumed.grant.protectedAdmission).toMatchObject({
+          ...admission,
+          innerLockToken: expect.any(String),
+        });
+        expect(await consumed.grant.validateLive()).toBe(true);
+        expect(await consumed.grant.acknowledgeSpawn()).toBe(true);
+        await consumed.grant.abandon();
+        await expect(
+          consumeHostStartAdoption("production", serviceLabel, nonce),
+        ).resolves.toMatchObject({ kind: "absent" });
+      } finally {
+        await inner.handle.release();
+      }
+    });
+  });
+
+  it("rejects fabricated, released, and wrong-slot inner lock handles", async () => {
+    const hostHomeDir = await freshHome();
+    homeRef.current = hostHomeDir;
+    await withUpdateContender(options(hostHomeDir), async (capability) => {
+      const innerPath = cliLockPath("production");
+      const admission = {
+        kind: "verified-install" as const,
+        installGeneration: "gen-1",
+      };
+      const publish = (handle: LockHandle, path: string) =>
+        publishProtectedHostStartAdoption(
+          capability,
+          hostHomeDir,
+          serviceLabel,
+          "terminal",
+          admission,
+          handle,
+          path,
+        );
+      const acquired = await acquireCanonicalCliLock("test-released");
+      if (acquired.kind !== "acquired")
+        throw new Error("test lock not acquired");
+      const fabricated: LockHandle = {
+        path: acquired.handle.path,
+        metadata: acquired.handle.metadata,
+        release: async () => undefined,
+      };
+      await expect(publish(fabricated, innerPath)).rejects.toThrow(
+        "inner lock is not owned",
+      );
+      await acquired.handle.release();
+      await expect(publish(acquired.handle, innerPath)).rejects.toThrow(
+        "inner lock is not owned",
+      );
+
+      const otherPath = `${innerPath}.other`;
+      const other = await acquireLock({
+        lockPath: otherPath,
+        reason: "test-wrong-slot",
+        waitMs: 0,
+        pollIntervalMs: 10,
+      });
+      if (other.kind !== "acquired")
+        throw new Error("other test lock not acquired");
+      try {
+        await expect(publish(other.handle, innerPath)).rejects.toThrow(
+          "inner lock is not owned",
+        );
+      } finally {
+        await other.handle.release();
+      }
+    });
+  });
+
+  it("rejects a replaced canonical lock token at child validation", async () => {
+    const hostHomeDir = await freshHome();
+    homeRef.current = hostHomeDir;
+    await withUpdateContender(options(hostHomeDir), async (capability) => {
+      const innerPath = cliLockPath("production");
+      const initial = await acquireCanonicalCliLock("test-replace");
+      if (initial.kind !== "acquired")
+        throw new Error("initial lock not acquired");
+      await publishProtectedHostStartAdoption(
+        capability,
+        hostHomeDir,
+        serviceLabel,
+        "terminal",
+        { kind: "verified-install", installGeneration: "gen-1" },
+        initial.handle,
+        innerPath,
+      );
+      const nonce = await readAdoptionNonce(hostHomeDir);
+      await initial.handle.release();
+      const replacement = await acquireLock({
+        lockPath: innerPath,
+        reason: "test-replacement",
+        waitMs: 0,
+        pollIntervalMs: 10,
+      });
+      if (replacement.kind !== "acquired")
+        throw new Error("replacement lock not acquired");
+      try {
+        const consumed = await consumeHostStartAdoption(
+          "production",
+          serviceLabel,
+          nonce,
+        );
+        expect(consumed.kind).toBe("grant");
+        if (consumed.kind !== "grant") throw new Error("grant missing");
+        expect(await consumed.grant.validateLive()).toBe(true);
+        expect(await consumed.grant.validateInnerLock(innerPath)).toBe(false);
+        await consumed.grant.abandon();
+      } finally {
+        await replacement.handle.release();
+      }
+    });
+  });
+
   it("lets the service-launched supervisor consume one live parent proof without reacquiring", async () => {
     const hostHomeDir = await freshHome();
     homeRef.current = hostHomeDir;

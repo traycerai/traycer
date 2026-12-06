@@ -46,6 +46,8 @@ import { updateAttemptLockPath } from "./paths";
  */
 export type UpdateMaintenanceExemption =
   | "stage-maintenance"
+  | "protected-stage-maintenance"
+  | "protected-service-maintenance"
   /**
    * ONE STEP of an uninstall that is not itself a removal: the packaged-macOS
    * login-item bootout (`unregisterHostLoginItemWithAttempt`) that Desktop's
@@ -195,7 +197,8 @@ export type UpdateMaintenanceExemption =
    * service/process recovery edge; it neither creates nor advances a v2
    * attempt and is deliberately distinct from Desktop activation.
    */
-  | "recovery-maintenance";
+  | "recovery-maintenance"
+  | "protected-recovery-maintenance";
 
 /**
  * The local installation facts a supervisor relaunch is admitted against.
@@ -1191,7 +1194,13 @@ async function withUpdateContenderInternal<T>(
     // record that changed under the lease - must never fail an admission that
     // was otherwise granted. The record simply survives to the next
     // acquisition, which is the same eventual outcome one tick later.
-    if (record.kind === "valid" && record.value.execution === "terminal") {
+    if (
+      options.admission !== "protected-recovery-maintenance" &&
+      options.admission !== "protected-stage-maintenance" &&
+      options.admission !== "protected-service-maintenance" &&
+      record.kind === "valid" &&
+      record.value.execution === "terminal"
+    ) {
       await pruneTerminalAttemptRecord({
         handle: acquisition.handle,
         expected: attemptIdentityOf(record.value),
@@ -1367,8 +1376,10 @@ function dispositionFor(
   switch (admission) {
     case "legacy-update-shadow":
     case "stage-maintenance":
+    case "protected-stage-maintenance":
       return "yield";
     case "service-maintenance":
+    case "protected-service-maintenance":
     case "desktop-activation-maintenance":
     // Two shipped Desktop sites take this to unregister the login item as
     // one STEP of an uninstall (`host-controller.ts#uninstallHost`,
@@ -1435,6 +1446,7 @@ function dispositionFor(
     // `desktop-activation-maintenance`.
     case "desktop-install-maintenance":
     case "recovery-maintenance":
+    case "protected-recovery-maintenance":
     case "attempt-executor":
       return "allow";
   }

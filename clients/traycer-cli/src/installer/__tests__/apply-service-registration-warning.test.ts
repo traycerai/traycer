@@ -213,7 +213,7 @@ vi.mock("../../store/paths", async () => {
 import { applyHostWithAttempt } from "../../host/update-mutation";
 import type { WithCliUpdateContenderOptions } from "../../host/update-contender";
 import type { UpdateMutationCapability } from "@traycer-clients/shared/host-update";
-import { currentInstallArch, currentInstallPlatform } from "../install";
+import { currentInstallArch, currentInstallPlatform } from "../platform";
 import { CLI_ERROR_CODES } from "../../runner/errors";
 import { reportServiceInstallKeptDisabled } from "../../service/registration-repair";
 import { serviceLabelFor } from "../../service/label";
