@@ -10,7 +10,12 @@ import type { ResponseOfMethod } from "../../../../shared/host-transport/host-me
 import type { HostAuth } from "../../internal/host-auth";
 import type { HostPidMetadata } from "../../host/pid-metadata";
 import type { HostInstallRecord } from "../../manifest/host-install";
-import type { RestartStop, ServiceController } from "../../service";
+import type {
+  RestartStop,
+  ServiceController,
+  ServiceLabel,
+  StopServiceOptions,
+} from "../../service";
 
 type HostStatusResponse = ResponseOfMethod<HostRpcRegistry, "host.status">;
 
@@ -202,6 +207,7 @@ import {
 } from "../../installer/install";
 import { CLI_ERROR_CODES, cliError } from "../../runner/errors";
 import { verifyServiceMutationAuthority } from "../../service/mutation-authority";
+import { requireCooperativeShutdown } from "../../service/platforms/required-cooperative-stop";
 import { __setAsyncProcessStartIdentityReaderForTest } from "../../store/process-identity";
 import {
   __setAsyncProcessLivenessReaderForTest,
@@ -1340,7 +1346,7 @@ describe("host activation-handoff command", () => {
     },
   );
 
-  it("a grant with nothing staged leaves the hand-off unfailed and the status unchanged", async () => {
+  it("a restart that already happened returns nothing-to-do with the target running and writes no attempt", async () => {
     const installed = await writeVerifiedInstalledHost();
     const startIdentity = formatDarwinProcessStartIdentity(
       "Sun Jan  1 00:00:00 2023",
@@ -1356,17 +1362,7 @@ describe("host activation-handoff command", () => {
     await publishInstalledRunningHost(startIdentity);
     const claims: unknown[] = [];
     fixture.hostRpc.mockImplementation((method: string, params: unknown) => {
-      if (method === "lifecycle.claimShutdown") {
-        claims.push(params);
-        return Promise.resolve(
-          isUpdateCauseClaim(params)
-            ? { granted: { token: "activation-grant" } }
-            : { denied: "busy" },
-        );
-      }
-      if (method === "lifecycle.releaseShutdown") {
-        return Promise.resolve({ released: true });
-      }
+      if (method === "lifecycle.claimShutdown") claims.push(params);
       const status = fixture.status;
       if (status === null) throw new Error("host status fixture is missing");
       return Promise.resolve(status);
@@ -1381,6 +1377,7 @@ describe("host activation-handoff command", () => {
       true,
     );
 
+    expect(claims).toEqual([]);
     expect(handoff).toEqual({
       outcome: "nothing-to-do",
       targetRunning: true,
@@ -1392,40 +1389,112 @@ describe("host activation-handoff command", () => {
     )(commandContext());
     expect(command.exitCode).toBe(0);
     expect(command.data).toEqual({ outcome: "nothing-to-do" });
-    for (const params of claims) {
-      expect(params).toMatchObject({
-        intent: "restart",
-        restartCause: "update",
-      });
-    }
-    const attempt = await readUpdateAttemptRecord(hostHomeDir(ENVIRONMENT));
-    if (attempt.kind === "valid") {
-      expect(attempt.value.phase).not.toBe("failed");
-    } else {
-      expect(attempt.kind).toBe("absent");
-    }
-    const last = await readHostUpdateLastAttempt(hostHomeDir(ENVIRONMENT));
-    if (last !== null) {
-      expect(last.outcome === "failed" || last.outcome === "refused").toBe(
-        false,
-      );
-    }
+    expect(claims).toEqual([]);
+    expect(await readUpdateAttemptRecord(hostHomeDir(ENVIRONMENT))).toEqual({
+      kind: "absent",
+    });
+    expect(
+      await readHostUpdateLastAttempt(hostHomeDir(ENVIRONMENT)),
+    ).toBeNull();
     const after = await hostStatusCommand(commandContext());
     expect(after.exitCode).toBe(0);
     expect(after.human).toBe(before.human);
     expect(after.data).toEqual(before.data);
-    const recorded = JSON.stringify({
-      attempt,
-      last,
-      status: after.data,
-      human: after.human,
-    });
-    expect(recorded).not.toContain(
-      "The update wasn't installed: its signature could not be verified.",
+  });
+
+  it("an activation still pending with nothing staged grants one update-cause claim and returns activated", async () => {
+    const installed = await writeVerifiedInstalledHost();
+    const startIdentity = formatDarwinProcessStartIdentity(
+      "Sun Jan  1 00:00:00 2023",
     );
-    expect(recorded).not.toContain(
-      "The update wasn't installed: its signature could not be checked now. Try again later.",
+    if (startIdentity === null)
+      throw new Error("the exact process stamp fixture is invalid");
+    __setProcessStartIdentityReaderForTest((pid) =>
+      pid === process.pid ? startIdentity : null,
+    );
+    __setAsyncProcessStartIdentityReaderForTest(async (pid) =>
+      pid === process.pid ? startIdentity : null,
+    );
+    await publishHostProcess(
+      process.pid,
+      RUNNING_RUNTIME_VERSION,
+      startIdentity,
+    );
+    fixture.activityBusy.mockResolvedValue(false);
+    const claims: unknown[] = [];
+    fixture.hostRpc.mockImplementation((method: string, params: unknown) => {
+      if (method === "lifecycle.claimShutdown") {
+        claims.push(params);
+        return Promise.resolve(
+          isUpdateCauseClaim(params)
+            ? { granted: { token: "activation-grant" } }
+            : { denied: "busy" },
+        );
+      }
+      if (method === "lifecycle.commitShutdown") {
+        __setAsyncProcessLivenessReaderForTest(async () => "dead");
+        return Promise.resolve({ committed: true });
+      }
+      if (method === "lifecycle.releaseShutdown") {
+        return Promise.resolve({ released: true });
+      }
+      const status = fixture.status;
+      if (status === null) throw new Error("host status fixture is missing");
+      return Promise.resolve(status);
+    });
+    fixture.serviceController.stopForRestart.mockImplementation(
+      async (
+        label: ServiceLabel,
+        options: StopServiceOptions,
+      ): Promise<RestartStop> => {
+        if (options.force) throw new Error("expected the cooperative stop");
+        if (options.shutdownMode !== "require-cooperative") {
+          throw new Error("expected the cooperative stop");
+        }
+        const stopped = await requireCooperativeShutdown(
+          label.environment,
+          "restart",
+          options,
+        );
+        if (stopped !== "stopped") {
+          throw new Error("the cooperative stop did not stand the host down");
+        }
+        return {
+          forcedRecycle: false,
+          cooperativeExit: true,
+          shutdownMode: options.shutdownMode,
+        };
+      },
+    );
+    fixture.serviceController.relaunchAfterRestart.mockImplementation(
+      async () => {
+        __setAsyncProcessLivenessReaderForTest(async (pid) =>
+          pid === process.pid ? "alive" : "dead",
+        );
+        await publishInstalledRunningHost(startIdentity);
+      },
     );
     expect(await readHostStagedRecord(ENVIRONMENT)).toBeNull();
+
+    const handoff = await submitDesktopActivationHandoff(
+      commandContext(),
+      INSTALLED_VERSION,
+      encodeInstallGeneration(installed),
+      true,
+    );
+
+    expect(claims).toEqual([
+      expect.objectContaining({
+        intent: "restart",
+        restartCause: "update",
+      }),
+    ]);
+    expect(handoff).toEqual({ outcome: "activated" });
+    expect(await readUpdateAttemptRecord(hostHomeDir(ENVIRONMENT))).toMatchObject(
+      {
+        kind: "valid",
+        value: { phase: "complete" },
+      },
+    );
   });
 });
