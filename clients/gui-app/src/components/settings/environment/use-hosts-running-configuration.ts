@@ -5,6 +5,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import { useConfigurationHostListQuery } from "@/hooks/environment/use-configuration-host-list-query";
+import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { localPickerRow } from "@/components/settings/environment/environment-picker-model";
 import {
   hostsRunningConfiguration,
@@ -66,8 +67,8 @@ export interface HostsRunningConfigurationRead {
    */
   readonly listEntryHash: string | null;
   /**
-   * `listEntryHash` while the reader asks for the list: the entry counts its
-   * refusals on that one entry, and starts over when it changes.
+   * `listEntryHash` while the list can be read: the entry counts its refusals
+   * on that one entry, and starts over when it changes.
    */
   readonly refusalIdentity: string | null;
   /** Authority refusals the read has recorded; the entry ends a wait on a new one. */
@@ -167,14 +168,29 @@ export function useHostsRunningConfigurationRead(
       retry,
     },
     listEntryHash,
-    refusalIdentity: enabled ? listEntryHash : null,
-    refusalCount:
-      enabled &&
-      environmentId !== null &&
-      list.error !== null &&
-      environmentReadData({ data: true, error: list.error }) === undefined
-        ? list.errorUpdateCount
-        : 0,
+    ...listRefusals(list, listEntryHash),
+  };
+}
+
+/**
+ * Only a read the query can make answers: with its cloud gate closed, a
+ * cached refusal is not a new one.
+ */
+function listRefusals(
+  list: {
+    readonly isEnabled: boolean;
+    readonly error: HostRpcError | null;
+    readonly errorUpdateCount: number;
+  },
+  listEntryHash: string | null,
+): Pick<HostsRunningConfigurationRead, "refusalIdentity" | "refusalCount"> {
+  if (!list.isEnabled) return { refusalIdentity: null, refusalCount: 0 };
+  const refused =
+    list.error !== null &&
+    environmentReadData({ data: true, error: list.error }) === undefined;
+  return {
+    refusalIdentity: listEntryHash,
+    refusalCount: refused ? list.errorUpdateCount : 0,
   };
 }
 

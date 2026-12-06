@@ -124,7 +124,8 @@ function ProvidersDeepLinkPlacing(props: {
   const failed = entry.failed || entry.retryStatus !== null;
   // A failure already cached when the hold mounted may predate the link, so
   // it is read again first. Once the hold has seen the entry unfailed (a read
-  // in flight or answered), a failure is a read made for this link.
+  // in flight or answered), a failure is a read made for this link. A new
+  // membership read starts that over; losing the read keeps what was seen.
   const [observation, setObservation] = useState(() => ({
     identity: entry.refusalIdentity,
     initialRefusalCount: entry.refusalCount,
@@ -136,7 +137,7 @@ function ProvidersDeepLinkPlacing(props: {
       : {
           identity: entry.refusalIdentity,
           initialRefusalCount: entry.refusalCount,
-          watching: false,
+          watching: entry.refusalIdentity === null && observation.watching,
         };
   if (current !== observation) setObservation(current);
   else if (!failed && !current.watching)
