@@ -193,6 +193,7 @@ import {
 } from "../../manifest/host-install";
 import {
   HOST_STAGED_RECORD_SCHEMA_VERSION,
+  readHostStagedRecord,
   writeHostStagedRecordAt,
 } from "../../manifest/host-staged";
 import {
@@ -216,6 +217,7 @@ import type { CommandContext } from "../../runner/runner";
 import type { HostStagedRecord } from "../../manifest/host-staged";
 import { createMacosController } from "../../service/platforms/macos";
 import { buildHostActivationHandoffCommand } from "../host-activation-handoff";
+import { hostStatusCommand } from "../host-status";
 import { buildHostApplyCommand } from "../host-apply";
 import { buildHostUpdateCommand } from "../host-update";
 import type { HostUpdateArgs } from "../host-update";
@@ -335,6 +337,17 @@ async function publishInstalledRunningHost(
     ...currentStatus,
     hostVersion: INSTALLED_RUNTIME_VERSION,
   };
+}
+
+function isUpdateCauseClaim(params: unknown): boolean {
+  return (
+    typeof params === "object" &&
+    params !== null &&
+    "intent" in params &&
+    params.intent === "restart" &&
+    "restartCause" in params &&
+    params.restartCause === "update"
+  );
 }
 
 function commandContext(): CommandContext {
@@ -1326,4 +1339,93 @@ describe("host activation-handoff command", () => {
       expect(await readFile(mirrorPath, "utf8")).toBe(appliedMirror);
     },
   );
+
+  it("a grant with nothing staged leaves the hand-off unfailed and the status unchanged", async () => {
+    const installed = await writeVerifiedInstalledHost();
+    const startIdentity = formatDarwinProcessStartIdentity(
+      "Sun Jan  1 00:00:00 2023",
+    );
+    if (startIdentity === null)
+      throw new Error("the exact process stamp fixture is invalid");
+    __setProcessStartIdentityReaderForTest((pid) =>
+      pid === process.pid ? startIdentity : null,
+    );
+    __setAsyncProcessStartIdentityReaderForTest(async (pid) =>
+      pid === process.pid ? startIdentity : null,
+    );
+    await publishInstalledRunningHost(startIdentity);
+    const claims: unknown[] = [];
+    fixture.hostRpc.mockImplementation((method: string, params: unknown) => {
+      if (method === "lifecycle.claimShutdown") {
+        claims.push(params);
+        return Promise.resolve(
+          isUpdateCauseClaim(params)
+            ? { granted: { token: "activation-grant" } }
+            : { denied: "busy" },
+        );
+      }
+      if (method === "lifecycle.releaseShutdown") {
+        return Promise.resolve({ released: true });
+      }
+      const status = fixture.status;
+      if (status === null) throw new Error("host status fixture is missing");
+      return Promise.resolve(status);
+    });
+    expect(await readHostStagedRecord(ENVIRONMENT)).toBeNull();
+    const before = await hostStatusCommand(commandContext());
+
+    const handoff = await submitDesktopActivationHandoff(
+      commandContext(),
+      INSTALLED_VERSION,
+      encodeInstallGeneration(installed),
+      true,
+    );
+
+    const allowed =
+      handoff.outcome === "activated" ||
+      (handoff.outcome === "nothing-to-do" && handoff.targetRunning);
+    expect(allowed).toBe(true);
+    const command = await buildHostActivationHandoffCommand(
+      INSTALLED_VERSION,
+      encodeInstallGeneration(installed),
+      true,
+    )(commandContext());
+    expect(command.exitCode).toBe(0);
+    expect(command.data).toMatchObject({ outcome: handoff.outcome });
+    for (const params of claims) {
+      expect(params).toMatchObject({
+        intent: "restart",
+        restartCause: "update",
+      });
+    }
+    const attempt = await readUpdateAttemptRecord(hostHomeDir(ENVIRONMENT));
+    if (attempt.kind === "valid") {
+      expect(attempt.value.phase).not.toBe("failed");
+    } else {
+      expect(attempt.kind).toBe("absent");
+    }
+    const last = await readHostUpdateLastAttempt(hostHomeDir(ENVIRONMENT));
+    if (last !== null) {
+      expect(last.outcome === "failed" || last.outcome === "refused").toBe(
+        false,
+      );
+    }
+    const after = await hostStatusCommand(commandContext());
+    expect(after.exitCode).toBe(0);
+    expect(after.human).toBe(before.human);
+    expect(after.data).toEqual(before.data);
+    const recorded = JSON.stringify({
+      attempt,
+      last,
+      status: after.data,
+      human: after.human,
+    });
+    expect(recorded).not.toContain(
+      "The update wasn't installed: its signature could not be verified.",
+    );
+    expect(recorded).not.toContain(
+      "The update wasn't installed: its signature could not be checked now. Try again later.",
+    );
+    expect(await readHostStagedRecord(ENVIRONMENT)).toBeNull();
+  });
 });
