@@ -28,9 +28,10 @@ export class UndeliveredSendsUnavailableError extends Error {
 }
 
 /**
- * Main could neither prove the change saved nor put it back. Unlike any
- * other unavailable answer, the change is on disk: main serves it and tells
- * every window, and the store is reloaded from main.
+ * Main did not prove the change saved. When it kept the change in place, it
+ * serves the change and tells every window; otherwise it puts back what
+ * windows were last told before it serves anything. Either way nothing is
+ * built on it, and a value read back is no proof.
  */
 export class UndeliveredSendsUndecidedError extends UndeliveredSendsUnavailableError {
   constructor(reason: string) {
