@@ -29,6 +29,8 @@ import type {
   TileLayoutNode,
 } from "@/stores/epics/canvas/types";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import { chatPowers } from "@/lib/bots-in-tasks/chat-powers";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
 import {
   MANUAL_TILE_OPEN,
@@ -1123,13 +1125,12 @@ function landingMayChoose(
  * same id is a different chat. A record that names no owner leaves nothing
  * out here; the parent rule still keeps its agents and threads out. The
  * person's own chat on another computer that the task holds no row of is read
- * by {@link landingMayChoose} as well: nothing here states its kind, so it is
- * left out unless it is open. A teammate's chat is one the person only views,
- * which the read-only rule does not close.
+ * by {@link landingMayChooseCloudRow}. A teammate's chat is one the person
+ * only views, which the read-only rule does not close.
  */
 function landingCloudChatAmong(args: {
   readonly cloudChatList:
-    | { readonly chats: readonly CloudChatSummary[] }
+    | { readonly chats: readonly CloudChatSummaryV13[] }
     | undefined;
   readonly records: ReadonlyArray<AutoOpenRecord>;
   readonly candidates: ReadonlyArray<AutoOpenRecord>;
@@ -1157,12 +1158,46 @@ function landingCloudChatAmong(args: {
     } else if (
       cloudRowIsViewersOwn(chat) &&
       !Object.hasOwn(chats, chatId) &&
-      !landingMayChoose(epicState, chatId, chat.ownerHostId, laneHostId)
+      !landingMayChooseCloudRow(epicState, chat, laneHostId)
     ) {
       leftOut.add(key);
     }
   }
   return landingCloudChat(cloudChats, leftOut);
+}
+
+/**
+ * Whether a landing may choose the person's own chat on another computer that
+ * only the cloud lists, read as a row stating the kind the cloud states: a bot
+ * that is open there. A row the cloud states no kind for is left out unless
+ * this window made it, and so are an agent's chat and a thread, which a
+ * landing never chooses.
+ */
+function landingMayChooseCloudRow(
+  epicState: Pick<OpenEpicState, "chatMigration">,
+  chat: CloudChatSummaryV13,
+  laneHostId: string | null,
+): boolean {
+  if (chat.chatKind === "agent" || chat.chatKind === "thread") return false;
+  if (chat.threadOf !== undefined) return false;
+  const { chatId, ownerUserId } = chat.identity;
+  const hostId = chat.ownerHostId;
+  return (
+    chatPowers(
+      {
+        chatId,
+        hostId,
+        record: {
+          chatId,
+          ownerUserId,
+          chatKind: chat.chatKind ?? null,
+          threadOf: null,
+        },
+      },
+      { laneHostId, result: epicState.chatMigration.result },
+      readChatPowersFacts(chatId, hostId, laneHostId),
+    ) === "full"
+  );
 }
 
 /**
