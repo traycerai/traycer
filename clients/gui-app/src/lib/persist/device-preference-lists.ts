@@ -33,13 +33,6 @@ export const DEVICE_PREFERENCE_LISTS: Readonly<
     whenFull: "refuse",
     whenHeld: "keep",
   },
-  "bot-search-recents": {
-    field: "recents",
-    cap: 10,
-    at: "start",
-    whenFull: "evict",
-    whenHeld: "move",
-  },
   "update-banner-dismissed": {
     field: "landingDismissedAttemptIds",
     cap: 32,
