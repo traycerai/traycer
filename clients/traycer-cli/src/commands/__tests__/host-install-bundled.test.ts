@@ -50,15 +50,11 @@ const fake = vi.hoisted(() => ({
   manifestUrl: "",
   beforeSwap: vi.fn(),
   beforeSwapCommit: vi.fn(),
-  shutdownClaim: vi.fn(),
-  serviceStop: vi.fn(),
   releasedHostUpdateShutdown: vi.fn<() => Promise<undefined>>(),
   createServiceInstallLifecycle: vi.fn(() => ({
     lifecycle: {
       beforeSwap: async () => {
         fake.beforeSwap();
-        fake.shutdownClaim();
-        fake.serviceStop();
       },
       beforeSwapCommit: async () => fake.beforeSwapCommit(),
       afterSwap: async () => {},
@@ -176,8 +172,6 @@ beforeEach(() => {
   fake.createServiceInstallLifecycle.mockClear();
   fake.beforeSwap.mockClear();
   fake.beforeSwapCommit.mockClear();
-  fake.shutdownClaim.mockClear();
-  fake.serviceStop.mockClear();
   fake.releasedHostUpdateShutdown.mockReset().mockResolvedValue(undefined);
   fake.registryClient.mockReset();
   fake.serviceManagerUnreachable.mockReset();
@@ -505,8 +499,6 @@ describe("host install --bundled", () => {
     expect(fake.createServiceInstallLifecycle).toHaveBeenCalledTimes(1);
     expect(fake.beforeSwap).not.toHaveBeenCalled();
     expect(fake.beforeSwapCommit).not.toHaveBeenCalled();
-    expect(fake.shutdownClaim).not.toHaveBeenCalled();
-    expect(fake.serviceStop).not.toHaveBeenCalled();
     expect(existsSync(hostInstallDir("production"))).toBe(false);
   });
 
@@ -602,8 +594,6 @@ describe("host install from the signed registry", () => {
     expect(fake.createServiceInstallLifecycle).toHaveBeenCalledTimes(1);
     expect(fake.beforeSwap).not.toHaveBeenCalled();
     expect(fake.beforeSwapCommit).not.toHaveBeenCalled();
-    expect(fake.shutdownClaim).not.toHaveBeenCalled();
-    expect(fake.serviceStop).not.toHaveBeenCalled();
     expect(existsSync(hostInstallDir("production"))).toBe(false);
   });
 });
@@ -619,8 +609,6 @@ describe("host ensure from the signed registry", () => {
     });
     expect(fake.createServiceInstallLifecycle).not.toHaveBeenCalled();
     expect(fake.releasedHostUpdateShutdown).not.toHaveBeenCalled();
-    expect(fake.shutdownClaim).not.toHaveBeenCalled();
-    expect(fake.serviceStop).not.toHaveBeenCalled();
     expect(existsSync(hostInstallDir("production"))).toBe(false);
   });
 
