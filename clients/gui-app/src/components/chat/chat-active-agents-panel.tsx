@@ -40,8 +40,10 @@ export function ActiveAgentsPanel(props: {
   // idling while its sub-agents work).
   const runningCount =
     props.descendants.length + (props.self.activity === false ? 0 : 1);
-  // Mid-turn is what lights the header, as it lights the compact chip: an agent
-  // kept alive by background work alone is counted but has nothing running.
+  // The `turn` tier is what lights the header, as it lights the compact chip:
+  // an agent kept alive by background work alone is counted but has nothing
+  // running. The tier is the host's: it also covers a prompt queued for
+  // dispatch and a native sub-agent still working after the turn.
   const midTurn =
     props.self.activity === "turn" ||
     props.descendants.some((agent) => agent.activity === "turn");
@@ -125,7 +127,7 @@ export function ActiveAgentsHeader({
 }: {
   open: boolean;
   runningCount: number;
-  /** An agent in the list is mid-turn. */
+  /** An agent in the list is in the `turn` tier. */
   midTurn: boolean;
 }) {
   return (

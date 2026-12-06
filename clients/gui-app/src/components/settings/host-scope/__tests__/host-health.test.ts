@@ -189,13 +189,7 @@ describe("deriveHostHealth — connectivity mapping for a remote row", () => {
   /**
    * `connectable` is a cloud lease with a 15-minute TTL and nothing in
    * this app has dialled the machine, so the row states the report rather than
-   * asserting liveness — and, more importantly, draws NO green dot.
-   *
-   * The dot is the part this pins hardest. `deriveHostPresence` has always
-   * carried the invariant "no green dot without live evidence", and its own
-   * `connectable` arm violated it by naming the stale lease as live evidence.
-   * A host that died dirty therefore kept a green Online for up to a quarter of
-   * an hour, extended further by the 60s keep-warm linger.
+   * asserting liveness: never "Online", and the idle tone.
    */
   it("maps a never-dialled connectable host to Reported reachable", () => {
     const health = deriveHostHealth({
@@ -207,7 +201,6 @@ describe("deriveHostHealth — connectivity mapping for a remote row", () => {
 
     expect(health.state).toBe("reported-reachable");
     expect(health.label).toBe("Reported reachable");
-    // The overclaim, in both of its forms.
     expect(health.label).not.toBe("Online");
     // Not a fault either — nothing is wrong, we simply have not looked.
     expect(health.tone).toBe("idle");

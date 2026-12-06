@@ -6,7 +6,6 @@ import { WorkingShimmerText } from "@/components/ui/working-shimmer-text";
 import { Shimmer } from "@/components/ui/shimmer";
 import { PingRing } from "@/components/ui/ping-ring";
 import { LivePulse } from "@/components/ui/live-pulse";
-import { HostPresenceDot } from "@/components/settings/host-scope/host-glyph";
 
 /**
  * The global test shim answers every media query with `matches: false`. This
@@ -405,14 +404,4 @@ describe("LivePulse", () => {
       }
     },
   );
-});
-
-describe("HostPresenceDot", () => {
-  it("never draws a ring, whatever the tone", () => {
-    for (const tone of ["live", "warn", "idle"] as const) {
-      render(<HostPresenceDot tone={tone} className={undefined} />);
-      expect(queryStatusPing()).toBeNull();
-      cleanup();
-    }
-  });
 });

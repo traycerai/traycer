@@ -5644,11 +5644,20 @@ describe("ResourceMonitorPopover · custom trigger", () => {
             }
           />
         </Profiler>
+        {/* A reading outside the profiled wrapper: it must redraw, or the
+            sample never reached the store and the silence proves nothing. */}
+        <ResourceMonitorPopover
+          trigger="header-button"
+          form="inline"
+          claimsOpenAction={false}
+        />
       </TooltipProvider>,
     );
     act(() => {
       stub.emit().onSnapshot(projection({ app: app(), owners: [owner({})] }));
     });
+    const reading = screen.getByTestId("resource-monitor-header-button");
+    const before = reading.getAttribute("aria-label");
     commits.mockClear();
 
     act(() => {
@@ -5661,6 +5670,7 @@ describe("ResourceMonitorPopover · custom trigger", () => {
       );
     });
 
+    expect(reading.getAttribute("aria-label")).not.toBe(before);
     expect(commits).not.toHaveBeenCalled();
   });
 
