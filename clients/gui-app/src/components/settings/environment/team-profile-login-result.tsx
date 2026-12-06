@@ -68,7 +68,11 @@ export function TeamProfileLoginResult(
   if (result.kind === "target-refused")
     return (
       <ResultFooter
-        message={teamSignInRefusalText(result.targetRefusal, props.teamName)}
+        message={
+          result.targetRefusal === "not-available-yet"
+            ? "Sign-in did not start. Try again when ready."
+            : teamSignInRefusalText(result.targetRefusal, props.teamName)
+        }
         onDone={props.onClose}
         action={null}
       />
