@@ -811,10 +811,17 @@ function ComputerLandingComposer(
     () => buildChatRunSettings(toolbarStore.getState()),
     [toolbarSettingsKey, toolbarStore],
   );
+  const readyDraftKey = draftId ?? props.pendingCreateId;
+  // A closed tab keeps a non-empty draft (and may keep this composer mounted);
+  // its runtime goes with the tab.
+  const readyDraftClosed = useLandingDraftStore(
+    (state) =>
+      state.drafts.find((entry) => entry.id === readyDraftKey)?.closed === true,
+  );
   useReadyDraftSession({
-    draftId: draftId ?? props.pendingCreateId,
+    draftId: readyDraftKey,
     hostId: resolvedHostId,
-    hasText: hasSubmittableContent,
+    hasText: hasSubmittableContent && !readyDraftClosed,
     contentRevision: runtimeState.content,
     settings: readyDraftSettings,
     workspacePaths: readyDraftWorkspacePaths,
