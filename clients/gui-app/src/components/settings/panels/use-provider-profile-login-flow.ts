@@ -1507,7 +1507,8 @@ export function useProviderDestinationLoginFlow(
               return;
             }
             const outcome =
-              target !== null
+              target !== null ||
+              (profileOutcomes === null && profileOutcome?.kind !== "target-refused")
                 ? null
                 : resolveProfileOutcome(
                     profileOutcome,
