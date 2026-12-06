@@ -813,7 +813,7 @@ function IdleSettingsForm(props: {
       <SandboxPeriodField
         label="Suspend when idle for (at least 2 minutes)"
         draft={idle}
-        placeholder="30"
+        placeholder={String(SANDBOX_DEFAULT_IDLE_MINUTES)}
         disabled={props.pending}
         refusal={idleRefusal}
         testId="sandbox-idle-settings-idle"
