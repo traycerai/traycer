@@ -2,6 +2,7 @@ import {
   chatRunSettingsSchema,
   chatRunSettingsSchemaPreProfileBinding,
 } from "@traycer/protocol/persistence/epic/foundation";
+import { chatKindSchema } from "@traycer/protocol/host/epic/chat-records";
 /**
  * `chat.subscribe` - versioned streaming-RPC contract for a single host-owned
  * GUI chat session. The LATEST minor is whatever `registry.ts` says it is
@@ -9004,12 +9005,60 @@ const accountWaitFieldsV146 = {
   ),
 };
 
+/**
+ * The chat's own host's answer to a person's write: the code and sentence the
+ * chat stream's ack carries when it refuses one (an agent's chat, or an old
+ * chat being updated or not checked). `code` is an open string.
+ */
+export const chatPersonWriteRefusalSchema = lazySchema(() =>
+  z.object({
+    code: z.string().min(1),
+    reason: z.string().min(1),
+  }),
+);
+export type ChatPersonWriteRefusal = z.infer<
+  typeof chatPersonWriteRefusalSchema
+>;
+
+/**
+ * `chat.subscribe@1.50`: the snapshot states the chat's committed kind
+ * (`null`: none stated) and the host's answer to a person's write (`null`:
+ * accepted), read the way the host's own gate reads it. Absent means the host
+ * does not say: an older host, or a line below 1.50. A reader takes that as
+ * unknown, never as open, so a value it cannot read decodes as absent too,
+ * never as `null`.
+ */
+const personWriteFieldsV150 = {
+  chatKind: lazySchema(() =>
+    chatKindSchema.nullable().optional().catch(undefined),
+  ),
+  personWriteRefusal: lazySchema(() =>
+    chatPersonWriteRefusalSchema.nullable().optional().catch(undefined),
+  ),
+};
+
+/**
+ * `chat.subscribe@1.50`: the snapshot's `chatKind` and `personWriteRefusal`
+ * changed. Sent to a subscriber only when they differ from what it was last
+ * sent; never below 1.50 (dropped there, not a floor).
+ */
+const chatSubscribePersonWriteChangedServerFrameSchema = lazySchema(() =>
+  z.object({
+    kind: z.literal("personWriteChanged"),
+    ...textFrameFields,
+    ...chatReferenceFields,
+    chatKind: chatKindSchema.nullable(),
+    personWriteRefusal: chatPersonWriteRefusalSchema.nullable(),
+  }),
+);
+
 export const chatSnapshotSchema = lazySchema(() =>
   chatSnapshotSchemaPreUltracode.extend({
     chat: chatSchemaLive,
     queue: chatQueueStateSchema,
     ...ultracodeFallbackFields,
     ...deliveryWorktreeIntentFields,
+    ...personWriteFieldsV150,
   }),
 );
 export const openChatSnapshotSchema = lazySchema(() =>
@@ -9018,6 +9067,7 @@ export const openChatSnapshotSchema = lazySchema(() =>
     queue: openChatQueueStateSchema,
     ...ultracodeFallbackFields,
     ...deliveryWorktreeIntentFields,
+    ...personWriteFieldsV150,
   }),
 );
 export const chatWindowedSnapshotSchema = lazySchema(() =>
@@ -9027,6 +9077,7 @@ export const chatWindowedSnapshotSchema = lazySchema(() =>
     queue: chatQueueStateSchema,
     ...ultracodeFallbackFields,
     ...deliveryWorktreeIntentFields,
+    ...personWriteFieldsV150,
   }),
 );
 const openChatWindowedSnapshotSchemaV141 = lazySchema(() =>
@@ -9071,6 +9122,7 @@ const openChatWindowedSnapshotSchemaV147 = lazySchema(() =>
 export const openChatWindowedSnapshotSchema = lazySchema(() =>
   openChatWindowedSnapshotSchemaPreAccountWait.extend({
     queue: openChatQueueStateSchema,
+    ...personWriteFieldsV150,
   }),
 );
 const chatSubscribeCommonServerFrameSchemasOpenHarnessV141 =
@@ -9364,27 +9416,38 @@ const openChatSubscribeWindowedServerFrameSchemaV148 = lazySchema(() =>
     runtimeEvent: openRuntimeEventSchemaPreQuotedPerson,
   }),
 );
-/** The open server frame `chat.subscribe@1.50` ships: 1.49's frames with a tool call's quoted person message. */
+/**
+ * The open server frame `chat.subscribe@1.50` ships: 1.49's frames with a tool
+ * call's quoted person message, the snapshot's `chatKind` and
+ * `personWriteRefusal`, and `personWriteChanged`.
+ */
 const openChatSubscribeWindowedServerFrameSchemaV150 = lazySchema(() =>
-  composeOpenChatWindowedServerFrameSchema({
-    snapshot: openChatWindowedSnapshotSchemaV147.extend({
-      tail: openChatTranscriptWindowSchema,
-    }),
-    turnState: chatSubscribeTurnStateChangedServerFrameSchemaV146,
-    range: openChatRangeResponseSchema,
-    runtimeEvent: openRuntimeEventSchema,
-  }),
+  z.discriminatedUnion("kind", [
+    ...composeOpenChatWindowedServerFrameSchema({
+      snapshot: openChatWindowedSnapshotSchemaV147.extend({
+        tail: openChatTranscriptWindowSchema,
+        ...personWriteFieldsV150,
+      }),
+      turnState: chatSubscribeTurnStateChangedServerFrameSchemaV146,
+      range: openChatRangeResponseSchema,
+      runtimeEvent: openRuntimeEventSchema,
+    }).options,
+    chatSubscribePersonWriteChangedServerFrameSchema,
+  ]),
 );
 
 export const openChatSubscribeWindowedServerFrameSchema = lazySchema(() =>
-  composeOpenChatWindowedServerFrameSchema({
-    snapshot: openChatWindowedSnapshotSchema.extend({
-      tail: openChatTranscriptWindowSchema,
-    }),
-    turnState: chatSubscribeTurnStateChangedServerFrameSchemaV144,
-    range: openChatRangeResponseSchema,
-    runtimeEvent: openRuntimeEventSchema,
-  }),
+  z.discriminatedUnion("kind", [
+    ...composeOpenChatWindowedServerFrameSchema({
+      snapshot: openChatWindowedSnapshotSchema.extend({
+        tail: openChatTranscriptWindowSchema,
+      }),
+      turnState: chatSubscribeTurnStateChangedServerFrameSchemaV144,
+      range: openChatRangeResponseSchema,
+      runtimeEvent: openRuntimeEventSchema,
+    }).options,
+    chatSubscribePersonWriteChangedServerFrameSchema,
+  ]),
 );
 export const chatSubscribeServerFrameSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
@@ -9397,6 +9460,7 @@ export const chatSubscribeServerFrameSchema = lazySchema(() =>
     chatSubscribeHeldUpdatesChangedServerFrameSchema,
     chatSubscribeThinkingTokensServerFrameSchema,
     messageDeliveryChangedServerFrameSchemaV142,
+    chatSubscribePersonWriteChangedServerFrameSchema,
     ...chatSubscribeCommonServerFrameSchemasV141,
     blockDeltaServerFrameSchema(runtimeEventSchema),
   ]),
@@ -9752,6 +9816,7 @@ export const chatSubscribeWindowedServerFrameSchema = lazySchema(() =>
     chatSubscribeHeldUpdatesChangedServerFrameSchema,
     chatSubscribeThinkingTokensServerFrameSchema,
     messageDeliveryChangedServerFrameSchemaV142,
+    chatSubscribePersonWriteChangedServerFrameSchema,
     ...chatSubscribeCommonServerFrameSchemasV141,
     blockDeltaServerFrameSchema(runtimeEventSchemaPreSandboxSetupProposal),
   ]),

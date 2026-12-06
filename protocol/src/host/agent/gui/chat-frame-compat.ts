@@ -1724,6 +1724,31 @@ export const CHAT_SUBSCRIBE_CHECKPOINT_ARTIFACT_KINDS_MINOR = 33;
  */
 export const CHAT_SUBSCRIBE_QUOTED_PERSON_MESSAGE_MINOR = 50;
 
+/**
+ * Older peers receive no `personWriteChanged` frame (dropped, never a floor)
+ * and a snapshot without `chatKind` and `personWriteRefusal`: the chat's own
+ * host's answer to a person's write. A reader takes the keys' absence as
+ * unknown, never as open.
+ *
+ * Rides the same unreleased 1.50 as
+ * {@link CHAT_SUBSCRIBE_QUOTED_PERSON_MESSAGE_MINOR}, under its rule: if
+ * `main` reaches its own 1.50 first, this line is renumbered above main's at
+ * the merge and this threshold moves with it; once a released host speaks
+ * 1.50, a new field needs a new minor, a strip below it and a
+ * `COMPATIBILITY.md` entry.
+ */
+export const CHAT_SUBSCRIBE_PERSON_WRITE_MINOR = 50;
+
+export function chatSubscribeSupportsPersonWrite(
+  negotiated: SchemaVersion | null,
+): boolean {
+  return (
+    negotiated !== null &&
+    negotiated.major === 1 &&
+    negotiated.minor >= CHAT_SUBSCRIBE_PERSON_WRITE_MINOR
+  );
+}
+
 export const CHAT_SUBSCRIBE_ULTRACODE_MINOR = 41;
 
 export function chatLineCarriesUltracode(

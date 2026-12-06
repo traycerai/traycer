@@ -356,6 +356,8 @@ describe("chatSubscribeWindowedServerFrameSchema's frame kinds", () => {
     "worktreeStateChanged",
     "pong",
     "blockDelta",
+    // `1.50`: the chat's kind and its answer to a person's write, restated.
+    "personWriteChanged",
   ].sort();
 
   it("admits exactly this literal list of server frame kinds", () => {
