@@ -32,7 +32,7 @@ describe("ChatComposerEditorSlot", () => {
     it("uses a compact steering hint in a narrow composer", () => {
       narrowState.value = true;
 
-      renderEditorSlot({ steerHintActive: true });
+      renderEditorSlot();
 
       expect(screen.getByTestId("composer-placeholder").textContent).toBe(
         `${modLabel()}+Enter to steer`,
@@ -40,7 +40,7 @@ describe("ChatComposerEditorSlot", () => {
     });
 
     it("keeps the queue-and-steer discovery hint in a wide composer", () => {
-      renderEditorSlot({ steerHintActive: true });
+      renderEditorSlot();
 
       expect(screen.getByTestId("composer-placeholder").textContent).toContain(
         "Enter to queue",
@@ -49,11 +49,7 @@ describe("ChatComposerEditorSlot", () => {
   });
 });
 
-interface RenderEditorSlotOptions {
-  readonly steerHintActive: boolean;
-}
-
-function renderEditorSlot(options: RenderEditorSlotOptions): void {
+function renderEditorSlot(): void {
   render(
     <ChatComposerEditorSlot
       ref={createRef<ComposerPromptEditorHandle>()}
@@ -69,7 +65,7 @@ function renderEditorSlot(options: RenderEditorSlotOptions): void {
       onFocus={() => undefined}
       onSelectionChange={() => undefined}
       onSubmit={() => undefined}
-      steerHintActive={options.steerHintActive}
+      steerHintActive
       onPaste={() => undefined}
       onDragOver={() => undefined}
       onDrop={() => undefined}
