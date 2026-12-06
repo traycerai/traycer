@@ -17,6 +17,7 @@ import {
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import { guiHarnessIdToProviderId } from "@/lib/provider-ordering";
 import {
+  listOffersSignIns,
   profileCommitId,
   profileTerminalAccountLine,
   removedProfilesForProvider,
@@ -60,6 +61,7 @@ export function PickerProfileDropdown(props: PickerProfileDropdownProps) {
         props={props}
         usagePresentation={null}
         removedProfiles={NO_REMOVED_PROFILES}
+        offersSignIns={false}
       />
     );
   }
@@ -104,6 +106,7 @@ function ProfileUsagePickerProfileDropdown({
         runTargetProvidersQuery.data,
         providerId,
       )}
+      offersSignIns={listOffersSignIns(runTargetProvidersQuery.data)}
     />
   );
 }
@@ -209,6 +212,7 @@ interface PickerProfileDropdownViewInput {
   readonly props: PickerProfileDropdownProps;
   readonly usagePresentation: ProfileDropdownUsagePresentation | null;
   readonly removedProfiles: readonly RemovedProviderProfile[];
+  readonly offersSignIns: boolean;
 }
 
 // The directory is read only when a row that is this computer's Terminal login is listed.
@@ -233,6 +237,7 @@ function PickerProfileDropdownRows({
   props,
   usagePresentation,
   removedProfiles,
+  offersSignIns,
   computerName,
 }: PickerProfileDropdownViewInput & {
   readonly computerName: string | null;
@@ -259,6 +264,7 @@ function PickerProfileDropdownRows({
       admissionByProfileId={props.admissionByProfileId}
       showTerminalBadge
       terminalComputerName={computerName}
+      offersSignIns={offersSignIns}
     />
   );
 }

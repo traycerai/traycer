@@ -1,3 +1,4 @@
+import { ProfileUsageSignInMenuItem } from "@/components/providers/profile-usage-sign-in-menu-item";
 import { CheckIcon, ChevronDown, Plus } from "lucide-react";
 import {
   DropdownMenu,
@@ -40,6 +41,7 @@ import { ProfileUsageCompactMeter } from "@/components/providers/profile-usage-c
 import { cn } from "@/lib/utils";
 import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
 import {
+  Fragment,
   useId,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -131,6 +133,10 @@ interface ProfileDropdownProps {
    *  that row in its label instead, and passes `false`. */
   readonly showTerminalBadge: boolean;
   readonly terminalComputerName: string | null;
+  /** The answering host's `providers.list` `offersSignIns`, which names where
+   *  a row with no home is missing. Team records carry no presence, so the
+   *  Team sections pass `false`. */
+  readonly offersSignIns: boolean;
 }
 
 /**
@@ -176,6 +182,7 @@ function ProfileDropdownView({
     admissionByProfileId,
     showTerminalBadge,
     terminalComputerName,
+    offersSignIns,
   } = props;
   const rowIdPrefix = useId();
   const triggerId = `${rowIdPrefix}-trigger`;
@@ -219,6 +226,7 @@ function ProfileDropdownView({
     onSelectProfile,
     showTerminalBadge,
     terminalComputerName,
+    offersSignIns,
   };
 
   return (
@@ -312,18 +320,24 @@ function ProfileDropdownView({
         }}
       >
         {profiles.map((profile, index) => (
-          <ProfileDropdownRow
-            key={profile.profileId}
-            profile={profile}
-            index={index}
-            shortcutIndex={
-              profiles
-                .slice(0, index)
-                .filter((candidate) => shortcutProfiles.includes(candidate))
-                .length
-            }
-            context={rowContext}
-          />
+          <Fragment key={profile.profileId}>
+            <ProfileDropdownRow
+              profile={profile}
+              index={index}
+              shortcutIndex={
+                profiles
+                  .slice(0, index)
+                  .filter((candidate) => shortcutProfiles.includes(candidate))
+                  .length
+              }
+              context={rowContext}
+            />
+            <ProfileUsageSignInMenuItem
+              profile={profile}
+              entry={usagePresentation?.entries.get(profileCommitId(profile))}
+              isHostReady={usagePresentation?.isHostReady === true}
+            />
+          </Fragment>
         ))}
         {onCreateProfile !== null ? (
           <>
@@ -436,6 +450,7 @@ interface ProfileDropdownRowContext {
   readonly onSelectProfile: ProfileDropdownProps["onSelectProfile"];
   readonly showTerminalBadge: boolean;
   readonly terminalComputerName: string | null;
+  readonly offersSignIns: boolean;
 }
 
 interface ProfileDropdownRowState {
@@ -465,6 +480,7 @@ function ProfileDropdownRow(props: {
     admissionByProfileId: props.context.admissionByProfileId,
     showTerminalBadge: props.context.showTerminalBadge,
     terminalComputerName: props.context.terminalComputerName,
+    offersSignIns: props.context.offersSignIns,
   });
   const enablementPending =
     props.context.profileEnablementPending?.(state.commitId) ??
@@ -839,8 +855,12 @@ function computeProfileRowState(input: {
   > | null;
   readonly showTerminalBadge: boolean;
   readonly terminalComputerName: string | null;
+  readonly offersSignIns: boolean;
 }): ProfileDropdownRowState {
-  const statusSuffix = profileRowStatusSuffix(input.profile);
+  const statusSuffix = profileRowStatusSuffix(
+    input.profile,
+    input.offersSignIns,
+  );
   const commitId = profileCommitId(input.profile);
   const label = profileDisplayLabel(input.profile);
   const shortcutHint = input.shortcutHintForIndex(input.index);
@@ -963,5 +983,6 @@ function profileRowAccessibleLabelBase(
     return `${label}, ${input.statusSuffix}`;
   }
   const selection = input.selected ? "Selected" : "Not selected";
-  return `${label}, ${profileAuthStatusText(input.profile)}, ${selection}, ${profileUsageAccessibleStatus(input.usageEntry.projection)}`;
+  const status = input.statusSuffix ?? profileAuthStatusText(input.profile);
+  return `${label}, ${status}, ${selection}, ${profileUsageAccessibleStatus(input.usageEntry.projection)}`;
 }

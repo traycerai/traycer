@@ -42,6 +42,7 @@ import {
   type ProviderProfileLoginFlow,
 } from "./use-provider-profile-login-flow";
 import { CredentialRefusalNote } from "@/components/providers/credential-refusal-note";
+import { profileSignInReconnects } from "@/components/providers/provider-profile-model";
 import type { CachedProviderProfilesReader } from "@/hooks/providers/use-cached-providers-list";
 import { useHostCredentialRefusal } from "@/hooks/host/use-host-credential-refusal";
 import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
@@ -145,6 +146,7 @@ export function ProviderProfileReauthPanel({
     {
       hostBlock,
       supportsLoginOwnership,
+      startLoginHostId: signInHostId,
       mode: "reauth",
       providerId: state.providerId,
       existingProfileId: entryProfile.profileId,
@@ -255,12 +257,12 @@ export function ProviderProfileReauthPanel({
     <div className="flex flex-col gap-3 rounded-lg border border-border/60 bg-muted/20 p-3">
       <div>
         <div className="text-ui-sm font-medium text-foreground">
-          {entryProfile.auth.status === "unauthenticated"
+          {profileSignInReconnects(entryProfile)
             ? "Signing in"
             : "Switching account"}
         </div>
         <p className="mt-0.5 text-ui-xs text-muted-foreground">
-          {entryProfile.auth.status === "unauthenticated"
+          {profileSignInReconnects(entryProfile)
             ? "Reconnect this profile. Its name and color will not change."
             : "The profile name and color will not change."}
         </p>

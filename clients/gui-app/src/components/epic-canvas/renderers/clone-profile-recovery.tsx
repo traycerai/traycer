@@ -5,6 +5,7 @@ import type { ClonedChatProfileRecoveryRequired } from "@/lib/commands/actions/r
 import { ProfileDropdown } from "@/components/providers/profile-dropdown";
 import { Button } from "@/components/ui/button";
 import {
+  listOffersSignIns,
   profileCommitId,
   profileDisplayLabel,
   resolveProfilePin,
@@ -107,6 +108,7 @@ export function CloneProfileRecovery(props: {
             admissionByProfileId={null}
             showTerminalBadge
             terminalComputerName={null}
+            offersSignIns={listOffersSignIns(providersQuery.data)}
           />
         </div>
       ) : (

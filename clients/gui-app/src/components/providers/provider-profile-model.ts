@@ -1,13 +1,17 @@
 import { isSyncedProviderProfile as profileUsesRecord } from "@traycer-clients/shared/host-client/profile-record-actions";
+import {
+  CREDENTIAL_STANDING_TEXT,
+  profileAccountStatusText,
+  profileMissingHomeText,
+  profileRevocationText,
+  profileStatusText,
+} from "@traycer-clients/shared/providers/profile-status";
 import type {
   ProviderProfile,
   ProvidersListResponse,
 } from "@traycer/protocol/host/provider-schemas";
 import { providerSupportsManagedProfiles } from "@traycer/protocol/host/provider-profile-inheritance";
-import {
-  PERSON_NOTICE_TEXT,
-  terminalAccountLineText,
-} from "@/components/providers/profile-sync-copy";
+import { terminalAccountLineText } from "@/components/providers/profile-sync-copy";
 
 /**
  * Canonical provider-profile identity model (multi-profile UX overhaul):
@@ -126,15 +130,6 @@ export function resolvedProfileRow(
   return resolution.kind === "row" ? resolution.profile : null;
 }
 
-export function profilePersonNoticeText(
-  profile: ProviderProfile,
-): string | null {
-  const notice = profile.personNotice;
-  return notice === null || notice === undefined
-    ? null
-    : PERSON_NOTICE_TEXT[notice];
-}
-
 export function profileTerminalAccountLine(
   profile: ProviderProfile,
   computerName: string | null,
@@ -174,20 +169,10 @@ export function profileAuthStatusText(profile: ProviderProfile): string {
   return "Unknown";
 }
 
-const REVOCATION_NOTICES = {
-  "host-left-environment": "Disconnecting: this host left the environment.",
-  "profile-account-changed": "Disconnecting: the profile account changed.",
-  "signed-out-by-person": "Disconnecting: signed out.",
-};
-
-const CREDENTIAL_STANDING_LABELS = {
-  stale: "Stale",
-  "signed-out": "Signed out",
-  rejected: "Credential rejected",
-  "refused-by-provider": "Refused by provider",
-};
-
-/** Host-reported inventory health, independent of whether usage is observable. */
+/**
+ * Host-reported inventory health, independent of whether usage is observable.
+ * A standing's cause is a host code: it stays in the row's attributes.
+ */
 export function profileInventoryNotice(
   profile: ProviderProfile,
 ): string | null {
@@ -198,9 +183,7 @@ export function profileInventoryNotice(
       : `Unreadable profile: ${reason}`;
   }
   if (profile.presence?.kind === "revoking") {
-    return profile.presence.cause === null
-      ? "Disconnecting."
-      : REVOCATION_NOTICES[profile.presence.cause];
+    return profileRevocationText(profile.presence.cause);
   }
   const standing = profile.credentialHome?.standing;
   if (standing === undefined) {
@@ -211,49 +194,57 @@ export function profileInventoryNotice(
       return null;
     return profileAuthStatusText(profile);
   }
-  const cause = standing.cause === null ? "" : `: ${standing.cause}`;
   if (standing.observation.status === "unknown" || standing.material === null) {
-    return `Status unknown${cause}`;
+    return "Status unknown";
   }
   return standing.material === "usable"
     ? null
-    : `${CREDENTIAL_STANDING_LABELS[standing.material]}${cause}`;
+    : CREDENTIAL_STANDING_TEXT[standing.material];
 }
 
-/** The existing inventory words split between the status badge and its detail. */
-export function profileInventorySummary(profile: ProviderProfile): {
+/**
+ * The status badge and the line under it. The badge is the word the chooser
+ * and the CLI list show (`profileStatusText`), else `probeText`, the surface's
+ * reading of the sign-in probe. The line carries only what the badge leaves
+ * out: where the account is missing, or an unreadable row's reason.
+ */
+export function profileInventorySummary(
+  profile: ProviderProfile,
+  offersSignIns: boolean,
+  probeText: string,
+): {
   readonly badge: string;
   readonly detail: string | null;
 } {
-  // The computer's word for the person replaces the status words, detail
-  // included: it is the one thing this account has to say.
-  const personNotice = profilePersonNoticeText(profile);
-  if (personNotice !== null) return { badge: personNotice, detail: null };
-  const notice = profileInventoryNotice(profile);
-  const standing = profile.credentialHome?.standing;
-  let badge = profileAuthStatusText(profile);
-  if (standing !== undefined) {
-    if (
-      standing.observation.status === "unknown" ||
-      standing.material === null
-    ) {
-      badge = "Unknown";
-    } else if (standing.material !== "usable") {
-      badge = CREDENTIAL_STANDING_LABELS[standing.material];
-    }
-  }
-  if (
-    profile.readability?.kind === "unreadable" ||
-    profile.presence?.kind === "revoking"
-  ) {
-    return { badge, detail: notice };
-  }
-  const separator = notice?.indexOf(": ") ?? -1;
+  const status = profileAccountStatusText(profile);
+  const missingHome =
+    profile.presence?.kind === "no-home"
+      ? profileMissingHomeText(offersSignIns)
+      : null;
+  if (status === null) return { badge: missingHome ?? probeText, detail: null };
+  if (missingHome !== null) return { badge: status, detail: missingHome };
+  // The computer's word for the person replaces the status words, detail included.
+  const showsUnreadableReason =
+    (profile.personNotice === null || profile.personNotice === undefined) &&
+    profile.readability?.kind === "unreadable" &&
+    profile.readability.reason !== null;
   return {
-    badge,
-    detail:
-      notice !== null && separator !== -1 ? notice.slice(separator + 2) : null,
+    badge: status,
+    detail: showsUnreadableReason ? profileInventoryNotice(profile) : null,
   };
+}
+
+/** A `waiting` account settles by itself, so no surface offers a sign-in over it. */
+export function profileSignInWithheld(profile: ProviderProfile): boolean {
+  return profile.personNotice === "waiting";
+}
+
+/** A sign-in reconnects this account: the computer asks for one, or its probe reads signed out. */
+export function profileSignInReconnects(profile: ProviderProfile): boolean {
+  return (
+    profile.personNotice === "needs-sign-in" ||
+    profile.auth.status === "unauthenticated"
+  );
 }
 
 /** Semantic identity of a rendered inventory row, shared across both surfaces. */
@@ -274,14 +265,14 @@ export function profileInventoryAttributes(profile: ProviderProfile) {
 }
 
 // Dropdown row status suffix: null for a healthy profile (nothing to announce
-// beyond its name), else the same wording the Settings profile row uses
-// (`profileAuthStatusText`, or the computer's word for the person) so every
-// surface stays consistent.
+// beyond its name), else the words the Settings profile row and the CLI list
+// show for the same row: the account's own status ahead of its sign-in probe.
 export function profileRowStatusSuffix(
   profile: ProviderProfile,
+  offersSignIns: boolean,
 ): string | null {
-  const personNotice = profilePersonNoticeText(profile);
-  if (personNotice !== null) return personNotice;
+  const status = profileStatusText(profile, offersSignIns);
+  if (status !== null) return status;
   if (profile.auth.status === "unauthenticated") return "Signed out";
   if (profile.auth.status === "unavailable") return "Unavailable";
   return null;

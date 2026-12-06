@@ -823,15 +823,37 @@ test("an unreachable page stays on its stand-in when Comments turns on", async (
 
 test("a link still opens the other page while Comments is off, and that page still runs", async ({
   page,
-}) => {
+}, testInfo) => {
   await open(page);
   await clickInPage(page, "#detail");
   await expect(pageFrame(page).locator("#marked")).toBeVisible();
   await expect(page.locator("[data-canvas-selection-overlay]")).toHaveCount(0);
+  // The page's script stamps its load id and wires the counter in one task,
+  // so once the id is on the root a click is counted.
+  await expect(pageFrame(page).locator("html")).toHaveAttribute(
+    "data-load-id",
+    /.+/,
+  );
+  const loadedAs = (await memory(page)).loadId;
 
-  await clickInPage(page, "#counter");
-
-  await expect(pageFrame(page).locator("#counter")).toHaveText("count 1");
+  const counter = pageFrame(page).locator("#counter");
+  try {
+    await clickInPage(page, "#counter");
+    await expect(counter).toHaveText("count 1");
+    // Still the document that took the click, not a second load of it.
+    expect((await memory(page)).loadId).toBe(loadedAs);
+  } catch (error) {
+    const now = await memory(page).then(
+      (after) => after.loadId,
+      (readError: unknown) =>
+        `unreadable: ${readError instanceof Error ? readError.message : String(readError)}`,
+    );
+    await testInfo.attach("load-id", {
+      body: `before the click: ${loadedAs}\nafter: ${now}\n`,
+      contentType: "text/plain",
+    });
+    throw error;
+  }
 });
 
 test("a chat card takes a comment in full once expanded, though its row clips what paints outside it", async ({

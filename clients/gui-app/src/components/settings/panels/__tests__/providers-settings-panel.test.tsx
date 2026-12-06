@@ -279,6 +279,17 @@ vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => ({
   useStreamHostId: () => providersChangedMock.hostId,
 }));
 
+// The providers stream opens one subscription per computer the window reads,
+// each on that computer's own stream binding; this harness has no host
+// runtime to build one, so each computer gets the stub stream above.
+vi.mock("@/hooks/host/use-surface-host-stream-binding", () => ({
+  useSurfaceHostStreamBinding: (hostId: string | null) => ({
+    wsStreamClient: providersChangedStreamStub,
+    hostId,
+    retain: null,
+  }),
+}));
+
 // The `providers.list` envelope as this harness serves it. The flag is the
 // `providers.list@10.5` key a sandbox host sets; every other host omits it.
 interface ProvidersListEnvelope {
@@ -360,6 +371,7 @@ const providerMocks = vi.hoisted(() => {
     openLink: vi.fn(),
     /** What `useHostCredentialRefusal` answers; `null` is a host that takes sign-ins. */
     credentialRefusal: null as string | null,
+    probeUsageGate: false,
   };
 });
 
@@ -1119,6 +1131,33 @@ vi.mock("@/hooks/host/use-host-rate-limit-usage-query", () => ({
 vi.mock("@/hooks/host/use-refresh-rate-limit-usage-on-traycer-turn", () => ({
   useRefreshRateLimitUsageOnTraycerTurn: () => {},
 }));
+
+vi.mock(
+  "@/components/settings/panels/provider-rate-limit-section",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/components/settings/panels/provider-rate-limit-section")
+      >();
+    return {
+      ...actual,
+      ProviderRateLimitForProvider: (
+        props: Parameters<typeof actual.ProviderRateLimitForProvider>[0],
+      ) =>
+        providerMocks.probeUsageGate ? (
+          <button
+            type="button"
+            disabled={props.onSignIn === null || props.onSignIn === undefined}
+            onClick={props.onSignIn ?? undefined}
+          >
+            Sign in to see usage
+          </button>
+        ) : (
+          <actual.ProviderRateLimitForProvider {...props} />
+        ),
+    };
+  },
+);
 
 // Provider rate-limit query + its refresh hook (ProviderRateLimitForProvider,
 // mounted for every codex/claude-code provider row). Same reason: no host
@@ -2697,6 +2736,7 @@ describe("<ProvidersSettingsPanel />", () => {
           pending: null,
           pack: null,
           targetRefusal: null,
+          acceptsCode: null,
         }),
       },
     });
@@ -2852,6 +2892,7 @@ describe("<ProvidersSettingsPanel />", () => {
     providerMocks.refreshedHostIds.length = 0;
     providerMocks.ambientBinding = null;
     providerMocks.credentialRefusal = null;
+    providerMocks.probeUsageGate = false;
     hostScopeMocks.client = null;
     providersChangedMock.onChanged = null;
     providersChangedMock.hostId = "host-panel-notification";
@@ -7503,6 +7544,60 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(awaitVariables.signal).toBeInstanceOf(AbortSignal);
     expect(typeof awaitOptions.onSuccess).toBe("function");
   });
+
+  it.each([
+    [true, null],
+    [false, "Sandboxes don't take sign-ins"],
+  ] as const)(
+    "zero-profile usage sign-in follows credential permission (%s)",
+    (allowed, refusal) => {
+      providerMocks.probeUsageGate = true;
+      providerMocks.credentialRefusal = refusal;
+      providerMocks.listResult.data = {
+        providers: [
+          {
+            ...providerState({
+              providerId: "antigravity",
+              selected: { kind: "bundled" },
+              candidates: [
+                {
+                  kind: "bundled",
+                  path: "/agy",
+                  version: "1",
+                  available: true,
+                  versionPending: false,
+                },
+              ],
+              envOverrides: [],
+              profiles: [],
+            }),
+            loginCapability: {
+              oauthArgs: [],
+              token: null,
+              codePaste: {},
+              terminalLogin: null,
+              remoteSafe: null,
+              selfOpensBrowser: null,
+            },
+          },
+        ],
+      };
+      render(
+        <TooltipProvider>
+          <ProvidersSettingsPanel />
+        </TooltipProvider>,
+      );
+      selectTab("Profiles");
+      const button = screen.getByRole("button", {
+        name: "Sign in to see usage",
+      });
+      expect(button.hasAttribute("disabled")).toBe(!allowed);
+      if (allowed) {
+        fireEvent.click(button);
+        expect(screen.getByRole("dialog")).toBeTruthy();
+      }
+    },
+  );
 
   it("disables Sign in and shows the refusal in the Add profile dialog when the host takes no credentials, and starts no login", () => {
     providerMocks.listResult.data = {

@@ -36,7 +36,7 @@ import {
 } from "react";
 import { useProvidersAwaitLoginForClient } from "@/hooks/providers/use-providers-await-login-mutation";
 import { profileAuthStatusText } from "@/components/providers/provider-profile-model";
-import { PERSON_NOTICE_TEXT } from "@/components/providers/profile-sync-copy";
+import { PERSON_NOTICE_TEXT } from "@traycer-clients/shared/providers/profile-status";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
   stopManagedFromPreview,

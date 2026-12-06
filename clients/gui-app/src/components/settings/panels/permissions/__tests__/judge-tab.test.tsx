@@ -199,6 +199,13 @@ vi.mock(
   async () =>
     (await import("./judge-test-support")).pickerHostMocks.setProfileEnabled(),
 );
+// These picker fixtures do not connect to a host to read its environment.
+vi.mock("@/hooks/bots/use-host-environment-bindings-query", () => ({
+  useHostEnvironmentBindings: () => ({
+    ownSettingsHostIds: [],
+    byHostId: new Map(),
+  }),
+}));
 vi.mock("@/hooks/rate-limits/use-profile-usage-comparison", async () =>
   (await import("./judge-test-support")).pickerHostMocks.profileUsage(),
 );

@@ -1,4 +1,7 @@
+import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { PROFILE_SIGN_OUT_IN_PROGRESS_TEXT } from "@/components/providers/profile-sync-copy";
+import { providerLoginAcceptsCode } from "@/components/providers/provider-login-code-paste";
 import { readHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { UseMutationResult } from "@tanstack/react-query";
@@ -10,6 +13,7 @@ import {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
 import { HOST_UNSUPPORTED_MESSAGE } from "@/lib/host-error-toast";
+import { retainPendingAmbientAwait } from "@/hooks/providers/use-providers-await-login-mutation";
 import type {
   AwaitLoginAnswer,
   AwaitLoginVariables,
@@ -134,6 +138,7 @@ export type ProviderProfileLoginFlowState =
       readonly profileId: string;
       readonly recordProfileId: string | null;
       readonly recordEnvironmentId?: string;
+      readonly restoredExisting?: true;
       readonly profile: ProviderProfile;
       readonly profiles: readonly ProviderProfile[];
       readonly existingProfileId: string | null;
@@ -166,12 +171,14 @@ interface ListedOutcome {
   readonly kind: "signed-in" | "already-signed-in";
   readonly profileId: string;
   readonly outcomeEnvironmentId: string;
+  readonly restoredExisting?: true;
 }
 
 type ProfileOutcomeResolution =
   | {
       readonly kind: "signed-in";
       readonly recordEnvironmentId: string;
+      readonly restoredExisting?: true;
       readonly profile: ProviderProfile;
       readonly profiles: readonly ProviderProfile[];
     }
@@ -182,7 +189,7 @@ type ProfileOutcomeResolution =
       readonly kind: "not-changed";
       readonly reason: "account-mismatch" | "account-unproven";
     }
-  | { readonly kind: "failed" }
+  | { readonly kind: "failed"; readonly message?: string }
   | { readonly kind: "missing-outcome-environment" };
 
 const NOTHING_CHANGED: ProfileOutcomeResolution = { kind: "failed" };
@@ -212,6 +219,7 @@ function resolveListedOutcome(
           profile,
           profiles,
           recordEnvironmentId: outcomeEnvironmentId,
+          restoredExisting: pending.restoredExisting,
         }
       : { kind: "already-signed-in", profile };
   const echoes = echoedProfiles();
@@ -229,6 +237,7 @@ function resolveListedOutcome(
     return { kind: "list-unread", pending };
   }
   if (read.readFailed) return { kind: "list-unread", pending };
+  if (pending.restoredExisting) return { kind: "list-unread", pending };
   // A duplicate names a record that already holds the account, so it is listed.
   return pending.kind === "signed-in"
     ? { kind: "completed", profileId: pending.profileId }
@@ -267,6 +276,8 @@ function resolveProfileOutcome(
           kind: outcome.kind,
           profileId: outcome.profileId,
           outcomeEnvironmentId: source.outcomeEnvironmentId,
+          restoredExisting:
+            outcome.kind === "signed-in" ? outcome.restoredExisting : undefined,
         },
         echoedProfiles,
         source.listedProfiles,
@@ -277,6 +288,12 @@ function resolveProfileOutcome(
         ? { kind: "not-changed", reason: outcome.kind }
         : NOTHING_CHANGED;
     case "target-refused":
+      return outcome.reason === "profile-sign-out-in-progress"
+        ? {
+            kind: "failed",
+            message: PROFILE_SIGN_OUT_IN_PROGRESS_TEXT,
+          }
+        : NOTHING_CHANGED;
     case "staged-for-leave":
       return NOTHING_CHANGED;
   }
@@ -508,6 +525,7 @@ export function providerProfileLoginProgress(
 }
 
 export interface ProviderProfileLoginFlowCodePaste {
+  readonly providerId: ProviderCliState["providerId"];
   /** `false` when the provider has no `codePaste` capability - callers
    *  should render nothing for the paste field in that case. */
   readonly enabled: boolean;
@@ -531,6 +549,7 @@ export interface ProviderProfileLoginFlowCodePaste {
 interface UseProviderProfileLoginFlowInput {
   readonly hostBlock: ProviderHostBlock | null;
   readonly supportsLoginOwnership: boolean;
+  readonly startLoginHostId?: string | null;
   readonly mode: ProviderProfileLoginFlowMode;
   readonly providerId: ProviderCliState["providerId"];
   /** Reauth mode always targets this existing profile - the flow awaits THIS
@@ -543,6 +562,7 @@ interface UseProviderProfileLoginFlowInput {
    *  `startLogin` mints. */
   readonly existingProfileId: string | null;
   readonly listedEnvironmentId?: string | null;
+  readonly retainAwaitOnUnmount?: boolean;
   /** Source of the `codePaste` capability gate - see
    *  `ProviderProfileLoginFlowCodePaste.enabled`. */
   readonly loginCapability: ProviderLoginCapability | null;
@@ -662,6 +682,8 @@ export function useProviderDestinationLoginFlow(
   const {
     hostBlock,
     supportsLoginOwnership,
+    startLoginHostId,
+    retainAwaitOnUnmount,
     mode,
     providerId,
     existingProfileId,
@@ -683,6 +705,10 @@ export function useProviderDestinationLoginFlow(
       : { kind: "start" },
   );
   const [restartNotice, setRestartNotice] = useState<string | null>(null);
+  const [attemptPasteEvidence, setAttemptPasteEvidence] = useState<{
+    readonly acceptsCode: boolean | null | undefined;
+    readonly version: SchemaVersion | null;
+  } | null>(null);
   // Mirrors `attemptIdRef` for render-safe reads (`codePaste.attemptId` is
   // read during render, where refs must not be touched). `attemptIdRef`
   // stays the source of truth for the async "is this callback stale"
@@ -763,6 +789,7 @@ export function useProviderDestinationLoginFlow(
   const successPayloadRef = useRef<{
     readonly recordProfileId: string | null;
     readonly recordEnvironmentId?: string;
+    readonly restoredExisting?: true;
     readonly profile: ProviderProfile;
     readonly profiles: readonly ProviderProfile[];
     readonly existingProfileId: string | null;
@@ -818,10 +845,10 @@ export function useProviderDestinationLoginFlow(
   // rather than only at declaration: StrictMode's dev double-invoke unmounts
   // and remounts, which would otherwise leave this latched on for good.
   //
-  // The wait itself is dropped too, or a wait whose host is away would go on
-  // being asked again with nobody left to read its answer. Only once the
-  // unmount is real: StrictMode's setup runs again before a queued microtask,
-  // and that setup is not the end of the attempt.
+  // Most waits are dropped as well. The Antigravity banner can disappear as
+  // auth updates before its guarded answer arrives, so its dispatched wait
+  // stays bounded and can retire the previous account's usage. StrictMode's
+  // setup runs again before the queued microtask and must not end the wait.
   useEffect(() => {
     unmountedRef.current = false;
     return () => {
@@ -831,10 +858,13 @@ export function useProviderDestinationLoginFlow(
       settleOwedReleasesRef.current();
       const wait = awaitAbortRef.current;
       queueMicrotask(() => {
-        if (unmountedRef.current) wait?.abort();
+        if (!unmountedRef.current || wait === null) return;
+        if (retainAwaitOnUnmount === true && retainPendingAmbientAwait(wait))
+          return;
+        wait.abort();
       });
     };
-  }, [clearRepollTimer]);
+  }, [clearRepollTimer, retainAwaitOnUnmount]);
 
   const oweRelease = useCallback(
     (holderId: string, profileId: string | null): void => {
@@ -1104,6 +1134,7 @@ export function useProviderDestinationLoginFlow(
           profileId: payload.profile.profileId,
           recordProfileId: payload.recordProfileId,
           recordEnvironmentId: payload.recordEnvironmentId,
+          restoredExisting: payload.restoredExisting,
           profile: payload.profile,
           profiles: payload.profiles,
           existingProfileId: payload.existingProfileId,
@@ -1145,6 +1176,7 @@ export function useProviderDestinationLoginFlow(
         successPayloadRef.current = {
           recordProfileId: outcome.profile.profileId,
           recordEnvironmentId: outcome.recordEnvironmentId,
+          restoredExisting: outcome.restoredExisting,
           profile: outcome.profile,
           profiles: outcome.profiles,
           existingProfileId: null,
@@ -1159,7 +1191,12 @@ export function useProviderDestinationLoginFlow(
       if (outcome.kind === "failed") {
         // Today's failed state, whole: its release retires only the answer
         // the computer keeps for this sign-in, which undid nothing.
-        fail(failureMessages.notFinished, "authentication", null, false);
+        fail(
+          outcome.message ?? failureMessages.notFinished,
+          "authentication",
+          null,
+          false,
+        );
         return;
       }
       if (outcome.kind === "missing-outcome-environment") {
@@ -1337,6 +1374,13 @@ export function useProviderDestinationLoginFlow(
             return;
           }
           lastAnswerRef.current = data;
+          setAttemptPasteEvidence({
+            acceptsCode: data.acceptsCode,
+            version: readHostMethodSchemaVersion(
+              startLoginHostId ?? null,
+              "providers.startLogin",
+            ),
+          });
           const targetRefusal =
             target === null ? null : (data.targetRefusal ?? null);
           if (targetRefusal !== null) {
@@ -1631,6 +1675,7 @@ export function useProviderDestinationLoginFlow(
       settleAttempt,
       settleProfileOutcome,
       startLogin,
+      startLoginHostId,
       supportsLoginOwnership,
       submitLoginCode,
       touchLogin,
@@ -1861,8 +1906,12 @@ export function useProviderDestinationLoginFlow(
 
   const codePasteEnabled =
     !waitingForReaders &&
-    loginCapability !== null &&
-    loginCapability.codePaste !== null;
+    providerLoginAcceptsCode(
+      providerId,
+      loginCapability,
+      attemptPasteEvidence?.acceptsCode,
+      attemptPasteEvidence?.version ?? null,
+    );
 
   // Keep the provider child alive throughout the browser-approval leg. Users
   // may spend several minutes in account pickers or 2FA before interacting
@@ -1908,6 +1957,7 @@ export function useProviderDestinationLoginFlow(
     cancelPending: cancelLogin.isPending,
     commitPending,
     codePaste: {
+      providerId,
       enabled: codePasteEnabled,
       attemptId,
       restartNotice,

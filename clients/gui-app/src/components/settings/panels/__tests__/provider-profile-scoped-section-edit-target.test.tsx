@@ -198,6 +198,7 @@ function mount(
         pending: null,
         pack: null,
         targetRefusal: null,
+        acceptsCode: null,
       }),
       "providers.awaitLogin": () =>
         new Promise<AwaitResponse>((resolve) => {

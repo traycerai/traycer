@@ -1,3 +1,4 @@
+import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-host";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -12,10 +13,11 @@ import type { EnvironmentConfigurationItemWriteResponse } from "@traycer/protoco
 import { ProfileDropdown } from "@/components/providers/profile-dropdown";
 import {
   profileAuthStatusText,
-  profilePersonNoticeText,
+  profileSignInWithheld,
   resolvedProfileRow,
   resolveProfilePin,
 } from "@/components/providers/provider-profile-model";
+import { profileStatusText } from "@traycer-clients/shared/providers/profile-status";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -41,13 +43,21 @@ import { TeamReadFailed } from "./team-read-failed";
 export function TeamSyncedProviderProfiles(props: {
   readonly providerId: ProviderId;
   readonly fallback: ReactNode;
+  readonly signInRequest: {
+    readonly providerId: ProviderId;
+    readonly profileId: string;
+    readonly hostId: string;
+  } | null;
+  readonly onSignInHandled: () => void;
   readonly onOutcome: (
     result: EnvironmentConfigurationItemWriteResponse,
   ) => void;
 }): ReactNode {
+  const { signInRequest, onSignInHandled, providerId } = props;
   const records = useTeamProviderRecords();
   const source = useConfigurationSource();
   const canEdit = canManageTeamProviderAccounts(source);
+  const viewingHostId = useTeamViewingHost().viewingHost?.hostId ?? null;
   const auth = useAuthService();
   const put = useMutation({
     mutationKey: environmentMutationKeys.providersSetEnabled(),
@@ -79,7 +89,10 @@ export function TeamSyncedProviderProfiles(props: {
   const [login, setLogin] = useState<{
     readonly profile: ProviderProfile | null;
     readonly switchSourceProfileId: string | null;
+    readonly targetHostId: string | null;
   } | null>(null);
+  const [acceptedRequest, setAcceptedRequest] =
+    useState<typeof signInRequest>(null);
   const [session, setSession] = useState(0);
   // A completed sign-in can close before its row is listed.
   const pendingColors = useRef(new Map<string, ProviderProfileAccentColor>());
@@ -101,6 +114,11 @@ export function TeamSyncedProviderProfiles(props: {
         );
     }
   }, [pendingColorAsked, records, environmentId, props.providerId, colorWrite]);
+  useEffect(() => {
+    if (acceptedRequest !== null && acceptedRequest === signInRequest) {
+      onSignInHandled();
+    }
+  }, [acceptedRequest, signInRequest, onSignInHandled]);
   if (source.kind !== "pool") return null;
   const { profiles, selected, edited } = teamProfileSelection(
     records,
@@ -110,12 +128,26 @@ export function TeamSyncedProviderProfiles(props: {
   );
   const editedRow =
     edited?.target.kind === "row" ? edited.target.profile : null;
+  const requestedLogin = resolveRequestedTeamLogin({
+    request: signInRequest,
+    providerId,
+    viewingHostId,
+    canEdit,
+    records,
+    profiles,
+  });
+  if (requestedLogin !== null && signInRequest !== acceptedRequest) {
+    setAcceptedRequest(signInRequest);
+    setLogin(requestedLogin);
+  }
+  const activeLogin = login;
   const startLogin = (
     profile: ProviderProfile | null,
     switchSourceProfileId: string | null,
+    targetHostId: string | null,
   ): void => {
     setSession((current) => current + 1);
-    setLogin({ profile, switchSourceProfileId });
+    setLogin({ profile, switchSourceProfileId, targetHostId });
   };
   const setEnabled = (profileId: string | null, enabled: boolean): void => {
     if (put.isPending || profileId === null) return;
@@ -133,9 +165,9 @@ export function TeamSyncedProviderProfiles(props: {
         pending={put.isPending}
         onSelect={setPickedId}
         onSetEnabled={setEnabled}
-        onSignIn={() => startLogin(selected, null)}
+        onSignIn={() => startLogin(selected, null, null)}
         onManage={() => setEditingId(selected?.profileId ?? null)}
-        onAdd={() => startLogin(null, null)}
+        onAdd={() => startLogin(null, null, null)}
       />
       {canEdit && edited !== null ? (
         <TeamProfileEditor
@@ -148,35 +180,97 @@ export function TeamSyncedProviderProfiles(props: {
           onOutcome={props.onOutcome}
           onSwitch={() => {
             if (editedRow === null) return;
-            startLogin(null, editedRow.profileId);
+            startLogin(null, editedRow.profileId, null);
             setEditingId(null);
           }}
           onSignIn={() => {
             if (editedRow === null) return;
-            startLogin(editedRow, null);
+            startLogin(editedRow, null, null);
             setEditingId(null);
           }}
         />
       ) : null}
-      {login !== null ? (
+      {activeLogin !== null ? (
         <TeamProfileLoginDialog
-          key={session}
+          key={`${session}:${activeLogin.targetHostId ?? "default"}:${activeLogin.profile?.profileId ?? "new"}`}
           providerId={props.providerId}
-          profile={login.profile}
-          switchSourceProfileId={login.switchSourceProfileId}
+          profile={activeLogin.profile}
+          switchSourceProfileId={activeLogin.switchSourceProfileId}
           environmentId={source.environmentId}
-          onClose={() => setLogin(null)}
+          targetHostId={activeLogin.targetHostId}
+          onClose={() => {
+            setLogin(null);
+            if (
+              activeLogin.targetHostId !== null &&
+              activeLogin.profile !== null
+            ) {
+              setPickedId(activeLogin.profile.profileId);
+            }
+          }}
           onSelect={setPickedId}
           onCompletedUnlisted={(profileId, color) => {
             if (color === undefined) return;
             pendingColors.current.set(profileId, color);
             setPendingColorAsked((asked) => asked + 1);
           }}
-          onAddAsNew={() => startLogin(null, login.profile?.profileId ?? null)}
+          onAddAsNew={() => {
+            startLogin(
+              null,
+              activeLogin.profile?.profileId ?? null,
+              activeLogin.targetHostId,
+            );
+          }}
         />
       ) : null}
     </>
   );
+}
+
+function resolveRequestedTeamLogin({
+  request,
+  providerId,
+  viewingHostId,
+  canEdit,
+  records,
+  profiles,
+}: {
+  readonly request: {
+    readonly providerId: ProviderId;
+    readonly profileId: string;
+    readonly hostId: string;
+  } | null;
+  readonly providerId: ProviderId;
+  readonly viewingHostId: string | null;
+  readonly canEdit: boolean;
+  readonly records: TeamProviderRecords | null;
+  readonly profiles: readonly ProviderProfile[];
+}): {
+  readonly profile: ProviderProfile;
+  readonly switchSourceProfileId: null;
+  readonly targetHostId: string;
+} | null {
+  if (
+    request === null ||
+    request.providerId !== providerId ||
+    request.hostId !== viewingHostId ||
+    !canEdit ||
+    records === null ||
+    records.readPending ||
+    records.readFailed
+  )
+    return null;
+  const resolved = resolveProfilePin(profiles, [], request.profileId);
+  if (
+    resolved.kind !== "row" ||
+    resolved.profile.readability?.kind === "unreadable" ||
+    resolved.profile.presence?.kind === "revoking"
+  )
+    return null;
+  return {
+    profile: resolved.profile,
+    switchSourceProfileId: null,
+    targetHostId: request.hostId,
+  };
 }
 
 function TeamProviderProfileRows(props: {
@@ -270,17 +364,19 @@ function TeamSelectedProviderProfile(props: {
         admissionByProfileId={null}
         showTerminalBadge={false}
         terminalComputerName={null}
+        offersSignIns={false}
       />
       <div className="flex flex-wrap items-center gap-2">
         <p className="min-w-0 flex-1 text-ui-xs text-muted-foreground">
-          {profilePersonNoticeText(props.profile) ??
+          {profileStatusText(props.profile, false) ??
             (props.profile.apiKey?.configured === true
               ? "API key set"
               : profileAuthStatusText(props.profile))}
         </p>
         {props.canEdit ? (
           <>
-            {props.profile.apiKey?.configured === true ? null : (
+            {props.profile.apiKey?.configured === true ||
+            profileSignInWithheld(props.profile) ? null : (
               <Button
                 type="button"
                 size="xs"
