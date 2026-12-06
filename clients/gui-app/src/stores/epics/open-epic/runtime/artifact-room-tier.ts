@@ -195,7 +195,7 @@ export interface ArtifactRoomReplicaEntry {
    */
   pendingReconcileUpdate: Uint8Array | null;
   /** The one named-lane batch waiting for its own docAck. */
-  inFlightUpdate: Uint8Array | null;
+  inFlightUpdate: SentBodyBatch | null;
   /** Offered before attachment loss and still awaiting authority proof. */
   offeredUpdate: Uint8Array | null;
   /** Covered content at the same document lineage as outstanding local work. */
@@ -254,6 +254,11 @@ type ReplayCoverage =
 type RendererCutProof =
   | { readonly kind: "ordinary"; readonly offered: BodyBatchProof }
   | { readonly kind: "replay"; readonly coverage: ReplayCoverage };
+
+interface SentBodyBatch {
+  readonly bytes: Uint8Array;
+  readonly cuts: Map<number, RendererCutCoverage>;
+}
 
 interface WorkerBodyEdit {
   readonly cutId: CutId;
@@ -1097,6 +1102,7 @@ export function createArtifactRoomTier(
     coverAcknowledgedReplays(artifactRoomId, entry);
     coverRendererCuts(artifactRoomId, entry, snapshotBytes, {
       deltaSeedHostVector,
+      sentCuts: undefined,
       // One event for the cuts and their position: the window can act on
       // settled cuts before a later event arrives.
       acknowledgement:
@@ -1202,7 +1208,8 @@ export function createArtifactRoomTier(
       try {
         Y.applyUpdate(offered, Y.encodeStateAsUpdate(coveredDoc));
         if (offeredUpdate !== null) Y.applyUpdate(offered, offeredUpdate);
-        if (inFlightUpdate !== null) Y.applyUpdate(offered, inFlightUpdate);
+        if (inFlightUpdate !== null)
+          Y.applyUpdate(offered, inFlightUpdate.bytes);
         const hostVector = new Map<number, number>();
         for (const [client, clock] of Y.decodeStateVector(
           decodeBase64(deltaSeedHostVector),
@@ -1458,12 +1465,14 @@ export function createArtifactRoomTier(
     const offered = new Y.Doc();
     try {
       Y.applyUpdate(offered, Y.encodeStateAsUpdate(coveredDoc));
-      Y.applyUpdate(offered, inFlightUpdate);
+      Y.applyUpdate(offered, inFlightUpdate.bytes);
       if (entry.pendingReconcileUpdate !== null)
         Y.applyUpdate(offered, entry.pendingReconcileUpdate);
       for (const pending of entry.pendingUpdates)
         Y.applyUpdate(offered, pending);
-      return matches(Y.snapshot(offered), frozenSeed) ? inFlightUpdate : null;
+      return matches(Y.snapshot(offered), frozenSeed)
+        ? inFlightUpdate.bytes
+        : null;
     } finally {
       offered.destroy();
     }
@@ -1603,7 +1612,10 @@ export function createArtifactRoomTier(
     }
     // The transport can consume the supplied bytes. Keep the exact sent batch
     // until its receipt, including edits that only change the delete set.
-    const receipt = update.slice();
+    const receipt: SentBodyBatch = {
+      bytes: update.slice(),
+      cuts: new Map(entry.rendererCutCoverage),
+    };
     entry.inFlightUpdate = receipt;
     const outcome = send({ kind: "room-update", artifactRoomId, update });
     if (outcome.kind !== "sent" && entry.inFlightUpdate === receipt) {
@@ -2300,7 +2312,7 @@ export function createArtifactRoomTier(
     if (covered === null) return;
     for (const { cutId, entry } of copies) {
       const frames = [
-        entry.inFlightUpdate,
+        entry.inFlightUpdate?.bytes ?? null,
         entry.offeredUpdate,
         entry.pendingReconcileUpdate,
         ...entry.pendingUpdates,
@@ -2568,7 +2580,9 @@ export function createArtifactRoomTier(
     {
       deltaSeedHostVector,
       acknowledgement,
+      sentCuts,
     }: {
+      readonly sentCuts: ReadonlyMap<number, RendererCutCoverage> | undefined;
       readonly deltaSeedHostVector: string | null;
       readonly acknowledgement: BodyCutAcknowledgement | null;
     },
@@ -2586,16 +2600,36 @@ export function createArtifactRoomTier(
             batch.deletes,
             Y.decodeStateVector(decodeBase64(deltaSeedHostVector)),
           );
+    function coveredByAuthority(proof: RendererCutProof): boolean {
+      if (proof.kind === "replay")
+        return hasReplayCoverage(covered, proof.coverage);
+      return (
+        snapshotContainsBodyProof(covered, proof.offered) &&
+        (deltaSeed === null
+          ? bodyBatchContainsProof(batch, proof.offered)
+          : snapshotContainsBodyProof(deltaSeed, proof.offered))
+      );
+    }
     publishCoveredRendererCuts(
       docKey,
       entry,
-      ({ proof }) =>
-        proof.kind === "ordinary"
-          ? snapshotContainsBodyProof(covered, proof.offered) &&
-            (deltaSeed === null
-              ? bodyBatchContainsProof(batch, proof.offered)
-              : snapshotContainsBodyProof(deltaSeed, proof.offered))
-          : hasReplayCoverage(covered, proof.coverage),
+      (cut, sequence) => {
+        if (sentCuts === undefined) return coveredByAuthority(cut.proof);
+        const sent = sentCuts.get(sequence);
+        if (
+          sent !== undefined &&
+          sent.binding === cut.binding &&
+          coveredByAuthority(sent.proof)
+        )
+          return true;
+        // A subsequent replay can also adopt bytes already on the wire. Its
+        // placement is settled only when authority contains that replay.
+        return (
+          sent !== cut &&
+          cut.proof.kind === "replay" &&
+          hasReplayCoverage(covered, cut.proof.coverage)
+        );
+      },
       acknowledgement,
     );
   }
@@ -2609,12 +2643,12 @@ export function createArtifactRoomTier(
   function publishCoveredRendererCuts(
     docKey: string,
     entry: ArtifactRoomReplicaEntry,
-    isCovered: (cut: RendererCutCoverage) => boolean,
+    isCovered: (cut: RendererCutCoverage, sequence: number) => boolean,
     acknowledgement: BodyCutAcknowledgement | null,
   ): void {
     const byBinding = new Map<WriteBinding, number[]>();
     for (const [sequence, cut] of entry.rendererCutCoverage) {
-      if (!isCovered(cut)) continue;
+      if (!isCovered(cut, sequence)) continue;
       entry.rendererCutCoverage.delete(sequence);
       if (cut.binding === undefined) continue;
       const sequences = byBinding.get(cut.binding) ?? [];
@@ -2670,6 +2704,21 @@ export function createArtifactRoomTier(
     for (const sequence of sequences) {
       if (entry.rendererCutCoverage.get(sequence)?.workerSource === undefined)
         entry.rendererCutCoverage.set(sequence, cut);
+    }
+  }
+
+  // Applying the admission can send synchronously, before its cut proof is
+  // registered. Finish that same write's receipt once its owner is known.
+  function finishBatchAdmission(
+    entry: ArtifactRoomReplicaEntry,
+    previous: SentBodyBatch | null,
+    sequences: readonly number[],
+  ): void {
+    const receipt = entry.inFlightUpdate;
+    if (receipt === null || receipt === previous) return;
+    for (const sequence of sequences) {
+      const cut = entry.rendererCutCoverage.get(sequence);
+      if (cut !== undefined) receipt.cuts.set(sequence, cut);
     }
   }
 
@@ -3440,6 +3489,7 @@ export function createArtifactRoomTier(
       if (target === undefined || lineage !== attachment) return "refused";
       const workerBasis =
         rendererOwned === true ? null : workerEditBasis(target);
+      const previousBatch = target.inFlightUpdate;
       let offered = update;
       const remember = (produced: Uint8Array): void => {
         offered = produced;
@@ -3473,6 +3523,7 @@ export function createArtifactRoomTier(
           offered: readBodyBatchProof(offered),
         });
       }
+      finishBatchAdmission(target, previousBatch, [localSequence]);
       return result;
     },
 
@@ -3493,6 +3544,7 @@ export function createArtifactRoomTier(
         binding,
       );
       if (installTails === null) return "refused";
+      const previousBatch = target.inFlightUpdate;
       const coverage = replayCoverage(completion, update);
       const result =
         coverage.kind === "update"
@@ -3545,6 +3597,7 @@ export function createArtifactRoomTier(
         ),
         { coverage, kind: "replay" },
       );
+      finishBatchAdmission(target, previousBatch, completion.rendererSequences);
       return result;
     },
 
@@ -4010,9 +4063,10 @@ export function createArtifactRoomTier(
       // watermark, which is why this is not a second notion of divergence.
       const entry = replicas.get(artifactRoomId);
       if (entry === undefined) return;
-      const batch = docGuid === null ? null : entry.inFlightUpdate;
+      const receipt = docGuid === null ? null : entry.inFlightUpdate;
       if (docGuid !== null) {
-        if (batch === null) return;
+        if (receipt === null) return;
+        const batch = receipt.bytes;
         const covered = Y.decodeStateVector(
           decodeBase64(coverageStateVectorBase64),
         );
@@ -4034,6 +4088,7 @@ export function createArtifactRoomTier(
         coverRendererCuts(artifactRoomId, entry, batch, {
           deltaSeedHostVector: null,
           acknowledgement: docAckOf(artifactRoomId, docGuid, publishedSeq),
+          sentCuts: receipt.cuts,
         });
       }
       entry.latestHostStateVectorBase64 = coverageStateVectorBase64;
@@ -4050,7 +4105,7 @@ export function createArtifactRoomTier(
       flushPending(artifactRoomId);
       // After the flush: a queued batch that went out keeps the room offered.
       publishOffered(artifactRoomId);
-      if (batch !== null) reconsiderPendingCarrySeed(entry, batch);
+      if (receipt !== null) reconsiderPendingCarrySeed(entry, receipt.bytes);
       forgetSettledOutgoingBasis(entry);
       if (!hasLocalWork(entry)) releaseCarryBaseline(entry);
       onDivergenceChanged();
@@ -4120,6 +4175,7 @@ export function createArtifactRoomTier(
       // than a second constant minted: both planes are answering the same
       // question - did this come from the main-thread editor? - and two
       // symbols for one fact is how the two ends drift apart.
+      const previousBatch = entry.inFlightUpdate;
       const basis = statedGuid === null ? null : workerEditBasis(entry);
       const previousRevision = entry.localWriteRevision;
       Y.applyUpdate(entry.doc, update, BIN_AWARENESS_RELAYED_LOCAL_ORIGIN);
@@ -4145,6 +4201,7 @@ export function createArtifactRoomTier(
         entry.lastLocalSequence,
         localSequence ?? 0,
       );
+      finishBatchAdmission(entry, previousBatch, [entry.lastLocalSequence]);
       return true;
     },
     relayLocalAwareness(artifactRoomId, awarenessBytes, localClientId) {
@@ -4248,7 +4305,7 @@ export function createArtifactRoomTier(
       if (entry.inFlightUpdate === null) return;
       // A reconnect snapshot will compute a single reconcile from the full
       // room. Retain the old batch through the gap even if its vector matches.
-      const offered = entry.inFlightUpdate;
+      const offered = entry.inFlightUpdate.bytes;
       entry.offeredUpdate =
         entry.offeredUpdate === null
           ? offered
