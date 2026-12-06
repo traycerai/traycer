@@ -174,7 +174,9 @@ interface ComposerDraftStore {
    * `tabHostId` is the host the composer's tab is bound to: on a row that
    * host does not own (`composerDraftRowIsForeign`) the caret stays local,
    * since a caret move is not an edit and must neither fork the row nor
-   * queue an upsert through the old identity.
+   * queue an upsert through the old identity. A chat with no row shows the
+   * empty document, where the caret has one place, so a caret move there
+   * writes nothing and leaves no row.
    */
   readonly setSelection: (
     address: ChatDraftAddress,
@@ -516,7 +518,8 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
       setSelection: (address, selection, tabHostId) => {
         const key = writableChatDraftKey(address);
         if (key === null) return;
-        const current = ensureDraft(get().drafts, key);
+        const current = get().drafts[key];
+        if (current === undefined) return;
         if (
           current.selection?.from === selection?.from &&
           current.selection?.to === selection?.to
@@ -1425,12 +1428,12 @@ export function collectComposerDirtyWrites(): ReadonlyArray<{
 
 /**
  * A draft nobody has typed into has nothing to back up, and minting a row for
- * it is not free. `setSelection` - a CARET MOVE alone - mints a `draftId` and
- * bumps `generation`, so merely clicking into an empty composer makes it
- * dirty and publishable; submit then retires the id
- * (`fenceAndDetachSubmittedDraft`) and the next caret move mints another. That
- * is one cloud row per idle composer per host, and every one of them showed up
- * on the landing page as an "Untitled draft" row.
+ * it is not free. `setSelection` - a CARET MOVE alone - on a row that exists
+ * mints a `draftId` and bumps `generation`, so it makes the row dirty and
+ * publishable. A chat with no row gets none from a caret move, but rows saved
+ * earlier from a click into an empty composer still carry an id and a bumped
+ * `generation`. Publishing them would be one cloud row per idle composer per
+ * host, each shown on the landing page as an "Untitled draft" row.
  *
  * The condition is `revision === 0` - no content edit recorded on this chat's
  * composer yet - and deliberately not "has no host row yet". The two differ
