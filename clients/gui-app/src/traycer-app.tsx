@@ -85,11 +85,13 @@ import { createAppRouter, type AppRouter } from "@/router";
 // Tailwind variant so titlebar insets toggle on fullscreen.
 import "@/lib/window-controls-overlay";
 import { startMainThreadBlockProbe } from "@/lib/perf/main-thread-block-probe";
+import { markStartupFirstPaint } from "@/lib/perf/startup-marks";
 import { appLogger, describeLogError } from "@/lib/logger";
 
 // Surface renderer main-thread stalls (Long Tasks) so slow-feeling RPCs caused
 // by a busy main thread are visible directly. Gated to dev / opt-in.
 startMainThreadBlockProbe();
+markStartupFirstPaint();
 import { QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "@tanstack/react-router";
 import type { RemoteHostFetcher } from "@traycer-clients/shared/host-client/remote-fetcher";

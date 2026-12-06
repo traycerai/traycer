@@ -14,6 +14,7 @@ import {
   type KeyboardEventHandler,
   type Ref,
 } from "react";
+import { markStartupComposerReady } from "@/lib/perf/startup-marks";
 import { isAndroid, isiOS, isSafari, type Editor } from "@tiptap/core";
 import { EditorContent, useEditor } from "@tiptap/react";
 import { closeHistory } from "@tiptap/pm/history";
@@ -606,6 +607,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   useEffect(() => {
     if (editor === null) return;
     onEditorReadyRef.current?.();
+    markStartupComposerReady();
   }, [editor]);
 
   useEffect(() => {
