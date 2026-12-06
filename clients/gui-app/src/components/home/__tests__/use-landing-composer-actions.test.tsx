@@ -75,6 +75,7 @@ import type { ComposerPromptEditorHandle } from "@/components/chat/composer/comp
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import {
   sessionCreatedEpicHostId,
+  wasEpicCreatedThisSession,
   wasEpicCreatedRecentlyThisSession,
 } from "@/lib/epics/session-created-epics";
 import {
@@ -88,6 +89,22 @@ import {
 } from "@/lib/drafts/cloud-draft-image-recovery";
 import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { createOutcomeIsDecidable } from "@/lib/epics/epic-existence-poll";
+
+/** The epic and chat ids the folded `epic.create` carried. */
+function foldedCreateIds(): {
+  readonly epicId: string;
+  readonly chatId: string;
+} {
+  const payload = landingMocks.request.mock.calls.find(
+    (c) => c[0] === "epic.create",
+  )?.[1];
+  const epicId = epicIdFromCreateEpicPayload(payload);
+  const chatId = foldedChatIdFromCreateEpicPayload(payload);
+  if (epicId === null || chatId === null) {
+    throw new Error("expected the folded epic and chat ids");
+  }
+  return { epicId, chatId };
+}
 
 describe("useLandingComposerActions", () => {
   setupLandingComposerActions();
@@ -540,16 +557,13 @@ describe("useLandingComposerActions", () => {
     await waitFor(() => {
       expect(useEpicCanvasStore.getState().openTabOrder).toHaveLength(1);
     });
-    const chatId = foldedChatIdFromCreateEpicPayload(
-      landingMocks.request.mock.calls.find((c) => c[0] === "epic.create")?.[1],
-    );
-    if (chatId === null) throw new Error("expected a folded chat id");
+    const { epicId, chatId } = foldedCreateIds();
 
     const onCreateHost = renderHook(() =>
-      useInitialChatLanded(TEST_HOST_ID, chatId),
+      useInitialChatLanded(TEST_HOST_ID, epicId, chatId),
     );
     const onOtherHost = renderHook(() =>
-      useInitialChatLanded("host-elsewhere", chatId),
+      useInitialChatLanded("host-elsewhere", epicId, chatId),
     );
     expect(onCreateHost.result.current).toBe(true);
     expect(onOtherHost.result.current).toBe(false);
@@ -599,12 +613,59 @@ describe("useLandingComposerActions", () => {
           ?.status,
       ).toBe("failed");
     });
-    const chatId = foldedChatIdFromCreateEpicPayload(
-      landingMocks.request.mock.calls.find((c) => c[0] === "epic.create")?.[1],
-    );
-    if (chatId === null) throw new Error("expected a folded chat id");
+    const { epicId, chatId } = foldedCreateIds();
 
-    const landed = renderHook(() => useInitialChatLanded(TEST_HOST_ID, chatId));
+    const landed = renderHook(() =>
+      useInitialChatLanded(TEST_HOST_ID, epicId, chatId),
+    );
+    expect(landed.result.current).toBe(false);
+
+    queryClient.clear();
+  });
+
+  it("leaves no landed marker when the create resolves after an identity switch", async () => {
+    clearLandedInitialChats();
+    setSingleWorkspace();
+    const createGate = deferred<unknown>();
+    landingMocks.request.mockImplementation((method) =>
+      method === "epic.create" ? createGate.promise : Promise.resolve({}),
+    );
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
+    act(() => {
+      result.current.submit({
+        draftId: null,
+        editor: editorHandleForPrompt(SUBMITTED_PROMPT),
+        slashCatalog: null,
+        owner: null,
+        teamSandboxHarnessBlocked: false,
+        settled: null,
+        toolbar: defaultToolbar(),
+      });
+    });
+    await waitFor(() => {
+      expect(
+        landingMocks.request.mock.calls.some((c) => c[0] === "epic.create"),
+      ).toBe(true);
+    });
+    const { epicId, chatId } = foldedCreateIds();
+    expect(wasEpicCreatedThisSession(epicId)).toBe(true);
+
+    draftRuntimeRegistry.teardown();
+    createGate.resolve({ roomInfo: null });
+    // The retired arm unmarks the epic's create marker: its completion.
+    await waitFor(() => {
+      expect(wasEpicCreatedThisSession(epicId)).toBe(false);
+    });
+
+    const landed = renderHook(() =>
+      useInitialChatLanded(TEST_HOST_ID, epicId, chatId),
+    );
     expect(landed.result.current).toBe(false);
 
     queryClient.clear();
@@ -3516,7 +3577,7 @@ describe("useLandingComposerActions", () => {
       pollMocks.pollEpicExistence.mockResolvedValue("unknown");
     });
 
-    it("marks the chat landed when a lost response's create actually landed", async () => {
+    it("does not mark the chat landed when a lost response's create is found by the poll", async () => {
       clearLandedInitialChats();
       setSingleWorkspace();
       landingMocks.request.mockImplementation((method) =>
@@ -3555,17 +3616,13 @@ describe("useLandingComposerActions", () => {
       await waitFor(() => {
         expect(useEpicCanvasStore.getState().openTabOrder).toHaveLength(1);
       });
-      const chatId = foldedChatIdFromCreateEpicPayload(
-        landingMocks.request.mock.calls.find(
-          (c) => c[0] === "epic.create",
-        )?.[1],
-      );
-      if (chatId === null) throw new Error("expected a folded chat id");
+      const { epicId, chatId } = foldedCreateIds();
 
       const landed = renderHook(() =>
-        useInitialChatLanded(TEST_HOST_ID, chatId),
+        useInitialChatLanded(TEST_HOST_ID, epicId, chatId),
       );
-      expect(landed.result.current).toBe(true);
+      // The poll proves only that the task exists, not that the chat does.
+      expect(landed.result.current).toBe(false);
 
       clearLandedInitialChats();
       queryClient.clear();

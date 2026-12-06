@@ -630,9 +630,9 @@ describe("<EpicSessionLifecycleBridge />", () => {
   });
 
   it("drops the landed-create markers on user-switch, so a chat tile waits for its record again", () => {
-    markInitialChatLanded("host-1", "chat-landed");
+    markInitialChatLanded("host-1", "epic-landed", "chat-landed");
     const marker = renderHook(() =>
-      useInitialChatLanded("host-1", "chat-landed"),
+      useInitialChatLanded("host-1", "epic-landed", "chat-landed"),
     );
     expect(marker.result.current).toBe(true);
 
