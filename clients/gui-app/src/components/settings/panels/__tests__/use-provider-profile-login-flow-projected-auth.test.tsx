@@ -433,7 +433,8 @@ describe("useProviderProfileLoginFlow - the profile classifier over a projected 
       mode: "reauth",
       existingProfileId: "p-existing",
       startLoginImpl,
-      awaitLoginImpl: () => Promise.resolve({ ...completion, codeRejected: true }),
+      awaitLoginImpl: () =>
+        Promise.resolve({ ...completion, codeRejected: true }),
     });
 
     await waitFor(() => expect(flowState()).toBe("failed"));
@@ -449,8 +450,13 @@ describe("useProviderProfileLoginFlow - the profile classifier over a projected 
       providerId: "claude-code",
       mode: "reauth",
       existingProfileId: "p-existing",
-      startLoginImpl: () => Promise.resolve(startedAnswer({ profileId: "p-existing" })),
-      awaitLoginImpl: () => Promise.resolve({ ...completion, signInRecordingEnded: "already-recorded" }),
+      startLoginImpl: () =>
+        Promise.resolve(startedAnswer({ profileId: "p-existing" })),
+      awaitLoginImpl: () =>
+        Promise.resolve({
+          ...completion,
+          signInRecordingEnded: "already-recorded",
+        }),
     });
 
     await waitFor(() => expect(flowState()).toBe("failed"));
@@ -465,11 +471,16 @@ describe("useProviderProfileLoginFlow - the profile classifier over a projected 
       providerId: "claude-code",
       mode: "reauth",
       existingProfileId: "p-existing",
-      startLoginImpl: () => Promise.resolve(startedAnswer({ profileId: "p-existing" })),
-      awaitLoginImpl: () => Promise.resolve({
-        ...completion,
-        profileOutcome: { kind: "target-refused", reason: "profile-sign-out-in-progress" },
-      }),
+      startLoginImpl: () =>
+        Promise.resolve(startedAnswer({ profileId: "p-existing" })),
+      awaitLoginImpl: () =>
+        Promise.resolve({
+          ...completion,
+          profileOutcome: {
+            kind: "target-refused",
+            reason: "profile-sign-out-in-progress",
+          },
+        }),
     });
 
     await waitFor(() => expect(flowState()).toBe("failed"));

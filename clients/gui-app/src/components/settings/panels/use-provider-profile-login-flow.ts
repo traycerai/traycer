@@ -334,11 +334,16 @@ function resolvePersonalProfileOutcome(
   return resolveProfileOutcome(
     outcome,
     mode,
-    () => (result.state?.profiles ?? []).map((profile) => providerProfileSchema.parse(profile)),
-    reader === null ? null : {
-      listedProfiles: reader.listedProfiles,
-      outcomeEnvironmentId: result.profileOutcomeEnvironmentId,
-    },
+    () =>
+      (result.state?.profiles ?? []).map((profile) =>
+        providerProfileSchema.parse(profile),
+      ),
+    reader === null
+      ? null
+      : {
+          listedProfiles: reader.listedProfiles,
+          outcomeEnvironmentId: result.profileOutcomeEnvironmentId,
+        },
   );
 }
 
@@ -1526,9 +1531,15 @@ export function useProviderDestinationLoginFlow(
               });
               return;
             }
-            const outcome = target === null
-              ? resolvePersonalProfileOutcome(profileOutcome, mode, result, profileOutcomes)
-              : null;
+            const outcome =
+              target === null
+                ? resolvePersonalProfileOutcome(
+                    profileOutcome,
+                    mode,
+                    result,
+                    profileOutcomes,
+                  )
+                : null;
             if (outcome !== null) {
               settleProfileOutcome(thisAttemptId, outcome);
               return;

@@ -647,7 +647,11 @@ function useProvidersAwaitLoginCore(
                     // `providers.list` may set it.
                     {
                       ...p,
-                      ...withoutLoginCapability(next, p.profiles, variables.request.profileId),
+                      ...withoutLoginCapability(
+                        next,
+                        p.profiles,
+                        variables.request.profileId,
+                      ),
                       ...(prev.profileRecordsEnvironmentId === undefined
                         ? {}
                         : { profiles: p.profiles }),

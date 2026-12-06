@@ -363,7 +363,9 @@ describe("useProvidersAwaitLogin overlay merge", () => {
     });
 
     const cached = queryClient.getQueryData<ProvidersListResponse>(listKey);
-    expect(cached?.providers[0]?.profiles[0]?.auth.status).toBe("authenticated");
+    expect(cached?.providers[0]?.profiles[0]?.auth.status).toBe(
+      "authenticated",
+    );
   });
 
   it("clears the previous ambient account after a successful reconnect before a timeout", async () => {
