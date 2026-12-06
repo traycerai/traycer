@@ -15,7 +15,6 @@ import { resolveHostAuth, type HostAuth } from "../internal/host-auth";
 import { askWithStoredSignIn, sendAs } from "../internal/sign-in-environments";
 import {
   confirmClaimedHostCredential,
-  generationsAgree,
   formatCredentialProvisionNote,
 } from "../host/install-auth";
 import {
@@ -203,9 +202,10 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
       },
       { refusedAgain: notMember, notConfirmed: ownershipUnconfirmed },
     );
-    // Another claim of this person's took the computer first: the process
-    // read before the release may already be the one that replaced the team's.
-    let claimedElsewhere = false;
+    // The cloud's row, not this release's own answer, showed the claimant at
+    // the next generation: the process read before the release may already be
+    // the one that replaced the team's.
+    let rowNamedClaimant = false;
     switch (released.kind) {
       case "ok":
         break;
@@ -232,7 +232,7 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
           claimedGeneration !== null &&
           checked.host.sharingGeneration === claimedGeneration
         ) {
-          claimedElsewhere = true;
+          rowNamedClaimant = true;
           break;
         }
         if (checked.kind === "network-error") throw ownershipUnconfirmed();
@@ -247,32 +247,27 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
           CLAIM_WORDS.readOnlySeat,
         );
       case "network-error": {
+        // The cloud refused this release or never got it, so this claim
+        // failed whatever the row reads. Only the claimant at the next
+        // generation goes on: another claim of this person's took it.
+        const claimFailed = () =>
+          claimRefused(CLI_ERROR_CODES.AUTH_NETWORK, CLAIM_WORDS.failed);
         const checked = await askWithStoredSignIn(
           auth.userId,
           now,
           (token) =>
             readHostOwnershipViaHttp(now.authnBaseUrl, token, endpoint.hostId),
-          {
-            refusedAgain: ownershipUnconfirmed,
-            notConfirmed: ownershipUnconfirmed,
-          },
+          { refusedAgain: claimFailed, notConfirmed: claimFailed },
         );
-        if (checked.kind !== "ok") throw ownershipUnconfirmed();
-        // The team still holds the tenure the release named: the cloud did
-        // not take it.
         if (
-          checked.host.owner.kind === "team" &&
-          checked.host.owner.id === owner.id &&
-          generationsAgree(checked.host.sharingGeneration, endedGeneration)
-        )
-          throw claimRefused(CLI_ERROR_CODES.AUTH_NETWORK, CLAIM_WORDS.failed);
-        if (
+          checked.kind !== "ok" ||
           checked.host.owner.kind !== "user" ||
           checked.host.owner.id !== auth.userId ||
           claimedGeneration === null ||
           checked.host.sharingGeneration !== claimedGeneration
         )
-          throw ownershipUnconfirmed();
+          throw claimFailed();
+        rowNamedClaimant = true;
         break;
       }
       case "no-answer": {
@@ -296,10 +291,11 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
           checked.host.sharingGeneration !== claimedGeneration
         )
           throw ownershipUnconfirmed();
+        rowNamedClaimant = true;
         break;
       }
     }
-    if (claimedElsewhere && (await servesClaimant(ctx, endpoint.hostId, now)))
+    if (rowNamedClaimant && (await servesClaimant(ctx, endpoint.hostId, now)))
       return alreadyYours(endpoint.hostId);
     await wakeOutgoingHost(
       metadata?.hostId === endpoint.hostId &&
@@ -311,7 +307,7 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
       endpoint,
       beforeRelease: metadata?.hostId === endpoint.hostId ? metadata : null,
       claimantUserId: auth.userId,
-      allowCurrentProcess: claimedElsewhere,
+      allowCurrentProcess: rowNamedClaimant,
       endedGeneration,
     });
     await confirmClaimantOwnership(auth, endpoint.hostId);

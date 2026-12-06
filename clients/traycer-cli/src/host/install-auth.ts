@@ -565,10 +565,7 @@ const HOST_RECOVERY_PENDING_NOTE =
  * Two sharing generations that are both named must agree. One that a
  * computer or a directory cannot name decides nothing.
  */
-export function generationsAgree(
-  left: number | null,
-  right: number | null,
-): boolean {
+function generationsAgree(left: number | null, right: number | null): boolean {
   return left === null || right === null || left === right;
 }
 
@@ -1374,14 +1371,15 @@ export async function completeTeamInstall(
   session: TeamInstallAuthSession,
   progress: CommandContext["progress"],
 ): Promise<EnvironmentHostBinding> {
-  let binding: EnvironmentHostBinding | null = null;
-  let pending: TeamGivePending | null = null;
-  try {
-    binding = await useInstalledHostTeam(team, progress);
-  } catch (error) {
-    if (!(error instanceof TeamGivePending)) throw error;
-    pending = error;
-  }
+  // A give that is still recovering clears the temporary sign-in as a served
+  // one does, and is rethrown after it.
+  const give = await useInstalledHostTeam(team, progress).then(
+    (binding) => ({ binding, pending: null }),
+    (error: unknown) => {
+      if (!(error instanceof TeamGivePending)) throw error;
+      return { binding: null, pending: error };
+    },
+  );
   if (session.inlineSignIn !== null) {
     const { token } = session.inlineSignIn;
     const outcome = await runWithCliStore((store) =>
@@ -1397,7 +1395,6 @@ export async function completeTeamInstall(
       });
     }
   }
-  if (pending !== null) throw pending;
-  if (binding === null) throw teamTransferNotConfirmed();
-  return binding;
+  if (give.pending !== null) throw give.pending;
+  return give.binding;
 }

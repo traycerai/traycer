@@ -155,43 +155,39 @@ describe("team computer release results", () => {
     await expect(release()).resolves.toEqual({ kind: "network-error" });
   });
 
+  it("maps a fetch that throws with no cause to no-answer without its message", async () => {
+    stubFetch(async () => {
+      throw new TypeError("private transport detail");
+    });
+
+    const result = await release();
+
+    expect(result).toEqual({ kind: "no-answer" });
+    expect(JSON.stringify(result)).not.toContain("private transport detail");
+  });
+
+  // Only a connection that was never made proves the release did not leave.
   it.each([
-    {
-      name: "no cause",
-      failure: () => new TypeError("private transport detail"),
-      kind: "no-answer",
-    },
-    {
-      name: "a cause from after the connection was made",
-      failure: () =>
-        new TypeError("private transport detail", {
-          cause: Object.assign(new Error("read ECONNRESET"), {
-            code: "ECONNRESET",
-          }),
-        }),
-      kind: "no-answer",
-    },
-    {
-      name: "a connect-phase cause",
-      failure: () =>
-        new TypeError("private transport detail", {
-          cause: Object.assign(new Error("connect ECONNREFUSED"), {
-            code: "ECONNREFUSED",
-          }),
-        }),
-      kind: "network-error",
-    },
+    { code: "ECONNREFUSED", kind: "network-error" },
+    { code: "ENOTFOUND", kind: "network-error" },
+    { code: "EAI_AGAIN", kind: "network-error" },
+    { code: "UND_ERR_CONNECT_TIMEOUT", kind: "network-error" },
+    { code: "EHOSTUNREACH", kind: "no-answer" },
+    { code: "ENETUNREACH", kind: "no-answer" },
+    { code: "ECONNRESET", kind: "no-answer" },
   ])(
-    "maps a fetch that throws with $name to $kind without its message",
-    async ({ failure, kind }) => {
+    "maps a fetch that throws with cause $code to $kind without its message",
+    async ({ code, kind }) => {
       stubFetch(async () => {
-        throw failure();
+        throw new TypeError("private transport detail", {
+          cause: Object.assign(new Error(`private ${code}`), { code }),
+        });
       });
 
       const result = await release();
 
       expect(result).toEqual({ kind });
-      expect(JSON.stringify(result)).not.toContain("private transport detail");
+      expect(JSON.stringify(result)).not.toContain("private");
     },
   );
 });
