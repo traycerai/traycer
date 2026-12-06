@@ -4,6 +4,7 @@ import {
   act,
   cleanup,
   fireEvent,
+  render,
   screen,
   type RenderResult,
 } from "@testing-library/react";
@@ -31,6 +32,7 @@ import { isMac } from "@/lib/keybindings/platform";
 import { useScreencastArmedStore } from "@/stores/screencast-armed-store";
 import { DEFAULT_BROWSER_TILE_URL } from "@/lib/browser-view/browser-tile-defaults";
 import { KeybindingProvider } from "@/providers/keybinding-provider";
+import { OpenDialogSurface } from "@/components/ui/__tests__/open-dialog-surface";
 import type { KeybindingRouterSource } from "@/lib/keybindings/router-adapter";
 
 /**
@@ -1388,10 +1390,7 @@ describe("BrowserPeekTile address shortcut through the real KeybindingProvider",
       />,
     );
     liveStream();
-    const dialog = document.createElement("div");
-    dialog.setAttribute("role", "dialog");
-    dialog.setAttribute("data-state", "open");
-    document.body.appendChild(dialog);
+    render(<OpenDialogSurface />);
     document.body.focus();
 
     act(() => {
