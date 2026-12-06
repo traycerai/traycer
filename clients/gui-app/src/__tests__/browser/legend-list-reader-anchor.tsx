@@ -37,6 +37,14 @@ import { isRecord } from "@/lib/editor/prosemirror-json";
  * after it. Scroll events run before the frame's ResizeObserver delivery, so
  * the list's size pass for that block runs in the frame the wheel scrolled in,
  * after the scroll.
+ *
+ * `__setPaneHeight` and `__setHeaderHeight` change the pane's and the list
+ * header's (`[data-testid=header]`, 40px at load) size on their elements with
+ * no React commit and no data change. `__scrollToEnd` queues
+ * `scrollToEnd()` on the list. `__retireOnRead` makes the next reading
+ * element a candidate's `node` function returns (anchors captured with their
+ * node) first retire the anchor's generation, as an app does when the reader's
+ * input lands while the list is reading the anchor.
  */
 
 type Block = "media" | "tail";
@@ -95,13 +103,23 @@ declare global {
     __setAnchorKeys?: (generation: number, keys: readonly string[]) => void;
     /** Stops supplying an anchor. */
     __clearAnchor?: () => void;
-    /** `retireReaderAnchor()` on the list. */
+    /** `retireReaderAnchor` on the list, for the generation last supplied. */
     __retire?: () => boolean;
+    /** `retireReaderAnchor` on the list for a given generation, supplied or not. */
+    __retireGeneration?: (generation: number) => boolean;
     __resizeBlock?: (resize: BlockResize) => void;
     /** New list keys for every row, the anchor remapped in the same commit. */
     __reindex?: () => void;
     /** Sets the pane's width on its element, with no React commit. */
     __setPaneWidth?: (width: number) => void;
+    /** Sets the pane's height on its element, with no React commit. */
+    __setPaneHeight?: (height: number) => void;
+    /** Sets the list header's height on its element, with no React commit. */
+    __setHeaderHeight?: (height: number) => void;
+    /** Queues `scrollToEnd()` on the list. */
+    __scrollToEnd?: () => void;
+    /** The next node function the list calls retires the anchor first. */
+    __retireOnRead?: () => void;
     /** The reading element's offset from the scroller's top; null unmounted. */
     __reading?: (contentId: string) => number | null;
     __metrics?: () => ScrollerMetrics;
@@ -201,6 +219,8 @@ export function Harness() {
   }>({ rows: rowsFor(0), anchor: undefined });
   const listRef = useRef<LegendListRef>(null);
   const keyGeneration = useRef(0);
+  const anchorGeneration = useRef(0);
+  const retireOnRead = useRef(false);
 
   useEffect(() => {
     const list = listRef.current;
@@ -278,7 +298,8 @@ export function Harness() {
       const plan = window.__wheelPlan;
       if (plan === undefined || plan === null) return;
       window.__wheelPlan = null;
-      if (plan.retire) listRef.current?.retireReaderAnchor();
+      if (plan.retire)
+        listRef.current?.retireReaderAnchor(anchorGeneration.current);
       resizeOnScroll = plan.resize;
     };
     scroller.addEventListener("legend-list-reader-anchor-held", onHeld);
@@ -304,18 +325,28 @@ export function Harness() {
         const readingTop = reading.getBoundingClientRect().top;
         candidates.push({
           key,
-          node: withNode ? () => readingElement(contentId) : null,
+          node: withNode
+            ? () => {
+                if (retireOnRead.current) {
+                  retireOnRead.current = false;
+                  listRef.current?.retireReaderAnchor(anchorGeneration.current);
+                }
+                return readingElement(contentId);
+              }
+            : null,
           offsetInRow: readingTop - row.getBoundingClientRect().top,
           screenOffset: readingTop - top,
         });
       }
       const captured: LegendListReaderAnchor = { generation, candidates };
+      anchorGeneration.current = generation;
       flushSync(() => {
         setView((current) => ({ ...current, anchor: captured }));
       });
       return captured;
     };
     window.__setAnchorKeys = (generation, keys) => {
+      anchorGeneration.current = generation;
       const anchor: LegendListReaderAnchor = {
         generation,
         candidates: keys.map((key) => ({
@@ -334,7 +365,10 @@ export function Harness() {
         setView((current) => ({ ...current, anchor: undefined }));
       });
     };
-    window.__retire = () => listRef.current?.retireReaderAnchor() ?? false;
+    window.__retire = () =>
+      listRef.current?.retireReaderAnchor(anchorGeneration.current) ?? false;
+    window.__retireGeneration = (generation) =>
+      listRef.current?.retireReaderAnchor(generation) ?? false;
     window.__resizeBlock = resizeBlock;
     window.__reindex = () => {
       keyGeneration.current += 1;
@@ -363,6 +397,24 @@ export function Harness() {
       const pane = document.querySelector<HTMLElement>('[data-testid="pane"]');
       if (pane === null) throw new Error("no pane");
       pane.style.width = `${String(width)}px`;
+    };
+    window.__setPaneHeight = (height) => {
+      const pane = document.querySelector<HTMLElement>('[data-testid="pane"]');
+      if (pane === null) throw new Error("no pane");
+      pane.style.height = `${String(height)}px`;
+    };
+    window.__setHeaderHeight = (height) => {
+      const header = document.querySelector<HTMLElement>(
+        '[data-testid="header"]',
+      );
+      if (header === null) throw new Error("no header");
+      header.style.height = `${String(height)}px`;
+    };
+    window.__scrollToEnd = () => {
+      listRef.current?.scrollToEnd().catch(() => undefined);
+    };
+    window.__retireOnRead = () => {
+      retireOnRead.current = true;
     };
     window.__reading = (contentId) => {
       const reading = readingElement(contentId);
@@ -397,6 +449,12 @@ export function Harness() {
         drawDistance={500}
         maintainVisibleContentPosition={MVCP}
         readerAnchor={anchor}
+        ListHeaderComponent={
+          <div
+            data-testid="header"
+            style={{ height: 40, background: "#fee" }}
+          />
+        }
         style={{ height: "100%" }}
         data-testid="list"
       />

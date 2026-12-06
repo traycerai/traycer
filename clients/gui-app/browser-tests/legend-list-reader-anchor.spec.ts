@@ -55,6 +55,11 @@ declare global {
   interface Window {
     __capture?: (spec: AnchorSpec) => unknown;
     __retire?: () => boolean;
+    __setPaneHeight?: (height: number) => void;
+    __setHeaderHeight?: (height: number) => void;
+    __scrollToEnd?: () => void;
+    __retireOnRead?: () => void;
+    __retireGeneration?: (generation: number) => boolean;
     __setAnchorKeys?: (generation: number, keys: readonly string[]) => void;
     __resizeBlock?: (resize: BlockResize) => void;
     __reindex?: () => void;
@@ -200,6 +205,19 @@ async function expectSettled(page: Page, start: number): Promise<void> {
   const reports = await heldSince(page, start);
   const last = reports.at(-1);
   expect(last).toMatchObject({ remainder: 0, pending: false });
+}
+
+async function writesSince(page: Page, start: number): Promise<LogEntry[]> {
+  const entries = await logSince(page, start);
+  return entries.filter((entry) => entry.kind === "moved");
+}
+
+/** The wait for a write the list made since `start`: the positive event that
+ *  comes before any negative reading. */
+async function waitForWrite(page: Page, start: number): Promise<void> {
+  await expect
+    .poll(async () => (await writesSince(page, start)).length)
+    .toBeGreaterThan(0);
 }
 
 function blocks(
@@ -560,5 +578,263 @@ test.describe("a reader anchor held by the list", () => {
     }
     // What the list does with no anchor at all: the reader drifts by the growth.
     await expectReadingAt(page, "c45", 600);
+  });
+});
+
+test.describe("the hold and the list's other writes", () => {
+  test("with no anchor a growth above the view at the end lands where the list's own anchoring puts it", async ({
+    page,
+  }) => {
+    await open(page);
+    await page.evaluate(async () => {
+      const scroller = document.querySelector<HTMLElement>(
+        '[data-testid="list"]',
+      );
+      if (scroller === null) throw new Error("no scroller");
+      // The end moves as the rows near it are measured; two settled passes.
+      for (let pass = 0; pass < 2; pass += 1) {
+        scroller.scrollTop = scroller.scrollHeight;
+        await new Promise<void>((resolve) => {
+          let left = 12;
+          const tick = (): void => {
+            left -= 1;
+            if (left <= 0) resolve();
+            else requestAnimationFrame(tick);
+          };
+          requestAnimationFrame(tick);
+        });
+      }
+    });
+    const before = await reading(page, "c59");
+    if (before === null) throw new Error("c59 is not mounted");
+    const start = await logLength(page);
+    // c55 lies above the view at the end.
+    await resize(page, [{ contentId: "c55", block: "tail", height: 500 }]);
+    await waitForWrite(page, start);
+    await nextFrames(page, 4);
+    await expectReadingAt(page, "c59", before);
+    expect(await heldSince(page, start)).toEqual([]);
+  });
+
+  test("a viewport-only change that clamps the view is undone when the viewport shrinks back", async ({
+    page,
+  }) => {
+    await open(page);
+    await place(page, "c57", 150);
+    await capture(page, { generation: 1, contentIds: ["c57"], withNode: true });
+    await nextFrames(page, 4);
+    const grownStart = await logLength(page);
+    const setHeight = (height: number): Promise<void> =>
+      page.evaluate((next) => {
+        if (window.__setPaneHeight === undefined) throw new Error("no fixture");
+        window.__setPaneHeight(next);
+      }, height);
+    // The content below the reader is shorter than the extra viewport, so the
+    // browser clamps the view and the reader cannot be held where it was.
+    await setHeight(1300);
+    await waitForHeld(page, grownStart, (held) => held.remainder > 0);
+    await nextFrames(page, 4);
+    const displaced = await reading(page, "c57");
+    if (displaced === null) throw new Error("c57 is not mounted");
+    expect(displaced).toBeGreaterThan(150 + POSITION_TOLERANCE);
+
+    const restoredStart = await logLength(page);
+    await setHeight(700);
+    await waitForWrite(page, restoredStart);
+    await waitForHeld(
+      page,
+      restoredStart,
+      (held) => held.remainder === 0 && !held.pending,
+    );
+    await nextFrames(page, 4);
+    await expectSettled(page, restoredStart);
+    await expectReadingAt(page, "c57", 150);
+  });
+
+  test("a header size change under an anchor is compensated by the hold's one write", async ({
+    page,
+  }) => {
+    await open(page);
+    await place(page, "c40", 300);
+    await capture(page, { generation: 1, contentIds: ["c40"], withNode: true });
+    await nextFrames(page, 4);
+    const start = await logLength(page);
+    await page.evaluate(() => {
+      if (window.__setHeaderHeight === undefined) throw new Error("no fixture");
+      window.__setHeaderHeight(140);
+    });
+    await waitForHeld(page, start, () => true);
+    await nextFrames(page, 4);
+    await expectReadingAt(page, "c40", 300);
+    expect(await writesSince(page, start)).toHaveLength(1);
+    expect(await heldSince(page, start)).toEqual([
+      {
+        generation: 1,
+        candidate: 0,
+        key: "g0-40",
+        remainder: 0,
+        pending: false,
+      },
+    ]);
+  });
+
+  test("a scrollToEnd queued before the reader's input retires never writes", async ({
+    page,
+  }) => {
+    await open(page);
+    await place(page, "c40", 300);
+    await capture(page, { generation: 1, contentIds: ["c40"], withNode: true });
+    await nextFrames(page, 4);
+    const before = await metrics(page);
+    const start = await logLength(page);
+    await page.evaluate(() => {
+      if (window.__scrollToEnd === undefined || window.__retire === undefined) {
+        throw new Error("no fixture");
+      }
+      window.__scrollToEnd();
+      window.__retire();
+    });
+    await nextFrames(page, 20);
+    expect(await writesSince(page, start)).toEqual([]);
+    expect((await metrics(page)).scrollTop).toBe(before.scrollTop);
+    await expectReadingAt(page, "c40", 300);
+
+    // The same command, not retired, does take the view to the end.
+    await page.evaluate(() => {
+      if (window.__scrollToEnd === undefined) throw new Error("no fixture");
+      window.__scrollToEnd();
+    });
+    await expect
+      .poll(async () => (await metrics(page)).scrollTop)
+      .toBeGreaterThan(before.scrollTop + before.clientHeight);
+  });
+
+  test("an anchor retired from inside the resolver that reads it is neither written nor reported, and a new generation is held", async ({
+    page,
+  }) => {
+    await open(page);
+    await place(page, "c45", 300);
+    await capture(page, { generation: 1, contentIds: ["c45"], withNode: true });
+    await nextFrames(page, 4);
+    const retiredStart = await logLength(page);
+    const heightBefore = (await metrics(page)).scrollHeight;
+    await page.evaluate(() => {
+      if (
+        window.__retireOnRead === undefined ||
+        window.__resizeBlock === undefined
+      ) {
+        throw new Error("no fixture");
+      }
+      window.__retireOnRead();
+      window.__resizeBlock({ contentId: "c45", block: "media", height: 380 });
+    });
+    await expect
+      .poll(async () => (await metrics(page)).scrollHeight)
+      .toBeGreaterThan(heightBefore);
+    await nextFrames(page, 4);
+    expect(await writesSince(page, retiredStart)).toEqual([]);
+    expect(await heldSince(page, retiredStart)).toEqual([]);
+    await expectReadingAt(page, "c45", 600);
+
+    // Retired for good: more growth is not held either.
+    const laterHeight = (await metrics(page)).scrollHeight;
+    await resize(page, [{ contentId: "c45", block: "media", height: 480 }]);
+    await expect
+      .poll(async () => (await metrics(page)).scrollHeight)
+      .toBeGreaterThan(laterHeight);
+    await nextFrames(page, 4);
+    expect(await heldSince(page, retiredStart)).toEqual([]);
+
+    await capture(page, { generation: 2, contentIds: ["c45"], withNode: true });
+    await nextFrames(page, 4);
+    const newStart = await logLength(page);
+    await resize(page, [{ contentId: "c45", block: "media", height: 580 }]);
+    await waitForHeld(page, newStart, () => true);
+    await nextFrames(page, 4);
+    for (const report of await heldSince(page, newStart)) {
+      expect(report.generation).toBe(2);
+    }
+    await expectReadingAt(page, "c45", 700);
+  });
+
+  test("a generation retired before any anchor of it is supplied is never held, and the next generation is", async ({
+    page,
+  }) => {
+    await open(page);
+    await place(page, "c45", 300);
+    await page.evaluate(() => {
+      if (window.__retireGeneration === undefined)
+        throw new Error("no fixture");
+      window.__retireGeneration(1);
+    });
+    await capture(page, { generation: 1, contentIds: ["c45"], withNode: true });
+    await nextFrames(page, 4);
+    const fencedStart = await logLength(page);
+    const heightBefore = (await metrics(page)).scrollHeight;
+    await resize(page, [{ contentId: "c45", block: "media", height: 380 }]);
+    await expect
+      .poll(async () => (await metrics(page)).scrollHeight)
+      .toBeGreaterThan(heightBefore);
+    await nextFrames(page, 4);
+    expect(await writesSince(page, fencedStart)).toEqual([]);
+    expect(await heldSince(page, fencedStart)).toEqual([]);
+    await expectReadingAt(page, "c45", 600);
+
+    await capture(page, { generation: 2, contentIds: ["c45"], withNode: true });
+    await nextFrames(page, 4);
+    const newStart = await logLength(page);
+    await resize(page, [{ contentId: "c45", block: "media", height: 480 }]);
+    await waitForWrite(page, newStart);
+    await waitForHeld(page, newStart, () => true);
+    await nextFrames(page, 4);
+    for (const report of await heldSince(page, newStart)) {
+      expect(report.generation).toBe(2);
+    }
+    await expectReadingAt(page, "c45", 600);
+  });
+});
+
+test.describe("a hold the layout absorbs under a touch", () => {
+  test.use({ hasTouch: true });
+
+  test("an anchor retired before the finger lifts leaves the reader still and commits the correction once at release", async ({
+    page,
+  }) => {
+    await open(page);
+    await place(page, "c45", 300);
+    await capture(page, { generation: 1, contentIds: ["c45"], withNode: true });
+    await nextFrames(page, 4);
+    const box = await page.locator('[data-testid="list"]').boundingBox();
+    if (box === null) throw new Error("no layout box");
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }],
+    });
+    const start = await logLength(page);
+    await resize(page, [{ contentId: "c45", block: "media", height: 380 }]);
+    // The correction is held in the layout: reported owed, nothing written.
+    await waitForHeld(page, start, (held) => held.pending);
+    await expectReadingAt(page, "c45", 300);
+    expect(await writesSince(page, start)).toEqual([]);
+
+    const retiredAt = await logLength(page);
+    await page.evaluate(() => {
+      if (window.__retire === undefined) throw new Error("no fixture");
+      window.__retire();
+    });
+    await nextFrames(page, 4);
+    await expectReadingAt(page, "c45", 300);
+
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchEnd",
+      touchPoints: [],
+    });
+    await waitForWrite(page, retiredAt);
+    await nextFrames(page, 4);
+    await cdp.detach();
+    await expectReadingAt(page, "c45", 300);
+    expect(await writesSince(page, retiredAt)).toHaveLength(1);
+    expect(await heldSince(page, retiredAt)).toEqual([]);
   });
 });
