@@ -333,8 +333,10 @@ function pullRequestAnchors(
  * it may still have. A call that names a repository takes from that
  * repository. One that names none takes the lowest of those no later call
  * names a repository for, so within one repository the order is the number
- * order, as it was before any call named one. Pull requests left over go
- * where the newest call's card does, or `fallback` with no call.
+ * order, as it was before any call named one. A pull request left over goes
+ * where the newest call that names no repository or its own puts its card,
+ * never under a call naming another while such a call exists; else where the
+ * newest call's card does, or `fallback` with no call.
  */
 function pairedAnchors(
   ordered: ReadonlyArray<PrLightItem>,
@@ -368,9 +370,13 @@ function pairedAnchors(
     }
     if (pr !== undefined) placed.set(pr, call.anchor);
   }
-  const newest = calls.at(-1)?.anchor ?? fallback;
   for (const pr of ordered) {
-    if (!placed.has(pr)) placed.set(pr, newest);
+    if (placed.has(pr)) continue;
+    const repository = repositoryOfPullRequest(pr);
+    const home = calls.findLast(
+      (call) => call.repository === null || call.repository === repository,
+    );
+    placed.set(pr, (home ?? calls.at(-1))?.anchor ?? fallback);
   }
   return placed;
 }

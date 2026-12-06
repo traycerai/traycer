@@ -607,3 +607,45 @@ describe("a bot chat's pull request cards when only some calls state a repositor
     });
   });
 });
+
+describe("a bot chat's leftover pull request cards", () => {
+  const PRS = [
+    repoPullRequest("acme", "a", 2),
+    repoPullRequest("acme", "b", 1),
+    repoPullRequest("acme", "b", 2),
+    repoPullRequest("acme", "b", 4),
+  ];
+
+  it("goes to the newest call that names no repository or its own, not to a call naming another one", () => {
+    query.items = PRS;
+    const { rows, bubbleOf } = exchanges([
+      createCommand("open-1", "gh pr create --fill"),
+      createCommand("open-2", "gh pr create --fill"),
+      createCommand("open-3", "gh pr create --repo acme/b --fill"),
+    ]);
+
+    expect(placesOf(placementFor(rows))).toEqual({
+      "acme/b#1": bubbleOf(0),
+      "acme/b#2": bubbleOf(1),
+      "acme/a#2": bubbleOf(1),
+      "acme/b#4": bubbleOf(2),
+    });
+  });
+
+  it("goes to the newest call that names no repository when only one call names none", () => {
+    query.items = PRS;
+    const { rows, bubbleOf } = exchanges([
+      createCommand("open-1", "gh pr create --fill"),
+      createCommand("open-2", "gh pr create --repo acme/b --fill"),
+      createCommand("open-3", "gh pr create --repo acme/b --fill"),
+      createCommand("open-4", "gh pr create --repo acme/b --fill"),
+    ]);
+
+    expect(placesOf(placementFor(rows))).toEqual({
+      "acme/a#2": bubbleOf(0),
+      "acme/b#1": bubbleOf(1),
+      "acme/b#2": bubbleOf(2),
+      "acme/b#4": bubbleOf(3),
+    });
+  });
+});
