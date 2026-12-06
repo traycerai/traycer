@@ -1377,7 +1377,7 @@ export function createArtifactRoomTier(
     artifactId: string,
     target: ArtifactRoomReplicaEntry,
     update: Uint8Array,
-    admission: AcceptCarryRequest["admission"],
+    { admission, seedSnapshot }: AcceptCarryRequest,
   ): Promise<boolean> {
     if (
       target.coveredDoc !== null &&
@@ -1385,13 +1385,14 @@ export function createArtifactRoomTier(
     ) {
       return Promise.resolve(true);
     }
+    const current = Y.snapshot(target.doc);
+    const integrated = Y.snapshotContainsUpdate(current, update);
     if (admission === "coverage") {
-      if (!Y.snapshotContainsUpdate(Y.snapshot(target.doc), update))
-        return Promise.resolve(false);
+      if (!integrated) return Promise.resolve(false);
       return new Promise((resolve) => target.carryWaiters.set(resolve, update));
     }
     const apply = () => {
-      if (Y.snapshotContainsUpdate(Y.snapshot(target.doc), update)) {
+      if (integrated) {
         // A commit parked during a same-GUID reset may have arrived after
         // the new attachment's first flush. Its exact retry can drain it.
         flushPending(artifactId);
@@ -1401,7 +1402,11 @@ export function createArtifactRoomTier(
       Y.applyUpdate(target.doc, update, BIN_AWARENESS_RELAYED_LOCAL_ORIGIN);
     };
     if (admission === "apply") {
-      if (!canApplyCompleteBodyUpdate(target.doc, update))
+      if (
+        !integrated &&
+        (!Y.equalSnapshots(current, Y.decodeSnapshot(seedSnapshot)) ||
+          !canApplyCompleteBodyUpdate(target.doc, update))
+      )
         return Promise.resolve(false);
       apply();
       return Promise.resolve(true);
@@ -3717,7 +3722,7 @@ export function createArtifactRoomTier(
         if (admission === "commit") return Promise.resolve(false);
         return waitForCoveredCarrySeed(target, input, isCurrent);
       }
-      return settleCarryUpdate(artifactId, target, update, admission);
+      return settleCarryUpdate(artifactId, target, update, input);
     },
 
     settleReplay(artifactRoomId, settlement) {
