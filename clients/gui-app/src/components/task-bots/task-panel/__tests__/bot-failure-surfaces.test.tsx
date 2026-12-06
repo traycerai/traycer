@@ -3,8 +3,8 @@
  * with no indicator provider of the test's own: the task panel and the phone's
  * open-tabs menu ask each host about the task's chats, as a classic chat row
  * does, and read a host-reported failed turn from that answer. Only the
- * per-host indicator query, the seam every surface's test replaces, answers
- * for the host. And the phone menu tells a tile's chat by its host as well as
+ * indicator queries (the per-host query and the fleet's batch), the seams
+ * every surface's test replaces, answer for the host. And the phone menu tells a tile's chat by its host as well as
  * its id.
  */
 import type { ReactNode } from "react";
@@ -39,7 +39,39 @@ import { TaskPanel } from "../task-panel";
 
 /** Each host's answer to the indicator query, by host id. */
 const answers = vi.hoisted(() => ({
-  byHost: new Map<string, unknown>(),
+  byHost: new Map<string, HostNotificationsIndicatorStateResponse>(),
+}));
+
+// The surfaces read the fleet's batch, one entry per host scope: each host
+// answers for the chats asked of it.
+vi.mock("@/hooks/notifications/use-fleet-notification-indicators", () => ({
+  useFleetNotificationIndicators: (input: {
+    readonly scopes: ReadonlyArray<{
+      readonly hostId: string;
+      readonly chatIds: ReadonlyArray<string>;
+    }>;
+  }) =>
+    input.scopes.map((scope) => {
+      const chats = answers.byHost.get(scope.hostId)?.chats ?? {};
+      return {
+        hostId: scope.hostId,
+        chatIds: scope.chatIds,
+        dead: false,
+        reachable: true,
+        data: {
+          epics: {},
+          chats: Object.fromEntries(
+            scope.chatIds.flatMap((chatId) =>
+              Object.hasOwn(chats, chatId) ? [[chatId, chats[chatId]]] : [],
+            ),
+          ),
+          complete: true,
+        },
+        hasAnswer: true,
+        isPending: false,
+        error: null,
+      };
+    }),
 }));
 
 vi.mock(
