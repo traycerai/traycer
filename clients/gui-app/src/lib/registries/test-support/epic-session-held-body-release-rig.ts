@@ -295,6 +295,11 @@ export interface ReleaseRig {
   readonly transportSpy: PoolTaskTransportSpy;
   readonly artifactId: string;
   readonly companionArtifactId: string | null;
+  readonly stageSecondPool: () => Promise<() => void>;
+  readonly seedStagedSecondPool: (
+    paragraphs: readonly string[],
+    position: number | undefined,
+  ) => Promise<void>;
   readonly holdSourceCapture: (observed: () => void) => () => void;
   readonly publishSourcePosition: (position: number) => Promise<void>;
   readonly saveSourceSeed: (position: number) => SavedSourceSeed;
@@ -932,6 +937,35 @@ export async function openReleaseRig(
     }
   };
 
+  const seedSecondPool = async (
+    next: {
+      readonly lane: CapturedPoolBodyLane;
+      readonly worker: { flush: () => Promise<void> };
+      readonly epoch: string;
+      readonly guid: string;
+    },
+    seed: readonly string[] | Pick<SeedOptions, "paragraphs" | "makeBody">,
+    position: number | undefined,
+  ) => {
+    const doc =
+      "paragraphs" in seed
+        ? served(base + 5, seed.paragraphs, seed.makeBody)
+        : served(base + 5, seed, undefined);
+    computerRef.doc = doc;
+    computerRef.lane = next.lane;
+    computerRef.worker = next.worker;
+    computerRef.epoch = next.epoch;
+    computerRef.guid = next.guid;
+    computerRef.taken = 0;
+    computerRef.answers = secondPoolAnswers;
+    computerRef.position = position;
+    await act(async () => {
+      sendDoc(next.lane, next.guid, doc, { position, receipt: undefined });
+      await next.worker.flush();
+    });
+    await serveComputer();
+  };
+
   const snapshot = (): ReleaseRigSnapshot => ({
     shown: readShown(),
     computer:
@@ -950,6 +984,38 @@ export async function openReleaseRig(
     transportSpy: spy,
     artifactId,
     companionArtifactId,
+    stageSecondPool: async () => {
+      setTestEffectiveHost(POOL_HOST_ID, true);
+      await waitFor(() => expect(spy.sessions).toHaveLength(4));
+      const session = spy.sessions.at(3);
+      assertPoolTaskLanes(session, "expected the next pool task lanes");
+      const epoch = `${name}-pool-2`;
+      return () => {
+        session.status.onConnectionStatus("open", null, null, null);
+        session.state.onConnectionStatus("open", null, null, null);
+        session.status.onSnapshot(statusSnapshot(epoch), true);
+        session.state.onSnapshot(stateSnapshot(epoch));
+      };
+    },
+    seedStagedSecondPool: async (paragraphs, position) => {
+      const session = spy.sessions.at(3);
+      assertPoolTaskLanes(session, "expected the staged pool task lanes");
+      const epoch = `${name}-pool-2`;
+      const findLane = () =>
+        session.bodyLanes.find(
+          (lane) =>
+            lane.artifactId === artifactId &&
+            lane.authorityEpoch === epoch &&
+            !lane.closed,
+        );
+      await waitFor(() => expect(findLane()).toBeDefined());
+      const lane = findLane();
+      const worker = spy.workers.at(3);
+      assertTestFixture(lane, "expected the staged pool body lane");
+      assertTestFixture(worker, "expected the staged pool worker");
+      const guid = `${epoch}-guid`;
+      await seedSecondPool({ lane, worker, epoch, guid }, paragraphs, position);
+    },
     holdSourceCapture: (observed) =>
       source.worker.holdNextMainFrame((message) => {
         const match = z
@@ -1177,23 +1243,7 @@ export async function openReleaseRig(
     },
     secondPoolSeeds: async (seed, position) => {
       const next = await openHost(POOL_HOST_ID, 3, `${name}-pool-2`);
-      const doc =
-        "paragraphs" in seed
-          ? served(base + 5, seed.paragraphs, seed.makeBody)
-          : served(base + 5, seed, undefined);
-      computerRef.doc = doc;
-      computerRef.lane = next.lane;
-      computerRef.worker = next.worker;
-      computerRef.epoch = next.epoch;
-      computerRef.guid = next.guid;
-      computerRef.taken = 0;
-      computerRef.answers = secondPoolAnswers;
-      computerRef.position = position;
-      await act(async () => {
-        sendDoc(next.lane, next.guid, doc, { position, receipt: undefined });
-        await next.worker.flush();
-      });
-      await serveComputer();
+      await seedSecondPool(next, seed, position);
     },
     holdSecondPoolAnswer: () => {
       secondPoolAnswers = false;
