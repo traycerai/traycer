@@ -10,7 +10,6 @@ import {
   taskArtifactIds,
 } from "@/lib/bots-in-tasks";
 import { createsThreads } from "@/lib/bots-in-tasks/start-thread";
-import { useChatPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 
 const BOT_NAME_FALLBACK = "Bot";
@@ -46,37 +45,25 @@ export function useCourierChatScopeValue(
     [facts],
   );
   const versions = useHostNegotiatedMethodVersions(hostIds, "epic.createChat");
-  // A thread is started only under a bot a person may write to. In the bot's
-  // own conversation that is its message box's answer, where its computer's
-  // own word wins; in a thread's, the bot's powers as the task reads them.
-  // Its computer refuses one anyway.
-  const botPowersOpen =
-    useChatPowers(facts?.botChatId ?? chatId, facts?.botHostId ?? null) ===
-    "full";
   return useMemo(() => {
     if (facts === null) return null;
-    const botOpen = facts.botChatId === chatId ? messageInput : botPowersOpen;
     return {
       taskId,
       chatId,
       hostId: sessionHostId,
       botChatId: facts.botChatId,
       botName: facts.botName,
+      // Only a bot's own conversation starts a thread (a thread's chat is no
+      // settled bot), and only while a person may write to the bot: its
+      // message box's answer, where its computer's own word wins. Its
+      // computer refuses one anyway.
       canCreateThread:
         facts.settledBot &&
-        botOpen &&
+        messageInput &&
         facts.botHostId !== null &&
         createsThreads(versions.get(facts.botHostId) ?? null),
     };
-  }, [
-    botPowersOpen,
-    chatId,
-    facts,
-    messageInput,
-    sessionHostId,
-    taskId,
-    versions,
-  ]);
+  }, [chatId, facts, messageInput, sessionHostId, taskId, versions]);
 }
 
 function botFactsOf(
