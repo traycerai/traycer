@@ -166,6 +166,7 @@ function Composer(props: { readonly hostId: string }): ReactNode {
         disabled={false}
         isLoading={false}
         listsFailed={false}
+        accountHasHost={false}
         onRetryLists={() => undefined}
         updateViewForHost={null}
         environmentLabelForHost={null}

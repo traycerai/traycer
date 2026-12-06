@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { ReactNode } from "react";
 import {
   recordNegotiatedHostManifest,
@@ -22,10 +23,18 @@ import {
  * sharing, so a computer sharing nothing carries one.
  */
 
+// The account's host list, as the registry answers it: no rows unless a case
+// lists this computer.
+const registry = vi.hoisted((): { hosts: HostListItem[] } => ({ hosts: [] }));
+vi.mock("@/hooks/auth/use-registered-hosts-query", () => ({
+  useRegisteredHosts: () => ({ data: { hosts: registry.hosts } }),
+}));
+
 const HOST_ID = "old";
 const ACCEPTED_AT = Date.UTC(2026, 9, 20, 12);
 
 afterEach(() => {
+  registry.hosts = [];
   cleanup();
   resetNegotiatedManifests();
 });
@@ -112,6 +121,36 @@ describe("useThisComputersMove", () => {
     await settlesTo(
       environmentStatusFixture({
         principal: { kind: "team", teamName: "Designers" },
+        planes: { records: "local", broker: "local", room: "local" },
+      }),
+      "team",
+    );
+  });
+
+  it("identifies a team's computer from the account's host list before its status names the team", async () => {
+    registry.hosts = [
+      {
+        hostId: HOST_ID,
+        displayName: "Old laptop",
+        platform: "darwin-arm64",
+        kind: "machine",
+        publicKey: "made-up-public-key",
+        createdAt: "2026-10-20T12:00:00.000Z",
+        status: {
+          connectivity: "connectable",
+          viewerReachability: "unknown",
+          clientCloud: "ok",
+          updateState: "current",
+          appVersion: "1.4.2",
+          lastSeenAt: null,
+        },
+        owner: { kind: "team", id: "team-a", name: "Designers" },
+        updatePolicy: "manual",
+      },
+    ];
+    await settlesTo(
+      environmentStatusFixture({
+        principal: null,
         planes: { records: "local", broker: "local", room: "local" },
       }),
       "team",

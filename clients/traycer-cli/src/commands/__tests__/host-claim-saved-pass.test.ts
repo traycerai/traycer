@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { NO_HOST_TOKEN_PROBE } from "@traycer/protocol/framework/door-reason";
 import { createHostTokenFilePersistence } from "@traycer-clients/shared/auth/host-token-file";
@@ -20,7 +20,10 @@ import { buildConfigEnvSetCommand } from "../config-env-set";
 import { buildHostClaimCommand } from "../host-claim";
 import { forgetCliTeamHostToken } from "../../internal/cli-host-tokens";
 import type { CommandContext } from "../../runner/runner";
-import { hostPidMetadataPath } from "../../store/paths";
+import {
+  hostEnrollmentRecordPath,
+  hostPidMetadataPath,
+} from "../../store/paths";
 import { CLI_CLIENT_IDENTITY } from "../../cli-version";
 import { nextCasePerson } from "../../internal/__tests__/case-person-test-support";
 import {
@@ -848,6 +851,12 @@ beforeEach(async () => {
       ]),
   );
   await publishHost(HOST_URL, "2026-12-03T00:00:00.000Z");
+  // The claimed computer's own enrollment record. Without it the dev slot's
+  // unstamped pid record leaves the placement unread and a save is refused
+  // before the running host is asked.
+  const enrollmentPath = hostEnrollmentRecordPath(config.environment);
+  await mkdir(dirname(enrollmentPath), { recursive: true });
+  await writeFile(enrollmentPath, JSON.stringify({ hostId: HOST_ID }), "utf8");
   installFetch();
 });
 
@@ -855,6 +864,7 @@ afterEach(async () => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
+  await rm(hostEnrollmentRecordPath(config.environment), { force: true });
   await removeStoredSignIn();
   if (originalStdinIsTTY === undefined)
     Reflect.deleteProperty(process.stdin, "isTTY");

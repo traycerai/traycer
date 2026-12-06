@@ -1,5 +1,8 @@
 import { hostDispatchIsCurrent } from "../dispatch-lifetime";
-import { HOST_RESTARTING_FATAL_CODE } from "../../framework/ws-protocol";
+import {
+  CLIENT_CAPABILITY_LOCAL_RECORD_STALLED_V1,
+  HOST_RESTARTING_FATAL_CODE,
+} from "../../framework/ws-protocol";
 import {
   CLIENT_CAPABILITY_EPIC_WRITE_PATH_V1,
   CLIENT_CAPABILITY_NOBODY_SIGNED_IN_V1,
@@ -503,6 +506,7 @@ interface SessionCommonOptions<
    * of its own.
    */
   readonly showsNobodySignedIn: boolean;
+  readonly showsLocalRecordStalled?: boolean;
   /**
    * Whether every OPEN lists {@link CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1}:
    * `true` only for a client that closes a task it deletes from the delete's
@@ -2316,9 +2320,11 @@ export class RemoteSession<
       );
     }
 
-    const wireIdempotencyKey = connection.idempotencyKeySupported
-      ? idempotencyKey
-      : null;
+    const wireIdempotencyKey =
+      connection.idempotencyKeySupported &&
+      method !== "host.previousAccount.remove"
+        ? idempotencyKey
+        : null;
     if (replayMustBeKeyed && wireIdempotencyKey === null) {
       // Decided BEFORE `allocateStreamId` so a refusal costs no stream id: it
       // reads `connection.idempotencyKeySupported` and nothing else, so
@@ -3711,6 +3717,9 @@ export class RemoteSession<
           : []),
         ...(this.options.showsNobodySignedIn
           ? [CLIENT_CAPABILITY_NOBODY_SIGNED_IN_V1]
+          : []),
+        ...(this.options.showsLocalRecordStalled === true
+          ? [CLIENT_CAPABILITY_LOCAL_RECORD_STALLED_V1]
           : []),
         ...(this.options.takesOwnDeleteVerdict === true
           ? [CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1]

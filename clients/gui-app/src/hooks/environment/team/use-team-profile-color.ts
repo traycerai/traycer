@@ -27,7 +27,8 @@ export function useTeamProfileColor(
       readonly color: ProviderProfileAccentColor;
     }) =>
       auth.setProfileRecordColor(
-        request.environmentId,
+        // A team page names its environment; no computer's placement chose it.
+        { environmentId: request.environmentId, expectedHost: null },
         providerIdToGuiHarnessId(request.providerId),
         { profileId: request.profileId, color: request.color },
         null,

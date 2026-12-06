@@ -1,3 +1,4 @@
+import { previousAccountHoldMayBePresent } from "../host/previous-account-probe";
 import { managedAccountNote } from "../internal/managed-host-auth";
 import {
   withStagedTeamToken,
@@ -17,6 +18,11 @@ import type { CommandFn, CommandResult } from "../runner/runner";
 import type { Environment } from "../runner/environment";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import { formatServiceLifecycleWarning } from "../service";
+import {
+  PREVIOUS_ACCOUNT_STILL_HERE,
+  readPreviousAccount,
+  REMOVE_PREVIOUS_COMMAND,
+} from "../host/previous-account";
 import {
   formatCredentialProvisionNote,
   maybeProvisionCredential,
@@ -224,6 +230,12 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
               args.team,
             )
           : null;
+        const held =
+          args.lifecycleOrigin === "terminal" &&
+          result.running &&
+          result.postSwapError === null &&
+          (await previousAccountHoldMayBePresent(ctx.runtime.environment)) &&
+          (await readPreviousAccount().catch(() => null))?.held === true;
         // The note that the computer is authorized is about the person's own
         // sign-in, which a give that is pending has ended.
         const shownProvision =
@@ -262,8 +274,9 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
                 ? GIVE_PENDING_PROVISION
                 : credentialProvision,
           },
-          human:
-            teamPending !== null
+          human: held
+            ? `✗ ${PREVIOUS_ACCOUNT_STILL_HERE}.\n  Remove them: ${REMOVE_PREVIOUS_COMMAND}`
+            : teamPending !== null
               ? responsiveness !== null && !responsiveness.responsive
                 ? // The not-responding line advises a forced restart of a
                   // process this give is already replacing.
@@ -287,6 +300,7 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
           // payload is unchanged: Desktop trusts a terminal `ok` line over a
           // non-zero exit and already maps `postSwapError` to a failed converge.
           exitCode:
+            held ||
             result.postSwapError !== null ||
             (args.team !== null &&
               teamBinding === null &&

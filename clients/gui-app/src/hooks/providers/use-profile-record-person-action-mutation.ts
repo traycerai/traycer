@@ -11,6 +11,7 @@ import {
 } from "@traycer-clients/shared/host-client/profile-record-actions";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useAuthService, useHostClient } from "@/lib/host";
+import { expectedHostOf } from "@/lib/host/expected-host";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
 import { hostQueryKeys, providersMutationKeys } from "@/lib/query-keys";
 import { retireProfileUsageForRecord } from "@/lib/rate-limits/retire-profile-usage";
@@ -51,16 +52,20 @@ export function useProfileRecordPersonAction(
           fatalDetails: null,
         });
       }
+      const target = {
+        environmentId,
+        expectedHost: expectedHostOf(client, hostId, queryClient),
+      };
       const result =
         action === "sign-out"
           ? await auth.signOutProfileRecord(
-              environmentId,
+              target,
               request.providerId,
               request.profileId,
               null,
             )
           : await auth.removeProfileRecord(
-              environmentId,
+              target,
               request.providerId,
               request.profileId,
               null,

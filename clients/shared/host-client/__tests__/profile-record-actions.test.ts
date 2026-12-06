@@ -24,6 +24,7 @@ interface CapturedRequest {
   readonly authorization: string | null;
   readonly accept: string | null;
   readonly contentType: string | null;
+  readonly expectedHostId: string | null;
 }
 
 function jsonResponse(status: number, body: object): Response {
@@ -46,6 +47,7 @@ function installFakeFetch(
       authorization: headers.get("Authorization"),
       accept: headers.get("Accept"),
       contentType: headers.get("Content-Type"),
+      expectedHostId: headers.get("x-traycer-expected-host-id"),
     };
     requests.push(request);
     return respond(request);
@@ -54,7 +56,11 @@ function installFakeFetch(
   return { fetchMock, requests };
 }
 
-function expectedPost(suffix: string, body: object): CapturedRequest {
+function expectedPost(
+  suffix: string,
+  body: object,
+  expectedHostId: string | null,
+): CapturedRequest {
   return {
     url: `${AUTHN_BASE_URL}/api/v3/environments/${ENVIRONMENT_ID}/profile-records/${REQUEST_PROFILE_ID}${suffix}`,
     method: "POST",
@@ -62,6 +68,7 @@ function expectedPost(suffix: string, body: object): CapturedRequest {
     authorization: `Bearer ${SESSION_BEARER}`,
     accept: "application/json",
     contentType: "application/json",
+    expectedHostId,
   };
 }
 
@@ -97,6 +104,7 @@ const ACTIONS = [
         ENVIRONMENT_ID,
         PROVIDER_ID,
         REQUEST_PROFILE_ID,
+        null,
         CALLER_SIGNAL,
       ),
   },
@@ -117,6 +125,7 @@ const ACTIONS = [
         ENVIRONMENT_ID,
         PROVIDER_ID,
         REQUEST_PROFILE_ID,
+        null,
         CALLER_SIGNAL,
       ),
   },
@@ -139,6 +148,7 @@ const ACTIONS = [
         PROVIDER_ID,
         REQUEST_PROFILE_ID,
         "Renamed profile",
+        null,
         CALLER_SIGNAL,
       ),
   },
@@ -223,6 +233,7 @@ function expectedGet(): CapturedRequest {
     authorization: `Bearer ${SESSION_BEARER}`,
     accept: "application/json",
     contentType: "application/json",
+    expectedHostId: null,
   };
 }
 
@@ -263,6 +274,103 @@ afterEach(() => {
 });
 
 describe("profile-record action HTTP consumers", () => {
+  it("sign out retries after the computer is confirmed in the same environment", async () => {
+    const hostId = "host-synthetic";
+    const readEnvironmentId = vi.fn(async () => ENVIRONMENT_ID);
+    const host = { hostId, readEnvironmentId };
+    const responses = [
+      jsonResponse(409, {
+        statusCode: 409,
+        error: "placement changed",
+        code: "host_not_bound",
+      }),
+      jsonResponse(200, ACTION_RESPONSE),
+    ];
+    const { requests } = installFakeFetch(async () => {
+      const next = responses.shift();
+      if (next === undefined) throw new Error("Unexpected fetch request");
+      return next;
+    });
+
+    await expect(
+      signOutProfileRecordViaHttp(
+        AUTHN_BASE_URL,
+        SESSION_BEARER,
+        ENVIRONMENT_ID,
+        PROVIDER_ID,
+        REQUEST_PROFILE_ID,
+        host,
+        CALLER_SIGNAL,
+      ),
+    ).resolves.toEqual({ kind: "ok", ...ACTION_RESPONSE });
+    expect(readEnvironmentId).toHaveBeenCalledOnce();
+    expect(requests).toEqual([
+      expectedPost("/sign-out", { harnessId: HARNESS_ID }, hostId),
+      expectedPost("/sign-out", { harnessId: HARNESS_ID }, hostId),
+    ]);
+  });
+
+  it("sign out returns the refusal without retry when the computer moved", async () => {
+    const hostId = "host-synthetic";
+    const readEnvironmentId = vi.fn(async () => "another-environment");
+    const host = { hostId, readEnvironmentId };
+    const { requests } = installFakeFetch(async () =>
+      jsonResponse(409, {
+        statusCode: 409,
+        error: "placement changed",
+        code: "host_not_bound",
+      }),
+    );
+
+    await expect(
+      signOutProfileRecordViaHttp(
+        AUTHN_BASE_URL,
+        SESSION_BEARER,
+        ENVIRONMENT_ID,
+        PROVIDER_ID,
+        REQUEST_PROFILE_ID,
+        host,
+        CALLER_SIGNAL,
+      ),
+    ).resolves.toEqual({ kind: "failed", message: "Couldn't sign out." });
+    expect(readEnvironmentId).toHaveBeenCalledOnce();
+    expectRequests(
+      requests,
+      expectedPost("/sign-out", { harnessId: HARNESS_ID }, hostId),
+      1,
+    );
+  });
+
+  it("sign out returns the second refusal after one same-environment retry", async () => {
+    const hostId = "host-synthetic";
+    const readEnvironmentId = vi.fn(async () => ENVIRONMENT_ID);
+    const host = { hostId, readEnvironmentId };
+    const { requests } = installFakeFetch(async () =>
+      jsonResponse(409, {
+        statusCode: 409,
+        error: "placement changed",
+        code: "host_not_bound",
+      }),
+    );
+
+    await expect(
+      signOutProfileRecordViaHttp(
+        AUTHN_BASE_URL,
+        SESSION_BEARER,
+        ENVIRONMENT_ID,
+        PROVIDER_ID,
+        REQUEST_PROFILE_ID,
+        host,
+        CALLER_SIGNAL,
+      ),
+    ).resolves.toEqual({ kind: "failed", message: "Couldn't sign out." });
+    expect(readEnvironmentId).toHaveBeenCalledOnce();
+    expect(requests).toEqual([
+      expectedPost("/sign-out", { harnessId: HARNESS_ID }, hostId),
+      expectedPost("/sign-out", { harnessId: HARNESS_ID }, hostId),
+    ]);
+  });
+
   it.each(ACTIONS)(
     "$name sends its strict request and accepts a repeated 200",
     async (action) => {
@@ -275,7 +383,7 @@ describe("profile-record action HTTP consumers", () => {
 
       expectRequests(
         requests,
-        expectedPost(action.suffix, action.requestBody),
+        expectedPost(action.suffix, action.requestBody, null),
         2,
       );
     },
@@ -304,7 +412,7 @@ describe("profile-record action HTTP consumers", () => {
         });
         expectRequests(
           requests,
-          expectedPost(action.suffix, action.requestBody),
+          expectedPost(action.suffix, action.requestBody, null),
           1,
         );
       }
@@ -331,7 +439,7 @@ describe("profile-record action HTTP consumers", () => {
       );
       expectRequests(
         requests,
-        expectedPost(action.suffix, action.requestBody),
+        expectedPost(action.suffix, action.requestBody, null),
         1,
       );
     },
@@ -349,7 +457,7 @@ describe("profile-record action HTTP consumers", () => {
       });
       expectRequests(
         malformed.requests,
-        expectedPost(action.suffix, action.requestBody),
+        expectedPost(action.suffix, action.requestBody, null),
         1,
       );
 
@@ -363,6 +471,7 @@ describe("profile-record action HTTP consumers", () => {
           authorization: headers.get("Authorization"),
           accept: headers.get("Accept"),
           contentType: headers.get("Content-Type"),
+          expectedHostId: headers.get("x-traycer-expected-host-id"),
         });
         throw new Error("synthetic transport unavailable");
       });
@@ -374,7 +483,7 @@ describe("profile-record action HTTP consumers", () => {
       });
       expectRequests(
         rejectedRequests,
-        expectedPost(action.suffix, action.requestBody),
+        expectedPost(action.suffix, action.requestBody, null),
         1,
       );
     },
@@ -391,7 +500,7 @@ describe("profile-record action HTTP consumers", () => {
     });
     expectRequests(
       requests,
-      expectedPost(action.suffix, action.requestBody),
+      expectedPost(action.suffix, action.requestBody, null),
       1,
     );
   });
@@ -413,7 +522,7 @@ describe("profile-record action HTTP consumers", () => {
       });
       expectRequests(
         requests,
-        expectedPost(action.suffix, action.requestBody),
+        expectedPost(action.suffix, action.requestBody, null),
         1,
       );
     },
@@ -433,7 +542,7 @@ describe("profile-record action HTTP consumers", () => {
     });
     expectRequests(
       requests,
-      expectedPost(action.suffix, action.requestBody),
+      expectedPost(action.suffix, action.requestBody, null),
       1,
     );
   });
@@ -451,7 +560,7 @@ describe("profile-record action HTTP consumers", () => {
       });
       expectRequests(
         requests,
-        expectedPost(action.suffix, action.requestBody),
+        expectedPost(action.suffix, action.requestBody, null),
         1,
       );
     },

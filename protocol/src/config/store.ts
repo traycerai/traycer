@@ -642,7 +642,7 @@ export async function writeCliConfig(next: CliConfig): Promise<void> {
 }
 
 /** What an {@link updateCliConfig} merge produces: `next: null` writes nothing. */
-interface CliConfigUpdate<T> {
+export interface CliConfigUpdate<T> {
   readonly next: CliConfig | null;
   readonly result: T;
 }
@@ -667,7 +667,7 @@ function cliConfigLockPath(): string {
  * function of the document read under the lock, so the lock is never held
  * across a caller's own awaited work.
  */
-async function updateCliConfig<T>(
+export async function updateCliConfig<T>(
   apply: (current: CliConfig) => CliConfigUpdate<T>,
 ): Promise<T> {
   return runCliConfigUpdate(async () => apply(await readCliConfig()));
@@ -787,6 +787,15 @@ function materialisedArgs(
 ): string[] {
   const deviation = shellEntryFor(config.shell.entries, path, isWindows)?.args;
   return deviation != null ? [...deviation] : [...defaultShellArgs(path)];
+}
+
+/** The args `setShell(path, null)` would select for `config`, without writing it. */
+export function pickedShellArgs(config: CliConfig, path: string): string[] {
+  return materialisedArgs(
+    withSeededShellEntries(config),
+    path,
+    osPlatform() === "win32",
+  );
 }
 
 /**
@@ -918,6 +927,30 @@ export async function setShell(
         shell: { path: nextPath, args: nextArgs, entries },
       },
       result: { path: nextPath, args: nextArgs },
+    };
+  });
+}
+
+/**
+ * `setShell`'s change to the remembered shells alone: `path`'s entry takes
+ * `args`, and the selection (`shell.path`/`shell.args`) is left as it is. For
+ * a computer whose selection is its environment's.
+ */
+export async function rememberShellArgs(
+  path: string,
+  args: readonly string[],
+): Promise<void> {
+  await updateCliConfig((config) => {
+    const current = withSeededShellEntries(config);
+    const entries = upsertShellEntry(
+      current.shell.entries,
+      path,
+      args,
+      osPlatform() === "win32",
+    );
+    return {
+      next: { ...current, shell: { ...current.shell, entries } },
+      result: undefined,
     };
   });
 }

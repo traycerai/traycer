@@ -1,3 +1,4 @@
+import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
 import { QueryClient } from "@tanstack/react-query";
 import {
   act,
@@ -8,9 +9,16 @@ import {
   within,
 } from "@testing-library/react";
 
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import * as sonner from "sonner";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 
-import { buildEnvironmentClient } from "@/lib/environment/__tests__/environment-test-support";
+import {
+  buildEnvironmentClient,
+  environmentStatusFixture,
+} from "@/lib/environment/__tests__/environment-test-support";
+import { environmentStatusQueryOptions } from "@/hooks/environment/use-registered-host-environment-statuses";
+import { useStopNotesStore } from "@/stores/settings/stop-notes-store";
 
 import {
   buildConnectionManifest,
@@ -18,7 +26,11 @@ import {
 } from "@traycer/protocol/framework/capability-manifest";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 
-import { HostMethodVersionUnsatisfiedError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostMethodVersionUnsatisfiedError,
+  HostTransportFailureError,
+  RetryableTransportError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 
@@ -66,6 +78,18 @@ import {
   requestCount,
   expectFloorRefusalAfterReconnect,
 } from "./stop-sharing-session-test-support";
+
+const noteClient = vi.hoisted(
+  (): { current: HostClient<HostRpcRegistry> | null } => ({ current: null }),
+);
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => noteClient.current,
+}));
+
+beforeEach(() => {
+  useStopNotesStore.setState({ notes: [] });
+  noteClient.current = null;
+});
 
 vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
@@ -926,6 +950,270 @@ describe("StopSharingSession over the real remote session", () => {
       expect(harness.relay.errors).toEqual([]);
     },
   );
+});
+
+describe("lost Stop answers", () => {
+  const options = { showListAfterStop: false, showToaster: false };
+  const unavailable = {
+    providerId: "codex",
+    profileId: "folder-one",
+    signIn: "sign-in-unavailable",
+  } as const;
+
+  async function startStop(
+    status: "stopped" | "sharing" | "unreadable",
+    results: "pending" | "none" | "answer",
+  ) {
+    const watchedStatus = Promise.withResolvers<void>();
+    let statusReads = 0;
+    let answer = environmentStatusFixture({
+      stoppedAt: status === "stopped" ? 123 : null,
+      stopResults: results === "pending" ? { state: "pending" } : null,
+    });
+    const { client } = buildEnvironmentClient({
+      hostId: HOST_ID,
+      handlers: {
+        "environment.move.stopPreview": () =>
+          preview([FOLDER("folder-one", "Work", "offered")]),
+        "providers.list": () => providerList([]),
+        "providers.startLogin": () => started("held-admission", null),
+        "providers.awaitLogin": () => staged("folder-one"),
+        "environment.move.stop": () => {
+          if (results === "answer")
+            return { outcome: "stopped", profileResults: [unavailable] };
+          throw new HostTransportFailureError({
+            code: "RPC_ERROR",
+            message: "answer lost",
+            requestId: "stop",
+            method: "environment.move.stop",
+            fatalDetails: null,
+          });
+        },
+        "environment.status": () => {
+          statusReads += 1;
+          if (statusReads > 1) watchedStatus.resolve();
+          if (status === "unreadable") throw new Error("status unavailable");
+          return answer;
+        },
+      },
+    });
+    noteClient.current = client;
+    recordNegotiatedHostManifest(
+      HOST_ID,
+      buildConnectionManifest(hostRpcRegistry, SERVES_EVERY_INSTALLED_MAJOR),
+    );
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    extraQueryClients.push(queryClient);
+    mountSession(client, queryClient, options, null);
+    await screen.findByTestId("personal-leave-codex-folder-one");
+    fireEvent.click(
+      within(screen.getByTestId("personal-leave-codex-folder-one")).getByRole(
+        "button",
+        { name: "Sign in" },
+      ),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
+    await screen.findByText("Signed in");
+    fireEvent.click(screen.getByTestId("stop-sharing-confirm"));
+    return {
+      queryClient,
+      watchedStatus: watchedStatus.promise,
+      end: () => {
+        answer = {
+          ...answer,
+          stopResults: { state: "ended", profileResults: [unavailable] },
+        };
+      },
+    };
+  }
+
+  it("reports a never-ran Stop without a recovery status read", async () => {
+    const say = vi.spyOn(sonner, "toast");
+    let statusReads = 0;
+    const { client } = buildEnvironmentClient({
+      hostId: HOST_ID,
+      handlers: {
+        "environment.move.stopPreview": () => preview([]),
+        "providers.list": () => providerList([]),
+        "environment.status": () => {
+          statusReads += 1;
+          return environmentStatusFixture({ stoppedAt: null });
+        },
+        "environment.move.stop": () => {
+          throw new RetryableTransportError({
+            replaySafetyFromKey: false,
+            code: "RPC_ERROR",
+            message: "never sent",
+            requestId: "stop",
+            method: "environment.move.stop",
+            fatalDetails: null,
+          });
+        },
+      },
+    });
+    noteClient.current = client;
+    recordNegotiatedHostManifest(
+      HOST_ID,
+      buildConnectionManifest(hostRpcRegistry, SERVES_EVERY_INSTALLED_MAJOR),
+    );
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    extraQueryClients.push(queryClient);
+    mountSession(client, queryClient, options, null);
+    const confirm = await screen.findByTestId("stop-sharing-confirm");
+    await waitFor(() => expect(confirm.hasAttribute("disabled")).toBe(false));
+    const readsBefore = statusReads;
+    fireEvent.click(confirm);
+    await waitFor(() =>
+      expect(say).toHaveBeenCalledWith(
+        "That didn't go through — the Traycer host never received it.",
+        expect.anything(),
+      ),
+    );
+    expect(screen.queryByTestId("stop-complete")).toBeNull();
+    expect(useStopNotesStore.getState().notes).toHaveLength(0);
+    expect(statusReads).toBe(readsBefore);
+  });
+
+  it("ignores a status read in flight before the lost Stop answer", async () => {
+    const stale = Promise.withResolvers<EnvironmentStatusResponseV13>();
+    const fresh = Promise.withResolvers<EnvironmentStatusResponseV13>();
+    const started = Promise.withResolvers<void>();
+    let statusReads = 0;
+    const { client } = buildEnvironmentClient({
+      hostId: HOST_ID,
+      handlers: {
+        "environment.move.stopPreview": () => preview([]),
+        "providers.list": () => providerList([]),
+        "environment.status": () => {
+          statusReads += 1;
+          if (statusReads === 1) {
+            started.resolve();
+            return stale.promise;
+          }
+          return fresh.promise;
+        },
+        "environment.move.stop": () => {
+          throw new HostTransportFailureError({
+            code: "RPC_ERROR",
+            message: "answer lost",
+            requestId: "stop",
+            method: "environment.move.stop",
+            fatalDetails: null,
+          });
+        },
+      },
+    });
+    noteClient.current = client;
+    recordNegotiatedHostManifest(
+      HOST_ID,
+      buildConnectionManifest(hostRpcRegistry, SERVES_EVERY_INSTALLED_MAJOR),
+    );
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    extraQueryClients.push(queryClient);
+    mountSession(client, queryClient, options, null);
+    const confirm = await screen.findByTestId("stop-sharing-confirm");
+    await waitFor(() => expect(confirm.hasAttribute("disabled")).toBe(false));
+    const oldRead = queryClient
+      .fetchQuery(
+        environmentStatusQueryOptions({ hostClient: client }, HOST_ID, true),
+      )
+      .catch(() => undefined);
+    await started.promise;
+    fireEvent.click(confirm);
+    await waitFor(() => expect(statusReads).toBe(2));
+    await act(async () => {
+      stale.resolve(environmentStatusFixture({ stoppedAt: null }));
+      await oldRead;
+    });
+    expect(screen.queryByTestId("stop-complete")).toBeNull();
+    await act(async () => {
+      fresh.resolve(environmentStatusFixture({ stoppedAt: 123 }));
+      await fresh.promise;
+    });
+    expect(await screen.findByTestId("stop-complete")).toBeTruthy();
+  });
+
+  it("closes on stopped and waits for pending results, then says the line once", async () => {
+    const say = vi.spyOn(sonner, "toast");
+    const { queryClient, watchedStatus, end } = await startStop(
+      "stopped",
+      "pending",
+    );
+    await screen.findByTestId("stop-complete");
+    await act(async () => {
+      await watchedStatus;
+    });
+    await waitFor(() =>
+      expect(useStopNotesStore.getState().notes).toHaveLength(1),
+    );
+    expect(say).not.toHaveBeenCalled();
+    end();
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        predicate: (q) => q.queryKey.includes("environment.status"),
+      });
+    });
+    await waitFor(() =>
+      expect(useStopNotesStore.getState().notes).toHaveLength(0),
+    );
+    expect(say).toHaveBeenCalledTimes(1);
+    expect(say).toHaveBeenCalledWith(
+      "The sign-in for Work wasn't kept. It works until Codex asks for a new sign-in.",
+    );
+  });
+
+  it.each(["sharing", "unreadable"] as const)(
+    "says the answer was lost and keeps the sheet when the status is %s",
+    async (status) => {
+      const say = vi.spyOn(sonner, "toast");
+      await startStop(status, "none");
+      await waitFor(() => expect(say).toHaveBeenCalledTimes(1));
+      expect(say.mock.calls[0]?.[0]).toBe(
+        "No reply came back from the Traycer host, so this may or may not have gone through.",
+      );
+      expect(screen.queryByTestId("stop-complete")).toBeNull();
+      expect(useStopNotesStore.getState().notes).toHaveLength(0);
+    },
+  );
+
+  it("says nothing for null results", async () => {
+    const say = vi.spyOn(sonner, "toast");
+    const { watchedStatus } = await startStop("stopped", "none");
+    await screen.findByTestId("stop-complete");
+    await act(async () => {
+      await watchedStatus;
+    });
+    await waitFor(() =>
+      expect(useStopNotesStore.getState().notes).toHaveLength(0),
+    );
+    expect(say).not.toHaveBeenCalled();
+  });
+
+  it("says an arriving answer once without adding a note", async () => {
+    const say = vi.spyOn(sonner, "toast");
+    await startStop("stopped", "answer");
+    await screen.findByTestId("stop-complete");
+    await waitFor(() => expect(say).toHaveBeenCalledTimes(1));
+    expect(say).toHaveBeenCalledWith(
+      "The sign-in for Work wasn't kept. It works until Codex asks for a new sign-in.",
+    );
+    expect(useStopNotesStore.getState().notes).toHaveLength(0);
+  });
 });
 
 describe("provider metadata retry after an initial read failure", () => {

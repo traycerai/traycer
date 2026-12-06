@@ -115,8 +115,6 @@ const INJECTIONS: ReadonlyArray<{
   readonly change: WorldEvent | "select-away" | "switch-host";
 }> = [
   { label: "rebind", change: { kind: "rebind" } },
-  { label: "accept", change: { kind: "accept" } },
-  { label: "refuse", change: { kind: "refuse" } },
   { label: "overturn", change: { kind: "overturn" } },
   { label: "deliver", change: { kind: "deliver" } },
   { label: "select-away", change: "select-away" },
@@ -194,7 +192,7 @@ async function exploreInsideSaves(states: ReadonlyArray<State>): Promise<{
 
 /**
  * L (reported, never failed): from a reachable state, with the host applying
- * and accepting what it holds, can the act reach "done" within three saves?
+ * and delivering what it has read, can the act reach "done" within three saves?
  */
 async function stuckStates(
   states: ReadonlyArray<State>,
@@ -207,9 +205,7 @@ async function stuckStates(
     if (known !== undefined) return known;
     memo.set(key, false);
     const helpers: WorldEvent[] = [
-      { kind: "accept" },
       { kind: "deliver" },
-      { kind: "mode", mode: "applied" },
       // The host answers its provider list.
       { kind: "discover", outcome: "known" },
     ];
@@ -235,7 +231,6 @@ async function stuckStates(
   const stuck: State[] = [];
   for (const state of states) {
     const start = cloneWorld(state.world);
-    start.mode = "applied";
     if (!(await reaches(start, 3))) stuck.push(state);
   }
   return stuck;
