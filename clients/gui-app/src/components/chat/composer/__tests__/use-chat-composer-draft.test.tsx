@@ -277,6 +277,7 @@ function QuoteFocusHarness(props: QuoteFocusHarnessProps) {
       hostId="host-1"
       editorRef={props.editorRef}
       selectionRef={props.selectionRef}
+      onReady={null}
     />
   );
 }

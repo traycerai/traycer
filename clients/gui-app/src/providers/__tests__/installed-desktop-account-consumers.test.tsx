@@ -906,6 +906,17 @@ describe("installed desktop account consumers", () => {
       main.admissions.renewAccountView();
       await nextInstalled();
     });
+    // The superseded load answers after the newest view installed.
+    await act(async () => {
+      intermediate.reject(new Error("superseded load answered late"));
+      await Promise.resolve();
+    });
+    // Past the account-load retry budget, nothing of it acts.
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(installedAccountPreferences()).toBe(ACCOUNT);
+    expect(useSurfaceHostSelectionStore.getState().selections[another]).toBe(
+      "kept-through-wal-refresh",
+    );
     await main.flush();
     const reopened = await main.reopen();
     const result = await reopened.loadAccount({

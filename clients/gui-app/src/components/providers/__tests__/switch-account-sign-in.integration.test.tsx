@@ -528,6 +528,7 @@ describe("Switch account sign-in", () => {
         hostId={HOST_ID}
         editorRef={editorRef}
         selectionRef={selectionRef}
+        onReady={null}
       />
     );
     const harness = renderSwitchHarness({

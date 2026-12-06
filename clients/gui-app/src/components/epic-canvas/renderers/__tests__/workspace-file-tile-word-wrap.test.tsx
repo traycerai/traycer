@@ -55,6 +55,7 @@ vi.mock("@/hooks/workspace/use-read-file-query", () => ({
 // `matchMedia` answers `false` to every query - so it is stubbed here rather
 // than inferred from the environment.
 vi.mock("@/hooks/ui/use-coarse-pointer", () => ({
+  isCoarsePointer: () => state.coarsePointer,
   useCoarsePointer: () => state.coarsePointer,
 }));
 

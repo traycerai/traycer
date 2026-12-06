@@ -71,6 +71,10 @@ describe("sign-out with the undelivered sends in main", () => {
     const staged = useStagedSandboxStore.getState();
     staged.stage(pendingSendSurfaceKey("send-waiting"), TARGET);
     staged.stage(COMPOSER_SURFACE, TARGET);
+    expect(
+      JSON.parse(recordText(sendsMain, SENDS, "send-delivered") ?? "null"),
+    ).toMatchObject({ delivery: { chatId: "chat-alice" } });
+    expect(recordText(sendsMain, SENDS, "send-waiting")).not.toBeNull();
 
     render(
       <EpicSessionLifecycleBridge>
