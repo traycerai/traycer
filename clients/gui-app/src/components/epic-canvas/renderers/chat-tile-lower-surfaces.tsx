@@ -1303,7 +1303,7 @@ function UncheckedChatActions(): ReactNode {
       <ChatMigrationTryAgain />
       <ReportIssueAction
         context={UNCHECKED_REPORT_CONTEXT}
-        presentation="icon"
+        presentation="text"
         variant="muted"
         className="shrink-0"
       />

@@ -201,6 +201,26 @@ describe("a chat with a reason while the task's chats are updated", () => {
     expect(retry).toHaveBeenCalledTimes(1);
   });
 
+  it("says it could not be checked, with Try again and a labelled Report, after an update that stopped early", async () => {
+    useDesktopDialogStore.setState({ reportIssueAvailable: true });
+    renderChatTile();
+    await waitForOpenConversation();
+    const laneHostId = getEpicSessionHandleHostId(liveHandle());
+    if (laneHostId === null) throw new Error("expected the session's host");
+    recordNegotiatedHostManifest(laneHostId, {
+      "epic.retryChatMigration": { major: 1, minor: 0 },
+    });
+    publishKindlessRecord();
+
+    setResult({ outcome: "could-not-finish", reason: "storage" });
+
+    expect(screen.getByText(UNCHECKED_NOTICE)).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Try again" })).not.toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Report issue" }).textContent,
+    ).toContain("Report issue");
+  });
+
   it("says it is not ready yet, with Try again, while its host has said nothing of it", async () => {
     renderChatTile();
     await waitForOpenConversation();

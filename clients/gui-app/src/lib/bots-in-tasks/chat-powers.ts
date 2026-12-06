@@ -126,8 +126,9 @@ export function isReadOnlyChatPowers(
  * 3. created by this window in this session: open;
  *    (owned by an environment: {@link TEAM_COMPUTER_CHAT_POWERS}, Q12);
  * 4. on the lane's host: as that host's result says, `unknown` with none yet,
- *    and `updating` for a chat it neither names nor exempts (the host refuses
- *    that chat as being updated, and opening it starts its run);
+ *    `unchecked` after a run that could not finish, and `updating` for a chat
+ *    it neither names nor exempts (the host refuses that chat as being
+ *    updated, and opening it starts its run);
  * 5. on another host: `older` when that host runs an older Traycer, else
  *    `unknown`. So is a chat read with no lane, or on no known host.
  *
@@ -178,6 +179,9 @@ function lanePowers(
   if (result === null) return "unknown";
   if (names(result.uncheckedChatIds, chatId, owner)) return "unchecked";
   if (names(result.exemptChatIds, chatId, owner)) return "full";
+  // A run that stopped early labelled none it had not reached, and no update
+  // of them is under way: they could not be checked, with Try again.
+  if (result.outcome === "could-not-finish") return "unchecked";
   return "updating";
 }
 

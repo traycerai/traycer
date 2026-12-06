@@ -113,6 +113,17 @@ describe("chatPowers", () => {
       expect(powers({})).toBe("updating");
     });
 
+    it("could not be checked after a run that could not finish, unless exempt", () => {
+      expect(
+        powers({ result: { outcome: "could-not-finish", reason: "storage" } }),
+      ).toBe("unchecked");
+      expect(
+        powers({
+          result: { outcome: "could-not-finish", exemptChatIds: NAMED },
+        }),
+      ).toBe("full");
+    });
+
     it("is named by its id when no row says its owner", () => {
       expect(
         powers({ record: null, result: { uncheckedChatIds: NAMED } }),

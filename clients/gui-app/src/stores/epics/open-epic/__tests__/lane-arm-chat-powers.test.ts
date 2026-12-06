@@ -188,7 +188,7 @@ describe("a chat's powers through the status apply path", () => {
     expect(powersOf(rig, "chat-left")).toBe("updating");
   });
 
-  it("a run that ends without finishing leaves its kind-less chat being updated with the state sent after it", async () => {
+  it("a run that ends without finishing leaves its kind-less chat could-not-be-checked with the state sent after it", async () => {
     const rig = await openWindow();
     await holdRecords(rig, [kindless(OLD_CHAT)]);
     await deliver(
@@ -202,7 +202,7 @@ describe("a chat's powers through the status apply path", () => {
       result({ seq: 2, outcome: "could-not-finish", reason: "storage" }),
     );
 
-    expect(powersOf(rig, OLD_CHAT)).toBe("updating");
+    expect(powersOf(rig, OLD_CHAT)).toBe("unchecked");
   });
 
   it("a status snapshot leaves a kind-less chat unknown until its restatement sets its reason again", async () => {
