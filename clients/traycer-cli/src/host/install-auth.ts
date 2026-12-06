@@ -71,6 +71,8 @@ import {
   isValidLocalHostWebsocketUrl,
   publishedHostProcessGone,
   readHostPidMetadata,
+  samePublishedHostProcess,
+  type HostPidMetadata,
 } from "./pid-metadata";
 import { resolveHostAuth, type HostAuth } from "../internal/host-auth";
 import {
@@ -1001,7 +1003,9 @@ export async function useInstalledHostTeam(
         generationsAgree(current.sharingGeneration, give.generation)
       )
         return named(await settleGive(give, current));
-      return named(await settleGive(give, await awaitGivenBinding(give, null)));
+      return named(
+        await settleGive(give, await awaitGivenBinding(give, null, null)),
+      );
     }
     throw cliError({
       code: CLI_ERROR_CODES.HOST_IN_ANOTHER_TEAM,
@@ -1232,6 +1236,13 @@ async function giveInstalledHostToTeam(
     startedAt,
     cloudConfirmed: false,
   };
+  // Read before anything is sent: the computer restarts as soon as it has
+  // taken the give.
+  const published = await readHostPidMetadata(config.environment);
+  const takesTheGive = (process: HostPidMetadata): boolean =>
+    published !== null && published.hostId === endpoint.hostId
+      ? samePublishedHostProcess(published, process)
+      : process.websocketUrl === endpoint.websocketUrl;
   // The computer can start the move and restart before `start`'s reply is
   // sent; the staged attempt is then followed on the status instead.
   const sent: {
@@ -1346,7 +1357,10 @@ async function giveInstalledHostToTeam(
     }
     attemptId = sent.attemptId;
   }
-  return settleGive(give, await awaitGivenBinding(give, attemptId));
+  return settleGive(
+    give,
+    await awaitGivenBinding(give, attemptId, takesTheGive),
+  );
 }
 
 /** A sign-in rejected after the one refresh is the rejected-credential line; any other failure the transfer line. */
@@ -1364,10 +1378,16 @@ function acceptanceFailure(
  * until the computer is in the team's environment. `move` ends the wait early
  * when the attempt needs a person, and a sign-in change ends it: no answer
  * obtained after one counts. Null then, or when the budget runs out.
+ *
+ * `takesTheGive` names the process a new give was sent to, null for a give
+ * found already made. The computer never changes owner in place, so that
+ * process is not the team's: what it answers about its binding is what it
+ * held before the give, and only the process that replaces it is asked.
  */
 async function awaitGivenBinding(
   give: GiveInFlight,
   attemptId: string | null,
+  takesTheGive: ((process: HostPidMetadata) => boolean) | null,
 ): Promise<EnvironmentHostReadResponseV11 | null> {
   const { hostId, auth, target } = give;
   const settled: {
@@ -1405,6 +1425,7 @@ async function awaitGivenBinding(
             return true;
           }
         }
+        if (takesTheGive?.(metadata) === true) return false;
         const current = await callHostRpcAtResolvedEndpoint(
           "environment.host.read",
           {},
