@@ -1,6 +1,5 @@
 import {
   useCallback,
-  useDeferredValue,
   useMemo,
   useRef,
   useState,
@@ -617,15 +616,7 @@ export function DefaultHostReadyGate(props: {
     bypassed: pathname.startsWith(GATE_BYPASS_PATH_PREFIX),
   };
   const sandboxBootstrap = useHostlessSandboxBootstrap(readiness);
-  const open = sandboxBootstrap || !gateBlocksApp(predicateInput);
-  // The app shell behind this gate is the largest render of a start. Opening
-  // at the priority of the readiness update - a synchronous store read - makes
-  // that render one task that cannot yield; deferred, it renders in slices
-  // behind the card already on screen, and the card stays until it commits.
-  // Closing is not deferred: the app unmounts in the same render that blocks.
-  // A window whose host is already ready opens on its first render.
-  const openShown = useDeferredValue(open);
-  if (open && openShown) {
+  if (sandboxBootstrap || !gateBlocksApp(predicateInput)) {
     return props.children;
   }
   // The frame stays (header + background) so the block still looks like the

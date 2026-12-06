@@ -700,35 +700,6 @@ describe("<HostReadyGate />", () => {
     );
   });
 
-  describe("the deferred opening", () => {
-    it("shows the children once React settles after a readiness change opens the gate", () => {
-      const harness = renderGate({ kind: "loading-host" }, PRESENTATION);
-      expect(screen.queryByRole("main")).toBeNull();
-
-      harness.setReadiness({ kind: "ready" }, PRESENTATION);
-
-      expect(screen.getByRole("main").textContent).toBe("app");
-      expect(screen.queryByTestId("host-ready-gate")).toBeNull();
-    });
-
-    it("shows the children on the first render of a gate that is already open", () => {
-      renderGate({ kind: "ready" }, PRESENTATION);
-
-      expect(screen.getByRole("main").textContent).toBe("app");
-      expect(screen.queryByTestId("host-ready-gate")).toBeNull();
-    });
-
-    it("hides the children in the same update that closes an open gate", () => {
-      const harness = renderGate({ kind: "ready" }, PRESENTATION);
-      expect(screen.getByRole("main")).toBeTruthy();
-
-      harness.setReadiness({ kind: "mobile-no-host" }, PRESENTATION);
-
-      expect(screen.queryByRole("main")).toBeNull();
-      expect(screen.getByTestId("host-ready-gate")).toBeTruthy();
-    });
-  });
-
   describe("a person with no host, whose first host can be a sandbox", () => {
     afterEach(() => {
       sandboxes.catalogue = null;
