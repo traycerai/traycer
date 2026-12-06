@@ -40,9 +40,13 @@ export interface ChatTimelineRowShare {
 }
 
 /**
- * The store for `state`, set to each new value after the commit that made
- * it. A row rendered in that commit has read it already; the rest hear of it
- * and re-render only if their share changed.
+ * The store for `state`, set to each new value in the layout phase of the
+ * commit that made it, when subscribed rows hear of it and re-render, before
+ * paint, only if their share changed. A row rendered in that commit read the
+ * previous value: one already subscribed hears of the new one with the rest,
+ * and one mounted in that commit is corrected by `useSyncExternalStore`'s
+ * check after the commit, which a commit not run synchronously makes after
+ * paint.
  */
 export function useChatTimelineRowSharedStore(
   state: ChatTimelineRowSharedState,
@@ -115,7 +119,7 @@ function shareOf(
   const { nextStepActions, backgroundToolBlockIds, onRowMount } = state;
   if (
     previous !== null &&
-    sameActions(previous.sources.actions, actions) &&
+    sameActions(previous.sources.actions, actions, message) &&
     sameData(previous.sources.nextStepActions, nextStepActions) &&
     sameSet(previous.share.backgroundToolBlockIds, backgroundToolBlockIds) &&
     previous.share.onRowMount === onRowMount
@@ -130,11 +134,10 @@ function shareOf(
   return {
     sources,
     share: {
-      actions: callingLatest(actions, () => sources.actions, []),
+      actions: callingLatest(actions, () => sources.actions),
       nextStepActions: callingLatest(
         nextStepActions,
         () => sources.nextStepActions,
-        [],
       ),
       backgroundToolBlockIds:
         previous !== null &&
@@ -148,20 +151,26 @@ function shareOf(
 
 /**
  * Actions are the same when their data is: their handlers are called through
- * the latest actions anyway. An interview's retry action is asked during
+ * the latest actions anyway. An interview card asks the retry action during
  * render whether a retry is pending, an answer that is not data, so a row
- * holding one takes every new value, as it did before.
+ * showing an interview takes every new value while it has a retry action. The
+ * action rides every assistant row; only an interview segment reads it.
  */
 function sameActions(
   a: ChatMessageActions | null,
   b: ChatMessageActions | null,
+  message: ChatMessageModel,
 ): boolean {
   if (a === b) return true;
-  if (hasRenderTimeQuery(a) || hasRenderTimeQuery(b)) return false;
+  if (showsInterview(message) && (hasRetry(a) || hasRetry(b))) return false;
   return sameData(a, b);
 }
 
-function hasRenderTimeQuery(actions: ChatMessageActions | null): boolean {
+function showsInterview(message: ChatMessageModel): boolean {
+  return message.segments.some((segment) => segment.kind === "interview");
+}
+
+function hasRetry(actions: ChatMessageActions | null): boolean {
   return (
     actions?.type === "assistant" &&
     actions.interviewDeliveryRetry !== null &&
@@ -210,12 +219,8 @@ function containsFunction(value: unknown): boolean {
  * same place in `latest()`. Data, and every part holding no function, is
  * kept as it is, so a document or a list keeps its identity.
  */
-function callingLatest<T>(
-  value: T,
-  latest: () => unknown,
-  path: ReadonlyArray<string | number>,
-): T {
-  return rebuilt(value, latest, path) as T;
+function callingLatest<T>(value: T, latest: () => unknown): T {
+  return rebuilt(value, latest, []) as T;
 }
 
 function rebuilt(
