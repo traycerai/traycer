@@ -10,6 +10,12 @@ vi.mock("@tanstack/react-router", () => ({
 import { ArtifactExpandButton } from "@/components/artifacts/artifact-expand-button";
 import { ArtifactExpansion } from "@/components/artifacts/artifact-expansion";
 import { TileFindOwnerBridge } from "@/components/epic-canvas/tile-find/tile-find-owner-bridge";
+import {
+  Drawer,
+  DrawerContent,
+  DrawerDescription,
+  DrawerTitle,
+} from "@/components/ui/drawer";
 import { Popover, PopoverContent } from "@/components/ui/popover";
 import { subscribeDialogSurfaces } from "@/components/ui/dialog-surfaces";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -115,5 +121,24 @@ describe("TileFindOwnerBridge's DOM dialog blocker", () => {
     await vi.waitFor(() => expect(heard).toHaveBeenCalled());
     expect(document.querySelector("dialog")).toBe(surface);
     unsubscribe();
+  });
+
+  it("is released once a drawer, whose ref is detached with null, closes", () => {
+    const tree = (open: boolean): ReactElement => (
+      <>
+        <TileFindOwnerBridge />
+        <Drawer open={open}>
+          <DrawerContent>
+            <DrawerTitle>T</DrawerTitle>
+            <DrawerDescription>D</DrawerDescription>
+          </DrawerContent>
+        </Drawer>
+      </>
+    );
+    const view = render(tree(true));
+    expect(ownerBlockerReason()).toBeDefined();
+
+    view.rerender(tree(false));
+    expect(ownerBlockerReason()).toBeUndefined();
   });
 });

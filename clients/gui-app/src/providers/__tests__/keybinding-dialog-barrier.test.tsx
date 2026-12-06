@@ -15,6 +15,10 @@ const platformMock = vi.hoisted(() => ({ mac: false }));
 vi.mock("@/lib/keybindings/platform", () => createPlatformMock(platformMock));
 
 import { createAppRouter } from "@/router";
+import { Dialog as DialogPrimitive } from "radix-ui";
+import { MigrationBlockingModalHost } from "@/components/layout/dialogs/migration-blocking-modal-host";
+import { PromotableModalFrame } from "@/components/layout/dialogs/promotable-modal-frame";
+import { useMigrationRunStore } from "@/stores/migration/migration-run-store";
 import { ArtifactExpandButton } from "@/components/artifacts/artifact-expand-button";
 import { ArtifactExpansion } from "@/components/artifacts/artifact-expansion";
 import {
@@ -218,5 +222,56 @@ describe("the keyboard's dialog barrier", () => {
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     press(CHORD);
     expect(calls).toEqual(["maximize", "maximize"]);
+  });
+
+  describe("modals built on Radix's dialog directly", () => {
+    afterEach(() => {
+      useMigrationRunStore.setState({ runs: new Map(), remoteRunning: false });
+    });
+
+    it("holds an app chord back while the migration modal is open, and not once it closes", () => {
+      mount(<MigrationBlockingModalHost />);
+      press(CHORD);
+      expect(calls).toEqual(["maximize"]);
+
+      act(() => {
+        useMigrationRunStore.getState().setRemoteRunning(true);
+      });
+      expect(screen.getByTestId("migration-blocking-modal")).toBeTruthy();
+      press(CHORD);
+      expect(calls).toEqual(["maximize"]);
+
+      act(() => {
+        useMigrationRunStore.getState().setRemoteRunning(false);
+      });
+      press(CHORD);
+      expect(calls).toEqual(["maximize", "maximize"]);
+    });
+
+    it("does not hold an app chord back for the settings frame carrying data-leader-scope", () => {
+      mount(
+        <DialogPrimitive.Root open>
+          <PromotableModalFrame
+            icon={null}
+            title="Settings"
+            contentClassName="h-[80vh] w-[80vw]"
+            dataAttributes={{ "data-leader-scope": "" }}
+            headerActions={null}
+            promoteAriaLabel="Open Settings as a tab"
+            promoteTestId="promote"
+            closeTestId="close"
+            onPromote={() => {}}
+            onClose={() => {}}
+            onEscapeKeyDown={() => {}}
+            focusOnOpen
+          >
+            <div>body</div>
+          </PromotableModalFrame>
+        </DialogPrimitive.Root>,
+      );
+      expect(screen.getByRole("dialog", { name: "Settings" })).toBeTruthy();
+      press(CHORD);
+      expect(calls).toEqual(["maximize"]);
+    });
   });
 });

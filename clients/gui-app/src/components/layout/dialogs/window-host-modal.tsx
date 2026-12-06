@@ -1,6 +1,7 @@
 import { type ReactNode } from "react";
 import { HostUpdateRequiredAction } from "@/components/settings/host-scope/host-update-required-action";
 import { Dialog as DialogPrimitive } from "radix-ui";
+import { useDialogSurfaceRef } from "@/components/ui/dialog-surfaces";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { HostBootCard } from "@/components/centered-card";
@@ -116,6 +117,7 @@ export interface WindowHostModalProps {
 export function WindowHostModal(props: WindowHostModalProps): ReactNode {
   const localHostId = useReactiveLocalHostId();
   const copy = modalCopy(props.variant, props.cause, localHostId);
+  const surfaceRef = useDialogSurfaceRef<HTMLDivElement>(null);
   return (
     <DialogPrimitive.Root open modal>
       <DialogPrimitive.Portal>
@@ -127,6 +129,7 @@ export function WindowHostModal(props: WindowHostModalProps): ReactNode {
           <BackdropDimSource strength="40" />
         </DialogPrimitive.Overlay>
         <DialogPrimitive.Content
+          ref={surfaceRef}
           data-slot="dialog-content"
           data-testid="window-host-modal"
           data-variant={props.variant.kind}

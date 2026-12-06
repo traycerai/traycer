@@ -1,6 +1,7 @@
 import { useEffect, useRef, type ReactNode, type RefObject } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { Dialog as DialogPrimitive } from "radix-ui";
+import { useDialogSurfaceRef } from "@/components/ui/dialog-surfaces";
 import { Check } from "lucide-react";
 import type { EpicMigrationPhase } from "@traycer/protocol/host/epic/subscribe";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -64,6 +65,7 @@ export interface EpicMigrationModalProps {
 }
 
 export function EpicMigrationModal(props: EpicMigrationModalProps): ReactNode {
+  const surfaceRef = useDialogSurfaceRef<HTMLDivElement>(null);
   const migration = useEpicMigrationState();
   const retryMigration = useEpicRetryMigration();
   const sessionHostId = useEpicSessionHostId();
@@ -130,6 +132,7 @@ export function EpicMigrationModal(props: EpicMigrationModalProps): ReactNode {
           <BackdropDimSource strength="40" />
         </div>
         <DialogPrimitive.Content
+          ref={surfaceRef}
           data-slot="dialog-content"
           data-testid="epic-migration-modal"
           aria-describedby={undefined}
