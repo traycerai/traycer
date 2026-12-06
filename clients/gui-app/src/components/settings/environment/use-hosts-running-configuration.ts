@@ -1,7 +1,11 @@
 import { useCallback } from "react";
 import { environmentReadData } from "@/hooks/environment/environment-read-data";
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
-import { useEnvironmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
+import {
+  environmentCloudQueryKey,
+  useEnvironmentCloudQuery,
+} from "@/hooks/environment/use-environment-cloud";
+import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { localPickerRow } from "@/components/settings/environment/environment-picker-model";
 import {
   hostsRunningConfiguration,
@@ -50,6 +54,21 @@ export function useHostsRunningConfiguration(
     | { readonly kind: "team"; readonly environmentId: string },
   enabled: boolean,
 ): HostsRunningConfiguration {
+  return useHostsRunningConfigurationForEntry(target, enabled).membership;
+}
+
+/** The entry may distinguish a new authority refusal without changing other consumers. */
+export function useHostsRunningConfigurationForEntry(
+  target:
+    | { readonly kind: "personal" }
+    | { readonly kind: "team"; readonly environmentId: string },
+  enabled: boolean,
+): {
+  readonly membership: HostsRunningConfiguration;
+  readonly refusalCount: number;
+  readonly refusalIdentity: string | null;
+} {
+  const viewerId = useCloudChatViewerId();
   const personalTarget = target.kind === "personal";
   const personal = usePersonalEnvironment(personalTarget);
   const environmentId =
@@ -113,12 +132,38 @@ export function useHostsRunningConfiguration(
   )
     state = "failed";
   return {
-    hosts: model.hosts,
-    thisComputerUnread: unreadHostIds.size > 0,
-    collisions: model.collisions,
-    state,
-    retry,
+    membership: {
+      hosts: model.hosts,
+      thisComputerUnread: unreadHostIds.size > 0,
+      collisions: model.collisions,
+      state,
+      retry,
+    },
+    refusalIdentity: membershipQueryIdentity(enabled, environmentId, viewerId),
+    refusalCount:
+      enabled &&
+      environmentId !== null &&
+      list.error !== null &&
+      environmentReadData({ data: true, error: list.error }) === undefined
+        ? list.errorUpdateCount
+        : 0,
   };
+}
+
+function membershipQueryIdentity(
+  enabled: boolean,
+  environmentId: string | null,
+  viewerId: string,
+): string | null {
+  if (!enabled || environmentId === null) return null;
+  return JSON.stringify(
+    environmentCloudQueryKey(
+      "environment.host.list",
+      { environmentId },
+      viewerId,
+      [],
+    ),
+  );
 }
 
 /**

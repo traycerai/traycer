@@ -212,15 +212,8 @@ vi.mock(
 
 vi.mock(
   "@/components/settings/environment/use-hosts-running-configuration",
-  () => ({
-    useHostsRunningPersonal: () => ({
-      hosts: [],
-      state: "ready" as const,
-      thisComputerUnread: false,
-      collisions: [],
-      retry: () => undefined,
-    }),
-    useHostsRunningConfiguration: () => ({
+  () => {
+    const membership = () => ({
       hosts: harness.personalMembershipHostIds.map((hostId) => ({
         hostId,
         name: hostId === "host-x" ? "Host X" : "Host A",
@@ -229,8 +222,22 @@ vi.mock(
       thisComputerUnread: false,
       collisions: [],
       retry: () => undefined,
-    }),
-  }),
+    });
+    return {
+      useHostsRunningPersonal: () => ({
+        hosts: [],
+        state: "ready" as const,
+        thisComputerUnread: false,
+        collisions: [],
+        retry: () => undefined,
+      }),
+      useHostsRunningConfiguration: membership,
+      useHostsRunningConfigurationForEntry: () => ({
+        membership: membership(),
+        refusalCount: 0,
+      }),
+    };
+  },
 );
 
 vi.mock(

@@ -125,8 +125,23 @@ function ProvidersDeepLinkPlacing(props: {
   // A failure already cached when the hold mounted may predate the link, so
   // it is read again first. Once the hold has seen the entry unfailed (a read
   // in flight or answered), a failure is a read made for this link.
-  const [watching, setWatching] = useState(false);
-  if (!failed && !watching) setWatching(true);
+  const [observation, setObservation] = useState(() => ({
+    identity: entry.refusalIdentity,
+    initialRefusalCount: entry.refusalCount,
+    watching: false,
+  }));
+  const current =
+    observation.identity === entry.refusalIdentity
+      ? observation
+      : {
+          identity: entry.refusalIdentity,
+          initialRefusalCount: entry.refusalCount,
+          watching: false,
+        };
+  if (current !== observation) setObservation(current);
+  else if (!failed && !current.watching)
+    setObservation({ ...current, watching: true });
+  const { watching, initialRefusalCount } = current;
   const readAgain = useEffectEvent(() => {
     entry.retryStatus?.();
     entry.retry();
@@ -138,9 +153,9 @@ function ProvidersDeepLinkPlacing(props: {
   });
   useLayoutEffect(() => {
     if (!failed) return;
-    if (watching) endWait();
+    if (watching || entry.refusalCount > initialRefusalCount) endWait();
     else readAgain();
-  }, [failed, watching]);
+  }, [failed, watching, initialRefusalCount, entry.refusalCount]);
   return (
     <div className="flex-1" data-testid="providers-deep-link-pending">
       <MutedAgentSpinner />

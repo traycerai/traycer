@@ -2,7 +2,7 @@ import { useCallback, useLayoutEffect, useSyncExternalStore } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
 import { useEnvironmentStatusModel } from "@/components/settings/environment/use-environment-status-model";
-import { useHostsRunningConfiguration } from "@/components/settings/environment/use-hosts-running-configuration";
+import { useHostsRunningConfigurationForEntry } from "@/components/settings/environment/use-hosts-running-configuration";
 import type { HostsRunningConfiguration } from "@/components/settings/environment/hosts-running-configuration-model";
 import type { LocalPickerRow } from "@/components/settings/environment/environment-picker-model";
 import { isEnvironmentComputer } from "@/components/settings/environment/environment-picker-model";
@@ -24,6 +24,8 @@ import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope
 /** Resolves a named entry before letting any Settings host panel read. */
 export function useSettingsHostEntry(): {
   readonly failed: boolean;
+  readonly refusalCount: number;
+  readonly refusalIdentity: string | null;
   readonly retryStatus: (() => void) | null;
   readonly retry: () => void;
   /**
@@ -91,13 +93,14 @@ export function useSettingsHostEntry(): {
     binding?.explicit === true
       ? { kind: "team", environmentId: binding.environment.environmentId }
       : { kind: "personal" };
-  const membership = useHostsRunningConfiguration(
-    candidate,
-    targetHostId !== null &&
-      local === undefined &&
-      !unread &&
-      binding !== undefined,
-  );
+  const { membership, refusalCount, refusalIdentity } =
+    useHostsRunningConfigurationForEntry(
+      candidate,
+      targetHostId !== null &&
+        local === undefined &&
+        !unread &&
+        binding !== undefined,
+    );
   const resolved = resolveSettingsHostEntry({
     targetHostId,
     targetMissing:
@@ -138,6 +141,8 @@ export function useSettingsHostEntry(): {
   };
   return {
     retryStatus: statusState === "failed" ? retryStatus : null,
+    refusalCount,
+    refusalIdentity,
     failed:
       targetHostId !== null &&
       (bindings.failedHostIds.includes(targetHostId) ||
