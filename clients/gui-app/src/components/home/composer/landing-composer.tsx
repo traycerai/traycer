@@ -815,6 +815,7 @@ function ComputerLandingComposer(
     draftId: draftId ?? props.pendingCreateId,
     hostId: resolvedHostId,
     hasText: hasSubmittableContent,
+    contentRevision: runtimeState.content,
     settings: readyDraftSettings,
     workspacePaths: readyDraftWorkspacePaths,
   });

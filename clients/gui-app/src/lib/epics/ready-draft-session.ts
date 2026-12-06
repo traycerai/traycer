@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { v4 as uuidv4 } from "uuid";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
@@ -71,19 +71,29 @@ export function clearDraftReservations(): void {
 }
 
 /**
+ * How long typing must pause before a draft's runtime starts: a quick Enter
+ * sends before it, as without the switch, and no process starts under a
+ * keystroke.
+ */
+const READY_DRAFT_TYPING_PAUSE_MS = 400;
+
+/**
  * Keeps `chat.readyDraft.subscribe` open while the draft has text and Claude
- * selected on a host that serves it; reopened when the run settings or
- * folders change, closed when the text is cleared or the composer unmounts.
- * `settings` and `workspacePaths` must keep their identity while unchanged.
+ * selected on a host that serves it, from the first pause in typing; reopened
+ * when the run settings or folders change (by value), closed when the text is
+ * cleared or the composer unmounts.
  */
 export function useReadyDraftSession(input: {
   readonly draftId: string | null;
   readonly hostId: string | null;
   readonly hasText: boolean;
+  /** Changes on every edit; the start waits for it to rest. */
+  readonly contentRevision: unknown;
   readonly settings: ChatRunSettings | null;
   readonly workspacePaths: readonly string[];
 }): void {
-  const { draftId, hostId, hasText, settings, workspacePaths } = input;
+  const { draftId, hostId, hasText, contentRevision, settings, workspacePaths } =
+    input;
   const wanted =
     READY_BEFORE_SEND &&
     draftId !== null &&
@@ -92,34 +102,45 @@ export function useReadyDraftSession(input: {
     settings !== null &&
     settings.harnessId === "claude" &&
     settings.model.length > 0;
+  const [armed, setArmed] = useState(false);
+  useEffect(() => {
+    if (!wanted) {
+      setArmed(false);
+      return;
+    }
+    if (armed) return;
+    const timer = setTimeout(() => setArmed(true), READY_DRAFT_TYPING_PAUSE_MS);
+    return () => clearTimeout(timer);
+  }, [wanted, armed, contentRevision]);
   const host = useHostDirectoryEntry(wanted ? hostId : null);
   const auth = useStreamAuthRevalidator();
   const client = useHostStreamClientFor(host, auth);
   const support = useStreamMethodSupportFor(client, "chat.readyDraft.subscribe");
+  const openKey =
+    wanted && armed && client !== null && support !== "unsupported"
+      ? JSON.stringify({ draftId, settings, workspacePaths })
+      : null;
   useEffect(() => {
-    if (
-      !wanted ||
-      client === null ||
-      support === "unsupported" ||
-      draftId === null ||
-      settings === null
-    ) {
-      return;
-    }
-    const ids = reserveDraftIds(draftId);
+    if (openKey === null || client === null) return;
+    const open: {
+      readonly draftId: string;
+      readonly settings: ChatRunSettings;
+      readonly workspacePaths: string[];
+    } = JSON.parse(openKey);
+    const ids = reserveDraftIds(open.draftId);
     const session = client.subscribe("chat.readyDraft.subscribe", {
       epicId: ids.epicId,
       chatId: ids.chatId,
-      settings,
-      workspacePaths: [...workspacePaths],
+      settings: open.settings,
+      workspacePaths: open.workspacePaths,
     });
-    openSessions.set(draftId, session);
+    openSessions.set(open.draftId, session);
     return () => {
       // A stream handed to a create (`takeDraftReservation`) is no longer
       // this effect's to close.
-      if (openSessions.get(draftId) !== session) return;
-      openSessions.delete(draftId);
+      if (openSessions.get(open.draftId) !== session) return;
+      openSessions.delete(open.draftId);
       session.close();
     };
-  }, [wanted, client, support, draftId, settings, workspacePaths]);
+  }, [openKey, client]);
 }
