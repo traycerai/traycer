@@ -231,7 +231,7 @@ describe("collaborative tile editor handoff", () => {
     second.doc.destroy();
   });
 
-  it("rebuilds a registered editor when a document changes without an install", async () => {
+  it("keeps a managed live editor and rebuilds only destroyed or unmanaged bindings", async () => {
     const first = body("Alpha one");
     const second = body("Alpha two");
     const user = { name: "Synthetic", color: "#112233" };
@@ -250,25 +250,51 @@ describe("collaborative tile editor handoff", () => {
       { initialProps: { binding: first } },
     );
     await waitFor(() => expect(hook.result.current).not.toBeNull());
-    const previous = hook.result.current;
+    const managedEditor = hook.result.current;
     hook.rerender({ binding: second });
-    await waitFor(() => expect(hook.result.current).not.toBe(previous));
+    expect(hook.result.current).toBe(managedEditor);
+
+    first.doc.destroy();
+    hook.rerender({ binding: second });
+    await waitFor(() => expect(hook.result.current).not.toBe(managedEditor));
     expect(hook.result.current?.state.doc.textContent).toBe("Alpha two");
-    const oldSuccessor = hook.result.current;
-    const replacementAwareness = new Awareness(second.doc);
-    hook.rerender({ binding: { ...second, awareness: replacementAwareness } });
-    await waitFor(() => expect(hook.result.current).not.toBe(oldSuccessor));
     const rebuilt = hook.result.current;
     if (rebuilt === null) throw new Error("Expected rebuilt editor");
     expect(artifactCaretAwarenessKey.getState(rebuilt.state)).toBe(
-      replacementAwareness,
+      second.awareness,
     );
     hook.unmount();
-    first.awareness.destroy();
     second.awareness.destroy();
-    replacementAwareness.destroy();
     first.doc.destroy();
     second.doc.destroy();
+
+    const legacyFirst = body("Legacy one");
+    const legacySecond = body("Legacy two");
+    const legacy = renderHook(
+      ({ binding }) =>
+        useCollabTileEditor({
+          ...binding,
+          editable: true,
+          user,
+          onCommentShortcut: null,
+          anchorScope: null,
+          placeholderText: "Start",
+          titlePlaceholderText: "Title",
+        }),
+      { initialProps: { binding: legacyFirst } },
+    );
+    await waitFor(() => expect(legacy.result.current).not.toBeNull());
+    const unmanagedEditor = legacy.result.current;
+    legacy.rerender({ binding: legacySecond });
+    await waitFor(() =>
+      expect(legacy.result.current).not.toBe(unmanagedEditor),
+    );
+    expect(legacy.result.current?.state.doc.textContent).toBe("Legacy two");
+    legacy.unmount();
+    legacyFirst.awareness.destroy();
+    legacySecond.awareness.destroy();
+    legacyFirst.doc.destroy();
+    legacySecond.doc.destroy();
   });
 
   it("refuses while composing and admits a no-op input", async () => {

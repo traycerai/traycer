@@ -588,18 +588,20 @@ export function useCollabTileEditor(
     prepareInstall,
     registerHandoff,
   ]);
-  const previousBodyProps = useRef({ doc, fragment, awareness });
   useLayoutEffect(() => {
-    const previous = previousBodyProps.current;
     if (
-      previous.doc === doc &&
-      previous.fragment === fragment &&
-      previous.awareness === awareness
+      editor === null ||
+      editor.isDestroyed ||
+      ownsBinding({ doc, fragment, awareness })
     )
       return;
-    if (editor === null || editor.isDestroyed) return;
-    previousBodyProps.current = { doc, fragment, awareness };
-    if (ownsBinding({ doc, fragment, awareness })) return;
+    // A managed live binding moves in prepareInstall. Only an unmanaged surface
+    // or a binding destroyed by legacy replacement or explicit reset needs rebuilding.
+    if (
+      registerHandoff !== undefined &&
+      editorYjsBinding(editor)?.doc.isDestroyed !== true
+    )
+      return;
     focusHandover?.capture(editor);
     rebuildEditor(
       editor,
@@ -610,6 +612,14 @@ export function useCollabTileEditor(
       },
       false,
     );
-  }, [editor, doc, fragment, awareness, focusHandover, ownsBinding]);
+  }, [
+    editor,
+    doc,
+    fragment,
+    awareness,
+    focusHandover,
+    ownsBinding,
+    registerHandoff,
+  ]);
   return editor;
 }

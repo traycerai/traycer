@@ -79,8 +79,8 @@ function stageCarry(
   return carry.work.place(
     doc,
     carry.source,
-    (source, candidate) =>
-      stageArtifactBodyReplay(artifactId, candidate, source, []),
+    (source, candidate, blocks) =>
+      stageArtifactBodyReplay(artifactId, candidate, source, blocks),
     {
       attempt,
       readSource: (source) =>

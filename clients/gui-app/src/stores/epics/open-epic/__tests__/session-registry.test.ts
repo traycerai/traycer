@@ -3286,7 +3286,6 @@ describe("held body publication is synchronous and retains real store cuts", () 
       artifactId: ARTIFACT,
       source: outgoing.handle,
       ownsBinding: () => true,
-      readRequirement: () => Promise.resolve(null),
       release: () => {
         releases += 1;
       },

@@ -7,10 +7,6 @@ import {
   snapshotContainsSnapshot,
 } from "./body-update-coverage";
 import { bodyOwesWork } from "./body-work-custody";
-import {
-  MAX_ARTIFACT_SEED_SNAPSHOT_BASE64_CHARS,
-  type ArtifactSeedCoverage,
-} from "@traycer/protocol/host/epic/artifact-subscribe";
 import type {
   Admission,
   ArtifactBodyCarryManifest,
@@ -94,7 +90,6 @@ import type { EpicSessionFacts } from "./session-facts";
 import { isWritablePermissionRole } from "./session-facts";
 import {
   decodeBase64,
-  encodeBase64,
   encodeDocStateVectorBase64,
   isNonTrivialYUpdate,
   latestHostCoversDirtyWatermark,
@@ -194,6 +189,9 @@ export interface ArtifactRoomReplicaEntry {
   coveredDoc: Y.Doc | null;
   lastLocalSequence: number;
   localWriteRevision: number;
+  /** Authority observed by the most recent outstanding edit. Materialize the
+   * snapshot only when that authority is about to advance. */
+  outgoingBasis: Y.Doc | Y.Snapshot | null;
   readonly lineageId: string;
   sourceAttachment: AttachmentId | null;
   /** A refused ordinary update still belongs to this offered attachment. */
@@ -588,8 +586,9 @@ export interface ArtifactRoomTier {
 
   /** Whether the tier holds any unsent or unacknowledged local body state. */
   hasDivergence(): boolean;
-  hasDirtyBody(artifactRoomId: string): boolean;
-  replacesDirtyBody(
+  holdsBody(artifactRoomId: string): boolean;
+  holdsNamedBody(): boolean;
+  replacesHeldBody(
     artifactRoomId: string,
     incomingGuid: string | null,
   ): boolean;
@@ -951,8 +950,6 @@ export function createArtifactRoomTier(
     string,
     { readonly docGuid: string; readonly binding: WriteBinding }
   >();
-  /** The highest chain position this server stated on each document. */
-  const statedPositions = new Map<string, number>();
   const pendingByRoom = new Map<string, Map<string, PendingBodyReplay>>();
   function enqueueReplay(
     room: string,
@@ -984,6 +981,23 @@ export function createArtifactRoomTier(
     const held = docGuidByRoom.get(artifactRoomId);
     if (held === undefined) return false;
     return held !== incomingGuid;
+  }
+
+  /** Keep the true source of an offline edit when a full seed independently
+   * rebuilds the body under the same GUID. The named grant will place the
+   * archived cut on the new replica before sending any bytes.
+   */
+  function fullSeedNeedsPlacement(input: ArtifactRoomSnapshotInput): boolean {
+    if (input.seed !== "full" || input.docGuid === null) return false;
+    const entry = replicas.get(input.artifactRoomId);
+    if (entry === undefined) return false;
+    const basis = freezeOutgoingBasis(entry);
+    if (basis === null) return false;
+    const incoming = Y.createSnapshot(
+      Y.decodeUpdate(input.snapshotBytes).ds,
+      Y.decodeStateVector(Y.encodeStateVectorFromUpdate(input.snapshotBytes)),
+    );
+    return !snapshotContainsSnapshot(incoming, basis);
   }
 
   /**
@@ -1029,10 +1043,23 @@ export function createArtifactRoomTier(
     artifactRoomId: string,
     entry: ArtifactRoomReplicaEntry,
     update: Uint8Array,
+    mode: "full" | "incremental",
   ): void {
     if (docGuidByRoom.has(artifactRoomId)) {
-      entry.coveredDoc ??= new Y.Doc();
-      Y.applyUpdate(entry.coveredDoc, update);
+      // A full seed is the server's current copy even when its GUID survives
+      // a rollback. Keep the editable replica alive for reconciliation.
+      freezeOutgoingBasis(entry);
+      const previous = entry.coveredDoc;
+      const covered =
+        mode === "incremental" && previous !== null ? previous : new Y.Doc();
+      try {
+        Y.applyUpdate(covered, update);
+      } catch (error: unknown) {
+        if (covered !== previous) covered.destroy();
+        throw error;
+      }
+      entry.coveredDoc = covered;
+      if (previous !== covered) previous?.destroy();
     }
     if (entry.carryBaseline !== null)
       Y.applyUpdate(entry.carryBaseline, update);
@@ -1091,14 +1118,19 @@ export function createArtifactRoomTier(
     seedUpdate: Uint8Array,
     deltaSeedHostVector: string | null,
   ): void {
-    const { coveredDoc, offeredUpdate } = entry;
-    if (coveredDoc === null || offeredUpdate === null) return;
+    const { coveredDoc, offeredUpdate, inFlightUpdate } = entry;
+    if (
+      coveredDoc === null ||
+      (offeredUpdate === null && inFlightUpdate === null)
+    )
+      return;
     if (deltaSeedHostVector !== null) {
       const offered = new Y.Doc({ gc: false });
       const onHost = new Y.Doc();
       try {
         Y.applyUpdate(offered, Y.encodeStateAsUpdate(coveredDoc));
-        Y.applyUpdate(offered, offeredUpdate);
+        if (offeredUpdate !== null) Y.applyUpdate(offered, offeredUpdate);
+        if (inFlightUpdate !== null) Y.applyUpdate(offered, inFlightUpdate);
         const hostVector = new Map<number, number>();
         for (const [client, clock] of Y.decodeStateVector(
           decodeBase64(deltaSeedHostVector),
@@ -1133,11 +1165,33 @@ export function createArtifactRoomTier(
     }
   }
 
+  function rememberOutgoingBasis(entry: ArtifactRoomReplicaEntry): void {
+    if (entry.coveredDoc !== null) entry.outgoingBasis = entry.coveredDoc;
+  }
+
+  function freezeOutgoingBasis(
+    entry: ArtifactRoomReplicaEntry,
+  ): Y.Snapshot | null {
+    if (entry.outgoingBasis instanceof Y.Doc)
+      entry.outgoingBasis = Y.snapshot(entry.outgoingBasis);
+    return entry.outgoingBasis;
+  }
+
+  function forgetSettledOutgoingBasis(entry: ArtifactRoomReplicaEntry): void {
+    if (
+      !hasLocalWork(entry) &&
+      !entry.needsReadOnlyEditBasis &&
+      entry.rendererCutCoverage.size === 0
+    )
+      entry.outgoingBasis = null;
+  }
+
   function recordCarryPlacement(
     entry: ArtifactRoomReplicaEntry,
     update: Uint8Array,
   ): void {
     if (entry.coveredDoc === null) return;
+    rememberOutgoingBasis(entry);
     if (entry.carryBaseline === null) {
       entry.carryBaseline = new Y.Doc();
       Y.applyUpdate(
@@ -1462,63 +1516,6 @@ export function createArtifactRoomTier(
     onDivergenceChanged();
   }
 
-  function encodeSeedRequirement(
-    artifactId: string,
-    entry: ArtifactRoomReplicaEntry,
-    sourceDocGuid: string | null,
-  ): NonNullable<ArtifactBodyCarryManifest["seedRequirements"]>[number] {
-    const lineage = {
-      artifactId,
-      sourceDocGuid,
-      ...(entry.sourceAttachment === null
-        ? {}
-        : { sourceAttachment: entry.sourceAttachment }),
-      offered: holdsUnansweredOffer(entry),
-      publishedSeq:
-        sourceDocGuid === null
-          ? null
-          : (statedPositions.get(sourceDocGuid) ?? null),
-    };
-    const covered =
-      entry.coveredDoc ?? (hasLocalWork(entry) ? null : entry.doc);
-    const coveredUpdate =
-      covered === null ? null : Y.encodeStateAsUpdate(covered);
-    if (covered === null || coveredUpdate === null || sourceDocGuid === null) {
-      return { ...lineage, receipt: null, coveredUpdate };
-    }
-
-    let receipt: ArtifactSeedCoverage | null;
-    const { inFlightUpdate, offeredUpdate } = entry;
-    if (inFlightUpdate === null && offeredUpdate === null) {
-      receipt = encodeSeedCoverage(sourceDocGuid, covered);
-    } else {
-      const observed = new Y.Doc();
-      try {
-        Y.applyUpdate(observed, coveredUpdate);
-        if (offeredUpdate !== null) Y.applyUpdate(observed, offeredUpdate);
-        if (inFlightUpdate !== null) Y.applyUpdate(observed, inFlightUpdate);
-        receipt = encodeSeedCoverage(sourceDocGuid, observed);
-      } finally {
-        observed.destroy();
-      }
-    }
-    return { ...lineage, receipt, coveredUpdate };
-  }
-
-  function encodeSeedCoverage(
-    docGuid: string,
-    doc: Y.Doc,
-  ): ArtifactSeedCoverage | null {
-    const bytes = Y.encodeSnapshot(Y.snapshot(doc));
-    if (
-      Math.ceil(bytes.length / 3) * 4 >
-      MAX_ARTIFACT_SEED_SNAPSHOT_BASE64_CHARS
-    ) {
-      return null;
-    }
-    return { docGuid, snapshotBase64: encodeBase64(bytes) };
-  }
-
   function encodeReplaySource(
     entry: ArtifactRoomReplicaEntry,
     sourceDocGuid: string,
@@ -1745,6 +1742,24 @@ export function createArtifactRoomTier(
     );
   }
 
+  function holdsBody(key: string): boolean {
+    const entry = replicas.get(key);
+    const archives = replacedBodies.get(key);
+    if (entry === undefined && archives === undefined) return false;
+    if (leaseCountOf(key) > 0) return true;
+    if (
+      entry !== undefined &&
+      (entry.carryAdmission !== null || hasLocalWork(entry))
+    )
+      return true;
+    if (archives === undefined) return false;
+    for (const archive of archives.values()) {
+      if (hasArchivedWork(archive) || archive.entry.carryAdmission !== null)
+        return true;
+    }
+    return false;
+  }
+
   function hasCarryCustody(artifactRoomId: string): boolean {
     const live = replicas.get(artifactRoomId);
     if (
@@ -1816,6 +1831,7 @@ export function createArtifactRoomTier(
   ): void {
     cancelCarryWaiters(entry);
     releaseCarryBaseline(entry);
+    entry.outgoingBasis = null;
     entry.carryAdmission = null;
     entry.needsReadOnlyEditBasis = false;
     entry.offeredUpdate = null;
@@ -1884,6 +1900,7 @@ export function createArtifactRoomTier(
           clearPendingRoomUpdates(replica);
           replica.pendingReconcileUpdate = null;
           replica.inFlightUpdate = null;
+          replica.outgoingBasis = null;
           replica.dirtyWatermarkStateVectorBase64 = null;
           publishOffered(artifactRoomId);
         }
@@ -1896,6 +1913,7 @@ export function createArtifactRoomTier(
       // Mark the replica dirty against the host's last-seen view.
       const replica = replicas.get(artifactRoomId);
       if (replica !== undefined) {
+        rememberOutgoingBasis(replica);
         replica.localWriteRevision += 1;
         replica.dirtyWatermarkStateVectorBase64 = encodeDocStateVectorBase64(
           replica.doc,
@@ -1997,6 +2015,7 @@ export function createArtifactRoomTier(
       coveredDoc: null,
       lastLocalSequence: 0,
       localWriteRevision: 0,
+      outgoingBasis: null,
       lineageId: crypto.randomUUID(),
       sourceAttachment: attachmentByRoom.get(artifactRoomId) ?? null,
       needsReadOnlyEditBasis: false,
@@ -2759,6 +2778,7 @@ export function createArtifactRoomTier(
       artifactRoomId,
       entry,
       Y.mergeUpdates(coldEntry.updates),
+      "full",
     );
     entry.latestHostStateVectorBase64 = coldEntry.latestHostStateVectorBase64;
     // Replay presence that arrived while the room was cold, so a peer already
@@ -2874,6 +2894,7 @@ export function createArtifactRoomTier(
       clearPendingRoomUpdates(entry);
       entry.pendingReconcileUpdate = null;
       entry.inFlightUpdate = null;
+      entry.outgoingBasis = null;
       entry.dirtyWatermarkStateVectorBase64 = null;
       publishOffered(artifactRoomId);
       onDivergenceChanged();
@@ -3011,17 +3032,22 @@ export function createArtifactRoomTier(
       return false;
     },
 
-    hasDirtyBody(artifactRoomId) {
-      const held = replicas.get(artifactRoomId);
-      return held !== undefined && hasLocalWork(held);
+    holdsBody,
+
+    holdsNamedBody() {
+      for (const key of docGuidByRoom.keys()) {
+        if (holdsBody(key)) return true;
+      }
+      for (const key of replacedBodies.keys()) {
+        if (!docGuidByRoom.has(key) && holdsBody(key)) return true;
+      }
+      return false;
     },
 
-    replacesDirtyBody(artifactRoomId, incomingGuid) {
-      const held = replicas.get(artifactRoomId);
+    replacesHeldBody(artifactRoomId, incomingGuid) {
       return (
-        held !== undefined &&
-        seedReplacesHeldDoc(artifactRoomId, incomingGuid) &&
-        hasLocalWork(held)
+        holdsBody(artifactRoomId) &&
+        seedReplacesHeldDoc(artifactRoomId, incomingGuid)
       );
     },
 
@@ -3051,6 +3077,7 @@ export function createArtifactRoomTier(
     noteRefusedReadOnlyEdit(artifactRoomId, attachment) {
       const entry = replicas.get(artifactRoomId);
       if (entry?.sourceAttachment === attachment) {
+        rememberOutgoingBasis(entry);
         entry.needsReadOnlyEditBasis = true;
       }
     },
@@ -3199,13 +3226,7 @@ export function createArtifactRoomTier(
       }
     },
 
-    readCarryManifest({
-      includeSeedRequirements,
-      artifactId: requestedArtifactId,
-    }) {
-      const seedRequirements: NonNullable<
-        ArtifactBodyCarryManifest["seedRequirements"]
-      >[number][] = [];
+    readCarryManifest({ artifactId: requestedArtifactId }) {
       const bodies: ArtifactBodyCarryManifest["bodies"][number][] = [];
       let complete = true;
       function capture(
@@ -3236,11 +3257,6 @@ export function createArtifactRoomTier(
         )
           continue;
         for (const archive of cuts.values()) {
-          if (includeSeedRequirements === true) {
-            seedRequirements.push(
-              encodeSeedRequirement(artifactId, archive.entry, archive.docGuid),
-            );
-          }
           if (archive.rendererTails.length === 0) {
             capture(artifactId, archive.docGuid, archive.entry, archive.cutId);
           } else {
@@ -3259,18 +3275,9 @@ export function createArtifactRoomTier(
         )
           continue;
         const guid = docGuidByRoom.get(artifactId);
-        if (includeSeedRequirements === true) {
-          seedRequirements.push(
-            encodeSeedRequirement(artifactId, entry, guid ?? null),
-          );
-        }
         capture(artifactId, guid, entry, liveCutId(entry));
       }
-      return {
-        bodies,
-        complete,
-        ...(includeSeedRequirements === true ? { seedRequirements } : {}),
-      };
+      return { bodies, complete };
     },
 
     acceptExternalCarry(input, isCurrentAttachment) {
@@ -3476,18 +3483,14 @@ export function createArtifactRoomTier(
       } = input;
       // ── Doc identity, before anything is applied ──────────────────────────
       //
-      // A deleted-and-recreated artifact arrives under the SAME id with a new
-      // guid, and its history shares no ancestor with what this client holds.
-      // Merging the two is not a lossy merge, it is an unrecoverable one: Yjs
-      // would splice both histories into one document and no later frame can
-      // separate them again. So a stated change in identity replaces
-      // everything held for this room - hot replica, cold bytes and watermark
-      // alike - and the snapshot then installs as if the room were new.
-      //
-      // Only a stated-to-stated change counts. `null` on either side means no
-      // identity was claimed (the `@1` arm never claims one), and an unclaimed
-      // identity cannot have changed.
-      if (seedReplacesHeldDoc(artifactRoomId, docGuid)) {
+      // An identity change starts a new replica. A full seed can also rebuild
+      // the same named body without the history an outstanding edit used.
+      // Preserve that edit for placement before the live replica can emit a
+      // raw reconciliation against an unrelated document.
+      if (
+        seedReplacesHeldDoc(artifactRoomId, docGuid) ||
+        fullSeedNeedsPlacement(input)
+      ) {
         discardEverythingFor(artifactRoomId, true);
       }
       const hadPrior = replicas.has(artifactRoomId);
@@ -3527,7 +3530,12 @@ export function createArtifactRoomTier(
       // local replica, and dirty tracking drives a reconcile fan-out for any
       // local edits the host has not yet seen.
       const entry = getOrCreateReplica(artifactRoomId);
-      applyAuthorityUpdate(artifactRoomId, entry, snapshotBytes);
+      applyAuthorityUpdate(
+        artifactRoomId,
+        entry,
+        snapshotBytes,
+        seed === "full" ? "full" : "incremental",
+      );
       const deltaSeedHostVector =
         seed === "delta-against-offer" ? hostStateVectorBase64 : null;
       coverOfferedBatches(entry, snapshotBytes, deltaSeedHostVector);
@@ -3566,6 +3574,7 @@ export function createArtifactRoomTier(
       ) {
         entry.dirtyWatermarkStateVectorBase64 = null;
       }
+      forgetSettledOutgoingBasis(entry);
       if (!hadPrior) {
         notifyHot(artifactRoomId, measureReplicaBytes(entry));
         notifyCold(artifactRoomId, 0);
@@ -3601,7 +3610,7 @@ export function createArtifactRoomTier(
         notifyCold(artifactRoomId, coldEntry.bytes);
         return;
       }
-      applyAuthorityUpdate(artifactRoomId, entry, updateBytes);
+      applyAuthorityUpdate(artifactRoomId, entry, updateBytes, "incremental");
       if (hostStateVectorBase64 !== null) {
         entry.latestHostStateVectorBase64 = hostStateVectorBase64;
       }
@@ -3655,6 +3664,7 @@ export function createArtifactRoomTier(
           if ((covered.get(client) ?? 0) < clock) return;
         }
         if (entry.coveredDoc !== null) {
+          freezeOutgoingBasis(entry);
           Y.applyUpdate(entry.coveredDoc, batch);
           retireCoveredOffer(entry, entry.coveredDoc);
           if (entry.carryBaseline !== null)
@@ -3684,16 +3694,13 @@ export function createArtifactRoomTier(
       // After the flush: a queued batch that went out keeps the room offered.
       publishOffered(artifactRoomId);
       if (batch !== null) reconsiderPendingCarrySeed(entry, batch);
+      forgetSettledOutgoingBasis(entry);
       if (!hasLocalWork(entry)) releaseCarryBaseline(entry);
       onDivergenceChanged();
       scheduleCooldown(artifactRoomId);
     },
 
     notePublishedPosition(artifactRoomId, docGuid, publishedSeq) {
-      statedPositions.set(
-        docGuid,
-        Math.max(statedPositions.get(docGuid) ?? 0, publishedSeq),
-      );
       const unpositioned = unpositionedAcks.get(artifactRoomId);
       if (unpositioned?.docGuid !== docGuid) return;
       const acknowledgement = docAckOf(artifactRoomId, docGuid, publishedSeq);

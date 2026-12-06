@@ -592,7 +592,7 @@ it("translates an independently authored paragraph when only an untouched anchor
 });
 
 it.each(["partial-overlap", "zero-overlap"] as const)(
-  "waits for W1’s parent under the same GUID, then reoffers its exact bytes (%s)",
+  "places a carry before a previously offered write’s missing parent arrives (%s)",
   (overlap) => {
     const original = authored("append");
     const middle = Y.encodeStateAsUpdate(original.doc);
@@ -626,38 +626,34 @@ it.each(["partial-overlap", "zero-overlap"] as const)(
       work: original.work,
     });
     const w1 = requireWrite(first.update);
+    const waitingOnParent = replica(510, lagging);
+    Y.applyUpdate(waitingOnParent, w1);
+    expect(waitingOnParent.store.pendingStructs).not.toBeNull();
+    expect(waitingOnParent.store.pendingDs).toBeNull();
+    Y.applyUpdate(waitingOnParent, missing);
+    expect(waitingOnParent.store.pendingStructs).toBeNull();
 
     const placement = { source: suffix, work: original.work };
     const staged = stageBodyCarries(artifactId, candidate, [placement]);
     expect(staged).toMatchObject({
-      placedCarries: [],
-      unplacedCarries: [placement],
-      update: null,
+      placedCarries: [placement],
+      unplacedCarries: [],
     });
+    const retry = requireWrite(staged.update);
     expect(candidate.store.pendingStructs).toBeNull();
     expect(candidate.store.pendingDs).toBeNull();
-    expect(Y.encodeStateAsUpdate(candidate)).toEqual(lagging);
-
-    Y.applyUpdate(candidate, missing);
-    const caughtUpSeed = Y.encodeStateAsUpdate(candidate);
-    const paragraphs = ids(candidate);
-    const caughtUp = stageBodyCarries(artifactId, candidate, [placement]);
-    expect(caughtUp.update).toEqual(w1);
-    expect(caughtUp.placedCarries).toEqual([placement]);
+    expect(Y.encodeStateAsUpdate(candidate)).not.toEqual(lagging);
 
     const want = partial
       ? ["base", "peer suffix"]
-      : ["base", "peer suffix", "unrelated"];
-    for (const authority of deliveredInBothOrders(
-      caughtUpSeed,
-      w1,
-      caughtUp.update,
-    )) {
-      expect(ids(authority)).toEqual(paragraphs);
-      expect(
-        paragraphs.map((_, index) => leaf(authority, index).toJSON()).sort(),
-      ).toEqual(want);
-    }
+      : ["unrelated", "peer suffix"];
+    const texts = candidate
+      .getXmlFragment(bodyName)
+      .toArray()
+      .map((_, index) => leaf(candidate, index).toJSON());
+    expect(texts).toEqual(want);
+    expect(clockRanges(retry).every(([client]) => client !== 101)).toBe(true);
+    expect(Y.decodeUpdate(retry).ds.clients.has(101)).toBe(false);
   },
 );
 
@@ -977,4 +973,32 @@ it("reuses an overlapping source edit when the offered intervals carry independe
     ]);
     expect(ids(hosted)).toEqual(ids(authority));
   }
+});
+it("resends a missing native prefix when a retry still contains the cut's basis", () => {
+  const author = replica(101, ["base"]);
+  const base = Y.encodeStateAsUpdate(author);
+  leaf(author, 0).insert(4, " first");
+  const prefix = Y.encodeStateAsUpdate(author);
+  leaf(author, 0).insert(10, " second");
+  const source = {
+    sourceDocGuid: history,
+    includedLocalSequence: 2,
+    baseUpdate: base,
+    localUpdate: Y.encodeStateAsUpdate(author),
+  };
+  const placement = { source, work: new OwedBodyWork() };
+  const first = stageBodyCarries(artifactId, replica(201, prefix), [placement]);
+  const firstWrite = requireWrite(first.update);
+  const retry = stageBodyCarries(artifactId, replica(202, base), [placement]);
+  expect(retry.unplacedCarries).toEqual([]);
+  const retryWrite = requireWrite(retry.update);
+  const host = replica(203, base);
+  Y.applyUpdate(host, retryWrite);
+  expect(host.store.pendingStructs).toBeNull();
+  expect(host.store.pendingDs).toBeNull();
+  expect(leaf(host, 0).toJSON()).toBe("base first second");
+  const final = Y.snapshot(author);
+  expect(Y.equalSnapshots(Y.snapshot(host), final)).toBe(true);
+  Y.applyUpdate(host, firstWrite);
+  expect(Y.equalSnapshots(Y.snapshot(host), final)).toBe(true);
 });

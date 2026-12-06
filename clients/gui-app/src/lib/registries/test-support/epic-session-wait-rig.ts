@@ -326,6 +326,8 @@ export interface WaitRig {
   poolTaskStateChanges(artifactId: string): Promise<void>;
   /** The computer goes away: the pool serves the task again. */
   computerGoesAway(): void;
+  /** Publish the same selection authority snapshot again. */
+  republishSelection(): void;
   /**
    * The pool's new session opens its task and serves every open document from
    * the copy the pool holds.
@@ -1057,11 +1059,14 @@ export async function openWaitRig(options: {
       act(() => poolSession.state.onDelta(frame));
       await flush();
     },
+    republishSelection: () => {
+      authority.advance(0);
+    },
     computerGoesAway: () => {
       authority.goCold(COMPUTER_HOST_ID);
     },
     poolServesAgain: async (sessionIndex) => {
-      await waitFor(() => expect(spy.sessions).toHaveLength(sessionIndex + 1));
+      await waitFor(() => expect(spy.sessions.at(sessionIndex)).toBeDefined());
       const session = spy.sessions.at(sessionIndex);
       assertTestFixture(session, "expected the pool's new session");
       poolEpoch = `${name}-pool-${String(sessionIndex)}`;
