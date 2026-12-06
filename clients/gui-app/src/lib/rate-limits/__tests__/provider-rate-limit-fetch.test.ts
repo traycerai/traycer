@@ -31,6 +31,7 @@ import {
   __resetProviderRateLimitFetchesForTests,
   collectProviderRateLimits,
   fetchProviderRateLimits,
+  fetchProviderRateLimitsWave,
   type ProviderRateLimitFetchScope,
   type ProviderRateLimitRequestFn,
 } from "@/lib/rate-limits/provider-rate-limit-fetch";
@@ -880,5 +881,161 @@ describe("fetchProviderRateLimits", () => {
         .getQueryCache()
         .find({ queryKey: keyFor("codex", null), exact: true })?.options.meta,
     ).toMatchObject({ hostRpcMethod: "host.getRateLimitUsage" });
+  });
+});
+
+describe("fetchProviderRateLimitsWave", () => {
+  const CODEX_AVAILABLE: ProviderRateLimits = {
+    provider: "codex",
+    available: true,
+    planType: null,
+    limitId: null,
+    limitName: null,
+    primary: { usedPercent: 10, resetsAt: null, durationMinutes: 300 },
+    secondary: null,
+    extraWindows: [],
+    credits: null,
+    individualLimit: null,
+    resetCredits: null,
+    rateLimitReachedType: null,
+  };
+  const PROVIDERS_LIST_KEYS = [
+    ["host", "host-1", "providers.list", {}],
+    ["host", "host-2", "providers.list", {}],
+  ];
+
+  beforeEach(() => {
+    __resetProviderRateLimitFetchesForTests();
+  });
+  afterEach(() => {
+    __resetProviderRateLimitFetchesForTests();
+  });
+
+  /** A controllable request that also says when its nth call is made. */
+  function makeObservedRequest() {
+    const inner = makeControllableRequest();
+    const arrivals: PromiseWithResolvers<void>[] = [];
+    const arrival = (index: number): PromiseWithResolvers<void> => {
+      arrivals[index] ??= Promise.withResolvers<void>();
+      return arrivals[index];
+    };
+    const request: ProviderRateLimitRequestFn = (
+      method,
+      params,
+      responseTimeoutMs,
+    ) => {
+      const answer = inner.request(method, params, responseTimeoutMs);
+      arrival(inner.calls.length - 1).resolve();
+      return answer;
+    };
+    return {
+      request,
+      settlers: inner.settlers,
+      requested: (index: number): Promise<void> => arrival(index).promise,
+    };
+  }
+
+  /** A cached `providers.list` under each of two hosts, and a spy on invalidation. */
+  function clientWithProvidersLists() {
+    const queryClient = newQueryClient();
+    for (const key of PROVIDERS_LIST_KEYS)
+      queryClient.setQueryData(key, { providers: [] });
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    const invalidated = (): boolean[] =>
+      PROVIDERS_LIST_KEYS.map(
+        (key) => queryClient.getQueryState(key)?.isInvalidated === true,
+      );
+    return { queryClient, invalidate, invalidated };
+  }
+
+  it("asks for the next target only once the one before has settled", async () => {
+    const { queryClient } = clientWithProvidersLists();
+    const { request, settlers, requested } = makeObservedRequest();
+    const scope = scopeFor(HOST_ID, queryClient, request);
+    const targets = [target("codex", "work"), target("codex", "home")];
+
+    const wave = fetchProviderRateLimitsWave(scope, targets);
+    await requested(0);
+    // The first read is still in flight: the second has not been asked.
+    expect(settlers).toHaveLength(1);
+
+    settlers[0].ok();
+    await requested(1);
+    settlers[1].ok();
+    await wave;
+
+    expect(settlers).toHaveLength(2);
+  });
+
+  it("refetches providers.list once, after the last read, when any read of the wave brought usage back", async () => {
+    const { queryClient, invalidate, invalidated } = clientWithProvidersLists();
+    const { request, settlers, requested } = makeObservedRequest();
+    const scope = scopeFor(HOST_ID, queryClient, request);
+
+    const wave = fetchProviderRateLimitsWave(scope, [
+      target("codex", "work"),
+      target("codex", "home"),
+    ]);
+    await requested(0);
+    settlers[0].okWith({
+      totalTokens: 0,
+      remainingTokens: 0,
+      providerRateLimits: CODEX_AVAILABLE,
+    });
+    // The first read settled with usage `providers.list` can converge on, and
+    // converged nothing: the wave is not over.
+    await requested(1);
+    expect(invalidate).not.toHaveBeenCalled();
+
+    settlers[1].okWith(unavailableResponse("timeout"));
+    await wave;
+
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    expect(invalidated()).toEqual([true, true]);
+  });
+
+  it("leaves providers.list alone when no read of the wave brought usage back", async () => {
+    const { queryClient, invalidate, invalidated } = clientWithProvidersLists();
+    const { request, settlers, requested } = makeObservedRequest();
+    const scope = scopeFor(HOST_ID, queryClient, request);
+
+    const wave = fetchProviderRateLimitsWave(scope, [
+      target("codex", "work"),
+      target("claude-code", null),
+    ]);
+    await requested(0);
+    settlers[0].okWith(unavailableResponse("timeout"));
+    await requested(1);
+    settlers[1].okWith(response());
+    await wave;
+
+    expect(invalidate).not.toHaveBeenCalled();
+    expect(invalidated()).toEqual([false, false]);
+  });
+
+  it("a read made outside a wave still refetches providers.list as soon as its own response lands", async () => {
+    const { queryClient, invalidate } = clientWithProvidersLists();
+    const { request, settlers, requested } = makeObservedRequest();
+    const scope = scopeFor(HOST_ID, queryClient, request);
+    const available = {
+      totalTokens: 0,
+      remainingTokens: 0,
+      providerRateLimits: CODEX_AVAILABLE,
+    };
+
+    const first = fetchProviderRateLimits(scope, target("codex", "work"), {
+      force: true,
+    });
+    const second = fetchProviderRateLimits(scope, target("codex", "home"), {
+      force: true,
+    });
+    await requested(1);
+    settlers[0].okWith(available);
+    await first;
+    expect(invalidate).toHaveBeenCalledTimes(1);
+
+    settlers[1].okWith(available);
+    await second;
+    expect(invalidate).toHaveBeenCalledTimes(2);
   });
 });

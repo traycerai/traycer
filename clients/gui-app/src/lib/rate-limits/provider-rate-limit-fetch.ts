@@ -12,6 +12,9 @@ import {
   type RateLimitProviderId,
 } from "@/lib/rate-limit-providers";
 import {
+  buildProviderRateLimitEnvelope,
+  convergeProvidersList,
+  isProvidersListConvergingResponse,
   mapResponseToProviderRateLimitEnvelope,
   type ProviderRateLimitEnvelope,
   type RateLimitUsageResponse,
@@ -33,7 +36,9 @@ import {
  * probes may run at once is the HOST's decision (`provider-probe-gates.ts`
  * there), because only the host sees every caller - every window, the agent
  * tool, the fallback ladder - and only it knows which reads it can answer from
- * its gauge without spawning anything.
+ * its gauge without spawning anything. The one exception is the background
+ * poll's own wave (`fetchProviderRateLimitsWave`), which asks for its accounts
+ * one after another so a poll never starts a burst of probes by itself.
  *
  * `force` is the whole difference between the triggers:
  *
@@ -129,7 +134,42 @@ export function fetchProviderRateLimits(
   return readProviderRateLimits(scope, target, {
     force: opts.force,
     respectRendererFreshness: true,
+    onWaveResponse: null,
   });
+}
+
+/**
+ * The background poll's wave: {@link fetchProviderRateLimits} with
+ * `force: false` for each target in turn, the next one asked only once the
+ * one before has settled, so the accounts a wave reads start their host
+ * probes one after another rather than together. Then ONE `providers.list`
+ * convergence once the last read has settled, if any read of the wave brought
+ * back usage it could change. A read of the wave converges nothing on its
+ * own, so a wave of N accounts refetches `providers.list` once rather than N
+ * times. A read the wave joins (another trigger's, already in flight)
+ * converges as that trigger's does, and one this renderer read meanwhile is
+ * skipped as fresh when its turn comes.
+ *
+ * Resolves when the convergence has been asked for; never rejects.
+ */
+export async function fetchProviderRateLimitsWave(
+  scope: ProviderRateLimitFetchScope | null,
+  targets: ReadonlyArray<ProviderRateLimitFetchTarget>,
+): Promise<void> {
+  if (scope === null) return;
+  const responses: RateLimitUsageResponse[] = [];
+  const onWaveResponse = (response: RateLimitUsageResponse): void => {
+    responses.push(response);
+  };
+  for (const target of targets) {
+    await readProviderRateLimits(scope, target, {
+      force: false,
+      respectRendererFreshness: true,
+      onWaveResponse,
+    });
+  }
+  if (responses.some(isProvidersListConvergingResponse))
+    convergeProvidersList(scope.queryClient);
 }
 
 /**
@@ -155,6 +195,7 @@ export function collectProviderRateLimits(
   return readProviderRateLimits(scope, target, {
     force: false,
     respectRendererFreshness: false,
+    onWaveResponse: null,
   });
 }
 
@@ -164,6 +205,13 @@ function readProviderRateLimits(
   opts: {
     readonly force: boolean;
     readonly respectRendererFreshness: boolean;
+    /**
+     * A wave's sink for each response, which then converges `providers.list`
+     * once for the whole wave; `null` converges per response.
+     */
+    readonly onWaveResponse:
+      | ((response: RateLimitUsageResponse) => void)
+      | null;
   },
 ): Promise<void> {
   if (scope === null) return Promise.resolve();
@@ -254,11 +302,19 @@ function readProviderRateLimits(
           return requestUsage(false);
         },
       );
-      return mapResponseToProviderRateLimitEnvelope({
+      if (opts.onWaveResponse === null) {
+        return mapResponseToProviderRateLimitEnvelope({
+          response,
+          queryClient,
+          queryKey,
+        });
+      }
+      opts.onWaveResponse(response);
+      return buildProviderRateLimitEnvelope(
+        queryClient.getQueryData<ProviderRateLimitEnvelope>(queryKey),
         response,
-        queryClient,
-        queryKey,
-      });
+        Date.now(),
+      );
     });
   }
 
