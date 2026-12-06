@@ -1,5 +1,5 @@
 import "./chat-tile-queue-edit-stubs";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, screen, waitFor } from "@testing-library/react";
 import type {
   ChatKind,
@@ -197,6 +197,28 @@ describe("the person's own new chat", () => {
   });
 });
 
+describe("a kind-less chat of the lane's host, while the lane has no result yet", () => {
+  it("is neutral and takes no message, and offers Try again where its host serves it", async () => {
+    renderChatTile();
+    await waitForOpenConversation();
+    notMadeHere();
+    publishRecord({ chatKind: null, originHostId: laneHostId() });
+    setResult(null);
+    const retry = vi.fn();
+    act(() => {
+      recordNegotiatedHostMethods(laneHostId(), [
+        "epic.status.subscribe",
+        "epic.retryChatMigration",
+      ]);
+      liveHandle().store.setState({ retryChatMigration: retry });
+    });
+
+    expect(screen.getByText(NEUTRAL_NOTICE)).not.toBeNull();
+    expect(sendBox()).toBeNull();
+    expect(screen.getByTestId("chat-migration-retry")).not.toBeNull();
+  });
+});
+
 describe("a labelled chat of the lane's host", () => {
   it("restored on open never shows the neutral notice, with no result yet", async () => {
     renderChatTile();
@@ -300,17 +322,54 @@ describe("the task's own computer runs an older Traycer, known from its handshak
   });
 });
 
-describe("a team computer's chat", () => {
-  it("is open as before: its environment owner keeps its powers, whatever the lane says", async () => {
+describe("a chat that a team computer's host never sorts", () => {
+  async function openKindless(ownerUserId: string): Promise<string> {
     renderChatTile();
     await waitForOpenConversation();
     notMadeHere();
-    publishRecord({
-      chatKind: null,
-      originHostId: laneHostId(),
-      ownerUserId: "env_team",
+    const chatHost = laneHostId();
+    publishRecord({ chatKind: null, originHostId: chatHost, ownerUserId });
+    return chatHost;
+  }
+
+  it.each([
+    ["a person's", OWNER],
+    ["an environment's", "env_team"],
+  ])(
+    "on the lane host, owned by %s, is closed until the lane says it never sorts chats, then open",
+    async (_owner, ownerUserId) => {
+      await openKindless(ownerUserId);
+      expect(sendBox()).toBeNull();
+
+      setResult({});
+      expect(sendBox()).toBeNull();
+
+      setResult({ sortsChats: false });
+
+      expect(sendBox()).not.toBeNull();
+      expect(screen.queryByText(UPDATING_NOTICE)).toBeNull();
+      expect(screen.queryByText(NEUTRAL_NOTICE)).toBeNull();
+    },
+  );
+
+  it.each([OWNER, "env_team"])(
+    "on the lane host, owned by %s, stays closed with an update under way, and says it is being updated",
+    async (ownerUserId) => {
+      await openKindless(ownerUserId);
+
+      setResult({ sortsChats: false, kindlessAreUpdating: true });
+
+      expect(sendBox()).toBeNull();
+      expect(screen.getByText(UPDATING_NOTICE)).not.toBeNull();
+    },
+  );
+
+  it("owned by an environment on another computer than the task's own is open, whatever the lane says", async () => {
+    await openKindless("env_team");
+    act(() => {
+      handleHostIds.set(liveHandle(), "host-after-repoint");
     });
-    setResult({ outcome: "done" });
+    setResult({ kindlessAreUpdating: true });
 
     expect(sendBox()).not.toBeNull();
     expect(screen.queryByText(UPDATING_NOTICE)).toBeNull();
