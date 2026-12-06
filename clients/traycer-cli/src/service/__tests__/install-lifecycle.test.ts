@@ -2178,9 +2178,10 @@ describe("restartAfterAbortedSwap (hostWasRunningBefore gating)", () => {
             expect(harness.stop).toHaveBeenCalledWith(
               label,
               force
-                ? { force: false }
+                ? { force: false, stagedUpdate: false }
                 : {
                     force: false,
+                    stagedUpdate: false,
                     shutdownMode: "require-cooperative",
                     expectedShutdownHost: { pid: process.pid, startIdentity },
                   },
