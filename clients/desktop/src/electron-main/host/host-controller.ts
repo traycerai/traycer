@@ -1991,6 +1991,43 @@ export class HostController {
       : [];
   }
 
+  /**
+   * The same `check-protected-recovery` gate the protected activation cycle
+   * uses. A missing, malformed, or failed check is a refusal (`null`), which
+   * the caller turns into a deferral before any bootout.
+   */
+  private async checkProtectedRecovery(): Promise<ProtectedHostStartAdmission | null> {
+    try {
+      const check = await this.runBundled<unknown>([
+        "host",
+        "check-protected-recovery",
+      ]);
+      if (
+        check === null ||
+        typeof check !== "object" ||
+        !("eligible" in check) ||
+        check.eligible !== true ||
+        !("admission" in check) ||
+        check.admission === null ||
+        typeof check.admission !== "object" ||
+        !("kind" in check.admission) ||
+        (check.admission.kind !== "verified-install" &&
+          check.admission.kind !== "ordinary-recovery") ||
+        !("installGeneration" in check.admission) ||
+        typeof check.admission.installGeneration !== "string" ||
+        check.admission.installGeneration.length === 0
+      ) {
+        return null;
+      }
+      return {
+        kind: check.admission.kind,
+        installGeneration: check.admission.installGeneration,
+      };
+    } catch {
+      return null;
+    }
+  }
+
   // Dev environment needs the staged wrapper / self-invocation flag so
   // service (re)register resolves without a per-run dev manifest (Ticket
   // f0ae4530) - `make dev-desktop` stages a CLI wrapper the packaged CLI
@@ -2959,42 +2996,17 @@ export class HostController {
           : "desktop-activation-maintenance",
       },
       async (capability, cliLock): Promise<LockedMacActivationStep> => {
-        let protectedAdmission: ProtectedHostStartAdmission | null = null;
-        if (protectedAutomatic) {
-          try {
-            const check = await this.runBundled<unknown>([
-              "host",
-              "check-protected-recovery",
-            ]);
-            if (
-              check === null ||
-              typeof check !== "object" ||
-              !("eligible" in check) ||
-              check.eligible !== true ||
-              !("admission" in check) ||
-              check.admission === null ||
-              typeof check.admission !== "object" ||
-              !("kind" in check.admission) ||
-              (check.admission.kind !== "verified-install" &&
-                check.admission.kind !== "ordinary-recovery") ||
-              !("installGeneration" in check.admission) ||
-              typeof check.admission.installGeneration !== "string" ||
-              check.admission.installGeneration.length === 0
-            )
-              throw new Error("protected recovery check failed");
-            protectedAdmission = {
-              kind: check.admission.kind,
-              installGeneration: check.admission.installGeneration,
-            };
-          } catch {
-            return {
-              phase: "terminal",
-              outcome: {
-                kind: "deferred",
-                message: HOST_UPDATE_ACTIVATING_MESSAGE,
-              },
-            };
-          }
+        const protectedAdmission = protectedAutomatic
+          ? await this.checkProtectedRecovery()
+          : null;
+        if (protectedAutomatic && protectedAdmission === null) {
+          return {
+            phase: "terminal",
+            outcome: {
+              kind: "deferred",
+              message: HOST_UPDATE_ACTIVATING_MESSAGE,
+            },
+          };
         }
         return this.runMacActivationStepWithCapability(
           capability,
@@ -3488,10 +3500,46 @@ export class HostController {
     return owner.kind === "owned" && owner.substrate === "smappservice";
   }
 
+  /**
+   * Register the pending LaunchAgent revision. A packaged production Desktop
+   * is on the automatic path, so the locked step admits as protected recovery
+   * and the idle probe is the confirm-target gate beside the lock-token
+   * revalidation. A refused check returns before bootout. Unpackaged and dev
+   * keep the legacy register, with the idle probe as its revalidation.
+   */
+  private async registerPendingRevisionLoginItem(
+    capability: UpdateMutationCapability,
+    cliLock: DesktopCliLockHandle,
+    protectedAutomatic: boolean,
+  ): Promise<RegisterHostLoginItemResult | "protected-deferred"> {
+    const idle = async (): Promise<boolean> =>
+      (await probeHostBusyVerdict(this.layout)) === "idle";
+    if (!protectedAutomatic) {
+      return registerHostLoginItemWithAttempt(
+        capability,
+        this.layout.rootDir,
+        idle,
+        null,
+      );
+    }
+    const admission = await this.checkProtectedRecovery();
+    if (admission === null) return "protected-deferred";
+    return registerProtectedHostLoginItemWithStartGrant(
+      capability,
+      this.layout.rootDir,
+      smAppServiceAgentLabelId(labelForEnvironment(this.environment).id),
+      idle,
+      admission,
+      cliLock,
+      cliLockPath(this.environment),
+    );
+  }
+
   private async runPendingLoginItemRevisionCycle(
     currentVersion: string,
     cause: LaunchAgentRefreshCause,
   ): Promise<MutationOutcome<ConvergeReadyOk> | null> {
+    const protectedAutomatic = this.descriptorEligibilityArgs().length > 0;
     const outcome = await withDesktopUpdateContender(
       {
         hostHomeDir: this.layout.rootDir,
@@ -3499,9 +3547,11 @@ export class HostController {
         reason: "host-controller-pending-revision-refresh",
         waitMs: this.desktopLockWaitMs,
         pollIntervalMs: this.desktopLockPollIntervalMs,
-        admission: "desktop-activation-maintenance",
+        admission: protectedAutomatic
+          ? "protected-recovery-maintenance"
+          : "desktop-activation-maintenance",
       },
-      async (capability) => {
+      async (capability, cliLock) => {
         // Capture the pre-cycle identity AND the generation to
         // (conditionally) stamp INSIDE the lock, immediately before the
         // disruptive bootout/reregister - mirrors `runLockedMacActivationCycle`.
@@ -3556,12 +3606,13 @@ export class HostController {
         // on the shared registration lock (a concurrent respawn/activation
         // cycle can be mid-cycle right now) - re-check right before the
         // bootout actually runs, so a host that picked up real work while
-        // queued isn't killed anyway.
-        const status = await registerHostLoginItemWithAttempt(
+        // queued isn't killed anyway. On the protected path that probe is
+        // the confirm-target gate, and a refused recovery check returns
+        // before either gate can boot out.
+        const status = await this.registerPendingRevisionLoginItem(
           capability,
-          this.layout.rootDir,
-          async () => (await probeHostBusyVerdict(this.layout)) === "idle",
-          null,
+          cliLock,
+          protectedAutomatic,
         );
         return {
           status,
@@ -3643,7 +3694,20 @@ export class HostController {
         errorCode: null,
       };
     }
+    if (status === "protected-deferred") {
+      // Refused before bootout. The debt can clear, so this is not a
+      // session quarantine, and it is not lock contention: convergeReady
+      // must surface the deferral rather than report a healthy host.
+      return { kind: "deferred", message: HOST_UPDATE_ACTIVATING_MESSAGE };
+    }
     if (this.isCliTakeoverRecoverableStatus(status)) {
+      if (protectedAutomatic) {
+        // The protected cycle already booted out under its own mint. The
+        // legacy CLI takeover is not a protected mint, so withhold it the
+        // same way a protected activation withholds a parked or failed
+        // register. Do not quarantine: a later tick can still admit.
+        return { kind: "deferred", message: HOST_UPDATE_ACTIVATING_MESSAGE };
+      }
       this.pendingRevisionRefreshQuarantined = true;
       log.warn(
         "[host-controller] pending LaunchAgent revision refresh did not enable the agent",
