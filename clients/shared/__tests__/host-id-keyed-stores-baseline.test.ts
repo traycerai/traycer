@@ -341,6 +341,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
       "Liveness evidence keyed by session inside the host id; a restart is itself an evidence event, so the per-host lifetime is the design",
     ref: "desktop-v1.5.4:clients/shared/host-selection/selection-authority-engine.ts:762",
   },
+  "shared/host-selection/selection-authority-engine.ts::departures": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "Selection history tracks departed computers and their return stability, not host answers",
+  },
   "shared/host-selection/selection-authority-engine.ts::dialStalls": {
     class: "HOST-ID-LIFETIME",
     reason:

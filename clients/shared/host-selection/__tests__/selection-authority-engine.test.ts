@@ -5465,7 +5465,8 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
     },
   );
 
-  it("uses the first authenticated answer immediately when the pool and all alternatives have gone", () => {
+  it("uses the first live answer immediately when the pool and all alternatives have gone", () => {
+    const clock = createFakeAuthorityClock(0);
     const authority = createTestAuthority({
       initialFleet: {
         identityGeneration: 0,
@@ -5473,7 +5474,7 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
         hosts: [fleetHost("a", "remote")],
       },
       initialIdentityKey: "account",
-      clock: createFakeAuthorityClock(0),
+      clock,
       poolConfigured: true,
     });
     try {
@@ -5487,9 +5488,16 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
       killHostWithRefusals(engine, "window", w, "a");
       report(sessionEvidence("pool", "p", "lost", 0));
       report(sessionEvidence("a", "unscoped", "established", 0));
+      expect(engine.snapshot()).toMatchObject({
+        effectiveHostId: "a",
+        servingPeer: { kind: "computer", hostId: "a" },
+      });
+      report(sessionEvidence("a", "unscoped", "lost", clock.now()));
+      clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS);
+      killHostWithRefusals(engine, "window", w, "a");
       expect(engine.snapshot().servingPeer).toBeNull();
       report({
-        ...sessionEvidence("a", "second", "established", 0),
+        ...sessionEvidence("a", "second", "established", clock.now()),
         hostInstanceId: null,
       });
       expect(engine.snapshot()).toMatchObject({

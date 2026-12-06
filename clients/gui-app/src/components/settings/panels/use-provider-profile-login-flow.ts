@@ -114,6 +114,8 @@ export type ProviderTargetLoginResult =
       readonly kind: "target-outcome";
       readonly profileOutcome: ProviderLoginProfileOutcome | null;
       readonly admissionId: string | null;
+      /** The attempt's own claim on `admissionId`; whoever keeps the admission releases it by this holder. */
+      readonly holderId: string | null;
     });
 
 export type ProviderProfileLoginFlowState =
@@ -1457,6 +1459,7 @@ export function useProviderDestinationLoginFlow(
                 kind: "target-outcome",
                 profileOutcome,
                 admissionId: nextProfileId,
+                holderId,
               });
               return;
             }
@@ -1517,6 +1520,7 @@ export function useProviderDestinationLoginFlow(
                 kind: "target-outcome",
                 profileOutcome: null,
                 admissionId: awaitProfileId,
+                holderId,
               });
               return;
             }

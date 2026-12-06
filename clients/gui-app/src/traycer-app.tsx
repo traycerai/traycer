@@ -66,6 +66,7 @@ import { WorktreeChangedStreamMount } from "@/providers/worktree-changed-stream-
 import { LandingDraftMirrorMount } from "@/hooks/drafts/use-landing-draft-mirror";
 import {
   ProfileUsageRetirementsMount,
+  ProvidersChangedDefaultHostMount,
   ProvidersChangedStreamMount,
 } from "@/providers/providers-changed-stream-mount";
 import { CloudRecoveryDoorbellMount } from "@/providers/cloud-recovery-doorbell-mount";
@@ -315,7 +316,7 @@ function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
                         <ProfileUsageRetirementsMount />
                         <HostScopeReady scope="default-host">
                           <WorktreeChangedStreamMount />
-                          <ProvidersChangedStreamMount />
+                          <ProvidersChangedDefaultHostMount />
                           <ChatRecordsStreamMount />
                           <LandingDraftMirrorMount />
                         </HostScopeReady>
@@ -323,6 +324,10 @@ function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
                                   any host, a remote one included, rings that host's
                                   own doorbell. */}
                         <CloudRecoveryDoorbellMount />
+                        {/* Outside the default-host gate too: a list read from
+                                  another computer listens on that computer's
+                                  own provider changes. */}
+                        <ProvidersChangedStreamMount />
                         {/* Above the shell split on purpose: the onboarding tour
                                   renders through `StandaloneShell`, not `AppShell`, so a
                                   mount inside the app shell left the tour's Import button
