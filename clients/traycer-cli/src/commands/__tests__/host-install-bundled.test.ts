@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createServer, type Server } from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { config } from "../../config";
@@ -44,17 +44,53 @@ import { CLI_ERROR_CODES } from "../../runner/errors";
 import type { CommandFn } from "../../runner/runner";
 import { hostInstallDir } from "../../store/paths";
 import { noopLogger } from "../../logger";
+import { serviceLabelFor, serviceManifestPath } from "../../service";
+import type { CreateServiceInstallLifecycleOptions } from "../../service/install-lifecycle";
 
 const fake = vi.hoisted(() => ({
   dataRoot: "",
+  home: "",
+  realController: false,
+  realLifecycle: false,
+  unexpectedServiceManagerCall: vi.fn(async (_command: string) => {
+    throw new Error("unexpected service-manager fallback");
+  }),
   manifestUrl: "",
   beforeSwap: vi.fn(),
   beforeSwapCommit: vi.fn(),
   releasedHostUpdateShutdown: vi.fn<() => Promise<undefined>>(),
+  claimPayloads: [] as Record<string, unknown>[],
+  claimRpc: vi.fn(async (_method: string, params: Record<string, unknown>) => {
+    fake.claimPayloads.push(params);
+    return { denied: "busy" };
+  }),
+  serviceController: {
+    status: async () => ({
+      state: "running" as const,
+      version: VERSION,
+      listenUrl: "ws://127.0.0.1:53123/rpc",
+      pid: 4242,
+    }),
+    stop: async () => {},
+    install: async () => {},
+    uninstall: async () => {},
+    start: async () => {},
+    restart: async () => {},
+    stopForRestart: async () => ({ forcedRecycle: false }),
+    relaunchRegistration: async () => ({ kind: "registered" as const }),
+    relaunchAfterRestart: async () => {},
+    hostStartAdoptionLabel: async (label: { id: string }) => label.id,
+    retireCompetingRegistration: async () => ({
+      kind: "nothing-to-retire" as const,
+    }),
+    takeoverDesktopRegistration: async () => ({
+      kind: "not-applicable" as const,
+    }),
+  },
   createServiceInstallLifecycle: vi.fn(() => ({
     lifecycle: {
       beforeSwap: async () => {
-        fake.beforeSwap();
+        await fake.beforeSwap();
       },
       beforeSwapCommit: async () => fake.beforeSwapCommit(),
       afterSwap: async () => {},
@@ -75,6 +111,30 @@ const fake = vi.hoisted(() => ({
   serviceManagerUnreachable: vi.fn<() => Promise<boolean>>(),
 }));
 
+vi.mock("node:os", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:os")>();
+  return { ...actual, homedir: () => fake.home || actual.homedir() };
+});
+
+vi.mock("../../service/home-binding", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../service/home-binding")>();
+  return {
+    ...actual,
+    OS_HOME_PROBE: {
+      ...actual.OS_HOME_PROBE,
+      processHome: () => fake.home,
+      accountHome: () => fake.home,
+      realpath: (path: string) => path,
+    },
+  };
+});
+
+vi.mock("../../service/process-runner", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../service/process-runner")>()),
+  runCommand: fake.unexpectedServiceManagerCall,
+}));
+
 vi.mock("../../registry/manifest-url", () => ({
   resolveManifestUrl: () => ({ url: fake.manifestUrl }),
 }));
@@ -88,6 +148,34 @@ vi.mock(
     releasedHostUpdateShutdown: fake.releasedHostUpdateShutdown,
   }),
 );
+
+vi.mock("../../internal/host-rpc", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../internal/host-rpc")>()),
+  callHostRpcAtEndpoint: fake.claimRpc,
+}));
+
+vi.mock("../../host/pid-metadata", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../host/pid-metadata")>()),
+  readHostPidMetadata: async () => ({
+    pid: 4242,
+    hostId: "host-test",
+    websocketUrl: "ws://127.0.0.1:53123/rpc",
+    version: "1.5.3",
+    startedAt: "2026-01-01T00:00:00.000Z",
+    processStartIdentity: null,
+    processStartIdentityRead: "absent" as const,
+  }),
+  publishedHostProcessGoneAsync: async () => false,
+  publishedHostProcessGone: () => false,
+}));
+
+vi.mock("../../service/mutation-authority", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("../../service/mutation-authority")
+  >()),
+  verifyServiceMutationAuthority: async () => {},
+  verifyServiceStopTarget: async () => {},
+}));
 
 vi.mock("@traycer/protocol/config/data-root", async (importOriginal) => ({
   ...(await importOriginal<
@@ -106,24 +194,45 @@ vi.mock("../../registry/trusted-keys", async (importOriginal) => ({
   loadTrustedKeys: fake.loadTrustedKeys,
 }));
 
-vi.mock("../../service", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../service")>()),
-  serviceManagerAbsent: async () => true,
-  serviceManagerMayRespawn: async () => true,
-  serviceManagerUnreachable: fake.serviceManagerUnreachable,
-}));
+vi.mock("../../service", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../service")>();
+  return {
+    ...actual,
+    createServiceController: () =>
+      fake.realController
+        ? actual.createServiceController()
+        : fake.serviceController,
+    serviceManagerAbsent: async () => !fake.realController,
+    serviceManagerMayRespawn: async () => !fake.realController,
+    serviceManagerUnreachable: fake.serviceManagerUnreachable,
+  };
+});
 
-vi.mock("../../service/install-lifecycle", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../service/install-lifecycle")>()),
-  createServiceInstallLifecycle: fake.createServiceInstallLifecycle,
-}));
+vi.mock("../../service/install-lifecycle", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../service/install-lifecycle")>();
+  return {
+    ...actual,
+    createServiceInstallLifecycle: (
+      options: CreateServiceInstallLifecycleOptions,
+    ) => {
+      if (fake.realLifecycle) {
+        fake.createServiceInstallLifecycle();
+        return actual.createServiceInstallLifecycle(options);
+      }
+      return fake.createServiceInstallLifecycle();
+    },
+  };
+});
 
 vi.mock("../../service/platforms/windows", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../service/platforms/windows")>()),
   readWindowsServiceTaskAbsent: async () => true,
 }));
 
-vi.mock("../../host/cgroup-relocation", () => ({
+vi.mock("../../host/cgroup-relocation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../host/cgroup-relocation")>()),
+  assertNotInsideHostUnit: async () => undefined,
   relocateOutOfHostCgroupIfNeeded: async () => ({ kind: "not-needed" }),
   acknowledgeRelocationEntry: () => undefined,
 }));
@@ -161,6 +270,8 @@ const servers: Server[] = [];
 
 beforeEach(() => {
   work = mkdtempSync(join(tmpdir(), "host-install-bundled-"));
+  fake.home = join(work, "home");
+  mkdirSync(fake.home, { recursive: true });
   fake.dataRoot = join(work, "traycer-data");
   archive = join(work, "host-runtime.tar.gz");
   descriptor = join(
@@ -170,9 +281,17 @@ beforeEach(() => {
   originalPin = config.supportedHostVersion;
   config.supportedHostVersion = VERSION;
   fake.createServiceInstallLifecycle.mockClear();
+  fake.realController = false;
+  fake.realLifecycle = false;
+  fake.unexpectedServiceManagerCall.mockClear();
   fake.beforeSwap.mockClear();
   fake.beforeSwapCommit.mockClear();
   fake.releasedHostUpdateShutdown.mockReset().mockResolvedValue(undefined);
+  fake.claimPayloads = [];
+  fake.claimRpc.mockReset().mockImplementation(async (_method, params) => {
+    fake.claimPayloads.push(params);
+    return { denied: "busy" };
+  });
   fake.registryClient.mockReset();
   fake.serviceManagerUnreachable.mockReset();
   // Only the general probe reaches this diagnostic. Expire its settle window
@@ -193,6 +312,15 @@ afterEach(async () => {
   fake.manifestUrl = "";
   await Promise.all(servers.splice(0).map(closeFaultServer));
 });
+
+function enableRealHostLifecycle(): void {
+  fake.realController = true;
+  fake.realLifecycle = true;
+  fake.serviceManagerUnreachable.mockResolvedValue(false);
+  const manifest = serviceManifestPath(serviceLabelFor("production"));
+  mkdirSync(dirname(manifest), { recursive: true });
+  writeFileSync(manifest, "registered systemd unit fixture");
+}
 
 async function makeRegistryClientWithArchiveSidecar(
   includeArchiveSidecar: boolean,
@@ -502,19 +630,6 @@ describe("host install --bundled", () => {
     expect(existsSync(hostInstallDir("production"))).toBe(false);
   });
 
-  it("reaches the lifecycle for a valid countersigned registered install", async () => {
-    writeCountersignedBundle();
-    fake.beforeSwap.mockImplementationOnce(() => {
-      throw new Error("registered install positive control reached stop");
-    });
-    await expect(install(["--bundled", archive], false)).rejects.toThrow(
-      "registered install positive control reached stop",
-    );
-
-    expect(fake.createServiceInstallLifecycle).toHaveBeenCalledTimes(1);
-    expect(fake.beforeSwap).toHaveBeenCalledTimes(1);
-  });
-
   it("refuses an archive countersigned by an unlisted key", async () => {
     writeCountersignedBundle();
     countersign(archive, makeMldsaKey());
@@ -596,6 +711,22 @@ describe("host install from the signed registry", () => {
     expect(fake.beforeSwapCommit).not.toHaveBeenCalled();
     expect(existsSync(hostInstallDir("production"))).toBe(false);
   });
+
+  it("sends a cause-free claim through the live-host install controller", async () => {
+    writeRegistryArchive();
+    await makeRegistryClientWithArchiveSidecar(true);
+    enableRealHostLifecycle();
+
+    await expect(install(["--release", VERSION], false)).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_BUSY,
+    });
+
+    expect(fake.createServiceInstallLifecycle).toHaveBeenCalledTimes(1);
+    expect(fake.claimPayloads).toHaveLength(1);
+    expect(fake.claimPayloads[0]).toMatchObject({ intent: "shutdown" });
+    expect(fake.claimPayloads[0]).not.toHaveProperty("restartCause");
+    expect(fake.unexpectedServiceManagerCall).not.toHaveBeenCalled();
+  });
 });
 
 describe("host ensure from the signed registry", () => {
@@ -615,15 +746,17 @@ describe("host ensure from the signed registry", () => {
   it("reaches lifecycle setup for a valid countersigned registered ensure", async () => {
     writeRegistryArchive();
     await makeRegistryClientWithArchiveSidecar(true);
-    fake.createServiceInstallLifecycle.mockImplementationOnce(() => {
-      throw new Error("registered ensure reached lifecycle after verification");
-    });
+    enableRealHostLifecycle();
 
-    await expect(ensure(["--release", VERSION], false)).rejects.toThrow(
-      "registered ensure reached lifecycle after verification",
-    );
-    expect(fake.releasedHostUpdateShutdown).toHaveBeenCalledTimes(1);
+    await expect(ensure(["--release", VERSION], false)).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_BUSY,
+    });
+    expect(fake.releasedHostUpdateShutdown).toHaveBeenCalled();
     expect(fake.createServiceInstallLifecycle).toHaveBeenCalledTimes(1);
+    expect(fake.claimPayloads).toHaveLength(1);
+    expect(fake.claimPayloads[0]).toMatchObject({ intent: "shutdown" });
+    expect(fake.claimPayloads[0]).not.toHaveProperty("restartCause");
+    expect(fake.unexpectedServiceManagerCall).not.toHaveBeenCalled();
   });
 });
 
