@@ -364,6 +364,37 @@ describe("two composer rows carrying one draft id", () => {
   });
 });
 
+describe("a tombstone listed again for a composer row it already cleared", () => {
+  it("writes nothing and leaves the row as the first listing left it", async () => {
+    const address = { epicId: "epic-t", chatId: "chat-t" };
+    const key = seedComposerRow(address, "composer-gone", 3);
+    const epochBefore =
+      useComposerDraftStore.getState().drafts[key]?.resetEpoch;
+    if (epochBefore === undefined) throw new Error("row not seeded");
+    const setItem = vi.spyOn(Storage.prototype, "setItem");
+
+    await listDrafts([], ["composer-gone"]);
+    const cleared = useComposerDraftStore.getState().drafts[key];
+    const firstWrites = writesTo(setItem, COMPOSER_KEY);
+    setItem.mockClear();
+
+    await listDrafts([], ["composer-gone"]);
+    const secondWrites = writesTo(setItem, COMPOSER_KEY);
+    setItem.mockClear();
+
+    await listDrafts([], ["composer-gone"]);
+    const thirdWrites = writesTo(setItem, COMPOSER_KEY);
+
+    expect([firstWrites, secondWrites, thirdWrites]).toEqual([2, 0, 0]);
+    expect(cleared?.resetEpoch).toBe(epochBefore + 1);
+    expect(cleared?.content).toEqual({
+      type: "doc",
+      content: [{ type: "paragraph" }],
+    });
+    expect(useComposerDraftStore.getState().drafts[key]).toBe(cleared);
+  });
+});
+
 describe("an acknowledgement that changes nothing", () => {
   it("writes the persisted composer store once for a listed synced row", async () => {
     const address = { epicId: "epic-w", chatId: "chat-w" };

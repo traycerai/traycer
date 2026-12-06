@@ -54,6 +54,7 @@ import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 import { registerExtraImageRootSource } from "@/lib/composer/landing-image-budget";
 import { containsPendingInlineImageNode } from "@/lib/composer/image-atoms";
 import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
+import { sameJsonContent } from "@/stores/home/landing-draft-content";
 import { stripBase64ImageNodesWithSelection } from "@/lib/composer/strip-base64-image-nodes";
 import {
   type CanvasAnnotationsByDraft,
@@ -1309,6 +1310,22 @@ export function applyComposerHostDocument(document: DraftDocument): boolean {
 export function applyComposerHostDelete(draftId: string): void {
   const key = findComposerDraftKeyByDraftId(draftId);
   if (key === null) return;
+  // The row keeps the deleted id, so every drafts listing after the first
+  // applies the same tombstone to it again. A clean row already holding the
+  // cleared document and caret is left as it is: `persist` rewrites the whole
+  // store on every `set`, and the only fields left to change are counters
+  // nothing needs moved for an unchanged document, and `hostRevision`, which
+  // both callers set from the tombstone's revision right after
+  // (`rememberSynced`).
+  const before = useComposerDraftStore.getState().drafts[key];
+  if (
+    before !== undefined &&
+    before.generation === before.syncedGeneration &&
+    sameJsonContent(before.content, EMPTY_COMPOSER_CONTENT) &&
+    before.selection?.from === EMPTY_COMPOSER_SELECTION.from &&
+    before.selection.to === EMPTY_COMPOSER_SELECTION.to
+  )
+    return;
   useComposerDraftStore.setState((state) => {
     const current = ensureDraft(state.drafts, key);
     return {
