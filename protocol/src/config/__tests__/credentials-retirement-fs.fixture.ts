@@ -53,6 +53,7 @@ const retirementFault = vi.hoisted(() => ({
     complete: () => Promise<void>;
   } | null,
   reportMalformedAfterUnlink: false,
+  onQuarantineUnlinked: null as (() => void) | null,
   rejectStageUntilReserveReleased: false,
   stageSpaceFailures: 0,
   transientWrite: null as {
@@ -223,6 +224,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       )
         throw Object.assign(new Error("test unlink fault"), { code: "EACCES" });
       await actual.unlink(path);
+      if (String(path) === `${retirementFault.credentialsPath}.quarantine.json`)
+        retirementFault.onQuarantineUnlinked?.();
       if (String(path).startsWith(retirementFault.metaPath + ".retirement-"))
         retirementFault.abandonedStage = true;
       const release = retirementFault.reserveRelease;

@@ -422,7 +422,6 @@ async function recoverPendingCore(args: {
       // The unlink landed and the pending record on disk still commits the
       // removal. The next write builds its prepare on this committed form,
       // which lands the finalize with it.
-      await recordCredentialsSignOut(paths.credentialsPath);
       return signedOut;
     }
   }

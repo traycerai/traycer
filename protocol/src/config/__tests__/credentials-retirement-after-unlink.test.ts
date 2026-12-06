@@ -1,7 +1,7 @@
 import { retirementFault } from "./credentials-retirement-fs.fixture";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { credentialsRetirementsPath } from "../credentials-retirements";
 import { quarantinePath } from "../credentials-mutation";
 import {
@@ -105,8 +105,8 @@ describe("named sign-out after the credentials file is gone", () => {
 
     arm("finalize");
     try {
-      expect(["superseded", "deleted"]).toContain(
-        (await store.signOut(null, CREDS.token)).outcome,
+      expect((await store.signOut(null, CREDS.token)).outcome).toBe(
+        "superseded",
       );
     } finally {
       retirementFault.phase = "";
@@ -154,7 +154,7 @@ describe("named sign-out after the credentials file is gone", () => {
     expect(journal).not.toContain(credentialAccountHash("u2"));
   });
 
-  it("reports an undo sign-out as deleted when its quarantine rewrite fails", async () => {
+  it("reports an undo sign-out as deleted and drains the quarantine later when its rewrite fails", async () => {
     const store = makeStore();
     await fixture.seedSignedIn(store);
     const digest = (token: string) =>
@@ -165,14 +165,25 @@ describe("named sign-out after the credentials file is gone", () => {
       JSON.stringify({ tokenDigests: [digest(CREDS.token), digest("other")] }),
     );
     arm("quarantine");
+    const drained = Promise.withResolvers<void>();
+    retirementFault.onQuarantineUnlinked = drained.resolve;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       expect((await store.signOutIfToken(CREDS.token, null)).outcome).toBe(
         "deleted",
       );
-    } finally {
+      expect(existsSync(fixture.credentialsPath)).toBe(false);
+      expect(existsSync(qPath)).toBe(true);
+
       retirementFault.phase = "";
+      await vi.advanceTimersByTimeAsync(60_000);
+      await drained.promise;
+      expect(existsSync(qPath)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+      retirementFault.phase = "";
+      retirementFault.onQuarantineUnlinked = null;
     }
-    expect(existsSync(fixture.credentialsPath)).toBe(false);
   });
 
   it("reports a sign-out as deleted when a non-disk-full fault outlasts every finalize attempt", async () => {
