@@ -496,6 +496,7 @@ export function started(
     pending: null,
     pack: null,
     targetRefusal,
+    acceptsCode: null,
   };
 }
 

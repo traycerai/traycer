@@ -852,6 +852,25 @@ export const hostGetRateLimitUsageV60 = defineRpcContract({
   responseSchema: rateLimitUsageResponseSchemaV60,
 });
 
+// 6.1 advertises that Antigravity usage is read by the CLI. Clients must
+// require this version at dispatch before requesting Antigravity usage.
+export const hostGetRateLimitUsageV61 = defineRpcContract({
+  method: "host.getRateLimitUsage",
+  schemaVersion: { major: 6, minor: 1 } as const,
+  requestSchema: rateLimitUsageRequestSchemaV40,
+  responseSchema: rateLimitUsageResponseSchemaV60,
+});
+
+export const hostGetRateLimitUsageUpgradeV60ToV61 = defineUpgradePath<
+  typeof hostGetRateLimitUsageV60,
+  typeof hostGetRateLimitUsageV61
+>({
+  from: hostGetRateLimitUsageV60.schemaVersion,
+  to: hostGetRateLimitUsageV61.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
 // Every frozen 5.0 arm is a valid 6.0 arm (the live union is a strict superset
 // of `providerRateLimitsSchemaV151`), and the request is the same schema, so the
 // upgrade is the identity both ways.
@@ -884,10 +903,10 @@ function degradedToV151(
 }
 
 export const hostGetRateLimitUsageDowngradeV6ToV5 = defineDowngradePath<
-  typeof hostGetRateLimitUsageV60,
+  typeof hostGetRateLimitUsageV61,
   typeof hostGetRateLimitUsageV50
 >({
-  from: hostGetRateLimitUsageV60.schemaVersion,
+  from: hostGetRateLimitUsageV61.schemaVersion,
   to: hostGetRateLimitUsageV50.schemaVersion,
   downgradeRequest: (request) => ({ ok: true, value: request }),
   downgradeResponse: (response) => {
@@ -901,10 +920,10 @@ export const hostGetRateLimitUsageDowngradeV6ToV5 = defineDowngradePath<
 });
 
 export const hostGetRateLimitUsageDowngradeV6ToV4 = defineDowngradePath<
-  typeof hostGetRateLimitUsageV60,
+  typeof hostGetRateLimitUsageV61,
   typeof hostGetRateLimitUsageV40
 >({
-  from: hostGetRateLimitUsageV60.schemaVersion,
+  from: hostGetRateLimitUsageV61.schemaVersion,
   to: hostGetRateLimitUsageV40.schemaVersion,
   downgradeRequest: (request) => ({ ok: true, value: request }),
   downgradeResponse: (response) =>
@@ -912,10 +931,10 @@ export const hostGetRateLimitUsageDowngradeV6ToV4 = defineDowngradePath<
 });
 
 export const hostGetRateLimitUsageDowngradeV6ToV3 = defineDowngradePath<
-  typeof hostGetRateLimitUsageV60,
+  typeof hostGetRateLimitUsageV61,
   typeof hostGetRateLimitUsageV30
 >({
-  from: hostGetRateLimitUsageV60.schemaVersion,
+  from: hostGetRateLimitUsageV61.schemaVersion,
   to: hostGetRateLimitUsageV30.schemaVersion,
   downgradeRequest: (request) => ({ ok: true, value: dropForce(request) }),
   downgradeResponse: (response) =>
@@ -923,10 +942,10 @@ export const hostGetRateLimitUsageDowngradeV6ToV3 = defineDowngradePath<
 });
 
 export const hostGetRateLimitUsageDowngradeV6ToV2 = defineDowngradePath<
-  typeof hostGetRateLimitUsageV60,
+  typeof hostGetRateLimitUsageV61,
   typeof hostGetRateLimitUsageV21
 >({
-  from: hostGetRateLimitUsageV60.schemaVersion,
+  from: hostGetRateLimitUsageV61.schemaVersion,
   to: hostGetRateLimitUsageV21.schemaVersion,
   downgradeRequest: (request) => ({ ok: true, value: dropForce(request) }),
   downgradeResponse: (response) =>
@@ -934,10 +953,10 @@ export const hostGetRateLimitUsageDowngradeV6ToV2 = defineDowngradePath<
 });
 
 export const hostGetRateLimitUsageDowngradeV6ToV1 = defineDowngradePath<
-  typeof hostGetRateLimitUsageV60,
+  typeof hostGetRateLimitUsageV61,
   typeof hostGetRateLimitUsageV12
 >({
-  from: hostGetRateLimitUsageV60.schemaVersion,
+  from: hostGetRateLimitUsageV61.schemaVersion,
   to: hostGetRateLimitUsageV12.schemaVersion,
   downgradeRequest: (request) => ({ ok: true, value: dropForce(request) }),
   downgradeResponse: (response) =>

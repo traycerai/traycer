@@ -10,6 +10,7 @@ import { AddProfileWaitingStep } from "@/components/settings/panels/add-provider
 import type { ProviderProfileLoginFlowCodePaste } from "@/components/settings/panels/use-provider-profile-login-flow";
 
 const DISABLED_CODE_PASTE: ProviderProfileLoginFlowCodePaste = {
+  providerId: "claude-code",
   enabled: false,
   attemptId: 0,
   restartNotice: null,
@@ -18,6 +19,88 @@ const DISABLED_CODE_PASTE: ProviderProfileLoginFlowCodePaste = {
   submit: () => {},
   touch: () => {},
 };
+
+const ANTIGRAVITY_PASTES = [
+  ["a plain Google code", "4/0AbCdEf-gh_IjKl"],
+  [
+    "the full callback URL",
+    "https://antigravity.google/oauth-callback?state=s1&code=4/0AbCd-ef&scope=email%20profile",
+  ],
+] as const;
+
+function renderPasteStep(
+  providerId: ProviderProfileLoginFlowCodePaste["providerId"],
+) {
+  const submit = vi.fn<(code: string) => void>();
+  render(
+    <AddProfileWaitingStep
+      loginUrl="https://accounts.google.com/o/oauth2/auth?state=s1"
+      userCode={null}
+      loginCapability={{
+        oauthArgs: [],
+        token: null,
+        codePaste: {},
+        terminalLogin: null,
+        remoteSafe: null,
+        selfOpensBrowser: {},
+      }}
+      isLocalHost={false}
+      queuePending={false}
+      startingCopy={null}
+      cancelRequested={false}
+      cancelPending={false}
+      cancelDisabled={false}
+      waiting
+      codePaste={{ ...DISABLED_CODE_PASTE, providerId, enabled: true, submit }}
+      onOpenExternalLink={() => {}}
+      onCancel={() => {}}
+    />,
+  );
+  return submit;
+}
+
+describe("<AddProfileWaitingStep /> paste field", () => {
+  it.each(ANTIGRAVITY_PASTES)(
+    "submits %s unchanged for Antigravity",
+    (_name, value) => {
+      const submit = renderPasteStep("antigravity");
+      fireEvent.paste(screen.getByRole("textbox"), {
+        clipboardData: { getData: () => value },
+      });
+      expect(submit.mock.calls).toEqual([[value]]);
+      cleanup();
+    },
+  );
+
+  it("enables Submit for a typed Antigravity code and preserves it", () => {
+    const submit = renderPasteStep("antigravity");
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: " 4/0AbCdEf " },
+    });
+    const button = screen.getByRole("button", { name: "Submit code" });
+    expect(button.hasAttribute("disabled")).toBe(false);
+    fireEvent.click(button);
+    expect(submit.mock.calls).toEqual([[" 4/0AbCdEf "]]);
+    cleanup();
+  });
+
+  it("still holds a Claude code without # and submits one with it", () => {
+    const submit = renderPasteStep("claude-code");
+    const input = screen.getByRole("textbox");
+    fireEvent.change(input, { target: { value: "4/0AbCdEf" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(submit).not.toHaveBeenCalled();
+    expect(
+      screen
+        .getByRole("button", { name: "Submit code" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    fireEvent.change(input, { target: { value: "abc123#xyz789" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(submit.mock.calls).toEqual([["abc123#xyz789"]]);
+    cleanup();
+  });
+});
 
 describe("<AddProfileWaitingStep />", () => {
   it("opens and copies the external sign-in URL with the requested action variants", async () => {

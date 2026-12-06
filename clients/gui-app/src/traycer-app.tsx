@@ -65,6 +65,7 @@ import { ChatRecordsStreamMount } from "@/providers/chat-records-stream-mount";
 import { WorktreeChangedStreamMount } from "@/providers/worktree-changed-stream-mount";
 import { LandingDraftMirrorMount } from "@/hooks/drafts/use-landing-draft-mirror";
 import {
+  ProfileUsageRetirementsMount,
   ProvidersChangedDefaultHostMount,
   ProvidersChangedStreamMount,
 } from "@/providers/providers-changed-stream-mount";
@@ -312,6 +313,7 @@ function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
                       <ViewReplicaLifecycleMount />
                       <HistoryLocalContributionMount />
                       <HostStreamProvider>
+                        <ProfileUsageRetirementsMount />
                         <HostScopeReady scope="default-host">
                           <WorktreeChangedStreamMount />
                           <ProvidersChangedDefaultHostMount />

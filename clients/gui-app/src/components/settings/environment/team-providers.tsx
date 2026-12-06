@@ -1,4 +1,5 @@
-import { useState, type ReactNode } from "react";
+import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { EnvironmentProfileRecords } from "@traycer-clients/shared/host-client/profile-record-actions";
@@ -22,7 +23,10 @@ import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { SettingsMasterSelect } from "@/components/settings/settings-master-detail";
 import { HarnessIcon } from "@/components/home/pickers/harness-icon";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
-import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-host";
+import {
+  useTeamViewingHost,
+  type TeamViewingHost,
+} from "@/hooks/environment/team/use-team-viewing-host";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
 import { Tabs, TabsList, TabsContent, TabsTrigger } from "@/components/ui/tabs";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
@@ -31,6 +35,7 @@ import {
   ORDERED_PROVIDERS,
   providerDisplayName,
   providerIdToGuiHarnessId,
+  providerCliIdForHarness,
 } from "@/lib/provider-ordering";
 import { useConfigurationProviderItemsQuery } from "@/hooks/environment/team/use-provider-items-query";
 import { useConfigurationPlansQuery } from "@/hooks/environment/team/use-plans-query";
@@ -67,7 +72,10 @@ import {
 } from "./team-provider-state-word";
 import { ConfigurationReadFailed } from "./team-read-failed";
 import { PROVIDER_ENV_TAB_SUBTITLE } from "@/components/settings/panels/provider-env-subtitle";
-import { useConfigurationSource } from "./configuration-source";
+import {
+  canManageTeamProviderAccounts,
+  useConfigurationSource,
+} from "./configuration-source";
 
 type RailClass = "configured" | "unconfigured" | "unknown";
 
@@ -78,7 +86,52 @@ interface ProviderRailRow {
   readonly subtitle: string | null;
 }
 
+interface TeamSignInRequest {
+  readonly providerId: ProviderId;
+  readonly profileId: string;
+  readonly hostId: string;
+}
+
+function useTeamSignInIntent(
+  scope: TeamViewingHost,
+  onIntent: (request: TeamSignInRequest) => void,
+): void {
+  const harnessId = useProvidersFocusStore((state) => state.focusHarnessId);
+  const hostId = useProvidersFocusStore((state) => state.focusTargetHostId);
+  const profileId = useProvidersFocusStore((state) => state.focusProfileId);
+  const startSignIn = useProvidersFocusStore((state) => state.startSignIn);
+  const providerId =
+    harnessId === null ? null : providerCliIdForHarness(harnessId);
+  const viewedHostId = scope.viewingHost?.hostId ?? null;
+  useEffect(() => {
+    if (
+      !startSignIn ||
+      profileId === null ||
+      hostId === null ||
+      providerId === null
+    )
+      return;
+    if (viewedHostId !== hostId) {
+      if (scope.canSelectHost(hostId)) scope.selectHost(hostId);
+      return;
+    }
+    onIntent({ providerId, profileId, hostId });
+    useProvidersFocusStore.getState().clearFocusHarnessId();
+    useProvidersFocusStore.getState().clearFocusTab();
+  }, [
+    startSignIn,
+    profileId,
+    hostId,
+    providerId,
+    viewedHostId,
+    scope,
+    onIntent,
+  ]);
+}
+
 export function TeamProviders(): ReactNode {
+  const source = useConfigurationSource();
+  const canSignIn = canManageTeamProviderAccounts(source);
   const keyScope = useCloudProviderKeyScope();
   const keyQuery = useCloudProviderApiKeyQuery(keyScope);
   const query = useConfigurationProviderItemsQuery();
@@ -93,12 +146,26 @@ export function TeamProviders(): ReactNode {
   const secretsQuery = useEnvironmentSecretsQuery(useHostClient());
   const items = query.data ?? [];
   const [providerId, setProviderId] = useState<ProviderId>("claude-code");
+  const [activeTab, setActiveTab] = useState("plans");
+  const [signInRequest, setSignInRequest] = useState<TeamSignInRequest | null>(
+    null,
+  );
   const [os, setOs] = useState<EnvironmentOs>("any");
   const [issue, setIssue] = useState<ConfigurationWriteIssue>(null);
   const writes = useConfigurationItemWrites(query, (result) =>
     setIssue(configurationWriteIssue(result)),
   );
   const [userPicked, setUserPicked] = useState(false);
+  const onSignInIntent = useCallback(
+    (request: TeamSignInRequest): void => {
+      setUserPicked(true);
+      setProviderId(request.providerId);
+      setActiveTab("plans");
+      setSignInRequest(canSignIn ? request : null);
+    },
+    [canSignIn],
+  );
+  useTeamSignInIntent(scope, onSignInIntent);
   const [seenRailKey, setSeenRailKey] = useState<string | null>(null);
   const rows = providerRailRows({
     items: query.data,
@@ -129,6 +196,7 @@ export function TeamProviders(): ReactNode {
   const selectProvider = (next: ProviderId): void => {
     setUserPicked(true);
     setProviderId(next);
+    setActiveTab("plans");
   };
   const harness = providerIdToGuiHarnessId(providerId);
   const profiles = items.filter(
@@ -154,6 +222,8 @@ export function TeamProviders(): ReactNode {
     <TeamProviderRecordsContext.Provider value={records}>
       <TeamProvidersView
         providerId={providerId}
+        activeTab={activeTab}
+        onActiveTabChange={setActiveTab}
         keyScope={keyScope}
         keyQuery={keyQuery}
         os={os}
@@ -172,12 +242,26 @@ export function TeamProviders(): ReactNode {
         writes={writes}
         harness={harness}
         onOutcome={(result) => setIssue(configurationWriteIssue(result))}
+        signInRequest={signInRequest}
+        onSignInHandled={() => setSignInRequest(null)}
+        onSignInProfile={(profileId, hostId) =>
+          setSignInRequest({ providerId, profileId, hostId })
+        }
       />
     </TeamProviderRecordsContext.Provider>
   );
 }
 
 function TeamProvidersView(props: {
+  readonly signInRequest: {
+    readonly providerId: ProviderId;
+    readonly profileId: string;
+    readonly hostId: string;
+  } | null;
+  readonly onSignInHandled: () => void;
+  readonly onSignInProfile: (profileId: string, hostId: string) => void;
+  readonly activeTab: string;
+  readonly onActiveTabChange: (tab: string) => void;
   readonly keyScope: CloudProviderKeyScope;
   readonly keyQuery: UseQueryResult<EnvironmentProfileRecords, HostRpcError>;
   readonly providerId: ProviderId;
@@ -262,7 +346,8 @@ function TeamProvidersView(props: {
             </nav>
             <Tabs
               key={providerId}
-              defaultValue="plans"
+              value={props.activeTab}
+              onValueChange={props.onActiveTabChange}
               className="min-w-0 gap-3"
             >
               <TabsList
@@ -281,6 +366,12 @@ function TeamProvidersView(props: {
                 {source.kind === "pool" && source.configuration === "team" ? (
                   <TeamSyncedProviderProfiles
                     providerId={providerId}
+                    signInRequest={
+                      props.signInRequest?.providerId === providerId
+                        ? props.signInRequest
+                        : null
+                    }
+                    onSignInHandled={props.onSignInHandled}
                     onOutcome={onOutcome}
                     fallback={
                       <ConfigurationProfiles
@@ -307,7 +398,10 @@ function TeamProvidersView(props: {
                     query={props.keyQuery}
                   />
                 )}
-                <TeamProviderLiveFacts providerId={providerId} />
+                <TeamProviderLiveFacts
+                  providerId={providerId}
+                  onSignInProfile={props.onSignInProfile}
+                />
               </TabsContent>
               <TabsContent value="env" className="flex flex-col gap-3">
                 <p

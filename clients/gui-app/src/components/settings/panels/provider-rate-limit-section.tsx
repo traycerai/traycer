@@ -1,3 +1,6 @@
+import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
+import { useHostClient } from "@/lib/host";
+import { supportsAntigravityUsage } from "@/lib/rate-limits/antigravity-usage-capability";
 import type { ReactNode } from "react";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import { RefreshIconButton } from "@/components/refresh-icon-button";
@@ -19,14 +22,22 @@ export function ProviderRateLimitForProvider({
   usageUpdatedAt,
   fetchEligible,
   onOpenModelProviders,
+  onSignIn,
 }: {
   readonly providerId: ProviderId;
   readonly profileId: string | null;
   readonly usageUpdatedAt: number | null;
   readonly fetchEligible: boolean;
   readonly onOpenModelProviders?: () => void;
+  readonly onSignIn?: (() => void) | null;
 }): ReactNode {
+  const version = useHostNegotiatedMethodVersion(
+    useHostClient(),
+    "host.getRateLimitUsage",
+  );
   if (!isRateLimitCapableProvider(providerId)) return null;
+  if (providerId === "antigravity" && !supportsAntigravityUsage(version))
+    return null;
   return (
     <ProviderRateLimitSettingsCard
       providerId={providerId}
@@ -34,6 +45,7 @@ export function ProviderRateLimitForProvider({
       usageUpdatedAt={usageUpdatedAt}
       fetchEligible={fetchEligible}
       onOpenModelProviders={onOpenModelProviders ?? null}
+      onSignIn={onSignIn ?? null}
     />
   );
 }
@@ -61,19 +73,28 @@ function RateLimitsHeading(): ReactNode {
 /** Rate limits for the profile the surrounding Profiles card has selected. */
 export function EmbeddedProviderRateLimitForProvider({
   providerId,
+  onSignIn,
   profileId,
   usageUpdatedAt,
   fetchEligible,
 }: {
   readonly providerId: ProviderId;
+  readonly onSignIn?: (() => void) | null;
   readonly profileId: string | null;
   readonly usageUpdatedAt: number | null;
   readonly fetchEligible: boolean;
 }): ReactNode {
+  const version = useHostNegotiatedMethodVersion(
+    useHostClient(),
+    "host.getRateLimitUsage",
+  );
   if (!isRateLimitCapableProvider(providerId)) return null;
+  if (providerId === "antigravity" && !supportsAntigravityUsage(version))
+    return null;
   return (
     <EmbeddedProviderRateLimitSettingsCard
       providerId={providerId}
+      onSignIn={onSignIn ?? null}
       profileId={profileId}
       usageUpdatedAt={usageUpdatedAt}
       fetchEligible={fetchEligible}
@@ -83,11 +104,13 @@ export function EmbeddedProviderRateLimitForProvider({
 
 function EmbeddedProviderRateLimitSettingsCard({
   providerId,
+  onSignIn,
   profileId,
   usageUpdatedAt,
   fetchEligible,
 }: {
   readonly providerId: RateLimitProviderId;
+  readonly onSignIn: (() => void) | null;
   readonly profileId: string | null;
   readonly usageUpdatedAt: number | null;
   readonly fetchEligible: boolean;
@@ -122,6 +145,7 @@ function EmbeddedProviderRateLimitSettingsCard({
           true,
         )}
         openModelProvidersAction={null}
+        onSignIn={onSignIn}
       />
     </div>
   );
@@ -133,12 +157,14 @@ function ProviderRateLimitSettingsCard({
   usageUpdatedAt,
   fetchEligible,
   onOpenModelProviders,
+  onSignIn,
 }: {
   readonly providerId: RateLimitProviderId;
   readonly profileId: string | null;
   readonly usageUpdatedAt: number | null;
   readonly fetchEligible: boolean;
   readonly onOpenModelProviders: (() => void) | null;
+  readonly onSignIn: (() => void) | null;
 }): ReactNode {
   const query = useHostProviderRateLimitsQuery(
     providerId,
@@ -183,6 +209,7 @@ function ProviderRateLimitSettingsCard({
           true,
         )}
         openModelProvidersAction={onOpenModelProviders}
+        onSignIn={onSignIn}
       />
     </div>
   );

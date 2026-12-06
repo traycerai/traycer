@@ -61,6 +61,8 @@ vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => ({
   useStreamHostId: () => "host-a",
 }));
 
+// Each computer's providers stream rides that computer's own stream binding;
+// this harness has no host runtime to build one, so it gets the stub stream.
 vi.mock("@/hooks/host/use-surface-host-stream-binding", () => ({
   useSurfaceHostStreamBinding: (hostId: string | null) => ({
     wsStreamClient: { stub: true },
@@ -192,14 +194,14 @@ const SELECTION_CHANGE_PATHS: ReadonlyArray<
   [
     "the providers.changed stream event",
     (queryClient) => {
+      // Mounted as `traycer-app.tsx` mounts them: with no list on screen, the
+      // window's default computer still holds its own stream.
       render(
         <>
           <ProvidersChangedDefaultHostMount />
           <ProvidersChangedStreamMount />
         </>,
-        {
-          wrapper: wrapperFor(queryClient),
-        },
+        { wrapper: wrapperFor(queryClient) },
       );
       const emit = mocks.stream.emitChanged.at(-1);
       if (emit === undefined) throw new Error("no providers stream opened");
