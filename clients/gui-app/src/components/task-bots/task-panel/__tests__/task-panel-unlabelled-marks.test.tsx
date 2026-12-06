@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  recordNegotiatedHostManifest,
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
@@ -20,6 +21,10 @@ import {
   coolAllEpics,
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  forgetChatCreatedHere,
+  noteChatCreatedHere,
+} from "@/lib/bots-in-tasks/created-here";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   __getOpenEpicRegistryForTests,
@@ -312,5 +317,63 @@ describe("a task whose own computer runs an older Traycer", () => {
     expect(marks().labelled).toBe("full");
     expect(marks().kindless).toBe("unknown");
     expect(screen.queryByTestId("chat-migration-row")).toBeNull();
+  });
+});
+
+describe("New thread under a bot with no stated kind that a person may write to", () => {
+  function offersNewThread(chatId: string): boolean {
+    return (
+      within(rowOf(chatId)).queryByRole("button", { name: "New thread" }) !==
+      null
+    );
+  }
+
+  beforeEach(() => {
+    recordNegotiatedHostManifest(HOST, {
+      "epic.createChat": { major: 1, minor: 6 },
+      "epic.status.subscribe": { major: 1, minor: 0 },
+      "epic.retryChatMigration": { major: 1, minor: 0 },
+    });
+  });
+
+  afterEach(() => {
+    forgetChatCreatedHere("kindless");
+  });
+
+  it("is not offered while the chat is only being updated: nothing says it is open", () => {
+    renderBotsTab();
+    setResult({ kindlessAreUpdating: true });
+
+    expect(offersNewThread("kindless")).toBe(false);
+    expect(offersNewThread("labelled")).toBe(true);
+  });
+
+  it("is offered under a chat the lane names exempt", () => {
+    renderBotsTab();
+
+    setResult({
+      kindlessAreUpdating: true,
+      exemptChatIds: [{ ownerUserId: OWNER, chatId: "kindless" }],
+    });
+
+    expect(marks().kindless).toBe("full");
+    expect(offersNewThread("kindless")).toBe(true);
+  });
+
+  it("is offered under a chat this window made", () => {
+    noteChatCreatedHere("kindless");
+    renderBotsTab();
+
+    expect(marks().kindless).toBe("full");
+    expect(offersNewThread("kindless")).toBe(true);
+  });
+
+  it("is offered under a team computer's chat, which its host says it never sorts", () => {
+    renderBotsTab();
+
+    setResult({ sortsChats: false });
+
+    expect(marks().kindless).toBe("full");
+    expect(offersNewThread("kindless")).toBe(true);
   });
 });

@@ -11,6 +11,7 @@ import type {
   SetChatArchivedRequest,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
+import { CHAT_POWERS_NOTICE } from "@/lib/bots-in-tasks/chat-powers";
 import { OLDER_TASK_COMPUTER_NOTICE } from "@/lib/bots-in-tasks/older-computer";
 
 vi.mock("sonner", () => ({
@@ -116,6 +117,10 @@ interface App {
   readonly createTaskBot: () => void;
   /** The task's own computer shakes hands as a Traycer that labels no chats. */
   readonly runOlderTraycerOnTaskHost: () => void;
+  /** `hostId` shakes hands as a Traycer that labels no chats. */
+  readonly runOlderTraycerOn: (hostId: string) => void;
+  /** The task's status lane names the bot as one that could not be checked. */
+  readonly nameBotUnchecked: () => void;
   readonly startFreshThread: () => void;
   /** The person branches a thread from the bot's message with `text`. */
   readonly startThreadFrom: (messageId: string, text: string) => void;
@@ -341,6 +346,34 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
       manifests.recordNegotiatedHostManifest(hostId, {
         "epic.createChat": { major: 1, minor: 6, supportedMajors: [1] },
         "epic.status.subscribe": { major: 1, minor: 0, supportedMajors: [1] },
+      });
+    },
+    runOlderTraycerOn: (olderHostId) => {
+      manifests.recordNegotiatedHostManifest(olderHostId, {
+        "epic.createChat": { major: 1, minor: 6, supportedMajors: [1] },
+        "epic.status.subscribe": { major: 1, minor: 0, supportedMajors: [1] },
+      });
+    },
+    nameBotUnchecked: () => {
+      act(() => {
+        epic.store.setState({
+          chatMigration: {
+            generation: "generation-1",
+            seq: 1,
+            result: {
+              runId: 1,
+              quiet: false,
+              outcome: "done",
+              reason: null,
+              kindlessAreUpdating: false,
+              exemptChatIds: [],
+              uncheckedChatIds: [{ ownerUserId: OWNER_ID, chatId: BOT_ID }],
+              setAsideChatIds: [],
+              counts: { labelled: 0, unchecked: 1, setAside: 0, waiting: 0 },
+            },
+            lastFinished: null,
+          },
+        });
       });
     },
     createTaskBot: () => {
@@ -747,6 +780,69 @@ describe("a bot or thread on a task whose own computer runs an older Traycer", (
       OLDER_TASK_COMPUTER_NOTICE,
     ]);
     expect(app.taskChatIds()).toEqual([BOT_ID]);
+  });
+});
+
+describe("a thread asked for under a bot a person may not write to", () => {
+  async function errorToasts(): Promise<string[]> {
+    const { toast } = await import("sonner");
+    return vi
+      .mocked(toast.error)
+      .mock.calls.map(([text]) =>
+        typeof text === "string" ? text : "not text",
+      );
+  }
+
+  it.each([
+    ["a click on New thread", (app: App) => app.startFreshThread()],
+    [
+      "a thread branched from a bubble",
+      (app: App) => app.startThreadFrom("m-1", "a sentence"),
+    ],
+  ] as const)(
+    "%s under a bot named unchecked sends no create and says the not-checked sentence",
+    async (_how, start) => {
+      const app = await boot("answer");
+      app.putRows([
+        (hostId) => chatRow(BOT_ID, { chatKind: undefined }, hostId),
+      ]);
+      app.nameBotUnchecked();
+      const { toast } = await import("sonner");
+      vi.mocked(toast.error).mockClear();
+
+      start(app);
+      await settle();
+
+      expect(app.createChatRequests).toEqual([]);
+      expect(await errorToasts()).toEqual([CHAT_POWERS_NOTICE.unchecked]);
+    },
+  );
+
+  it("under a bot on another computer that runs an older Traycer sends no create and says the older notice", async () => {
+    const app = await boot("answer");
+    app.putRows([() => chatRow(BOT_ID, {}, OTHER_HOST_ID)]);
+    app.runOlderTraycerOn(OTHER_HOST_ID);
+    const { toast } = await import("sonner");
+    vi.mocked(toast.error).mockClear();
+
+    app.startFreshThread();
+    await settle();
+
+    expect(app.createChatRequests).toEqual([]);
+    expect(await errorToasts()).toEqual([CHAT_POWERS_NOTICE.older]);
+  });
+
+  it("under a stated bot it starts the thread, as before", async () => {
+    const app = await boot("answer");
+    app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
+    const { toast } = await import("sonner");
+    vi.mocked(toast.error).mockClear();
+
+    app.startFreshThread();
+    await settle();
+
+    expect(app.createChatRequests).toHaveLength(1);
+    expect(await errorToasts()).toEqual([]);
   });
 });
 

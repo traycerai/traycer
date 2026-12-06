@@ -117,3 +117,126 @@ describe("a bot's bubble", () => {
     expect(offersCreateThread()).toBe(true);
   });
 });
+
+/**
+ * A bubble of `chatId` in a task holding a bot and a thread of it, with the
+ * tile's message-box answer for the chat the bubble is in given outright.
+ */
+function BubbleOf(props: {
+  readonly chatId: string;
+  readonly messageInput: boolean;
+}): React.ReactNode {
+  const scope = useCourierChatScopeValue(
+    EPIC_ID,
+    props.chatId,
+    HOST,
+    props.messageInput,
+  );
+  if (scope === null) return null;
+  return (
+    <CourierBubbleActions
+      scope={scope}
+      author="Bot"
+      anchor={{ messageId: "m-1", at: null, text: "hello" }}
+      more={{ kind: "none" }}
+    />
+  );
+}
+
+const THREAD = "thread-1";
+
+function renderBubbleOf(
+  chatId: string,
+  messageInput: boolean,
+  bot: { readonly chatKind?: "bot" },
+): void {
+  warmEpic(EPIC_ID, [
+    chatProjection(BOT, {
+      title: "A bot",
+      userId: "owner-1",
+      hostId: HOST,
+      ...bot,
+    }),
+    chatProjection(THREAD, {
+      title: "A thread",
+      userId: "owner-1",
+      hostId: HOST,
+      parentId: BOT,
+      threadOf: BOT,
+      chatKind: "thread",
+    }),
+  ]);
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+  handleHostIds.set(handle, HOST);
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <TooltipProvider>
+        <EpicSessionContext value={handle}>
+          <BubbleOf chatId={chatId} messageInput={messageInput} />
+        </EpicSessionContext>
+      </TooltipProvider>
+    </QueryClientProvider>,
+  );
+}
+
+/** The task's lane says the kind-less chats are being updated. */
+function laneUpdating(): void {
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+  act(() => {
+    handle.store.setState({
+      chatMigration: {
+        generation: "generation-1",
+        seq: 1,
+        result: {
+          runId: 1,
+          quiet: false,
+          outcome: "done",
+          reason: null,
+          kindlessAreUpdating: true,
+          exemptChatIds: [],
+          uncheckedChatIds: [],
+          setAsideChatIds: [],
+          counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
+        },
+        lastFinished: null,
+      },
+    });
+  });
+}
+
+describe("a bubble in a thread's conversation", () => {
+  // A thread starts no thread (`settledBot` is false for a chat that is a
+  // thread), so the thread's bot's answer never shows there, whichever way it
+  // reads: pinned so a change that offers one is a decision, not a drift.
+  it("offers none when the bot is open and the thread's own box is not", () => {
+    renderBubbleOf(THREAD, false, { chatKind: "bot" });
+
+    expect(offersCreateThread()).toBe(false);
+  });
+
+  it("offers none when the thread's own box is open and the bot is not", () => {
+    renderBubbleOf(THREAD, true, {});
+    laneUpdating();
+
+    expect(offersCreateThread()).toBe(false);
+  });
+});
+
+describe("a bubble in the bot's own conversation", () => {
+  it("follows the message box's answer where it differs from the task's view: a bot nothing states is open by its host's own word", () => {
+    // The task reads the bot as not ready: no kind, no result. Its computer's
+    // stream says it takes a person's message, which the tile passes here.
+    renderBubbleOf(BOT, true, {});
+
+    expect(offersCreateThread()).toBe(true);
+  });
+
+  it("is not offered when the message box is closed, though the bot states its kind", () => {
+    // Its computer's stream says it is being updated.
+    renderBubbleOf(BOT, false, { chatKind: "bot" });
+
+    expect(offersCreateThread()).toBe(false);
+  });
+});

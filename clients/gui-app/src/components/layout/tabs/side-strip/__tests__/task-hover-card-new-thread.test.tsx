@@ -6,6 +6,10 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  forgetChatCreatedHere,
+  noteChatCreatedHere,
+} from "@/lib/bots-in-tasks/created-here";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { TaskHoverCard } from "../task-hover-card";
@@ -167,6 +171,51 @@ describe("the hover card of an open task", () => {
       expect(offersNewThread()).toBe(true);
     },
   );
+});
+
+describe("the hover card of an open task, under a bot with no stated kind that a person may write to", () => {
+  afterEach(() => {
+    forgetChatCreatedHere("bot-1");
+  });
+
+  it("offers New thread under a chat the lane names exempt", () => {
+    openTaskWithKindlessBot();
+    renderCard(OPEN_TASK);
+
+    setResult({
+      kindlessAreUpdating: true,
+      exemptChatIds: [{ ownerUserId: OWNER, chatId: "bot-1" }],
+    });
+
+    expect(offersNewThread()).toBe(true);
+  });
+
+  it("offers New thread under a chat this window made", () => {
+    noteChatCreatedHere("bot-1");
+    openTaskWithKindlessBot();
+
+    renderCard(OPEN_TASK);
+
+    expect(offersNewThread()).toBe(true);
+  });
+
+  it("offers New thread under a team computer's chat, which its host says it never sorts", () => {
+    openTaskWithKindlessBot();
+    renderCard(OPEN_TASK);
+
+    setResult({ sortsChats: false });
+
+    expect(offersNewThread()).toBe(true);
+  });
+
+  it("offers none while the chat is only being updated, beside them", () => {
+    openTaskWithKindlessBot();
+    renderCard(OPEN_TASK);
+
+    setResult({ kindlessAreUpdating: true });
+
+    expect(offersNewThread()).toBe(false);
+  });
 });
 
 describe("the hover card of a task that is not open", () => {
