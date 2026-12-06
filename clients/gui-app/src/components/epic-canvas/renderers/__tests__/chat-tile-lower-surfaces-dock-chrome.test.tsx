@@ -7,7 +7,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ReactElement, ReactNode } from "react";
+import { useSyncExternalStore, type ReactElement, type ReactNode } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   BackgroundItem,
@@ -76,8 +76,23 @@ let agentStopControlsMock: AgentStopControls = {
   descendants: [],
 };
 
+const agentStopControlsListeners = new Set<() => void>();
+
+function subscribeAgentStopControls(listener: () => void): () => void {
+  agentStopControlsListeners.add(listener);
+  return () => {
+    agentStopControlsListeners.delete(listener);
+  };
+}
+
+// Subscribed to as the real hook's store is, so a change re-renders the
+// surfaces with no new props.
 vi.mock("@/hooks/agent/use-agent-stop-controls", () => ({
-  useAgentStopControls: () => agentStopControlsMock,
+  useAgentStopControls: () =>
+    useSyncExternalStore(
+      subscribeAgentStopControls,
+      () => agentStopControlsMock,
+    ),
 }));
 
 // The queue panel renders its rows through `@dnd-kit`'s sortable context.
@@ -205,6 +220,9 @@ let managedCommandSession: ManagedCommandChatSessionStub;
 
 function setAgentStopControls(controls: AgentStopControls): void {
   agentStopControlsMock = controls;
+  act(() => {
+    for (const listener of [...agentStopControlsListeners]) listener();
+  });
 }
 
 function agentRow(
@@ -692,7 +710,7 @@ describe("useChatDockChrome via ChatDockCompactStrip", () => {
       backgroundItems: [],
     });
 
-    const { rerender } = renderSurfaces(props);
+    renderSurfaces(props);
 
     const chip = screen.getByTestId("chat-dock-chip-activeAgents");
     // The icon stays `Bot` throughout - only the live treatment comes and
@@ -707,7 +725,6 @@ describe("useChatDockChrome via ChatDockCompactStrip", () => {
       self: agentRow("chat-1", "This chat", "background"),
       descendants: [agentRow("child-1", "Child one", "background")],
     });
-    rerender(tile(props));
 
     expect(chipWorking("activeAgents")).toBe(false);
     expect(chip.querySelector("svg.lucide-bot")).not.toBeNull();
