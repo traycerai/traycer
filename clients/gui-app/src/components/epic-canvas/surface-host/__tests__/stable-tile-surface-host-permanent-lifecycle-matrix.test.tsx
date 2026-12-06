@@ -2784,4 +2784,26 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
     expect(scrollNode.scrollTop).toBe(parked);
     expect(scrollNode.dataset.scrollMode).toBe("free-scrolling");
   });
+  it("row 32 - a bottom follower whose scroll node reports a scroll while hidden takes the live check on show and is at the strict bottom", async () => {
+    const { scrollNode } = await mountLongTrackedChat(80);
+    await gestureToTrueBottom(scrollNode);
+    const atBottom = scrollNode.scrollTop;
+    const geometry = observeScrollGeometryReads(scrollNode);
+
+    setTopLevelVisible(CHAT_TRACKED.instanceId, false);
+    await settleLegendList();
+    // A report from the concealed node, as an animated jump still landing
+    // delivers one; it leaves the node short of the end.
+    act(() => {
+      scrollNode.scrollTop = atBottom - 200;
+    });
+    const showReads = geometry.capture(() =>
+      setTopLevelVisible(CHAT_TRACKED.instanceId, true),
+    );
+    await settleLegendList();
+
+    expect(showReads.length).toBeGreaterThan(0);
+    expect(scrollNode.dataset.scrollMode).toBe("following-end");
+    expect(scrollNode.scrollTop).toBe(maxScrollTopFor(scrollNode));
+  });
 });

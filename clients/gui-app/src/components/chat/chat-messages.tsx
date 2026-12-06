@@ -4464,11 +4464,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     activeNavigationSettleCleanupRef.current = null;
     reissuingScrollRequestIdRef.current = null;
   }, []);
-  // What a hide records for its show. A kept-box hide answers from the
-  // mirrors scroll reports keep rather than from the node: the box is not
-  // collapsing, so the node would answer the same at the cost of laying the
-  // document out. It is `null` exactly where the node read is - a free reader
-  // with no reported position - and otherwise opens the kept concealment.
+  // What a hide records for its show. A kept-box hide answers from what the
+  // list already knows rather than from the node: the box is not collapsing,
+  // so the node would answer the same at the cost of laying the document out.
+  // It is `null` exactly where the node read is - a viewport of no length (a
+  // record shown at 0x0 keeps that box too) or a free reader with no reported
+  // position - and otherwise opens the kept concealment.
   const concealScrollGeometry =
     useCallback((): ConcealedScrollGeometry | null => {
       if (!concealmentKeepsBox) {
@@ -4477,6 +4478,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           lastVisibleScrollTopRef.current,
         );
       }
+      const viewportLength = chatTimelineRef.current?.getState().scrollLength;
+      if (viewportLength === undefined || viewportLength <= 0) return null;
       const follows = timelineScrollModeRef.current === "following-end";
       const scrollTop = lastVisibleScrollTopRef.current;
       if (!follows && scrollTop === null) return null;
@@ -4485,19 +4488,19 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     }, [concealmentKeepsBox]);
   // Closes the kept concealment at a show, answering - without laying the
   // document out - what the live check would: whether the list is where the
-  // reader left it. A free reader's `scrollTop` moves only with a scroll
-  // report, so one that saw none since the hide is where it was. A follower
-  // still following, whose correction nothing holds back, is kept at the end
-  // by the follow latch through whatever arrived or resized while it was
-  // hidden. Either way the mode it was hidden in must be the one its saved
-  // position replays.
+  // reader left it. `scrollTop` moves only with a scroll report, so a list
+  // that saw none since the hide is where it was hidden; one that did - new
+  // rows followed, an animated jump still landing, a resize corrected - takes
+  // the live check. A follower must also still follow with nothing holding its
+  // correction back, so the latch keeps it at the end once it is shown, and
+  // the mode it was hidden in must be the one its saved position replays.
   const closeKeptConcealment = useCallback((): boolean => {
     const kept = keptConcealmentRef.current;
     keptConcealmentRef.current = null;
-    if (kept === null) return false;
+    if (kept === null || kept.scrolled) return false;
     const savedFollows = savedChatTabScrollMode(identity) === "following-end";
     if (kept.follows !== savedFollows) return false;
-    if (!kept.follows) return !kept.scrolled;
+    if (!kept.follows) return true;
     return (
       timelineScrollModeRef.current === "following-end" &&
       !isFollowCorrectionSuppressed() &&
