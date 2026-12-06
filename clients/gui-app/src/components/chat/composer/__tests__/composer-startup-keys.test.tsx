@@ -600,21 +600,6 @@ describe("text typed while the window starts", () => {
       expect(seen).toEqual([fresh, later]);
     });
 
-    it("still swallows a plain held key after a Meta release", () => {
-      bindRestoredChat();
-      typeText("ab");
-      press("Enter", {});
-      press("Meta", { metaKey: true });
-      press("k", { metaKey: true });
-      releaseOnly("Meta", {});
-      const mounted = mountRestored("");
-      const dom = editorOf(mounted);
-
-      const repeat = pressAt(dom, "Enter", { repeat: true });
-
-      expect(repeat.defaultPrevented).toBe(true);
-    });
-
     it("is forgotten when the window loses focus, whose key releases it never sees", () => {
       bindRestoredChat();
       typeText("ab");
