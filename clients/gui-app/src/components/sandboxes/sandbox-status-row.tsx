@@ -114,7 +114,7 @@ export function SandboxStatusRow(props: SandboxStatusRowProps): ReactNode {
   );
 }
 
-const DOT_CLASS: Record<SandboxStatusDot, string> = {
+const DOT_CLASS: Record<Exclude<SandboxStatusDot, "none">, string> = {
   solid: "bg-current",
   ring: "border border-current",
   pulse: "animate-pulse bg-current motion-reduce:animate-none",
@@ -122,6 +122,7 @@ const DOT_CLASS: Record<SandboxStatusDot, string> = {
 
 /** Decorative: the word beside it says the state. */
 function StatusDot(props: { readonly dot: SandboxStatusDot }): ReactNode {
+  if (props.dot === "none") return null;
   return (
     <span
       aria-hidden
