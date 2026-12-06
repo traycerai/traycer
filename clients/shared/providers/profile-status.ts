@@ -21,7 +21,7 @@ type UnusableMaterial = Exclude<
   "usable"
 >;
 
-const PERSON_NOTICE_TEXT: Readonly<
+export const PERSON_NOTICE_TEXT: Readonly<
   Record<ProviderProfilePersonNotice, string>
 > = {
   "needs-sign-in": "Needs a sign-in",
