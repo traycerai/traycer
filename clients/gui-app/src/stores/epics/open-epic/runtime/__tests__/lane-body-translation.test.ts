@@ -301,8 +301,8 @@ describe("doc-unavailable / stale-authority-epoch: replace-replica, never an ava
   });
 });
 
-describe("doc-unavailable / body-unavailable: availability follows terminal", () => {
-  it("terminal: true reads as unavailable", () => {
+describe("doc-unavailable / body-unavailable: unavailable still retains named-body custody", () => {
+  it("terminal: true reads as unavailable with named-body custody", () => {
     expect(
       laneBodyTranslationOf(docUnavailable("body-unavailable", true)),
     ).toEqual({
@@ -311,6 +311,7 @@ describe("doc-unavailable / body-unavailable: availability follows terminal", ()
         kind: "room-availability",
         artifactRoomId: DOC_ID,
         availability: "unavailable",
+        retryingNamedBody: true,
       },
     });
   });
@@ -344,7 +345,7 @@ describe("doc-unavailable / body-moved: terminal, yet the consumer reattaches at
   });
 });
 
-describe("doc-unavailable / artifact-not-found: not special-cased by code - availability follows terminal exactly like body-unavailable", () => {
+describe("doc-unavailable / artifact-not-found: genuine absence carries no named-body custody", () => {
   it("terminal: true reads as unavailable", () => {
     expect(
       laneBodyTranslationOf(docUnavailable("artifact-not-found", true)),
@@ -358,7 +359,7 @@ describe("doc-unavailable / artifact-not-found: not special-cased by code - avai
     });
   });
 
-  it('terminal: false reads as retrying, even though the code\'s own doc comment calls this code "Terminal"', () => {
+  it("terminal: false reads as retrying without named-body custody", () => {
     expect(
       laneBodyTranslationOf(docUnavailable("artifact-not-found", false)),
     ).toEqual({
@@ -367,7 +368,6 @@ describe("doc-unavailable / artifact-not-found: not special-cased by code - avai
         kind: "room-availability",
         artifactRoomId: DOC_ID,
         availability: "retrying",
-        retryingNamedBody: true,
       },
     });
   });

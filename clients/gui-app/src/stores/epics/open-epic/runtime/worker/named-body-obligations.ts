@@ -26,13 +26,11 @@ import {
   canApplyBodyEdit,
   deferUntilUnsyncedExitFenceReleased,
 } from "@/lib/windows/unsynced-exit-fence";
-import { joinUpdates } from "./join-updates";
 import type { MainThreadBodyDocStore } from "./main-thread-body-docs";
 import * as Y from "yjs";
 import { findUndeclaredBodyContent } from "./stage-artifact-body-replay";
 import {
   captureRendererBodyCut,
-  readArchivedRendererSequences,
   type CapturedRendererBodyCut,
   type RendererBodyBasis,
   type RendererBodyCutEvent,
@@ -43,6 +41,7 @@ import {
 export type BodyProof = Pick<BodyTarget, "attachment" | "docGuid">;
 
 export interface OwedRendererEdit {
+  readonly cut?: RendererBodyCutRef | undefined;
   readonly source: BodyProof;
   readonly sequence: number;
   readonly update: Uint8Array;
@@ -54,6 +53,9 @@ export interface StagedBodySettlement {
 }
 
 type AcceptedAdmission = Exclude<Admission, { kind: "refused" }>;
+type SendAdmission =
+  | AcceptedAdmission
+  | { readonly kind: "refused"; readonly grantSuperseded?: true };
 type Materialize = RuntimeWorkerCallResponse<"body/materialize"> & {
   readonly settledCompletions?: readonly Readonly<{
     id: CompletionId;
@@ -93,7 +95,6 @@ interface PendingSettlement extends RendererPlacement {
 interface RendererEdit extends OwedRendererEdit {
   readonly cut: RendererBodyCutRef | undefined;
   readonly basis: RendererBodyBasis | undefined;
-  readonly previousSequence: number | null;
   readonly releaseCut: (() => void) | undefined;
   inFlight: boolean;
   workerAttachment: AttachmentId | null;
@@ -105,11 +106,9 @@ interface AcknowledgedEdit {
   readonly attachment: AttachmentId;
   readonly docGuid: string;
   readonly basis: RendererBodyBasis;
-  readonly updates: Uint8Array[];
-  /** The first `count` of `updates` as one, kept from the last read. */
-  joined: { readonly update: Uint8Array; readonly count: number };
-  cutId: string;
-  sequence: number;
+  readonly update: Uint8Array;
+  readonly cutId: string;
+  readonly sequence: number;
   /**
    * The highest chain position the entry's acknowledgements named, or null
    * when any edit in it was acknowledged without one. Only a server whose
@@ -176,20 +175,6 @@ function acknowledgedPosition(
   return acknowledgement.publishedSeq;
 }
 
-/** Everything in an entry as one update. Each edit is joined only once. */
-function joinAcknowledged(edit: AcknowledgedEdit): Uint8Array {
-  const { updates, joined } = edit;
-  if (joined.count < updates.length)
-    edit.joined = {
-      update: joinUpdates([
-        joined.update,
-        joinUpdates(updates.slice(joined.count)),
-      ]),
-      count: updates.length,
-    };
-  return edit.joined.update;
-}
-
 type BindingEnd = "replace" | "revoke" | "dispose";
 
 interface Room {
@@ -201,7 +186,6 @@ interface Room {
     (grant: "granted" | "awaiting-seed" | "unavailable") => void
   >;
   desired: BodyProof | null;
-  lastEditSequence: number | null;
   displayed: BodyTarget | null;
   hold: HoldId | null;
   adoptedHold: HoldId | null;
@@ -284,9 +268,13 @@ interface Options {
     readonly key: string;
     readonly binding: WriteBinding;
     readonly target: BodyTarget;
-    readonly edit: { readonly sequence: number; readonly update: Uint8Array };
+    readonly edit: {
+      readonly sequence: number;
+      readonly update: Uint8Array;
+      readonly cut?: RendererBodyCutRef | undefined;
+    };
     readonly completion: ReplayCompletion | undefined;
-  }) => Promise<Admission>;
+  }) => Promise<SendAdmission>;
   readonly install: (input: {
     readonly key: string;
     readonly target: BodyTarget;
@@ -606,8 +594,13 @@ export function createNamedBodyObligations(options: Options) {
     for (const observer of [...cutObservers]) observer(event);
   }
 
-  function wakeCapture(room: Room): void {
-    publishCut({ kind: "capture-ready", artifactId: room.key, binding });
+  function wakeCapture(room: Room, proofChanged: boolean): void {
+    publishCut({
+      kind: "capture-ready",
+      artifactId: room.key,
+      binding,
+      ...(proofChanged ? { proofChanged: true } : {}),
+    });
   }
 
   /**
@@ -641,7 +634,7 @@ export function createNamedBodyObligations(options: Options) {
     room: Room,
     edit: OwedRendererEdit,
     basis: RendererBodyBasis | undefined,
-  ): void {
+  ): RendererBodyCutRef | undefined {
     let held = basis === undefined ? undefined : { basis, update: edit.update };
     const { docGuid } = edit.source;
     const { sequence } = edit;
@@ -694,7 +687,6 @@ export function createNamedBodyObligations(options: Options) {
       ...edit,
       cut,
       basis,
-      previousSequence: room.lastEditSequence,
       releaseCut:
         cut === undefined
           ? undefined
@@ -705,8 +697,8 @@ export function createNamedBodyObligations(options: Options) {
       workerAttachment: null,
       dirtyRevision: null,
     });
-    room.lastEditSequence = sequence;
     if (cut !== undefined) publishCut({ kind: "owed", cut });
+    return cut;
   }
 
   /**
@@ -758,6 +750,10 @@ export function createNamedBodyObligations(options: Options) {
         edit.publishedSeq === null && edit.docGuid === acknowledgement?.docGuid,
     );
     for (const edit of uncovered) edit.publishedSeq = publishedSeq;
+    if (uncovered.length > 0) {
+      acknowledgedRevision += 1;
+      acknowledgedRevisions.set(key, acknowledgedRevision);
+    }
     return uncovered.length > 0;
   }
 
@@ -774,37 +770,17 @@ export function createNamedBodyObligations(options: Options) {
       options.positionsCoverEarlierAcks,
     );
     const retained = acknowledgedEdits.get(room.key) ?? [];
-    const last = retained.at(-1);
-    if (
-      last !== undefined &&
-      last.binding === cut.binding &&
-      last.docGuid === source.docGuid &&
-      last.attachment === source.attachment &&
-      last.sequence === edit.previousSequence &&
-      basis.authority !== undefined &&
-      last.basis.authority === basis.authority
-    ) {
-      last.updates.push(update);
-      last.cutId = cut.cutId;
-      last.sequence = sequence;
-      last.publishedSeq =
-        last.publishedSeq === null || publishedSeq === null
-          ? null
-          : Math.max(last.publishedSeq, publishedSeq);
-    } else {
-      retained.push({
-        binding: cut.binding,
-        attachment: source.attachment,
-        docGuid: source.docGuid,
-        cutId: cut.cutId,
-        sequence,
-        basis,
-        updates: [update],
-        joined: { update, count: 1 },
-        publishedSeq,
-      });
-      acknowledgedEdits.set(room.key, retained);
-    }
+    retained.push({
+      binding: cut.binding,
+      attachment: source.attachment,
+      docGuid: source.docGuid,
+      cutId: cut.cutId,
+      sequence,
+      basis,
+      update,
+      publishedSeq,
+    });
+    acknowledgedEdits.set(room.key, retained);
     acknowledgedRevision += 1;
     acknowledgedRevisions.set(room.key, acknowledgedRevision);
   }
@@ -876,7 +852,7 @@ export function createNamedBodyObligations(options: Options) {
     room: Room,
     pending: PendingSettlement,
     expected: WriteBinding,
-    receipt: Admission | null,
+    receipt: SendAdmission | null,
   ): void {
     if (!roomIsCurrent(room, expected)) return;
     const current = room.pending === pending;
@@ -885,13 +861,23 @@ export function createNamedBodyObligations(options: Options) {
     if (current) {
       pending.sending = false;
       if (receipt === null || receipt.kind === "refused") {
+        if (
+          receipt?.kind === "refused" &&
+          receipt.grantSuperseded &&
+          room.hold === pending.target.hold
+        ) {
+          // This grant cannot admit the settlement. Keep the displayed body
+          // and its cuts until materialization installs the current grant.
+          room.hold = null;
+          room.cursor += 1;
+        }
         if (room.cursor > pending.cursor) drive(room);
       } else if (room.pending === null) {
         drive(room);
       }
     }
     workChanged();
-    wakeCapture(room);
+    wakeCapture(room, false);
     if (room.holders.size === 0) afterLastHolder(room, "linger");
   }
 
@@ -1020,11 +1006,22 @@ export function createNamedBodyObligations(options: Options) {
     room.displayed = target;
     try {
       const edits = [...room.edits.values()];
-      const archived = readArchivedRendererSequences(
-        seed.sources ?? [],
-        edits.filter((edit) => edit.dirtyRevision !== null),
+      const archived = new Set(
+        (seed.sources ?? []).flatMap((source) =>
+          edits
+            .filter(
+              (edit) =>
+                edit.cut === undefined &&
+                edit.dirtyRevision !== null &&
+                edit.sequence === source.includedLocalSequence &&
+                edit.source.attachment === source.sourceAttachment,
+            )
+            .map((edit) => edit.sequence),
+        ),
       );
-      const rendererTail = edits.filter((edit) => edit.dirtyRevision === null);
+      const rendererTail = edits.filter(
+        (edit) => edit.cut !== undefined || edit.dirtyRevision === null,
+      );
       const sourceAttachments = new Set(
         seed.sources?.map((source) => source.sourceAttachment),
       );
@@ -1035,6 +1032,7 @@ export function createNamedBodyObligations(options: Options) {
           ...rendererTail
             .filter(
               (edit) =>
+                edit.cut !== undefined ||
                 edit.source.attachment === target.attachment ||
                 sourceAttachments.has(edit.source.attachment),
             )
@@ -1079,7 +1077,7 @@ export function createNamedBodyObligations(options: Options) {
       return;
     } finally {
       room.installing = null;
-      if (room.edits.size > 0) wakeCapture(room);
+      if (room.edits.size > 0) wakeCapture(room, false);
     }
     room.unreadable = null;
     reportUnreadable(room, null);
@@ -1313,7 +1311,6 @@ export function createNamedBodyObligations(options: Options) {
         submissions: new Map(),
         acquires: new Set(),
         desired: options.readProof(key),
-        lastEditSequence: null,
         displayed: null,
         hold: null,
         adoptedHold: null,
@@ -1399,12 +1396,18 @@ export function createNamedBodyObligations(options: Options) {
       return false;
     const target = room.displayed;
     const expected = binding;
-    rememberEdit(room, edit, basis);
+    const cut = rememberEdit(room, edit, basis);
     workChanged();
     const send = (): void => {
       if (!workerAlive || !roomIsCurrent(room, expected)) return;
       void options
-        .send({ key, binding: expected, target, edit, completion: undefined })
+        .send({
+          key,
+          binding: expected,
+          target,
+          edit: { ...edit, cut },
+          completion: undefined,
+        })
         .then(
           (receipt) => {
             if (!roomIsCurrent(room, expected)) return;
@@ -1414,14 +1417,14 @@ export function createNamedBodyObligations(options: Options) {
               confirmEdits(room, [edit.sequence], receipt, target.attachment);
               workChanged();
             }
-            wakeCapture(room);
+            wakeCapture(room, false);
           },
           (error: unknown) => {
             if (!roomIsCurrent(room, expected)) return;
             const retained = room.edits.get(edit.sequence);
             if (retained !== undefined) retained.inFlight = false;
             options.reportEditFailure(room.key, error);
-            wakeCapture(room);
+            wakeCapture(room, false);
           },
         );
     };
@@ -1444,11 +1447,13 @@ export function createNamedBodyObligations(options: Options) {
       if (!workerAlive) return null;
       const room = rooms.get(key);
       if (room === undefined) return null;
-      // A display that owes work keeps what it shows, even while its host is
-      // gone: the acknowledged words and the words typed since live in it.
+      // Keep a suspended displayed grant while its mounted editor awaits a
+      // successor, even when the document has no outstanding body edits.
       const target =
         (active && attached ? usableDisplay(room) : null) ??
-        (displayOwesWork(room) ? room.displayed : null);
+        (displayOwesWork(room) || showsSuspendedGrant(room)
+          ? room.displayed
+          : null);
       if (target === null) return null;
       // Takeover must retain the grant that produced the visible fragment.
       // Acquiring demand can instead start a different attachment.
@@ -1491,13 +1496,29 @@ export function createNamedBodyObligations(options: Options) {
     },
     noteBodyCutCoverage(coverage: BodyCutCoverage): void {
       if (!workerAlive || coverage.binding !== binding) return;
+      if (coverage.archives !== undefined)
+        publishCut({
+          kind: "archives-covered",
+          artifactId: coverage.docKey,
+          binding,
+          uses: coverage.archives,
+        });
       const raised = coverEarlierAcks(
         coverage.docKey,
         coverage.acknowledgement,
       );
       if (raised) publishDelivery();
       const room = rooms.get(coverage.docKey);
-      if (room === undefined) return;
+      if (room === undefined) {
+        if (raised)
+          publishCut({
+            kind: "capture-ready",
+            artifactId: coverage.docKey,
+            binding,
+            proofChanged: true,
+          });
+        return;
+      }
       let retired = raised;
       for (const sequence of coverage.sequences) {
         const edit = room.edits.get(sequence);
@@ -1509,7 +1530,7 @@ export function createNamedBodyObligations(options: Options) {
       }
       if (!retired) return;
       workChanged();
-      wakeCapture(room);
+      wakeCapture(room, true);
       if (room.holders.size === 0) afterLastHolder(room, "linger");
     },
     noteBodyOffered({ docKey, offered }: BodyOffered): void {
@@ -1564,7 +1585,7 @@ export function createNamedBodyObligations(options: Options) {
                 edit.docGuid,
                 edit.sequence,
                 edit.basis,
-                joinAcknowledged(edit),
+                edit.update,
               ),
             }))
           : [],
@@ -1599,7 +1620,7 @@ export function createNamedBodyObligations(options: Options) {
       return (
         room !== undefined &&
         room.displayed !== null &&
-        usableDisplay(room) === null
+        (room.installing !== null || usableDisplay(room) === null)
       );
     },
     hasOwedWork(): boolean {
@@ -1628,6 +1649,12 @@ export function createNamedBodyObligations(options: Options) {
         }
       }
       return false;
+    },
+    hasMissingRendererBasis(key: string): boolean {
+      const room = rooms.get(key);
+      return [...(room?.edits.values() ?? [])].some(
+        (edit) => edit.cut === undefined,
+      );
     },
     detach(): void {
       attached = false;
@@ -1701,7 +1728,7 @@ export function createNamedBodyObligations(options: Options) {
         if (room.pending !== null) room.pending.dirtyRevision = null;
         for (const edit of room.edits.values()) edit.dirtyRevision = null;
         settleAcquires(room, "unavailable");
-        if (room.edits.size > 0) wakeCapture(room);
+        if (room.edits.size > 0) wakeCapture(room, false);
       }
       publishBindingProgress();
       return unreflectedOwnership;

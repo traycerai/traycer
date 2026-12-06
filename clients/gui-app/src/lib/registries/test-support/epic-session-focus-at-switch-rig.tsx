@@ -9,11 +9,18 @@
 import { act, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClientProvider } from "@tanstack/react-query";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
+import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { expect } from "vitest";
 import { CollabTileBody } from "@/components/epic-canvas/renderers/collab-tile-body";
+import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { hostRpcRegistry, HostRuntimeProvider } from "@/lib/host";
+import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { createAppQueryClient } from "@/lib/query-client";
 import { FollowMountedEpicSession } from "@/lib/registries/test-support/follow-mounted-epic-session";
+import { EpicSessionHostClientContext } from "@/lib/registries/epic-session-registry";
 import {
   openReleaseRig,
   type ReleaseRig,
@@ -38,6 +45,10 @@ export interface CaretReading {
 export interface FocusRig {
   /** The pool and computer servers, as the release rig scripts them. */
   readonly servers: ReleaseRig;
+  /** The live editor root, for checking identity across a document handoff. */
+  readonly editorRoot: () => HTMLElement | null;
+  /** The companion editor root, when the rig opened a second document. */
+  readonly companionEditorRoot: () => HTMLElement | null;
   /** What the editor shows, paragraph by paragraph. */
   readonly text: () => readonly string[];
   readonly companionText: () => readonly string[];
@@ -57,6 +68,8 @@ export interface FocusRig {
   readonly clickIntoChatInput: () => Promise<void>;
   /** The keys, sent to whatever holds the focus. */
   readonly press: (keys: string) => Promise<void>;
+  /** The keys, without advancing or flushing either scripted server. */
+  readonly typeKeys: (keys: string) => Promise<void>;
   /**
    * The pool takes and answers what the window sent it, batch after batch,
    * until the window has nothing more to send it: each batch is sent only
@@ -74,6 +87,9 @@ export interface FocusRig {
 
 export interface FocusRigOptions extends ReleaseRigOptions {
   readonly paragraphs: readonly string[];
+  /** Scripted external RPC transport for real comments and image operations. */
+  readonly hostClient?: HostClient<HostRpcRegistry> | null;
+  readonly runnerHost?: IRunnerHost;
 }
 
 const TILE_NODE_ID = "tile-focus";
@@ -104,49 +120,68 @@ function textNodeAt(
 export async function openFocusRig(
   options: FocusRigOptions,
 ): Promise<FocusRig> {
-  const servers = await openReleaseRig(options);
+  const servers = await openReleaseRig({
+    ...options,
+    recordMountedEditor: false,
+  });
   const epicId = `epic-${options.name}`;
   const queryClient = createAppQueryClient();
+  const runnerHost = options.runnerHost ?? createFakeRunnerHost({});
   const user = userEvent.setup();
 
   // The tile and a chat input beside it. The tile is mounted before the
   // release rig's stand-in for it is closed, so the body is never undemanded.
   const view = render(
-    <QueryClientProvider client={queryClient}>
-      <FollowMountedEpicSession epicId={epicId}>
-        <TabHostProvider hostId="host-a">
-          <CollabTileBody
-            node={{
-              id: servers.artifactId,
-              type: "spec",
-              name: "Document",
-              instanceId: TILE_NODE_ID,
-              hostId: "host-a",
-            }}
-            viewTabId="view-focus"
-            tileId={TILE_NODE_ID}
-            isActive
-            testId="focus-tile"
-          />
-          {servers.companionArtifactId !== null && (
-            <CollabTileBody
-              node={{
-                id: servers.companionArtifactId,
-                type: "spec",
-                name: "Companion document",
-                instanceId: "companion-tile",
-                hostId: "host-a",
-              }}
-              viewTabId="view-focus"
-              tileId="companion-tile"
-              isActive={false}
-              testId="companion-tile"
-            />
-          )}
-        </TabHostProvider>
-        <input aria-label="Chat input" data-testid="chat-input" />
-      </FollowMountedEpicSession>
-    </QueryClientProvider>,
+    <RunnerHostProvider runnerHost={runnerHost}>
+      <QueryClientProvider client={queryClient}>
+        <HostRuntimeProvider
+          registry={hostRpcRegistry}
+          messengerFactory={null}
+          invalidator={null}
+          requestId={null}
+          remoteFetcher={null}
+          fallback={null}
+        >
+          <EpicSessionHostClientContext.Provider
+            value={options.hostClient ?? null}
+          >
+            <FollowMountedEpicSession epicId={epicId}>
+              <TabHostProvider hostId="host-a">
+                <CollabTileBody
+                  node={{
+                    id: servers.artifactId,
+                    type: "spec",
+                    name: "Document",
+                    instanceId: TILE_NODE_ID,
+                    hostId: "host-a",
+                  }}
+                  viewTabId="view-focus"
+                  tileId={TILE_NODE_ID}
+                  isActive
+                  testId="focus-tile"
+                />
+                {servers.companionArtifactId !== null && (
+                  <CollabTileBody
+                    node={{
+                      id: servers.companionArtifactId,
+                      type: "spec",
+                      name: "Companion document",
+                      instanceId: "companion-tile",
+                      hostId: "host-a",
+                    }}
+                    viewTabId="view-focus"
+                    tileId="companion-tile"
+                    isActive={false}
+                    testId="companion-tile"
+                  />
+                )}
+              </TabHostProvider>
+              <input aria-label="Chat input" data-testid="chat-input" />
+            </FollowMountedEpicSession>
+          </EpicSessionHostClientContext.Provider>
+        </HostRuntimeProvider>
+      </QueryClientProvider>
+    </RunnerHostProvider>,
   );
   const editorRoot = () =>
     view
@@ -235,6 +270,8 @@ export async function openFocusRig(
   let poolAnswered = 0;
   return {
     servers,
+    editorRoot,
+    companionEditorRoot: companionRoot,
     text,
     companionText: () => readText(companionRoot()),
     caret,
@@ -252,6 +289,11 @@ export async function openFocusRig(
       });
       await servers.send();
       await servers.drive();
+    },
+    typeKeys: async (keys) => {
+      await act(async () => {
+        await user.keyboard(keys);
+      });
     },
     poolAnswersAll: async (position) => {
       for (;;) {

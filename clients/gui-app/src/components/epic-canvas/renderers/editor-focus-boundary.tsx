@@ -6,7 +6,6 @@ interface EditorFocusBoundaryProps {
   readonly editor: Editor | null;
   readonly handover: EditorFocusHandover;
   readonly available: boolean;
-  readonly isWriteSealed: () => boolean;
   /** The `EditorContent` of `editor`. */
   readonly children: ReactNode;
 }
@@ -69,8 +68,7 @@ export class EditorFocusBoundary extends Component<EditorFocusBoundaryProps> {
       editor === null ? null : handover.observe(editor, this.available);
   }
 
-  private readonly available = (): boolean =>
-    this.props.available && !this.props.isWriteSealed();
+  private readonly available = (): boolean => this.props.available;
 
   private restore(): void {
     const { editor, handover } = this.props;

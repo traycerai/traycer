@@ -2,10 +2,6 @@ import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/art
 import * as Y from "yjs";
 import { describe, expect, it, onTestFinished } from "vitest";
 import {
-  proveAcknowledgedArchive,
-  seedCoversOutgoingBody,
-} from "../../artifact-seed-coverage";
-import {
   assertOwedBodyCandidateCanInstall,
   readArtifactBodyReplayProof,
   readMarkdownBodyProof,
@@ -135,65 +131,6 @@ describe("replay reads a body holding a host reference", () => {
       assertOwedBodyCandidateCanInstall(ARTIFACT_ID, fresh);
     }).not.toThrow();
   });
-
-  it("finds an equal successor body covers the outgoing one across GUIDs", () => {
-    const outgoing = referenceBody(705);
-    const seed = referenceBody(706);
-    const seedUpdate = Y.encodeStateAsUpdate(seed);
-
-    expect(
-      seedCoversOutgoingBody(
-        {
-          artifactId: ARTIFACT_ID,
-          sourceDocGuid: "outgoing-guid",
-          receipt: null,
-          coveredUpdate: Y.encodeStateAsUpdate(outgoing),
-        },
-        undefined,
-        seedUpdate,
-      ),
-    ).toBe(true);
-    expect(Y.encodeStateAsUpdate(seed)).toEqual(seedUpdate);
-  });
-
-  it("proves an acknowledged edit's archive against a seed that holds it", () => {
-    const source = referenceBody(707);
-    const baseUpdate = Y.encodeStateAsUpdate(source);
-    const baseVector = Y.encodeStateVector(source);
-    appendParagraph(source, "acknowledged word");
-    const archive = [
-      {
-        artifactId: ARTIFACT_ID,
-        binding: "binding-a",
-        attachment: "attachment-a",
-        cutId: "cut-a",
-        publishedSeq: null,
-        source: {
-          sourceDocGuid: "source-guid",
-          includedLocalSequence: 1,
-          baseUpdate,
-          localUpdate: Y.encodeStateAsUpdate(source),
-          rawUpdate: Y.encodeStateAsUpdate(source, baseVector),
-        },
-      },
-    ];
-    const seedBefore = referenceBody(708);
-    const seedAfter = referenceBody(709);
-    appendParagraph(seedAfter, "acknowledged word");
-
-    expect(
-      proveAcknowledgedArchive(ARTIFACT_ID, archive, {
-        update: Y.encodeStateAsUpdate(seedBefore),
-        receipt: undefined,
-      })?.cuts.get("cut-a"),
-    ).toBe(false);
-    expect(
-      proveAcknowledgedArchive(ARTIFACT_ID, archive, {
-        update: Y.encodeStateAsUpdate(seedAfter),
-        receipt: undefined,
-      })?.cuts.get("cut-a"),
-    ).toBe(true);
-  });
 });
 
 /**
@@ -231,63 +168,7 @@ function previewOf(doc: Y.Doc): Y.XmlElement {
   return preview;
 }
 
-function outgoingRequirement(outgoing: Y.Doc) {
-  return {
-    artifactId: ARTIFACT_ID,
-    sourceDocGuid: "outgoing-guid",
-    receipt: null,
-    coveredUpdate: Y.encodeStateAsUpdate(outgoing),
-  };
-}
-
 describe("replay reads a wireframe block as the host does", () => {
-  it("compares a host attribute the editor does not declare", () => {
-    const partial = previewBody(710, false);
-    const requirement = outgoingRequirement(partial);
-
-    expect(
-      readMarkdownBodyProof(partial, BODY)?.body.firstChild?.attrs
-        .isCompleteHtml,
-    ).toBe(false);
-    expect(
-      seedCoversOutgoingBody(
-        requirement,
-        undefined,
-        Y.encodeStateAsUpdate(previewBody(711, true)),
-      ),
-    ).toBe(false);
-    expect(
-      seedCoversOutgoingBody(
-        requirement,
-        undefined,
-        Y.encodeStateAsUpdate(previewBody(712, false)),
-      ),
-    ).toBe(true);
-  });
-
-  it("finds the host's copy of a block made in the app covers it", () => {
-    const made = previewBody(713, "absent");
-    const requirement = outgoingRequirement(made);
-
-    expect(
-      readMarkdownBodyProof(made, BODY)?.body.firstChild?.attrs.isCompleteHtml,
-    ).toBe(true);
-    expect(
-      seedCoversOutgoingBody(
-        requirement,
-        undefined,
-        Y.encodeStateAsUpdate(previewBody(714, true)),
-      ),
-    ).toBe(true);
-    expect(
-      seedCoversOutgoingBody(
-        requirement,
-        undefined,
-        Y.encodeStateAsUpdate(previewBody(715, false)),
-      ),
-    ).toBe(false);
-  });
-
   it("places an owed edit beside a block made in the app onto the host's copy", () => {
     const source = previewBody(716, "absent");
     const baseUpdate = Y.encodeStateAsUpdate(source);
@@ -319,38 +200,6 @@ describe("replay reads a wireframe block as the host does", () => {
     expect(
       readMarkdownBodyProof(recipient, BODY)?.body.lastChild?.textContent,
     ).toBe("authored word");
-  });
-
-  it("proves an acknowledged edit beside a block made in the app against the host's copy", () => {
-    const source = previewBody(719, "absent");
-    const baseUpdate = Y.encodeStateAsUpdate(source);
-    const baseVector = Y.encodeStateVector(source);
-    appendParagraph(source, "acknowledged word");
-    const archive = [
-      {
-        artifactId: ARTIFACT_ID,
-        binding: "binding-a",
-        attachment: "attachment-a",
-        cutId: "cut-a",
-        publishedSeq: null,
-        source: {
-          sourceDocGuid: "source-guid",
-          includedLocalSequence: 1,
-          baseUpdate,
-          localUpdate: Y.encodeStateAsUpdate(source),
-          rawUpdate: Y.encodeStateAsUpdate(source, baseVector),
-        },
-      },
-    ];
-    const seed = previewBody(720, true);
-    appendParagraph(seed, "acknowledged word");
-
-    expect(
-      proveAcknowledgedArchive(ARTIFACT_ID, archive, {
-        update: Y.encodeStateAsUpdate(seed),
-        receipt: undefined,
-      })?.cuts.get("cut-a"),
-    ).toBe(true);
   });
 });
 
@@ -427,18 +276,6 @@ describe("replay refuses a body holding content it does not declare", () => {
           [],
         ),
       ).toEqual({ kind: "unplaced" });
-      expect(
-        seedCoversOutgoingBody(
-          {
-            artifactId: ARTIFACT_ID,
-            sourceDocGuid: "outgoing-guid",
-            receipt: null,
-            coveredUpdate: Y.encodeStateAsUpdate(undeclaredBody(722, write)),
-          },
-          undefined,
-          freshBefore,
-        ),
-      ).toBe(false);
       expect(Y.encodeStateAsUpdate(source)).toEqual(sourceBefore);
       expect(Y.encodeStateAsUpdate(fresh)).toEqual(freshBefore);
     },

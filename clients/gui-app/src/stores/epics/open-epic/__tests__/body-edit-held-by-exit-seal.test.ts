@@ -130,7 +130,29 @@ describe("a document edit while an exit seal is held", () => {
 
     const cuts = handle.readOwedBodyCuts?.(ARTIFACT_ID) ?? [];
     expect(cuts).toHaveLength(1);
-    expect(cuts[0].capture()).not.toBeNull();
+    const stagedPrefix = cuts[0].capture();
+    expect(stagedPrefix).not.toBeNull();
+
+    // A later renderer edit must remain readable against its authored basis
+    // while the already captured prefix is being prepared for a replacement.
+    typeInto(fragment, "typed while prepare is pending");
+    const latestCuts = handle.readOwedBodyCuts?.(ARTIFACT_ID) ?? [];
+    expect(latestCuts).toHaveLength(2);
+    const lateTail = latestCuts[1]?.capture();
+    expect(lateTail).not.toBeNull();
+    expect(lateTail?.sourceDocGuid).toBe(stagedPrefix?.sourceDocGuid);
+    expect(lateTail?.includedLocalSequence).toBeGreaterThan(
+      stagedPrefix?.includedLocalSequence ?? 0,
+    );
+    const authoredView = new Y.Doc();
+    if (lateTail !== null) Y.applyUpdate(authoredView, lateTail.localUpdate);
+    const authoredText = JSON.stringify(
+      authoredView.getXmlFragment(`artifact-body:${ARTIFACT_ID}`).toJSON(),
+    );
+    expect(authoredText).toContain("held");
+    expect(authoredText).toContain("typed while prepare is pending");
+    authoredView.destroy();
+    expect(latestCuts.every((cut) => cut.isOwed())).toBe(true);
     handle.dispose();
   });
 });

@@ -1,7 +1,17 @@
+import { Editor } from "@tiptap/core";
 import { cleanup, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   edits,
+  makeBodyFromUpdate,
   occurrences,
   prepareHeldBodyReleaseWorld,
 } from "@/lib/registries/test-support/epic-session-held-body-release-rig";
@@ -9,6 +19,7 @@ import {
   openFocusRig,
   type FocusRig,
 } from "@/lib/registries/test-support/epic-session-focus-at-switch-rig";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 
 vi.mock("@/lib/epic-selectors", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/epic-selectors")>();
@@ -146,6 +157,252 @@ describe("the document stays typeable while the window moves from the pool to th
     expect(occurrences(rig.servers.snapshot().computer, "vdb")).toBe(1);
   }, 20_000);
 
+  it("publishes the successor writer grant only after both editors stay installed", async () => {
+    const rig = await open([BASE], ["companion words"]);
+    const epicId = `epic-focus-${String(serial)}`;
+    const registry = __getOpenEpicRegistryForTests();
+    const outgoing = registry.peek(epicId);
+    expect(outgoing).not.toBeNull();
+    const companionId = rig.servers.companionArtifactId;
+    if (companionId === null) throw new Error("expected companion document");
+    await rig.clickInto(0, BASE.length);
+    const original = rig.editorRoot();
+    const originalCompanion = rig.companionEditorRoot();
+    expect(original).not.toBeNull();
+    expect(originalCompanion).not.toBeNull();
+    expect(original?.getAttribute("contenteditable")).toBe("true");
+    expect(originalCompanion?.getAttribute("contenteditable")).toBe("true");
+    expect(rig.focusOwner()).toBe("editor");
+    await rig.typeKeys("A");
+    await rig.servers.send();
+    await rig.servers.poolAnswers(72, 0);
+
+    const setEditable = vi.spyOn(Editor.prototype, "setEditable");
+    onTestFinished(() => setEditable.mockRestore());
+    await rig.servers.poolLeaves();
+    const releases: {
+      artifactId: string;
+      before: string | undefined;
+      after: string | undefined;
+    }[] = [];
+    const grantSamples: {
+      artifactId: string;
+      samePrimary: boolean;
+      sameCompanion: boolean;
+      primaryConnected: boolean | undefined;
+      companionConnected: boolean | undefined;
+      primaryEditable: string | null | undefined;
+      companionEditable: string | null | undefined;
+      focus: string;
+    }[] = [];
+    const originalRelease = registry.releaseHeldArtifactBody.bind(registry);
+    const releaseSpy = vi
+      .spyOn(registry, "releaseHeldArtifactBody")
+      .mockImplementation((body, successor, publish, accept) => {
+        const before =
+          successor.store.getState().displayedWriterByArtifactId[
+            body.artifactId
+          ];
+        const stopGrantSample = successor.store.subscribe((state) => {
+          if (
+            before === undefined &&
+            state.displayedWriterByArtifactId[body.artifactId] === "writable"
+          )
+            grantSamples.push({
+              artifactId: body.artifactId,
+              samePrimary: rig.editorRoot() === original,
+              sameCompanion: rig.companionEditorRoot() === originalCompanion,
+              primaryConnected: original?.isConnected,
+              companionConnected: originalCompanion?.isConnected,
+              primaryEditable: original?.getAttribute("contenteditable"),
+              companionEditable:
+                originalCompanion?.getAttribute("contenteditable"),
+              focus: rig.focusOwner(),
+            });
+        });
+        let result: boolean;
+        try {
+          result = originalRelease(body, successor, publish, accept);
+        } finally {
+          stopGrantSample();
+        }
+        if (result)
+          releases.push({
+            artifactId: body.artifactId,
+            before,
+            after:
+              successor.store.getState().displayedWriterByArtifactId[
+                body.artifactId
+              ],
+          });
+        return result;
+      });
+    onTestFinished(() => releaseSpy.mockRestore());
+    let successorWriterValues: ("writable" | "lost" | undefined)[] = [];
+    let sourceWriterValues: ("writable" | "lost" | undefined)[] = [];
+    const heldStateAtWriterPublication: (string | null)[] = [];
+    let writerBeforeReact: "writable" | "lost" | undefined;
+    let companionWriterBeforeReact: "writable" | "lost" | undefined;
+    let stopSuccessor: (() => void) | null = null;
+    let stopSource: (() => void) | null = null;
+    onTestFinished(() => {
+      stopSuccessor?.();
+      stopSource?.();
+    });
+
+    await rig.servers.computerSeeds({
+      paragraphs: [BASE],
+      position: 71,
+      afterSeedBeforeReact: (successor) => {
+        expect(registry.peek(epicId)).toBe(successor);
+        expect(
+          successor.store.getState().artifactRooms.readOnlyByArtifactId?.[
+            rig.servers.artifactId
+          ],
+        ).not.toBe(true);
+        expect(
+          successor.store.getState().artifactRooms.readOnlyByArtifactId?.[
+            companionId
+          ],
+        ).not.toBe(true);
+        writerBeforeReact =
+          successor.store.getState().displayedWriterByArtifactId[
+            rig.servers.artifactId
+          ];
+        companionWriterBeforeReact =
+          successor.store.getState().displayedWriterByArtifactId[companionId];
+        expect(rig.editorRoot()?.getAttribute("contenteditable")).toBe("true");
+        expect(rig.editorRoot()).toBe(original);
+        expect(original?.isConnected).toBe(true);
+        expect(original?.getAttribute("contenteditable")).toBe("true");
+        expect(rig.focusOwner()).toBe("editor");
+
+        successorWriterValues = [undefined];
+        const sourceHandle =
+          registry.heldArtifactBody(epicId, rig.servers.artifactId)?.source ??
+          outgoing;
+        sourceWriterValues = [
+          sourceHandle?.store.getState().displayedWriterByArtifactId[
+            rig.servers.artifactId
+          ],
+        ];
+        stopSuccessor = successor.store.subscribe((state) => {
+          const writer =
+            state.displayedWriterByArtifactId[rig.servers.artifactId];
+          const companionWriter =
+            state.displayedWriterByArtifactId[companionId];
+          successorWriterValues.push(writer);
+          if (writer === "writable" || companionWriter === "writable") {
+            heldStateAtWriterPublication.push(
+              registry.heldArtifactBody(epicId, rig.servers.artifactId)?.source
+                .hostId ?? null,
+            );
+          }
+        });
+        stopSource =
+          sourceHandle?.store.subscribe((state) => {
+            sourceWriterValues.push(
+              state.displayedWriterByArtifactId[rig.servers.artifactId],
+            );
+          }) ?? null;
+      },
+    });
+
+    await rig.servers.computerEdits(() => {}, 72, "now");
+    await waitFor(async () => {
+      await rig.servers.drive();
+      expect(rig.servers.snapshot().held).toBeNull();
+    });
+
+    await waitFor(() =>
+      expect(
+        registry.peek(epicId)?.store.getState().displayedWriterByArtifactId[
+          rig.servers.artifactId
+        ],
+      ).toBe("writable"),
+    );
+    await waitFor(() =>
+      expect(
+        registry.peek(epicId)?.store.getState().displayedWriterByArtifactId[
+          companionId
+        ],
+      ).toBe("writable"),
+    );
+    expect(rig.editorRoot()).toBe(original);
+    expect(rig.companionEditorRoot()).toBe(originalCompanion);
+    expect(rig.companionText()).toEqual(["companion words"]);
+    expect(original?.getAttribute("contenteditable")).toBe("true");
+    expect(originalCompanion?.getAttribute("contenteditable")).toBe("true");
+    expect(rig.focusOwner()).toBe("editor");
+    expect(setEditable.mock.calls.some(([editable]) => !editable)).toBe(false);
+    expect(successorWriterValues).toContain("writable");
+    expect(successorWriterValues).not.toContain("lost");
+    expect(sourceWriterValues).not.toContain("lost");
+    expect(heldStateAtWriterPublication).toContain(null);
+    for (const artifactId of [rig.servers.artifactId, companionId]) {
+      expect(grantSamples).toContainEqual({
+        artifactId,
+        samePrimary: true,
+        sameCompanion: true,
+        primaryConnected: true,
+        companionConnected: true,
+        primaryEditable: "true",
+        companionEditable: "true",
+        focus: "editor",
+      });
+    }
+
+    await rig.press("X");
+    expect(rig.text()).toEqual([`${BASE}AX`]);
+    expect(rig.servers.computerSaved()).toEqual([`${BASE}AX`]);
+    expect({
+      primary: writerBeforeReact,
+      companion: companionWriterBeforeReact,
+    }).toEqual({ primary: "writable", companion: "writable" });
+    expect(releases).toContainEqual({
+      artifactId: rig.servers.artifactId,
+      before: undefined,
+      after: "writable",
+    });
+    expect(releases).toContainEqual({
+      artifactId: companionId,
+      before: undefined,
+      after: "writable",
+    });
+  }, 20_000);
+
+  it("does not keep the copied writer grant after the successor revokes access", async () => {
+    const rig = await open([BASE], undefined);
+    const epicId = `epic-focus-${String(serial)}`;
+    const registry = __getOpenEpicRegistryForTests();
+    await rig.clickInto(0, BASE.length);
+    await rig.servers.poolLeaves();
+    await rig.servers.computerSeeds({ paragraphs: [BASE], position: 71 });
+    await waitFor(() =>
+      expect(rig.editorRoot()?.getAttribute("contenteditable")).toBe("true"),
+    );
+    await waitFor(() => {
+      expect(
+        registry.heldArtifactBody(epicId, rig.servers.artifactId),
+      ).toBeNull();
+      expect(
+        registry.peek(epicId)?.store.getState().displayedWriterByArtifactId[
+          rig.servers.artifactId
+        ],
+      ).toBe("writable");
+    });
+    const before = rig.servers.computerSaved();
+
+    await rig.servers.computerRevokesAccess();
+
+    await waitFor(() =>
+      expect(registry.peek(epicId)?.store.getState().accessLost).toBe(true),
+    );
+    await rig.press("X");
+    expect(rig.editorRoot()).toBeNull();
+    expect(rig.servers.computerSaved()).toEqual(before);
+  }, 20_000);
+
   it("the same with the caret in the middle of a line that has text after it", async () => {
     const rig = await open([BASE], undefined);
     await rig.clickInto(0, "published".length);
@@ -204,31 +461,37 @@ describe("the document stays typeable while the window moves from the pool to th
     20_000,
   );
 
-  it("a key while the pool's document still shows under the computer's session, and one after the computer's takes over", async () => {
+  it("keeps typing in the computer's document before and after it replays the pool edit", async () => {
     const rig = await open([BASE], undefined);
     rig.servers.otherWindowTypesOnPool("vn2a");
+    const lagging = rig.servers.poolSavedUpdate();
     await rig.clickInto(0, BASE.length);
     await typedAndAnswered(rig, " vn2b");
     await rig.servers.computerSeeds({
       paragraphs: [`${BASE} vn2a`],
       position: 71,
+      makeBody: makeBodyFromUpdate(lagging),
     });
     expect(
       rig.servers.snapshot().held,
-      "the pool's document is held",
-    ).not.toBeNull();
+      "the pool edit is incorporated without parking the pool document",
+    ).toBeNull();
+    expect(rig.text()).toEqual([`${BASE} vn2a vn2b`]);
 
     expectInTheEditor(rig);
     await rig.press(" vdc");
+    expect(rig.servers.computerSaved()).toEqual([`${BASE} vn2a vn2b vdc`]);
     await rig.servers.computerEdits(
-      edits.after(0, `${BASE} vn2a`, "vn2b"),
+      edits.applyUpdate(rig.servers.poolSavedUpdate()),
       72,
       "now",
     );
     expect(
       rig.servers.snapshot().held,
-      "the computer's document is shown",
+      "the computer update is current without a parked body",
     ).toBeNull();
+    expect(rig.text()).toEqual([`${BASE} vn2a vn2b vdc`]);
+    expect(rig.servers.snapshot().computer).toEqual([`${BASE} vn2a vn2b vdc`]);
 
     expectInTheEditor(rig);
     await rig.press(" vdd");
