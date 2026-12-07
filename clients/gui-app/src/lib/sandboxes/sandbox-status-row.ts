@@ -207,16 +207,19 @@ export function sandboxStatusQuiet(state: HostSandboxState): boolean {
 
 export interface SandboxCardOffer {
   readonly open: boolean;
-  /** Suspend, or Stop in its place where Stop is offered and Suspend is not. */
+  /** Suspend, or Stop in its place where Settings offers Stop alone. */
   readonly rest: "suspend" | "stop" | null;
   readonly destroy: boolean;
 }
 
 /**
  * Open for every listed sandbox; Suspend, Stop and Destroy where the
- * Settings row offers them. The card reads no reachability or settings
- * status, so an awake sandbox whose host is offline or whose settings failed
- * to apply offers Suspend here where Settings offers Stop.
+ * Settings row offers them. Where Settings offers Keep and Stop (an agent's
+ * own awake sandbox) the card offers Suspend instead: a suspended one keeps
+ * all a stopped one keeps and wakes on use the same way, so Stop is left to
+ * a sandbox Settings offers Stop alone. The card reads no reachability or
+ * settings status, so an awake sandbox whose host is offline or whose
+ * settings failed to apply offers Suspend here where Settings offers Stop.
  */
 export function sandboxCardOffer(summary: SandboxSummary): SandboxCardOffer {
   const actions = sandboxRowActions({
@@ -228,7 +231,7 @@ export function sandboxCardOffer(summary: SandboxSummary): SandboxCardOffer {
   const offered = (action: SandboxRowAction): boolean =>
     actions.primary === action || actions.menu.includes(action);
   let rest: SandboxCardOffer["rest"] = null;
-  if (offered("suspend")) rest = "suspend";
+  if (offered("suspend") || offered("keep")) rest = "suspend";
   else if (offered("stop")) rest = "stop";
   return {
     open: summary.state !== "destroyed",

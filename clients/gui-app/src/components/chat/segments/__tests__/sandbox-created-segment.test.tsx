@@ -451,11 +451,16 @@ describe("the sandbox card of a create call", () => {
       {
         id: "sbx-burst",
         overrides: { state: "awake", burst: true },
-        offered: ["Open", "Stop", "Destroy"],
+        offered: ["Open", "Suspend", "Destroy"],
       },
       {
         id: "sbx-unconfigured",
         overrides: { state: "awake", guestConfigured: false },
+        offered: ["Open", "Stop", "Destroy"],
+      },
+      {
+        id: "sbx-burst-unconfigured",
+        overrides: { state: "awake", burst: true, guestConfigured: false },
         offered: ["Open", "Stop", "Destroy"],
       },
       {
@@ -702,12 +707,12 @@ describe("the sandbox card of a create call", () => {
   });
 
   it.each([
-    { label: "Suspend", verb: "suspend", burst: false },
-    { label: "Stop", verb: "stop", burst: true },
+    { label: "Suspend", verb: "suspend", overrides: { burst: true } },
+    { label: "Stop", verb: "stop", overrides: { guestConfigured: false } },
   ] as const)(
     "sends $verb only after the $label confirmation is accepted",
-    async ({ label, verb, burst }) => {
-      serveList([row("sbx-rest", { burst })]);
+    async ({ label, verb, overrides }) => {
+      serveList([row("sbx-rest", overrides)]);
       mount(<CreateCallRegion sandboxId="sbx-rest" />);
 
       await userEvent.click(
@@ -882,14 +887,14 @@ describe("the sandbox card of a create call", () => {
   });
 
   it.each([
-    { verb: "suspend", burst: false },
-    { verb: "stop", burst: true },
-    { verb: "destroy", burst: false },
+    { verb: "suspend", overrides: {} },
+    { verb: "stop", overrides: { guestConfigured: false } },
+    { verb: "destroy", overrides: {} },
   ] as const)(
     "shows a failed $verb, with its Retry and Details, on no card that only shows",
-    async ({ verb, burst }) => {
+    async ({ verb, overrides }) => {
       const sandboxId = "sbx-verb-failed";
-      serveList([row(sandboxId, { burst })]);
+      serveList([row(sandboxId, overrides)]);
       const offline = { kind: "network-error", detail: "offline" } as const;
       auth.runSandboxVerb.mockResolvedValue(offline);
       auth.destroySandbox.mockResolvedValue(offline);
