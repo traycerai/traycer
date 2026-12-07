@@ -219,7 +219,7 @@ function makePlacementTarget(
   };
 }
 
-const PLACEMENT_TARGET: PlacementTarget = makePlacementTarget(
+let PLACEMENT_TARGET: PlacementTarget = makePlacementTarget(
   HOST_ID,
   "Byhash Host",
 );
@@ -623,6 +623,7 @@ function submit(): void {
 
 beforeEach(() => {
   QUERY_CLIENT = createAppQueryClient();
+  PLACEMENT_TARGET = makePlacementTarget(HOST_ID, "Byhash Host");
   useAuthStore.setState({
     profile: { userId: USER_ID, userName: "Tester", email: "t@example.com" },
     // The draft-blob owner id is read from `contextMetadata`, not `profile`.
@@ -712,6 +713,31 @@ describe("new-conversation modal: browser-annotation sidecar", () => {
       expect(readNewConversationAnnotations(EPIC_ID)).toEqual([]);
     },
   );
+
+  it("keeps the draft when the named host goes offline during a crop read", async () => {
+    recordNegotiatedHostManifest(HOST_ID, {
+      "epic.createChat": { major: 1, minor: 5 },
+    });
+    const crop = Promise.withResolvers<Uint8Array>();
+    imageStoreMocks.sessionImageBytes.mockReturnValue(null);
+    imageStoreMocks.getImageBytes.mockReturnValue(crop.promise);
+    const record = annotationRecord();
+    setNewConversationAnnotations(EPIC_ID, USER_ID, [record]);
+    const view = renderModal(TEXT);
+
+    submit();
+    expect(imageStoreMocks.getImageBytes).toHaveBeenCalledWith(CROP_HASH);
+    PLACEMENT_TARGET = { ...PLACEMENT_TARGET, namedHostDead: true };
+    view.rerender(<Harness />);
+    act(() => {
+      crop.resolve(CROP_BYTES);
+    });
+
+    expect(await screen.findByText(/Byhash Host is offline/)).toBeDefined();
+    expect(testState.createRequests).toEqual([]);
+    expect(testState.onSubmitted).not.toHaveBeenCalled();
+    expect(readNewConversationAnnotations(EPIC_ID)).toEqual([record]);
+  });
 
   it("refuses inline on a host below the minor, creating nothing and keeping the card", async () => {
     recordNegotiatedHostManifest(HOST_ID, {

@@ -199,11 +199,12 @@ it.each(["closed", "open"] as const)(
   "returns a sandbox opening whose task composer is %s",
   async (composer) => {
     const { main, ledger } = await start();
+    const sendsFs = new FaultyLandingSendsFs();
     const sends = await UndeliveredSendsTestMain.attach({
       service: main.service,
       folder: main.directory,
       clock: ledger.clock,
-      fs: new FaultyLandingSendsFs(),
+      fs: sendsFs,
       staleTombstonesKept: UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
     });
     try {
@@ -290,6 +291,17 @@ it.each(["closed", "open"] as const)(
       const modal = await import("@/stores/epics/new-conversation-modal-store");
       if (composer === "open") {
         renderer.mirror.bindNewChatDraftHost(address.epicId, target.hostId);
+        sendsFs.failNext = "write";
+        expect(returnPendingSandboxSend(sandboxSendId)).toEqual({
+          kind: "none",
+        });
+        expect(sendsFs.failNext).toBeNull();
+        expect(sends.read(mailboxKey)).not.toContain("returnRequested");
+        expect(modal.readNewConversationAnnotations(address.epicId)).toEqual(
+          [],
+        );
+        expect(ledger.view().deliveries).toEqual([]);
+
         const saving = Promise.withResolvers<void>();
         const awaitDurable = main.service.awaitDurable.bind(main.service);
         vi.spyOn(main.service, "awaitDurable").mockImplementation((request) => {

@@ -55,6 +55,25 @@ export function collectImageAtoms(
   return out;
 }
 
+/** The create RPC resolves every hash before it ingests inline bytes. */
+export function stripInlineImageHashes(content: JsonContent): JsonContent {
+  if (
+    content.type === "imageAttachment" &&
+    content.attrs !== undefined &&
+    typeof content.attrs.hash === "string" &&
+    typeof content.attrs.b64content === "string"
+  ) {
+    const { hash: _hash, ...attrs } = content.attrs;
+    return { ...content, attrs };
+  }
+  const children = content.content;
+  if (children === undefined) return content;
+  const stripped = children.map(stripInlineImageHashes);
+  return stripped.some((child, index) => child !== children[index])
+    ? { ...content, content: stripped }
+    : content;
+}
+
 export function containsImageAtoms(content: JsonContent): boolean {
   return walk(content, (node) => node.type === "imageAttachment");
 }

@@ -70,6 +70,7 @@ import {
 import {
   hashOnlyImageHashes,
   inlineHashOnlyImageBytes,
+  stripInlineImageHashes,
 } from "@/lib/composer/image-atoms";
 import {
   captureComposerSubmitGeneration,
@@ -432,7 +433,9 @@ function modalInitialMessage(
   return {
     messageId: handoff.messageId,
     clientActionId: handoff.clientActionId,
-    content: handoff.content,
+    content: attachmentsByHash
+      ? stripInlineImageHashes(handoff.content)
+      : handoff.content,
     sender: { type: "user", userId: handoff.userId },
     settings: handoff.settings,
     accountContext: handoff.accountContext,
@@ -1801,12 +1804,20 @@ function ComputerNewConversationModalBody(
       }),
     [draftWorkspace, latestWorkspaceSeed, stagingKey],
   );
-  const prepareCapture = useCallback(
-    (
-      hostId: string,
-      editor: ComposerPromptEditorHandle,
-      lifetime: AccountWriteLifetime,
-    ) => {
+  const preparePlacedCapture = useCallback(
+    (editor: ComposerPromptEditorHandle, lifetime: AccountWriteLifetime) => {
+      const validatePlacement = () => {
+        const verdict = resolveLandingPlacement(submitTargetRef.current);
+        if (verdict.kind === "ready") return verdict.hostId;
+        raiseHostNotice({
+          kind: "refused",
+          message: verdict.message,
+          action: null,
+        });
+        return null;
+      };
+      const hostId = validatePlacement();
+      if (hostId === null) return null;
       const records = readNewConversationAnnotations(epicId);
       if (records.length > 0 && !hostCreatesChatWithAnnotations(hostId)) {
         raiseHostNotice({
@@ -1817,7 +1828,7 @@ function ComputerNewConversationModalBody(
         return null;
       }
       const crops = sessionAnnotationImageAtoms(records);
-      if (crops !== null) return { records, crops };
+      if (crops !== null) return { hostId, records, crops };
       if (captureImagePrepFlight.current) return null;
       captureImagePrepFlight.current = true;
       const draft =
@@ -1834,7 +1845,8 @@ function ComputerNewConversationModalBody(
             editorRef.current !== editor
           )
             return null;
-          if (resolved !== null) return { records, crops: resolved };
+          if (validatePlacement() === null) return null;
+          if (resolved !== null) return { hostId, records, crops: resolved };
           raiseHostNotice({
             kind: "refused",
             message:
@@ -1885,32 +1897,16 @@ function ComputerNewConversationModalBody(
       const toolbar = toolbarStore.getState();
       if (toolbar.selection.modelSlug.length === 0) return;
       const settings = buildChatRunSettings(toolbar);
-      // Selection model §54, and the ORDERING is the point: re-validate the
-      // placement BEFORE any persistent write, because `cleanupAfterSubmit`
-      // below clears the draft and closes the modal synchronously, well before
-      // the create can fail. An existence check (`getActiveHostId() !== null`)
-      // was not enough - it passes for a pinned host that has gone offline, and
-      // for a following client that has moved off the host the chip is
-      // rendering. A refusal here leaves the draft, its staged workspace and the
-      // modal exactly as the user left them, with the reason inline.
-      const placementVerdict = resolveLandingPlacement(submitTarget);
-      if (placementVerdict.kind === "refused") {
-        raiseHostNotice({
-          kind: "refused",
-          message: placementVerdict.message,
-          action: null,
-        });
-        return;
-      }
-      // No render-vs-live drift check needed here (main's #1231 added one for
-      // the reactive-active-host shape): the staged key and this create both
-      // derive from the SAME captured submitTarget, and the verdict REFUSES
-      // rather than migrates when its frozen client no longer addresses it.
-      const activeHostId = placementVerdict.hostId;
-      const capture = prepareCapture(activeHostId, submittedEditor, lifetime);
+      // Recheck placement after a capture read, before recording it or
+      // taking custody of the draft.
+      const capture = preparePlacedCapture(submittedEditor, lifetime);
       const prepared = capture instanceof Promise ? await capture : capture;
       if (prepared === null) return;
-      const { records: browserAnnotations, crops } = prepared;
+      const {
+        hostId: activeHostId,
+        records: browserAnnotations,
+        crops,
+      } = prepared;
       applyAccountWrite(lifetime, () => recordPlacement(activeHostId));
       const content = buildSubmittedChatJSONContent(
         appendImageAttachmentAtoms(liveContent, crops),
@@ -2130,9 +2126,6 @@ function ComputerNewConversationModalBody(
       clearDraft,
       clearSubmittedState,
       createChat,
-      // The placement this submit re-validates MUST be the current one: a stale
-      // closure would check a host the chip stopped showing renders ago.
-      submitTarget,
       pickerStore,
       draftWorkspaceFolderCount,
       epicId,
@@ -2141,7 +2134,7 @@ function ComputerNewConversationModalBody(
       placement,
       // Read by the deferred create's binding-seed release closure.
       queryClient,
-      prepareCapture,
+      preparePlacedCapture,
       raiseHostNotice,
       recordPlacement,
       rememberEpicIntent,
@@ -2346,10 +2339,9 @@ function ComputerNewConversationModalBody(
     // PLANNED over the document the create will carry, never SENT:
     // `submitPreparedDraft` appends the sidecar's crops itself, to whichever
     // document reaches it, so handing it this one would carry every crop
-    // twice. With the crops appended a node holds bytes beside its hash,
-    // which is the case the by-hash upload below declines, so a create with
-    // cards stays on the inline path and the host never probes a crop's hash
-    // in its staging tier.
+    // twice. Cached crops can take the inline path without staging ordinary
+    // images. Crops restored after planning are serialized without their
+    // inline hashes when ordinary images still need by-hash resolution.
     const captured = appendImageAttachmentAtoms(
       editorContent,
       sessionAnnotationImageAtoms(browserAnnotations) ?? [],
@@ -2451,15 +2443,7 @@ function ComputerNewConversationModalBody(
         // surfaces must not drift: any failure lands on the inline path below,
         // the one that has always worked.
         //  - a client to upload on, and a host to upload to;
-        //  - no node carrying BOTH base64 and a hash. A crop atom is the case:
-        //    the host's `collectAttachmentHashes` would probe that hash while
-        //    the bytes ride inline beside it, and refuse the whole create with
-        //    `missing-attachment-bytes` - after the modal has closed and
-        //    cleared the draft, so the user loses the prompt. No create surface
-        //    mints crops today, which is what makes this inert rather than a
-        //    live bug; it is kept because "inert" is a fact about the SURFACES
-        //    that feed this one, not about this code, and the surface that
-        //    changes it will not be this file.
+        //  - no planned inline node with both bytes and a hash;
         //  - at least one node the preparer marked eligible, so there is
         //    something to gain from a round trip at all;
         //  - the negotiated minor of the method this create actually

@@ -8,6 +8,8 @@ import {
 } from "@/lib/composer/landing-image-store";
 import { appLogger } from "@/lib/logger";
 
+const CAPTURE_IMAGE_READ_TIMEOUT_MS = 5_000;
+
 /** A browser-annotation crop, shaped for `appendImageAttachmentAtoms`. */
 export type AnnotationImageAtom = {
   readonly id: string;
@@ -44,6 +46,25 @@ function atomFor(
  * says so instead of sending a card whose picture resolves nowhere.
  */
 export async function resolveAnnotationImageAtoms(
+  records: ReadonlyArray<BrowserAnnotationRecord>,
+): Promise<ReadonlyArray<AnnotationImageAtom> | null> {
+  if (records.length === 0) return [];
+  const deadline = Promise.withResolvers<null>();
+  const timer = setTimeout(
+    () => deadline.resolve(null),
+    CAPTURE_IMAGE_READ_TIMEOUT_MS,
+  );
+  try {
+    return await Promise.race([
+      readAnnotationImageAtoms(records),
+      deadline.promise,
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function readAnnotationImageAtoms(
   records: ReadonlyArray<BrowserAnnotationRecord>,
 ): Promise<ReadonlyArray<AnnotationImageAtom> | null> {
   const atoms: AnnotationImageAtom[] = [];

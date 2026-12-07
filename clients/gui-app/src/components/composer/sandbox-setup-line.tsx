@@ -206,6 +206,7 @@ export function SandboxSetupLine(props: {
   /** Only an undispatched send with exclusive ownership can be withdrawn. */
   readonly withdrawalAllowed?: boolean;
   readonly harnessId?: GuiHarnessId;
+  readonly notSentMessage?: string | undefined;
 }): ReactNode {
   const { stage } = props;
   const actions =
@@ -231,6 +232,7 @@ export function SandboxSetupLine(props: {
         stage={stage}
         name={props.name}
         failure={failure}
+        notSentMessage={props.notSentMessage}
         harnessId={props.harnessId}
         facts={props.facts}
         actions={actions}
@@ -312,6 +314,7 @@ function SandboxRefusalLine(props: {
   readonly stage: StagedSandbox;
   readonly name: string;
   readonly failure: RefusalFailure;
+  readonly notSentMessage: string | undefined;
   readonly harnessId: GuiHarnessId | undefined;
   readonly facts: SandboxSetupLineFacts;
   readonly actions: SandboxSetupLineActions;
@@ -398,7 +401,7 @@ function SandboxRefusalLine(props: {
       break;
     case "not-sent":
       // Kept: the draft is still there, and Retry hands it to the sandbox.
-      sentence = readyButNotSentLine(props.name);
+      sentence = props.notSentMessage ?? readyButNotSentLine(props.name);
       remedies = (
         <LineButton
           label={RETRY}
