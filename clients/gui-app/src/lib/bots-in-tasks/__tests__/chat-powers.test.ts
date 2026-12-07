@@ -180,13 +180,16 @@ describe("a chat on a computer that runs an older Traycer", () => {
     ).toBe("older");
   });
 
-  it("is open in the window that made it", () => {
+  it("is older in the window that made it too", () => {
     expect(
       powers({
         hostId: OTHER,
         facts: { hostRunsOlder: true, createdHere: true },
       }),
-    ).toBe("full");
+    ).toBe("older");
+    expect(
+      powers({ facts: { laneHostRunsOlder: true, createdHere: true } }),
+    ).toBe("older");
   });
 });
 

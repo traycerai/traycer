@@ -38,7 +38,8 @@ export interface ChatPowersFacts {
  * - `full`: open. A stated `agent` still meets its own rule.
  * - `unknown`: no stated kind, and nothing yet says it is open; it takes no
  *   person's message until its own host says.
- * - `older`: no stated kind, on another computer that runs an older Traycer.
+ * - `older`: on a computer that runs an older Traycer, whatever kind it states
+ *   and whoever made it.
  * - `unchecked`, `updating`: readable, and takes no person's message, for that
  *   reason (see {@link isReadOnlyChatPowers}).
  * - `set-aside`: its data could not be converted; it does not open.
@@ -116,10 +117,10 @@ export function isReadOnlyChatPowers(
  *
  * Order, the first that applies:
  * 1. set aside by the lane's host, which wins over a stale stated kind;
- * 2. created by this window in this session: open;
- * 3. on a host that runs an older Traycer, the lane's or another (with a
- *    lane): `older`, whatever kind it states, since that host refuses no
- *    person's message;
+ * 2. on a host that runs an older Traycer, the lane's or another (with a
+ *    lane): `older`, whatever kind it states and whoever made it, since that
+ *    host refuses no person's message;
+ * 3. created by this window in this session: open;
  * 4. a stated kind or thread origin: open;
  * 5. on the lane's host: as that host's result says, `unknown` with none yet
  *    or one no run has written,
@@ -154,11 +155,11 @@ export function chatPowers(
   ) {
     return "set-aside";
   }
-  if (facts.createdHere) return "full";
   const runsOlder = onLane
     ? facts.laneHostRunsOlder
     : hostId !== null && laneHostId !== null && facts.hostRunsOlder;
   if (runsOlder) return "older";
+  if (facts.createdHere) return "full";
   if (statesRole(record)) return "full";
   if (onLane) return lanePowers(chatId, owner, result);
   return isEnvironmentOwner(owner) ? TEAM_COMPUTER_CHAT_POWERS : "unknown";
