@@ -295,8 +295,6 @@ export interface ReleaseRig {
   readonly transportSpy: PoolTaskTransportSpy;
   readonly artifactId: string;
   readonly companionArtifactId: string | null;
-  /** Change the effective host through the selection-authority fixture. */
-  readonly retargetTo: (hostId: string) => CapturedPoolTaskSession;
   readonly stageSecondPool: () => Promise<() => void>;
   readonly seedStagedSecondPool: (
     paragraphs: readonly string[],
@@ -986,14 +984,6 @@ export async function openReleaseRig(
     transportSpy: spy,
     artifactId,
     companionArtifactId,
-    retargetTo: (hostId) => {
-      const priorCount = spy.sessions.length;
-      setTestEffectiveHost(hostId, true);
-      expect(spy.sessions).toHaveLength(priorCount + 1);
-      const session = spy.sessions.at(priorCount);
-      assertPoolTaskLanes(session, "expected retargeted host task lanes");
-      return session;
-    },
     stageSecondPool: async () => {
       setTestEffectiveHost(POOL_HOST_ID, true);
       await waitFor(() => expect(spy.sessions).toHaveLength(4));

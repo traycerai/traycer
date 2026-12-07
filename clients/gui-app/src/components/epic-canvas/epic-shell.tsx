@@ -138,10 +138,12 @@ export function EpicShell(props: EpicShellProps) {
             }
             blockAll={failure !== null}
           />
-          {waitingForSuccessor ? (
+          {waitingForSuccessor && presentation.targetHostId === POOL_HOST_ID ? (
             <div className="flex shrink-0 flex-wrap items-center gap-2 px-3 py-1">
               <span role="status" className="text-ui-sm">
-                {pendingSuccessorMessage(presentation)}
+                {presentation.retryAtCapacity
+                  ? `Two attempts are still connecting to ${POOL_HOST_LABEL}.`
+                  : `Still connecting to ${POOL_HOST_LABEL}…`}
               </span>
               <RepointActions presentation={presentation} />
             </div>
@@ -372,16 +374,6 @@ function EpicRepointFailureCard(props: {
       <RepointActions presentation={props.presentation} />
     </div>
   );
-}
-
-function pendingSuccessorMessage(
-  presentation: EpicSessionPresentation,
-): string {
-  if (presentation.targetHostId !== POOL_HOST_ID)
-    return `Couldn't load this task from ${presentation.targetHostId ?? "the selected host"}.`;
-  if (presentation.kind === "failed" && presentation.retryAtCapacity)
-    return `Two attempts are still connecting to ${POOL_HOST_LABEL}.`;
-  return `Still connecting to ${POOL_HOST_LABEL}…`;
 }
 
 function RepointActions(props: {

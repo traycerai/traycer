@@ -2152,18 +2152,17 @@ function createEpicSessionController(): EpicSessionController {
   }
   function startRepoint(args: RepointOptions): void {
     const { current, entry, inputs, run } = args;
-    const poolDeadline =
-      entry.poolRetry?.deadline ?? Date.now() + ESTABLISHING_DEADLINE_MS;
     if (
       inputs.targetHostId !== POOL_HOST_ID ||
       current === null ||
       (args.replacingHost !== POOL_HOST_ID && current.hostId === POOL_HOST_ID)
     ) {
-      watchRepoint(args, undefined, poolDeadline);
+      watchRepoint(args, undefined);
       return;
     }
     const pool = createPoolSuccessors({
-      deadline: poolDeadline,
+      deadline:
+        entry.poolRetry?.deadline ?? Date.now() + ESTABLISHING_DEADLINE_MS,
       backoff: entry.backoff,
       open: () => {
         const handle = args.createHandle();
@@ -2192,7 +2191,7 @@ function createEpicSessionController(): EpicSessionController {
       },
       onDecision: (winner) => {
         delete run.retryPoolMove;
-        watchRepoint(args, winner, poolDeadline);
+        watchRepoint(args, winner);
       },
     });
     run.cleanup = pool.stop;
@@ -2249,7 +2248,6 @@ function createEpicSessionController(): EpicSessionController {
   function watchRepoint(
     args: RepointOptions,
     poolWinner: OpenEpicStoreHandle | undefined,
-    poolDeadline: number,
   ): void {
     const { entry, run, current, inputs } = args;
     const { epicId } = entry;
@@ -2257,7 +2255,10 @@ function createEpicSessionController(): EpicSessionController {
     const restartingComputer =
       args.replacingHost !== null && args.replacingHost !== POOL_HOST_ID;
     const poolRetry = targetHostId === POOL_HOST_ID ? entry.poolRetry : null;
-    const deadlineAt = targetHostId === POOL_HOST_ID ? poolDeadline : null;
+    const deadlineAt =
+      targetHostId === POOL_HOST_ID
+        ? (poolRetry?.deadline ?? Date.now() + ESTABLISHING_DEADLINE_MS)
+        : null;
     const automaticPoolReturn = isAutomaticPoolReturn(
       entry,
       current,
@@ -2303,19 +2304,8 @@ function createEpicSessionController(): EpicSessionController {
     // stays presented as ready - typeable - until the swap, whoever asked for
     // the move. `establishing` (read-only) is for a re-point with no pool that
     // serves.
-    if (
-      poolWinner === undefined &&
-      !presentOnPool() &&
-      !keepsRestartFailure()
-    ) {
+    if (poolWinner === undefined && !presentOnPool()) {
       present(entry, "establishing", targetHostId);
-    }
-    function keepsRestartFailure(): boolean {
-      return (
-        restartingComputer &&
-        entry.presentation.kind === "failed" &&
-        entry.presentation.targetHostId === targetHostId
-      );
     }
     let settled = false;
     let installPhase: "reading" | "installing" | null = null;
@@ -2403,8 +2393,7 @@ function createEpicSessionController(): EpicSessionController {
       lostReturn = true;
       disposeRepointCandidate();
       current?.handle.refreshDisplayedWriterAuthority?.();
-      if (!presentOnPool() && restartingComputer)
-        present(entry, "failed", targetHostId);
+      presentOnPool();
       const again = (): void => {
         if (!run.cancelled) bumpRetry(entry);
       };
@@ -2498,7 +2487,6 @@ function createEpicSessionController(): EpicSessionController {
     };
     const commitReplacement = (): void => {
       if (run.cancelled) return;
-      if (replaceLostPoolWinner()) return;
       if (settled) {
         if (
           installPhase === "reading" &&
@@ -2618,29 +2606,24 @@ function createEpicSessionController(): EpicSessionController {
     }
 
     function replaceLostPoolWinner(): boolean {
-      if (poolWinner === undefined || entry.session !== current) return false;
+      if (poolWinner === undefined) return false;
       const state = poolWinner.store.getState();
       if (
         state.accessLost ||
         state.epicDeleted !== null ||
-        state.poolTaskStatus === "refused" ||
-        state.poolTaskStatus === "replace"
+        state.poolTaskStatus === "refused"
       )
         return false;
       if (
-        state.poolTaskStatus === "status-ready" &&
-        state.snapshotLoaded &&
+        state.poolTaskStatus !== "failed" &&
         !isEpicSessionHandleDead(poolWinner) &&
         state.hostTransportStatus !== "closed"
       )
         return false;
-      // Selection is provisional until the outgoing read and handoff finish.
+      // A selected candidate may lose a required subscription while the
+      // outgoing session is still reading its pending writes.
       settled = false;
       run.cleanup();
-      entry.poolRetry = {
-        deadline: deadlineAt ?? Date.now(),
-        mayRedial: poolRetry?.mayRedial ?? false,
-      };
       bumpRetry(entry);
       return true;
     }
