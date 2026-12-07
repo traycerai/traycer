@@ -2031,6 +2031,110 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
     });
   }
 
+  it("a catch-up answer content-equal to the held provisional body closes the gap without another request", () => {
+    vi.useFakeTimers();
+    const harness = createWindowedHarness();
+    try {
+      seatedTail(harness);
+      raiseActiveTurn(harness.callbacks(), "t-9");
+      harness.handle.store.getState().reportVisibleTranscriptRange({
+        fromOrdinal: 10,
+        toOrdinal: 11,
+      });
+      const firstRequestId = harness.lastRangeRequestId();
+
+      // The write was observed while the body was unheld. The host slices
+      // the outstanding request after that write, so it already includes it.
+      harness.callbacks().onIndexChanged(streamingRowEcho(1));
+      harness.callbacks().onRange(
+        rangeFrame({
+          requestId: firstRequestId,
+          epoch: 1,
+          fromOrdinal: 10,
+          rowIds: [assistantRowId("t-9")],
+          messages: [turnBodyAt("already includes the write", 2)],
+        }),
+      );
+      expect(harness.rangeRequests).toHaveLength(2);
+      const catchUpRequestId = harness.lastRangeRequestId();
+
+      // No write overtakes the catch-up. Its body equals the provisional
+      // body, and must certify it rather than asking for another copy.
+      harness.callbacks().onRange(
+        rangeFrame({
+          requestId: catchUpRequestId,
+          epoch: 1,
+          fromOrdinal: 10,
+          rowIds: [assistantRowId("t-9")],
+          messages: [turnBodyAt("already includes the write", 2)],
+        }),
+      );
+
+      expect(harness.rangeRequests).toHaveLength(2);
+      expect(
+        harness.handle.store
+          .getState()
+          .transcriptWindow.spans.some((span) => span.fromOrdinal === 10),
+      ).toBe(true);
+    } finally {
+      harness.handle.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("an unchanged sibling record does not veto a changed catch-up record", () => {
+    vi.useFakeTimers();
+    const harness = createWindowedHarness();
+    const prefix = (): OpenMessage =>
+      assistantWithBlocks("assistant-prefix", 9, "t-9", [
+        textBlock("b-prefix", "constant prefix"),
+      ]);
+    try {
+      seatedTail(harness);
+      raiseActiveTurn(harness.callbacks(), "t-9");
+      harness.handle.store.getState().reportVisibleTranscriptRange({
+        fromOrdinal: 10,
+        toOrdinal: 11,
+      });
+      const firstRequestId = harness.lastRangeRequestId();
+      harness.callbacks().onIndexChanged(streamingRowEcho(1));
+      harness.callbacks().onRange(
+        rangeFrame({
+          requestId: firstRequestId,
+          epoch: 1,
+          fromOrdinal: 10,
+          rowIds: [assistantRowId("t-9")],
+          messages: [prefix(), turnBodyAt("before", 1)],
+        }),
+      );
+      expect(harness.rangeRequests).toHaveLength(2);
+      const catchUpRequestId = harness.lastRangeRequestId();
+
+      // The last contributing record is repaired. The earlier record in the
+      // same turn did not change and must not veto certification of the set.
+      harness.callbacks().onRange(
+        rangeFrame({
+          requestId: catchUpRequestId,
+          epoch: 1,
+          fromOrdinal: 10,
+          rowIds: [assistantRowId("t-9")],
+          messages: [prefix(), turnBodyAt("before missed", 2)],
+        }),
+      );
+
+      expect(publishedTurnText(harness)).toBe("before missed");
+      expect(harness.rangeRequests).toHaveLength(2);
+      expect(
+        harness.handle.store
+          .getState()
+          .transcriptWindow.spans.some((span) => span.fromOrdinal === 10),
+      ).toBe(true);
+    } finally {
+      harness.handle.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it("a storm of streaming echoes against an UNHELD turn seats the row, catches it up, and then leaves it alone", () => {
     // The loop that left a tool-heavy turn's own row as a placeholder for the
     // life of the turn. The window holds no copy of the streaming turn (the
