@@ -18,6 +18,10 @@ const binding = vi.hoisted(
           request: BotDeleteRequest,
         ) => Promise<BotDeleteResult>;
         readonly getIdentityGeneration: () => number;
+        readonly chosenSignIn: () => {
+          readonly identityGeneration: number;
+          readonly userId: string | null;
+        };
         readonly isIdentityCurrent: (generation: number) => boolean;
       };
     } | null;
@@ -51,6 +55,7 @@ describe("useBotDeleteMutation", () => {
       binding.current = {
         auth: {
           getIdentityGeneration: () => 1,
+          chosenSignIn: () => ({ identityGeneration: 1, userId: "viewer" }),
           isIdentityCurrent: (generation) => generation === 1,
           deleteBot: (request) => {
             sent.push(request);
@@ -86,6 +91,7 @@ describe("useBotDeleteMutation", () => {
     binding.current = {
       auth: {
         getIdentityGeneration: () => 1,
+        chosenSignIn: () => ({ identityGeneration: 1, userId: "viewer" }),
         isIdentityCurrent: (generation) => generation === 1,
         deleteBot: () =>
           Promise.resolve({
@@ -119,6 +125,10 @@ describe("useBotDeleteMutation", () => {
     binding.current = {
       auth: {
         getIdentityGeneration: () => generation.value,
+        chosenSignIn: () => ({
+          identityGeneration: generation.value,
+          userId: "viewer",
+        }),
         isIdentityCurrent: (pressedAt) => pressedAt === generation.value,
         deleteBot: (request) => {
           sent.push(request);

@@ -1,3 +1,5 @@
+import type { ChosenSignIn } from "@/lib/auth/auth-service";
+import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import type { ReactNode } from "react";
 import {
   QueryClient,
@@ -369,7 +371,12 @@ const providerMocks = vi.hoisted(() => {
     /** The app-wide binding. Null unless a test opts into a distinct ambient. */
     accountBinding: null as {
       hostClient: HostClient<HostRpcRegistry>;
-      auth: { setProfileRecordEnabled: SetProfileRecordEnabled };
+      auth: {
+        setProfileRecordEnabled: SetProfileRecordEnabled;
+        chosenSignIn: () => ChosenSignIn;
+        isIdentityCurrent: (generation: number) => boolean;
+        environmentCloud: () => Pick<EnvironmentCloud, "onOriginSignIn">;
+      };
     } | null,
     ambientBinding: null as {
       hostClient: { getActiveHostId: () => string };
@@ -1865,7 +1872,12 @@ function renderAccountEnablementPage(options: AccountEnablementPageOptions) {
   providerMocks.liveClient = client;
   providerMocks.accountBinding = {
     hostClient: client,
-    auth: { setProfileRecordEnabled: providerMocks.setProfileRecordEnabled },
+    auth: {
+      setProfileRecordEnabled: providerMocks.setProfileRecordEnabled,
+      chosenSignIn: () => ({ identityGeneration: 1, userId: "user-1" }),
+      isIdentityCurrent: () => true,
+      environmentCloud: () => ({ onOriginSignIn: () => true }),
+    },
   };
   hostScopeMocks.hostId = options.hostId;
   hostScopeMocks.client = { getActiveHostId: () => options.hostId };

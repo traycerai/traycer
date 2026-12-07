@@ -11,12 +11,14 @@ import { onlineManager } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
 import { describe, expect, it } from "vitest";
+import { TeamProfileApiKeyForm } from "@/components/settings/environment/team-profile-api-key-form";
 import { TeamProviders } from "@/components/settings/environment/team-providers";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   admitCurrentUserToTeamWindow,
   configurationItem,
   controlTeamSignIn,
+  deferTeamProfileItemWrite,
   deferTeamProfileRecordAnswer,
   mountTeamPageThroughBoundary,
   mountVerifiedTeamProvidersPage,
@@ -31,6 +33,7 @@ import {
   claudeLoginProviderRow,
   handlers,
   openProfileEditor,
+  teamProviderProfile,
 } from "./team-providers-test-support";
 
 const PROFILE_ID = "team-held-profile";
@@ -221,6 +224,107 @@ describe("A team profile record write held before it is sent", () => {
     await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
 
     expect(itemPuts()).toEqual([]);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+});
+
+describe("A team answer that arrives after its sign-in ended", () => {
+  async function pressApiKeyReplace() {
+    teamProfileRecordHttpBoundary.list = {
+      status: 200,
+      body: teamProfileRecordsBody([
+        teamProfileRecord({
+          profileId: "team-api-key",
+          harnessId: "claude",
+          name: "Team API key",
+          readerLabel: "live",
+          kind: "api_key",
+        }),
+      ]),
+    };
+    const harness = mountTeamPageThroughBoundary(
+      "admin",
+      handlers(() => []),
+      "providers",
+    );
+    await waitFor(() => {
+      expect(useAuthStore.getState().contextMetadata?.userId).toBe(
+        "team-test-user",
+      );
+    });
+    admitCurrentUserToTeamWindow();
+    const signIn = controlTeamSignIn(harness);
+    render(
+      <TeamProfileApiKeyForm
+        providerId="claude-code"
+        profile={teamProviderProfile({
+          profileId: "team-api-key",
+          label: "Team API key",
+          authStatus: "authenticated",
+          personNotice: null,
+          apiKeyConfigured: true,
+        })}
+        environmentId="env-a"
+        reread={() => harness.auth.readProfileRecords("env-a", null)}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+    const answer = deferTeamProfileRecordAnswer();
+    teamProfileRecordHttpBoundary.nextReplaceKeyAnswer = answer;
+    fireEvent.change(await screen.findByLabelText("API key"), {
+      target: { value: "synthetic-replacement-key" },
+    });
+    await userEvent.click(screen.getByRole("button", { name: "Replace key" }));
+    await waitFor(() =>
+      expect(
+        teamProfileRecordHttpBoundary.calls.some((call) =>
+          call.url.endsWith("/connect"),
+        ),
+      ).toBe(true),
+    );
+    const fail = (): void =>
+      answer.resolve({ status: 422, body: { code: "harness_token_shape" } });
+    return { harness, signIn, fail };
+  }
+
+  it("tells nothing of a failed API key replacement once another account signed in", async () => {
+    const { harness, signIn, fail } = await pressApiKeyReplace();
+
+    switchWindowTo(signIn, "user-b");
+    fail();
+    await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
+
+    expect(screen.queryByText("Couldn't save the API key.")).toBeNull();
+  });
+
+  it("tells the same account a failed API key replacement after it signed in again", async () => {
+    const { signIn, fail } = await pressApiKeyReplace();
+
+    signIn.reenter();
+    fail();
+
+    expect(await screen.findByText("Couldn't save the API key.")).toBeTruthy();
+  });
+
+  it("shows no outcome of a team colour change answered forbidden once another account signed in", async () => {
+    const { harness, signIn, editor } = await openHeldProfileEditor();
+    await userEvent.click(
+      within(editor).getByRole("button", { name: "Use color #3b82f6" }),
+    );
+    const write = deferTeamProfileItemWrite();
+    teamProfileRecordHttpBoundary.deferredItemWrite = write;
+    await userEvent.click(
+      within(editor).getByRole("button", { name: "Save changes" }),
+    );
+    await waitFor(() => expect(itemPuts()).toHaveLength(1));
+
+    switchWindowTo(signIn, "user-b");
+    write.resolve(403);
+    await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
+
+    expect(
+      screen.queryByText("You no longer have access to change these settings."),
+    ).toBeNull();
     expect(toast.error).not.toHaveBeenCalled();
   });
 });

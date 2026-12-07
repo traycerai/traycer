@@ -32,6 +32,7 @@ import { useHostAccessPromptsStore } from "@/stores/hosts/host-access-prompts-st
 
 interface PressTestAuth {
   getIdentityGeneration(): number;
+  chosenSignIn(): { identityGeneration: number; userId: string | null };
   isIdentityCurrent(generation: number): boolean;
   environmentCloud(): EnvironmentCloud;
 }
@@ -87,6 +88,10 @@ afterEach(() => {
 function authForCurrentGeneration(): PressTestAuth {
   return {
     getIdentityGeneration: () => generation.value,
+    chosenSignIn: () => ({
+      identityGeneration: generation.value,
+      userId: "viewer",
+    }),
     isIdentityCurrent: (pressedAt) => pressedAt === generation.value,
     environmentCloud: () => {
       const pressedAt = generation.value;

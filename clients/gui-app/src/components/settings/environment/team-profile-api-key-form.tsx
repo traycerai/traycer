@@ -13,6 +13,7 @@ import { Input } from "@/components/ui/input";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import {
   onPressedSignIn,
+  pressedSignInEnded,
   useAuthSavePress,
   type PressedCloudSave,
 } from "@/hooks/environment/use-environment-cloud";
@@ -68,8 +69,9 @@ export function TeamProfileApiKeyForm(props: {
         async (): Promise<EnvironmentApiKeyReplaceResult> => {
           if (auth === null) return { kind: "unauthorized" };
           const key = submittedKey.read();
+          let answer: EnvironmentApiKeyReplaceResult;
           try {
-            return await auth.replaceEnvironmentApiKey({
+            answer = await auth.replaceEnvironmentApiKey({
               environmentId: props.environmentId,
               profileId: props.profile.profileId,
               harnessId,
@@ -78,12 +80,16 @@ export function TeamProfileApiKeyForm(props: {
               expectedHostId: null,
             });
           } catch {
-            return { kind: "failed" };
+            answer = { kind: "failed" };
           }
+          if (answer.kind !== "ok" && pressedSignInEnded(pressed))
+            throw new Error(RESULT_COPY.failed);
+          return answer;
         },
       ),
     onMutate: () => setResult(null),
-    // Only a press whose sign-in ended fails; its line shows only where its notice does.
+    // Only a press whose sign-in ended fails, before or after it was sent; its
+    // line shows only where its notice does.
     onError: (error) => {
       if (!isUntoldSaveFailure(error)) setResult({ kind: "failed" });
     },

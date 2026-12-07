@@ -287,10 +287,8 @@ export function useAutoPolicySetMutation(): UseMutationResult<
       },
       onError: (error, variables, ctx) =>
         toastFromHostError(
-          // Not sent because its sign-in ended: said only where its press's notice shows.
-          ctx !== undefined &&
-            error instanceof HostRequestAbortedError &&
-            !variables.operation.onOriginSignIn()
+          // Failed, sent or not, once its sign-in ended: said only where its press's notice shows.
+          ctx !== undefined && !variables.operation.onOriginSignIn()
             ? new SettingsSaveSignInEndedError(METHOD, ctx.notice, null)
             : error,
           "Couldn't save the Auto mode policy.",

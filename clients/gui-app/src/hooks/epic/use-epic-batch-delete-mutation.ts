@@ -14,7 +14,6 @@ import {
   type UseNavigateResult,
 } from "@tanstack/react-router";
 import {
-  useMutation,
   useQueryClient,
   type QueryClient,
   type UseMutationResult,
@@ -57,6 +56,9 @@ import {
   useHostMutation,
   withHostMutationLifecycleBoundary,
 } from "@/hooks/host/use-host-query";
+import { useWritePress, type WritePress } from "@/hooks/use-write-press";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 import { withHostMutationErrorBoundary } from "@/lib/query/host-query-error-boundary";
 import { epicMutationKeys, hostQueryKeys } from "@/lib/query-keys";
 import { invalidateWorktreeListingAndBindingCaches } from "@/hooks/worktree/invalidations";
@@ -316,6 +318,11 @@ const mixedHistoryPoolIds = new WeakMap<
 interface IndeterminateDeleteLeg {
   readonly hostId: string | null;
   readonly error: HostRpcError | null;
+}
+
+interface DeleteLegOutcome {
+  readonly results: readonly BatchDeleteItemResult[];
+  readonly indeterminate: IndeterminateDeleteLeg | null;
 }
 
 const indeterminateDeleteLegs = new WeakMap<
@@ -590,12 +597,14 @@ export function useEpicBatchDelete(): UseMutationResult<
     batchDeleteRoutes.set(variables, route);
     return route;
   };
+  const press = useWritePress();
   const activePathname = useRouterState({
     select: (state) => state.location.pathname,
   });
   function dispatchDeleteLeg(
     variables: BatchDeleteEpicVariables,
     route: EpicBatchDeleteRoute,
+    write: WritePress,
   ): Promise<BatchDeleteResponse> {
     let client: HostClient<HostRpcRegistry> | null = activeClient;
     if (route.kind !== "direct" || variables.history !== undefined) {
@@ -634,7 +643,7 @@ export function useEpicBatchDelete(): UseMutationResult<
         },
       },
       variables,
-      null,
+      { write, settings: null },
     );
   }
 
@@ -642,12 +651,10 @@ export function useEpicBatchDelete(): UseMutationResult<
     variables: BatchDeleteEpicVariables,
     route: EpicBatchDeleteRoute,
     split: boolean,
-  ): Promise<{
-    readonly results: readonly BatchDeleteItemResult[];
-    readonly indeterminate: IndeterminateDeleteLeg | null;
-  }> {
+    write: WritePress,
+  ): Promise<DeleteLegOutcome> {
     try {
-      const response = await dispatchDeleteLeg(variables, route);
+      const response = await dispatchDeleteLeg(variables, route, write);
       if (!split && route.hostId !== POOL_HOST_ID)
         return { results: response.results, indeterminate: null };
       const expected = new Set([...route.sentIds, ...route.refusedIds]);
@@ -662,52 +669,64 @@ export function useEpicBatchDelete(): UseMutationResult<
           : null,
       };
     } catch (cause) {
-      const refused = epicDeleteRefusedResults.get(variables) ?? [];
-      const refusedIds = new Set(refused.map((item) => item.taskId));
-      const pendingIds = route.sentIds.filter((id) => !refusedIds.has(id));
-      if (pendingIds.length === 0) {
-        if (!split) throw cause;
-        return { results: refused, indeterminate: null };
-      }
-      const error = toHostRpcError(cause, "epic.batchDelete");
-      if (!split && route.hostId !== POOL_HOST_ID) throw error;
-      const outcome = hostWriteFailureOutcome(error, route.hostId);
-      if (outcome === "unknown") {
-        return {
-          results: refused,
-          indeterminate: { hostId: route.hostId, error },
-        };
-      }
-      if (!split) throw error;
-      const errorMessage =
-        isOwnerHostUnreachableFailure(error) ||
-        (outcome === "not-sent" && error.code === "RPC_ERROR")
-          ? OWNER_HOST_UNREACHABLE_NOTICE
-          : (batchRefusalAdvice([error], "")[0] ?? "Couldn't delete tasks.");
+      return deleteLegFailure(variables, route, split, cause);
+    }
+  }
+
+  function deleteLegFailure(
+    variables: BatchDeleteEpicVariables,
+    route: EpicBatchDeleteRoute,
+    split: boolean,
+    cause: unknown,
+  ): DeleteLegOutcome {
+    // The press's sign-in ended: the whole delete fails as that press.
+    if (cause instanceof SettingsSaveSignInEndedError) throw cause;
+    const refused = epicDeleteRefusedResults.get(variables) ?? [];
+    const refusedIds = new Set(refused.map((item) => item.taskId));
+    const pendingIds = route.sentIds.filter((id) => !refusedIds.has(id));
+    if (pendingIds.length === 0) {
+      if (!split) throw cause;
+      return { results: refused, indeterminate: null };
+    }
+    const error = toHostRpcError(cause, "epic.batchDelete");
+    if (!split && route.hostId !== POOL_HOST_ID) throw error;
+    const outcome = hostWriteFailureOutcome(error, route.hostId);
+    if (outcome === "unknown") {
       return {
-        results: [
-          ...refused,
-          ...pendingIds.map((taskId) => ({
-            taskId,
-            success: false,
-            errorMessage,
-          })),
-        ],
-        indeterminate: null,
+        results: refused,
+        indeterminate: { hostId: route.hostId, error },
       };
     }
+    if (!split) throw error;
+    const errorMessage =
+      isOwnerHostUnreachableFailure(error) ||
+      (outcome === "not-sent" && error.code === "RPC_ERROR")
+        ? OWNER_HOST_UNREACHABLE_NOTICE
+        : (batchRefusalAdvice([error], "")[0] ?? "Couldn't delete tasks.");
+    return {
+      results: [
+        ...refused,
+        ...pendingIds.map((taskId) => ({
+          taskId,
+          success: false,
+          errorMessage,
+        })),
+      ],
+      indeterminate: null,
+    };
   }
 
   async function deleteWithOutcomes(
     variables: BatchDeleteEpicVariables,
     route: EpicBatchDeleteRoute,
     poolIds: readonly string[] | undefined,
+    write: WritePress,
   ): Promise<BatchDeleteResponse> {
     const outcomes =
       poolIds === undefined
-        ? [await readDeleteLegOutcome(variables, route, false)]
+        ? [await readDeleteLegOutcome(variables, route, false, write)]
         : await Promise.all([
-            readDeleteLegOutcome(variables, route, true),
+            readDeleteLegOutcome(variables, route, true, write),
             readDeleteLegOutcome(
               { ...variables, ids: poolIds },
               {
@@ -717,6 +736,7 @@ export function useEpicBatchDelete(): UseMutationResult<
                 refusedIds: [],
               },
               true,
+              write,
             ),
           ]);
     if (poolIds === undefined && outcomes[0].indeterminate === null) {
@@ -765,20 +785,14 @@ export function useEpicBatchDelete(): UseMutationResult<
     return true;
   }
 
-  return useMutation<
+  return usePressCapturedMutation<
     BatchDeleteResponse,
     HostRpcError,
     BatchDeleteEpicVariables,
+    WritePress,
     BatchDeleteEpicMutationContext
-  >(
-    withHostMutationLifecycleBoundary("epic.batchDelete", {
-      mutationFn: (variables) =>
-        withHostMutationErrorBoundary("epic.batchDelete", async () => {
-          const route = routeFor(variables);
-          const poolIds = mixedHistoryPoolIds.get(variables);
-          indeterminateDeleteLegs.delete(variables);
-          return deleteWithOutcomes(variables, route, poolIds);
-        }),
+  >(press, {
+    ...withHostMutationLifecycleBoundary("epic.batchDelete", {
       mutationKey: epicMutationKeys.batchDelete(),
       onMutate: (variables) => {
         const hostId =
@@ -967,7 +981,14 @@ export function useEpicBatchDelete(): UseMutationResult<
         toastFromOwnerHostWriteError(error, "Couldn't delete tasks.");
       },
     }),
-  );
+    mutationFn: (variables, write) =>
+      withHostMutationErrorBoundary("epic.batchDelete", async () => {
+        const route = routeFor(variables);
+        const poolIds = mixedHistoryPoolIds.get(variables);
+        indeterminateDeleteLegs.delete(variables);
+        return deleteWithOutcomes(variables, route, poolIds, write);
+      }),
+  });
 }
 
 /**

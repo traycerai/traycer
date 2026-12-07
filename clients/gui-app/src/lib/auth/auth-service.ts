@@ -2590,7 +2590,7 @@ export class AuthService
    * before their first await and re-check through this after each one, so a
    * newer `signIn()` / `signOut()` / `dispose()` always wins over an
    * already-started save/rotate/provision. A direct bot write's caller fences
-   * its own later steps the same way (`hooks/bots/bot-write-sign-in.ts`).
+   * its own later steps the same way (`lib/auth/press-sign-in.ts`).
    */
   isIdentityCurrent(generation: number): boolean {
     return !this.disposed && generation === this.identityGeneration;

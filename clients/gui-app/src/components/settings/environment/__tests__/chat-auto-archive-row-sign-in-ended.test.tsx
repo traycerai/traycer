@@ -49,6 +49,8 @@ interface Mounted {
   readonly service: AuthService;
   readonly queryClient: QueryClient;
   readonly puts: string[];
+  /** Answers the one save that was sent with a refusal. */
+  readonly refusePut: () => void;
 }
 
 const services: AuthService[] = [];
@@ -75,9 +77,10 @@ function storedToastTitles(): unknown[] {
     .flatMap((entry) => ("title" in entry ? [entry.title] : []));
 }
 
-/** The row, with an enable press held offline on account A's sign-in. */
-async function mountWithHeldSave(): Promise<Mounted> {
+/** The row, with an enable press on account A's sign-in: held offline, or sent and unanswered. */
+async function mountWithSave(held: boolean): Promise<Mounted> {
   const puts: string[] = [];
+  const refusal: { current: () => void } = { current: () => undefined };
   const originalFetch = globalThis.fetch;
   vi.stubGlobal(
     "fetch",
@@ -95,7 +98,9 @@ async function mountWithHeldSave(): Promise<Mounted> {
         );
       if (url === TEAM_URL && init?.method === "PUT") {
         puts.push(authorization ?? "");
-        return Promise.resolve(new Response(null, { status: 500 }));
+        return new Promise<Response>((resolve) => {
+          refusal.current = () => resolve(new Response(null, { status: 500 }));
+        });
       }
       if (url === TEAM_URL)
         return Promise.resolve(
@@ -148,14 +153,24 @@ async function mountWithHeldSave(): Promise<Mounted> {
   await waitFor(() =>
     expect(mainSwitch().hasAttribute("disabled")).toBe(false),
   );
-  onlineManager.setOnline(false);
+  if (held) onlineManager.setOnline(false);
   await userEvent.click(mainSwitch());
-  await waitFor(() =>
-    expect(queryClient.getMutationCache().getAll()[0]?.state.isPaused).toBe(
-      true,
-    ),
-  );
-  return { host, service, queryClient, puts };
+  if (held) {
+    await waitFor(() =>
+      expect(queryClient.getMutationCache().getAll()[0]?.state.isPaused).toBe(
+        true,
+      ),
+    );
+  } else {
+    await waitFor(() => expect(puts).toHaveLength(1));
+  }
+  return {
+    host,
+    service,
+    queryClient,
+    puts,
+    refusePut: () => refusal.current(),
+  };
 }
 
 function mutationStatus(queryClient: QueryClient): string | undefined {
@@ -164,7 +179,7 @@ function mutationStatus(queryClient: QueryClient): string | undefined {
 
 describe("TeamChatAutoArchiveRow save whose sign-in ended while held", () => {
   it("sends nothing and says it on the open page when the same account re-enters", async () => {
-    const row = await mountWithHeldSave();
+    const row = await mountWithSave(true);
 
     await row.service.signOut();
     await row.host.tokenStore.signIn(
@@ -185,7 +200,7 @@ describe("TeamChatAutoArchiveRow save whose sign-in ended while held", () => {
   });
 
   it("sends nothing and says nothing when another account signed in", async () => {
-    const row = await mountWithHeldSave();
+    const row = await mountWithSave(true);
 
     await row.host.tokenStore.signIn(
       { token: "token-b", refreshToken: "token-b-refresh" },
@@ -201,6 +216,28 @@ describe("TeamChatAutoArchiveRow save whose sign-in ended while held", () => {
 
     await waitFor(() => expect(mutationStatus(row.queryClient)).toBe("error"));
     expect(row.puts).toEqual([]);
+    expect(storedToastTitles()).toEqual([]);
+  });
+});
+
+describe("TeamChatAutoArchiveRow save refused after it was sent, once its sign-in ended", () => {
+  it("says nothing to another account", async () => {
+    const row = await mountWithSave(false);
+
+    await row.host.tokenStore.signIn(
+      { token: "token-b", refreshToken: "token-b-refresh" },
+      { id: "user-b", email: "user-b@example.com", name: "user-b" },
+    );
+    await vi.waitFor(() => {
+      expect(row.service.getCurrentSessionSnapshot().token).toBe("token-b");
+    });
+    await waitFor(() =>
+      expect(useAuthStore.getState().contextMetadata?.userId).toBe("user-b"),
+    );
+    row.refusePut();
+
+    await waitFor(() => expect(mutationStatus(row.queryClient)).toBe("error"));
+    expect(row.puts).toEqual(["Bearer token-a"]);
     expect(storedToastTitles()).toEqual([]);
   });
 });
