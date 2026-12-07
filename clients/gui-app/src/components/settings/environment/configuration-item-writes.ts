@@ -209,18 +209,19 @@ function submitDraft(
 }
 
 /**
- * The revision a write is sent at. A write whose original was read at another
- * key renames that row: it creates its key, so its revision is null, and the
- * revision read is the old row's, in `from`.
+ * The revision a write is sent at, from its basis (`writeBasis`). A write
+ * whose original was read at another key renames that row: it creates its
+ * key, so its revision is null, and the revision read is the old row's, in
+ * `from`.
  */
 function sentRevision(
-  asked: ConfigurationItemWrite,
+  write: ConfigurationItemWrite,
   revision: number | null,
 ): {
   readonly revision: number | null;
   readonly from: EnvironmentConfigurationItemRenameFrom | null;
 } {
-  const original = renamedRow(asked);
+  const original = renamedRow(write);
   if (original === null) return { revision, from: null };
   return {
     revision: null,
@@ -476,8 +477,9 @@ export function useConfigurationItemWrites(
       failure: null,
       drafts: submitDraft(current.drafts, write, revision),
     }));
-    // `from` names the renamed row as the page reads it now.
-    const sent = sentRevision(asked, revision);
+    // `from` names the row the write was typed over, as its basis holds it:
+    // never a row a later read put on the page.
+    const sent = sentRevision(write, revision);
     const request = {
       environmentId: source.environmentId,
       kind: write.kind,
