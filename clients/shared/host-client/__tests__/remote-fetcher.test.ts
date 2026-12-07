@@ -119,6 +119,29 @@ describe("fetchRegisteredHostsViaHttp", () => {
     );
   });
 
+  it("cancels the body of a non-2xx answer it does not read", async () => {
+    const cancelled = vi.fn<() => void>();
+    const cancelRan = new Promise<void>((resolve) => {
+      cancelled.mockImplementation(resolve);
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(
+        async () =>
+          new Response(new ReadableStream({ cancel: cancelled }), {
+            status: 500,
+          }),
+      ),
+    );
+
+    await expect(fetchRegisteredHostsViaHttp(AUTHN, "x")).resolves.toEqual({
+      kind: "network-error",
+    });
+    await cancelRan;
+
+    expect(cancelled).toHaveBeenCalledTimes(1);
+  });
+
   it("maps a thrown fetch (transport/timeout) to network-error", async () => {
     vi.stubGlobal(
       "fetch",
