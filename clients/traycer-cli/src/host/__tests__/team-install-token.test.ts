@@ -40,6 +40,27 @@ import {
   type PreparedTeamTokenInstall,
 } from "../team-install-token";
 
+const fsHooks = vi.hoisted(() => {
+  const hooks: { beforeRemoval: ((path: string) => void) | null } = {
+    beforeRemoval: null,
+  };
+  return hooks;
+});
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    rm: async (
+      path: Parameters<typeof actual.rm>[0],
+      options: Parameters<typeof actual.rm>[1],
+    ): Promise<void> => {
+      fsHooks.beforeRemoval?.(String(path));
+      await actual.rm(path, options);
+    },
+  };
+});
+
 const TOKEN = "tkn_AbC123._~+/=-xyz";
 const POSIX_MODES = process.platform !== "win32";
 
@@ -69,6 +90,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  fsHooks.beforeRemoval = null;
   vi.restoreAllMocks();
   vi.useRealTimers();
   restoreEnv("HOME", savedHome);
@@ -882,6 +904,40 @@ describe("withStagedTeamToken", () => {
         earlier.map((file) => basename(file)).sort(),
       );
       for (const file of earlier)
+        await expect(readFile(file, "utf8")).resolves.toBe(`earlier ${file}`);
+    });
+
+    it("leaves the stage that is there when the cancel lands while the refusal file is being removed", async () => {
+      const stagePath = hostTeamInstallTokenPath(environment);
+      const refusal = identityFile(environment, "team-install-refused.json");
+      await mkdir(dirname(stagePath), { recursive: true });
+      const kept = [
+        stagePath,
+        identityFile(environment, "team-install-completed.json"),
+        identityFile(environment, RECORD),
+      ];
+      for (const file of [...kept, refusal])
+        await writeFile(file, `earlier ${file}`);
+      fsHooks.beforeRemoval = (path) => {
+        if (path === refusal) process.emit("SIGINT");
+      };
+      const run = vi.fn(async () => ({ exitCode: 0 as const }));
+
+      const settlement = await observeSettlement(
+        withStagedTeamToken(environment, TOKEN, resolvedEnvironmentId, run),
+      );
+
+      if (settlement.status === "fulfilled") {
+        throw new Error("expected the cancelled run to reject");
+      }
+      expect(settlement.reason).toBeInstanceOf(CommandCancelled);
+      expect(settlement.reason).toEqual(new CommandCancelled("SIGINT"));
+      expect(run).not.toHaveBeenCalled();
+      // The removal the cancel landed in went through; nothing after it did.
+      expect((await readdir(dirname(stagePath))).sort()).toEqual(
+        kept.map((file) => basename(file)).sort(),
+      );
+      for (const file of kept)
         await expect(readFile(file, "utf8")).resolves.toBe(`earlier ${file}`);
     });
 

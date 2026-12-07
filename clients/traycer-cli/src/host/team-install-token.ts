@@ -58,8 +58,9 @@ async function acquireInstallLock(
  * A sibling temp file and rename prevent a partial credential read.
  *
  * `cancelled` ends the wait for the token file's lock, and a stage it aborts
- * throws having retired and published nothing. Every throw leaves before the
- * rename: once the stage is published this returns.
+ * throws having published nothing, and having retired nothing unless the
+ * cancel landed while the refusal file was being removed. Every throw leaves
+ * before the rename: once the stage is published this returns.
  */
 async function stageTeamInstallToken(
   environment: Environment,
@@ -89,6 +90,8 @@ async function stageTeamInstallToken(
       cancelled.throwIfAborted();
       // A retry can carry the very same token and selector.
       await rm(join(dirname(path), INSTALL_REFUSAL_FILE), { force: true });
+      // A cancel during that removal must not replace the stage that is there.
+      cancelled.throwIfAborted();
       await rename(temporary, path);
     } catch (error) {
       await rm(temporary, { force: true });
