@@ -10,7 +10,6 @@
  * the registry, with NO React involved. One test mounts `TestEpicSessionTab`
  * to check the same entry through the public provider surface.
  */
-import { OwedBodyWork } from "@/stores/epics/open-epic/runtime/worker/owed-body-work";
 import { use, useEffect, type ReactNode } from "react";
 import {
   act,
@@ -22610,15 +22609,6 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
         { word: "tk2", publishedSeq: 8 },
       ]);
       expect(archivedPositions(rig)).toEqual([5, 8]);
-      const archive = rig.sourceHandle.readAcknowledgedBodyCarry?.(
-        rig.artifactId,
-      );
-      assertTestFixture(archive?.[0], "expected the first acknowledged cut");
-      const prefixSequence = archive[0].source.includedLocalSequence;
-      const credit = vi.spyOn(OwedBodyWork.prototype, "creditArchive");
-      onTestFinished(() => credit.mockRestore());
-      const creditedSequences = () =>
-        credit.mock.calls.map(([, source]) => source.includedLocalSequence);
       const {
         pool,
         guid,
@@ -22631,7 +22621,6 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
       // An ACK at 6 whose state vector is still the seed cannot prove the
       // archived second word, even though its position advanced.
       await acknowledgeSuccessor(pool, guid, poolSeed, 6);
-      expect(creditedSequences()).toEqual([prefixSequence]);
       expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(true);
 
       const writes = applySuccessorWrites(pool, guid, poolSeed);
@@ -22642,7 +22631,6 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
         ),
       ).toEqual([PUBLISHED, "tk1", "other window", "tk2"]);
       expectSuccessorBody(rig, pool, [PUBLISHED, "tk1", "other window", "tk2"]);
-      expect(creditedSequences()).toEqual([prefixSequence]);
 
       // The current ACK at 8 includes the placement bytes and retires the
       // remaining word without replaying a duplicate update.

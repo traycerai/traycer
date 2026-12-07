@@ -683,7 +683,53 @@ function insertionOrderViolations(
   return errors;
 }
 
-function violations(triple: Triple, replay: ReplayResult): string[] {
+/**
+ * Slots whose peer paragraph is the writer's own middle state. Placed key by
+ * key, the head already holds the writer's words up to there, so the slot is
+ * completed in place. One aggregate cut has no middle state and keeps the
+ * peer's paragraph beside the writer's.
+ */
+function ownPrefixSlots(triple: Triple): Set<string> {
+  const base = new Map(triple.base);
+  const middle = new Map(triple.middle);
+  const local = new Map(triple.local);
+  return new Set(
+    triple.peer.flatMap(([slot, text]) => {
+      const own = middle.get(slot);
+      const final = local.get(slot);
+      return own === text &&
+        own !== base.get(slot) &&
+        final !== undefined &&
+        final !== own
+        ? [slot]
+        : [];
+    }),
+  );
+}
+
+/** The aggregate's peer-then-writer pair for a completed slot, read as one. */
+function withoutLandedPrefix(
+  texts: readonly string[],
+  triple: Triple,
+  completed: ReadonlySet<string>,
+): string[] {
+  const middle = new Map(triple.middle);
+  const local = new Map(triple.local);
+  const pairs = [...completed].map((slot) => [
+    middle.get(slot),
+    local.get(slot),
+  ]);
+  return texts.filter(
+    (text, index) =>
+      !pairs.some(([own, final]) => text === own && texts[index + 1] === final),
+  );
+}
+
+function violations(
+  triple: Triple,
+  replay: ReplayResult,
+  completed: ReadonlySet<string>,
+): string[] {
   const errors: string[] = [];
   if (!replay.reversedMatches) errors.push("opposite delivery order diverges");
   const base = new Map(triple.base);
@@ -698,7 +744,7 @@ function violations(triple: Triple, replay: ReplayResult): string[] {
   const actualPeer = replay.peer.map(({ slot, actual }) => [slot, actual]);
   const expectedPeerText = expectedPeer.map(([slot, text]) => [
     slot,
-    triple.uncontested?.includes(slot)
+    triple.uncontested?.includes(slot) || completed.has(slot)
       ? (triple.local.find(([localSlot]) => localSlot === slot)?.[1] ?? text)
       : text,
   ]);
@@ -725,21 +771,29 @@ function violations(triple: Triple, replay: ReplayResult): string[] {
   }
   if (replay.placements.some(({ placed }) => !placed))
     errors.push("cut still unplaced");
-  return [...errors, ...placementOrderViolations(triple, replay, base)];
+  const beside = {
+    ...triple,
+    local: triple.local.filter(([slot]) => !completed.has(slot)),
+  };
+  return [...errors, ...placementOrderViolations(beside, replay, base)];
 }
 
 function expectReplayHistories(triples: readonly Triple[]): void {
   const failures = triples.flatMap((triple) => {
     const source = sourceHistory(triple);
+    const completed = ownPrefixSlots(triple);
     const one = runReplay(triple, [source.combined]);
     const two = runReplay(triple, source.successive);
     const errors = [
-      ...violations(triple, one).map((error) => "one cut: " + error),
-      ...violations(triple, two).map((error) => "two cuts: " + error),
+      ...violations(triple, one, new Set()).map((error) => "one cut: " + error),
+      ...violations(triple, two, completed).map(
+        (error) => "two cuts: " + error,
+      ),
     ];
     if (
-      JSON.stringify(collapseAdjacent(one.texts)) !==
-      JSON.stringify(collapseAdjacent(two.texts))
+      JSON.stringify(
+        collapseAdjacent(withoutLandedPrefix(one.texts, triple, completed)),
+      ) !== JSON.stringify(collapseAdjacent(two.texts))
     )
       errors.push("one- and two-cut results differ");
     if (errors.length === 0) return [];
@@ -1084,6 +1138,7 @@ describe("authored paragraph continuity across body writes", () => {
       name: "finishes the authored paragraph beside a competing edit",
       peerText: "Peer changed slot",
       combinedText: ["Peer changed slot", final],
+      successiveText: ["Peer changed slot", final],
       combinedWrite: true,
       firstWrite: true,
     },
@@ -1091,32 +1146,39 @@ describe("authored paragraph continuity across body writes", () => {
       name: "finishes the authored paragraph beside an independently equal endpoint",
       peerText: final,
       combinedText: [final],
+      successiveText: [final, final],
       combinedWrite: false,
       firstWrite: true,
     },
     {
-      name: "creates an authored paragraph after an earlier zero-byte peer match",
+      name: "completes the matched paragraph after an earlier zero-byte peer match",
       peerText: first,
       combinedText: [first, final],
+      successiveText: [final],
       combinedWrite: true,
       firstWrite: false,
     },
-  ])("$name", ({ peerText, combinedText, combinedWrite, firstWrite }) => {
-    const triple = { ...namedTriple, peer: [["slot", peerText] as const] };
-    const { combined, successive } = sourceHistory(triple);
-    const peer = [{ slot: "slot", text: peerText, index: 0, actual: peerText }];
-    const one = runReplay(triple, [combined]);
-    expect(one.texts).toEqual(combinedText);
-    expect(one.peer).toEqual(peer);
-    expect(one.placements).toEqual([{ placed: true, write: combinedWrite }]);
-    const two = runReplay(triple, successive);
-    expect(two.texts).toEqual([peerText, final]);
-    expect(two.peer).toEqual(peer);
-    expect(two.placements).toEqual([
-      { placed: true, write: firstWrite },
-      { placed: true, write: true },
-    ]);
-  });
+  ])(
+    "$name",
+    ({ peerText, combinedText, successiveText, combinedWrite, firstWrite }) => {
+      const triple = { ...namedTriple, peer: [["slot", peerText] as const] };
+      const { combined, successive } = sourceHistory(triple);
+      const peer = [
+        { slot: "slot", text: peerText, index: 0, actual: peerText },
+      ];
+      const one = runReplay(triple, [combined]);
+      expect(one.texts).toEqual(combinedText);
+      expect(one.peer).toEqual(peer);
+      expect(one.placements).toEqual([{ placed: true, write: combinedWrite }]);
+      const two = runReplay(triple, successive);
+      expect(two.texts).toEqual(successiveText);
+      expect(two.peer).toEqual([{ ...peer[0], actual: successiveText[0] }]);
+      expect(two.placements).toEqual([
+        { placed: true, write: firstWrite },
+        { placed: true, write: true },
+      ]);
+    },
+  );
 
   it("preserves a seed-proved peer match while other paragraphs write", () => {
     const base: Body = [
@@ -1161,116 +1223,55 @@ describe("authored paragraph continuity across body writes", () => {
       applyCut(successive[1]);
       expect(bodyText(authority)).toEqual(["A1", "B2"]);
       applyCut(successive[2]);
-      expect(bodyText(authority)).toEqual(["A1", "A2", "B2"]);
-      const authored = elementAt(authority, 1);
+      expect(bodyText(authority)).toEqual(["A2", "B2"]);
       applyCut(successive[3]);
-      expect(bodyText(authority)).toEqual(["A1", "A3", "B2"]);
-      expect(bodyElements(authority)).toEqual([peer, authored, right]);
+      expect(bodyText(authority)).toEqual(["A3", "B2"]);
+      expect(bodyElements(authority)).toEqual([peer, right]);
       expect(peer.get(0)).toBe(peerText);
     } finally {
       authority.destroy();
     }
   });
 
-  it.each([
-    {
-      interval: "first captured edit",
-      single: true,
-      start: 0,
-      end: 0,
-      reads: 1,
-      expected: ["L2", "R1", "R2"],
-    },
-    {
-      interval: "both edits",
-      single: false,
-      start: 0,
-      end: 1,
-      reads: 1,
-      expected: ["L2", "R2"],
-    },
-    {
-      interval: "second edit",
-      single: false,
-      start: 1,
-      end: 1,
-      reads: 1,
-      expected: ["L1", "L2", "R2"],
-    },
-    {
-      interval: "later captured edit",
-      single: true,
-      start: 2,
-      end: 2,
-      reads: 0,
-      expected: ["L1", "L2", "R1", "R2"],
-    },
-  ])(
-    "credits the $interval interval only on its proved destination",
-    ({ start, end, expected, single, reads }) => {
-      const version = (left: string, right: string): Body => [
-        ["left", left],
-        ["right", right],
-      ];
-      const { successive } = authoredHistory(version("L", "R"), [
-        version("L1", "R"),
-        version("L1", "R1"),
-        version("L2", "R2"),
-      ]);
-      const content = version("L1", "R1");
-      const credited = makeAuthority(content);
-      const independent = new Y.Doc();
-      independent.clientID = 106;
-      writeVersion(independent, [], content);
-      const work = new OwedBodyWork();
-      try {
-        for (const authority of [credited, independent]) {
-          for (const source of successive.slice(0, 2)) {
-            const result = stage(authority, { source, sourceBinding, work });
-            expect(result.placedCarries).toHaveLength(1);
-            expect(result.update).toBeNull();
-          }
-        }
-        const readBasis = vi.fn(() => successive[start].baseUpdate);
-        const readEndpoint = vi.fn(() => successive[end].localUpdate);
-        const interval = {
-          ...successive[end],
-          ...(single
-            ? {
-                rawUpdate: Y.diffUpdate(
-                  successive[end].localUpdate,
-                  Y.encodeStateVectorFromUpdate(successive[start].baseUpdate),
-                ),
-              }
-            : {}),
-          get baseUpdate() {
-            return readBasis();
-          },
-          get localUpdate() {
-            return readEndpoint();
-          },
-        };
-        const snapshot = Y.snapshot(credited);
-        work.creditArchive(sourceBinding, interval, snapshot);
-        expect(readBasis).toHaveBeenCalledTimes(reads);
-        expect(readEndpoint).toHaveBeenCalledTimes(reads);
-        for (const authority of [credited, independent]) {
-          const result = stage(authority, {
-            source: successive[2],
-            sourceBinding,
-            work,
-          });
+  it("completes the later cut in place on every copy of the seed", () => {
+    const version = (left: string, right: string): Body => [
+      ["left", left],
+      ["right", right],
+    ];
+    const { successive } = authoredHistory(version("L", "R"), [
+      version("L1", "R"),
+      version("L1", "R1"),
+      version("L2", "R2"),
+    ]);
+    const content = version("L1", "R1");
+    const matching = makeAuthority(content);
+    const independent = new Y.Doc();
+    independent.clientID = 106;
+    writeVersion(independent, [], content);
+    const work = new OwedBodyWork();
+    try {
+      for (const authority of [matching, independent]) {
+        for (const source of successive.slice(0, 2)) {
+          const result = stage(authority, { source, sourceBinding, work });
           expect(result.placedCarries).toHaveLength(1);
-          apply(authority, result.update);
+          expect(result.update).toBeNull();
         }
-        expect(bodyText(credited)).toEqual(expected);
-        expect(bodyText(independent)).toEqual(["L1", "L2", "R1", "R2"]);
-      } finally {
-        credited.destroy();
-        independent.destroy();
       }
-    },
-  );
+      for (const authority of [matching, independent]) {
+        const result = stage(authority, {
+          source: successive[2],
+          sourceBinding,
+          work,
+        });
+        expect(result.placedCarries).toHaveLength(1);
+        apply(authority, result.update);
+        expect(bodyText(authority)).toEqual(["L2", "R2"]);
+      }
+    } finally {
+      matching.destroy();
+      independent.destroy();
+    }
+  });
 
   it("drops peer alignment when the source binding is released", () => {
     const triple = { ...namedTriple, peer: [["slot", first] as const] };
@@ -1344,7 +1345,7 @@ describe("authored paragraph continuity across body writes", () => {
       expect(staged.placedCarries).toHaveLength(3);
       expect(staged.update).not.toBeNull();
       apply(authority, staged.update);
-      expect(bodyText(authority)).toEqual(["A1", "A2", "B1"]);
+      expect(bodyText(authority)).toEqual(["A2", "B1"]);
       expect(elementAt(authority, 0)).toBe(peer);
     } finally {
       candidate.destroy();
