@@ -153,7 +153,7 @@ class Harness {
     appendFileSync(join(this.dir, "harness.jsonl"), `${JSON.stringify({ t: Date.now(), ...event })}\n`);
   };
   private mode: ProbeDestinationMode = "A";
-  private credentialMode: "partition" | "per-tab" = "partition";
+  private credentialMode: "partition" | "per-tab" | "carrier" = "partition";
   private realmMode: "fixed" | "per-challenge" = "fixed";
   private realmCounter = 0;
   private proxy: ProbeProxy | null = null;
@@ -219,7 +219,9 @@ class Harness {
         const partition = this.partitions.get(partitionName);
         if (partition !== undefined) {
           if (partition.credential === null) {
-            partition.credential = this.mint(`p:${partition.name}`, "A");
+            // Carrier mode: a fresh partition credential carries nothing until
+            // main names a carrier for the partition.
+            partition.credential = this.mint(`p:${partition.name}`, this.credentialMode === "carrier" ? "none" : "A");
           }
           credential = partition.credential;
         }
@@ -616,7 +618,8 @@ class Harness {
         this.note({ ev: "mode", mode: this.mode });
         return { mode: this.mode };
       case "credential-mode":
-        this.credentialMode = args.credentialMode === "per-tab" ? "per-tab" : "partition";
+        this.credentialMode =
+          args.credentialMode === "per-tab" ? "per-tab" : args.credentialMode === "carrier" ? "carrier" : "partition";
         return { credentialMode: this.credentialMode };
       case "realm-mode":
         this.realmMode = args.realmMode === "per-challenge" ? "per-challenge" : "fixed";
@@ -744,6 +747,62 @@ class Harness {
         this.keepGrantOnLinkDrop = args.keepOnLinkDrop === true;
         if (this.upstream !== null) this.upstream.keepGrantOnLinkDrop = this.keepGrantOnLinkDrop;
         return { keepOnLinkDrop: this.keepGrantOnLinkDrop };
+      }
+      case "carrier": {
+        // P2 carrier rows: the partition's one credential is carried on one
+        // task's grant. `task: null` ends the carrier: the credential then
+        // opens no upstream.
+        const partition = this.partitions.get(String(args.partition));
+        if (partition === undefined) throw new Error("no such partition");
+        if (partition.credential === null) {
+          partition.credential = this.mint(`p:${partition.name}`, "none");
+        }
+        const header = partition.credential.header;
+        const previous = this.credentials.get(header)?.taskKey ?? "none";
+        let released = false;
+        if (args.releasePrevious === true && previous !== "none" && this.upstream !== null) {
+          const epicId = this.tasks.get(previous);
+          if (epicId !== undefined) released = await this.upstream.releaseTask(epicId, previous);
+        }
+        const next = typeof args.task === "string" ? args.task : "none";
+        this.credentials.set(header, { label: `p:${partition.name}`, taskKey: next });
+        let grantMs: number | null = null;
+        if (next !== "none") {
+          const epicId = this.tasks.get(next);
+          if (epicId === undefined || this.upstream === null) throw new Error("unknown task or no relay");
+          const started = performance.now();
+          await this.upstream.ensureGrant(epicId, next);
+          grantMs = Math.round(performance.now() - started);
+        }
+        this.note({ ev: "carrier", partition: partition.name, from: previous, to: next, released });
+        return { from: previous, to: next, released, grantMs, heldTasks: this.upstream?.heldTasks().length ?? 0 };
+      }
+      case "proxy-probe": {
+        // A connection to the app proxy carrying the partition's credential,
+        // made from main; only the status comes back.
+        const partition = this.partitions.get(String(args.partition));
+        if (partition === undefined || partition.credential === null || this.proxy === null) {
+          throw new Error("no partition credential");
+        }
+        const header = partition.credential.header;
+        const port = this.proxy.port;
+        const target = String(args.url);
+        const status = await new Promise<number | string>((resolve) => {
+          const request = http.request(
+            { host: "127.0.0.1", port, method: "GET", path: target, headers: { "Proxy-Authorization": header, Host: new URL(target).host } },
+            (response) => {
+              response.resume();
+              resolve(response.statusCode ?? "none");
+            },
+          );
+          request.on("error", (error) => resolve(`error:${(error as NodeJS.ErrnoException).code ?? "unknown"}`));
+          request.setTimeout(15_000, () => {
+            request.destroy();
+            resolve("timeout");
+          });
+          request.end();
+        });
+        return { status };
       }
       case "relay-cut":
         this.relay?.cut("rt-probe harness cut");

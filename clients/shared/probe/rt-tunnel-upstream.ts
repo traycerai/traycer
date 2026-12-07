@@ -133,6 +133,11 @@ export class TunnelUpstream {
     };
   }
 
+  /** P2 carrier rows: create a task's grant now, before any connection needs it. */
+  async ensureGrant(epicId: string, taskLabel: string): Promise<void> {
+    await this.currentGrant(epicId, taskLabel);
+  }
+
   heldTasks(): readonly string[] {
     return [...this.grants.keys()];
   }
