@@ -280,6 +280,7 @@ export function registerBrowserViewIpc(
     // even with saved logins off or no tile opened this run, and opening it is
     // what installs the observer the suppression mutes.
     const jars = primaryProfileJars();
+    const forgettingUserId = jarPlanePrincipal()?.userId ?? null;
     // A forget names no site, so it takes the serializer's barrier over every
     // one of them: an observed merge for ANY domain that is mid-flight
     // finishes first, and one that arrives during the forget waits until the
@@ -297,6 +298,27 @@ export function registerBrowserViewIpc(
               // worse. The other jar still gets its turn for the same reason.
               failure ??= { error };
               log.warn("[browser-view] primary session clear failed", {
+                error: describeLogError(error),
+              });
+            }
+          }
+          // Remote partitions must be suppressed, cleared, and forgotten BEFORE
+          // closing/recreating native tabs: closing a live remote primary guest
+          // flushes onPartitionLastTabClosed and emits tabReleased immediately.
+          if (forgettingUserId !== null) {
+            try {
+              await forgetRemoteLoginsForUser(
+                forgettingUserId,
+                (hostId, forget) =>
+                  sessions.sendForgetRemotePartitionCookies(
+                    forgettingUserId,
+                    hostId,
+                    forget,
+                  ),
+              );
+            } catch (error) {
+              failure ??= { error };
+              log.warn("[browser-view] remote partition clear failed", {
                 error: describeLogError(error),
               });
             }
@@ -1443,16 +1465,6 @@ export function registerBrowserViewIpc(
       }
       const revision = await recordForgetAllBrowserLogins();
       await forgetEveryBrowserLogin();
-      const forgettingUserId = jarPlanePrincipal()?.userId ?? null;
-      if (forgettingUserId !== null) {
-        await forgetRemoteLoginsForUser(forgettingUserId, (hostId, forget) =>
-          sessions.sendForgetRemotePartitionCookies(
-            forgettingUserId,
-            hostId,
-            forget,
-          ),
-        );
-      }
       // Only once the jars are actually empty. Recorded after rather than with
       // the forget, so a crash in between leaves the clear pending and the
       // next launch re-runs it.
