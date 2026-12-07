@@ -899,15 +899,25 @@ function commitSavedText(
     key,
     os: snap.item.os,
     value: snap.value,
-    original: snap.currentItem,
+    original: renameSource(snap),
   });
+}
+
+/**
+ * The row a saved row's write is typed over: the row as read or, once a read
+ * no longer lists it, the row its held draft was typed over. A source a
+ * teammate removed stays a rename's precondition, so the service refuses the
+ * retry rather than the retry recreating it.
+ */
+function renameSource(snap: SavedTextCommit): ConfigurationItem | null {
+  return snap.currentItem ?? snap.draft?.original ?? null;
 }
 
 /**
  * Where a saved row's write goes: its own key, or the person's new name. An
  * unmount never renames, so it writes nothing once the name was changed. A
- * name that is not a variable name, or a row no longer read, snaps back to the
- * saved name and the value is written as it stands.
+ * name that is not a variable name, or one typed on a row with no source to
+ * rename, snaps back to the saved name and the value is written as it stands.
  */
 function savedTextKey(
   snap: SavedTextCommit,
@@ -917,7 +927,7 @@ function savedTextKey(
   const name = snap.name.trim();
   if (name === snap.displayName) return item.key;
   if (trigger === "unmount") return null;
-  if (!NAME_PATTERN.test(name) || snap.currentItem === null) {
+  if (!NAME_PATTERN.test(name) || renameSource(snap) === null) {
     snap.onName(snap.displayName);
     return item.key;
   }

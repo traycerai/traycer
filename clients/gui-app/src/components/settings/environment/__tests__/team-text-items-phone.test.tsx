@@ -332,6 +332,65 @@ describe("TeamTextItems on a phone", () => {
     expect(puts).toHaveLength(1);
   });
 
+  it("keeps a rename a rename when a teammate deleted its source, so a second Save never writes the old name", async () => {
+    let items = [variable("development", 1, "any")];
+    const puts: unknown[] = [];
+    const harness = mountTeamPage(poolSource("editor"), {
+      "environment.configuration.items": () => ({ items }),
+    });
+    harness.cloudResponses.set(
+      "PUT /api/v3/environments/env-a/items/variable",
+      (request) => {
+        puts.push(request.body);
+        items = [];
+        return authnAnswer(409, { code: "revision_conflict", current: null });
+      },
+    );
+    renderPhone(<TextItemsPage />, harness);
+    await screen.findByRole("region", { name: "NODE_ENV" });
+    const dialog = await openPreview("NODE_ENV", "development");
+    fireEvent.change(within(dialog).getByLabelText("Name for NODE_ENV"), {
+      target: { value: "NEXT_ENV" },
+    });
+    fireEvent.change(within(dialog).getByLabelText("Value for NODE_ENV"), {
+      target: { value: "staging" },
+    });
+
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(puts).toHaveLength(1));
+    const open = await screen.findByRole("dialog");
+    await waitFor(() =>
+      expect(within(open).getByRole("button", { name: "Save" })).toHaveProperty(
+        "disabled",
+        false,
+      ),
+    );
+    await userEvent.click(within(open).getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(puts).toHaveLength(2));
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole("dialog")).getByRole("button", {
+          name: "Save",
+        }),
+      ).toHaveProperty("disabled", false),
+    );
+    expect(puts).toMatchObject([
+      {
+        key: "NEXT_ENV",
+        revision: null,
+        value: { value: "staging" },
+        from: { key: "NODE_ENV", os: "any", revision: 1 },
+      },
+      {
+        key: "NEXT_ENV",
+        revision: null,
+        value: { value: "staging" },
+        from: { key: "NODE_ENV", os: "any", revision: 1 },
+      },
+    ]);
+  });
+
   it("writes the original key, scope and revision for a changed value", async () => {
     let items = [variable("development", 4, "linux")];
     const harness = mountTeamPage(poolSource("editor"), {
