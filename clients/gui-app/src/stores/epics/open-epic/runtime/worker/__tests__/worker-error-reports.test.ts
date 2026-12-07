@@ -190,7 +190,7 @@ describe("worker error reports with webWorkerIntegration", () => {
 
   it("opts the worker in once, and the worker stays quiet until then", async () => {
     await resetSentry();
-    const sent = startWebWorkerClient();
+    const sent = startWebWorkerClient(undefined);
     const file = appFile();
     const { page, worker } = openPorts();
     const fromWorker = record(page);
@@ -216,11 +216,49 @@ describe("worker error reports with webWorkerIntegration", () => {
     expect(eventsFrom(sent)).toEqual([]);
   });
 
+  it("reports a forwarded rejection only after the turn that received it", async () => {
+    await resetSentry();
+    const sent = startWebWorkerClient(undefined);
+    const { page, worker } = openPorts();
+    enrollWorkerForErrorReports(pageChannel(page));
+    // The page stops the rejection message, so a second listener never sees
+    // it. Holding the queued task is what shows the gap: the message has been
+    // handled, and nothing is captured until that task runs.
+    const queued: Array<() => void> = [];
+    const original = globalThis.queueMicrotask.bind(globalThis);
+    globalThis.queueMicrotask = (callback: () => void) => {
+      queued.push(callback);
+    };
+    try {
+      worker.postMessage({
+        __traycerWorkerRejection: {
+          message: "queued rejection",
+          stack: null,
+        },
+      });
+      await turn();
+      expect(eventsFrom(sent)).toEqual([]);
+      expect(queued).toHaveLength(1);
+      const report = queued[0];
+      globalThis.queueMicrotask = original;
+      report();
+      expect(eventsFrom(sent)).toHaveLength(1);
+      expect(fieldOf(exceptionOf(eventsFrom(sent)[0]), "value")).toBe(
+        "queued rejection",
+      );
+    } finally {
+      globalThis.queueMicrotask = original;
+    }
+  });
+
   it("sends a message-only fatal when the stack is null", async () => {
     await resetSentry();
-    const sent = startWebWorkerClient();
+    const sent = startWebWorkerClient(undefined);
 
     reportRuntimeWorkerFatal("the worker failed to load", null);
+    expect(eventsFrom(sent)).toEqual([]);
+    await Promise.resolve();
+    expect(eventsFrom(sent)).toHaveLength(1);
     await flushed();
 
     const events = eventsFrom(sent);
@@ -237,11 +275,12 @@ describe("worker error reports with webWorkerIntegration", () => {
 
   it("keeps only a served file, and redacts any other frame file", async () => {
     await resetSentry();
-    const sent = startWebWorkerClient();
+    const sent = startWebWorkerClient(undefined);
     const file = appFile();
+    const queried = `${file}?account=${USER_ID}#${TEAM_ID}`;
     const stack = [
       "Error: boom",
-      `    at tick (${file}:12:4)`,
+      `    at tick (${queried}:12:4)`,
       "    at other (https://cdn.example/lib.js:3:2)",
       "    at local (/home/synthetic-user/worker.js:4:1)",
     ].join("\n");
@@ -251,14 +290,8 @@ describe("worker error reports with webWorkerIntegration", () => {
 
     const frames = framesOf(eventsFrom(sent)[0]);
     // `debug_id` is the SDK's annotation on the way to `debug_meta`.
-    const allowed = [
-      "colno",
-      "debug_id",
-      "filename",
-      "function",
-      "in_app",
-      "lineno",
-    ];
+    // The function name is not one of the fields gui-app keeps.
+    const allowed = ["colno", "debug_id", "filename", "in_app", "lineno"];
     const filenames = frames.map((frame) => {
       expect(keysOf(frame).every((key) => allowed.includes(key))).toBe(true);
       return fieldOf(frame, "filename");
@@ -270,11 +303,15 @@ describe("worker error reports with webWorkerIntegration", () => {
     ]);
     expect(JSON.stringify(frames)).not.toContain("synthetic-user");
     expect(JSON.stringify(frames)).not.toContain("cdn.example");
+    expect(JSON.stringify(frames)).not.toContain(USER_ID);
+    expect(JSON.stringify(frames)).not.toContain(TEAM_ID);
+    expect(JSON.stringify(frames)).not.toContain('"function"');
+    expect(JSON.stringify(frames)).not.toContain("tick");
   });
 
   it("forwards an Error as its message and stack, and anything else as its type", async () => {
     await resetSentry();
-    const sent = startWebWorkerClient();
+    const sent = startWebWorkerClient(undefined);
     const file = appFile();
     const { page, worker } = openPorts();
     const side = workerScope(worker, debugIdMap(file));
@@ -292,6 +329,16 @@ describe("worker error reports with webWorkerIntegration", () => {
         throw new Error("getter");
       },
     });
+    const { proxy, revoke } = Proxy.revocable({ userId: USER_ID }, {});
+    revoke();
+    const hostile = new Proxy(
+      { email: EMAIL },
+      {
+        getPrototypeOf() {
+          throw new Error("prototype");
+        },
+      },
+    );
     const reasons: unknown[] = [
       error,
       { userId: USER_ID, teamId: TEAM_ID, email: EMAIL },
@@ -299,6 +346,8 @@ describe("worker error reports with webWorkerIntegration", () => {
       [ARRAY_SECRET],
       null,
       thrown,
+      proxy,
+      hostile,
     ];
     for (const reason of reasons) {
       side.reject(reason);
@@ -317,7 +366,9 @@ describe("worker error reports with webWorkerIntegration", () => {
       "Non-Error rejection: string",
       "Non-Error rejection: array",
       "Non-Error rejection: null",
-      "Non-Error rejection: error",
+      "Unreadable rejection",
+      "Unreadable rejection",
+      "Unreadable rejection",
     ]);
     const objectEvent = eventsFrom(sent)[1];
     expect(fieldOf(objectEvent, "extra")).toBeUndefined();
@@ -337,7 +388,7 @@ describe("worker error reports with webWorkerIntegration", () => {
 
   it("maps a stack-keyed debug id onto a fatal and a rejection", async () => {
     await resetSentry();
-    const sent = startWebWorkerClient();
+    const sent = startWebWorkerClient(undefined);
     const file = appFile();
     const { page, worker } = openPorts();
     const side = workerScope(worker, debugIdMap(file));
@@ -359,9 +410,9 @@ describe("worker error reports with webWorkerIntegration", () => {
       expect(images).toEqual([
         { type: "sourcemap", code_file: file, debug_id: DEBUG_ID },
       ]);
-      const filenames = framesOf(event).map((frame) =>
-        fieldOf(frame, "filename"),
-      );
+      const frames = framesOf(event);
+      expect(JSON.stringify(frames)).not.toContain('"function"');
+      const filenames = frames.map((frame) => fieldOf(frame, "filename"));
       expect(filenames).toContain(file);
     }
   });

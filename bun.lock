@@ -250,6 +250,7 @@
         "@capacitor/push-notifications": "8.1.2",
         "@capacitor/share": "8.0.1",
         "@sentry/browser": "catalog:",
+        "@sentry/core": "catalog:",
         "capacitor-native-settings": "8.2.0",
         "capacitor-secure-storage-plugin": "0.13.0",
         "react": "catalog:",

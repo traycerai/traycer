@@ -14,9 +14,13 @@
  * rejection reduced to an Error's message and stack, or to the type of any
  * other reason. The page reports those, and the runtime's bridge `fatal`, as
  * events it builds from a closed set of fields: a fixed type, the message,
- * and stack frames cut to file, line, column and function. No raw reason,
- * cause or serialized object reaches Sentry, and the shell's `beforeSend`
- * masks the message like any other report's.
+ * and stack frames cut to file, line and column. No raw reason, cause or
+ * serialized object reaches Sentry, and the shell's own way out projects and
+ * masks these like any other report.
+ *
+ * Reporting is best-effort on both sides: reading a hostile rejection falls
+ * back to a fixed description, and the page reports after the code that
+ * handles the failure has run, never inside it.
  */
 import {
   captureEvent,
@@ -29,6 +33,11 @@ const OPT_IN_KEY = "__traycerWorkerErrorReports";
 const REJECTION_KEY = "__traycerWorkerRejection";
 /** A frame's file that the app did not serve itself could be any text. */
 const UNKNOWN_FILE = "<redacted>";
+/** What a rejection is reported as when reading it throws. */
+const UNREADABLE_REJECTION: WorkerFailure = {
+  message: "Unreadable rejection",
+  stack: null,
+};
 
 /** What the page needs of a worker, or of anything standing in for one. */
 export interface WorkerMessageChannel {
@@ -97,29 +106,33 @@ export function listenForErrorReportOptIn(scope: SentryWorkerScope): void {
  * An Error's message and stack, or for any other reason only its type: never
  * its fields, which may hold anything, and never the object itself, whose
  * copy across threads could run its getters or fail outright.
+ *
+ * Every read is guarded: a revoked proxy throws from `instanceof` itself, and
+ * a throw here would become the worker's own failure and end the runtime. The
+ * fallback says only that the reason could not be read, and never touches it
+ * again.
  */
 function describeRejection(rejection: unknown): WorkerFailure {
-  const reason = fieldOf(rejection, "reason");
-  if (reason instanceof Error) {
-    try {
+  try {
+    const reason = fieldOf(rejection, "reason");
+    if (reason instanceof Error) {
       return {
         message: typeof reason.message === "string" ? reason.message : "",
         stack: typeof reason.stack === "string" ? reason.stack : null,
       };
-    } catch {
-      // A throwing getter: fall back to the type alone.
     }
+    return {
+      message: `Non-Error rejection: ${typeOfReason(reason)}`,
+      stack: null,
+    };
+  } catch {
+    return UNREADABLE_REJECTION;
   }
-  return {
-    message: `Non-Error rejection: ${typeOfReason(reason)}`,
-    stack: null,
-  };
 }
 
 function typeOfReason(reason: unknown): string {
   if (reason === null) return "null";
   if (Array.isArray(reason)) return "array";
-  if (reason instanceof Error) return "error";
   return typeof reason;
 }
 
@@ -158,7 +171,21 @@ export function reportRuntimeWorkerFatal(
   reportWorkerFailure("fatal", { message, stack });
 }
 
+/**
+ * Queued, never run in place: the caller is handling the failure - for a
+ * fatal, tearing the runtime down - and a report that threw or ran long would
+ * do it inside that handling.
+ */
 function reportWorkerFailure(
+  kind: "fatal" | "rejection",
+  failure: WorkerFailure,
+): void {
+  queueMicrotask(() => {
+    captureWorkerFailure(kind, failure);
+  });
+}
+
+function captureWorkerFailure(
   kind: "fatal" | "rejection",
   failure: WorkerFailure,
 ): void {
@@ -188,30 +215,32 @@ function reportWorkerFailure(
 }
 
 /**
- * A frame cut to file, line, column and function. The file is kept only when
- * the app served it itself - that is what its debug id resolves - and is
- * otherwise replaced, since a frame's file can be any text.
+ * A frame cut to file, line and column; the uploaded sourcemaps restore its
+ * function from those. The file is kept only when the app served it - that is
+ * what its debug id resolves - and then without any query or fragment, since
+ * a frame's file can be any text.
  */
 function projectFrame(frame: StackFrame): StackFrame {
   return {
-    filename: servedByTheApp(frame.filename) ? frame.filename : UNKNOWN_FILE,
-    function: frame.function,
+    filename: servedPathOf(frame.filename) ?? UNKNOWN_FILE,
     lineno: frame.lineno,
     colno: frame.colno,
     in_app: frame.in_app,
   };
 }
 
-function servedByTheApp(filename: string | undefined): boolean {
-  if (filename === undefined) return false;
+function servedPathOf(filename: string | undefined): string | undefined {
+  if (filename === undefined) return undefined;
   let file: URL;
   try {
     file = new URL(filename);
   } catch {
-    return false;
+    return undefined;
   }
   const page = new URL(globalThis.location.href);
-  return file.protocol === page.protocol && file.host === page.host;
+  return file.protocol === page.protocol && file.host === page.host
+    ? `${file.protocol}//${file.host}${file.pathname}`
+    : undefined;
 }
 
 function isMessageCarrying(event: unknown, key: string): boolean {

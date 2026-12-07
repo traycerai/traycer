@@ -128,11 +128,16 @@ device. Android sets no `android:screenOrientation`.
   its origin (`src/sentry.ts`): a path names the person, team, environment,
   organisation or session it acts on, and no list of route words can tell a
   word from a value in a parameter's place. The router keeps an in-memory
-  history, so the trail has no navigation entries. `beforeSend` and
-  `beforeBreadcrumb` also mask every report's free text by shape
-  (`src/report-text-mask.ts`: emails, UUIDs, prefixed and mixed tokens, long
-  numbers, URLs cut to their origin) - never by a list of known id formats,
-  which a new format would slip past. The installed app adds
+  history, so the trail has no navigation entries. The phone's only way out
+  is its transport (`src/report-egress.ts`): every envelope is rebuilt there
+  from named fields alone - an event's tags and contexts are the shell's
+  approved copies, a frame keeps its position and a bundle file the app
+  serves, sessions keep counts, and every other item type is dropped - so a
+  field nobody listed never leaves, whoever set it. Free text in it is masked
+  by shape (`src/report-text-mask.ts`: emails, URLs, host names, tokens with a
+  digit, UUIDs, prefixed ids), never by a list of known id formats, which a
+  new format would slip past; `beforeBreadcrumb` applies the same breadcrumb
+  projection at record time. The installed app adds
   `webWorkerIntegration` after `init`, which is what makes gui-app report the
   epic runtime worker's failures (`worker-error-reports.ts`: it opts each
   worker in, then reports its debug ids, reduced rejections and bridge

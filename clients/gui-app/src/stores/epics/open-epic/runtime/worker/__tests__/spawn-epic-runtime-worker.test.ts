@@ -801,7 +801,7 @@ describe("the negotiated manifest crossing to the worker", () => {
 
   it("reports a bridge fatal and does not report a worker fault", async () => {
     await resetSentry();
-    const sent = startWebWorkerClient();
+    const sent = startWebWorkerClient(undefined);
 
     try {
       const faulted = createFixture(false);
@@ -824,6 +824,7 @@ describe("the negotiated manifest crossing to the worker", () => {
           {},
         ),
       );
+      fatalHandle.ready.catch(() => undefined);
       fatal.pair.worker.post(
         {
           frame: "event",
@@ -831,8 +832,12 @@ describe("the negotiated manifest crossing to the worker", () => {
         },
         [],
       );
-      const flushedFatal = await flush(2_000);
-      if (!flushedFatal) throw new Error("Sentry client did not flush");
+      expect(fatal.terminate).toHaveBeenCalled();
+      expect(
+        mainEvents(fatal.pair).some((event) => event.kind === "shutdown"),
+      ).toBe(true);
+      expect(eventsFrom(sent)).toEqual([]);
+      await Promise.resolve();
       const events = eventsFrom(sent);
       expect(events).toHaveLength(1);
       const exception = arrayOf(
@@ -844,6 +849,53 @@ describe("the negotiated manifest crossing to the worker", () => {
       expect(JSON.stringify(events)).not.toContain("module failed to load");
       fatalHandle.dispose();
     } finally {
+      await resetSentry();
+    }
+  });
+
+  it("finishes teardown even when the report's stack parse throws", async () => {
+    await resetSentry();
+    const sent = startWebWorkerClient(() => {
+      throw new Error("parser blew up");
+    });
+    const queued: Array<() => void> = [];
+    const original = globalThis.queueMicrotask.bind(globalThis);
+    globalThis.queueMicrotask = (callback: () => void) => {
+      queued.push(callback);
+    };
+    const fatal = createFixture(false);
+    const fatalHandle = spawnEpicRuntimeWorker(
+      spawnOptions(
+        { createWorker: () => fatal.worker, projection: SILENT_PROJECTION },
+        {},
+      ),
+    );
+    fatalHandle.ready.catch(() => undefined);
+    try {
+      fatal.pair.worker.post(
+        {
+          frame: "event",
+          event: {
+            kind: "fatal",
+            message: "runtime blew up",
+            stack:
+              "Error: runtime blew up\n    at tick (http://localhost:3000/assets/app.js:1:1)",
+          },
+        },
+        [],
+      );
+      expect(fatal.terminate).toHaveBeenCalledTimes(1);
+      expect(eventsFrom(sent)).toEqual([]);
+      expect(queued).toHaveLength(1);
+      const report = queued[0];
+      expect(() => {
+        report();
+      }).toThrow("parser blew up");
+      expect(fatal.terminate).toHaveBeenCalledTimes(1);
+      expect(eventsFrom(sent)).toEqual([]);
+    } finally {
+      globalThis.queueMicrotask = original;
+      fatalHandle.dispose();
       await resetSentry();
     }
   });

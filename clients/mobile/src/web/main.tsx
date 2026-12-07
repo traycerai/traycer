@@ -7,6 +7,7 @@ import { PushNotifications } from "@capacitor/push-notifications";
 import {
   addIntegration as addSentryIntegration,
   init as initSentry,
+  makeFetchTransport,
   webWorkerIntegration,
 } from "@sentry/browser";
 import {
@@ -192,7 +193,7 @@ function bootstrap(): void {
   // `init` nor the device and app info read after it reads anything of the
   // kind. A `null` here (no DSN baked - every local build) leaves reporting
   // off and gui-app's own `isInitialized()` gate false, exactly as before.
-  const sentryOptions = sentryInitOptions(config);
+  const sentryOptions = sentryInitOptions(config, makeFetchTransport);
   if (sentryOptions !== null) {
     initSentry(sentryOptions);
     // Startup never waits on the native calls behind it. The dev browser tab

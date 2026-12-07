@@ -5,12 +5,7 @@ import {
   setTag,
   type Breadcrumb,
   type BrowserOptions,
-  type ErrorEvent,
 } from "@sentry/browser";
-import {
-  deepScrubSentryRecord,
-  deepScrubSentryValue,
-} from "@traycer/protocol/utils/text/sentry-scrub";
 import {
   URL_BEARING_KEYS,
   scrubSentryBreadcrumbInPlace,
@@ -18,7 +13,13 @@ import {
   scrubSentrySpanInPlace,
   scrubSentryTransactionInPlace,
 } from "@traycer-clients/shared/platform/sentry-scrub";
-import { NO_ORIGIN, maskIdentifyingText, originOf } from "./report-text-mask";
+import {
+  closedReportTransport,
+  projectBreadcrumb,
+  type ApprovedReportDetails,
+  type TransportFactory,
+} from "./report-egress";
+import { REDACTED, originOf } from "./report-text-mask";
 
 /**
  * The slice of the baked config that decides crash reporting. Narrowed so the
@@ -47,55 +48,16 @@ function reduceBreadcrumbUrlsToOriginInPlace(breadcrumb: Breadcrumb): void {
   for (const key of URL_BEARING_KEYS) {
     const value: unknown = data[key];
     if (value === undefined) continue;
-    data[key] = typeof value === "string" ? originOf(value) : NO_ORIGIN;
-  }
-}
-
-/**
- * A report's free text masked (`report-text-mask.ts`): its message, each
- * exception's value, and the text of its trail.
- */
-function maskEventTextInPlace(event: ErrorEvent): void {
-  if (event.message !== undefined) {
-    event.message = maskIdentifyingText(event.message);
-  }
-  if (event.logentry?.message !== undefined) {
-    event.logentry.message = maskIdentifyingText(event.logentry.message);
-  }
-  if (event.logentry?.params !== undefined) {
-    const params = deepScrubSentryValue(
-      event.logentry.params,
-      maskIdentifyingText,
-    );
-    event.logentry.params = Array.isArray(params) ? params : [];
-  }
-  for (const exception of event.exception?.values ?? []) {
-    if (exception.value !== undefined) {
-      exception.value = maskIdentifyingText(exception.value);
-    }
-  }
-  for (const breadcrumb of event.breadcrumbs ?? []) {
-    maskBreadcrumbTextInPlace(breadcrumb);
-  }
-}
-
-/** A trail entry's free text masked: its message and every string it carries. */
-function maskBreadcrumbTextInPlace(breadcrumb: Breadcrumb): void {
-  if (breadcrumb.message !== undefined) {
-    breadcrumb.message = maskIdentifyingText(breadcrumb.message);
-  }
-  if (breadcrumb.data !== undefined) {
-    breadcrumb.data = deepScrubSentryRecord(
-      breadcrumb.data,
-      maskIdentifyingText,
-    );
+    data[key] = typeof value === "string" ? originOf(value) : REDACTED;
   }
 }
 
 /**
  * Crash-reporting options for the mobile shell, or `null` when reporting is
  * OFF - every build with no DSN baked, which is every local build by default.
- * The caller passes the result straight to `@sentry/browser`'s `init`.
+ * The caller passes the result straight to `@sentry/browser`'s `init`, and
+ * `network` is the transport that sends to Sentry; the options wrap it in the
+ * closed projection (`report-egress.ts`), which is the phone's only way out.
  *
  * `@sentry/browser`, on purpose, and NOT `@sentry/capacitor`. gui-app reports
  * its error-boundary catches through `@sentry/browser` too
@@ -124,14 +86,18 @@ function maskBreadcrumbTextInPlace(breadcrumb: Breadcrumb): void {
  * events, and no list of route words can tell a word from a value in a
  * parameter's place. That cut reads the URL as recorded, before the shared
  * scrub, whose own pass turns an opaque `blob:` URL into something that no
- * longer parses as one. Both `beforeSend` and `beforeBreadcrumb` then mask
- * the free text of a report and its trail - messages, exception values,
- * console lines - by shape (`report-text-mask.ts`): emails, UUIDs, prefixed
- * and mixed tokens, long numbers, and URLs cut to their origin. The shared
- * scrub only knows credential patterns and home-folder names, and an error's
- * text can name an account. The transaction/span hooks are inert
- * until a tracing integration exists and are registered anyway, so adding one
- * cannot reopen `url.full` - `beforeSend` never sees a transaction.
+ * longer parses as one. Last, `beforeBreadcrumb` cuts the entry to the closed
+ * set of fields the transport keeps (`projectBreadcrumb`), its free text
+ * masked by shape (`report-text-mask.ts`). The transaction/span hooks are
+ * inert until a tracing integration exists and are registered anyway, so
+ * adding one cannot reopen `url.full` - `beforeSend` never sees a transaction.
+ *
+ * The hooks clean early; the transport is the guarantee. Every envelope is
+ * rebuilt there from named fields alone, with its free text masked: the
+ * shared scrub only knows credential patterns and home-folder names, an
+ * error's text can name an account, and an event can carry structured fields
+ * (tags, user, extra) the hooks never read. It also covers what `beforeSend`
+ * never sees: the SDK's report of its own processing failures, and sessions.
  *
  * Errors only: the `traycer-mobile` project was created with Tracing and Logs
  * unchecked, and there is no `browserTracingIntegration` here, so a
@@ -152,7 +118,7 @@ function maskBreadcrumbTextInPlace(breadcrumb: Breadcrumb): void {
  * its unhandled rejections, reduced; and the bridge `fatal` it sends when it
  * catches a throw. The desktop and the dev browser tab add no such
  * integration and report none of them. gui-app builds those events from a
- * closed set of fields, and `beforeSend` scrubs and masks them like any
+ * closed set of fields, and they leave through the same projection as any
  * other.
  *
  * No `setUser` and `sendDefaultPii: false`: the account is not attached to
@@ -161,6 +127,7 @@ function maskBreadcrumbTextInPlace(breadcrumb: Breadcrumb): void {
  */
 export function sentryInitOptions(
   config: SentryBakedConfig,
+  network: TransportFactory,
 ): BrowserOptions | null {
   if (config.sentryDsn.length === 0) {
     return null;
@@ -170,16 +137,15 @@ export function sentryInitOptions(
     environment: config.environment,
     attachStacktrace: true,
     sendDefaultPii: false,
+    transport: closedReportTransport(network, approvedBuildAndPhoneDetails),
     beforeSend: (event) => {
       scrubSentryEventInPlace(event);
-      maskEventTextInPlace(event);
       return event;
     },
     beforeBreadcrumb: (breadcrumb) => {
       reduceBreadcrumbUrlsToOriginInPlace(breadcrumb);
       scrubSentryBreadcrumbInPlace(breadcrumb);
-      maskBreadcrumbTextInPlace(breadcrumb);
-      return breadcrumb;
+      return projectBreadcrumb(breadcrumb);
     },
     beforeSendTransaction: (event) => {
       scrubSentryTransactionInPlace(event);
@@ -216,10 +182,7 @@ function approveContext(name: string, context: ApprovedContext): void {
  * copies safe to put on an event: only what the shell itself built, never a
  * value another event processor added or changed.
  */
-export function approvedBuildAndPhoneDetails(): {
-  tags: Record<string, string>;
-  contexts: Record<string, Record<string, string | boolean>>;
-} {
+export function approvedBuildAndPhoneDetails(): ApprovedReportDetails {
   const contexts: Record<string, Record<string, string | boolean>> = {};
   for (const [name, context] of Object.entries(approved.contexts)) {
     contexts[name] = { ...context };

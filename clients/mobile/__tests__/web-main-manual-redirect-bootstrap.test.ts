@@ -12,9 +12,13 @@ const sentrySdk = vi.hoisted(() => {
     workerIntegration,
     init: vi.fn(),
     addIntegration: vi.fn(),
+    makeFetchTransport: vi.fn(),
     webWorkerIntegration: vi.fn(() => workerIntegration),
   };
 });
+const shellSentry = vi.hoisted(() => ({
+  sentryInitOptions: vi.fn(() => ({ dsn: "https://public@sentry.invalid/1" })),
+}));
 const WINDOW_LINEAGE_KEY = "traycer-gui-app:window-lineage";
 
 vi.mock("react-dom/client", () => ({
@@ -38,6 +42,7 @@ vi.mock("@capacitor/push-notifications", () => ({ PushNotifications: {} }));
 vi.mock("@sentry/browser", () => ({
   init: sentrySdk.init,
   addIntegration: sentrySdk.addIntegration,
+  makeFetchTransport: sentrySdk.makeFetchTransport,
   webWorkerIntegration: sentrySdk.webWorkerIntegration,
 }));
 vi.mock("capacitor-native-settings", () => ({
@@ -115,7 +120,7 @@ vi.mock("../src/mobile-runner-host", () => ({
   },
 }));
 vi.mock("../src/sentry", () => ({
-  sentryInitOptions: () => ({ dsn: "https://public@sentry.invalid/1" }),
+  sentryInitOptions: shellSentry.sentryInitOptions,
   attachBuildAndPhoneDetails: vi.fn(),
 }));
 vi.mock("../src/device-describer", () => ({ MobileDeviceDescriber: class {} }));
@@ -203,6 +208,11 @@ describe("mobile entry fetch installation", () => {
 
       const firstLineage = await mockGuiAppWithRealWindowLineage();
       await import("../src/web/main");
+      // The SDK's own network transport is what the closed projection wraps.
+      expect(shellSentry.sentryInitOptions).toHaveBeenCalledWith(
+        expect.anything(),
+        sentrySdk.makeFetchTransport,
+      );
       expect(sentrySdk.webWorkerIntegration).toHaveBeenCalledWith({
         worker: [],
       });
