@@ -194,13 +194,19 @@ device. Android sets no `android:screenOrientation`.
   freezes (iOS: app hangs over 2 s and watchdog terminations; Android:
   ANRs from Android's own exit record from Android 11 and native crashes
   from it from Android 12, read at the next launch by the main process only,
-  and below Android 11 ANRs from a watchdog in every process), no sessions,
-  tracing, replay, screenshots, network breadcrumbs or client reports.
+  and below Android 11 ANRs from a watchdog in every process), no sessions
+  (iOS: every sentry-cocoa session carries its installation id, stable per
+  install, so the page keeps counting app runs), tracing, replay,
+  screenshots, network breadcrumbs or client reports.
   `beforeSend` rebuilds every event from an allow-list: the exception's type,
   its wording and the stack, threads with their names, the page's approved
   `device` / `os` / `app` fields plus the memory readings the SDK takes
   (Android: `memory_size`, `free_memory`, `low_memory`), the `commit` and
-  `webview` tags, lifecycle breadcrumbs, binary paths cut to the file name, and
+  `webview` tags, what the page forwards through `TraycerCrashContext` (iOS
+  `CrashContextPlugin.swift`) by its shape - the `screen` tag, one fixed word,
+  the `browser` and `screen_details` contexts, numbers and short fixed strings,
+  and its trail entries whole - lifecycle breadcrumbs, binary paths cut to the
+  file name, and
   `sdk.settings.infer_ip: "never"` (without it Sentry stores the IP of an Apple
   event; Android's SDK sends no such setting and no IP is stored for its
   events). They meet the page's bar above this way: native crash wording and
@@ -210,14 +216,21 @@ device. Android sets no `android:screenOrientation`.
   platform's wording is sent as it is. A lifecycle breadcrumb, live or
   persisted, leaves only with one of the SDK's states or a class-name `screen`,
   and the type, level and time the SDK gives it. A fingerprint leaves only from
-  a fixed list: the web view report's, and on Android also the SDK's own ANR
+  a fixed list: the web view report's, built from its own checked tags, and on
+  Android also the SDK's own ANR
   fingerprints. Keep it closed: a field it does not name never leaves the phone,
   save one exception on Android, whose serializer adds `sdk.packages` and
   `sdk.integrations` (the SDK's own module names, the same in every install)
   after `beforeSend`. One more report,
-  `Web view content process ended` at level error with tag `webview` (`main` /
-  `host_page`; Android adds `render_process`: `crashed` / `killed`), when a web
-  view's content process dies; recovery is what it was (iOS:
+  `Web view content process ended: <screen>` (plus ` (in background)`) at level
+  error with tags `webview` (`main` / `host_page`), `screen` and `app_state`
+  (`in_use` / `background`; Android adds `render_process`: `crashed` /
+  `killed`), grouped by platform, screen and those states, when a web view's
+  content process dies. iOS states no reason, and counts an end as in the
+  background when it is reported while the app is in the background or within
+  10 s of the app's return from it (iOS reports a process it reclaimed while
+  the app was suspended only once the app is back), so an end in use within
+  10 s of a return reads as background. Recovery is what it was (iOS:
   `SandboxNavigationGuard` forwards to Capacitor's handler,
   `HostPageViewController` closes the page; Android:
   `WebContentProcessGoneListener` lets WebView end the app as before, and
