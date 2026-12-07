@@ -479,6 +479,21 @@ describe("the sandbox card of a create call", () => {
         offered: ["Open", "Destroy"],
       },
       {
+        id: "sbx-suspending",
+        overrides: { state: "suspending" },
+        offered: ["Open", "Destroy"],
+      },
+      {
+        id: "sbx-stopping",
+        overrides: { state: "stopping" },
+        offered: ["Open", "Destroy"],
+      },
+      {
+        id: "sbx-destroying",
+        overrides: { state: "destroying" },
+        offered: ["Open"],
+      },
+      {
         id: "sbx-creating",
         overrides: { state: "creating" },
         offered: ["Open"],
@@ -979,6 +994,30 @@ describe("the sandbox card of a create call", () => {
     expect(buttonsOf("sbx-frozen")).toEqual([
       "Open sbx-frozen",
       "Destroy sbx-frozen",
+    ]);
+  });
+
+  it("tags the idle period only while the idle clock runs", async () => {
+    const states = ["awake", "suspended", "stopped"] as const;
+    serveList(
+      states.map((state) =>
+        row(`sbx-${state}`, { state, burst: true, idleMinutes: 12 }),
+      ),
+    );
+    mount(
+      <>
+        {states.map((state) => (
+          <CreateCallRegion key={state} sandboxId={`sbx-${state}`} />
+        ))}
+      </>,
+    );
+    await screen.findByRole("button", { name: "Open sbx-awake" });
+
+    const shape = ["Linux", "2 vCPU", "4 GB"];
+    expect(states.map((state) => tagsOf(`sbx-${state}`))).toEqual([
+      [...shape, "Destroys itself after 12 idle min"],
+      shape,
+      shape,
     ]);
   });
 

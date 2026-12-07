@@ -181,16 +181,36 @@ export function sandboxShapeTags(shape: {
 }
 
 /**
- * What the sandbox does when idle, as a tag: an agent's own sandbox destroys
- * itself where a kept one suspends. `idleMinutes` is the period in effect,
- * the row's own or else its configuration's default; `null` (neither is
- * known) says nothing, since a period the app made up could be wrong.
+ * Whether the sandbox's idle clock runs, or will once it is up: nothing
+ * suspends or destroys a sandbox for idleness while it rests, moves to rest,
+ * fails or goes.
+ */
+export function sandboxIdleClockRuns(state: HostSandboxState): boolean {
+  return (
+    state === "awake" ||
+    state === "creating" ||
+    state === "resuming" ||
+    state === "starting"
+  );
+}
+
+/**
+ * What the sandbox does when idle, as a tag, while its idle clock runs: an
+ * agent's own sandbox destroys itself where a kept one suspends.
+ * `idleMinutes` is the period in effect, the row's own or else its
+ * configuration's default; `null` (neither is known) says nothing, since a
+ * period the app made up could be wrong.
  */
 export function sandboxIdleTag(
-  summary: Pick<SandboxSummary, "burst" | "kind">,
+  summary: Pick<SandboxSummary, "burst" | "kind" | "state">,
   idleMinutes: number | null,
 ): string | null {
-  if (summary.kind === "automation" || idleMinutes === null) return null;
+  if (
+    summary.kind === "automation" ||
+    idleMinutes === null ||
+    !sandboxIdleClockRuns(summary.state)
+  )
+    return null;
   return summary.burst
     ? sentenceCase(burstIdleShortLine(idleMinutes))
     : idleLine(idleMinutes);

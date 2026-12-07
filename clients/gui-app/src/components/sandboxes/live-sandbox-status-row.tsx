@@ -71,13 +71,10 @@ export function LiveSandboxStatusRow(
     isCardVerb(operation.verb)
       ? sandboxOperationShown(operation, (verb) => cardOffers(offer, verb))
       : null;
-  const quiet = sandboxStatusQuiet(summary.state);
-  const idleTag = quiet
-    ? null
-    : sandboxIdleTag(
-        summary,
-        summary.idleMinutes ?? STAGE_DEFAULT_IDLE_MINUTES,
-      );
+  const idleTag = sandboxIdleTag(
+    summary,
+    summary.idleMinutes ?? STAGE_DEFAULT_IDLE_MINUTES,
+  );
   const shape = sandboxShapeTags(summary);
   return (
     <SandboxStatusRow
@@ -97,7 +94,7 @@ export function LiveSandboxStatusRow(
           <SandboxCardFailure summary={summary} failure={failure} />
         )
       }
-      quiet={quiet}
+      quiet={sandboxStatusQuiet(summary.state)}
       className={props.className}
       testId={props.testId}
     />
