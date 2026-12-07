@@ -1,3 +1,4 @@
+import { isUntoldSaveFailure } from "@/lib/environment/settings-save-follow";
 import { useEffect, useState, type ReactElement } from "react";
 import { QrCode, Smartphone, TriangleAlert } from "lucide-react";
 import type { MintLinkLoginCodeResponse } from "@traycer/protocol/auth/link-login";
@@ -721,8 +722,10 @@ export function LinkPhonePanel() {
           setDecidedCode(decidedOn);
           restartCode();
         },
-        onError: () => {
-          setRespondFailedCode(submittedDecision.read());
+        // A press whose sign-in ended says so only to the account that made it.
+        onError: (error) => {
+          if (!isUntoldSaveFailure(error))
+            setRespondFailedCode(submittedDecision.read());
         },
         onSettled: submittedDecision.clear,
       },

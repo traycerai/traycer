@@ -72,6 +72,9 @@ export function useSandboxAutomationOpen(
       onWritePress(
         write,
         "sandboxes.automation.open",
+        target === null
+          ? "Couldn't start Automations. Retry it from Settings ▸ Sandboxes."
+          : "Couldn't open this team sandbox.",
         async (): Promise<SandboxAutomationOpened> => {
           if (binding === null) {
             throw new Error("Sign in to start Automations.");

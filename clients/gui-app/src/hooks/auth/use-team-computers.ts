@@ -1,7 +1,12 @@
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import {
+  onWritePress,
+  useWritePress,
+  type WritePress,
+} from "@/hooks/use-write-press";
 import { refreshComputerPlacementReads } from "@/hooks/environment/environment-host-list-key";
 import {
   queryOptions,
-  useMutation,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
@@ -68,35 +73,42 @@ export function useTeamComputerClaim(
   const runnerHost = useRunnerHost();
   const queryClient = useQueryClient();
   const auth = binding?.auth ?? null;
-  return useMutation({
+  const press = useWritePress();
+  return usePressCapturedMutation(press, {
     mutationKey: authMutationKeys.claimTeamComputer(environmentId),
     retry: false,
-    mutationFn: async (hostId: string) => {
-      if (
-        auth === null ||
-        userId === null ||
-        useAuthStore.getState().contextMetadata?.userId !== userId
-      )
-        throw new Error("Sign in to claim this computer.");
-      const result = await auth.releaseTeamComputer(hostId, environmentId);
-      if (result.kind === "ok") {
-        noteHostMembershipChanged(hostId);
-        // This person made the claim: it is not a teammate's to tell them.
-        noteOwnClaim(userId, { environmentId, hostId });
-        return;
-      }
-      if (result.kind === "not-computer")
-        throw new Error("A sandbox cannot be claimed as a computer.");
-      if (result.kind === "not-found")
-        throw new Error("This computer is no longer available to claim.");
-      if (result.kind === "unauthorized")
-        throw new Error(
-          "Sign in as a member of this team to claim this computer.",
-        );
-      throw new Error(
+    mutationFn: (hostId: string, write: WritePress) =>
+      onWritePress(
+        write,
+        "teamComputers.claim",
         "Could not claim this computer. Refresh the list to check what changed.",
-      );
-    },
+        async (): Promise<void> => {
+          if (
+            auth === null ||
+            userId === null ||
+            useAuthStore.getState().contextMetadata?.userId !== userId
+          )
+            throw new Error("Sign in to claim this computer.");
+          const result = await auth.releaseTeamComputer(hostId, environmentId);
+          if (result.kind === "ok") {
+            noteHostMembershipChanged(hostId);
+            // This person made the claim: it is not a teammate's to tell them.
+            noteOwnClaim(userId, { environmentId, hostId });
+            return;
+          }
+          if (result.kind === "not-computer")
+            throw new Error("A sandbox cannot be claimed as a computer.");
+          if (result.kind === "not-found")
+            throw new Error("This computer is no longer available to claim.");
+          if (result.kind === "unauthorized")
+            throw new Error(
+              "Sign in as a member of this team to claim this computer.",
+            );
+          throw new Error(
+            "Could not claim this computer. Refresh the list to check what changed.",
+          );
+        },
+      ),
     onSuccess: onClaimed,
     onSettled: (_data, _error, hostId) => {
       void queryClient.invalidateQueries({

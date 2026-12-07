@@ -78,6 +78,7 @@ export function useSandboxPatch(
       onWritePress(
         write,
         "sandboxes.patch",
+        "Couldn't save the sandbox's settings.",
         async (): Promise<SandboxPatchOutcome> => {
           if (binding === null) {
             throw new Error("Sign in to change this sandbox.");

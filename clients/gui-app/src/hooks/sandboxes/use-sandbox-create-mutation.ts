@@ -114,6 +114,7 @@ export function useSandboxCreate(
       onWritePress(
         write,
         "sandboxes.create",
+        "Couldn't create the sandbox.",
         async (): Promise<SandboxCreateAccepted> => {
           if (binding === null) {
             throw new SandboxCreateError(

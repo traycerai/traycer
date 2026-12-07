@@ -21,6 +21,7 @@ import { getHostBindingSnapshot } from "@/lib/host/runtime";
 import { queryClient } from "@/lib/query-client";
 import { authQueryKeys, sandboxMutationKeys } from "@/lib/query-keys";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
+import { pressSignIn } from "@/lib/auth/press-sign-in";
 import { formatCreditsRequired } from "@/lib/sandboxes/sandbox-pricing";
 import {
   sandboxCreditShortLine,
@@ -430,8 +431,12 @@ function runSandboxWake(input: {
   // its outcome, a credit shortfall included, is the first account's. The next
   // wake under the right account starts fresh.
   const startedBy = signedInUserId();
+  // Its press's sign-in too: a same account signed in again is another one.
+  const signIn = pressSignIn(auth);
   const current = (): boolean =>
-    signedInUserId() === startedBy && input.onOriginSignIn?.() !== false;
+    signIn.isCurrent() &&
+    signedInUserId() === startedBy &&
+    input.onOriginSignIn?.() !== false;
   const observer = new QueryMutationObserver<SandboxWakeRun>(client, {
     mutationKey: sandboxMutationKeys.wake(hostId),
     mutationFn: () =>

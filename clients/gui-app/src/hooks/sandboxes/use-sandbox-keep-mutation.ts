@@ -70,6 +70,7 @@ export function useSandboxKeep(
       onWritePress(
         write,
         "sandboxes.keep",
+        "Couldn't keep the sandbox.",
         async (): Promise<SandboxKeepOutcome> => {
           if (binding === null) {
             throw new Error("Sign in to keep this sandbox.");

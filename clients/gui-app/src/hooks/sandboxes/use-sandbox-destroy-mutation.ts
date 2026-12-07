@@ -139,7 +139,7 @@ export function sandboxDestroyMutationOptions(
       userId: request === undefined ? signedInUserId() : request.startedBy,
     }),
     mutationFn: (request, write) =>
-      failedOnPress(write, DESTROY_METHOD, async (): Promise<boolean> => {
+      failedOnPress(write, DESTROY_METHOD, "Couldn't destroy the sandbox.", async (): Promise<boolean> => {
       if (binding === null) {
         throw new Error("Sign in to destroy this sandbox.");
       }
@@ -151,7 +151,7 @@ export function sandboxDestroyMutationOptions(
               sandboxId,
               request.startedBy,
             );
-      const result = await sendOnPress(write, DESTROY_METHOD, () => {
+      const result = await sendOnPress(write, DESTROY_METHOD, "Couldn't destroy the sandbox.", () => {
         const viewer = signedInUserId();
         if (viewer !== null) {
           recordEndedSandboxHost(target.hostId, {

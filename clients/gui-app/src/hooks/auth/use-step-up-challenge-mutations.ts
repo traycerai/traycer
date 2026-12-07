@@ -1,4 +1,10 @@
-import { useMutation, type UseMutationResult } from "@tanstack/react-query";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import {
+  onWritePress,
+  useWritePress,
+  type WritePress,
+} from "@/hooks/use-write-press";
+import type { UseMutationResult } from "@tanstack/react-query";
 import type { StepUpChallengeResponse } from "@traycer/protocol/auth/devices-sessions";
 import type {
   RetainedStepUpVerifyResponse,
@@ -41,16 +47,23 @@ export function useAuthRequestStepUpChallenge(): UseMutationResult<
   void
 > {
   const binding = useHostBinding();
-  return useMutation({
+  const press = useWritePress();
+  return usePressCapturedMutation(press, {
     mutationKey: authMutationKeys.requestStepUpChallenge(),
-    mutationFn: async (): Promise<StepUpChallengeResponse> => {
-      if (binding === null) {
-        throw new Error("Sign in again to verify this action.");
-      }
-      return unwrapStepUpChallengeResult(
-        await binding.auth.requestStepUpChallenge(),
-      );
-    },
+    mutationFn: (_variables: void, write: WritePress) =>
+      onWritePress(
+        write,
+        "stepUp.request",
+        "Couldn't send a verification code. Try again.",
+        async (): Promise<StepUpChallengeResponse> => {
+          if (binding === null) {
+            throw new Error("Sign in again to verify this action.");
+          }
+          return unwrapStepUpChallengeResult(
+            await binding.auth.requestStepUpChallenge(),
+          );
+        },
+      ),
   });
 }
 
@@ -59,16 +72,23 @@ export function useAuthVerifyStepUpChallenge(
   clearCodeInput: () => void,
 ): UseMutationResult<RetainedStepUpVerifyResponse, Error, void> {
   const binding = useHostBinding();
-  return useMutation({
+  const press = useWritePress();
+  return usePressCapturedMutation(press, {
     mutationKey: authMutationKeys.verifyStepUpChallenge(),
     onSettled: clearCodeInput,
-    mutationFn: async (): Promise<RetainedStepUpVerifyResponse> => {
-      if (binding === null) {
-        throw new Error("Sign in again to verify this action.");
-      }
-      return unwrapStepUpVerifyResult(
-        await binding.auth.verifyStepUpChallenge(readCode()),
-      );
-    },
+    mutationFn: (_variables: void, write: WritePress) =>
+      onWritePress(
+        write,
+        "stepUp.verify",
+        "Couldn't verify that code. Try again.",
+        async (): Promise<RetainedStepUpVerifyResponse> => {
+          if (binding === null) {
+            throw new Error("Sign in again to verify this action.");
+          }
+          return unwrapStepUpVerifyResult(
+            await binding.auth.verifyStepUpChallenge(readCode()),
+          );
+        },
+      ),
   });
 }

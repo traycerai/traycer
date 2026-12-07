@@ -47,11 +47,12 @@ function writePressEnded(press: WritePress): boolean {
 export function sendOnPress<T>(
   press: WritePress,
   method: string,
+  pageText: string | null,
   send: () => Promise<T>,
 ): Promise<T> {
   return writePressEnded(press)
     ? Promise.reject(
-        new SettingsSaveSignInEndedError(method, press.notice, null),
+        new SettingsSaveSignInEndedError(method, press.notice, pageText),
       )
     : send();
 }
@@ -64,6 +65,7 @@ export function sendOnPress<T>(
 export function failedOnPress<T>(
   press: WritePress,
   method: string,
+  pageText: string | null,
   run: () => Promise<T>,
 ): Promise<T> {
   return run().catch((error: unknown) => {
@@ -71,7 +73,7 @@ export function failedOnPress<T>(
       !(error instanceof SettingsSaveSignInEndedError) &&
       writePressEnded(press)
     )
-      throw new SettingsSaveSignInEndedError(method, press.notice, null);
+      throw new SettingsSaveSignInEndedError(method, press.notice, pageText);
     throw error;
   });
 }
@@ -79,12 +81,16 @@ export function failedOnPress<T>(
 /**
  * A service write on its press's sign-in: `run` reads its bearer before its
  * first await ({@link sendOnPress}), and fails as that press once the
- * sign-in has ended ({@link failedOnPress}).
+ * sign-in has ended ({@link failedOnPress}), in `pageText`: the surface's
+ * own words for a failure, for a surface that shows the error's message.
  */
 export function onWritePress<T>(
   press: WritePress,
   method: string,
+  pageText: string | null,
   run: () => Promise<T>,
 ): Promise<T> {
-  return failedOnPress(press, method, () => sendOnPress(press, method, run));
+  return failedOnPress(press, method, pageText, () =>
+    sendOnPress(press, method, pageText, run),
+  );
 }
