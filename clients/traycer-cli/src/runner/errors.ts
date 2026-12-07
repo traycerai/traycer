@@ -454,25 +454,15 @@ export function cliError(init: CliErrorInit): CliError {
 
 export type CancelSignal = "SIGINT" | "SIGTERM" | "SIGHUP";
 
-const CANCEL_SIGNAL_NUMBERS: Record<CancelSignal, number> = {
-  SIGHUP: 1,
-  SIGINT: 2,
-  SIGTERM: 15,
-};
-
 /**
  * A cancel signal a command took while it could still be cancelled. The
- * command has run its own exit by the time this reaches the runner, which
- * says nothing more and ends with the status a shell shows for a process the
- * signal ended.
+ * command has finished its own cleanup and removed its listeners by the time
+ * this reaches the runner, which ends the process by that signal.
  */
 export class CommandCancelled extends Error {
-  readonly exitCode: number;
-
   constructor(readonly signal: CancelSignal) {
     super(`cancelled by ${signal}`);
     this.name = "CommandCancelled";
-    this.exitCode = 128 + CANCEL_SIGNAL_NUMBERS[signal];
   }
 }
 

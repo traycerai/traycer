@@ -1367,7 +1367,7 @@ describe("buildHostInstallCommand", () => {
 
       expect(stagedWhenDownloadBegan).toBe(MINTED_TOKEN_FILE);
       expect(rejection).toBeInstanceOf(CommandCancelled);
-      expect(rejection).toMatchObject({ exitCode: 130 });
+      expect(rejection).toMatchObject({ signal: "SIGINT" });
       expect(stagedTeamTokenFile()).toBeNull();
       expect(process.listenerCount("SIGINT")).toBe(listenersBefore);
       expect(ctx.output.humanRequired).toHaveBeenCalledWith(

@@ -11,6 +11,7 @@ import {
   toCliError,
 } from "./errors";
 import {
+  endBySignal,
   finishAndExit,
   isProcessFatal,
   markCommandSettled,
@@ -110,11 +111,8 @@ export async function runCommand(
     markCommandSettled();
     if (err instanceof CommandCancelled) {
       // No envelope and no line: a process the signal ended wrote neither.
-      runtime.logger.info("CLI command cancelled", {
-        signal: err.signal,
-        exitCode: err.exitCode,
-      });
-      await finishAndExit(err.exitCode);
+      runtime.logger.info("CLI command cancelled", { signal: err.signal });
+      await endBySignal(err.signal);
       return;
     }
     const cliErr = toCliError(err);

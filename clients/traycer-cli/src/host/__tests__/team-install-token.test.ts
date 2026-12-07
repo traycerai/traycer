@@ -668,12 +668,12 @@ describe("withStagedTeamToken", () => {
     }
 
     it.each([
-      { signal: "SIGINT", exitCode: 130 },
-      { signal: "SIGTERM", exitCode: 143 },
-      { signal: "SIGHUP", exitCode: 129 },
+      { signal: "SIGINT" },
+      { signal: "SIGTERM" },
+      { signal: "SIGHUP" },
     ] as const)(
       "ends a pending staged run with CommandCancelled for $signal, clears the stage and removes its listeners",
-      async ({ signal, exitCode }) => {
+      async ({ signal }) => {
         const baseline = signalListeners();
         const held = holdRun();
         const pending = observeSettlement(
@@ -696,7 +696,7 @@ describe("withStagedTeamToken", () => {
           throw new Error("expected the cancelled run to reject");
         }
         expect(settlement.reason).toBeInstanceOf(CommandCancelled);
-        expect(settlement.reason).toMatchObject({ signal, exitCode });
+        expect(settlement.reason).toEqual(new CommandCancelled(signal));
         await expectNoStagedToken(environment);
         expect(signalListeners()).toBe(baseline);
       },

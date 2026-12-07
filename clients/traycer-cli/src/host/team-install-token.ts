@@ -243,10 +243,11 @@ const CANCEL_SIGNALS: readonly CancelSignal[] = ["SIGINT", "SIGTERM", "SIGHUP"];
  *
  * `run` calls `beginCommit` as it begins the step that cannot be cancelled:
  * the one that stops, swaps or starts the host. Until then a cancel signal
- * ends the run here, so the stage is cleared as for any run that fails. From
- * then on a signal ends the process as it always did, and the stage stays for
- * the host that is starting. A run cancelled before that step never begins
- * it: `beginCommit` throws, so the abandoned install starts nothing.
+ * ends the run here with `CommandCancelled`, so the stage is cleared as for
+ * any run that fails, and the runner then ends the process by that signal.
+ * From then on a signal ends the process as it always did, and the stage
+ * stays for the host that is starting. A run cancelled before that step never
+ * begins it: `beginCommit` throws, so the abandoned install starts nothing.
  */
 export async function withStagedTeamToken<T>(
   environment: Environment,
@@ -293,8 +294,8 @@ export async function withStagedTeamToken<T>(
     });
     const result = await Promise.race([running, cancelled]).catch(
       (error: unknown) => {
-        // A cancelled run goes on until `beginCommit` ends it; that end is
-        // nobody's answer.
+        // A cancelled run goes on until the process ends or `beginCommit`
+        // refuses it; either way its end is nobody's answer.
         if (cancel.by !== null) running.catch(() => undefined);
         throw error;
       },
