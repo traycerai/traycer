@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -78,6 +78,7 @@ const BINDING = {
 
 interface ControllableHost {
   readonly client: HostClient<HostRpcRegistry>;
+  readonly queryClient: QueryClient;
   readonly reads: Array<{ resolve: () => void; fail: () => void }>;
   readonly Wrapper: (props: { readonly children: ReactNode }) => ReactNode;
 }
@@ -122,7 +123,7 @@ function controllableHost(): ControllableHost {
       {props.children}
     </QueryClientProvider>
   );
-  return { client, reads, Wrapper };
+  return { client, queryClient, reads, Wrapper };
 }
 
 function mountSeed(host: ControllableHost) {
@@ -166,32 +167,24 @@ describe("useLatestConversationWorkspaceSeed's pending", () => {
   });
 
   it("is false once the binding read fails, so it never reads as loading forever", async () => {
+    // No retry: the app client's one retry waits on a real delay, and what
+    // is asserted is the settled failure, not the retry policy.
     const host = controllableHost();
+    host.queryClient.setDefaultOptions({ queries: { retry: false } });
     const { result } = mountSeed(host);
     await waitFor(() => {
       expect(host.reads).toHaveLength(1);
     });
     expect(result.current.pending).toBe(true);
 
-    // The query client retries a failed read once, so it is still loading
-    // after the first failure and settles after the retry fails too.
     act(() => {
       host.reads[0].fail();
-    });
-    await waitFor(
-      () => {
-        expect(host.reads).toHaveLength(2);
-      },
-      { timeout: 5000 },
-    );
-    expect(result.current.pending).toBe(true);
-    act(() => {
-      host.reads[1].fail();
     });
 
     await waitFor(() => {
       expect(result.current.pending).toBe(false);
     });
+    expect(host.reads).toHaveLength(1);
     expect(result.current.seed).toBeNull();
   });
 
