@@ -436,6 +436,67 @@ public class NativeCrashReportingTest {
     }
 
     @Test
+    public void reportWebContentProcessGone_keepsToTheCacheCap() throws Exception {
+        Started started = start(true, "abc123", null);
+        started.options.setMaxCacheItems(3);
+        File dir = new File(started.options.getCacheDirPath());
+        assertTrue(dir.isDirectory());
+        assertEquals(0, envelopesIn(dir).length);
+        File[] full = new File[3];
+        for (int i = 0; i < full.length; i++) {
+            full[i] = new File(dir, "filler-" + i + EnvelopeCache.SUFFIX_ENVELOPE_FILE);
+            assertTrue(full[i].createNewFile());
+        }
+        NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_MAIN, true);
+        assertEquals(full.length, envelopesIn(dir).length);
+        for (File filler : full) assertTrue(filler.exists());
+        assertEquals(0, countSuffix(dir, ".tmp"));
+        assertEquals(0, envelopes.size());
+
+        assertTrue(full[0].delete());
+        NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_MAIN, true);
+        File[] stored = envelopesIn(dir);
+        assertEquals(full.length, stored.length);
+        File added = null;
+        for (File file : stored) {
+            if (!file.equals(full[1]) && !file.equals(full[2])) added = file;
+        }
+        assertNotNull(added);
+        assertTrue(full[1].exists());
+        assertTrue(full[2].exists());
+        SentryEvent event = readStoredEvent(started.options, added);
+        assertEquals(event.getEventId() + EnvelopeCache.SUFFIX_ENVELOPE_FILE, added.getName());
+        assertEquals(WebContentProcessGone.WEBVIEW_MAIN, event.getTag(WebContentProcessGone.TAG_WEBVIEW));
+        assertEquals("crashed", event.getTag(WebContentProcessGone.TAG_RENDER_PROCESS));
+        assertEquals(0, envelopes.size());
+    }
+
+    /**
+     * {@code start} reads the generated Capacitor config, so this calls the
+     * clean-up {@code start} runs once the SDK is up.
+     */
+    @Test
+    public void deleteAbandonedWrites_dropsOnlyAnOldTemporaryFile() throws Exception {
+        Started started = start(true, "abc123", null);
+        File dir = new File(started.options.getCacheDirPath());
+        File oldWrite = new File(dir, "abandoned.envelope.tmp");
+        File freshWrite = new File(dir, "fresh.envelope.tmp");
+        File oldReport = new File(dir, "kept.envelope");
+        assertTrue(oldWrite.createNewFile());
+        assertTrue(freshWrite.createNewFile());
+        assertTrue(oldReport.createNewFile());
+        long twoMinutesAgo = System.currentTimeMillis() - 120_000;
+        assertTrue(oldWrite.setLastModified(twoMinutesAgo));
+        assertTrue(oldReport.setLastModified(twoMinutesAgo));
+
+        WebContentProcessGone.deleteAbandonedWrites(started.options);
+
+        assertFalse(oldWrite.exists());
+        assertTrue(freshWrite.exists());
+        assertTrue(oldReport.exists());
+    }
+
+    @Test
     public void reportWebContentProcessGone_storesTheHostPageForItsNextStart() throws Exception {
         Context context = RuntimeEnvironment.getApplication();
         Started first = start(false, "abc123", null);
@@ -634,6 +695,13 @@ public class NativeCrashReportingTest {
             if (processor.getClass().getName().endsWith("." + simpleName)) return true;
         }
         return false;
+    }
+
+    /** The {@code *.envelope} files in this folder, not its subfolders and not a {@code .tmp}. */
+    private static File[] envelopesIn(File dir) {
+        File[] files = dir.listFiles((ignored, name) -> name.endsWith(EnvelopeCache.SUFFIX_ENVELOPE_FILE));
+        assertNotNull(dir.getAbsolutePath(), files);
+        return files;
     }
 
     private static File onlyEnvelope(File dir) {
