@@ -23,6 +23,7 @@ import {
   type PrepareSettingsSave,
 } from "@/hooks/environment/use-settings-save";
 import {
+  answeredByTheComputer,
   everyAnswerProposes,
   sendFollowedSave,
 } from "@/lib/environment/settings-save-follow";
@@ -30,27 +31,14 @@ import { useHostClient, type HostRpcRegistry } from "@/lib/host";
 import {
   isProviderNativeRpcError,
   mapNativeMutateToMcpMutate,
-  mapProvidersListToMcpServers,
   type McpListData,
   type McpMutateData,
-  type ProvidersNativeMutateWireResponse,
 } from "@/hooks/providers/native-response-map";
 import { providersMutationKeys } from "@/lib/query-keys";
-import {
-  nativeMcpListParams,
-  providersNativeQueryKeys,
-} from "@/lib/query-keys/providers-native-query-keys";
+import { providersNativeQueryKeys } from "@/lib/query-keys/providers-native-query-keys";
 import { toastFromHostError } from "@/lib/host-error-toast";
 
 const SAVED_KINDS = ["mcp_server"] as const;
-
-/** The host's own answer, or the list read once a save the service took reached it. */
-type McpMutateAnswer =
-  | {
-      readonly kind: "host";
-      readonly response: ProvidersNativeMutateWireResponse;
-    }
-  | { readonly kind: "service"; readonly data: McpMutateData };
 
 // Count only mutation completions, including writes that structural sharing
 // makes referentially identical. Keep this out of shared list data and let the
@@ -206,32 +194,13 @@ export function useProvidersMcpMutate(
           method: "providers.nativeMutate",
           request,
         };
-        const answer = await sendFollowedSave<McpMutateAnswer>(
+        const response = await sendFollowedSave(
           await pressed.prepare(save, hostId, pressed.origin),
-          async () => ({
-            kind: "host",
-            response: await pressedClient.request(
-              "providers.nativeMutate",
-              request,
-            ),
-          }),
+          () => pressedClient.request("providers.nativeMutate", request),
           everyAnswerProposes,
-          // The list as this computer holds it once it has the service's value.
-          async () => ({
-            kind: "service",
-            data: mapProvidersListToMcpServers({
-              response: await pressedClient.request(
-                "providers.list",
-                nativeMcpListParams(listParams),
-              ),
-            }),
-          }),
+          answeredByTheComputer,
         );
-        const data =
-          answer.kind === "host"
-            ? mapNativeMutateToMcpMutate({ response: answer.response })
-            : answer.data;
-        return { data, snapshot };
+        return { data: mapNativeMutateToMcpMutate({ response }), snapshot };
       },
       onSuccess: ({ data, snapshot }, _variables, ctx) => {
         if (ctx.hostId === null) return;

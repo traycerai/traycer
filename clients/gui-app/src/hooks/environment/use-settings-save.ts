@@ -280,6 +280,9 @@ async function followSave(
     );
   const host = await queryClient.fetchQuery(saveHostQuery(reads, hostId));
   if (host === null) return NOTHING_TO_FOLLOW;
+  if (scope.runsPersonal && itemNamedByTheComputer(save)) {
+    return NOTHING_TO_FOLLOW;
+  }
   const address = settingsSaveBaseAddress(save);
   const baseRows =
     address === null ? [] : await rowsOf(address.kind, address.key);
@@ -304,16 +307,12 @@ async function followSave(
   }
   const revision = liveRowAt(editRows, edit.os)?.revision ?? null;
   if (scope.runsPersonal) {
-    // Which Personal item a local account is, only the computer decides (it
-    // proves a folder signed in to another account is not the item's): an
-    // account's rename or colour stays the computer's to save.
-    if (save.method === "providers.setEnabled") return NOTHING_TO_FOLLOW;
     return {
       kind: "service",
       write: () =>
         writeToService(scope, operation, {
           edit,
-          revision,
+          revision: revisionShown(save, revision),
           method: save.method,
         }),
     };
@@ -348,6 +347,34 @@ async function followSave(
 }
 
 /**
+ * Which Personal item an account or a provider's MCP server is, only the
+ * computer decides: it proves a folder signed in to another account is not the
+ * item's, and which provider's copy holds a server and under which key. Those
+ * saves stay the computer's.
+ */
+function itemNamedByTheComputer(save: SettingsSave): boolean {
+  return (
+    save.method === "providers.setEnabled" ||
+    save.method === "providers.nativeMutate"
+  );
+}
+
+/**
+ * The revision a service write edits over: the one the editor showed, for a
+ * save that names it (null for a new one), else the row's this save read.
+ */
+function revisionShown(save: SettingsSave, read: number | null): number | null {
+  switch (save.method) {
+    case "environment.setup.put":
+    case "environment.agentDefinitions.put":
+    case "environment.agentDefinitions.delete":
+      return save.request.expectedRevision;
+    default:
+      return read;
+  }
+}
+
+/**
  * A save on a computer running Personal that makes no edit: a put of the value
  * the service already holds is saved, and the computer, which would refuse
  * it, is not sent it. Any other is the computer's own.
@@ -369,7 +396,7 @@ function unchangedOnService(
 
 interface ServiceWrite {
   readonly edit: SettingsItemEdit;
-  /** The row's revision the editor read; null for a row it read none of. */
+  /** The revision the write edits over; null for a row the editor showed none of. */
   readonly revision: number | null;
   readonly method: SettingsSave["method"];
 }

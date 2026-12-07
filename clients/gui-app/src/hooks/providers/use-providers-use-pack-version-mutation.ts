@@ -86,21 +86,23 @@ export function useProvidersUsePackVersionForClient(
           pressedOn,
         ),
       proposes: everyAnswerProposes,
-      // The pin this computer ended up with once it holds the service's policy.
+      // The service took the pin; it stands only once this computer applied
+      // it. One the computer did not keep is refused as
+      // `projectUsePackVersionResultToV10` refuses it: the pin was not kept.
       answerSaved: async ({ request, client: savedOn }) => {
         const { providers } = await savedOn.request("providers.list", {
           native: null,
         });
-        const pack = providers.find(
-          (row) =>
-            row.packId === request.packId && row.managedVersions !== null,
-        );
+        const pinned =
+          providers.find(
+            (row) =>
+              row.packId === request.packId && row.managedVersions !== null,
+          )?.managedVersions?.pinnedVersion ?? null;
         return {
-          result: {
-            ok: true,
-            pinnedVersion:
-              pack?.managedVersions?.pinnedVersion ?? request.version,
-          },
+          result:
+            pinned === request.version
+              ? { ok: true, pinnedVersion: pinned }
+              : { ok: false, code: "verification-failed", detail: null },
         };
       },
     },

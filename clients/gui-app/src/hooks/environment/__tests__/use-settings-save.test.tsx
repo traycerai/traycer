@@ -59,6 +59,7 @@ import { useRecolorProviderProfile } from "@/hooks/providers/use-recolor-provide
 import { useRpcShellConfigController } from "@/components/settings/panels/shell/use-rpc-shell-config-controller";
 import type { ShellConfigController } from "@/components/settings/panels/shell/shell-config-controller";
 import {
+  answeredByTheComputer,
   everyAnswerProposes,
   sendFollowedSave,
 } from "@/lib/environment/settings-save-follow";
@@ -325,6 +326,8 @@ interface MutableAuthnState {
   valueAfterApply: string | null;
   /** The service's answer to an item put or delete; null answers it saved. */
   itemWriteAnswer: EnvironmentTransportAnswer | null;
+  /** The computer's provider rows, as its `providers.list` answers them. */
+  listedProviders: ProviderCliState[];
 }
 
 interface SavePayload {
@@ -457,6 +460,7 @@ function makeSaveHarness(overrides: {
     revisionAfterApply: null,
     valueAfterApply: null,
     itemWriteAnswer: null,
+    listedProviders: [providerMutationState(PROVIDER_ID)],
   };
   const authnRequests: EnvironmentTransportRequest[] = [];
   const hostRequests: string[] = [];
@@ -564,10 +568,7 @@ function makeSaveHarness(overrides: {
       },
       "providers.list": () => {
         hostEvents.push("request:providers.list");
-        return {
-          providers: [providerMutationState(PROVIDER_ID)],
-          native: null,
-        };
+        return { providers: state.listedProviders, native: null };
       },
       "environment.proposals": () => {
         hostRequests.push("environment.proposals");
@@ -1283,10 +1284,7 @@ describe("settings-save callers", () => {
       pending,
       sent,
       everyAnswerProposes,
-      () =>
-        Promise.reject(
-          new Error("A save for another host is not written to the service"),
-        ),
+      answeredByTheComputer,
     );
 
     expect(answer).toBe("host-answered");
@@ -3371,4 +3369,168 @@ describe("on a computer running Personal", () => {
     expect(itemWrites(harness)).toEqual([]);
     expect(harness.saveRequests).toEqual(["providers.setEnabled"]);
   });
+
+  it("keeps a provider's MCP server remove on the computer, which alone knows the server's item", async () => {
+    const harness = makeSaveHarness({
+      ownerKind: "user",
+      rowsByKind: {
+        mcp_server: [
+          itemRow(
+            { kind: "mcp_server", key: "linear" },
+            null,
+            { transport: "http", url: "https://mcp.example" },
+            3,
+          ),
+        ],
+      },
+    });
+    const { result } = renderHook(
+      () => useSettingsSave(harness.client, ["mcp_server"]),
+      { wrapper: harness.wrapper },
+    );
+    await waitForPreparedReads(harness, "mcp_server");
+    const sent = vi.fn(() => Promise.resolve("host-answered"));
+
+    const pending = await result.current(
+      {
+        method: "providers.nativeMutate",
+        request: {
+          providerId: PROVIDER_ID,
+          mutation: {
+            kind: "mcp",
+            scope: "global",
+            workspaceRoot: null,
+            mutation: { action: "remove", name: "linear" },
+          },
+          executableWriteGrant: null,
+          expectedEnvironmentId: null,
+        },
+      },
+      HOST_ID,
+      captureSettingsSaveOrigin(() => harness.environmentCloud()),
+    );
+    const answer = await sendFollowedSave(
+      pending,
+      sent,
+      everyAnswerProposes,
+      answeredByTheComputer,
+    );
+
+    expect(answer).toBe("host-answered");
+    expect(itemWrites(harness)).toEqual([]);
+  });
+
+  it("writes a setup script over the revision its editor shows, not a newer one the service's read holds", async () => {
+    const harness = makeSaveHarness({
+      ownerKind: "user",
+      localHostId: HOST_ID,
+      rowsByKind: {
+        setup_script: [
+          itemRow(
+            { kind: "setup_script", key: "setup" },
+            "macos",
+            { text: "teammate" },
+            2,
+          ),
+        ],
+      },
+    });
+    harness.state.setupScripts = [
+      { os: "macos", text: "original", revision: 1 },
+    ];
+
+    render(harness.wrapper({ children: <MachineSetupSettingsPanel /> }));
+    await waitFor(() => {
+      expect(harness.hostRequests).toContain("environment.setup.get");
+      expect(
+        harness.authnRequests.some((request) =>
+          request.url.includes("/items?kind=setup_script"),
+        ),
+      ).toBe(true);
+      expect(harness.queryClient.isFetching()).toBe(0);
+    });
+    const scriptField = screen.getByRole("textbox", {
+      name: "macOS setup script",
+    });
+    expect(scriptField).toHaveProperty("value", "original");
+    fireEvent.change(scriptField, { target: { value: "mine" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(itemWrites(harness)).toEqual([
+        {
+          method: "PUT",
+          body: {
+            key: "setup",
+            os: "macos",
+            value: { text: "mine" },
+            revision: 1,
+            upload: null,
+          },
+        },
+      ]),
+    );
+    expect(harness.saveRequests).toEqual([]);
+  });
+
+  it.each([
+    {
+      label: "keeps",
+      pinnedVersion: "1.3.0",
+      expected: { ok: true, pinnedVersion: "1.3.0" },
+    },
+    {
+      label: "does not keep",
+      pinnedVersion: null,
+      expected: { ok: false, code: "verification-failed", detail: null },
+    },
+  ])(
+    "answers a pin the service took and the computer $label as the computer holds it",
+    async ({ pinnedVersion, expected }) => {
+      const harness = makeSaveHarness({
+        ownerKind: "user",
+        rowsByKind: {
+          pack_policy: [
+            itemRow(
+              { kind: "pack_policy", key: "pack-a" },
+              null,
+              { pinnedVersion: null, autoDownload: true },
+              3,
+            ),
+          ],
+        },
+      });
+      harness.state.listedProviders = [
+        {
+          ...providerMutationState(PROVIDER_ID),
+          packId: "pack-a",
+          managedVersions: {
+            autoDownload: true,
+            pinnedVersion,
+            updateAvailable: null,
+            sharedWithProviders: [],
+            totalSizeBytes: null,
+            available: [],
+          },
+        },
+      ];
+      const { result } = renderHook(() => useProvidersUsePackVersion(null), {
+        wrapper: harness.wrapper,
+      });
+      await waitForPreparedReads(harness, "pack_policy");
+
+      let answer: unknown = null;
+      await act(async () => {
+        answer = await result.current.mutateAsync({
+          packId: "pack-a",
+          version: "1.3.0",
+          policy: { pinnedVersion: "1.3.0", autoDownload: true },
+        });
+      });
+
+      expect(itemWrites(harness)).toHaveLength(1);
+      expect(harness.saveRequests).toEqual([]);
+      expect(answer).toEqual({ result: expected });
+    },
+  );
 });
