@@ -1,5 +1,6 @@
-import { StrictMode } from "react";
+import { Profiler, StrictMode } from "react";
 import { act, cleanup, render } from "@testing-library/react";
+import type { HighlighterCore } from "shiki/core";
 import {
   afterEach,
   beforeAll,
@@ -20,6 +21,7 @@ import {
   resolveActiveShikiTheme,
 } from "@/markdown/shiki-highlighter";
 import { createCodeBlockHighlighter } from "@/markdown/traycer-streaming-highlighter";
+import { STREAMING_HIGHLIGHT_THROTTLE_MS } from "@tailmark/react";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { TraycerMarkdown } from "@/markdown/traycer-markdown";
 import { waitForHighlighterReady } from "@/markdown/test-support/wait-for-highlighter-ready";
@@ -28,12 +30,15 @@ import { waitForHighlighterReady } from "@/markdown/test-support/wait-for-highli
  * hidden chat flushes its stream only this often. */
 const FLUSH_INTERVAL_MS = 500;
 
+let core: HighlighterCore;
+
 beforeAll(async () => {
-  await getOrCreateHighlighter();
+  core = await getOrCreateHighlighter();
   await waitForHighlighterReady();
 });
 
 const originalTheme = useSettingsStore.getState().theme;
+const originalPreset = useSettingsStore.getState().themePreset;
 
 beforeEach(() => {
   resetHighlightCacheForTests();
@@ -41,7 +46,11 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  useSettingsStore.setState({ theme: originalTheme });
+  useSettingsStore.setState({
+    theme: originalTheme,
+    themePreset: originalPreset,
+  });
+  vi.restoreAllMocks();
   cleanup();
   vi.useRealTimers();
 });
@@ -131,11 +140,57 @@ describe("streamed fenced code blocks in a hidden chat", () => {
     pause();
     expect(first.container.querySelector(".traycer-md-shiki")).not.toBeNull();
     first.unmount();
+    const highlights = vi.spyOn(core, "codeToHtml");
 
     const second = render(<Message content={content} isStreaming />);
 
     expect(second.container.querySelector(".traycer-md-shiki")).not.toBeNull();
     expect(second.container.querySelector(".shiki")).not.toBeNull();
+    expect(highlights).not.toHaveBeenCalled();
+  });
+
+  it("draws a streaming fence's new code in the render that hands it over once its window has opened", () => {
+    const { container, rerender } = render(
+      <Message content={openFence(1)} isStreaming />,
+    );
+    pause();
+
+    rerender(<Message content={openFence(3)} isStreaming />);
+
+    expect(container.querySelector("pre.shiki")?.textContent).toBe(
+      `${LINES.join("\n")}\n`,
+    );
+  });
+
+  it("holds code that arrives inside the window until the window opens", () => {
+    const { container, rerender } = render(
+      <Message content={openFence(1)} isStreaming />,
+    );
+    pause();
+    rerender(<Message content={openFence(2)} isStreaming />);
+    rerender(<Message content={openFence(3)} isStreaming />);
+
+    const shown = container.querySelector("pre.shiki")?.textContent;
+    expect(shown).toContain(LINES[1]);
+    expect(shown).not.toContain(LINES[2]);
+
+    act(() => {
+      vi.advanceTimersByTime(STREAMING_HIGHLIGHT_THROTTLE_MS);
+    });
+
+    expect(container.querySelector("pre.shiki")?.textContent).toContain(
+      LINES[2],
+    );
+  });
+
+  it("highlights a block that mounts mid-stream with nothing cached in its first render", () => {
+    const { container } = render(
+      <Message content={openFence(2)} isStreaming />,
+    );
+
+    expect(container.querySelector("pre.shiki")?.textContent).toBe(
+      `${LINES.slice(0, 2).join("\n")}\n`,
+    );
   });
 
   it("gives each fenced block in a message its own entry", () => {
@@ -162,10 +217,12 @@ describe("streamed fenced code blocks in a hidden chat", () => {
     a.rerender(<Message content={openFence(3)} isStreaming />);
     pause();
     b.unmount();
+    const highlights = vi.spyOn(core, "codeToHtml");
 
     const remounted = render(<Message content={at} isStreaming />);
 
     expect(remounted.container.querySelector(".shiki")).not.toBeNull();
+    expect(highlights).not.toHaveBeenCalled();
   });
 
   it("leaves one entry for a block that streamed, unmounted, came back and finished", () => {
@@ -260,12 +317,14 @@ describe("streamed fenced code blocks in a hidden chat", () => {
     const first = render(<Message content={content} isStreaming />);
     pause();
     first.unmount();
+    const highlights = vi.spyOn(core, "codeToHtml");
 
     const second = render(<Message content={content} isStreaming />);
 
     expect(second.container.querySelectorAll(".traycer-md-shiki")).toHaveLength(
       2,
     );
+    expect(highlights).not.toHaveBeenCalled();
   });
 
   it("keeps a settled block's entry through a theme switch and back", async () => {
@@ -328,5 +387,84 @@ describe("streamed fenced code blocks in a hidden chat", () => {
     pause();
 
     expect(highlightCacheSizeForTests()).toBe(1);
+  });
+});
+
+describe("the cache write and the throttle window of a block", () => {
+  it("writes a still streaming block's entry 300 ms after it drew, not later", () => {
+    render(<Message content={openFence(1)} isStreaming />);
+    const code = `${LINES[0]}\n`;
+    let written: number | null = null;
+    for (let elapsed = 10; elapsed <= 310; elapsed += 10) {
+      // One act per step, so React flushes the window's re-render between
+      // timers as it does between real ones.
+      act(() => {
+        vi.advanceTimersByTime(10);
+      });
+      if (written === null && cached(code) !== undefined) written = elapsed;
+    }
+
+    expect(written).toBe(300);
+  });
+
+  it("follows a theme picked within the window of a settled block's draw", async () => {
+    useSettingsStore.setState({ theme: "dark", themePreset: "github" });
+    const { container } = render(
+      <Message content={closedFence(2)} isStreaming={false} />,
+    );
+    expect(container.querySelector("pre.shiki")?.className).toBe(
+      "shiki github-dark",
+    );
+    act(() => {
+      vi.advanceTimersByTime(100);
+    });
+    // A preset whose pair is not loaded: the block must wait for it.
+    expect(core.getLoadedThemes()).not.toContain("dracula");
+    act(() => {
+      useSettingsStore.setState({ themePreset: "dracula" });
+      vi.advanceTimersByTime(60);
+    });
+    // The pair's import settles on real timers.
+    vi.useRealTimers();
+    await act(async () => {
+      await waitForHighlighterReady();
+    });
+
+    expect(container.querySelector("pre.shiki")?.className).toBe(
+      "shiki dracula",
+    );
+  });
+
+  it("does not render a settled block again once it has drawn", () => {
+    let commits = 0;
+    render(
+      <Profiler
+        id="settled"
+        onRender={() => {
+          commits += 1;
+        }}
+      >
+        <Message content={closedFence(2)} isStreaming={false} />
+      </Profiler>,
+    );
+    const afterDraw = commits;
+
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+
+    expect(commits).toBe(afterDraw);
+  });
+
+  it("draws the grown code of a settled block that starts streaming again", () => {
+    const { container, rerender } = render(
+      <Message content={closedFence(1)} isStreaming={false} />,
+    );
+
+    rerender(<Message content={openFence(3)} isStreaming />);
+
+    expect(container.querySelector("pre.shiki")?.textContent).toBe(
+      `${LINES.join("\n")}\n`,
+    );
   });
 });
