@@ -12,6 +12,7 @@ import {
   createSandboxViaHttp,
   ensureSandboxAwake,
   SANDBOX_WAKE_TIMEOUT_DETAIL,
+  WINDOWS_SANDBOX_CREATE_READY_TIMEOUT_MS,
   fetchSandboxCatalogueViaHttp,
   fetchTraycerModelsViaHttp,
   isSandboxAsleep,
@@ -312,6 +313,10 @@ export async function readyTaskSandbox(
     await checkTraycerSandboxModel(cloud, proxy, selection);
   }
   let last = initial;
+  const createReadyTimeoutMs =
+    initial.os === "windows"
+      ? WINDOWS_SANDBOX_CREATE_READY_TIMEOUT_MS
+      : CREATE_READY_TIMEOUT_MS;
   const answer = await ensureSandboxAwake({
     initial: {
       sandboxId: initial.id,
@@ -354,7 +359,7 @@ export async function readyTaskSandbox(
     now: Date.now,
     pollIntervalMs: WAKE_POLL_INTERVAL_MS,
     timeoutMs: Math.max(
-      initial.state === "creating" ? CREATE_READY_TIMEOUT_MS : WAKE_TIMEOUT_MS,
+      initial.state === "creating" ? createReadyTimeoutMs : WAKE_TIMEOUT_MS,
       initial.wakeBudgetMs ?? 0,
     ),
     startBudget: (ms) => startWakeBudget(ms, wakeLifetime),
