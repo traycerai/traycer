@@ -227,9 +227,10 @@ export interface HostReadinessController {
    * Monotonic and render-adjusted by its owner, like
    * {@link hasBeenDefaultHostReady}, and for the same reason: the gate's
    * output is a function of it. Once set, the window is past its cold-start
-   * block for every wait (see {@link keepsSplashBeforeHost}), so navigating off
-   * the Start page before the host answers does not throw the app away again.
-   * Read it through {@link gateLatch}.
+   * block as if the host had been ready once, so navigating off the Start page
+   * before the host answers does not throw the app away again; a local
+   * terminal reached afterwards is drawn over the page (see
+   * {@link gateCoverReadiness}). Read it through {@link gateLatch}.
    */
   readonly openedBeforeHost: boolean;
 }
@@ -331,10 +332,46 @@ export function gateBlocksApp(args: {
   if (args.hasBeenReady && !keepsSplashAfterLatch(args.readiness.kind)) {
     return false;
   }
-  if (args.openedBeforeHost && !keepsSplashBeforeHost(args.readiness.kind)) {
+  // A Start page that opened before its host is past the block as well: the
+  // local terminals it may still reach are drawn over it
+  // (`gateCoverReadiness`), never in place of it.
+  if (args.openedBeforeHost && !keepsSplashAfterLatch(args.readiness.kind)) {
     return false;
   }
   return true;
+}
+
+/** The local terminals the gate can draw over an early Start page. */
+export type GateCoverReadiness = Extract<
+  SurfaceReadiness,
+  { readonly kind: "removed-host" | "provisioning-error" }
+>;
+
+/**
+ * The local terminal the gate draws OVER a Start page that opened before its
+ * host, or `null`.
+ *
+ * A host the person removed, or a provision that failed (a Retry included),
+ * is a verdict on the start the page was waiting for, and the gate's card is
+ * what carries its recovery - Reinstall and Quit, or the failure and its
+ * Retry - which the window narrator does not offer. Over the page, not in
+ * place of it: the composer keeps its editor and text through the recovery.
+ * A terminal known before the page opened never gets here, because only a
+ * narrator-owned wait opens it (`admitsStartPageBeforeHost`).
+ */
+export function gateCoverReadiness(args: {
+  readonly readiness: SurfaceReadiness;
+  readonly hasBeenReady: boolean;
+  readonly openedBeforeHost: boolean;
+  readonly signedIn: boolean;
+  readonly bypassed: boolean;
+}): GateCoverReadiness | null {
+  if (!args.signedIn || args.bypassed) return null;
+  if (args.hasBeenReady || !args.openedBeforeHost) return null;
+  return args.readiness.kind === "removed-host" ||
+    args.readiness.kind === "provisioning-error"
+    ? args.readiness
+    : null;
 }
 
 /**
@@ -360,6 +397,10 @@ export function gateCardReadiness(args: {
   readonly signedIn: boolean;
   readonly bypassed: boolean;
 }): GateDrawnReadiness | null {
+  // A card drawn over an early Start page is the gate's card too: the modal
+  // stands down for it exactly as for the blocking one.
+  const cover = gateCoverReadiness(args);
+  if (cover !== null) return cover;
   if (!gateBlocksApp(args)) return null;
   // Returns the NARROWED readiness rather than a boolean, and that is the whole
   // reason for this shape. `GateDrawnReadiness` excludes `ready` and every
@@ -781,25 +822,6 @@ export function windowNarratorOwns(
  */
 export function keepsSplashAfterLatch(kind: SurfaceReadiness["kind"]): boolean {
   return kind === "mobile-no-host";
-}
-
-/**
- * Whether this kind still takes the FULL-SCREEN surface in a window whose
- * Start page opened before its host was ever ready
- * (`HostReadinessController.openedBeforeHost`).
- *
- * The local terminals do, as well as `mobile-no-host`: a host the person
- * removed, or a provision that failed, is a verdict on the start the page is
- * waiting for, and the gate's card is what carries its recovery - Reinstall
- * and Quit, or the failure and its Retry - which a mounted page and the
- * window narrator do not offer. Every wait keeps the page.
- */
-function keepsSplashBeforeHost(kind: SurfaceReadiness["kind"]): boolean {
-  return (
-    kind === "mobile-no-host" ||
-    kind === "removed-host" ||
-    kind === "provisioning-error"
-  );
 }
 
 /**

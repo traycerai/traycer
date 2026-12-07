@@ -171,7 +171,11 @@ function NarratingWindowHostModal(props: {
   const { hostTokens } = useRunnerHost();
   const presentation = controller.defaultHostPresentation;
   const localLifecycle = presentsLocalHostLifecycle(presentation);
-  const settled = hasSettledFailure(narration, presentation);
+  const settled = hasSettledFailure(
+    narration,
+    presentation,
+    startPageBeforeHost(controller),
+  );
   const retry = resolveRetry({
     variant: narration.variant,
     hostTokens,
@@ -452,7 +456,10 @@ function drawsNarration(
  * means nothing can serve this window right now, which IS the settled failure -
  * there is no in-progress start to protect there, and withholding recovery on
  * that arm would be the mirror defect. A door response and the authority's
- * no-peer wait do not use the local startup attempt's diagnostics.
+ * no-peer wait do not use the local startup attempt's diagnostics - except
+ * the no-peer wait under a Start page that opened before this machine's host
+ * (`localStartUnderPage`), where that local start is what is being waited on
+ * and its slow or failed attempt is what the card must say.
  */
 interface SettledFailure {
   readonly failed: boolean;
@@ -462,13 +469,17 @@ interface SettledFailure {
 function hasSettledFailure(
   narration: Extract<WindowNarrationState, { readonly kind: "narrating" }>,
   presentation: DefaultHostReadinessPresentation,
+  localStartUnderPage: boolean,
 ): SettledFailure {
   if (
     narration.cause === "no-usable-host" ||
     narration.cause === "local-record-stalled"
   )
     return { failed: true, slow: false };
-  if (narration.cause === "door-state" || narration.keepConnectingCard === true)
+  if (
+    narration.cause === "door-state" ||
+    (narration.keepConnectingCard === true && !localStartUnderPage)
+  )
     return { failed: false, slow: false };
   return {
     // `provisioningError` is read ONLY under this cause. Its own contract warns

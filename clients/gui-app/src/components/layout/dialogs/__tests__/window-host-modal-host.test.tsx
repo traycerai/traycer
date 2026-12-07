@@ -4918,6 +4918,43 @@ describe("<WindowHostModalHost />", () => {
       ).toBe("no-usable-host");
     });
 
+    it.each([
+      ["slow", { stage: "slow" as const }],
+      [
+        "failed",
+        { ensureFailure: { message: "the host task is disabled", code: null } },
+      ],
+    ])(
+      "draws the startup card with Retry for a %s local start while the pool's connecting wait still runs",
+      async (_label, localStart) => {
+        applySnapshot({
+          attached: true,
+          effectiveHostId: null,
+          targetHostId: LOCAL_HOST_ID,
+          servingPeer: null,
+          noPeerPresentation: "connecting",
+          leases: [
+            lease({ hostId: LOCAL_HOST_ID, status: "connecting", dead: null }),
+          ],
+        });
+        renderStartPageHost(
+          { ...COLD_START_PRESENTATION, canManageHost: true, ...localStart },
+          false,
+          GATE_BLOCKING,
+        );
+
+        await waitFor(() => {
+          expectCardWithoutDialog();
+        });
+        expect(
+          screen
+            .getByTestId("window-host-startup-card")
+            .getAttribute("data-cause"),
+        ).toBe("cold-start");
+        expect(screen.getByTestId("window-host-modal-retry")).toBeTruthy();
+      },
+    );
+
     it("draws the startup card with its update action for a host too old to serve, not the dialog", async () => {
       const fixture = await createModalHostRuntimeFixture(
         remoteHostEntry("1.5.4", "current"),

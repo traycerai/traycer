@@ -24,7 +24,12 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createStore } from "zustand/vanilla";
 import type { ModelOption } from "@/components/home/data/landing-options";
-import { useState, type ComponentProps, type ReactElement } from "react";
+import {
+  useState,
+  type ComponentProps,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import { v4 as uuidv4 } from "uuid";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
@@ -93,6 +98,10 @@ const mocks = vi.hoisted(() => ({
   localHostId: null as string | null,
   /** The placement host's client; `null` leaves the composer with nowhere to upload. */
   placementClient: null as FileAttachmentUploadClient | null,
+  /** The landing send the composer hands to its actions. */
+  submit: vi.fn<
+    (args: { readonly editor: ComposerPromptEditorHandle }) => null
+  >(() => null),
   /** The `drafts.putBlob` request the placement client received. */
   putBlob: vi.fn<FileAttachmentUploadClient["requestWithOptions"]>(),
 }));
@@ -425,7 +434,7 @@ vi.mock("@/components/home/hooks/use-composer-toolbar-store", () => {
 
 vi.mock("@/components/home/hooks/use-landing-composer-actions", () => ({
   useLandingComposerActions: () => ({
-    submit: vi.fn(),
+    submit: mocks.submit,
     attachmentUpload: null,
   }),
 }));
@@ -469,6 +478,12 @@ vi.mock(
 // The setup line prices a resting sandbox from the account's list.
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
   useSandboxList: () => ({ data: undefined }),
+}));
+
+// Typing arms the new-chat prestart, whose connection reads the host's stream
+// transport; this suite holds no stream runtime, so the transport is absent.
+vi.mock("@/hooks/host/use-surface-host-stream-binding", () => ({
+  useSurfaceHostStreamBinding: () => null,
 }));
 
 vi.mock("@/lib/host", () => ({
@@ -578,6 +593,10 @@ vi.mock("@/components/home/composer/composer-workspace-mode-row", () => ({
 
 // Import AFTER mocks so LandingComposer sees the wrapped editor + idb gates.
 import { LandingComposer } from "../landing-composer";
+import {
+  HostReadinessControllerContext,
+  useHostReadinessController,
+} from "@/components/layout/host-readiness-controller-context";
 
 let urlCounter = 0;
 
@@ -628,6 +647,7 @@ beforeEach(async () => {
   mocks.localHostId = null;
   mocks.placementClient = null;
   mocks.putBlob.mockReset();
+  mocks.submit.mockClear();
   window.localStorage.clear();
   setLandingDraftDesktopProjectionBridge(null);
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
@@ -692,6 +712,84 @@ function KeyedLandingComposerHarness(): ReactElement {
     />
   );
 }
+
+function WindowHostLatches(props: {
+  readonly hasBeenDefaultHostReady: boolean;
+  readonly children: ReactNode;
+}): ReactElement {
+  const base = useHostReadinessController();
+  return (
+    <HostReadinessControllerContext.Provider
+      value={{
+        ...base,
+        openedBeforeHost: true,
+        hasBeenDefaultHostReady: props.hasBeenDefaultHostReady,
+      }}
+    >
+      {props.children}
+    </HostReadinessControllerContext.Provider>
+  );
+}
+
+describe("a Start page opened before the host was ever ready (real editor)", () => {
+  it("takes typing, sends nothing on Enter, and keeps the same editor and text for the one send once the host has been ready", async () => {
+    mountTestSelectionAuthority({
+      hosts: [
+        {
+          hostId: "host-test",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+      ],
+      savedPick: "host-test",
+      readyComputers: ["host-test"],
+    });
+    const draftId = useLandingDraftStore.getState().createDraft(null);
+    const tree = (hasBeenDefaultHostReady: boolean) => (
+      <WindowHostLatches hasBeenDefaultHostReady={hasBeenDefaultHostReady}>
+        <LandingComposer
+          draftId={draftId}
+          pendingCreateId={null}
+          initialSettings={null}
+          workspaceControls={() => null}
+        />
+      </WindowHostLatches>
+    );
+    const view = render(tree(false));
+    await waitForEditorReady();
+    const editor = screen.getByRole("textbox", {
+      name: "Ask Traycer anything. @ mention for context",
+    });
+
+    await userEvent.type(editor, "ship the cold start");
+    expect(JSON.stringify(editorDocument())).toContain("ship the cold start");
+    await userEvent.keyboard("{Enter}");
+
+    expect(mocks.submit).not.toHaveBeenCalled();
+    expect(JSON.stringify(editorDocument())).toContain("ship the cold start");
+
+    view.rerender(tree(true));
+    await waitFor(() => {
+      expect(screen.getByTestId("lifecycle-can-submit").textContent).toBe(
+        "true",
+      );
+    });
+    expect(
+      screen.getByRole("textbox", {
+        name: "Ask Traycer anything. @ mention for context",
+      }),
+    ).toBe(editor);
+    expect(JSON.stringify(editorDocument())).toContain("ship the cold start");
+
+    await userEvent.keyboard("{Enter}");
+
+    expect(mocks.submit).toHaveBeenCalledTimes(1);
+    expect(
+      JSON.stringify(mocks.submit.mock.calls[0]?.[0].editor.getJSON()),
+    ).toContain("ship the cold start");
+  });
+});
 
 describe("landing paste lifecycle (real draft-runtime registry + keyed LandingComposer)", () => {
   it("replaces the ordinary composer on the pool and restores its persisted draft when a computer is ready", async () => {

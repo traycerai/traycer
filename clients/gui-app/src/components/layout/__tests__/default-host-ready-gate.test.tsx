@@ -5,6 +5,7 @@ import {
   fireEvent,
   render,
   screen,
+  within,
   type RenderResult,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -737,32 +738,66 @@ describe("<HostReadyGate />", () => {
       }
     });
 
-    it("takes the full-screen card, with Reinstall and Quit, when the host turns out removed", () => {
+    it("draws the removed-host card, with Reinstall and Quit, over the mounted page", () => {
       const gate = renderEarlyOpened({ kind: "loading-host" });
-      expect(screen.getByTestId("early-draft")).toBeTruthy();
+      const draft = screen.getByTestId<HTMLInputElement>("early-draft");
+      draft.value = "typed-while-starting";
 
       gate.setReadiness({ kind: "removed-host" }, PRESENTATION, false);
 
-      expect(screen.queryByTestId("early-draft")).toBeNull();
-      expect(screen.getByTestId("host-ready-gate-removed-host")).toBeTruthy();
-      expect(screen.getByTestId("local-host-removed-reinstall")).toBeTruthy();
-      expect(screen.getByTestId("local-host-removed-quit")).toBeTruthy();
+      expect(screen.getByTestId("early-draft")).toBe(draft);
+      expect(draft.value).toBe("typed-while-starting");
+      expect(screen.queryByTestId("host-ready-gate")).toBeNull();
+      const cover = screen.getByTestId("host-ready-gate-cover-removed-host");
+      expect(
+        within(cover).getByTestId("local-host-removed-reinstall"),
+      ).toBeTruthy();
+      expect(within(cover).getByTestId("local-host-removed-quit")).toBeTruthy();
     });
 
-    it("takes the full-screen card when the provision fails", () => {
+    it("keeps the editor, its text and its focus through a failed Retry, and drops the cover on ready", () => {
+      const retryProvisioning = vi.fn();
+      const failed: DefaultHostReadinessPresentation = {
+        ...presentationForPostLatchKind("provisioning-error"),
+        canManageHost: true,
+        retryProvisioning,
+      };
       const gate = renderEarlyOpened({ kind: "loading-host" });
-      expect(screen.getByTestId("early-draft")).toBeTruthy();
+      const draft = screen.getByTestId<HTMLInputElement>("early-draft");
+      draft.value = "typed-while-starting";
+      draft.focus();
 
-      gate.setReadiness(
-        { kind: "provisioning-error" },
-        presentationForPostLatchKind("provisioning-error"),
-        false,
+      gate.setReadiness({ kind: "provisioning-error" }, failed, false);
+
+      expect(screen.queryByTestId("host-ready-gate")).toBeNull();
+      const cover = screen.getByTestId(
+        "host-ready-gate-cover-provisioning-error",
       );
+      fireEvent.click(
+        within(cover).getByTestId("local-host-provisioning-retry"),
+      );
+      expect(retryProvisioning).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId("early-draft")).toBe(draft);
+      expect(draft.value).toBe("typed-while-starting");
+      expect(document.activeElement).toBe(draft);
 
-      expect(screen.queryByTestId("early-draft")).toBeNull();
+      gate.setReadiness({ kind: "ready" }, PRESENTATION, true);
+
       expect(
-        screen.getByTestId("host-ready-gate-provisioning-error"),
-      ).toBeTruthy();
+        screen.queryByTestId("host-ready-gate-cover-provisioning-error"),
+      ).toBeNull();
+      expect(screen.getByTestId("early-draft")).toBe(draft);
+      expect(draft.value).toBe("typed-while-starting");
+    });
+
+    it("still blocks in full when the terminal was known before the page could open", () => {
+      renderGate({ kind: "removed-host" }, PRESENTATION);
+
+      expect(screen.getByTestId("host-ready-gate-removed-host")).toBeTruthy();
+      expect(
+        screen.queryByTestId("host-ready-gate-cover-removed-host"),
+      ).toBeNull();
+      expect(screen.queryByRole("main")).toBeNull();
     });
   });
 

@@ -216,7 +216,6 @@ export function TraycerApp(props: TraycerAppProps): ReactNode {
   // THE FIRST of a launch's three boot surfaces - see
   // `HostRuntimeBootFallback` for why it is the same card as the other two and
   // why it reserves the header's slot.
-  const startPageShown = useStartPageShown(router);
   const hostRuntimeFallback = useMemo(
     () => (
       <HostRuntimeBootFallback
@@ -258,10 +257,10 @@ export function TraycerApp(props: TraycerAppProps): ReactNode {
                         is up, for as long as the runtime lives. */}
                       <DoorClearStatusRead />
                       <HostCompatibilityProvider>
-                        <HostReadinessControllerProvider
+                        <AppHostReadinessController
+                          router={router}
                           onConfigureShell={configureShell}
                           onOpenSettings={openSettings}
-                          startPageShown={startPageShown}
                         >
                           <RootErrorBoundary
                             router={router}
@@ -269,7 +268,7 @@ export function TraycerApp(props: TraycerAppProps): ReactNode {
                           >
                             <TraycerAuthenticatedRuntime router={router} />
                           </RootErrorBoundary>
-                        </HostReadinessControllerProvider>
+                        </AppHostReadinessController>
                       </HostCompatibilityProvider>
                     </HostRuntimeProvider>
                   </KeybindingProvider>
@@ -285,6 +284,29 @@ export function TraycerApp(props: TraycerAppProps): ReactNode {
         </WindowsBridgeProvider>
       </LazyMotion>
     </RunnerHostProvider>
+  );
+}
+
+/**
+ * The readiness controller, told whether the window shows its Start page.
+ * Its own component, under the windows bridge, because that answer reads the
+ * window's hydrated tabs, and a change re-renders only this.
+ */
+function AppHostReadinessController(props: {
+  readonly router: AppRouter;
+  readonly onConfigureShell: () => void;
+  readonly onOpenSettings: () => void;
+  readonly children: ReactNode;
+}): ReactNode {
+  const startPageShown = useStartPageShown(props.router);
+  return (
+    <HostReadinessControllerProvider
+      onConfigureShell={props.onConfigureShell}
+      onOpenSettings={props.onOpenSettings}
+      startPageShown={startPageShown}
+    >
+      {props.children}
+    </HostReadinessControllerProvider>
   );
 }
 

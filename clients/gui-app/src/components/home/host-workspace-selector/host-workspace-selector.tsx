@@ -1227,10 +1227,14 @@ function HomeWorkspaceRows(props: {
           isFetchingSummaries: summariesQuery.isFetching,
           summariesFailed: summariesQuery.isError,
           // Path-scoped: Locate must replace THIS absent entry, not merely
-          // append a new folder next to the dead one.
-          onLocate: () => {
-            void locateAndReplaceFolder(entry.path);
-          },
+          // append a new folder next to the dead one. It browses on the host,
+          // so a disabled row (a Send in flight, a host still starting)
+          // offers none.
+          onLocate: props.disabled
+            ? null
+            : () => {
+                void locateAndReplaceFolder(entry.path);
+              },
           resolvedPrimaryPath,
           setFolderIntent,
           summariesByPath,
@@ -1242,6 +1246,7 @@ function HomeWorkspaceRows(props: {
       defaultBranchByPath,
       locateAndReplaceFolder,
       activeHostClient,
+      props.disabled,
       props.hostLabel,
       resolvedFolders,
       resolvedPrimaryPath,
@@ -1498,7 +1503,7 @@ function workspaceRunItemForResolvedFolder(input: {
   readonly isFetchingSummaries: boolean;
   /** The summaries read REJECTED - distinct from "answered with nothing". */
   readonly summariesFailed: boolean;
-  readonly onLocate: () => void;
+  readonly onLocate: (() => void) | null;
   readonly resolvedPrimaryPath: string | null;
   readonly setFolderIntent: (
     intent: WorktreeFolderIntent,
@@ -1639,7 +1644,7 @@ function workspaceRunItemForAbsentSummary(input: {
   readonly summary: WorktreeWorkspaceSummaryV15 | null;
   readonly hostLabel: string;
   readonly resolvedPrimaryPath: string | null;
-  readonly onLocate: () => void;
+  readonly onLocate: (() => void) | null;
   readonly announcePrimaryChange: (folderName: string) => void;
   readonly workspaceSource: HomeWorkspaceSource;
 }): WorkspaceRunItem | null {
@@ -1675,7 +1680,7 @@ function workspaceRunItemForUnresolvedFolder(input: {
   readonly isFetchingSummaries: boolean;
   /** The summaries read REJECTED - distinct from "answered with nothing". */
   readonly summariesFailed: boolean;
-  readonly onLocate: () => void;
+  readonly onLocate: (() => void) | null;
   readonly resolvedPrimaryPath: string | null;
   readonly summary: WorktreeWorkspaceSummaryV15 | null;
   readonly workspaceSource: HomeWorkspaceSource;

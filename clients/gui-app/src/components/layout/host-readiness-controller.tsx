@@ -27,8 +27,10 @@ import {
   admitsStartPageBeforeHost,
   gateBlocksApp,
   gateCardReadiness,
+  gateCoverReadiness,
   gateLatch,
   isHostDialable,
+  type GateCoverReadiness,
   type GateDrawnReadiness,
   targetPresentsLocalHostLifecycle,
   projectDefaultHostReadiness,
@@ -75,6 +77,8 @@ import {
   hostLifecycleSetRefusalCopy,
 } from "@/lib/host/host-lifecycle-copy";
 import { appLogger, describeLogError } from "@/lib/logger";
+import { cn } from "@/lib/utils";
+import { BELOW_APP_HEADER_TOP_CLASS } from "@/components/layout/header/app-header-height";
 import {
   admitsLocalPlane,
   useAuthStore,
@@ -615,8 +619,9 @@ export function SurfaceReadinessFallback(props: {
  * again (one exception below). A window showing its Start page while this
  * machine's host starts latches without waiting for it
  * (`HostReadinessController.openedBeforeHost`): its composer takes typing
- * while the host comes up, and only a local terminal (a removed host, a failed
- * provision) brings the card back. Blocking a second time is what made every host
+ * while the host comes up, and a local terminal it then reaches (a removed
+ * host, a failed provision) draws the card OVER the page rather than in place
+ * of it. Blocking a second time is what made every host
  * switch - and every transient probe failure on a host that was running the
  * whole time - throw away the entire DOM: editors, terminals, scroll
  * positions, popovers. The recovery actions did not disappear with the block:
@@ -686,7 +691,13 @@ export function DefaultHostReadyGate(props: {
   };
   const sandboxBootstrap = useHostlessSandboxBootstrap(readiness);
   if (sandboxBootstrap || !gateBlocksApp(predicateInput)) {
-    return props.children;
+    const cover = gateCoverReadiness(predicateInput);
+    return (
+      <>
+        {props.children}
+        {cover === null ? null : <StartPageTerminalCover readiness={cover} />}
+      </>
+    );
   }
   // The frame stays (header + background) so the block still looks like the
   // app rather than a blank document, and so a user whose modal is suppressed
@@ -814,61 +825,109 @@ function FallbackFrame(props: {
   readonly testId: string;
   readonly messageTestId: string | null;
 }): ReactNode {
-  const hasActionsRow =
-    props.fallback.actions.length > 0 || props.fallback.footer !== null;
   return (
     <div
       className="flex min-h-0 min-w-0 flex-1 items-center justify-center bg-background p-6 text-foreground"
       data-testid={props.testId}
     >
-      <HostBootCard testId={null} dataset={{}} viewportCapped={false}>
-        {props.fallback.title === null ? null : (
-          // The same heading treatment as the narrator's titled faces
-          // (`WindowHostStartupCard`): a settled failure gets a title, and the
-          // two cards that can say "this machine's host didn't start" say it
-          // in the same type on the same card.
-          <h2 className="font-heading text-lg leading-none font-medium">
-            {props.fallback.title}
-          </h2>
-        )}
-        {props.fallback.message === null ? null : (
-          <p
-            data-testid={props.messageTestId}
-            className="text-ui-sm text-muted-foreground"
-          >
-            {props.fallback.message}
-          </p>
-        )}
-        {props.fallback.body}
-        {hasActionsRow ? (
-          <div className="flex flex-wrap justify-center gap-2">
-            {props.fallback.actions.map((action) => (
-              <Button
-                key={action.testId}
-                type="button"
-                size="sm"
-                variant={action.variant}
-                disabled={action.disabled}
-                onClick={action.onClick}
-                data-testid={action.testId}
-              >
-                <span className="inline-flex items-center gap-1.5">
-                  <span>{action.label}</span>
-                  {action.pending ? (
-                    <AgentSpinningDots
-                      className={undefined}
-                      testId={`${action.testId}-spinner`}
-                      variant={undefined}
-                    />
-                  ) : null}
-                </span>
-              </Button>
-            ))}
-            {props.fallback.footer}
-          </div>
-        ) : null}
-      </HostBootCard>
+      <FallbackCard
+        fallback={props.fallback}
+        messageTestId={props.messageTestId}
+        viewportCapped={false}
+      />
     </div>
+  );
+}
+
+/**
+ * A local terminal reached after the Start page opened before its host
+ * (`gateCoverReadiness`): the gate's own card and recovery, drawn over the
+ * page the way the narrator's startup card is - a `pointer-events-none` layer
+ * below the header with only the card live - so the composer underneath keeps
+ * its editor, focus and text through a Retry or a Reinstall.
+ */
+function StartPageTerminalCover(props: {
+  readonly readiness: GateCoverReadiness;
+}): ReactNode {
+  const { defaultHostPresentation } = useHostReadinessController();
+  return (
+    <div
+      className={cn(
+        "pointer-events-none fixed inset-x-0 bottom-0 z-50 flex items-center justify-center p-6 text-foreground",
+        BELOW_APP_HEADER_TOP_CLASS,
+      )}
+      data-testid={`host-ready-gate-cover-${props.readiness.kind}`}
+    >
+      <div className="pointer-events-auto flex max-h-full">
+        <FallbackCard
+          fallback={fallbackContent(props.readiness, defaultHostPresentation)}
+          messageTestId={null}
+          viewportCapped
+        />
+      </div>
+    </div>
+  );
+}
+
+function FallbackCard(props: {
+  readonly fallback: ReadinessFallback;
+  readonly messageTestId: string | null;
+  readonly viewportCapped: boolean;
+}): ReactNode {
+  const hasActionsRow =
+    props.fallback.actions.length > 0 || props.fallback.footer !== null;
+  return (
+    <HostBootCard
+      testId={null}
+      dataset={{}}
+      viewportCapped={props.viewportCapped}
+    >
+      {props.fallback.title === null ? null : (
+        // The same heading treatment as the narrator's titled faces
+        // (`WindowHostStartupCard`): a settled failure gets a title, and the
+        // two cards that can say "this machine's host didn't start" say it
+        // in the same type on the same card.
+        <h2 className="font-heading text-lg leading-none font-medium">
+          {props.fallback.title}
+        </h2>
+      )}
+      {props.fallback.message === null ? null : (
+        <p
+          data-testid={props.messageTestId}
+          className="text-ui-sm text-muted-foreground"
+        >
+          {props.fallback.message}
+        </p>
+      )}
+      {props.fallback.body}
+      {hasActionsRow ? (
+        <div className="flex flex-wrap justify-center gap-2">
+          {props.fallback.actions.map((action) => (
+            <Button
+              key={action.testId}
+              type="button"
+              size="sm"
+              variant={action.variant}
+              disabled={action.disabled}
+              onClick={action.onClick}
+              data-testid={action.testId}
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <span>{action.label}</span>
+                {action.pending ? (
+                  <AgentSpinningDots
+                    className={undefined}
+                    testId={`${action.testId}-spinner`}
+                    variant={undefined}
+                  />
+                ) : null}
+              </span>
+            </Button>
+          ))}
+          {props.fallback.footer}
+        </div>
+      ) : null}
+    </HostBootCard>
   );
 }
 

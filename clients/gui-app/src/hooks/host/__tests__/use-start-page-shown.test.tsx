@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cleanup, renderHook } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
 import { useStartPageShown } from "@/hooks/host/use-start-page-shown";
 import { createAppRouter } from "@/router";
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
@@ -36,6 +38,28 @@ describe("useStartPageShown", () => {
     focusTab({ kind: "draft", id: "draft-1" });
 
     expect(shownAt("/draft/draft-1")).toBe(true);
+  });
+
+  it("is false until the window's tabs have hydrated, and true once they have", () => {
+    focusTab({ kind: "draft", id: "draft-1" });
+    const router = createAppRouter("/draft/draft-1", null);
+    let hasHydrated = false;
+    function Wrapper(props: { readonly children: ReactNode }): ReactNode {
+      return (
+        <WindowsBridgeContext.Provider value={{ bridge: null, hasHydrated }}>
+          {props.children}
+        </WindowsBridgeContext.Provider>
+      );
+    }
+    const view = renderHook(() => useStartPageShown(router), {
+      wrapper: Wrapper,
+    });
+    expect(view.result.current).toBe(false);
+
+    hasHydrated = true;
+    view.rerender();
+
+    expect(view.result.current).toBe(true);
   });
 
   it("is false on a bare root, which names no surface yet", () => {
