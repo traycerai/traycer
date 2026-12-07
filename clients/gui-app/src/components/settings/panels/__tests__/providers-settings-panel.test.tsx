@@ -1472,6 +1472,16 @@ vi.mock(
       retry: () => undefined,
       thisComputerUnread: false,
     }),
+    useHostsRunningConfigurationRead: () => ({
+      membership: {
+        hosts: [],
+        state: "loading",
+        collisions: [],
+        retry: () => undefined,
+        thisComputerUnread: false,
+      },
+      refusalCount: 0,
+    }),
   }),
 );
 // The team page has its own suite (`team-providers.test.tsx`); here it only

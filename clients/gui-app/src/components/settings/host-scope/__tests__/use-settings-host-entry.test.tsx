@@ -75,17 +75,8 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
 });
 vi.mock(
   "@/components/settings/environment/use-hosts-running-configuration",
-  () => ({
-    useHostsRunningPersonal: () => ({
-      hosts: [],
-      state: "ready" as const,
-      thisComputerUnread: false,
-      hiddenRunning: false,
-      readFailed: false,
-      collisions: [],
-      retry: () => undefined,
-    }),
-    useHostsRunningConfiguration: (
+  () => {
+    const membership = (
       target:
         | { readonly kind: "personal" }
         | { readonly kind: "team"; readonly environmentId: string },
@@ -100,8 +91,25 @@ vi.mock(
       thisComputerUnread: false,
       hiddenRunning: false,
       readFailed: false,
-    }),
-  }),
+    });
+    return {
+      useHostsRunningPersonal: () => ({
+        hosts: [],
+        state: "ready" as const,
+        thisComputerUnread: false,
+        hiddenRunning: false,
+        readFailed: false,
+        collisions: [],
+        retry: () => undefined,
+      }),
+      useHostsRunningConfiguration: membership,
+      useHostsRunningConfigurationRead: (
+        target:
+          | { readonly kind: "personal" }
+          | { readonly kind: "team"; readonly environmentId: string },
+      ) => ({ membership: membership(target), refusalCount: 0 }),
+    };
+  },
 );
 vi.mock(
   "@/components/settings/environment/use-environment-status-model",

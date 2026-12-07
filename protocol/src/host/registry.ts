@@ -820,9 +820,13 @@ import {
 } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import {
   hostUsageSummaryDowngradeV20ToV10,
+  hostUsageSummaryDowngradeV30ToV10,
+  hostUsageSummaryDowngradeV30ToV20,
   hostUsageSummaryUpgradeV10ToV20,
+  hostUsageSummaryUpgradeV20ToV30,
   hostUsageSummaryV10,
   hostUsageSummaryV20,
+  hostUsageSummaryV30,
 } from "@traycer/protocol/host/usage-analytics/contracts";
 import {
   hostGetRateLimitUsageV10,
@@ -1160,7 +1164,10 @@ import {
   loopbackGrantReleaseV10,
   loopbackTunnelOpenV10,
 } from "@traycer/protocol/host/loopback-tunnel";
-import { nativeCaptureOpenV10 } from "@traycer/protocol/host/browser/native-capture";
+import {
+  nativeCaptureOpenV10,
+  nativeCaptureOpenV11,
+} from "@traycer/protocol/host/browser/native-capture";
 import {
   terminalCreateDowngradeV21ToV10,
   terminalCreateV10,
@@ -1197,6 +1204,7 @@ import {
   browserScreencastV21,
   browserScreencastV22,
   browserScreencastV23,
+  browserScreencastV24,
   browserSessionsV20,
   browserSessionsV21,
   browserSessionsV22,
@@ -1816,7 +1824,7 @@ import {
 export { hostGetRuntimeCapabilitiesV10 };
 export { hostRebindLocalStoreV10 };
 export { hostGetRateLimitUsageV10 };
-export { hostUsageSummaryV10, hostUsageSummaryV20 };
+export { hostUsageSummaryV10, hostUsageSummaryV20, hostUsageSummaryV30 };
 
 /**
  * Traycer 3.0 host RPC protocol.
@@ -8012,9 +8020,10 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     // and the client feature-detects at handshake and hides the usage
     // surface instead of hitting a fatal mismatch.
     //
-    // Two majors, because `@1.0`'s request is `.strict()` and could not grow
-    // the `plane` selector within its line - see `usage-analytics/contracts.ts`
-    // and the refusing `2 -> 1` downgrade registered below.
+    // Each request field opens a major, because the request is `.strict()`
+    // and cannot grow within a line: `@2.0` the `plane` selector, `@3.0` the
+    // `owner` scope - see `usage-analytics/contracts.ts` and the refusing
+    // downgrades registered below.
     degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
@@ -8043,6 +8052,23 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       },
       downgradePathsFromLatest: {
         1: hostUsageSummaryDowngradeV20ToV10,
+      },
+    },
+    // The `owner` scope, a MAJOR for the same `.strict()` reason. Both
+    // downgrades REFUSE a request naming an environment: an older host files
+    // every fact under a person and would answer with the caller's own usage
+    // under the environment's name.
+    3: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostUsageSummaryV30,
+          upgradeFromPreviousVersion: hostUsageSummaryUpgradeV20ToV30,
+        },
+      },
+      downgradePathsFromLatest: {
+        1: hostUsageSummaryDowngradeV30ToV10,
+        2: hostUsageSummaryDowngradeV30ToV20,
       },
     },
   },
@@ -16422,7 +16448,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 3,
+      latestMinor: 4,
       versions: {
         0: {
           contract: browserScreencastV20,
@@ -16435,6 +16461,9 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         },
         3: {
           contract: browserScreencastV23,
+        },
+        4: {
+          contract: browserScreencastV24,
         },
       },
     },
@@ -16574,10 +16603,13 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   // streams. Rationale in `browser/native-capture.ts`'s file-level doc.
   "nativeCapture.open": {
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: nativeCaptureOpenV10,
+        },
+        1: {
+          contract: nativeCaptureOpenV11,
         },
       },
     },

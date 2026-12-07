@@ -59,7 +59,7 @@ export const freshNode = makeFreshPeekNode("connecting");
 export const V154_SCREENCAST_LINE = { major: 2, minor: 1 } as const;
 
 export const HOST_LINES = [
-  ["a host serving @2.2", CURRENT_SCREENCAST_LINE],
+  ["a current host", CURRENT_SCREENCAST_LINE],
   ["a host serving @2.1", V154_SCREENCAST_LINE],
 ] as const;
 export type HostLine = (typeof HOST_LINES)[number][1];

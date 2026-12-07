@@ -197,6 +197,7 @@ export class BrowserViewNativeCapture {
     let started = false;
     let stopped = false;
     return {
+      enableTextFocus: (report, ready) => source.enableTextFocus(report, ready),
       start: (params: NativeCaptureParams, sink: NativeCaptureSourceSink) => {
         if (started || stopped) return;
         started = true;
