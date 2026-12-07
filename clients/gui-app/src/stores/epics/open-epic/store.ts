@@ -1373,6 +1373,8 @@ type HeldBodyCarryCommit = RuntimeWorkerCallRequest<"body/accept-carry"> &
 type StagedBodyCarries = StagedBodyCarryBatch<OpenEpicBodyCarryPlacement> & {
   readonly attempt?: BodyCarryAttempt;
   readonly candidate?: Y.Doc;
+  /** The kept staging that placed every carry here, which a drain extends. */
+  readonly staging?: HeldCarryStaging;
 };
 
 /** A held carry staged on a candidate kept from one capture to the next. */
@@ -3932,7 +3934,13 @@ export function createOpenEpicStore(
           keptStaging = null;
           return { ...staged, attempt, candidate };
         }
-        return { ...staged, placedCarries: carries, attempt, candidate };
+        return {
+          ...staged,
+          placedCarries: carries,
+          attempt,
+          candidate,
+          staging,
+        };
       } catch (cause: unknown) {
         releaseHeldStaging();
         appLogger.error(
@@ -3967,12 +3975,13 @@ export function createOpenEpicStore(
         seed: ArtifactBodyTakeoverSeed;
       },
     ): StagedBodyCarries | null {
-      // The attempt checked its binding and its resident against this
-      // staging's seed in the same turn, and nothing destroys the candidate it
-      // staged before its commit.
-      const staging = keptStaging;
-      if (staging === null || staging.candidate !== staged.candidate)
-        return null;
+      // The driver runs one attempt per destination and aborts it whenever it
+      // releases the kept staging. The attempt checks that abort, its binding
+      // and its resident against this staging's seed after its last await,
+      // then drains in the same turn, so this staging is still kept and live.
+      const { staging } = staged;
+      if (staging === undefined)
+        throw new Error("a held carry drained without its kept staging");
       const read = source.captureBodyCut;
       const added = capture.extend?.(tail, (cut) =>
         read === undefined ? cut.capture() : read(cut),
@@ -4001,7 +4010,13 @@ export function createOpenEpicStore(
           return null;
         }
         const { attempt, candidate } = staging;
-        return { ...extended, placedCarries: carries, attempt, candidate };
+        return {
+          ...extended,
+          placedCarries: carries,
+          attempt,
+          candidate,
+          staging,
+        };
       } catch (cause: unknown) {
         releaseHeldStaging();
         appLogger.error(
