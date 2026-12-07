@@ -80,6 +80,8 @@ interface Walked {
  * the walk then continues from where it stopped.
  */
 export class HeldBodyStates {
+  /** Every translation in this pass writes under this one Yjs client. */
+  readonly client = crypto.getRandomValues(new Uint32Array(1))[0];
   private readonly states: (() => ArtifactBodyReplaySource | null)[] = [];
   private walked: Walked | null = null;
 
