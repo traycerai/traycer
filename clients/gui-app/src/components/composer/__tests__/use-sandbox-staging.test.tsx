@@ -284,7 +284,7 @@ const DEFAULT_SHAPE: StageShape = {
   memoryMb: 4096,
   diskMb: null,
   region: "us-east",
-  idleMinutes: 30,
+  idleMinutes: 10,
   destroyAfterRestingMinutes: 10_080,
 };
 
