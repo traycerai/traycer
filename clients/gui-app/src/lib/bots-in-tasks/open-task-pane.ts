@@ -8,6 +8,7 @@ import { makeChatOpenTileRef } from "@/lib/chats/chat-open-tile-ref";
 import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { readNestedFocusNavigation } from "@/lib/nested-focus-navigation-ref";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { subscribeToRegisteredEpics } from "@/lib/registries/subscribe-to-registered-epics";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes, findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import {
@@ -57,20 +58,53 @@ export function openThread(taskId: string, chatId: string): void {
   );
 }
 
+/** How long a created thread is waited on to reach the task's rows. */
+const CREATED_THREAD_WAIT_MS = 30_000;
+
 /**
- * Open a thread this client has just created, from the create's own answer.
- * Its record may not have reached the task yet, and a tab opened from the
- * task's rows alone would bind to the task's host for life instead of the
- * bot's.
+ * Open a thread this client has just created, from the create's own answer,
+ * once the thread is among the task's rows: the task closes a tab whose chat
+ * it does not hold, so a tab opened before the row arrives is closed at once.
+ * The tab is still made from the create's answer, not from the row, which
+ * would bind it to the task's host for life instead of the bot's. A thread
+ * whose row has not arrived within {@link CREATED_THREAD_WAIT_MS} is not
+ * opened. With no session for the task it opens at once, as before.
  */
 export function openCreatedThread(created: TaskChatOpen): void {
-  openInSidePane(
-    created.taskId,
-    taskChatTileRef({
-      ...created,
-      name: created.name.length === 0 ? NEW_THREAD_TITLE : created.name,
-    }),
-  );
+  const open = (): void => {
+    openInSidePane(
+      created.taskId,
+      taskChatTileRef({
+        ...created,
+        name: created.name.length === 0 ? NEW_THREAD_TITLE : created.name,
+      }),
+    );
+  };
+  const registry = getOpenEpicRegistry();
+  const projected = (): boolean | null => {
+    const handle = registry.peek(created.taskId);
+    if (handle === null) return null;
+    return Object.hasOwn(handle.store.getState().chats.byId, created.chatId);
+  };
+  if (projected() !== false) {
+    open();
+    return;
+  }
+  let done = false;
+  let unsubscribe = (): void => undefined;
+  const timeoutId = window.setTimeout(() => {
+    done = true;
+    unsubscribe();
+  }, CREATED_THREAD_WAIT_MS);
+  // The session that replaces this one in place can be the one the row
+  // reaches.
+  unsubscribe = subscribeToRegisteredEpics(registry, [created.taskId], () => {
+    if (done || projected() !== true) return;
+    done = true;
+    unsubscribe();
+    window.clearTimeout(timeoutId);
+    open();
+  });
 }
 
 /**
