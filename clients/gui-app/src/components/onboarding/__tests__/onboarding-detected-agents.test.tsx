@@ -2763,4 +2763,73 @@ describe("Antigravity onboarding code paste", () => {
 
     expect(fixtures.setEnabledMutate).toHaveBeenCalledTimes(2);
   });
+
+  it("shows the Sign in CTA again if a provider later signs out after an authenticated onboarding login", async () => {
+    const capability = fixtures.signInProvider.loginCapability;
+    if (capability === null) throw new Error("Expected login capability");
+    const signedOutAntigravity: ProviderCliState = {
+      ...fixtures.signInProvider,
+      providerId: "antigravity",
+      enabled: true,
+      loginCapability: { ...capability, codePaste: {} },
+    };
+    fixtures.providers = [signedOutAntigravity];
+    const view = render(<OnboardingDetectedAgents />);
+
+    fireEvent.click(screen.getByRole("button", { name: /^sign in$/i }));
+    const [, startOptions] = latestStartLoginCall();
+    await act(() => {
+      startOptions.onSuccess({
+        started: true,
+        url: "https://example.test/login",
+        acceptsCode: true,
+      });
+      return Promise.resolve();
+    });
+
+    const signedInCompletion = {
+      state: {
+        auth: { status: "authenticated" as const },
+        authPending: false,
+        profiles: [],
+      },
+    };
+    await act(() => {
+      latestAwaitLoginOptions().onSuccess(signedInCompletion);
+      return Promise.resolve();
+    });
+    fixtures.awaitLoginSuccess = true;
+    fixtures.awaitLoginData = signedInCompletion;
+    act(() => {
+      view.rerender(<OnboardingDetectedAgents />);
+    });
+    expect(screen.queryByRole("button", { name: /^sign in$/i })).toBeNull();
+
+    // Live provider state catches up to authenticated, retiring the echo.
+    fixtures.providers = [
+      {
+        ...signedOutAntigravity,
+        auth: {
+          status: "authenticated",
+          badgeText: null,
+          label: null,
+          detail: null,
+        },
+      },
+    ];
+    act(() => {
+      view.rerender(<OnboardingDetectedAgents />);
+    });
+    expect(fixtures.awaitLoginReset).toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: /^sign in$/i })).toBeNull();
+
+    // User then signs out / revokes credentials while still on onboarding.
+    fixtures.providers = [signedOutAntigravity];
+    act(() => {
+      view.rerender(<OnboardingDetectedAgents />);
+    });
+
+    expect(screen.getByRole("button", { name: /^sign in$/i })).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
 });

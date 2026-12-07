@@ -845,6 +845,30 @@ function usePendingOnboardingAutoEnable(
   };
 }
 
+function useRetireAuthenticatedAwaitEcho(input: {
+  readonly state: ProviderCliState;
+  readonly awaitSuccess: boolean;
+  readonly awaitData: ProvidersAwaitLoginResponse | undefined;
+  readonly isPending: boolean;
+  readonly resetAwaitLogin: () => void;
+}): void {
+  const { state, awaitSuccess, awaitData, isPending, resetAwaitLogin } = input;
+  const awaitState = awaitData?.state ?? null;
+  const liveAuthenticated = isProviderAmbientAuthenticated(state);
+  const echoAuthenticated =
+    awaitSuccess &&
+    awaitState !== null &&
+    isProviderAmbientAuthenticated(awaitState);
+  useEffect(() => {
+    // Once live provider state reflects the authenticated login, retire the
+    // attempt echo so a later sign-out or credential revocation in onboarding
+    // reveals the Sign in CTA again instead of leaving hideAction stuck true.
+    if (!isPending && liveAuthenticated && echoAuthenticated) {
+      resetAwaitLogin();
+    }
+  }, [isPending, liveAuthenticated, echoAuthenticated, resetAwaitLogin]);
+}
+
 function manualToggleSeqFor(
   counts: Readonly<Partial<Record<ProviderId, number>>>,
   providerId: ProviderId,
@@ -933,6 +957,13 @@ function SignInToEnableButton(props: {
     awaitLogin.isPending ||
     settling ||
     enablementPending;
+  useRetireAuthenticatedAwaitEcho({
+    state,
+    awaitSuccess: awaitLogin.isSuccess,
+    awaitData: awaitLogin.data,
+    isPending,
+    resetAwaitLogin: awaitLogin.reset,
+  });
   // The RPC succeeded but the host declined to start the login, so the
   // provider tooling is the limiting factor, not auth - the same outcome
   // Settings names `failureMessages.notStarted`, and the one edge that could
