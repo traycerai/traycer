@@ -55,8 +55,10 @@ final class SandboxBridgeGuard: NSObject, WKScriptMessageHandler {
 
 /// Cancels a subframe navigation to any app-origin URL other than the sandbox
 /// loader, before the request. The shell's `frame-src 'self'` keeps the
-/// sandbox frame on the app origin; this keeps it on the loader. Everything
-/// else - every main-frame decision included - is Capacitor's own delegate.
+/// sandbox frame on the app origin; this keeps it on the loader. It also
+/// reports the page's content process ending before Capacitor recovers.
+/// Everything else - every main-frame decision included - is Capacitor's own
+/// delegate.
 final class SandboxNavigationGuard: NSObject, WKNavigationDelegate {
     static let loaderPath = "/sandbox/index.html"
     private static let decideActionSelector = NSSelectorFromString(
@@ -91,6 +93,12 @@ final class SandboxNavigationGuard: NSObject, WKNavigationDelegate {
             return
         }
         inner.webView?(webView, decidePolicyFor: navigationAction, decisionHandler: decisionHandler)
+    }
+
+    /// Capacitor's handler reloads the page, so it must still run.
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        CrashReporting.reportWebContentProcessEnded(.main)
+        inner?.webViewWebContentProcessDidTerminate?(webView)
     }
 
     static func isBlockedSubframeNavigation(_ action: WKNavigationAction, appOrigin: URL) -> Bool {
