@@ -22,7 +22,10 @@ import {
   jsonEnvironmentAnswer,
 } from "../../../../../__tests__/create-fake-runner-host";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
-import { ChatStatusReadOnlyContext } from "@/components/chat/chat-status-capabilities";
+import {
+  ChatStatusReadOnlyContext,
+  ChatViewerContext,
+} from "@/components/chat/chat-status-capabilities";
 import { ToolSegment } from "@/components/chat/segments/tool-segment";
 import { configurationItem } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import {
@@ -81,6 +84,8 @@ vi.mock("@/hooks/host/use-composer-surface-host-pin", () => ({
 }));
 vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => boundary.navigate,
+  // A failed action's line can open a link, which reads the router.
+  useRouter: () => ({ navigate: boundary.navigate }),
 }));
 vi.mock("@/lib/tab-navigation", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/tab-navigation")>()),
@@ -614,6 +619,57 @@ describe("the sandbox card of a create call", () => {
 
     expect(statesOf("sbx-readonly")).toEqual(["Awake"]);
     expect(buttonsOf("sbx-readonly")).toEqual([]);
+  });
+
+  it("shows a failed Stop, with its Retry and Details, only on a card that offers Stop", async () => {
+    const sandboxId = "sbx-stop-failed";
+    serveList([row(sandboxId, {})]);
+    auth.runSandboxVerb.mockResolvedValue({
+      kind: "network-error",
+      detail: "offline",
+    });
+    mount(
+      <>
+        <CreateCallRegion sandboxId={sandboxId} />
+        <ChatStatusReadOnlyContext value>
+          <section aria-label="read-only">
+            {createCall(stamp(sandboxId))}
+          </section>
+        </ChatStatusReadOnlyContext>
+        <ChatViewerContext value>
+          <section aria-label="viewer">{createCall(stamp(sandboxId))}</section>
+        </ChatViewerContext>
+      </>,
+    );
+    await userEvent.click(
+      await region(sandboxId).findByRole("button", {
+        name: `Stop ${sandboxId}`,
+      }),
+    );
+    await userEvent.click(
+      within(await screen.findByTestId("sandbox-confirm-stop")).getByRole(
+        "button",
+        { name: "Stop" },
+      ),
+    );
+    // The closing confirmation hides the cards from role queries until it goes.
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(await screen.findByRole("button", { name: "Retry" })).toBeDefined();
+    expect(
+      region(sandboxId).getByRole("button", { name: "Retry" }),
+    ).toBeDefined();
+
+    for (const name of ["read-only", "viewer"]) {
+      expect(region(name).queryAllByRole("button")).toEqual([]);
+      expect(region(name).queryByRole("alert")).toBeNull();
+    }
+
+    serveList([row(sandboxId, { state: "failed" })]);
+    await act(() => queryClient.refetchQueries());
+
+    await waitFor(() => expect(statesOf(sandboxId)).toEqual(["Failed"]));
+    expect(region(sandboxId).queryAllByRole("button")).toEqual([]);
+    expect(region(sandboxId).queryByRole("alert")).toBeNull();
   });
 
   it("marks an out-of-credits sandbox beside its state and offers no Open", async () => {

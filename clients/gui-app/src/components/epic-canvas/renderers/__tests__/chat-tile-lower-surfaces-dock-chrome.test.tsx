@@ -5,6 +5,7 @@ import {
   render,
   renderHook,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -162,8 +163,13 @@ vi.mock("@dnd-kit/sortable", () => ({
 // L-97) - `ChatLowerDock` draws the strip above the composer, which is outside
 // this stub and is what the chip assertions below reach.
 vi.mock("@/components/chat/composer/chat-composer", () => ({
-  ChatComposer: (props: { readonly workspaceControls: ReactNode }) => (
-    <div data-testid="composer-stub">{props.workspaceControls}</div>
+  ChatComposer: (props: {
+    readonly workspaceControls: ReactNode;
+    readonly topSpacing: string;
+  }) => (
+    <div data-testid="composer-stub" data-top-spacing={props.topSpacing}>
+      {props.workspaceControls}
+    </div>
   ),
 }));
 
@@ -1572,7 +1578,11 @@ describe("the dock's Sandboxes member over the sandbox list", () => {
       kind: "ok",
       response: {
         sandboxes: [
-          sandboxSummaryFixture({ id: "sbx_own", createdByAgentId: CHAT_ID }),
+          sandboxSummaryFixture({
+            id: "sbx_own",
+            createdByAgentId: CHAT_ID,
+            createdByTaskId: EPIC_ID,
+          }),
           sandboxSummaryFixture({
             id: "sbx_other",
             createdByAgentId: "chat-2",
@@ -1610,6 +1620,7 @@ describe("the dock's Sandboxes member over the sandbox list", () => {
           sandboxSummaryFixture({
             id: "sbx_idle",
             createdByAgentId: CHAT_ID,
+            createdByTaskId: EPIC_ID,
             idleMinutes: 45,
             burst: true,
           }),
@@ -1636,5 +1647,52 @@ describe("the dock's Sandboxes member over the sandbox list", () => {
     expect(
       (await screen.findByTestId("sandbox-status-row-details")).textContent,
     ).toBe("Linux · 2 vCPU · 4 GB · Destroys itself after 45 idle min");
+  });
+
+  it("gives the composer its own top padding while the member is Hidden", async () => {
+    const binding = createFakeSandboxBinding();
+    binding.auth.listSandboxes.mockResolvedValue({
+      kind: "ok",
+      response: {
+        sandboxes: [
+          sandboxSummaryFixture({
+            id: "sbx_hidden",
+            createdByAgentId: CHAT_ID,
+            createdByTaskId: EPIC_ID,
+          }),
+        ],
+      },
+    });
+    Object.assign(binding.auth, {
+      fetchAuthenticatedUser: () => Promise.resolve(null),
+    });
+    sandboxHost.binding = binding;
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "u-me", username: "me" },
+    });
+    const composerSpacing = (): string | null =>
+      screen.getByTestId("composer-stub").getAttribute("data-top-spacing");
+
+    renderSurfaces(
+      surfacesProps({
+        restoreContext: EMPTY_RESTORE,
+        queueItems: [],
+        backgroundItems: [],
+      }),
+    );
+    await screen.findByTestId("chat-sandboxes-row");
+    expect(composerSpacing()).toBe("connected");
+
+    act(() => {
+      useLayoutStore
+        .getState()
+        .setRegionValues("sandboxes", { shown: "hidden" });
+    });
+
+    await waitFor(() =>
+      expect(screen.queryByTestId("chat-sandboxes-row")).toBeNull(),
+    );
+    expect(composerSpacing()).toBe("normal");
   });
 });

@@ -11,6 +11,8 @@ import {
   type PoolTaskTransportSpy,
 } from "@/lib/registries/test-support/epic-session-pool-test-support";
 import { useState, type ComponentProps, type ReactNode } from "react";
+import { toolCallBlockSchema } from "@traycer/protocol/persistence/epic/content-blocks";
+import type { AuthService } from "@/lib/auth/auth-service";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type {
   SandboxCatalogue,
@@ -171,6 +173,8 @@ const poolComposerActionsTestState = vi.hoisted(() => {
         vi.fn<
           (input: SandboxCreateRequest) => Promise<SandboxCreateFetchResult>
         >(),
+      listSandboxes: vi.fn<AuthService["listSandboxes"]>(),
+      runSandboxVerb: vi.fn<AuthService["runSandboxVerb"]>(),
     },
     activate:
       vi.fn<
@@ -2575,6 +2579,51 @@ function subagentAssistantMessage(): Message {
     ],
     timestamp: 3,
     turnId: "turn-subagent",
+    usage: null,
+    reasoningEffort: null,
+    serviceTier: null,
+    envCredentialVar: null,
+    imageResolutions: [],
+  };
+}
+
+function sandboxCreateAssistantMessage(
+  sandboxIds: ReadonlyArray<string>,
+): Message {
+  return {
+    role: "assistant",
+    messageId: "sandbox-create-msg",
+    startedAt: 1,
+    sender: {
+      type: "agent",
+      harnessId: "claude",
+      agentId: "claude",
+      displayName: "Claude",
+      reply: { expectsReply: false },
+      inReplyTo: null,
+    },
+    blocks: sandboxIds.map((sandboxId) =>
+      toolCallBlockSchema.parse({
+        type: "tool_call",
+        blockId: `create-${sandboxId}`,
+        status: "completed",
+        timestamp: 2,
+        toolName: "traycer_sandbox_create",
+        error: null,
+        agentMessageSend: null,
+        agentMessageReceipt: null,
+        sandbox: {
+          sandboxId,
+          hostId: HOST_ID,
+          name: sandboxId,
+          os: "linux",
+          cpus: 4,
+          memoryMb: 8192,
+        },
+      }),
+    ),
+    timestamp: 3,
+    turnId: "turn-sandbox-create",
     usage: null,
     reasoningEffort: null,
     serviceTier: null,
@@ -6509,6 +6558,110 @@ describe("<ChatTile />", () => {
       }
     },
   );
+
+  it("offers a created sandbox's actions to the chat's owner and none of them to a viewer", async () => {
+    // The binding carries the sandbox verbs a Stop is sent through. Its list
+    // read has to answer, or a row reads as kept from before a failed one.
+    poolChatRoutingTestState.directoryEnabled = true;
+    const { listSandboxes, runSandboxVerb } = poolComposerActionsTestState.auth;
+    listSandboxes.mockResolvedValue({
+      kind: "ok",
+      response: { sandboxes: [] },
+    });
+    runSandboxVerb.mockResolvedValue({
+      kind: "network-error",
+      detail: "offline",
+    });
+    onTestFinished(() => {
+      listSandboxes.mockReset();
+      runSandboxVerb.mockReset();
+    });
+    taskSandboxTestState.personalEnvironmentId = PERSONAL_SANDBOX_ENVIRONMENT;
+    const states = ["awake", "suspended", "stopped", "failed"] as const;
+    taskSandboxTestState.sandboxes = states.map((state) =>
+      sandboxSummaryFixture({
+        id: `box-${state}`,
+        displayName: `box-${state}`,
+        state,
+        environmentId: PERSONAL_SANDBOX_ENVIRONMENT,
+        createdByAgentId: CHAT_ARTIFACT.id,
+        createdByTaskId: EPIC_ID,
+      }),
+    );
+    const snapshotFor = (access: "owner" | "viewer"): void => {
+      act(() => {
+        emitChatSnapshotWithMessages({
+          callbacks: chatHarness.callbacks(),
+          access,
+          queueItems: [],
+          settings: null,
+          messages: [
+            hostUserMessage(),
+            sandboxCreateAssistantMessage(states.map((s) => `box-${s}`)),
+          ],
+          activeTurn: null,
+        });
+      });
+    };
+    const actionsOn = (testId: string): string[][] =>
+      screen.getAllByTestId(testId).map((surface) =>
+        within(surface)
+          .queryAllByRole("button")
+          .map(
+            (button) => button.getAttribute("aria-label") ?? button.textContent,
+          ),
+      );
+    type Offered = Record<(typeof states)[number], string[]>;
+    const ownerActions: Offered = {
+      awake: ["Open box-awake", "Stop box-awake"],
+      suspended: ["Open box-suspended"],
+      stopped: ["Open box-stopped"],
+      failed: [],
+    };
+    /** The cards come in call order; the dock's rows, made together, by id. */
+    const expectOffered = (offered: Offered): void => {
+      expect(actionsOn("sandbox-created-card")).toEqual(
+        states.map((state) => offered[state]),
+      );
+      expect(actionsOn("chat-sandboxes-row")).toEqual(
+        states.toSorted().map((state) => offered[state]),
+      );
+    };
+    const pressStop = async (): Promise<void> => {
+      const [awakeCard] = screen.getAllByTestId("sandbox-created-card");
+      fireEvent.click(
+        within(awakeCard).getByRole("button", { name: "Stop box-awake" }),
+      );
+      await screen.findByTestId("sandbox-confirm-stop");
+    };
+
+    renderChatTile();
+    await waitForChatTileLoaded();
+    snapshotFor("owner");
+    await waitFor(() => expectOffered(ownerActions));
+
+    // A Stop that fails leaves the owner its Retry and Details.
+    await pressStop();
+    fireEvent.click(
+      within(screen.getByTestId("sandbox-confirm-stop")).getByRole("button", {
+        name: "Stop",
+      }),
+    );
+    await waitFor(() =>
+      expectOffered({
+        ...ownerActions,
+        awake: [...ownerActions.awake, "Retry", "Details"],
+      }),
+    );
+
+    // The confirmation open and the failure showing, the access turns viewer.
+    await pressStop();
+    snapshotFor("viewer");
+    await waitFor(() => {
+      expect(screen.queryByTestId("sandbox-confirm-stop")).toBeNull();
+      expectOffered({ awake: [], suspended: [], stopped: [], failed: [] });
+    });
+  });
 
   it("keeps an unconfirmed send and its delivery check beside a resting sandbox footer", async () => {
     taskSandboxTestState.personalEnvironmentId = PERSONAL_SANDBOX_ENVIRONMENT;

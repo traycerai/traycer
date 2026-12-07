@@ -37,13 +37,14 @@ describe("chatAgentSandboxes", () => {
     ).toEqual(["mine"]);
   });
 
-  it("drops a row naming another task and keeps one naming none", () => {
+  it("drops a row that names another task, or none", () => {
     expect(
       listedIds([
+        own({ id: "here" }),
         own({ id: "elsewhere", createdByTaskId: "epic-2" }),
         own({ id: "unnamed", createdByTaskId: null }),
       ]),
-    ).toEqual(["unnamed"]);
+    ).toEqual(["here"]);
   });
 
   it("drops a destroyed row and keeps a failed one and a kept one", () => {

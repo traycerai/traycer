@@ -51,6 +51,8 @@ import { ChatLowerDock } from "@/components/chat/chat-lower-dock";
 import { CHAT_SANDBOXES_ROW_CLASS } from "@/components/chat/chat-sandboxes-panel";
 import { LiveSandboxStatusRow } from "@/components/sandboxes/live-sandbox-status-row";
 import { ChatDockCompactStripProvider } from "@/components/chat/chat-dock-compact-strip";
+import { dockMemberMaterialised } from "@/components/chat/chat-dock-fold";
+import type { ChatDockSection } from "@/lib/chat/chat-dock-sections";
 import { useShortLandscape } from "@/hooks/ui/use-short-landscape";
 import {
   type ChatLowerSurfaceTopSpacing,
@@ -610,7 +612,10 @@ export function ChatLowerInteractionSurfaces(
   // What each dock member DRAWS below the transcript, and what that means for
   // the composer's top edge: `lowerSurfaceFrame`
   // (`lib/chat/chat-lower-scroll-budget.ts`) is the one place that decides it,
-  // and the browser fixture calls the same function.
+  // and the browser fixture calls the same function. A Hidden member draws
+  // nothing whatever it holds.
+  const onScreen = (section: ChatDockSection, hasContent: boolean): boolean =>
+    hasContent && dockMemberMaterialised(chrome.hotspots[section]);
   const {
     pinnedStackVisible,
     queueVisible,
@@ -621,11 +626,20 @@ export function ChatLowerInteractionSurfaces(
   } = drawnDockFrame(dockShown, {
     folded: chrome.folded,
     openSection: chrome.openSection,
-    todoHasContent: props.runtime.snapshotLoaded && props.todo !== null,
-    filesChangedHasContent: chrome.hotspots.filesChanged.hasContent,
-    activeAgentsHasContent: activeAgentsVisible,
-    backgroundHasContent: backgroundVisible,
-    sandboxesHasContent: chrome.hotspots.sandboxes.hasContent,
+    todoHasContent: onScreen(
+      "todo",
+      props.runtime.snapshotLoaded && props.todo !== null,
+    ),
+    filesChangedHasContent: onScreen(
+      "filesChanged",
+      chrome.hotspots.filesChanged.hasContent,
+    ),
+    activeAgentsHasContent: onScreen("activeAgents", activeAgentsVisible),
+    backgroundHasContent: onScreen("background", backgroundVisible),
+    sandboxesHasContent: onScreen(
+      "sandboxes",
+      chrome.hotspots.sandboxes.hasContent,
+    ),
     queueItemCount: props.queue.value.items.length,
   });
   const approvalVisible = approvalSurfaceVisible(

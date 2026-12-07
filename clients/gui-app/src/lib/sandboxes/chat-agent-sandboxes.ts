@@ -8,10 +8,9 @@ import type {
  * lists them.
  *
  * `createdByAgentId` is the creating chat's id, and a chat id is not unique
- * across tasks, so a row that names another task is another chat's. A row
- * that names no task is kept: a server from before `createdByTaskId` says
- * nothing about it. A destroyed row is gone; a failed one stays until it is
- * destroyed.
+ * across tasks, so only a row that names this task is this chat's: a row that
+ * names none could be another task's, and its Stop would act on it. A
+ * destroyed row is gone; a failed one stays until it is destroyed.
  *
  * Oldest first, so a row keeps its place while the agent creates more.
  *
@@ -28,8 +27,7 @@ export function chatAgentSandboxes(
   const own = list.sandboxes.filter(
     (sandbox) =>
       sandbox.createdByAgentId === chatId &&
-      (sandbox.createdByTaskId === null ||
-        sandbox.createdByTaskId === epicId) &&
+      sandbox.createdByTaskId === epicId &&
       sandbox.state !== "destroyed",
   );
   if (own.length === 0) return NO_SANDBOXES;
