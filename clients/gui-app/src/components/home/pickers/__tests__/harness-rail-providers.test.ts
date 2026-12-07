@@ -82,7 +82,6 @@ describe("visibleRailEntries", () => {
       ]),
       removedProfilesByHarnessId: EMPTY_REMOVED_PROFILES_BY_HARNESS_ID,
       activeProfileIdByHarnessId: NO_ACTIVE_PROFILE_OVERRIDES,
-      offeredAgents: null,
     });
 
     // The rail no longer splits by profile - one tab for Claude, full stop.
@@ -102,7 +101,6 @@ describe("visibleRailEntries", () => {
       ]),
       removedProfilesByHarnessId: EMPTY_REMOVED_PROFILES_BY_HARNESS_ID,
       activeProfileIdByHarnessId: NO_ACTIVE_PROFILE_OVERRIDES,
-      offeredAgents: null,
     });
 
     expect(entries).toEqual([
@@ -130,7 +128,6 @@ describe("visibleRailEntries", () => {
       ]),
       removedProfilesByHarnessId: EMPTY_REMOVED_PROFILES_BY_HARNESS_ID,
       activeProfileIdByHarnessId: NO_ACTIVE_PROFILE_OVERRIDES,
-      offeredAgents: null,
     });
 
     expect(entries[0]?.accentDot).toBeNull();
@@ -155,7 +152,6 @@ describe("visibleRailEntries", () => {
       activeProfileIdByHarnessId: new Map<GuiHarnessId, string | null>([
         ["claude", "work-uuid"],
       ]),
-      offeredAgents: null,
     });
 
     expect(entries[0].accentDot).toEqual({
@@ -182,7 +178,6 @@ describe("visibleRailEntries", () => {
       ]),
       removedProfilesByHarnessId: EMPTY_REMOVED_PROFILES_BY_HARNESS_ID,
       activeProfileIdByHarnessId: NO_ACTIVE_PROFILE_OVERRIDES,
-      offeredAgents: null,
     });
 
     expect(entries[0].accentDot).toEqual({
@@ -223,7 +218,6 @@ describe("visibleRailEntries: managed-pack readiness", () => {
       profilesByHarnessId: new Map(),
       removedProfilesByHarnessId: EMPTY_REMOVED_PROFILES_BY_HARNESS_ID,
       activeProfileIdByHarnessId: NO_ACTIVE_PROFILE_OVERRIDES,
-      offeredAgents: null,
     });
 
     expect(entries).toHaveLength(1);
@@ -251,7 +245,6 @@ describe("visibleRailEntries: managed-pack readiness", () => {
       profilesByHarnessId: new Map(),
       removedProfilesByHarnessId: EMPTY_REMOVED_PROFILES_BY_HARNESS_ID,
       activeProfileIdByHarnessId: NO_ACTIVE_PROFILE_OVERRIDES,
-      offeredAgents: null,
     });
 
     // Must stay null, never coerced to 0 - a 0% bar and an unknown-progress
@@ -272,7 +265,6 @@ describe("visibleRailEntries: managed-pack readiness", () => {
       profilesByHarnessId: new Map(),
       removedProfilesByHarnessId: EMPTY_REMOVED_PROFILES_BY_HARNESS_ID,
       activeProfileIdByHarnessId: NO_ACTIVE_PROFILE_OVERRIDES,
-      offeredAgents: null,
     });
 
     expect(entries.map((entry) => entry.harness.id)).toEqual([
@@ -311,7 +303,6 @@ describe("visibleRailEntries: managed-pack readiness", () => {
         profilesByHarnessId: new Map(),
         removedProfilesByHarnessId: EMPTY_REMOVED_PROFILES_BY_HARNESS_ID,
         activeProfileIdByHarnessId: NO_ACTIVE_PROFILE_OVERRIDES,
-        offeredAgents: null,
       }).map((entry) => entry.harness.id);
 
     expect(order(downloadingBehindRunnableBinary)).toEqual(["codex", "claude"]);
@@ -329,7 +320,6 @@ describe("visibleRailEntries: managed-pack readiness", () => {
       profilesByHarnessId: new Map(),
       removedProfilesByHarnessId: EMPTY_REMOVED_PROFILES_BY_HARNESS_ID,
       activeProfileIdByHarnessId: NO_ACTIVE_PROFILE_OVERRIDES,
-      offeredAgents: null,
     });
 
     expect(entries[0].preparing).toBeNull();
@@ -471,28 +461,6 @@ describe("railHarnessDegraded / visibleRailHarnesses: disabled (enabled: false) 
     ).toEqual([]);
   });
 
-  it("keeps an offered agent this host turned off on a sandbox refusal's rail, and drops what sandboxes don't run", () => {
-    const traycerOff: HarnessOption = {
-      ...harness("claude"),
-      id: "traycer",
-      label: "Traycer",
-      enabled: false,
-      available: false,
-    };
-    const entries = visibleRailEntries({
-      harnesses: [harness("claude"), traycerOff, harness("codex")],
-      fallbackHarnesses: [],
-      degradedHarnessIds: new Set(),
-      preparingByHarnessId: new Map(),
-      profilesByHarnessId: new Map(),
-      removedProfilesByHarnessId: EMPTY_REMOVED_PROFILES_BY_HARNESS_ID,
-      activeProfileIdByHarnessId: NO_ACTIVE_PROFILE_OVERRIDES,
-      offeredAgents: ["traycer"],
-    });
-
-    expect(entries.map((entry) => entry.harness.id)).toEqual(["traycer"]);
-  });
-
   // Enablement is no longer tri-state: there is no "auto, undetected" middle
   // ground distinct from an explicit off, so a disabled provider can no
   // longer stay visible as a "sign in to enable" offer - it is gone from the
@@ -565,7 +533,6 @@ describe("visibleRailEntries: signed-out while available", () => {
       profilesByHarnessId: new Map(),
       removedProfilesByHarnessId: EMPTY_REMOVED_PROFILES_BY_HARNESS_ID,
       activeProfileIdByHarnessId: NO_ACTIVE_PROFILE_OVERRIDES,
-      offeredAgents: null,
     });
 
     expect(entries.map((entry) => entry.harness.id)).toEqual([
@@ -701,7 +668,6 @@ describe("a signed-out Terminal login beside enabled, signed-in managed profiles
       profilesByHarnessId: new Map([["claude", profiles]]),
       removedProfilesByHarnessId: EMPTY_REMOVED_PROFILES_BY_HARNESS_ID,
       activeProfileIdByHarnessId: NO_ACTIVE_PROFILE_OVERRIDES,
-      offeredAgents: null,
     });
   }
 

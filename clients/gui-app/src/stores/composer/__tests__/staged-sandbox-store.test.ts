@@ -1,5 +1,8 @@
 import { persistKey, STORE_KEYS } from "@/lib/persist";
-import { recordMapStoragePrefix } from "@/lib/persist/keys";
+import {
+  recordMapStorageKey,
+  recordMapStoragePrefix,
+} from "@/lib/persist/keys";
 import { requestPendingStageRetry } from "@/lib/sandboxes/pending-stage-storage";
 import { pendingSend } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import {
@@ -264,6 +267,57 @@ describe("staged sandbox store", () => {
       createdHostId: "host-1",
       step: "booting",
       startedAt: 1_000,
+    });
+  });
+
+  it("loads an older catalogue refusal as an unavailable selected agent", async () => {
+    const store = useStagedSandboxStore.getState();
+    const key = pendingSendSurfaceKey("legacy-agent");
+    store.stage(key, EXISTING_TARGET);
+    const clientRequestId = store.begin(key, false, 1_000, false);
+    const record = {
+      ...stageOf(key),
+      failure: { kind: "agent-not-offered", harnessId: "codex" },
+    };
+    const storage = persistedStageStorage();
+
+    useStagedSandboxStore.setState({ bySurface: {} });
+    restoreStageStorage(storage);
+    localStorage.setItem(
+      recordMapStorageKey(STAGE_STORAGE_KEY, key),
+      JSON.stringify(record),
+    );
+    await useStagedSandboxStore.persist.rehydrate();
+
+    expect(readStagedSandbox(key)).toEqual({
+      ...record,
+      clientRequestId,
+      failure: { kind: "no-provider" },
+    });
+  });
+
+  it("normalizes the older catalogue refusal in a saved stop snapshot", async () => {
+    const id = "legacy-stop";
+    const stageKey = pendingSendSurfaceKey(id);
+    useStagedSandboxStore.getState().stage(stageKey, EXISTING_TARGET);
+    const stage = stageOf(stageKey);
+    const send = pendingSend({ id, stopStage: stage });
+    const storageKey = persistKey(STORE_KEYS.pendingSandboxSend);
+    localStorage.setItem(
+      recordMapStorageKey(storageKey, id),
+      JSON.stringify({
+        ...send,
+        stopStage: {
+          ...stage,
+          failure: { kind: "agent-not-offered", harnessId: "codex" },
+        },
+      }),
+    );
+    await usePendingSandboxSendStore.persist.rehydrate();
+
+    expect(usePendingSandboxSendStore.getState().sends[id]?.stopStage).toEqual({
+      ...stage,
+      failure: { kind: "no-provider" },
     });
   });
 

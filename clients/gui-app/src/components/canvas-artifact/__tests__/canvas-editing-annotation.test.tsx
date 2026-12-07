@@ -25,7 +25,11 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import { useNewConversationAnnotationStore } from "@/stores/epics/new-conversation-annotation-store";
+import {
+  readNewConversationAnnotations,
+  useNewConversationModalStore,
+} from "@/stores/epics/new-conversation-modal-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
@@ -318,6 +322,14 @@ function select(selection: CanvasSelection): void {
 }
 
 beforeEach(() => {
+  useNewConversationModalStore.getState().resetForTests();
+  useAuthStore
+    .getState()
+    .setSignedIn(
+      { userId: "viewer", userName: "Viewer", email: "viewer@example.test" },
+      { userId: "viewer", username: "viewer" },
+      [],
+    );
   pendingSaves.length = 0;
   outside.attach
     .mockReset()
@@ -329,7 +341,6 @@ beforeEach(() => {
   outside.menuExit.release = null;
   useCanvasSelectionStore.getState().clear();
   resetNegotiatedManifests();
-  useNewConversationAnnotationStore.setState({ byEpicId: {} });
   useNewConversationModalOpenStore.setState({ request: null });
   useAnchoredDraftStore.setState({ byEpicId: {} });
   useComposerDraftStore.setState({ drafts: {} });
@@ -767,7 +778,7 @@ describe("sending a selected range to a new chat", () => {
     );
   }
 
-  it("puts the card in the new-conversation sidecar and opens the modal once the host takes it", async () => {
+  it("puts the card in the new-conversation draft and opens the modal once the host takes it", async () => {
     recordNegotiatedHostManifest(SCOPE.hostId, {
       "epic.createChat": { major: 1, minor: 5 },
     });
@@ -784,8 +795,7 @@ describe("sending a selected range to a new chat", () => {
         hostId: null,
       });
     });
-    const cards =
-      useNewConversationAnnotationStore.getState().byEpicId[SCOPE.epicId] ?? [];
+    const cards = readNewConversationAnnotations(SCOPE.epicId);
     expect(cards).toHaveLength(1);
     expect(cards[0].elements[0]).toMatchObject({
       tid: "t",

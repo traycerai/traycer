@@ -36,12 +36,6 @@ const mocks = vi.hoisted(() => ({
   cancelLoginMutate: vi.fn(),
   submittedCodes: vi.fn<(code: string) => void>(),
   startMinor: 5,
-  /** What `useHostCredentialRefusal` answers; `null` is a host that takes sign-ins. */
-  credentialRefusal: null as string | null,
-}));
-
-vi.mock("@/hooks/host/use-host-credential-refusal", () => ({
-  useHostCredentialRefusal: () => mocks.credentialRefusal,
 }));
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
   readHostMethodSchemaVersion: () => ({ major: 1, minor: mocks.startMinor }),
@@ -104,8 +98,6 @@ vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => vi.fn() }));
 
 import { ProviderProfileReauthPanel } from "@/components/settings/panels/provider-profile-reauth-panel";
 
-const REFUSAL = "Sandboxes don't take sign-ins";
-
 function managedProfile(): ProviderProfile {
   return {
     profileId: "profile-managed",
@@ -157,19 +149,19 @@ function codexState(profile: ProviderProfile): ProviderCliState {
 }
 
 function renderPanel(
-  onCancel: () => void,
+  state: ProviderCliState | undefined,
   environmentId: string | undefined,
   profile: ProviderProfile,
 ) {
   return render(
     <TooltipProvider>
       <ProviderProfileReauthPanel
-        state={codexState(profile)}
+        state={state ?? codexState(profile)}
         profile={profile}
         recordEnvironmentId={environmentId}
         isLocalHost
         onSameAccountReconnected={null}
-        onCancel={onCancel}
+        onCancel={() => undefined}
         onDone={() => undefined}
         signInOutcomes={null}
       />
@@ -181,14 +173,13 @@ afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   mocks.startLoginAsync.mockReset();
-  mocks.credentialRefusal = null;
   mocks.startMinor = 5;
 });
 
-describe("<ProviderProfileReauthPanel /> on a host that takes no credentials", () => {
+describe("<ProviderProfileReauthPanel /> connection action", () => {
   it("calls a folderless account needing sign-in a reconnection", () => {
     const profile = managedProfile();
-    renderPanel(vi.fn(), undefined, {
+    renderPanel(undefined, undefined, {
       ...profile,
       auth: { ...profile.auth, status: "unknown" },
       presence: { kind: "no-home" },
@@ -204,33 +195,29 @@ describe("<ProviderProfileReauthPanel /> on a host that takes no credentials", (
 
   it("calls an authenticated account without a notice a switch", () => {
     const profile = managedProfile();
-    renderPanel(vi.fn(), undefined, {
+    renderPanel(undefined, undefined, {
       ...profile,
       auth: { ...profile.auth, status: "authenticated" },
     });
     expect(screen.getByText("Switching account")).toBeTruthy();
   });
 
-  it("starts no sign-in on mount, shows the refusal and a Back button that cancels", () => {
-    mocks.credentialRefusal = REFUSAL;
-    const onCancel = vi.fn();
-    renderPanel(onCancel, undefined, managedProfile());
-
-    expect(mocks.startLoginAsync).not.toHaveBeenCalled();
-    expect(screen.getByTestId("credential-refusal").textContent).toBe(REFUSAL);
-
-    fireEvent.click(screen.getByRole("button", { name: "Back" }));
-
-    expect(onCancel).toHaveBeenCalledTimes(1);
-    expect(mocks.startLoginAsync).not.toHaveBeenCalled();
-  });
-
-  it("control: on a host that takes sign-ins the panel starts the sign-in on mount and shows no refusal", () => {
-    renderPanel(vi.fn(), undefined, managedProfile());
+  it("starts sign-in on mount", () => {
+    renderPanel(undefined, undefined, managedProfile());
 
     expect(mocks.startLoginAsync).toHaveBeenCalledTimes(1);
-    expect(screen.queryByTestId("credential-refusal")).toBeNull();
     expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
+  });
+
+  it("explains why a disabled provider cannot sign in and sends no start request", () => {
+    const profile = managedProfile();
+    renderPanel({ ...codexState(profile), enabled: false }, undefined, profile);
+
+    expect(mocks.startLoginAsync).not.toHaveBeenCalled();
+    expect(screen.getByText(/Codex is turned off/)).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: "Retry" }).hasAttribute("disabled"),
+    ).toBe(true);
   });
 });
 
@@ -248,7 +235,7 @@ it.each([
   "starts a listed reauth on a host with start 1.$minor",
   ({ minor, target }) => {
     mocks.startMinor = minor;
-    renderPanel(vi.fn(), "listed-environment", managedProfile());
+    renderPanel(undefined, "listed-environment", managedProfile());
     expect(mocks.startLoginAsync).toHaveBeenCalledWith(
       expect.objectContaining({ profileId: "profile-managed", target }),
     );
@@ -268,7 +255,7 @@ it("awaits the login handle returned for a witnessed listed start", async () => 
     targetRefusal: null,
     acceptsCode: null,
   });
-  renderPanel(vi.fn(), "listed-environment", managedProfile());
+  renderPanel(undefined, "listed-environment", managedProfile());
   await waitFor(() => {
     expect(mocks.awaitLoginMutate.mock.calls[0]?.[0].request.profileId).toBe(
       "local-sign-in-handle",

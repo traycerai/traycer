@@ -66,8 +66,6 @@ import {
   ProviderProfileReauthPanel,
   type ReauthSignInOutcomes,
 } from "./provider-profile-reauth-panel";
-import { CredentialRefusalNote } from "@/components/providers/credential-refusal-note";
-import { useHostCredentialRefusal } from "@/hooks/host/use-host-credential-refusal";
 import {
   usePersonalHostName,
   usePersonalHostState,
@@ -333,9 +331,6 @@ function ProfileApiKeyForm(props: {
     onSaved,
   );
   const clearApiKey = useClearProviderProfileApiKey(onSaved);
-  // A sandbox never takes a key; removing one sends nothing secret, so
-  // Remove key stays.
-  const credentialRefusal = useHostCredentialRefusal(null);
   const { hostName, runsPersonal } = useKeyCustodyHost();
 
   const apiKey = props.apiKey;
@@ -349,7 +344,7 @@ function ProfileApiKeyForm(props: {
     // `min(1)` on the wire: an empty paste is a slip, and the host refuses it
     // rather than reading it as a clear. Refuse it here too so the slip never
     // becomes a round trip.
-    if (busy || trimmed.length === 0 || credentialRefusal !== null) return;
+    if (busy || trimmed.length === 0) return;
     // Drop the sibling's error before starting: the two are separate observers,
     // so a failure from one otherwise outlives the other's success and gets
     // rendered underneath a profile whose state contradicts it. Only the most
@@ -388,7 +383,7 @@ function ProfileApiKeyForm(props: {
           }
           value={props.draft}
           onChange={(event) => props.onDraftChange(event.target.value)}
-          disabled={busy || credentialRefusal !== null}
+          disabled={busy}
           onKeyDown={(event) => {
             if (event.key === "Enter") onSave();
           }}
@@ -400,7 +395,7 @@ function ProfileApiKeyForm(props: {
           size="sm"
           variant="secondary"
           onClick={onSave}
-          disabled={busy || trimmed.length === 0 || credentialRefusal !== null}
+          disabled={busy || trimmed.length === 0}
         >
           {setApiKey.isPending ? <MutedAgentSpinner /> : null}
           {saveLabel}
@@ -427,7 +422,6 @@ function ProfileApiKeyForm(props: {
           </Button>
         ) : null}
       </div>
-      <CredentialRefusalNote refusal={credentialRefusal} />
       {/*
         A profile's key is never forwarded to Personal: it stays on the host
         that saved it, encrypted at rest (`encryptSecret`, AES-256-GCM, the key

@@ -119,7 +119,6 @@ describe("useLandingComposerActions", () => {
           editor: editorHandleForPrompt(SUBMITTED_PROMPT),
           slashCatalog: null,
           owner: null,
-          teamSandboxHarnessBlocked: false,
           settled: null,
           toolbar: defaultToolbar(),
         });

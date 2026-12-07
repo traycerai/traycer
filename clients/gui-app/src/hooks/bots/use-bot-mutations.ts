@@ -32,7 +32,11 @@ import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import type { VoiceCallAuthority } from "@/lib/auth/auth-service";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
-import { useHostMutation } from "@/hooks/host/use-host-query";
+import {
+  useHostMutation,
+  useHostMutationWithResponseTimeout,
+} from "@/hooks/host/use-host-query";
+import { BOT_OPEN_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/host-method-policy-table";
 import {
   BOT_CONVERSATION_ANSWER_SET_VERSION,
   BOT_CONVERSATION_ANSWER_VERSION,
@@ -246,10 +250,12 @@ export function useBotOpenMutation(
   client: HostClient<HostRpcRegistry> | null,
 ): UseMutationResult<BotOpenResponse, HostRpcError, BotOpenRequest> {
   const queryClient = useQueryClient();
-  return useHostMutation<HostRpcRegistry, "bot.open">({
+  return useHostMutationWithResponseTimeout<HostRpcRegistry, "bot.open">({
     client,
     method: "bot.open",
     mapVariables: (variables) => variables,
+    responseTimeoutMs: BOT_OPEN_RESPONSE_TIMEOUT_MS,
+    signalFor: null,
     options: {
       mutationKey: botMutationKeys.open(),
       // A claim moves the bot's bound host, and a not-found answer means the

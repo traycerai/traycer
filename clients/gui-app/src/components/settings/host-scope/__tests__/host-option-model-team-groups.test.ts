@@ -6,13 +6,11 @@ import type {
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import {
   appWideHostOptions,
-  credentialTargetHostOptions,
   groupComposerHostOptions,
   groupHostOptions,
   hostOptionCanActivate,
   hostOptionPickerGroup,
   hostOptionTeamOwner,
-  hostTakesCredentials,
   pickableHostOptions,
 } from "@/components/settings/host-scope/host-option-model";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
@@ -126,8 +124,6 @@ describe("groupHostOptions teams", () => {
     });
     expect(hostOptionPickerGroup(machine, false, null)).toBe("team-computer");
     expect(hostOptionCanActivate(machine)).toBe(true);
-    expect(hostTakesCredentials(machine)).toBe(true);
-    expect(credentialTargetHostOptions([machine])).toEqual([machine]);
     expect(appWideHostOptions([machine], null)).toEqual([]);
     expect(groups.personal).toEqual([]);
     expect(
@@ -368,7 +364,6 @@ describe("groupHostOptions teams", () => {
     expect(ids(groups.personal)).toEqual(["p-me"]);
     expect(ids(groups.teams[0].computers)).toEqual(["p-team"]);
     expect(hostOptionCanActivate(teamComputer)).toBe(true);
-    expect(hostTakesCredentials(teamComputer)).toBe(true);
   });
 
   it("lists a team row that has not answered (summary null) on the host list, and hides it from a picker", () => {

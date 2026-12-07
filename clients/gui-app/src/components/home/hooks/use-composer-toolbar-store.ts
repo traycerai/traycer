@@ -49,7 +49,6 @@ import {
   selectionFromChatRunSettings,
   serviceTierFromChatRunSettings,
 } from "@/lib/composer/chat-run-settings";
-import { useTeamSandboxHarnessGate } from "@/hooks/sandboxes/use-team-sandbox-harness-blocked";
 import { returnedSandboxRestoredOn } from "@/lib/sandboxes/returned-sandbox";
 import { useSandboxHostConfiguration } from "@/hooks/sandboxes/use-on-team-sandbox";
 import { useSandboxTraycerModels } from "@/hooks/sandboxes/use-sandbox-traycer-models-query";
@@ -410,16 +409,9 @@ export function useComposerToolbarStore(
     sandboxRunTarget,
   ]);
 
-  // The palette commits too, so it is held to the same team-sandbox rule as the
-  // picker: a blocked harness is a no-op.
-  const teamSandboxHarnessBlocked = useTeamSandboxHarnessGate({
-    hostId,
-    client: hostClient,
-  });
   const registeredControls = useMemo(() => {
     const actions = store.getState();
     const commitModel = (harnessId: ProviderId, modelSlug: string | null) => {
-      if (teamSandboxHarnessBlocked(harnessId)) return;
       const current = store.getState().selection;
       const otherProfileId = defaultsSignedOutAccount ? undefined : null;
       const profileId =
@@ -433,7 +425,7 @@ export function useComposerToolbarStore(
       switchHarness: (harnessId: ProviderId) => commitModel(harnessId, null),
       selectModel: commitModel,
     };
-  }, [defaultsSignedOutAccount, store, teamSandboxHarnessBlocked]);
+  }, [defaultsSignedOutAccount, store]);
   // The palette's composer subpages list the catalog of the SAME host this
   // store reads it through, so what they offer is what `switchHarness` /
   // `selectModel` can commit against.
