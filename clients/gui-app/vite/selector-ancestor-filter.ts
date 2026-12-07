@@ -123,6 +123,9 @@ export function spreadWrappedSelectors(
   filename: string,
 ): string | null {
   if (css.includes("@scope")) return css;
+  // lightningcss reads a leading byte-order mark as part of the first
+  // selector, which a split would then copy into a second one.
+  if (css.startsWith("\uFEFF")) return css;
   const rewrites: Rewrite[] = [];
   try {
     transform({
