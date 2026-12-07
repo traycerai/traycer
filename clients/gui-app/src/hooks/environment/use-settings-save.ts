@@ -258,6 +258,38 @@ interface SaveOperation {
   readonly order: number;
 }
 
+/** A base read a save makes goes out on the save's own sign-in. */
+function saveReads(scope: SaveScope, operation: SaveOperation): EditBaseScope {
+  return { ...scope, source: () => operation.cloud };
+}
+
+function rowsReader(
+  queryClient: QueryClient,
+  reads: EditBaseScope,
+): (kind: string, key: string) => Promise<AuthnItemRow[]> {
+  return async (kind, key) =>
+    (await queryClient.fetchQuery(saveItemsQuery(reads, kind))).filter(
+      (row) => row.key === key,
+    );
+}
+
+function followPress(
+  scope: SaveScope,
+  operation: SaveOperation,
+  save: SettingsSave,
+  accountId: string | null,
+): Promise<PendingSettingsSave> {
+  // Where such an act goes is the computer's to say, never authn's host row,
+  // which a move or a Stop clears before the act reaches the computer.
+  if (scope.runsPersonal && isComputerNamedSave(save)) {
+    return followNamedItem(scope, operation, save);
+  }
+  // A hold is remembered in the signed-in account's memory: until that memory
+  // is installed, no other save is followed.
+  if (accountId === null) return Promise.resolve(NOTHING_TO_FOLLOW);
+  return followSave(scope, operation, save, accountId);
+}
+
 async function followSave(
   scope: SaveScope,
   operation: SaveOperation,
@@ -265,17 +297,8 @@ async function followSave(
   accountId: string,
 ): Promise<PendingSettingsSave> {
   const { coordinator, queryClient, environmentId, hostId } = scope;
-  // A base read this save makes goes out on the save's own sign-in.
-  const reads: EditBaseScope = { ...scope, source: () => operation.cloud };
-  const rowsOf = async (kind: string, key: string) =>
-    (await queryClient.fetchQuery(saveItemsQuery(reads, kind))).filter(
-      (row) => row.key === key,
-    );
-  // Where such an act goes is the computer's to say, never authn's host row,
-  // which a move or a Stop clears before the act reaches the computer.
-  if (scope.runsPersonal && isComputerNamedSave(save)) {
-    return followNamedItem(scope, operation, save, rowsOf);
-  }
+  const reads = saveReads(scope, operation);
+  const rowsOf = rowsReader(queryClient, reads);
   const host = await queryClient.fetchQuery(saveHostQuery(reads, hostId));
   if (host === null) return NOTHING_TO_FOLLOW;
   const address = settingsSaveBaseAddress(save);
@@ -353,18 +376,59 @@ function isComputerNamedSave(save: SettingsSave): save is ComputerNamedSave {
  * computer running Personal. Which item it edits only the computer decides: it
  * proves a folder signed in to another account is not the item's, and which
  * provider's entry holds a server, under which key. It is written to the
- * service by the item the computer names in its list (`environmentItems`); an
- * act it names no item for, or a computer too old to say, stays its own. One
- * whose computer is unsettled, in no environment, or in another than the one
- * this save was read for is sent nowhere: the computer's own act where it is
- * now could remove what its move kept.
+ * service by the item the computer names in its list (`environmentItems`).
+ * Only an answer hands the act to the computer: one that names no item for it
+ * in the save's environment, or a computer too old to say. Any other, and any
+ * read that fails, sends it nowhere: the computer's own act where it is now
+ * could remove what its move kept.
  */
 async function followNamedItem(
   scope: SaveScope,
   operation: SaveOperation,
   save: ComputerNamedSave,
-  rowsOf: (kind: string, key: string) => Promise<AuthnItemRow[]>,
 ): Promise<PendingSettingsSave> {
+  const failedText = actFailedText(save);
+  // A provider's own switch is no account's act: it names no item.
+  if (failedText === null) return NOTHING_TO_FOLLOW;
+  const refused: PendingSettingsSave = {
+    kind: "refused",
+    error: new HostRpcError({
+      code: "RPC_ERROR",
+      message: failedText,
+      requestId: "",
+      method: save.method,
+      fatalDetails: null,
+    }),
+  };
+  try {
+    return (await namedItemSave(scope, operation, save)) ?? refused;
+  } catch {
+    return refused;
+  }
+}
+
+/** The line the act's page gives a failed save of it (its toast's fallback). */
+function actFailedText(save: ComputerNamedSave): string | null {
+  if (save.method === "providers.nativeMutate")
+    return "Couldn't update MCP server.";
+  switch (save.request.profileAction?.type) {
+    case "remove":
+      return "Couldn't remove profile.";
+    case "rename":
+      return "Couldn't rename profile.";
+    case "recolor":
+      return "Couldn't recolor profile.";
+    default:
+      return null;
+  }
+}
+
+/** Null for an item the computer names that the service holds no editable row of. */
+async function namedItemSave(
+  scope: SaveScope,
+  operation: SaveOperation,
+  save: ComputerNamedSave,
+): Promise<PendingSettingsSave | null> {
   const { environmentItems } = await scope.client.request("providers.list", {
     native: null,
   });
@@ -379,13 +443,16 @@ async function followNamedItem(
     return { kind: "refused", error: computerLeft(save.method) };
   const address = settingsSaveNamedItem(save, environmentItems);
   if (address === null) return NOTHING_TO_FOLLOW;
-  const rows = await rowsOf(address.kind, address.key);
+  const rows = await rowsReader(scope.queryClient, saveReads(scope, operation))(
+    address.kind,
+    address.key,
+  );
   // Neither an account's nor a server's item has per-OS rows.
   const mapping = settingsSaveNamedItemEdit(save, address.key, {
     rows: rows.map((row) => ({ os: row.os, value: row.value })),
     hostOs: null,
   });
-  if (mapping.kind !== "proposal") return NOTHING_TO_FOLLOW;
+  if (mapping.kind !== "proposal") return null;
   if (!operation.cloud.onOriginSignIn()) {
     return { kind: "abandoned", method: save.method };
   }
@@ -655,14 +722,13 @@ export function useSettingsSave(
       }
       if (sentOn !== scope.hostId) return NOTHING_TO_FOLLOW;
       const accountId = scope.coordinator.account();
-      if (accountId === null) return NOTHING_TO_FOLLOW;
       const operation: SaveOperation = {
         cloud: pressedOn,
         order: scope.ledger.take(),
       };
       let pending: PendingSettingsSave;
       try {
-        pending = await followSave(scope, operation, save, accountId);
+        pending = await followPress(scope, operation, save, accountId);
       } catch {
         pending = NOTHING_TO_FOLLOW;
       }

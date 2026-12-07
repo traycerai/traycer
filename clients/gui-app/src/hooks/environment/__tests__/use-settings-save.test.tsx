@@ -351,6 +351,10 @@ interface MutableAuthnState {
   hostEnvironmentId: string;
   /** The service keeps each write at the next revision and refuses one over any other. */
   serviceKeepsWrites: boolean;
+  /** The computer's `providers.list` fails. */
+  failProvidersList: boolean;
+  /** The service's read of this kind's rows fails. */
+  failItemKind: string | null;
 }
 
 interface SavePayload {
@@ -407,6 +411,7 @@ async function itemListAnswer(
     if (state.itemsGate !== null) return state.itemsGate.promise;
     if (state.failItems) return { status: 503, text: "" };
   }
+  if (kind === state.failItemKind) return { status: 503, text: "" };
   const readGate = state.itemReadGates.shift();
   if (readGate !== undefined) {
     const answer = await readGate.promise;
@@ -529,6 +534,8 @@ function makeSaveHarness(overrides: {
     providersListGate: null,
     hostEnvironmentId: ENVIRONMENT_ID,
     serviceKeepsWrites: false,
+    failProvidersList: false,
+    failItemKind: null,
   };
   const authnRequests: EnvironmentTransportRequest[] = [];
   const hostRequests: string[] = [];
@@ -652,6 +659,7 @@ function makeSaveHarness(overrides: {
       },
       "providers.list": async (request) => {
         hostEvents.push("request:providers.list");
+        if (state.failProvidersList) throw new Error("Test list failed");
         const answer: ResponseOfMethod<HostRpcRegistry, "providers.list"> = {
           providers: state.listedProviders,
           native:
@@ -3893,6 +3901,77 @@ describe("on a computer running Personal", () => {
         expect(harness.saveRequests).toEqual([]);
       },
     );
+
+    it.each([
+      {
+        label: "its list fails",
+        fail: (state: MutableAuthnState) => {
+          state.failProvidersList = true;
+        },
+      },
+      {
+        label: "the service's read of the item fails",
+        fail: (state: MutableAuthnState) => {
+          state.failItemKind = "managed_profile";
+        },
+      },
+      {
+        label: "the service holds no row of the item it names",
+        fail: (state: MutableAuthnState) => {
+          state.rowsByKind = { managed_profile: [] };
+        },
+      },
+    ])("sends an account's Remove nowhere when $label", async ({ fail }) => {
+      const harness = namedProfileHarness(true);
+      harness.state.listedProviders = [
+        {
+          ...providerMutationState("claude-code"),
+          profiles: [editableManagedProfile(true)],
+        },
+      ];
+      fail(harness.state);
+      const { result } = renderHook(
+        () => useRemoveProviderProfileForClient(harness.client),
+        { wrapper: harness.wrapper },
+      );
+      await waitForPreparedReads(harness, "managed_profile");
+
+      let failure: unknown = null;
+      await act(async () => {
+        await result.current
+          .mutateAsync({ providerId: "claude-code", profileId: "p1" })
+          .catch((error: unknown) => {
+            failure = error;
+          });
+      });
+
+      expect(failure).toBeInstanceOf(HostRpcError);
+      expect(failure).toHaveProperty("message", "Couldn't remove profile.");
+      expect(itemWrites(harness)).toEqual([]);
+      expect(harness.saveRequests).toEqual([]);
+    });
+
+    it("writes an account's Remove to the service while the save memory is not yet the signed-in account's", async () => {
+      const harness = namedProfileHarness(true);
+      const { result } = renderHook(
+        () => useRemoveProviderProfileForClient(harness.client),
+        { wrapper: harness.wrapper },
+      );
+      await waitForPreparedReads(harness, "managed_profile");
+      useSettingsSaveMemoryStore.persist.setOptions({
+        name: settingsSaveMemoryKey(ACCOUNT_B),
+      });
+
+      await act(async () => {
+        await result.current.mutateAsync({
+          providerId: "claude-code",
+          profileId: "p1",
+        });
+      });
+
+      expect(itemWrites(harness)).toHaveLength(1);
+      expect(harness.saveRequests).toEqual([]);
+    });
 
     it("saves nothing once the computer leaves the environment while the save is held", async () => {
       const harness = namedProfileHarness(true);
