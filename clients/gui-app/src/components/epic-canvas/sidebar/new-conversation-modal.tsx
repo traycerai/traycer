@@ -35,7 +35,7 @@ import {
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
-import { useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import {
   mintNewEpicTerminalTile,
   type TerminalLaunchTarget,
@@ -477,6 +477,33 @@ function annotationSidecarForCreate(
         "The capture's image is missing. Send it from the artifact again.",
     };
   return { kind: "ready", browserAnnotations, atoms };
+}
+
+function registerDeferredChatWorkspace(input: {
+  readonly deferred: boolean;
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly hostId: string;
+  readonly messageId: string;
+  readonly queryClient: QueryClient;
+}): void {
+  const { deferred, epicId, chatId, hostId, messageId, queryClient } = input;
+  if (!deferred) return;
+  // The tile may open before the deferred create publishes its workspace.
+  markEpicCreateSeedPending(epicId, chatId, {
+    hostId,
+    seededMessageId: messageId,
+    seedRows: false,
+    heldForDeferredCreate: false,
+    release: () => {
+      void queryClient.invalidateQueries({
+        queryKey: hostQueryKeys.method<
+          HostRpcRegistry,
+          "worktree.listBindingsForEpic"
+        >(hostId, "worktree.listBindingsForEpic", { epicId }),
+      });
+    },
+  });
 }
 
 /** A card alone is a message, as it is in a chat composer. */
@@ -1835,7 +1862,6 @@ function ComputerNewConversationModalBody(
       const toolbar = toolbarStore.getState();
       if (toolbar.selection.modelSlug.length === 0) return;
       const settings = buildChatRunSettings(toolbar);
-      if (settings.model.length === 0) return;
       // Selection model §54, and the ORDERING is the point: re-validate the
       // placement BEFORE any persistent write, because `cleanupAfterSubmit`
       // below clears the draft and closes the modal synchronously, well before
@@ -1947,38 +1973,14 @@ function ComputerNewConversationModalBody(
         workspaceMode,
         worktreeIntent,
       });
-      // THE MODAL SEEDS NOTHING AND HOLDS NOTHING - it registers a RELEASE entry.
-      //
-      // It cannot seed the one row this window lacks (the new chat's worktree
-      // row): the host mints both the possibly-suffixed branch and the path, a
-      // selector row carries no owner, and rows dedupe on (hostId, runningDir),
-      // so an appended row would only duplicate. What it can do is give the
-      // epic's binding listing something to refetch on, because no publisher
-      // fires on a managed create - `writeBinding` publishes nothing and the
-      // freshness watcher is best-effort - so without this entry the worktree row
-      // would appear only at the next unrelated invalidation.
-      //
-      // ONLY when it deferred: a synchronous create has its row on the host at
-      // the response and the ordinary `onSuccess` refetch already lands it.
-      // Registered here, after the four facts exist and before `mutateAsync` (and
-      // before the handoff's eager tab open), in this same synchronous block, so
-      // the entry always precedes the tile that drives it.
-      if (deferWorktreeProvisioning) {
-        markEpicCreateSeedPending(epicId, chatId, {
-          hostId: activeHostId,
-          seededMessageId: messageId,
-          seedRows: false,
-          heldForDeferredCreate: false,
-          release: () => {
-            void queryClient.invalidateQueries({
-              queryKey: hostQueryKeys.method<
-                HostRpcRegistry,
-                "worktree.listBindingsForEpic"
-              >(activeHostId, "worktree.listBindingsForEpic", { epicId }),
-            });
-          },
-        });
-      }
+      registerDeferredChatWorkspace({
+        deferred: deferWorktreeProvisioning,
+        epicId,
+        chatId,
+        hostId: activeHostId,
+        messageId,
+        queryClient,
+      });
       // `mutateAsync` + a promise chain, NOT `mutate`'s per-call callbacks, for
       // the reason `use-epic-route-synchronization.ts` records for the sidebar's
       // delete: TanStack Query v5 gates `mutateOptions` on the observer still

@@ -746,29 +746,9 @@ function returnPendingMessage(
   if (plan.outcome === "denied-claim") return { kind: "dispatching" };
   if (!plan.effects.includes("remove")) return { kind: "none" };
   const { request } = send;
-  let returned: ReturnedPendingSandboxSend = { kind: "none" };
-  if (request.kind === "chat") {
-    const restored = restorePendingMessage(
-      send,
-      request,
-      saveInDrafts,
-      destination,
-    );
-    if (restored === null) return { kind: "none" };
-    returned = restored;
-    if (
-      returned.kind === "landing-draft" &&
-      send.draftDeliveries?.some(({ source }) => source !== undefined)
-    ) {
-      void flushLandingDraftProjection()
-        .then(() => {
-          if (finishDesktopSandboxDraftReturn(id, send.userId))
-            endPendingSandboxSend(id);
-        })
-        .catch(() => undefined);
-      return returned;
-    }
-  } else if (request.kind === "message") {
+  if (request.kind === "chat")
+    return returnPendingChat(send, request, saveInDrafts, destination);
+  if (request.kind === "message") {
     void returnBoundMessageOnce(
       id,
       saveInDrafts,
@@ -777,6 +757,35 @@ function returnPendingMessage(
     return { kind: "dispatching" };
   }
   endPendingSandboxSend(id);
+  return { kind: "none" };
+}
+
+function returnPendingChat(
+  send: PendingSandboxSend,
+  request: Extract<PendingSandboxSendRequest, { kind: "chat" }>,
+  saveInDrafts: boolean,
+  destination: ReturnedSandbox | null,
+): ReturnedPendingSandboxSend {
+  const returned = restorePendingMessage(
+    send,
+    request,
+    saveInDrafts,
+    destination,
+  );
+  if (returned === null) return { kind: "none" };
+  if (
+    returned.kind === "landing-draft" &&
+    send.draftDeliveries?.some(({ source }) => source !== undefined)
+  ) {
+    void flushLandingDraftProjection()
+      .then(() => {
+        if (finishDesktopSandboxDraftReturn(send.id, send.userId))
+          endPendingSandboxSend(send.id);
+      })
+      .catch(() => undefined);
+    return returned;
+  }
+  endPendingSandboxSend(send.id);
   return returned;
 }
 
@@ -1174,18 +1183,11 @@ function restorePendingMessage(
   saveInDrafts: boolean,
   destination: ReturnedSandbox | null,
 ): ReturnedPendingSandboxSend | null {
-  const modal = useNewConversationModalStore.getState();
-  const draft = modal.draftPatchesByEpicId[send.epicId];
   const saveRecoveryDraft =
     send.ended === true ||
     saveInDrafts ||
     send.sandboxSetupFixFile !== undefined;
-  const putAway =
-    saveRecoveryDraft ||
-    !send.epicConfirmed ||
-    isNewConversationDraftOccupied(draft) ||
-    readNewConversationAnnotations(send.epicId).length > 0 ||
-    (desktopLandingSends() && newChatBoundHostId(send.epicId) === null);
+  const putAway = saveRecoveryDraft || !canRestoreToNewChat(send);
   const prepared = prepareDesktopSandboxDraftReturn(
     send.id,
     send.userId,
@@ -1209,6 +1211,17 @@ function restorePendingMessage(
     parentId: request.parentId,
     placement: request.placement,
   };
+}
+
+function canRestoreToNewChat(send: PendingSandboxSend): boolean {
+  const draft =
+    useNewConversationModalStore.getState().draftPatchesByEpicId[send.epicId];
+  return (
+    send.epicConfirmed &&
+    !isNewConversationDraftOccupied(draft) &&
+    readNewConversationAnnotations(send.epicId).length === 0 &&
+    (!desktopLandingSends() || newChatBoundHostId(send.epicId) !== null)
+  );
 }
 
 function restorePendingModal(

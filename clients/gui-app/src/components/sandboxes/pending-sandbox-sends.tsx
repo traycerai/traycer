@@ -1430,19 +1430,8 @@ function prepareAndDeliverSend(input: {
     .then(async (prepared) => {
       if (!preparingSendCurrent(send)) return;
       if (prepared?.kind !== "ready") {
-        reportableErrorToast(
-          prepared?.kind === "unsupported"
-            ? "Update the host to start a chat with this capture."
-            : "Couldn't attach an image.",
-          prepared?.kind === "unsupported"
-            ? {}
-            : { description: "Re-add the image and try sending again." },
-          {
-            title: "Could not attach image",
-            message: null,
-            code: null,
-            source: "Sandbox send",
-          },
+        reportPendingCapturePreparationFailure(
+          prepared?.kind === "unsupported",
         );
         const decision = transitionPendingSend(
           pendingSendState(send, stageBlocker(readStagedSandbox(surfaceKey))),
@@ -1495,6 +1484,25 @@ function prepareAndDeliverSend(input: {
       if (decision.effects.includes("report-not-sent")) notSent(surfaceKey);
     })
     .finally(() => deliveriesPreparing.delete(send.id));
+}
+
+function reportPendingCapturePreparationFailure(
+  needsHostUpdate: boolean,
+): void {
+  reportableErrorToast(
+    needsHostUpdate
+      ? "Update the host to start a chat with this capture."
+      : "Couldn't attach an image.",
+    needsHostUpdate
+      ? {}
+      : { description: "Re-add the image and try sending again." },
+    {
+      title: "Could not attach image",
+      message: null,
+      code: null,
+      source: "Sandbox send",
+    },
+  );
 }
 
 async function preparePendingChatContent(
@@ -2486,10 +2494,7 @@ function PendingDispatchItem(props: {
         className="flex flex-wrap items-center gap-2 text-ui-xs"
         data-testid="pending-sandbox-dispatch"
       >
-        {view.line === "uncertain" ||
-        view.line === "credits" ||
-        view.line === "settings" ||
-        view.line === "not-sent" ? null : (
+        {STATIONARY_DISPATCH_LINES.has(view.line) ? null : (
           <AgentSpinningDots
             className={undefined}
             testId={undefined}
@@ -2538,6 +2543,10 @@ function PendingDispatchItem(props: {
     </div>
   );
 }
+
+const STATIONARY_DISPATCH_LINES: ReadonlySet<PendingSendView["line"]> = new Set(
+  ["uncertain", "credits", "settings", "not-sent"],
+);
 
 function pendingSettingsTitle(
   row: SandboxSummary | null,
