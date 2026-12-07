@@ -1294,7 +1294,17 @@ async function statusService(label: ServiceLabel): Promise<ServiceStatus> {
   return { state: "stopped", version: null, listenUrl: null, pid: null };
 }
 
-/** What a Windows stop that is not forced asks the running host first. */
+/**
+ * What a Windows stop that is not forced asks the running host first.
+ *
+ * `purpose` is what the host is told happens after it exits: `restart`
+ * publishes the restart tombstone to every attached client, so the bounce does
+ * not read as a death (`requestCooperativeShutdown`). `update` is a restart
+ * that also carries the update cause.
+ *
+ * `operation` is a diagnostic label only, carried in the claim's
+ * `transitionId`.
+ */
 type WindowsStandDownRequest =
   | { readonly operation: "uninstall"; readonly purpose: ShutdownClaimIntent }
   | {

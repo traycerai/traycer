@@ -142,9 +142,9 @@ vi.mock("../../host/busy-check", () => ({
   assertHostNotBusy: async () => {},
 }));
 
-// This process is already inside the host unit cgroup, so the real guard
-// refuses every stop before the controller runs. The stop under test is the
-// recorded systemctl command.
+// The real guard refuses a stop when the test runner itself is inside the host
+// unit's cgroup. This file tests the recorded systemctl stop, so the guard is
+// out of scope.
 vi.mock("../../host/cgroup-relocation", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../host/cgroup-relocation")>()),
   assertNotInsideHostUnit: async () => undefined,
@@ -530,12 +530,7 @@ describe("staged apply without matching ML-DSA evidence", () => {
 
           expect(result.outcome).toBe("applied");
           await assertApplied();
-          expect(claimShutdowns()).toEqual([]);
-          const marks = milestones();
-          expect(marks[0]).toBe("stop");
-          expect(marks[marks.length - 1]).toBe("swap");
-          expect(marks.includes("claim")).toBe(false);
-          expect(marks.indexOf("stop")).toBeLessThan(marks.lastIndexOf("swap"));
+          expect(milestones()).toEqual(["stop", "swap"]);
         } finally {
           config.hostTrustedMldsaPubkeys = originalMldsaPubkeys;
         }

@@ -358,11 +358,12 @@ export function createServiceInstallLifecycle(
       // fixed it". `controller.stop` performs a cooperative shutdown
       // through the host's own lifecycle RPCs - or, when the caller
       // passed `--force`, a forced kill of the host child - so use it: a
-      // busy denial parks, and a typed verification refusal ends the run.
-      // A host that cannot be stopped - already gone with its pid metadata purged, or too
-      // broken to answer its RPC - degrades to swapping anyway.
-      // Installing is strictly better than refusing there, and
-      // `afterSwap` kickstarts the agent either way, so the degrade never
+      // busy denial still aborts (never swap over live work without the
+      // user's stated `--force` consent), and a typed verification refusal
+      // ends the run. A host that cannot be stopped - already gone with its
+      // pid metadata purged, or too broken to answer its RPC - degrades to
+      // swapping anyway. Installing is strictly better than refusing there,
+      // and `afterSwap` kickstarts the agent either way, so the degrade never
       // leaves the machine hostless.
       //
       // THAT DEGRADE IS NOT THE WHOLE STORY ANY MORE, and both halves have
