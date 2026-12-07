@@ -600,7 +600,10 @@ describe("linux service stop --force", () => {
       return ok();
     };
 
-    await createLinuxController(runner).stop(label, { force: true });
+    await createLinuxController(runner).stop(label, {
+      stagedUpdate: false,
+      force: true,
+    });
 
     // The first is-active probe settles immediately - no poll wait, no
     // kill, ever. A settled state alone is not proof nothing is scheduled
@@ -645,6 +648,7 @@ describe("linux service stop --force", () => {
     };
 
     const pending = createLinuxController(runner).stop(label, {
+      stagedUpdate: false,
       force: true,
     });
     // SHUTDOWN_FORCE_EXIT_MS (30s) + STOP_EXIT_GRACE_MARGIN_MS (2s), plus
@@ -713,6 +717,7 @@ describe("linux service stop --force", () => {
     // rejection between settling and the `await` below (same discipline
     // `macos.test.ts`'s CLI-owned stop-timeout test uses).
     const stopping = createLinuxController(runner).stop(label, {
+      stagedUpdate: false,
       force: true,
     });
     const assertion = expect(stopping).rejects.toMatchObject({
@@ -756,6 +761,7 @@ describe("linux service stop --force", () => {
     };
 
     const pending = createLinuxController(runner).stop(label, {
+      stagedUpdate: false,
       force: true,
     });
     await vi.advanceTimersByTimeAsync(40_000);
@@ -782,6 +788,7 @@ describe("linux service stop --force", () => {
     };
 
     const stopping = createLinuxController(runner).stop(label, {
+      stagedUpdate: false,
       force: true,
     });
     const assertion = expect(stopping).rejects.toMatchObject({
@@ -823,6 +830,7 @@ describe("linux service stop --force", () => {
     };
 
     const stopping = createLinuxController(runner).stop(label, {
+      stagedUpdate: false,
       force: true,
     });
     const assertion = expect(stopping).rejects.toMatchObject({
@@ -854,7 +862,10 @@ describe("linux service stop --force", () => {
       return ok();
     };
 
-    await createLinuxController(runner).stop(label, { force: true });
+    await createLinuxController(runner).stop(label, {
+      stagedUpdate: false,
+      force: true,
+    });
 
     expect(calls.map(verbOf)).toEqual([
       "stop",
@@ -876,7 +887,10 @@ describe("linux service stop --force", () => {
       return ok();
     };
 
-    await createLinuxController(runner).stop(label, { force: true });
+    await createLinuxController(runner).stop(label, {
+      stagedUpdate: false,
+      force: true,
+    });
 
     expect(calls.map(verbOf)).toEqual([
       "stop",
@@ -890,7 +904,10 @@ describe("linux service stop --force", () => {
   it("without --force, a stop never probes is-active or escalates to kill - today's semantics, pinned", async () => {
     const { calls, runner } = recordingRunner(() => false);
 
-    await createLinuxController(runner).stop(label, { force: false });
+    await createLinuxController(runner).stop(label, {
+      stagedUpdate: false,
+      force: false,
+    });
 
     expect(calls.map(verbOf)).toEqual(["stop"]);
     // Non-force never confirms the stop, so the finisher is never reached
@@ -912,7 +929,10 @@ describe("linux service stop --force", () => {
 
     try {
       await expect(
-        createLinuxController(runner).stop(label, { force: false }),
+        createLinuxController(runner).stop(label, {
+          stagedUpdate: false,
+          force: false,
+        }),
       ).rejects.toMatchObject({
         message: expect.stringContaining("--force"),
       });
@@ -939,7 +959,10 @@ describe("linux service stop --force", () => {
 
     try {
       await expect(
-        createLinuxController(runner).stop(label, { force: false }),
+        createLinuxController(runner).stop(label, {
+          stagedUpdate: false,
+          force: false,
+        }),
       ).rejects.toMatchObject({
         code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
         message: expect.stringMatching(/pid=5151.*--force/),
@@ -972,7 +995,10 @@ describe("linux service stop --force", () => {
       const { runner } = recordingRunner(() => false);
 
       await expect(
-        createLinuxController(runner).stop(label, { force: false }),
+        createLinuxController(runner).stop(label, {
+          stagedUpdate: false,
+          force: false,
+        }),
       ).rejects.toMatchObject({
         code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
         message: expect.stringContaining("could not confirm the host stopped"),
@@ -989,7 +1015,10 @@ describe("linux service stop --force", () => {
       const { runner } = recordingRunner(() => false);
 
       await expect(
-        createLinuxController(runner).stop(label, { force: false }),
+        createLinuxController(runner).stop(label, {
+          stagedUpdate: false,
+          force: false,
+        }),
       ).resolves.toBeUndefined();
     });
 
@@ -1003,7 +1032,10 @@ describe("linux service stop --force", () => {
       const { runner } = recordingRunner(() => false);
 
       await expect(
-        createLinuxController(runner).stop(label, { force: false }),
+        createLinuxController(runner).stop(label, {
+          stagedUpdate: false,
+          force: false,
+        }),
       ).rejects.toMatchObject({
         code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
         message: expect.stringContaining("could not confirm the host stopped"),
@@ -1034,7 +1066,10 @@ describe("linux service stop --force", () => {
       const { runner } = recordingRunner(() => false);
 
       await expect(
-        createLinuxController(runner).stop(label, { force: false }),
+        createLinuxController(runner).stop(label, {
+          stagedUpdate: false,
+          force: false,
+        }),
       ).rejects.toMatchObject({
         code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
         message: expect.stringMatching(/pid=5151.*still running.*--force/),
@@ -1052,7 +1087,10 @@ describe("linux service stop --force", () => {
       const { runner } = recordingRunner(() => false);
 
       await expect(
-        createLinuxController(runner).stop(label, { force: false }),
+        createLinuxController(runner).stop(label, {
+          stagedUpdate: false,
+          force: false,
+        }),
       ).rejects.toMatchObject({
         code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
         message: expect.stringMatching(/pid=5151.*still running.*--force/),
@@ -1066,7 +1104,10 @@ describe("linux service stop --force", () => {
       const { runner } = recordingRunner(() => false);
 
       await expect(
-        createLinuxController(runner).stop(label, { force: false }),
+        createLinuxController(runner).stop(label, {
+          stagedUpdate: false,
+          force: false,
+        }),
       ).resolves.toBeUndefined();
     });
 
@@ -1080,7 +1121,10 @@ describe("linux service stop --force", () => {
       const { runner } = recordingRunner(() => false);
 
       await expect(
-        createLinuxController(runner).stop(label, { force: false }),
+        createLinuxController(runner).stop(label, {
+          stagedUpdate: false,
+          force: false,
+        }),
       ).resolves.toBeUndefined();
     });
 
@@ -1094,7 +1138,10 @@ describe("linux service stop --force", () => {
       const { runner } = recordingRunner(() => false);
 
       await expect(
-        createLinuxController(runner).stop(label, { force: false }),
+        createLinuxController(runner).stop(label, {
+          stagedUpdate: false,
+          force: false,
+        }),
       ).rejects.toMatchObject({
         code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
         message: expect.stringContaining("could not confirm the host stopped"),
@@ -1139,6 +1186,7 @@ describe("linux service stop --force", () => {
       };
 
       const pending = createLinuxController(runner).stop(label, {
+        stagedUpdate: false,
         force: true,
       });
       // The SIGTERM-grace settle and the post-kill SIGKILL-grace settle are
@@ -1185,6 +1233,7 @@ describe("linux service stop --force", () => {
       };
 
       const stopping = createLinuxController(runner).stop(label, {
+        stagedUpdate: false,
         force: true,
       });
       const assertion = expect(stopping).rejects.toMatchObject({
@@ -1223,7 +1272,10 @@ describe("linux service stop --force", () => {
       MOCKS.forceStopHostProcess.mockResolvedValue({ kind: "stopped" });
 
       await expect(
-        createLinuxController(settledRunner()).stop(label, { force: true }),
+        createLinuxController(settledRunner()).stop(label, {
+          stagedUpdate: false,
+          force: true,
+        }),
       ).resolves.toBeUndefined();
 
       expect(MOCKS.forceStopHostProcess).toHaveBeenCalledWith("dev", "stop");
@@ -1233,7 +1285,10 @@ describe("linux service stop --force", () => {
       MOCKS.forceStopHostProcess.mockResolvedValue({ kind: "no-host" });
 
       await expect(
-        createLinuxController(settledRunner()).stop(label, { force: true }),
+        createLinuxController(settledRunner()).stop(label, {
+          stagedUpdate: false,
+          force: true,
+        }),
       ).resolves.toBeUndefined();
     });
 
@@ -1244,13 +1299,19 @@ describe("linux service stop --force", () => {
       });
 
       await expect(
-        createLinuxController(settledRunner()).stop(label, { force: true }),
+        createLinuxController(settledRunner()).stop(label, {
+          stagedUpdate: false,
+          force: true,
+        }),
       ).rejects.toMatchObject({
         code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
         message: expect.stringContaining("cannot be verified"),
       });
       await expect(
-        createLinuxController(settledRunner()).stop(label, { force: true }),
+        createLinuxController(settledRunner()).stop(label, {
+          stagedUpdate: false,
+          force: true,
+        }),
       ).rejects.toMatchObject({
         message: expect.stringContaining("host stop --force"),
       });
@@ -1263,7 +1324,10 @@ describe("linux service stop --force", () => {
       });
 
       await expect(
-        createLinuxController(settledRunner()).stop(label, { force: true }),
+        createLinuxController(settledRunner()).stop(label, {
+          stagedUpdate: false,
+          force: true,
+        }),
       ).rejects.toMatchObject({
         code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
         message: expect.stringContaining("survived SIGKILL"),
@@ -1278,6 +1342,7 @@ describe("linux service stop --force", () => {
 
       await expect(
         createLinuxController(settledRunner()).stopForRestart(label, {
+          stagedUpdate: false,
           force: true,
         }),
       ).rejects.toMatchObject({
@@ -1304,7 +1369,7 @@ describe("linux service stop --force", () => {
       });
 
       const message = await createLinuxController(settledRunner())
-        .stopForRestart(label, { force: true })
+        .stopForRestart(label, { stagedUpdate: false, force: true })
         .then(
           () => "",
           (error: { readonly message: string }) => error.message,
@@ -1328,7 +1393,10 @@ describe("linux service stop --force", () => {
       });
 
       await expect(
-        createLinuxController(settledRunner()).stop(label, { force: true }),
+        createLinuxController(settledRunner()).stop(label, {
+          stagedUpdate: false,
+          force: true,
+        }),
       ).rejects.toMatchObject({
         message: expect.stringContaining("the systemd unit is stopped"),
       });
@@ -1358,7 +1426,7 @@ describe("linux service stop --force", () => {
 
       const stopped = await createLinuxController(
         settledRunner(),
-      ).stopForRestart(label, { force: false });
+      ).stopForRestart(label, { stagedUpdate: false, force: false });
 
       expect(stopped).toEqual({ forcedRecycle: true });
       expect(MOCKS.forceStopHostProcess).not.toHaveBeenCalled();
@@ -1411,7 +1479,7 @@ describe("linux service stop --force", () => {
 
         const stopped = await createLinuxController(
           settledRunner(),
-        ).stopForRestart(label, { force: true });
+        ).stopForRestart(label, { stagedUpdate: false, force: true });
 
         expect(stopped).toEqual({ forcedRecycle: reachesFinisher });
         expect(MOCKS.forceStopHostProcess.mock.calls.length > 0).toBe(
@@ -1642,7 +1710,10 @@ describe("linux restart without a reachable user manager", () => {
     force: boolean,
   ): Promise<void> {
     const controller = createLinuxController(runner);
-    const stopped = await controller.stopForRestart(label, { force });
+    const stopped = await controller.stopForRestart(label, {
+      stagedUpdate: false,
+      force,
+    });
     await controller.relaunchAfterRestart(label, stopped);
   }
 

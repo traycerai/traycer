@@ -4040,7 +4040,7 @@ async function activationArm(
         contenderOptions,
         controller,
         label,
-        { force: args.force, ...input.shutdown },
+        { stagedUpdate: false, force: args.force, ...input.shutdown },
         args.desktopActivation === undefined
           ? () => input.mirror.markDisturbed()
           : async () => {

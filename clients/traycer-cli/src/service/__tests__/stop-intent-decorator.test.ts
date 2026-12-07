@@ -121,7 +121,7 @@ describe("withStopIntent", () => {
       baseController({ stop: async () => undefined }),
     );
 
-    await controller.stop(label, { force: false });
+    await controller.stop(label, { stagedUpdate: false, force: false });
 
     expect(mocks.writes).toEqual(["stop"]);
     // NOT cleared: the supervisor still has to read it to know the child's
@@ -144,7 +144,7 @@ describe("withStopIntent", () => {
       }),
     );
 
-    await controller.stop(label, { force: true });
+    await controller.stop(label, { stagedUpdate: false, force: true });
 
     expect(writesWhenStopRan).toEqual(["stop"]);
     expect(forceSeenByStop).toBe(true);
@@ -166,7 +166,7 @@ describe("withStopIntent", () => {
     );
 
     await expect(
-      controller.stopForRestart(label, { force: false }),
+      controller.stopForRestart(label, { stagedUpdate: false, force: false }),
     ).rejects.toThrow(busy);
 
     expect(mocks.writes).toEqual(["restart"]);
@@ -188,9 +188,9 @@ describe("withStopIntent", () => {
       }),
     );
 
-    await expect(controller.stop(label, { force: false })).rejects.toThrow(
-      "outlived",
-    );
+    await expect(
+      controller.stop(label, { stagedUpdate: false, force: false }),
+    ).rejects.toThrow("outlived");
 
     expect(mocks.incumbentProbes).toBe(1);
     expect(mocks.clears).toEqual([]);
@@ -251,9 +251,9 @@ describe("withStopIntent", () => {
       }),
     );
 
-    await expect(controller.stop(label, { force: false })).rejects.toThrow(
-      /could not record the stop request/,
-    );
+    await expect(
+      controller.stop(label, { stagedUpdate: false, force: false }),
+    ).rejects.toThrow(/could not record the stop request/);
     // The kill must NOT have happened: a host that comes back is worse than a
     // stop that says it failed.
     expect(stopped).toBe(false);
@@ -274,7 +274,7 @@ describe("withStopIntent", () => {
       }),
     );
 
-    await controller.stop(label, { force: false });
+    await controller.stop(label, { stagedUpdate: false, force: false });
 
     expect(stopped).toBe(true);
   });
@@ -297,12 +297,12 @@ describe("withStopIntent", () => {
       }),
     );
 
-    await expect(controller.stop(label, { force: true })).rejects.toThrow(
-      /could not record the stop request/,
-    );
-    await expect(controller.stop(label, { force: true })).rejects.toThrow(
-      /forced stop kills only the host process/,
-    );
+    await expect(
+      controller.stop(label, { stagedUpdate: false, force: true }),
+    ).rejects.toThrow(/could not record the stop request/);
+    await expect(
+      controller.stop(label, { stagedUpdate: false, force: true }),
+    ).rejects.toThrow(/forced stop kills only the host process/);
     expect(stopped).toBe(false);
   });
 
@@ -320,7 +320,7 @@ describe("withStopIntent", () => {
       }),
     );
 
-    await controller.stop(label, { force: false });
+    await controller.stop(label, { stagedUpdate: false, force: false });
 
     expect(stopped).toBe(true);
   });

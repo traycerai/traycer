@@ -276,6 +276,8 @@ export interface UpdateShutdownOptions {
 }
 
 export interface StopServiceOptions extends UpdateShutdownOptions {
+  /** Whether the stop precedes a swap from the staged host. */
+  readonly stagedUpdate: boolean;
   readonly force: boolean;
   /** Announces a granted strict stop immediately before commit. */
   readonly onBeforeCooperativeCommit?: BeforeCooperativeCommit;

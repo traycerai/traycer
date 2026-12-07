@@ -1,3 +1,4 @@
+import { updateRefused } from "./update-refusal";
 import type { RestartTargetHost } from "@traycer-clients/shared/host-lock/restart-target";
 import type { HostRpcRegistry } from "@traycer/protocol/host/registry";
 import type { RequestOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -184,21 +185,35 @@ export async function requestCooperativeShutdown(
  * The read the report comes from is the read the claim acts on; a separate
  * read taken earlier by a caller would miss a host that publishes in between.
  */
-export async function requestCooperativeShutdownReporting(
+export function requestCooperativeShutdownReporting(
   environment: Environment,
   operation: string,
   intent: ShutdownClaimIntent,
   onHostAddressed: (() => void) | null,
 ): Promise<CooperativeShutdownOutcome> {
-  const outcome = await claimAndCommitShutdown(
+  return requestCooperativeShutdownReportingWithCause(
     environment,
     operation,
     intent,
     onHostAddressed,
+  );
+}
+
+export async function requestCooperativeShutdownReportingWithCause(
+  environment: Environment,
+  operation: string,
+  purpose: ShutdownClaimIntent | "update",
+  onHostAddressed: (() => void) | null,
+): Promise<CooperativeShutdownOutcome> {
+  const outcome = await claimAndCommitShutdown(
+    environment,
+    operation,
+    purpose === "update" ? "restart" : purpose,
+    onHostAddressed,
     false,
     undefined,
     undefined,
-    undefined,
+    purpose === "update" ? "update" : undefined,
   );
   if (outcome.kind === "commit-denied") {
     throw cliError({
@@ -208,11 +223,13 @@ export async function requestCooperativeShutdownReporting(
       exitCode: 1,
     });
   }
+  if (outcome.kind === "update-refused") throw updateRefused(outcome);
   return outcome;
 }
 
+// A granted claim's commit. `update-refused` is a claim answer, never a commit result.
 type ShutdownCommitOutcome =
-  | StrictCooperativeShutdownOutcome
+  | CooperativeShutdownOutcome
   | { readonly kind: "commit-denied" };
 
 export class ReleasedHostShutdownIdentityError extends CliError {
@@ -268,7 +285,7 @@ async function claimAndCommitShutdown(
   beforeCommit: BeforeCooperativeCommit | undefined,
   expectedHost: RestartTargetHost | undefined,
   restartCause: "update" | undefined,
-): Promise<ShutdownCommitOutcome>;
+): Promise<ShutdownCommitOutcome | UpdateRefusedOutcome>;
 async function claimAndCommitShutdown(
   environment: Environment,
   operation: string,
@@ -278,7 +295,7 @@ async function claimAndCommitShutdown(
   beforeCommit: BeforeCooperativeCommit | undefined,
   expectedHost: RestartTargetHost | undefined,
   restartCause: "update" | undefined,
-): Promise<ShutdownCommitOutcome> {
+): Promise<ShutdownCommitOutcome | UpdateRefusedOutcome> {
   const claim = await beginShutdownClaim(
     environment,
     operation,
@@ -327,24 +344,42 @@ type PendingShutdownClaim =
     });
 
 /** Keep the host closed to new work without committing its own shutdown. */
-export async function requestShutdownClaimReporting(
+export function requestShutdownClaimReporting(
   environment: Environment,
   operation: string,
   intent: ShutdownClaimIntent,
   onHostAddressed: (() => void) | null,
   ttlMs: number,
 ): Promise<ShutdownClaimOutcome> {
-  return beginShutdownClaim(
+  return requestShutdownClaimReportingWithCause(
     environment,
     operation,
     intent,
     onHostAddressed,
     ttlMs,
+  );
+}
+
+export async function requestShutdownClaimReportingWithCause(
+  environment: Environment,
+  operation: string,
+  purpose: ShutdownClaimIntent | "update",
+  onHostAddressed: (() => void) | null,
+  ttlMs: number,
+): Promise<ShutdownClaimOutcome> {
+  const claim = await beginShutdownClaim(
+    environment,
+    operation,
+    purpose === "update" ? "restart" : purpose,
+    onHostAddressed,
+    ttlMs,
     false,
     undefined,
     undefined,
-    undefined,
+    purpose === "update" ? "update" : undefined,
   );
+  if (claim.kind === "update-refused") throw updateRefused(claim);
+  return claim;
 }
 
 async function beginShutdownClaim(

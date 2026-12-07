@@ -701,7 +701,7 @@ describe("CLI capability-consuming mutation facades", () => {
         contenderOptions,
         { stopForRestart },
         serviceOptions.label,
-        { force: false },
+        { stagedUpdate: false, force: false },
         onAuthorityVerified,
       ),
     ).rejects.toMatchObject({ code: "E_CLI_LOCK_BUSY" });
@@ -738,7 +738,7 @@ describe("CLI capability-consuming mutation facades", () => {
             contenderOptions,
             { stopForRestart },
             serviceOptions.label,
-            { force: false },
+            { stagedUpdate: false, force: false },
             onAuthorityVerified,
           ),
         ).rejects.toThrow("stop failed");
@@ -773,7 +773,11 @@ describe("CLI capability-consuming mutation facades", () => {
           contenderOptions,
           { stopForRestart },
           serviceOptions.label,
-          { force: false, shutdownMode: "require-cooperative" },
+          {
+            stagedUpdate: false,
+            force: false,
+            shutdownMode: "require-cooperative",
+          },
           null,
         ),
     );
@@ -782,6 +786,7 @@ describe("CLI capability-consuming mutation facades", () => {
     expect(stopForRestart).toHaveBeenCalledWith(serviceOptions.label, {
       force: false,
       shutdownMode: "require-cooperative",
+      stagedUpdate: false,
     });
   });
 
@@ -965,7 +970,7 @@ describe("stopHostServiceWithAttempt busy gate", () => {
           contenderOptions,
           controller,
           serviceOptions.label,
-          { force: false },
+          { stagedUpdate: false, force: false },
           "if-idle",
         ),
       );
@@ -997,7 +1002,7 @@ describe("stopHostServiceWithAttempt busy gate", () => {
             contenderOptions,
             controller,
             serviceOptions.label,
-            { force: false },
+            { stagedUpdate: false, force: false },
             "if-idle",
           ),
         ).rejects.toMatchObject({ code: CLI_ERROR_CODES.HOST_BUSY });
@@ -1016,7 +1021,7 @@ describe("stopHostServiceWithAttempt busy gate", () => {
         contenderOptions,
         controller,
         serviceOptions.label,
-        { force: false },
+        { stagedUpdate: false, force: false },
         "unconditional",
       ),
     );
@@ -1035,7 +1040,7 @@ describe("stopHostServiceWithAttempt busy gate", () => {
         contenderOptions,
         { stop: async () => undefined },
         serviceOptions.label,
-        { force: false },
+        { stagedUpdate: false, force: false },
         "if-idle",
       ),
     ).rejects.toBeDefined();
