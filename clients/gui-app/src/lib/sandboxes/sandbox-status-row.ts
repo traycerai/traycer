@@ -9,7 +9,11 @@ import type {
   SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import { formatMemory } from "@/lib/sandboxes/sandbox-pricing";
-import { facingMemberName } from "@/lib/sandboxes/sandbox-row-lines";
+import {
+  facingMemberName,
+  sandboxRowActions,
+  type SandboxRowAction,
+} from "@/lib/sandboxes/sandbox-row-lines";
 import {
   burstIdleShortLine,
   idleLine,
@@ -122,6 +126,15 @@ export const SANDBOX_STATUS_UNAVAILABLE_PILL: SandboxStatusPill = {
   dot: "none",
 };
 
+/** The state alone: its word, its colour and its dot. */
+export function sandboxStatePill(
+  summary: Pick<SandboxSummary, "state" | "updating">,
+): SandboxStatusPill {
+  return summary.updating
+    ? { word: sandboxRowStateWord(summary), tone: "info", dot: "pulse" }
+    : { word: sandboxRowStateWord(summary), ...STATE_LOOK[summary.state] };
+}
+
 /**
  * The state's pill, and `Out of credits` beside it on a frozen sandbox:
  * frozen is a condition shown next to the state, never a state of its own.
@@ -129,9 +142,7 @@ export const SANDBOX_STATUS_UNAVAILABLE_PILL: SandboxStatusPill = {
 export function sandboxStatusPills(
   summary: Pick<SandboxSummary, "state" | "updating" | "frozen">,
 ): readonly SandboxStatusPill[] {
-  const state: SandboxStatusPill = summary.updating
-    ? { word: sandboxRowStateWord(summary), tone: "info", dot: "pulse" }
-    : { word: sandboxRowStateWord(summary), ...STATE_LOOK[summary.state] };
+  const state = sandboxStatePill(summary);
   return summary.frozen
     ? [state, { word: HOST_FROZEN_WORD, tone: "warning", dot: "solid" }]
     : [state];
@@ -189,25 +200,39 @@ function sentenceCase(line: string): string {
   return line.charAt(0).toUpperCase() + line.slice(1);
 }
 
-/** A destroyed or failed sandbox reads quieter and offers nothing. */
+/** A destroyed or failed sandbox reads quieter. */
 export function sandboxStatusQuiet(state: HostSandboxState): boolean {
   return state === "destroyed" || state === "failed";
 }
 
-export interface SandboxOpenStopOffer {
+export interface SandboxCardOffer {
   readonly open: boolean;
-  readonly stop: boolean;
+  /** Suspend, or Stop in its place where Stop is offered and Suspend is not. */
+  readonly rest: "suspend" | "stop" | null;
+  readonly destroy: boolean;
 }
 
-/** Listed sandboxes can be inspected. Stop is only for an awake, funded sandbox. */
-export function sandboxOpenStopOffer(
-  summary: Pick<SandboxSummary, "state" | "kind" | "frozen">,
-): SandboxOpenStopOffer {
+/**
+ * Open for every listed sandbox; Suspend, Stop and Destroy where the
+ * Settings row offers them. The card reads no reachability or settings
+ * status, so an awake sandbox whose host is offline or whose settings failed
+ * to apply offers Suspend here where Settings offers Stop.
+ */
+export function sandboxCardOffer(summary: SandboxSummary): SandboxCardOffer {
+  const actions = sandboxRowActions({
+    summary,
+    unreachable: false,
+    frozenOffersAddCredits: false,
+    settingsFailed: false,
+  });
+  const offered = (action: SandboxRowAction): boolean =>
+    actions.primary === action || actions.menu.includes(action);
+  let rest: SandboxCardOffer["rest"] = null;
+  if (offered("suspend")) rest = "suspend";
+  else if (offered("stop")) rest = "stop";
   return {
     open: summary.state !== "destroyed",
-    stop:
-      summary.state === "awake" &&
-      summary.kind !== "automation" &&
-      !summary.frozen,
+    rest,
+    destroy: offered("destroy"),
   };
 }

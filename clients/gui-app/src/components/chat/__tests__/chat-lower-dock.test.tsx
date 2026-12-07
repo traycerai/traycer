@@ -560,25 +560,23 @@ describe("<ChatLowerDock />", () => {
         .map((item) => item.textContent);
     }
 
-    it("opens a full row with its counts and one row per sandbox, in the given order", () => {
+    function headerStates(): ReadonlyArray<string | null> {
+      return within(screen.getByTestId("sandboxes-header-states"))
+        .getAllByTestId("sandboxes-header-state")
+        .map((state) => state.textContent);
+    }
+
+    it("opens a full row with one count per state, awake first, and one row per sandbox in the given order", () => {
       renderDock({ ...emptyDock(), sandboxes: [winBuild, apiTests] });
 
-      expect(screen.getByTestId("sandboxes-header-count").textContent).toBe(
-        "2",
-      );
-      expect(screen.getByTestId("sandboxes-header-awake").textContent).toBe(
-        "1 awake",
-      );
+      expect(headerStates()).toEqual(["1 awake", "1 suspended"]);
       expect(rowNames()).toEqual(["win-build", "api-tests"]);
     });
 
-    it("says nothing about awake sandboxes in the header when none is", () => {
+    it("counts only the states its sandboxes are in", () => {
       renderDock({ ...emptyDock(), sandboxes: [winBuild] });
 
-      expect(screen.getByTestId("sandboxes-header-count").textContent).toBe(
-        "1",
-      );
-      expect(screen.queryByTestId("sandboxes-header-awake")).toBeNull();
+      expect(headerStates()).toEqual(["1 suspended"]);
     });
 
     it("draws no Sandboxes panel for a chat with none", () => {
@@ -603,7 +601,7 @@ describe("<ChatLowerDock />", () => {
       ).toBe(true);
       expect(rowNames()).toEqual(["api-tests", "win-build"]);
       expect(screen.queryByTestId("sandboxes-panel")).toBeNull();
-      expect(screen.queryByTestId("sandboxes-header-count")).toBeNull();
+      expect(screen.queryByTestId("sandboxes-header-states")).toBeNull();
     });
 
     it("marks only the pill whose model says awake", () => {
