@@ -66,7 +66,7 @@ import { supportMatrix } from "./__fixtures__/support-matrix";
 import { RETIRED_SECRET_CREATE_FIELDS } from "@traycer/protocol/host/released-wire-rows";
 
 /**
- * The wire of the environment family: the 28 environment methods, the
+ * The wire of the environment family: the 27 environment methods, the
  * released request bridges, the
  * `providers.list@10.5` envelope keys, `providers.nativeMutate@1.3`'s
  * `promoteToPersonal`, and the five secret shapes, field for field.
@@ -211,9 +211,9 @@ function expectDowngradeUnsupported(thrown: unknown): void {
 // ── (a) ─────────────────────────────────────────────────────────────────────
 
 describe("new methods are off every released floor", () => {
-  it("registers exactly 28 environment methods", () => {
-    expect(ENVIRONMENT_METHOD_NAMES).toHaveLength(28);
-    expect(Object.keys(ENVIRONMENT_RPC_METHODS)).toHaveLength(28);
+  it("registers exactly 27 environment methods", () => {
+    expect(ENVIRONMENT_METHOD_NAMES).toHaveLength(27);
+    expect(Object.keys(ENVIRONMENT_RPC_METHODS)).toHaveLength(27);
   });
 
   it("keeps all of them out of RELEASED_FLOOR_METHOD_NAMES", () => {
@@ -248,13 +248,11 @@ describe("new methods are off every released floor", () => {
       ENVIRONMENT_METHOD_NAMES.map((name) =>
         name === "environment.status"
           ? `${name}: degrade=unsupported majors=1 latestMinor=3 minors=0,1,2,3`
-          : name === "host.remoteAccess.set"
-            ? `${name}: degrade=unsupported majors=1,2 latestMinor=0 minors=0`
-            : ENVIRONMENT_METHODS_WITH_MINOR_1_2.has(name)
-              ? `${name}: degrade=unsupported majors=1 latestMinor=2 minors=0,1,2`
-              : ENVIRONMENT_METHODS_WITH_MINOR_1_1.has(name)
-                ? `${name}: degrade=unsupported majors=1 latestMinor=1 minors=0,1`
-                : `${name}: degrade=unsupported majors=1 latestMinor=0 minors=0`,
+          : ENVIRONMENT_METHODS_WITH_MINOR_1_2.has(name)
+            ? `${name}: degrade=unsupported majors=1 latestMinor=2 minors=0,1,2`
+            : ENVIRONMENT_METHODS_WITH_MINOR_1_1.has(name)
+              ? `${name}: degrade=unsupported majors=1 latestMinor=1 minors=0,1`
+              : `${name}: degrade=unsupported majors=1 latestMinor=0 minors=0`,
       ),
     );
     expect(hostRpcRegistry["environment.status"].degrade).toEqual({

@@ -514,7 +514,6 @@ function loadSandboxDetails(queryClient: QueryClient, sandboxId: string) {
       ),
       environmentAnswers: beginEnvironmentCloudAnswers(null),
       queryClient,
-      ownHostId: null,
     },
   );
 }
