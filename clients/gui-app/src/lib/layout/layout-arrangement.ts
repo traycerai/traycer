@@ -296,13 +296,16 @@ export const USAGE_PROVIDER_IDS: ReadonlyArray<RateLimitProviderId> =
  * `mergeOrder` reads this as the canonical sequence. Todo has no canonical
  * predecessor, so a dock order written before it existed rehydrates with it
  * at the FRONT, and a stored `queue` from before G1-G2 is an id this build
- * does not know and is dropped.
+ * does not know and is dropped. Sandboxes CLOSES the list, so a dock order
+ * written before it existed rehydrates with it directly after Background,
+ * wherever Background was put.
  */
 export const DEFAULT_DOCK_ORDER: ReadonlyArray<DockRegionId> = [
   "todo",
   "changedFiles",
   "runningAgents",
   "background",
+  "sandboxes",
 ];
 
 /**

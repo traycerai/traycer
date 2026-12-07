@@ -146,6 +146,7 @@ function chip(section: ChatDockSection): ChatDockCompactChipModel {
     working: false,
     text: "1",
     lineDeltas: null,
+    awake: false,
     label: `${section} pill`,
     detail: `${section} detail`,
     pulseToken: null,
@@ -198,9 +199,12 @@ function DockHarness(props: { readonly chatId: string }) {
               filesChanged: hotspot(true),
               activeAgents: hotspot(true),
               background: hotspot(true),
+              sandboxes: hotspot(false),
               todo: hotspot(false),
             }}
             backgroundItems={BACKGROUND_ITEMS}
+            sandboxes={[]}
+            sandboxRow={() => null}
             runningManagedCommandCount={0}
             portForwardCount={0}
             heldManagedCommandCount={0}
