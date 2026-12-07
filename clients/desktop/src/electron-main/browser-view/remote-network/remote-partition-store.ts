@@ -8,6 +8,7 @@ import {
   type StrictJsonFileStore,
 } from "../../app/json-file-store";
 import { isBrowserSavedLoginsEnabled } from "../storage/browser-saved-logins";
+import type { RemoteEgressMode } from "./remote-destination";
 
 /**
  * The browser profile of one (account, home computer): the partition a real
@@ -35,6 +36,7 @@ const indexSchema = z.strictObject({
       userId: z.string().min(1),
       hostId: z.string().min(1),
       partition: z.string().startsWith(PERSISTED_PREFIX),
+      mode: z.enum(["direct", "home-only"]).optional(),
     }),
   ),
 });
@@ -144,11 +146,69 @@ export function recordRemotePartition(
 }
 
 async function recordNow(entry: RemotePartitionEntry): Promise<void> {
-  if (persisted.some((known) => known.partition === entry.partition)) return;
+  const known = persisted.find((item) => item.partition === entry.partition);
+  if (known !== undefined) {
+    if (entry.mode === undefined || known.mode === entry.mode) return;
+    if (store === null) {
+      throw new Error("remote partition store is not initialised");
+    }
+    const next = persisted.map((item) =>
+      item.partition === entry.partition ? { ...item, mode: entry.mode } : item,
+    );
+    await store.saveStrict({ entries: next });
+    persisted = next;
+    return;
+  }
   if (store === null) {
     throw new Error("remote partition store is not initialised");
   }
   const next = [...persisted, entry];
+  await store.saveStrict({ entries: next });
+  persisted = next;
+}
+
+/**
+ * Last egress mode recorded for `partition`, or `null` for an unseen
+ * partition or a Step 2 disk entry created before mode tracking existed.
+ */
+export function recordedRemotePartitionMode(
+  partition: string,
+): RemoteEgressMode | null {
+  if (!partition.startsWith(PERSISTED_PREFIX)) {
+    return inMemory.get(partition)?.mode ?? null;
+  }
+  return persisted.find((entry) => entry.partition === partition)?.mode ?? null;
+}
+
+/** Persists `mode` on an already-recorded partition entry. */
+export function setRemotePartitionMode(
+  partition: string,
+  mode: RemoteEgressMode,
+): Promise<void> {
+  if (!partition.startsWith(PERSISTED_PREFIX)) {
+    const existing = inMemory.get(partition);
+    if (existing !== undefined) {
+      inMemory.set(partition, { ...existing, mode });
+    }
+    return Promise.resolve();
+  }
+  const run = storeChain.then(() => setModeNow(partition, mode));
+  storeChain = run.catch(() => undefined);
+  return run;
+}
+
+async function setModeNow(
+  partition: string,
+  mode: RemoteEgressMode,
+): Promise<void> {
+  const existing = persisted.find((entry) => entry.partition === partition);
+  if (existing === undefined || existing.mode === mode) return;
+  if (store === null) {
+    throw new Error("remote partition store is not initialised");
+  }
+  const next = persisted.map((entry) =>
+    entry.partition === partition ? { ...entry, mode } : entry,
+  );
   await store.saveStrict({ entries: next });
   persisted = next;
 }

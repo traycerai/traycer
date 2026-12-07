@@ -24,6 +24,8 @@ interface FakeSession {
   setProxy(config: ProxyConfig): Promise<void>;
   clearStorageData(): Promise<void>;
   clearCache(): Promise<void>;
+  closeAllConnections(): Promise<void>;
+  webRequest: { onHeadersReceived(listener: unknown): void };
 }
 
 const state = vi.hoisted(() => ({
@@ -42,6 +44,8 @@ function getOrCreateSession(partition: string): FakeSession {
     },
     clearStorageData: async () => undefined,
     clearCache: async () => undefined,
+    closeAllConnections: async () => undefined,
+    webRequest: { onHeadersReceived: () => undefined },
   };
   state.sessions.set(partition, created);
   return created;
@@ -180,7 +184,8 @@ describe("installProductionProxyAuthHandler with remote partition proxies", () =
         resolve: async (hostId) => (hostId === "host-a" ? rowA : rowB),
         peek: (hostId) => (hostId === "host-a" ? rowA : rowB),
       },
-      openSession: () => new FakeTunnelSessionPort(true, "supported"),
+      openSession: () =>
+        new FakeTunnelSessionPort(true, "supported", "unsupported"),
       closeGuests: async () => undefined,
       lookup: async () => [],
     });

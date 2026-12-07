@@ -3,6 +3,7 @@ import type { AddressInfo, NetConnectOpts, Server, Socket } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RemoteEgressMode } from "../remote-destination";
 import type {
+  EgressTarget,
   LoopbackTarget,
   RemoteTunnel,
   RemoteTunnelHandlers,
@@ -267,6 +268,21 @@ describe("RemoteProxyListener", () => {
     return { tunnels, connectHome };
   }
 
+  function unsupportedEgress(
+    _target: EgressTarget,
+    handlers: RemoteTunnelHandlers,
+  ): RemoteTunnel {
+    queueMicrotask(() => {
+      handlers.onFailed("unsupported");
+    });
+    return {
+      write: () => false,
+      end: () => undefined,
+      ackConsumed: () => undefined,
+      close: () => undefined,
+    };
+  }
+
   function spawnListener(options: {
     readonly partition: string;
     readonly mode: RemoteEgressMode;
@@ -277,7 +293,10 @@ describe("RemoteProxyListener", () => {
     ) => RemoteTunnel;
     readonly lookup: (host: string) => Promise<readonly ResolvedAddress[]>;
   }): RemoteProxyListener {
-    const listener = new RemoteProxyListener(options);
+    const listener = new RemoteProxyListener({
+      ...options,
+      connectEgress: unsupportedEgress,
+    });
     listeners.push(listener);
     return listener;
   }
@@ -484,7 +503,11 @@ describe("RemoteProxyListener", () => {
         [authHeader(cred)],
         "",
       );
-      expect(localtestRefusal.head).toContain("HTTP/1.1 403 Forbidden");
+      expect(localtestRefusal.head).toContain(
+        mode === "direct"
+          ? "HTTP/1.1 403 Forbidden"
+          : "HTTP/1.1 502 Bad Gateway",
+      );
 
       expect(canaryConnections).toBe(0);
       expect(netState.directDials).toHaveLength(0);
@@ -525,7 +548,7 @@ describe("RemoteProxyListener", () => {
       [authHeader(credB)],
       "",
     );
-    expect(refusedConnect.head).toContain("HTTP/1.1 403 Forbidden");
+    expect(refusedConnect.head).toContain("HTTP/1.1 502 Bad Gateway");
     const refusedHttp = await sendProxyRequest(
       portB,
       [
@@ -536,7 +559,7 @@ describe("RemoteProxyListener", () => {
         "",
       ].join("\r\n"),
     );
-    expect(refusedHttp).toContain("HTTP/1.1 403 Forbidden");
+    expect(refusedHttp).toContain("HTTP/1.1 502 Bad Gateway");
     expect(lookupB).not.toHaveBeenCalled();
     expect(netState.directDials).toHaveLength(0);
     expect(recB.tunnels).toHaveLength(0);

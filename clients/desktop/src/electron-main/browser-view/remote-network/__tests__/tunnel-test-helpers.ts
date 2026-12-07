@@ -1,6 +1,16 @@
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
+import {
+  egressTunnelOpenRequestSchema,
+  loopbackTunnelOpenForSessionRequestSchema,
+} from "@traycer/protocol/host/loopback-tunnel";
+import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import {
+  EGRESS_TUNNEL_OPEN_METHOD,
+  LOOPBACK_SESSION_TUNNEL_OPEN_METHOD,
+} from "@traycer/protocol/host/tunnel-stream";
 import type { OutboundDebtStream } from "@traycer/protocol/host-transport/remote/logical-stream";
+import type { ParamsOf } from "@traycer/protocol/host-transport/remote/stream-codec";
 import type {
   IStreamSession,
   ServerFrameHandler,
@@ -9,7 +19,11 @@ import type {
   StreamFrameEnvelope,
   StreamMethodSupport,
 } from "@traycer/protocol/host-transport/stream-session";
-import type { LoopbackTarget, TunnelSessionPort } from "../remote-host-link";
+import type {
+  EgressTarget,
+  LoopbackTarget,
+  TunnelSessionPort,
+} from "../remote-host-link";
 
 export interface RecordedClientFrame {
   readonly envelope: StreamFrameEnvelope;
@@ -25,7 +39,7 @@ export class FakeTunnelStream implements IStreamSession, OutboundDebtStream {
   private outboundProgressHandler: (() => void) | null = null;
   private status: StreamConnectionStatus = "open";
 
-  constructor(readonly target: LoopbackTarget) {}
+  constructor(readonly target: LoopbackTarget | EgressTarget) {}
 
   sendClientFrame(
     envelope: StreamFrameEnvelope,
@@ -121,17 +135,24 @@ export class FakeTunnelStream implements IStreamSession, OutboundDebtStream {
 
 export class FakeTunnelSessionPort implements TunnelSessionPort {
   readonly openedStreams: FakeTunnelStream[] = [];
+  readonly openedEgressStreams: FakeTunnelStream[] = [];
   closeCalls = 0;
   private ready: boolean;
   private closed = false;
   private support: StreamMethodSupport;
+  private egress: StreamMethodSupport;
   private readonly readyListeners = new Set<() => void>();
   private readonly supportListeners = new Set<() => void>();
   private readonly closedListeners = new Set<(terminal: boolean) => void>();
 
-  constructor(ready: boolean, support: StreamMethodSupport) {
+  constructor(
+    ready: boolean,
+    support: StreamMethodSupport,
+    egress: StreamMethodSupport,
+  ) {
     this.ready = ready;
     this.support = support;
+    this.egress = egress;
   }
 
   isReady(): boolean {
@@ -146,10 +167,27 @@ export class FakeTunnelSessionPort implements TunnelSessionPort {
     return this.support;
   }
 
-  openTunnelStream(target: LoopbackTarget): IStreamSession {
-    const stream = new FakeTunnelStream(target);
-    this.openedStreams.push(stream);
-    return stream;
+  egressSupport(): StreamMethodSupport {
+    return this.egress;
+  }
+
+  subscribe<Method extends keyof HostStreamRpcRegistry & string>(
+    method: Method,
+    params: ParamsOf<HostStreamRpcRegistry, Method>,
+  ): IStreamSession {
+    if (method === EGRESS_TUNNEL_OPEN_METHOD) {
+      const target = egressTunnelOpenRequestSchema.parse(params);
+      const stream = new FakeTunnelStream(target);
+      this.openedEgressStreams.push(stream);
+      return stream;
+    }
+    if (method === LOOPBACK_SESSION_TUNNEL_OPEN_METHOD) {
+      const target = loopbackTunnelOpenForSessionRequestSchema.parse(params);
+      const stream = new FakeTunnelStream(target);
+      this.openedStreams.push(stream);
+      return stream;
+    }
+    throw new Error(`unexpected fake tunnel method: ${method}`);
   }
 
   onReady(listener: () => void): () => void {
@@ -178,10 +216,15 @@ export class FakeTunnelSessionPort implements TunnelSessionPort {
     this.closed = true;
   }
 
-  setReady(ready: boolean, support: StreamMethodSupport): void {
-    const supportChanged = this.support !== support;
+  setReady(
+    ready: boolean,
+    support: StreamMethodSupport,
+    egress: StreamMethodSupport,
+  ): void {
+    const supportChanged = this.support !== support || this.egress !== egress;
     this.ready = ready;
     this.support = support;
+    this.egress = egress;
     if (supportChanged) {
       for (const listener of [...this.supportListeners]) listener();
     }

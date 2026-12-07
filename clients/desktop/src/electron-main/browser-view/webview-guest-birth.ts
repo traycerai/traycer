@@ -15,7 +15,11 @@ import {
   gateBrowserViewGuestRequests,
   registerBrowserViewWebContents,
 } from "./browser-session";
-import { remotePartitionProxyReady } from "./remote-network/remote-networks";
+import {
+  isRemotePartitionEgressContained,
+  isRemoteSessionEgressContained,
+  remotePartitionProxyReady,
+} from "./remote-network/remote-networks";
 
 /**
  * How long a minted grant may wait for did-attach and for `onAttached` to
@@ -60,6 +64,7 @@ interface GuestBirth {
   readonly settlement: PromiseWithResolvers<void>;
   embedderId: number | null;
   guest: WebContents | null;
+  egressContainedAtAttach: boolean;
   handedOff: boolean;
   ready: boolean;
   disposeGate: (() => void) | null;
@@ -96,6 +101,7 @@ export function mintAttachmentGrant(input: MintAttachmentGrantInput): {
     settlement,
     embedderId: null,
     guest: null,
+    egressContainedAtAttach: false,
     handedOff: false,
     ready: false,
     disposeGate: null,
@@ -174,6 +180,12 @@ function watchGuestCreation(): void {
   if (watchingGuestCreation) return;
   watchingGuestCreation = true;
   app.on("web-contents-created", (_event, contents) => {
+    if (contents.getType() !== "webview") {
+      if (isRemoteSessionEgressContained(contents.session)) {
+        contents.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
+      }
+      return;
+    }
     bindCreatedGuest(contents);
   });
 }
@@ -191,6 +203,12 @@ function bindCreatedGuest(contents: WebContents): void {
     return;
   }
   birth.guest = contents;
+  if (
+    birth.egressContainedAtAttach ||
+    isRemotePartitionEgressContained(birth.partition)
+  ) {
+    contents.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
+  }
   birth.disposeGate = gateBrowserViewGuestRequests(contents.id);
   contents.once("destroyed", () => {
     if (births.get(registrationId)?.guest === contents) {
@@ -231,7 +249,9 @@ function handleWillAttach(
     denyAttach(event, "busy", src);
     return;
   }
-  hardenGuestPreferences(webPreferences, birth.partition);
+  const egressContained = isRemotePartitionEgressContained(birth.partition);
+  hardenGuestPreferences(webPreferences, birth.partition, egressContained);
+  birth.egressContainedAtAttach = egressContained;
   birth.embedderId = host.id;
   awaitingCreateByEmbedderId.set(host.id, registrationId);
 }
@@ -251,6 +271,13 @@ function handleDidAttach(host: WebContents, guest: WebContents): void {
     dropBirth(birth.registrationId);
     return;
   }
+  if (
+    !birth.egressContainedAtAttach &&
+    isRemotePartitionEgressContained(birth.partition)
+  ) {
+    dropBirth(birth.registrationId);
+    return;
+  }
   birth.handedOff = true;
   registerBrowserViewWebContents(guest);
   // A remote partition's proxy is in place before its gate can open: the
@@ -260,7 +287,17 @@ function handleDidAttach(host: WebContents, guest: WebContents): void {
   try {
     (proxyReady === null
       ? birth.onAttached(guest)
-      : proxyReady.then(() => birth.onAttached(guest))
+      : proxyReady.then(() => {
+          if (
+            !birth.egressContainedAtAttach &&
+            isRemotePartitionEgressContained(birth.partition)
+          ) {
+            throw new Error(
+              "Mode B guest birth requires contained preferences",
+            );
+          }
+          return birth.onAttached(guest);
+        })
     ).then(
       () => {
         finishReady(birth);
@@ -290,6 +327,7 @@ function finishReady(birth: GuestBirth): void {
 function hardenGuestPreferences(
   webPreferences: WebPreferences,
   partition: string,
+  egressContained: boolean,
 ): void {
   const prefs: WebPreferences = webPreferences;
   for (const key of Object.keys(prefs)) {
@@ -305,6 +343,11 @@ function hardenGuestPreferences(
   prefs.allowRunningInsecureContent = false;
   prefs.webviewTag = false;
   prefs.partition = partition;
+  if (egressContained) {
+    prefs.additionalArguments = [
+      "--blink-settings=dnsPrefetchingEnabled=false",
+    ];
+  }
   // Electron's internal guest creation option: let Chromium paint the page's
   // canvas (including color-scheme), rather than exposing Traycer underneath.
   Object.assign(prefs, { transparent: false });

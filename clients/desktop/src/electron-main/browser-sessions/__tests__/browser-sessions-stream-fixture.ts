@@ -511,6 +511,9 @@ export function createRegistryHarness(): RegistryHarness {
         };
       },
       readDeviceLabel: async () => null,
+      isRemoteDesktopEgressContained: ({ hostSupportsEgressTunnel }) =>
+        hostSupportsEgressTunnel,
+      subscribeRemoteDesktopEgressContainmentChange: () => () => undefined,
       emit: (windowId, envelope) => {
         emitted.push({ windowId, envelope });
       },

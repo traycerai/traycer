@@ -1,17 +1,18 @@
 import {
+  EGRESS_HOST_MAX_CHARS,
   LOOPBACK_NOT_ADMITTED_CODE,
   LOOPBACK_TARGET_REFUSED_CODE,
   type LoopbackAddress,
 } from "@traycer/protocol/host/loopback-tunnel";
-import type {
-  IStreamSession,
-  StreamMethodSupport,
-} from "@traycer/protocol/host-transport/stream-session";
+import type { StreamMethodSupport } from "@traycer/protocol/host-transport/stream-session";
 import {
-  openHostTunnel,
+  openEgressTunnel,
+  openLoopbackSessionTunnel,
   type HostTunnel,
+  type HostTunnelHandlers,
   type HostTunnelResetReason,
-} from "@traycer/protocol/host-transport/remote/tunnel-client";
+  type TunnelStreamClient,
+} from "@traycer-clients/shared/host-transport/remote/tunnel-client";
 
 /**
  * A page's connect timeout while the session to its computer is redialling:
@@ -25,17 +26,38 @@ export interface LoopbackTarget {
   readonly address: LoopbackAddress;
 }
 
+export interface EgressTarget {
+  readonly host: string;
+  readonly port: number;
+}
+
+export interface RemoteHostSupport {
+  readonly ready: boolean;
+  readonly loopback: StreamMethodSupport;
+  readonly egress: StreamMethodSupport;
+}
+
+export type ProbeSupportResult =
+  | {
+      readonly kind: "settled";
+      readonly loopback: "supported" | "unsupported";
+      readonly egress: "supported" | "unsupported";
+    }
+  | { readonly kind: "no-session" }
+  | { readonly kind: "unavailable" };
+
 /**
  * Main's relay session to one computer, as the link uses it. In production it
  * is a view onto the shared `(host, account)` session every main-process
  * consumer of that computer rides.
  */
-export interface TunnelSessionPort {
+export interface TunnelSessionPort extends TunnelStreamClient {
   isReady(): boolean;
   isClosed(): boolean;
-  /** The tunnel method against this connection's manifest and capabilities. */
+  /** The loopback tunnel method against this connection's manifest and capabilities. */
   tunnelSupport(): StreamMethodSupport;
-  openTunnelStream(target: LoopbackTarget): IStreamSession;
+  /** The home-egress tunnel method against this connection's manifest and capabilities. */
+  egressSupport(): StreamMethodSupport;
   /** Every ready boundary: a first open, a resume, a replacement session. */
   onReady(listener: () => void): () => void;
   onSupportChange(listener: () => void): () => void;
@@ -53,18 +75,16 @@ export type RemoteTunnelFailure =
   | "unsupported"
   /** The open tunnel reset: the session reconnected or the host closed it. */
   | "reset"
-  /** The connection waited past the connect timeout while the session redialled. */
+  /** The connection waited past the page's connect timeout without a ready session. */
   | "timeout"
-  /** The session ended for good, or never could be opened. */
+  /** The link ended (account change, sign-out, removal, not admitted, quit). */
   | "ended";
 
 export interface RemoteTunnelHandlers {
   readonly onOpen: () => void;
-  /** One inbound slice; owe one `ackConsumed(1)` once it has been drained. */
   readonly onData: (bytes: Uint8Array) => void;
   readonly onEnd: () => void;
   readonly onDrain: () => void;
-  /** Both directions ended cleanly. Terminal. */
   readonly onFinished: () => void;
   /** Terminal; at most one of `onFinished` / `onFailed` fires. */
   readonly onFailed: (failure: RemoteTunnelFailure) => void;
@@ -92,7 +112,13 @@ export interface RemoteHostLinkDeps {
    * partition's network down; nothing is retried here.
    */
   readonly onEndedForGood: () => void;
+  /** Fires when the active session's ready/method support snapshot updates. */
+  readonly onSupportChange: (support: RemoteHostSupport) => void;
 }
+
+type TunnelRequest =
+  | { readonly kind: "loopback"; readonly target: LoopbackTarget }
+  | { readonly kind: "egress"; readonly target: EgressTarget };
 
 type ConnectionState =
   | { readonly kind: "held"; readonly timer: NodeJS.Timeout }
@@ -100,10 +126,17 @@ type ConnectionState =
   | { readonly kind: "done" };
 
 interface Connection {
-  readonly target: LoopbackTarget;
+  readonly request: TunnelRequest;
   readonly handlers: RemoteTunnelHandlers;
   state: ConnectionState;
 }
+
+const CLOSED_TUNNEL: RemoteTunnel = {
+  write: () => false,
+  end: () => undefined,
+  ackConsumed: () => undefined,
+  close: () => undefined,
+};
 
 /**
  * One (account, computer)'s connections, each one tunnel stream on main's
@@ -130,12 +163,44 @@ export class RemoteHostLink {
     return this.ended;
   }
 
+  currentSupport(): RemoteHostSupport | null {
+    const session = this.session;
+    if (session === null || session.isClosed()) return null;
+    return supportSnapshot(session);
+  }
+
   connect(
     target: LoopbackTarget,
     handlers: RemoteTunnelHandlers,
   ): RemoteTunnel {
+    return this.connectRequest({ kind: "loopback", target }, handlers);
+  }
+
+  connectEgress(
+    target: EgressTarget,
+    handlers: RemoteTunnelHandlers,
+  ): RemoteTunnel {
+    if (
+      target.host.length === 0 ||
+      target.host.length > EGRESS_HOST_MAX_CHARS ||
+      !Number.isInteger(target.port) ||
+      target.port < 1 ||
+      target.port > 65_535
+    ) {
+      queueMicrotask(() => {
+        handlers.onFailed("refused");
+      });
+      return CLOSED_TUNNEL;
+    }
+    return this.connectRequest({ kind: "egress", target }, handlers);
+  }
+
+  private connectRequest(
+    request: TunnelRequest,
+    handlers: RemoteTunnelHandlers,
+  ): RemoteTunnel {
     const connection: Connection = {
-      target,
+      request,
       handlers,
       state: { kind: "done" },
     };
@@ -145,13 +210,16 @@ export class RemoteHostLink {
       queueMicrotask(() => {
         handlers.onFailed("ended");
       });
-    } else if (session.isReady() && session.tunnelSupport() === "unsupported") {
+    } else if (
+      session.isReady() &&
+      supportFor(session, request) === "unsupported"
+    ) {
       queueMicrotask(() => {
         handlers.onFailed("unsupported");
       });
     } else {
       this.connections.add(connection);
-      if (isUsable(session)) this.start(connection, session);
+      if (isUsableFor(session, request)) this.start(connection, session);
       else this.hold(connection);
     }
     return {
@@ -174,38 +242,39 @@ export class RemoteHostLink {
   }
 
   /**
-   * What the computer's session says about the tunnel stream, once it knows:
-   * `supported` or `unsupported` after its first `openAck`; `no-session` when
-   * none could be opened; `null` when the session closed or `timeoutMs`
-   * passed first. Opens the session if needed.
+   * What the computer's session says about both tunnel streams once settled:
+   * `settled` after the first `openAck`; `no-session` when none could be
+   * opened; `unavailable` when the session closed or `timeoutMs` passed first.
+   * Opens the session if needed.
    */
-  probeSupport(
-    timeoutMs: number,
-  ): Promise<"supported" | "unsupported" | "no-session" | null> {
+  probeSupport(timeoutMs: number): Promise<ProbeSupportResult> {
     const session = this.ended ? null : this.ensureSession();
-    if (session === null) return Promise.resolve("no-session");
+    if (session === null) return Promise.resolve({ kind: "no-session" });
     return new Promise((resolve) => {
       const stops: (() => void)[] = [];
-      const finish = (answer: "supported" | "unsupported" | null): void => {
+      const finish = (answer: ProbeSupportResult): void => {
         clearTimeout(timer);
         for (const stop of stops) stop();
         resolve(answer);
       };
       const check = (): void => {
         if (session.isClosed()) {
-          finish(null);
+          finish({ kind: "unavailable" });
           return;
         }
-        const support = session.tunnelSupport();
-        if (support !== "unknown") finish(support);
+        const loopback = session.tunnelSupport();
+        const egress = session.egressSupport();
+        if (loopback !== "unknown" && egress !== "unknown") {
+          finish({ kind: "settled", loopback, egress });
+        }
       };
       const timer = setTimeout(() => {
-        finish(null);
+        finish({ kind: "unavailable" });
       }, timeoutMs);
       stops.push(
         session.onSupportChange(check),
         session.onClosed(() => {
-          finish(null);
+          finish({ kind: "unavailable" });
         }),
       );
       check();
@@ -226,7 +295,10 @@ export class RemoteHostLink {
     if (this.connections.size > 0) {
       const session = this.ensureSession();
       if (session === null) this.failAll("ended");
-      else this.startHeld();
+      else {
+        this.startHeld();
+        this.deps.onSupportChange(supportSnapshot(session));
+      }
     }
   }
 
@@ -249,13 +321,15 @@ export class RemoteHostLink {
     const session = this.deps.openSession();
     if (session === null) return null;
     this.session = session;
+    const notifySupport = (): void => {
+      this.startHeld();
+      if (this.session === session && !session.isClosed()) {
+        this.deps.onSupportChange(supportSnapshot(session));
+      }
+    };
     this.stopSessionListeners = [
-      session.onReady(() => {
-        this.startHeld();
-      }),
-      session.onSupportChange(() => {
-        this.startHeld();
-      }),
+      session.onReady(notifySupport),
+      session.onSupportChange(notifySupport),
       session.onClosed((terminal) => {
         this.onSessionClosed(session, terminal);
       }),
@@ -295,41 +369,60 @@ export class RemoteHostLink {
       (connection) => connection.state.kind === "held",
     );
     if (held.length === 0) return;
-    if (session.isReady() && session.tunnelSupport() === "unsupported") {
-      for (const connection of held) this.fail(connection, "unsupported");
-      return;
+    for (const connection of held) {
+      if (
+        session.isReady() &&
+        supportFor(session, connection.request) === "unsupported"
+      ) {
+        this.fail(connection, "unsupported");
+      } else if (isUsableFor(session, connection.request)) {
+        this.start(connection, session);
+      }
     }
-    if (!isUsable(session)) return;
-    for (const connection of held) this.start(connection, session);
   }
 
   private start(connection: Connection, session: TunnelSessionPort): void {
     if (connection.state.kind === "held") clearTimeout(connection.state.timer);
+    const tunnelHandlers: HostTunnelHandlers = {
+      onOpen: () => {
+        connection.handlers.onOpen();
+      },
+      onData: (bytes) => {
+        connection.handlers.onData(bytes);
+      },
+      onEnd: () => {
+        connection.handlers.onEnd();
+      },
+      onDrain: () => {
+        connection.handlers.onDrain();
+      },
+      onFinished: () => {
+        if (connection.state.kind !== "open") return;
+        connection.state = { kind: "done" };
+        this.connections.delete(connection);
+        connection.handlers.onFinished();
+      },
+      onReset: (reason) => {
+        this.onTunnelReset(connection, reason);
+      },
+    };
     let tunnel: HostTunnel;
     try {
-      tunnel = openHostTunnel(session.openTunnelStream(connection.target), {
-        onOpen: () => {
-          connection.handlers.onOpen();
-        },
-        onData: (bytes) => {
-          connection.handlers.onData(bytes);
-        },
-        onEnd: () => {
-          connection.handlers.onEnd();
-        },
-        onDrain: () => {
-          connection.handlers.onDrain();
-        },
-        onFinished: () => {
-          if (connection.state.kind !== "open") return;
-          connection.state = { kind: "done" };
-          this.connections.delete(connection);
-          connection.handlers.onFinished();
-        },
-        onReset: (reason) => {
-          this.onTunnelReset(connection, reason);
-        },
-      });
+      tunnel =
+        connection.request.kind === "loopback"
+          ? openLoopbackSessionTunnel(
+              session,
+              connection.request.target,
+              tunnelHandlers,
+            )
+          : openEgressTunnel(
+              session,
+              {
+                host: connection.request.target.host,
+                port: connection.request.target.port,
+              },
+              tunnelHandlers,
+            );
     } catch {
       connection.state = { kind: "done" };
       this.connections.delete(connection);
@@ -389,6 +482,26 @@ export class RemoteHostLink {
   }
 }
 
-function isUsable(session: TunnelSessionPort): boolean {
-  return session.isReady() && session.tunnelSupport() === "supported";
+function supportSnapshot(session: TunnelSessionPort): RemoteHostSupport {
+  return {
+    ready: session.isReady(),
+    loopback: session.tunnelSupport(),
+    egress: session.egressSupport(),
+  };
+}
+
+function supportFor(
+  session: TunnelSessionPort,
+  request: TunnelRequest,
+): StreamMethodSupport {
+  return request.kind === "loopback"
+    ? session.tunnelSupport()
+    : session.egressSupport();
+}
+
+function isUsableFor(
+  session: TunnelSessionPort,
+  request: TunnelRequest,
+): boolean {
+  return session.isReady() && supportFor(session, request) === "supported";
 }

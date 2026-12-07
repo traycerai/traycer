@@ -254,6 +254,18 @@ export interface BrowserSessionsRegistryDeps {
    * when talking to a personal remote host (`null` if unavailable).
    */
   readonly readDeviceLabel: () => Promise<string | null>;
+  /**
+   * Whether main's partition state for `(userId, hostId)` is ready in Mode B
+   * containment when `hostSupportsEgressTunnel` is true.
+   */
+  readonly isRemoteDesktopEgressContained: (input: {
+    readonly userId: string;
+    readonly hostId: string;
+    readonly hostSupportsEgressTunnel: boolean;
+  }) => boolean;
+  readonly subscribeRemoteDesktopEgressContainmentChange: (
+    listener: () => void,
+  ) => () => void;
   readonly emit: (
     windowId: string,
     envelope: BrowserSessionsStreamEventEnvelope,
@@ -280,6 +292,7 @@ export class BrowserSessionsRegistry {
   private readonly stopLocalHostChanges: () => void;
   private readonly stopBearerRotations: () => void;
   private readonly stopDirectoryChanges: () => void;
+  private readonly stopRemoteContainmentChanges: () => void;
   private readonly primaryProfileDeltas: { dispose: () => void };
   private forgetLedgerAckOrder = 0;
   private disposed = false;
@@ -316,6 +329,12 @@ export class BrowserSessionsRegistry {
       deps.directory.reset();
       for (const stream of this.streams.values()) stream.notifyBearerRotated();
     });
+    this.stopRemoteContainmentChanges =
+      deps.subscribeRemoteDesktopEgressContainmentChange(() => {
+        for (const stream of this.streams.values()) {
+          stream.retryLifecycleReady();
+        }
+      });
   }
 
   notifySystemResumed(): void {
@@ -557,6 +576,7 @@ export class BrowserSessionsRegistry {
     this.stopLocalHostChanges();
     this.stopBearerRotations();
     this.stopDirectoryChanges();
+    this.stopRemoteContainmentChanges();
     for (const stream of this.streams.values()) stream.dispose();
     this.streams.clear();
   }
@@ -621,6 +641,7 @@ class BrowserSessionsStream {
   private client: BrowserSessionsStreamClient | null = null;
   private electronTabs: ElectronTabs | null = null;
   private forgetLedgerChanges: { dispose: () => void } | null = null;
+  private egressSupportChanges: (() => void) | null = null;
 
   private disposed = false;
   /**
@@ -642,7 +663,10 @@ class BrowserSessionsStream {
   private streamHeld = false;
   private snapshotReady = false;
   private localLifecycleReadySent = false;
-  private remoteLifecycleReadyConnectionId: string | null = null;
+  private remoteLifecycleReadyDeclared: {
+    readonly connectionId: string;
+    readonly egressContained: boolean;
+  } | null = null;
   private remoteLifecycleReadyInFlightConnectionId: string | null = null;
   private nativeGuestReleaseSentConnectionId: string | null = null;
   private remoteDesktopAcceptance: RemoteDesktopLifecycleAcceptanceFrame | null =
@@ -940,6 +964,17 @@ class BrowserSessionsStream {
           },
         },
       });
+      this.egressSupportChanges = this.client.subscribeEgressTunnelSupport(
+        () => {
+          if (
+            generation !== this.generation ||
+            ownerKey !== this.openedOwnerKey
+          ) {
+            return;
+          }
+          this.sendLifecycleReadyIfReady();
+        },
+      );
     } catch (cause) {
       log.warn("[browser-sessions] stream subscription failed", {
         hostId: this.hostId,
@@ -1242,6 +1277,8 @@ class BrowserSessionsStream {
     this.resolveCaptureAckWaiters();
     this.forgetLedgerChanges?.dispose();
     this.forgetLedgerChanges = null;
+    this.egressSupportChanges?.();
+    this.egressSupportChanges = null;
     this.electronTabs?.dispose();
     this.electronTabs = null;
     this.client?.close();
@@ -1378,7 +1415,7 @@ class BrowserSessionsStream {
     this.streamHeld = false;
     this.connectionId = null;
     this.localLifecycleReadySent = false;
-    this.remoteLifecycleReadyConnectionId = null;
+    this.remoteLifecycleReadyDeclared = null;
     this.remoteLifecycleReadyInFlightConnectionId = null;
     this.nativeGuestReleaseSentConnectionId = null;
     this.remoteDesktopAcceptance = null;
@@ -1497,7 +1534,7 @@ class BrowserSessionsStream {
     if (
       this.openedLocally === false &&
       (this.client?.supportsRemoteDesktopPlacement() ?? false) &&
-      this.remoteLifecycleReadyConnectionId !== connectionId
+      this.needsRemoteLifecycleDeclaration(connectionId)
     ) {
       const cached = this.readCachedDeviceLabel();
       if (cached === null || typeof cached === "string") {
@@ -1562,27 +1599,62 @@ class BrowserSessionsStream {
     }
   }
 
+  private computeRemoteDesktopEgressContained(): boolean {
+    const userId = this.openedUserId;
+    const client = this.client;
+    if (
+      userId === null ||
+      client === null ||
+      this.openedLocally !== false ||
+      !client.supportsRemoteDesktopEgressContainment()
+    ) {
+      return false;
+    }
+    const hostSupportsEgressTunnel =
+      client.egressTunnelSupport() === "supported";
+    if (!hostSupportsEgressTunnel) return false;
+    return this.deps.isRemoteDesktopEgressContained({
+      userId,
+      hostId: this.hostId,
+      hostSupportsEgressTunnel,
+    });
+  }
+
+  private needsRemoteLifecycleDeclaration(connectionId: string): boolean {
+    const egressContained = this.computeRemoteDesktopEgressContained();
+    return (
+      this.remoteLifecycleReadyDeclared === null ||
+      this.remoteLifecycleReadyDeclared.connectionId !== connectionId ||
+      this.remoteLifecycleReadyDeclared.egressContained !== egressContained
+    );
+  }
+
   private emitRemoteDesktopLifecycleReady(
     connectionId: string,
     deviceLabel: string | null,
   ): void {
+    const egressContained = this.computeRemoteDesktopEgressContained();
     if (
       this.disposed ||
       this.connectionId !== connectionId ||
       this.connectionStatus !== "open" ||
       this.openedLocally !== false ||
       !(this.client?.supportsRemoteDesktopPlacement() ?? false) ||
-      this.remoteLifecycleReadyConnectionId === connectionId ||
+      (this.remoteLifecycleReadyDeclared !== null &&
+        this.remoteLifecycleReadyDeclared.connectionId === connectionId &&
+        this.remoteLifecycleReadyDeclared.egressContained ===
+          egressContained) ||
       !this.ownerIsCurrent()
     ) {
       return;
     }
-    this.remoteLifecycleReadyConnectionId = connectionId;
+    this.remoteLifecycleReadyDeclared = { connectionId, egressContained };
     this.sendClientFrame({
       kind: "remoteDesktopLifecycleReady",
       hasBinaryPayload: false,
       desktopWindowId: this.windowId,
       deviceLabel,
+      egressContained,
     });
     this.sendNativeGuestReleaseCapabilityOnce(connectionId);
   }

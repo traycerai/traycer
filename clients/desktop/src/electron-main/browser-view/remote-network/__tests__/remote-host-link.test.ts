@@ -65,8 +65,8 @@ describe("RemoteHostLink", () => {
   });
 
   it("opens streams only on main's current session and destroys sockets of a replaced session", async () => {
-    const session1 = new FakeTunnelSessionPort(true, "supported");
-    const session2 = new FakeTunnelSessionPort(true, "supported");
+    const session1 = new FakeTunnelSessionPort(true, "supported", "supported");
+    const session2 = new FakeTunnelSessionPort(true, "supported", "supported");
     const sessions = [session1, session2];
     let index = 0;
     const onEndedForGood = vi.fn();
@@ -78,6 +78,7 @@ describe("RemoteHostLink", () => {
         return next;
       },
       onEndedForGood,
+      onSupportChange: vi.fn(),
     });
 
     const first = makeHandlers();
@@ -107,11 +108,12 @@ describe("RemoteHostLink", () => {
   });
 
   it("holds connections when the session is down or reconnecting without retrying openSession in a loop, and releases when ready", async () => {
-    const session = new FakeTunnelSessionPort(false, "unknown");
+    const session = new FakeTunnelSessionPort(false, "unknown", "unknown");
     const openSession = vi.fn(() => session);
     const link = new RemoteHostLink({
       openSession,
       onEndedForGood: vi.fn(),
+      onSupportChange: vi.fn(),
     });
 
     const { events, handlers } = makeHandlers();
@@ -123,7 +125,7 @@ describe("RemoteHostLink", () => {
     expect(events.opened).toBe(0);
     expect(events.failed).toHaveLength(0);
 
-    session.setReady(true, "supported");
+    session.setReady(true, "supported", "supported");
     expect(session.openedStreams).toHaveLength(1);
     session.openedStreams[0]?.emitAccept();
     await flushMicrotasks();
@@ -132,8 +134,8 @@ describe("RemoteHostLink", () => {
   });
 
   it("replaces a held connection's session and opens on the replacement when ready", async () => {
-    const session1 = new FakeTunnelSessionPort(false, "unknown");
-    const session2 = new FakeTunnelSessionPort(false, "unknown");
+    const session1 = new FakeTunnelSessionPort(false, "unknown", "unknown");
+    const session2 = new FakeTunnelSessionPort(false, "unknown", "unknown");
     const openSession = vi
       .fn<() => FakeTunnelSessionPort>()
       .mockReturnValueOnce(session1)
@@ -141,6 +143,7 @@ describe("RemoteHostLink", () => {
     const link = new RemoteHostLink({
       openSession,
       onEndedForGood: vi.fn(),
+      onSupportChange: vi.fn(),
     });
 
     const { events, handlers } = makeHandlers();
@@ -152,7 +155,7 @@ describe("RemoteHostLink", () => {
     expect(openSession).toHaveBeenCalledTimes(2);
     expect(events.failed).toHaveLength(0);
 
-    session2.setReady(true, "supported");
+    session2.setReady(true, "supported", "supported");
     expect(session2.openedStreams).toHaveLength(1);
     session2.openedStreams[0]?.emitAccept();
     await flushMicrotasks();
@@ -162,11 +165,12 @@ describe("RemoteHostLink", () => {
   it("fails held connections at once when the session ends for good, and fails after 30 s fake timeout while still redialling", async () => {
     vi.useFakeTimers();
 
-    const sessionA = new FakeTunnelSessionPort(false, "unknown");
+    const sessionA = new FakeTunnelSessionPort(false, "unknown", "unknown");
     const onEndedForGood = vi.fn();
     const linkA = new RemoteHostLink({
       openSession: () => sessionA,
       onEndedForGood,
+      onSupportChange: vi.fn(),
     });
     const heldA = makeHandlers();
     linkA.connect({ address: "localhost", port: 5173 }, heldA.handlers);
@@ -177,11 +181,12 @@ describe("RemoteHostLink", () => {
     expect(heldA.events.failed).toEqual(["timeout"]);
     expect(onEndedForGood).not.toHaveBeenCalled();
 
-    const sessionB = new FakeTunnelSessionPort(false, "unknown");
+    const sessionB = new FakeTunnelSessionPort(false, "unknown", "unknown");
     const endedCallback = vi.fn();
     const linkB = new RemoteHostLink({
       openSession: () => sessionB,
       onEndedForGood: endedCallback,
+      onSupportChange: vi.fn(),
     });
     const heldB = makeHandlers();
     linkB.connect({ address: "localhost", port: 5173 }, heldB.handlers);
@@ -195,6 +200,7 @@ describe("RemoteHostLink", () => {
     const link = new RemoteHostLink({
       openSession,
       onEndedForGood: vi.fn(),
+      onSupportChange: vi.fn(),
     });
 
     const { events, handlers } = makeHandlers();
@@ -206,10 +212,14 @@ describe("RemoteHostLink", () => {
   });
 
   it("handles LOOPBACK_TARGET_REFUSED on one stream without disturbing sibling streams, and handles LOOPBACK_NOT_ADMITTED without retrying", async () => {
-    const session = new FakeTunnelSessionPort(true, "supported");
+    const session = new FakeTunnelSessionPort(true, "supported", "supported");
     const openSession = vi.fn(() => session);
     const onEndedForGood = vi.fn();
-    const link = new RemoteHostLink({ openSession, onEndedForGood });
+    const link = new RemoteHostLink({
+      openSession,
+      onEndedForGood,
+      onSupportChange: vi.fn(),
+    });
 
     const refusedConn = makeHandlers();
     const siblingConn = makeHandlers();
@@ -251,10 +261,15 @@ describe("RemoteHostLink", () => {
 
   it("fails immediately with 'unsupported' without waiting 30 s when the session is ready without tunnel support", async () => {
     vi.useFakeTimers();
-    const session = new FakeTunnelSessionPort(true, "unsupported");
+    const session = new FakeTunnelSessionPort(
+      true,
+      "unsupported",
+      "unsupported",
+    );
     const link = new RemoteHostLink({
       openSession: () => session,
       onEndedForGood: vi.fn(),
+      onSupportChange: vi.fn(),
     });
 
     const { events, handlers } = makeHandlers();

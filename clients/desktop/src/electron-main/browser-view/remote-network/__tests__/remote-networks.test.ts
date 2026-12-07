@@ -30,6 +30,8 @@ interface FakeBrowserSession {
   setProxy(config: ProxyConfig): Promise<void>;
   clearStorageData(): Promise<void>;
   clearCache(): Promise<void>;
+  closeAllConnections(): Promise<void>;
+  webRequest: { onHeadersReceived(listener: unknown): void };
 }
 
 const state = vi.hoisted(() => ({
@@ -57,6 +59,8 @@ function getOrCreateSession(partition: string): FakeBrowserSession {
       if (state.clearHook !== null) await state.clearHook(partition);
     },
     clearCache: async () => undefined,
+    closeAllConnections: async () => undefined,
+    webRequest: { onHeadersReceived: () => undefined },
   };
   state.sessions.set(partition, created);
   return created;
@@ -291,8 +295,16 @@ describe("RemoteNetworks", () => {
       ["host-a", rowA],
       ["host-b", rowB],
     ]);
-    const sessionA = new FakeTunnelSessionPort(true, "supported");
-    const sessionB = new FakeTunnelSessionPort(true, "supported");
+    const sessionA = new FakeTunnelSessionPort(
+      true,
+      "supported",
+      "unsupported",
+    );
+    const sessionB = new FakeTunnelSessionPort(
+      true,
+      "supported",
+      "unsupported",
+    );
     const sessionsByHost = new Map<string, FakeTunnelSessionPort>([
       ["host-a", sessionA],
       ["host-b", sessionB],
@@ -415,8 +427,16 @@ describe("RemoteNetworks", () => {
       ["host-personal", personal],
       ["host-sandbox", sandbox],
     ]);
-    const sessionP = new FakeTunnelSessionPort(true, "supported");
-    const sessionS = new FakeTunnelSessionPort(true, "supported");
+    const sessionP = new FakeTunnelSessionPort(
+      true,
+      "supported",
+      "unsupported",
+    );
+    const sessionS = new FakeTunnelSessionPort(
+      true,
+      "supported",
+      "unsupported",
+    );
     const lookup = vi.fn(async (): Promise<readonly ResolvedAddress[]> => [
       { address: "203.0.113.5", family: 4 },
     ]);
@@ -474,7 +494,7 @@ describe("RemoteNetworks", () => {
     expect(canaryConnections).toBe(0);
 
     const blockedS = await connectSocket(portS, "example.com:443", credS);
-    expect(blockedS.head).toContain("HTTP/1.1 403 Forbidden");
+    expect(blockedS.head).toContain("HTTP/1.1 502 Bad Gateway");
     expect(lookup).not.toHaveBeenCalled();
     expect(state.directDials).toHaveLength(0);
     blockedS.socket.destroy();
@@ -508,9 +528,21 @@ describe("RemoteNetworks", () => {
       ["host-a", rowA],
       ["host-b", rowB],
     ]);
-    const sessionA = new FakeTunnelSessionPort(true, "supported");
-    const sessionB = new FakeTunnelSessionPort(true, "supported");
-    const sessionB2 = new FakeTunnelSessionPort(true, "supported");
+    const sessionA = new FakeTunnelSessionPort(
+      true,
+      "supported",
+      "unsupported",
+    );
+    const sessionB = new FakeTunnelSessionPort(
+      true,
+      "supported",
+      "unsupported",
+    );
+    const sessionB2 = new FakeTunnelSessionPort(
+      true,
+      "supported",
+      "unsupported",
+    );
     const networks = new RemoteNetworks({
       userId: () => activeUser,
       directory: {
@@ -616,7 +648,8 @@ describe("RemoteNetworks", () => {
         resolve: async (hostId) => (hostId === "host-b" ? hostB : currentRow),
         peek: (hostId) => (hostId === "host-b" ? hostB : currentRow),
       },
-      openSession: () => new FakeTunnelSessionPort(true, "supported"),
+      openSession: () =>
+        new FakeTunnelSessionPort(true, "supported", "unsupported"),
       closeGuests: async () => undefined,
       lookup: async () => [],
     });
@@ -677,8 +710,12 @@ describe("RemoteNetworks", () => {
       websocketUrl: "wss://relay.test/a",
       publicKey: "a2V5LWE=",
     });
-    const session1 = new FakeTunnelSessionPort(true, "supported");
-    const session2 = new FakeTunnelSessionPort(false, "unknown");
+    const session1 = new FakeTunnelSessionPort(
+      true,
+      "supported",
+      "unsupported",
+    );
+    const session2 = new FakeTunnelSessionPort(false, "unknown", "unknown");
     let openCalls = 0;
 
     const networks = new RemoteNetworks({
@@ -707,7 +744,7 @@ describe("RemoteNetworks", () => {
     await vi.waitFor(() => expect(openCalls).toBe(2));
 
     await networks.removePartition(first.partition);
-    session2.setReady(true, "supported");
+    session2.setReady(true, "supported", "unsupported");
 
     const second = await rearming;
     if (second.kind !== "ready") throw new Error("expected second ready");
@@ -736,7 +773,7 @@ describe("RemoteNetworks", () => {
       websocketUrl: "wss://relay.test/a",
       publicKey: "a2V5LWE=",
     });
-    const session = new FakeTunnelSessionPort(true, "supported");
+    const session = new FakeTunnelSessionPort(true, "supported", "unsupported");
     const networks = new RemoteNetworks({
       userId: () => activeUser,
       directory: {
@@ -816,9 +853,13 @@ describe("RemoteNetworks", () => {
       websocketUrl: "wss://relay.test/s",
       publicKey: "a2V5LXM=",
     });
-    const session1 = new FakeTunnelSessionPort(true, "supported");
-    const session2 = new FakeTunnelSessionPort(false, "unknown");
-    const session3 = new FakeTunnelSessionPort(false, "unknown");
+    const session1 = new FakeTunnelSessionPort(
+      true,
+      "supported",
+      "unsupported",
+    );
+    const session2 = new FakeTunnelSessionPort(false, "unknown", "unknown");
+    const session3 = new FakeTunnelSessionPort(false, "unknown", "unknown");
     const sessions = [session1, session2, session3];
     let openCalls = 0;
 
@@ -847,7 +888,7 @@ describe("RemoteNetworks", () => {
     const removedAttempt = networks.ensure("host-a");
     await vi.waitFor(() => expect(openCalls).toBe(2));
     currentRow = null;
-    session2.setReady(true, "supported");
+    session2.setReady(true, "supported", "unsupported");
 
     expect(await removedAttempt).toEqual({ kind: "unavailable" });
     expect(networks.answerChallenge(makeProxyChallenge(port1))).toBe("cancel");
@@ -870,7 +911,7 @@ describe("RemoteNetworks", () => {
       websocketUrl: "wss://relay.test/p",
       publicKey: "a2V5LXA=",
     });
-    session3.setReady(true, "supported");
+    session3.setReady(true, "supported", "unsupported");
 
     const flipped = await modeChangedAttempt;
     if (flipped.kind !== "ready") throw new Error("expected flipped ready");
@@ -887,7 +928,11 @@ describe("RemoteNetworks", () => {
       websocketUrl: "wss://relay.test/a",
       publicKey: "a2V5LWE=",
     });
-    const tunnelSession = new FakeTunnelSessionPort(true, "supported");
+    const tunnelSession = new FakeTunnelSessionPort(
+      true,
+      "supported",
+      "unsupported",
+    );
     const networks = new RemoteNetworks({
       userId: () => "user-a",
       directory: {
@@ -987,7 +1032,8 @@ describe("RemoteNetworks", () => {
         resolve: async () => row,
         peek: () => row,
       },
-      openSession: () => new FakeTunnelSessionPort(true, "supported"),
+      openSession: () =>
+        new FakeTunnelSessionPort(true, "supported", "unsupported"),
       closeGuests: async () => undefined,
       lookup: async () => [],
     });
@@ -1065,7 +1111,8 @@ describe("RemoteNetworks", () => {
         resolve: async () => row,
         peek: () => row,
       },
-      openSession: () => new FakeTunnelSessionPort(true, "supported"),
+      openSession: () =>
+        new FakeTunnelSessionPort(true, "supported", "unsupported"),
       closeGuests: async () => undefined,
       lookup: async () => [],
     });

@@ -13,6 +13,7 @@ import {
   type RemoteEgressMode,
 } from "./remote-destination";
 import type {
+  EgressTarget,
   LoopbackTarget,
   RemoteTunnel,
   RemoteTunnelFailure,
@@ -66,6 +67,11 @@ export interface RemoteProxyListenerDeps {
     target: LoopbackTarget,
     handlers: RemoteTunnelHandlers,
   ) => RemoteTunnel;
+  /** One Mode B connection through the home computer's egress stream. */
+  readonly connectEgress: (
+    target: EgressTarget,
+    handlers: RemoteTunnelHandlers,
+  ) => RemoteTunnel;
   /** Resolves a name for a destination dialled from the Mac (`direct` only). */
   readonly lookup: (host: string) => Promise<readonly ResolvedAddress[]>;
 }
@@ -84,20 +90,27 @@ export interface RemoteProxyListenerDeps {
  *
  * Loopback goes to the home computer; see {@link classifyAuthority} for what
  * that covers and what is refused. Every other destination is dialled from
- * the Mac in `direct` mode and refused in `home-only` mode. Nothing listens on
- * another interface, and no service port of the home is forwarded onto the
- * Mac.
+ * the Mac in `direct` mode and sent raw through `connectEgress` (with DNS on
+ * the home) in `home-only` mode. Nothing listens on another interface, and no
+ * service port of the home is forwarded onto the Mac.
  */
 export class RemoteProxyListener {
   private readonly server: Server;
   private readonly sockets = new Set<Socket>();
   private readonly realm = `traycer-${randomBytes(8).toString("hex")}`;
   private boundPort: number | null = null;
+  private mode: RemoteEgressMode;
 
   constructor(private readonly deps: RemoteProxyListenerDeps) {
+    this.mode = deps.mode;
     this.server = createServer({ allowHalfOpen: true }, (socket) => {
       this.onConnection(socket);
     });
+  }
+
+  /** Switches egress routing for subsequent connections on this listener. */
+  setMode(mode: RemoteEgressMode): void {
+    this.mode = mode;
   }
 
   /** Binds `127.0.0.1` on a port the OS picks; answers that port. */
@@ -245,8 +258,13 @@ export class RemoteProxyListener {
       );
       return;
     }
-    if (this.deps.mode === "home-only") {
-      this.refusePolicy(socket, "no-direct-egress");
+    if (this.mode === "home-only") {
+      this.toEgress(
+        socket,
+        isConnect,
+        { host: destination.host, port: destination.port },
+        firstBytes,
+      );
       return;
     }
     void this.direct(
@@ -286,8 +304,36 @@ export class RemoteProxyListener {
     target: LoopbackTarget,
     firstBytes: Buffer,
   ): void {
+    this.bridgeTunnel(
+      socket,
+      isConnect,
+      (handlers) => this.deps.connectHome(target, handlers),
+      firstBytes,
+    );
+  }
+
+  private toEgress(
+    socket: Socket,
+    isConnect: boolean,
+    target: EgressTarget,
+    firstBytes: Buffer,
+  ): void {
+    this.bridgeTunnel(
+      socket,
+      isConnect,
+      (handlers) => this.deps.connectEgress(target, handlers),
+      firstBytes,
+    );
+  }
+
+  private bridgeTunnel(
+    socket: Socket,
+    isConnect: boolean,
+    openTunnel: (handlers: RemoteTunnelHandlers) => RemoteTunnel,
+    firstBytes: Buffer,
+  ): void {
     let opened = false;
-    const tunnel = this.deps.connectHome(target, {
+    const tunnel = openTunnel({
       onOpen: () => {
         opened = true;
         if (isConnect) socket.write(CONNECT_ESTABLISHED);

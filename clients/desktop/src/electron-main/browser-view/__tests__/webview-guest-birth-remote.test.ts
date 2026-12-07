@@ -23,6 +23,8 @@ interface FakeSession {
   setProxy(config: ProxyConfig): Promise<void>;
   clearStorageData(): Promise<void>;
   clearCache(): Promise<void>;
+  closeAllConnections(): Promise<void>;
+  webRequest: { onHeadersReceived(listener: unknown): void };
 }
 
 const state = vi.hoisted(() => ({
@@ -48,6 +50,8 @@ function getOrCreateSession(partition: string): FakeSession {
     },
     clearStorageData: async () => undefined,
     clearCache: async () => undefined,
+    closeAllConnections: async () => undefined,
+    webRequest: { onHeadersReceived: () => undefined },
   };
   state.sessions.set(partition, created);
   return created;
@@ -142,6 +146,8 @@ class FakeGuest extends EventEmitter {
   isDestroyed(): boolean {
     return this.destroyed;
   }
+
+  setWebRTCIPHandlingPolicy = vi.fn((_policy: string): void => undefined);
 }
 
 function makeRemoteEntry(hostId: string) {
@@ -222,7 +228,8 @@ describe("webview guest birth remote partition proxy gate", () => {
         resolve: async () => row,
         peek: () => row,
       },
-      openSession: () => new FakeTunnelSessionPort(true, "supported"),
+      openSession: () =>
+        new FakeTunnelSessionPort(true, "supported", "supported"),
       closeGuests: async () => undefined,
       lookup: async () => [],
     });

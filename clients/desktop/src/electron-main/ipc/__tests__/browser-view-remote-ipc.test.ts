@@ -234,6 +234,14 @@ vi.mock("../../browser-view/remote-network/remote-networks", () => ({
       state.releasedRemotePartitions.push(partition);
     }
 
+    isHostEgressContained(): boolean {
+      return false;
+    }
+
+    subscribeContainmentChange(): () => void {
+      return () => undefined;
+    }
+
     endNetworksExcept(): void {}
 
     followDirectory(): void {}

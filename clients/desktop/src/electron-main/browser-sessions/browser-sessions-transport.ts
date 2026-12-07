@@ -9,7 +9,10 @@ import {
   type HostStreamRpcRegistry,
 } from "@traycer/protocol/host/registry";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
-import { LOOPBACK_SESSION_TUNNEL_OPEN_METHOD } from "@traycer/protocol/host/tunnel-stream";
+import {
+  EGRESS_TUNNEL_OPEN_METHOD,
+  LOOPBACK_SESSION_TUNNEL_OPEN_METHOD,
+} from "@traycer/protocol/host/tunnel-stream";
 import type { BearerSourceProvider } from "@traycer-clients/shared/auth/bearer-source";
 import {
   hostTokenBearer,
@@ -567,8 +570,8 @@ export function openRemoteTunnelSession(
     isClosed: () => session.isClosed(),
     tunnelSupport: () =>
       session.getMethodSupport(LOOPBACK_SESSION_TUNNEL_OPEN_METHOD),
-    openTunnelStream: (request) =>
-      session.subscribe(LOOPBACK_SESSION_TUNNEL_OPEN_METHOD, request),
+    egressSupport: () => session.getMethodSupport(EGRESS_TUNNEL_OPEN_METHOD),
+    subscribe: (method, params) => session.subscribe(method, params),
     onReady: (listener) => session.subscribeAvailabilityRecovered(listener),
     onSupportChange: (listener) => session.subscribeMethodSupport(listener),
     onClosed: (listener) =>

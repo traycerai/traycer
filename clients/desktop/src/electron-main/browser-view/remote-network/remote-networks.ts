@@ -1,4 +1,5 @@
 import type { AuthInfo, Session } from "electron";
+import type { StreamMethodSupport } from "@traycer/protocol/host-transport/stream-session";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { isPersonalRemoteHost } from "@traycer-clients/shared/host-client/personal-remote-host";
 import {
@@ -12,16 +13,19 @@ import type { RemoteEgressMode } from "./remote-destination";
 import {
   REMOTE_CONNECT_TIMEOUT_MS,
   RemoteHostLink,
+  type RemoteHostSupport,
   type TunnelSessionPort,
 } from "./remote-host-link";
 import {
   isRemoteIsolatedPartition,
   isRemotePartition,
+  recordedRemotePartitionMode,
   recordRemotePartition,
   remoteIsolatedPartitionFor,
   remotePartitionFor,
   remotePartitionsOfUser,
   removeRemotePartitions,
+  setRemotePartitionMode,
 } from "./remote-partition-store";
 import {
   mintProxyCredential,
@@ -77,11 +81,14 @@ interface PartitionNetwork {
   readonly userId: string;
   readonly hostId: string;
   readonly isolated: boolean;
-  readonly mode: RemoteEgressMode;
+  mode: RemoteEgressMode;
+  upgradingToModeB: boolean;
+  modeQueue: Promise<void>;
+  readonly session: Session;
   readonly listener: RemoteProxyListener;
   readonly port: number;
-  /** `setProxy` on the partition's session, once per app run. */
-  readonly proxyReady: Promise<void>;
+  /** `setProxy` (plus any Mode A -> B SW/cache wipe), once per transition/run. */
+  proxyReady: Promise<void>;
   credential: ProxyCredential | null;
   link: RemoteHostLink;
   /** The row's owner, which a live network must keep. */
@@ -91,12 +98,26 @@ interface PartitionNetwork {
 }
 
 /**
- * The mode is main's, from its own record of the home's kind: a person's own
- * computer loads every other destination from the Mac; a sandbox or team home
- * gets no direct egress at all.
+ * Chosen by main from its record of the home's kind and the home's
+ * `egressTunnel.open` support: sandbox/team homes are always `home-only`; a
+ * personal computer runs Mode B (`home-only`) when it offers
+ * `egressTunnel.open` and stays on Mode A (`direct`) when it does not.
  */
-function egressModeFor(target: RemoteHostDirectoryEntry): RemoteEgressMode {
-  return isPersonalRemoteHost(target) ? "direct" : "home-only";
+function egressModeFor(
+  target: RemoteHostDirectoryEntry,
+  egressSupport: StreamMethodSupport,
+): RemoteEgressMode {
+  if (!isPersonalRemoteHost(target)) return "home-only";
+  return egressSupport === "supported" ? "home-only" : "direct";
+}
+
+async function clearModeAServiceWorkersAndCache(
+  partitionSession: Session,
+): Promise<void> {
+  await partitionSession.clearStorageData({
+    storages: ["serviceworkers", "cachestorage"],
+  });
+  await partitionSession.clearCache();
 }
 
 function ownerKeyOf(entry: RemoteHostDirectoryEntry): string {
@@ -132,6 +153,7 @@ export class RemoteNetworks {
   private readonly pending = new Map<string, Promise<RemoteNetworkAnswer>>();
   private readonly pendingIsolatedReleases = new Map<string, Promise<void>>();
   private readonly sessions = new WeakMap<object, Session>();
+  private readonly containmentListeners = new Set<() => void>();
   private disposed = false;
 
   constructor(private readonly deps: RemoteNetworksDeps) {
@@ -216,6 +238,20 @@ export class RemoteNetworks {
     }
     let existing = this.networks.get(partition);
     if (existing !== undefined && existing.credential !== null) {
+      const liveTarget =
+        asRemoteEntry(this.deps.directory.peek(hostId)) ?? target;
+      const liveSupport = existing.link.currentSupport();
+      if (
+        liveSupport !== null &&
+        liveSupport.ready &&
+        liveSupport.loopback !== "unknown" &&
+        liveSupport.egress !== "unknown"
+      ) {
+        const desiredMode = egressModeFor(liveTarget, liveSupport.egress);
+        if (desiredMode !== existing.mode) {
+          await this.transitionNetworkMode(existing, desiredMode);
+        }
+      }
       await existing.proxyReady;
       if (
         this.disposed ||
@@ -227,21 +263,15 @@ export class RemoteNetworks {
       }
       return { kind: "ready", partition, mode: existing.mode };
     }
-    if (existing !== undefined && existing.mode !== egressModeFor(target)) {
-      // The home's kind changed since this run built the listener: its
-      // destination table is the old kind's, so it is replaced, not re-armed.
-      this.retireListener(existing);
-      existing = undefined;
-    }
     const link = this.createLink(userId, target.hostId, partition);
-    const support = await link.probeSupport(REMOTE_CONNECT_TIMEOUT_MS);
+    const probed = await link.probeSupport(REMOTE_CONNECT_TIMEOUT_MS);
     if (this.disposed || this.deps.userId() !== userId) {
       link.end();
       return { kind: "unavailable" };
     }
-    if (support !== "supported") {
+    if (probed.kind !== "settled" || probed.loopback !== "supported") {
       link.end();
-      if (support === "no-session" || support === "unsupported") {
+      if (probed.kind === "no-session" || probed.kind === "settled") {
         log.info("[remote-network] computer has no tunnel network", {
           computer: target.label,
         });
@@ -258,27 +288,41 @@ export class RemoteNetworks {
       link.end();
       return { kind: "unavailable" };
     }
+    const mode = egressModeFor(afterProbe, probed.egress);
     if (existing !== undefined && this.networks.get(partition) !== existing) {
       existing = undefined;
     }
-    if (existing !== undefined && existing.mode !== egressModeFor(afterProbe)) {
+    if (existing !== undefined && existing.mode !== mode) {
+      // The home's mode changed since this run built the retired listener:
+      // replace it rather than re-arming the stale listener.
       this.retireListener(existing);
       existing = undefined;
     }
     const network =
       existing ??
-      (await this.createNetwork(userId, afterProbe, partition, link, isolated));
+      (await this.createNetwork(
+        userId,
+        afterProbe,
+        partition,
+        link,
+        isolated,
+        mode,
+      ));
     if (network === null) {
       link.end();
       return { kind: "unavailable" };
     }
     const liveTarget = asRemoteEntry(this.deps.directory.peek(hostId));
+    const liveSupport = link.currentSupport();
+    const liveMode =
+      liveTarget === null
+        ? null
+        : egressModeFor(liveTarget, liveSupport?.egress ?? probed.egress);
     if (
       this.disposed ||
       this.deps.userId() !== userId ||
       this.networks.get(partition) !== network ||
-      liveTarget === null ||
-      egressModeFor(liveTarget) !== network.mode ||
+      liveMode !== network.mode ||
       link.isEnded()
     ) {
       link.end();
@@ -294,8 +338,8 @@ export class RemoteNetworks {
       network.link.end();
       network.link = link;
     }
-    network.ownerKey = ownerKeyOf(liveTarget);
-    network.transportKey = transportKeyOf(liveTarget);
+    network.ownerKey = ownerKeyOf(afterProbe);
+    network.transportKey = transportKeyOf(afterProbe);
     network.credential = mintProxyCredential();
     await network.proxyReady;
     if (
@@ -306,8 +350,9 @@ export class RemoteNetworks {
     ) {
       return { kind: "unavailable" };
     }
+    this.notifyContainmentChange();
     log.info("[remote-network] partition network ready", {
-      computer: liveTarget.label,
+      computer: afterProbe.label,
       partition,
     });
     return { kind: "ready", partition, mode: network.mode };
@@ -319,8 +364,8 @@ export class RemoteNetworks {
     partition: string,
     link: RemoteHostLink,
     isolated: boolean,
+    mode: RemoteEgressMode,
   ): Promise<PartitionNetwork | null> {
-    const mode = egressModeFor(target);
     const networkRef: { current: PartitionNetwork | null } = { current: null };
     const listener = new RemoteProxyListener({
       partition,
@@ -328,6 +373,11 @@ export class RemoteNetworks {
       credential: () => networkRef.current?.credential ?? null,
       connectHome: (connectTarget, handlers) =>
         (networkRef.current?.link ?? link).connect(connectTarget, handlers),
+      connectEgress: (connectTarget, handlers) =>
+        (networkRef.current?.link ?? link).connectEgress(
+          connectTarget,
+          handlers,
+        ),
       lookup: this.deps.lookup,
     });
     let port: number;
@@ -365,21 +415,39 @@ export class RemoteNetworks {
     }
     const partitionSession = ensureBrowserViewSessionForPartition(partition);
     this.sessions.set(partitionSession, partitionSession);
+    this.installDnsPrefetchHeaderPolicy(partition, partitionSession);
+    const needsModeBWipe =
+      mode === "home-only" &&
+      !isolated &&
+      recordedRemotePartitionMode(partition) !== "home-only";
+    const proxyReady = (async (): Promise<void> => {
+      // Loopback is not bypassed and there is no direct fallback: every
+      // request of the partition, loopback included, goes to this listener.
+      await partitionSession.setProxy({
+        mode: "fixed_servers",
+        proxyRules: `127.0.0.1:${port}`,
+        proxyBypassRules: "<-loopback>",
+      });
+      if (needsModeBWipe) {
+        await partitionSession.closeAllConnections();
+        await clearModeAServiceWorkersAndCache(partitionSession);
+      }
+      if (!isolated && recordedRemotePartitionMode(partition) !== mode) {
+        await setRemotePartitionMode(partition, mode);
+      }
+    })();
     const network: PartitionNetwork = {
       partition,
       userId,
       hostId: target.hostId,
       isolated,
       mode,
+      upgradingToModeB: false,
+      modeQueue: Promise.resolve(),
+      session: partitionSession,
       listener,
       port,
-      // Loopback is not bypassed and there is no direct fallback: every
-      // request of the partition, loopback included, goes to this listener.
-      proxyReady: partitionSession.setProxy({
-        mode: "fixed_servers",
-        proxyRules: `127.0.0.1:${port}`,
-        proxyBypassRules: "<-loopback>",
-      }),
+      proxyReady,
       credential: null,
       link,
       ownerKey: ownerKeyOf(target),
@@ -389,6 +457,28 @@ export class RemoteNetworks {
     this.networks.set(partition, network);
     this.networksByPort.set(port, network);
     return network;
+  }
+
+  private installDnsPrefetchHeaderPolicy(
+    partition: string,
+    partitionSession: Session,
+  ): void {
+    partitionSession.webRequest.onHeadersReceived((details, callback) => {
+      const network = this.networks.get(partition);
+      if (network === undefined || network.mode !== "home-only") {
+        callback({});
+        return;
+      }
+      const nextHeaders: Record<string, string | string[]> = {};
+      for (const [key, value] of Object.entries(
+        details.responseHeaders ?? {},
+      )) {
+        if (key.toLowerCase() === "x-dns-prefetch-control") continue;
+        nextHeaders[key] = value;
+      }
+      nextHeaders["X-DNS-Prefetch-Control"] = ["off"];
+      callback({ responseHeaders: nextHeaders });
+    });
   }
 
   private createLink(
@@ -413,8 +503,104 @@ export class RemoteNetworks {
           this.tearDown(network, "session-ended");
         }
       },
+      onSupportChange: (support) => {
+        this.handleLinkSupportChange(partition, link, support);
+      },
     });
     return link;
+  }
+
+  private handleLinkSupportChange(
+    partition: string,
+    link: RemoteHostLink,
+    support: RemoteHostSupport,
+  ): void {
+    const network = this.networks.get(partition);
+    if (
+      this.disposed ||
+      network === undefined ||
+      network.link !== link ||
+      network.credential === null
+    ) {
+      return;
+    }
+    if (
+      !support.ready ||
+      support.loopback === "unknown" ||
+      support.egress === "unknown"
+    ) {
+      return;
+    }
+    const row = asRemoteEntry(this.deps.directory.peek(network.hostId));
+    if (row === null) return;
+    const desiredMode = egressModeFor(row, support.egress);
+    if (desiredMode !== network.mode) {
+      void this.transitionNetworkMode(network, desiredMode).catch((error) => {
+        log.warn("[remote-network] partition mode transition failed", {
+          partition,
+          error: describeLogError(error),
+        });
+      });
+    }
+  }
+
+  private transitionNetworkMode(
+    network: PartitionNetwork,
+    targetMode: RemoteEgressMode,
+  ): Promise<void> {
+    if (targetMode === "home-only") {
+      network.upgradingToModeB = true;
+      network.mode = "home-only";
+      network.listener.setMode("home-only");
+      network.listener.destroySockets();
+      this.notifyContainmentChange();
+    }
+    const run = network.modeQueue.then(async () => {
+      if (
+        this.disposed ||
+        this.networks.get(network.partition) !== network ||
+        network.credential === null
+      ) {
+        return;
+      }
+      if (targetMode === "home-only") {
+        try {
+          await this.deps.closeGuests(network.session);
+          network.listener.destroySockets();
+          await network.session.closeAllConnections();
+          await clearModeAServiceWorkersAndCache(network.session);
+          if (!network.isolated) {
+            await setRemotePartitionMode(network.partition, "home-only");
+          }
+          network.upgradingToModeB = false;
+          this.notifyContainmentChange();
+          log.info("[remote-network] partition upgraded to mode B", {
+            partition: network.partition,
+          });
+        } catch (error) {
+          this.tearDown(network, "upgrade-failed");
+          this.notifyContainmentChange();
+          throw error;
+        }
+        return;
+      }
+      network.upgradingToModeB = false;
+      network.mode = "direct";
+      network.listener.setMode("direct");
+      if (!network.isolated) {
+        await setRemotePartitionMode(network.partition, "direct");
+      }
+      this.notifyContainmentChange();
+      log.info("[remote-network] partition fell back to mode A", {
+        partition: network.partition,
+      });
+    });
+    network.modeQueue = run.catch(() => undefined);
+    if (targetMode === "home-only") {
+      const priorReady = network.proxyReady;
+      network.proxyReady = priorReady.catch(() => undefined).then(() => run);
+    }
+    return run;
   }
 
   /**
@@ -448,6 +634,57 @@ export class RemoteNetworks {
 
   isRemoteSession(candidate: object): boolean {
     return this.sessions.has(candidate);
+  }
+
+  isPartitionEgressContained(partition: string): boolean {
+    if (this.disposed) return false;
+    const network = this.networks.get(partition);
+    return network !== undefined && network.mode === "home-only";
+  }
+
+  isSessionEgressContained(candidate: object): boolean {
+    if (this.disposed) return false;
+    for (const network of this.networks.values()) {
+      if (network.session === candidate && network.mode === "home-only") {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  isHostEgressContained(input: {
+    readonly userId: string;
+    readonly hostId: string;
+    readonly hostSupportsEgressTunnel: boolean;
+  }): boolean {
+    if (this.disposed || !input.hostSupportsEgressTunnel) return false;
+    for (const network of this.networks.values()) {
+      if (
+        network.userId !== input.userId ||
+        network.hostId !== input.hostId ||
+        network.credential === null
+      ) {
+        continue;
+      }
+      if (network.mode !== "home-only" || network.upgradingToModeB) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  subscribeContainmentChange(listener: () => void): () => void {
+    this.containmentListeners.add(listener);
+    return () => {
+      this.containmentListeners.delete(listener);
+    };
+  }
+
+  private notifyContainmentChange(): void {
+    if (this.disposed) return;
+    for (const listener of [...this.containmentListeners]) {
+      listener();
+    }
   }
 
   /**
@@ -493,6 +730,14 @@ export class RemoteNetworks {
         transportKeyOf(row) !== network.transportKey
       ) {
         network.link.replaceSession();
+      }
+      if (!isPersonalRemoteHost(row) && network.mode === "direct") {
+        void this.transitionNetworkMode(network, "home-only").catch((error) => {
+          log.warn("[remote-network] partition mode transition failed", {
+            partition: network.partition,
+            error: describeLogError(error),
+          });
+        });
       }
     }
   }
@@ -556,6 +801,7 @@ export class RemoteNetworks {
   /** Quit: every network ends and every listener closes; data stays on disk. */
   dispose(): void {
     this.disposed = true;
+    this.containmentListeners.clear();
     for (const network of this.networks.values()) {
       this.tearDown(network, "quit");
       network.listener.close();
@@ -571,6 +817,7 @@ export class RemoteNetworks {
     network.link.end();
     network.listener.destroySockets();
     if (wasLive) {
+      this.notifyContainmentChange();
       log.info("[remote-network] partition network ended", {
         partition: network.partition,
         reason,
@@ -638,4 +885,12 @@ export function remotePartitionProxyReady(
 
 export function isRemotePartitionSession(candidate: object): boolean {
   return active?.isRemoteSession(candidate) ?? false;
+}
+
+export function isRemotePartitionEgressContained(partition: string): boolean {
+  return active?.isPartitionEgressContained(partition) ?? false;
+}
+
+export function isRemoteSessionEgressContained(candidate: object): boolean {
+  return active?.isSessionEgressContained(candidate) ?? false;
 }

@@ -778,6 +778,24 @@ export function registerBrowserViewIpc(
       userId,
       transportDepsFor(target.hostId),
     );
+  /**
+   * The real tabs' tunnel network: one listener and credential per remote
+   * partition, each connection a stream on main's own session to that
+   * computer, opened for main's verified account and main's directory row.
+   */
+  const remoteNetworks = new RemoteNetworks({
+    userId: () => jarPlanePrincipal()?.userId ?? null,
+    directory: browserSessionsDirectory,
+    openSession: (target, userId) =>
+      openRemoteTunnelSession(target, userId, transportDepsFor(target.hostId)),
+    closeGuests: (partitionSession) =>
+      manager.closeGuestsInSession(partitionSession),
+    lookup: (host) => lookupHost(host, { all: true, verbatim: true }),
+  });
+  setRemotePartitionRemovalHook((partition) =>
+    remoteNetworks.removePartition(partition),
+  );
+
   const sessions = new BrowserSessionsRegistry({
     directory: browserSessionsDirectory,
     openTransport: openBrowserTransport,
@@ -869,6 +887,18 @@ export function registerBrowserViewIpc(
       };
     },
     readDeviceLabel: () => readRemoteDesktopDeviceLabel(null),
+    isRemoteDesktopEgressContained: ({
+      userId,
+      hostId,
+      hostSupportsEgressTunnel,
+    }) =>
+      remoteNetworks.isHostEgressContained({
+        userId,
+        hostId,
+        hostSupportsEgressTunnel,
+      }),
+    subscribeRemoteDesktopEgressContainmentChange: (listener) =>
+      remoteNetworks.subscribeContainmentChange(listener),
     emit: (windowId, envelope) => {
       bridge.safeSendToWindow(
         windowId,
@@ -919,23 +949,6 @@ export function registerBrowserViewIpc(
     },
   });
 
-  /**
-   * The real tabs' tunnel network: one listener and credential per remote
-   * partition, each connection a stream on main's own session to that
-   * computer, opened for main's verified account and main's directory row.
-   */
-  const remoteNetworks = new RemoteNetworks({
-    userId: () => jarPlanePrincipal()?.userId ?? null,
-    directory: browserSessionsDirectory,
-    openSession: (target, userId) =>
-      openRemoteTunnelSession(target, userId, transportDepsFor(target.hostId)),
-    closeGuests: (partitionSession) =>
-      manager.closeGuestsInSession(partitionSession),
-    lookup: (host) => lookupHost(host, { all: true, verbatim: true }),
-  });
-  setRemotePartitionRemovalHook((partition) =>
-    remoteNetworks.removePartition(partition),
-  );
   /**
    * A network belongs to main's verified account: any other state ends it.
    * The data goes only on a real departure - a sign-out removes every remote

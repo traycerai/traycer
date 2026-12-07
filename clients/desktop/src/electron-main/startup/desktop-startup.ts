@@ -636,9 +636,9 @@ async function timed(
 export function runPreReady(state: BootState): void {
   trimUnusedChromiumFeatures();
   configureV8HeapSize();
-  // No `setWebRTCIPHandlingPolicy` call, deliberately - full write-up in
-  // `traycer-host`'s `BROWSER_CAPTURE_HELPER_PERMISSIONS`
-  // (browser-capture-helper.ts).
+  // No app-wide WebRTC IP handling policy: local tabs keep WebRTC direct,
+  // and Mode B remote guests apply `disable_non_proxied_udp` per guest at
+  // birth in `webview-guest-birth.ts`.
   applyHardwareAccelerationPreference();
   applyRemoteDebuggingPortPreference(state.config.environment);
   suppressWslKernelCoreDumps();

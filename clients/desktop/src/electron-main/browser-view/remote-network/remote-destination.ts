@@ -3,13 +3,15 @@ import type { LoopbackAddress } from "@traycer/protocol/host/loopback-tunnel";
 
 /**
  * Where a remote partition's traffic may go. Chosen by main from its own
- * record of the home's kind, never by a frame.
+ * record of the home's kind and advertised egress support, never by a frame.
  *
- * - `direct`: a tab of the person's own computer. Loopback goes to the home;
- *   every other destination, the Mac's LAN included, is dialled from the Mac,
- *   as in any tab they open.
- * - `home-only`: no direct egress at all. Loopback goes to the home and
- *   everything else is refused until a path through the home exists.
+ * - `direct` (Mode A): a tab of the person's own computer when the home does
+ *   not offer `egressTunnel.open`. Loopback goes to the home; every other
+ *   destination, the Mac's LAN included, is dialled from the Mac, as in any tab
+ *   they open.
+ * - `home-only` (Mode B): no direct egress at all. Loopback goes to the home,
+ *   and every other destination goes through the home's `egressTunnel.open`
+ *   stream (with DNS resolved on the home) or fails closed if unavailable.
  */
 export type RemoteEgressMode = "direct" | "home-only";
 
