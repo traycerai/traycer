@@ -36,7 +36,6 @@ const state = vi.hoisted(() => ({
     string,
     readonly BrowserViewNativeTabCapability[]
   >(),
-  socketDestroyCount: 0,
   endNetworksExceptCalls: [] as Array<string | null>,
   clearSiteInTabCalls: [] as Array<{
     readonly domain: string;
@@ -404,7 +403,6 @@ describe("remote-network IPC wiring", () => {
     state.realTabClearTarget = null;
     state.closeRealTabsCalls.length = 0;
     state.liveTabsByWindowEpic.clear();
-    state.socketDestroyCount = 0;
     state.endNetworksExceptCalls.length = 0;
     state.clearSiteInTabCalls.length = 0;
     await initBrowserSavedLogins(join(state.userDataDir, "logins.json"));
@@ -452,7 +450,6 @@ describe("remote-network IPC wiring", () => {
       { windowId: "window-1", tabs: [taskATabInWindow1] },
     ]);
     expect(state.endNetworksExceptCalls).toHaveLength(0);
-    expect(state.socketDestroyCount).toBe(0);
   });
 
   it("handles forget-all, clear-one-saved-site, real-tab clear-site, saved-logins off, and account sign-out/switch", async () => {

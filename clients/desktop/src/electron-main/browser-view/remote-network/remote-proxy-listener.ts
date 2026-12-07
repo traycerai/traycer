@@ -291,14 +291,15 @@ export class RemoteProxyListener {
       onOpen: () => {
         opened = true;
         if (isConnect) socket.write(CONNECT_ESTABLISHED);
-        if (firstBytes.length > 0 && !tunnel.write(firstBytes)) socket.pause();
+        const backpressured =
+          firstBytes.length > 0 && !tunnel.write(firstBytes);
         socket.on("data", (chunk: Buffer) => {
           if (!tunnel.write(chunk)) socket.pause();
         });
         socket.once("end", () => {
           tunnel.end();
         });
-        socket.resume();
+        if (!backpressured) socket.resume();
       },
       onData: (bytes) => {
         socket.write(bytes, () => {
@@ -364,9 +365,10 @@ export class RemoteProxyListener {
       upstream.pipe(socket);
       socket.resume();
     });
-    upstream.once("close", () => {
-      if (connected) socket.destroy();
-      else this.refuse(socket, 502);
+    upstream.once("close", (hadError) => {
+      if (!connected) this.refuse(socket, 502);
+      else if (hadError) socket.destroy();
+      else socket.end();
     });
     socket.once("close", () => {
       upstream.destroy();

@@ -248,4 +248,23 @@ describe("RemoteHostLink", () => {
     expect(openSession).toHaveBeenCalledTimes(1);
     expect(session.openedStreams).toHaveLength(3);
   });
+
+  it("fails immediately with 'unsupported' without waiting 30 s when the session is ready without tunnel support", async () => {
+    vi.useFakeTimers();
+    const session = new FakeTunnelSessionPort(true, "unsupported");
+    const link = new RemoteHostLink({
+      openSession: () => session,
+      onEndedForGood: vi.fn(),
+    });
+
+    const { events, handlers } = makeHandlers();
+    link.connect({ address: "localhost", port: 5173 }, handlers);
+    await flushMicrotasks();
+
+    expect(events.failed).toEqual(["unsupported"]);
+    expect(session.openedStreams).toHaveLength(0);
+
+    await vi.advanceTimersByTimeAsync(REMOTE_CONNECT_TIMEOUT_MS);
+    expect(events.failed).toEqual(["unsupported"]);
+  });
 });

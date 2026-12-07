@@ -126,6 +126,10 @@ export class RemoteHostLink {
 
   constructor(private readonly deps: RemoteHostLinkDeps) {}
 
+  isEnded(): boolean {
+    return this.ended;
+  }
+
   connect(
     target: LoopbackTarget,
     handlers: RemoteTunnelHandlers,
@@ -140,6 +144,10 @@ export class RemoteHostLink {
       // Deferred, so the caller holds the handle before any handler runs.
       queueMicrotask(() => {
         handlers.onFailed("ended");
+      });
+    } else if (session.isReady() && session.tunnelSupport() === "unsupported") {
+      queueMicrotask(() => {
+        handlers.onFailed("unsupported");
       });
     } else {
       this.connections.add(connection);

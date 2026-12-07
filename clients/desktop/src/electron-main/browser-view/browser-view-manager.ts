@@ -995,9 +995,7 @@ export class BrowserViewManager {
   /** Closes every guest drawn in `partitionSession`, in every window. */
   async closeGuestsInSession(partitionSession: object): Promise<void> {
     const closing = Array.from(this.entries.guestValues()).filter(
-      (entry) =>
-        entry.closePromise === null &&
-        entry.webContents.session === partitionSession,
+      (entry) => entry.webContents.session === partitionSession,
     );
     await Promise.all(closing.map((entry) => this.closeEntry(entry)));
   }

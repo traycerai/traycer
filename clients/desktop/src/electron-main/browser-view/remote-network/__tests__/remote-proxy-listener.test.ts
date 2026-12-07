@@ -632,4 +632,77 @@ describe("RemoteProxyListener", () => {
       { address: "localhost", port: 5173 },
     ]);
   });
+
+  it("keeps the client socket paused when firstBytes triggers tunnel backpressure on onOpen until onDrain fires", async () => {
+    const cred = mintProxyCredential();
+    const written: Buffer[] = [];
+    const handlerRef: { current: RemoteTunnelHandlers | null } = {
+      current: null,
+    };
+    let firstWriteReturned = false;
+
+    const listener = spawnListener({
+      partition: "persist:rt-remote-backpressure",
+      mode: "home-only",
+      credential: () => cred,
+      connectHome: (_target, handlers) => {
+        handlerRef.current = handlers;
+        return {
+          write: (bytes) => {
+            written.push(Buffer.from(bytes));
+            if (!firstWriteReturned) {
+              firstWriteReturned = true;
+              return false;
+            }
+            return true;
+          },
+          end: () => {
+            handlers.onEnd();
+            handlers.onFinished();
+          },
+          ackConsumed: () => undefined,
+          close: () => undefined,
+        };
+      },
+      lookup: async () => [],
+    });
+    const port = await listener.listen();
+
+    const realConnect = netState.realConnect;
+    if (realConnect === null) throw new Error("missing realConnect");
+    const client = await new Promise<Socket>((resolve, reject) => {
+      const sock = realConnect({ host: "127.0.0.1", port });
+      sock.once("error", reject);
+      sock.once("connect", () => resolve(sock));
+    });
+
+    try {
+      const head = [
+        "POST http://localhost:5173/upload HTTP/1.1",
+        "Host: localhost:5173",
+        "Content-Length: 6",
+        authHeader(cred),
+        "",
+        "",
+      ].join("\r\n");
+      client.write(head);
+
+      await vi.waitFor(() => expect(handlerRef.current).not.toBeNull());
+      const activeHandlers = handlerRef.current;
+      if (activeHandlers === null) throw new Error("missing handlers");
+      activeHandlers.onOpen();
+
+      expect(written).toHaveLength(1);
+      client.write("SECOND");
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(Buffer.concat(written).toString("latin1")).not.toContain("SECOND");
+
+      activeHandlers.onDrain();
+      await vi.waitFor(() => {
+        expect(Buffer.concat(written).toString("latin1")).toContain("SECOND");
+      });
+    } finally {
+      client.destroy();
+    }
+  });
 });

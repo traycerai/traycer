@@ -19,6 +19,7 @@ import {
   recordRemotePartition,
   remotePartitionFor,
   remotePartitionsOfUser,
+  removeRemotePartitions,
 } from "./remote-partition-store";
 import {
   mintProxyCredential,
@@ -162,6 +163,14 @@ export class RemoteNetworks {
     let existing = this.networks.get(partition);
     if (existing !== undefined && existing.credential !== null) {
       await existing.proxyReady;
+      if (
+        this.disposed ||
+        this.deps.userId() !== userId ||
+        existing.credential === null ||
+        this.networks.get(partition) !== existing
+      ) {
+        return { kind: "unavailable" };
+      }
       return { kind: "ready", partition, mode: existing.mode };
     }
     if (existing !== undefined && existing.mode !== egressModeFor(target)) {
@@ -186,34 +195,65 @@ export class RemoteNetworks {
       }
       return { kind: "unavailable" };
     }
+    if (this.disposed || this.deps.userId() !== userId || link.isEnded()) {
+      link.end();
+      return { kind: "unavailable" };
+    }
+    const afterProbe = asRemoteEntry(this.deps.directory.peek(hostId));
+    if (afterProbe === null) {
+      link.end();
+      return { kind: "unavailable" };
+    }
+    if (existing !== undefined && this.networks.get(partition) !== existing) {
+      existing = undefined;
+    }
+    if (existing !== undefined && existing.mode !== egressModeFor(afterProbe)) {
+      this.retireListener(existing);
+      existing = undefined;
+    }
     const network =
-      existing ?? (await this.createNetwork(userId, target, partition, link));
+      existing ??
+      (await this.createNetwork(userId, afterProbe, partition, link));
     if (network === null) {
       link.end();
       return { kind: "unavailable" };
     }
-    if (this.disposed || this.deps.userId() !== userId) {
+    const liveTarget = asRemoteEntry(this.deps.directory.peek(hostId));
+    if (
+      this.disposed ||
+      this.deps.userId() !== userId ||
+      this.networks.get(partition) !== network ||
+      liveTarget === null ||
+      egressModeFor(liveTarget) !== network.mode ||
+      link.isEnded()
+    ) {
       link.end();
-      if (this.disposed) this.retireListener(network);
+      if (this.networks.get(partition) === network) {
+        this.tearDown(network, "stale");
+        if (this.disposed || this.deps.userId() !== userId) {
+          this.retireListener(network);
+        }
+      }
       return { kind: "unavailable" };
     }
     if (network.link !== link) {
       network.link.end();
       network.link = link;
     }
-    network.ownerKey = ownerKeyOf(target);
-    network.transportKey = transportKeyOf(target);
+    network.ownerKey = ownerKeyOf(liveTarget);
+    network.transportKey = transportKeyOf(liveTarget);
     network.credential = mintProxyCredential();
     await network.proxyReady;
     if (
       this.disposed ||
       this.deps.userId() !== userId ||
-      network.credential === null
+      network.credential === null ||
+      this.networks.get(partition) !== network
     ) {
       return { kind: "unavailable" };
     }
     log.info("[remote-network] partition network ready", {
-      computer: target.label,
+      computer: liveTarget.label,
       partition,
     });
     return { kind: "ready", partition, mode: network.mode };
@@ -238,7 +278,22 @@ export class RemoteNetworks {
     let port: number;
     try {
       port = await listener.listen();
+      if (this.disposed || this.deps.userId() !== userId) {
+        listener.close();
+        return null;
+      }
       await recordRemotePartition({ userId, hostId: target.hostId, partition });
+      if (this.disposed || this.deps.userId() !== userId) {
+        listener.close();
+        if (this.deps.userId() !== userId) {
+          await removeRemotePartitions(
+            (entry) =>
+              entry.partition === partition &&
+              this.deps.userId() !== entry.userId,
+          ).catch(() => undefined);
+        }
+        return null;
+      }
     } catch (error) {
       listener.close();
       log.warn("[remote-network] partition network could not start", {

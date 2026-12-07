@@ -256,7 +256,6 @@ describe("webview guest birth remote partition proxy gate", () => {
     expect(event.preventDefault).not.toHaveBeenCalled();
 
     for (const listener of state.createdListeners) listener({}, guest);
-    for (const listener of state.createdListeners) listener({}, guest);
     host.emit("did-attach-webview", {}, guest);
     await Promise.resolve();
     await Promise.resolve();

@@ -178,7 +178,8 @@ describe("useCloseRealTabsWhenNotEditable", () => {
     viewer.getCallbacks().onConnectionStatus("open", null, true, null);
     viewer
       .getCallbacks()
-      .onSnapshot(makeSnapshotMeta("epic-a", null), makeSnapshotBytes());
+      .onSnapshot(makeSnapshotMeta("epic-a", "editor"), makeSnapshotBytes());
+    viewer.getCallbacks().onPermissionChanged(null);
 
     const first = mountHook(
       "epic-a",

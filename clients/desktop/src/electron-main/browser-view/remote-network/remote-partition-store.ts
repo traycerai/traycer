@@ -52,8 +52,8 @@ const inMemory = new Map<string, RemotePartitionEntry>();
  * partition when its storage goes.
  */
 let beforeRemove: (partition: string) => Promise<void> = async () => {};
-/** One removal at a time, so two clears never interleave index writes. */
-let removalChain: Promise<void> = Promise.resolve();
+/** One index change at a time, so concurrent writes and removals never clobber each other. */
+let storeChain: Promise<void> = Promise.resolve();
 
 export function browserRemotePartitionsFilePath(): string {
   return join(app.getPath("userData"), REMOTE_PARTITION_FILE_NAME);
@@ -105,13 +105,19 @@ export function remotePartitionFor(userId: string, hostId: string): string {
  * in the index once this resolves; an in-memory one is remembered for this
  * run only.
  */
-export async function recordRemotePartition(
+export function recordRemotePartition(
   entry: RemotePartitionEntry,
 ): Promise<void> {
   if (!entry.partition.startsWith(PERSISTED_PREFIX)) {
     inMemory.set(entry.partition, entry);
-    return;
+    return Promise.resolve();
   }
+  const run = storeChain.then(() => recordNow(entry));
+  storeChain = run.catch(() => undefined);
+  return run;
+}
+
+async function recordNow(entry: RemotePartitionEntry): Promise<void> {
   if (persisted.some((known) => known.partition === entry.partition)) return;
   if (store === null) {
     throw new Error("remote partition store is not initialised");
@@ -140,8 +146,8 @@ export function remotePartitionsOfUser(userId: string): readonly string[] {
 export function removeRemotePartitions(
   select: (entry: RemotePartitionEntry) => boolean,
 ): Promise<void> {
-  const run = removalChain.then(() => removeNow(select));
-  removalChain = run.catch(() => undefined);
+  const run = storeChain.then(() => removeNow(select));
+  storeChain = run.catch(() => undefined);
   return run;
 }
 

@@ -199,4 +199,66 @@ describe("remote-partition-store", () => {
     };
     expect(onDisk.entries).toEqual([]);
   });
+
+  it("serializes concurrent recordRemotePartition and removeRemotePartitions writes on the index", async () => {
+    const pA = remotePartitionFor("user-a", "host-1");
+    const pB = remotePartitionFor("user-a", "host-2");
+    await Promise.all([
+      recordRemotePartition({
+        userId: "user-a",
+        hostId: "host-1",
+        partition: pA,
+      }),
+      recordRemotePartition({
+        userId: "user-a",
+        hostId: "host-2",
+        partition: pB,
+      }),
+    ]);
+
+    expect(remotePartitionsOfUser("user-a")).toEqual([pA, pB]);
+    const indexPath = browserRemotePartitionsFilePath();
+    const afterConcurrentAdds = JSON.parse(
+      await readFile(indexPath, "utf8"),
+    ) as { readonly entries: ReadonlyArray<{ readonly partition: string }> };
+    expect(afterConcurrentAdds.entries.map((e) => e.partition)).toEqual([
+      pA,
+      pB,
+    ]);
+
+    const pC = remotePartitionFor("user-a", "host-3");
+    electronState.deferClearPartition = pA;
+    const clearing = removeRemotePartitions((entry) => entry.partition === pA);
+    const recordingC = recordRemotePartition({
+      userId: "user-a",
+      hostId: "host-3",
+      partition: pC,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    const release = electronState.releaseClear;
+    if (release === null) throw new Error("expected deferred clear");
+    release();
+    await Promise.all([clearing, recordingC]);
+
+    const afterRemoveAndAdd = JSON.parse(await readFile(indexPath, "utf8")) as {
+      readonly entries: ReadonlyArray<{ readonly partition: string }>;
+    };
+    expect(afterRemoveAndAdd.entries.map((e) => e.partition)).toEqual([pB, pC]);
+
+    const pD = remotePartitionFor("user-a", "host-4");
+    await Promise.all([
+      recordRemotePartition({
+        userId: "user-a",
+        hostId: "host-4",
+        partition: pD,
+      }),
+      removeRemotePartitions((entry) => entry.partition === pD),
+    ]);
+    expect(remotePartitionsOfUser("user-a")).toEqual([pB, pC]);
+    const finalDisk = JSON.parse(await readFile(indexPath, "utf8")) as {
+      readonly entries: ReadonlyArray<{ readonly partition: string }>;
+    };
+    expect(finalDisk.entries.map((e) => e.partition)).toEqual([pB, pC]);
+  });
 });
