@@ -162,6 +162,10 @@ vi.mock("../../browser-view/browser-view-manager", () => ({
       return "example.com";
     }
 
+    readRealTabClearSiteTarget(): null {
+      return null;
+    }
+
     canTrustCertificateError(): boolean {
       return true;
     }
@@ -282,7 +286,9 @@ vi.mock("../../browser-sessions/browser-sessions-owner", () => ({
 // the entire host RPC schema graph on every `vi.resetModules()`, consuming
 // gigabytes across this suite and timing out on the macOS CI runner.
 vi.mock("../../browser-sessions/browser-sessions-transport", () => ({
-  createBrowserSessionsHostDirectory: () => ({}),
+  createBrowserSessionsHostDirectory: () => ({
+    subscribe: () => (): void => undefined,
+  }),
   openBrowserSessionsTransport: vi.fn(() => {
     throw new Error(
       "openBrowserSessionsTransport is not mocked for real use in this suite",

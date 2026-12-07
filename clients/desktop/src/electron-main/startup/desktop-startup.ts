@@ -230,6 +230,10 @@ import {
 } from "../browser-view/storage/browser-forget-ledger";
 import { installProductionProxyAuthHandler } from "../app/proxy-auth";
 import {
+  browserRemotePartitionsFilePath,
+  initRemotePartitionStore,
+} from "../browser-view/remote-network/remote-partition-store";
+import {
   installDesktopHostKeyPins,
   setHostKeyPinMismatchEmitter,
 } from "../host/host-key-pins";
@@ -680,6 +684,11 @@ async function runOnReady(state: BootState): Promise<void> {
     // One file read: whether this machine saves browser logins. On by default.
     timed("on-ready", "browser-saved-logins", () =>
       initBrowserSavedLogins(browserSavedLoginsFilePath()),
+    ),
+    // The index of real tabs' remote partitions, which a sign-out removes even
+    // when they were not opened in this run.
+    timed("on-ready", "browser-remote-partitions", () =>
+      initRemotePartitionStore(browserRemotePartitionsFilePath()),
     ),
     // The second: which logins the user has forgotten, and how far each host
     // has confirmed it pruned them (universal-sign-in ticket 04). It has to be

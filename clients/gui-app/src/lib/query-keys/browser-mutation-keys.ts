@@ -44,6 +44,9 @@ export const browserMutationKeys = {
   importLogins: () => ["browser.importLogins"] as const,
   /** The native file picker for a cookie export; same scope, same reason. */
   pickLoginImportFile: () => ["browser.pickLoginImportFile"] as const,
+  /** A task that stopped being editable closes its real tabs in this window. */
+  closeRealTabsOfTask: (epicId: string) =>
+    ["browser.closeRealTabsOfTask", epicId] as const,
 };
 
 export const browserQueryKeys = {

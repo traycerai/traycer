@@ -2,6 +2,7 @@ import {
   LegacyLandingPickMigration,
   type LandingPreferenceWindows,
 } from "../windows/legacy-landing-picks";
+import { removeRemotePartitions } from "../browser-view/remote-network/remote-partition-store";
 import { reconcileLandingPlacement } from "../windows/landing-staging-shown";
 import type { SelectionAuthoritySnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { accountPreferenceOperationSchema } from "@traycer-clients/shared/account-preference-operations";
@@ -478,6 +479,10 @@ export function registerDesktopStateIpc(
     RunnerHostInvoke.desktopStateClear,
     async (_event, raw): Promise<DesktopStateClearResult> => {
       const request = clearSchema.parse(raw);
+      // Real tabs' remote partitions go first, guests closed, data and index
+      // rows proven on disk, so a reply means they are gone too. The primary
+      // jar is not touched here.
+      await removeRemotePartitions(() => true);
       const done = await service.clear({ requestId: request.requestId });
       return { ...done, admission: accounts.current() };
     },

@@ -1,0 +1,880 @@
+// @vitest-environment node
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import type { AddressInfo, NetConnectOpts, Server, Socket } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { HostListItem } from "@traycer/protocol/host/host-status";
+import { LOOPBACK_NOT_ADMITTED_CODE } from "@traycer/protocol/host/loopback-tunnel";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  hostListItemToDirectoryEntry,
+  type RemoteHostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/remote-fetcher";
+import type { AuthInfo, ProxyConfig } from "electron";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  ProxyCredential,
+  ResolvedAddress,
+} from "../remote-proxy-listener";
+import { FakeTunnelSessionPort } from "./tunnel-test-helpers";
+
+interface DirectDialCall {
+  readonly host: string;
+  readonly port: number;
+}
+
+interface FakeBrowserSession {
+  readonly partition: string;
+  readonly proxyConfigs: ProxyConfig[];
+  clearStorageDataCalls: number;
+  setProxy(config: ProxyConfig): Promise<void>;
+  clearStorageData(): Promise<void>;
+  clearCache(): Promise<void>;
+}
+
+const state = vi.hoisted(() => ({
+  userDataDir: "",
+  sessions: new Map<string, FakeBrowserSession>(),
+  directDials: [] as DirectDialCall[],
+  listenedPorts: [] as number[],
+  clearHook: null as ((partition: string) => Promise<void>) | null,
+  redirectDirectToPort: null as number | null,
+  realConnect: null as ((opts: NetConnectOpts) => Socket) | null,
+}));
+
+function getOrCreateSession(partition: string): FakeBrowserSession {
+  const existing = state.sessions.get(partition);
+  if (existing !== undefined) return existing;
+  const created: FakeBrowserSession = {
+    partition,
+    proxyConfigs: [],
+    clearStorageDataCalls: 0,
+    setProxy: async (config) => {
+      created.proxyConfigs.push(config);
+    },
+    clearStorageData: async () => {
+      created.clearStorageDataCalls += 1;
+      if (state.clearHook !== null) await state.clearHook(partition);
+    },
+    clearCache: async () => undefined,
+  };
+  state.sessions.set(partition, created);
+  return created;
+}
+
+vi.mock("node:net", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:net")>();
+  state.realConnect = actual.connect;
+  return {
+    ...actual,
+    createServer: (
+      options: Parameters<typeof actual.createServer>[0],
+      listener: Parameters<typeof actual.createServer>[1],
+    ): Server => {
+      const server = actual.createServer(options, listener);
+      server.once("listening", () => {
+        const addr = server.address();
+        if (addr !== null && typeof addr !== "string") {
+          state.listenedPorts.push(addr.port);
+        }
+      });
+      return server;
+    },
+    connect: (options: NetConnectOpts): Socket => {
+      if (
+        typeof options === "object" &&
+        "host" in options &&
+        typeof options.host === "string" &&
+        typeof options.port === "number"
+      ) {
+        state.directDials.push({ host: options.host, port: options.port });
+        if (state.redirectDirectToPort !== null) {
+          return actual.connect({
+            host: "127.0.0.1",
+            port: state.redirectDirectToPort,
+          });
+        }
+      }
+      return actual.connect(options);
+    },
+  };
+});
+
+vi.mock("electron", () => ({
+  app: {
+    getPath: (): string => state.userDataDir,
+  },
+  session: {
+    fromPartition: (partition: string) => getOrCreateSession(partition),
+  },
+  safeStorage: {
+    encryptString: (text: string) => Buffer.from(text, "utf8"),
+    decryptString: (buf: Buffer) => buf.toString("utf8"),
+  },
+}));
+
+vi.mock("../../../app/logger", () => ({
+  log: {
+    debug: vi.fn(),
+    info: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn(),
+  },
+  describeLogError: (error: unknown) => String(error),
+}));
+
+vi.mock("../../browser-session", () => ({
+  ensureBrowserViewSessionForPartition: (partition: string) =>
+    getOrCreateSession(partition),
+}));
+
+import { createServer as createRawServer } from "node:net";
+import { ensureBrowserViewSessionForPartition } from "../../browser-session";
+import { initBrowserSavedLogins } from "../../storage/browser-saved-logins";
+import {
+  browserRemotePartitionsFilePath,
+  initRemotePartitionStore,
+  recordRemotePartition,
+  remotePartitionFor,
+  remotePartitionsOfUser,
+  removeRemotePartitions,
+} from "../remote-partition-store";
+import { isRemotePartitionSession, RemoteNetworks } from "../remote-networks";
+
+function makeRemoteEntry(options: {
+  readonly hostId: string;
+  readonly label: string;
+  readonly kind: "personal" | "sandbox";
+  readonly ownerId: string;
+  readonly websocketUrl: string;
+  readonly publicKey: string;
+}): RemoteHostDirectoryEntry {
+  const item: HostListItem = {
+    hostId: options.hostId,
+    displayName: options.label,
+    platform: "linux",
+    kind: options.kind,
+    publicKey: options.publicKey,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatePolicy: "auto",
+    status: {
+      connectivity: "connectable",
+      viewerReachability: "ok",
+      clientCloud: "ok",
+      updateState: "current",
+      appVersion: "2.0.0",
+      lastSeenAt: null,
+    },
+    ...(options.kind === "sandbox"
+      ? { sandboxState: "awake", sandboxFrozen: false, profile: "agent" }
+      : { owner: { kind: "user", id: options.ownerId } }),
+  };
+  return hostListItemToDirectoryEntry(item, options.websocketUrl);
+}
+
+function proxyPortFromSession(partition: string): number {
+  const sess = getOrCreateSession(partition);
+  const rules = sess.proxyConfigs.at(-1)?.proxyRules ?? "";
+  const match = /^127\.0\.0\.1:(\d+)$/.exec(rules);
+  if (match === null) throw new Error(`missing proxyRules: ${rules}`);
+  return Number.parseInt(match[1], 10);
+}
+
+function makeProxyChallenge(port: number): AuthInfo {
+  return {
+    isProxy: true,
+    scheme: "basic",
+    host: "127.0.0.1",
+    port,
+    realm: "traycer",
+  };
+}
+
+function connectSocket(
+  port: number,
+  authority: string,
+  cred: ProxyCredential,
+): Promise<{
+  readonly head: string;
+  readonly socket: Socket;
+  readonly closed: Promise<void>;
+}> {
+  const realConnect = state.realConnect;
+  if (realConnect === null) throw new Error("realConnect missing");
+  const encoded = Buffer.from(`${cred.user}:${cred.secret}`, "utf8").toString(
+    "base64",
+  );
+  return new Promise((resolve, reject) => {
+    const socket = realConnect({ host: "127.0.0.1", port });
+    let resolved = false;
+    let buf = Buffer.alloc(0);
+    const closed = new Promise<void>((resolveClose) => {
+      socket.once("close", () => {
+        resolveClose();
+      });
+    });
+    socket.on("error", (err) => {
+      if (!resolved) {
+        resolved = true;
+        reject(err);
+      }
+    });
+    socket.on("data", (chunk: Buffer) => {
+      if (resolved) return;
+      buf = Buffer.concat([buf, chunk]);
+      const end = buf.indexOf("\r\n\r\n");
+      if (end !== -1) {
+        resolved = true;
+        resolve({
+          head: buf.subarray(0, end).toString("latin1"),
+          socket,
+          closed,
+        });
+      }
+    });
+    socket.once("connect", () => {
+      socket.write(
+        [
+          `CONNECT ${authority} HTTP/1.1`,
+          `Host: ${authority}`,
+          `Proxy-Authorization: Basic ${encoded}`,
+          "",
+          "",
+        ].join("\r\n"),
+      );
+    });
+  });
+}
+
+describe("RemoteNetworks", () => {
+  const activeNetworks: RemoteNetworks[] = [];
+  const serverClosers: Array<() => Promise<void>> = [];
+
+  beforeEach(async () => {
+    state.userDataDir = await mkdtemp(join(tmpdir(), "remote-networks-"));
+    state.sessions.clear();
+    state.directDials.length = 0;
+    state.listenedPorts.length = 0;
+    state.clearHook = null;
+    state.redirectDirectToPort = null;
+    await initBrowserSavedLogins(join(state.userDataDir, "logins.json"));
+    await initRemotePartitionStore(browserRemotePartitionsFilePath());
+  });
+
+  afterEach(async () => {
+    state.clearHook = null;
+    for (const net of activeNetworks.splice(0)) net.dispose();
+    for (const close of serverClosers.splice(0)) await close();
+    await removeRemotePartitions(() => true);
+    await rm(state.userDataDir, { recursive: true, force: true });
+  });
+
+  it("routes each partition's listener strictly to its own home session, chooses credentials by port alone, and closes removed listeners", async () => {
+    let currentUser: string | null = "user-a";
+    const rowA = makeRemoteEntry({
+      hostId: "host-a",
+      label: "Home A",
+      kind: "personal",
+      ownerId: "user-a",
+      websocketUrl: "wss://relay.test/a",
+      publicKey: "a2V5LWE=",
+    });
+    const rowB = makeRemoteEntry({
+      hostId: "host-b",
+      label: "Home B",
+      kind: "personal",
+      ownerId: "user-a",
+      websocketUrl: "wss://relay.test/b",
+      publicKey: "a2V5LWI=",
+    });
+    const rows = new Map<string, HostDirectoryEntry>([
+      ["host-a", rowA],
+      ["host-b", rowB],
+    ]);
+    const sessionA = new FakeTunnelSessionPort(true, "supported");
+    const sessionB = new FakeTunnelSessionPort(true, "supported");
+    const sessionsByHost = new Map<string, FakeTunnelSessionPort>([
+      ["host-a", sessionA],
+      ["host-b", sessionB],
+    ]);
+    const closeGuests = vi.fn(async () => undefined);
+
+    const networks = new RemoteNetworks({
+      userId: () => currentUser,
+      directory: {
+        resolve: async (hostId) => rows.get(hostId) ?? null,
+        peek: (hostId) => rows.get(hostId) ?? null,
+      },
+      openSession: (target) => sessionsByHost.get(target.hostId) ?? null,
+      closeGuests,
+      lookup: async () => [],
+    });
+    activeNetworks.push(networks);
+
+    const ansA = await networks.ensure("host-a");
+    const ansB = await networks.ensure("host-b");
+    expect(ansA.kind).toBe("ready");
+    expect(ansB.kind).toBe("ready");
+    if (ansA.kind !== "ready" || ansB.kind !== "ready") {
+      throw new Error("expected ready");
+    }
+
+    const portA = proxyPortFromSession(ansA.partition);
+    const portB = proxyPortFromSession(ansB.partition);
+    expect(portA).not.toBe(portB);
+
+    const credA = networks.answerChallenge(makeProxyChallenge(portA));
+    const credB = networks.answerChallenge(makeProxyChallenge(portB));
+    if (
+      credA === null ||
+      credA === "cancel" ||
+      credB === null ||
+      credB === "cancel"
+    ) {
+      throw new Error("expected credentials");
+    }
+    expect(credA).not.toEqual(credB);
+
+    const connPromise = connectSocket(portA, "localhost:5173", credA);
+    await vi.waitFor(() => {
+      expect(sessionA.openedStreams).toHaveLength(1);
+    });
+    expect(sessionB.openedStreams).toHaveLength(0);
+    sessionA.openedStreams[0]?.emitAccept();
+    const conn = await connPromise;
+    expect(conn.head).toBe("HTTP/1.1 200 Connection Established");
+
+    await networks.removePartition(ansA.partition);
+    expect(closeGuests).toHaveBeenCalledWith(
+      ensureBrowserViewSessionForPartition(ansA.partition),
+    );
+    await conn.closed;
+    expect(networks.answerChallenge(makeProxyChallenge(portA))).toBeNull();
+    expect(networks.answerChallenge(makeProxyChallenge(portB))).toEqual(credB);
+
+    const realConnect = state.realConnect;
+    if (realConnect === null) throw new Error("realConnect missing");
+    await expect(
+      new Promise<void>((resolve, reject) => {
+        const probe = realConnect({ host: "127.0.0.1", port: portA });
+        probe.once("connect", () => {
+          probe.destroy();
+          resolve();
+        });
+        probe.once("error", reject);
+      }),
+    ).rejects.toThrow();
+
+    currentUser = null;
+    networks.endNetworksExcept(currentUser);
+    expect(networks.answerChallenge(makeProxyChallenge(portB))).toBe("cancel");
+  });
+
+  it("enforces mode A (direct non-loopback) and mode B (home-only refusal) while keeping local loopback silent", async () => {
+    let canaryConnections = 0;
+    const canary = createRawServer((s) => {
+      canaryConnections += 1;
+      s.destroy();
+    });
+    await new Promise<void>((resolve) => {
+      canary.listen({ host: "127.0.0.1", port: 0 }, () => resolve());
+    });
+    serverClosers.push(
+      () => new Promise<void>((resolve) => canary.close(() => resolve())),
+    );
+    const canaryPort = (canary.address() as AddressInfo).port;
+
+    const echo = createRawServer((s) => {
+      s.once("data", () => s.end("OK"));
+    });
+    await new Promise<void>((resolve) => {
+      echo.listen({ host: "127.0.0.1", port: 0 }, () => resolve());
+    });
+    serverClosers.push(
+      () => new Promise<void>((resolve) => echo.close(() => resolve())),
+    );
+    state.redirectDirectToPort = (echo.address() as AddressInfo).port;
+
+    const personal = makeRemoteEntry({
+      hostId: "host-personal",
+      label: "Personal",
+      kind: "personal",
+      ownerId: "user-a",
+      websocketUrl: "wss://relay.test/p",
+      publicKey: "cGVyc29uYWw=",
+    });
+    const sandbox = makeRemoteEntry({
+      hostId: "host-sandbox",
+      label: "Sandbox",
+      kind: "sandbox",
+      ownerId: "user-a",
+      websocketUrl: "wss://relay.test/s",
+      publicKey: "c2FuZGJveA==",
+    });
+    const rows = new Map<string, HostDirectoryEntry>([
+      ["host-personal", personal],
+      ["host-sandbox", sandbox],
+    ]);
+    const sessionP = new FakeTunnelSessionPort(true, "supported");
+    const sessionS = new FakeTunnelSessionPort(true, "supported");
+    const lookup = vi.fn(async (): Promise<readonly ResolvedAddress[]> => [
+      { address: "203.0.113.5", family: 4 },
+    ]);
+
+    const networks = new RemoteNetworks({
+      userId: () => "user-a",
+      directory: {
+        resolve: async (hostId) => rows.get(hostId) ?? null,
+        peek: (hostId) => rows.get(hostId) ?? null,
+      },
+      openSession: (target) =>
+        target.hostId === "host-personal" ? sessionP : sessionS,
+      closeGuests: async () => undefined,
+      lookup,
+    });
+    activeNetworks.push(networks);
+
+    const ansP = await networks.ensure("host-personal");
+    const ansS = await networks.ensure("host-sandbox");
+    if (ansP.kind !== "ready" || ansS.kind !== "ready") {
+      throw new Error("expected ready");
+    }
+    expect(ansP.mode).toBe("direct");
+    expect(ansS.mode).toBe("home-only");
+
+    const portP = proxyPortFromSession(ansP.partition);
+    const portS = proxyPortFromSession(ansS.partition);
+    const credP = networks.answerChallenge(makeProxyChallenge(portP));
+    const credS = networks.answerChallenge(makeProxyChallenge(portS));
+    if (
+      credP === null ||
+      credP === "cancel" ||
+      credS === null ||
+      credS === "cancel"
+    ) {
+      throw new Error("expected creds");
+    }
+
+    const loopbackP = connectSocket(portP, `localhost:${canaryPort}`, credP);
+    await vi.waitFor(() => {
+      expect(sessionP.openedStreams).toHaveLength(1);
+    });
+    sessionP.openedStreams[0]?.emitAccept();
+    const connLoopbackP = await loopbackP;
+    connLoopbackP.socket.destroy();
+
+    const loopbackS = connectSocket(portS, `127.0.0.1:${canaryPort}`, credS);
+    await vi.waitFor(() => {
+      expect(sessionS.openedStreams).toHaveLength(1);
+    });
+    sessionS.openedStreams[0]?.emitAccept();
+    const connLoopbackS = await loopbackS;
+    connLoopbackS.socket.destroy();
+
+    expect(canaryConnections).toBe(0);
+
+    const blockedS = await connectSocket(portS, "example.com:443", credS);
+    expect(blockedS.head).toContain("HTTP/1.1 403 Forbidden");
+    expect(lookup).not.toHaveBeenCalled();
+    expect(state.directDials).toHaveLength(0);
+    blockedS.socket.destroy();
+
+    const directP = await connectSocket(portP, "example.com:443", credP);
+    expect(directP.head).toBe("HTTP/1.1 200 Connection Established");
+    expect(lookup).toHaveBeenCalledWith("example.com");
+    expect(state.directDials).toEqual([{ host: "203.0.113.5", port: 443 }]);
+    directP.socket.destroy();
+  });
+
+  it("tears down held and open connections on account change, computer removal, and LOOPBACK_NOT_ADMITTED", async () => {
+    let activeUser: string | null = "user-a";
+    const rowA = makeRemoteEntry({
+      hostId: "host-a",
+      label: "Home A",
+      kind: "personal",
+      ownerId: "user-a",
+      websocketUrl: "wss://relay.test/a",
+      publicKey: "a2V5LWE=",
+    });
+    const rowB = makeRemoteEntry({
+      hostId: "host-b",
+      label: "Home B",
+      kind: "personal",
+      ownerId: "user-b",
+      websocketUrl: "wss://relay.test/b",
+      publicKey: "a2V5LWI=",
+    });
+    const rows = new Map<string, HostDirectoryEntry>([
+      ["host-a", rowA],
+      ["host-b", rowB],
+    ]);
+    const sessionA = new FakeTunnelSessionPort(true, "supported");
+    const sessionB = new FakeTunnelSessionPort(true, "supported");
+    const sessionB2 = new FakeTunnelSessionPort(true, "supported");
+    const networks = new RemoteNetworks({
+      userId: () => activeUser,
+      directory: {
+        resolve: async (hostId) => rows.get(hostId) ?? null,
+        peek: (hostId) => rows.get(hostId) ?? null,
+      },
+      openSession: (target) => {
+        if (target.hostId === "host-a") return sessionA;
+        return target.websocketUrl === "wss://relay.test/b2"
+          ? sessionB2
+          : sessionB;
+      },
+      closeGuests: async () => undefined,
+      lookup: async () => [],
+    });
+    activeNetworks.push(networks);
+
+    const ansA = await networks.ensure("host-a");
+    activeUser = "user-b";
+    const ansB = await networks.ensure("host-b");
+    if (ansA.kind !== "ready" || ansB.kind !== "ready") {
+      throw new Error("expected ready");
+    }
+    const portA = proxyPortFromSession(ansA.partition);
+    const portB = proxyPortFromSession(ansB.partition);
+    const credA = networks.answerChallenge(makeProxyChallenge(portA));
+    const credB = networks.answerChallenge(makeProxyChallenge(portB));
+    if (
+      credA === null ||
+      credA === "cancel" ||
+      credB === null ||
+      credB === "cancel"
+    ) {
+      throw new Error("expected creds");
+    }
+
+    const connAPromise = connectSocket(portA, "localhost:5173", credA);
+    await vi.waitFor(() => expect(sessionA.openedStreams).toHaveLength(1));
+    sessionA.openedStreams[0]?.emitAccept();
+    const connA = await connAPromise;
+
+    const connBPromise = connectSocket(portB, "localhost:5173", credB);
+    await vi.waitFor(() => expect(sessionB.openedStreams).toHaveLength(1));
+    sessionB.openedStreams[0]?.emitAccept();
+    const connB = await connBPromise;
+
+    networks.endNetworksExcept("user-b");
+    await connA.closed;
+    expect(networks.answerChallenge(makeProxyChallenge(portA))).toBe("cancel");
+    expect(networks.answerChallenge(makeProxyChallenge(portB))).toEqual(credB);
+
+    sessionB.openedStreams[0]?.emitFatal(
+      LOOPBACK_NOT_ADMITTED_CODE,
+      "not admitted",
+    );
+    await connB.closed;
+    expect(networks.answerChallenge(makeProxyChallenge(portB))).toBe("cancel");
+
+    rows.set(
+      "host-b",
+      makeRemoteEntry({
+        hostId: "host-b",
+        label: "Home B",
+        kind: "personal",
+        ownerId: "user-b",
+        websocketUrl: "wss://relay.test/b2",
+        publicKey: "a2V5LWIy",
+      }),
+    );
+    const rearmedB = await networks.ensure("host-b");
+    expect(rearmedB.kind).toBe("ready");
+    const credB2 = networks.answerChallenge(makeProxyChallenge(portB));
+    expect(credB2).not.toBeNull();
+    expect(credB2).not.toBe("cancel");
+
+    rows.delete("host-b");
+    networks.followDirectory();
+    expect(networks.answerChallenge(makeProxyChallenge(portB))).toBe("cancel");
+  });
+
+  it("derives the partition strictly from (accountId, hostId) regardless of frame or directory transport fields, verified via session lookup", async () => {
+    let activeUser = "user-a";
+    let currentRow = makeRemoteEntry({
+      hostId: "host-a",
+      label: "First Label",
+      kind: "personal",
+      ownerId: "user-a",
+      websocketUrl: "wss://relay.test/one",
+      publicKey: "a2V5LTE=",
+    });
+    const hostB = makeRemoteEntry({
+      hostId: "host-b",
+      label: "Other Host",
+      kind: "personal",
+      ownerId: "user-a",
+      websocketUrl: "wss://relay.test/other",
+      publicKey: "a2V5LW90aGVy",
+    });
+
+    const networks = new RemoteNetworks({
+      userId: () => activeUser,
+      directory: {
+        resolve: async (hostId) => (hostId === "host-b" ? hostB : currentRow),
+        peek: (hostId) => (hostId === "host-b" ? hostB : currentRow),
+      },
+      openSession: () => new FakeTunnelSessionPort(true, "supported"),
+      closeGuests: async () => undefined,
+      lookup: async () => [],
+    });
+    activeNetworks.push(networks);
+
+    const first = await networks.ensure("host-a");
+    if (first.kind !== "ready") throw new Error("expected ready");
+    const sessionFirst = ensureBrowserViewSessionForPartition(first.partition);
+    expect(isRemotePartitionSession(sessionFirst)).toBe(true);
+
+    currentRow = makeRemoteEntry({
+      hostId: "host-a",
+      label: "Renamed Host",
+      kind: "personal",
+      ownerId: "user-a",
+      websocketUrl: "wss://relay.test/two",
+      publicKey: "a2V5LTI=",
+    });
+    networks.followDirectory();
+
+    const afterMetaChange = await networks.ensure("host-a");
+    if (afterMetaChange.kind !== "ready") throw new Error("expected ready");
+    const sessionAfterMetaChange = ensureBrowserViewSessionForPartition(
+      afterMetaChange.partition,
+    );
+    expect(sessionAfterMetaChange).toBe(sessionFirst);
+
+    const differentHost = await networks.ensure("host-b");
+    if (differentHost.kind !== "ready") throw new Error("expected ready");
+    const sessionDifferentHost = ensureBrowserViewSessionForPartition(
+      differentHost.partition,
+    );
+    expect(sessionDifferentHost).not.toBe(sessionFirst);
+
+    activeUser = "user-b";
+    currentRow = makeRemoteEntry({
+      hostId: "host-a",
+      label: "First Label",
+      kind: "personal",
+      ownerId: "user-b",
+      websocketUrl: "wss://relay.test/one",
+      publicKey: "a2V5LTE=",
+    });
+    const differentUser = await networks.ensure("host-a");
+    if (differentUser.kind !== "ready") throw new Error("expected ready");
+    const sessionDifferentUser = ensureBrowserViewSessionForPartition(
+      differentUser.partition,
+    );
+    expect(sessionDifferentUser).not.toBe(sessionFirst);
+  });
+
+  it("does not reuse a retired listener when removePartition runs during probeSupport", async () => {
+    const row = makeRemoteEntry({
+      hostId: "host-a",
+      label: "Home A",
+      kind: "personal",
+      ownerId: "user-a",
+      websocketUrl: "wss://relay.test/a",
+      publicKey: "a2V5LWE=",
+    });
+    const session1 = new FakeTunnelSessionPort(true, "supported");
+    const session2 = new FakeTunnelSessionPort(false, "unknown");
+    let openCalls = 0;
+
+    const networks = new RemoteNetworks({
+      userId: () => "user-a",
+      directory: {
+        resolve: async () => row,
+        peek: () => row,
+      },
+      openSession: () => {
+        openCalls += 1;
+        return openCalls === 1 ? session1 : session2;
+      },
+      closeGuests: async () => undefined,
+      lookup: async () => [],
+    });
+    activeNetworks.push(networks);
+
+    const first = await networks.ensure("host-a");
+    if (first.kind !== "ready") throw new Error("expected first ready");
+    const port1 = proxyPortFromSession(first.partition);
+
+    session1.emitClosed(true);
+    expect(networks.answerChallenge(makeProxyChallenge(port1))).toBe("cancel");
+
+    const rearming = networks.ensure("host-a");
+    await vi.waitFor(() => expect(openCalls).toBe(2));
+
+    await networks.removePartition(first.partition);
+    session2.setReady(true, "supported");
+
+    const second = await rearming;
+    if (second.kind !== "ready") throw new Error("expected second ready");
+    const port2 = proxyPortFromSession(second.partition);
+    expect(port2).not.toBe(port1);
+
+    const cred2 = networks.answerChallenge(makeProxyChallenge(port2));
+    if (cred2 === null || cred2 === "cancel") {
+      throw new Error("expected credential for fresh listener");
+    }
+    const connPromise = connectSocket(port2, "localhost:5173", cred2);
+    await vi.waitFor(() => expect(session2.openedStreams).toHaveLength(1));
+    session2.openedStreams[0]?.emitAccept();
+    const conn = await connPromise;
+    expect(conn.head).toBe("HTTP/1.1 200 Connection Established");
+    conn.socket.destroy();
+  });
+
+  it("closes the listener and leaves no disk index row when signed out during createNetwork", async () => {
+    let activeUser: string | null = "user-a";
+    const row = makeRemoteEntry({
+      hostId: "host-a",
+      label: "Home A",
+      kind: "personal",
+      ownerId: "user-a",
+      websocketUrl: "wss://relay.test/a",
+      publicKey: "a2V5LWE=",
+    });
+    const session = new FakeTunnelSessionPort(true, "supported");
+    const networks = new RemoteNetworks({
+      userId: () => activeUser,
+      directory: {
+        resolve: async () => row,
+        peek: () => row,
+      },
+      openSession: () => session,
+      closeGuests: async () => undefined,
+      lookup: async () => [],
+    });
+    activeNetworks.push(networks);
+
+    const holdPartition = remotePartitionFor("user-hold", "host-hold");
+    await recordRemotePartition({
+      userId: "user-hold",
+      hostId: "host-hold",
+      partition: holdPartition,
+    });
+    const holdRef: { release: (() => void) | null } = { release: null };
+    state.clearHook = async (partition) => {
+      if (partition === holdPartition) {
+        await new Promise<void>((resolve) => {
+          holdRef.release = resolve;
+        });
+      }
+    };
+
+    const holdClear = removeRemotePartitions(
+      (entry) => entry.partition === holdPartition,
+    );
+    await vi.waitFor(() => expect(holdRef.release).not.toBeNull());
+
+    const ensuring = networks.ensure("host-a");
+    await vi.waitFor(() => expect(state.listenedPorts).toHaveLength(1));
+    const boundPort = state.listenedPorts[0];
+    if (boundPort === undefined) throw new Error("expected bound port");
+
+    activeUser = null;
+    state.clearHook = null;
+    const release = holdRef.release;
+    if (release === null) throw new Error("expected hold release");
+    release();
+
+    const [answer] = await Promise.all([ensuring, holdClear]);
+    expect(answer).toEqual({ kind: "unavailable" });
+    expect(remotePartitionsOfUser("user-a")).toEqual([]);
+
+    const onDisk = JSON.parse(
+      await readFile(browserRemotePartitionsFilePath(), "utf8"),
+    ) as { readonly entries: readonly unknown[] };
+    expect(onDisk.entries).toEqual([]);
+    expect(
+      state.sessions.get(remotePartitionFor("user-a", "host-a"))
+        ?.proxyConfigs ?? [],
+    ).toEqual([]);
+
+    const realConnect = state.realConnect;
+    if (realConnect === null) throw new Error("missing realConnect");
+    await expect(
+      new Promise<void>((resolve, reject) => {
+        const probe = realConnect({ host: "127.0.0.1", port: boundPort });
+        probe.once("connect", () => {
+          probe.destroy();
+          resolve();
+        });
+        probe.once("error", reject);
+      }),
+    ).rejects.toThrow();
+  });
+
+  it("re-checks host presence and egress mode after probeSupport before arming credentials", async () => {
+    let currentRow: HostDirectoryEntry | null = makeRemoteEntry({
+      hostId: "host-a",
+      label: "Sandbox A",
+      kind: "sandbox",
+      ownerId: "user-a",
+      websocketUrl: "wss://relay.test/s",
+      publicKey: "a2V5LXM=",
+    });
+    const session1 = new FakeTunnelSessionPort(true, "supported");
+    const session2 = new FakeTunnelSessionPort(false, "unknown");
+    const session3 = new FakeTunnelSessionPort(false, "unknown");
+    const sessions = [session1, session2, session3];
+    let openCalls = 0;
+
+    const networks = new RemoteNetworks({
+      userId: () => "user-a",
+      directory: {
+        resolve: async () => currentRow,
+        peek: () => currentRow,
+      },
+      openSession: () => {
+        const next = sessions[openCalls] ?? null;
+        openCalls += 1;
+        return next;
+      },
+      closeGuests: async () => undefined,
+      lookup: async () => [],
+    });
+    activeNetworks.push(networks);
+
+    const first = await networks.ensure("host-a");
+    if (first.kind !== "ready") throw new Error("expected sandbox ready");
+    expect(first.mode).toBe("home-only");
+    const port1 = proxyPortFromSession(first.partition);
+
+    session1.emitClosed(true);
+    const removedAttempt = networks.ensure("host-a");
+    await vi.waitFor(() => expect(openCalls).toBe(2));
+    currentRow = null;
+    session2.setReady(true, "supported");
+
+    expect(await removedAttempt).toEqual({ kind: "unavailable" });
+    expect(networks.answerChallenge(makeProxyChallenge(port1))).toBe("cancel");
+
+    currentRow = makeRemoteEntry({
+      hostId: "host-a",
+      label: "Sandbox A",
+      kind: "sandbox",
+      ownerId: "user-a",
+      websocketUrl: "wss://relay.test/s2",
+      publicKey: "a2V5LXMy",
+    });
+    const modeChangedAttempt = networks.ensure("host-a");
+    await vi.waitFor(() => expect(openCalls).toBe(3));
+    currentRow = makeRemoteEntry({
+      hostId: "host-a",
+      label: "Personal A",
+      kind: "personal",
+      ownerId: "user-a",
+      websocketUrl: "wss://relay.test/p",
+      publicKey: "a2V5LXA=",
+    });
+    session3.setReady(true, "supported");
+
+    const flipped = await modeChangedAttempt;
+    if (flipped.kind !== "ready") throw new Error("expected flipped ready");
+    expect(flipped.mode).toBe("direct");
+    expect(proxyPortFromSession(flipped.partition)).not.toBe(port1);
+  });
+});

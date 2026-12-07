@@ -186,6 +186,8 @@ export interface ElectronTabs {
    * reports: a tile bound to this guest and visible.
    */
   isTabViewed(tabId: string): boolean | null;
+  /** Every guest this stream has provisioned and not retired. */
+  liveTabs(): readonly BrowserViewNativeTabCapability[];
   hasDemand(): boolean;
   replayBindings(): void;
   connect(): void;
@@ -1044,6 +1046,13 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
           return;
       }
     },
+    liveTabs: () =>
+      Array.from(birthByRequestId.values()).flatMap((birth) => {
+        const provisioned = birth.provisioned;
+        return provisioned === null || birthStatus(birth) === "retired"
+          ? []
+          : [provisioned];
+      }),
     isTabViewed: (tabId) => {
       for (const birth of birthByRequestId.values()) {
         if (birth.create.tabId !== tabId) continue;

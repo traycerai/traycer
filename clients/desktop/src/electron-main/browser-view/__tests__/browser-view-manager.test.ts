@@ -96,6 +96,17 @@ const confirmAndLaunchExternalSchemeMock = vi.hoisted(() =>
  * Electron otherwise hides behind a `fromPartition` that happily returns the
  * partition being cleared.
  */
+const remoteSessions = vi.hoisted(() => new Set<object>());
+vi.mock("../remote-network/remote-networks", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../remote-network/remote-networks")>();
+  return {
+    ...actual,
+    isRemotePartitionSession: (candidate: object): boolean =>
+      remoteSessions.has(candidate) ||
+      actual.isRemotePartitionSession(candidate),
+  };
+});
 const partitionReleaseGates = vi.hoisted(
   () => new Map<string, Promise<void>>(),
 );
@@ -9079,5 +9090,77 @@ describe("BrowserViewManager orphan release", () => {
         connectionId: "connection-2",
       }),
     ).resolves.toBeNull();
+  });
+});
+
+describe("BrowserViewManager real tabs", () => {
+  afterEach(() => {
+    remoteSessions.clear();
+  });
+
+  it("closes only real tabs in the target window via closeRealTabs and scopes readRealTabClearSiteTarget to real tabs", async () => {
+    const harness = createHarness();
+    const keyRealWin1: BrowserViewTileKey = {
+      viewTabId: "vt-r1",
+      paneId: "pane-r1",
+      tileInstanceId: "tile-r1",
+      pageSessionId: "page-r1",
+    };
+    const keyLocalWin1: BrowserViewTileKey = {
+      viewTabId: "vt-l1",
+      paneId: "pane-l1",
+      tileInstanceId: "tile-l1",
+      pageSessionId: "page-l1",
+    };
+    const keyRealWin2: BrowserViewTileKey = {
+      viewTabId: "vt-r2",
+      paneId: "pane-r2",
+      tileInstanceId: "tile-r2",
+      pageSessionId: "page-r2",
+    };
+
+    const realWin1 = await attachNativeTab(
+      harness,
+      "window-1",
+      keyRealWin1,
+      "https://app.example/a",
+    );
+    const localWin1 = await attachNativeTab(
+      harness,
+      "window-1",
+      keyLocalWin1,
+      "https://app.example/b",
+    );
+    const realWin2 = await attachNativeTab(
+      harness,
+      "window-2",
+      keyRealWin2,
+      "https://app.example/c",
+    );
+    remoteSessions.add(realWin1.view.session);
+    remoteSessions.add(realWin2.view.session);
+
+    expect(
+      harness.manager.readClearSiteTarget("window-1", keyRealWin1),
+    ).toBeNull();
+    expect(
+      harness.manager.readRealTabClearSiteTarget("window-1", keyRealWin1),
+    ).toEqual({
+      domain: "app.example",
+      guestSession: realWin1.view.session,
+    });
+    expect(
+      harness.manager.readRealTabClearSiteTarget("window-1", keyLocalWin1),
+    ).toBeNull();
+
+    await harness.manager.closeRealTabs("window-1", [
+      realWin1.capability,
+      localWin1.capability,
+      realWin2.capability,
+    ]);
+
+    expect(realWin1.view.closeCalls).toBe(1);
+    expect(localWin1.view.closeCalls).toBe(0);
+    expect(realWin2.view.closeCalls).toBe(0);
   });
 });
