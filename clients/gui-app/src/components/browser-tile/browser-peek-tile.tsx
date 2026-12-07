@@ -28,6 +28,7 @@ import { BrowserDialogOverlay } from "./browser-dialog-overlay";
 import { BrowserStartPage } from "./browser-start-page";
 import { OpenOnThisPhoneButton } from "./open-on-this-phone-button";
 import { useBrowserAddressShortcut } from "@/lib/browser-view/tiles/browser-address-shortcut";
+import { useRemoteBrowserComputerName } from "@/hooks/browser/use-remote-browser-computer-name";
 import type { BrowserTileNode } from "./browser-tile-placement";
 import { useMaybeBrowserSessionsContext } from "@/components/epic-canvas/renderers/browser-sessions-context";
 import type { TileController } from "@/components/epic-canvas/renderers/tile-controller";
@@ -514,8 +515,10 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
 
   // Focus in the address field must also drop any page keys still forwarded to
   // the screencast, so typing a URL does not reach the remote page.
+  const remoteComputerName = useRemoteBrowserComputerName(node.hostId);
   const controller: TileController = {
     ...chrome.controller,
+    computerName: remoteComputerName,
     viewport: viewport.controller,
     onAddressFocusChange: (focused: boolean) => {
       if (focused) session.releaseForwardedPageKeys();

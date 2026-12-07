@@ -192,6 +192,7 @@ const CHROME_CONTROLLER: TileController = {
     annotate: false,
   },
   profile: "primary",
+  computerName: null,
   url: "https://example.com/",
   addressValue: "https://example.com/",
   selectAddressOnFocus: false,
@@ -475,6 +476,12 @@ function liveSessions(): BrowserSessionsState {
     lifecycle: "live",
     inventoryReady: true,
     canMaterializeElectron: true,
+    remoteDesktopAcceptance: null,
+    remoteDesktopPlacementPending: false,
+    openTabOnWindow: () => Promise.reject(new Error("not used")),
+    prepareOpenTabOnWindow: () => {
+      throw new Error("not used");
+    },
     connectionGeneration: 0,
     items: [],
     viewports: {

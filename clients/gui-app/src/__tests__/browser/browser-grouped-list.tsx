@@ -230,6 +230,12 @@ const liveState: BrowserSessionsState = {
   // This fixture seeds discovery; no local sessions inventory has arrived.
   inventoryReady: false,
   canMaterializeElectron: false,
+  remoteDesktopAcceptance: null,
+  remoteDesktopPlacementPending: false,
+  openTabOnWindow: () => Promise.reject(new Error("not used")),
+  prepareOpenTabOnWindow: () => {
+    throw new Error("not used");
+  },
   connectionGeneration: 0,
   items: [],
   viewports: {},

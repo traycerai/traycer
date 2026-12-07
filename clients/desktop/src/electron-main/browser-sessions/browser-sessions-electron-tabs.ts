@@ -140,6 +140,18 @@ export interface ElectronTabsOptions {
   readonly hostId: string;
   /** The window this stream belongs to; every native tab is born into it. */
   readonly windowId: string;
+  /**
+   * True when this stream connects to a remote computer rather than this
+   * machine's own host. Main decides partition placement from this rather
+   * than trusting a host-sent field.
+   */
+  readonly remoteRoute: boolean;
+  /**
+   * Whether `createElectronTab` may be admitted on this connection: always true
+   * for a local route; true on a remote route only after the host has accepted
+   * `remoteDesktopLifecycleReady` for this window.
+   */
+  readonly canAcceptCreate: () => boolean;
   readonly tabs: BrowserSessionsTabPort;
   /**
    * The live stream incarnation, read at call time rather than captured: a
@@ -595,6 +607,15 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
       }
       return existing.settled;
     }
+    if (!options.canAcceptCreate()) {
+      sendCreateFailure(
+        options,
+        frame,
+        "native_unavailable",
+        "Native tab placement is not accepted on this connection.",
+      );
+      return Promise.resolve();
+    }
 
     const tabKey = browserViewNativeTabKeyId({
       hostId: options.hostId,
@@ -629,11 +650,10 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
           sessionId: frame.sessionId,
           tabId: frame.tabId,
           requestedUrl: frame.requestedUrl,
-          // Relayed verbatim: the host owns which jar the guest is born into,
-          // and the seed goes to the one validated write path, which is in
-          // this process either way.
           profile: frame.profile,
-          seedStorageState: frame.seedStorageState,
+          remoteRoute: options.remoteRoute,
+          seedStorageState:
+            frame.profile === "isolated" ? null : frame.seedStorageState,
           connectionId: options.connectionId(),
         })
         .then((provisioned) => {
@@ -1221,6 +1241,7 @@ function sameCreate(
     left.tabId === right.tabId &&
     left.requestedUrl === right.requestedUrl &&
     left.reason === right.reason &&
+    left.profile === right.profile &&
     JSON.stringify(left.seedStorageState) ===
       JSON.stringify(right.seedStorageState)
   );

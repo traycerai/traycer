@@ -877,4 +877,227 @@ describe("RemoteNetworks", () => {
     expect(flipped.mode).toBe("direct");
     expect(proxyPortFromSession(flipped.partition)).not.toBe(port1);
   });
+
+  it("isolates a remote isolated session in memory with its own listener and credential and keeps it off disk and the index", async () => {
+    const row = makeRemoteEntry({
+      hostId: "host-a",
+      label: "Personal A",
+      kind: "personal",
+      ownerId: "user-a",
+      websocketUrl: "wss://relay.test/a",
+      publicKey: "a2V5LWE=",
+    });
+    const tunnelSession = new FakeTunnelSessionPort(true, "supported");
+    const networks = new RemoteNetworks({
+      userId: () => "user-a",
+      directory: {
+        resolve: async () => row,
+        peek: () => row,
+      },
+      openSession: () => tunnelSession,
+      closeGuests: async () => undefined,
+      lookup: async () => [],
+    });
+    activeNetworks.push(networks);
+
+    const home = await networks.ensure("host-a");
+    const iso1 = await networks.ensureIsolated("host-a", "sess-1");
+    const iso2 = await networks.ensureIsolated("host-a", "sess-2");
+    if (
+      home.kind !== "ready" ||
+      iso1.kind !== "ready" ||
+      iso2.kind !== "ready"
+    ) {
+      throw new Error("expected ready networks");
+    }
+
+    expect(iso1.partition.startsWith("traycer-remote-mem-isolated-")).toBe(
+      true,
+    );
+    expect(iso2.partition.startsWith("traycer-remote-mem-isolated-")).toBe(
+      true,
+    );
+    expect(iso1.partition).not.toBe(home.partition);
+    expect(iso1.partition).not.toBe(iso2.partition);
+    expect(iso1.mode).toBe(home.mode);
+
+    const portHome = proxyPortFromSession(home.partition);
+    const portIso1 = proxyPortFromSession(iso1.partition);
+    const portIso2 = proxyPortFromSession(iso2.partition);
+    expect(new Set([portHome, portIso1, portIso2]).size).toBe(3);
+
+    const credHome = networks.answerChallenge(makeProxyChallenge(portHome));
+    const credIso1 = networks.answerChallenge(makeProxyChallenge(portIso1));
+    const credIso2 = networks.answerChallenge(makeProxyChallenge(portIso2));
+    if (
+      credHome === null ||
+      credHome === "cancel" ||
+      credIso1 === null ||
+      credIso1 === "cancel" ||
+      credIso2 === null ||
+      credIso2 === "cancel"
+    ) {
+      throw new Error("expected credentials");
+    }
+    expect(credIso1).not.toEqual(credHome);
+    expect(credIso1).not.toEqual(credIso2);
+
+    const wrongCredConn = await connectSocket(
+      portIso1,
+      "localhost:5173",
+      credHome,
+    );
+    expect(wrongCredConn.head.startsWith("HTTP/1.1 407")).toBe(true);
+    await wrongCredConn.closed;
+    expect(tunnelSession.openedStreams).toHaveLength(0);
+
+    const rightCredPromise = connectSocket(
+      portIso1,
+      "localhost:5173",
+      credIso1,
+    );
+    await vi.waitFor(() => {
+      expect(tunnelSession.openedStreams).toHaveLength(1);
+    });
+    tunnelSession.openedStreams[0]?.emitAccept();
+    const rightCredConn = await rightCredPromise;
+    expect(rightCredConn.head).toBe("HTTP/1.1 200 Connection Established");
+
+    expect(remotePartitionsOfUser("user-a")).toEqual([home.partition]);
+    const onDisk = JSON.parse(
+      await readFile(browserRemotePartitionsFilePath(), "utf8"),
+    ) as { readonly entries: ReadonlyArray<{ readonly partition: string }> };
+    expect(onDisk.entries.map((entry) => entry.partition)).toEqual([
+      home.partition,
+    ]);
+  });
+
+  it("tears down an isolated partition and listener on release and holds re-ensure behind the release barrier", async () => {
+    const row = makeRemoteEntry({
+      hostId: "host-a",
+      label: "Personal A",
+      kind: "personal",
+      ownerId: "user-a",
+      websocketUrl: "wss://relay.test/a",
+      publicKey: "a2V5LWE=",
+    });
+    const networks = new RemoteNetworks({
+      userId: () => "user-a",
+      directory: {
+        resolve: async () => row,
+        peek: () => row,
+      },
+      openSession: () => new FakeTunnelSessionPort(true, "supported"),
+      closeGuests: async () => undefined,
+      lookup: async () => [],
+    });
+    activeNetworks.push(networks);
+
+    const home = await networks.ensure("host-a");
+    const iso1 = await networks.ensureIsolated("host-a", "sess-1");
+    if (home.kind !== "ready" || iso1.kind !== "ready") {
+      throw new Error("expected ready");
+    }
+    const isoPort1 = proxyPortFromSession(iso1.partition);
+
+    await expect(
+      networks.releaseIsolatedPartition(home.partition),
+    ).rejects.toThrow("non-isolated");
+
+    const clearStarted = Promise.withResolvers<void>();
+    const clearGate = Promise.withResolvers<void>();
+    state.clearHook = async (partition) => {
+      if (partition !== iso1.partition) return;
+      clearStarted.resolve();
+      await clearGate.promise;
+    };
+
+    const releasing = networks.releaseIsolatedPartition(iso1.partition);
+    await clearStarted.promise;
+    expect(networks.answerChallenge(makeProxyChallenge(isoPort1))).toBeNull();
+
+    const realConnect = state.realConnect;
+    if (realConnect === null) throw new Error("realConnect missing");
+    await expect(
+      new Promise<void>((resolve, reject) => {
+        const probe = realConnect({ host: "127.0.0.1", port: isoPort1 });
+        probe.once("connect", () => {
+          probe.destroy();
+          resolve();
+        });
+        probe.once("error", reject);
+      }),
+    ).rejects.toThrow();
+
+    let reEnsuredSettled = false;
+    const reEnsuring = networks
+      .ensureIsolated("host-a", "sess-1")
+      .then((answer) => {
+        reEnsuredSettled = true;
+        return answer;
+      });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(reEnsuredSettled).toBe(false);
+
+    state.clearHook = null;
+    clearGate.resolve();
+    await releasing;
+
+    const second = await reEnsuring;
+    if (second.kind !== "ready") throw new Error("expected second ready");
+    expect(second.partition).toBe(iso1.partition);
+    expect(proxyPortFromSession(second.partition)).not.toBe(isoPort1);
+  });
+
+  it("retires isolated listeners when followDirectory detects computer-removed", async () => {
+    let row: HostDirectoryEntry | null = makeRemoteEntry({
+      hostId: "host-a",
+      label: "Personal A",
+      kind: "personal",
+      ownerId: "user-a",
+      websocketUrl: "wss://relay.test/a",
+      publicKey: "a2V5LWE=",
+    });
+    const networks = new RemoteNetworks({
+      userId: () => "user-a",
+      directory: {
+        resolve: async () => row,
+        peek: () => row,
+      },
+      openSession: () => new FakeTunnelSessionPort(true, "supported"),
+      closeGuests: async () => undefined,
+      lookup: async () => [],
+    });
+    activeNetworks.push(networks);
+
+    const home = await networks.ensure("host-a");
+    const iso = await networks.ensureIsolated("host-a", "sess-follow");
+    if (home.kind !== "ready" || iso.kind !== "ready") {
+      throw new Error("expected ready");
+    }
+    const homePort = proxyPortFromSession(home.partition);
+    const isoPort = proxyPortFromSession(iso.partition);
+
+    row = null;
+    networks.followDirectory();
+
+    expect(networks.answerChallenge(makeProxyChallenge(homePort))).toBe(
+      "cancel",
+    );
+    expect(networks.answerChallenge(makeProxyChallenge(isoPort))).toBeNull();
+
+    const realConnect = state.realConnect;
+    if (realConnect === null) throw new Error("realConnect missing");
+    await expect(
+      new Promise<void>((resolve, reject) => {
+        const probe = realConnect({ host: "127.0.0.1", port: isoPort });
+        probe.once("connect", () => {
+          probe.destroy();
+          resolve();
+        });
+        probe.once("error", reject);
+      }),
+    ).rejects.toThrow();
+  });
 });

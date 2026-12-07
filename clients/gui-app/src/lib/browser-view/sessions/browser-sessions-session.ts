@@ -26,6 +26,7 @@ export interface BrowserSessionsSessionCallbacks {
     lifecycle: BrowserSessionsLifecycle,
     errorMessage: string | null,
     continuity: StreamContinuity,
+    remoteDesktopPlacementPending: boolean,
   ) => void;
   readonly onFrame: (frame: BrowserSessionsUxServerFrame) => void;
   readonly onTabBound: (capability: BrowserViewNativeTabCapability) => void;
@@ -95,6 +96,7 @@ function openIpcSession(
           event.lifecycle,
           event.errorMessage,
           event.continuity,
+          event.remoteDesktopPlacementPending,
         );
         return;
       case "frame":
@@ -127,7 +129,12 @@ function openIpcSession(
     // incarnations, so a late `failed` from a dead session would be reported
     // against the live one that replaced it.
     if (closed) return;
-    args.callbacks.onStatus("failed", "Browser sessions stream failed.", null);
+    args.callbacks.onStatus(
+      "failed",
+      "Browser sessions stream failed.",
+      null,
+      false,
+    );
   });
   return {
     send: (frame) => {
@@ -163,6 +170,7 @@ function openDirectSession(
             browserSessionsLifecycle(status, reason),
             browserSessionsError(status, reason),
             continuity,
+            false,
           );
         },
       },

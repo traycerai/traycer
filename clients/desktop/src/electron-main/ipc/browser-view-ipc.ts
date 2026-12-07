@@ -120,6 +120,7 @@ import { fetchRegisteredHostsViaHttp } from "@traycer-clients/shared/host-client
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { config } from "../../config";
 import { BrowserSessionsRegistry } from "../browser-sessions/browser-sessions-owner";
+import { readRemoteDesktopDeviceLabel } from "../browser-sessions/remote-device-label";
 import { lookup as lookupHost } from "node:dns/promises";
 import {
   clearRemoteSiteForUser,
@@ -127,6 +128,7 @@ import {
   RemoteNetworks,
 } from "../browser-view/remote-network/remote-networks";
 import {
+  isRemoteIsolatedPartition,
   removeRemotePartitions,
   setRemotePartitionRemovalHook,
 } from "../browser-view/remote-network/remote-partition-store";
@@ -466,8 +468,29 @@ export function registerBrowserViewIpc(
     },
     send: (windowId, channel, payload) =>
       bridge.safeSendToWindow(windowId, channel, payload),
+    resolvePartition: (input) => {
+      if (!input.remoteRoute) {
+        return partitionForProfile(input.profile, input.sessionId);
+      }
+      const ensured =
+        input.profile === "isolated"
+          ? remoteNetworks.ensureIsolated(input.hostId, input.sessionId)
+          : remoteNetworks.ensure(input.hostId);
+      return ensured.then((answer) => {
+        if (answer.kind !== "ready") {
+          throw new Error(
+            answer.kind === "unsupported"
+              ? "This computer does not support remote browser tunnels."
+              : "The remote browser network is not ready.",
+          );
+        }
+        return answer.partition;
+      });
+    },
     seedStorageState: async (input, webContents) => {
-      if (input.seedStorageState === null) return null;
+      if (input.seedStorageState === null || input.profile === "isolated") {
+        return null;
+      }
       // The seed's CLAIM. An observed frame names the domain it speaks for and
       // is checked against it; a seed names nothing, so the tab it is being
       // handed to is the claim - the one fact about this write that no sender
@@ -545,26 +568,30 @@ export function registerBrowserViewIpc(
       //
       // Isolated guests are never seeded (the host forces `seedStorageState`
       // to null at the placement seam), so nothing throwaway enters here.
-      primaryProfileSnapshots.retainSeededOrigins({ cookies: [], origins });
+      if (!remoteNetworks.isRemoteSession(webContents.session)) {
+        primaryProfileSnapshots.retainSeededOrigins({ cookies: [], origins });
+      }
       return { cookies: [], origins };
     },
     observePrimaryProfileOrigin: (url, webContents, profile) => {
-      // The primary capture reads the shared jar only. An isolated partition's
-      // origins must never enter it - the cookie-change observer takes the
-      // same early return before it attaches to a partition.
-      if (profile !== "primary") return;
+      // The primary capture reads the shared jar only. Isolated and remote
+      // partitions must never enter it.
+      if (
+        profile !== "primary" ||
+        remoteNetworks.isRemoteSession(webContents.session)
+      ) {
+        return;
+      }
       primaryProfileSnapshots.observe(url, webContents);
     },
     // Fire-and-forget on purpose, and safe to be: the clear's completion is
     // owed to whoever next materializes that partition, not to this caller,
-    // and `releaseBrowserViewSession` publishes it as a per-partition barrier
-    // that the guest birth awaits. Threading a promise back through here
-    // instead would give the manager an await it has nothing to do with, and
-    // would still not cover the release the ROUND-9 owed-debt path starts.
+    // and the partition release barrier is awaited before the next guest birth.
     releaseSessionStorage: (request) => {
-      void releaseBrowserViewSession(
-        partitionForProfile(request.profile, request.sessionId),
-      ).catch((error: unknown) => {
+      const release = isRemoteIsolatedPartition(request.partition)
+        ? remoteNetworks.releaseIsolatedPartition(request.partition)
+        : releaseBrowserViewSession(request.partition);
+      void release.catch((error: unknown) => {
         log.warn("[browser-view] isolated session release failed", {
           sessionId: request.sessionId,
           error: describeLogError(error),
@@ -841,6 +868,7 @@ export function registerBrowserViewIpc(
         bridge.authSession.off("change", onChange);
       };
     },
+    readDeviceLabel: () => readRemoteDesktopDeviceLabel(null),
     emit: (windowId, envelope) => {
       bridge.safeSendToWindow(
         windowId,
@@ -1211,7 +1239,7 @@ export function registerBrowserViewIpc(
       if (realTab !== null) {
         if (
           !(await confirmDestructiveInMain(
-            clearSiteConfirmation(realTab.domain),
+            clearRealTabSiteConfirmation(realTab.domain),
           ))
         ) {
           log.info("[browser-view] clearing one site was not confirmed");
@@ -1660,6 +1688,16 @@ function clearSiteConfirmation(domain: string): MainConfirmation {
     message: `Remove the saved session for ${domain}?`,
     detail:
       "Traycer removes its session data from the shared collection. You may be signed out on connected Traycer hosts. Other sites are untouched.",
+    confirmLabel: "Remove",
+  };
+}
+
+function clearRealTabSiteConfirmation(domain: string): MainConfirmation {
+  return {
+    title: "Remove this website session?",
+    message: `Remove the saved session for ${domain}?`,
+    detail:
+      "Traycer removes its session data on this device. You may be signed out here. Other sites and other devices are untouched.",
     confirmLabel: "Remove",
   };
 }

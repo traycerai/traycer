@@ -137,6 +137,7 @@ function createHarness(clock: HarnessClock, remoteDebuggingOn: boolean) {
     "https://example.test",
     identity("agent"),
     "primary",
+    "persist:traycer-browser",
     contents,
   );
   return { agentFocus, contents, entry, observed, navigations, reports };
@@ -324,6 +325,7 @@ describe("BrowserViewEntryFactory", () => {
       "https://example.test",
       identity("agent"),
       "primary",
+      "persist:traycer-browser",
       contents,
     );
     const navigationEnded = vi.spyOn(annotations, "end");

@@ -927,6 +927,7 @@ export type BrowserSessionsStreamEvent =
       readonly continuity: StreamContinuity;
       readonly lifecycle: BrowserSessionsLifecycle;
       readonly errorMessage: string | null;
+      readonly remoteDesktopPlacementPending: boolean;
     }
   | { readonly kind: "frame"; readonly frame: BrowserSessionsUxServerFrame }
   | {

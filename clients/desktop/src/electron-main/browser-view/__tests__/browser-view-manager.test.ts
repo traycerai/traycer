@@ -62,10 +62,11 @@ import type {
   BrowserAnnotationTheme,
 } from "../../../ipc-contracts/browser-annotation-types";
 import { ANNOTATION_BINDING_NAME } from "../annotation/browser-annotation-overlay-script";
-import type {
-  BrowserSessionCertificateErrorChange,
-  BrowserSessionDownloadChange,
-  BrowserSessionProfileRequest,
+import {
+  partitionForProfile,
+  type BrowserSessionCertificateErrorChange,
+  type BrowserSessionDownloadChange,
+  type BrowserSessionProfileRequest,
 } from "../browser-session";
 import {
   FROM_DEBUGGER,
@@ -990,6 +991,9 @@ type HarnessOptions = {
   readonly remoteDebuggingOn?: boolean;
   /** This desktop's local host id; tabs default to owner "host-1" (co-located). */
   readonly localHostId?: string | null;
+  readonly resolvePartition?: (
+    input: BrowserViewEnsureTab,
+  ) => string | Promise<string>;
 };
 
 /**
@@ -1344,6 +1348,10 @@ function createHarnessWithOptions(
           throw new Error(`unexpected browser-view channel: ${channel}`);
       }
     },
+    resolvePartition: (input) =>
+      harnessOptions?.resolvePartition !== undefined
+        ? harnessOptions.resolvePartition(input)
+        : partitionForProfile(input.profile, input.sessionId),
     // The real one validates and narrows; this harness is about the manager,
     // so it echoes what it was handed - the narrowing has its own suite.
     seedStorageState: async (input, webContents) => {
@@ -1359,7 +1367,10 @@ function createHarnessWithOptions(
       primaryProfileObservedUrls.push(url);
     },
     releaseSessionStorage: (request) => {
-      releasedIsolatedSessions.push(request);
+      releasedIsolatedSessions.push({
+        profile: request.profile,
+        sessionId: request.sessionId,
+      });
       changed();
     },
     hostPlatform: harnessOptions?.hostPlatform ?? "darwin",
@@ -1496,6 +1507,7 @@ async function attachNativeTab(
     tabId: key.pageSessionId,
     requestedUrl,
     profile: "primary",
+    remoteRoute: false,
     seedStorageState: null,
     connectionId: null,
   });
@@ -1565,6 +1577,7 @@ describe("BrowserViewManager isolated sessions", () => {
       tabId,
       requestedUrl: `https://example.com/${tabId}`,
       profile: "isolated",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -1609,6 +1622,7 @@ describe("BrowserViewManager isolated sessions", () => {
       tabId: "tab-1",
       requestedUrl: "https://example.com/shared",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -1691,6 +1705,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: BASE_TILE_KEY.pageSessionId,
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -2613,6 +2628,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "tab-1",
       requestedUrl: "https://example.com/target",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: {
         cookies: [],
         origins: [
@@ -2694,6 +2710,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -2741,6 +2758,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -2802,6 +2820,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -3166,6 +3185,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -3211,6 +3231,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "tab-1",
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     } as const;
@@ -3240,6 +3261,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "tab-1",
       requestedUrl: "https://example.com/target",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -3268,6 +3290,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "tab-1",
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -3291,6 +3314,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "tab-1",
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     } as const;
@@ -3343,6 +3367,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -3396,6 +3421,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         ...nativeKey,
         requestedUrl: "https://example.com/",
         profile: "primary",
+        remoteRoute: false,
         seedStorageState: null,
         connectionId: null,
       });
@@ -3431,6 +3457,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -3467,6 +3494,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         ...nativeKey,
         requestedUrl: "https://example.com/",
         profile: "primary",
+        remoteRoute: false,
         seedStorageState: null,
         connectionId: null,
       });
@@ -3619,6 +3647,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -3660,6 +3689,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "tab-1",
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -3691,6 +3721,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -3824,6 +3855,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -3918,6 +3950,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -4002,6 +4035,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     } as const;
@@ -4054,6 +4088,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "tab-1",
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: {
         cookies: [],
         origins: [
@@ -4107,6 +4142,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "tab-1",
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     } as const;
@@ -4172,6 +4208,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "tab-1",
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     } as const;
@@ -4200,6 +4237,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "tab-1",
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     } as const;
@@ -4238,6 +4276,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -4294,6 +4333,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/",
       profile: "primary" as const,
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     };
@@ -4441,6 +4481,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "tab-1",
       requestedUrl: "https://example.com/",
       profile: "primary" as const,
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     };
@@ -4491,6 +4532,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "tab-closing",
       requestedUrl: "https://example.com/closing",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -4500,6 +4542,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "tab-remaining",
       requestedUrl: "https://example.com/remaining",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -4513,6 +4556,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "tab-shared-window-1",
       requestedUrl: "https://example.com/shared-1",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -4522,6 +4566,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "tab-shared-window-2",
       requestedUrl: "https://example.com/shared-2",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -4560,6 +4605,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "primary-tab",
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -4570,6 +4616,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "isolated-tab",
       requestedUrl: "https://example.com/private",
       profile: "isolated",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -4580,6 +4627,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "provisional-tab",
       requestedUrl: "https://example.com/provisional",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -4600,6 +4648,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "accepted-tab",
       requestedUrl: "https://example.com/accepted",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -4610,6 +4659,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "provisional-tab",
       requestedUrl: "https://example.com/provisional",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -4629,6 +4679,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "provisional-tab",
       requestedUrl: "https://example.com/provisional",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -4638,6 +4689,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "accepted-tab",
       requestedUrl: "https://example.com/accepted",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -4661,6 +4713,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -4917,6 +4970,7 @@ describe("BrowserViewManager host window renderer reset", () => {
       tabId: "tab-1",
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -6133,6 +6187,7 @@ describe("BrowserViewManager renderer guest capability", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/target",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: {
         cookies: [],
         origins: [
@@ -6200,6 +6255,7 @@ describe("BrowserViewManager renderer guest capability", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -6236,6 +6292,7 @@ describe("BrowserViewManager renderer guest capability", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -6263,6 +6320,7 @@ describe("BrowserViewManager renderer guest capability", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -6291,6 +6349,7 @@ describe("BrowserViewManager renderer guest capability", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/",
       profile: "primary" as const,
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     };
@@ -6343,6 +6402,7 @@ describe("BrowserViewManager renderer guest capability", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -6370,6 +6430,7 @@ describe("BrowserViewManager renderer guest capability", () => {
         tabId,
         requestedUrl: `https://example.com/${tabId}`,
         profile: "isolated",
+        remoteRoute: false,
         seedStorageState: null,
         connectionId: null,
       });
@@ -6413,6 +6474,7 @@ describe("BrowserViewManager renderer guest capability", () => {
       tabId: "tab-1",
       requestedUrl: "https://example.com/private",
       profile: "isolated",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     } as const;
@@ -6452,6 +6514,7 @@ describe("BrowserViewManager renderer guest capability", () => {
       tabId: "tab-1",
       requestedUrl: "https://example.com/private",
       profile: "isolated",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     } as const;
@@ -6494,6 +6557,7 @@ describe("BrowserViewManager renderer guest capability", () => {
       tabId: "tab-1",
       requestedUrl: "https://example.com/private",
       profile: "isolated",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     } as const;
@@ -6559,6 +6623,7 @@ describe("BrowserViewManager renderer guest capability", () => {
       tabId: "tab-2",
       requestedUrl: "https://example.com/private/second",
       profile: "isolated",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -6586,6 +6651,7 @@ describe("BrowserViewManager renderer guest capability", () => {
       sessionId: isolatedSession,
       requestedUrl: "https://example.com/private",
       profile: "isolated",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     } as const;
@@ -6636,6 +6702,7 @@ describe("BrowserViewManager renderer guest capability", () => {
       tabId: "tab-1",
       requestedUrl: "https://example.com/private",
       profile: "isolated",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     } as const;
@@ -6683,6 +6750,7 @@ describe("BrowserViewManager renderer guest capability", () => {
         tabId,
         requestedUrl: `https://example.com/private/${tabId}`,
         profile: "isolated",
+        remoteRoute: false,
         seedStorageState: null,
         connectionId: null,
       }) as const;
@@ -6757,6 +6825,7 @@ describe("BrowserViewManager renderer guest capability", () => {
       tabId: "tab-1",
       requestedUrl: "https://example.com/private",
       profile: "isolated",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     } as const;
@@ -6804,6 +6873,7 @@ describe("BrowserViewManager renderer guest capability", () => {
       ...nativeKey,
       requestedUrl,
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -6845,6 +6915,7 @@ describe("BrowserViewManager renderer guest capability", () => {
         ...nativeKey,
         requestedUrl: "https://example.com/failed",
         profile: "primary",
+        remoteRoute: false,
         seedStorageState: null,
         connectionId: null,
       }),
@@ -6867,6 +6938,7 @@ describe("BrowserViewManager renderer guest capability", () => {
         ...nativeKey,
         requestedUrl: "https://example.com/sync-throw",
         profile: "primary",
+        remoteRoute: false,
         seedStorageState: null,
         connectionId: null,
       }),
@@ -6891,6 +6963,7 @@ describe("BrowserViewManager renderer guest capability", () => {
       tabId: "tab-1",
       requestedUrl: "https://example.com/isolated",
       profile: "isolated",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -6928,6 +7001,7 @@ describe("BrowserViewManager renderer guest capability", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -6948,6 +7022,7 @@ describe("BrowserViewManager renderer guest capability", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -6984,6 +7059,7 @@ describe("BrowserViewManager renderer guest capability", () => {
       ...nativeKey,
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     });
@@ -7017,6 +7093,7 @@ describe("BrowserViewManager cross-window tab move (re-homed by replacement)", (
     readonly tabId: string;
     readonly requestedUrl: string;
     readonly profile: "primary";
+    readonly remoteRoute: false;
     readonly seedStorageState: null;
     readonly connectionId: null;
   } {
@@ -7024,6 +7101,7 @@ describe("BrowserViewManager cross-window tab move (re-homed by replacement)", (
       ...NATIVE_KEY,
       requestedUrl: "https://example.com/",
       profile: "primary",
+      remoteRoute: false,
       seedStorageState: null,
       connectionId: null,
     };
@@ -8921,6 +8999,7 @@ describe("BrowserViewManager orphan release", () => {
     tabId: BASE_TILE_KEY.pageSessionId,
     requestedUrl: "https://example.com/",
     profile: "primary" as const,
+    remoteRoute: false,
     seedStorageState: null,
     connectionId,
   });
@@ -9162,5 +9241,114 @@ describe("BrowserViewManager real tabs", () => {
     expect(realWin1.view.closeCalls).toBe(1);
     expect(localWin1.view.closeCalls).toBe(0);
     expect(realWin2.view.closeCalls).toBe(0);
+  });
+});
+
+describe("BrowserViewManager remote partition resolution before navigation", () => {
+  it("awaits remote resolvePartition (proxy in place) before attaching the guest or navigating", async () => {
+    const partitionDeferred = Promise.withResolvers<string>();
+    const harness = createHarnessWithOptions({
+      resolvePartition: () => partitionDeferred.promise,
+    });
+
+    const ensuring = harness.manager.ensureTab("window-1", {
+      hostId: "remote-host-1",
+      sessionId: "sess-1",
+      tabId: "tab-1",
+      requestedUrl: "http://localhost:5173/app",
+      profile: "primary",
+      remoteRoute: true,
+      seedStorageState: null,
+      connectionId: null,
+    });
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(harness.attachMints).toEqual([]);
+    expect(harness.guests).toEqual([]);
+
+    partitionDeferred.resolve("persist:traycer-remote-abc123");
+    const capability = await ensuring;
+
+    expect(harness.attachMints).toHaveLength(1);
+    expect(harness.attachMints[0]?.partition).toBe(
+      "persist:traycer-remote-abc123",
+    );
+    await harness.manager.acceptTab(capability);
+    const guest = harness.guests[0];
+    if (guest === undefined) throw new Error("expected guest");
+    await vi.waitFor(() =>
+      expect(guest.loadUrls).toEqual([
+        "about:blank",
+        "http://localhost:5173/app",
+      ]),
+    );
+    expect(capability).toMatchObject({
+      hostId: "remote-host-1",
+      sessionId: "sess-1",
+      tabId: "tab-1",
+    });
+  });
+
+  it("never attaches a guest or navigates when remote resolvePartition fails", async () => {
+    const harness = createHarnessWithOptions({
+      resolvePartition: () =>
+        Promise.reject(new Error("The remote browser network is not ready.")),
+    });
+
+    await expect(
+      harness.manager.ensureTab("window-1", {
+        hostId: "remote-host-1",
+        sessionId: "sess-1",
+        tabId: "tab-1",
+        requestedUrl: "http://localhost:5173/app",
+        profile: "primary",
+        remoteRoute: true,
+        seedStorageState: null,
+        connectionId: null,
+      }),
+    ).rejects.toThrow("The remote browser network is not ready.");
+
+    expect(harness.attachMints).toEqual([]);
+    expect(harness.guests).toEqual([]);
+  });
+
+  it("never returns a real-tab clear-site target for an isolated session on a remote partition", async () => {
+    const harness = createHarnessWithOptions({
+      resolvePartition: () => "traycer-remote-mem-isolated-deadbeef",
+    });
+    const key: BrowserViewTileKey = {
+      viewTabId: "vt-iso",
+      paneId: "pane-iso",
+      tileInstanceId: "tile-iso",
+      pageSessionId: "tab-iso",
+    };
+
+    const capability = await harness.manager.ensureTab("window-1", {
+      hostId: "remote-host-1",
+      sessionId: "sess-iso",
+      tabId: key.pageSessionId,
+      requestedUrl: "https://app.example/private",
+      profile: "isolated",
+      remoteRoute: true,
+      seedStorageState: null,
+      connectionId: null,
+    });
+    await harness.manager.acceptTab(capability);
+    const guest = harness.guests[0];
+    if (guest === undefined) throw new Error("expected guest");
+    remoteSessions.add(guest.session);
+    expect(
+      harness.manager.attachSurface("window-1", {
+        ...capability,
+        bindingId: "binding-iso",
+        surface: key,
+      }),
+    ).toBe(true);
+    guest.emit("did-navigate", {}, "https://app.example/private", 200, "OK");
+
+    expect(
+      harness.manager.readRealTabClearSiteTarget("window-1", key),
+    ).toBeNull();
   });
 });
