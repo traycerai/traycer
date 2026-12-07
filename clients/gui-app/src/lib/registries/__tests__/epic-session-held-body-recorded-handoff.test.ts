@@ -172,6 +172,80 @@ function holdNextPrepareReply(): {
   };
 }
 
+interface HeldPrepareReply {
+  readonly update: Uint8Array | null | undefined;
+  release(): void;
+}
+
+/**
+ * Holds each prepare result that a `next()` call is waiting for, in order,
+ * through one worker wrapper. A result nobody is waiting for passes through.
+ */
+function holdPrepareReplies(): {
+  readonly cancelled: Promise<void>;
+  readonly requests: readonly CarryRequest[];
+  next(): Promise<HeldPrepareReply>;
+} {
+  const spawn = getEpicRuntimeWorkerFactoryOverride();
+  assertTestFixture(spawn, "expected the release rig's worker factory");
+  const requests: CarryRequest[] = [];
+  const waiting: ((reply: HeldPrepareReply) => void)[] = [];
+  let notifyCancelled: () => void = () => {};
+  const cancelled = new Promise<void>((resolve) => {
+    notifyCancelled = resolve;
+  });
+  __setEpicRuntimeWorkerFactoryForTests(() => {
+    const worker = spawn();
+    const prepares = new Map<number, Uint8Array | null | undefined>();
+    return {
+      ...worker,
+      postMessage: (message, transfer) => {
+        worker.postMessage(message, transfer);
+        if (
+          !isMainToWorkerFrame(message) ||
+          message.frame !== "call" ||
+          message.call.kind !== "body/accept-carry"
+        )
+          return;
+        const { request } = message.call;
+        requests.push(request);
+        if (request.admission === "cancel") notifyCancelled();
+        if (request.admission === "prepare")
+          prepares.set(message.callId, request.update);
+      },
+      addEventListener: (type, listener) => {
+        worker.addEventListener(type, (event: BridgeMessageEventLike) => {
+          const callId =
+            isWorkerToMainFrame(event.data) && event.data.frame === "result"
+              ? event.data.callId
+              : undefined;
+          const resolve = waiting.at(0);
+          if (
+            callId === undefined ||
+            !prepares.has(callId) ||
+            resolve === undefined
+          ) {
+            listener(event);
+            return;
+          }
+          waiting.shift();
+          const update = prepares.get(callId);
+          prepares.delete(callId);
+          resolve({ update, release: () => listener(event) });
+        });
+      },
+    };
+  });
+  return {
+    cancelled,
+    requests,
+    next: () =>
+      new Promise<HeldPrepareReply>((resolve) => {
+        waiting.push(resolve);
+      }),
+  };
+}
+
 function insertText(fragment: Y.XmlFragment, text: string): void {
   const paragraph = fragment.get(0);
   if (!(paragraph instanceof Y.XmlElement))
@@ -832,7 +906,8 @@ it("recaptures a late tail after an equality-only prepare is cancelled", async (
   const { rig, savedSeed } = await openRecordedRelease(name);
   const netZero = makeOwedNetZeroCut(rig);
   await rig.send();
-  const prepare = holdNextPrepareReply();
+  const attempts = holdPrepareReplies();
+  const first = attempts.next();
   const seeding = rig.computerSeeds(savedSeed(netZero));
   const { held, fragment } = await heldSource(rig, name);
   const handoff = prepareRecordingHandoff(
@@ -844,27 +919,40 @@ it("recaptures a late tail after an equality-only prepare is cancelled", async (
   const before = held.source.readOwedBodyCuts?.(rig.artifactId) ?? [];
   expect(before).toHaveLength(2);
 
-  await prepare.ready;
+  const prepare = await first;
   await seeding;
-  expect(prepare.requestUpdate()).toBeNull();
+  expect(prepare.update).toBeNull();
   // Installing an authority seed can reconcile its existing delete ranges.
   const writesBeforeCommit = rig.snapshot().computerWrites;
   insertText(fragment, "late-tail");
   expect(held.source.readOwedBodyCuts?.(rig.artifactId)).toHaveLength(3);
 
+  const recaptured = attempts.next();
   prepare.release();
-  await prepare.cancelled;
+  await attempts.cancelled;
   expect(held.source.readOwedBodyCuts?.(rig.artifactId)).toHaveLength(3);
-  await rig.computerEdits(() => {}, 73, "now");
+  // Typing continues: a key arrives in the recaptured attempt's window too.
+  const second = await recaptured;
+  insertText(fragment, "second-late-tail");
+  second.release();
   await rig.reaches({
-    text: ["published words vn2a vn2b late-tail"],
+    text: ["published words vn2a vn2b late-tail second-late-tail"],
     order: "exact",
   });
+  // One extra round for the equality-only prepare, then the recaptured
+  // attempt commits with the key typed during its own prepare.
+  expect(
+    attempts.requests.flatMap(({ admission }) =>
+      admission === undefined ? [] : [admission],
+    ),
+  ).toEqual(["prepare", "cancel", "prepare", "commit"]);
   const installed = handoff.installed();
   assertTestFixture(
     installed,
     "expected recaptured equality reservation to install",
   );
-  expect(JSON.stringify(installed.fragment.toJSON())).toContain("late-tail");
+  expect(JSON.stringify(installed.fragment.toJSON())).toContain(
+    "late-tail second-late-tail",
+  );
   expect(rig.snapshot().computerWrites).toBe(writesBeforeCommit + 1);
 });
