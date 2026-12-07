@@ -17,7 +17,9 @@ export function PersonalRowNoteText(props: {
   return (
     <span data-testid="env-row-own-value">
       {note.hostName} uses:{" "}
-      <span className="font-mono break-all">{note.value}</span>
+      <span className="font-mono break-all whitespace-pre-wrap">
+        {note.value}
+      </span>
       {" · "}
       <Button
         type="button"

@@ -1,19 +1,51 @@
-// One copy the host and the app both draw a held change's line from. Each line
-// reaches only the person's screen: the review and move sheets, and the host's
-// `environment.review` answer to the app. Nothing writes one down.
+// One copy the host and the app both draw a held change's line from. The
+// review and move sheets show the text as typed (`heldFactsForScreen`). The
+// host's `environment.review` answer, whose lines the app does not draw, keeps
+// a key-shaped piece as `•••` (`heldFactsOf`).
 import { z } from "zod";
+import { classifyCredential } from "@traycer/protocol/environment/credential-rule";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
 export const PIECE_SEPARATORS = /[\s=&?:,;"']+/;
 
 const SHOWN_MAX = 8192;
+const MASK = "•••";
+const PIECES = new RegExp(`(${PIECE_SEPARATORS.source})`);
 
-function shown(text: string): string | null {
+/** The migrator's rule decides (`classifyCredential`); a piece after a credential's name also reads `•••`. */
+function masked(text: string): string {
+  return (
+    text
+      .split(PIECES)
+      .map((piece, index, parts) => {
+        // Odd indexes are the separators the split kept.
+        if (index % 2 === 1) return piece;
+        const name = index >= 2 ? (parts[index - 2] ?? "") : "";
+        return classifyCredential({ name, value: piece }).credentialLike
+          ? MASK
+          : piece;
+      })
+      .join("")
+      // A whole word the pieces hide, a URL with a password among them.
+      .split(/(\s+)/)
+      .map((word) =>
+        classifyCredential({ name: "", value: word }).credentialLike
+          ? MASK
+          : word,
+      )
+      .join("")
+  );
+}
+
+/** A line as the person's screen shows it: the text as typed, bounded; null when blank. */
+export function heldText(text: string): string | null {
   const bounded = text.slice(0, SHOWN_MAX);
   return bounded.trim().length === 0 ? null : bounded;
 }
 
-export { shown as heldText };
+function maskedLine(text: string): string | null {
+  return heldText(masked(text));
+}
 
 export interface HeldFacts {
   readonly command: string | null;
@@ -48,15 +80,33 @@ const heldSetupScriptValueSchema = lazySchema(() =>
 );
 const heldStringValueSchema = lazySchema(() => z.object({ value: z.string() }));
 
+interface HeldEntry {
+  readonly kind: string;
+  readonly key: string;
+  readonly value: unknown;
+}
+
+/**
+ * For the host's `environment.review` answer, which leaves the person's
+ * screen: a key-shaped piece reads `•••`.
+ */
+export function heldFactsOf(entry: HeldEntry): HeldFacts {
+  return factsOf(entry, maskedLine);
+}
+
+/** For the review and move sheets alone: each line as typed. */
+export function heldFactsForScreen(entry: HeldEntry): HeldFacts {
+  return factsOf(entry, heldText);
+}
+
 /**
  * A value that does not parse for its kind has no facts. A skill's description and
  * a definition's harness are never filled: nothing on this host knows them.
  */
-export function heldFactsOf(entry: {
-  readonly kind: string;
-  readonly key: string;
-  readonly value: unknown;
-}): HeldFacts {
+function factsOf(
+  entry: HeldEntry,
+  shown: (text: string) => string | null,
+): HeldFacts {
   switch (entry.kind) {
     case "mcp_server": {
       const parsed = heldStdioDefinitionSchema.safeParse(entry.value);

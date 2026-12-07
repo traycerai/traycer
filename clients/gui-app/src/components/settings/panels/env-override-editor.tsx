@@ -404,13 +404,14 @@ function EnvOverrideRow(props: {
   const { entry, otherKeys, disabled, onCommit, onDelete } = props;
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<Draft>(() => draftOf(entry));
-  // After a completed save or stale refusal, follow the authoritative value
-  // until the next edit, so a normalized or superseded draft is not resubmitted.
+  // Until the person edits, and again after a completed save or stale
+  // refusal, the draft follows the stored value: an untouched, normalized or
+  // superseded draft is never written back over it.
   const [seenSavedRow, setSeenSavedRow] = useState(props.savedRow);
   const saved =
     props.savedRow !== seenSavedRow && props.savedRow?.key === entry.key;
   if (props.savedRow !== seenSavedRow) setSeenSavedRow(props.savedRow);
-  const [following, setFollowing] = useState(false);
+  const [following, setFollowing] = useState(true);
   const [seenRefusal, setSeenRefusal] = useState(
     () => props.staleRefusal?.seq ?? 0,
   );

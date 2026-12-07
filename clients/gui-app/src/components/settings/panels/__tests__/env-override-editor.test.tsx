@@ -674,6 +674,28 @@ describe("EnvOverrideEditor saved multi-line value", () => {
     expect(onCommit).toHaveBeenCalledWith("NOTES", "NOTES", "a\nb");
   });
 
+  it("keeps a value stored from elsewhere when an untouched field is blurred", () => {
+    const onCommit = vi.fn<EnvCommit>();
+    const input = {
+      onCommit,
+      onDelete: vi.fn<EnvDelete>(),
+    };
+    const view = renderEditor({
+      ...input,
+      overrides: [{ key: "NOTES", value: "old" }],
+    });
+
+    view.rerender(
+      editorElement({ ...input, overrides: [{ key: "NOTES", value: "new" }] }),
+    );
+    const field = screen.getByLabelText("Value for NOTES");
+    field.focus();
+    fireEvent.blur(field);
+
+    expect(onCommit).not.toHaveBeenCalled();
+    expect(field).toHaveProperty("value", "new");
+  });
+
   it("shows a saved value with only a CR in a multi-line field", () => {
     renderEditor({
       overrides: [{ key: "NOTES", value: "a\rb" }],

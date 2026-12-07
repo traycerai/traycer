@@ -1,6 +1,6 @@
 import { z } from "zod";
 import {
-  heldFactsOf,
+  heldFactsForScreen,
   heldText,
   type HeldFacts,
 } from "@traycer/protocol/host/environment/held-facts";
@@ -161,7 +161,7 @@ function mcpValue(key: string, value: unknown): TeamReviewValue {
   return {
     kind: "mcp",
     reference: null,
-    command: heldFactsOf({ kind: "mcp_server", key, value }).command,
+    command: heldFactsForScreen({ kind: "mcp_server", key, value }).command,
     groups: toolGroups(legacy.data.toolToggles),
     offFor: [],
   };
@@ -184,7 +184,7 @@ function factsValue(
     !configurationTextValueSchema.safeParse(value).success
   )
     return UNREADABLE;
-  const facts = heldFactsOf({ kind, key, value });
+  const facts = heldFactsForScreen({ kind, key, value });
   return {
     kind: "facts",
     facts: {

@@ -9,7 +9,7 @@ import {
   type EnvironmentReviewEntryV12,
   type EnvironmentWriteOutcome,
 } from "@traycer/protocol/host/environment-schemas";
-import { heldFactsOf } from "@traycer/protocol/host/environment/held-facts";
+import { heldFactsForScreen } from "@traycer/protocol/host/environment/held-facts";
 import {
   settingValueSchema,
   type SettingValue,
@@ -142,7 +142,11 @@ export async function readProjectedReviewHolds<Projection>(
       hostId: entry.hostId,
       heldAt: entry.heldAt,
       ...(entry.op === "put"
-        ? heldFactsOf({ kind: entry.kind, key: entry.key, value: entry.value })
+        ? heldFactsForScreen({
+            kind: entry.kind,
+            key: entry.key,
+            value: entry.value,
+          })
         : NO_HELD_FACTS),
       // authn's held change names no trigger for any kind it holds.
       event: null,
