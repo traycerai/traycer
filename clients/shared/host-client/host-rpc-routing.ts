@@ -1145,6 +1145,7 @@ export const HOST_STREAM_RPC_ROUTES = {
   "host.sandbox.egress.subscribe": "target-host",
   "host.tunnel.open": "target-host",
   "loopbackTunnel.open": "target-host",
+  "loopbackTunnel.openForSession": "target-host",
   "managedCommand.subscribeBotOutput": "target-host",
   "managedCommand.subscribeOutput": "target-host",
   "migration.run": "target-host",

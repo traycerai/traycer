@@ -31,6 +31,7 @@ import {
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import {
   HOST_TUNNEL_OPEN_METHOD,
+  LOOPBACK_SESSION_TUNNEL_OPEN_METHOD,
   LOOPBACK_TUNNEL_OPEN_METHOD,
   streamMethodForbidsChunking,
   streamMethodIsTunnel,
@@ -217,6 +218,7 @@ const BULK_QOS_STREAM_METHODS: ReadonlySet<string> = new Set([
   // does; its own per-stream window (`tunnel-stream.ts`) sits above this.
   HOST_TUNNEL_OPEN_METHOD,
   LOOPBACK_TUNNEL_OPEN_METHOD,
+  LOOPBACK_SESSION_TUNNEL_OPEN_METHOD,
 ]);
 
 function qosForStreamMethod(method: string): QosClassValue {
