@@ -663,6 +663,18 @@ export function isSettingsSectionVisible(
   return visibleSettingsSections().some((section) => section.id === sectionId);
 }
 
+/**
+ * The section a page shows for `requested`: itself while this build offers
+ * it, else the page that replaced it (`RETIRED_SECTION_REPLACEMENTS`). One
+ * with no replacement, such as a dev-only proof page, stays itself.
+ */
+export function shownSettingsSection(
+  requested: SettingsSectionId,
+): SettingsSectionId {
+  if (isSettingsSectionVisible(requested)) return requested;
+  return RETIRED_SECTION_REPLACEMENTS[requested] ?? requested;
+}
+
 // No `HOST_SCOPED_SECTION_IDS` / `isHostScopedSection` helper here. Whether a
 // section is host-scoped is already stated by `group: "host"` in the table
 // above, and the sidebar is the only thing that asks. A derived Set plus a

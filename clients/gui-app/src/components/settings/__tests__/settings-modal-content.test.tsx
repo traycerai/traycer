@@ -8,6 +8,19 @@ vi.mock("@/components/settings/environment-picker", () => ({
   EnvironmentPickUpkeep: () => null,
 }));
 
+// A Local pick swaps a page's panel for the Move page; this suite holds the
+// section the gate receives, which is what decides which page that is.
+vi.mock("@/components/settings/environment/local-move-page", () => ({
+  LocalMovePageOr: (props: {
+    readonly section: string;
+    readonly children: React.ReactNode;
+  }) => (
+    <div data-section={props.section} data-testid="local-move-gate-probe">
+      {props.children}
+    </div>
+  ),
+}));
+
 vi.mock("@/components/settings/settings-sidebar", () => ({
   SettingsSidebar: () => <div data-testid="settings-sidebar-probe" />,
 }));
@@ -57,7 +70,10 @@ vi.mock("@/lib/soundtrack/manifest", async (importOriginal) => ({
   soundtrackOffered: () => soundtrackOfferedMock.value,
 }));
 
-import { SettingsModalContent } from "@/components/settings/settings-modal-content";
+import {
+  SettingsModalContent,
+  SettingsPanelForSection,
+} from "@/components/settings/settings-modal-content";
 
 describe("<SettingsModalContent />", () => {
   afterEach(() => {
@@ -86,6 +102,17 @@ describe("<SettingsModalContent />", () => {
   it("opens the Sandboxes page for a modal opened on the retired Machine setup", () => {
     render(<SettingsModalContent section="machine-setup" />);
 
+    expect(screen.getByTestId("sandboxes-page-probe")).toBeTruthy();
+  });
+
+  // A tab that remembers Machine setup is shown through `lastPath`, so the
+  // route's redirect never runs and the panel itself must resolve it.
+  it("hands the Local-move gate and the panel Sandboxes for a remembered retired Machine setup", () => {
+    render(<SettingsPanelForSection section="machine-setup" />);
+
+    expect(screen.getByTestId("local-move-gate-probe").dataset.section).toBe(
+      "sandboxes",
+    );
     expect(screen.getByTestId("sandboxes-page-probe")).toBeTruthy();
   });
 

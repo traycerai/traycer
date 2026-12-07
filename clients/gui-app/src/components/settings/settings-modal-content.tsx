@@ -10,7 +10,7 @@ import { SettingsDensityContext } from "@/providers/settings-density-context";
 import { SettingsSidebar } from "@/components/settings/settings-sidebar";
 import {
   isSettingsSectionVisible,
-  RETIRED_SECTION_REPLACEMENTS,
+  shownSettingsSection,
   type SettingsSectionId,
 } from "@/lib/settings-sections";
 import { BrowserSettingsPanel } from "@/components/settings/panels/browser-settings-panel";
@@ -70,10 +70,10 @@ export function SettingsModalContent(
   props: SettingsModalContentProps,
 ): ReactNode {
   const { setSection } = useSystemTabModalActions();
-  const requested: SettingsSectionId = props.section ?? "general";
-  const section: SettingsSectionId = isSettingsSectionVisible(requested)
-    ? requested
-    : (RETIRED_SECTION_REPLACEMENTS[requested] ?? "general");
+  const shown = shownSettingsSection(props.section ?? "general");
+  const section: SettingsSectionId = isSettingsSectionVisible(shown)
+    ? shown
+    : "general";
   const held = useOpenSettingsHost();
   const content = (
     <SettingsDensityContext.Provider value="compact">
@@ -112,8 +112,8 @@ const SETTINGS_PANELS = {
   "getting-started": GettingStartedSettingsPanel,
   general: GeneralSettingsPanel,
   browser: BrowserSettingsPanel,
-  // Retired: `SettingsModalContent` opens their replacement instead
-  // (`RETIRED_SECTION_REPLACEMENTS`), as their routes redirect there.
+  // Retired: `SettingsPanelForSection` shows their replacement instead
+  // (`shownSettingsSection`), as their routes redirect there.
   "browser-agent-access": PermissionsSettingsPanel,
   appearance: AppearanceSettingsPanel,
   layout: LayoutSettingsPanel,
@@ -151,7 +151,9 @@ const SETTINGS_PANELS = {
 export function SettingsPanelForSection(props: {
   readonly section: SettingsSectionId;
 }): ReactNode {
-  const { section } = props;
+  // Resolved before anything reads it: a tab can remember a retired section's
+  // path without its route's redirect ever running.
+  const section = shownSettingsSection(props.section);
   // The one mount point for the settings-search reveal watcher, and the reason
   // it sits here rather than in either surface: both the modal and the routed
   // tab render their panel THROUGH this function, so one watcher covers both
