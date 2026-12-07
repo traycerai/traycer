@@ -56,7 +56,7 @@ import {
   type EnvironmentAnswer,
   type EnvironmentCloud,
 } from "./environment-cloud";
-import { readConfigurationHistoryAnswer } from "./configuration-hosts";
+import { readConfigurationHistory } from "./configuration-hosts";
 import { isHostNotBound } from "./expected-host";
 
 function mutationOutcome(answer: EnvironmentAnswer): {
@@ -174,15 +174,13 @@ async function itemWriteOutcome(
       let changedBy: string | null = null;
       try {
         // The row the refusal named: for a rename, either side.
-        const history = await readConfigurationHistoryAnswer(cloud, {
+        const history = await readConfigurationHistory(cloud, {
           environmentId,
           subject: { kind, key: current.key },
         });
-        const matching = history
-          .entries()
-          .filter(
-            (entry) => entry.at === current.updatedAt && entry.actor !== null,
-          );
+        const matching = history.entries.filter(
+          (entry) => entry.at === current.updatedAt && entry.actor !== null,
+        );
         if (matching.length === 1)
           changedBy = matching[0]?.actor?.label ?? null;
       } catch {

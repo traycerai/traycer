@@ -2574,6 +2574,60 @@ describe("<ProvidersSettingsPanel />", () => {
     ).toHaveLength(0);
   });
 
+  it("shows the terminal sign-in's switch when it is the only profile the provider lists, and turns it on at the host", async () => {
+    providerMocks.useRealProfileEnablementMutation = true;
+    const ambientOnly: ProviderProfile = {
+      ...profile({
+        profileId: "ambient",
+        kind: "ambient",
+        label: "Terminal account",
+        email: "ambient@example.test",
+        tier: null,
+        authStatus: "authenticated",
+        duplicateOfProfileId: null,
+        ambientDriftNotice: null,
+      }),
+      enabled: false,
+    };
+    const fixture = renderAccountEnablementPage({
+      hostId: "ambient-only-host",
+      providerEnabled: true,
+      profile: ambientOnly,
+      additionalProfiles: [],
+      offersSignIns: true,
+      providersListMinor: 14,
+      statusVersion: null,
+      status: () =>
+        Promise.reject(new Error("Unexpected environment status request")),
+      binding: () =>
+        Promise.reject(new Error("Unexpected environment binding request")),
+    });
+
+    // The Profiles dropdown's trigger and the profile's own row each carry it.
+    const profileSwitches = await screen.findAllByRole("switch", {
+      name: "Allow agents to use Claude Code's own login on dev-box",
+    });
+    expect(profileSwitches).toHaveLength(2);
+    fireEvent.click(profileSwitches[0]);
+
+    await waitFor(() =>
+      expect(
+        fixture.messenger.calls.filter(
+          (call) => call.method === "providers.setProfileEnabled",
+        ),
+      ).toHaveLength(1),
+    );
+    expect(
+      fixture.messenger.calls.find(
+        (call) => call.method === "providers.setProfileEnabled",
+      )?.params,
+    ).toEqual({
+      providerId: "claude-code",
+      profileId: "ambient",
+      enabled: true,
+    });
+  });
+
   it("requires a host update when a record list lacks a witness", async () => {
     const fixture = renderAccountEnablementPage({
       hostId: "record-legacy-host",
@@ -5596,6 +5650,42 @@ describe("<ProvidersSettingsPanel />", () => {
       providerId: "opencode",
       enabled: false,
       profileAction: null,
+    });
+  });
+
+  it("turns on a provider that lists no profile, on a host that supports profile enablement", () => {
+    recordNegotiatedHostManifest(hostScopeMocks.hostId, {
+      "providers.setProfileEnabled": { major: 1, minor: 0 },
+    });
+    providerMocks.listResult.data = {
+      providers: [
+        {
+          ...providerState({
+            providerId: "opencode",
+            selected: { kind: "bundled" },
+            candidates: OPENCODE_CANDIDATES,
+            envOverrides: [],
+            nativeCapabilities: FULL_TABS,
+            profiles: [],
+          }),
+          enabled: false,
+        },
+      ],
+    };
+
+    render(
+      <TooltipProvider>
+        <ProvidersSettingsPanel />
+      </TooltipProvider>,
+    );
+
+    const providerSwitch = screen.getByRole("switch");
+    expect(providerSwitch).toHaveProperty("disabled", false);
+    fireEvent.click(providerSwitch);
+
+    expect(firstSetEnabledCall()).toMatchObject({
+      providerId: "opencode",
+      enabled: true,
     });
   });
 

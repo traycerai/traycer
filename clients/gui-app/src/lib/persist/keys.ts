@@ -511,11 +511,6 @@ export const PERSIST_STORES = [
     kind: "static",
   },
   {
-    camelName: "hostAccessPrompts",
-    leaf: "host-access-prompts",
-    kind: "static",
-  },
-  {
     camelName: "terminalAccountMention",
     leaf: "terminal-account-mention",
     kind: "static",

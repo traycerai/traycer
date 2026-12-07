@@ -3,7 +3,7 @@ import type { EnvironmentHostRecordV12 } from "@traycer/protocol/host/environmen
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ConfigurationHostAnswer } from "@traycer-clients/shared/environment/configuration-hosts";
+import type { EnvironmentHostListResponseV12 } from "@traycer/protocol/host/environment/contracts";
 import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import { TeamProviders } from "@/components/settings/environment/team-providers";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -419,10 +419,9 @@ it("routes the named account after refreshing an older Team host list", async ()
   harness.queryClient.setQueryDefaults(key, { gcTime: 60_000 });
   harness.queryClient.setQueryData(
     key,
-    new ConfigurationHostAnswer([
-      { ...reachableHost, remoteAccess: null },
-      { ...target, reachable: false, remoteAccess: null },
-    ]),
+    {
+      hosts: [reachableHost, { ...target, reachable: false }],
+    } satisfies EnvironmentHostListResponseV12,
     { updatedAt: Date.now() - 61_000 },
   );
   useProvidersFocusStore.getState().setProfileFocus({
@@ -440,9 +439,8 @@ it("routes the named account after refreshing an older Team host list", async ()
     () => {
       expect(
         harness.queryClient
-          .getQueryData<ConfigurationHostAnswer>(key)
-          ?.shown(null)
-          .hosts.find((host) => host.hostId === target.hostId)?.reachable,
+          .getQueryData<EnvironmentHostListResponseV12>(key)
+          ?.hosts.find((host) => host.hostId === target.hostId)?.reachable,
       ).toBe(true);
     },
     { timeout: 5000 },

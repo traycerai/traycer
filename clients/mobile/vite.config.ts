@@ -25,7 +25,10 @@ import {
 import { checkoutCommit } from "./scripts/checkout-commit";
 import { phoneTiersAtEveryWidth } from "./scripts/phone-tier-css";
 import { sentryDsnFromEnv } from "./scripts/sentry-dsn";
-import { sentryUploadOptionsFromEnv } from "./scripts/sentry-upload";
+import {
+  sentryUploadOptionsFromEnv,
+  sentryWorkerPluginOptions,
+} from "./scripts/sentry-upload";
 import {
   RELAY_BASE_URL,
   shippedConfig,
@@ -301,7 +304,9 @@ async function guiAppDevConfig(): Promise<TraycerMobileBakedConfig> {
     // verify reporting end to end from the dev loop. Events then land tagged
     // `environment: "dev"`.
     sentryDsn: sentryDsnFromEnv(process.env),
-    // The dev loop builds no release, so there is no build commit to name.
+    // The dev loop builds no release, so there is no release or build commit
+    // to name.
+    sentryRelease: "",
     buildCommit: "",
     devHost: {
       devHostPath: DEV_HOST_PATH,
@@ -355,6 +360,7 @@ export default defineConfig(async (): Promise<UserConfig> => {
       ? await guiAppDevConfig()
       : shippedConfig(environment, {
           sentryDsn: sentryDsnFromEnv(process.env),
+          sentryRelease: sentryUpload?.release?.name ?? "",
           buildCommit: shippedBuildCommit(sentryUpload !== null),
         });
 
@@ -438,8 +444,15 @@ export default defineConfig(async (): Promise<UserConfig> => {
     ],
     // Worker bundles are separate builds that do not see `plugins`, and each
     // worker keeps its own copy of its source - the epic runtime runs several.
+    // Uploading builds also stamp each worker chunk's debug id there, so the
+    // page build's upload sends worker maps too (`scripts/sentry-upload.ts`).
     worker: {
-      plugins: () => [asciiOnlyOutput()],
+      plugins: () => [
+        asciiOnlyOutput(),
+        ...(sentryUpload === null
+          ? []
+          : [sentryVitePlugin(sentryWorkerPluginOptions(sentryUpload))]),
+      ],
     },
     resolve: {
       alias: {

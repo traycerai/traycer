@@ -1,18 +1,21 @@
 import { App } from "@capacitor/app";
 import { Device } from "@capacitor/device";
+import { setContext, setTag, type BrowserOptions } from "@sentry/browser";
 import {
-  setContext,
-  setTag,
-  type Breadcrumb,
-  type BrowserOptions,
-} from "@sentry/browser";
-import {
-  URL_BEARING_KEYS,
   scrubSentryBreadcrumbInPlace,
   scrubSentryEventInPlace,
   scrubSentrySpanInPlace,
   scrubSentryTransactionInPlace,
 } from "@traycer-clients/shared/platform/sentry-scrub";
+import {
+  closedReportTransport,
+  projectBreadcrumb,
+  projectEvent,
+  withNonErrorRejectionByType,
+  type ApprovedReportDetails,
+  type TransportFactory,
+  type TrustedReportSource,
+} from "./report-egress";
 
 /**
  * The slice of the baked config that decides crash reporting. Narrowed so the
@@ -25,45 +28,20 @@ import {
  */
 export interface SentryBakedConfig {
   readonly sentryDsn: string;
+  readonly sentryRelease: string;
   readonly environment: "dev" | "staging" | "production";
-}
-
-/** What a trail URL becomes when it has no origin to keep. */
-const NO_ORIGIN = "<redacted>";
-
-/**
- * Cuts every URL a trail entry carries (the keys the shared scrub reduces) to
- * its origin, so an entry still says which server the app was talking to and
- * nothing of what it asked for. A relative URL, or a value that is not a URL,
- * keeps nothing of itself.
- */
-function reduceBreadcrumbUrlsToOriginInPlace(breadcrumb: Breadcrumb): void {
-  const data = breadcrumb.data;
-  if (data === undefined) return;
-  for (const key of URL_BEARING_KEYS) {
-    const value: unknown = data[key];
-    if (typeof value === "string") {
-      data[key] = originOf(value);
-    }
-  }
-}
-
-function originOf(value: string): string {
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    return NO_ORIGIN;
-  }
-  if (url.host.length === 0) return NO_ORIGIN;
-  // `origin` is "null" for a custom scheme such as iOS's `capacitor:`.
-  return url.origin === "null" ? `${url.protocol}//${url.host}` : url.origin;
 }
 
 /**
  * Crash-reporting options for the mobile shell, or `null` when reporting is
  * OFF - every build with no DSN baked, which is every local build by default.
- * The caller passes the result straight to `@sentry/browser`'s `init`.
+ * The caller passes the result straight to `@sentry/browser`'s `init`, and
+ * `network` is the transport that sends to Sentry; the options wrap it in the
+ * closed projection (`report-egress.ts`), which is the phone's only way out.
+ * That projection and its hooks apply wherever this entry runs with a DSN:
+ * the installed app, and the dev browser tab when a developer exports one -
+ * the stricter choice. Only the worker reports below are the installed app's
+ * alone.
  *
  * `@sentry/browser`, on purpose, and NOT `@sentry/capacitor`. gui-app reports
  * its error-boundary catches through `@sentry/browser` too
@@ -86,49 +64,96 @@ function originOf(value: string): string {
  * link-login flow carries its one-time sign-in code in a query string
  * (`clients/shared/auth/link-login.ts`), so an unfiltered event would upload
  * a credential. `beforeBreadcrumb` runs at RECORD time, not send time,
- * because the scope outlives the event. Here it also cuts every trail URL to
- * its origin, beyond what the desktop does: a path names the person, team,
- * environment, organisation or session it acts on, the account stays off
- * events, and no list of route words can tell a word from a value in a
- * parameter's place. The transaction/span hooks are inert
+ * because the scope outlives the event. The transaction/span hooks are inert
  * until a tracing integration exists and are registered anyway, so adding one
  * cannot reopen `url.full` - `beforeSend` never sees a transaction.
+ *
+ * Here `beforeSend` and `beforeBreadcrumb` first cut the report to the closed
+ * set of fields the transport keeps (`report-egress.ts`), and only then run
+ * the shared scrub, so it never scans more than the capped text. That
+ * projection cuts every trail URL to its origin, beyond what the desktop
+ * does: a path names the person, team, environment, organisation or session
+ * it acts on, and no list of route words can tell a word from a value in a
+ * parameter's place. It reads the URL as recorded, before the shared scrub,
+ * whose own pass turns an opaque `blob:` URL into something that no longer
+ * parses as one.
+ *
+ * The bar, as the product owner set it. Nothing leaves the phone that is an
+ * email address, a credential or secret (what the shared scrub catches), a
+ * raw object dumped into a report, or the path and query of a URL in the
+ * trail. Everything that makes a report worth reading does: an error's own
+ * wording as written - code names, file names, numbers, versions and the
+ * opaque internal ids in it - the trail, the build and phone it came from,
+ * and the tags the app's own code sets.
+ *
+ * The hooks clean early; the transport is the guarantee. Every envelope is
+ * rebuilt there from named fields, so a structured field nobody listed - the
+ * user, request headers, an extra object - never leaves, and its free text
+ * passes `maskReportText`. It also covers what `beforeSend` never sees: the
+ * SDK's report of its own processing failures, sessions and client reports.
+ * One rule needs what only `beforeSend` sees: a page rejection whose reason
+ * is not an Error leaves by its type alone (`withNonErrorRejectionByType`),
+ * since the event says nothing reliable about the reason itself.
  *
  * Errors only: the `traycer-mobile` project was created with Tracing and Logs
  * unchecked, and there is no `browserTracingIntegration` here, so a
  * `tracesSampleRate` would be inert config. Errors sample at the SDK default
  * (100%), matching the desktop renderer.
  *
- * `release` is left unset on purpose: `@sentry/browser` reads the
- * `SENTRY_RELEASE` global the upload plugin injects at build time,
- * `traycer-mobile@<version>` (`scripts/sentry-upload.ts`), so events and their
- * sourcemaps agree by construction. Many staging builds share one version, so
- * which code and which native build sent an event is the `commit` tag and the
- * `app` context `attachBuildAndPhoneDetails` adds after `init`.
+ * `release` is the baked `sentryRelease`, `traycer-mobile@<version>`: the
+ * build reads it from the same upload options that name the sourcemaps'
+ * release (`vite.config.ts`, `scripts/sentry-upload.ts`), so events and their
+ * sourcemaps agree by construction, and a build that uploads nothing names no
+ * release. Many staging builds share one version, so which code and which
+ * native build sent an event is the `commit` tag and the `app` context
+ * `attachBuildAndPhoneDetails` adds after `init`.
  *
- * No `setUser` and `sendDefaultPii: false`: the account is not attached to
- * events. Sentry is a third party, and the repo's log-hygiene rule keeps
- * account identifiers out of anything that leaves the process above DEBUG.
+ * The installed app also adds `webWorkerIntegration` after `init`
+ * (`main.tsx`), which is what asks gui-app to report the epic runtime
+ * worker's failures (`worker-error-reports.ts`): the worker's debug ids, so
+ * its frames resolve against the maps the upload sends for worker chunks too;
+ * its unhandled rejections, reduced; and the bridge `fatal` it sends when it
+ * catches a throw. The desktop and the dev browser tab add no such
+ * integration and report none of them. gui-app builds those events from a
+ * closed set of fields, and they leave through the same projection as any
+ * other.
+ *
+ * No `setUser` and `sendDefaultPii: false`: the account is never attached to
+ * an event. An internal id that appears in an error's own wording stays, by
+ * decision: it is opaque, and it is often the detail that makes the report
+ * useful.
  */
 export function sentryInitOptions(
   config: SentryBakedConfig,
+  network: TransportFactory,
 ): BrowserOptions | null {
   if (config.sentryDsn.length === 0) {
     return null;
   }
+  const source: TrustedReportSource = {
+    release: config.sentryRelease.length > 0 ? config.sentryRelease : undefined,
+    environment: config.environment,
+    approvedDetails: approvedBuildAndPhoneDetails,
+  };
   return {
     dsn: config.sentryDsn,
+    release: source.release,
     environment: config.environment,
     attachStacktrace: true,
     sendDefaultPii: false,
-    beforeSend: (event) => {
-      scrubSentryEventInPlace(event);
-      return event;
+    transport: closedReportTransport(network, source),
+    beforeSend: (event, hint) => {
+      const kept = withNonErrorRejectionByType(
+        projectEvent(event, source),
+        hint.originalException,
+      );
+      scrubSentryEventInPlace(kept);
+      return kept;
     },
     beforeBreadcrumb: (breadcrumb) => {
-      scrubSentryBreadcrumbInPlace(breadcrumb);
-      reduceBreadcrumbUrlsToOriginInPlace(breadcrumb);
-      return breadcrumb;
+      const kept = projectBreadcrumb(breadcrumb);
+      scrubSentryBreadcrumbInPlace(kept);
+      return kept;
     },
     beforeSendTransaction: (event) => {
       scrubSentryTransactionInPlace(event);
@@ -165,10 +190,7 @@ function approveContext(name: string, context: ApprovedContext): void {
  * copies safe to put on an event: only what the shell itself built, never a
  * value another event processor added or changed.
  */
-export function approvedBuildAndPhoneDetails(): {
-  tags: Record<string, string>;
-  contexts: Record<string, Record<string, string | boolean>>;
-} {
+export function approvedBuildAndPhoneDetails(): ApprovedReportDetails {
   const contexts: Record<string, Record<string, string | boolean>> = {};
   for (const [name, context] of Object.entries(approved.contexts)) {
     contexts[name] = { ...context };

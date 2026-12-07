@@ -102,7 +102,6 @@ function ownershipResult(): HostOwnershipResult {
       hostId: mockLocalHostEntry.hostId,
       owner: TEAM_OWNER,
       kind: "personal",
-      remoteAccess: false,
       sharingGeneration: null,
       environmentId: null,
     },

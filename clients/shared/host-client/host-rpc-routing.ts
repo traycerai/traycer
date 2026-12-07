@@ -916,7 +916,6 @@ export const HOST_UNARY_RPC_ROUTES = {
   "host.portForward.leaseEnded": "target-host",
   "host.portForward.releaseLease": "target-host",
   "host.rebindLocalStore": "target-host",
-  "host.remoteAccess.set": "target-host",
   "host.resolveRepoPaths": "target-host",
   "host.restart": "target-host",
   "host.sandbox.repairGuestConfiguration": "target-host",

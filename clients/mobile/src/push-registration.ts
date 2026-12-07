@@ -1320,7 +1320,7 @@ function fetchResultStatus(result: PushTokenFetchResult): number {
   }
 }
 
-type PushRegistrationFailure =
+export type PushRegistrationFailure =
   | "provider-error"
   | "provider-timeout"
   | "listener-error"
