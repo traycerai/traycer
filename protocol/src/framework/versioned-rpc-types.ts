@@ -282,8 +282,8 @@ export const RPC_ERROR_CODES = [
   // before the request could be sent.
   "SANDBOX_CREDIT_SHORT",
   "SANDBOX_WAKE_FAILED",
-  // Legacy credential-refusal code also used when a team-delivered setting
-  // requires a host bound to the same team.
+  // Current hosts raise this only when a team-delivered setting requires a
+  // host bound to the same team.
   "SANDBOX_HOST_REFUSES_CREDENTIALS",
   // The sandbox host's guest configuration (`configureGuest`) has not
   // completed: a harness spawn waited its 30 seconds for it and refused, with

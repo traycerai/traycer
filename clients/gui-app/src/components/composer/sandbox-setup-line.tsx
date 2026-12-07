@@ -1,3 +1,4 @@
+import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import { sandboxCapacityFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { useState, type ReactNode } from "react";
 import { toast } from "sonner";
@@ -51,7 +52,7 @@ import {
   idleRuleLine,
   SANDBOX_READY,
   SANDBOX_AWAKE,
-  agentsCantRunOnSandboxLine,
+  sandboxAgentUnavailableLine,
   traycerOffOnSandboxLine,
   stepApplyingSettings,
   takingLongerDetail,
@@ -204,6 +205,7 @@ export function SandboxSetupLine(props: {
   readonly actions: SandboxSetupLineActions;
   /** Only an undispatched send with exclusive ownership can be withdrawn. */
   readonly withdrawalAllowed?: boolean;
+  readonly harnessId?: GuiHarnessId;
 }): ReactNode {
   const { stage } = props;
   const actions =
@@ -229,6 +231,7 @@ export function SandboxSetupLine(props: {
         stage={stage}
         name={props.name}
         failure={failure}
+        harnessId={props.harnessId}
         facts={props.facts}
         actions={actions}
       />
@@ -286,7 +289,6 @@ type RefusalFailure = Extract<
       | "refused"
       | "no-provider"
       | "traycer-off"
-      | "agent-not-offered"
       | "agent-setup-failed"
       | "not-sent";
   }
@@ -301,7 +303,6 @@ function isRefusal(failure: StagedSandboxFailure): failure is RefusalFailure {
     failure.kind === "refused" ||
     failure.kind === "no-provider" ||
     failure.kind === "traycer-off" ||
-    failure.kind === "agent-not-offered" ||
     failure.kind === "agent-setup-failed" ||
     failure.kind === "not-sent"
   );
@@ -311,6 +312,7 @@ function SandboxRefusalLine(props: {
   readonly stage: StagedSandbox;
   readonly name: string;
   readonly failure: RefusalFailure;
+  readonly harnessId: GuiHarnessId | undefined;
   readonly facts: SandboxSetupLineFacts;
   readonly actions: SandboxSetupLineActions;
 }): ReactNode {
@@ -390,9 +392,8 @@ function SandboxRefusalLine(props: {
       break;
     case "no-provider":
     case "traycer-off":
-    case "agent-not-offered":
     case "agent-setup-failed":
-      sentence = agentRefusalSentence(failure, props.name);
+      sentence = agentRefusalSentence(failure, props);
       remedies = <SandboxAgentRefusalRemedies actions={actions} />;
       break;
     case "not-sent":
@@ -428,24 +429,29 @@ function SandboxRefusalLine(props: {
 type AgentRefusalFailure = Extract<
   RefusalFailure,
   {
-    readonly kind:
-      | "no-provider"
-      | "traycer-off"
-      | "agent-not-offered"
-      | "agent-setup-failed";
+    readonly kind: "no-provider" | "traycer-off" | "agent-setup-failed";
   }
 >;
 
 function agentRefusalSentence(
   failure: AgentRefusalFailure,
-  name: string,
+  destination: {
+    readonly harnessId: GuiHarnessId | undefined;
+    readonly stage: StagedSandbox;
+    readonly name: string;
+  },
 ): string {
+  const { name } = destination;
   switch (failure.kind) {
     case "traycer-off":
       return traycerOffOnSandboxLine(name);
-    case "agent-not-offered":
     case "no-provider":
-      return agentsCantRunOnSandboxLine(name);
+      return sandboxAgentUnavailableLine(
+        destination.harnessId ??
+          destination.stage.chatLaunch?.settings.harnessId ??
+          null,
+        name,
+      );
     case "agent-setup-failed":
       return failure.detail;
   }

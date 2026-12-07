@@ -19,7 +19,7 @@ const host = vi.hoisted(() => {
   return {
     available,
     harnesses: available(true, false),
-    offeredAgents: undefined as ReadonlyArray<string> | undefined,
+    sandboxCatalogueReady: false,
     /** The cloud's Traycer catalogue: `undefined` while it loads. */
     cloudTraycer: undefined as
       | ReadonlyArray<{ readonly slug: string }>
@@ -137,10 +137,7 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
 
 vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
   useSandboxCatalogue: () => ({
-    data:
-      host.offeredAgents === undefined
-        ? undefined
-        : { providers: [], offeredAgents: host.offeredAgents },
+    data: host.sandboxCatalogueReady ? { providers: [] } : undefined,
     isError: false,
     isFetching: false,
     refetch: vi.fn(),
@@ -300,7 +297,7 @@ beforeEach(() => {
   localStorage.clear();
   useStagedSandboxStore.setState({ bySurface: {} });
   host.harnesses = host.available(true, false);
-  host.offeredAgents = undefined;
+  host.sandboxCatalogueReady = false;
   host.cloudTraycer = undefined;
   host.cloudError = false;
   host.cloudFetchStatus = "fetching";
@@ -414,7 +411,7 @@ describe("a composer with a sandbox staged (E19)", () => {
   });
 
   it("leaves the shown pick for the destination host to check", async () => {
-    host.offeredAgents = ["codex"];
+    host.sandboxCatalogueReady = true;
     const { result } = renderLandingToolbar(null, PICK);
     const store = result.current;
     await waitFor(() => expect(chip(store.getState())).toEqual(CLAUDE_SHOWN));
@@ -544,7 +541,7 @@ describe("a composer with a sandbox staged (E19)", () => {
 
 describe("the staged gate's model check against the sandbox's list read", () => {
   function stagedGate() {
-    host.offeredAgents = ["traycer"];
+    host.sandboxCatalogueReady = true;
     useStagedSandboxStore.getState().stage(SURFACE, newTarget("linux", 2));
     const stage = readStagedSandbox(SURFACE);
     if (stage === null) throw new Error("the stage was not recorded");

@@ -1003,7 +1003,9 @@ describe("a send waiting for the requested agent on its sandbox", () => {
     mount();
 
     const line = await screen.findByTestId("sandbox-refusal-line");
-    expect(within(line).getByText(NO_AGENT_SENTENCE)).toBeDefined();
+    expect(
+      within(line).getByText("Traycer Inference can't run on api-refactor."),
+    ).toBeDefined();
     expect(createChatCalls()).toEqual([]);
     expect(readStagedSandbox(SURFACE)?.failure).toEqual({
       kind: "no-provider",
@@ -1068,9 +1070,7 @@ describe("a send waiting for the requested agent on its sandbox", () => {
           within(line).getByRole("button", { name: "Use Task host" }),
         ).toBeDefined();
       });
-      expect(
-        within(line).getByText("Agents can't run on api-refactor."),
-      ).toBeDefined();
+      expect(within(line).getByText(NO_AGENT_SENTENCE)).toBeDefined();
       expect(
         within(line).getByRole("button", { name: "Choose a model" }),
       ).toBeDefined();

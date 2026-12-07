@@ -323,7 +323,7 @@ export const OCCUPIED_NEW_CHAT_CONTENT: JsonContent = {
   ],
 };
 
-export const NO_AGENT_SENTENCE = "Agents can't run on api-refactor.";
+export const NO_AGENT_SENTENCE = "Codex can't run on api-refactor.";
 
 interface FakeClient {
   readonly hostId: string;

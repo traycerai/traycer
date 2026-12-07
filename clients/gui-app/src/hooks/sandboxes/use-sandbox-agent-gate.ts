@@ -1,6 +1,7 @@
 import { useCallback, useSyncExternalStore } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import { useGuiHarnessesQueryForClient } from "@/hooks/harnesses/use-gui-harness-catalog";
@@ -16,6 +17,7 @@ import {
   type SandboxAgentRemedies,
 } from "@/lib/sandboxes/sandbox-agent-refusal";
 import type { HostRpcRegistry } from "@/lib/host";
+import { computerNameFromLabel } from "@/lib/host/host-name";
 import { queryKeys } from "@/lib/query-keys";
 import { useQueryEntrySubscribe } from "@/lib/query/use-query-entry-subscribe";
 import {
@@ -30,7 +32,7 @@ import {
 } from "@/lib/provider-ordering";
 import { stageConfigurationCopy } from "@/lib/sandboxes/sandbox-stage-model";
 import {
-  agentsCantRunOnSandboxLine,
+  sandboxAgentUnavailableLine,
   configurationLabel,
   openProvidersLabel,
   traycerOffOnSandboxLine,
@@ -94,10 +96,14 @@ export function useSandboxAgentGate(
     input.active && configuration !== null && configuration.kind === "team",
   );
   if (configuration === null || input.harnessId === null) return NOT_BLOCKED;
+  const host =
+    input.hostId === null ? null : readHostDirectoryEntry(input.hostId);
   const label = configurationLabel(stageConfigurationCopy(configuration));
   const openProviders = providersOpener(configuration);
   return sandboxAgentGateFor({
     harnessId: input.harnessId,
+    hostName:
+      host === null ? null : computerNameFromLabel(host.label, host.hostId),
     readiness: requestedAgentReadiness(
       input.harnessId,
       harnesses.data?.harnesses,
@@ -115,6 +121,7 @@ export function useSandboxAgentGate(
 /** The sandbox host's own answer for the pick, in the order it is refused. */
 function sandboxAgentGateFor(args: {
   readonly harnessId: GuiHarnessId;
+  readonly hostName: string | null;
   readonly readiness: RequestedAgentReadiness;
   /** The configuration's Providers, for an install that failed there. */
   readonly setupFailedAction: ComposerHostNoticeAction | null;
@@ -134,7 +141,7 @@ function sandboxAgentGateFor(args: {
       return sandboxAgentPreparingGate(harnessId);
     case "unusable":
       return refusedOnSandboxGate(
-        agentsCantRunOnSandboxLine(null),
+        sandboxAgentUnavailableLine(harnessId, args.hostName),
         null,
         remedies,
       );

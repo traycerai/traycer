@@ -5,7 +5,6 @@ import type {
 import type { SandboxSettingsSteps } from "@traycer/protocol/host/sandbox-settings";
 import type { PendingStageRetryAction } from "@/lib/sandboxes/pending-sandbox-send-transition";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
-import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { v4 as uuidv4 } from "uuid";
@@ -107,8 +106,6 @@ type StagedSandboxFailureDetail =
   | { readonly kind: "no-provider" }
   /** The sandbox is up; its own Traycer Inference switch is off. */
   | { readonly kind: "traycer-off" }
-  /** Legacy persisted refusal from the former sandbox agent catalogue. */
-  | { readonly kind: "agent-not-offered"; readonly harnessId: GuiHarnessId }
   /**
    * The sandbox is up; the requested agent's install there failed. `detail`
    * is the host's own sentence for it.
@@ -222,7 +219,6 @@ function refusedBeforeCreate(failure: StagedSandboxFailure): boolean {
     case "rested":
     case "no-provider":
     case "traycer-off":
-    case "agent-not-offered":
     case "agent-setup-failed":
     case "not-sent":
       return false;

@@ -237,7 +237,6 @@ export function useBrowserOpenerItems(
       toast.error(browserSessionsRefusal(inventory));
       return;
     }
-    // A pasted URL reaches the host's browser here: a sandbox's is never sent
     const hostId = inventory.hostId;
     void inventory
       .openTab(null, url)

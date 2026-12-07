@@ -14,6 +14,11 @@ import type {
   SandboxPriceOffer,
 } from "@traycer/protocol/host/sandbox-control";
 import { SANDBOX_OUT_OF_CREDITS } from "@traycer-clients/shared/host-client/sandbox-control";
+import type { GuiHarnessId } from "@traycer/protocol/host/index";
+import {
+  guiHarnessIdToProviderId,
+  providerDisplayName,
+} from "@/lib/provider-ordering";
 import {
   formatCredits,
   formatCreditsRequired,
@@ -632,9 +637,17 @@ export function traycerOffOnSandboxLine(name: string | null): string {
   return `Traycer Inference is off on ${name ?? "this sandbox"}.`;
 }
 
-/** The sandbox is up, and no agent the send asked for can run on it. */
-export function agentsCantRunOnSandboxLine(name: string | null): string {
-  return `Agents can't run on ${name ?? "this sandbox"}.`;
+export function sandboxAgentUnavailableLine(
+  harnessId: GuiHarnessId | null,
+  name: string | null,
+): string {
+  const provider =
+    harnessId === null ? null : guiHarnessIdToProviderId(harnessId);
+  const agent =
+    provider === null
+      ? (harnessId ?? "The selected agent")
+      : providerDisplayName(provider);
+  return `${agent} can't run on ${name ?? "this sandbox"}.`;
 }
 
 /**
