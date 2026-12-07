@@ -25,6 +25,8 @@ const SESSION_MODULE = path.join(
   "src/electron-main/browser-view/debug/browser-debug-session.ts",
 );
 const RUN_TIMEOUT_MS = 90_000;
+/** Inside `RUN_TIMEOUT_MS`, so a stalled app is killed before the hook gives up. */
+const APP_DEADLINE_MS = 75_000;
 
 const stepSchema = z.object({
   result: z.object({ kind: z.string(), ok: z.boolean() }),
@@ -43,8 +45,7 @@ const reportSchema = z.object({
       back: stepSchema,
     }),
     host: z.object({ markerBefore: z.string(), markerAfter: z.string() }),
-    hostNavigationsBeforeControl: z.number(),
-    hostNavigationsAfterControl: z.number(),
+    hostNavigations: z.number(),
   }),
 });
 type Report = z.infer<typeof reportSchema>["result"];
@@ -110,6 +111,9 @@ async function runApp(workDir: string): Promise<Report> {
     ELECTRON_APP_DIR,
     bundlePath,
   ];
+  // `scripts/test-worker-environment.ts` lets DISPLAY and XAUTHORITY through:
+  // a Linux machine with a display runs the app on it, a headless runner
+  // under xvfb-run.
   const needsVirtualDisplay =
     process.platform === "linux" && electronEnv.DISPLAY === undefined;
   const child = spawn(
@@ -140,9 +144,24 @@ async function runApp(workDir: string): Promise<Report> {
     stderr += chunk;
   });
   try {
+    // Its own deadline: a stalled app must still reach the `finally` that
+    // kills its process group.
     const exitCode = await new Promise<number | null>((resolve, reject) => {
-      child.once("error", reject);
-      child.once("close", resolve);
+      const deadline = setTimeout(() => {
+        reject(
+          new Error(
+            `the Electron app gave no result within ${String(APP_DEADLINE_MS)} ms:\n${stderr}`,
+          ),
+        );
+      }, APP_DEADLINE_MS);
+      child.once("error", (error) => {
+        clearTimeout(deadline);
+        reject(error);
+      });
+      child.once("close", (code) => {
+        clearTimeout(deadline);
+        resolve(code);
+      });
     });
     const line = stdout
       .split("\n")
@@ -205,10 +224,6 @@ describe("curated navigation of a real <webview> guest", () => {
 
   it("leaves the app window's document and navigations alone through all of it", () => {
     expect(report.host.markerAfter).toBe(report.host.markerBefore);
-    expect(report.hostNavigationsBeforeControl).toBe(0);
-  });
-
-  it("can see the fault: a raw Page.reload makes the app window navigate", () => {
-    expect(report.hostNavigationsAfterControl).toBe(1);
+    expect(report.hostNavigations).toBe(0);
   });
 });

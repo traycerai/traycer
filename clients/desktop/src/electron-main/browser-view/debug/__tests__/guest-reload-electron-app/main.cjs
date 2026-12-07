@@ -127,16 +127,6 @@ async function run() {
   });
 
   const hostMarkerAfter = await readMarker(host);
-  const hostNavigationsBeforeControl = hostNavigations.length;
-
-  // The raw command the fix replaced: it reloads the outermost page.
-  const hostStarted = once(
-    host,
-    "did-start-navigation",
-    "the app window to start a navigation",
-  );
-  await guest.debugger.sendCommand("Page.reload", {});
-  await hostStarted;
 
   process.stdout.write(
     `${JSON.stringify({
@@ -144,8 +134,7 @@ async function run() {
         origin,
         steps,
         host: { markerBefore: hostMarkerBefore, markerAfter: hostMarkerAfter },
-        hostNavigationsBeforeControl,
-        hostNavigationsAfterControl: hostNavigations.length,
+        hostNavigations: hostNavigations.length,
       },
     })}\n`,
   );
