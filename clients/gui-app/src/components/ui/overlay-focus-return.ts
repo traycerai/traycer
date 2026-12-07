@@ -9,6 +9,12 @@ type Focusable = HTMLElement | SVGElement;
 /** Where focus goes back to when an overlay closes, nearest first. */
 interface ReturnTargets {
   readonly targets: Focusable[];
+  /**
+   * Whether the focused element showed its focus ring when the overlay
+   * opened. The Escape that closes an overlay counts as keyboard use, so the
+   * browser would otherwise draw a ring on a button the person had clicked.
+   */
+  readonly showedFocusRing: boolean;
 }
 
 /** The return targets of each open overlay, by every content node it has mounted. */
@@ -39,7 +45,8 @@ const overlayReturnTargets = new WeakMap<Element, ReturnTargets>();
  * body, with no primary-focus request waiting to place it, does the first
  * recorded place that can still take it get it: the element, or the tile or
  * pane it was in when the element has gone or is hidden, or else the focused
- * surface's active pane. The active pane is also where focus goes when the
+ * surface's active pane. It shows a focus ring only if the element showed one
+ * when the overlay opened. The active pane is also where focus goes when the
  * overlay opened with nothing focused and so recorded no place. When focus
  * has moved on into another open overlay (a dialog one of the palette's
  * commands opened), that overlay takes these places over, after its own, for
@@ -66,6 +73,7 @@ export function useOverlayFocusReturn<T extends Element>(
         const active = document.activeElement;
         record = {
           targets: node.contains(active) ? [] : focusReturnTargets(active),
+          showedFocusRing: active?.matches(":focus-visible") ?? false,
         };
         returnTargetsRef.current = record;
       }
@@ -96,7 +104,7 @@ export function useOverlayFocusReturn<T extends Element>(
       const record = returnTargetsRef.current;
       returnTargetsRef.current = null;
       if (event.defaultPrevented || record === null) return;
-      const { targets } = record;
+      const { targets, showedFocusRing } = record;
       queueMicrotask(() => {
         // A pending primary-focus request has somewhere to put focus, and a
         // focus moved here first would cancel it.
@@ -108,7 +116,7 @@ export function useOverlayFocusReturn<T extends Element>(
         }
         for (const target of [...targets, ...activePaneTargets()]) {
           if (!canTakeFocus(target)) continue;
-          target.focus({ preventScroll: true });
+          target.focus({ preventScroll: true, focusVisible: showedFocusRing });
           const landed = document.activeElement;
           // A browser page's `<webview>` and its key catcher hand focus to
           // each other as the page's input is held and released.
