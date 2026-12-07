@@ -10,15 +10,12 @@ import {
 /**
  * Where the first message is being written: the Start page, whose task does
  * not exist yet (`new_task`), or a new chat inside an existing task
- * (`task_chat`, with the parent the create will name).
+ * (`task_chat`).
  */
 export const chatDraftPrestartTargetSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("new_task") }),
-    z.strictObject({
-      kind: z.literal("task_chat"),
-      parentId: z.string().min(1).nullable(),
-    }),
+    z.strictObject({ kind: z.literal("task_chat") }),
   ]),
 );
 
@@ -26,9 +23,9 @@ export const chatDraftPrestartTargetSchema = lazySchema(() =>
  * A new chat's first message being written. While the stream is open the
  * host keeps one agent started for the task and chat ids it names, which
  * that chat's first turn may take over; closing the stream before a create
- * names the ids releases it. The settings, workspace mode, worktree intent
- * and folders (primary first) are the ones the draft's Send would put on
- * the create. Nothing is created for the ids.
+ * names the ids releases it. The settings, workspace mode and worktree intent
+ * are the ones the draft's Send would put on the create. Nothing is created
+ * for the ids.
  */
 export const chatDraftPrestartSubscribeOpenRequestSchema = lazySchema(() =>
   z.strictObject({
@@ -38,7 +35,6 @@ export const chatDraftPrestartSubscribeOpenRequestSchema = lazySchema(() =>
     settings: chatRunSettingsSchema,
     workspaceMode: worktreeBindingWorkspaceModeSchema,
     worktreeIntent: worktreeIntentSchema.nullable(),
-    workspaceFolders: z.array(z.string().min(1)),
   }),
 );
 export type ChatDraftPrestartSubscribeOpenRequest = z.infer<

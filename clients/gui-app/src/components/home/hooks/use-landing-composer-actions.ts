@@ -2,12 +2,11 @@ import {
   applyAccountWrite,
   captureAccountWriteLifetime,
   accountPreferencesServedByMainProcess,
-  type AccountWriteLifetime,
 } from "@/lib/persist/preference-storage";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { useNavigate, type UseNavigateResult } from "@tanstack/react-router";
-import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { v4 as uuidv4 } from "uuid";
 import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-store";
 import type {
@@ -17,11 +16,7 @@ import type {
   EpicCreateOwner,
   TaskRepoIdentifier,
 } from "@traycer/protocol/host/epic/unary-schemas";
-import type {
-  WorktreeBindingSelectorRowV12,
-  WorktreeBindingWorkspaceMode,
-  WorktreeIntent,
-} from "@traycer/protocol/host/worktree-schemas";
+import type { WorktreeBindingSelectorRowV12 } from "@traycer/protocol/host/worktree-schemas";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -60,12 +55,6 @@ import {
 import { TEAM_SANDBOX_HARNESS_UNAVAILABLE } from "@/lib/sandboxes/team-sandbox-harness";
 import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import {
-  selectWorkspaceFoldersBucket,
-  useWorkspaceFoldersStore,
-} from "@/stores/workspace/workspace-folders-store";
-import {
-  readStagedWorktreeIntent,
-  stagedWorktreeIntentIsSuspended,
   applyWorktreeStagingWrite,
   type WorktreeStagingKey,
 } from "@/stores/worktree/worktree-intent-staging-store";
@@ -75,7 +64,6 @@ import {
   flushLandingDraftProjection,
   retireDesktopDraftRunSelection,
   useLandingDraftStore,
-  type LandingDraftWorkspaceSnapshot,
 } from "@/stores/home/landing-draft-store";
 import {
   draftRuntimeRegistry,
@@ -154,7 +142,6 @@ import { desktopLandingSends } from "@/lib/persist/landing-sends-port";
 import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
-import { orderFoldersPrimaryFirst } from "@/lib/worktree/resolve-primary-path";
 import {
   armEpicCreateSeedHoldTimer,
   clearEpicCreateSeedPending,
@@ -162,7 +149,6 @@ import {
   markEpicCreateSeedPending,
 } from "@/lib/worktree/pending-epic-create-seeds";
 import { shouldDeferWorktreeProvisioning } from "@/lib/worktree/defer-worktree-provisioning";
-import { effectiveWorktreeIntent } from "@/lib/worktree/effective-worktree-intent";
 import { getNegotiatedHostMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
   refuseCreateWithoutCloudVerdict,
@@ -177,7 +163,6 @@ import type {
   ReasoningLevel,
   ServiceTier,
 } from "@/components/home/data/landing-options";
-import { deriveWorkspaceMode } from "@/lib/worktree/workspace-mode";
 import {
   classifySendRefusal,
   toastSendRefusal,
@@ -189,7 +174,14 @@ import { selectHostFocusedRef } from "@/stores/tabs/selectors";
 import { getSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { toast } from "sonner";
 import { returnedSandboxMessageLine } from "@/lib/sandboxes/sandbox-strings";
-import { readCachedDefaultWorktreeIntent } from "@/lib/worktree/cached-default-worktree-intent";
+import {
+  readLandingWorkspaceContext,
+  type LandingWorkspaceContext,
+} from "./landing-workspace-context";
+import {
+  NEW_TASK_PRESTART_TARGET,
+  takeNewChatLaunchIds,
+} from "@/lib/epics/new-chat-prestart";
 import type {
   LandingGiveBack,
   LandingSandboxSendHandoff,
@@ -740,8 +732,18 @@ export function useLandingComposerActions(
       // rides as a sibling of the per-chat settings on the initial message.
       const accountContext = useAccountContextStore.getState().accountContext;
 
-      const epicId = uuidv4();
-      const chatId = uuidv4();
+      // Those of the agent the composer started while this draft was written
+      // when it was started for exactly this launch, else fresh ones. Taking
+      // them takes its stream: every return below closes it, and the create
+      // closes it once settled.
+      const launchIds = takeNewChatLaunchIds(attempt.draftId, activeHostId, {
+        target: NEW_TASK_PRESTART_TARGET,
+        settings,
+        workspaceMode: workspaceContext.workspaceMode,
+        worktreeIntent: workspaceContext.worktreeIntent,
+        workspaceFolders: workspaceContext.workspaceFolders,
+      });
+      const { epicId, chatId } = launchIds;
       // Pre-mint so the same ids ride on `epic.createChat`'s `initialMessage`
       // (turn-overlap) and any fallback `send`; the host dedupes on them.
       const messageId = uuidv4();
@@ -776,6 +778,7 @@ export function useLandingComposerActions(
             source: "Epic creation",
           },
         );
+        launchIds.close();
         draftRuntimeRegistry.complete(attempt);
         return;
       }
@@ -818,7 +821,10 @@ export function useLandingComposerActions(
         firstMessage: initialMessage !== null,
         sentAt: now,
       });
-      if (landingSend === null) return;
+      if (landingSend === null) {
+        launchIds.close();
+        return;
+      }
 
       // A message this device did not save is not sent; the draft stays, and
       // nothing is remembered for an epic that is never created.
@@ -839,6 +845,7 @@ export function useLandingComposerActions(
       ) {
         void landingSend.settle("given-up");
         reportMessageNotSaved();
+        launchIds.close();
         draftRuntimeRegistry.complete(attempt);
         return;
       }
@@ -876,6 +883,7 @@ export function useLandingComposerActions(
 
       if (!runtime.markCreateStarted(attempt)) {
         void landingSend.settle("given-up");
+        launchIds.close();
         draftRuntimeRegistry.complete(attempt);
         return;
       }
@@ -973,7 +981,7 @@ export function useLandingComposerActions(
       // all. A holder rather than a bare `let` so no flow analysis has to
       // reason about an assignment that happens inside a callback.
       const seedRecovery: { run: (() => void) | null } = { run: null };
-      void createLandingEpic({
+      const created = createLandingEpic({
         epicId,
         hostId: activeHostId,
         title: epicTitle,
@@ -1005,7 +1013,11 @@ export function useLandingComposerActions(
             ? { deferWorktreeProvisioning: true }
             : {}),
         },
-      })
+      });
+      // The host claimed the early agent when the create arrived, so closing
+      // its stream once the create settles releases nothing the chat uses.
+      void created.then(launchIds.close, launchIds.close);
+      void created
         .then((response) => {
           const settlement = draftRuntimeRegistry.settlement(attempt);
           if (settlement.kind === "retired" && response.refusal === undefined) {
@@ -2186,133 +2198,6 @@ function settleUnlandedLandingEpic(input: {
       { hostId: input.hostId, userId: input.userId, epicId: input.epicId },
       "Couldn't create the epic.",
     );
-}
-
-interface LandingWorkspaceContext {
-  readonly lifetime: AccountWriteLifetime;
-  readonly workspaceFolders: ReadonlyArray<string>;
-  readonly workspaceFolderInfoByPath: Readonly<
-    Record<string, WorkspaceFolderInfo>
-  >;
-  readonly worktreeIntent: WorktreeIntent | null;
-  readonly worktreeIntentSuspended: boolean;
-  readonly workspaceMode: WorktreeBindingWorkspaceMode;
-  readonly draftId: string | null;
-  // The DISPATCH-TIME host this context was read for - the same one its folder
-  // bucket and cached default intent came from. Carried rather than re-read at
-  // the write, so a host switch landing mid-dispatch cannot file this launch's
-  // remembered worktree intent under the host that just became active.
-  readonly hostId: string | null;
-}
-
-function readLandingWorkspaceContext(
-  draftId: string | null,
-  queryClient: QueryClient,
-  hostId: string | null,
-): LandingWorkspaceContext {
-  const lifetime = captureAccountWriteLifetime();
-  const draftState = useLandingDraftStore.getState();
-  const activeDraft =
-    draftId === null
-      ? null
-      : (draftState.drafts.find((draft) => draft.id === draftId) ?? null);
-  const exactDraftId = activeDraft?.id ?? null;
-  const landingStagingKey: WorktreeStagingKey = {
-    surface: "landing",
-    hostId,
-    draftId: exactDraftId,
-  };
-  const stagedWorktreeIntent = readStagedWorktreeIntent(landingStagingKey);
-  const worktreeIntentSuspended =
-    stagedWorktreeIntentIsSuspended(landingStagingKey);
-  if (activeDraft !== null) {
-    return {
-      lifetime,
-      ...canonicalLaunchWorkspace(
-        activeDraft.workspace,
-        stagedWorktreeIntent,
-        readCachedDefaultWorktreeIntent(
-          queryClient,
-          hostId,
-          activeDraft.workspace,
-        ),
-      ),
-      workspaceFolderInfoByPath: activeDraft.workspace.folderInfoByPath,
-      worktreeIntentSuspended,
-      draftId: exactDraftId,
-      hostId,
-    };
-  }
-  // The launch host's own folder bucket - the same `hostId` the cached
-  // default-intent read below is keyed by.
-  const globalBucket = selectWorkspaceFoldersBucket(
-    useWorkspaceFoldersStore.getState(),
-    hostId,
-  );
-  const globalWorkspace = {
-    folders: globalBucket.folders,
-    folderInfoByPath: globalBucket.folderInfoByPath,
-    primaryPath: globalBucket.primaryPath,
-  };
-  return {
-    lifetime,
-    ...canonicalLaunchWorkspace(
-      globalWorkspace,
-      stagedWorktreeIntent,
-      readCachedDefaultWorktreeIntent(queryClient, hostId, globalWorkspace),
-    ),
-    workspaceFolderInfoByPath: globalBucket.folderInfoByPath,
-    worktreeIntentSuspended,
-    draftId: null,
-    hostId,
-  };
-}
-
-// Launch-boundary canonicalization shared by the draft and global paths, and
-// the same `effectiveWorktreeIntent` the new-conversation modal and every
-// seeded launcher route through: give each folder exactly one entry -
-// synthesizing a `local` default for a folder that never reached the staging
-// store - drop entries whose folder left the workspace, and stamp `isPrimary`
-// from the resolved primary rather than the staged bit.
-//
-// The synthesis is what keeps a primary switch onto a NON-GIT folder honest.
-// Non-git folders are never auto-staged, so restamping alone would flip the
-// only staged (git) entry to `isPrimary: false` with nothing taking its
-// place, sending a zero-primary intent.
-//
-// A nothing-staged launch only stays `null` when the cached workspace summaries
-// do not identify a resolved git folder. When the picker is visibly showing its
-// derived "New worktree" default but branch-dependent memory is still being
-// validated, `cachedDefaultWorktreeIntent` closes that transient gap at the
-// submit boundary without trusting the unvalidated remembered branch.
-function canonicalLaunchWorkspace(
-  workspace: LandingDraftWorkspaceSnapshot,
-  stagedWorktreeIntent: WorktreeIntent | null,
-  cachedDefaultWorktreeIntent: WorktreeIntent | null,
-): {
-  readonly workspaceFolders: ReadonlyArray<string>;
-  readonly worktreeIntent: WorktreeIntent | null;
-  readonly workspaceMode: WorktreeBindingWorkspaceMode;
-} {
-  const worktreeIntent =
-    stagedWorktreeIntent === null && cachedDefaultWorktreeIntent === null
-      ? null
-      : effectiveWorktreeIntent({
-          workspace,
-          seedIntent: cachedDefaultWorktreeIntent,
-          stagedIntent: stagedWorktreeIntent,
-        });
-  return {
-    workspaceFolders: orderFoldersPrimaryFirst(
-      workspace.folders,
-      workspace.primaryPath,
-    ),
-    worktreeIntent,
-    workspaceMode: deriveWorkspaceMode(
-      workspace.folders.length,
-      worktreeIntent,
-    ),
-  };
 }
 
 function rememberLandingWorktreeIntent(
