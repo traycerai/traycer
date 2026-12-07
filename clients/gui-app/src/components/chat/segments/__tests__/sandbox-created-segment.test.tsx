@@ -621,7 +621,7 @@ describe("the sandbox card of a create call", () => {
     expect(buttonsOf("sbx-readonly")).toEqual([]);
   });
 
-  it("shows a failed Stop, with its Retry and Details, only on a card that offers Stop", async () => {
+  it("shows a failed Stop, with its Retry and Details, on no card that only shows", async () => {
     const sandboxId = "sbx-stop-failed";
     serveList([row(sandboxId, {})]);
     auth.runSandboxVerb.mockResolvedValue({
@@ -663,13 +663,6 @@ describe("the sandbox card of a create call", () => {
       expect(region(name).queryAllByRole("button")).toEqual([]);
       expect(region(name).queryByRole("alert")).toBeNull();
     }
-
-    serveList([row(sandboxId, { state: "failed" })]);
-    await act(() => queryClient.refetchQueries());
-
-    await waitFor(() => expect(statesOf(sandboxId)).toEqual(["Failed"]));
-    expect(region(sandboxId).queryAllByRole("button")).toEqual([]);
-    expect(region(sandboxId).queryByRole("alert")).toBeNull();
   });
 
   it("marks an out-of-credits sandbox beside its state and offers no Open", async () => {

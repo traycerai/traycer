@@ -15,6 +15,7 @@ import {
   useSandboxConfigurations,
 } from "@/hooks/sandboxes/use-sandbox-configurations";
 import {
+  sandboxOperationShown,
   useSandboxOperation,
   type SandboxRowOperation,
 } from "@/hooks/sandboxes/use-sandbox-operation";
@@ -67,11 +68,11 @@ export function LiveSandboxStatusRow(
   const openWith = offer.open ? configuration : null;
   // Only Stop's failure: this row runs no other verb, and another surface's
   // failed action is that surface's to report. Its line carries Retry and
-  // Details, so a row that offers no Stop shows none of it.
+  // Details, so a read-only row shows none of it.
   const operation = useSandboxOperation(summary.id);
   const stopFailure =
-    offer.stop && operation?.kind === "failed" && operation.verb === "stop"
-      ? operation
+    !props.readOnly && operation?.kind === "failed" && operation.verb === "stop"
+      ? sandboxOperationShown(operation, () => offer.stop)
       : null;
   const quiet = sandboxStatusQuiet(summary.state);
   const idleTag = useSandboxIdleTag(summary, configuration, !quiet);

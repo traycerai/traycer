@@ -12,6 +12,7 @@ import {
 } from "@/lib/registries/test-support/epic-session-pool-test-support";
 import { useState, type ComponentProps, type ReactNode } from "react";
 import { toolCallBlockSchema } from "@traycer/protocol/persistence/epic/content-blocks";
+import { sandboxQueryKeys } from "@/lib/query-keys/sandbox-query-keys";
 import type { SandboxListResponse } from "@traycer/protocol/host/sandbox-control";
 import type { AuthService } from "@/lib/auth/auth-service";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
@@ -6643,7 +6644,10 @@ describe("<ChatTile />", () => {
       await screen.findByTestId("sandbox-confirm-stop");
     };
 
-    renderChatTile();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    render(chatTileTestTree(queryClient, true, CHAT_ARTIFACT));
     await waitForChatTileLoaded();
     snapshotFor("owner");
     await waitFor(() => expectOffered(ownerActions));
@@ -6655,12 +6659,33 @@ describe("<ChatTile />", () => {
         name: "Stop",
       }),
     );
+    const stopFailed: Offered = {
+      ...ownerActions,
+      awake: [...ownerActions.awake, "Retry", "Details"],
+    };
+    await waitFor(() => expectOffered(stopFailed));
+
+    // The failure stays once the row is no longer awake, as in Settings.
+    const listed = taskSandboxTestState.sandboxes;
+    const listAnswers = async (rows: SandboxSummary[]): Promise<void> => {
+      taskSandboxTestState.sandboxes = rows;
+      await act(() =>
+        queryClient.refetchQueries({ queryKey: sandboxQueryKeys.listAll() }),
+      );
+    };
+    await listAnswers(
+      listed.map((row) =>
+        row.id === "box-awake" ? { ...row, state: "suspended" } : row,
+      ),
+    );
     await waitFor(() =>
       expectOffered({
         ...ownerActions,
-        awake: [...ownerActions.awake, "Retry", "Details"],
+        awake: ["Open box-awake", "Retry", "Details"],
       }),
     );
+    await listAnswers(listed);
+    await waitFor(() => expectOffered(stopFailed));
 
     // The confirmation open and the failure showing, the access turns viewer.
     await pressStop();
