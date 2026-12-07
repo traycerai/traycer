@@ -2830,10 +2830,60 @@ export const providersListResponseSchemaV1013Preimage = lazySchema(() =>
     ),
   }),
 );
-/** Carries the list’s mirror environment even if the mirror has no records. */
-export const providersListResponseSchema = lazySchema(() =>
+/** Frozen 10.14 list: carries the list’s mirror environment even if the mirror has no records. */
+export const providersListResponseSchemaV1014Preimage = lazySchema(() =>
   providersListResponseSchemaV1013Preimage.extend({
     profileRecordsEnvironmentId: z.string().min(1).optional(),
+  }),
+);
+
+/**
+ * The item of the environment this computer runs that each of its own acts on an
+ * account or a provider's MCP server edits, as the computer decides it: a folder
+ * signed in to another account names no item, and a server names the item of the
+ * entry its provider holds, or whose copy it reads. A computer running Personal
+ * refuses those edits, and the app writes them to the service by these keys. An
+ * act with no entry is this computer's own.
+ */
+export const providersListEnvironmentItemsSchema = lazySchema(() =>
+  z.object({
+    /**
+     * By the id an account's acts name. Its Remove deletes `itemKey`; its rename
+     * and colour edit that item only when `renames`.
+     */
+    profiles: z.array(
+      z.object({
+        providerId: z.string().min(1),
+        profileId: z.string().min(1),
+        itemKey: z.string().min(1),
+        renames: z.boolean(),
+      }),
+    ),
+    /**
+     * By a provider's global MCP server name. Its Remove deletes `itemKey`; its
+     * tool toggle edits that item only when `togglesTools`.
+     */
+    mcpServers: z.array(
+      z.object({
+        providerId: z.string().min(1),
+        name: z.string().min(1),
+        itemKey: z.string().min(1),
+        togglesTools: z.boolean(),
+      }),
+    ),
+  }),
+);
+export type ProvidersListEnvironmentItems = z.infer<
+  typeof providersListEnvironmentItemsSchema
+>;
+
+/**
+ * Carries, on a full list (`native: null`), the environment item each act edits.
+ * Absent from an older computer and on a native poll.
+ */
+export const providersListResponseSchema = lazySchema(() =>
+  providersListResponseSchemaV1014Preimage.extend({
+    environmentItems: providersListEnvironmentItemsSchema.optional(),
   }),
 );
 export type ProvidersListResponse = z.infer<typeof providersListResponseSchema>;

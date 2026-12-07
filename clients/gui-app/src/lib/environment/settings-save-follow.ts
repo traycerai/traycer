@@ -26,14 +26,6 @@ export type PendingSettingsSave =
     };
 
 /**
- * The `answerSaved` of a save whose item only the computer names: the app never
- * writes it to the service, so it is always sent to the computer.
- */
-export function answeredByTheComputer(): Promise<never> {
-  return Promise.reject(new Error("This save is answered by the computer."));
-}
-
-/**
  * An answer that proposes nothing settles the save as not proposed, so nothing
  * is applied. A save the service took answers as `answerSaved` says, in the
  * shape the host's own answer has.

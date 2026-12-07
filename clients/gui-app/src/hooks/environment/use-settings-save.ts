@@ -30,7 +30,10 @@ import {
   canonicalSettingValue,
   settingsSaveBaseAddress,
   settingsSaveItemEdit,
+  settingsSaveNamedItem,
+  settingsSaveNamedItemEdit,
   settingsSaveUnchangedPut,
+  type ComputerNamedSave,
   type SettingsItemEdit,
   type SettingsSave,
   type SettingsSaveBase,
@@ -180,6 +183,8 @@ interface SaveScope {
   /** The host runs the person's own environment, which takes its saves from the service. */
   readonly runsPersonal: boolean;
   readonly handOver: EnvironmentHandOver;
+  /** The requester host, which names the item of an act only it can name. */
+  readonly client: HostClient<HostRpcRegistry>;
 }
 
 /** A delete is ordered as a put: an absent row says nothing of which save removed it. */
@@ -280,8 +285,8 @@ async function followSave(
     );
   const host = await queryClient.fetchQuery(saveHostQuery(reads, hostId));
   if (host === null) return NOTHING_TO_FOLLOW;
-  if (scope.runsPersonal && itemNamedByTheComputer(save)) {
-    return NOTHING_TO_FOLLOW;
+  if (scope.runsPersonal && isComputerNamedSave(save)) {
+    return followNamedItem(scope, operation, save, rowsOf);
   }
   const address = settingsSaveBaseAddress(save);
   const baseRows =
@@ -346,17 +351,53 @@ async function followSave(
   };
 }
 
-/**
- * Which Personal item an account or a provider's MCP server is, only the
- * computer decides: it proves a folder signed in to another account is not the
- * item's, and which provider's copy holds a server and under which key. Those
- * saves stay the computer's.
- */
-function itemNamedByTheComputer(save: SettingsSave): boolean {
+function isComputerNamedSave(save: SettingsSave): save is ComputerNamedSave {
   return (
     save.method === "providers.setEnabled" ||
     save.method === "providers.nativeMutate"
   );
+}
+
+/**
+ * An account's act, or a provider's MCP server remove or tool toggle, on a
+ * computer running Personal. Which item it edits only the computer decides: it
+ * proves a folder signed in to another account is not the item's, and which
+ * provider's entry holds a server, under which key. It is written to the
+ * service by the item the computer names in its list (`environmentItems`); an
+ * act it names no item for, or a computer too old to say, stays its own.
+ */
+async function followNamedItem(
+  scope: SaveScope,
+  operation: SaveOperation,
+  save: ComputerNamedSave,
+  rowsOf: (kind: string, key: string) => Promise<AuthnItemRow[]>,
+): Promise<PendingSettingsSave> {
+  const { environmentItems } = await scope.client.request("providers.list", {
+    native: null,
+  });
+  if (environmentItems === undefined) return NOTHING_TO_FOLLOW;
+  const address = settingsSaveNamedItem(save, environmentItems);
+  if (address === null) return NOTHING_TO_FOLLOW;
+  const rows = await rowsOf(address.kind, address.key);
+  // Neither an account's nor a server's item has per-OS rows.
+  const mapping = settingsSaveNamedItemEdit(save, address.key, {
+    rows: rows.map((row) => ({ os: row.os, value: row.value })),
+    hostOs: null,
+  });
+  if (mapping.kind !== "proposal") return NOTHING_TO_FOLLOW;
+  if (!operation.cloud.onOriginSignIn()) {
+    return { kind: "abandoned", method: save.method };
+  }
+  const { edit } = mapping;
+  return {
+    kind: "service",
+    write: () =>
+      writeToService(scope, operation, {
+        edit,
+        revision: liveRowAt(rows, edit.os)?.revision ?? null,
+        method: save.method,
+      }),
+  };
 }
 
 /**
@@ -502,6 +543,7 @@ function useSaveScope(
   const scope = useMemo<SaveScope | null>(
     () =>
       coordinator === null ||
+      client === null ||
       source === null ||
       environmentId === null ||
       hostId === null ||
@@ -518,6 +560,7 @@ function useSaveScope(
             ledger,
             runsPersonal,
             handOver,
+            client,
           },
     [
       coordinator,
@@ -530,6 +573,7 @@ function useSaveScope(
       ledger,
       runsPersonal,
       handOver,
+      client,
     ],
   );
 

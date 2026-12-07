@@ -45,6 +45,7 @@ import type { EnvironmentHostReadResponseV11 } from "@traycer/protocol/host/envi
 import type {
   ProviderCliState,
   ProviderProfile,
+  ProvidersListEnvironmentItems,
 } from "@traycer/protocol/host/provider-schemas";
 import { DEFAULT_PROVIDER_NATIVE_CAPABILITIES } from "@traycer/protocol/host/provider-native-schemas";
 import { settingValueDigest } from "@traycer-clients/shared/environment/environment-review";
@@ -55,11 +56,12 @@ import { useProvidersSetEnvOverride } from "@/hooks/providers/use-providers-set-
 import { useProvidersSetPackPolicy } from "@/hooks/providers/use-providers-set-pack-policy-mutation";
 import { useProvidersUsePackVersion } from "@/hooks/providers/use-providers-use-pack-version-mutation";
 import { useRenameProviderProfile } from "@/hooks/providers/use-rename-provider-profile-mutation";
+import { useRemoveProviderProfileForClient } from "@/hooks/providers/use-remove-provider-profile-mutation";
+import { useProvidersMcpMutate } from "@/hooks/providers/use-providers-mcp-mutate-mutation";
 import { useRecolorProviderProfile } from "@/hooks/providers/use-recolor-provider-profile-mutation";
 import { useRpcShellConfigController } from "@/components/settings/panels/shell/use-rpc-shell-config-controller";
 import type { ShellConfigController } from "@/components/settings/panels/shell/shell-config-controller";
 import {
-  answeredByTheComputer,
   everyAnswerProposes,
   sendFollowedSave,
 } from "@/lib/environment/settings-save-follow";
@@ -93,13 +95,19 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { MachineSetupSettingsPanel } from "@/components/settings/panels/machine-setup-settings-panel";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
-vi.mock("@/hooks/providers/use-remove-provider-profile-mutation", () => ({
-  useRemoveProviderProfile: () => ({
-    mutate: vi.fn(),
-    isPending: false,
-    error: null,
+vi.mock(
+  "@/hooks/providers/use-remove-provider-profile-mutation",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/providers/use-remove-provider-profile-mutation")
+    >()),
+    useRemoveProviderProfile: () => ({
+      mutate: vi.fn(),
+      isPending: false,
+      error: null,
+    }),
   }),
-}));
+);
 vi.mock("@/hooks/providers/use-sign-out-provider-profile-mutation", () => ({
   useSignOutProviderProfile: () => ({
     mutate: vi.fn(),
@@ -328,6 +336,8 @@ interface MutableAuthnState {
   itemWriteAnswer: EnvironmentTransportAnswer | null;
   /** The computer's provider rows, as its `providers.list` answers them. */
   listedProviders: ProviderCliState[];
+  /** The items the computer names for its acts; undefined as a computer before 10.15 answers. */
+  listedEnvironmentItems: ProvidersListEnvironmentItems | undefined;
 }
 
 interface SavePayload {
@@ -461,6 +471,7 @@ function makeSaveHarness(overrides: {
     valueAfterApply: null,
     itemWriteAnswer: null,
     listedProviders: [providerMutationState(PROVIDER_ID)],
+    listedEnvironmentItems: undefined,
   };
   const authnRequests: EnvironmentTransportRequest[] = [];
   const hostRequests: string[] = [];
@@ -568,7 +579,13 @@ function makeSaveHarness(overrides: {
       },
       "providers.list": () => {
         hostEvents.push("request:providers.list");
-        return { providers: state.listedProviders, native: null };
+        return {
+          providers: state.listedProviders,
+          native: null,
+          ...(state.listedEnvironmentItems === undefined
+            ? {}
+            : { environmentItems: state.listedEnvironmentItems }),
+        };
       },
       "environment.proposals": () => {
         hostRequests.push("environment.proposals");
@@ -656,7 +673,7 @@ function makeSaveHarness(overrides: {
     "environment.status": { major: 1, minor: 1 },
     "environment.host.read": { major: 1, minor: 1 },
     "environment.readNow": { major: 1, minor: 0 },
-    "providers.list": { major: 10, minor: 14 },
+    "providers.list": { major: 10, minor: 15 },
     "providers.setEnvOverride": { major: 2, minor: 2 },
     "providers.deleteEnvOverride": { major: 2, minor: 1 },
     "environment.proposals": { major: 1, minor: 0 },
@@ -1093,6 +1110,11 @@ async function waitForPreparedReads(
   });
 }
 
+/** The answer to a save the service took, for a case whose save stays on the computer. */
+function notSavedByTheService(): Promise<never> {
+  return Promise.reject(new Error("The save was written to the service"));
+}
+
 /** The item puts and deletes the service received, as method and body. */
 function itemWrites(
   harness: SaveHarness,
@@ -1284,7 +1306,7 @@ describe("settings-save callers", () => {
       pending,
       sent,
       everyAnswerProposes,
-      answeredByTheComputer,
+      notSavedByTheService,
     );
 
     expect(answer).toBe("host-answered");
@@ -3337,7 +3359,7 @@ describe("on a computer running Personal", () => {
     expect(harness.saveRequests).toEqual([]);
   });
 
-  it("keeps an account's rename on the computer, which alone knows the account's item", async () => {
+  it("keeps an account's rename on a computer too old to name its item", async () => {
     const harness = makeSaveHarness({
       ownerKind: "user",
       rowsByKind: {
@@ -3370,7 +3392,7 @@ describe("on a computer running Personal", () => {
     expect(harness.saveRequests).toEqual(["providers.setEnabled"]);
   });
 
-  it("keeps a provider's MCP server remove on the computer, which alone knows the server's item", async () => {
+  it("keeps an MCP server remove on a computer too old to name its item", async () => {
     const harness = makeSaveHarness({
       ownerKind: "user",
       rowsByKind: {
@@ -3413,7 +3435,7 @@ describe("on a computer running Personal", () => {
       pending,
       sent,
       everyAnswerProposes,
-      answeredByTheComputer,
+      notSavedByTheService,
     );
 
     expect(answer).toBe("host-answered");
@@ -3550,4 +3572,233 @@ describe("on a computer running Personal", () => {
       expect(answer).toEqual({ result: expected });
     },
   );
+
+  describe("by the item the computer names", () => {
+    const NAMED_PROFILE_KEY = "claude:named-profile";
+    const PROFILE_VALUE = {
+      id: "named-profile",
+      name: "Before",
+      color: "#10b981",
+      enabled: true,
+    };
+
+    function namedProfileHarness(renames: boolean): SaveHarness {
+      const harness = makeSaveHarness({
+        ownerKind: "user",
+        rowsByKind: {
+          managed_profile: [
+            itemRow(
+              { kind: "managed_profile", key: MANAGED_PROFILE_KEY },
+              null,
+              { ...PROFILE_VALUE, id: "p1" },
+              3,
+            ),
+            itemRow(
+              { kind: "managed_profile", key: NAMED_PROFILE_KEY },
+              null,
+              PROFILE_VALUE,
+              5,
+            ),
+          ],
+        },
+      });
+      harness.state.listedProviders = [providerMutationState("claude-code")];
+      harness.state.listedEnvironmentItems = {
+        profiles: [
+          {
+            providerId: "claude-code",
+            profileId: "p1",
+            itemKey: NAMED_PROFILE_KEY,
+            renames,
+          },
+        ],
+        mcpServers: [],
+      };
+      return harness;
+    }
+
+    it("writes an account's rename to the item the computer names, not the one its list row suggests", async () => {
+      const harness = namedProfileHarness(true);
+      const { result } = renderHook(() => useRenameProviderProfile(), {
+        wrapper: harness.wrapper,
+      });
+      await waitForPreparedReads(harness, "managed_profile");
+
+      await act(async () => {
+        await result.current.mutateAsync({
+          providerId: "claude-code",
+          profileId: "p1",
+          label: "After",
+          enabled: true,
+          environmentProfileId: "p1",
+        });
+      });
+
+      expect(itemWrites(harness)).toEqual([
+        {
+          method: "PUT",
+          body: {
+            key: NAMED_PROFILE_KEY,
+            os: null,
+            value: { ...PROFILE_VALUE, name: "After" },
+            revision: 5,
+            upload: null,
+          },
+        },
+      ]);
+      expect(saveOrder(harness)).toEqual([
+        "request:providers.list",
+        "write:PUT",
+        "request:environment.readNow",
+        "request:providers.list",
+      ]);
+      expect(harness.saveRequests).toEqual([]);
+    });
+
+    it("keeps a rename the computer edits no item for on the computer", async () => {
+      const harness = namedProfileHarness(false);
+      const { result } = renderHook(() => useRenameProviderProfile(), {
+        wrapper: harness.wrapper,
+      });
+      await waitForPreparedReads(harness, "managed_profile");
+
+      await act(async () => {
+        await result.current.mutateAsync({
+          providerId: "claude-code",
+          profileId: "p1",
+          label: "After",
+          enabled: true,
+          environmentProfileId: "p1",
+        });
+      });
+
+      expect(itemWrites(harness)).toEqual([]);
+      expect(harness.saveRequests).toEqual(["providers.setEnabled"]);
+    });
+
+    it.each([
+      {
+        label:
+          "and the computer, which still lists the folder, removes it as its own",
+        listedProfiles: [editableManagedProfile(true)],
+        computerSaves: ["providers.setEnabled"],
+      },
+      {
+        label: "which the computer no longer lists",
+        listedProfiles: [],
+        computerSaves: [],
+      },
+    ])(
+      "deletes an account's named item at the service, $label",
+      async ({ listedProfiles, computerSaves }) => {
+        const harness = namedProfileHarness(true);
+        harness.state.listedProviders = [
+          {
+            ...providerMutationState("claude-code"),
+            profiles: listedProfiles,
+          },
+        ];
+        const { result } = renderHook(
+          () => useRemoveProviderProfileForClient(harness.client),
+          { wrapper: harness.wrapper },
+        );
+        await waitForPreparedReads(harness, "managed_profile");
+
+        await act(async () => {
+          await result.current.mutateAsync({
+            providerId: "claude-code",
+            profileId: "p1",
+          });
+        });
+
+        expect(itemWrites(harness)).toEqual([
+          {
+            method: "DELETE",
+            body: {
+              key: NAMED_PROFILE_KEY,
+              os: null,
+              revision: 5,
+              upload: null,
+            },
+          },
+        ]);
+        expect(harness.saveRequests).toEqual(computerSaves);
+      },
+    );
+
+    it("keeps the remove of an account the computer names no item for on the computer", async () => {
+      const harness = namedProfileHarness(true);
+      harness.state.listedEnvironmentItems = { profiles: [], mcpServers: [] };
+      const { result } = renderHook(
+        () => useRemoveProviderProfileForClient(harness.client),
+        { wrapper: harness.wrapper },
+      );
+      await waitForPreparedReads(harness, "managed_profile");
+
+      await act(async () => {
+        await result.current.mutateAsync({
+          providerId: "claude-code",
+          profileId: "p1",
+        });
+      });
+
+      expect(itemWrites(harness)).toEqual([]);
+      expect(harness.saveRequests).toEqual(["providers.setEnabled"]);
+    });
+
+    it("removes a provider's MCP server at the item the computer names, not the server's name", async () => {
+      const harness = makeSaveHarness({
+        ownerKind: "user",
+        rowsByKind: {
+          mcp_server: [
+            itemRow(
+              { kind: "mcp_server", key: "linear" },
+              null,
+              { transport: "http", url: "https://other.example" },
+              2,
+            ),
+            itemRow(
+              { kind: "mcp_server", key: "linear-held" },
+              null,
+              { transport: "http", url: "https://mcp.example" },
+              4,
+            ),
+          ],
+        },
+      });
+      harness.state.listedEnvironmentItems = {
+        profiles: [],
+        mcpServers: [
+          {
+            providerId: PROVIDER_ID,
+            name: "linear",
+            itemKey: "linear-held",
+            togglesTools: false,
+          },
+        ],
+      };
+      const { result } = renderHook(() => useProvidersMcpMutate(null, null), {
+        wrapper: harness.wrapper,
+      });
+      await waitForPreparedReads(harness, "mcp_server");
+
+      await act(async () => {
+        await result.current.mutateAsync({
+          providerId: PROVIDER_ID,
+          scope: "global",
+          workspaceRoot: null,
+          mutation: { action: "remove", name: "linear" },
+          suppressToast: true,
+        });
+      });
+
+      expect(itemWrites(harness)).toEqual([
+        {
+          method: "DELETE",
+          body: { key: "linear-held", os: null, revision: 4, upload: null },
+        },
+      ]);
+      expect(harness.saveRequests).toEqual([]);
+    });
+  });
 });
