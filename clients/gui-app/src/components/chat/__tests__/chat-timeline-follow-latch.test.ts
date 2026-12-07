@@ -213,6 +213,7 @@ const DEFAULT_FOLLOW_LATCH_OPTIONS = {
   isCorrectionSuppressed: undefined,
   resolveSuppressedEndLanding: undefined,
   isReattachSuppressed: undefined,
+  isTailOutsideList: undefined,
 };
 
 interface FakeListRef {
@@ -519,6 +520,7 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
       }),
     );
 
@@ -688,6 +690,7 @@ describe("useChatTimelineFollowLatch", () => {
         ...DEFAULT_FOLLOW_LATCH_OPTIONS,
         onFollowIntentChange,
         isReattachSuppressed: () => holds.reattach,
+        isTailOutsideList: undefined,
         isCorrectionSuppressed: () => holds.correction,
       }),
     );
@@ -1565,6 +1568,7 @@ describe("useChatTimelineFollowLatch", () => {
           ...DEFAULT_FOLLOW_LATCH_OPTIONS,
           onFollowIntentChange,
           isReattachSuppressed: () => holds.reattach,
+          isTailOutsideList: undefined,
         }),
       );
       fireNativeScroll(node);
@@ -1818,6 +1822,7 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
       }),
     );
 
@@ -1868,6 +1873,7 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
       }),
     );
 
@@ -1914,6 +1920,7 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
       }),
     );
 
@@ -1999,6 +2006,7 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
       }),
     );
 
@@ -2092,6 +2100,7 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
       }),
     );
 
@@ -2980,6 +2989,7 @@ describe("useChatTimelineFollowLatch", () => {
             ...DEFAULT_FOLLOW_LATCH_OPTIONS,
             onFollowIntentChange,
             isReattachSuppressed: () => reattachSuppressed,
+            isTailOutsideList: undefined,
           }),
         );
         node.dispatchEvent(new WheelEvent("wheel", { deltaY: -40 }));
@@ -3240,6 +3250,7 @@ describe("useChatTimelineFollowLatch", () => {
           onFollowIntentChange,
           onReaderGesture,
           isReattachSuppressed: () => restoreHolds,
+          isTailOutsideList: undefined,
         }),
       );
 
@@ -4332,6 +4343,7 @@ describe("useChatTimelineFollowLatch", () => {
           ...DEFAULT_FOLLOW_LATCH_OPTIONS,
           onFollowIntentChange,
           isReattachSuppressed: () => true,
+          isTailOutsideList: undefined,
         }),
       );
       fireTouch(node, "touchstart", 300);
@@ -4698,6 +4710,7 @@ describe("useChatTimelineFollowLatch", () => {
           ...DEFAULT_FOLLOW_LATCH_OPTIONS,
           onFollowIntentChange,
           isReattachSuppressed: () => restoreHolds,
+          isTailOutsideList: undefined,
         }),
       );
       fireNativeScroll(node);
@@ -5110,6 +5123,7 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
       }),
     );
 
@@ -5145,6 +5159,7 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
       }),
     );
 
@@ -5255,6 +5270,7 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
       }),
     );
 
@@ -5283,6 +5299,7 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
       }),
     );
 
@@ -5312,6 +5329,7 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
       }),
     );
 
@@ -5353,6 +5371,7 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
       }),
     );
 
@@ -5392,6 +5411,7 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
       }),
     );
 
@@ -5424,6 +5444,7 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
       }),
     );
 
@@ -5559,6 +5580,7 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
       }),
     );
 
@@ -5595,6 +5617,7 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
       }),
     );
 
@@ -5638,6 +5661,7 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
       }),
     );
 
@@ -5690,6 +5714,7 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
       }),
     );
 
@@ -5732,6 +5757,7 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
       }),
     );
 
@@ -6475,6 +6501,7 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
       }),
     );
 
@@ -6519,6 +6546,7 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
       }),
     );
 
@@ -6558,6 +6586,7 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
       }),
     );
 
@@ -6595,6 +6624,7 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
       }),
     );
 
@@ -6638,6 +6668,7 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
       }),
     );
 
@@ -6695,6 +6726,7 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
       }),
     );
 
@@ -6745,6 +6777,7 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
       }),
     );
 
@@ -6801,6 +6834,7 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
       }),
     );
 
@@ -6841,6 +6875,7 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
       }),
     );
 
@@ -6877,6 +6912,7 @@ describe("useChatTimelineFollowLatch", () => {
           ...DEFAULT_FOLLOW_LATCH_OPTIONS,
           onFollowIntentChange,
           isReattachSuppressed: () => suppressed,
+          isTailOutsideList: undefined,
         }),
       );
       return {
@@ -7197,6 +7233,7 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
       }),
     );
 
@@ -7226,6 +7263,7 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
       }),
     );
 
@@ -7259,6 +7297,7 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
       }),
     );
 
@@ -7291,6 +7330,7 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
       }),
     );
 
@@ -7318,6 +7358,7 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
       }),
     );
 
@@ -7340,6 +7381,7 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: () => true,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
       }),
     );
 
@@ -7702,6 +7744,7 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
       }),
     );
 
@@ -7750,6 +7793,7 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
       }),
     );
     fireNativeScroll(node); // confirm following at the strict bottom
@@ -7782,6 +7826,7 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
       }),
     );
     fireNativeScroll(node); // confirm following at the strict bottom
@@ -7813,6 +7858,7 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
       }),
     );
 
@@ -7841,6 +7887,7 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
       }),
     );
     fireNativeScroll(node); // confirm at the strict bottom
@@ -8342,6 +8389,7 @@ describe("useChatTimelineFollowLatch", () => {
           isCorrectionSuppressed: undefined,
           resolveSuppressedEndLanding: undefined,
           isReattachSuppressed: () => true,
+          isTailOutsideList: undefined,
         }),
       );
 
@@ -8366,6 +8414,7 @@ describe("useChatTimelineFollowLatch", () => {
           isCorrectionSuppressed: undefined,
           resolveSuppressedEndLanding: undefined,
           isReattachSuppressed: undefined,
+          isTailOutsideList: undefined,
         }),
       );
 
@@ -8391,6 +8440,7 @@ describe("useChatTimelineFollowLatch", () => {
           isCorrectionSuppressed: undefined,
           resolveSuppressedEndLanding: undefined,
           isReattachSuppressed: undefined,
+          isTailOutsideList: undefined,
         }),
       );
 
@@ -8428,6 +8478,7 @@ describe("useChatTimelineFollowLatch", () => {
           isCorrectionSuppressed: undefined,
           resolveSuppressedEndLanding: undefined,
           isReattachSuppressed: undefined,
+          isTailOutsideList: undefined,
         }),
       );
 
@@ -8460,6 +8511,7 @@ describe("useChatTimelineFollowLatch", () => {
           isCorrectionSuppressed: undefined,
           resolveSuppressedEndLanding: undefined,
           isReattachSuppressed: undefined,
+          isTailOutsideList: undefined,
         }),
       );
 
@@ -8486,6 +8538,7 @@ describe("useChatTimelineFollowLatch", () => {
           isCorrectionSuppressed: undefined,
           resolveSuppressedEndLanding: undefined,
           isReattachSuppressed: undefined,
+          isTailOutsideList: undefined,
         }),
       );
 
@@ -8510,6 +8563,7 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
       }),
     );
 
@@ -8543,6 +8597,7 @@ describe("useChatTimelineFollowLatch", () => {
         isCorrectionSuppressed: undefined,
         resolveSuppressedEndLanding: undefined,
         isReattachSuppressed: undefined,
+        isTailOutsideList: undefined,
       }),
     );
 
@@ -8578,6 +8633,7 @@ describe("useChatTimelineFollowLatch", () => {
           isCorrectionSuppressed: undefined,
           resolveSuppressedEndLanding: undefined,
           isReattachSuppressed: () => suppressed,
+          isTailOutsideList: undefined,
         }),
       );
       return {
@@ -8960,6 +9016,7 @@ describe("useChatTimelineFollowLatch", () => {
           ...DEFAULT_FOLLOW_LATCH_OPTIONS,
           onFollowIntentChange,
           isReattachSuppressed: () => restoreHolds,
+          isTailOutsideList: undefined,
         }),
       );
       restoreHolds = false;

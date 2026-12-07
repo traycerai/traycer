@@ -37,6 +37,9 @@ const EMPTY_BACKGROUND_TOOL_BLOCK_IDS: ReadonlySet<string> = new Set<string>();
 // Stable across renders, as ChatMessages passes it: a new identity re-creates
 // the adapter and drops its query.
 const NO_COVERAGE_MESSAGE = (): string | null => null;
+// The list holds every row here, so nothing is ever outside it. One stable
+// identity, as ChatMessages passes: a new one would re-create the adapter.
+const NOTHING_OUTSIDE_THE_LIST = (): boolean => false;
 const SUBAGENT_ID = "subagent-find-ctrl";
 const UNIQUE_NEEDLE = "find-ctrl-unique-needle-xyz";
 
@@ -184,6 +187,7 @@ describe("useChatFindController - chain-open on reveal", () => {
           requestIndexJump: () => undefined,
           requestIndexRead: () => undefined,
           rowIndexByKeyRef,
+          revealRowInSlice: NOTHING_OUTSIDE_THE_LIST,
           getScroller,
           scrollToLocation,
           cancelManualNavigation,
@@ -574,6 +578,7 @@ describe("useChatFindController - deferred settle gates reveal", () => {
           requestIndexJump: () => undefined,
           requestIndexRead: () => undefined,
           rowIndexByKeyRef,
+          revealRowInSlice: NOTHING_OUTSIDE_THE_LIST,
           getScroller,
           scrollToLocation,
           cancelManualNavigation,

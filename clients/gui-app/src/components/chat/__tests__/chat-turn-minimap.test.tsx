@@ -48,6 +48,8 @@ function makeListRef(input: {
       ({
         scroll: input.scroll,
         scrollLength: input.scrollLength,
+        // The list holds every row the test renders, from row 0.
+        data: { length: Number.MAX_SAFE_INTEGER },
         positionAtIndex: (index: number) => index * 100,
         sizeAtIndex: () => 100,
       }) as never,
@@ -99,6 +101,7 @@ function renderMinimap(
     <ChatTurnMinimap
       bottomInset={0}
       inViewRefreshRef={refreshRef}
+      listStartRef={{ current: 0 }}
       listRef={makeListRef({
         scroll: options.scroll ?? 1050,
         scrollLength: 160,
@@ -147,6 +150,7 @@ function renderRegisteredMinimap(input: {
       <ChatTurnMinimap
         bottomInset={0}
         inViewRefreshRef={{ current: () => undefined }}
+        listStartRef={{ current: 0 }}
         listRef={makeListRef({ scroll: 0, scrollLength: 160 })}
         atEndRef={{ current: false }}
         rows={transcriptListRows({
@@ -376,6 +380,7 @@ describe("ChatTurnMinimap publication under a hidden rail", () => {
         <ChatTurnMinimap
           bottomInset={0}
           inViewRefreshRef={{ current: () => undefined }}
+          listStartRef={{ current: 0 }}
           listRef={makeListRef({ scroll: 0, scrollLength: 160 })}
           atEndRef={{ current: false }}
           rows={transcriptListRows({
