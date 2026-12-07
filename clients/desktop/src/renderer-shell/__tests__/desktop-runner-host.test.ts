@@ -922,6 +922,7 @@ function buildFakeBridge(
       getSaveLogins: async () => true,
       setSaveLogins: async (enabled) => enabled,
       forgetLogins: async () => true,
+      closeRealTabsOfTask: async () => undefined,
       clearSavedLoginSite: async () => true,
       onFindChange: (_handler) => ({ dispose: () => undefined }),
       onDownloadChange: (_handler) => ({ dispose: () => undefined }),

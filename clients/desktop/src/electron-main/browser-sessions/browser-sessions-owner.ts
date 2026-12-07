@@ -31,6 +31,7 @@ import {
   type BrowserSessionsLifecycle,
   type BrowserSessionsStreamEventEnvelope,
   type BrowserSessionsStreamKey,
+  type BrowserViewNativeTabCapability,
 } from "@traycer-clients/shared/platform/browser-view";
 import { describeLogError, log } from "../app/logger";
 import type { BrowserPrimaryProfileCaptureResult } from "../browser-view/storage/browser-storage-state";
@@ -391,6 +392,21 @@ export class BrowserSessionsRegistry {
     this.streams.get(streamKeyId(windowId, key))?.releaseRenderer();
   }
 
+  /**
+   * The live guests of the streams `windowId` itself holds for task `epicId`.
+   * Another window's streams, and every other task's, are not read.
+   */
+  liveTabsOfEpic(
+    windowId: string,
+    epicId: string,
+  ): readonly BrowserViewNativeTabCapability[] {
+    return [...this.streams.values()].flatMap((stream) =>
+      stream.windowId === windowId && stream.isForEpic(epicId)
+        ? stream.liveTabs()
+        : [],
+    );
+  }
+
   send(
     windowId: string,
     key: BrowserSessionsStreamKey,
@@ -670,6 +686,14 @@ class BrowserSessionsStream {
    */
   get holdsConnection(): boolean {
     return this.openedUserId !== null;
+  }
+
+  isForEpic(epicId: string): boolean {
+    return this.key.scope.kind === "epic" && this.key.scope.epicId === epicId;
+  }
+
+  liveTabs(): readonly BrowserViewNativeTabCapability[] {
+    return this.electronTabs?.liveTabs() ?? [];
   }
   /**
    * Ack slots per request id, in SEND order.

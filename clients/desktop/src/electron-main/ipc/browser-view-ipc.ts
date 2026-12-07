@@ -120,9 +120,21 @@ import { fetchRegisteredHostsViaHttp } from "@traycer-clients/shared/host-client
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { config } from "../../config";
 import { BrowserSessionsRegistry } from "../browser-sessions/browser-sessions-owner";
+import { lookup as lookupHost } from "node:dns/promises";
+import {
+  clearRemoteSiteForUser,
+  forgetRemoteLoginsForUser,
+  RemoteNetworks,
+} from "../browser-view/remote-network/remote-networks";
+import {
+  removeRemotePartitions,
+  setRemotePartitionRemovalHook,
+} from "../browser-view/remote-network/remote-partition-store";
 import {
   createBrowserSessionsHostDirectory,
   openBrowserSessionsTransport,
+  openRemoteTunnelSession,
+  type BrowserSessionsTransportDeps,
 } from "../browser-sessions/browser-sessions-transport";
 import type {
   LoginImportResult,
@@ -712,28 +724,33 @@ export function registerBrowserViewIpc(
     listRegisteredHosts: fetchRegisteredHostsViaHttp,
     now: () => Date.now(),
   });
+  const transportDepsFor = (hostId: string): BrowserSessionsTransportDeps => ({
+    authnBaseUrl: () => bridge.options.authnBaseUrl,
+    endpoint: () => browserSessionsDirectory.endpoint(hostId),
+    liveRow: () => browserSessionsDirectory.peek(hostId),
+    confirmRow: (stillWaiting, ended) =>
+      browserSessionsDirectory.confirmRows(stillWaiting, ended),
+    bearer: () => {
+      const principal = jarPlanePrincipal();
+      if (principal === null) return null;
+      return {
+        getBearerToken: () => principal.token,
+        identity: { userId: principal.userId },
+      };
+    },
+    cloudAuthorized: () => jarPlanePrincipal() !== null,
+    appVersion: app.getVersion(),
+    hostTokens: bridge.hostTokens,
+  });
   const openBrowserTransport: BrowserSessionsRegistryDeps["openTransport"] = (
     target,
     userId,
   ) =>
-    openBrowserSessionsTransport(target, userId, {
-      authnBaseUrl: () => bridge.options.authnBaseUrl,
-      endpoint: () => browserSessionsDirectory.endpoint(target.hostId),
-      liveRow: () => browserSessionsDirectory.peek(target.hostId),
-      confirmRow: (stillWaiting, ended) =>
-        browserSessionsDirectory.confirmRows(stillWaiting, ended),
-      bearer: () => {
-        const principal = jarPlanePrincipal();
-        if (principal === null) return null;
-        return {
-          getBearerToken: () => principal.token,
-          identity: { userId: principal.userId },
-        };
-      },
-      cloudAuthorized: () => jarPlanePrincipal() !== null,
-      appVersion: app.getVersion(),
-      hostTokens: bridge.hostTokens,
-    });
+    openBrowserSessionsTransport(
+      target,
+      userId,
+      transportDepsFor(target.hostId),
+    );
   const sessions = new BrowserSessionsRegistry({
     directory: browserSessionsDirectory,
     openTransport: openBrowserTransport,
@@ -873,6 +890,64 @@ export function registerBrowserViewIpc(
       return release === null ? null : { windowId: record.windowId, release };
     },
   });
+
+  /**
+   * The real tabs' tunnel network: one listener and credential per remote
+   * partition, each connection a stream on main's own session to that
+   * computer, opened for main's verified account and main's directory row.
+   */
+  const remoteNetworks = new RemoteNetworks({
+    userId: () => jarPlanePrincipal()?.userId ?? null,
+    directory: browserSessionsDirectory,
+    openSession: (target, userId) =>
+      openRemoteTunnelSession(target, userId, transportDepsFor(target.hostId)),
+    closeGuests: (partitionSession) =>
+      manager.closeGuestsInSession(partitionSession),
+    lookup: (host) => lookupHost(host, { all: true, verbatim: true }),
+  });
+  setRemotePartitionRemovalHook((partition) =>
+    remoteNetworks.removePartition(partition),
+  );
+  /**
+   * A network belongs to main's verified account: any other state ends it.
+   * The data goes only on a real departure - a sign-out removes every remote
+   * partition, an account change every other account's; a session main has
+   * merely not verified yet removes nothing.
+   */
+  const followAccountForRemoteTabs = (): void => {
+    remoteNetworks.endNetworksExcept(jarPlanePrincipal()?.userId ?? null);
+    const snapshot = bridge.authSession.get();
+    const accountId =
+      snapshot.status === "signed-out" ? null : snapshot.profile?.userId;
+    if (accountId === undefined) return;
+    void removeRemotePartitions((entry) => entry.userId !== accountId).catch(
+      (error: unknown) => {
+        log.warn(
+          "[remote-network] removing a departed account's partitions failed",
+          {
+            error: describeLogError(error),
+          },
+        );
+      },
+    );
+  };
+  bridge.authSession.on("change", followAccountForRemoteTabs);
+  const stopFollowingDirectoryForRemoteTabs =
+    browserSessionsDirectory.subscribe(() => {
+      remoteNetworks.followDirectory();
+    });
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.browserViewCloseRealTabsOfTask,
+    async (event, payload) => {
+      const windowId = readSenderWindowId(bridge, event);
+      const { epicId } = browserViewIpcPayload.realTabsTask.parse(payload);
+      await manager.closeRealTabs(
+        windowId,
+        sessions.liveTabsOfEpic(windowId, epicId),
+      );
+    },
+  );
 
   bridge.handleInvoke(
     RunnerHostInvoke.browserViewSessionsOpen,
@@ -1129,10 +1204,26 @@ export function registerBrowserViewIpc(
     RunnerHostInvoke.browserViewClearSite,
     async (event, payload) => {
       const windowId = readSenderWindowId(bridge, event);
-      const domain = manager.readClearSiteTarget(
-        windowId,
-        browserViewIpcPayload.tileKey.parse(payload),
-      );
+      const tile = browserViewIpcPayload.tileKey.parse(payload);
+      // A real tab's site lives in that tab's own partition, and nowhere a
+      // host syncs: its clear reaches that jar alone.
+      const realTab = manager.readRealTabClearSiteTarget(windowId, tile);
+      if (realTab !== null) {
+        if (
+          !(await confirmDestructiveInMain(
+            clearSiteConfirmation(realTab.domain),
+          ))
+        ) {
+          log.info("[browser-view] clearing one site was not confirmed");
+          return;
+        }
+        await remoteNetworks.clearSiteInTab(
+          realTab.domain,
+          realTab.guestSession,
+        );
+        return;
+      }
+      const domain = manager.readClearSiteTarget(windowId, tile);
       if (domain === null) return;
       // Confirmed for the same reason its two siblings are, and it was the one
       // that was not: a compromised renderer could navigate a tile it owns to
@@ -1214,6 +1305,13 @@ export function registerBrowserViewIpc(
         () => setBrowserSavedLoginsEnabled(enabled),
         BARRIER_ACTION_TIMEOUT_MS,
       );
+      // Off means nothing of a real tab on disk either, as for the primary
+      // profile's new tabs: every persisted remote partition goes now.
+      if (!isBrowserSavedLoginsEnabled()) {
+        await removeRemotePartitions((entry) =>
+          entry.partition.startsWith("persist:"),
+        );
+      }
       // Open the target jar first, so the recreated guests attach to an
       // already-hardened session.
       ensureBrowserViewSession(PRIMARY_PROFILE_REQUEST);
@@ -1252,6 +1350,10 @@ export function registerBrowserViewIpc(
       }
       const revision = await recordForgetAllBrowserLogins();
       await forgetEveryBrowserLogin();
+      const forgettingUserId = jarPlanePrincipal()?.userId ?? null;
+      if (forgettingUserId !== null) {
+        await forgetRemoteLoginsForUser(forgettingUserId);
+      }
       // Only once the jars are actually empty. Recorded after rather than with
       // the forget, so a crash in between leaves the clear pending and the
       // next launch re-runs it.
@@ -1280,6 +1382,10 @@ export function registerBrowserViewIpc(
         return false;
       }
       await clearOneSavedLoginSite(domain);
+      const clearingUserId = jarPlanePrincipal()?.userId ?? null;
+      if (clearingUserId !== null) {
+        await clearRemoteSiteForUser(clearingUserId, domain);
+      }
       return true;
     },
   );
@@ -1412,6 +1518,9 @@ export function registerBrowserViewIpc(
     discardHeldBrowserViewDownloads();
     setBrowserViewOnScreenProbe(() => false);
     desktopControl.dispose();
+    bridge.authSession.off("change", followAccountForRemoteTabs);
+    stopFollowingDirectoryForRemoteTabs();
+    remoteNetworks.dispose();
     sessions.dispose();
     manager.dispose();
     clearAllAttachmentGrants();

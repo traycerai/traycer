@@ -1,0 +1,467 @@
+import type { AuthInfo, Session } from "electron";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { isPersonalRemoteHost } from "@traycer-clients/shared/host-client/personal-remote-host";
+import {
+  isRemoteHostDirectoryEntry,
+  type RemoteHostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/remote-fetcher";
+import { describeLogError, log } from "../../app/logger";
+import { ensureBrowserViewSessionForPartition } from "../browser-session";
+import { clearBrowserSite } from "../storage/browser-storage-state";
+import type { RemoteEgressMode } from "./remote-destination";
+import {
+  REMOTE_CONNECT_TIMEOUT_MS,
+  RemoteHostLink,
+  type TunnelSessionPort,
+} from "./remote-host-link";
+import {
+  isRemotePartition,
+  recordRemotePartition,
+  remotePartitionFor,
+  remotePartitionsOfUser,
+} from "./remote-partition-store";
+import {
+  mintProxyCredential,
+  RemoteProxyListener,
+  type ProxyCredential,
+  type ResolvedAddress,
+} from "./remote-proxy-listener";
+
+/**
+ * What `ensure` answers for one computer.
+ *
+ * - `ready`: the partition exists, its listener is up, its credential minted
+ *   and its proxy set; a guest may be born into it.
+ * - `unsupported`: the computer's session does not carry the tunnel stream
+ *   (it did not advertise tunnel streams, or its manifest lacks the method),
+ *   or main builds no session to a computer of its kind. No partition, no
+ *   credential: its tabs stay streamed.
+ * - `unavailable`: no verified account, no directory row, or the session did
+ *   not answer within the connect timeout.
+ */
+export type RemoteNetworkAnswer =
+  | {
+      readonly kind: "ready";
+      readonly partition: string;
+      readonly mode: RemoteEgressMode;
+    }
+  | { readonly kind: "unsupported" }
+  | { readonly kind: "unavailable" };
+
+export interface RemoteNetworksDeps {
+  /** Main's verified account, never a renderer's word; `null` while none. */
+  readonly userId: () => string | null;
+  /** Main's own directory: the row a network is built for is main's record. */
+  readonly directory: {
+    resolve(hostId: string): Promise<HostDirectoryEntry | null>;
+    peek(hostId: string): HostDirectoryEntry | null;
+  };
+  /**
+   * Main's relay session to one computer for one account, or `null` for a
+   * kind main builds no session to.
+   */
+  readonly openSession: (
+    target: RemoteHostDirectoryEntry,
+    userId: string,
+  ) => TunnelSessionPort | null;
+  /** Closes every guest drawn in `partitionSession`, in every window. */
+  readonly closeGuests: (partitionSession: Session) => Promise<void>;
+  readonly lookup: (host: string) => Promise<readonly ResolvedAddress[]>;
+}
+
+interface PartitionNetwork {
+  readonly partition: string;
+  readonly userId: string;
+  readonly hostId: string;
+  readonly mode: RemoteEgressMode;
+  readonly listener: RemoteProxyListener;
+  readonly port: number;
+  /** `setProxy` on the partition's session, once per app run. */
+  readonly proxyReady: Promise<void>;
+  credential: ProxyCredential | null;
+  link: RemoteHostLink;
+  /** The row's owner, which a live network must keep. */
+  ownerKey: string;
+  /** The row's relay address and key the current session was opened with. */
+  transportKey: string | null;
+}
+
+/**
+ * The mode is main's, from its own record of the home's kind: a person's own
+ * computer loads every other destination from the Mac; a sandbox or team home
+ * gets no direct egress at all.
+ */
+function egressModeFor(target: RemoteHostDirectoryEntry): RemoteEgressMode {
+  return isPersonalRemoteHost(target) ? "direct" : "home-only";
+}
+
+function ownerKeyOf(entry: RemoteHostDirectoryEntry): string {
+  return JSON.stringify([entry.owner?.kind ?? null, entry.owner?.id ?? null]);
+}
+
+function transportKeyOf(entry: RemoteHostDirectoryEntry): string {
+  return JSON.stringify([entry.publicKey, entry.websocketUrl]);
+}
+
+function asRemoteEntry(
+  entry: HostDirectoryEntry | null,
+): RemoteHostDirectoryEntry | null {
+  return entry !== null &&
+    entry.kind === "remote" &&
+    isRemoteHostDirectoryEntry(entry)
+    ? entry
+    : null;
+}
+
+let active: RemoteNetworks | null = null;
+
+/**
+ * The tunnel network a partition drawn away from its home computer uses: one
+ * proxy listener and one credential per partition, each connection one tunnel
+ * stream on main's relay session to that computer. Being connected to the
+ * computer as someone allowed to use it is the permission; there is no grant,
+ * no task and no per-tab credential.
+ */
+export class RemoteNetworks {
+  private readonly networks = new Map<string, PartitionNetwork>();
+  private readonly networksByPort = new Map<number, PartitionNetwork>();
+  private readonly pending = new Map<string, Promise<RemoteNetworkAnswer>>();
+  private readonly sessions = new WeakMap<object, Session>();
+  private disposed = false;
+
+  constructor(private readonly deps: RemoteNetworksDeps) {
+    active = this;
+  }
+
+  /**
+   * The partition for `hostId` under main's verified account, with its
+   * network in place before this resolves.
+   */
+  ensure(hostId: string): Promise<RemoteNetworkAnswer> {
+    const userId = this.deps.userId();
+    if (userId === null || this.disposed) {
+      return Promise.resolve({ kind: "unavailable" });
+    }
+    const key = JSON.stringify([userId, hostId]);
+    const running = this.pending.get(key);
+    if (running !== undefined) return running;
+    const started = this.ensureNow(userId, hostId).finally(() => {
+      if (this.pending.get(key) === started) this.pending.delete(key);
+    });
+    this.pending.set(key, started);
+    return started;
+  }
+
+  private async ensureNow(
+    userId: string,
+    hostId: string,
+  ): Promise<RemoteNetworkAnswer> {
+    const target = asRemoteEntry(await this.deps.directory.resolve(hostId));
+    if (target === null) return { kind: "unavailable" };
+    const partition = remotePartitionFor(userId, target.hostId);
+    let existing = this.networks.get(partition);
+    if (existing !== undefined && existing.credential !== null) {
+      await existing.proxyReady;
+      return { kind: "ready", partition, mode: existing.mode };
+    }
+    if (existing !== undefined && existing.mode !== egressModeFor(target)) {
+      // The home's kind changed since this run built the listener: its
+      // destination table is the old kind's, so it is replaced, not re-armed.
+      this.retireListener(existing);
+      existing = undefined;
+    }
+    const link = this.createLink(userId, target.hostId, partition);
+    const support = await link.probeSupport(REMOTE_CONNECT_TIMEOUT_MS);
+    if (support !== "supported" || this.deps.userId() !== userId) {
+      link.end();
+      if (support === "no-session" || support === "unsupported") {
+        log.info("[remote-network] computer has no tunnel network", {
+          computer: target.label,
+        });
+        return { kind: "unsupported" };
+      }
+      return { kind: "unavailable" };
+    }
+    const network =
+      existing ?? (await this.createNetwork(userId, target, partition, link));
+    if (network === null) {
+      link.end();
+      return { kind: "unavailable" };
+    }
+    network.link.end();
+    network.link = link;
+    network.ownerKey = ownerKeyOf(target);
+    network.transportKey = transportKeyOf(target);
+    network.credential = mintProxyCredential();
+    await network.proxyReady;
+    log.info("[remote-network] partition network ready", {
+      computer: target.label,
+      partition,
+    });
+    return { kind: "ready", partition, mode: network.mode };
+  }
+
+  private async createNetwork(
+    userId: string,
+    target: RemoteHostDirectoryEntry,
+    partition: string,
+    link: RemoteHostLink,
+  ): Promise<PartitionNetwork | null> {
+    const mode = egressModeFor(target);
+    const networkRef: { current: PartitionNetwork | null } = { current: null };
+    const listener = new RemoteProxyListener({
+      partition,
+      mode,
+      credential: () => networkRef.current?.credential ?? null,
+      connectHome: (connectTarget, handlers) =>
+        (networkRef.current?.link ?? link).connect(connectTarget, handlers),
+      lookup: this.deps.lookup,
+    });
+    let port: number;
+    try {
+      port = await listener.listen();
+      await recordRemotePartition({ userId, hostId: target.hostId, partition });
+    } catch (error) {
+      listener.close();
+      log.warn("[remote-network] partition network could not start", {
+        partition,
+        error: describeLogError(error),
+      });
+      return null;
+    }
+    const partitionSession = ensureBrowserViewSessionForPartition(partition);
+    this.sessions.set(partitionSession, partitionSession);
+    const network: PartitionNetwork = {
+      partition,
+      userId,
+      hostId: target.hostId,
+      mode,
+      listener,
+      port,
+      // Loopback is not bypassed and there is no direct fallback: every
+      // request of the partition, loopback included, goes to this listener.
+      proxyReady: partitionSession.setProxy({
+        mode: "fixed_servers",
+        proxyRules: `127.0.0.1:${port}`,
+        proxyBypassRules: "<-loopback>",
+      }),
+      credential: null,
+      link,
+      ownerKey: ownerKeyOf(target),
+      transportKey: null,
+    };
+    networkRef.current = network;
+    this.networks.set(partition, network);
+    this.networksByPort.set(port, network);
+    return network;
+  }
+
+  private createLink(
+    userId: string,
+    hostId: string,
+    partition: string,
+  ): RemoteHostLink {
+    const link: RemoteHostLink = new RemoteHostLink({
+      openSession: () => {
+        if (this.deps.userId() !== userId) return null;
+        const row = asRemoteEntry(this.deps.directory.peek(hostId));
+        if (row === null) return null;
+        const network = this.networks.get(partition);
+        if (network !== undefined && network.link === link) {
+          network.transportKey = transportKeyOf(row);
+        }
+        return this.deps.openSession(row, userId);
+      },
+      onEndedForGood: () => {
+        const network = this.networks.get(partition);
+        if (network !== undefined && network.link === link) {
+          this.tearDown(network, "session-ended");
+        }
+      },
+    });
+    return link;
+  }
+
+  /**
+   * Answers a challenge on one of this module's listeners with that port's
+   * partition's credential, whether or not the challenge came with a
+   * `webContents`; `cancel` once that credential has been invalidated. `null`
+   * for any other proxy or port, which is left to behave as today.
+   */
+  answerChallenge(authInfo: AuthInfo): ProxyCredential | "cancel" | null {
+    if (!authInfo.isProxy || authInfo.host !== "127.0.0.1") return null;
+    const network = this.networksByPort.get(authInfo.port);
+    if (network === undefined) return null;
+    return network.credential ?? "cancel";
+  }
+
+  /**
+   * The partition's proxy, settled, for a guest about to be released into it;
+   * `null` for a partition that is not a remote one. A remote partition with
+   * no live network in this run rejects, so no guest is released into it.
+   */
+  proxyReady(partition: string): Promise<void> | null {
+    if (!isRemotePartition(partition)) return null;
+    const network = this.networks.get(partition);
+    if (network === undefined || network.credential === null) {
+      return Promise.reject(
+        new Error("the remote partition has no network in this run"),
+      );
+    }
+    return network.proxyReady;
+  }
+
+  isRemoteSession(candidate: object): boolean {
+    return this.sessions.has(candidate);
+  }
+
+  /**
+   * "Clear" one site on a real tab: the site's cookies in that tab's own
+   * partition, and nowhere else.
+   */
+  async clearSiteInTab(domain: string, guestSession: object): Promise<void> {
+    const partitionSession = this.sessions.get(guestSession);
+    if (partitionSession === undefined) return;
+    await clearBrowserSite(domain, partitionSession, () => []);
+  }
+
+  /**
+   * Ends every network not of `userId` (every network for `null`): its
+   * sockets are destroyed, its held connections fail, its credential is
+   * invalidated. Listeners and data stay.
+   */
+  endNetworksExcept(userId: string | null): void {
+    for (const network of this.networks.values()) {
+      if (network.userId !== userId) this.tearDown(network, "account");
+    }
+  }
+
+  /**
+   * Follows main's directory after a completed read: a computer that left the
+   * account's list, or changed owner, ends its network for good; a new relay
+   * address or key replaces its session.
+   */
+  followDirectory(): void {
+    for (const network of this.networks.values()) {
+      if (network.credential === null) continue;
+      const row = asRemoteEntry(this.deps.directory.peek(network.hostId));
+      if (row === null || ownerKeyOf(row) !== network.ownerKey) {
+        this.tearDown(network, "computer-removed");
+        continue;
+      }
+      if (
+        network.transportKey !== null &&
+        transportKeyOf(row) !== network.transportKey
+      ) {
+        network.link.replaceSession();
+      }
+    }
+  }
+
+  /**
+   * Before a partition's data is removed: its network ends, its guests close,
+   * its listener closes, and its credential is never accepted again.
+   */
+  async removePartition(partition: string): Promise<void> {
+    const network = this.networks.get(partition);
+    if (network === undefined) return;
+    this.tearDown(network, "removed");
+    this.retireListener(network);
+    await this.deps.closeGuests(
+      ensureBrowserViewSessionForPartition(partition),
+    );
+  }
+
+  /** The listener stops accepting and its port names no partition again. */
+  private retireListener(network: PartitionNetwork): void {
+    this.networks.delete(network.partition);
+    this.networksByPort.delete(network.port);
+    network.listener.close();
+  }
+
+  /** Quit: every network ends and every listener closes; data stays on disk. */
+  dispose(): void {
+    this.disposed = true;
+    for (const network of this.networks.values()) {
+      this.tearDown(network, "quit");
+      network.listener.close();
+    }
+    this.networks.clear();
+    this.networksByPort.clear();
+    if (active === this) active = null;
+  }
+
+  private tearDown(network: PartitionNetwork, reason: string): void {
+    const wasLive = network.credential !== null;
+    network.credential = null;
+    network.link.end();
+    network.listener.destroySockets();
+    if (wasLive) {
+      log.info("[remote-network] partition network ended", {
+        partition: network.partition,
+        reason,
+      });
+    }
+  }
+}
+
+/**
+ * Settings' "Clear" for one site: its cookies in every remote partition of
+ * `userId`, opened this run or not. Every partition is attempted; the first
+ * failure is re-thrown at the end.
+ */
+export async function clearRemoteSiteForUser(
+  userId: string,
+  domain: string,
+): Promise<void> {
+  await everyPartitionOf(userId, (partitionSession) =>
+    clearBrowserSite(domain, partitionSession, () => []),
+  );
+}
+
+/** "Forget all browser logins": every remote partition of `userId`, emptied. */
+export async function forgetRemoteLoginsForUser(userId: string): Promise<void> {
+  await everyPartitionOf(userId, (partitionSession) =>
+    partitionSession.clearStorageData(),
+  );
+}
+
+async function everyPartitionOf(
+  userId: string,
+  action: (partitionSession: Session) => Promise<void>,
+): Promise<void> {
+  let failure: { readonly error: unknown } | null = null;
+  for (const partition of remotePartitionsOfUser(userId)) {
+    try {
+      await action(ensureBrowserViewSessionForPartition(partition));
+    } catch (error) {
+      failure ??= { error };
+      log.warn("[remote-network] clearing a remote partition failed", {
+        partition,
+        error: describeLogError(error),
+      });
+    }
+  }
+  if (failure !== null) throw failure.error;
+}
+
+/** For `app.on("login")`: see {@link RemoteNetworks.answerChallenge}. */
+export function answerRemoteProxyChallenge(
+  authInfo: AuthInfo,
+): ProxyCredential | "cancel" | null {
+  return active?.answerChallenge(authInfo) ?? null;
+}
+
+/** For the guest birth gate: see {@link RemoteNetworks.proxyReady}. */
+export function remotePartitionProxyReady(
+  partition: string,
+): Promise<void> | null {
+  if (active !== null) return active.proxyReady(partition);
+  return isRemotePartition(partition)
+    ? Promise.reject(new Error("no remote network in this run"))
+    : null;
+}
+
+export function isRemotePartitionSession(candidate: object): boolean {
+  return active?.isRemoteSession(candidate) ?? false;
+}

@@ -995,6 +995,12 @@ export interface BrowserViewBridge {
    */
   forgetLogins(): Promise<boolean>;
   /**
+   * The person's role on task `epicId` stopped being editable in this window:
+   * main closes that task's real tabs here. It touches no other task's tab
+   * and no connection; a tab of the task in a window that did not ask stays.
+   */
+  closeRealTabsOfTask(epicId: string): Promise<void>;
+  /**
    * "Clear cookies for this site" (spec §6.5): removes the tile's registrable
    * domain from the shared `primary` jars - cookies and the localStorage of
    * every remembered origin under it - and reports the emptied slice to the

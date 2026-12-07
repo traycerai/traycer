@@ -100,6 +100,7 @@ import {
   type BrowserViewGuestReset,
 } from "./manager/browser-view-guest-rest";
 import { BrowserViewPagePrompts } from "./manager/browser-view-page-prompts";
+import { isRemotePartitionSession } from "./remote-network/remote-networks";
 import {
   BrowserViewNativeCapture,
   type BrowserViewNativeDialogEvent,
@@ -949,8 +950,56 @@ export class BrowserViewManager {
   ): string | null {
     const entry = this.entries.getTile(windowId, input);
     if (entry === undefined || entry.profile !== "primary") return null;
+    if (isRemotePartitionSession(entry.webContents.session)) return null;
     if (!isHttpBrowserUrl(entry.currentUrl)) return null;
     return registrableDomainForUrl(entry.currentUrl);
+  }
+
+  /**
+   * The same reading for a real tab, drawn in a remote partition: the site,
+   * and the tab's own partition, which is the only jar its clear reaches.
+   */
+  readRealTabClearSiteTarget(
+    windowId: string,
+    input: BrowserViewTileKey,
+  ): { readonly domain: string; readonly guestSession: object } | null {
+    const entry = this.entries.getTile(windowId, input);
+    if (entry === undefined) return null;
+    const guestSession = entry.webContents.session;
+    if (!isRemotePartitionSession(guestSession)) return null;
+    if (!isHttpBrowserUrl(entry.currentUrl)) return null;
+    const domain = registrableDomainForUrl(entry.currentUrl);
+    return domain === null ? null : { domain, guestSession };
+  }
+
+  /**
+   * Closes the real tabs among `tabs` that `windowId` owns: a task that is no
+   * longer editable in that window. A tab of any other partition, any other
+   * window's tab and every socket are left alone.
+   */
+  async closeRealTabs(
+    windowId: string,
+    tabs: readonly BrowserViewNativeTabCapability[],
+  ): Promise<void> {
+    const closing = tabs.flatMap((capability) => {
+      const entry = this.findExactNativeEntry(capability);
+      return entry !== null &&
+        entry.identity.lifecycleWindowId === windowId &&
+        isRemotePartitionSession(entry.webContents.session)
+        ? [entry]
+        : [];
+    });
+    await Promise.all(closing.map((entry) => this.closeEntry(entry)));
+  }
+
+  /** Closes every guest drawn in `partitionSession`, in every window. */
+  async closeGuestsInSession(partitionSession: object): Promise<void> {
+    const closing = Array.from(this.entries.guestValues()).filter(
+      (entry) =>
+        entry.closePromise === null &&
+        entry.webContents.session === partitionSession,
+    );
+    await Promise.all(closing.map((entry) => this.closeEntry(entry)));
   }
 
   async dispatchElectronTabCdp(
