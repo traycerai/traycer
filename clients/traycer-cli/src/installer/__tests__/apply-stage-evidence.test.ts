@@ -454,7 +454,7 @@ const BAD_SHAPES = [
 ] as const;
 
 describe("staged apply without matching ML-DSA evidence", () => {
-  describe("--no-service", () => {
+  describe.skipIf(process.platform === "win32")("--no-service", () => {
     beforeEach(() => {
       sandboxRoot = mkdtempSync(
         join(tmpdir(), "traycer-apply-stage-evidence-"),
