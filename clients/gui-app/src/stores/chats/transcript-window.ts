@@ -4740,9 +4740,10 @@ export function activeTurnOrdinalsOf(
  * turn on the mark alone declared the row current while the copy on screen was
  * the torn one the answer had been sent to replace.
  *
- * Identity is the exact test, and it is available because the seat stores the
- * message objects it was handed by reference (`seatLedgerRecords`); a
- * substituted copy is a different object.
+ * So the test is whether the window holds the served body: the served object
+ * itself, or the held object {@link keepEqualHeldCopies} kept because it is
+ * content-equal to it. A substituted copy that differs from the serve is the
+ * case this refuses.
  */
 export function rangeRecordsInstalled(
   window: TranscriptWindow,
@@ -4752,10 +4753,10 @@ export function rangeRecordsInstalled(
   if (activeTurnId === null) return false;
   const served = messages.filter(assistantMessageOfTurn(activeTurnId));
   if (served.length === 0) return false;
-  return served.every(
-    (message) =>
-      window.records.messages.get(message.messageId)?.record === message,
-  );
+  return served.every((message) => {
+    const installed = window.records.messages.get(message.messageId)?.record;
+    return installed !== undefined && jsonValuesEqual(installed, message);
+  });
 }
 
 const assistantMessageOfTurn =
