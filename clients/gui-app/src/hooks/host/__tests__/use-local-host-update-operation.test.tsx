@@ -36,6 +36,10 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: (hostId: string | null) =>
     clientForHostIdMock.current(hostId),
 }));
+vi.mock("@/hooks/host/use-host-supports-method", () => ({
+  useHostSupportsMethod: (_hostId: string | null, method: string) =>
+    method === "host.getInstallationInfo",
+}));
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, renderHook, waitFor } from "@testing-library/react";
@@ -199,11 +203,19 @@ function bindUnreachableLocalHost(): HostClient<HostRpcRegistry> {
  */
 function bindReachableLocalHost(
   status: () => Promise<ResponseOfMethod<HostRpcRegistry, "host.status">>,
+  installation:
+    | (() => Promise<ResponseOfMethod<HostRpcRegistry, "host.getInstallationInfo">>)
+    | undefined,
 ): HostClient<HostRpcRegistry> {
   const fixture = buildOverviewHostFixture({
     hostId: LOCAL_HOST_ID,
     isLocalMachine: true,
-    overrideHandlers: { "host.status": status },
+    overrideHandlers: {
+      "host.status": status,
+      ...(installation === undefined
+        ? {}
+        : { "host.getInstallationInfo": installation }),
+    },
   });
   hostBindingMock.current = {
     directory: {
@@ -240,7 +252,7 @@ function attemptOperation(
 }
 
 function statusWith(
-  operation: HostStatusUpdateOperationV2,
+  operation: HostStatusUpdateOperationV2 | null,
 ): ResponseOfMethod<HostRpcRegistry, "host.status"> {
   return {
     ready: true,
@@ -282,6 +294,91 @@ function renderOperation(management: IHostManagement) {
 afterEach(() => {
   hostBindingMock.current = null;
   clientForHostIdMock.current = () => null;
+});
+
+describe("useLocalHostUpdateOperation — local staged-wait installation facts", () => {
+  const installation = {
+    status: "managed" as const,
+    installRecord: {
+      installId: "install-local",
+      version: "1.4.1",
+      runtimeVersion: "1.5.0",
+      platform: "linux" as const,
+      arch: "x64" as const,
+      installedAt: "2026-08-27T00:00:00.000Z",
+      source: { kind: "registry" as const, value: "stable" },
+      archiveSha256: null,
+      signatureVerifiedAt: "2026-08-27T00:00:00.000Z",
+      signatureKeyId: "test-key",
+      sizeBytes: 10,
+      executablePath: "/local/host",
+      executableSha256: null,
+    },
+    stagedRecord: {
+      schemaVersion: 1 as const,
+      stageId: "stage-local",
+      version: "1.6.0",
+      runtimeVersion: "1.5.0",
+      archiveSha256: null,
+      sizeBytes: 10,
+      source: { kind: "registry" as const, value: "stable" },
+      signatureKeyId: "test-key",
+      signatureVerifiedAt: "2026-08-27T00:00:00.000Z",
+      executablePath: "/local/staged-host",
+      platform: "linux" as const,
+      arch: "x64" as const,
+      executableSha256: null,
+    },
+    cliManifest: null,
+  };
+
+  it("projects a busy staged wait from the local host installation read", async () => {
+    const installationCalls: string[] = [];
+    const client = bindReachableLocalHost(
+      () => Promise.resolve({ ...statusWith(null), busy: true, busySessionCount: 2 }),
+      () => {
+        installationCalls.push(LOCAL_HOST_ID);
+        return Promise.resolve(installation);
+      },
+    );
+    clientForHostIdMock.current = (hostId) => {
+      expect(hostId).toBe(LOCAL_HOST_ID);
+      return client;
+    };
+
+    const { result } = renderOperation(notImplementedManagement(CONTROLLER_STATUS_BASE));
+    await waitFor(() => expect(result.current.view.kind).toBe("waiting-for-work"));
+    expect(result.current.hostId).toBe(LOCAL_HOST_ID);
+    expect(result.current.view.targetVersion).toBe("1.6.0");
+    expect(result.current.view.blockingSessionCount).toBe(2);
+    expect(installationCalls).toEqual([LOCAL_HOST_ID]);
+  });
+
+  it("withdraws staged-wait facts when the local installation read is unhealthy", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let installationReads = 0;
+    bindReachableLocalHost(
+      () => Promise.resolve({ ...statusWith(null), busy: true, busySessionCount: 2 }),
+      () => {
+        installationReads += 1;
+        return installationReads === 1
+          ? Promise.resolve(installation)
+          : Promise.reject(new Error("installation read unavailable"));
+      },
+    );
+    try {
+      const { result } = renderOperation(notImplementedManagement(CONTROLLER_STATUS_BASE));
+      await waitFor(() => expect(result.current.view.kind).toBe("waiting-for-work"));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000);
+      });
+      await waitFor(() => expect(result.current.view.kind).not.toBe("waiting-for-work"));
+      expect(installationReads).toBeGreaterThan(1);
+      expect(result.current.view.kind).toBe("unknown");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 /**
@@ -510,7 +607,7 @@ describe("useLocalHostUpdateOperation — the WIRE leg's freshness is its own re
         statusCalls += 1;
         if (statusCalls === 2) await slowPoll;
         return statusWith(attemptOperation({ phase: "downloading" }));
-      });
+      }, undefined);
       // NO durable record on the controller status. The record leg is not what
       // this pin is about, and leaving it out means the wire arm's own
       // staleness is the only thing that can move the view — under the
