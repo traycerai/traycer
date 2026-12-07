@@ -558,6 +558,39 @@ function continuedInterval(
 }
 
 /**
+ * Where a native run on `destination` starts: at the authority when the
+ * binding holds no write yet, or, for a continued run, after the native write
+ * on this authority that the attempt reserved last. Null when it can start at
+ * neither.
+ */
+function nativeRunStart(
+  owner: BindingWork | undefined,
+  attempt: BodyCarryAttempt,
+  destination: Y.Doc,
+  { authority, continues }: { authority: Y.Snapshot; continues: boolean },
+): { previous: BodyWrite | null; resident: Y.Snapshot } | null {
+  const reserved = attempt.placements(owner);
+  const last = reserved.at(-1)?.proof;
+  const previous =
+    continues &&
+    last?.kind === "write" &&
+    last.native &&
+    last.destination === authority &&
+    last.diff !== undefined
+      ? last
+      : null;
+  if (owner?.writes.length || (continues ? !previous : reserved.length))
+    return null;
+  const resident = Y.snapshot(destination);
+  if (
+    !snapshotContainsSnapshot(resident, authority) ||
+    (previous !== null && !snapshotContainsSnapshot(resident, previous.after))
+  )
+    return null;
+  return { previous, resident };
+}
+
+/**
  * The translated write that set the run's destination paragraph, and the
  * write the run continues from. Held words the seed already holds leave
  * content matches before the first write, so only writes count; a continued
@@ -596,7 +629,7 @@ interface SequenceDestination {
   readonly authority: Y.Snapshot;
   readonly attempt: BodyCarryAttempt;
   readonly binding: string | undefined;
-  /** The run extends the translated run the attempt already holds. */
+  /** The run extends the run of its kind the attempt already holds. */
   readonly continues: boolean;
   /** The pass's one Yjs client, which a translated run writes under. */
   readonly client: number;
@@ -890,27 +923,31 @@ export class OwedBodyWork {
       this.retainBinding(binding).covered.set(key, sequence);
   }
 
-  /** Adjacent native edits form one wire delta but retain their individual replay proofs. */
+  /**
+   * Adjacent native edits form one wire delta but retain their individual
+   * replay proofs. A continued run's delta also covers the run it continues.
+   */
   placeNativeSequence(
     sources: readonly SequentialRendererCut[],
     staging: BodyCarryStaging,
-    { authority, attempt, binding }: SequenceDestination,
+    { authority, attempt, binding, continues }: SequenceDestination,
     output: PassOutput,
   ): boolean {
     const owner = this.bindings.get(binding);
-    if (
-      sources.length === 0 ||
-      owner?.writes.length ||
-      attempt.placements(owner).length
-    )
-      return false;
-    const resident = Y.snapshot(staging.destination);
-    if (!snapshotContainsSnapshot(resident, authority)) return false;
+    const start =
+      sources.length === 0
+        ? null
+        : nativeRunStart(owner, attempt, staging.destination, {
+            authority,
+            continues,
+          });
+    if (start === null) return false;
+    const { previous, resident } = start;
     const writes: BodyWrite[] = [];
     for (const source of sources) {
       const interval = continuedInterval(
         staging.intervals.get(source),
-        writes.at(-1)?.after ?? null,
+        writes.at(-1)?.after ?? previous?.after ?? null,
         { authority, resident },
       );
       if (interval === null) return false;
