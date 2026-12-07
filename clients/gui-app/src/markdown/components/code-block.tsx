@@ -1,10 +1,10 @@
 import { Check, Copy } from "lucide-react";
-import { useCallback, type ReactNode } from "react";
-import { useThrottledHighlight } from "@tailmark/react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useIsMarkdownStreaming, useThrottledHighlight } from "@tailmark/react";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { cn } from "@/lib/utils";
 import { extractText } from "./extract-react-node-text";
-import { getTraycerStreamingHighlighter } from "../traycer-streaming-highlighter";
+import { createCodeBlockHighlighter } from "../traycer-streaming-highlighter";
 
 interface CodeBlockProps {
   children?: ReactNode;
@@ -51,9 +51,18 @@ function FencedCodeBlock({
   code: string;
   containerClassName: string | undefined;
 }) {
-  // Module singleton also passed to StreamingMarkdown as `highlighter` so
-  // throttle/subscribe share one readiness bus with the wrapper.
-  const highlighter = getTraycerStreamingHighlighter();
+  // Kept for the block's life: the cache entry the block shows is owned
+  // through it once the block commits, and given up when the block moves on
+  // or unmounts. Declared before tailmark's hook so these effects run first.
+  const [highlighter] = useState(createCodeBlockHighlighter);
+  const isStreaming = useIsMarkdownStreaming();
+  useEffect(() => {
+    highlighter.setStreaming(isStreaming);
+  }, [highlighter, isStreaming]);
+  useEffect(() => {
+    highlighter.attach();
+    return () => highlighter.detach();
+  }, [highlighter]);
   // Empty fence info stays unhighlighted (plain path) but still quoteable.
   const highlightLang = language.length > 0 ? language : null;
   const highlightedNodes = useThrottledHighlight(
