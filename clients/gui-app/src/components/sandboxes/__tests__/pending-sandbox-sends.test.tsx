@@ -47,6 +47,7 @@ import {
   flattenKeys,
   sendOf,
   reloadPendingSandboxStores,
+  userSignedIn,
 } from "./pending-sandbox-send-fixture";
 
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
@@ -112,10 +113,21 @@ import { holdPendingSandboxSendOwnership } from "@/lib/sandboxes/pending-sandbox
 import {
   confirmPendingSandboxSendEpic,
   handPendingSandboxSend,
+  returnPendingSandboxSendToDraft,
+  pendingSandboxRecoveryDraftId,
 } from "@/lib/sandboxes/pending-sandbox-send";
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import { createComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { composerDisplayPlainText } from "@/lib/composer/composer-clipboard";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
+import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { FloorEnforcingMessenger } from "@/hooks/config/__tests__/floor-enforcing-messenger";
+import * as epicChatMutations from "@/hooks/epic/use-epic-chat-mutations";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import {
   readStagedSandbox,
@@ -123,7 +135,11 @@ import {
   type StagedSandboxFailure,
 } from "@/stores/composer/staged-sandbox-store";
 import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
-import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
+import {
+  NEW_CONVERSATION_DRAFTS_KEY,
+  readNewConversationAnnotations,
+  useNewConversationModalStore,
+} from "@/stores/epics/new-conversation-modal-store";
 import {
   emptyLandingDraftWorkspaceSnapshot,
   useLandingDraftStore,
@@ -3685,9 +3701,15 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     }
   });
 
-  it("delivers the first chat message with its capture sidecar and crop to the sandbox", async () => {
-    const hash = await startImageWrite().put(IMAGE_BYTES);
-    const capture: BrowserAnnotationRecord = {
+  async function capturedMessage(
+    format: "png" | "webp",
+  ): Promise<BrowserAnnotationRecord> {
+    const bytes =
+      format === "png"
+        ? IMAGE_BYTES
+        : new TextEncoder().encode("RIFF\u0004\u0000\u0000\u0000WEBP");
+    const hash = await startImageWrite().put(bytes);
+    return {
       kind: "browser-annotation",
       annotationId: "capture-1",
       source: {
@@ -3701,12 +3723,19 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
       comment: "Check this element",
       counts: { elements: 0, regions: 1, strokes: 0 },
       elements: [],
-      imageFileName: "crop.png",
+      imageFileName: `crop.${format}`,
       imageHash: hash,
       droppedElementCount: 0,
     };
+  }
+
+  function seedCapture(
+    capture: BrowserAnnotationRecord,
+    provision: boolean,
+  ): void {
     seed({
       ...SEEDED,
+      ...(provision ? { phase: "creating" as const, created: false } : {}),
       send: {
         request: {
           kind: "chat",
@@ -3716,6 +3745,11 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
         },
       },
     });
+  }
+
+  it("delivers the first chat message with its capture sidecar and crop to the sandbox", async () => {
+    const capture = await capturedMessage("png");
+    seedCapture(capture, false);
     recordNegotiatedHostManifest(SANDBOX_HOST, {
       "epic.createChat": { major: 1, minor: 5 },
     });
@@ -3729,10 +3763,202 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     });
     const crops = imageNodes(sentMessage().content);
     expect(crops).toHaveLength(1);
-    expect(crops[0]?.attrs?.hash).toBe(hash);
+    expect(crops[0]?.attrs?.hash).toBe(capture.imageHash);
     expect(crops[0]?.attrs?.b64content).toEqual(
       Buffer.from(IMAGE_BYTES).toString("base64"),
     );
+  });
+
+  it("returns a failed sandbox create's capture to the original owner's task draft across reload and sign-in", async () => {
+    const restoreLocks = installImmediateExclusiveLocks();
+    onTestFinished(restoreLocks);
+    const capture = await capturedMessage("png");
+    seedCapture(capture, true);
+    mocks.createSandbox.mockResolvedValue(CREDITS_REFUSED);
+    mount();
+
+    const useTask = await screen.findByRole("button", {
+      name: "Use Task host",
+    });
+    expect(
+      usePendingSandboxSendStore.getState().sends[SEND_ID]?.request,
+    ).toMatchObject({
+      browserAnnotations: [capture],
+    });
+    fireEvent.click(useTask);
+    expect(readNewConversationAnnotations("epic-1")).toEqual([capture]);
+    expect(
+      usePendingSandboxSendStore.getState().sends[SEND_ID],
+    ).toBeUndefined();
+
+    act(() => {
+      useAuthStore.getState().setSignedOut();
+      useAuthStore
+        .getState()
+        .setSignedIn(
+          { userId: "other", userName: "Other", email: "other@example.test" },
+          { userId: "other", username: "Other" },
+          [],
+        );
+    });
+    expect(readNewConversationAnnotations("epic-1")).toEqual([]);
+    const saved = localStorage.getItem(NEW_CONVERSATION_DRAFTS_KEY);
+    if (saved === null) throw new Error("No durable new-chat draft");
+    await act(async () => {
+      useNewConversationModalStore.getState().resetForTests();
+      localStorage.setItem(NEW_CONVERSATION_DRAFTS_KEY, saved);
+      await useNewConversationModalStore.persist.rehydrate();
+    });
+    expect(readNewConversationAnnotations("epic-1")).toEqual([]);
+    act(() => userSignedIn());
+    expect(readNewConversationAnnotations("epic-1")).toEqual([capture]);
+    expect(landingLiveImageRootHashes().has(capture.imageHash ?? "")).toBe(
+      true,
+    );
+  });
+
+  it.each(["Save in Drafts", "occupied task draft"] as const)(
+    "keeps the crop, caption and source when returning through %s",
+    async (destination) => {
+      const restoreLocks = installImmediateExclusiveLocks();
+      onTestFinished(restoreLocks);
+      const capture = await capturedMessage(
+        destination === "Save in Drafts" ? "webp" : "png",
+      );
+      seedCapture(capture, true);
+      mocks.createSandbox.mockResolvedValue(CREDITS_REFUSED);
+      if (destination === "occupied task draft") {
+        useNewConversationModalStore
+          .getState()
+          .setContent("epic-1", OCCUPIED_NEW_CHAT_CONTENT);
+      }
+      mount();
+      await screen.findByTestId("sandbox-refusal-line");
+      act(() => {
+        if (destination === "Save in Drafts")
+          returnPendingSandboxSendToDraft(SEND_ID);
+        else
+          fireEvent.click(
+            screen.getByRole("button", { name: "Use Start host" }),
+          );
+      });
+
+      await waitFor(() => {
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID],
+        ).toBeUndefined();
+      });
+      const recovered = useLandingDraftStore
+        .getState()
+        .drafts.find(
+          (draft) => draft.id === pendingSandboxRecoveryDraftId(SEND_ID),
+        );
+      if (recovered === undefined) throw new Error("Missing recovered draft");
+      expect(recovered.closed).toBe(true);
+      expect(
+        imageNodes(recovered.content).map((node) => node.attrs?.hash),
+      ).toEqual([capture.imageHash]);
+      const caption = composerDisplayPlainText(recovered.content);
+      expect(caption).toContain("Check this element — Board");
+      expect(caption).toContain("The capture card format was omitted.");
+      if (destination === "occupied task draft")
+        expect(
+          useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
+            ?.content,
+        ).toEqual(OCCUPIED_NEW_CHAT_CONTENT);
+    },
+  );
+
+  it("keeps a saved capture claim when its replay negotiates epic.createChat at 1.4", async () => {
+    const capture = await capturedMessage("png");
+    seedCapture(capture, false);
+    recordNegotiatedHostManifest(SANDBOX_HOST, {
+      "epic.createChat": { major: 1, minor: 5 },
+    });
+    mocks.createChatError = new Error("The reply was lost.");
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    const original = mount();
+    await waitFor(() => {
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch?.status,
+      ).toBe("uncertain");
+    });
+    const claim =
+      usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch;
+    original.unmount();
+    await reloadPendingSandboxStores();
+
+    const messenger = new FloorEnforcingMessenger<HostRpcRegistry>(
+      {
+        registry: hostRpcRegistry,
+        requestId: () => "capture-replay",
+        handlers: {
+          "epic.createChat": (params) =>
+            Promise.resolve({ chatId: params.chatId }),
+        },
+      },
+      new Map([["epic.createChat", { major: 1, minor: 4 }]]),
+    );
+    const endpoint = { ...mockLocalHostEntry, hostId: SANDBOX_HOST };
+    const transportRequest = vi.spyOn(messenger, "request");
+    const client = new HostClient<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      invalidator: createHostQueryInvalidator(new QueryClient()),
+      findHostById: (hostId) => (hostId === SANDBOX_HOST ? endpoint : null),
+      messenger,
+    });
+    client.setRequestContext(
+      createRequestContextFixture({
+        origin: "renderer",
+        bearerToken: "synthetic",
+      }),
+    );
+    const targetClient = client.createRequester(endpoint);
+    const real = await vi.importActual<typeof epicChatMutations>(
+      "@/hooks/epic/use-epic-chat-mutations",
+    );
+    const useCreate = vi
+      .spyOn(epicChatMutations, "useEpicCreateChatForPendingSandbox")
+      .mockImplementation((_client, owner) =>
+        real.useEpicCreateChatForPendingSandbox(targetClient, owner),
+      );
+    onTestFinished(() => {
+      useCreate.mockRestore();
+    });
+    recordNegotiatedHostManifest(SANDBOX_HOST, {
+      "epic.createChat": { major: 1, minor: 4 },
+    });
+    mount();
+    fireEvent.click(
+      await screen.findByTestId("pending-sandbox-dispatch-retry"),
+    );
+    await waitFor(() => {
+      expect(transportRequest).toHaveBeenCalledWith(
+        "epic.createChat",
+        claim?.input,
+        expect.objectContaining({
+          requiredHostMethodVersion: {
+            method: "epic.createChat",
+            version: { major: 1, minor: 5 },
+          },
+        }),
+      );
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch?.status,
+      ).toBe("uncertain");
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID]?.retryHandledId,
+      ).toBeDefined();
+    });
+    expect(messenger.dispatched).not.toContain("epic.createChat");
+    expect(
+      usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch?.input,
+    ).toEqual(claim?.input);
+    expect(
+      await screen.findByText(
+        "Update the host to start a chat with this capture.",
+      ),
+    ).toBeDefined();
   });
 
   it("inlines the bytes from this device when the sandbox does not take images by hash, leaving no hash-only node", async () => {

@@ -15,8 +15,8 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import {
   readNewConversationAnnotations,
-  useNewConversationAnnotationStore,
-} from "@/stores/epics/new-conversation-annotation-store";
+  setNewConversationAnnotations,
+} from "@/stores/epics/new-conversation-modal-store";
 
 import type { ComposerBodyProps } from "@/components/home/composer/composer-body";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
@@ -643,7 +643,6 @@ beforeEach(() => {
   imageStoreMocks.sessionImageBytes.mockImplementation((hash) =>
     hash === CROP_HASH ? CROP_BYTES : null,
   );
-  useNewConversationAnnotationStore.setState({ byEpicId: {} });
   resetDraftBlobTransportForTests();
   vi.mocked(toast.error).mockClear();
 });
@@ -651,7 +650,6 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   useAuthStore.setState({ profile: null, contextMetadata: null });
-  useNewConversationAnnotationStore.setState({ byEpicId: {} });
   testState.bodySubmit = null;
   testState.installEditor = null;
   useNewConversationModalStore.getState().resetForTests();
@@ -677,43 +675,50 @@ describe("new-conversation modal: browser-annotation sidecar", () => {
     recordNegotiatedHostManifest(HOST_ID, {
       "epic.createChat": { major: 1, minor: 5 },
     });
-    useNewConversationAnnotationStore
-      .getState()
-      .add(EPIC_ID, annotationRecord());
+    setNewConversationAnnotations(EPIC_ID, USER_ID, [annotationRecord()]);
     renderModal(TEXT);
 
     expect(await screen.findByTestId("browser-annotation-cards")).toBeDefined();
   });
 
-  it("sends the record on the first message, with its crop as the last inline image", async () => {
-    recordNegotiatedHostManifest(HOST_ID, {
-      "epic.createChat": { major: 1, minor: 5 },
-    });
-    const record = annotationRecord();
-    useNewConversationAnnotationStore.getState().add(EPIC_ID, record);
-    renderModal(TEXT);
+  it.each(["session", "persisted"] as const)(
+    "sends the record with its %s crop as the last inline image",
+    async (source) => {
+      recordNegotiatedHostManifest(HOST_ID, {
+        "epic.createChat": { major: 1, minor: 5 },
+      });
+      const record = annotationRecord();
+      if (source === "persisted") {
+        imageStoreMocks.sessionImageBytes.mockReturnValue(null);
+        imageStoreMocks.getImageBytes.mockResolvedValue(CROP_BYTES);
+      }
+      setNewConversationAnnotations(EPIC_ID, USER_ID, [record]);
+      renderModal(TEXT);
 
-    submit();
-    await waitFor(() => expect(testState.onSubmitted).toHaveBeenCalledTimes(1));
+      submit();
+      await waitFor(() =>
+        expect(testState.onSubmitted).toHaveBeenCalledTimes(1),
+      );
 
-    expect(testState.createRequests).toHaveLength(1);
-    const message = sentInitialMessage(testState.createRequests[0]);
-    expect(message.browserAnnotations).toEqual([record]);
-    const atoms = collectImageAtoms(message.content);
-    // Exactly once: the submit plans over a document with the crop appended
-    // and the create appends it again, so a crop sent twice is the regression.
-    expect(atoms.filter((atom) => atom.hash === CROP_HASH)).toHaveLength(1);
-    expect(atoms.at(-1)?.hash).toBe(CROP_HASH);
-    expect(atoms.at(-1)?.b64content).not.toBeNull();
-    expect(readNewConversationAnnotations(EPIC_ID)).toEqual([]);
-  });
+      expect(testState.createRequests).toHaveLength(1);
+      const message = sentInitialMessage(testState.createRequests[0]);
+      expect(message.browserAnnotations).toEqual([record]);
+      const atoms = collectImageAtoms(message.content);
+      // Exactly once: the submit plans over a document with the crop appended
+      // and the create appends it again, so a crop sent twice is the regression.
+      expect(atoms.filter((atom) => atom.hash === CROP_HASH)).toHaveLength(1);
+      expect(atoms.at(-1)?.hash).toBe(CROP_HASH);
+      expect(atoms.at(-1)?.b64content).not.toBeNull();
+      expect(readNewConversationAnnotations(EPIC_ID)).toEqual([]);
+    },
+  );
 
   it("refuses inline on a host below the minor, creating nothing and keeping the card", async () => {
     recordNegotiatedHostManifest(HOST_ID, {
       "epic.createChat": { major: 1, minor: 4 },
     });
     const record = annotationRecord();
-    useNewConversationAnnotationStore.getState().add(EPIC_ID, record);
+    setNewConversationAnnotations(EPIC_ID, USER_ID, [record]);
     renderModal(TEXT);
 
     submit();

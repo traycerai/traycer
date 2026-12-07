@@ -166,7 +166,9 @@ import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
 import {
   hostCreatesChatWithAnnotations,
   readNegotiatedMethodVersion,
+  supportsCreateChatAnnotations,
 } from "@/lib/host/read-negotiated-method-version";
+import { useHostNegotiatedMethodVersions } from "@/hooks/host/use-host-negotiated-method-version";
 import { guiHarnessIdToProviderId } from "@/lib/provider-ordering";
 import {
   completePendingSandboxTerminal,
@@ -1497,7 +1499,9 @@ function reportPendingCapturePreparationFailure(
       ? {}
       : { description: "Re-add the image and try sending again." },
     {
-      title: "Could not attach image",
+      title: needsHostUpdate
+        ? "Host update required for capture"
+        : "Could not attach image",
       message: null,
       code: null,
       source: "Sandbox send",
@@ -2338,6 +2342,7 @@ function registerDispatchHandoff(
     epicId: send.epicId,
     chatId: dispatch.input.chatId,
     content: initialMessage.content,
+    browserAnnotations: initialMessage.browserAnnotations,
     accountContext: initialMessage.accountContext,
     settings: dispatch.input.settings,
     worktreeIntent: null,
@@ -2454,6 +2459,9 @@ function PendingDispatchItem(props: {
     props.id,
   );
   const client = useHostClientForHostId(props.dispatch.input.hostId);
+  const captureNeedsUpdate = usePendingCaptureNeedsHostUpdate(
+    props.dispatch.input,
+  );
   const settings = useSandboxSettingsStatus(row.row);
   const send = usePendingSandboxSendStore(
     (state): PendingSandboxSend | null => state.sends[props.id] ?? null,
@@ -2485,6 +2493,19 @@ function PendingDispatchItem(props: {
     ).effects.includes("request-dispatch-retry");
   if (stage !== null && (view.line === "waiting" || view.line === "creating"))
     return <PendingStagedSendItem send={send} tabId={props.tabId} />;
+  let title: ReactNode;
+  if (captureNeedsUpdate)
+    title = "Update the host to start a chat with this capture.";
+  else if (view.line === "settings")
+    title = pendingSettingsTitle(row.row, settings.data);
+  else
+    title = (
+      <PendingDispatchLine
+        kind={send.request.kind}
+        line={view.line}
+        row={row.row}
+      />
+    );
   return (
     <div
       className="flex w-full flex-col gap-2"
@@ -2501,17 +2522,7 @@ function PendingDispatchItem(props: {
             variant={undefined}
           />
         )}
-        <span>
-          {view.line === "settings" ? (
-            pendingSettingsTitle(row.row, settings.data)
-          ) : (
-            <PendingDispatchLine
-              kind={send.request.kind}
-              line={view.line}
-              row={row.row}
-            />
-          )}
-        </span>
+        <span>{title}</span>
         {view.line === "settings" ? (
           <PendingDispatchSettingsDetail row={row.row} status={settings.data} />
         ) : null}
@@ -2547,6 +2558,20 @@ function PendingDispatchItem(props: {
 const STATIONARY_DISPATCH_LINES: ReadonlySet<PendingSendView["line"]> = new Set(
   ["uncertain", "credits", "settings", "not-sent"],
 );
+
+function usePendingCaptureNeedsHostUpdate(
+  input: PendingSandboxSendDispatch["input"],
+): boolean {
+  const { hostId } = input;
+  const version =
+    useHostNegotiatedMethodVersions([hostId], "epic.createChat").get(hostId) ??
+    null;
+  return (
+    (input.initialMessage?.browserAnnotations?.length ?? 0) > 0 &&
+    version !== null &&
+    !supportsCreateChatAnnotations(version)
+  );
+}
 
 function pendingSettingsTitle(
   row: SandboxSummary | null,
@@ -3249,7 +3274,10 @@ function PendingStagedSendItem(props: {
   const { send } = props;
   const canWithdraw = usePendingSendWithdrawal(send.id);
   const taskDraftOccupied = useNewConversationModalStore((state) =>
-    isNewConversationDraftOccupied(state.draftPatchesByEpicId[send.epicId]),
+    isNewConversationDraftOccupied(
+      state.draftPatchesByEpicId[send.epicId],
+      send.userId,
+    ),
   );
   const giveBackLabel = usePendingGiveBackLabel(send, taskDraftOccupied);
   const surfaceKey = pendingSendSurfaceKey(send.id);
@@ -3625,6 +3653,7 @@ function endSendBackToComposer(input: {
     input.modelPickerHarnessId !== undefined &&
     isNewConversationDraftOccupied(
       useNewConversationModalStore.getState().draftPatchesByEpicId[send.epicId],
+      send.userId,
     )
   )
     return { kind: "none" };
@@ -3632,7 +3661,10 @@ function endSendBackToComposer(input: {
     input.pick === null
       ? returnPendingSandboxSend(send.id)
       : returnPendingSandboxSendToSandbox(send.id, input.pick);
-  if (Object.hasOwn(usePendingSandboxSendStore.getState().sends, send.id))
+  if (
+    returned.kind !== "task" &&
+    Object.hasOwn(usePendingSandboxSendStore.getState().sends, send.id)
+  )
     return returned;
   // A task that never came to be: its start-task draft holds the message.
   if (

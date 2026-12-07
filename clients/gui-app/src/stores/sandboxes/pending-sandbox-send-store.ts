@@ -978,10 +978,20 @@ export const usePendingSandboxSendStore =
           )
             return false;
           try {
+            const { request } = send;
+            const receiptRequest =
+              request.kind === "chat" || request.kind === "message"
+                ? { ...request, browserAnnotations: undefined }
+                : request;
             set({
               sends: withoutOldDeliveries({
                 ...sends,
-                [id]: { ...send, dispatch: null, delivery },
+                [id]: {
+                  ...send,
+                  request: receiptRequest,
+                  dispatch: null,
+                  delivery,
+                },
               }),
             });
             const stored = storedSend(id);

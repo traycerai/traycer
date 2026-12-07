@@ -72,9 +72,8 @@ export async function resolveAnnotationImageAtoms(
 }
 
 /**
- * The same crops from the session cache alone, for a caller that cannot
- * await: a sidecar that lives only in this window (the new-conversation
- * modal's) was filled in this session, so its bytes are still in memory.
+ * Read crops already in memory without starting an IndexedDB read.
+ * A reloaded draft can resolve a cache miss asynchronously.
  */
 export function sessionAnnotationImageAtoms(
   records: ReadonlyArray<BrowserAnnotationRecord>,
