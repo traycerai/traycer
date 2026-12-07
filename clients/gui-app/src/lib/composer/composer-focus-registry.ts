@@ -1,4 +1,5 @@
 import {
+  cancelPrimaryFocusIntent,
   registerPrimaryFocusEndpoint,
   requestPrimaryFocusIfEligible,
   type PrimaryFocusEndpoint,
@@ -37,6 +38,12 @@ export function registerComposerFocus(
     isActive,
     isSurfaceFocusedNow,
   };
+  // An inactive composer never takes focus from a request parked for it.
+  if (!isActive) {
+    cancelPrimaryFocusIntent(
+      (target) => target.kind === "composer" && target.surfaceId === surfaceId,
+    );
+  }
   entries.add(entry);
   const unregister = registerPrimaryFocusEndpoint(entry.target, endpoint);
   return () => {
