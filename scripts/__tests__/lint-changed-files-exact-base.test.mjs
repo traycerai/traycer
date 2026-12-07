@@ -221,8 +221,6 @@ describe("lint-changed-files.mjs --exact-base", () => {
 
       expect(status, stdout).toBe(0);
       expect(stdout).toBe("lint: no lintable files changed.\n");
-      expect(stdout).not.toContain("linting every affected project");
-      expect(stdout).not.toContain("package.json changed");
       expect(calls).toEqual([]);
     },
     TEST_TIMEOUT_MS,
