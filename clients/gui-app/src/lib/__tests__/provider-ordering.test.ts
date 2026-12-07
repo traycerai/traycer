@@ -42,12 +42,9 @@ describe("providerCliIdForHarness", () => {
 });
 
 describe("ORDERED_PROVIDERS antigravity placement", () => {
-  it("places antigravity between qwen and amp", () => {
+  it("lists antigravity third, after codex and claude-code", () => {
     const ids = ORDERED_PROVIDERS.map((p) => p.providerId);
-    const antigravityIndex = ids.indexOf("antigravity");
-    expect(antigravityIndex).toBeGreaterThan(-1);
-    expect(ids[antigravityIndex - 1]).toBe("qwen");
-    expect(ids[antigravityIndex + 1]).toBe("amp");
+    expect(ids.slice(0, 3)).toEqual(["codex", "claude-code", "antigravity"]);
   });
 
   it("round-trips antigravity through guiHarnessIdToProviderId and providerIdToGuiHarnessId", () => {
