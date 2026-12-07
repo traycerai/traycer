@@ -4,10 +4,11 @@
  * pane-focus probe has no ref until its own element attaches, so a focus
  * request that ran before then would not count the new composer as focused,
  * and the registry's inactive fallback would focus a visible partner and
- * re-activate that partner's surface.
+ * re-activate that partner's surface. A composer that turns inactive does not
+ * take focus back from the request it was focused for.
  */
-import { useState, type ReactNode } from "react";
-import { cleanup, render } from "@testing-library/react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -121,5 +122,71 @@ describe("a composer that mounts active in a focused surface", () => {
 
     expect(focusedEditorLabel()).toBe("new");
     expect(activatePartner).not.toHaveBeenCalled();
+  });
+});
+
+function SelfFocusingButton(): ReactNode {
+  const ref = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    ref.current?.focus();
+  }, []);
+  return <button ref={ref}>place focus</button>;
+}
+
+describe("a composer that turns inactive after taking focus", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function renderThenDeactivate(partnerContent: ReactNode) {
+    vi.useFakeTimers({
+      toFake: ["requestAnimationFrame", "cancelAnimationFrame"],
+    });
+    const activateA = vi.fn();
+    const tree = (aActive: boolean) => (
+      <PrimaryFocusCoordinatorProvider>
+        <Surface focused={aActive} activate={activateA}>
+          <Editor label="A" isActive={aActive} />
+        </Surface>
+        <Surface focused={!aActive} activate={() => undefined}>
+          {aActive ? null : partnerContent}
+        </Surface>
+      </PrimaryFocusCoordinatorProvider>
+    );
+    const view = render(tree(true));
+    expect(focusedEditorLabel()).toBe("A");
+
+    const active = document.activeElement;
+    if (!(active instanceof HTMLElement)) throw new Error("no focused element");
+    act(() => {
+      active.blur();
+    });
+    view.rerender(tree(false));
+    return activateA;
+  }
+
+  it("does not take focus back from a surface that places its own focus", () => {
+    const activateA = renderThenDeactivate(<SelfFocusingButton />);
+
+    expect(activateA).not.toHaveBeenCalled();
+    act(() => {
+      vi.advanceTimersToNextFrame();
+    });
+    expect(activateA).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "place focus" }),
+    );
+  });
+
+  it("does not take focus back when nothing else takes it", () => {
+    const activateA = renderThenDeactivate(<p>content</p>);
+
+    expect(focusedEditorLabel()).not.toBe("A");
+    expect(activateA).not.toHaveBeenCalled();
+    act(() => {
+      vi.advanceTimersToNextFrame();
+    });
+    expect(focusedEditorLabel()).not.toBe("A");
+    expect(activateA).not.toHaveBeenCalled();
   });
 });
