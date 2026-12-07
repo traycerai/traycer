@@ -267,7 +267,6 @@ class NewChatPrestartSlot {
     if (
       client === null ||
       client.hostId !== hostId ||
-      client.binding.wsStreamClient.isClosed() ||
       client.support === "unsupported"
     ) {
       return;
