@@ -1,7 +1,7 @@
 package com.traycer.app;
 
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -36,8 +36,10 @@ import org.json.JSONObject;
 import org.junit.Test;
 
 /**
- * A lost content process and the abort tombstone that follows it, checked as
- * the SDK serialises the event the projection would send.
+ * The abort tombstone that follows a lost content process, checked as the SDK
+ * serialises the event the projection would send. A marker that covers the
+ * abort drops it; anything else is the same report under an id derived from
+ * the abort's own timestamp.
  */
 public class WebContentProcessGoneTest {
 
@@ -47,13 +49,30 @@ public class WebContentProcessGoneTest {
             "[FATAL:crashpad_client_linux.cc(745)] Render process (17262)'s crash wasn't handled by all associated  webviews, triggering application crash.: Fatal signal SIGTRAP (5), SI_KERNEL (128), pid = 17193 (ai.traycer.app.android)";
 
     @Test
-    public void replace_joinsAMarkerFromTheLastMinute() throws Exception {
-        File marker = newMarker();
-        SentryId markerId = new SentryId();
-        writeMarker(marker, markerId.toString(), "killed", EVENT_TIME.getTime() - 30_000);
-        WebContentProcessGone reporter = new WebContentProcessGone(marker);
+    public void replace_dropsAnAbortAMainMarkerCovers() throws Exception {
+        // Both ends of the window: the abort's own time, and 60s earlier.
+        assertCovered(EVENT_TIME.getTime());
+        assertCovered(EVENT_TIME.getTime() - 60_000);
+    }
+
+    @Test
+    public void replace_keepsAnAbortAHostPageMarkerDoesNotCover() throws Exception {
+        assertNotCovered(WebContentProcessGone.WEBVIEW_HOST_PAGE, EVENT_TIME.getTime());
+    }
+
+    @Test
+    public void replace_keepsAnAbortOutsideTheMarkerWindow() throws Exception {
+        assertNotCovered(WebContentProcessGone.WEBVIEW_MAIN, EVENT_TIME.getTime() - 60_001);
+        assertNotCovered(WebContentProcessGone.WEBVIEW_MAIN, EVENT_TIME.getTime() + 1_000);
+    }
+
+    @Test
+    public void replace_rewritesAnAbortWithNoMarkerUnderADerivedId() throws Exception {
+        SentryId derived = derivedId(EVENT_TIME.getTime());
+        File firstDir = newMarkersDir();
+        File secondDir = newMarkersDir();
         try {
-            SentryEvent event = abort("Tombstone", ABORT);
+            SentryEvent event = abort("TombstoneMerged", ABORT);
             event.setPlatform("native");
             event.setRelease("traycer-mobile@1.4.0");
             event.setEnvironment("production");
@@ -76,16 +95,15 @@ public class WebContentProcessGoneTest {
             debugMeta.setImages(Collections.singletonList(image));
             event.setDebugMeta(debugMeta);
 
-            SentryEvent replaced = reporter.replaceRendererAbort(event);
-            assertFalse(marker.exists());
-            assertEquals(markerId, replaced.getEventId());
+            SentryEvent replaced = new WebContentProcessGone(firstDir).replaceRendererAbort(event);
+            assertEquals(derived, replaced.getEventId());
 
             SentryEvent projected = CrashReportProjection.project(replaced);
             JSONObject sdk = registrySdk();
             assertTrue(sdk.getJSONArray("packages").length() > 0);
             JSONObject expected = new JSONObject()
                     .put("timestamp", timestamp(EVENT_TIME))
-                    .put("event_id", markerId.toString())
+                    .put("event_id", derived.toString())
                     .put("level", "error")
                     .put("platform", "native")
                     .put("release", "traycer-mobile@1.4.0")
@@ -96,69 +114,16 @@ public class WebContentProcessGoneTest {
                     .put("tags", new JSONObject()
                             .put("commit", "abc123")
                             .put("webview", "main")
-                            .put("render_process", "killed"))
+                            .put("render_process", "crashed"))
                     .put("contexts", new JSONObject());
             assertSameJson(expected, json(projected));
-            assertFalse(json(projected).toString().contains("a@b.c"));
-            assertFalse(json(projected).toString().contains("libcrash.so"));
-            assertFalse(json(projected).toString().contains("thread-name-drop"));
-        } finally {
-            marker.delete();
-        }
-    }
 
-    @Test
-    public void replace_joinsAMergedTombstoneTheSameWay() throws Exception {
-        File marker = newMarker();
-        SentryId markerId = new SentryId();
-        writeMarker(marker, markerId.toString(), "crashed", EVENT_TIME.getTime());
-        try {
-            SentryEvent replaced = new WebContentProcessGone(marker).replaceRendererAbort(abort("TombstoneMerged", ABORT));
-            assertFalse(marker.exists());
-            assertEquals(markerId, replaced.getEventId());
-            assertEquals("crashed", replaced.getTag("render_process"));
-            assertEquals("main", replaced.getTag("webview"));
-            assertFalse(json(CrashReportProjection.project(replaced)).has("exception"));
+            SentryEvent again = new WebContentProcessGone(secondDir).replaceRendererAbort(abort("Tombstone", ABORT));
+            assertEquals(derived, again.getEventId());
+            assertEquals(EVENT_TIME, again.getTimestamp());
         } finally {
-            marker.delete();
-        }
-    }
-
-    @Test
-    public void replace_keepsItsOwnIdWhenNoMarkerWasWritten() throws Exception {
-        File marker = newMarker();
-        try {
-            SentryEvent event = abort("Tombstone", ABORT);
-            SentryId ownId = event.getEventId();
-            SentryEvent replaced = new WebContentProcessGone(marker).replaceRendererAbort(event);
-            assertEquals(ownId, replaced.getEventId());
-            assertEquals("crashed", replaced.getTag("render_process"));
-            assertEquals("Web view content process ended", replaced.getMessage().getFormatted());
-            assertFalse(json(CrashReportProjection.project(replaced)).has("exception"));
-            assertFalse(marker.exists());
-        } finally {
-            marker.delete();
-        }
-    }
-
-    @Test
-    public void replace_ignoresAStaleMarkerAndDeletesIt() throws Exception {
-        assertStale(EVENT_TIME.getTime() - 60_001);
-        assertStale(EVENT_TIME.getTime() + 1_000);
-    }
-
-    @Test
-    public void replace_deletesAnUnreadableMarker() throws Exception {
-        File marker = newMarker();
-        Files.write(marker.toPath(), "not-json".getBytes(StandardCharsets.UTF_8));
-        try {
-            SentryEvent event = abort("Tombstone", ABORT);
-            SentryEvent replaced = new WebContentProcessGone(marker).replaceRendererAbort(event);
-            assertEquals(event.getEventId(), replaced.getEventId());
-            assertEquals("crashed", replaced.getTag("render_process"));
-            assertFalse(marker.exists());
-        } finally {
-            marker.delete();
+            deleteRecursively(firstDir);
+            deleteRecursively(secondDir);
         }
     }
 
@@ -177,34 +142,52 @@ public class WebContentProcessGoneTest {
         assertLeftAlone(abort("UncaughtException", "NullPointerException in the page"));
     }
 
-    private static void assertStale(long writtenAt) throws Exception {
-        File marker = newMarker();
-        SentryId markerId = new SentryId();
-        writeMarker(marker, markerId.toString(), "killed", writtenAt);
+    private static void assertCovered(long markerTimestamp) throws Exception {
+        File dir = newMarkersDir();
         try {
-            SentryEvent event = abort("Tombstone", ABORT);
-            SentryEvent replaced = new WebContentProcessGone(marker).replaceRendererAbort(event);
-            assertEquals(Long.toString(writtenAt), event.getEventId(), replaced.getEventId());
-            assertEquals(Long.toString(writtenAt), "crashed", replaced.getTag("render_process"));
-            assertFalse(Long.toString(writtenAt), marker.exists());
+            File marker = writeMarker(dir, new SentryId(), "killed", WebContentProcessGone.WEBVIEW_MAIN, markerTimestamp);
+            SentryEvent replaced = new WebContentProcessGone(dir).replaceRendererAbort(abort("Tombstone", ABORT));
+            assertNull(Long.toString(markerTimestamp), replaced);
+            assertTrue(marker.exists());
         } finally {
-            marker.delete();
+            deleteRecursively(dir);
+        }
+    }
+
+    private static void assertNotCovered(String webView, long markerTimestamp) throws Exception {
+        File dir = newMarkersDir();
+        try {
+            File marker = writeMarker(dir, new SentryId(), "killed", webView, markerTimestamp);
+            SentryEvent replaced = new WebContentProcessGone(dir).replaceRendererAbort(abort("Tombstone", ABORT));
+            assertEquals(derivedId(EVENT_TIME.getTime()), replaced.getEventId());
+            assertEquals(EVENT_TIME, replaced.getTimestamp());
+            assertEquals("main", replaced.getTag("webview"));
+            assertEquals("crashed", replaced.getTag("render_process"));
+            assertEquals("Web view content process ended", replaced.getMessage().getFormatted());
+            assertTrue(marker.exists());
+        } finally {
+            deleteRecursively(dir);
         }
     }
 
     private static void assertLeftAlone(SentryEvent event) throws Exception {
-        File marker = newMarker();
-        SentryId markerId = new SentryId();
-        writeMarker(marker, markerId.toString(), "killed", EVENT_TIME.getTime() - 1_000);
+        File dir = newMarkersDir();
+        File marker = writeMarker(dir, new SentryId(), "killed", WebContentProcessGone.WEBVIEW_MAIN, EVENT_TIME.getTime() - 1_000);
         byte[] before = Files.readAllBytes(marker.toPath());
         try {
-            SentryEvent replaced = new WebContentProcessGone(marker).replaceRendererAbort(event);
+            SentryEvent replaced = new WebContentProcessGone(dir).replaceRendererAbort(event);
             assertSame(event, replaced);
             assertEquals(event.getEventId(), replaced.getEventId());
             assertEquals(new String(before, StandardCharsets.UTF_8), new String(Files.readAllBytes(marker.toPath()), StandardCharsets.UTF_8));
         } finally {
-            marker.delete();
+            deleteRecursively(dir);
         }
+    }
+
+    /** The id {@code replaceRendererAbort} gives an abort no marker covers. */
+    private static SentryId derivedId(long tombstoneTimestamp) {
+        String key = "web-view-abort:" + tombstoneTimestamp;
+        return new SentryId(UUID.nameUUIDFromBytes(key.getBytes(StandardCharsets.UTF_8)));
     }
 
     private static SentryEvent abort(String mechanismType, String text) {
@@ -222,18 +205,32 @@ public class WebContentProcessGoneTest {
         return event;
     }
 
-    private static File newMarker() {
-        return new File(System.getProperty("java.io.tmpdir"), "web-content-" + UUID.randomUUID() + ".json");
+    private static File newMarkersDir() {
+        return new File(System.getProperty("java.io.tmpdir"), "web-content-" + UUID.randomUUID());
     }
 
-    private static void writeMarker(File marker, String eventId, String renderProcess, long writtenAt) throws IOException {
+    private static File writeMarker(File dir, SentryId eventId, String renderProcess, String webView, long timestamp) throws IOException {
+        if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException(dir.getPath());
         JSONObject written = new JSONObject();
         try {
-            written.put("eventId", eventId).put("renderProcess", renderProcess).put("writtenAt", writtenAt);
+            written.put("eventId", eventId.toString())
+                    .put("timestamp", timestamp)
+                    .put("renderProcess", renderProcess)
+                    .put("webView", webView);
         } catch (JSONException error) {
             throw new IllegalStateException(error);
         }
-        Files.write(marker.toPath(), written.toString().getBytes(StandardCharsets.UTF_8));
+        File file = new File(dir, eventId + ".json");
+        Files.write(file.toPath(), written.toString().getBytes(StandardCharsets.UTF_8));
+        return file;
+    }
+
+    private static void deleteRecursively(File file) {
+        File[] children = file.listFiles();
+        if (children != null) {
+            for (File child : children) deleteRecursively(child);
+        }
+        file.delete();
     }
 
     private static JSONObject registrySdk() throws Exception {

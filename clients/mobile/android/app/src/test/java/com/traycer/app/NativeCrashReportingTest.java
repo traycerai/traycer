@@ -2,6 +2,7 @@ package com.traycer.app;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -11,6 +12,7 @@ import android.webkit.WebView;
 import io.sentry.DataCategory;
 import io.sentry.Hint;
 import io.sentry.ITransportFactory;
+import io.sentry.JsonSerializer;
 import io.sentry.RequestDetails;
 import io.sentry.Sentry;
 import io.sentry.SentryEnvelope;
@@ -24,14 +26,18 @@ import io.sentry.android.core.SentryAndroid;
 import io.sentry.android.core.SentryAndroidOptions;
 import io.sentry.protocol.Message;
 import io.sentry.protocol.SentryException;
+import io.sentry.protocol.SentryId;
 import io.sentry.protocol.User;
 import io.sentry.transport.ITransport;
 import io.sentry.transport.RateLimiter;
 import java.io.File;
+import java.io.IOException;
+import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Date;
 import java.util.List;
 import java.util.UUID;
 import org.json.JSONArray;
@@ -60,6 +66,13 @@ public class NativeCrashReportingTest {
     private static final String PROGUARD_UUID = "4c1b0b2a-7c2e-4f3a-9d1e-2a6b8c0d4e5f";
 
     private final List<SentryEnvelope> envelopes = Collections.synchronizedList(new ArrayList<>());
+    /**
+     * Added to the timeout {@link io.sentry.transport.ITransport#flush} is asked
+     * to wait. {@code replayPending} keeps its markers when the flush takes its
+     * whole deadline; the SDK calls the transport's flush on this thread and
+     * returns when that call returns, so sleeping past the timeout is that case.
+     */
+    private long extraFlushMillis;
 
     @After
     public void closeSentry() {
@@ -134,7 +147,7 @@ public class NativeCrashReportingTest {
         envelopes.clear();
         SentryAndroid.init(RuntimeEnvironment.getApplication(), options -> {
             options.setTransportFactory(new CapturingTransportFactory(envelopes));
-            NativeCrashReporting.configure(options, config("abc123"), true, new WebContentProcessGone(newMarkerFile()));
+            NativeCrashReporting.configure(options, config("abc123"), true, new WebContentProcessGone(newMarkersDir()));
         });
         // The session starts when the app comes to the foreground. Resuming an
         // activity is that moment; with tracking off, nothing is sent for it.
@@ -167,16 +180,29 @@ public class NativeCrashReportingTest {
     }
 
     @Test
-    public void configure_readsExitRecordsOnlyInTheMainProcess() {
-        SentryAndroidOptions other = new SentryAndroidOptions();
-        NativeCrashReporting.configure(other, config(""), false, new WebContentProcessGone(newMarkerFile()));
-        assertFalse(other.isAnrEnabled());
-        assertFalse(other.isTombstoneEnabled());
-
+    public void configure_readsExitRecordsInTheMainProcess() {
         SentryAndroidOptions main = new SentryAndroidOptions();
-        NativeCrashReporting.configure(main, config(""), true, new WebContentProcessGone(newMarkerFile()));
+        NativeCrashReporting.configure(main, config(""), true, new WebContentProcessGone(newMarkersDir()));
         assertTrue(main.isAnrEnabled());
         assertTrue(main.isTombstoneEnabled());
+    }
+
+    @Test
+    @Config(sdk = 36)
+    public void configure_leavesExitRecordsOffOnTheHostPageFromAndroid11() {
+        SentryAndroidOptions hostPage = new SentryAndroidOptions();
+        NativeCrashReporting.configure(hostPage, config(""), false, new WebContentProcessGone(newMarkersDir()));
+        assertFalse(hostPage.isAnrEnabled());
+        assertFalse(hostPage.isTombstoneEnabled());
+    }
+
+    @Test
+    @Config(sdk = 29)
+    public void configure_keepsTheAnrWatchdogOnTheHostPageBeforeAndroid11() {
+        SentryAndroidOptions hostPage = new SentryAndroidOptions();
+        NativeCrashReporting.configure(hostPage, config(""), false, new WebContentProcessGone(newMarkersDir()));
+        assertTrue(hostPage.isAnrEnabled());
+        assertFalse(hostPage.isTombstoneEnabled());
     }
 
     @Test
@@ -218,57 +244,119 @@ public class NativeCrashReportingTest {
     @Test
     public void report_forTheMainWebViewWritesAMarkerBesideTheEvent() throws Exception {
         init(config(""), null);
-        File marker = newMarkerFile();
+        File markers = newMarkersDir();
         try {
-            new WebContentProcessGone(marker).report(WebContentProcessGone.WEBVIEW_MAIN, true);
-
-            JSONObject event = capturedEvent();
-            assertContentProcessReport(event, "main", "crashed");
-            JSONObject written = new JSONObject(new String(Files.readAllBytes(marker.toPath()), StandardCharsets.UTF_8));
-            assertEquals(event.getString("event_id"), written.getString("eventId"));
-            assertEquals("crashed", written.getString("renderProcess"));
-            assertEquals(3, written.length());
-            long writtenAt = written.getLong("writtenAt");
-            long now = System.currentTimeMillis();
-            assertTrue(writtenAt <= now && now - writtenAt < 10_000);
+            new WebContentProcessGone(markers).report(WebContentProcessGone.WEBVIEW_MAIN, true);
+            assertOneReport(markers, "main", "crashed");
         } finally {
-            marker.delete();
+            deleteRecursively(markers);
         }
     }
 
     @Test
-    public void report_forTheHostPageWritesNoMarker() throws Exception {
+    public void report_forTheHostPageWritesAMarkerBesideTheEvent() throws Exception {
         init(config(""), null);
-        File marker = newMarkerFile();
+        File markers = newMarkersDir();
         try {
-            new WebContentProcessGone(marker).report(WebContentProcessGone.WEBVIEW_HOST_PAGE, false);
-
-            assertContentProcessReport(capturedEvent(), "host_page", "killed");
-            assertFalse(marker.exists());
+            new WebContentProcessGone(markers).report(WebContentProcessGone.WEBVIEW_HOST_PAGE, false);
+            assertOneReport(markers, "host_page", "killed");
         } finally {
-            marker.delete();
+            deleteRecursively(markers);
         }
     }
 
     @Test
-    public void report_writesTheMainMarkerWhenSentryIsNotInitialised() throws Exception {
+    public void report_writesTheMarkerWhenSentryIsNotInitialised() throws Exception {
         Sentry.close();
-        File main = newMarkerFile();
-        File host = newMarkerFile();
+        File markers = newMarkersDir();
         try {
-            new WebContentProcessGone(main).report(WebContentProcessGone.WEBVIEW_MAIN, false);
-            new WebContentProcessGone(host).report(WebContentProcessGone.WEBVIEW_HOST_PAGE, true);
+            new WebContentProcessGone(markers).report(WebContentProcessGone.WEBVIEW_MAIN, false);
 
             assertFalse(Sentry.isEnabled());
             assertEquals(0, envelopes.size());
-            JSONObject written = new JSONObject(new String(Files.readAllBytes(main.toPath()), StandardCharsets.UTF_8));
+            JSONObject written = onlyMarker(markers);
             assertEquals(32, written.getString("eventId").length());
             assertEquals("killed", written.getString("renderProcess"));
-            assertTrue(written.has("writtenAt"));
-            assertFalse(host.exists());
+            assertEquals("main", written.getString("webView"));
+            assertTrue(written.getLong("timestamp") > 0);
         } finally {
-            main.delete();
-            host.delete();
+            deleteRecursively(markers);
+        }
+    }
+
+    @Test
+    public void replay_sendsEachMarkerAndDeletesIt() throws Exception {
+        File markers = newMarkersDir();
+        SentryId mainId = new SentryId();
+        SentryId hostId = new SentryId();
+        long mainAt = 1_700_000_000_000L;
+        long hostAt = 1_700_000_100_000L;
+        writeMarker(markers, mainId, "crashed", WebContentProcessGone.WEBVIEW_MAIN, mainAt);
+        writeMarker(markers, hostId, "killed", WebContentProcessGone.WEBVIEW_HOST_PAGE, hostAt);
+        WebContentProcessGone reporter = new WebContentProcessGone(markers);
+        try {
+            init(config(""), null);
+            reporter.replayPending();
+            List<JSONObject> sent = events();
+            assertEquals(2, sent.size());
+            assertReplayed(sent, mainId, mainAt, "main", "crashed");
+            assertReplayed(sent, hostId, hostAt, "host_page", "killed");
+            assertEquals(0, markers.listFiles().length);
+        } finally {
+            deleteRecursively(markers);
+        }
+    }
+
+    @Test
+    public void replay_keepsMarkersWhenTheFlushUsesItsWholeDeadline() throws Exception {
+        File markers = newMarkersDir();
+        SentryId id = new SentryId();
+        long at = 1_700_000_000_000L;
+        writeMarker(markers, id, "killed", WebContentProcessGone.WEBVIEW_MAIN, at);
+        WebContentProcessGone reporter = new WebContentProcessGone(markers);
+        extraFlushMillis = 250;
+        try {
+            init(config(""), null);
+            reporter.replayPending();
+            List<JSONObject> sent = events();
+            assertEquals(1, sent.size());
+            assertEquals(id.toString(), sent.get(0).getString("event_id"));
+            assertEquals(1, markers.listFiles().length);
+        } finally {
+            extraFlushMillis = 0;
+            deleteRecursively(markers);
+        }
+    }
+
+    @Test
+    public void replay_doesNothingWhenNothingIsPending() throws Exception {
+        init(config(""), null);
+        File markers = newMarkersDir();
+        assertTrue(markers.mkdirs());
+        try {
+            new WebContentProcessGone(markers).replayPending();
+            assertEquals(0, envelopes.size());
+            assertEquals(0, markers.listFiles().length);
+        } finally {
+            deleteRecursively(markers);
+        }
+    }
+
+    @Test
+    public void replay_dropsAnUnreadableMarker() throws Exception {
+        File markers = newMarkersDir();
+        assertTrue(markers.mkdirs());
+        Files.write(new File(markers, "not-json.json").toPath(), "not-json".getBytes(StandardCharsets.UTF_8));
+        Files.write(new File(markers, "missing.json").toPath(),
+                new JSONObject().put("eventId", new SentryId().toString()).toString().getBytes(StandardCharsets.UTF_8));
+        WebContentProcessGone reporter = new WebContentProcessGone(markers);
+        try {
+            assertEquals(0, markers.listFiles().length);
+            init(config(""), null);
+            reporter.replayPending();
+            assertEquals(0, envelopes.size());
+        } finally {
+            deleteRecursively(markers);
         }
     }
 
@@ -289,12 +377,70 @@ public class NativeCrashReportingTest {
         SentryAndroidOptions options = new SentryAndroidOptions();
         if (proguardUuid != null) options.setProguardUuid(proguardUuid);
         options.setTransportFactory(new CapturingTransportFactory(envelopes));
-        NativeCrashReporting.configure(options, config, true, new WebContentProcessGone(newMarkerFile()));
+        NativeCrashReporting.configure(options, config, true, new WebContentProcessGone(newMarkersDir()));
         Sentry.init(options);
     }
 
-    private static File newMarkerFile() {
-        return new File(System.getProperty("java.io.tmpdir"), "web-content-" + UUID.randomUUID() + ".json");
+    private void assertOneReport(File markers, String webView, String renderProcess) throws Exception {
+        JSONObject event = capturedEvent();
+        assertContentProcessReport(event, webView, renderProcess);
+        JSONObject written = onlyMarker(markers);
+        assertEquals(event.getString("event_id"), written.getString("eventId"));
+        assertEquals(renderProcess, written.getString("renderProcess"));
+        assertEquals(webView, written.getString("webView"));
+        assertEquals(timestampOf(written.getLong("timestamp")), event.getString("timestamp"));
+    }
+
+    private void assertReplayed(List<JSONObject> sent, SentryId id, long timestamp, String webView, String renderProcess) throws Exception {
+        JSONObject event = null;
+        for (JSONObject candidate : sent) {
+            if (id.toString().equals(candidate.getString("event_id"))) event = candidate;
+        }
+        assertNotNull(id.toString(), event);
+        assertContentProcessReport(event, webView, renderProcess);
+        assertEquals(timestampOf(timestamp), event.getString("timestamp"));
+    }
+
+    private static JSONObject onlyMarker(File markers) throws Exception {
+        File[] files = markers.listFiles();
+        assertEquals(1, files.length);
+        JSONObject written = new JSONObject(new String(Files.readAllBytes(files[0].toPath()), StandardCharsets.UTF_8));
+        assertEquals(written.getString("eventId") + ".json", files[0].getName());
+        assertEquals(4, written.length());
+        return written;
+    }
+
+    private static File newMarkersDir() {
+        return new File(System.getProperty("java.io.tmpdir"), "web-content-" + UUID.randomUUID());
+    }
+
+    private static void writeMarker(File dir, SentryId eventId, String renderProcess, String webView, long timestamp) throws IOException {
+        if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException(dir.getPath());
+        JSONObject written = new JSONObject();
+        try {
+            written.put("eventId", eventId.toString())
+                    .put("timestamp", timestamp)
+                    .put("renderProcess", renderProcess)
+                    .put("webView", webView);
+        } catch (JSONException error) {
+            throw new IllegalStateException(error);
+        }
+        Files.write(new File(dir, eventId + ".json").toPath(), written.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static void deleteRecursively(File file) {
+        File[] children = file.listFiles();
+        if (children != null) {
+            for (File child : children) deleteRecursively(child);
+        }
+        file.delete();
+    }
+
+    /** The same timestamp string the SDK writes for an event at {@code millis}. */
+    private static String timestampOf(long millis) throws Exception {
+        StringWriter writer = new StringWriter();
+        new JsonSerializer(new SentryOptions()).serialize(new SentryEvent(new Date(millis)), writer);
+        return new JSONObject(writer.toString()).getString("timestamp");
     }
 
     private NativeCrashReporting.Config config(String commit) {
@@ -371,7 +517,7 @@ public class NativeCrashReportingTest {
         };
     }
 
-    private static final class CapturingTransportFactory implements ITransportFactory {
+    private final class CapturingTransportFactory implements ITransportFactory {
 
         private final List<SentryEnvelope> envelopes;
 
@@ -388,7 +534,14 @@ public class NativeCrashReportingTest {
                 }
 
                 @Override
-                public void flush(long timeoutMillis) {}
+                public void flush(long timeoutMillis) {
+                    if (extraFlushMillis <= 0) return;
+                    try {
+                        Thread.sleep(timeoutMillis + extraFlushMillis);
+                    } catch (InterruptedException error) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
 
                 @Override
                 public RateLimiter getRateLimiter() {
