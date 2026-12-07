@@ -201,7 +201,11 @@ final class WebContentProcessGone {
      * only when it closes a run, so a marker left with none would crash a
      * later one, and in the background the SDK's 30 s timer can end the run on
      * another thread at any moment. A restart in the background leaves the run
-     * to close as the SDK closes it.
+     * to close as the SDK closes it. Known limit, the SDK's own (its native
+     * crash marker falls the same way): when the next start gives up closing
+     * the previous run because its session file is slow to arrive, the marker
+     * is consumed one launch later and can land on the next run, and release
+     * health can count that crash twice.
      */
     private static void markRunCrashed(SentryOptions options, File cacheDirectory, Date endedAt) {
         File marker = new File(cacheDirectory, EnvelopeCache.NATIVE_CRASH_MARKER_FILE);
