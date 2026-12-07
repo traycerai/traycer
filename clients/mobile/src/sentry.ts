@@ -69,7 +69,7 @@ export interface SentryBakedConfig {
  *
  * Here `beforeSend` and `beforeBreadcrumb` first cut the report to the closed
  * set of fields the transport keeps (`report-egress.ts`), and only then run
- * the shared scrub, so it never scans more than the capped, masked text. That
+ * the shared scrub, so it never scans more than the capped text. That
  * projection cuts every trail URL to its origin, beyond what the desktop
  * does: a path names the person, team, environment, organisation or session
  * it acts on, and no list of route words can tell a word from a value in a
@@ -77,13 +77,19 @@ export interface SentryBakedConfig {
  * whose own pass turns an opaque `blob:` URL into something that no longer
  * parses as one.
  *
+ * The bar, as the product owner set it. Nothing leaves the phone that is an
+ * email address, a credential or secret (what the shared scrub catches), a
+ * raw object dumped into a report, or the path and query of a URL in the
+ * trail. Everything that makes a report worth reading does: an error's own
+ * wording as written - code names, file names, numbers, versions and the
+ * opaque internal ids in it - the trail, the build and phone it came from,
+ * and the tags the app's own code sets.
+ *
  * The hooks clean early; the transport is the guarantee. Every envelope is
- * rebuilt there from named fields alone, with its free text masked: the
- * shared scrub only knows credential patterns and home-folder names, an
- * error's text can name an account, and an event can carry structured fields
- * (tags, user, extra) the hooks never read. It also covers what `beforeSend`
- * never sees: the SDK's report of its own processing failures, sessions and
- * client reports.
+ * rebuilt there from named fields, so a structured field nobody listed - the
+ * user, request headers, an extra object - never leaves, and its free text
+ * passes `maskReportText`. It also covers what `beforeSend` never sees: the
+ * SDK's report of its own processing failures, sessions and client reports.
  *
  * Errors only: the `traycer-mobile` project was created with Tracing and Logs
  * unchecked, and there is no `browserTracingIntegration` here, so a
@@ -108,9 +114,10 @@ export interface SentryBakedConfig {
  * closed set of fields, and they leave through the same projection as any
  * other.
  *
- * No `setUser` and `sendDefaultPii: false`: the account is not attached to
- * events. Sentry is a third party, and the repo's log-hygiene rule keeps
- * account identifiers out of anything that leaves the process above DEBUG.
+ * No `setUser` and `sendDefaultPii: false`: the account is never attached to
+ * an event. An internal id that appears in an error's own wording stays, by
+ * decision: it is opaque, and it is often the detail that makes the report
+ * useful.
  */
 export function sentryInitOptions(
   config: SentryBakedConfig,

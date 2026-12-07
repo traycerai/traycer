@@ -7,13 +7,19 @@
  * and the only place that also sees what `beforeSend` never does: the SDK's
  * report of its own processing failures, sessions and client reports.
  *
+ * What the bar keeps out: an email address, a credential, a raw object dumped
+ * into a report, and the path and query of a URL in the trail. What it keeps
+ * in: an error's own wording as written, ids included, and everything else a
+ * report needs to be read - the trail, the build and phone it came from, the
+ * tags gui-app and push registration set.
+ *
  * Nothing is copied from a report when a trusted source exists: the release
  * and environment come from the shell's config, the SDK's name and version
- * from the SDK itself, tags and contexts from what the shell approved. Every
- * other name - push registration's failure classification, a breadcrumb's
- * category and type, an exception's mechanism, a dropped item's reason - is
- * kept only if it is one of the fixed values the
- * SDK and this app emit. Free text goes through `maskReportText`.
+ * from the SDK itself, the build and phone details from what the shell
+ * approved. A name - a breadcrumb's category and type, an exception's
+ * mechanism, a dropped item's reason, push registration's failure
+ * classification - is kept only if it is one of the fixed values the SDK and
+ * this app emit. Free text goes through `maskReportText`.
  *
  * Per envelope item: an `event` and a `session` are rebuilt, a
  * `client_report` is rebuilt from its counts, and every other item type -
@@ -153,9 +159,9 @@ function projectEnvelope(
 /**
  * An error event rebuilt from these fields alone: masked text; exceptions
  * whose frames have the shape of the build's own files (`bundleFileOf`);
- * debug images rebuilt from those files; breadcrumbs projected; and the trusted fields above. No user,
- * extra, request, fingerprint, dist, mechanism data or function names - the
- * uploaded sourcemaps restore a frame's function from its line and column.
+ * debug images rebuilt from those files; breadcrumbs projected; the tags its
+ * own code sets (`reportTagsOf`); its trace ids; and the trusted fields
+ * above. No user, extra, request, event fingerprint, dist or mechanism data.
  * `beforeSend` runs it too, so the shared hooks only ever scan its output.
  */
 export function projectEvent(
@@ -177,13 +183,16 @@ export function projectEvent(
     level: oneOf(SEVERITY_LEVELS, fieldOf(raw, "level")),
     release: source.release,
     environment: source.environment,
-    sdk: eventSdk(),
+    sdk: eventSdk(fieldOf(raw, "sdk")),
     message: maskedTextOf(fieldOf(raw, "message")),
     logentry: logMessage === undefined ? undefined : { message: logMessage },
     exception: exceptions.length === 0 ? undefined : { values: exceptions },
     breadcrumbs: arrayOf(fieldOf(raw, "breadcrumbs"))?.map(projectBreadcrumb),
-    tags: { ...details.tags, ...pushFailureTagOf(fieldOf(raw, "tags")) },
-    contexts: details.contexts,
+    tags: { ...reportTagsOf(fieldOf(raw, "tags")), ...details.tags },
+    contexts: {
+      ...details.contexts,
+      ...traceContextOf(fieldOf(fieldOf(raw, "contexts"), "trace")),
+    },
     debug_meta: images.length === 0 ? undefined : { images },
   };
 }
@@ -203,6 +212,14 @@ function projectException(raw: unknown): Exception {
         : {
             type: mechanismType,
             handled: booleanOf(fieldOf(mechanism, "handled")),
+            // How the SDK chains an error to its cause, so Sentry can show
+            // them together.
+            exception_id: countOf(fieldOf(mechanism, "exception_id")),
+            parent_id: countOf(fieldOf(mechanism, "parent_id")),
+            source: errorSourceOf(fieldOf(mechanism, "source")),
+            is_exception_group: booleanOf(
+              fieldOf(mechanism, "is_exception_group"),
+            ),
           },
     stacktrace: frames.length === 0 ? undefined : { frames },
   };
@@ -216,6 +233,7 @@ function projectFrame(raw: unknown): StackFrame[] {
     : [
         {
           filename: file,
+          function: maskedTextOf(fieldOf(raw, "function")),
           lineno: numberOf(fieldOf(raw, "lineno")),
           colno: numberOf(fieldOf(raw, "colno")),
           in_app: booleanOf(fieldOf(raw, "in_app")),
@@ -292,9 +310,10 @@ function debugImagesFor(
 }
 
 /**
- * A trail entry cut to its time, kind, level and masked message, with `data`
- * only under the keys its category names: a request's origin, method and
- * status code; a navigation's origins; a console line's arguments, masked.
+ * A trail entry cut to its time, kind, level, masked message and the id of an
+ * event it records, with `data` only under the keys its category names: a
+ * request's origin, method and status code; a navigation's origins; a console
+ * line's arguments as masked text.
  * `beforeBreadcrumb` runs it at record time too, since the scope outlives an
  * event.
  */
@@ -306,6 +325,7 @@ export function projectBreadcrumb(raw: unknown): Breadcrumb {
     type: oneOf(BREADCRUMB_TYPES, fieldOf(raw, "type")),
     level: oneOf(SEVERITY_LEVELS, fieldOf(raw, "level")),
     message: maskedTextOf(fieldOf(raw, "message")),
+    event_id: eventIdOf(fieldOf(raw, "event_id")),
     data: projectBreadcrumbData(category, fieldOf(raw, "data")),
   };
 }
@@ -353,12 +373,35 @@ function statusCodeOf(value: unknown): number | undefined {
     : undefined;
 }
 
+/**
+ * A console argument as text: a value as written, an Error as its name and
+ * message, and anything else only as its type - never the object, which the
+ * SDK would otherwise send dumped field by field.
+ */
 function maskedArgumentOf(argument: unknown): string {
-  return typeof argument === "string" ||
+  if (
+    typeof argument === "string" ||
     typeof argument === "number" ||
-    typeof argument === "boolean"
-    ? maskReportText(String(argument))
-    : REDACTED;
+    typeof argument === "boolean" ||
+    typeof argument === "bigint"
+  ) {
+    return maskReportText(String(argument));
+  }
+  if (argument instanceof Error) {
+    // Read at record time, inside the app's own console call: a throwing
+    // getter must not become that call's error.
+    try {
+      const name: unknown = argument.name;
+      const message: unknown = argument.message;
+      return maskReportText(
+        `${typeof name === "string" ? name : "Error"}: ${typeof message === "string" ? message : ""}`,
+      );
+    } catch {
+      return "[error]";
+    }
+  }
+  if (argument === null) return "[null]";
+  return Array.isArray(argument) ? "[array]" : `[${typeof argument}]`;
 }
 
 /**
@@ -531,13 +574,29 @@ function envelopeSdk(): SdkInfo {
  * sender's IP address for a JavaScript event, and `sendDefaultPii: false` sets
  * it on the SDK's own events for that reason.
  */
-function eventSdk(): SdkInfo {
+function eventSdk(raw: unknown): SdkInfo {
   return {
     name: SDK_NAME,
     version: SDK_VERSION,
+    integrations: arrayOf(fieldOf(raw, "integrations"))?.flatMap((name) =>
+      typeof name === "string" && SDK_PART_NAME.test(name) ? [name] : [],
+    ),
+    packages: arrayOf(fieldOf(raw, "packages"))?.flatMap((entry) => {
+      const name = fieldOf(entry, "name");
+      const version = fieldOf(entry, "version");
+      return typeof name === "string" &&
+        SDK_PART_NAME.test(name) &&
+        typeof version === "string" &&
+        SDK_PART_NAME.test(version)
+        ? [{ name, version }]
+        : [];
+    }),
     settings: { infer_ip: "never" },
   };
 }
+
+/** An integration or package name or version, as the SDK writes them. */
+const SDK_PART_NAME = /^[\w@/:.+-]{1,100}$/u;
 
 /**
  * Push registration's failure classification (`push-registration.ts`), the
@@ -558,12 +617,60 @@ const PUSH_REGISTRATION_FAILURES: Readonly<
   "network-error": true,
 };
 
-function pushFailureTagOf(tags: unknown): Record<string, string> {
+/**
+ * The tags gui-app's error-boundary report sets
+ * (`gui-app/src/lib/report-issue-error-capture.ts`): `correlationId` joins a
+ * report to the issue a person files, and the rest classify the failure.
+ * Their text is masked like any other.
+ */
+const REPORT_TAG_NAMES = [
+  "correlationId",
+  "fingerprint",
+  "errorCode",
+  "operation",
+  "causalProvider",
+] as const;
+
+/**
+ * The tags a report's own code sets, by name: gui-app's error-boundary tags,
+ * and push registration's failure classification when it is one of its fixed
+ * values. Any other tag is dropped.
+ */
+function reportTagsOf(tags: unknown): Record<string, string> {
+  const kept: Record<string, string> = {};
+  for (const name of REPORT_TAG_NAMES) {
+    const value = fieldOf(tags, name);
+    if (typeof value === "string") kept[name] = maskReportText(value);
+  }
   const failure = fieldOf(tags, "push.failure");
-  return typeof failure === "string" &&
+  if (
+    typeof failure === "string" &&
     Object.hasOwn(PUSH_REGISTRATION_FAILURES, failure)
-    ? { "push.failure": failure }
+  ) {
+    kept["push.failure"] = failure;
+  }
+  return kept;
+}
+
+/** The SDK's trace ids, so Sentry can show the errors of one launch together. */
+function traceContextOf(
+  trace: unknown,
+): Record<string, Record<string, string>> {
+  const traceId = fieldOf(trace, "trace_id");
+  const spanId = fieldOf(trace, "span_id");
+  return typeof traceId === "string" &&
+    /^[0-9a-f]{32}$/u.test(traceId) &&
+    typeof spanId === "string" &&
+    /^[0-9a-f]{16}$/u.test(spanId)
+    ? { trace: { trace_id: traceId, span_id: spanId } }
     : {};
+}
+
+/** Where a chained error came from on its parent: `cause`, `errors[0]`. */
+function errorSourceOf(value: unknown): string | undefined {
+  return typeof value === "string" && /^[\w.[\]-]{1,64}$/u.test(value)
+    ? value
+    : undefined;
 }
 
 /** `value` when it is one of `allowed`, typed as that value. */

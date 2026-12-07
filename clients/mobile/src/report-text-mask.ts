@@ -1,38 +1,34 @@
 /**
- * The only form free text in a phone report leaves in: an error's message, a
- * console line in the trail. Built from an ALLOW-list of span shapes, never a
- * list of what to remove - every list of identifier shapes has missed one, and
- * the miss is sent.
+ * Free text in a phone report - an error's message, a console line in the
+ * trail - as it may leave the phone. The bar: the wording stays as written,
+ * code names, file names, URLs, numbers, versions and internal ids included,
+ * because that is what makes a report worth reading. An email address and a
+ * credential never leave.
  *
  * In order:
- * 1. The text is cut to a fixed length at a whitespace boundary, dropping the
- *    span the limit falls inside, so nothing below runs on an unbounded input
- *    and no half-span (the start of an email) is left looking like a word.
- *    A quote left open by the cut is dropped from its opening mark on: the
- *    redaction below only recognises a quoted credential whole, and would
- *    leave the words of a cut-open passphrase looking like ordinary text.
- * 2. The shared credential and home-folder redaction runs on what is left.
- * 3. The text is split on whitespace, and a span is kept only if it is a word
- *    (letters in any script, with at most inner apostrophes or hyphens) or a
- *    number of one to three digits, either with sentence punctuation around
- *    it. Every other span is replaced whole: anything with a digit, slash,
- *    colon, `@`, underscore, dot or other separator inside it.
+ * 1. The text is cut to a fixed length at a whitespace boundary - a bound on
+ *    the work below, not a privacy rule - dropping the word the limit falls
+ *    inside. A quote the cut leaves open is dropped from its opening mark on:
+ *    the shared redaction recognises a quoted credential only whole, and
+ *    would leave the rest of a cut-open passphrase as ordinary text.
+ * 2. The shared credential and home-folder redaction runs, as on the
+ *    desktop; it also takes credentials out of a URL's query.
+ * 3. Every whitespace-separated word that holds an email address, in any
+ *    script, becomes `<email>`.
  * 4. The result keeps the same length budget, the cut marker included, whole
- *    spans at a time: a placeholder can be longer than the span it replaces.
- * 5. The whole pass repeats until it changes nothing, because text is masked
- *    twice - at record time and again on the way out - and must come out the
- *    same. The shared redaction does not always take a credential field whole
- *    in one call (`Cookie: $ | summary` keeps `summary` for the next call),
- *    and a pass only ever replaces or drops, so it settles in one or two.
+ *    words at a time, and the whole pass repeats until it changes nothing:
+ *    text is masked at record time and again on the way out and must come out
+ *    the same, and the shared redaction does not always take a credential
+ *    field whole in one call (`Cookie: $ | summary` keeps `summary` for the
+ *    next call).
  *
- * What passes, on purpose: ordinary words, including a name or a slug that is
- * an ordinary word. Phone only; the desktop sends its reports through the
- * shared scrub alone.
+ * Phone only; the desktop sends its reports through the shared scrub alone.
  */
 import { scrubClientText } from "@traycer-clients/shared/platform/sentry-scrub";
 
 /** What a value becomes when nothing of it can be kept. */
 export const REDACTED = "<redacted>";
+const EMAIL = "<email>";
 const CUT = "<cut>";
 const CUT_SUFFIX = ` ${CUT}`;
 /** Passes allowed before a text that still changes is replaced whole. */
@@ -48,14 +44,14 @@ const MAX_TEXT_LENGTH = 2_000;
 /** Whitespace runs, captured so a split keeps them at its odd indexes. */
 const WHITESPACE_RUN = /(\s+)/u;
 const WHITESPACE = /\s/u;
-const ALLOWED_SPAN =
-  /^[(["'“‘«¿¡]*(?:\p{L}[\p{L}\p{M}]*(?:['’-][\p{L}\p{M}]+)*|\d{1,3})[)\]"'”’».,;:!?…]*$/u;
+/** A domain's last label: letters, so `pkg@1.2.3` is a version, not an address. */
+const DOMAIN_ENDING = /\.\p{L}{2,}/u;
 
 /**
  * The origin a URL names, or `<redacted>` when it names none: a relative URL,
  * a value that is not a URL, or one with no host (`data:`, `file:`). For the
- * trail's URL fields and stack frames' files only; a URL in free text
- * is a span like any other.
+ * trail's URL fields and stack frames' files only; a URL in free text keeps
+ * its wording.
  */
 export function originOf(value: string): string {
   let url: URL;
@@ -92,8 +88,8 @@ function maskOnce(text: string): string {
   let length = 0;
   let cut = input.length < text.length;
   for (let index = 0; index < parts.length; index += 2) {
-    const span = parts[index] ?? "";
-    const piece = `${parts[index - 1] ?? ""}${isAllowedSpan(span) ? span : REDACTED}`;
+    const word = maskEmail(parts[index] ?? "");
+    const piece = `${parts[index - 1] ?? ""}${word}`;
     if (length + piece.length > MAX_TEXT_LENGTH) {
       cut = true;
       break;
@@ -166,12 +162,13 @@ function isApostrophe(text: string, index: number): boolean {
   );
 }
 
-/** The markers this module writes stay as they are, so masking twice is masking once. */
-function isAllowedSpan(span: string): boolean {
-  return (
-    span.length === 0 ||
-    span === REDACTED ||
-    span === CUT ||
-    ALLOWED_SPAN.test(span)
-  );
+/**
+ * `<email>` for a word with an address in it - `@` inside the word, and after
+ * the last `@` a domain ending in letters - and the word itself otherwise.
+ * The whole word goes, so a quoted or bracketed address leaves nothing.
+ */
+function maskEmail(word: string): string {
+  const at = word.lastIndexOf("@");
+  if (at <= 0 || at === word.length - 1) return word;
+  return DOMAIN_ENDING.test(word.slice(at + 1)) ? EMAIL : word;
 }

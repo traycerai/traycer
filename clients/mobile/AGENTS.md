@@ -128,23 +128,25 @@ device. Android sets no `android:screenOrientation`.
   (`projectBreadcrumb`, `src/report-egress.ts`): a path names the person, team, environment,
   organisation or session it acts on, and no list of route words can tell a
   word from a value in a parameter's place. The router keeps an in-memory
-  history, so the trail has no navigation entries. The phone's only way out
-  is its transport (`src/report-egress.ts`), wherever this entry runs with a
-  DSN - the installed app, and the dev browser tab when a developer exports
-  one: every envelope is rebuilt there
-  from named fields alone, and nothing is copied from a report when a trusted
-  source exists - release and environment from the baked config, tags and
-  contexts from what the shell approved, names (push registration's failure
-  classification, breadcrumb categories, mechanism types, drop reasons) only
-  from fixed enums, frames only from
-  files of the exact `/assets/<name>-<hash>.js` shape the build emits, on the
-  app's own origin - so a field nobody listed never
-  leaves, whoever set it. Free text keeps only allowed span shapes
-  (`src/report-text-mask.ts`: words and short numbers; every other span is
-  replaced whole), after a length cap and the shared credential redaction -
-  an allow-list, never a list of identifier shapes, which a new format would
-  slip past. `beforeSend` and `beforeBreadcrumb` run the same projections
-  first, then the shared scrub. The installed app adds
+  history, so the trail has no navigation entries.
+  The bar for what a phone report carries, set by the product owner: never
+  an email address, a credential or secret (what the shared scrub catches),
+  a raw object dumped into a report, or the path and query of a trail URL;
+  always an error's own wording as written - code names, file names,
+  numbers, versions and opaque internal ids - with the trail, the build and
+  phone details, and the tags the app's own code sets. The phone's only way
+  out is its transport (`src/report-egress.ts`), wherever this entry runs
+  with a DSN - the installed app, and the dev browser tab when a developer
+  exports one: every envelope is rebuilt there from named fields, so a field
+  nobody listed (the user, request headers, an extra object) never leaves.
+  Release and environment come from the baked config, the build and phone
+  details from what the shell approved, names (breadcrumb categories,
+  mechanism types, drop reasons, `push.failure`) only from fixed enums, and
+  frames only from files of the exact `/assets/<name>-<hash>.js` shape the
+  build emits on the app's own origin. Free text (`src/report-text-mask.ts`)
+  keeps its wording, with the shared credential redaction applied and emails
+  masked, under a length cap. `beforeSend` and `beforeBreadcrumb` run the
+  same projections first, then the shared scrub. The installed app adds
   `webWorkerIntegration` after `init`, which is what makes gui-app report the
   epic runtime worker's failures (`worker-error-reports.ts`: it opts each
   worker in, then reports its debug ids, reduced rejections and bridge

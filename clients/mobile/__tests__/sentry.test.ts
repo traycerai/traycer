@@ -13,7 +13,9 @@ import {
   flush,
   getClient,
   getCurrentScope,
+  httpContextIntegration,
   init,
+  linkedErrorsIntegration,
   setContext,
   setExtra,
   setTag,
@@ -529,39 +531,48 @@ const CUT_MARKER = " <cut>";
 const DEBUG_ID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
 const EVIL_FILE = "https://evil.example/assets/x.js";
 const EVIL_DEBUG_ID = "bbbbbbbb-cccc-dddd-eeee-ffffffffffff";
-const ORDINARY =
-  'TypeError: Cannot read properties of undefined (reading "length")';
 const BEARER = "abcdefghijklmnopqrstuvwxyz";
 
-const REPLACED = [
-  "acct/42",
-  "org_qxvz",
-  "data:text/plain,secretpayload",
-  "//localhost/api/team/night-sky",
-  "foo。bar",
-  "user-42",
-  "AB1234",
-  "5000",
+/** An error's own wording, which leaves as written. */
+const WORDING = [
+  "n.getModifierState is not a function",
+  'TypeError: Cannot read properties of undefined (reading "length") at index-BE1HAKFl.js:12:4',
+  "user 3f2b9c1e-1111-4a2b-9c3d-abcdefabcdef not in team env_01JH8Z3K4M5N6P7Q8R9S0T1V2W v1.2.3 retry 5000",
+  "Loading chunk failed: capacitor://localhost/assets/index-BE1HAKFl.js",
+  "@sentry/browser@10.70.0",
+  "@handle",
+].join(" ");
+
+/** An address, in any script, becomes `<email>` for the whole word. */
+const EMAILS: ReadonlyArray<readonly [string, string]> = [
+  ["ada@example.com", "<email>"],
+  ["(josé@example.invalid)", "<email>"],
+  ["<bob@例え.テスト>,", "<email>"],
+  // A quoted local part is two words; the address word goes.
+  ['"alice smith"@example.com', '"alice <email>'],
 ];
 
-const KEPT = [
-  "don't",
-  "re-try",
-  "O’Neill",
-  "«bonjour»",
-  "¿qué?",
-  "404,",
-  ORDINARY,
+/** What the shared scrub takes out of free text. */
+const CREDENTIALS: ReadonlyArray<readonly [string, string]> = [
+  [`Authorization: Bearer ${BEARER}`, "Authorization: Bearer <redacted>"],
+  ["password=hunter2", "password=<redacted>"],
+  ["api_key=sk-live-secret", "api_key=<redacted>"],
+  [
+    "GET https://authn.example/api/v3/auth/link/status?code=482915 failed",
+    "GET https://authn.example/api/v3/auth/link/status?code=<redacted> failed",
+  ],
 ];
 
-const ALLOW_TEXT = [...REPLACED, ...KEPT, '"alice smith"@example.com'].join(
-  " ",
-);
+const REPORT = [
+  WORDING,
+  ...EMAILS.map(([raw]) => raw),
+  ...CREDENTIALS.map(([raw]) => raw),
+].join(" ");
 
-const ALLOW_MASKED = [
-  ...REPLACED.map(() => "<redacted>"),
-  ...KEPT,
-  '"alice <redacted>',
+const REPORT_MASKED = [
+  WORDING,
+  ...EMAILS.map(([, masked]) => masked),
+  ...CREDENTIALS.map(([, masked]) => masked),
 ].join(" ");
 
 let debugKeyCount = 0;
@@ -631,9 +642,7 @@ describe("what leaves the phone", () => {
     expect(cookieTwice).toBe(cookieOnce);
     expect(cookieOnce).not.toContain("summary");
     const bearer = maskReportText("Authorization: Bearer abc | next words");
-    expect(bearer).toBe(
-      "Authorization: Bearer <redacted> <redacted> next words",
-    );
+    expect(bearer).toBe("Authorization: Bearer <redacted> | next words");
     expect(bearer).not.toContain("abc");
     const setCookie = maskReportText("Set-Cookie: a=b; Path=/ then words");
     expect(setCookie).toBe("Set-Cookie: <redacted>");
@@ -643,9 +652,15 @@ describe("what leaves the phone", () => {
     );
     const firstPass = maskReportText(punctuation);
     const secondPass = maskReportText(firstPass);
-    expect(firstPass).not.toContain("a1");
+    expect(firstPass).toContain("a1");
+    expect(firstPass.endsWith(CUT_MARKER)).toBe(true);
     expect(secondPass).toBe(firstPass);
-    expect(maskReportText(maskReportText(ALLOW_TEXT))).toBe(ALLOW_MASKED);
+    expect(maskReportText(WORDING)).toBe(WORDING);
+    expect(maskReportText(maskReportText(REPORT))).toBe(REPORT_MASKED);
+    for (const [raw, masked] of [...EMAILS, ...CREDENTIALS]) {
+      expect(maskReportText(raw)).toBe(masked);
+      expect(maskReportText(masked)).toBe(masked);
+    }
   });
 
   it("drops an open quote before the cut, and keeps a closed one", async () => {
@@ -668,10 +683,14 @@ describe("what leaves the phone", () => {
 
     const masked = maskReportText(probe);
     expect(masked).toContain("info");
-    expect(masked.endsWith(`<redacted>${CUT_MARKER}`)).toBe(true);
+    // The cut marker lands where the password value was, and the next pass
+    // reads that marker as the value, so the passphrase is gone.
+    expect(masked.endsWith('{"password": <redacted>')).toBe(true);
+    expect(masked).not.toContain("<cut>");
     expect(masked).not.toContain("horse");
     expect(masked).not.toContain("battery");
     expect(masked).not.toContain("staple");
+    expect(masked).not.toContain("correct");
 
     const cut = maskReportText(ordinary);
     expect(cut).toContain("info");
@@ -766,25 +785,77 @@ describe("what leaves the phone", () => {
     expect(scrubSeen.breadcrumbs).toEqual(["<cut>"]);
   });
 
-  it("keeps an allow-listed span and replaces every other one", async () => {
-    const sent = startClient("production");
+  it("sends wording, ids, and the restored fields, and nothing past the bar", async () => {
+    vi.resetModules();
+    const sentry = await import("../src/sentry");
+    const device = Promise.resolve(deviceInfo());
+    const app = Promise.resolve(appInfo());
+    useNativeReads(device, app);
+    const sent: unknown[] = [];
+    const options = sentry.sentryInitOptions(phoneConfig(RELEASE), () => ({
+      send: (envelope) => {
+        sent.push(envelope);
+        return Promise.resolve({ statusCode: 200 });
+      },
+      flush: () => Promise.resolve(true),
+    }));
+    if (options === null) throw new Error("expected options");
+    init({
+      ...options,
+      dist: "dist-leaked",
+      defaultIntegrations: false,
+      integrations: [linkedErrorsIntegration(), httpContextIntegration()],
+    });
+    // The worker fatal is reported only when this client enrolled workers.
     addIntegration(webWorkerIntegration({ worker: [] }));
+    sentry.attachBuildAndPhoneDetails(COMMIT);
+    await Promise.all([device, app]);
+    setUser({
+      email: "ada@example.com",
+      id: "user-42",
+      ip_address: "203.0.113.9",
+    });
+    setExtra("note", { token: "extra-object-secret" });
+    setTag("team", "team-outside");
+    addBreadcrumb({
+      category: "ui.click",
+      message: "button.save",
+      data: { selector: "button.save" },
+    });
     addBreadcrumb({
       category: "console",
       level: "error",
-      message: ALLOW_TEXT,
+      message: "console ada@example.com",
       data: {
+        arguments: [
+          "console ada@example.com",
+          5000,
+          true,
+          { token: "object-field-secret" },
+          ["array-item-secret"],
+          null,
+          new TypeError("boom"),
+        ],
         "ada@example.com": "hidden-key",
-        arguments: [ALLOW_TEXT, 482915, true, { userId: "user-42" }],
       },
     });
     addBreadcrumb({
       category: "fetch",
+      type: "http",
       data: {
-        url: "https://authn.example/people/user-42",
-        method: "post",
-        status_code: 201,
-        body: "secret-body",
+        url: "https://authn.example/api/v3/auth/link/status?code=482915",
+        method: "get",
+        status_code: 500,
+        body: "fetch-body-secret",
+      },
+    });
+    addBreadcrumb({
+      category: "xhr",
+      type: "http",
+      data: {
+        url: "https://xhr.example/people/user-42",
+        method: "POST",
+        status_code: 204,
       },
     });
     addBreadcrumb({
@@ -792,50 +863,197 @@ describe("what leaves the phone", () => {
       data: {
         from: "https://authn.example/people/user-42",
         to: "https://server.example/teams/team-acme",
-        url: "https://authn.example/people/user-42",
       },
     });
-    captureException(new Error(ALLOW_TEXT));
-    reportRuntimeWorkerFatal(`worker ${ALLOW_TEXT}`, null);
+    const priorEventId = "ab".repeat(16);
+    addBreadcrumb({
+      category: "sentry.event",
+      message: "earlier event",
+      event_id: priorEventId,
+    });
+    const cause = new TypeError("cause boom");
+    cause.stack = `TypeError: cause boom\n    at causeFn (${BUNDLE}:20:2)`;
+    const error = new TypeError(REPORT);
+    error.stack = `TypeError: ${REPORT}\n    at tick (${BUNDLE}:12:4)`;
+    error.cause = cause;
+    addEventProcessor((event) => {
+      const values = event.exception?.values;
+      if (values === undefined) return event;
+      for (const value of values) {
+        if (value.mechanism === undefined) continue;
+        value.mechanism.data = { leak: "mech-data-secret" };
+      }
+      return event;
+    });
+    captureException(error, {
+      tags: {
+        correlationId: "corr-1",
+        fingerprint: "fp-1",
+        errorCode: "E_LOAD",
+        operation: "open",
+        causalProvider: "owner ada@example.com",
+        team: "tag-should-drop",
+      },
+    });
+    reportRuntimeWorkerFatal(
+      "worker user 3f2b9c1e-1111-4a2b-9c3d-abcdefabcdef ada@example.com",
+      null,
+    );
     await flushed();
 
-    const values = eventsFrom(sent).map((event) =>
-      fieldOf(exceptionOf(event), "value"),
+    const events = eventsFrom(sent);
+    const ordinary = events.find((event) =>
+      exceptionValues(event).some(
+        (value) => fieldOf(value, "value") === REPORT_MASKED,
+      ),
     );
-    expect(values).toContain(ALLOW_MASKED);
-    expect(values).toContain(`worker ${ALLOW_MASKED}`);
+    if (ordinary === undefined) throw new Error("expected the ordinary event");
+    const ordinaryEnvelope = sent.find((envelope) =>
+      eventsFrom([envelope]).includes(ordinary),
+    );
+    const ordinaryWire = wireOf(ordinaryEnvelope);
     const wire = sent.map((envelope) => wireOf(envelope)).join("\n");
-    for (const raw of [...REPLACED, "smith", "example.com", "secretpayload"]) {
-      expect(wire).not.toContain(raw);
+    expect(wire).toContain(
+      "worker user 3f2b9c1e-1111-4a2b-9c3d-abcdefabcdef <email>",
+    );
+    for (const secret of [
+      "ada@example.com",
+      "example.com",
+      "example.invalid",
+      "josé",
+      "例え",
+      "smith",
+      "bob@",
+      BEARER,
+      "hunter2",
+      "sk-live-secret",
+      "482915",
+      "object-field-secret",
+      "array-item-secret",
+      "extra-object-secret",
+      "mech-data-secret",
+      "fetch-body-secret",
+      "hidden-key",
+      "user-42",
+      "team-acme",
+      "team-outside",
+      "tag-should-drop",
+      "dist-leaked",
+      "203.0.113.9",
+      "/people/",
+      "/teams/",
+      DEVICE_NAME,
+    ]) {
+      expect(wire).not.toContain(secret);
     }
-    expect(wire).not.toContain("secret-body");
-    expect(wire).not.toContain("hidden-key");
-    expect(wire).not.toContain("team-acme");
-    const consoleCrumb = breadcrumbsOf(eventsFrom(sent)[0]).find(
-      (breadcrumb) => fieldOf(breadcrumb, "category") === "console",
-    );
-    expect(fieldOf(consoleCrumb, "message")).toBe(ALLOW_MASKED);
+
+    const crumbs = breadcrumbsOf(ordinary);
+    const click = crumbOf(crumbs, "ui.click");
+    expect(fieldOf(click, "message")).toBe("button.save");
+    expect(fieldOf(click, "data")).toBeUndefined();
+    const consoleCrumb = crumbOf(crumbs, "console");
+    expect(fieldOf(consoleCrumb, "message")).toBe("console <email>");
     expect(fieldOf(fieldOf(consoleCrumb, "data"), "arguments")).toEqual([
-      ALLOW_MASKED,
-      "<redacted>",
+      "console <email>",
+      "5000",
       "true",
-      "<redacted>",
+      "[object]",
+      "[array]",
+      "[null]",
+      "TypeError: boom",
     ]);
-    const fetchCrumb = breadcrumbsOf(eventsFrom(sent)[0]).find(
-      (breadcrumb) => fieldOf(breadcrumb, "category") === "fetch",
-    );
-    expect(fieldOf(fetchCrumb, "data")).toEqual({
+    expect(fieldOf(crumbOf(crumbs, "fetch"), "data")).toEqual({
       url: "https://authn.example",
-      method: "POST",
-      status_code: 201,
+      method: "GET",
+      status_code: 500,
     });
-    const navigation = breadcrumbsOf(eventsFrom(sent)[0]).find(
-      (breadcrumb) => fieldOf(breadcrumb, "category") === "navigation",
-    );
-    expect(fieldOf(navigation, "data")).toEqual({
+    expect(fieldOf(crumbOf(crumbs, "xhr"), "data")).toEqual({
+      url: "https://xhr.example",
+      method: "POST",
+      status_code: 204,
+    });
+    expect(fieldOf(crumbOf(crumbs, "navigation"), "data")).toEqual({
       from: "https://authn.example",
       to: "https://server.example",
     });
+    const prior = crumbOf(crumbs, "sentry.event");
+    expect(fieldOf(prior, "event_id")).toBe(priorEventId);
+    expect(fieldOf(prior, "message")).toBe("earlier event");
+
+    expect(fieldOf(ordinary, "release")).toBe(RELEASE);
+    expect(fieldOf(ordinary, "environment")).toBe("production");
+    expect(fieldOf(ordinary, "dist")).toBeUndefined();
+    expect(fieldOf(fieldOf(ordinary, "tags"), "commit")).toBe(COMMIT);
+    expect(fieldOf(ordinary, "tags")).toEqual({
+      commit: COMMIT,
+      correlationId: "corr-1",
+      fingerprint: "fp-1",
+      errorCode: "E_LOAD",
+      operation: "open",
+      causalProvider: "owner <email>",
+    });
+    expect(keysOf(fieldOf(ordinary, "contexts")).sort()).toEqual([
+      "app",
+      "browser",
+      "device",
+      "os",
+      "trace",
+    ]);
+    const trace = fieldOf(fieldOf(ordinary, "contexts"), "trace");
+    expect(fieldOf(trace, "trace_id")).toMatch(/^[0-9a-f]{32}$/u);
+    expect(fieldOf(trace, "span_id")).toMatch(/^[0-9a-f]{16}$/u);
+    expect(keysOf(trace).sort()).toEqual(["span_id", "trace_id"]);
+    expect(fieldOf(ordinary, "sdk")).toEqual(
+      phoneSdk(["LinkedErrors", "HttpContext", "WebWorker"]),
+    );
+    expect(fieldOf(ordinary, "user")).toBeUndefined();
+    expect(fieldOf(ordinary, "extra")).toBeUndefined();
+    expect(fieldOf(ordinary, "request")).toBeUndefined();
+    expect(headerKeys(ordinaryWire)).not.toContain("dsn");
+    expect(headerKeys(ordinaryWire)).not.toContain("trace");
+    expect(fieldOf(headerOf(ordinaryWire), "sdk")).toEqual({
+      name: "sentry.javascript.browser",
+      version: SDK_VERSION,
+    });
+
+    const values = exceptionValues(ordinary);
+    expect(values).toHaveLength(2);
+    const caused = values.find(
+      (value) => fieldOf(fieldOf(value, "mechanism"), "source") === "cause",
+    );
+    const parent = values.find(
+      (value) => fieldOf(value, "value") === REPORT_MASKED,
+    );
+    const causeMechanism = fieldOf(caused, "mechanism");
+    expect(fieldOf(causeMechanism, "type")).toBe("chained");
+    expect(fieldOf(causeMechanism, "exception_id")).toBe(1);
+    expect(fieldOf(causeMechanism, "parent_id")).toBe(0);
+    expect(fieldOf(causeMechanism, "source")).toBe("cause");
+    expect(fieldOf(causeMechanism, "data")).toBeUndefined();
+    const parentMechanism = fieldOf(parent, "mechanism");
+    expect(fieldOf(parentMechanism, "type")).toBe("generic");
+    expect(fieldOf(parentMechanism, "exception_id")).toBe(0);
+    expect(fieldOf(parentMechanism, "parent_id")).toBeUndefined();
+    expect(fieldOf(parentMechanism, "source")).toBeUndefined();
+    expect(fieldOf(parentMechanism, "data")).toBeUndefined();
+    expect(framesOn(parent)).toEqual([
+      {
+        filename: BUNDLE,
+        function: "tick",
+        lineno: 12,
+        colno: 4,
+        in_app: true,
+      },
+    ]);
+    expect(framesOn(caused)).toEqual([
+      {
+        filename: BUNDLE,
+        function: "causeFn",
+        lineno: 20,
+        colno: 2,
+        in_app: true,
+      },
+    ]);
   });
 
   it("copies release and environment from the config, never the report", async () => {
@@ -885,11 +1103,7 @@ describe("what leaves the phone", () => {
     expect(fieldOf(event, "environment")).toBe("production");
     expect(fieldOf(event, "dist")).toBeUndefined();
     expect(fieldOf(event, "platform")).toBe("javascript");
-    expect(fieldOf(event, "sdk")).toEqual({
-      name: "sentry.javascript.browser",
-      version: SDK_VERSION,
-      settings: { infer_ip: "never" },
-    });
+    expect(fieldOf(event, "sdk")).toEqual(phoneSdk([]));
     expect(fieldOf(headerOf(eventWire), "sdk")).toEqual({
       name: "sentry.javascript.browser",
       version: SDK_VERSION,
@@ -1150,7 +1364,11 @@ describe("what leaves the phone", () => {
       "browser",
       "device",
       "os",
+      "trace",
     ]);
+    const trace = fieldOf(fieldOf(event, "contexts"), "trace");
+    expect(fieldOf(trace, "trace_id")).toMatch(/^[0-9a-f]{32}$/u);
+    expect(fieldOf(trace, "span_id")).toMatch(/^[0-9a-f]{16}$/u);
     expect(fieldOf(event, "user")).toBeUndefined();
     expect(fieldOf(event, "extra")).toBeUndefined();
     expect(fieldOf(event, "request")).toBeUndefined();
@@ -1173,11 +1391,7 @@ describe("what leaves the phone", () => {
     expect(wire).not.toContain(BEARER);
     expect(wire).not.toContain("the original");
     const internal = eventsFrom(sent)[0];
-    expect(fieldOf(internal, "sdk")).toEqual({
-      name: "sentry.javascript.browser",
-      version: SDK_VERSION,
-      settings: { infer_ip: "never" },
-    });
+    expect(fieldOf(internal, "sdk")).toEqual(phoneSdk([]));
     expect(fieldOf(headerOf(wire), "sdk")).toEqual({
       name: "sentry.javascript.browser",
       version: SDK_VERSION,
@@ -1319,7 +1533,13 @@ describe("what leaves the phone", () => {
     );
     const images = arrayOf(fieldOf(fieldOf(event, "debug_meta"), "images"));
     expect(frames).toEqual([
-      { filename: BUNDLE, lineno: 12, colno: 4, in_app: true },
+      {
+        filename: BUNDLE,
+        function: "tick",
+        lineno: 12,
+        colno: 4,
+        in_app: true,
+      },
     ]);
     expect(images).toEqual([
       { type: "sourcemap", code_file: BUNDLE, debug_id: DEBUG_ID },
@@ -1334,9 +1554,8 @@ describe("what leaves the phone", () => {
     expect(wire).not.toContain("user-42");
     expect(wire).not.toContain("acct-42");
     expect(wire).not.toContain("evilFn");
-    expect(wire).not.toContain("tick");
+    expect(wire).toContain('"function":"tick"');
     expect(wire).not.toContain("pageFn");
-    expect(wire).not.toContain('"function"');
     expect(wire).not.toContain(EVIL_DEBUG_ID);
   });
 
@@ -1387,11 +1606,7 @@ describe("what leaves the phone", () => {
     expect(second.extra).toBeUndefined();
 
     const later = eventsFrom(sent)[1];
-    expect(fieldOf(later, "sdk")).toEqual({
-      name: "sentry.javascript.browser",
-      version: SDK_VERSION,
-      settings: { infer_ip: "never" },
-    });
+    expect(fieldOf(later, "sdk")).toEqual(phoneSdk([]));
     const sessionHeader = headerOf(sessionWire(sent));
     expect(fieldOf(sessionHeader, "sdk")).toEqual({
       name: "sentry.javascript.browser",
@@ -1429,6 +1644,7 @@ describe("what leaves the phone", () => {
     expect(framesOf(eventsFrom([bare])[0])).toEqual(
       kept.map((filename, index) => ({
         filename,
+        function: "secretFn",
         lineno: 12 + index,
         colno: 4,
         in_app: true,
@@ -1450,6 +1666,7 @@ describe("what leaves the phone", () => {
     expect(framesOf(event)).toEqual(
       kept.map((filename, index) => ({
         filename,
+        function: "secretFn",
         lineno: 12 + index,
         colno: 4,
         in_app: true,
@@ -1485,7 +1702,13 @@ describe("what leaves the phone", () => {
     );
     const event = eventsFrom([recorded])[0];
     expect(framesOf(event)).toEqual([
-      { filename, lineno: 21, colno: 4, in_app: true },
+      {
+        filename,
+        function: "secretFn",
+        lineno: 21,
+        colno: 4,
+        in_app: true,
+      },
     ]);
     expect(fieldOf(event, "debug_meta")).toBeUndefined();
     expect(wireOf(recorded)).not.toContain(DEBUG_ID);
@@ -1559,6 +1782,40 @@ function keysOf(value: unknown): string[] {
 
 function breadcrumbsOf(event: unknown): unknown[] {
   return arrayOf(fieldOf(event, "breadcrumbs"));
+}
+
+function crumbOf(crumbs: readonly unknown[], category: string): unknown {
+  const found = crumbs.find(
+    (breadcrumb) => fieldOf(breadcrumb, "category") === category,
+  );
+  if (found === undefined) {
+    throw new Error(`expected a ${category} breadcrumb`);
+  }
+  return found;
+}
+
+function exceptionValues(event: unknown): unknown[] {
+  return arrayOf(fieldOf(fieldOf(event, "exception"), "values"));
+}
+
+function framesOn(exception: unknown): unknown[] {
+  return arrayOf(fieldOf(fieldOf(exception, "stacktrace"), "frames"));
+}
+
+function phoneSdk(integrations: readonly string[]): {
+  name: string;
+  version: string;
+  integrations: string[];
+  packages: Array<{ name: string; version: string }>;
+  settings: { infer_ip: "never" };
+} {
+  return {
+    name: "sentry.javascript.browser",
+    version: SDK_VERSION,
+    integrations: [...integrations],
+    packages: [{ name: "npm:@sentry/browser", version: SDK_VERSION }],
+    settings: { infer_ip: "never" },
+  };
 }
 
 function exceptionOf(event: unknown): unknown {
