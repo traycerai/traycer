@@ -1390,6 +1390,13 @@ function presentedHarnessSelection(
     : available;
 }
 
+function hasReadyAuthStatus(harness: HarnessOption): boolean {
+  return (
+    harness.authStatus === "authenticated" ||
+    harness.authStatus === "configured"
+  );
+}
+
 function effectiveSelectionFromHarnesses(
   selection: HarnessModelSelection,
   harnesses: ReadonlyArray<HarnessOption> | undefined,
@@ -1397,7 +1404,8 @@ function effectiveSelectionFromHarnesses(
 ): HarnessModelSelection {
   if (harnesses === undefined) return selection;
   if (keepsUnavailablePick) return selection;
-  let firstSignedInEligible: HarnessOption | null = null;
+  let firstReadyAuth: HarnessOption | null = null;
+  let firstNotSignedOut: HarnessOption | null = null;
   let firstEligible: HarnessOption | null = null;
   for (const harness of sortGuiHarnessesByProviderOrder(harnesses)) {
     // A harness whose availability probe is still in flight is NOT yet known to
@@ -1411,13 +1419,16 @@ function effectiveSelectionFromHarnesses(
       return selection;
     }
     if (!harness.available) continue;
+    if (hasReadyAuthStatus(harness)) {
+      firstReadyAuth ??= harness;
+    }
     if (!isHarnessRowSignedOut(harness)) {
-      firstSignedInEligible ??= harness;
+      firstNotSignedOut ??= harness;
     }
     firstEligible ??= harness;
     if (harness.id === selection.harnessId) return selection;
   }
-  const fallback = firstSignedInEligible ?? firstEligible;
+  const fallback = firstReadyAuth ?? firstNotSignedOut ?? firstEligible;
   if (fallback === null) return selection;
   // A forced surface reroute switches provider entirely - the old selection's
   // profile belongs to the harness being rerouted OFF of, so it never carries

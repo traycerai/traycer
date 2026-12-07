@@ -475,4 +475,74 @@ describe("composer fallback order when saved harness is unavailable", () => {
     });
     expect(store.getState().selection.harnessId).toBe("antigravity");
   });
+
+  it("prefers authenticated or configured harnesses over pending unknown, unavailable, or omitted auth statuses", () => {
+    const unavailableCodex: HarnessOption = {
+      ...harness("codex"),
+      available: false,
+    };
+    const unavailableClaude: HarnessOption = {
+      ...harness("claude"),
+      available: false,
+    };
+    for (const unsettledAuthStatus of [
+      "unknown",
+      "unavailable",
+      undefined,
+    ] as const) {
+      for (const readyAuthStatus of ["authenticated", "configured"] as const) {
+        const store = claudeStore(HOST_A);
+        const unsettledAntigravity: HarnessOption = {
+          ...harness("antigravity"),
+          ...(unsettledAuthStatus === undefined
+            ? {}
+            : { authStatus: unsettledAuthStatus }),
+        };
+        const readyOpenCode: HarnessOption = {
+          ...harness("opencode"),
+          authStatus: readyAuthStatus,
+        };
+        store.getState().setCatalog({
+          ...settledCatalog("opencode", null, [model("opencode", "glm")]),
+          harnesses: [
+            unavailableCodex,
+            unavailableClaude,
+            unsettledAntigravity,
+            readyOpenCode,
+          ],
+        });
+        expect(store.getState().selection.harnessId).toBe("opencode");
+      }
+    }
+
+    // Both ready -> canonical order wins (antigravity 3rd ahead of opencode).
+    const canonicalStore = claudeStore(HOST_A);
+    canonicalStore.getState().setCatalog({
+      ...settledCatalog("antigravity", null, [
+        model("antigravity", "gemini-pro"),
+      ]),
+      harnesses: [
+        unavailableCodex,
+        unavailableClaude,
+        { ...harness("antigravity"), authStatus: "authenticated" },
+        { ...harness("opencode"), authStatus: "authenticated" },
+      ],
+    });
+    expect(canonicalStore.getState().selection.harnessId).toBe("antigravity");
+
+    // Older host omitting authStatus everywhere -> keeps canonical order.
+    const legacyHostStore = claudeStore(HOST_A);
+    legacyHostStore.getState().setCatalog({
+      ...settledCatalog("antigravity", null, [
+        model("antigravity", "gemini-pro"),
+      ]),
+      harnesses: [
+        unavailableCodex,
+        unavailableClaude,
+        harness("antigravity"),
+        harness("opencode"),
+      ],
+    });
+    expect(legacyHostStore.getState().selection.harnessId).toBe("antigravity");
+  });
 });
