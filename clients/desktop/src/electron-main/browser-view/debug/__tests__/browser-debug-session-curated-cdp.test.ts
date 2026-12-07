@@ -2094,4 +2094,128 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
       ok: true,
     });
   });
+
+  describe("cdpReload", () => {
+    function pageReloads(harness: BrowserDebugSessionHarness): number {
+      return harness.webContents.debugger.commands.filter(
+        (command) => command.method === "Page.reload",
+      ).length;
+    }
+
+    it("reloads the guest through its own contents, never as Page.reload", async () => {
+      const harness = createHarness();
+      await harness.session.acquire().ready();
+
+      await expect(
+        harness.session.dispatch(ROOT_TARGET, {
+          kind: "cdpReload",
+          ignoreCache: false,
+        }),
+      ).resolves.toEqual({ kind: "cdpReload", ok: true });
+
+      expect(harness.webContents.reloads).toEqual(["reload"]);
+      expect(pageReloads(harness)).toBe(0);
+    });
+
+    it("bypasses the cache through the guest's own contents when asked", async () => {
+      const harness = createHarness();
+      await harness.session.acquire().ready();
+
+      await expect(
+        harness.session.dispatch(ROOT_TARGET, {
+          kind: "cdpReload",
+          ignoreCache: true,
+        }),
+      ).resolves.toEqual({ kind: "cdpReload", ok: true });
+
+      expect(harness.webContents.reloads).toEqual(["reloadIgnoringCache"]);
+      expect(pageReloads(harness)).toBe(0);
+    });
+
+    it("reloads the guest itself when the command targets an out-of-process frame", async () => {
+      const harness = createHarness();
+      await establishOopif(harness);
+
+      await expect(
+        harness.session.dispatch(frameTarget("frame-1", ROOT_FRAME_ID), {
+          kind: "cdpReload",
+          ignoreCache: false,
+        }),
+      ).resolves.toEqual({ kind: "cdpReload", ok: true });
+
+      expect(harness.webContents.reloads).toEqual(["reload"]);
+      expect(pageReloads(harness)).toBe(0);
+    });
+
+    it("reloads nothing when its sender refuses it by the time around sends it", async () => {
+      const harness = createHarness();
+      await harness.session.acquire().ready();
+      let entered!: () => void;
+      const enteredGate = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let refusal: string | null = null;
+      const pending = harness.session.dispatchAround(
+        ROOT_TARGET,
+        { kind: "cdpReload", ignoreCache: false },
+        harness.session.inputResetCount(),
+        async (send) => {
+          entered();
+          await gate;
+          return send();
+        },
+        () => refusal,
+      );
+      await enteredGate;
+
+      refusal = "the page changed";
+      release();
+
+      await expect(pending).resolves.toEqual({
+        kind: "cdpReload",
+        ok: false,
+        error: { kind: "cdp_error", message: "the page changed", code: null },
+      });
+      expect(harness.webContents.reloads).toEqual([]);
+    });
+
+    it("reloads nothing when the tab's input was reset before it was sent", async () => {
+      const harness = createHarness();
+      vi.spyOn(harness.session, "isReady").mockReturnValue(true);
+      let entered!: () => void;
+      const enteredGate = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const pending = harness.session.dispatchAround(
+        ROOT_TARGET,
+        { kind: "cdpReload", ignoreCache: true },
+        harness.session.inputResetCount(),
+        async (send) => {
+          entered();
+          await gate;
+          return send();
+        },
+        () => null,
+      );
+      await enteredGate;
+
+      harness.session.renewAttachment();
+      release();
+
+      await expect(pending).resolves.toMatchObject({
+        kind: "cdpReload",
+        ok: false,
+        error: { kind: "not_attached" },
+      });
+      expect(harness.webContents.reloads).toEqual([]);
+    });
+  });
 });
