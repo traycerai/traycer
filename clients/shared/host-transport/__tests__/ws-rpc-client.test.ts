@@ -2788,7 +2788,7 @@ describe("WsRpcClient", () => {
   });
 
   /**
-   * C5. A socket that never opened reports a dial REFUSAL on close, which is
+   * A socket that never opened reports a dial REFUSAL on close, which is
    * correct only when the host is the one that closed it. Every teardown we
    * initiate - an authority abort, or the `finally` close - also produces a
    * close event, and reporting those attributes our own decision to the host.
@@ -2798,13 +2798,14 @@ describe("WsRpcClient", () => {
    * suppressed refusals - exactly the death threshold - so there is no
    * headroom for manufactured ones.
    */
-  describe("self-closed sockets are not host refusals (C5)", () => {
+  describe("self-closed sockets are not host refusals", () => {
     function makeDialScenario(requestId: string): {
       readonly sockets: RecordedSocket[];
+      readonly nextSocket: () => Promise<void>;
       readonly recorder: RecordingEvidence;
       readonly client: WsRpcClient<typeof testRegistry>;
     } {
-      const { factory, sockets } = makeFactory();
+      const { factory, sockets, nextSocket } = makeFactory();
       const recorder = new RecordingEvidence();
       const client = new WsRpcClient<typeof testRegistry>({
         clientIdentity: TEST_CLIENT_IDENTITY,
@@ -2816,7 +2817,7 @@ describe("WsRpcClient", () => {
         hostAttestationWindowMs: 0,
         evidence: recorder,
       });
-      return { sockets, recorder, client };
+      return { sockets, nextSocket, recorder, client };
     }
 
     /**
@@ -2860,12 +2861,13 @@ describe("WsRpcClient", () => {
       );
     }
 
-    it("an authority abort before open reports no dial outcome - the close event is ours", async () => {
-      const { sockets, recorder, client } = makeDialScenario("req-abort-dial");
+    it("an authority abort before open reports one indeterminate dial - the close event is ours", async () => {
+      const { sockets, nextSocket, recorder, client } =
+        makeDialScenario("req-abort-dial");
       const lifetime = new AbortController();
+      const created = nextSocket();
       const pending = requestWithSignal(client, lifetime.signal);
-      await flush();
-      expect(sockets).toHaveLength(1);
+      await created;
 
       lifetime.abort("host-replaced");
       await expect(pending).rejects.toBeInstanceOf(HostRequestAbortedError);
@@ -2880,8 +2882,8 @@ describe("WsRpcClient", () => {
     });
 
     // Boundary pin, not a defect repro: this one passes on the unfixed tree.
-    // It records WHY C5 is reachable only mid-dial, so a refactor that moves
-    // the early abort check reddens here instead of silently widening C5.
+    // It records WHY a self-closed dial is reachable only mid-dial, so a refactor that moves
+    // the early abort check reddens here instead of silently widening it.
     it("an already-aborted authority never dials, so it cannot report against a host", async () => {
       const { sockets, recorder, client } = makeDialScenario("req-abort-early");
       const lifetime = new AbortController();
@@ -2938,13 +2940,13 @@ describe("WsRpcClient", () => {
     });
 
     it("an authority abort mid-handshake is not a refusal when the platform answers our close with error then close", async () => {
-      const { sockets, recorder, client } = makeDialScenario(
+      const { sockets, nextSocket, recorder, client } = makeDialScenario(
         "req-abort-error-close",
       );
       const lifetime = new AbortController();
+      const created = nextSocket();
       const pending = requestWithSignal(client, lifetime.signal);
-      await flush();
-      expect(sockets).toHaveLength(1);
+      await created;
       sockets[0].socket.failsHandshakeWhenClosed = true;
 
       lifetime.abort("host-replaced");
@@ -2957,6 +2959,8 @@ describe("WsRpcClient", () => {
       const hostId = mockLocalHostEntry.hostId;
       const clock = createFakeAuthorityClock(0);
       const authority = createTestAuthority({
+        // A remote row: the death streak is the same for every host kind, and a
+        // local row would add the launch-time ensure the test is not about.
         initialFleet: {
           identityGeneration: 0,
           localHostId: null,
@@ -2976,7 +2980,7 @@ describe("WsRpcClient", () => {
         log: silentAuthorityLog,
       });
       await kernel.start();
-      const { factory, sockets } = makeFactory();
+      const { factory, sockets, nextSocket } = makeFactory();
       let nextId = 0;
       const rpc = new WsRpcClient<typeof testRegistry>({
         clientIdentity: TEST_CLIENT_IDENTITY,
@@ -2994,14 +2998,14 @@ describe("WsRpcClient", () => {
       try {
         for (let n = 0; n < CONFIRMED_DEATH_REFUSAL_STREAK; n += 1) {
           const lifetime = new AbortController();
+          const created = nextSocket();
           const pending = requestWithSignal(rpc, lifetime.signal);
-          await flush();
-          expect(sockets).toHaveLength(n + 1);
+          await created;
           sockets[n].socket.failsHandshakeWhenClosed = true;
           lifetime.abort("query-unmounted");
           await expect(pending).rejects.toBeInstanceOf(HostRequestAbortedError);
         }
-        expect(leaseStatus()).not.toBe("dead");
+        expect(leaseStatus()).toBe("connecting");
 
         // The streak is exactly as long as the genuine refusals: the aborted
         // dials contributed nothing, so one short of the threshold survives
@@ -3009,7 +3013,7 @@ describe("WsRpcClient", () => {
         for (let n = 0; n < CONFIRMED_DEATH_REFUSAL_STREAK - 1; n += 1) {
           kernel.reportDialRefusal(hostId, `refusal-${n}`, "local-ws");
         }
-        expect(leaseStatus()).not.toBe("dead");
+        expect(leaseStatus()).toBe("connecting");
         kernel.reportDialRefusal(hostId, "refusal-last", "local-ws");
         expect(leaseStatus()).toBe("dead");
       } finally {
