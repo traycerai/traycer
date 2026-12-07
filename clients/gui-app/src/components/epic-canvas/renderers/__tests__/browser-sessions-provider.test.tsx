@@ -190,7 +190,7 @@ vi.mock("@/providers/use-runner-host", () => ({
 }));
 
 /** What a host serving the live `browser.sessions` line negotiates. */
-const LIVE_BROWSER_STREAM_VERSION: SchemaVersion = { major: 2, minor: 0 };
+const LIVE_BROWSER_STREAM_VERSION: SchemaVersion = { major: 2, minor: 5 };
 
 /**
  * Fake browser.sessions transport. When `dropUntilLive` is true, every client
