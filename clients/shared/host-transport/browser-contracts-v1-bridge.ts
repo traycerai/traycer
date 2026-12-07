@@ -188,12 +188,7 @@ function liftSessionInfoFromV10(
  * other window to speak of.
  */
 function liftTabInfoFromV10(tab: BrowserTabInfoV10): BrowserTabInfo {
-  return {
-    ...tab,
-    boundWindowId: null,
-    nativePlacement: null,
-    humanPark: null,
-  };
+  return { ...tab, boundWindowId: null, nativePlacement: null };
 }
 
 /**

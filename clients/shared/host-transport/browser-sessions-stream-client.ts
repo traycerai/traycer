@@ -126,8 +126,8 @@ export class BrowserSessionsStreamClient {
 
   /**
    * Whether this session negotiated `browser.sessions@2.5`, so a client may
-   * send `reopenTabHere` and read `nativePlacement` / `humanPark`. `false`
-   * until the handshake settles.
+   * send `reopenTabHere` and read `nativePlacement`. `false` until the
+   * handshake settles.
    */
   supportsReopenTabHere(): boolean {
     return this.supportsV2Minor(5);
@@ -343,11 +343,7 @@ function openSessionsSubscription(
 }
 
 function liftTabInfoFromV24(tab: BrowserTabInfoV24): BrowserTabInfo {
-  return {
-    ...tab,
-    nativePlacement: null,
-    humanPark: null,
-  };
+  return { ...tab, nativePlacement: null };
 }
 
 function liftSessionInfoFromV24(

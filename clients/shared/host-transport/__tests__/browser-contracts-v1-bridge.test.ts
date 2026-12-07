@@ -56,7 +56,6 @@ describe("browser-contracts-v1-bridge", () => {
     });
     expect(lifted.sessions[0].tabs[0].boundWindowId).toBeNull();
     expect(lifted.sessions[0].tabs[0].nativePlacement).toBeNull();
-    expect(lifted.sessions[0].tabs[0].humanPark).toBeNull();
   });
 
   it("lifts sessionCreated and sessionUpdated the same way", () => {
@@ -73,7 +72,6 @@ describe("browser-contracts-v1-bridge", () => {
       expect(lifted.session.scope).toEqual({ kind: "epic", epicId: "epic-1" });
       expect(lifted.session.tabs[0].boundWindowId).toBeNull();
       expect(lifted.session.tabs[0].nativePlacement).toBeNull();
-      expect(lifted.session.tabs[0].humanPark).toBeNull();
     }
   });
 
@@ -376,7 +374,7 @@ describe("browser-contracts-v1-bridge", () => {
     expect(isBrowserSessionsV1NoWindowBindingRefusal(null)).toBe(false);
   });
 
-  it("drops reopenTabHere as unsupported on @1 and lifts @1 tabs with null nativePlacement and humanPark", () => {
+  it("drops reopenTabHere as unsupported on @1 and lifts @1 tabs with null nativePlacement", () => {
     const projected = projectBrowserSessionsClientFrameToV10(
       browserSessionsClientFrameSchema.parse({
         kind: "reopenTabHere",
@@ -405,6 +403,5 @@ describe("browser-contracts-v1-bridge", () => {
     }
     expect(browserSessionsServerFrameSchema.parse(lifted)).toEqual(lifted);
     expect(lifted.session.tabs[0]?.nativePlacement).toBeNull();
-    expect(lifted.session.tabs[0]?.humanPark).toBeNull();
   });
 });

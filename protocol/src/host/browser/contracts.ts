@@ -119,21 +119,6 @@ export type BrowserTabNativePlacement = z.infer<
   typeof browserTabNativePlacementSchema
 >;
 
-/**
- * Live agent request-for-human park on a tab, projected only to subscribers
- * whose user and task own the session.
- */
-export const browserTabHumanParkSchema = lazySchema(() =>
-  z
-    .object({
-      reason: z.string(),
-      parkedAt: z.number(),
-      chatId: z.string(),
-    })
-    .strict(),
-);
-export type BrowserTabHumanPark = z.infer<typeof browserTabHumanParkSchema>;
-
 function browserTabInfoV24Fields() {
   return {
     tabId: z.string(),
@@ -162,7 +147,7 @@ function browserTabInfoV24Fields() {
   };
 }
 
-/** Frozen 2.0-2.4 tab shape (without `nativePlacement` or `humanPark`). */
+/** Frozen 2.0-2.4 tab shape (without `nativePlacement`). */
 export const browserTabInfoV24Schema = lazySchema(() =>
   z.object(browserTabInfoV24Fields()).strict(),
 );
@@ -174,7 +159,6 @@ const browserTabInfoSchema = lazySchema(() =>
     .object({
       ...browserTabInfoV24Fields(),
       nativePlacement: browserTabNativePlacementSchema.nullable().default(null),
-      humanPark: browserTabHumanParkSchema.nullable().default(null),
     })
     .strict(),
 );
@@ -1929,7 +1913,7 @@ export type BrowserSessionsClientFrameV24 = z.infer<
   typeof browserSessionsClientFrameV24Schema
 >;
 
-// --- browser.sessions@2.5: reopenTabHere + nativePlacement + humanPark ------
+// --- browser.sessions@2.5: reopenTabHere + nativePlacement ------------------
 
 export const browserReopenTabHereRefusalReasonSchema = lazySchema(() =>
   z.enum(["not_owner", "tab_not_found", "agent_busy_timeout", "no_runtime"]),
@@ -2086,8 +2070,8 @@ export function projectBrowserSessionInfoToV24(
 }
 
 /**
- * A live server frame as a 2.4 peer may receive it, stripping 2.5 tab fields
- * (`nativePlacement`, `humanPark`) and dropping 2.5 frame kinds.
+ * A live server frame as a 2.4 peer may receive it, stripping the 2.5 tab field
+ * (`nativePlacement`) and dropping 2.5 frame kinds.
  */
 export function projectBrowserSessionsServerFrameToV24(
   frame: BrowserSessionsServerFrame,
@@ -2429,8 +2413,8 @@ export const browserSessionsV24 = defineStreamRpcContract({
 });
 
 /**
- * Explicit "Continue here" / "Continue on phone" (`reopenTabHere`), tab
- * native placement (`nativePlacement`), and owner-only `humanPark` on tab info.
+ * Explicit "Continue here" / "Continue on phone" (`reopenTabHere`) and tab
+ * native placement (`nativePlacement`).
  */
 export const browserSessionsV25 = defineStreamRpcContract({
   method: "browser.sessions",

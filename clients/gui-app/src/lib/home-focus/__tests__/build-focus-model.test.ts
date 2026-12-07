@@ -582,7 +582,6 @@ describe("buildFocusModel", () => {
                       drivenBy: [],
                       boundWindowId: null,
                       nativePlacement: null,
-                      humanPark: null,
                     },
                   ],
                 },

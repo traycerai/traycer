@@ -57,7 +57,6 @@ function tab(
     drivenBy: [],
     boundWindowId: null,
     nativePlacement: null,
-    humanPark: null,
     ...overrides,
   };
 }

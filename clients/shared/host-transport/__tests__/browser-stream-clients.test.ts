@@ -1089,7 +1089,6 @@ describe("browser.sessions against a host serving @1 and @2 (epic scope)", () =>
           drivenBy: [],
           boundWindowId: "window-1",
           nativePlacement: null,
-          humanPark: null,
         },
       ],
     };
@@ -1447,13 +1446,12 @@ describe("browser.sessions@2.2 and @2.3 minor gate", () => {
       const snap = received[1];
       if (snap.kind !== "snapshot") throw new Error("expected snapshot");
       expect(snap.sessions[0]?.tabs[0]?.nativePlacement).toBeNull();
-      expect(snap.sessions[0]?.tabs[0]?.humanPark).toBeNull();
 
       stream.close();
     },
   );
 
-  it("sends reopenTabHere and delivers nativePlacement and humanPark verbatim at 2.5", () => {
+  it("sends reopenTabHere and delivers nativePlacement verbatim at 2.5", () => {
     const { factory, sockets } = makeFactory();
     const client = makeClient(factory);
     const received: BrowserSessionsServerFrame[] = [];
@@ -1515,11 +1513,6 @@ describe("browser.sessions@2.2 and @2.3 minor gate", () => {
             nativePlacement: {
               locality: "remote",
               deviceLabel: "Work MacBook",
-            },
-            humanPark: {
-              reason: "Complete SSO login",
-              parkedAt: 150,
-              chatId: "chat-1",
             },
           },
         ],

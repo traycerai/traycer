@@ -40,11 +40,6 @@ const SAMPLE_TAB = {
     locality: "remote" as const,
     deviceLabel: "Work MacBook",
   },
-  humanPark: {
-    reason: "Sign in to continue",
-    parkedAt: 1_700_000_000_000,
-    chatId: "chat-1",
-  },
 };
 
 const SAMPLE_SESSION: BrowserSessionInfo = {
@@ -255,7 +250,6 @@ describe("browser.sessions@2.5 and browser.screencast@2.5 contract", () => {
               : [];
         for (const tab of sessions.flatMap((s) => s.tabs)) {
           expect("nativePlacement" in tab).toBe(false);
-          expect("humanPark" in tab).toBe(false);
         }
       }
     }

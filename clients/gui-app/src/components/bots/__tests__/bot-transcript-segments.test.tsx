@@ -75,7 +75,6 @@ function tab(tabId: string, title: string): BrowserTabInfo {
     drivenBy: [],
     boundWindowId: null,
     nativePlacement: null,
-    humanPark: null,
   };
 }
 

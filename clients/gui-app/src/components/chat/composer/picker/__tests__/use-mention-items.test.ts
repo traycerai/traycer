@@ -861,7 +861,6 @@ describe("browserTabMentionEntriesFromSessions", () => {
               drivenBy: [],
               boundWindowId: null,
               nativePlacement: null,
-              humanPark: null,
             },
           ],
         }),
@@ -961,7 +960,6 @@ describe("createBrowserTabMentionEntriesSnapshotCache", () => {
                     drivenBy: [],
                     boundWindowId: null,
                     nativePlacement: null,
-                    humanPark: null,
                   },
                 ],
               }),
@@ -995,7 +993,6 @@ describe("createBrowserTabMentionEntriesSnapshotCache", () => {
       drivenBy: [],
       boundWindowId: null,
       nativePlacement: null,
-      humanPark: null,
     };
     const first = getSnapshot(
       [
