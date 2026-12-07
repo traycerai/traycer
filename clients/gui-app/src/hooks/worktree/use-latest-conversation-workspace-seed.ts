@@ -109,7 +109,9 @@ export function useLatestConversationWorkspaceSeed(
   }, [binding, canReadBinding, latestOwner, seedHostId, stagedIntent]);
   return {
     seed,
-    pending: canReadBinding && bindingQuery.isLoading,
+    // `isLoading` is a first fetch in flight, so a read the owner rules out
+    // (a disabled query) is never pending.
+    pending: bindingQuery.isLoading,
   };
 }
 
