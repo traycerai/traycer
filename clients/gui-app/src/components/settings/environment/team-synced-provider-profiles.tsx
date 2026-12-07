@@ -15,6 +15,7 @@ import {
   profileSignInWithheld,
   resolvedProfileRow,
   resolveProfilePin,
+  type ProfilePinResolution,
 } from "@/components/providers/provider-profile-model";
 import { profileStatusText } from "@traycer-clients/shared/providers/profile-status";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
@@ -98,13 +99,13 @@ export function TeamSyncedProviderProfiles(props: {
       onSignInHandled();
     }
   }, [acceptedRequest, signInRequest, onSignInHandled]);
-  if (source.kind !== "pool") return null;
-  const { profiles, selected, edited } = teamProfileSelection(
+  const { profiles, selected, edited } = useTeamProfileSelection(
     records,
     props.providerId,
     pickedId,
     editingId,
   );
+  if (source.kind !== "pool") return null;
   const editedRow =
     edited?.target.kind === "row" ? edited.target.profile : null;
   const requestedLogin = resolveRequestedTeamLogin({
@@ -379,12 +380,44 @@ function TeamSelectedProviderProfile(props: {
   );
 }
 
+interface TeamProfileSelection {
+  readonly profiles: readonly ProviderProfile[];
+  readonly selected: ProviderProfile | null;
+  readonly edited: {
+    readonly openedId: string;
+    readonly target: ProfilePinResolution;
+  } | null;
+}
+
+/**
+ * With nothing picked, the account first shown stays shown until it is gone: a record that arrives
+ * ahead of it in the list never takes the Use switch, Manage or Sign in from under the person.
+ */
+function useTeamProfileSelection(
+  records: TeamProviderRecordsRead | null,
+  providerId: ProviderId,
+  pickedId: string | null,
+  editingId: string | null,
+): TeamProfileSelection {
+  const [shownId, setShownId] = useState<string | null>(null);
+  const selection = teamProfileSelection(
+    records,
+    providerId,
+    pickedId ?? shownId,
+    editingId,
+  );
+  const shown = selection.selected;
+  if (pickedId === null && shown !== null && shown.profileId !== shownId)
+    setShownId(shown.profileId);
+  return selection;
+}
+
 function teamProfileSelection(
   records: TeamProviderRecordsRead | null,
   providerId: ProviderId,
   pickedId: string | null,
   editingId: string | null,
-) {
+): TeamProfileSelection {
   const profiles =
     records?.providers.find((provider) => provider.providerId === providerId)
       ?.profiles ?? [];
