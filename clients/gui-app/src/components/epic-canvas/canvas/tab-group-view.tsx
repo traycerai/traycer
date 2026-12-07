@@ -592,12 +592,13 @@ export const TabGroupView = memo(function TabGroupView(
               {activeTab !== null
                 ? mountedTabs.map((tab) => {
                     const selected = activeTab.instanceId === tab.instanceId;
-                    // Hidden terminals and retained chats conceal via
-                    // `visibility` so the concealed body keeps its box - xterm
-                    // needs its dimensions, and a chat reflowed at zero width
-                    // republishes bogus item sizes. Hidden LRU keep-alives use
-                    // `display:none` so concealed heavy bodies cost no layout
-                    // or paint.
+                    // Hidden terminals, retained chats, and HTML tabs conceal
+                    // via `visibility` so the concealed body keeps its box -
+                    // xterm needs its dimensions, a chat reflowed at zero width
+                    // republishes bogus item sizes, and Chromium drops an
+                    // iframe's scroll position under `display:none`. Hidden
+                    // LRU keep-alives use `display:none` so concealed heavy
+                    // bodies cost no layout or paint.
                     const keepsBox = concealsWithoutCollapsing(tab);
                     return (
                       <div

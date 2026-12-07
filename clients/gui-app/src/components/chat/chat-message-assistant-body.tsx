@@ -1626,6 +1626,7 @@ export function AssistantSegment({
           artifact={segment.artifact}
           mcpApp={segment.mcpApp}
           feedbackDraft={segment.feedbackDraft}
+          sandbox={segment.sandbox ?? null}
           variant="card"
           headerFindUnitId={
             segment.agentMessageSend === null ? findUnitId : null

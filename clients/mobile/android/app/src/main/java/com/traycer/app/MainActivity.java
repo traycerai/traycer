@@ -18,6 +18,9 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(VoiceAudioPlugin.class);
         registerPlugin(WindowBackgroundPlugin.class);
         super.onCreate(savedInstanceState);
+        // Null when WebView failed to load: Capacitor then shows its own
+        // no-WebView screen, and there is no web view to watch.
+        if (bridge != null) bridge.addWebViewListener(new WebContentProcessGoneListener());
         EdgeToEdge.enable(this);
     }
 }

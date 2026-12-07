@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { NO_HOST_TOKEN_PROBE } from "@traycer/protocol/framework/door-reason";
 import { createHostTokenFilePersistence } from "@traycer-clients/shared/auth/host-token-file";
@@ -20,7 +20,10 @@ import { buildConfigEnvSetCommand } from "../config-env-set";
 import { buildHostClaimCommand } from "../host-claim";
 import { forgetCliTeamHostToken } from "../../internal/cli-host-tokens";
 import type { CommandContext } from "../../runner/runner";
-import { hostPidMetadataPath } from "../../store/paths";
+import {
+  hostEnrollmentRecordPath,
+  hostPidMetadataPath,
+} from "../../store/paths";
 import { CLI_CLIENT_IDENTITY } from "../../cli-version";
 import { nextCasePerson } from "../../internal/__tests__/case-person-test-support";
 import {
@@ -187,6 +190,12 @@ const harness = vi.hoisted(() => {
     claimTenureSequence: boolean;
     requireTeamPassForClaimRpc: boolean;
     releaseStatus: 204 | 503;
+    /** The generation the cloud's row names; null when it names none. */
+    rowGeneration: number | null;
+    /** The computer answers its binding read as the claimant's own. */
+    computerServesClaimant: boolean;
+    /** This person's other claim takes the computer before the release lands. */
+    otherClaimTakesIt: boolean;
     refuseOutgoingWake: boolean;
     readonly requestedTokens: Array<{
       readonly method: string;
@@ -214,6 +223,9 @@ const harness = vi.hoisted(() => {
     claimTenureSequence: false,
     requireTeamPassForClaimRpc: false,
     releaseStatus: 204,
+    rowGeneration: null,
+    computerServesClaimant: false,
+    otherClaimTakesIt: false,
     refuseOutgoingWake: false,
     requestedTokens: [],
     lifecycleEvents: [],
@@ -475,6 +487,21 @@ function doorRefusal(
 function rpcResult(method: string): unknown {
   switch (method) {
     case "environment.host.read":
+      if (harness.state.computerServesClaimant)
+        return {
+          hostId: HOST_ID,
+          environment: {
+            environmentId: "environment-personal",
+            ownerKind: "user",
+            ownerId: harness.state.userId,
+            roomId: "room-personal",
+            label: "Personal",
+          },
+          explicit: false,
+          enrolledByUserId: null,
+          canUnbind: false,
+          sharingGeneration: harness.state.rowGeneration,
+        };
       return {
         hostId: HOST_ID,
         environment: {
@@ -594,9 +621,13 @@ function installFetch(): void {
             hosts: [
               {
                 hostId: HOST_ID,
-                owner: { kind: "team", id: TEAM_ID, name: "Acme" },
+                owner: harness.state.released
+                  ? { kind: "user", id: harness.state.userId }
+                  : { kind: "team", id: TEAM_ID, name: "Acme" },
                 kind: "personal",
-                remoteAccess: true,
+                ...(harness.state.rowGeneration === null
+                  ? {}
+                  : { sharingGeneration: harness.state.rowGeneration }),
               },
             ],
           },
@@ -604,6 +635,13 @@ function installFetch(): void {
         );
       }
       if (url.pathname === `/api/v3/hosts/${HOST_ID}/team-release`) {
+        if (harness.state.otherClaimTakesIt) {
+          harness.state.released = true;
+          harness.state.rowGeneration = 2;
+          harness.state.computerServesClaimant = true;
+          await publishHost(REPLACEMENT_URL, "2026-12-03T00:00:01.000Z");
+          return new Response(null, { status: 404 });
+        }
         if (harness.state.releaseStatus !== 204)
           return new Response(null, { status: harness.state.releaseStatus });
         harness.state.released = true;
@@ -701,6 +739,35 @@ async function saveHostPass(
   });
 }
 
+const SIBLING_SIGN_IN = "sibling-sign-in";
+
+/** The passes another sign-in of the same person saved while the team owned the computer. */
+async function saveSiblingSignInPasses(): Promise<void> {
+  const sibling = hostTokenSessionKey(harness.state.userId, SIBLING_SIGN_IN);
+  const expiresAtMs = Date.now() + 3_600_000;
+  await createHostTokenFilePersistence({
+    environment: config.environment,
+    lockWaitMs: 1_000,
+    lockPollIntervalMs: 10,
+  }).update((latest) =>
+    new Map(latest).set(
+      sibling,
+      new Map([
+        [HOST_ID, { token: OLD_PASS, expiresAtMs }],
+        [OTHER_HOST_ID, { token: OTHER_PASS, expiresAtMs }],
+      ]),
+    ),
+  );
+}
+
+async function siblingSignInPasses(): Promise<
+  ReadonlyMap<string, { readonly token: string }> | undefined
+> {
+  return (await tokenTable()).get(
+    hostTokenSessionKey(harness.state.userId, SIBLING_SIGN_IN),
+  );
+}
+
 async function waitForSocket(
   index: number,
 ): Promise<InstanceType<typeof harness.ScriptSocket>> {
@@ -756,6 +823,9 @@ beforeEach(async () => {
   harness.state.claimTenureSequence = false;
   harness.state.requireTeamPassForClaimRpc = false;
   harness.state.releaseStatus = 204;
+  harness.state.rowGeneration = null;
+  harness.state.computerServesClaimant = false;
+  harness.state.otherClaimTakesIt = false;
   harness.state.refuseOutgoingWake = false;
   harness.state.requestedTokens.length = 0;
   harness.state.lifecycleEvents.length = 0;
@@ -780,6 +850,12 @@ beforeEach(async () => {
       ]),
   );
   await publishHost(HOST_URL, "2026-12-03T00:00:00.000Z");
+  // The claimed computer's own enrollment record. Without it the dev slot's
+  // unstamped pid record leaves the placement unread and a save is refused
+  // before the running host is asked.
+  const enrollmentPath = hostEnrollmentRecordPath(config.environment);
+  await mkdir(dirname(enrollmentPath), { recursive: true });
+  await writeFile(enrollmentPath, JSON.stringify({ hostId: HOST_ID }), "utf8");
   installFetch();
 });
 
@@ -787,6 +863,7 @@ afterEach(async () => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
+  await rm(hostEnrollmentRecordPath(config.environment), { force: true });
   await removeStoredSignIn();
   if (originalStdinIsTTY === undefined)
     Reflect.deleteProperty(process.stdin, "isTTY");
@@ -880,6 +957,65 @@ describe("buildHostClaimCommand saved host pass", () => {
       data: { claimed: true, credentialProvision: { kind: "active" } },
     });
   });
+
+  it.each([
+    {
+      start: "a repeated claim",
+      arrange: () => {
+        harness.state.released = true;
+        harness.state.rowGeneration = 2;
+        harness.state.computerServesClaimant = true;
+      },
+      team: null,
+      passFate: "drops",
+      siblingKeepsPass: false,
+    },
+    {
+      start: "a release answered 404 after this person's other claim took it",
+      arrange: () => {
+        harness.state.otherClaimTakesIt = true;
+      },
+      team: "Acme",
+      passFate: "drops",
+      siblingKeepsPass: false,
+    },
+    {
+      start: "a repeated claim whose row names no generation",
+      arrange: () => {
+        harness.state.released = true;
+        harness.state.computerServesClaimant = true;
+      },
+      team: null,
+      passFate: "keeps",
+      siblingKeepsPass: true,
+    },
+  ])(
+    "$passFate the team pass another sign-in saved for this computer when $start finds it already the claimant's and no confirmation starts",
+    async ({ arrange, team, siblingKeepsPass }) => {
+      arrange();
+      await saveSiblingSignInPasses();
+
+      await expect(
+        buildHostClaimCommand({ yes: true })(commandContext()),
+      ).resolves.toEqual({
+        data: {
+          claimed: true,
+          hostId: HOST_ID,
+          team,
+          credentialProvision: null,
+        },
+        human: "This computer is already yours.",
+        exitCode: 0,
+      });
+
+      expect(
+        harness.state.opened.filter(({ kind }) => kind === "stream"),
+      ).toEqual([]);
+      const sibling = await siblingSignInPasses();
+      expect(sibling?.has(HOST_ID)).toBe(siblingKeepsPass);
+      expect(sibling?.get(OTHER_HOST_ID)).toMatchObject({ token: OTHER_PASS });
+    },
+  );
 
   it("does not wake the outgoing host when release fails", async () => {
     harness.state.releaseStatus = 503;
@@ -1016,7 +1152,7 @@ describe("buildHostClaimCommand saved host pass", () => {
     await waitForSocket(4);
     await expect(untilSettled(claiming, 500)).resolves.toMatchObject({
       human:
-        "This computer is yours.\nhost authorization not confirmed (the authorization did not complete) - run `traycer host doctor` to see how to fix it",
+        "This computer is yours.\nhost authorization not confirmed (the host is still recovering) - run `traycer host doctor` to see how to fix it",
     });
 
     const currentTokens = await tokenTable();
@@ -1130,7 +1266,7 @@ describe("buildHostClaimCommand saved host pass", () => {
     await waitForSocket(4);
     await expect(untilSettled(claiming, 500)).resolves.toMatchObject({
       human:
-        "This computer is yours.\nhost authorization not confirmed (the authorization did not complete) - run `traycer host doctor` to see how to fix it",
+        "This computer is yours.\nhost authorization not confirmed (the host is still recovering) - run `traycer host doctor` to see how to fix it",
     });
 
     expect(
@@ -1187,7 +1323,7 @@ describe("buildHostClaimCommand saved host pass", () => {
     });
     await expect(untilSettled(claiming, 500)).resolves.toMatchObject({
       human:
-        "This computer is yours.\nhost authorization not confirmed (the authorization did not complete) - run `traycer host doctor` to see how to fix it",
+        "This computer is yours.\nhost authorization not confirmed (the host is still recovering) - run `traycer host doctor` to see how to fix it",
     });
 
     const currentTokens = await tokenTable();

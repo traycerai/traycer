@@ -359,16 +359,22 @@ vi.mock("@/hooks/terminal/use-terminal-rename-for-mutation", () => ({
   useTerminalRenameFor: () => ({ mutate: () => undefined }),
 }));
 
-vi.mock("@/hooks/notifications/use-host-notification-indicators-query", () => ({
-  useHostNotificationIndicators: () => ({
-    data: { epics: {}, chats: {} },
-    copy: { kind: "released" as const },
-    isPending: false,
-    isFetching: false,
-    error: null,
-    refetch: () => Promise.resolve(),
+vi.mock(
+  "@/hooks/notifications/use-host-notification-indicators-query",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/notifications/use-host-notification-indicators-query")
+    >()),
+    useHostNotificationIndicators: () => ({
+      data: { epics: {}, chats: {} },
+      copy: { kind: "released" as const },
+      isPending: false,
+      isFetching: false,
+      error: null,
+      refetch: () => Promise.resolve(),
+    }),
   }),
-}));
+);
 
 vi.mock("@/lib/epic-selectors", () => ({
   // `userId` present so the published-copy fallback can derive the chat's
@@ -1397,6 +1403,49 @@ describe("<TabGroupView />", () => {
     expect(testState.unmounts.get("spec-1")).toBe(1);
     expect(testState.unmounts.get("spec-2")).toBeUndefined();
     expect(testState.unmounts.get("terminal-1")).toBeUndefined();
+  });
+
+  it("conceals inactive html tabs via visibility while keeping canvas tabs display:none", () => {
+    const htmlTab: EpicCanvasTileRef = {
+      id: "html-1",
+      instanceId: "inst-html-1",
+      type: "html",
+      name: "Report",
+      hostId: "host-A",
+    };
+    const canvasTab: EpicCanvasTileRef = {
+      id: "canvas-1",
+      instanceId: "inst-canvas-1",
+      type: "canvas",
+      name: "Board",
+      hostId: "host-A",
+    };
+    const tabs: ReadonlyArray<EpicCanvasTileRef> = [htmlTab, canvasTab, CHAT];
+
+    seedCanvas(tabs, htmlTab.instanceId);
+    const { container, rerender } = render(
+      groupView(tabs, htmlTab.instanceId, true),
+    );
+    seedCanvas(tabs, canvasTab.instanceId);
+    rerender(groupView(tabs, canvasTab.instanceId, true));
+    seedCanvas(tabs, CHAT.instanceId);
+    rerender(groupView(tabs, CHAT.instanceId, true));
+
+    const htmlLayer = container.querySelector(
+      `[data-testid="pane-tab-layer"][data-tab-instance-id="${htmlTab.instanceId}"]`,
+    );
+    const canvasLayer = container.querySelector(
+      `[data-testid="pane-tab-layer"][data-tab-instance-id="${canvasTab.instanceId}"]`,
+    );
+
+    expect(htmlLayer).not.toBeNull();
+    expect(htmlLayer?.classList.contains("invisible")).toBe(true);
+    expect(htmlLayer?.classList.contains("pointer-events-none")).toBe(true);
+    expect(htmlLayer?.classList.contains("hidden")).toBe(false);
+
+    expect(canvasLayer).not.toBeNull();
+    expect(canvasLayer?.classList.contains("hidden")).toBe(true);
+    expect(canvasLayer?.classList.contains("invisible")).toBe(false);
   });
 
   it("draws the strip's outline and flash on the pane whose visible tile they name, not on a tab behind it", async () => {

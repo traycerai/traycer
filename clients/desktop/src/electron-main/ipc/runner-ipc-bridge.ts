@@ -1288,6 +1288,14 @@ export class RunnerIpcBridge {
     this.deliverToOwnedOrMru(epicId, RunnerHostEvent.trayEpicSelected, epicId);
   }
 
+  /** The menu's reload of a page shown as a browser tab; false for any other. */
+  reloadBrowserTab(webContentsId: number, ignoreCache: boolean): boolean {
+    return (
+      this.browserViewManager?.reloadBrowserTab(webContentsId, ignoreCache) ??
+      false
+    );
+  }
+
   dispatchMenuCommand(command: MenuCommandId): boolean {
     const target = this.resolveRendererHostedCommandTarget(command);
     if (target === null) {

@@ -17,7 +17,10 @@ import {
 import { SANDBOX_LIST_FAILED } from "@/lib/sandboxes/sandbox-strings";
 import { getDetailsProvider } from "@/lib/settings-details-entry";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { beginEnvironmentCloudOperation } from "@/hooks/environment/use-environment-cloud";
+import {
+  beginEnvironmentCloudAnswers,
+  beginEnvironmentCloudOperation,
+} from "@/hooks/environment/use-environment-cloud";
 import { AUTO_SIZING_GROWING_SUMMARY_OVERRIDES } from "@/lib/sandboxes/__tests__/sandbox-auto-sizing-fixture";
 
 const NOW = 1_791_100_000_000;
@@ -506,7 +509,10 @@ function loadSandboxDetails(queryClient: QueryClient, sandboxId: string) {
     { environmentId: "env-personal", kind: "sandbox", key: sandboxId },
     {
       auth: null,
-      environmentCloud: beginEnvironmentCloudOperation(null),
+      environmentCloud: beginEnvironmentCloudOperation(null, () =>
+        Promise.resolve(),
+      ),
+      environmentAnswers: beginEnvironmentCloudAnswers(null),
       queryClient,
     },
   );

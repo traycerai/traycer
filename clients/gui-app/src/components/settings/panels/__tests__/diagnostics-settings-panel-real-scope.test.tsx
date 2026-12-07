@@ -52,28 +52,37 @@ vi.mock(
 
 vi.mock(
   "@/components/settings/environment/use-hosts-running-configuration",
-  () => ({
-    useHostsRunningPersonal: () => ({
+  () => {
+    const membership = () => ({
       hosts: harness.hosts.map((host) => ({
         hostId: host.hostId,
         name: host.name,
       })),
       state: "ready" as const,
       thisComputerUnread: false,
+      readFailed: false,
       collisions: [],
       retry: () => undefined,
-    }),
-    useHostsRunningConfiguration: () => ({
-      hosts: harness.hosts.map((host) => ({
-        hostId: host.hostId,
-        name: host.name,
-      })),
-      state: "ready" as const,
-      thisComputerUnread: false,
-      collisions: [],
-      retry: () => undefined,
-    }),
-  }),
+    });
+    return {
+      useHostsRunningPersonal: () => ({
+        hosts: harness.hosts.map((host) => ({
+          hostId: host.hostId,
+          name: host.name,
+        })),
+        state: "ready" as const,
+        thisComputerUnread: false,
+        readFailed: false,
+        collisions: [],
+        retry: () => undefined,
+      }),
+      useHostsRunningConfiguration: membership,
+      useHostsRunningConfigurationRead: () => ({
+        membership: membership(),
+        refusalCount: 0,
+      }),
+    };
+  },
 );
 
 vi.mock("@/hooks/host/use-host-client-for", () => ({

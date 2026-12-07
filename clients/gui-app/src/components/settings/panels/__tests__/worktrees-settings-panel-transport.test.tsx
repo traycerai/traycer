@@ -105,28 +105,37 @@ vi.mock("@/hooks/host/use-host-client-for", () => ({
 }));
 vi.mock(
   "@/components/settings/environment/use-hosts-running-configuration",
-  () => ({
-    useHostsRunningPersonal: () => ({
+  () => {
+    const membership = () => ({
       hosts: client.personalMembershipHostIds.map((hostId) => ({
         hostId,
         name: hostId === "host-a" ? "Host A" : "Host X",
       })),
       state: "ready" as const,
       thisComputerUnread: false,
+      readFailed: false,
       collisions: [],
       retry: () => undefined,
-    }),
-    useHostsRunningConfiguration: () => ({
-      hosts: client.personalMembershipHostIds.map((hostId) => ({
-        hostId,
-        name: hostId === "host-a" ? "Host A" : "Host X",
-      })),
-      state: "ready" as const,
-      thisComputerUnread: false,
-      collisions: [],
-      retry: () => undefined,
-    }),
-  }),
+    });
+    return {
+      useHostsRunningPersonal: () => ({
+        hosts: client.personalMembershipHostIds.map((hostId) => ({
+          hostId,
+          name: hostId === "host-a" ? "Host A" : "Host X",
+        })),
+        state: "ready" as const,
+        thisComputerUnread: false,
+        readFailed: false,
+        collisions: [],
+        retry: () => undefined,
+      }),
+      useHostsRunningConfiguration: membership,
+      useHostsRunningConfigurationRead: () => ({
+        membership: membership(),
+        refusalCount: 0,
+      }),
+    };
+  },
 );
 vi.mock(
   "@/components/settings/environment/use-environment-status-model",

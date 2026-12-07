@@ -1,10 +1,13 @@
 import { JSDOM, type DOMWindow } from "jsdom";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildHtmlViewerPrelude } from "../html-viewer-bootstrap";
 
 interface Posted {
   readonly method?: string;
-  readonly params?: { readonly scale?: number };
+  readonly params?: {
+    readonly scale?: number;
+    readonly scroll?: { readonly top: number; readonly left: number };
+  };
 }
 
 interface Page {
@@ -18,11 +21,14 @@ interface Page {
   readonly wheel: (init: WheelEventInit) => WheelEvent;
   /** How many distinct listeners of this type the page holds on its window. */
   readonly listenerCount: (type: string) => number;
+  /** Runs every currently queued `requestAnimationFrame` callback once. */
+  readonly flushAnimationFrames: () => void;
 }
 
 const windows: DOMWindow[] = [];
 
 afterEach(() => {
+  vi.useRealTimers();
   for (const window of windows.splice(0)) window.close();
 });
 
@@ -42,7 +48,20 @@ function runViewerPage(): Page {
     unobserve = (): void => undefined;
   };
   // jsdom has no layout or scrolling; the page asks for both.
-  window.requestAnimationFrame = () => 1;
+  Object.defineProperty(window.document, "scrollingElement", {
+    value: window.document.documentElement,
+    configurable: true,
+  });
+  let nextFrameId = 0;
+  const frames = new Map<number, FrameRequestCallback>();
+  window.requestAnimationFrame = (callback: FrameRequestCallback) => {
+    const id = (nextFrameId += 1);
+    frames.set(id, callback);
+    return id;
+  };
+  window.cancelAnimationFrame = (id: number) => {
+    frames.delete(id);
+  };
   window.scrollTo = () => undefined;
   window.scrollBy = () => undefined;
   const posted: Posted[] = [];
@@ -64,7 +83,7 @@ function runViewerPage(): Page {
   window.removeEventListener = (
     type: string,
     listener: EventListenerOrEventListenerObject,
-    options: boolean | EventListenerOptions | undefined,
+    options: boolean | AddEventListenerOptions | undefined,
   ): void => {
     held.get(type)?.delete(listener);
     removeListener(type, listener, options);
@@ -96,7 +115,36 @@ function runViewerPage(): Page {
       window.dispatchEvent(event);
       return event;
     },
+    flushAnimationFrames: () => {
+      const batch = [...frames.values()];
+      frames.clear();
+      for (const callback of batch) callback(0);
+    },
   };
+}
+
+function setViewport(
+  page: Page,
+  width: number,
+  height: number,
+  hasBox: boolean,
+): void {
+  Object.defineProperty(page.window, "innerWidth", {
+    value: width,
+    configurable: true,
+  });
+  Object.defineProperty(page.window, "innerHeight", {
+    value: height,
+    configurable: true,
+  });
+  Object.defineProperty(
+    page.window.document.documentElement,
+    "getClientRects",
+    {
+      value: () => ({ length: hasBox ? 1 : 0 }),
+      configurable: true,
+    },
+  );
 }
 
 function viewMessage(enabled: boolean, scale: number) {
@@ -191,5 +239,114 @@ describe("the plain-page viewer prelude", () => {
     expect(page.wheel({ ctrlKey: true, deltaY: -100 }).defaultPrevented).toBe(
       true,
     );
+  });
+
+  it("suppresses scroll reports when the layout box collapses, including pending debounced reports", () => {
+    vi.useFakeTimers();
+    const page = runViewerPage();
+    page.window.document.elementFromPoint = () => null;
+    const scrollReports = () =>
+      page.posted.flatMap((message) =>
+        message.method === "traycer/notifications/html-view" &&
+        message.params?.scroll !== undefined
+          ? [message.params.scroll]
+          : [],
+      );
+
+    setViewport(page, 800, 600, true);
+    Object.defineProperty(page.window, "scrollY", {
+      value: 420,
+      configurable: true,
+    });
+    page.window.dispatchEvent(new page.window.Event("scroll"));
+    vi.advanceTimersByTime(150);
+    expect(scrollReports()).toEqual([
+      expect.objectContaining({ top: 420, left: 0 }),
+    ]);
+
+    // Collapse the layout box (matching Chromium under display:none, where
+    // innerWidth/innerHeight stay non-zero) while a debounced report is pending.
+    Object.defineProperty(page.window, "scrollY", {
+      value: 0,
+      configurable: true,
+    });
+    page.window.dispatchEvent(new page.window.Event("scroll"));
+    setViewport(page, 800, 600, false);
+    vi.advanceTimersByTime(150);
+    expect(scrollReports()).toHaveLength(1);
+
+    // A scroll event that fires while collapsed schedules nothing.
+    page.window.dispatchEvent(new page.window.Event("scroll"));
+    vi.advanceTimersByTime(150);
+    expect(scrollReports()).toHaveLength(1);
+  });
+
+  it("defers traycer/html/scroll arriving while collapsed until layout returns, and honours onlyIfAtTop", () => {
+    const page = runViewerPage();
+    page.window.document.dispatchEvent(
+      new page.window.Event("DOMContentLoaded"),
+    );
+    const scrollTo = vi.fn();
+    page.window.scrollTo = scrollTo;
+    const sendRestore = (onlyIfAtTop: boolean, top: number): void => {
+      page.deliver(
+        {
+          jsonrpc: "2.0",
+          method: "traycer/html/scroll",
+          params: onlyIfAtTop
+            ? { top, left: 0, anchor: null, onlyIfAtTop: true }
+            : { top, left: 0, anchor: null },
+        },
+        page.window,
+      );
+    };
+
+    // Collapsed viewport queues restore until a non-collapsed resize arrives.
+    setViewport(page, 0, 0, false);
+    sendRestore(false, 750);
+    expect(scrollTo).not.toHaveBeenCalled();
+
+    setViewport(page, 800, 600, true);
+    page.window.dispatchEvent(new page.window.Event("resize"));
+    expect(scrollTo).toHaveBeenCalledExactlyOnceWith({
+      left: 0,
+      top: 750,
+      behavior: "instant",
+    });
+    scrollTo.mockClear();
+
+    // Same-size return from display:none (no resize event) flushes on the next
+    // non-collapsed animation frame.
+    setViewport(page, 800, 600, false);
+    sendRestore(true, 1100);
+    expect(scrollTo).not.toHaveBeenCalled();
+    setViewport(page, 800, 600, true);
+    page.flushAnimationFrames();
+    expect(scrollTo).toHaveBeenCalledExactlyOnceWith({
+      left: 0,
+      top: 1100,
+      behavior: "instant",
+    });
+    scrollTo.mockClear();
+
+    // Non-collapsed viewport with live scroll > 0 skips onlyIfAtTop restore.
+    Object.defineProperty(page.window, "scrollY", {
+      value: 500,
+      configurable: true,
+    });
+    sendRestore(true, 900);
+    expect(scrollTo).not.toHaveBeenCalled();
+
+    // Non-collapsed viewport reset to (0, 0) applies onlyIfAtTop restore.
+    Object.defineProperty(page.window, "scrollY", {
+      value: 0,
+      configurable: true,
+    });
+    sendRestore(true, 900);
+    expect(scrollTo).toHaveBeenCalledExactlyOnceWith({
+      left: 0,
+      top: 900,
+      behavior: "instant",
+    });
   });
 });

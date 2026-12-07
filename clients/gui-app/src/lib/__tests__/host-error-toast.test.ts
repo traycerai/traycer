@@ -19,6 +19,8 @@ vi.mock("sonner", () => {
 });
 
 import { toast } from "sonner";
+import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
+import { recordHostOfFailedCall } from "@traycer-clients/shared/host-transport/host-failure-peer";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { HostBelowMinimumError } from "@/lib/host/host-below-minimum-error";
 import { TileDoorCoverLayer } from "@/components/hosts/tile-door-cover";
@@ -235,6 +237,19 @@ describe("toastFromHostError", () => {
     );
     expect(toast.error).toHaveBeenCalledWith(
       "Managed by your environment — sign in there.",
+    );
+  });
+
+  it("shows the app's own sentence for a save whose computer left its environment", () => {
+    toastFromHostError(
+      makeError(
+        "host-left-environment",
+        "This computer is no longer in this environment. Nothing was saved.",
+      ),
+      "Couldn't remove profile.",
+    );
+    expect(toast.error).toHaveBeenCalledWith(
+      "This computer is no longer in this environment. Nothing was saved.",
     );
   });
 
@@ -1908,5 +1923,59 @@ describe("unary credential refusals through the renderer messenger chain", () =>
       id: "host-error:UNAUTHORIZED:UNAUTHORIZED",
       cancel: null,
     });
+  });
+});
+
+describe("profile refusals by code", () => {
+  const DISABLED_SENTENCE =
+    "Profile disabled — enable it or choose another profile";
+  const FALLBACK = "Couldn't start the agent.";
+
+  beforeEach(() => {
+    useDesktopDialogStore.setState({ reportIssueAvailable: true });
+  });
+
+  afterEach(() => {
+    useDesktopDialogStore.setState({ reportIssueAvailable: false });
+    vi.mocked(toast.error).mockClear();
+  });
+
+  const toasters = [
+    ["toastFromHostErrorWithDetail", toastFromHostErrorWithDetail],
+    ["toastFromHostError", toastFromHostError],
+  ] as const;
+
+  describe.each(toasters)("%s", (_name, toaster) => {
+    // An older host sends this sentence under RPC_ERROR; it keeps the
+    // fallback-plus-detail toast and its report action.
+    it("leaves the disabled sentence under RPC_ERROR as a reportable fallback", () => {
+      toaster(makeError("RPC_ERROR", DISABLED_SENTENCE), FALLBACK);
+
+      const [message, options] = vi.mocked(toast.error).mock.calls[0] ?? [];
+      expect(message).toBe(
+        toaster === toastFromHostErrorWithDetail
+          ? `${FALLBACK} ${DISABLED_SENTENCE}`
+          : FALLBACK,
+      );
+      expect(options?.cancel).toMatchObject({ label: "Report issue" });
+    });
+
+    // A computer recorded on the refusal adds no button: Settings may not
+    // show that computer's accounts.
+    it.each([
+      ["PROFILE_DISABLED", DISABLED_SENTENCE],
+      ["PROFILE_NOT_FOUND", "That profile no longer exists. Choose a profile."],
+    ] as const)(
+      "shows %s from a known computer as its sentence alone",
+      (code, sentence) => {
+        const error = makeError(code, sentence);
+        recordHostOfFailedCall(error, "host-b");
+
+        toaster(error, FALLBACK);
+
+        expect(toast.error).toHaveBeenCalledTimes(1);
+        expect(toast.error).toHaveBeenCalledWith(sentence);
+      },
+    );
   });
 });

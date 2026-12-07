@@ -2,6 +2,7 @@ import { writeSync } from "node:fs";
 import * as Sentry from "@sentry/node";
 import { getGlobalDispatcher } from "undici";
 import { destroySentryTransportRequests } from "../sentry-transport";
+import type { CancelSignal } from "./errors";
 import { flushStdio } from "./std-write";
 
 // How the CLI ends. Every command exit routes through `finishAndExit` instead
@@ -198,6 +199,31 @@ export async function finishAndExit(exitCode: number): Promise<void> {
   // best be wasted work on a process that is already ending.
   networkTeardown ??= closeNetworkClients();
   await networkTeardown;
+}
+
+const SIGNAL_NUMBERS: Record<CancelSignal, number> = {
+  SIGHUP: 1,
+  SIGINT: 2,
+  SIGTERM: 15,
+};
+
+/**
+ * End the process by `signal`, for a command that took it, finished its own
+ * cleanup and removed its listeners. What was written is flushed, then the
+ * signal is raised again: with no listener left it ends the process as it
+ * would have without this command's handling, and the work the command
+ * abandoned ends with it rather than being drained.
+ *
+ * Where the signal cannot be raised (a closed console's SIGHUP on Windows)
+ * the process finishes with the status a shell shows for that signal.
+ */
+export async function endBySignal(signal: CancelSignal): Promise<void> {
+  await flushStdio();
+  try {
+    process.kill(process.pid, signal);
+  } catch {
+    await finishAndExit(128 + SIGNAL_NUMBERS[signal]);
+  }
 }
 
 /**

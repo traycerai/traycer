@@ -246,6 +246,8 @@ function renderPanel(input: {
     onOpenProviderSettings: noop,
     onOpenHostUpdates: noop,
     onClosePicker: noop,
+    onSignInProfile: null,
+    onRetryModels: null,
     listRef,
     listKey: "list",
     visibleRows: [rowOf(input.browsed)],

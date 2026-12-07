@@ -1,5 +1,12 @@
 import { reportedSaveFailure } from "@/lib/environment/settings-save-follow";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
+import { isPlainEnter } from "@/lib/keybindings/plain-enter";
 import { Check, Plus, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -16,15 +23,17 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { classifyCredential } from "@traycer/protocol/environment/credential-rule";
 import { cn } from "@/lib/utils";
+import {
+  hasLineBreak,
+  useLineBreakField,
+} from "@/components/settings/use-line-break-field";
 
 /**
  * Shared inline environment-override editor (Settings → Providers per-provider,
  * and Settings → Shell host-process). One flat, column-aligned table:
  * `Name · Set/Unset value · actions`, with an explicit staged add row; a row
- * on hold reads `NAME · on hold until you choose · Review`, and a saved value
- * that looks like a key shows as dots, never in a field. `value:
+ * on hold reads `NAME · on hold until you choose · Review`. `value:
  * null` is an explicit unset (drop a variable the process would otherwise
  * inherit). The parent owns the mutations.
  */
@@ -163,14 +172,6 @@ function EnvValueWhitespaceNotice(props: {
         Trim spaces
       </button>
     </p>
-  );
-}
-
-/** Whether a saved value looks like a key: such a row never shows it. */
-function savedKeyShaped(entry: EnvOverrideValue): boolean {
-  return (
-    entry.value !== null &&
-    classifyCredential({ name: entry.key, value: entry.value }).credentialLike
   );
 }
 
@@ -316,40 +317,23 @@ export function EnvOverrideEditor(props: {
       ) : null}
       {overrides.length > 0 ? (
         <ul className="divide-y divide-border/40">
-          {overrides.map((entry) => {
-            if (savedKeyShaped(entry)) {
-              return (
-                <EnvMaskedRow
-                  phone={phone}
-                  feedback={feedback}
-                  onSheetToggle={clearSheetError}
-                  key={entry.key}
-                  entry={entry}
-                  disabled={disabled}
-                  note={props.rowNotes.get(entry.key) ?? null}
-                  details={props.renderDetails?.(entry.key) ?? null}
-                  onDelete={onDelete}
-                />
-              );
-            }
-            return (
-              <EnvOverrideRow
-                phone={phone}
-                feedback={feedback}
-                onSheetToggle={clearSheetError}
-                key={entry.key}
-                entry={entry}
-                otherKeys={keys.filter((k) => k !== entry.key)}
-                disabled={disabled}
-                note={props.rowNotes.get(entry.key) ?? null}
-                details={props.renderDetails?.(entry.key) ?? null}
-                staleRefusal={props.staleRefusal}
-                savedRow={savedRow}
-                onCommit={onCommit}
-                onDelete={onDelete}
-              />
-            );
-          })}
+          {overrides.map((entry) => (
+            <EnvOverrideRow
+              phone={phone}
+              feedback={feedback}
+              onSheetToggle={clearSheetError}
+              key={entry.key}
+              entry={entry}
+              otherKeys={keys.filter((k) => k !== entry.key)}
+              disabled={disabled}
+              note={props.rowNotes.get(entry.key) ?? null}
+              details={props.renderDetails?.(entry.key) ?? null}
+              staleRefusal={props.staleRefusal}
+              savedRow={savedRow}
+              onCommit={onCommit}
+              onDelete={onDelete}
+            />
+          ))}
         </ul>
       ) : null}
       {adding ? (
@@ -420,13 +404,14 @@ function EnvOverrideRow(props: {
   const { entry, otherKeys, disabled, onCommit, onDelete } = props;
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<Draft>(() => draftOf(entry));
-  // After a completed save or stale refusal, follow the authoritative value
-  // until the next edit, so a normalized or superseded draft is not resubmitted.
+  // Until the person edits, and again after a completed save or stale
+  // refusal, the draft follows the stored value: an untouched, normalized or
+  // superseded draft is never written back over it.
   const [seenSavedRow, setSeenSavedRow] = useState(props.savedRow);
   const saved =
     props.savedRow !== seenSavedRow && props.savedRow?.key === entry.key;
   if (props.savedRow !== seenSavedRow) setSeenSavedRow(props.savedRow);
-  const [following, setFollowing] = useState(false);
+  const [following, setFollowing] = useState(true);
   const [seenRefusal, setSeenRefusal] = useState(
     () => props.staleRefusal?.seq ?? 0,
   );
@@ -515,6 +500,7 @@ function EnvOverrideRow(props: {
           draft={draft}
           disabled={disabled}
           phone={props.phone}
+          lineBreak={lineBreakIn(entry, draft)}
           nameLabel={`Name for ${entry.key}`}
           valueLabel={`Value for ${entry.key}`}
           onName={(key) => editDraft((current) => ({ ...current, key }))}
@@ -575,101 +561,6 @@ function EnvOverrideRow(props: {
         }}
         onRemove={() => onDelete(entry.key)}
         onDismiss={dismiss}
-      >
-        {editor}
-        {props.feedback}
-      </VariableEditSheet>
-    </li>
-  );
-}
-
-/**
- * A saved value that looks like a key: its name, dots in place of the value
- * and Remove.
- */
-function EnvMaskedRow(props: {
-  readonly phone: boolean;
-  readonly feedback: ReactNode;
-  readonly onSheetToggle: () => void;
-  readonly entry: EnvOverrideValue;
-  readonly disabled: boolean;
-  readonly note: ReactNode;
-  readonly details: ReactNode;
-  readonly onDelete: (key: string) => void;
-}) {
-  const { entry, disabled } = props;
-  const [open, setOpen] = useState(false);
-  const editor = (
-    <>
-      <div className={GRID}>
-        <span className="truncate font-mono text-ui-xs text-foreground">
-          {entry.key}
-        </span>
-        <span
-          className={cn(
-            VALUE_FIELD_PLACEMENT,
-            "font-mono text-ui-xs text-muted-foreground",
-          )}
-          aria-label={`${entry.key} is hidden`}
-          data-testid="env-masked-value"
-        >
-          ••••••••
-        </span>
-        {props.phone ? null : (
-          <RemoveVariableButton
-            name={entry.key}
-            disabled={disabled}
-            onDelete={props.onDelete}
-          />
-        )}
-      </div>
-      <EnvRowNote note={props.note} />
-      <EnvRowDetails details={props.details} />
-    </>
-  );
-  if (!props.phone)
-    return (
-      <li
-        className="flex flex-col gap-1 px-3 py-2"
-        data-testid="env-masked-row"
-      >
-        {editor}
-      </li>
-    );
-  return (
-    <li className="flex min-w-0 flex-col gap-1" data-testid="env-masked-row">
-      <VariablePhoneRow
-        name={entry.key}
-        value={
-          <span
-            aria-label={`${entry.key} is hidden`}
-            data-testid="env-masked-value"
-          >
-            ••••••••
-          </span>
-        }
-        badge={null}
-        disabled={disabled}
-        onEdit={() => {
-          setOpen(true);
-          props.onSheetToggle();
-        }}
-      />
-      {open ? null : (
-        <EnvPhoneRowStatus note={props.note} details={props.details} />
-      )}
-      <VariableEditSheet
-        open={open}
-        title={entry.key}
-        busy={disabled}
-        saveDisabled
-        removeLabel={`Remove ${entry.key}`}
-        onSave={null}
-        onRemove={() => props.onDelete(entry.key)}
-        onDismiss={() => {
-          setOpen(false);
-          props.onSheetToggle();
-        }}
       >
         {editor}
         {props.feedback}
@@ -759,6 +650,15 @@ function EnvOverrideAddRow(props: {
     }
     onAdd(nextKey, nextValue);
   };
+  const canAdd = !disabled && draft.key.trim().length > 0;
+  // Enter does what the check button does, while the button is enabled, and
+  // is spent on it: nothing around the row acts on the same press.
+  const addOnEnter = (event: KeyboardEvent<HTMLInputElement>): void => {
+    if (props.phone || !canAdd || !isPlainEnter(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    add();
+  };
 
   const editor = (
     <>
@@ -779,12 +679,14 @@ function EnvOverrideAddRow(props: {
             onChange={(event) =>
               setDraft((current) => ({ ...current, key: event.target.value }))
             }
+            onKeyDown={addOnEnter}
             font="mono"
             size="xs"
           />
         </label>
         <EnvValueField
-          multiline={props.phone}
+          phone={props.phone}
+          lineBreak={props.phone}
           value={draft.value}
           mode={draft.mode}
           disabled={disabled}
@@ -795,6 +697,7 @@ function EnvOverrideAddRow(props: {
             setDraft((current) => ({ ...current, value }))
           }
           onBlur={() => undefined}
+          onKeyDown={addOnEnter}
         />
         {props.phone ? null : (
           <div className={cn(ROW_ACTIONS_PLACEMENT, "flex")}>
@@ -802,7 +705,7 @@ function EnvOverrideAddRow(props: {
               type="button"
               size="icon-sm"
               variant="ghost"
-              disabled={disabled || draft.key.trim().length === 0}
+              disabled={!canAdd}
               aria-label="Apply variable"
               onClick={add}
             >
@@ -853,10 +756,24 @@ function EnvOverrideAddRow(props: {
   );
 }
 
+/** The saved value or the draft has a line break. */
+function lineBreakIn(entry: EnvOverrideValue, draft: Draft): boolean {
+  return (
+    (entry.value !== null && hasLineBreak(entry.value)) ||
+    hasLineBreak(draft.value)
+  );
+}
+
 function EnvDraftFields(props: {
   readonly draft: Draft;
   readonly disabled: boolean;
   readonly phone: boolean;
+  /**
+   * The saved value or the draft has a line break: a field that keeps it,
+   * Enter a newline. That field reads every line break as LF, so an edited
+   * value is saved with LF; an untouched one is never written.
+   */
+  readonly lineBreak: boolean;
   readonly nameLabel: string;
   readonly valueLabel: string;
   readonly onName: (name: string) => void;
@@ -885,12 +802,13 @@ function EnvDraftFields(props: {
           onChange={(event) => props.onName(event.target.value)}
           onBlur={onBlur}
           onKeyDown={(event) => {
-            if (event.key === "Enter") event.currentTarget.blur();
+            if (isPlainEnter(event)) event.currentTarget.blur();
           }}
         />
       </label>
       <EnvValueField
-        multiline={props.phone}
+        phone={props.phone}
+        lineBreak={props.phone || props.lineBreak}
         value={props.draft.value}
         mode={props.draft.mode}
         disabled={props.disabled}
@@ -899,13 +817,18 @@ function EnvDraftFields(props: {
         onModeChange={props.onMode}
         onValueChange={props.onValue}
         onBlur={onBlur}
+        onKeyDown={(event) => {
+          if (isPlainEnter(event)) event.currentTarget.blur();
+        }}
       />
     </>
   );
 }
 
 function EnvValueField(props: {
-  readonly multiline: boolean;
+  /** The sheet's stacked field under a "Value" label, in place of the row's. */
+  readonly phone: boolean;
+  readonly lineBreak: boolean;
   readonly value: string;
   readonly mode: EnvMode;
   readonly disabled: boolean;
@@ -914,6 +837,8 @@ function EnvValueField(props: {
   readonly onModeChange: (mode: EnvMode) => void;
   readonly onValueChange: (value: string) => void;
   readonly onBlur: () => void;
+  /** Keys in the single-line value; the multi-line one keeps Enter as a newline. */
+  readonly onKeyDown: (event: KeyboardEvent<HTMLInputElement>) => void;
 }) {
   const {
     value,
@@ -924,17 +849,22 @@ function EnvValueField(props: {
     onModeChange,
     onValueChange,
     onBlur,
+    onKeyDown,
   } = props;
+  const { multiline, onPaste, placeCaret } = useLineBreakField(
+    props.lineBreak,
+    onValueChange,
+  );
   return (
     <div
       className={cn(
-        props.multiline
+        props.phone
           ? "flex w-full flex-col gap-2 text-ui-sm"
           : "flex min-w-0 items-center gap-2",
         className,
       )}
     >
-      {props.multiline ? "Value" : null}
+      {props.phone ? "Value" : null}
       <Select
         value={mode}
         disabled={disabled}
@@ -955,16 +885,19 @@ function EnvValueField(props: {
           <SelectItem value="unset">Unset</SelectItem>
         </SelectContent>
       </Select>
-      {props.multiline ? (
+      {multiline ? (
         <Textarea
+          ref={placeCaret}
           value={mode === "unset" ? "" : value}
           disabled={disabled || mode === "unset"}
           spellCheck={false}
           aria-label={ariaLabel}
           placeholder={mode === "unset" ? "not set" : "value"}
+          className={props.phone ? undefined : "min-w-0 flex-1"}
           font="mono"
           rows={4}
           onChange={(event) => onValueChange(event.target.value)}
+          onBlur={onBlur}
         />
       ) : (
         <Input
@@ -975,9 +908,8 @@ function EnvValueField(props: {
           placeholder={mode === "unset" ? "not set" : "value"}
           className="h-8 min-w-0 flex-1"
           onChange={(event) => onValueChange(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") event.currentTarget.blur();
-          }}
+          onPaste={onPaste}
+          onKeyDown={onKeyDown}
           onBlur={onBlur}
           font="mono"
           size="xs"

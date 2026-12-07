@@ -15,6 +15,7 @@ const harness = vi.hoisted(() => ({
   activeHostId: null as string | null,
   membershipState: "ready" as "ready" | "loading" | "failed",
   membershipHostIds: [] as string[],
+  listsResolved: true,
 }));
 
 vi.mock("@/providers/use-runner-host", () => {
@@ -34,8 +35,10 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   return {
     useHostOptions: () =>
       hostOptionsFixture({
-        hosts: harness.hosts,
+        hosts: harness.listsResolved ? harness.hosts : [],
         activeHostId: harness.activeHostId,
+        listsResolved: harness.listsResolved,
+        isLoading: !harness.listsResolved,
       }),
   };
 });
@@ -51,6 +54,7 @@ vi.mock(
       collisions: [],
       retry: () => undefined,
       thisComputerUnread: false,
+      readFailed: false,
     }),
   }),
 );
@@ -80,6 +84,10 @@ import { useHostScope } from "@/components/settings/host-scope/use-host-scope";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
+import { SettingsEnvironmentPickPersistLifecycleBridge } from "@/providers/settings-environment-pick-persist-lifecycle-bridge";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { settingsEnvironmentPickKey } from "@/lib/persist";
+import { browserTabId } from "@/lib/browser-tab-identity";
 
 function renderHookWithQueryClient<Result>(callback: () => Result) {
   const queryClient = new QueryClient({
@@ -159,6 +167,9 @@ afterEach(() => {
   harness.activeHostId = null;
   harness.membershipHostIds = [];
   harness.membershipState = "ready";
+  harness.listsResolved = true;
+  useAuthStore.setState({ status: "signed-out", contextMetadata: null });
+  window.localStorage.clear();
 });
 
 describe("Settings host scope membership", () => {
@@ -213,6 +224,64 @@ describe("Settings host scope membership", () => {
     act(() => vanishedSelection?.forget());
     expect(result.current.hostId).toBe("host-b");
     expect(result.current.vanishedHostId).toBeNull();
+  });
+
+  it("counts a Host picker choice as the person's act, so a write that waited from before it does not land", () => {
+    installHosts();
+    const { result } = renderHookWithQueryClient(() => useHostScope());
+    // An invitation's Accept, still waiting on its answer.
+    const accept = useSettingsEnvironmentPickStore.getState().startFollow();
+
+    act(() => result.current.setHostId("host-a"));
+    act(() => {
+      useSettingsEnvironmentPickStore
+        .getState()
+        .followPick(accept, { kind: "team", environmentId: "team-one" });
+    });
+
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+      PERSONAL_PICK,
+    );
+    expect(result.current.hostId).toBe("host-a");
+  });
+
+  it("opens a reload on the saved computer, not the first member, though the Overview opens before the host lists answer", () => {
+    installHosts();
+    harness.listsResolved = false;
+    useSettingsEnvironmentPickStore.setState({ pick: null });
+    window.localStorage.setItem(
+      settingsEnvironmentPickKey("user-a", browserTabId()),
+      JSON.stringify({
+        state: {
+          pick: PERSONAL_PICK,
+          host: { environment: "personal", hostId: "host-a", name: "host-a" },
+        },
+        version: 1,
+      }),
+    );
+    const { result, rerender } = renderHook(() => useHostScope(), {
+      wrapper: ({ children }: { readonly children: ReactNode }) => (
+        <QueryClientProvider client={new QueryClient()}>
+          <SettingsEnvironmentPickPersistLifecycleBridge />
+          {children}
+        </QueryClientProvider>
+      ),
+    });
+    act(() => {
+      useAuthStore.setState({
+        status: "signed-in",
+        contextMetadata: { userId: "user-a", username: "user-a" },
+      });
+    });
+
+    // The Overview's opening is an act, on whichever computer the page shows.
+    act(() => {
+      useSettingsEnvironmentPickStore.getState().startFollow();
+    });
+    harness.listsResolved = true;
+    rerender();
+
+    expect(result.current.hostId).toBe("host-a");
   });
 
   it.each(["loading", "failed"] as const)(

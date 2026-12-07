@@ -172,6 +172,7 @@ function buildFakeBridge(
     attachTaskEnvironment: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCost: () => Promise.resolve({ kind: "unauthorized" as const }),
+    getSandbox: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCosts: async () => ({
       kind: "network-error" as const,
       detail: "test",
@@ -1394,6 +1395,7 @@ describe("DesktopRunnerHost.replaceEnvironmentApiKey", () => {
       profileId: "profile-1",
       harnessId: "claude",
       key: "fixture-key",
+      expectedHostId: null,
     };
 
     await expect(

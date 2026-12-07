@@ -511,7 +511,7 @@ describe("per state", () => {
     renderCard(sandboxOf("awake", false, { burst: false }));
     expect(screen.queryByText("An agent, for one task")).toBeNull();
     expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
-      "Suspends after 30 min idle",
+      "Suspends after 10 min idle",
     );
   });
 
@@ -676,7 +676,7 @@ describe("per state", () => {
       sandboxOf("released", false, { burst: false, kind: "automation" }),
     );
     expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
-      "Stops after 30 min idle",
+      "Stops after 10 min idle",
     );
   });
 
@@ -1345,7 +1345,7 @@ describe("Automations row", () => {
     );
     expect(screen.queryByTestId("sandbox-card-state-line")).toBeNull();
     expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
-      "Stops after 30 min idle · files kept · the next shell starts it",
+      "Stops after 10 min idle · files kept · the next shell starts it",
     );
     expect(screen.queryByTestId("sandbox-card-other-rate")).toBeNull();
   });

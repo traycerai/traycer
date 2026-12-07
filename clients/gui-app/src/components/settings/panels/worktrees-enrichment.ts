@@ -9,6 +9,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import {
+  notifyManager,
   queryOptions,
   useQueryClient,
   type QueryClient,
@@ -18,6 +19,10 @@ import type { WorktreeHostEntryV14 } from "@traycer/protocol/host/index";
 import type { WorktreeListAllForHostResponseV14 } from "@traycer/protocol/host/worktree-schemas";
 import { type HostRpcRegistry } from "@/lib/host";
 import { hostQueryKeys } from "@/lib/query-keys";
+import {
+  movesQueryState,
+  subscribeToQueryFamily,
+} from "@/lib/query/subscribe-to-query-family";
 import {
   isPerPathEnrichmentQueryKey,
   perPathEnrichmentQueryPath,
@@ -516,19 +521,16 @@ export function useCachedWorktreeEnrichment(
   const subscribe = useCallback(
     (onStoreChange: () => void) => {
       const cache = queryClient.getQueryCache();
+      // The fold is marked stale inside the event; React is told through the
+      // query library's scheduler, since a probe's query is built in a render.
+      const notify = notifyManager.batchCalls(onStoreChange);
       return cache.subscribe((event) => {
         // Only QUERY-level events (data added/removed/changed) may change the fold.
         // Observer-level events (`observerResultsUpdated`, `observerAdded`, …) fire
         // on EVERY render of the `useHostQueries` window; dirtying on those would
         // recompute a fresh Map each render and drive `useSyncExternalStore` into an
         // infinite loop.
-        if (
-          event.type !== "added" &&
-          event.type !== "removed" &&
-          event.type !== "updated"
-        ) {
-          return;
-        }
+        if (!movesQueryState(event)) return;
         // Within `updated`, only DATA-bearing actions can change the fold:
         // `success` (a fetch landing or `setQueryData`) and `setState` (raw
         // state replacement). Fetch-starts, invalidation marks, errors, and
@@ -546,7 +548,7 @@ export function useCachedWorktreeEnrichment(
         }
         if (queryKeyHasPrefix(event.query.queryKey, methodScope)) {
           dirtyRef.current = true;
-          onStoreChange();
+          notify();
         }
       });
     },
@@ -936,10 +938,11 @@ export function useWorktreeActivityEnrichment(
     if (hostId === null) return;
     const scope = hostQueryKeys.methodScope(hostId, "worktree.listAllForHost");
     const cache = queryClient.getQueryCache();
+    const wakeSweep = notifyManager.batchCalls(bumpSweepTick);
     return cache.subscribe((event) => {
       if (event.type !== "updated") return;
       if (!queryKeyHasPrefix(event.query.queryKey, scope)) return;
-      if (event.action.type === "invalidate") bumpSweepTick();
+      if (event.action.type === "invalidate") wakeSweep();
     });
   }, [queryClient, hostId]);
   // The per-path states the error and seed derivations below read straight
@@ -954,18 +957,11 @@ export function useWorktreeActivityEnrichment(
         hostId,
         "worktree.listAllForHost",
       );
-      return queryClient.getQueryCache().subscribe((event) => {
-        // Query-level events only: observer events fire on every render of
-        // the probe window and never move the states these snapshots read.
-        if (
-          event.type !== "added" &&
-          event.type !== "removed" &&
-          event.type !== "updated"
-        ) {
-          return;
-        }
-        if (queryKeyHasPrefix(event.query.queryKey, scope)) onStoreChange();
-      });
+      return subscribeToQueryFamily(
+        queryClient,
+        (queryKey) => queryKeyHasPrefix(queryKey, scope),
+        onStoreChange,
+      );
     },
     [queryClient, hostId],
   );

@@ -99,6 +99,8 @@ export function WorkspaceHostSwitcher(
       surface={props.surface}
       isLoading={props.isLoading}
       listsFailed={props.listsFailed}
+      // Its rows are the account's own hosts: an empty list is an empty account.
+      accountHasHost={false}
       onRetryLists={props.onRetryLists}
       updateViewForHost={null}
       composer={props.composer}

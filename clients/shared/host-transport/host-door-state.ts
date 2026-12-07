@@ -14,6 +14,7 @@ import type { HostInstance, ReleasedHostMemory } from "./released-sign-on";
  * sign-in recovery. `session_revoked` takes the ordinary sign-out path.
  */
 export type HostDoorStateKind =
+  | "local-record-stalled"
   /** authn unreachable when opening, and no usable token on disk. */
   | "token-unavailable"
   /** The host keeps the connection under its outage exception. */
@@ -197,6 +198,12 @@ export const HOST_DOOR_STATE_POLICY: Readonly<
     retry: "none",
     clears: "host-updated",
   },
+  "local-record-stalled": {
+    raisedBy: ["host"],
+    blocks: true,
+    retry: "backoff",
+    clears: "host-connects-once",
+  },
   "unrecognised-refusal": {
     raisedBy: ["host"],
     blocks: true,
@@ -235,6 +242,7 @@ const DOOR_REASON_STATES: Readonly<
   session_revoked: null,
   // Answered by the owner's sign-in on the next dial.
   owner_sign_in: null,
+  local_record_stalled: "local-record-stalled",
   registering: null,
   // Raised only from a computer's remote door: a host names this reason there
   // only to an open that declares CLIENT_CAPABILITY_NOBODY_SIGNED_IN_V1, which no

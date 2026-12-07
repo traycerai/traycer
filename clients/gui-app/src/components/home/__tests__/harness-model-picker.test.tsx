@@ -8,6 +8,8 @@ import {
   type Mock,
 } from "vitest";
 import { userEvent } from "@testing-library/user-event";
+import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { resetPaneActivationFocusIntentsForTests } from "@/components/epic-canvas/pane-activation";
 
 // The picker's provider-settings gear opens the settings modal through router
@@ -40,6 +42,13 @@ vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
 // Profile comparison has its own focused picker integration suite. Keep this
 // broad legacy picker suite on its existing identity-row contract so its host
 // sentinels do not need to impersonate a full HostClient.
+// These picker fixtures do not connect to a host to read its environment.
+vi.mock("@/hooks/bots/use-host-environment-bindings-query", () => ({
+  useHostEnvironmentBindings: () => ({
+    ownSettingsHostIds: [],
+    byHostId: new Map(),
+  }),
+}));
 vi.mock("@/hooks/rate-limits/use-profile-usage-comparison", () => ({
   useProfileUsageComparison: (args: {
     readonly runTargetHostId: string | null;
@@ -197,6 +206,10 @@ const queryMock = vi.hoisted(() => ({
   catalogHarnesses: [] as CatalogHarness[],
   selectedModelsByHarness: new Map<string, ReadonlyArray<ModelOption>>(),
   selectedModelsByProfile: new Map<string, ReadonlyArray<ModelOption>>(),
+  // A browsed slot (`harness:profile`) the host refuses until the test
+  // deletes its entry; a `refetch` of the slot is recorded and re-renders the
+  // hook's caller, as a settled query does.
+  refusedModelSlots: new Map<string, Error>(),
   harnessesLoading: false,
   harnessesError: null as Error | null,
   catalogHarnessesLoading: false,
@@ -269,6 +282,7 @@ const queryMock = vi.hoisted(() => ({
       readonly subscribed: boolean;
     }>,
     modelClients: [] as Array<string | null>,
+    modelRefetches: [] as string[],
     modelProfiles: [] as Array<{
       readonly harnessId: string;
       readonly profileId?: string | null;
@@ -656,6 +670,7 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
     queryMock.calls.modelClients.push(
       client === null ? null : mockHostClientKey(client),
     );
+    const [, rerenderAfterRefetch] = useState(0);
     // See `useGuiHarnessesQueryForClient` above: a `null` client is a
     // permanently-disabled query, never a default-host fallback.
     if (client === null) {
@@ -665,6 +680,23 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
         isError: false,
         error: null,
         refetch: () => Promise.resolve({ data: undefined }),
+      };
+    }
+    const slot = `${harnessId}:${activity.profileId ?? "<ambient>"}`;
+    const refusal = activity.enabled
+      ? queryMock.refusedModelSlots.get(slot)
+      : undefined;
+    if (refusal !== undefined) {
+      return {
+        data: undefined,
+        isPending: false,
+        isError: true,
+        error: refusal,
+        refetch: () => {
+          queryMock.calls.modelRefetches.push(slot);
+          rerenderAfterRefetch((count) => count + 1);
+          return Promise.resolve({ data: undefined });
+        },
       };
     }
     const clientKey = mockHostClientKey(client);
@@ -1408,6 +1440,7 @@ describe("<HarnessModelPicker />", () => {
     queryMock.harnessesByClient = new Map();
     queryMock.modelsByClient = new Map();
     queryMock.selectedModelsByProfile = new Map();
+    queryMock.refusedModelSlots = new Map();
     queryMock.catalogHarnessesByClient = new Map();
     queryMock.unresolvedHostIds = new Set();
     queryMock.endpointAbsentHostIds = new Set();
@@ -1422,6 +1455,7 @@ describe("<HarnessModelPicker />", () => {
     queryMock.calls.models = [];
     queryMock.calls.modelClients = [];
     queryMock.calls.modelProfiles = [];
+    queryMock.calls.modelRefetches = [];
     queryMock.calls.providers = [];
     queryMock.calls.commands = [];
     queryMock.calls.ensurePack = [];
@@ -4383,6 +4417,154 @@ describe("<HarnessModelPicker />", () => {
       draft: null,
       hostId: null,
     });
+  });
+
+  function refuseWorkSlot(
+    code: "PROFILE_NOT_READY" | "E_INVALID_ARGUMENT" | "signed-out-by-person",
+    message: string,
+  ): void {
+    queryMock.providerStates = [
+      providerCliStateWithProfiles({
+        providerId: "claude-code",
+        profiles: claudeProfilesForDropdown(),
+      }),
+    ];
+    queryMock.selectedModelsByProfile.set("claude:work-profile", [
+      model({
+        harnessId: "claude",
+        slug: "claude-work-only",
+        label: "Claude Work only",
+      }),
+    ]);
+    queryMock.refusedModelSlots.set(
+      "claude:work-profile",
+      new HostRpcError({
+        code,
+        message,
+        requestId: "req-refused",
+        method: "agent.gui.listModels",
+        fatalDetails: null,
+      }),
+    );
+    renderPicker({
+      selection: {
+        harnessId: "claude",
+        modelSlug: "claude-opus-4-7",
+        profileId: "work-profile",
+      },
+      createProfileHostId: "host-b",
+    });
+  }
+
+  it.each(["PROFILE_NOT_READY", "E_INVALID_ARGUMENT"] as const)(
+    "asks the host for the browsed account's models again from Try again after %s, and lists them once it answers",
+    async (code) => {
+      const sentence =
+        "The selected provider profile is not ready yet. Try again shortly.";
+      refuseWorkSlot(code, sentence);
+
+      await openPickerByTriggerName("Select model, Work");
+      screen.getByText(sentence);
+      expect(
+        screen.queryByRole("option", { name: "Claude Work only" }),
+      ).toBeNull();
+      const refetchesBefore = queryMock.calls.modelRefetches.length;
+
+      // The host now answers the browsed slot.
+      queryMock.refusedModelSlots.delete("claude:work-profile");
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+      expect(queryMock.calls.modelRefetches.slice(refetchesBefore)).toEqual([
+        "claude:work-profile",
+      ]);
+      expect(
+        await screen.findByRole("option", { name: "Claude Work only" }),
+      ).not.toBeNull();
+      expect(screen.queryByText(sentence)).toBeNull();
+    },
+  );
+
+  it("starts the browsed account's sign-in in Settings from Sign in", async () => {
+    refuseWorkSlot("signed-out-by-person", "Needs a sign-in");
+
+    await openPickerByTriggerName("Select model, Work");
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+    expect(useProvidersFocusStore.getState()).toMatchObject({
+      focusHarnessId: "claude",
+      focusHostId: "host-b",
+      focusTargetHostId: "host-b",
+      focusProfileId: "work-profile",
+      startSignIn: true,
+    });
+    expect(openSettingsMock).toHaveBeenCalledWith({
+      section: "providers",
+      resetToGeneral: false,
+      tab: null,
+      draft: null,
+      hostId: null,
+    });
+  });
+
+  it("withholds Sign in once the account's row reads waiting, before any models refetch", async () => {
+    const sentence = "Needs a sign-in";
+    const workProfiles = (notice: "waiting" | null) =>
+      claudeProfilesForDropdown().map((profile) =>
+        profile.profileId === "work-profile"
+          ? { ...profile, personNotice: notice }
+          : profile,
+      );
+    queryMock.providerStates = [
+      providerCliStateWithProfiles({
+        providerId: "claude-code",
+        profiles: workProfiles(null),
+      }),
+    ];
+    queryMock.refusedModelSlots.set(
+      "claude:work-profile",
+      new HostRpcError({
+        code: "signed-out-by-person",
+        message: sentence,
+        requestId: "req-refused",
+        method: "agent.gui.listModels",
+        fatalDetails: null,
+      }),
+    );
+    useDesktopDialogStore.setState({ reportIssueAvailable: true });
+    try {
+      const harness = pickerHarness({
+        selection: {
+          harnessId: "claude",
+          modelSlug: "claude-opus-4-7",
+          profileId: "work-profile",
+        },
+        createProfileHostId: "host-b",
+      });
+      const { rerender } = render(harness.element(false, undefined));
+      await openPickerByTriggerName("Select model, Work");
+      screen.getByText(sentence);
+      screen.getByRole("button", { name: "Sign in" });
+      const refetchesBefore = queryMock.calls.modelRefetches.length;
+
+      // The providers list answers again with the account waiting; the models
+      // slot is still refused and nothing has refetched it.
+      queryMock.providerStates = [
+        providerCliStateWithProfiles({
+          providerId: "claude-code",
+          profiles: workProfiles("waiting"),
+        }),
+      ];
+      rerender(harness.element(false, undefined));
+
+      await waitFor(() => {
+        expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
+      });
+      expect(screen.getByText(sentence)).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Report issue" })).toBeNull();
+      expect(queryMock.calls.modelRefetches.length).toBe(refetchesBefore);
+    } finally {
+      useDesktopDialogStore.setState({ reportIssueAvailable: false });
+    }
   });
 
   it("opens Settings on the concrete default host behind a following picker", async () => {

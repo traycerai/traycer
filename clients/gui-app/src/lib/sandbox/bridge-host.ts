@@ -1071,8 +1071,15 @@ export class SandboxBridgeHost {
     });
   }
 
-  /** Opens a served page where the document it replaced was being read. */
-  restoreHtmlScroll(scroll: SandboxHtmlScroll): void {
+  /**
+   * Opens a served page where the document it replaced was being read, or
+   * puts back a scroll position Chromium dropped while hidden under
+   * `display:none` (`onlyIfAtTop`).
+   */
+  restoreHtmlScroll(
+    scroll: SandboxHtmlScroll,
+    options: { readonly onlyIfAtTop: boolean },
+  ): void {
     if (
       this.phase !== "ready" ||
       this.options.document.kind !== "served" ||
@@ -1082,7 +1089,7 @@ export class SandboxBridgeHost {
     this.post({
       jsonrpc: "2.0",
       method: "traycer/html/scroll",
-      params: scroll,
+      params: options.onlyIfAtTop ? { ...scroll, onlyIfAtTop: true } : scroll,
     });
   }
 

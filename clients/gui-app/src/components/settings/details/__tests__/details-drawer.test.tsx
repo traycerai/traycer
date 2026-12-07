@@ -42,6 +42,7 @@ import type { ReactNode } from "react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EnvironmentHistoryResponse } from "@traycer/protocol/host/environment/configuration-contracts";
+import type { EnvironmentHostRecordV12 } from "@traycer/protocol/host/environment/contracts";
 import type {
   EnvironmentSecretRemovalV12,
   EnvironmentSecretsListResponseV12,
@@ -346,6 +347,25 @@ describe("the drawer's reader scopes", () => {
   });
 });
 
+function cachedHostRow(
+  hostId: string,
+  kind: "personal" | "sandbox",
+  hostLabel: string,
+): EnvironmentHostRecordV12 {
+  return {
+    hostId,
+    hostLabel,
+    hostPlatform: null,
+    enrolledByUserId: null,
+    kind,
+    boundAt: null,
+    reachable: true,
+    lastReportedAt: null,
+    hasLocalRow: null,
+    applied: [],
+  };
+}
+
 describe("the drawer after a sign-in move", () => {
   it("loads the history again under the refreshed bearer", async () => {
     let reads = 0;
@@ -451,8 +471,8 @@ describe("the all-secrets drawer", () => {
       ],
       {
         hosts: [
-          { hostId: "computer-1", kind: "personal", hostLabel: "dev-box" },
-          { hostId: "sandbox-1", kind: "sandbox", hostLabel: "worker" },
+          cachedHostRow("computer-1", "personal", "dev-box"),
+          cachedHostRow("sandbox-1", "sandbox", "worker"),
         ],
       },
     );
@@ -1322,5 +1342,43 @@ describe("a destroyed host in History", () => {
       "secret_cleanup_confirmed · host_destroyed",
     );
     expect(row.textContent).toContain("Traycer");
+  });
+});
+
+describe("the drawer and a computer with Remote access off", () => {
+  const hostState = (
+    hostId: string,
+    hostName: string,
+    state: "applied" | "not_applied",
+    remoteAccess: { enabled: boolean },
+  ) => ({
+    hostId,
+    hostName,
+    state,
+    reason: state === "applied" ? null : "permission_denied",
+    at: AT,
+    lastReportedAt: AT,
+    remoteAccess,
+  });
+
+  it("names and counts it like any other computer, and reads no hosts route for it", async () => {
+    const harness = mountTeamPage(poolSource("admin"), {
+      "environment.history": () =>
+        history({
+          hostStates: [
+            hostState("host-a", "dev-box", "applied", { enabled: true }),
+            hostState("host-c", "garage-pc", "not_applied", { enabled: false }),
+          ],
+        }),
+    });
+    openDrawer(harness, { kind: "variable", key: "FOO" }, "FOO");
+
+    expect(await screen.findByText("1 not applied on garage-pc")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Open garage-pc" })).toBeTruthy();
+    expect(
+      harness.cloudRequests.filter((request) =>
+        new URL(request.url).pathname.endsWith("/hosts"),
+      ),
+    ).toEqual([]);
   });
 });

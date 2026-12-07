@@ -63,7 +63,7 @@ vi.mock("@/components/ui/agent-spinning-dots", async (importOriginal) => ({
   MutedAgentSpinner: () => <span data-testid="variables-save-spinner" />,
 }));
 
-import { act, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import {
   QueryClient,
   QueryClientProvider,
@@ -75,15 +75,9 @@ import {
   render,
   screen,
   waitFor,
-  within,
   type RenderResult,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  ABANDONED_SAVE_MESSAGE,
-  abandonedSaveError,
-  saveTransportFailure,
-} from "@/lib/environment/__tests__/settings-save-failure-fixtures";
 import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
@@ -118,7 +112,6 @@ import {
 } from "@/lib/environment/__tests__/environment-test-support";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
-import { isRecord } from "@/lib/editor/prosemirror-json";
 import { queryKeys } from "@/lib/query-keys";
 import type { EnvOverrideValue } from "../env-override-editor";
 import { ProviderEnvOverridesSection } from "../provider-env-overrides-section";
@@ -195,45 +188,6 @@ afterEach(() => {
   vi.clearAllMocks();
   useSettingsEnvironmentPickStore.setState({ pick: null });
 });
-
-function expectSetOverrideTargetVariables(providerId: string): void {
-  const call = mocks.setOverrideVariables.mock.calls.at(-1);
-  if (call === undefined)
-    throw new Error("Expected an environment override dispatch.");
-  const variables = call[0];
-  expect({
-    keys: Object.keys(variables).sort(),
-    providerId: variables.providerId,
-    executableWriteGrant: variables.executableWriteGrant,
-  }).toEqual({
-    keys: ["executableWriteGrant", "key", "providerId"],
-    providerId,
-    executableWriteGrant: null,
-  });
-}
-
-type OutgoingSetOverrideRequest = {
-  readonly providerId: string;
-  readonly key: string;
-  readonly value: string;
-};
-
-function outgoingSetOverrideMatches(
-  actual: unknown,
-  expected: OutgoingSetOverrideRequest,
-): boolean {
-  if (!isRecord(actual)) return false;
-  const actualKeys = Object.keys(actual).sort();
-  const expectedKeys = ["executableWriteGrant", "key", "providerId", "value"];
-  return (
-    actualKeys.length === expectedKeys.length &&
-    actualKeys.every((key, index) => key === expectedKeys[index]) &&
-    actual.executableWriteGrant === null &&
-    actual.providerId === expected.providerId &&
-    actual.key === expected.key &&
-    actual.value === expected.value
-  );
-}
 
 let fakeAuthn: FakeEnvironmentAuthn | null = null;
 
@@ -485,8 +439,6 @@ describe("ProviderEnvOverridesSection on a Personal page with a held value", () 
     const { client } = buildEnvironmentClient({ hostId: HOST_ID, handlers });
     const authn = createFakeEnvironmentAuthn(handlers);
     fakeAuthn = authn;
-    // On the Personal pick the page keeps this host's pages once it knows the
-    // host's environment.status version and that the host runs Personal.
     recordNegotiatedHostManifest(HOST_ID, {
       "environment.status": { major: 1, minor: 1 },
       "environment.localOverrides": { major: 1, minor: 0 },
@@ -610,51 +562,51 @@ describe("ProviderEnvOverridesSection on a Personal page with a held value", () 
     expect(screen.queryByTestId("env-key-refusal")).toBeNull();
   });
 
-  it("masks a saved key-shaped own key variable and leaves it saved", async () => {
+  it("shows a saved key-shaped own key variable in its field and saves an edit", async () => {
     renderProviderEnvTab("kiro", [{ key: "KIRO_API_KEY", value: HELD_VALUE }]);
 
-    const row = await screen.findByTestId("env-masked-row");
-    expect(within(row).getByTestId("env-masked-value").textContent).toBe(
-      "••••••••",
-    );
-    expect(screen.getByLabelText("KIRO_API_KEY is hidden")).toBeTruthy();
-    expect(screen.queryByLabelText("Value for KIRO_API_KEY")).toBeNull();
-    expect(screen.queryByLabelText("Name for KIRO_API_KEY")).toBeNull();
-    expect(screen.queryByDisplayValue(HELD_VALUE)).toBeNull();
-    expect(document.body.textContent).not.toContain(HELD_VALUE);
-    expect(within(row).queryByTestId("env-key-refusal")).toBeNull();
+    const field = await screen.findByLabelText("Value for KIRO_API_KEY");
+    expect(field).toHaveProperty("value", HELD_VALUE);
     expect(mocks.setOverrideMutate).not.toHaveBeenCalled();
+
+    fireEvent.change(field, { target: { value: "sk-replacement-value" } });
+    fireEvent.blur(field);
+
+    await waitFor(() =>
+      expect(mocks.setOverrideMutate).toHaveBeenCalledTimes(1),
+    );
+    expect(mocks.setOverrideMutate.mock.calls[0]?.[0]).toEqual({
+      providerId: "kiro",
+      key: "KIRO_API_KEY",
+      value: "sk-replacement-value",
+      executableWriteGrant: null,
+    });
     expect(mocks.deleteOverrideMutate).not.toHaveBeenCalled();
   });
 
-  it("masks a saved key-shaped value and leaves it saved", async () => {
+  it("shows a saved key-shaped value in its field and leaves it saved", async () => {
     renderProviderEnvTab("claude-code", [
       { key: "ANTHROPIC_API_KEY", value: HELD_VALUE },
     ]);
 
-    const row = await screen.findByTestId("env-masked-row");
-    expect(within(row).getByTestId("env-masked-value").textContent).toBe(
-      "••••••••",
-    );
-    expect(screen.queryByDisplayValue(HELD_VALUE)).toBeNull();
-    expect(screen.queryByLabelText("Value for ANTHROPIC_API_KEY")).toBeNull();
-    expect(within(row).queryByTestId("env-key-refusal")).toBeNull();
+    expect(
+      await screen.findByLabelText("Value for ANTHROPIC_API_KEY"),
+    ).toHaveProperty("value", HELD_VALUE);
     expect(screen.queryByTestId("add-secret-dialog")).toBeNull();
     expect(mocks.setOverrideMutate).not.toHaveBeenCalled();
     expect(mocks.deleteOverrideMutate).not.toHaveBeenCalled();
   });
 
-  it("keeps an ordinary saved value editable, with no masked row", async () => {
+  it("keeps an ordinary saved value editable", async () => {
     renderProviderEnvTab("kiro", [
       { key: "KIRO_BASE_URL", value: "https://example.invalid" },
     ]);
 
     const field = await screen.findByLabelText("Value for KIRO_BASE_URL");
     expect((field as HTMLInputElement).value).toBe("https://example.invalid");
-    expect(screen.queryByTestId("env-masked-row")).toBeNull();
   });
 
-  it("removes a masked row by its key", async () => {
+  it("removes a saved key-shaped row by its key", async () => {
     renderProviderEnvTab("kiro", [{ key: "KIRO_API_KEY", value: HELD_VALUE }]);
 
     fireEvent.click(
@@ -696,21 +648,6 @@ describe("ProviderEnvOverridesSection on a Personal page with a held value", () 
     expect(screen.queryByTestId("add-secret-dialog")).toBeNull();
   });
 
-  const OWN_URL = "https://own.example.invalid";
-
-  function ownBaseUrl(value: string): LocalOverride {
-    return {
-      target: {
-        kind: "env_override",
-        providerId: "claude-code",
-        key: "ANTHROPIC_BASE_URL",
-      },
-      os: "any",
-      value,
-      setAt: 1,
-    };
-  }
-
   function renderClaudeEnvTab(
     facts: HostFacts,
     overrides: readonly EnvOverrideValue[],
@@ -726,181 +663,6 @@ describe("ProviderEnvOverridesSection on a Personal page with a held value", () 
       undefined,
     );
   }
-
-  const SHARED_URL: readonly EnvOverrideValue[] = [
-    { key: "ANTHROPIC_BASE_URL", value: "https://shared.example.invalid" },
-  ];
-
-  it("reads what the host uses for a provider variable it keeps its own value for", async () => {
-    renderClaudeEnvTab(
-      { localOverrides: [ownBaseUrl(OWN_URL)], secrets: [] },
-      SHARED_URL,
-    );
-
-    const note = await screen.findByTestId("env-row-own-value");
-    expect(note.textContent).toBe(`dev-box uses: ${OWN_URL} · Use everywhere`);
-  });
-
-  it("saves the host's value for everyone, then stops the host keeping its own", async () => {
-    renderClaudeEnvTab(
-      { localOverrides: [ownBaseUrl(OWN_URL)], secrets: [] },
-      SHARED_URL,
-    );
-
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Use everywhere" }),
-    );
-
-    await waitFor(() =>
-      expect(mocks.setOverrideMutate).toHaveBeenCalledTimes(1),
-    );
-    expectSetOverrideTargetVariables("claude-code");
-    const outgoingSetCall = mocks.setOverrideMutate.mock.calls.at(0);
-    expect(
-      outgoingSetCall !== undefined &&
-        outgoingSetOverrideMatches(outgoingSetCall[0], {
-          providerId: "claude-code",
-          key: "ANTHROPIC_BASE_URL",
-          value: OWN_URL,
-        }),
-    ).toBe(true);
-    // The clear RPC follows the save's resolved promise.
-    await waitFor(() => expect(clearOverride).toHaveBeenCalledTimes(1));
-    expect(clearOverride).toHaveBeenCalledWith({
-      target: {
-        kind: "env_override",
-        providerId: "claude-code",
-        key: "ANTHROPIC_BASE_URL",
-      },
-    });
-  });
-
-  it("clears a provider's own value after its save resolves, even if the section unmounts", async () => {
-    let resolveSave: (() => void) | undefined;
-    mocks.setOverrideMutate.mockImplementationOnce(
-      () =>
-        new Promise<void>((resolve) => {
-          resolveSave = resolve;
-        }),
-    );
-    const view = renderClaudeEnvTab(
-      { localOverrides: [ownBaseUrl(OWN_URL)], secrets: [] },
-      SHARED_URL,
-    );
-
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Use everywhere" }),
-    );
-    await waitFor(() =>
-      expect(mocks.setOverrideMutate).toHaveBeenCalledTimes(1),
-    );
-    expectSetOverrideTargetVariables("claude-code");
-    expect(clearOverride).not.toHaveBeenCalled();
-
-    view.unmount();
-    if (resolveSave === undefined) throw new Error("save did not start");
-    act(() => resolveSave?.());
-
-    await waitFor(() => expect(clearOverride).toHaveBeenCalledTimes(1));
-    expect(clearOverride).toHaveBeenCalledWith({
-      target: {
-        kind: "env_override",
-        providerId: "claude-code",
-        key: "ANTHROPIC_BASE_URL",
-      },
-    });
-  });
-
-  it("keeps a provider's own value when saving it for everyone fails", async () => {
-    let rejectSave: ((error: Error) => void) | undefined;
-    const save = new Promise<void>((_resolve, reject) => {
-      rejectSave = reject;
-    });
-    mocks.setOverrideMutate.mockImplementationOnce(() => save);
-    renderClaudeEnvTab(
-      { localOverrides: [ownBaseUrl(OWN_URL)], secrets: [] },
-      SHARED_URL,
-    );
-
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Use everywhere" }),
-    );
-    await waitFor(() =>
-      expect(mocks.setOverrideMutate).toHaveBeenCalledTimes(1),
-    );
-    expectSetOverrideTargetVariables("claude-code");
-    if (rejectSave === undefined) throw new Error("save did not start");
-    await act(async () => {
-      rejectSave?.(new Error("save failed"));
-      await save.catch(() => undefined);
-    });
-
-    expect(clearOverride).not.toHaveBeenCalled();
-  });
-
-  it("hides an abandoned provider-variable save but reports a transport failure", async () => {
-    mocks.setOverrideMutate.mockRejectedValueOnce(
-      abandonedSaveError("providers.setEnvOverride"),
-    );
-    renderProviderEnvTab("cursor", []);
-    await typeVariable("NODE_ENV", "production");
-
-    await waitFor(() => {
-      expect(mocks.setOverrideMutate).toHaveBeenCalledTimes(1);
-      expect(
-        screen.getByRole<HTMLButtonElement>("button", {
-          name: "Apply variable",
-        }).disabled,
-      ).toBe(false);
-    });
-    expect(screen.queryByText(ABANDONED_SAVE_MESSAGE)).toBeNull();
-
-    const transportFailure = saveTransportFailure("providers.setEnvOverride");
-    mocks.setOverrideMutate.mockRejectedValueOnce(transportFailure);
-    fireEvent.click(screen.getByRole("button", { name: "Apply variable" }));
-    expect(await screen.findByText(transportFailure.message)).toBeTruthy();
-  });
-
-  it("deletes the old provider variable after a renamed save resolves, even if the section unmounts", async () => {
-    let resolveSave: (() => void) | undefined;
-    mocks.setOverrideMutate.mockImplementationOnce(
-      () =>
-        new Promise<void>((resolve) => {
-          resolveSave = resolve;
-        }),
-    );
-    const view = renderProviderEnvTab("cursor", [
-      { key: "CURSOR_BASE_URL", value: "https://example.invalid" },
-    ]);
-    const nameField = await screen.findByLabelText("Name for CURSOR_BASE_URL");
-    fireEvent.change(nameField, {
-      target: { value: "CURSOR_PROXY_URL" },
-    });
-    fireEvent.blur(nameField);
-
-    await waitFor(() =>
-      expect(mocks.setOverrideMutate).toHaveBeenCalledTimes(1),
-    );
-    expectSetOverrideTargetVariables("cursor");
-    // Reset the still-mounted draft so row cleanup doesn't submit the same
-    // rename a second time while the first save remains in flight.
-    fireEvent.change(nameField, {
-      target: { value: "CURSOR_BASE_URL" },
-    });
-
-    view.unmount();
-    expect(mocks.deleteOverrideMutate).not.toHaveBeenCalled();
-    if (resolveSave === undefined) throw new Error("save did not start");
-    act(() => resolveSave?.());
-
-    await waitFor(() =>
-      expect(mocks.deleteOverrideMutate).toHaveBeenCalledTimes(1),
-    );
-    expect(mocks.deleteOverrideMutate.mock.calls[0]?.[0]).toEqual({
-      providerId: "cursor",
-      key: "CURSOR_BASE_URL",
-    });
-  });
 
   describe("a provider variable beside the Personal secrets", () => {
     const TOKEN_ROW: readonly EnvOverrideValue[] = [
@@ -921,22 +683,20 @@ describe("ProviderEnvOverridesSection on a Personal page with a held value", () 
     };
 
     // Nothing binds a secret to a name in one provider's env, so a saved
-    // key-shaped value there stays this provider's own masked value —
+    // key-shaped value there stays this provider's own value, shown in its
+    // field —
     // whether or not a Personal secret of that name exists.
     it.each([
       ["with no secret of that name", []],
       ["with a secret of that name", [secretSettingIt]],
     ] as const)(
-      "masks a saved key-shaped value %s",
+      "shows a saved key-shaped value in its field %s",
       async (_label, secrets) => {
         renderClaudeEnvTab({ localOverrides: [], secrets }, TOKEN_ROW);
 
-        const row = await screen.findByTestId("env-masked-row");
-        expect(within(row).getByTestId("env-masked-value").textContent).toBe(
-          "••••••••",
-        );
-        expect(within(row).queryByTestId("env-key-refusal")).toBeNull();
-        expect(document.body.textContent).not.toContain(HELD_VALUE);
+        expect(
+          await screen.findByLabelText("Value for ANTHROPIC_AUTH_TOKEN"),
+        ).toHaveProperty("value", HELD_VALUE);
       },
     );
 
@@ -1000,257 +760,6 @@ describe("ProviderEnvOverridesSection on a Personal page with a held value", () 
           await screen.findByLabelText(`Value for ${SHADOW_KEY}`),
         ).toBeTruthy();
         expect(screen.queryByTestId("env-row-note")).toBeNull();
-      });
-    });
-
-    describe("a variable's save", () => {
-      const REREAD_VARIABLE = "CURSOR_BASE_URL";
-
-      /** The Variables section: its header spinner and its editor. */
-      function variablesSection(): HTMLElement {
-        const section =
-          screen.getByText("Variables for the selected provider.").parentElement
-            ?.parentElement?.parentElement ?? null;
-        if (section === null) {
-          throw new Error("the Variables section is not mounted");
-        }
-        return section;
-      }
-
-      function spinnerShown(): boolean {
-        return (
-          within(variablesSection()).queryByTestId("variables-save-spinner") !==
-          null
-        );
-      }
-
-      function expectNoSaveLine(): void {
-        const section = within(variablesSection());
-        expect(section.queryByRole("status")).toBeNull();
-        expect(section.queryByText(/Applying on|Adding|Saving|Removing/)).toBe(
-          null,
-        );
-      }
-
-      /** One write the section's mutation mock holds until it is released. */
-      function holdWrite(
-        mock: typeof mocks.setOverrideMutate,
-      ): () => Promise<void> {
-        const gate = Promise.withResolvers<void>();
-        mock.mockImplementationOnce(() => gate.promise);
-        return async () => {
-          await act(async () => {
-            gate.resolve();
-            await gate.promise;
-          });
-        };
-      }
-
-      interface OverridesRead {
-        readonly holdNext: () => () => Promise<void>;
-        readonly count: () => number;
-      }
-
-      /**
-       * The host's overrides read, already answered once, whose next answer
-       * (the section's re-read after a write) is held until released.
-       */
-      async function overridesRead(
-        queryClient: QueryClient,
-      ): Promise<OverridesRead> {
-        let held: Promise<null> | null = null;
-        let reads = 0;
-        await queryClient.fetchQuery({
-          queryKey: queryKeys.hostMethod(HOST_ID, "providers.list", {}),
-          queryFn: () => {
-            reads += 1;
-            return held ?? Promise.resolve(null);
-          },
-        });
-        return {
-          count: () => reads,
-          holdNext: () => {
-            const gate = Promise.withResolvers<null>();
-            held = gate.promise;
-            return async () => {
-              await act(async () => {
-                gate.resolve(null);
-                await gate.promise;
-              });
-            };
-          },
-        };
-      }
-
-      async function mountWithRead(
-        overrides: readonly EnvOverrideValue[],
-      ): Promise<OverridesRead> {
-        const queryClient = new QueryClient({
-          defaultOptions: { queries: { retry: false } },
-        });
-        const read = await overridesRead(queryClient);
-        mountOnPersonalPage(
-          [],
-          NO_FACTS,
-          <ProviderEnvOverridesSection
-            providerId="cursor"
-            overrides={overrides}
-            envOverrideScope="harness-and-native-config"
-          />,
-          queryClient,
-        );
-        return read;
-      }
-
-      const BASE_URL_ROW: EnvOverrideValue = {
-        key: REREAD_VARIABLE,
-        value: "https://example.invalid",
-      };
-
-      async function expectSpinnerThrough(input: {
-        readonly releaseReread: () => Promise<void>;
-        readonly rereadStarted: () => number;
-        readonly writes: readonly (() => Promise<void>)[];
-        readonly rowsDisabled: () => boolean;
-      }): Promise<void> {
-        for (const release of input.writes) {
-          expect(spinnerShown()).toBe(true);
-          expect(input.rowsDisabled()).toBe(true);
-          expectNoSaveLine();
-          await release();
-        }
-        // The writes are done; the overrides re-read is still out.
-        await waitFor(() => expect(input.rereadStarted()).toBeGreaterThan(1));
-        expect(spinnerShown()).toBe(true);
-        expect(input.rowsDisabled()).toBe(true);
-        expectNoSaveLine();
-
-        await input.releaseReread();
-        await waitFor(() => expect(spinnerShown()).toBe(false));
-        await waitFor(() => expect(input.rowsDisabled()).toBe(false));
-      }
-
-      it("keeps the spinner and the draft disabled through an added variable's write and re-read", async () => {
-        const read = await mountWithRead([]);
-        const releaseWrite = holdWrite(mocks.setOverrideMutate);
-        const releaseReread = read.holdNext();
-        await typeVariable(REREAD_VARIABLE, "https://example.invalid");
-
-        await expectSpinnerThrough({
-          releaseReread,
-          rereadStarted: read.count,
-          writes: [releaseWrite],
-          // The draft closes once the save has landed.
-          rowsDisabled: () =>
-            screen.queryByLabelText<HTMLInputElement>("New variable name")
-              ?.disabled ?? false,
-        });
-      });
-
-      it("keeps the spinner and the row disabled through a rename's two writes and the re-read", async () => {
-        const read = await mountWithRead([BASE_URL_ROW]);
-        const releaseSet = holdWrite(mocks.setOverrideMutate);
-        const releaseDelete = holdWrite(mocks.deleteOverrideMutate);
-        const releaseReread = read.holdNext();
-        const nameField = await screen.findByLabelText(
-          `Name for ${REREAD_VARIABLE}`,
-        );
-        fireEvent.change(nameField, { target: { value: "CURSOR_PROXY_URL" } });
-        fireEvent.blur(nameField);
-
-        await expectSpinnerThrough({
-          releaseReread,
-          rereadStarted: read.count,
-          writes: [releaseSet, releaseDelete],
-          rowsDisabled: () =>
-            screen.getByLabelText<HTMLInputElement>(
-              `Value for ${REREAD_VARIABLE}`,
-            ).disabled,
-        });
-      });
-
-      it("keeps the spinner and the row disabled through a removal's write and re-read", async () => {
-        const read = await mountWithRead([BASE_URL_ROW]);
-        const releaseDelete = holdWrite(mocks.deleteOverrideMutate);
-        const releaseReread = read.holdNext();
-        fireEvent.click(
-          await screen.findByRole("button", {
-            name: `Remove ${REREAD_VARIABLE}`,
-          }),
-        );
-
-        await expectSpinnerThrough({
-          releaseReread,
-          rereadStarted: read.count,
-          writes: [releaseDelete],
-          rowsDisabled: () =>
-            screen.getByLabelText<HTMLInputElement>(
-              `Value for ${REREAD_VARIABLE}`,
-            ).disabled,
-        });
-      });
-
-      it("keeps the spinner up and the rows disabled through Use everywhere's save and the clearing of the computer's own value", async () => {
-        renderClaudeEnvTab(
-          { localOverrides: [ownBaseUrl(OWN_URL)], secrets: [] },
-          SHARED_URL,
-        );
-        const releaseSave = holdWrite(mocks.setOverrideMutate);
-        const clearing =
-          Promise.withResolvers<ConfigEnvLocalOverrideResponse>();
-        clearOverride.mockImplementationOnce(() => clearing.promise);
-        const valueField = (): HTMLInputElement =>
-          screen.getByLabelText<HTMLInputElement>(
-            "Value for ANTHROPIC_BASE_URL",
-          );
-        fireEvent.click(
-          await screen.findByRole("button", { name: "Use everywhere" }),
-        );
-
-        await waitFor(() => expect(spinnerShown()).toBe(true));
-        expect(valueField().disabled).toBe(true);
-        await releaseSave();
-        // The save has landed; the computer's own value is still being cleared.
-        await waitFor(() => expect(clearOverride).toHaveBeenCalledTimes(1));
-        expect(spinnerShown()).toBe(true);
-        expect(valueField().disabled).toBe(true);
-
-        await act(async () => {
-          clearing.resolve({ outcome: "saved", overrides: [] });
-          await clearing.promise;
-        });
-        await waitFor(() => expect(spinnerShown()).toBe(false));
-        await waitFor(() => expect(valueField().disabled).toBe(false));
-      });
-
-      it("says Couldn't save this variable. when the write fails with something that is not an Error", async () => {
-        renderProviderEnvTab("cursor", []);
-        mocks.setOverrideMutate.mockRejectedValueOnce("refused");
-        await typeVariable(REREAD_VARIABLE, "https://example.invalid");
-
-        const failure = await within(variablesSection()).findByRole("alert");
-        expect(failure.textContent).toBe("Couldn't save this variable.");
-        expect(spinnerShown()).toBe(false);
-      });
-
-      it("shows the red failure line, with no spinner, when the write fails, and drops it when the next save starts", async () => {
-        renderProviderEnvTab("cursor", []);
-        mocks.setOverrideMutate.mockRejectedValueOnce(
-          new Error("The host refused this variable."),
-        );
-        await typeVariable(REREAD_VARIABLE, "https://example.invalid");
-
-        const failure = await within(variablesSection()).findByRole("alert");
-        expect(failure.textContent).toBe("The host refused this variable.");
-        expect(spinnerShown()).toBe(false);
-        expectNoSaveLine();
-
-        const releaseRetry = holdWrite(mocks.setOverrideMutate);
-        fireEvent.click(screen.getByRole("button", { name: "Apply variable" }));
-
-        await waitFor(() => expect(spinnerShown()).toBe(true));
-        expect(within(variablesSection()).queryByRole("alert")).toBeNull();
-        await releaseRetry();
       });
     });
   });

@@ -1,3 +1,7 @@
+import {
+  SettingsDefaultHost,
+  useOpenSettingsHost,
+} from "@/components/settings/settings-default-host";
 import type { ReactNode } from "react";
 import { ArtifactProofRoute } from "@/routes/settings-dev-artifact-proof-route-components";
 import { CanvasProofRoute } from "@/routes/settings-dev-canvas-proof-route-components";
@@ -6,7 +10,7 @@ import { SettingsDensityContext } from "@/providers/settings-density-context";
 import { SettingsSidebar } from "@/components/settings/settings-sidebar";
 import {
   isSettingsSectionVisible,
-  RETIRED_SECTION_REPLACEMENTS,
+  shownSettingsSection,
   type SettingsSectionId,
 } from "@/lib/settings-sections";
 import { BrowserSettingsPanel } from "@/components/settings/panels/browser-settings-panel";
@@ -31,7 +35,6 @@ import {
   ProvidersSettingsPanel,
   SkillsSettingsPanel,
 } from "@/components/settings/panels/providers-settings-panel";
-import { MachineSetupSettingsPanel } from "@/components/settings/panels/machine-setup-settings-panel";
 import { AgentsSettingsPanel } from "@/components/settings/panels/agents-settings-panel";
 import { AgentMemoriesSettingsPanel } from "@/components/settings/panels/agent-memories-settings-panel";
 import { PermissionsSettingsPanel } from "@/components/settings/panels/permissions-settings-panel";
@@ -67,11 +70,12 @@ export function SettingsModalContent(
   props: SettingsModalContentProps,
 ): ReactNode {
   const { setSection } = useSystemTabModalActions();
-  const requested: SettingsSectionId = props.section ?? "general";
-  const section: SettingsSectionId = isSettingsSectionVisible(requested)
-    ? requested
-    : (RETIRED_SECTION_REPLACEMENTS[requested] ?? "general");
-  return (
+  const shown = shownSettingsSection(props.section ?? "general");
+  const section: SettingsSectionId = isSettingsSectionVisible(shown)
+    ? shown
+    : "general";
+  const held = useOpenSettingsHost();
+  const content = (
     <SettingsDensityContext.Provider value="compact">
       <div className="flex min-h-0 min-w-0 flex-1">
         <SettingsSidebar
@@ -94,6 +98,7 @@ export function SettingsModalContent(
       </div>
     </SettingsDensityContext.Provider>
   );
+  return <SettingsDefaultHost value={held}>{content}</SettingsDefaultHost>;
 }
 
 /**
@@ -107,8 +112,8 @@ const SETTINGS_PANELS = {
   "getting-started": GettingStartedSettingsPanel,
   general: GeneralSettingsPanel,
   browser: BrowserSettingsPanel,
-  // Retired: `SettingsModalContent` opens their replacement instead
-  // (`RETIRED_SECTION_REPLACEMENTS`), as their routes redirect there.
+  // Retired: `SettingsPanelForSection` shows their replacement instead
+  // (`shownSettingsSection`), as their routes redirect there.
   "browser-agent-access": PermissionsSettingsPanel,
   appearance: AppearanceSettingsPanel,
   layout: LayoutSettingsPanel,
@@ -120,7 +125,7 @@ const SETTINGS_PANELS = {
   "mcp-servers": McpServersSettingsPanel,
   skills: SkillsSettingsPanel,
   "agent-definitions": AgentsSettingsPanel,
-  "machine-setup": MachineSetupSettingsPanel,
+  "machine-setup": SandboxesSettingsPanel,
   // Retired with notification hooks; opens Alerts like its route.
   notifications: AlertsSettingsPanel,
   permissions: PermissionsSettingsPanel,
@@ -146,7 +151,9 @@ const SETTINGS_PANELS = {
 export function SettingsPanelForSection(props: {
   readonly section: SettingsSectionId;
 }): ReactNode {
-  const { section } = props;
+  // Resolved before anything reads it: a tab can remember a retired section's
+  // path without its route's redirect ever running.
+  const section = shownSettingsSection(props.section);
   // The one mount point for the settings-search reveal watcher, and the reason
   // it sits here rather than in either surface: both the modal and the routed
   // tab render their panel THROUGH this function, so one watcher covers both

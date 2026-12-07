@@ -61,6 +61,7 @@ import {
   destroySandboxViaHttp,
   fetchSandboxCatalogueViaHttp,
   fetchSandboxCostViaHttp,
+  fetchSandboxViaHttp,
   fetchTraycerModelsViaHttp,
   getSandboxAutomationViaHttp,
   keepSandboxViaHttp,
@@ -769,6 +770,20 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
   );
 
   bridge.handleInvoke(
+    RunnerHostInvoke.getSandbox,
+    async (_event, bearerToken: unknown, sandboxId: unknown) => {
+      assertString(bearerToken, "getSandbox.bearerToken");
+      assertString(sandboxId, "getSandbox.sandboxId");
+      return fetchSandboxViaHttp(
+        config.serverBaseUrl,
+        bearerToken,
+        await iapProxyToken(),
+        sandboxId,
+      );
+    },
+  );
+
+  bridge.handleInvoke(
     RunnerHostInvoke.getSandboxCatalogue,
     async (_event, bearerToken: unknown, context: unknown) => {
       assertString(bearerToken, "getSandboxCatalogue.bearerToken");
@@ -1192,6 +1207,11 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
         typeof request.key !== "string"
       )
         return { kind: "failed" };
+      // An older renderer names no computer, which authn answers as before.
+      const expectedHostId =
+        "expectedHostId" in request ? request.expectedHostId : null;
+      if (expectedHostId !== null && typeof expectedHostId !== "string")
+        return { kind: "failed" };
       return replaceEnvironmentApiKeyViaHttp(
         bridge.options.authnBaseUrl,
         bearerToken,
@@ -1200,6 +1220,7 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
           profileId: request.profileId,
           harnessId: request.harnessId,
           key: request.key,
+          expectedHostId,
         },
       );
     },

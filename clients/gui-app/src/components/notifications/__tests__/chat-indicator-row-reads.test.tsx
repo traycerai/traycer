@@ -29,6 +29,7 @@ import { createAppQueryClient } from "@/lib/query-client";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
+import type { SurfaceNotificationIndicators } from "@/stores/notifications/notification-indicator-state";
 
 /**
  * What the rows of a surface asking about several requests' worth of chats
@@ -55,6 +56,31 @@ const LAST = CHAT_IDS[CHUNK * 2];
 const clientsByHostId = vi.hoisted((): { value: Map<string, unknown> } => ({
   value: new Map(),
 }));
+vi.mock("@/lib/host", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/host")>();
+  return {
+    ...actual,
+    useHostBinding: () => ({
+      hostClient: {
+        createRequesterForHostId: (hostId: string) =>
+          clientsByHostId.value.get(hostId) ?? null,
+      },
+    }),
+  };
+});
+vi.mock("@/hooks/host/use-host-directory-reading", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/host/use-host-directory-reading")
+    >();
+  return {
+    ...actual,
+    useHostDirectoryReading: () => ({
+      entries: [mockLocalHostEntry],
+      loading: false,
+    }),
+  };
+});
 const feedMode = vi.hoisted((): { value: "local" | "cloud" } => ({
   value: "local",
 }));
@@ -282,6 +308,16 @@ const Row = memo(function Row(props: {
   return <span data-testid={`row-${rowIdOf(props.spec)}`}>{shown}</span>;
 });
 
+function EpicRollupProbe(): ReactNode {
+  const state = useSurfaceNotificationIndicatorState(
+    { epicId: "epic-1" },
+    null,
+  );
+  return (
+    <span data-testid="epic-rollup">{state.unreadDone ? "done" : ""}</span>
+  );
+}
+
 function rowsOf(
   specs: ReadonlyArray<RowSpec>,
   log: RenderedRow[],
@@ -349,6 +385,97 @@ afterEach(() => {
 });
 
 describe("rows of a surface whose requests answer one by one", () => {
+  it("clears the settled chat dot and inherited epic rollup while the pane stays mounted", async () => {
+    const harness = createHarness();
+    const chat = rowOf(FIRST);
+    const litRollup: SurfaceNotificationIndicators = {
+      epics: { "epic-1": lit({ unreadDone: true, unreadCount: 1 }) },
+      chats: {},
+    };
+    const clearRollup: SurfaceNotificationIndicators = {
+      epics: { "epic-1": lit({ unreadCount: 0 }) },
+      chats: {},
+    };
+    const tree = (rollup: SurfaceNotificationIndicators) => (
+      <QueryClientProvider client={harness.queryClient}>
+        <NotificationIndicatorsProvider indicators={rollup}>
+          <ChatIndicatorHostScopes
+            freshnessMode="base"
+            scopes={chatIndicatorHostScopes(
+              CHAT_IDS.slice(0, 5).map((chatId) => ({
+                hostId: HOST_ID,
+                chatId,
+              })),
+            )}
+          >
+            {rowsOf([chat], [])}
+            <EpicRollupProbe />
+          </ChatIndicatorHostScopes>
+        </NotificationIndicatorsProvider>
+      </QueryClientProvider>
+    );
+    const view = render(tree(litRollup));
+    await expectReads(harness, 1);
+    await answerChunk(harness, 0, { [FIRST]: lit({ unreadDone: true }) });
+    await expectShown(chat, "unreadDone");
+    expect(screen.getByTestId("epic-rollup").textContent).toBe("done");
+
+    view.rerender(tree(clearRollup));
+    refresh(harness);
+    await expectReads(harness, 2);
+    await answerRead(latestRead(harness, 0), {});
+    await expectShown(chat, "");
+    await vi.waitFor(() => {
+      expect(screen.getByTestId("epic-rollup").textContent).toBe("");
+    });
+  });
+
+  it("matches visible main rekey behavior: new keys start empty and each answered chunk replaces its own dots", async () => {
+    const harness = createHarness();
+    const initialIds = CHAT_IDS.slice(0, 5);
+    const rekeyedIds = CHAT_IDS.slice(0, CHUNK + 5);
+    const cleared = rowOf(FIRST);
+    const laterChunk = rowOf(CHAT_IDS[CHUNK + 1]);
+    const log: RenderedRow[] = [];
+    const rows = [cleared, laterChunk];
+    const tree = (chatIds: ReadonlyArray<string>) => (
+      <QueryClientProvider client={harness.queryClient}>
+        <ChatIndicatorHostScopes
+          freshnessMode="base"
+          scopes={chatIndicatorHostScopes(
+            chatIds.map((chatId) => ({ hostId: HOST_ID, chatId })),
+          )}
+        >
+          {rowsOf(rows, log)}
+        </ChatIndicatorHostScopes>
+      </QueryClientProvider>
+    );
+    const view = render(tree(initialIds));
+    await expectReads(harness, 1);
+    await answerChunk(harness, 0, {
+      [FIRST]: lit({ pendingFork: true }),
+      [CHAT_IDS[CHUNK + 1]]: lit({ unreadDone: true }),
+    });
+    await expectShown(cleared, "pendingFork");
+
+    view.rerender(tree(rekeyedIds));
+    await expectReads(harness, 3);
+    expect(shownBy(cleared)).toBe("");
+    expect(shownBy(laterChunk)).toBe("");
+
+    await answerChunk(harness, 0, {
+      [FIRST]: lit({ pendingApproval: true }),
+    });
+    await expectShown(cleared, "pendingApproval");
+    expect(shownBy(laterChunk)).toBe("");
+
+    await answerChunk(harness, 1, {
+      [CHAT_IDS[CHUNK + 1]]: lit({ unreadDone: true }),
+    });
+    await expectShown(laterChunk, "unreadDone");
+    expect(shownBy(cleared)).toBe("pendingApproval");
+  });
+
   it("draws each request's dots as it answers, before the others have", async () => {
     const harness = createHarness();
     renderScope(harness, SPOT_ROWS, []);

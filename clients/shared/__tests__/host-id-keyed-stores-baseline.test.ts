@@ -242,9 +242,10 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     reason: "The compatibility probe's anchor per host",
     ref: "desktop-v1.5.4:clients/gui-app/src/lib/host/compatibility-state.ts:67",
   },
-  "gui-app/src/lib/host/host-directory-service.ts::seenHostIds": {
+  "gui-app/src/lib/host/host-directory-service.ts::byId": {
     class: "NOT-AN-ANSWER",
-    reason: "Directory rows (registry), not a host answer",
+    reason:
+      "Directory rows (registry rows and the local process row) by host id, not a host answer. It is built with the snapshot from `localEntry`, `remoteEntries` and `lastKnownLocalHostId`, and replaced when any of them is, so it never serves a row the current directory does not hold",
   },
   "gui-app/src/lib/host/host-door-retry.ts::rebuildOwners": {
     class: "NOT-AN-ANSWER",
@@ -340,6 +341,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     reason:
       "Liveness evidence keyed by session inside the host id; a restart is itself an evidence event, so the per-host lifetime is the design",
     ref: "desktop-v1.5.4:clients/shared/host-selection/selection-authority-engine.ts:762",
+  },
+  "shared/host-selection/selection-authority-engine.ts::departures": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "Selection history tracks departed computers and their return stability, not host answers",
   },
   "shared/host-selection/selection-authority-engine.ts::dialStalls": {
     class: "HOST-ID-LIFETIME",

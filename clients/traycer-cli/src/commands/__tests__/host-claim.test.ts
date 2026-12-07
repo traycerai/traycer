@@ -112,15 +112,30 @@ let requests: Array<{
   readonly init: RequestInit | undefined;
 }> = [];
 let events: string[] = [];
+let onReleaseEvent: (() => void) | null = null;
 let ownership: HostOwnership = {
   hostId: HOST_ID,
   owner: { kind: "team", id: TEAM_ID, name: "acme" },
   kind: "personal",
-  remoteAccess: true,
+  sharingGeneration: 4,
+  environmentId: null,
 };
+let claimUserId = "member-1";
+// What the signed-in account is to the team that owns the computer. A seat
+// puts the computer in the account's directory.
+let signedIn: "has a seat" | "was removed after giving the computer" =
+  "has a seat";
 let ownershipStatus = 200;
+let ownershipReread:
+  | { readonly status: number; readonly body?: unknown }
+  | { readonly network: true }
+  | null = null;
 let ownershipRefusedBearers: string[] = [];
 let releaseStatus = 204;
+// When set, the cloud takes a release whose answer is held.
+let cloudTakesHeldRelease = false;
+// When set, the release's fetch throws this instead of answering.
+let releaseFetchFailure: (() => Error) | null = null;
 let releaseRefusedBearers: string[] = [];
 let refreshStatus: number | null = 200;
 // Bearers whose identity read authn refuses. Empty means authn takes the sign-in.
@@ -140,7 +155,57 @@ let fileAtRefreshedRequest: Array<{
 let releaseBody: unknown = {};
 let questionAnswer = "y";
 let localFacts: () => Promise<unknown> = noTeamWork;
+// What the computer answers a read of its own binding with.
+let computerAnswers:
+  | "the team's binding"
+  | "the claimant's own binding"
+  | "the claimant's own binding from an earlier tenure"
+  | "the claimant's own binding, naming no generation"
+  | "a refusal" = "the team's binding";
+// The generation the computer names in the team's binding; null when it names none.
+let teamBindingGeneration: number | null = 4;
 let savedStdinIsTTY: PropertyDescriptor | undefined;
+
+/** The cloud's row once it has taken the claim: the claimant's, at the next generation. */
+function claimedRow(): HostOwnership {
+  return {
+    hostId: HOST_ID,
+    owner: { kind: "user", id: claimUserId },
+    kind: "personal",
+    sharingGeneration: 5,
+    environmentId: null,
+  };
+}
+
+/**
+ * The rows the cloud answers an ownership read with. A team's computer is in
+ * the directory of an account with a seat. An account the team removed is
+ * answered the computer it gave only when the read names it, marked
+ * `claimOnly`.
+ */
+function listedRows(namedHostId: string | null): unknown[] {
+  if (ownership.owner.kind !== "team" || signedIn === "has a seat")
+    return [ownership];
+  return namedHostId === ownership.hostId
+    ? [{ ...ownership, claimOnly: true }]
+    : [];
+}
+
+/** A fetch that fails after its connection was made: the request may have arrived. */
+function connectionLost(): Error {
+  return new TypeError("fetch failed", {
+    cause: Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }),
+  });
+}
+
+/** A fetch whose connection was never made: the request did not leave. */
+function connectionRefused(): Error {
+  return new TypeError("fetch failed", {
+    cause: Object.assign(new Error("connect ECONNREFUSED"), {
+      code: "ECONNREFUSED",
+    }),
+  });
+}
 
 function noTeamWork(): Promise<unknown> {
   return Promise.resolve({ activeTurns: 0, terminals: 0 });
@@ -335,27 +400,47 @@ beforeEach(() => {
         });
       }
       if (hungPaths.includes(parsed.pathname)) {
-        events.push(
-          parsed.pathname.endsWith("team-release") ? "release" : "ownership",
-        );
+        const isRelease = parsed.pathname.endsWith("team-release");
+        events.push(isRelease ? "release" : "ownership");
+        if (isRelease && cloudTakesHeldRelease) ownership = claimedRow();
         return holdOpen(init);
       }
       if (parsed.pathname === "/api/v3/hosts") {
         events.push("ownership");
+        if (ownershipReread !== null) {
+          const reread = ownershipReread;
+          ownershipReread = null;
+          if ("network" in reread)
+            throw new TypeError("ownership read unavailable");
+          return jsonResponse(
+            reread.status,
+            reread.body ?? {
+              hosts: listedRows(parsed.searchParams.get("claimHostId")),
+            },
+          );
+        }
         if (ownershipRefusedBearers.includes(bearerOf(init) ?? "")) {
           return jsonResponse(401, {});
         }
-        return jsonResponse(ownershipStatus, { hosts: [ownership] });
+        return jsonResponse(ownershipStatus, {
+          hosts: listedRows(parsed.searchParams.get("claimHostId")),
+        });
       }
       if (parsed.pathname === `/api/v3/hosts/${HOST_ID}/team-release`) {
         events.push("release");
+        onReleaseEvent?.();
+        if (releaseFetchFailure !== null) throw releaseFetchFailure();
         if (releaseRefusedBearers.includes(bearerOf(init) ?? "")) {
           return jsonResponse(401, {});
         }
-        if (releaseStatus === 204) return new Response(null, { status: 204 });
+        if (releaseStatus === 204) {
+          ownership = claimedRow();
+          return new Response(null, { status: 204 });
+        }
         if (releaseStatus === 409) {
           return jsonResponse(409, { code: "host_return_not_computer" });
         }
+        if (releaseStatus === 404) return jsonResponse(404, {});
         return jsonResponse(releaseStatus, releaseBody);
       }
       if (parsed.pathname === IDENTITY_PATH) {
@@ -379,17 +464,48 @@ beforeEach(() => {
   });
   mocks.readHostPidMetadataMock.mockResolvedValue(TEAM_PROCESS);
   mocks.callHostRpcAtResolvedEndpointMock.mockImplementation(
-    async (method: string) =>
-      method === "environment.previewLocalFacts"
-        ? localFacts()
-        : {
+    async (method: string) => {
+      if (method === "environment.previewLocalFacts") return localFacts();
+      switch (computerAnswers) {
+        case "a refusal":
+          throw new Error("the computer refused the binding read");
+        case "the claimant's own binding":
+        case "the claimant's own binding from an earlier tenure":
+        case "the claimant's own binding, naming no generation":
+          return {
             hostId: HOST_ID,
-            environment: { environmentId: ENVIRONMENT_ID },
+            environment: {
+              environmentId: "environment-personal",
+              ownerKind: "user",
+              ownerId: claimUserId,
+            },
+            explicit: false,
+            enrolledByUserId: null,
+            canUnbind: false,
+            // The claimed row is at generation 5.
+            sharingGeneration:
+              computerAnswers === "the claimant's own binding"
+                ? 5
+                : computerAnswers ===
+                    "the claimant's own binding from an earlier tenure"
+                  ? 3
+                  : null,
+          };
+        case "the team's binding":
+          return {
+            hostId: HOST_ID,
+            environment: {
+              environmentId: ENVIRONMENT_ID,
+              ownerKind: "organization",
+              ownerId: TEAM_ID,
+            },
             explicit: true,
             enrolledByUserId: "member-1",
             canUnbind: true,
-            sharingGeneration: 4,
-          },
+            sharingGeneration: teamBindingGeneration,
+          };
+      }
+    },
   );
   mocks.confirmClaimedHostCredentialMock.mockImplementation(async () => {
     events.push("provision");
@@ -400,11 +516,17 @@ beforeEach(() => {
     hostId: HOST_ID,
     owner: { kind: "team", id: TEAM_ID, name: "acme" },
     kind: "personal",
-    remoteAccess: true,
+    sharingGeneration: 4,
+    environmentId: null,
   };
   ownershipStatus = 200;
+  ownershipReread = null;
+  claimUserId = "member-1";
+  signedIn = "has a seat";
   ownershipRefusedBearers = [];
   releaseStatus = 204;
+  cloudTakesHeldRelease = false;
+  releaseFetchFailure = null;
   releaseRefusedBearers = [];
   refreshStatus = 200;
   identityRefusedBearers = [];
@@ -420,8 +542,11 @@ beforeEach(() => {
   releaseBody = {};
   questionAnswer = "y";
   localFacts = noTeamWork;
+  computerAnswers = "the team's binding";
+  teamBindingGeneration = 4;
   requests = [];
   events = [];
+  onReleaseEvent = null;
 });
 
 afterEach(async () => {
@@ -446,6 +571,468 @@ function setStdinIsTTY(value: boolean): void {
 }
 
 describe("buildHostClaimCommand", () => {
+  /** `team` is the team this command's own release named, if it sent one. */
+  function alreadyYours(team: string | null) {
+    return {
+      data: { claimed: true, hostId: HOST_ID, team, credentialProvision: null },
+      human: "This computer is already yours.",
+      exitCode: 0,
+    };
+  }
+
+  it.each([
+    { answer: "the claimant's own binding" },
+    { answer: "the claimant's own binding, naming no generation" },
+  ] as const)(
+    "says a repeated claim's computer is already the claimant's, and starts no confirmation, when it answers with $answer",
+    async ({ answer }) => {
+      ownership = claimedRow();
+      computerAnswers = answer;
+
+      await expect(makeClaimCommand(true)(fakeCtx(false))).resolves.toEqual(
+        alreadyYours(null),
+      );
+
+      expect(
+        mocks.callHostRpcAtResolvedEndpointMock,
+      ).toHaveBeenCalledExactlyOnceWith(
+        "environment.host.read",
+        {},
+        { hostId: HOST_ID, websocketUrl: HOST_URL },
+        expect.objectContaining({ userId: "member-1" }),
+        expect.objectContaining({ responseTimeoutMs: 3_000 }),
+      );
+      expect(events).toEqual(["ownership"]);
+      expect(mocks.confirmClaimedHostCredentialMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { answer: "a refusal" },
+    { answer: "the team's binding" },
+    { answer: "the claimant's own binding from an earlier tenure" },
+  ] as const)(
+    "confirms the running process on a repeated claim when the computer answers with $answer",
+    async ({ answer }) => {
+      ownership = claimedRow();
+      computerAnswers = answer;
+
+      const result = await makeClaimCommand(true)(fakeCtx(false));
+
+      expect(result).toMatchObject({
+        data: {
+          claimed: true,
+          hostId: HOST_ID,
+          team: null,
+          credentialProvision: { kind: "active" },
+        },
+        human: "This computer is already yours.",
+        exitCode: 0,
+      });
+      expect(events).toEqual(["ownership", "provision", "ownership"]);
+      expect(
+        mocks.confirmClaimedHostCredentialMock,
+      ).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+        endpoint: { hostId: HOST_ID, websocketUrl: HOST_URL },
+        beforeRelease: TEAM_PROCESS,
+        claimantUserId: "member-1",
+        allowCurrentProcess: true,
+        endedGeneration: 4,
+      });
+    },
+  );
+
+  it("tells a sign-in whose directory does not list this computer who can claim it, and sends no release", async () => {
+    ownership = { ...ownership, hostId: "host-of-another-account" };
+
+    await expect(makeClaimCommand(true)(fakeCtx(false))).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+      message:
+        "This sign-in cannot claim this computer. Sign in as a member of its team, or ask one of its admins to claim it.",
+      exitCode: 1,
+    });
+    expect(requests.map(({ url }) => new URL(url).pathname)).toEqual([
+      "/api/v3/hosts",
+    ]);
+    expect(mocks.callHostRpcAtResolvedEndpointMock).not.toHaveBeenCalled();
+    expect(mocks.confirmClaimedHostCredentialMock).not.toHaveBeenCalled();
+  });
+
+  describe("for the account that gave the computer, after the team removed that account", () => {
+    beforeEach(() => {
+      signedIn = "was removed after giving the computer";
+      ownership = { ...ownership, environmentId: ENVIRONMENT_ID };
+      // The team's computer does not answer an account without a seat.
+      computerAnswers = "a refusal";
+      localFacts = async () => {
+        throw new Error("the computer refused the read");
+      };
+    });
+
+    it("claims the team's computer", async () => {
+      const result = await makeClaimCommand(true)(fakeCtx(false));
+
+      expect(result).toMatchObject({
+        data: { claimed: true, hostId: HOST_ID, team: "acme" },
+        human: "This computer is yours.",
+        exitCode: 0,
+      });
+      expect(requests.map(({ url }) => url)).toEqual([
+        `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2Cbinding&claimHostId=${HOST_ID}`,
+        `${AUTHN}/api/v3/hosts/${HOST_ID}/team-release`,
+        `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2Cbinding`,
+      ]);
+      expect(requests[1]?.init?.body).toBe(
+        JSON.stringify({ environmentId: ENVIRONMENT_ID }),
+      );
+      expect(mocks.confirmClaimedHostCredentialMock).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          claimantUserId: "member-1",
+          endedGeneration: 4,
+        }),
+      );
+    });
+
+    it("says the computer is no longer available when the release is answered 404 and the read after it does not list the computer", async () => {
+      releaseStatus = 404;
+
+      await expect(
+        makeClaimCommand(true)(fakeCtx(false)),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+        message: "This computer is no longer available to claim.",
+        exitCode: 1,
+      });
+      expect(requests.map(({ url }) => url)).toEqual([
+        `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2Cbinding&claimHostId=${HOST_ID}`,
+        `${AUTHN}/api/v3/hosts/${HOST_ID}/team-release`,
+        `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2Cbinding`,
+      ]);
+      expect(mocks.confirmClaimedHostCredentialMock).not.toHaveBeenCalled();
+    });
+  });
+
+  // Every way a claim goes on from the cloud's row, not from the release's
+  // own 204: the row shows the claimant at the next generation.
+  const CONTINUED_FROM_THE_ROW = [
+    {
+      release: "is answered 404",
+      arrange: () => {
+        releaseStatus = 404;
+      },
+    },
+    {
+      release: "gets no answer",
+      arrange: () => {
+        releaseFetchFailure = connectionLost;
+      },
+    },
+    {
+      release: "is answered 502",
+      arrange: () => {
+        releaseStatus = 502;
+      },
+    },
+  ];
+
+  it.each(CONTINUED_FROM_THE_ROW)(
+    "says the computer is already the claimant's, and starts no confirmation, when the release $release, the row shows the claimant at the next generation and the computer answers as theirs",
+    async ({ arrange }) => {
+      arrange();
+      onReleaseEvent = () => {
+        ownership = claimedRow();
+        computerAnswers = "the claimant's own binding";
+      };
+
+      await expect(makeClaimCommand(true)(fakeCtx(false))).resolves.toEqual(
+        alreadyYours("acme"),
+      );
+
+      expect(events).toEqual(["ownership", "release", "ownership"]);
+      expect(mocks.confirmClaimedHostCredentialMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(
+    CONTINUED_FROM_THE_ROW.flatMap((continued) =>
+      (
+        [
+          "a refusal",
+          "the team's binding",
+          "the claimant's own binding from an earlier tenure",
+        ] as const
+      ).map((answer) => ({
+        ...continued,
+        answer,
+      })),
+    ),
+  )(
+    "confirms the running process when the release $release, the row shows the claimant at the next generation and the computer answers with $answer",
+    async ({ arrange, answer }) => {
+      arrange();
+      onReleaseEvent = () => {
+        ownership = claimedRow();
+        computerAnswers = answer;
+      };
+
+      await expect(
+        makeClaimCommand(true)(fakeCtx(false)),
+      ).resolves.toMatchObject({
+        data: { claimed: true, hostId: HOST_ID, team: "acme" },
+        human: "This computer is yours.",
+        exitCode: 0,
+      });
+
+      expect(events).toEqual([
+        "ownership",
+        "release",
+        "ownership",
+        "provision",
+        "ownership",
+      ]);
+      expect(
+        mocks.confirmClaimedHostCredentialMock,
+      ).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+        endpoint: { hostId: HOST_ID, websocketUrl: HOST_URL },
+        beforeRelease: TEAM_PROCESS,
+        claimantUserId: "member-1",
+        allowCurrentProcess: true,
+        endedGeneration: 4,
+      });
+    },
+  );
+
+  it.each([
+    {
+      label: "another owner won",
+      owner: { kind: "user", id: "member-2" },
+      sharingGeneration: 5,
+    },
+    {
+      label: "the row shows the claimant but names no generation",
+      owner: { kind: "user", id: "member-1" },
+      sharingGeneration: null,
+    },
+    {
+      label: "the row shows the claimant at a generation other than the next",
+      owner: { kind: "user", id: "member-1" },
+      sharingGeneration: 9,
+    },
+  ] as const)(
+    "does not accept a concurrent not-found release when $label",
+    async ({ owner, sharingGeneration }) => {
+      releaseStatus = 404;
+      onReleaseEvent = () => {
+        ownershipReread = {
+          status: 200,
+          body: { hosts: [{ ...ownership, owner, sharingGeneration }] },
+        };
+      };
+
+      await expect(
+        makeClaimCommand(true)(fakeCtx(false)),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+        message: "This computer is no longer available to claim.",
+        exitCode: 1,
+      });
+      expect(events).toEqual(["ownership", "release", "ownership"]);
+      expect(mocks.confirmClaimedHostCredentialMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps ownership unconfirmed when a concurrent not-found re-read is unavailable", async () => {
+    releaseStatus = 404;
+    onReleaseEvent = () => {
+      ownershipReread = { network: true };
+    };
+
+    await expect(makeClaimCommand(true)(fakeCtx(false))).rejects.toMatchObject({
+      code: "E_CLOUD_UNREACHABLE",
+    });
+    expect(events).toEqual(["ownership", "release", "ownership"]);
+  });
+
+  it("does not report success when cloud ownership changes during replacement confirmation", async () => {
+    mocks.confirmClaimedHostCredentialMock.mockImplementationOnce(async () => {
+      events.push("provision");
+      ownership = {
+        hostId: HOST_ID,
+        owner: { kind: "team", id: "team-other", name: "Other" },
+        kind: "personal",
+        sharingGeneration: 5,
+        environmentId: null,
+      };
+      return { kind: "active", minted: false };
+    });
+
+    await expect(makeClaimCommand(true)(fakeCtx(false))).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.CLOUD_UNREACHABLE,
+      message: "This computer's ownership could not be confirmed. Try again.",
+      exitCode: 1,
+    });
+    expect(events).toEqual(["ownership", "release", "provision", "ownership"]);
+    expect(mocks.confirmClaimedHostCredentialMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { label: "names no generation", sharingGeneration: null },
+    { label: "names a generation other than the next", sharingGeneration: 9 },
+  ])(
+    "keeps the claimed line when the row read after an answered release shows the claimant and $label",
+    async ({ sharingGeneration }) => {
+      mocks.confirmClaimedHostCredentialMock.mockImplementationOnce(
+        async () => {
+          events.push("provision");
+          ownership = {
+            hostId: HOST_ID,
+            owner: { kind: "user", id: "member-1" },
+            kind: "personal",
+            sharingGeneration,
+            environmentId: null,
+          };
+          return { kind: "active", minted: false };
+        },
+      );
+
+      await expect(
+        makeClaimCommand(true)(fakeCtx(false)),
+      ).resolves.toMatchObject({
+        data: { claimed: true, hostId: HOST_ID, team: "acme" },
+        human: "This computer is yours.",
+        exitCode: 0,
+      });
+      expect(events).toEqual([
+        "ownership",
+        "release",
+        "provision",
+        "ownership",
+      ]);
+    },
+  );
+
+  function rowAnswer(
+    owner: HostOwnership["owner"],
+    sharingGeneration: number | null,
+  ): { readonly status: number; readonly body: unknown } {
+    return {
+      status: 200,
+      body: {
+        hosts: [
+          {
+            hostId: HOST_ID,
+            owner,
+            kind: "personal",
+            sharingGeneration,
+            environmentId: null,
+          },
+        ],
+      },
+    };
+  }
+  const TEAM_ROW_OWNER = { kind: "team", id: TEAM_ID, name: "acme" } as const;
+  const OWNERSHIP_ENDING = {
+    code: CLI_ERROR_CODES.CLOUD_UNREACHABLE,
+    message: "This computer's ownership could not be confirmed. Try again.",
+  };
+  const COULD_NOT_CLAIM_ENDING = {
+    code: CLI_ERROR_CODES.AUTH_NETWORK,
+    message: "Could not claim this computer. Try again.",
+  };
+  const ROWS_AFTER_A_FAILED_RELEASE = [
+    { row: "cannot be read", reread: { network: true } as const },
+    {
+      row: "names another owner",
+      reread: rowAnswer({ kind: "user", id: "member-2" }, 5),
+    },
+    {
+      row: "shows the claimant but names no generation",
+      reread: rowAnswer({ kind: "user", id: "member-1" }, null),
+    },
+    {
+      row: "shows the claimant at a generation other than the next",
+      reread: rowAnswer({ kind: "user", id: "member-1" }, 9),
+    },
+    {
+      row: "still shows the team at the same generation",
+      reread: rowAnswer(TEAM_ROW_OWNER, 4),
+    },
+    {
+      row: "still shows the team, naming no generation",
+      reread: rowAnswer(TEAM_ROW_OWNER, null),
+    },
+    {
+      row: "is not listed to this sign-in",
+      reread: { status: 200, body: { hosts: [] } },
+    },
+  ];
+  // A release the cloud may still take leaves its ownership unconfirmed; one
+  // the cloud refused, or that never left, failed whatever the row reads.
+  const FAILED_RELEASES = [
+    {
+      release: "gets no answer, its connection lost after it was made",
+      arrange: () => {
+        releaseFetchFailure = connectionLost;
+      },
+      ending: OWNERSHIP_ENDING,
+    },
+    {
+      release: "never leaves, its connection refused",
+      arrange: () => {
+        releaseFetchFailure = connectionRefused;
+      },
+      ending: COULD_NOT_CLAIM_ENDING,
+    },
+    {
+      release: "is answered 503",
+      arrange: () => {
+        releaseStatus = 503;
+      },
+      ending: COULD_NOT_CLAIM_ENDING,
+    },
+  ];
+
+  it.each(
+    FAILED_RELEASES.flatMap((failed) =>
+      ROWS_AFTER_A_FAILED_RELEASE.map((after) => ({ ...failed, ...after })),
+    ),
+  )(
+    "when the release $release and the row $row, confirms nothing and ends: $ending.message",
+    async ({ arrange, reread, ending }) => {
+      arrange();
+      onReleaseEvent = () => {
+        ownershipReread = reread;
+      };
+
+      await expect(
+        makeClaimCommand(true)(fakeCtx(false)),
+      ).rejects.toMatchObject({ ...ending, exitCode: 1 });
+      expect(events).toEqual(["ownership", "release", "ownership"]);
+      expect(mocks.confirmClaimedHostCredentialMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it("prints the claimed line with the still-recovering note, exit 0, when the confirmation ends recovery-pending", async () => {
+    mocks.confirmClaimedHostCredentialMock.mockImplementation(async () => {
+      events.push("provision");
+      return { kind: "recovery-pending" };
+    });
+
+    const result = await makeClaimCommand(true)(fakeCtx(false));
+
+    expect(events).toEqual(["ownership", "release", "provision", "ownership"]);
+    expect(result).toMatchObject({
+      data: {
+        claimed: true,
+        credentialProvision: { kind: "recovery-pending" },
+      },
+      human:
+        "This computer is yours.\nhost authorization not confirmed (the host is still recovering) - run `traycer host doctor` to see how to fix it",
+      exitCode: 0,
+    });
+  });
+
   it("releases the team's computer, then provisions its credential", async () => {
     setStdinIsTTY(true);
     const ctx = fakeCtx(false);
@@ -472,8 +1059,9 @@ describe("buildHostClaimCommand", () => {
       expect.anything(),
     );
     expect(requests.map(({ url }) => url)).toEqual([
-      `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState`,
+      `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2Cbinding&claimHostId=${HOST_ID}`,
       `${AUTHN}/api/v3/hosts/${HOST_ID}/team-release`,
+      `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2Cbinding`,
     ]);
     const releaseRequest = requests[1];
     expect(releaseRequest.init?.method).toBe("POST");
@@ -489,9 +1077,112 @@ describe("buildHostClaimCommand", () => {
       endpoint: { hostId: HOST_ID, websocketUrl: HOST_URL },
       beforeRelease: TEAM_PROCESS,
       claimantUserId: "member-1",
+      allowCurrentProcess: false,
       endedGeneration: 4,
     });
-    expect(events).toEqual(["ownership", "release", "provision"]);
+    expect(events).toEqual(["ownership", "release", "provision", "ownership"]);
+  });
+
+  it("claims using the directory environment and generation when the old owner's binding door is unavailable", async () => {
+    ownership = {
+      ...ownership,
+      environmentId: ENVIRONMENT_ID,
+      sharingGeneration: 4,
+    };
+    computerAnswers = "a refusal";
+    localFacts = async () => {
+      throw new Error("running-chat probe unavailable");
+    };
+
+    const result = await makeClaimCommand(true)(fakeCtx(false));
+
+    expect(result).toMatchObject({
+      data: { claimed: true, hostId: HOST_ID, team: "acme" },
+      human: "This computer is yours.",
+      exitCode: 0,
+    });
+    expect(mocks.callHostRpcAtResolvedEndpointMock).not.toHaveBeenCalledWith(
+      "environment.host.read",
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+    );
+    expect(mocks.callHostRpcAtResolvedEndpointMock).toHaveBeenCalledWith(
+      "environment.previewLocalFacts",
+      { environmentId: ENVIRONMENT_ID, subject: { kind: "computer" } },
+      expect.objectContaining({ hostId: HOST_ID }),
+      expect.objectContaining({ token: BEARER }),
+      expect.anything(),
+    );
+    expect(requests[1]?.init?.body).toBe(
+      JSON.stringify({ environmentId: ENVIRONMENT_ID }),
+    );
+    expect(mocks.confirmClaimedHostCredentialMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ endedGeneration: 4 }),
+    );
+  });
+
+  it("claims with the directory's environment when the row names no generation and the computer refuses the read of its own", async () => {
+    ownership = {
+      ...ownership,
+      environmentId: ENVIRONMENT_ID,
+      sharingGeneration: null,
+    };
+    computerAnswers = "a refusal";
+
+    const result = await makeClaimCommand(true)(fakeCtx(false));
+
+    expect(result).toMatchObject({
+      data: { claimed: true, hostId: HOST_ID, team: "acme" },
+      human: "This computer is yours.",
+      exitCode: 0,
+    });
+    expect(requests[1]?.init?.body).toBe(
+      JSON.stringify({ environmentId: ENVIRONMENT_ID }),
+    );
+    expect(mocks.confirmClaimedHostCredentialMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ endedGeneration: null }),
+    );
+  });
+
+  it("sends no release when the row names no environment and the computer refuses the read of its own", async () => {
+    computerAnswers = "a refusal";
+
+    await expect(makeClaimCommand(true)(fakeCtx(false))).rejects.toThrow(
+      "the computer refused the binding read",
+    );
+    expect(events).toEqual(["ownership"]);
+  });
+
+  it("claims at the directory's generation when the computer's own binding names none", async () => {
+    teamBindingGeneration = null;
+
+    const result = await makeClaimCommand(true)(fakeCtx(false));
+
+    expect(result).toMatchObject({
+      data: { claimed: true, hostId: HOST_ID, team: "acme" },
+      human: "This computer is yours.",
+      exitCode: 0,
+    });
+    expect(mocks.confirmClaimedHostCredentialMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ endedGeneration: 4 }),
+    );
+    expect(events).toEqual(["ownership", "release", "provision", "ownership"]);
+  });
+
+  it("prints the ownership line and sends no release when the computer's binding names another generation than the directory", async () => {
+    teamBindingGeneration = 7;
+
+    await expect(makeClaimCommand(true)(fakeCtx(false))).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.CLOUD_UNREACHABLE,
+      message: "This computer's ownership could not be confirmed. Try again.",
+      exitCode: 1,
+    });
+    expect(events).toEqual(["ownership"]);
   });
 
   const CONFIRM =
@@ -571,7 +1262,7 @@ describe("buildHostClaimCommand", () => {
       expect(ctx.output.humanRequired).toHaveBeenCalledWith(confirm);
       expect(mocks.questionMock).not.toHaveBeenCalled();
       expect(result.human).toBe("This computer is yours.");
-      expect(requests).toHaveLength(2);
+      expect(requests).toHaveLength(3);
     },
   );
 
@@ -626,10 +1317,10 @@ describe("buildHostClaimCommand", () => {
       message: "A sandbox cannot be claimed as a computer.",
     },
     {
-      label: "a personal computer",
+      label: "another person's computer",
       ownershipStatus: 200,
       kind: "personal",
-      owner: { kind: "user", id: "member-1" },
+      owner: { kind: "user", id: "member-2" },
       message: "This computer does not belong to a team.",
     },
   ] as const)(
@@ -640,7 +1331,8 @@ describe("buildHostClaimCommand", () => {
         hostId: HOST_ID,
         owner: scenario.owner,
         kind: scenario.kind,
-        remoteAccess: true,
+        sharingGeneration: 4,
+        environmentId: null,
       };
       await expect(
         makeClaimCommand(true)(fakeCtx(false)),
@@ -679,7 +1371,6 @@ describe("buildHostClaimCommand", () => {
     [404, "This computer is no longer available to claim."],
     [401, "Sign in as a member of this team to claim this computer."],
     [403, "Sign in as a member of this team to claim this computer."],
-    [500, "Could not claim this computer. Try again."],
     [409, "A sandbox cannot be claimed as a computer."],
   ])(
     "handles team release HTTP %i without provisioning",
@@ -688,9 +1379,7 @@ describe("buildHostClaimCommand", () => {
 
       await expect(
         makeClaimCommand(true)(fakeCtx(false)),
-      ).rejects.toMatchObject({
-        message,
-      });
+      ).rejects.toMatchObject({ message, exitCode: 1 });
       expect(mocks.confirmClaimedHostCredentialMock).not.toHaveBeenCalled();
     },
   );
@@ -776,6 +1465,7 @@ describe("buildHostClaimCommand with a stored sign-in authn refuses", () => {
 
   beforeEach(async () => {
     const person = nextCasePerson();
+    claimUserId = person.userId;
     storedToken = person.signIn;
     storedHeader = `Bearer ${person.signIn}`;
     const actual = await vi.importActual<
@@ -843,8 +1533,9 @@ describe("buildHostClaimCommand with a stored sign-in authn refuses", () => {
     it("expired access token is refreshed once before the claim continues", async () => {
       // Stored bearer is expired on both the ownership read and the judge's
       // identity read. One refresh, then one accepted identity read, then the
-      // ownership read again. The two host reads and the release use the
-      // refreshed sign-in, saved before any of those three requests.
+      // ownership read again. The final claim-owner check also starts with the
+      // original rejected token, recognizes the refreshed stored sign-in, and
+      // retries the owner read with it.
       ownershipRefusedBearers = [storedHeader];
       identityRefusedBearers = [storedHeader];
 
@@ -862,9 +1553,23 @@ describe("buildHostClaimCommand with a stored sign-in authn refuses", () => {
         IDENTITY_PATH,
         OWNERSHIP_PATH,
         RELEASE_PATH,
+        OWNERSHIP_PATH,
+        IDENTITY_PATH,
+        IDENTITY_PATH,
+        OWNERSHIP_PATH,
       ]);
-      expect(callsTo(OWNERSHIP_PATH)).toEqual([storedHeader, REFRESHED_HEADER]);
-      expect(callsTo(IDENTITY_PATH)).toEqual([storedHeader, REFRESHED_HEADER]);
+      expect(callsTo(OWNERSHIP_PATH)).toEqual([
+        storedHeader,
+        REFRESHED_HEADER,
+        storedHeader,
+        REFRESHED_HEADER,
+      ]);
+      expect(callsTo(IDENTITY_PATH)).toEqual([
+        storedHeader,
+        REFRESHED_HEADER,
+        storedHeader,
+        REFRESHED_HEADER,
+      ]);
       expect(callsTo(RELEASE_PATH)).toEqual([REFRESHED_HEADER]);
       const refresh = requests.find(
         ({ url }) => new URL(url).pathname === STORED_SIGN_IN_REFRESH_PATH,
@@ -876,6 +1581,8 @@ describe("buildHostClaimCommand with a stored sign-in authn refuses", () => {
         IDENTITY_PATH,
         OWNERSHIP_PATH,
         RELEASE_PATH,
+        IDENTITY_PATH,
+        OWNERSHIP_PATH,
       ]);
       for (const recorded of fileAtRefreshedRequest) {
         expect(JSON.parse(recorded.bytes)).toMatchObject({
@@ -1059,6 +1766,7 @@ describe("buildHostClaimCommand with a stored sign-in authn refuses", () => {
         STORED_SIGN_IN_REFRESH_PATH,
         IDENTITY_PATH,
         RELEASE_PATH,
+        OWNERSHIP_PATH,
       ]);
       expect(callsTo(RELEASE_PATH)).toEqual([storedHeader, REFRESHED_HEADER]);
       expect(callsTo(IDENTITY_PATH)).toEqual([storedHeader, REFRESHED_HEADER]);
@@ -1252,18 +1960,88 @@ describe("buildHostClaimCommand with a stored sign-in authn refuses", () => {
       ]);
     });
 
-    it("prints the failed-claim line and sends no refresh when authn never answers the release", async () => {
+    it("prints the ownership line, never the failed-claim line, and sends no refresh when authn never answers the release and the row still shows the team", async () => {
       hungPaths = [RELEASE_PATH];
 
       const outcome = await claimUntilHang(REQUEST_BOUND_MS);
 
       expect(outcome).toMatchObject({
-        code: CLI_ERROR_CODES.AUTH_NETWORK,
-        message: "Could not claim this computer. Try again.",
+        code: CLI_ERROR_CODES.CLOUD_UNREACHABLE,
+        message: OWNERSHIP_UNCONFIRMED,
+        exitCode: 1,
       });
-      // The unanswered release is not a refusal, so the judge is not entered.
-      expect(requestedPaths()).toEqual([OWNERSHIP_PATH, RELEASE_PATH]);
+      expect(requestedPaths()).toEqual([
+        OWNERSHIP_PATH,
+        RELEASE_PATH,
+        OWNERSHIP_PATH,
+      ]);
+      expect(mocks.confirmClaimedHostCredentialMock).not.toHaveBeenCalled();
     });
+
+    it("prints the claimed line when authn never answers a release the cloud took", async () => {
+      hungPaths = [RELEASE_PATH];
+      cloudTakesHeldRelease = true;
+
+      const outcome = await claimUntilHang(REQUEST_BOUND_MS);
+
+      expect(outcome).toMatchObject({
+        data: { claimed: true, hostId: HOST_ID, team: "acme" },
+        human: "This computer is yours.",
+        exitCode: 0,
+      });
+      expect(requestedPaths()).toEqual([
+        OWNERSHIP_PATH,
+        RELEASE_PATH,
+        OWNERSHIP_PATH,
+        OWNERSHIP_PATH,
+      ]);
+      expect(
+        mocks.confirmClaimedHostCredentialMock,
+      ).toHaveBeenCalledExactlyOnceWith(
+        expect.anything(),
+        expect.objectContaining({ allowCurrentProcess: true }),
+      );
+    });
+
+    it.each([
+      {
+        release: "never leaves, its connection refused",
+        failure: connectionRefused,
+        ending: {
+          code: CLI_ERROR_CODES.AUTH_NETWORK,
+          message: "Could not claim this computer. Try again.",
+        },
+      },
+      {
+        release: "gets no answer",
+        failure: connectionLost,
+        ending: {
+          code: CLI_ERROR_CODES.CLOUD_UNREACHABLE,
+          message: OWNERSHIP_UNCONFIRMED,
+        },
+      },
+    ])(
+      "when the release $release and the row's re-read is refused again on the refreshed sign-in, ends: $ending.message",
+      async ({ failure, ending }) => {
+        releaseFetchFailure = failure;
+        onReleaseEvent = () => {
+          ownershipRefusedBearers = [storedHeader, REFRESHED_HEADER];
+          identityRefusedBearers = [storedHeader];
+        };
+
+        await expect(
+          makeClaimCommand(true)(fakeCtx(false)),
+        ).rejects.toMatchObject({ ...ending, exitCode: 1 });
+
+        expect(callsTo(RELEASE_PATH)).toEqual([storedHeader]);
+        expect(callsTo(OWNERSHIP_PATH)).toEqual([
+          storedHeader,
+          storedHeader,
+          REFRESHED_HEADER,
+        ]);
+        expect(mocks.confirmClaimedHostCredentialMock).not.toHaveBeenCalled();
+      },
+    );
 
     it("prints the sign-in line and sends no release when the stored sign-in is removed between the question and the release", async () => {
       setStdinIsTTY(true);

@@ -1236,18 +1236,18 @@ describe("sandboxClockLine, an awake row's day from the ledger", () => {
 
   it("an older server's null duration hides it without repeating the state pill", () => {
     expect(line(cost(300, null))).toBe(
-      "$0.30 today · suspends after 30 idle min",
+      `$0.30 today · suspends after ${SANDBOX_DEFAULT_IDLE_MINUTES} idle min`,
     );
   });
 
   it.each([
     [
       "resuming",
-      "Awake 12 min today · $0.30 today · suspends after 30 idle min",
+      `Awake 12 min today · $0.30 today · suspends after ${SANDBOX_DEFAULT_IDLE_MINUTES} idle min`,
     ],
     [
       "starting",
-      "Awake 12 min today · $0.30 today · suspends after 30 idle min",
+      `Awake 12 min today · $0.30 today · suspends after ${SANDBOX_DEFAULT_IDLE_MINUTES} idle min`,
     ],
   ] as const)(
     "reads the ledger's awake time while %s without a pending action",
@@ -1257,8 +1257,14 @@ describe("sandboxClockLine, an awake row's day from the ledger", () => {
   );
 
   it.each([
-    ["resuming", "$0.30 today · suspends after 30 idle min"],
-    ["starting", "$0.30 today · suspends after 30 idle min"],
+    [
+      "resuming",
+      `$0.30 today · suspends after ${SANDBOX_DEFAULT_IDLE_MINUTES} idle min`,
+    ],
+    [
+      "starting",
+      `$0.30 today · suspends after ${SANDBOX_DEFAULT_IDLE_MINUTES} idle min`,
+    ],
   ] as const)(
     "omits the already-visible state word while %s when the ledger has no duration",
     (state, expected) => {

@@ -96,6 +96,7 @@ import {
   todoUpdatedEventSchema,
   toolCallCompletedEventSchema,
   toolCallCompletedEventSchemaPreSandboxSetupProposal,
+  toolCallCompletedEventSchemaPreSandbox,
   toolCallCompletedEventSchemaPreArtifact,
   toolCallCompletedEventSchemaPreMcpApp,
   toolCallCompletedEventSchemaPreDelivery,
@@ -139,6 +140,7 @@ export {
   openHarnessIdSchema,
   openMessageSchema,
   openMessageSchemaPreSandboxSetupProposal,
+  openMessageSchemaPreSandbox,
   openMessageSchemaPreFeedbackOrigin,
   openMessageSchemaPreConversationImages,
   openMessageSchemaPreFeedbackDraft,
@@ -387,7 +389,8 @@ export const openRuntimeEventSchemaPreNotApplied = lazySchema(() =>
 function openRuntimeEvents<
   T extends
     | typeof toolCallCompletedEventSchema
-    | typeof toolCallCompletedEventSchemaPreSandboxSetupProposal,
+    | typeof toolCallCompletedEventSchemaPreSandboxSetupProposal
+    | typeof toolCallCompletedEventSchemaPreSandbox,
 >(toolCallCompleted: T) {
   return z.discriminatedUnion("type", [
     textDeltaEventSchema,
@@ -439,6 +442,9 @@ function openRuntimeEvents<
 
 export const openRuntimeEventSchemaPreSandboxSetupProposal = lazySchema(() =>
   openRuntimeEvents(toolCallCompletedEventSchemaPreSandboxSetupProposal),
+);
+export const openRuntimeEventSchemaPreSandbox = lazySchema(() =>
+  openRuntimeEvents(toolCallCompletedEventSchemaPreSandbox),
 );
 export const openRuntimeEventSchema = lazySchema(() =>
   openRuntimeEvents(toolCallCompletedEventSchema),

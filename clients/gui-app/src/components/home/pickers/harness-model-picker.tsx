@@ -35,7 +35,6 @@ import {
 } from "@/stores/composer/composer-toolbar-store";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
 import {
-  applyProfileSelection,
   commitProfileSelection,
   commitSelection,
 } from "@/stores/composer/commit-selection";
@@ -104,7 +103,7 @@ import {
   resolveProfilePin,
   type RemovedProviderProfile,
 } from "@/components/providers/provider-profile-model";
-import { REMOVED_PROFILE_PIN_TEXT } from "@/components/providers/profile-sync-copy";
+import { unlistedProfilePinText } from "@/components/providers/profile-sync-copy";
 import { usePickerLeaderScope } from "@/components/home/pickers/use-picker-leader-scope";
 import { handleHarnessModelPickerKeyDown } from "@/components/home/pickers/harness-model-picker-keyboard";
 import {
@@ -969,10 +968,6 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     return resolveActiveProfileForHarness({
       harnessId: resolvedActiveProviderId,
       profiles: profilesByHarnessId.get(resolvedActiveProviderId) ?? [],
-      removedProfiles: removedProfilesForHarness(
-        removedProfilesByHarnessId,
-        resolvedActiveProviderId,
-      ),
       browsedProfileId:
         activeProviderId === resolvedActiveProviderId
           ? activeProfileId
@@ -989,19 +984,20 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     profilesByHarnessId,
     providersQuery.data,
     rememberedDefaultProfile,
-    removedProfilesByHarnessId,
     resolvedActiveProviderId,
     selection.harnessId,
     selection.profileId,
   ]);
-  const activeProvider = useBrowsedProviderCatalogEntry({
-    runTargetClient,
-    browsedProviderId: resolvedActiveProviderId,
-    browsedProfileId: activePanelProfileId,
-    catalogHarnesses,
-    catalogActive,
-    cloudTraycer,
-  });
+  const { entry: activeProvider, retryModels } = useBrowsedProviderCatalogEntry(
+    {
+      runTargetClient,
+      browsedProviderId: resolvedActiveProviderId,
+      browsedProfileId: activePanelProfileId,
+      catalogHarnesses,
+      catalogActive,
+      cloudTraycer,
+    },
+  );
   // `focusTab` is the caller's, not this function's: a CTA that promises a
   // specific destination ("Set up CLI" -> the CLI candidates on General) has to
   // be able to name it. This used to end with an unconditional
@@ -1009,6 +1005,15 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   // just set - the CTA's own write landed first and lost. Required rather than
   // defaulted so every site states where it sends the user.
   function openProviderSettings(focusTab: string): void {
+    focusProviderSettings(focusTab, false);
+  }
+  // Settings starts the sign-in only for a managed account on a host that
+  // takes one (`ProviderDetail`'s `shouldStartInReauth`); otherwise it
+  // opens on the account.
+  function signInBrowsedProfile(): void {
+    focusProviderSettings("usage", true);
+  }
+  function focusProviderSettings(focusTab: string, startSignIn: boolean): void {
     // Settings has its own host scope. The picker may be following the
     // app-wide default (`runTargetHostId === null`), so hand Settings the
     // concrete host backing this picker rather than the follow-default
@@ -1026,7 +1031,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       // `null` for that same ambient row at commit sites, so restore its wire
       // sentinel before handing the one-shot focus intent across surfaces.
       profileId: activePanelProfileId ?? "ambient",
-      startSignIn: false,
+      startSignIn,
     });
     focus.setFocusTab(focusTab);
     openSettings({
@@ -1242,10 +1247,9 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     (providerId: ProviderId) => {
       // The rail only ever targets a PROVIDER now (profile switching lives in
       // the strip) - resolve which profile browsing this provider should
-      // land on: the reducer's already-browsed profile if it's still this
-      // provider's (a same-provider re-click / no-op), else the committed
-      // selection's profile if this provider is already selected, else the
-      // provider's first selectable profile.
+      // land on: the committed selection's profile if this provider is
+      // already selected, else the reducer's already-browsed profile if it's
+      // still this provider's, else the provider's first selectable profile.
       const browsedProfileId =
         providerId === activeProviderId ? activeProfileId : undefined;
       const profiles = profilesByHarnessId.get(providerId) ?? [];
@@ -1272,10 +1276,6 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         const resolvedProfileId = resolveActiveProfileForHarness({
           harnessId: providerId,
           profiles,
-          removedProfiles: removedProfilesForHarness(
-            removedProfilesByHarnessId,
-            providerId,
-          ),
           browsedProfileId,
           selectedProfileId:
             providerId === selection.harnessId
@@ -1284,9 +1284,8 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         });
         // A rail click in a new composer chooses a provider. Only a profile
         // row click chooses its account.
-        const state = store.getState();
         const profileId = profileForModelCommit(
-          state,
+          store.getState(),
           providerId,
           resolvedProfileId,
         );
@@ -1302,11 +1301,6 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
             providerSwitchSlug(embedding, providerId),
             profileId,
           );
-        } else if (
-          !state.catalog.defaultsSignedOutAccount &&
-          resolvedProfileId !== selection.profileId
-        ) {
-          applyProfileSelection(store, resolvedProfileId);
         }
         setActiveRailEntry(providerId, resolvedProfileId);
         return;
@@ -1320,7 +1314,6 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       onTeamSandbox,
       profilesByHarnessId,
       railEntries,
-      removedProfilesByHarnessId,
       selection.harnessId,
       selection.modelSlug,
       selection.profileId,
@@ -1359,6 +1352,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
           providerSwitchSlug(embedding, providerId),
           profileId,
         );
+        store.getState().recordAccountPick();
         if (store.getState().catalog.hostId !== null) {
           useComposerHarnessMemoryStore
             .getState()
@@ -1498,7 +1492,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       maxModeLabel={maxModeLabel(presentation.maxModeRequired)}
       profileLabel={profileTooltipLabel(
         selection.harnessId,
-        profilesByHarnessId.get(selection.harnessId) ?? [],
+        profilesByHarnessId.get(selection.harnessId),
         removedProfilesForHarness(
           removedProfilesByHarnessId,
           selection.harnessId,
@@ -1577,6 +1571,8 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         onOpenProviderSettings={openProviderSettings}
         onOpenHostUpdates={openHostUpdates}
         onClosePicker={closeOnly}
+        onSignInProfile={signInBrowsedProfile}
+        onRetryModels={retryModels}
         listRef={listRef}
         listKey={listKey}
         visibleRows={visibleRows}
@@ -1632,15 +1628,19 @@ function pickerFace(
   return embedding === null ? composerFace : embedding.trigger;
 }
 
+/**
+ * The account a model or provider click commits. On the selected provider it
+ * is the committed account as the store holds it at the click, never one the
+ * picker browsed when it opened: the list may have moved the committed one
+ * since.
+ */
 function profileForModelCommit(
   state: ComposerToolbarStoreState,
   harnessId: ProviderId,
   browsedProfileId: string | null,
 ): string | null | undefined {
-  if (!state.catalog.defaultsSignedOutAccount) return browsedProfileId;
-  return harnessId === state.selection.harnessId
-    ? state.selection.profileId
-    : undefined;
+  if (harnessId === state.selection.harnessId) return state.selection.profileId;
+  return state.catalog.defaultsSignedOutAccount ? undefined : browsedProfileId;
 }
 
 /**
@@ -1955,7 +1955,7 @@ function serviceTierTooltip(
 
 function profileTooltipLabel(
   harnessId: GuiHarnessId,
-  profiles: ReadonlyArray<ProviderProfile>,
+  profiles: ReadonlyArray<ProviderProfile> | undefined,
   removedProfiles: readonly RemovedProviderProfile[],
   selectedProfileId: string | null,
 ): string | null {
@@ -1968,12 +1968,13 @@ function profileTooltipLabel(
     )
   )
     return null;
-  const pin = resolveProfilePin(profiles, removedProfiles, selectedProfileId);
-  if (pin.kind === "removed") return REMOVED_PROFILE_PIN_TEXT;
-  if (pin.kind === "terminal") return "Terminal account";
-  const activeProfile = pin.kind === "row" ? pin.profile : profiles.at(0);
-  if (activeProfile === undefined) return null;
-  return profileDisplayLabel(activeProfile);
+  const pin = resolveProfilePin(
+    profiles ?? [],
+    removedProfiles,
+    selectedProfileId,
+  );
+  if (pin.kind === "row") return profileDisplayLabel(pin.profile);
+  return unlistedProfilePinText(pin.kind);
 }
 
 // Short current-selection summary for the palette's "Change model…" subtitle.
@@ -2012,6 +2013,9 @@ function modelPickerSelectionSummary(
  * profile can advertise a different one - Codex offers a speed tier per plan.
  * So a managed profile's rows and footer come from this hook's own query on
  * that profile's slot, which the entry's ambient list never stands in for.
+ *
+ * `retryModels` fetches that slot again, behind the same gate; `null` while
+ * the gate is shut.
  */
 function useBrowsedProviderCatalogEntry(input: {
   readonly runTargetClient: HostClient<HostRpcRegistry> | null;
@@ -2021,7 +2025,10 @@ function useBrowsedProviderCatalogEntry(input: {
   readonly catalogActive: boolean;
   /** Traycer's cloud rows, which no host is asked for; `null` off a sandbox. */
   readonly cloudTraycer: CloudTraycerModels | null;
-}): GuiHarnessCatalogEntry | null {
+}): {
+  readonly entry: GuiHarnessCatalogEntry | null;
+  readonly retryModels: (() => void) | null;
+} {
   const entry =
     input.catalogHarnesses.find(
       (harness) => harness.id === input.browsedProviderId,
@@ -2048,7 +2055,17 @@ function useBrowsedProviderCatalogEntry(input: {
     },
   );
   const modelsLoading = fetchGate && modelsQuery.isPending;
-  return useMemo(() => {
+  const refetchModels = modelsQuery.refetch;
+  const retryModels = useMemo(
+    () =>
+      fetchGate
+        ? () => {
+            void refetchModels();
+          }
+        : null,
+    [fetchGate, refetchModels],
+  );
+  const browsedEntry = useMemo(() => {
     if (entry === null) return null;
     return hostListsModels
       ? {
@@ -2070,6 +2087,7 @@ function useBrowsedProviderCatalogEntry(input: {
     modelsQuery.data?.models,
     modelsQuery.error,
   ]);
+  return { entry: browsedEntry, retryModels };
 }
 
 /**

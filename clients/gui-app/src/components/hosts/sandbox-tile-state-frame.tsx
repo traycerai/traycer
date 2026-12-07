@@ -289,6 +289,8 @@ function SandboxTileWakeButton(props: {
   const verb = useSandboxVerb(props.summary.id);
   const operation = useSandboxOperation(props.summary.id);
   const pending = operation?.kind === "pending";
+  const showPending =
+    pending && (operation.verb !== "resume" || props.verb === "resume");
   return (
     <>
       <Button
@@ -298,7 +300,7 @@ function SandboxTileWakeButton(props: {
         data-testid="sandbox-tile-overlay-wake"
         onClick={() => verb.mutate(props.verb)}
       >
-        {pending ? (
+        {showPending ? (
           <AgentSpinningDots
             className={undefined}
             testId={undefined}

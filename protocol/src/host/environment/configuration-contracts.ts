@@ -110,9 +110,23 @@ export const environmentConfigurationItemsV10 = defineRpcContract({
   responseSchema: environmentConfigurationItemsResponseSchema,
 });
 
+/** The row a rename replaces: its address and the revision the editor read. */
+export const environmentConfigurationItemRenameFromSchema = lazySchema(() =>
+  z.object({
+    key: itemKeySchema,
+    os: environmentOsSchema.nullable(),
+    revision: itemRevisionSchema,
+  }),
+);
+export type EnvironmentConfigurationItemRenameFrom = z.infer<
+  typeof environmentConfigurationItemRenameFromSchema
+>;
+
 /**
  * `environment.configuration.items.put@1.0`: one row, against the revision
- * the editor read; `revision` null creates.
+ * the editor read; `revision` null creates. `from`, null for a plain put,
+ * names the row a rename replaces in the same save: the new key is created,
+ * so `revision` is null and the editor's revision is `from.revision`.
  */
 export const environmentConfigurationItemPutRequestSchema = lazySchema(() =>
   z.object({
@@ -122,6 +136,7 @@ export const environmentConfigurationItemPutRequestSchema = lazySchema(() =>
     os: environmentOsSchema.nullable(),
     value: z.json(),
     revision: itemRevisionSchema.nullable(),
+    from: environmentConfigurationItemRenameFromSchema.nullable().default(null),
   }),
 );
 export type EnvironmentConfigurationItemPutRequest = z.infer<
@@ -275,7 +290,8 @@ export const ENVIRONMENT_SKILL_READ_ONLY_REASON = "read_only";
 
 /**
  * `environment.configuration.skills.upload@1.0`: authn's `skill-content`
- * route body, a skill folder as a gzipped tar in standard base64, and the
+ * route body, a skill folder as a gzipped tar in standard base64 (its files
+ * at the archive's top, or the folder itself as its one entry), and the
  * skill's name. The host uploads the archive and writes the `skill` item that
  * names it.
  */
@@ -296,8 +312,10 @@ export type EnvironmentConfigurationSkillUploadRequest = z.infer<
  * A skill upload's answer: the write answer, plus `not_served` when the asked
  * host does not serve that environment's room (the client asks one that does).
  * A refusal's `reason` is `invalid_name`, `not_ready`, `too_large`,
- * `invalid_archive`, or {@link ENVIRONMENT_SKILL_READ_ONLY_REASON} for an
- * upload over a skill whose policy takes no edit.
+ * `invalid_archive`, `no_skill_md` for an archive with no `SKILL.md` at its
+ * top or at the top of its one folder, or
+ * {@link ENVIRONMENT_SKILL_READ_ONLY_REASON} for an upload over a skill whose
+ * policy takes no edit.
  */
 export const environmentConfigurationSkillUploadResponseSchema = lazySchema(
   () =>
@@ -1483,10 +1501,22 @@ export type EnvironmentHistoryEntry = z.infer<
 >;
 
 /**
+ * A computer's Remote access. A current sign-in service reports every
+ * computer enabled; the field stays for released apps.
+ */
+export const environmentHostRemoteAccessSchema = lazySchema(() =>
+  z.object({ enabled: z.boolean() }),
+);
+export type EnvironmentHostRemoteAccess = z.infer<
+  typeof environmentHostRemoteAccessSchema
+>;
+
+/**
  * How one host of the configuration stands on the subject: `state` an open
  * code with its `reason`, as of `at`, and when the host last reported. Both
  * times are null for a host that has not reported yet; neither is ever
- * filled in for it.
+ * filled in for it. `remoteAccess` is null for a sandbox, and absent from an
+ * older sign-in service.
  */
 export const environmentHistoryHostStateSchema = lazySchema(() =>
   z.object({
@@ -1496,6 +1526,7 @@ export const environmentHistoryHostStateSchema = lazySchema(() =>
     reason: z.string().min(1).max(64).nullable(),
     at: z.number().int().nonnegative().nullable(),
     lastReportedAt: z.number().int().nonnegative().nullable(),
+    remoteAccess: environmentHostRemoteAccessSchema.nullable().optional(),
   }),
 );
 export type EnvironmentHistoryHostState = z.infer<

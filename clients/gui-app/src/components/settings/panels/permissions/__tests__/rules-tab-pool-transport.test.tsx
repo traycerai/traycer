@@ -75,8 +75,6 @@ beforeAll(() => {
   settleProcessHostRpcTierPlan(poolEntry);
 });
 
-const lookedUp: string[] = [];
-
 afterEach(() => {
   cleanup();
   resetNegotiatedManifests();
@@ -84,7 +82,7 @@ afterEach(() => {
   hostMock.binding = null;
 });
 
-function renderRulesTab(): void {
+function renderRulesTab(): MockHostMessenger<HostRpcRegistry> {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -110,7 +108,6 @@ function renderRulesTab(): void {
     invalidator: createHostQueryInvalidator(queryClient),
     messenger,
     findHostById: (hostId) => {
-      lookedUp.push(hostId);
       const entries: ReadonlyArray<HostDirectoryEntry> = [
         mockLocalHostEntry,
         poolEntry,
@@ -147,14 +144,19 @@ function renderRulesTab(): void {
       </RunnerHostProvider>
     </QueryClientProvider>,
   );
+  return messenger;
 }
 
 describe("<RulesTab /> a dropped connection with a pool", () => {
   it("shows the page's own line, not the away notice naming the picked computer", async () => {
-    renderRulesTab();
+    const messenger = renderRulesTab();
 
     expect(await screen.findByText(OWN_LINE)).toBeTruthy();
-    expect(lookedUp).toContain(poolEntry.hostId);
+    expect(
+      messenger.calls
+        .filter((call) => call.method === "autoPolicy.get")
+        .map((call) => call.authority.endpoint.hostId),
+    ).toEqual([poolEntry.hostId]);
     expect(screen.queryByTestId("host-scope-unreachable")).toBeNull();
     expect(screen.queryByText(/Can't reach/)).toBeNull();
     expect(document.body.textContent).not.toContain("Studio Mac");

@@ -368,3 +368,38 @@ describe("resolvePersistedOverrides migrates a stored `auto` off the seven plain
     expect(overrides.railPullRequests).toEqual({ shown: "shown" });
   });
 });
+
+describe("a layout saved before the Sandboxes member", () => {
+  it.each<{ readonly preset: LayoutPresetId; readonly size: "full" | "chip" }>([
+    { preset: "default", size: "full" },
+    { preset: "compact", size: "chip" },
+  ])("shows Sandboxes at $size size under $preset", ({ preset, size }) => {
+    const overrides = resolvePersistedRecordOverrides(
+      { todo: { shown: "hidden" } },
+      preset,
+    );
+
+    expect(effectiveLayoutValues(preset, overrides).sandboxes).toEqual({
+      shown: "shown",
+      size,
+    });
+  });
+});
+
+describe("resolvePersistedOverrides on sandboxes", () => {
+  it("keeps a stored visibility and size", () => {
+    expect(
+      resolvePersistedOverrides({
+        sandboxes: { shown: "hidden", size: "chip" },
+      }).sandboxes,
+    ).toEqual({ shown: "hidden", size: "chip" });
+  });
+
+  it("drops a size this build has no case for", () => {
+    expect(
+      resolvePersistedOverrides({
+        sandboxes: { shown: "hidden", size: "huge" },
+      }).sandboxes,
+    ).toEqual({ shown: "hidden" });
+  });
+});

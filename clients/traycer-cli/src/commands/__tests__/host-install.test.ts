@@ -74,6 +74,7 @@ const mocks = vi.hoisted(() => ({
   validateIdentityMock: vi.fn(),
   createStoreBackedRevalidatorMock: vi.fn(),
   readHostOwnershipMock: vi.fn(),
+  readOwnTeamSeatRoleMock: vi.fn(),
   runDeviceAuthFlowMock: vi.fn(),
   provisionInstalledHostCredentialMock: vi.fn(),
   gateStoreFormatFloorMock: vi.fn(),
@@ -284,6 +285,12 @@ vi.mock(
   },
 );
 
+vi.mock("@traycer-clients/shared/host-client/team-seat-role", () => ({
+  readOwnTeamSeatRoleViaHttp: (
+    ...callArgs: Parameters<typeof mocks.readOwnTeamSeatRoleMock>
+  ) => mocks.readOwnTeamSeatRoleMock(...callArgs),
+}));
+
 vi.mock("../../auth/login-flow", () => ({
   runDeviceAuthFlow: async (
     ...callArgs: Parameters<typeof mocks.runDeviceAuthFlowMock>
@@ -323,6 +330,8 @@ vi.mock("../../host/host-start-adoption", () => ({
   },
 }));
 
+const noBeginCommit = (): void => undefined;
+
 // Keep command activation real while the token file and receipt I/O have
 // their own helper suite.
 vi.mock("../../host/team-install-token", async (importOriginal) => {
@@ -335,7 +344,7 @@ vi.mock("../../host/team-install-token", async (importOriginal) => {
         typeof actual.withTeamTokenInstall
       >
     ) => {
-      if (environmentId === null) return run(null);
+      if (environmentId === null) return run(null, noBeginCommit);
       mocks.callOrder.push("team-token-prepare");
       const prepared: PreparedTeamTokenInstall | null =
         await mocks.teamTokenPreparationMock(
@@ -344,9 +353,9 @@ vi.mock("../../host/team-install-token", async (importOriginal) => {
           piped,
           readToken,
         );
-      if (prepared === null) return run(null);
+      if (prepared === null) return run(null, noBeginCommit);
       try {
-        return await run(prepared);
+        return await run(prepared, noBeginCommit);
       } finally {
         mocks.callOrder.push("team-token-finished");
       }
@@ -399,10 +408,15 @@ import {
   TEAM_INSTALL_RECEIPT_WAIT_MS,
   type PreparedTeamTokenInstall,
 } from "../../host/team-install-token";
-import { CLI_ERROR_CODES, cliError } from "../../runner/errors";
+import {
+  CLI_ERROR_CODES,
+  CommandCancelled,
+  cliError,
+} from "../../runner/errors";
 import { config } from "../../config";
 import type { CommandContext } from "../../runner/runner";
 import type { HostInstallRecord } from "../../manifest/host-install";
+import type { HostCredentialProvisionOutcome } from "../../host/credential-provisioning";
 import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
 import {
   NO_INSTALL_PHASE_HOOKS,
@@ -417,6 +431,9 @@ import {
 } from "../../store/paths";
 import {
   AUTHN_UNREACHABLE_SENTENCE,
+  directoryNamesPersonsComputer,
+  directoryNamesTeamsComputer,
+  ENROLLED_HOST_ID,
   type InlineSignIn,
   inlineSignIn,
   inlineSignInCredentials,
@@ -427,12 +444,14 @@ import {
   mintedAnswer,
   RETAINED_SIGN_IN_WARNING,
   registerHostOnMachine,
+  registerHostWithIdOnMachine,
   signedInAcmeUser,
   signedInNonMemberUser,
   stagedTeamTokenFile,
   stubMintAnswer,
   TEAM_INSTALL_ROADS,
   TEAM_SLUG_SENTENCE,
+  VIEWER_CANNOT_ADD_COMPUTER_SENTENCE,
 } from "../../host/__tests__/team-install-fixtures";
 
 beforeAll(() => {
@@ -464,6 +483,7 @@ function sampleRecord(version: string): HostInstallRecord {
 
 const stagedFixtureRoots: string[] = [];
 
+// The give names the team as the sign-in does, by its slug.
 const teamBindingFixture = {
   hostId: "host-local",
   environment: {
@@ -471,7 +491,7 @@ const teamBindingFixture = {
     ownerKind: "organization",
     ownerId: "organization-acme",
     roomId: "room-acme",
-    label: "Acme",
+    label: "acme",
   },
   explicit: true,
   enrolledByUserId: "member-1",
@@ -620,6 +640,9 @@ function inlineSignInDeviceFlow(token: string): () => Promise<InlineSignIn> {
   };
 }
 
+const RECOVERING_NOTE =
+  "host authorization not confirmed (the host is still recovering) - run `traycer host doctor` to see how to fix it";
+
 describe("buildHostInstallCommand", () => {
   beforeEach(() => {
     mocks.legacyHost = null;
@@ -680,6 +703,7 @@ describe("buildHostInstallCommand", () => {
       kind: "valid",
       user: signedInAcmeUser(),
     });
+    mocks.readOwnTeamSeatRoleMock.mockResolvedValue("admin");
     mocks.completeTeamInstallMock.mockResolvedValue(teamBindingFixture);
     mocks.teamTokenPreparationMock.mockResolvedValue(null);
     mocks.waitForTeamTokenInstallMock.mockResolvedValue({
@@ -696,6 +720,7 @@ describe("buildHostInstallCommand", () => {
     vi.unstubAllGlobals();
     mocks.callOrder = [];
     rmSync(hostEnrollmentRecordPath("production"), { force: true });
+    rmSync(hostEnrollmentRecordPath(config.environment), { force: true });
     rmSync(hostTeamInstallTokenPath("production"), { force: true });
     for (const fixtureRoot of stagedFixtureRoots.splice(0)) {
       rmSync(fixtureRoot, { recursive: true, force: true });
@@ -758,6 +783,9 @@ describe("buildHostInstallCommand", () => {
     )(ctx);
 
     expect(result.data).toMatchObject({ teamBinding: teamBindingFixture });
+    expect(result.human).toBe(
+      "installed host 2.0.0 (executable=/tmp/traycer-host); belongs to acme",
+    );
 
     expect(mocks.completeTeamInstallMock).toHaveBeenCalledWith(
       "team/acme",
@@ -774,6 +802,67 @@ describe("buildHostInstallCommand", () => {
       mocks.callOrder.indexOf("stage"),
     );
   });
+
+  // What the summary says of the credential probe while the give is pending.
+  // The probe judged the process the command started, before the give.
+  const pendingGiveProbes: readonly {
+    readonly probe: string;
+    readonly credentialProvision: HostCredentialProvisionOutcome;
+    readonly human: string;
+  }[] = [
+    {
+      probe:
+        "authorized the computer for the person, which the give ended: no note",
+      credentialProvision: { kind: "active", minted: true },
+      human: `installed host 2.0.0 (executable=/tmp/traycer-host); belongs to acme\n${RECOVERING_NOTE}`,
+    },
+    {
+      probe: "ended with the still-recovering note: printed once",
+      credentialProvision: { kind: "unreachable" },
+      human: `installed host 2.0.0 (executable=/tmp/traycer-host); ${RECOVERING_NOTE}; belongs to acme`,
+    },
+    {
+      probe: "ended with an update hint: printed as before",
+      credentialProvision: { kind: "unsupported" },
+      human: `installed host 2.0.0 (executable=/tmp/traycer-host); host authorization not confirmed - update the Traycer CLI using your install method, run \`traycer host update\`, then \`traycer login\`; belongs to acme\n${RECOVERING_NOTE}`,
+    },
+  ];
+
+  it.each(pendingGiveProbes)(
+    "install --team keeps its first line, names the team and ends still recovering, exit 0, when the give ends pending and the credential probe $probe",
+    async ({ credentialProvision, human }) => {
+      registerHostOnMachine();
+      mocks.stageHostInstallSourceMock.mockResolvedValue(sampleStaged());
+      mocks.createServiceInstallLifecycleMock.mockReturnValue(
+        sampleLifecycleHandle(),
+      );
+      mocks.commitHostInstallSourceMock.mockResolvedValue({
+        record: sampleRecord("2.0.0"),
+        previous: null,
+        installGeneration: "id:install-2.0.0",
+      });
+      mocks.provisionInstalledHostCredentialMock.mockResolvedValue(
+        credentialProvision,
+      );
+      mocks.completeTeamInstallMock.mockRejectedValue(
+        new installAuthModule.TeamGivePending("acme"),
+      );
+
+      const result = await buildHostInstallCommand(baseArgs({ team: "acme" }))(
+        fakeCtx(),
+      );
+
+      expect(result).toMatchObject({
+        data: {
+          teamBinding: null,
+          teamRecoveryPending: true,
+          credentialProvision: { kind: "recovery-pending" },
+        },
+        human,
+        exitCode: 0,
+      });
+    },
+  );
 
   it.each(
     [
@@ -1003,6 +1092,133 @@ describe("buildHostInstallCommand", () => {
     expect(mocks.completeTeamInstallMock).not.toHaveBeenCalled();
   });
 
+  it.each(TEAM_INSTALL_ROADS)(
+    "stops --team for a Viewer on $road before anything is installed",
+    async ({ hostRegistered }) => {
+      if (hostRegistered) registerHostWithIdOnMachine(ENROLLED_HOST_ID);
+      const mintRequests = stubMintAnswer(mintedAnswer);
+      mocks.readOwnTeamSeatRoleMock.mockResolvedValue("viewer");
+      mocks.readHostOwnershipMock.mockResolvedValue(
+        directoryNamesPersonsComputer(),
+      );
+      mocks.stageHostInstallSourceMock.mockResolvedValue(sampleStaged());
+      mocks.createServiceInstallLifecycleMock.mockReturnValue(
+        sampleLifecycleHandle(),
+      );
+
+      await expect(
+        buildHostInstallCommand(baseArgs({ team: "team/acme" }))(fakeCtx()),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.ENVIRONMENT_SEAT_WITHOUT_WRITE,
+        message: VIEWER_CANNOT_ADD_COMPUTER_SENTENCE,
+        exitCode: 1,
+      });
+
+      expect(mocks.callOrder).not.toContain("stage");
+      expect(mocks.callOrder).not.toContain("commit");
+      expect(mocks.stageHostInstallSourceMock).not.toHaveBeenCalled();
+      expect(mocks.commitHostInstallSourceMock).not.toHaveBeenCalled();
+      expect(mocks.createServiceInstallLifecycleMock).not.toHaveBeenCalled();
+      expect(mocks.createBytesOnlyInstallLifecycleMock).not.toHaveBeenCalled();
+      expect(mocks.completeTeamInstallMock).not.toHaveBeenCalled();
+      expect(mocks.provisionInstalledHostCredentialMock).not.toHaveBeenCalled();
+      expect(mocks.legacyHost).toBeNull();
+      expect(mintRequests).toEqual([]);
+      expect(stagedTeamTokenFile()).toBeNull();
+    },
+  );
+
+  it("sends --team install for a Viewer whose registered computer is already the team's through the shared team completion step", async () => {
+    registerHostWithIdOnMachine(ENROLLED_HOST_ID);
+    mocks.readOwnTeamSeatRoleMock.mockResolvedValue("viewer");
+    mocks.readHostOwnershipMock.mockResolvedValue(
+      directoryNamesTeamsComputer(),
+    );
+    mocks.stageHostInstallSourceMock.mockResolvedValue(sampleStaged());
+    mocks.createServiceInstallLifecycleMock.mockReturnValue(
+      sampleLifecycleHandle(),
+    );
+    mocks.commitHostInstallSourceMock.mockResolvedValue({
+      record: sampleRecord("2.0.0"),
+      previous: null,
+      installGeneration: "id:install-2.0.0",
+    });
+
+    const result = await buildHostInstallCommand(
+      baseArgs({ team: "team/acme" }),
+    )(fakeCtx());
+
+    expect(mocks.readHostOwnershipMock).toHaveBeenCalledWith(
+      "https://authn.test",
+      "test-token",
+      ENROLLED_HOST_ID,
+    );
+    expect(mocks.completeTeamInstallMock).toHaveBeenCalledOnce();
+    expect(result.data).toMatchObject({ teamBinding: teamBindingFixture });
+  });
+
+  it.each(TEAM_INSTALL_ROADS)(
+    "does not stop --team on $road when the person's role is not read",
+    async ({ hostRegistered }) => {
+      if (hostRegistered) registerHostWithIdOnMachine(ENROLLED_HOST_ID);
+      const mintRequests = stubMintAnswer(mintedAnswer);
+      mocks.readOwnTeamSeatRoleMock.mockResolvedValue(null);
+      mocks.stageHostInstallSourceMock.mockResolvedValue(sampleStaged());
+      mocks.createServiceInstallLifecycleMock.mockReturnValue(
+        sampleLifecycleHandle(),
+      );
+      mocks.commitHostInstallSourceMock.mockResolvedValue({
+        record: sampleRecord("2.0.0"),
+        previous: null,
+        installGeneration: "id:install-2.0.0",
+      });
+
+      await buildHostInstallCommand(baseArgs({ team: "team/acme" }))(fakeCtx());
+
+      expect(mocks.readHostOwnershipMock).not.toHaveBeenCalled();
+      expect(mocks.commitHostInstallSourceMock).toHaveBeenCalledOnce();
+      expect(mocks.completeTeamInstallMock).toHaveBeenCalledTimes(
+        hostRegistered ? 1 : 0,
+      );
+      expect(mintRequests).toHaveLength(hostRegistered ? 0 : 1);
+    },
+  );
+
+  it("installs, then ends a Viewer's give with the sentence, when the directory did not answer before the install", async () => {
+    registerHostWithIdOnMachine(ENROLLED_HOST_ID);
+    mocks.readOwnTeamSeatRoleMock.mockResolvedValue("viewer");
+    mocks.readHostOwnershipMock
+      .mockResolvedValueOnce({ kind: "network-error" })
+      .mockResolvedValue(directoryNamesPersonsComputer());
+    const actual = await vi.importActual<
+      typeof import("../../host/install-auth")
+    >("../../host/install-auth");
+    mocks.completeTeamInstallMock.mockImplementation(
+      actual.completeTeamInstall,
+    );
+    mocks.stageHostInstallSourceMock.mockResolvedValue(sampleStaged());
+    mocks.createServiceInstallLifecycleMock.mockReturnValue(
+      sampleLifecycleHandle(),
+    );
+    mocks.commitHostInstallSourceMock.mockResolvedValue({
+      record: sampleRecord("2.0.0"),
+      previous: null,
+      installGeneration: "id:install-2.0.0",
+    });
+
+    await expect(
+      buildHostInstallCommand(baseArgs({ team: "acme" }))(fakeCtx()),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.ENVIRONMENT_SEAT_WITHOUT_WRITE,
+      message: VIEWER_CANNOT_ADD_COMPUTER_SENTENCE,
+      exitCode: 1,
+    });
+
+    expect(mocks.stageHostInstallSourceMock).toHaveBeenCalledOnce();
+    expect(mocks.commitHostInstallSourceMock).toHaveBeenCalledOnce();
+    expect(mocks.readHostOwnershipMock).toHaveBeenCalledTimes(2);
+  });
+
   it("the CLI does not send a team target to a host that cannot transfer", async () => {
     registerHostOnMachine();
     mocks.resolveHostAuthMock.mockResolvedValue({
@@ -1020,7 +1236,6 @@ describe("buildHostInstallCommand", () => {
         hostId: "host-local",
         owner: { kind: "user", id: "user-1" },
         kind: "personal",
-        remoteAccess: false,
       },
     });
     const legacyHost = new LegacyTeamHost();
@@ -1249,6 +1464,64 @@ describe("buildHostInstallCommand", () => {
         RETAINED_SIGN_IN_WARNING,
       );
     });
+
+    it("a cancel signal during the download clears the stage and the abandoned install never commits", async () => {
+      stubMintAnswer(mintedAnswer);
+      setStdoutIsTTY(true);
+      mocks.resolveHostAuthMock.mockResolvedValue(null);
+      mocks.runDeviceAuthFlowMock.mockImplementation(
+        inlineSignInDeviceFlow("inline-enrol-cancelled"),
+      );
+      mocks.validateIdentityMock.mockResolvedValue({
+        kind: "valid",
+        user: signedInAcmeUser(),
+      });
+      mocks.createServiceInstallLifecycleMock.mockReturnValue(
+        sampleLifecycleHandle(),
+      );
+      const downloadBegan = Promise.withResolvers<void>();
+      const download = Promise.withResolvers<StagedHostInstallSource>();
+      const discarded = Promise.withResolvers<void>();
+      let stagedWhenDownloadBegan: string | null = null;
+      mocks.stageHostInstallSourceMock.mockImplementation(() => {
+        stagedWhenDownloadBegan = stagedTeamTokenFile();
+        downloadBegan.resolve();
+        return download.promise;
+      });
+      mocks.discardStagedHostInstallSourceMock.mockImplementation(async () => {
+        discarded.resolve();
+      });
+      const listenersBefore = process.listenerCount("SIGINT");
+
+      const ctx = fakeCtx();
+      const running = buildHostInstallCommand(baseArgs({ team: "team/acme" }))(
+        ctx,
+      );
+      const settled = running.then(
+        () => null,
+        (error: unknown) => error,
+      );
+      await downloadBegan.promise;
+      process.emit("SIGINT");
+      const rejection = await settled;
+
+      expect(stagedWhenDownloadBegan).toBe(MINTED_TOKEN_FILE);
+      expect(rejection).toBeInstanceOf(CommandCancelled);
+      expect(rejection).toMatchObject({ signal: "SIGINT" });
+      expect(stagedTeamTokenFile()).toBeNull();
+      expect(process.listenerCount("SIGINT")).toBe(listenersBefore);
+      expect(ctx.output.humanRequired).toHaveBeenCalledWith(
+        RETAINED_SIGN_IN_WARNING,
+      );
+
+      download.resolve(sampleStaged());
+      await discarded.promise;
+
+      expect(mocks.commitHostInstallSourceMock).not.toHaveBeenCalled();
+      expect(mocks.callOrder).not.toContain("commit");
+      expect(mocks.discardStagedHostInstallSourceMock).toHaveBeenCalledTimes(1);
+      expect(stagedTeamTokenFile()).toBeNull();
+    }, 5_000);
 
     it.each(MINT_FAILURES)(
       "stops before anything is installed when $label at the token's mint",

@@ -130,6 +130,7 @@ async function fetchRegisteredHostsWithSignal(
     return { kind: "unauthorized", status: response.status };
   }
   if (response.status < 200 || response.status >= 300) {
+    void response.body?.cancel().catch(() => undefined);
     return { kind: "network-error" };
   }
 

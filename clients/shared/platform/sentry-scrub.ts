@@ -45,7 +45,12 @@ import {
  * home-folder name an absolute path carries (an installed app's paths sit
  * under it, and the SDK's own worker and child-process breadcrumbs quote them).
  */
-function scrubClientText(value: string): string {
+/**
+ * The credential and home-folder redaction every hook below applies to text.
+ * The phone's transport applies it to each string it keeps as well, so a
+ * report the hooks never see (the SDK's own processing failures) gets it too.
+ */
+export function scrubClientText(value: string): string {
   return redactHomeDirectoryNames(redactSensitiveText(value));
 }
 
@@ -190,7 +195,11 @@ interface UrlBearingBreadcrumb {
  * (fetch / xhr / the electron integration's renderer properties) and
  * `from`/`to` (navigation).
  */
-const URL_BEARING_KEYS = new Set(["url", "from", "to"]);
+export const URL_BEARING_KEYS: ReadonlySet<string> = new Set([
+  "url",
+  "from",
+  "to",
+]);
 
 function reduceBreadcrumbUrlsInPlace(breadcrumb: UrlBearingBreadcrumb): void {
   const data = breadcrumb.data;

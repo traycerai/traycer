@@ -1,6 +1,8 @@
 import { planesHaveLocal } from "@/components/settings/move/cohort-rows";
 import { planesFromStatus } from "@/components/settings/move/status-planes";
 import type { ThisComputer } from "@/components/settings/move/this-computer";
+import { teamOwnsHost } from "@/components/settings/environment/environment-picker-model";
+import { useRegisteredHosts } from "@/hooks/auth/use-registered-hosts-query";
 import { useEnvironmentStatusRead } from "@/hooks/environment/use-environment-reads";
 import { moveIsPastTheAccept } from "@/lib/environment/move-in-progress";
 
@@ -15,9 +17,11 @@ import { moveIsPastTheAccept } from "@/lib/environment/move-in-progress";
  * - `not_moved`: a plane is still this computer's own, or stopped, and no
  *   move is running: there is something to invite.
  * - `moved`: the settings are in Personal, or a move into it is under way.
- * - `team`: this computer runs a team's settings. It is the team's, so there
- *   is nothing of the person's to move and nothing is invited, whatever its
- *   planes read (a team-owned computer that never moved reports them local).
+ * - `team`: this computer runs a team's settings, or the account's host list
+ *   names a team as its owner before its status does. It is the team's, so
+ *   there is nothing of the person's to move and nothing is invited, whatever
+ *   its planes read (a team-owned computer that never moved reports them
+ *   local).
  *
  * The planes answer this, NOT `status.consent`. The consent on the wire is
  * the migration marker's, and `Stop sharing from this computer` keeps that
@@ -53,7 +57,9 @@ export function useThisComputersMove(
     computer.hostId,
     enabled,
   );
+  const teamOwned = useTeamOwnedOnAccount(computer.hostId);
   if (!enabled || computer.hostId === null) return "unknown";
+  if (teamOwned) return "team";
   if (status.supported === false) return "unknown";
   if (status.data === null) return status.isError ? "unknown" : "pending";
   if (status.data.principal?.kind === "team") return "team";
@@ -68,4 +74,12 @@ export function useThisComputersMove(
   )
     return "not_moved";
   return planesHaveLocal(planes) ? "not_moved" : "moved";
+}
+
+/** The account's host list names a team as `hostId`'s owner. */
+function useTeamOwnedOnAccount(hostId: string | null): boolean {
+  const item =
+    useRegisteredHosts().data?.hosts.find((host) => host.hostId === hostId) ??
+    null;
+  return item !== null && teamOwnsHost({ kind: item.kind, item });
 }

@@ -278,8 +278,13 @@ describe("the window host's own environment through authn", () => {
         }),
       ).toHaveLength(1);
     });
-    expect(result.current.resolved).toBe(false);
-    expect(result.current.environmentId).toBeNull();
+    await waitFor(() =>
+      expect(result.current).toMatchObject({
+        failed: true,
+        resolved: false,
+        environmentId: null,
+      }),
+    );
     expect(
       transport.requests.some((request) =>
         request.url.pathname.endsWith("/secrets"),
@@ -296,6 +301,7 @@ describe("the window host's own environment through authn", () => {
       expect(result.current).toMatchObject({
         environmentId: TEAM_B_ID,
         resolved: true,
+        failed: false,
       }),
     );
     expect(
@@ -341,10 +347,12 @@ describe("the window host's own environment through authn", () => {
       ["environment.status"],
     );
 
+    expect(result.current).toMatchObject({ resolved: false, local: false });
     await waitFor(() =>
       expect(result.current).toMatchObject({
         environmentId: null,
         resolved: true,
+        local: false,
       }),
     );
   });
@@ -374,6 +382,8 @@ describe("the window host's own environment through authn", () => {
       expect(result.current).toMatchObject({
         environmentId: null,
         resolved: true,
+        failed: false,
+        local: true,
       }),
     );
     expect(
@@ -396,6 +406,8 @@ describe("the window host's own environment through authn", () => {
       expect(result.current).toMatchObject({
         environmentId: null,
         resolved: true,
+        failed: false,
+        local: true,
       }),
     );
     expect(
@@ -427,8 +439,13 @@ describe("the window host's own environment through authn", () => {
         ),
       ).toBe(true),
     );
-    expect(result.current.environmentId).toBeNull();
-    expect(result.current.resolved).toBe(false);
+    await waitFor(() =>
+      expect(result.current).toMatchObject({
+        environmentId: null,
+        resolved: false,
+        failed: true,
+      }),
+    );
     expect(
       transport.requests.some((request) =>
         request.url.pathname.endsWith("/secrets"),
@@ -467,7 +484,13 @@ describe("the window host's own environment through authn", () => {
         }),
       ).toHaveLength(1);
     });
-    expect(result.current.environmentId).toBeNull();
+    await waitFor(() =>
+      expect(result.current).toMatchObject({
+        environmentId: null,
+        resolved: false,
+        failed: true,
+      }),
+    );
 
     directoryFailed = false;
     result.current.retry();
@@ -475,6 +498,7 @@ describe("the window host's own environment through authn", () => {
       expect(result.current).toMatchObject({
         environmentId: PERSONAL_ID,
         resolved: true,
+        failed: false,
       }),
     );
     expect(
@@ -503,6 +527,8 @@ describe("the window host's own environment through authn", () => {
       expect(result.current).toMatchObject({
         environmentId: null,
         resolved: true,
+        failed: true,
+        local: false,
       }),
     );
     expect(

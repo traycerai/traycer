@@ -5,16 +5,22 @@ import {
   EMPTY_CHAT_RECORD_REFS,
 } from "@/stores/epics/open-epic/chat-record-refs";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
-vi.mock("@/hooks/notifications/use-host-notification-indicators-query", () => ({
-  useHostNotificationIndicators: () => ({
-    data: { epics: {}, chats: {} },
-    copy: { kind: "released" as const },
-    isPending: false,
-    isFetching: false,
-    error: null,
-    refetch: () => Promise.resolve(),
+vi.mock(
+  "@/hooks/notifications/use-host-notification-indicators-query",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/notifications/use-host-notification-indicators-query")
+    >()),
+    useHostNotificationIndicators: () => ({
+      data: { epics: {}, chats: {} },
+      copy: { kind: "released" as const },
+      isPending: false,
+      isFetching: false,
+      error: null,
+      refetch: () => Promise.resolve(),
+    }),
   }),
-}));
+);
 
 vi.mock("@/components/chat/chat-progress-icon", () => ({
   ChatProgressIcon: () => <span data-testid="chat-progress-icon" />,
@@ -863,7 +869,7 @@ describe("<TabStrip />", () => {
     expect(frame.style.opacity).toBe("0.36");
   });
 
-  it("uses the live browser tab title, URL, and favicon", () => {
+  it("uses the live browser tab title and URL with a local icon", () => {
     const browserTab: EpicCanvasTileRef = {
       id: "browser-session:session-1:browser-tab-1",
       instanceId: "browser-instance-1",
@@ -907,9 +913,8 @@ describe("<TabStrip />", () => {
     expect(
       tooltipTextFor(screen.getByTestId("tab-title-browser-instance-1")),
     ).toContain("https://thepier5.com/");
-    expect(tab.querySelector("img")?.getAttribute("src")).toBe(
-      "https://thepier5.com/favicon.ico",
-    );
+    expect(tab.querySelector("img")).toBeNull();
+    expect(tab.querySelector(".lucide-earth")).not.toBeNull();
   });
 
   it("uses the browser tab's host inventory for cross-host presentation", () => {
@@ -957,9 +962,8 @@ describe("<TabStrip />", () => {
     expect(
       tooltipTextFor(screen.getByTestId("tab-title-browser-instance-1")),
     ).toContain("https://thepier5.com/");
-    expect(tab.querySelector("img")?.getAttribute("src")).toBe(
-      "https://thepier5.com/favicon.ico",
-    );
+    expect(tab.querySelector("img")).toBeNull();
+    expect(tab.querySelector(".lucide-earth")).not.toBeNull();
   });
 
   it("renders preview tabs with an overlaid close button that does not reserve flex space", () => {
