@@ -246,15 +246,20 @@ enum CrashReporting {
         return kept
     }
 
+    /// An email address in any script: letters, marks and digits of any
+    /// alphabet, the full-width `＠`, and the full-width and ideographic
+    /// stops some scripts use between domain labels.
+    private static let emailPattern =
+        #"[\p{L}\p{M}\p{N}._%+!#$&'*/=?^`{|}~-]+[@＠][\p{L}\p{M}\p{N}-]+(?:[.．。｡][\p{L}\p{M}\p{N}-]+)*[.．。｡][\p{L}\p{M}\p{N}-]{2,}"#
+
+    private static func maskingEmails(_ text: String) -> String {
+        text.replacingOccurrences(of: emailPattern, with: "<email>", options: .regularExpression)
+    }
+
     /// Type, the crash's own wording with any email address masked, module,
     /// mechanism type and handled flag, and the stack.
     private static func projectException(_ source: Exception) -> Exception {
-        let value = source.value?.replacingOccurrences(
-            of: "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}",
-            with: "<email>",
-            options: .regularExpression
-        )
-        let exception = Exception(value: value, type: source.type)
+        let exception = Exception(value: source.value.map(maskingEmails), type: source.type)
         exception.module = source.module
         if let mechanism = source.mechanism {
             let kept = Mechanism(type: mechanism.type)
@@ -268,7 +273,7 @@ enum CrashReporting {
 
     private static func projectThread(_ source: SentryThread) -> SentryThread {
         let thread = SentryThread(threadId: source.threadId)
-        thread.name = source.name
+        thread.name = source.name.map(maskingEmails)
         thread.crashed = source.crashed
         thread.current = source.current
         thread.isMain = source.isMain
