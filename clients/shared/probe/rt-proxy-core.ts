@@ -452,6 +452,8 @@ export async function startProbeProxy(deps: ProbeProxyDeps): Promise<ProbeProxy>
         target: targetLabel,
         cred: credential?.label ?? (presented === null ? "none" : "wrong"),
         reused: false,
+        // P2's header variant: the tab main named in webRequest, if any.
+        tab: headerValue(parsed, "x-rt-probe-tab"),
       };
       if (credential === null) {
         stats.challenged += 1;
@@ -537,8 +539,25 @@ export async function startProbeProxy(deps: ProbeProxyDeps): Promise<ProbeProxy>
         }
       };
       let rewriter: RequestRewriter | null = null;
+      // P2: read the first request inside a CONNECT tunnel once, when it is
+      // plaintext HTTP (a ws:// upgrade), for the tab header main added.
+      let innerSeen = Buffer.alloc(0);
+      let innerDone = !isConnect;
+      const peekInner = (bytes: Buffer): void => {
+        if (innerDone) return;
+        innerSeen = Buffer.concat([innerSeen, bytes]);
+        const end = innerSeen.indexOf("\r\n\r\n");
+        if (end === -1 && innerSeen.length < 16_384) return;
+        innerDone = true;
+        const text = end === -1 ? "" : innerSeen.subarray(0, end).toString("latin1");
+        const plaintext = /^[A-Z]+ \S+ HTTP\/1\.[01]\r\n/.test(text);
+        const match = /\r\nx-rt-probe-tab:\s*([^\r\n]*)/i.exec(text);
+        deps.log({ ev: "inner-head", conn: connId, plaintext, tab: match?.[1]?.trim() ?? null });
+        innerSeen = Buffer.alloc(0);
+      };
       if (isConnect) {
         client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+        peekInner(rest);
         sendUp(rest);
       } else {
         rewriter = new RequestRewriter(target, (next, index) => {
@@ -559,6 +578,7 @@ export async function startProbeProxy(deps: ProbeProxyDeps): Promise<ProbeProxy>
                   : `${normaliseHost(target.host)}:${target.port}`,
             cred: nextCredential?.label ?? (nextPresented === null ? "none" : "wrong"),
             reused: true,
+            tab: headerValue(next, "x-rt-probe-tab"),
             via,
           });
           return nextCredential !== null && nextCredential.taskKey === credential.taskKey;
@@ -572,6 +592,7 @@ export async function startProbeProxy(deps: ProbeProxyDeps): Promise<ProbeProxy>
       }
       client.on("data", (data: Buffer) => {
         if (rewriter === null) {
+          peekInner(data);
           sendUp(data);
           return;
         }

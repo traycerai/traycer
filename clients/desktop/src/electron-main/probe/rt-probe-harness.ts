@@ -158,6 +158,7 @@ class Harness {
   private realmCounter = 0;
   private proxy: ProbeProxy | null = null;
   private upstream: TunnelUpstream | null = null;
+  private keepGrantOnLinkDrop = false;
   private relay: Relay | null = null;
   private readonly tasks = new Map<string, string>();
   private readonly partitions = new Map<string, ProbePartition>();
@@ -352,6 +353,7 @@ class Harness {
       openStream: (request) => inRoot(() => relay.openStream(request)),
       log: this.log,
     });
+    this.upstream.keepGrantOnLinkDrop = this.keepGrantOnLinkDrop;
     this.relay = {
       createGrant: (epicId) => inRoot(() => relay.createGrant(epicId)),
       // The redial re-mints with the CLI sign-in, so it must start inside the
@@ -409,7 +411,12 @@ class Harness {
     return window;
   }
 
-  private async createPartition(name: string, proxied: boolean, proxyDelayMs: number): Promise<ProbePartition> {
+  private async createPartition(
+    name: string,
+    proxied: boolean,
+    proxyDelayMs: number,
+    proxyRules: string | null,
+  ): Promise<ProbePartition> {
     if (this.partitions.has(name)) throw new Error("partition exists");
     const proxy = await this.ensureProxy();
     const created = performance.now();
@@ -421,7 +428,7 @@ class Harness {
       ? held.then(() => target
           .setProxy({
             mode: "fixed_servers",
-            proxyRules: `127.0.0.1:${proxy.port}`,
+            proxyRules: proxyRules ?? `127.0.0.1:${proxy.port}`,
             proxyBypassRules: "<-loopback>",
           }))
           .then(() => Math.round(performance.now() - created))
@@ -615,7 +622,12 @@ class Harness {
         this.realmMode = args.realmMode === "per-challenge" ? "per-challenge" : "fixed";
         return { realmMode: this.realmMode };
       case "partition": {
-        const partition = await this.createPartition(String(args.name), args.proxied !== false, Number(args.proxyDelayMs ?? 0));
+        const partition = await this.createPartition(
+          String(args.name),
+          args.proxied !== false,
+          Number(args.proxyDelayMs ?? 0),
+          typeof args.proxyRules === "string" ? args.proxyRules : null,
+        );
         partition.wrongCredential = args.wrongCredential === true;
         if (args.dnsPrefetchOff === true) {
           // Mode B mitigation under test: every response in this partition says
@@ -721,6 +733,17 @@ class Harness {
           await new Promise((resolve) => setTimeout(resolve, Number(event.delayMs ?? 50)));
         }
         return { sent: events.length };
+      }
+      case "clear-auth-cache": {
+        const partition = this.partitions.get(String(args.partition));
+        if (partition === undefined) throw new Error("no such partition");
+        await partition.session.clearAuthCache();
+        return { cleared: true };
+      }
+      case "grant-policy": {
+        this.keepGrantOnLinkDrop = args.keepOnLinkDrop === true;
+        if (this.upstream !== null) this.upstream.keepGrantOnLinkDrop = this.keepGrantOnLinkDrop;
+        return { keepOnLinkDrop: this.keepGrantOnLinkDrop };
       }
       case "relay-cut":
         this.relay?.cut("rt-probe harness cut");

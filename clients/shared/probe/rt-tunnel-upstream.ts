@@ -117,6 +117,9 @@ export class TunnelUpstream {
   private streamsOpen = 0;
   private readonly resets: Record<string, number> = {};
 
+  /** Row 9: keep a task's grant across a link drop and try it after the resume. */
+  keepGrantOnLinkDrop = false;
+
   constructor(private readonly deps: TunnelUpstreamDeps) {}
 
   stats(): TunnelUpstreamStats {
@@ -202,7 +205,7 @@ export class TunnelUpstream {
             this.resets[code] = (this.resets[code] ?? 0) + 1;
             this.deps.log({ ev: "tunnel-reset", conn: request.connId, code, opened });
             const grantEnded =
-              reason.kind === "link-dropped" ||
+              (reason.kind === "link-dropped" && !this.keepGrantOnLinkDrop) ||
               code === LOOPBACK_GRANT_GONE_CODE ||
               code === LOOPBACK_NO_EDIT_ACCESS_CODE;
             if (grantEnded && this.grants.get(request.epicId) === grant) {
