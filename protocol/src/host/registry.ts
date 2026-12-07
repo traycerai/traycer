@@ -1162,6 +1162,7 @@ import { hostTunnelOpenV10 } from "@traycer/protocol/host/tunnel-stream";
 import {
   loopbackGrantCreateV10,
   loopbackGrantReleaseV10,
+  loopbackTunnelOpenForSessionV10,
   loopbackTunnelOpenV10,
 } from "@traycer/protocol/host/loopback-tunnel";
 import {
@@ -16594,6 +16595,20 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       versions: {
         0: {
           contract: loopbackTunnelOpenV10,
+        },
+      },
+    },
+  },
+  // A desktop's real tabs' byte stream to its home computer's loopback: the
+  // same frames and window, admitted by the session it rides, with no grant.
+  // A new name, so absent from every older host, where the desktop answers
+  // "unsupported"; rationale in `loopback-tunnel.ts`'s file-level doc.
+  "loopbackTunnel.openForSession": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: loopbackTunnelOpenForSessionV10,
         },
       },
     },

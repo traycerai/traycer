@@ -41,10 +41,18 @@ export const HOST_TUNNEL_OPEN_METHOD = "host.tunnel.open";
 
 /**
  * The phone's loopback stream (`loopback-tunnel.ts`). Declared here rather
- * than there because it rides these frames and this window: every predicate
- * below that names `host.tunnel.open` names it too.
+ * than there, as the session-admitted one below is, because both ride these
+ * frames and this window: every predicate below that names
+ * `host.tunnel.open` names them too.
  */
 export const LOOPBACK_TUNNEL_OPEN_METHOD = "loopbackTunnel.open";
+
+/**
+ * A desktop's real tabs' loopback stream (`loopback-tunnel.ts`): the same
+ * frames and window, admitted by the session rather than by a grant.
+ */
+export const LOOPBACK_SESSION_TUNNEL_OPEN_METHOD =
+  "loopbackTunnel.openForSession";
 
 /**
  * Whether a stream of `method` is a byte tunnel: it carries these frames and
@@ -54,7 +62,9 @@ export const LOOPBACK_TUNNEL_OPEN_METHOD = "loopbackTunnel.open";
  */
 export function streamMethodIsTunnel(method: string): boolean {
   return (
-    method === HOST_TUNNEL_OPEN_METHOD || method === LOOPBACK_TUNNEL_OPEN_METHOD
+    method === HOST_TUNNEL_OPEN_METHOD ||
+    method === LOOPBACK_TUNNEL_OPEN_METHOD ||
+    method === LOOPBACK_SESSION_TUNNEL_OPEN_METHOD
   );
 }
 

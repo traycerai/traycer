@@ -14,6 +14,7 @@ import {
   LOOPBACK_ACCESS_UNAVAILABLE_CODE,
   LOOPBACK_GRANT_CREATE_METHOD,
   LOOPBACK_GRANT_GONE_CODE,
+  LOOPBACK_NOT_ADMITTED_CODE,
   LOOPBACK_NO_EDIT_ACCESS_CODE,
   LOOPBACK_TARGET_REFUSED_CODE,
   loopbackGrantCreateRequestSchema,
@@ -22,13 +23,17 @@ import {
   loopbackGrantReleaseRequestSchema,
   loopbackGrantReleaseResponseSchema,
   loopbackGrantReleaseV10,
+  loopbackTunnelOpenForSessionRequestSchema,
+  loopbackTunnelOpenForSessionV10,
   loopbackTunnelOpenRequestSchema,
   loopbackTunnelOpenV10,
 } from "@traycer/protocol/host/loopback-tunnel";
 import {
   hostTunnelClientFrameSchema,
   hostTunnelServerFrameSchema,
+  LOOPBACK_SESSION_TUNNEL_OPEN_METHOD,
   streamMethodForbidsChunking,
+  streamMethodIsTunnel,
 } from "@traycer/protocol/host/tunnel-stream";
 
 const captureRequest = {
@@ -355,6 +360,117 @@ describe("native capture and loopback contracts", () => {
       expect(stream.clientFrameSchema.parse(frame)).toEqual(frame);
     expect(streamMethodForbidsChunking("loopbackTunnel.open")).toBe(true);
     expect(streamMethodForbidsChunking("nativeCapture.open")).toBe(false);
+    expect([
+      LOOPBACK_GRANT_GONE_CODE,
+      LOOPBACK_NO_EDIT_ACCESS_CODE,
+      LOOPBACK_TARGET_REFUSED_CODE,
+      LOOPBACK_ACCESS_UNAVAILABLE_CODE,
+    ]).toEqual([
+      "LOOPBACK_GRANT_GONE",
+      "LOOPBACK_NO_EDIT_ACCESS",
+      "LOOPBACK_TARGET_REFUSED",
+      "LOOPBACK_ACCESS_UNAVAILABLE",
+    ]);
+  });
+
+  it("registers loopbackTunnel.openForSession as a no-chunk tunnel with the host tunnel frames and a port-and-address-only open", () => {
+    const stream =
+      hostStreamRpcRegistry[LOOPBACK_SESSION_TUNNEL_OPEN_METHOD][1].versions[0]
+        .contract;
+    expect(LOOPBACK_SESSION_TUNNEL_OPEN_METHOD).toBe(
+      "loopbackTunnel.openForSession",
+    );
+    expect(stream).toBe(loopbackTunnelOpenForSessionV10);
+    expect(stream.schemaVersion).toEqual({ major: 1, minor: 0 });
+    expect(stream.serverFrameSchema).toBe(hostTunnelServerFrameSchema);
+    expect(stream.clientFrameSchema).toBe(hostTunnelClientFrameSchema);
+    expect(streamMethodIsTunnel(LOOPBACK_SESSION_TUNNEL_OPEN_METHOD)).toBe(
+      true,
+    );
+    expect(
+      streamMethodForbidsChunking(LOOPBACK_SESSION_TUNNEL_OPEN_METHOD),
+    ).toBe(true);
+    expect(LOOPBACK_NOT_ADMITTED_CODE).toBe("LOOPBACK_NOT_ADMITTED");
+    for (const frame of tunnelServer)
+      expect(stream.serverFrameSchema.parse(frame)).toEqual(frame);
+    for (const frame of tunnelClient)
+      expect(stream.clientFrameSchema.parse(frame)).toEqual(frame);
+
+    for (const address of ["localhost", "127.0.0.1", "::1"] as const) {
+      const request = { port: 5173, address };
+      expect(loopbackTunnelOpenForSessionRequestSchema.parse(request)).toEqual(
+        request,
+      );
+    }
+    const rejected: readonly unknown[] = [
+      { address: "localhost" },
+      { port: 5173 },
+      { port: 0, address: "localhost" },
+      { port: 65_536, address: "localhost" },
+      { port: 5173, address: "0.0.0.0" },
+      { port: 5173, address: "localhost", epicId: "epic" },
+      { port: 5173, address: "localhost", grantId: "grant" },
+    ];
+    for (const request of rejected)
+      expect(
+        loopbackTunnelOpenForSessionRequestSchema.safeParse(request).success,
+      ).toBe(false);
+  });
+
+  it("keeps the phone's grant contracts as they were: loopbackTunnel.open still needs its epicId and grantId", () => {
+    const open = { epicId: "e", grantId: "g", port: 1, address: "localhost" };
+    expect(loopbackTunnelOpenRequestSchema.parse(open)).toEqual(open);
+    const without = (key: string) =>
+      Object.fromEntries(Object.entries(open).filter(([name]) => name !== key));
+    const withoutEpic = without("epicId");
+    const withoutGrant = without("grantId");
+    expect(loopbackTunnelOpenRequestSchema.safeParse(withoutEpic).success).toBe(
+      false,
+    );
+    expect(
+      loopbackTunnelOpenRequestSchema.safeParse(withoutGrant).success,
+    ).toBe(false);
+    // The session's open names neither, so it is no way into the grant stream.
+    expect(
+      loopbackTunnelOpenRequestSchema.safeParse({
+        port: 1,
+        address: "localhost",
+      }).success,
+    ).toBe(false);
+    expect(loopbackTunnelOpenV10.openRequestSchema).toBe(
+      loopbackTunnelOpenRequestSchema,
+    );
+    expect(loopbackTunnelOpenV10.schemaVersion).toEqual({
+      major: 1,
+      minor: 0,
+    });
+  });
+
+  it("pins the shape of every grant request schema: its keys are required and nothing else is allowed", () => {
+    const shapes = [
+      {
+        schema: loopbackGrantCreateRequestSchema,
+        full: { epicId: "e" },
+      },
+      {
+        schema: loopbackGrantReleaseRequestSchema,
+        full: { grantId: "g" },
+      },
+      {
+        schema: loopbackTunnelOpenRequestSchema,
+        full: { epicId: "e", grantId: "g", port: 1, address: "localhost" },
+      },
+    ] as const;
+    for (const { schema, full } of shapes) {
+      expect(schema.parse(full)).toEqual(full);
+      expect(schema.safeParse({ ...full, extra: true }).success).toBe(false);
+      for (const key of Object.keys(full)) {
+        const withoutKey = Object.fromEntries(
+          Object.entries(full).filter(([name]) => name !== key),
+        );
+        expect(schema.safeParse(withoutKey).success).toBe(false);
+      }
+    }
     expect([
       LOOPBACK_GRANT_GONE_CODE,
       LOOPBACK_NO_EDIT_ACCESS_CODE,
