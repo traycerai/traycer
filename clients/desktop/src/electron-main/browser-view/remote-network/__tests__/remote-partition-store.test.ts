@@ -51,14 +51,24 @@ import {
   initBrowserSavedLogins,
   setBrowserSavedLoginsEnabled,
 } from "../../storage/browser-saved-logins";
+import type {
+  BrowserCookieKey,
+  BrowserStorageCookie,
+} from "@traycer/protocol/host/browser/contracts";
 import {
   browserRemotePartitionsFilePath,
+  clearPendingRemotePartitionWriteBack,
+  flushPendingRemotePartitionWriteBack,
   initRemotePartitionStore,
+  recordPendingRemotePartitionForget,
+  recordPendingRemotePartitionRemovals,
   recordRemotePartition,
+  remotePartitionEntryFor,
   remotePartitionFor,
   remotePartitionsOfUser,
   removeRemotePartitions,
   setRemotePartitionRemovalHook,
+  type PendingRemotePartitionWriteBack,
 } from "../remote-partition-store";
 
 describe("remote-partition-store", () => {
@@ -260,5 +270,178 @@ describe("remote-partition-store", () => {
       readonly entries: ReadonlyArray<{ readonly partition: string }>;
     };
     expect(finalDisk.entries.map((e) => e.partition)).toEqual([pB, pC]);
+  });
+
+  it("persists pending removals across store reload, prunes reappeared keys, and clears only after send succeeds", async () => {
+    const partition = remotePartitionFor("user-a", "host-1");
+    await recordRemotePartition({
+      userId: "user-a",
+      hostId: "host-1",
+      partition,
+    });
+
+    const sidKey: BrowserCookieKey = {
+      domain: "example.com",
+      name: "sid",
+      path: "/",
+    };
+    const refreshKey: BrowserCookieKey = {
+      domain: "example.com",
+      name: "csrf",
+      path: "/",
+    };
+    const appKey: BrowserCookieKey = {
+      domain: "app.test",
+      name: "session",
+      path: "/app",
+    };
+
+    await recordPendingRemotePartitionRemovals({
+      userId: "user-a",
+      hostId: "host-1",
+      domain: "example.com",
+      removedKeys: [sidKey, refreshKey],
+      presentCookies: [],
+      capturedAt: 2_000,
+    });
+    const presentRefresh: BrowserStorageCookie = {
+      domain: "example.com",
+      name: "csrf",
+      path: "/",
+      value: "new-token",
+      expires: -1,
+      httpOnly: true,
+      secure: true,
+      sameSite: "Lax",
+      partitionKey: null,
+    };
+    await recordPendingRemotePartitionRemovals({
+      userId: "user-a",
+      hostId: "host-1",
+      domain: "example.com",
+      removedKeys: [refreshKey],
+      presentCookies: [presentRefresh],
+      capturedAt: 2_500,
+    });
+    await recordPendingRemotePartitionRemovals({
+      userId: "user-a",
+      hostId: "host-1",
+      domain: "app.test",
+      removedKeys: [appKey],
+      presentCookies: [],
+      capturedAt: 1_500,
+    });
+
+    // Simulate app restart by reloading the store from disk.
+    await initRemotePartitionStore(browserRemotePartitionsFilePath());
+    const reloaded = remotePartitionEntryFor("user-a", "host-1");
+    if (reloaded === null) throw new Error("expected persisted entry");
+    expect(reloaded.pendingForgetAt).toBeNull();
+    expect(reloaded.pendingRemovals).toEqual([
+      { domain: "app.test", key: appKey, capturedAt: 1_500 },
+      { domain: "example.com", key: sidKey, capturedAt: 2_000 },
+    ]);
+
+    const deliveries: PendingRemotePartitionWriteBack[] = [];
+    const declined = await flushPendingRemotePartitionWriteBack(
+      "user-a",
+      "host-1",
+      (pending) => {
+        deliveries.push(pending);
+        return false;
+      },
+    );
+    expect(declined).toBe(false);
+    expect(deliveries).toHaveLength(1);
+
+    await initRemotePartitionStore(browserRemotePartitionsFilePath());
+    expect(
+      remotePartitionEntryFor("user-a", "host-1")?.pendingRemovals,
+    ).toHaveLength(2);
+
+    const accepted = await flushPendingRemotePartitionWriteBack(
+      "user-a",
+      "host-1",
+      (pending) => {
+        deliveries.push(pending);
+        return true;
+      },
+    );
+    expect(accepted).toBe(true);
+    expect(deliveries[1]).toEqual({
+      partition,
+      pendingForgetAt: null,
+      pendingRemovalDeltas: [
+        {
+          domain: "app.test",
+          cookies: [],
+          removedKeys: [appKey],
+          capturedAt: 1_500,
+        },
+        {
+          domain: "example.com",
+          cookies: [],
+          removedKeys: [sidKey],
+          capturedAt: 2_000,
+        },
+      ],
+    });
+
+    await initRemotePartitionStore(browserRemotePartitionsFilePath());
+    const afterFlush = remotePartitionEntryFor("user-a", "host-1");
+    if (afterFlush === null) throw new Error("expected persisted entry");
+    expect(afterFlush.pendingRemovals).toEqual([]);
+    expect(afterFlush.pendingForgetAt).toBeNull();
+  });
+
+  it("persists pendingForgetAt across restart, supersedes earlier removals, and clears via flush or clearPendingRemotePartitionWriteBack", async () => {
+    const partition = remotePartitionFor("user-a", "host-2");
+    await recordRemotePartition({
+      userId: "user-a",
+      hostId: "host-2",
+      partition,
+    });
+    await recordPendingRemotePartitionRemovals({
+      userId: "user-a",
+      hostId: "host-2",
+      domain: "example.com",
+      removedKeys: [{ domain: "example.com", name: "sid", path: "/" }],
+      presentCookies: [],
+      capturedAt: 1_000,
+    });
+    await recordPendingRemotePartitionForget("user-a", "host-2", 5_000);
+
+    await initRemotePartitionStore(browserRemotePartitionsFilePath());
+    const reloaded = remotePartitionEntryFor("user-a", "host-2");
+    if (reloaded === null) throw new Error("expected persisted entry");
+    expect(reloaded.pendingForgetAt).toBe(5_000);
+    expect(reloaded.pendingRemovals).toEqual([]);
+
+    const delivered: PendingRemotePartitionWriteBack[] = [];
+    expect(
+      await flushPendingRemotePartitionWriteBack("user-a", "host-2", (p) => {
+        delivered.push(p);
+        return false;
+      }),
+    ).toBe(false);
+    expect(delivered[0]).toEqual({
+      partition,
+      pendingForgetAt: 5_000,
+      pendingRemovalDeltas: [],
+    });
+
+    // Still persisted after failed send.
+    await initRemotePartitionStore(browserRemotePartitionsFilePath());
+    expect(remotePartitionEntryFor("user-a", "host-2")?.pendingForgetAt).toBe(
+      5_000,
+    );
+
+    // Live forget clears queued write-back state cleanly.
+    await clearPendingRemotePartitionWriteBack("user-a", "host-2");
+    await initRemotePartitionStore(browserRemotePartitionsFilePath());
+    const cleared = remotePartitionEntryFor("user-a", "host-2");
+    if (cleared === null) throw new Error("expected persisted entry");
+    expect(cleared.pendingForgetAt).toBeNull();
+    expect(cleared.pendingRemovals).toEqual([]);
   });
 });

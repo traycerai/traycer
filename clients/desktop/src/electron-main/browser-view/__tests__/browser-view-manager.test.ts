@@ -994,6 +994,7 @@ type HarnessOptions = {
   readonly resolvePartition?: (
     input: BrowserViewEnsureTab,
   ) => string | Promise<string>;
+  readonly onPartitionLastTabClosed?: (partition: string) => Promise<void>;
 };
 
 /**
@@ -1373,7 +1374,8 @@ function createHarnessWithOptions(
       });
       changed();
     },
-    onPartitionLastTabClosed: async () => undefined,
+    onPartitionLastTabClosed:
+      harnessOptions?.onPartitionLastTabClosed ?? (async () => undefined),
     hostPlatform: harnessOptions?.hostPlatform ?? "darwin",
   };
   manager = new BrowserViewManager(options);
@@ -9351,5 +9353,167 @@ describe("BrowserViewManager remote partition resolution before navigation", () 
     expect(
       harness.manager.readRealTabClearSiteTarget("window-1", key),
     ).toBeNull();
+  });
+});
+
+describe("BrowserViewManager last-tab cookie observer flush (RT-5B)", () => {
+  it("awaits onPartitionLastTabClosed only when the last non-replaced guest for a partition closes, flushing a sign-in inside the coalescing window", async () => {
+    const { BrowserCookieChangeObserver, BROWSER_COOKIE_DELTA_WINDOW_MS } =
+      await import("../storage/browser-cookie-change-observer");
+    const { matchesDomainFilter } =
+      await import("../storage/__tests__/cookie-jar-fixture");
+    const { makeSessionCookie } =
+      await import("../storage/__tests__/cookie-jar-fixture");
+
+    const jarCookies: import("electron").Cookie[] = [];
+    const cookieListenerRef: {
+      current:
+        | ((
+            event: unknown,
+            cookie: import("electron").Cookie,
+            cause: string,
+            removed: boolean,
+          ) => void)
+        | null;
+    } = { current: null };
+    const deltas: import("@traycer/protocol/host/browser/contracts").BrowserPrimaryProfileDelta[] =
+      [];
+    const observer = new BrowserCookieChangeObserver({
+      cookies: {
+        get: async (filter) =>
+          jarCookies.filter((cookie) =>
+            matchesDomainFilter(cookie.domain ?? "", filter.domain),
+          ),
+        on: (_event, listener) => {
+          cookieListenerRef.current = listener;
+        },
+        off: (_event, listener) => {
+          if (cookieListenerRef.current === listener) {
+            cookieListenerRef.current = null;
+          }
+        },
+      },
+      emit: (delta) => deltas.push(delta),
+      onLocalCookieWrite: () => undefined,
+      now: () => Date.now(),
+      monotonicNow: () => performance.now(),
+      coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
+      includeSessionCookieRemovals: true,
+    });
+    observer.attach();
+
+    const remotePartition = "persist:traycer-remote-last-tab";
+    const flushCalls: string[] = [];
+    const flushStarted = Promise.withResolvers<void>();
+    const releaseFlush = Promise.withResolvers<void>();
+
+    const harness = createHarnessWithOptions({
+      resolvePartition: () => remotePartition,
+      onPartitionLastTabClosed: async (partition) => {
+        flushCalls.push(partition);
+        if (partition === remotePartition) {
+          flushStarted.resolve();
+          await releaseFlush.promise;
+          await observer.flush();
+        }
+      },
+    });
+
+    const first = await harness.manager.ensureTab("window-1", {
+      hostId: "remote-host-1",
+      sessionId: "sess-1",
+      tabId: "tab-1",
+      requestedUrl: "https://login.example.test/",
+      profile: "primary",
+      remoteRoute: true,
+      seedStorageState: null,
+      connectionId: null,
+    });
+    const second = await harness.manager.ensureTab("window-1", {
+      hostId: "remote-host-1",
+      sessionId: "sess-2",
+      tabId: "tab-2",
+      requestedUrl: "https://login.example.test/settings",
+      profile: "primary",
+      remoteRoute: true,
+      seedStorageState: null,
+      connectionId: null,
+    });
+    await harness.manager.acceptTab(first);
+    await harness.manager.acceptTab(second);
+
+    // Sign-in happens inside the 2s coalescing window; no delta has flushed yet.
+    const signInCookie = makeSessionCookie({
+      name: "session_tok",
+      domain: "login.example.test",
+    });
+    jarCookies.push(signInCookie);
+    cookieListenerRef.current?.({}, signInCookie, "explicit", false);
+    expect(deltas).toEqual([]);
+
+    // Closing the first tab leaves tab-2 open on the same partition: must NOT flush.
+    await harness.manager.releaseTab(first);
+    expect(flushCalls).toEqual([]);
+    expect(deltas).toEqual([]);
+
+    // Closing the last tab triggers onPartitionLastTabClosed and releaseTab awaits it.
+    let releaseSettled = false;
+    const releasingLast = harness.manager.releaseTab(second).then((res) => {
+      releaseSettled = true;
+      return res;
+    });
+    await flushStarted.promise;
+    expect(flushCalls).toEqual([remotePartition]);
+    expect(releaseSettled).toBe(false);
+
+    releaseFlush.resolve();
+    expect(await releasingLast).toBe(true);
+    expect(releaseSettled).toBe(true);
+    expect(deltas).toHaveLength(1);
+    const flushedDelta = deltas[0];
+    if (flushedDelta === undefined) throw new Error("expected flushed delta");
+    expect(flushedDelta.domain).toBe("example.test");
+    expect(flushedDelta.cookies.map((c) => c.name)).toEqual(["session_tok"]);
+
+    observer.dispose();
+  });
+
+  it("does not treat a tab replacement transfer as last-tab close for onPartitionLastTabClosed", async () => {
+    const remotePartition = "persist:traycer-remote-transfer";
+    const flushCalls: string[] = [];
+    const harness = createHarnessWithOptions({
+      resolvePartition: () => remotePartition,
+      onPartitionLastTabClosed: async (partition) => {
+        flushCalls.push(partition);
+      },
+    });
+
+    const first = await harness.manager.ensureTab("window-1", {
+      hostId: "remote-host-1",
+      sessionId: "sess-1",
+      tabId: "tab-move",
+      requestedUrl: "https://move.example.test/",
+      profile: "primary",
+      remoteRoute: true,
+      seedStorageState: null,
+      connectionId: null,
+    });
+    await harness.manager.acceptTab(first);
+
+    const moved = await harness.manager.ensureTab("window-2", {
+      hostId: "remote-host-1",
+      sessionId: "sess-1",
+      tabId: "tab-move",
+      requestedUrl: "https://move.example.test/",
+      profile: "primary",
+      remoteRoute: true,
+      seedStorageState: null,
+      connectionId: null,
+    });
+    await harness.manager.acceptTab(moved);
+    expect(flushCalls).toEqual([]);
+
+    await harness.manager.releaseTab(moved);
+    expect(flushCalls).toEqual([remotePartition]);
   });
 });
