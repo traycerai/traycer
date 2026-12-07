@@ -29,7 +29,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { canRecordSoundtrack, config } from "../../config";
-import { log } from "../app/logger";
+import { describeLogError, log } from "../app/logger";
 import { resolveIapKeyFilePath } from "../auth/iap-proxy-token";
 import type { DesktopTrayController } from "../tray/tray";
 import {
@@ -1430,10 +1430,9 @@ export class RunnerIpcBridge {
     try {
       await this.flushRemotePartitions?.();
     } catch (error) {
-      log.warn(
-        "[desktop] flushing remote partition cookies for sleep failed",
-        error,
-      );
+      log.warn("[desktop] flushing remote partition cookies for sleep failed", {
+        error: describeLogError(error),
+      });
     }
   }
 

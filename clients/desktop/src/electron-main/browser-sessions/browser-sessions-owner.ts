@@ -542,9 +542,21 @@ export class BrowserSessionsRegistry {
   }
 
   /**
-   * Sends a coalesced remote partition cookie delta ONLY on a personal remote
-   * stream belonging to `(userId, hostId)` whose attach sync has completed (or
+   * Retires a closed native tab's primary ownership on any matching stream
+   * after last-tab partition flush work finishes.
+   */
+  notifyNativeTabClosed(capability: BrowserViewNativeTabCapability): void {
+    for (const stream of this.streams.values()) {
+      stream.notifyNativeTabClosed(capability);
+    }
+  }
+
+  /**
+   * Sends a coalesced remote partition cookie delta ONLY on an accepted
+   * personal remote stream belonging to `(userId, hostId)` that currently
+   * holds a live `primary` tab and whose attach sync has completed (or
    * queues behind an attach sync currently reading its initial snapshot).
+   * Returns `false` otherwise so the caller queues removals offline.
    */
   sendRemotePartitionCookiesDelta(
     userId: string,
@@ -553,7 +565,7 @@ export class BrowserSessionsRegistry {
   ): boolean {
     let bufferingCandidate: BrowserSessionsStream | null = null;
     for (const stream of this.streams.values()) {
-      if (!stream.matchesRemotePartitionTarget(userId, hostId)) continue;
+      if (!stream.matchesRemotePartitionDeltaTarget(userId, hostId)) continue;
       if (stream.sendRemotePartitionCookiesDeltaIfSynced(delta)) return true;
       if (
         bufferingCandidate === null &&
@@ -1111,9 +1123,25 @@ class BrowserSessionsStream {
       this.connectionStatus === "open" &&
       this.client !== null &&
       this.client.supportsRemotePartitionCookieWriteBack() &&
-      this.remoteDesktopAcceptance?.accepted !== false &&
+      this.remoteDesktopAcceptance?.accepted === true &&
       this.ownerIsCurrent()
     );
+  }
+
+  holdsLivePrimaryTab(): boolean {
+    return this.electronTabs?.hasLivePrimaryTab() ?? false;
+  }
+
+  matchesRemotePartitionDeltaTarget(userId: string, hostId: string): boolean {
+    return (
+      this.matchesRemotePartitionTarget(userId, hostId) &&
+      this.holdsLivePrimaryTab()
+    );
+  }
+
+  notifyNativeTabClosed(capability: BrowserViewNativeTabCapability): void {
+    if (this.hostId !== capability.hostId) return;
+    this.electronTabs?.retireClosedPrimaryRegistration(capability);
   }
 
   isBufferingRemotePartitionAttach(): boolean {
@@ -1647,6 +1675,20 @@ class BrowserSessionsStream {
           "continued",
         );
       }
+      const connectionId = this.connectionId;
+      if (
+        !this.disposed &&
+        frame.accepted &&
+        connectionId !== null &&
+        this.connectionStatus === "open" &&
+        this.openedPersonalRemote &&
+        (this.client?.supportsRemotePartitionCookieWriteBack() ?? false) &&
+        this.ownerIsCurrent() &&
+        this.remotePartitionAttachSyncStartedConnectionId !== connectionId
+      ) {
+        this.remotePartitionAttachSyncStartedConnectionId = connectionId;
+        void this.runRemotePartitionAttachSync(connectionId);
+      }
       return;
     }
     this.emit({ kind: "frame", frame });
@@ -1753,14 +1795,6 @@ class BrowserSessionsStream {
       deviceLabel,
     });
     this.sendNativeGuestReleaseCapabilityOnce(connectionId);
-    if (
-      this.openedPersonalRemote &&
-      (this.client?.supportsRemotePartitionCookieWriteBack() ?? false) &&
-      this.remotePartitionAttachSyncStartedConnectionId !== connectionId
-    ) {
-      this.remotePartitionAttachSyncStartedConnectionId = connectionId;
-      void this.runRemotePartitionAttachSync(connectionId);
-    }
   }
 
   private retireRemotePartitionAttach(): void {
@@ -1810,7 +1844,7 @@ class BrowserSessionsStream {
       this.connectionStatus === "open" &&
       this.client !== null &&
       this.client.supportsRemotePartitionCookieWriteBack() &&
-      this.remoteDesktopAcceptance?.accepted !== false &&
+      this.remoteDesktopAcceptance?.accepted === true &&
       this.ownerIsCurrent();
     for (let attempt = 0; attempt < 2; attempt += 1) {
       if (!stillValid()) return;
@@ -1945,7 +1979,8 @@ class BrowserSessionsStream {
       const queued = this.remotePartitionAttachQueue.splice(0);
       for (const [index, delta] of queued.entries()) {
         const sent =
-          this.client?.sendRemotePartitionCookiesDelta(delta) ?? false;
+          this.holdsLivePrimaryTab() &&
+          (this.client?.sendRemotePartitionCookiesDelta(delta) ?? false);
         if (!sent) {
           this.persistDeltasAsPending(userId, queued.slice(index));
           break;

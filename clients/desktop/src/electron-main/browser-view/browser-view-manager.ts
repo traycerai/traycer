@@ -29,6 +29,7 @@ import type {
 import type { PipCaptureIpcPayload } from "../../ipc-contracts/pip-capture-types";
 import { registrableDomainForUrl } from "@traycer/protocol/host/browser/registrable-domain";
 import { noteHeldGuestFocus } from "../app/held-guest-focus";
+import { notifyNativeTabClosedObserver } from "./native-tab-close-observer";
 import { describeLogError, log } from "../app/logger";
 import {
   isAllowedGuestNavigationUrl,
@@ -1769,6 +1770,12 @@ export class BrowserViewManager {
           error: describeLogError(error),
         });
       }
+    }
+    if (!entry.succeededByReplacement) {
+      notifyNativeTabClosedObserver(this, {
+        ...entry.identity.key,
+        registrationId: entry.identity.registrationId,
+      });
     }
   }
 
