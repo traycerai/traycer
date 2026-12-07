@@ -124,6 +124,10 @@ export class PrimaryFocusCoordinator {
     return this.intent !== null && predicate(this.intent.target);
   }
 
+  pendingTarget(): PrimaryFocusTarget | null {
+    return this.intent?.target ?? null;
+  }
+
   setInteractionActive(active: boolean): void {
     if (this.interactionActive === active) return;
     this.interactionActive = active;
@@ -231,6 +235,14 @@ export function hasPrimaryFocusIntent(
   predicate: (target: PrimaryFocusTarget) => boolean,
 ): boolean {
   return coordinator.hasIntent(predicate);
+}
+
+/**
+ * The current request's target, whether it is still waiting for its endpoint
+ * or already holds focus; null with none.
+ */
+export function pendingPrimaryFocusTarget(): PrimaryFocusTarget | null {
+  return coordinator.pendingTarget();
 }
 
 export function subscribeToPrimaryFocusIntent(

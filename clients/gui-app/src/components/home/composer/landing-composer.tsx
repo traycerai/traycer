@@ -231,12 +231,14 @@ type LandingSubmitToolbar = LandingComposerSubmitArgs["toolbar"];
 
 function landingDraftReadyToSend(args: {
   readonly isSubmitting: boolean;
+  readonly ownerReadPending: boolean;
   readonly attachmentPending: boolean;
   readonly workspaceCanStart: boolean;
   readonly hasSubmittableContent: boolean;
 }): boolean {
   return (
     !args.isSubmitting &&
+    !args.ownerReadPending &&
     !args.attachmentPending &&
     args.workspaceCanStart &&
     args.hasSubmittableContent
@@ -990,6 +992,7 @@ function ComputerLandingComposer(
   });
   const canSubmitCaptured = landingDraftReadyToSend({
     isSubmitting,
+    ownerReadPending: actions.ownerReadPending,
     attachmentPending,
     workspaceCanStart,
     hasSubmittableContent,
