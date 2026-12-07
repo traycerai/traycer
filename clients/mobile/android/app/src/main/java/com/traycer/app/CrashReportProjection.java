@@ -61,6 +61,7 @@ final class CrashReportProjection {
             Message kept = new Message();
             kept.setFormatted(NativeCrashReporting.WEB_CONTENT_PROCESS_ENDED);
             projected.setMessage(kept);
+            projected.setFingerprints(NativeCrashReporting.WEB_CONTENT_PROCESS_ENDED_FINGERPRINT);
         }
 
         if (event.getExceptions() != null) {

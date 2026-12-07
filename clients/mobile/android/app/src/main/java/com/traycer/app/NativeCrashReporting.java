@@ -6,6 +6,8 @@ import io.sentry.Sentry;
 import io.sentry.SentryLevel;
 import io.sentry.android.core.SentryAndroid;
 import io.sentry.android.core.SentryAndroidOptions;
+import java.util.Collections;
+import java.util.List;
 import org.json.JSONObject;
 
 /**
@@ -22,6 +24,9 @@ import org.json.JSONObject;
 final class NativeCrashReporting {
     static final String CONFIG_PLUGIN_ID = "TraycerCrashReporting";
     static final String WEB_CONTENT_PROCESS_ENDED = "Web view content process ended";
+    // One issue for every such report. Without symbols Sentry would group the
+    // report by its stack's bare addresses, into whatever crash shares them.
+    static final List<String> WEB_CONTENT_PROCESS_ENDED_FINGERPRINT = Collections.singletonList("web-view-content-process-ended");
     static final String TAG_COMMIT = "commit";
     static final String TAG_WEBVIEW = "webview";
     static final String TAG_RENDER_PROCESS = "render_process";
@@ -122,6 +127,7 @@ final class NativeCrashReporting {
      */
     static void reportWebContentProcessGone(String webView, boolean crashed) {
         Sentry.captureMessage(WEB_CONTENT_PROCESS_ENDED, SentryLevel.ERROR, scope -> {
+            scope.setFingerprint(WEB_CONTENT_PROCESS_ENDED_FINGERPRINT);
             scope.setTag(TAG_WEBVIEW, webView);
             scope.setTag(TAG_RENDER_PROCESS, crashed ? "crashed" : "killed");
         });
