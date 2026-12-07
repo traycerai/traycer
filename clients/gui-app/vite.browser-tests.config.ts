@@ -26,7 +26,6 @@ import { selectorAncestorFilter } from "./vite/selector-ancestor-filter.ts";
  *   mobile app does, so a fixture can run a real sandboxed page or app.
  * - `selectorAncestorFilter()` rewrites the stylesheets as the packaged
  *   renderer and the phone app do, so a fixture page matches their selectors.
- *   Merged after the base config's `tailwindcss()`, which it must follow.
  * - `cacheDir` is per server port, so two servers running at once (two
  *   worktrees, or `BROWSER_TESTS_PORT`) never rewrite one optimised-deps
  *   cache under each other.

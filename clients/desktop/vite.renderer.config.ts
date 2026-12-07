@@ -82,7 +82,8 @@ export default defineConfig((): UserConfig => {
       react(),
       tailwindcss(),
       // Gives Tailwind's wrapped selectors their tags and ancestors back, so
-      // style recalc rejects them cheaply (see the plugin). After Tailwind.
+      // style recalc rejects them cheaply (see the plugin). Normal order, no
+      // `enforce`: a post plugin would see Vite's JavaScript, not the CSS.
       selectorAncestorFilter(),
       pdfjsAssets(),
       sandboxAssets(),
