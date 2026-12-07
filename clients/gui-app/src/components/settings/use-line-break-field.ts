@@ -5,22 +5,28 @@ export function hasLineBreak(value: string): boolean {
   return /[\r\n]/.test(value);
 }
 
-interface LineBreakPaste {
-  /** A paste brought a line break: the row shows its multi-line field. */
-  readonly pasted: boolean;
+interface LineBreakField {
+  /** The row shows its multi-line field. */
+  readonly multiline: boolean;
   readonly onPaste: (event: ClipboardEvent<HTMLInputElement>) => void;
-  /** Focuses the multi-line field with the caret after the pasted text. */
+  /** Focuses the multi-line field with the caret after a pasted text. */
   readonly placeCaret: (field: HTMLTextAreaElement | null) => void;
 }
 
 /**
- * Takes a paste with a line break before the single-line field strips it: the
- * value gets the pasted text in place of the selection, with its line breaks
- * as LF, as the multi-line field the row switches to would read them.
+ * Which field a value row shows. The multi-line one once `lineBreak` holds (the
+ * saved value or the draft has a line break) or a paste brings one, and from
+ * then on for the row's life, so removing the last line break never swaps the
+ * field under the caret. A paste with a line break is taken before the
+ * single-line field strips it: the value gets the pasted text in place of the
+ * selection, with its line breaks as LF, as the multi-line field reads them.
  */
-export function useLineBreakPaste(
+export function useLineBreakField(
+  lineBreak: boolean,
   onValue: (value: string) => void,
-): LineBreakPaste {
+): LineBreakField {
+  const [kept, setKept] = useState(lineBreak);
+  if (lineBreak && !kept) setKept(true);
   const [caret, setCaret] = useState<number | null>(null);
   // Called again only when the caret changes, so focus is placed once.
   const placeCaret = useCallback(
@@ -32,7 +38,7 @@ export function useLineBreakPaste(
     [caret],
   );
   return {
-    pasted: caret !== null,
+    multiline: kept || caret !== null,
     onPaste: (event) => {
       const text = event.clipboardData.getData("text/plain");
       if (!hasLineBreak(text)) return;

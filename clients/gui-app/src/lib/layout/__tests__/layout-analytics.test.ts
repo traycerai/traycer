@@ -350,6 +350,16 @@ describe("the layout payloads survive the analytics sanitizer", () => {
     ).toBeNull();
   });
 
+  it("reports the Sandboxes region's visibility and size", () => {
+    const properties = layoutSnapshotProperties({
+      ...DEFAULT_LAYOUT_SNAPSHOT,
+      overrides: { sandboxes: { shown: "hidden", size: "chip" } },
+    });
+
+    expect(properties.layout_sandboxes_shown).toBe("hidden");
+    expect(properties.layout_sandboxes_size).toBe("chip");
+  });
+
   it("sends layout_quick_verb for every verb the menu offers", () => {
     // Keyed by `QuickVerbId`, so a verb added to the menu is a compile error
     // here until it has a row - rather than a hand-copied list that the
