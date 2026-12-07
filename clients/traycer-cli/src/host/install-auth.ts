@@ -1163,9 +1163,12 @@ function namesTheGive(
 
 /**
  * A give the computer refused, and a directory that answered with an owner
- * other than the team: nothing moved. A directory naming the team at another
- * generation shows the computer as the team's by another give, and one that
- * does not list the computer names no owner: neither says this give's outcome.
+ * other than the team at a generation not past this give's: the give did not
+ * land. None of these says this give's outcome: a row past the give's
+ * generation has changed hands since (a give that landed and a claim that
+ * returned it leave one), a row naming the team at another generation is the
+ * team's by another give, and a directory that does not list the computer
+ * names no owner.
  */
 function refusedAndNotTheTeams(
   give: GiveInFlight,
@@ -1177,7 +1180,8 @@ function refusedAndNotTheTeams(
     !(
       answer.host.owner.kind === "team" &&
       answer.host.owner.id === give.target.ownerId
-    )
+    ) &&
+    !isLater(answer.host.sharingGeneration, give.generation)
   );
 }
 
@@ -1263,11 +1267,8 @@ async function settleGive(
   )
     return endOnEstablished(give, binding);
   if (binding === null) {
-    // A give an earlier read named was given, whatever became of it since:
-    // only one no read has named ends as not given.
-    const namedBefore = give.cloudConfirmed;
     give.cloudConfirmed = namesTheGive(give, answer);
-    if (!namedBefore && refusedAndNotTheTeams(give, answer))
+    if (refusedAndNotTheTeams(give, answer))
       throw teamNotGiven(give.target.label);
     return endOnEstablished(give, null);
   }

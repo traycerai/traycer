@@ -1984,11 +1984,49 @@ describe("install auth helpers", () => {
       mocks.readHostOwnershipMock
         .mockResolvedValueOnce(hostOwnership(PERSONAL_OWNER, "personal"))
         .mockResolvedValueOnce(hostOwnershipAt(TEAM_OWNER, "personal", 2))
-        .mockResolvedValueOnce(hostOwnership(PERSONAL_OWNER, "personal"));
+        // A claim adds one to the generation the give left.
+        .mockResolvedValueOnce(hostOwnershipAt(PERSONAL_OWNER, "personal", 3));
 
       await expect(hostUseEnding()).resolves.toEqual(TRANSFER_ENDING);
 
       expect(mocks.readHostOwnershipMock).toHaveBeenCalledTimes(3);
+    },
+  );
+
+  // The start answers running, so the settle's read is this give's first. The
+  // give is from generation 1 and lands at 2.
+  it.each([
+    {
+      row: "the person at the generation the give started from",
+      settled: hostOwnershipAt(PERSONAL_OWNER, "personal", 1),
+      ending: { human: NOT_GIVEN_LINE, exitCode: 1 },
+    },
+    {
+      row: "another team at the generation the give would have landed at",
+      settled: OTHER_TEAMS_ROW,
+      ending: { human: NOT_GIVEN_LINE, exitCode: 1 },
+    },
+    {
+      row: "the person at a generation past the give's, as a claim of a give that landed leaves it",
+      settled: hostOwnershipAt(PERSONAL_OWNER, "personal", 3),
+      ending: TRANSFER_ENDING,
+    },
+  ])(
+    "ends a started give whose status reports needs_person by the row the directory then answers: $row",
+    async ({ settled, ending }) => {
+      mocks.callHostRpcAtResolvedEndpointMock.mockImplementation(
+        (method: string, params: unknown) =>
+          method === "environment.status"
+            ? Promise.resolve(moveStatus(NEEDS_PERSON_START))
+            : defaultMoveHostReply(method, params),
+      );
+      mocks.readHostOwnershipMock
+        .mockResolvedValueOnce(hostOwnership(PERSONAL_OWNER, "personal"))
+        .mockResolvedValueOnce(settled);
+
+      await expect(hostUseEnding()).resolves.toEqual(ending);
+
+      expect(mocks.readHostOwnershipMock).toHaveBeenCalledTimes(2);
     },
   );
 
