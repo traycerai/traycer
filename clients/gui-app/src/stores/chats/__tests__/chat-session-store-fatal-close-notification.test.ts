@@ -38,7 +38,10 @@ afterEach(() => {
 
 function buildSession(
   hostId: string,
-  notificationOption: Pick<ChatSessionStoreOptions, "fatalCloseNotification">,
+  notificationOption: Pick<
+    ChatSessionStoreOptions,
+    "fatalCloseNotification" | "openedByAddress"
+  >,
 ): {
   readonly callbacks: () => ChatStreamCallbacks;
   readonly failureIds: () => ReadonlyArray<string>;
@@ -164,7 +167,7 @@ describe("a chat session's fatal close notification", () => {
   it.each([CHAT_EXPECTATION_MISMATCH_CODE, CHAT_EXPECTATION_UNCONFIRMED_CODE])(
     "raises none for the serving host's refusal of an open by address, %s",
     (code) => {
-      const session = buildSession("host-1", {});
+      const session = buildSession("host-1", { openedByAddress: true });
 
       closeFatally(session.callbacks(), code);
 
