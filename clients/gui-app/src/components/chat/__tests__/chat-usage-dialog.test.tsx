@@ -8,7 +8,10 @@ import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
+import type {
+  RequestOfMethod,
+  ResponseOfMethod,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { ChatUsageDialog } from "@/components/chat/chat-usage-dialog";
@@ -20,6 +23,10 @@ type UsageSummaryResponse = ResponseOfMethod<
 >;
 
 const usageSummaryCallCount = { current: 0 };
+const usageSummaryRequests: RequestOfMethod<
+  HostRpcRegistry,
+  "host.usage.summary"
+>[] = [];
 
 const liveHostClientSpine = new HostClient<HostRpcRegistry>({
   registry: hostRpcRegistry,
@@ -31,8 +38,9 @@ const liveHostClientSpine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     requestId: () => `req-${Math.random().toString(36).slice(2, 8)}`,
     handlers: {
-      "host.usage.summary": () => {
+      "host.usage.summary": (params) => {
         usageSummaryCallCount.current += 1;
+        usageSummaryRequests.push(params);
         return handlerHolder.current();
       },
     },
@@ -171,6 +179,11 @@ describe("<ChatUsageDialog />", () => {
     });
     await screen.findByTestId("usage-cost-figure");
     expect(usageSummaryCallCount.current).toBeGreaterThan(0);
+    // A chat read is not scoped to an owner: the request says so explicitly.
+    expect(usageSummaryRequests.at(0)).toMatchObject({
+      chatId: "chat-1",
+      owner: null,
+    });
   });
 
   it("shows the layout skeleton, not a spinner, while the summary loads", async () => {

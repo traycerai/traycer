@@ -2,6 +2,10 @@ import { isAbsolute } from "node:path";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import type { CommandFn, CommandResult } from "../runner/runner";
 import { setShell } from "../store/config-store";
+import {
+  saveConfig,
+  saveEnvironmentShell,
+} from "../internal/config-env-direct";
 import { writeConfigViaRunningHost } from "../internal/config-host-write";
 
 // Runner-aware `traycer config shell set`. The entrypoint validates the
@@ -38,24 +42,7 @@ export function buildConfigShellSetCommand(
         exitCode: 1,
       });
     }
-    const requestArgs = args.args === null ? null : [...args.args];
-    const response = await writeConfigViaRunningHost(
-      "config.shell.set",
-      args.path !== null
-        ? {
-            path: args.path,
-            args: requestArgs,
-            selection: { kind: "not_stated" },
-            executableWriteGrant: null,
-          }
-        : {
-            path: null,
-            args: requestArgs ?? [],
-            selection: { kind: "not_stated" },
-            executableWriteGrant: null,
-          },
-    );
-    const next = response ?? (await setShell(args.path, args.args));
+    const next = await saveShell(args);
     return {
       data: { path: next.path, args: next.args },
       human: ctx.runtime.json
@@ -66,4 +53,40 @@ export function buildConfigShellSetCommand(
       exitCode: 0,
     };
   };
+}
+
+/** The selection now in force. */
+function saveShell(args: ConfigShellSetArgs): Promise<{
+  readonly path: string | null;
+  readonly args: readonly string[] | null;
+}> {
+  const requestArgs = args.args === null ? null : [...args.args];
+  return saveConfig({
+    refuseWhenPlacementUnread: false,
+    inEnvironment: (target) =>
+      saveEnvironmentShell(target, {
+        op: "set",
+        path: args.path,
+        args: args.args,
+      }),
+    viaHost: (signIn) =>
+      writeConfigViaRunningHost(
+        "config.shell.set",
+        args.path !== null
+          ? {
+              path: args.path,
+              args: requestArgs,
+              selection: { kind: "not_stated" },
+              executableWriteGrant: null,
+            }
+          : {
+              path: null,
+              args: requestArgs ?? [],
+              selection: { kind: "not_stated" },
+              executableWriteGrant: null,
+            },
+        signIn,
+      ),
+    toFile: () => setShell(args.path, args.args),
+  });
 }

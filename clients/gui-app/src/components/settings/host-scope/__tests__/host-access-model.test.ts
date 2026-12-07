@@ -478,10 +478,10 @@ describe("keepLocalTarget", () => {
     ]
   > = [
     [
-      "a variable changed on the window's host",
+      "a variable changed on the window's host: every computer uses the environment's value, so no Keep",
       { kind: "variable", key: "LOG_LEVEL", from: fromDevBox },
       "host-a",
-      { kind: "variable", key: "LOG_LEVEL" },
+      null,
     ],
     [
       "a provider's variable, parsed from <providerId>:<variable>",

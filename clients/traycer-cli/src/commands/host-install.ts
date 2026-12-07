@@ -292,6 +292,8 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
     const install = async (
       preparedTeamToken: PreparedTeamTokenInstall | null,
       attended: AttendedTeamInstall | null,
+      // Called as the commit begins; see `withStagedTeamToken`.
+      beginCommit: () => void,
     ): Promise<CommandResult> => {
       const teamSession = attended?.kind === "give" ? attended.session : null;
       try {
@@ -414,6 +416,7 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
                   if (args.ifIdle) {
                     await assertHostNotBusy(ctx.runtime.environment);
                   }
+                  beginCommit();
                   // Version hold recorded via the committer's post-swap observer,
                   // at the true successful-swap boundary under this mutation lock
                   // and keyed on the ACTUAL committed vs previous records: a `host
@@ -646,12 +649,13 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
       args.team,
       process.stdin.isTTY !== true,
       (canPrompt) => readInstallToken(process.stdin, process.stderr, canPrompt),
-      async (pipedTeamToken): Promise<CommandResult> => {
+      async (pipedTeamToken, beginCommit): Promise<CommandResult> => {
         if (args.team === null || pipedTeamToken !== null) {
-          return install(pipedTeamToken, null);
+          return install(pipedTeamToken, null, beginCommit);
         }
         const attended = await beginAttendedTeamInstall(ctx, args.team);
-        if (attended.kind === "give") return install(null, attended);
+        if (attended.kind === "give")
+          return install(null, attended, beginCommit);
         // Staged before anything is downloaded or started, so the host's first
         // start enrols it as the team's and no personal credential is made.
         let succeeded = false;
@@ -660,7 +664,8 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
             ctx.runtime.environment,
             attended.token,
             attended.environmentId,
-            (prepared) => install(prepared, attended),
+            (prepared, beginStagedCommit) =>
+              install(prepared, attended, beginStagedCommit),
           );
           succeeded = result.exitCode === 0;
           return result;

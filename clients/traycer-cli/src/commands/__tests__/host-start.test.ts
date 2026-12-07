@@ -107,6 +107,13 @@ import type {
 } from "../../host/host-start-adoption";
 import * as hostStartAdoptionModule from "../../host/host-start-adoption";
 
+// The fake service controller writes real stop intent into the test directory.
+// Give it the same outside-cgroup admission on every machine.
+vi.mock("../../host/cgroup-relocation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../host/cgroup-relocation")>()),
+  assertNotInsideHostUnit: async () => undefined,
+}));
+
 // HOME is redirected to a private temp dir BEFORE anything reads it:
 // `store/paths` binds `homedir()` at module load, and a row below writes a
 // real stop intent under `hostHomeDir("dev")` and then removes that tree.

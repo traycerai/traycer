@@ -46,6 +46,7 @@ const hostBinding = vi.hoisted((): { value: unknown } => ({ value: null }));
 const noteHostMembershipChanged = vi.hoisted(() =>
   vi.fn<(hostId: string) => void>(),
 );
+const toasts = vi.hoisted(() => ({ error: vi.fn() }));
 
 const previewLocalFacts = vi.hoisted(
   (): {
@@ -71,6 +72,17 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostBinding: () => hostBinding.value,
   useHostClient: () => requireTeamHostClient(),
+}));
+vi.mock("sonner", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("sonner")>()),
+  toast: {
+    error: toasts.error,
+    success: vi.fn(),
+    info: vi.fn(),
+    warning: vi.fn(),
+    message: vi.fn(),
+    dismiss: vi.fn(),
+  },
 }));
 
 const listTeamComputers =
@@ -197,7 +209,33 @@ async function openClaimDialog(user: UserEvent) {
   return screen.findByRole("dialog");
 }
 
+/** A claim pressed, then its dialog closed by Escape while the claim is out. */
+async function closeClaimWhilePending(): Promise<
+  PromiseWithResolvers<TeamComputerReleaseResult>
+> {
+  const pending = Promise.withResolvers<TeamComputerReleaseResult>();
+  releaseTeamComputer.mockReturnValue(pending.promise);
+  mountSection(ENVIRONMENT_ID, "editor", `handle-${ENVIRONMENT_ID}`);
+  const user = userEvent.setup();
+  await screen.findByRole("button", { name: "Claim this computer" });
+  const dialog = await openClaimDialog(user);
+  await user.click(
+    within(dialog).getByRole("button", { name: "Claim this computer" }),
+  );
+  await waitFor(() =>
+    expect(
+      within(dialog)
+        .getByRole("button", { name: "Claim this computer" })
+        .hasAttribute("disabled"),
+    ).toBe(true),
+  );
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  return pending;
+}
+
 beforeEach(() => {
+  toasts.error.mockReset();
   hostBinding.value = { auth, directory };
   previewLocalFacts.answer = () => ({ activeTurns: null, terminals: null });
   askedHostIds.length = 0;
@@ -439,6 +477,35 @@ describe("TeamComputersSection", () => {
       ),
     );
     expect(noteHostMembershipChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes a pending claim on Escape and lets the claim finish", async () => {
+    const pending = await closeClaimWhilePending();
+
+    expect(releaseTeamComputer).toHaveBeenCalledOnce();
+    await act(async () => {
+      pending.resolve({ kind: "ok" });
+      await pending.promise;
+    });
+    await waitFor(() =>
+      expect(noteHostMembershipChanged).toHaveBeenCalledWith("host-computer-a"),
+    );
+    expect(noteHostMembershipChanged).toHaveBeenCalledOnce();
+  });
+
+  it("toasts a claim failure answered after its dialog closes", async () => {
+    const pending = await closeClaimWhilePending();
+
+    await act(async () => {
+      pending.reject(new Error("The claim request failed."));
+      await pending.promise.catch(() => undefined);
+    });
+
+    await waitFor(() =>
+      expect(toasts.error).toHaveBeenCalledWith("The claim request failed."),
+    );
+    expect(toasts.error).toHaveBeenCalledOnce();
+    expect(noteHostMembershipChanged).not.toHaveBeenCalled();
   });
 
   it.each([

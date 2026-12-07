@@ -76,6 +76,9 @@ export const CLI_ERROR_CODES = {
   // setting stops the request and the message names the remedy.
   PROVIDER_DISABLED: "E_PROVIDER_DISABLED",
   PROVIDER_CREDENTIAL_REQUIRED: "E_PROVIDER_CREDENTIAL_REQUIRED",
+  // The account the request names is still being set up on the host
+  // (typed `PROFILE_NOT_READY`). Running the command again shortly is safe.
+  PROFILE_NOT_READY: "E_PROFILE_NOT_READY",
 
   // --- Auth ---
   AUTH_NO_CREDENTIALS: "E_AUTH_NO_CREDENTIALS",
@@ -418,6 +421,7 @@ export const EXPECTED_CLI_ERROR_CODES: ReadonlySet<CliErrorCode> =
     CLI_ERROR_CODES.HOST_IN_ANOTHER_TEAM,
     CLI_ERROR_CODES.PROVIDER_DISABLED,
     CLI_ERROR_CODES.PROVIDER_CREDENTIAL_REQUIRED,
+    CLI_ERROR_CODES.PROFILE_NOT_READY,
     CLI_ERROR_CODES.CONFIG_INVALID,
     CLI_ERROR_CODES.CONFIG_INVALID_VALUE,
     CLI_ERROR_CODES.CONFIG_MISSING_KEY,
@@ -454,6 +458,20 @@ export class CliError extends Error {
 
 export function cliError(init: CliErrorInit): CliError {
   return new CliError(init);
+}
+
+export type CancelSignal = "SIGINT" | "SIGTERM" | "SIGHUP";
+
+/**
+ * A cancel signal a command took while it could still be cancelled. The
+ * command has finished its own cleanup and removed its listeners by the time
+ * this reaches the runner, which ends the process by that signal.
+ */
+export class CommandCancelled extends Error {
+  constructor(readonly signal: CancelSignal) {
+    super(`cancelled by ${signal}`);
+    this.name = "CommandCancelled";
+  }
 }
 
 // Narrow an unknown thrown value to a NodeJS.ErrnoException. Centralised

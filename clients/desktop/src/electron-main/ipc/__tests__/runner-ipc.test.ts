@@ -2472,6 +2472,7 @@ describe("RunnerIpcBridge", () => {
       profileId: "profile-1",
       harnessId: "claude",
       key: apiKey,
+      expectedHostId: null,
     };
     const httpRequestBody = JSON.stringify({
       kind: "api_key",

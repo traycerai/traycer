@@ -315,6 +315,15 @@ export class BrowserDebugSession {
             }
             const refused = refusal();
             if (refused !== null) throw new Error(refused);
+            // Never `Page.reload`: Chromium reloads the outermost page around
+            // the target, which for a `<webview>` guest is the app window. The
+            // guest's own contents reload it, from whichever frame route the
+            // command took.
+            if (command.kind === "cdpReload") {
+              if (command.ignoreCache) this.webContents.reloadIgnoringCache();
+              else this.webContents.reload();
+              return {};
+            }
             const issued =
               method === SET_DEVICE_METRICS && route.sessionId === null
                 ? (this.deviceMetricsSetsIssued += 1)
@@ -784,7 +793,7 @@ export class BrowserDebugSession {
 
 type BrowserDebugWebContents = Pick<
   BrowserViewWebContents,
-  "id" | "debugger" | "isDestroyed"
+  "id" | "debugger" | "isDestroyed" | "reload" | "reloadIgnoringCache"
 >;
 
 function cdpFailure(

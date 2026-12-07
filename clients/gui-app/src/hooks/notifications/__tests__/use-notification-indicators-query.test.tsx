@@ -139,7 +139,6 @@ vi.mock("@/lib/notifications/notification-feed-mode", async (importActual) => {
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => mockLocalHostEntry.hostId,
 }));
-
 // The fixture used to say "which host" by binding one into the client's slot.
 // P4.2 deleted the slot, so the app-wide host is the SELECTION layer's answer
 // and a fixture that never seeds it resolves a requester addressing no host -

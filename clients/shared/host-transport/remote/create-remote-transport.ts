@@ -118,8 +118,11 @@ export interface CreateRemoteTransportOptions<
   readonly door: HostDoorObserver | null;
   /** `RemoteSessionOptions.showsNobodySignedIn`: `true` only where {@link door} feeds a surface that shows that state. */
   readonly showsNobodySignedIn: boolean;
+  readonly showsLocalRecordStalled?: boolean;
   /** `RemoteSessionOptions.takesOwnDeleteVerdict`: absent where the session feeds no task tabs that close on a delete. */
   readonly takesOwnDeleteVerdict?: boolean;
+  /** `RemoteSessionOptions.readsProfileRefusalCodes`: absent where no consumer reads a profile refusal by its code. */
+  readonly readsProfileRefusalCodes?: boolean;
   readonly onState: HostTokenStateSink;
   /**
    * Whether this client currently holds a CLOUD capability - a session the
@@ -610,7 +613,9 @@ export function createRemoteHostTransport<
         // host's own background workers, which no client-side gate can reach.
         cloudAuthorized: () => currentBearer() !== null && cloudAuthorized(),
         showsNobodySignedIn: options.showsNobodySignedIn,
+        showsLocalRecordStalled: options.showsLocalRecordStalled === true,
         takesOwnDeleteVerdict: options.takesOwnDeleteVerdict,
+        readsProfileRefusalCodes: options.readsProfileRefusalCodes,
         ...hostTokenSessionAuth(
           {
             tokens: options.hostTokens,

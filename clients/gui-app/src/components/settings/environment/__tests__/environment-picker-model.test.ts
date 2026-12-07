@@ -19,7 +19,7 @@ import {
 const V11 = { major: 1, minor: 1 } as const;
 const V10 = { major: 1, minor: 0 } as const;
 
-const OLD_LAPTOP = { hostId: "old", name: "Old laptop" };
+const OLD_LAPTOP = { hostId: "old", name: "Old laptop", teamOwned: false };
 
 const awaiting = environmentStatusFixture({
   principal: null,
@@ -46,6 +46,11 @@ const partlyMoved = environmentStatusFixture({
   // has finished (`traycer-host/.../migration/migrator.ts`, step 5). A
   // fixture that sets it here invites a reader to key on it.
 });
+/** The same planes once the move has stopped: no longer running. */
+const partlyMovedStopped = {
+  ...partlyMoved,
+  setup: { stage: "moving_settings", state: "stalled" },
+} as const;
 const applyingStalled = environmentStatusFixture({
   principal: null,
   planes: { records: "moved", broker: "moved", room: "moved" },
@@ -97,7 +102,7 @@ describe("localPickerRow", () => {
   });
 
   it("gives a host with a plane still local the partly-moved row", () => {
-    const row = localPickerRow(OLD_LAPTOP, partlyMoved, V11);
+    const row = localPickerRow(OLD_LAPTOP, partlyMovedStopped, V11);
     expect(row).toMatchObject({
       subtitle: "partly in Personal",
       verb: "finish_moving",
@@ -165,16 +170,16 @@ describe("localPickerRow", () => {
 
 describe("personalSubtitle", () => {
   it("names up to two hosts and counts the rest", () => {
-    expect(personalSubtitle([])).toBe(
+    expect(personalSubtitle([], false)).toBe(
       "your settings · not on any computer or sandbox",
     );
-    expect(personalSubtitle(["MacBook Pro"])).toBe(
+    expect(personalSubtitle(["MacBook Pro"], false)).toBe(
       "your settings · on MacBook Pro",
     );
-    expect(personalSubtitle(["MacBook Pro", "dev-box"])).toBe(
+    expect(personalSubtitle(["MacBook Pro", "dev-box"], false)).toBe(
       "your settings · on MacBook Pro, dev-box",
     );
-    expect(personalSubtitle(["a", "b", "c", "d", "e"])).toBe(
+    expect(personalSubtitle(["a", "b", "c", "d", "e"], false)).toBe(
       "your settings · on a, b and 3 more",
     );
   });
@@ -194,10 +199,10 @@ describe("environmentPickerModel", () => {
   it("gives a computer that has a Local row its own row", () => {
     const model = environmentPickerModel({
       hosts: [
-        { hostId: "a", name: "MacBook Pro" },
-        { hostId: "b", name: "dev-box" },
-        { hostId: "c", name: "nas" },
-        { hostId: "old", name: "Old laptop" },
+        { hostId: "a", name: "MacBook Pro", teamOwned: false },
+        { hostId: "b", name: "dev-box", teamOwned: false },
+        { hostId: "c", name: "nas", teamOwned: false },
+        { hostId: "old", name: "Old laptop", teamOwned: false },
       ],
       statuses: statusMap([
         ["a", personalHost],
@@ -218,7 +223,7 @@ describe("environmentPickerModel", () => {
 
   it("defaults to the Local row only for this window's own host", () => {
     const input = {
-      hosts: [OLD_LAPTOP, { hostId: "other", name: "Other" }],
+      hosts: [OLD_LAPTOP, { hostId: "other", name: "Other", teamOwned: false }],
       statuses: statusMap([
         ["old", awaiting],
         ["other", awaiting],
@@ -297,7 +302,7 @@ describe("environmentPickerModel", () => {
   it("does not default to a partly-moved or greyed window host", () => {
     const partly = environmentPickerModel({
       hosts: [OLD_LAPTOP],
-      statuses: statusMap([["old", partlyMoved]]),
+      statuses: statusMap([["old", partlyMovedStopped]]),
       versions: new Map([["old", V11]]),
       windowHostId: "old",
     });

@@ -14,16 +14,20 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useEnvironmentInvitationAcceptMutation } from "@/hooks/environment/use-environment-invitations";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 
 /**
  * The Environment dropdown's `Review` on an invited team: the grant, the
- * seat line and Accept. Accepting joins the team and picks it; an invitation
- * withdrawn meanwhile says so instead.
+ * seat line and Accept. Accepting joins the team and picks it, as the act of
+ * the Accept press: a pick made while the answer is on its way stays, and
+ * the membership still finishes. An invitation withdrawn meanwhile says so
+ * instead.
  */
 export function InviteAcceptDialog(props: {
   readonly invitation: EnvironmentInvitation | null;
   readonly onClose: () => void;
-  readonly onAccepted: (environmentId: string) => void;
+  /** The team is joined; the dialog has picked it if nothing was picked since. */
+  readonly onAccepted: () => void;
 }): ReactNode {
   const accept = useEnvironmentInvitationAcceptMutation();
   const [gone, setGone] = useState(false);
@@ -35,8 +39,10 @@ export function InviteAcceptDialog(props: {
   };
   const submit = (): void => {
     if (invitation === null) return;
+    const { environmentId } = invitation;
+    const act = useSettingsEnvironmentPickStore.getState().startFollow();
     accept.mutate(
-      { environmentId: invitation.environmentId },
+      { environmentId },
       {
         onSuccess: (response) => {
           if (response.outcome === "not_found") {
@@ -44,7 +50,10 @@ export function InviteAcceptDialog(props: {
             return;
           }
           setGone(false);
-          props.onAccepted(invitation.environmentId);
+          useSettingsEnvironmentPickStore
+            .getState()
+            .followPick(act, { kind: "team", environmentId });
+          props.onAccepted();
         },
       },
     );

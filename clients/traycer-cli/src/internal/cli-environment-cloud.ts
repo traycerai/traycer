@@ -42,10 +42,17 @@ export interface TaskBearerRequest<T> {
 
 export type TaskBearerSender = <T>(request: TaskBearerRequest<T>) => Promise<T>;
 
+export type SignInRefusal = "changed" | "rejected" | null;
+
 /** Cloud access bound to the command's chosen sign-in policy. */
 export interface CliEnvironmentCloud {
   readonly cloud: EnvironmentCloud;
-  readonly signInRejected: () => boolean;
+  /**
+   * Read after the stored file: `changed` once it no longer holds this command's sign-in, else `rejected`
+   * once authn refused the one refresh or the one resend after an accepted one, else null. An unreachable
+   * refresh judges nothing.
+   */
+  readonly signInRefusal: () => SignInRefusal;
   readonly synchronize: () => Promise<SignInSync>;
   readonly sendTask: TaskBearerSender;
   readonly bindLease: (lease: BearerLease) => void;
@@ -389,7 +396,10 @@ function createEnvironmentCloud(
       transport,
       onOriginSignIn,
     },
-    signInRejected: () => rejected,
+    signInRefusal: () => {
+      if (!onOriginSignIn()) return "changed";
+      return rejected ? "rejected" : null;
+    },
     synchronize,
     sendTask,
     bindLease,

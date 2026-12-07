@@ -289,6 +289,7 @@ export const DOCTOR_ISSUE_CODES = {
   // (`E_SERVICE_TASK_NOT_OWNED`). No fix: nothing this account runs can
   // change it, so the card offers none.
   HOST_SERVICE_TASK_NOT_OWNED: "HOST_SERVICE_TASK_NOT_OWNED",
+  PREVIOUS_ACCOUNT_SETTINGS: "PREVIOUS_ACCOUNT_SETTINGS",
 } as const;
 
 export type DoctorIssueCode =

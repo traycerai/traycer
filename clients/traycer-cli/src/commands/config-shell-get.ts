@@ -1,4 +1,9 @@
 import { loadEffectiveShellConfig } from "../store/config-store";
+import {
+  readConfig,
+  readEnvironmentShell,
+} from "../internal/config-env-direct";
+import { getShellViaRunningHost } from "../internal/config-host-write";
 import type { CommandFn, CommandResult } from "../runner/runner";
 
 // Runner-aware `traycer config shell get`. JSON mode emits a single
@@ -13,7 +18,26 @@ import type { CommandFn, CommandResult } from "../runner/runner";
 export const configShellGetCommand: CommandFn = async (
   ctx,
 ): Promise<CommandResult> => {
-  const cfg = await loadEffectiveShellConfig();
+  const cfg = await readConfig({
+    // The environment's selected shell is in force while it has one.
+    inEnvironment: async (target) => {
+      const environment = await readEnvironmentShell(target);
+      return environment === null
+        ? await loadEffectiveShellConfig()
+        : { ...environment, synthesised: false };
+    },
+    viaHost: async (signIn) => {
+      const answer = await getShellViaRunningHost(signIn);
+      return answer === null
+        ? null
+        : {
+            path: answer.path,
+            args: answer.args,
+            synthesised: answer.synthesised,
+          };
+    },
+    fromFile: loadEffectiveShellConfig,
+  });
   const data = {
     path: cfg.path,
     args: cfg.args,

@@ -87,7 +87,7 @@ vi.mock(
   async () => (await import("./chat-tree-host-mocks")).ownerPrReferencesMock,
 );
 vi.mock(
-  "@/hooks/notifications/use-host-notification-indicators-query",
+  "@/hooks/notifications/use-fleet-notification-indicators",
   async (importOriginal) =>
     (await import("./chat-tree-host-mocks")).notificationIndicatorsMock(
       importOriginal,

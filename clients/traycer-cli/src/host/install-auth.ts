@@ -55,7 +55,7 @@ import { cliCredentialsPath, hostEnrollmentRecordPath } from "../store/paths";
 import type { Environment } from "../runner/environment";
 import {
   AUTHN_UNREACHABLE_MESSAGE,
-  HOST_OWNERSHIP_UNCONFIRMED_MESSAGE,
+  ownershipUnconfirmedCliError,
   signedOutCliError,
   storedCredentialRejectedCliError,
   UNWORDED_MINT_REFUSAL_MESSAGE,
@@ -71,6 +71,8 @@ import {
   isValidLocalHostWebsocketUrl,
   publishedHostProcessGone,
   readHostPidMetadata,
+  samePublishedHostProcess,
+  type HostPidMetadata,
 } from "./pid-metadata";
 import { resolveHostAuth, type HostAuth } from "../internal/host-auth";
 import {
@@ -817,16 +819,6 @@ async function attendedTeamInstallAfterSignIn(
   }
 }
 
-/** Whose this computer is was not confirmed: the team transfer's line. */
-function ownershipUnconfirmedCliError(): CliError {
-  return cliError({
-    code: CLI_ERROR_CODES.CLOUD_UNREACHABLE,
-    message: HOST_OWNERSHIP_UNCONFIRMED_MESSAGE,
-    details: null,
-    exitCode: 1,
-  });
-}
-
 /** authn refused the team install-token mint; nothing it sent is printed. */
 function unwordedMintRefusalCliError(): CliError {
   return cliError({
@@ -1011,7 +1003,9 @@ export async function useInstalledHostTeam(
         generationsAgree(current.sharingGeneration, give.generation)
       )
         return named(await settleGive(give, current));
-      return named(await settleGive(give, await awaitGivenBinding(give, null)));
+      return named(
+        await settleGive(give, await awaitGivenBinding(give, null, null)),
+      );
     }
     throw cliError({
       code: CLI_ERROR_CODES.HOST_IN_ANOTHER_TEAM,
@@ -1233,7 +1227,7 @@ async function giveInstalledHostToTeam(
   planHash: string,
   startedAt: number,
 ): Promise<EnvironmentHostBinding> {
-  const { cloud, signInRejected } = createCliEnvironmentCloud(auth, false);
+  const { cloud, signInRefusal } = createCliEnvironmentCloud(auth, false);
   const give: GiveInFlight = {
     hostId: endpoint.hostId,
     auth,
@@ -1242,6 +1236,9 @@ async function giveInstalledHostToTeam(
     startedAt,
     cloudConfirmed: false,
   };
+  // Read before anything is sent: the computer restarts as soon as it has
+  // taken the give.
+  const givenTo = await readHostPidMetadata(config.environment);
   // The computer can start the move and restart before `start`'s reply is
   // sent; the staged attempt is then followed on the status instead.
   const sent: {
@@ -1286,13 +1283,19 @@ async function giveInstalledHostToTeam(
   };
   let attemptId: string | null;
   try {
-    const result = await runEnvironmentMove(host, cloud, {
-      hostId: endpoint.hostId,
-      target: moveTarget,
-      planHash,
-      keyChoices: [],
-      personal: null,
-    });
+    // A give saves nothing of this computer's into the team before it is accepted.
+    const result = await runEnvironmentMove(
+      host,
+      cloud,
+      {
+        hostId: endpoint.hostId,
+        target: moveTarget,
+        planHash,
+        keyChoices: [],
+        personal: null,
+      },
+      async () => undefined,
+    );
     // The move flow reports a refreshed token as a changed sign-in. For the
     // same person it is not one: what the start did stands.
     const refreshedOnly =
@@ -1316,7 +1319,7 @@ async function giveInstalledHostToTeam(
     if (sent.attemptId === null) {
       if (error instanceof CliError) throw error;
       if (error instanceof EnvironmentCloudError)
-        throw acceptanceFailure(error, signInRejected());
+        throw acceptanceFailure(error, signInRefusal() === "rejected");
       throw hostRpcToCliError(error);
     }
     const token = giveSignInToken(give);
@@ -1339,7 +1342,7 @@ async function giveInstalledHostToTeam(
     if (!give.cloudConfirmed) {
       if (error instanceof CliError) throw error;
       if (error instanceof EnvironmentCloudError)
-        throw acceptanceFailure(error, signInRejected());
+        throw acceptanceFailure(error, signInRefusal() === "rejected");
       if (sent.start.kind !== "lost") throw hostRpcToCliError(error);
       // A row already at a later tenure: the wait cannot confirm this give.
       if (
@@ -1350,7 +1353,7 @@ async function giveInstalledHostToTeam(
     }
     attemptId = sent.attemptId;
   }
-  return settleGive(give, await awaitGivenBinding(give, attemptId));
+  return settleGive(give, await awaitGivenBinding(give, attemptId, givenTo));
 }
 
 /** A sign-in rejected after the one refresh is the rejected-credential line; any other failure the transfer line. */
@@ -1368,10 +1371,20 @@ function acceptanceFailure(
  * until the computer is in the team's environment. `move` ends the wait early
  * when the attempt needs a person, and a sign-in change ends it: no answer
  * obtained after one counts. Null then, or when the budget runs out.
+ *
+ * `givenTo` is the process record read before a new give was sent, null for a
+ * give found already made. The computer never changes owner in place, so the
+ * process that record names is not the team's: what it answers about its
+ * binding is what it held before the give, and it is not asked. Every other
+ * process is. With no record read, or one naming another computer, nothing
+ * tells the process the give was sent to from the one that replaces it (a
+ * computer on a fixed port keeps its address across the restart), so
+ * whichever process is published is asked.
  */
 async function awaitGivenBinding(
   give: GiveInFlight,
   attemptId: string | null,
+  givenTo: HostPidMetadata | null,
 ): Promise<EnvironmentHostReadResponseV11 | null> {
   const { hostId, auth, target } = give;
   const settled: {
@@ -1409,6 +1422,8 @@ async function awaitGivenBinding(
             return true;
           }
         }
+        if (givenTo !== null && samePublishedHostProcess(givenTo, metadata))
+          return false;
         const current = await callHostRpcAtResolvedEndpoint(
           "environment.host.read",
           {},

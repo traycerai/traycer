@@ -15,7 +15,12 @@ import {
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import type { Environment } from "../runner/environment";
-import { CLI_ERROR_CODES, cliError } from "../runner/errors";
+import {
+  CLI_ERROR_CODES,
+  CommandCancelled,
+  cliError,
+  type CancelSignal,
+} from "../runner/errors";
 import { hostTeamInstallTokenPath } from "../store/paths";
 
 /** Far larger than any install token authn mints; bounds the stdin reader. */
@@ -24,16 +29,18 @@ export const MAX_INSTALL_TOKEN_LENGTH = 4096;
 const INSTALL_TOKEN_SHAPE = /^[A-Za-z0-9._~+/=-]+$/;
 const INSTALL_REFUSAL_FILE = "team-install-refused.json";
 
+/** An aborted wait ends at once and reads as a lock that was not acquired. */
 async function acquireInstallLock(
   lockPath: string,
   reason: string,
+  signal: AbortSignal | null,
 ): Promise<CredentialsLockHandle> {
   const lock = await acquireCredentialsLock({
     lockPath,
     reason,
     waitMs: 30_000,
     pollIntervalMs: 50,
-    signal: null,
+    signal,
   });
   if (!lock.acquired) {
     throw cliError({
@@ -49,17 +56,24 @@ async function acquireInstallLock(
 /**
  * Stages a validated token and its target in the existing host token file.
  * A sibling temp file and rename prevent a partial credential read.
+ *
+ * `cancelled` ends the wait for the token file's lock, and a stage it aborts
+ * throws having published nothing, and having retired nothing unless the
+ * cancel landed while the refusal file was being removed. Every throw leaves
+ * before the rename: once the stage is published this returns.
  */
 async function stageTeamInstallToken(
   environment: Environment,
   token: string,
   environmentId: string,
+  cancelled: AbortSignal,
 ): Promise<void> {
   const path = hostTeamInstallTokenPath(environment);
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   const lock = await acquireInstallLock(
     `${path}.lock`,
     "team-install-token-stage",
+    cancelled,
   );
   const temporary = `${path}.${randomBytes(8).toString("hex")}.tmp`;
   try {
@@ -71,8 +85,13 @@ async function stageTeamInstallToken(
       );
       // The creation mode is filtered by the umask; this is not.
       await chmod(temporary, 0o600);
+      // An acquisition aborted as it took the lock still holds it, and a
+      // cancel can land during the write above.
+      cancelled.throwIfAborted();
       // A retry can carry the very same token and selector.
       await rm(join(dirname(path), INSTALL_REFUSAL_FILE), { force: true });
+      // A cancel during that removal must not replace the stage that is there.
+      cancelled.throwIfAborted();
       await rename(temporary, path);
     } catch (error) {
       await rm(temporary, { force: true });
@@ -151,6 +170,7 @@ async function clearMatchingTeamInstallToken(
   const lock = await acquireInstallLock(
     `${path}.lock`,
     "team-install-token-clear",
+    null,
   );
   try {
     let staged: unknown;
@@ -194,9 +214,12 @@ export async function withTeamTokenInstall<T>(
   environmentId: string | null,
   piped: boolean,
   readToken: (canPrompt: boolean) => Promise<string>,
-  run: (prepared: PreparedTeamTokenInstall | null) => Promise<T>,
+  run: (
+    prepared: PreparedTeamTokenInstall | null,
+    beginCommit: () => void,
+  ) => Promise<T>,
 ): Promise<T> {
-  if (environmentId === null || !piped) return run(null);
+  if (environmentId === null || !piped) return run(null, NOTHING_STAGED);
   let raw: string;
   try {
     raw = await readToken(false);
@@ -209,7 +232,7 @@ export async function withTeamTokenInstall<T>(
     });
   }
   const token = raw.trim();
-  if (token.length === 0) return run(null);
+  if (token.length === 0) return run(null, NOTHING_STAGED);
   if (
     token.length > MAX_INSTALL_TOKEN_LENGTH ||
     !INSTALL_TOKEN_SHAPE.test(token)
@@ -224,30 +247,91 @@ export async function withTeamTokenInstall<T>(
   return withStagedTeamToken(environment, token, environmentId, run);
 }
 
+/** With no token staged there is nothing a cancel would retract. */
+const NOTHING_STAGED = (): void => undefined;
+
+const CANCEL_SIGNALS: readonly CancelSignal[] = ["SIGINT", "SIGTERM", "SIGHUP"];
+
 /**
  * Bound to the environment id authn resolved the slug to, so the receipt is checked
  * against the team the host actually enrols with.
+ *
+ * `run` calls `beginCommit` as it begins the step that cannot be cancelled:
+ * the one that stops, swaps or starts the host. Until then a cancel signal
+ * ends the run here with `CommandCancelled`, so the stage is cleared as for
+ * any run that fails, and the runner then ends the process by that signal.
+ * A signal that lands before the stage is published ends the stage where it
+ * is, its lock wait included, and there is then no stage to clear.
+ * From then on a signal ends the process as it always did, and the stage
+ * stays for the host that is starting. A run cancelled before that step never
+ * begins it: `beginCommit` throws, so the abandoned install starts nothing.
  */
 export async function withStagedTeamToken<T>(
   environment: Environment,
   token: string,
   environmentId: string,
-  run: (prepared: PreparedTeamTokenInstall) => Promise<T>,
+  run: (
+    prepared: PreparedTeamTokenInstall,
+    beginCommit: () => void,
+  ) => Promise<T>,
 ): Promise<T> {
   const operationLock = await acquireInstallLock(
     `${hostTeamInstallTokenPath(environment)}.operation.lock`,
     "team-install-operation",
+    null,
   );
   const tokenHash = createHash("sha256").update(token).digest("hex");
   let staged = false;
   let succeeded = false;
+  const cancel: { by: CancelSignal | null } = { by: null };
+  const cancelling = new AbortController();
+  const listeners: (() => void)[] = [];
+  const stopListening = (): void => {
+    for (const remove of listeners.splice(0)) remove();
+  };
+  const cancelled = new Promise<never>((_, reject) => {
+    for (const signal of CANCEL_SIGNALS) {
+      const onSignal = (): void => {
+        cancel.by = signal;
+        stopListening();
+        cancelling.abort();
+        reject(new CommandCancelled(signal));
+      };
+      process.on(signal, onSignal);
+      listeners.push(() => process.off(signal, onSignal));
+    }
+  });
+  // Awaited only in the race below: a cancel that lands while the stage is
+  // being written must not read as an unhandled rejection.
+  cancelled.catch(() => undefined);
   try {
-    await stageTeamInstallToken(environment, token, environmentId);
+    try {
+      await stageTeamInstallToken(
+        environment,
+        token,
+        environmentId,
+        cancelling.signal,
+      );
+    } catch (error) {
+      // Nothing was published, so whatever ended a cancelled stage, the
+      // person's cancel is the run's answer.
+      if (cancel.by !== null) throw new CommandCancelled(cancel.by);
+      throw error;
+    }
     staged = true;
-    const result = await run({
-      environmentId,
-      tokenHash,
+    if (cancel.by !== null) throw new CommandCancelled(cancel.by);
+    const running = run({ environmentId, tokenHash }, () => {
+      if (cancel.by !== null) throw new CommandCancelled(cancel.by);
+      stopListening();
     });
+    const result = await Promise.race([running, cancelled]).catch(
+      (error: unknown) => {
+        // A cancelled run goes on until the process ends or `beginCommit`
+        // refuses it; either way its end is nobody's answer.
+        if (cancel.by !== null) running.catch(() => undefined);
+        throw error;
+      },
+    );
     succeeded = !(
       result !== null &&
       typeof result === "object" &&
@@ -257,6 +341,7 @@ export async function withStagedTeamToken<T>(
     );
     return result;
   } finally {
+    stopListening();
     try {
       if (staged && !succeeded) {
         await clearMatchingTeamInstallToken(environment, tokenHash);

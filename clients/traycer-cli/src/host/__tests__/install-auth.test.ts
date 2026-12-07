@@ -1351,6 +1351,16 @@ describe("install auth helpers", () => {
       "environment.status",
       "environment.host.read",
     ]);
+    expect(
+      vi
+        .mocked(fetch)
+        .mock.calls.map(([url, init]) => [String(url), init?.method]),
+    ).toEqual([
+      [
+        `https://authn.test/api/v3/hosts/${TEST_HOST_ID}/move-acceptances`,
+        "POST",
+      ],
+    ]);
     expect(mocks.probeHostHealthMock).toHaveBeenCalledTimes(1);
   });
 
@@ -2292,6 +2302,105 @@ describe("install auth helpers", () => {
     expect(mocks.probeHostHealthMock).toHaveBeenCalledTimes(1);
     expect(mocks.readHostOwnershipMock).toHaveBeenCalledTimes(1);
   });
+
+  it("waits for the process that replaces the one a give was sent to, which answers as the team a claim took it from until it restarts", async () => {
+    const givenTo = hostPidMetadata({});
+    let transferred = false;
+    mocks.probeHostHealthMock.mockImplementation(
+      async (options: HealthProbeOptions) => {
+        if (
+          options.checkReadiness === null ||
+          mocks.replacementMetadata === null
+        )
+          throw new Error("the give waited on no replacement host");
+        // Asked first while the process that took the give is still the one
+        // published: the transfer has not reached the directory yet.
+        if (await options.checkReadiness(givenTo, 10_000))
+          return { healthy: true, detail: "the given process answered" };
+        transferred = true;
+        const ready = await options.checkReadiness(
+          mocks.replacementMetadata,
+          10_000,
+        );
+        return { healthy: ready, detail: "replacement host asked" };
+      },
+    );
+    mocks.callHostRpcAtResolvedEndpointMock.mockImplementation(
+      (method: string, params: unknown, endpoint: { websocketUrl: string }) => {
+        if (endpoint.websocketUrl !== givenTo.websocketUrl)
+          return defaultMoveHostReply(method, params);
+        if (method === "environment.status")
+          return Promise.resolve(moveStatus(moveOutcome("running")));
+        // Its saved answer from the tenure the claim ended: the team, and no
+        // generation.
+        if (method === "environment.host.read")
+          return Promise.resolve({ ...teamBinding, sharingGeneration: null });
+        return defaultMoveHostReply(method, params);
+      },
+    );
+    mocks.readHostOwnershipMock.mockImplementation(() =>
+      Promise.resolve(
+        hostOwnership(transferred ? TEAM_OWNER : PERSONAL_OWNER, "personal"),
+      ),
+    );
+
+    await expect(hostUseEnding()).resolves.toEqual(SERVING_ENDING);
+
+    expect(
+      hostCalls("environment.host.read").map(([, , endpoint]) => endpoint),
+    ).toEqual([REPLACEMENT_ENDPOINT]);
+  });
+
+  it.each([
+    { record: "cannot be read", published: null },
+    {
+      record: "names another computer",
+      published: hostPidMetadata({
+        hostId: "00000000-0000-4000-8000-00000000000f",
+      }),
+    },
+  ])(
+    "asks the process that replaces the one a give was sent to at the same address when the process record $record before the give",
+    async ({ published }) => {
+      mocks.readHostPidMetadataMock.mockResolvedValue(published);
+      const givenTo = hostPidMetadata({});
+      const replacement = hostPidMetadata({
+        pid: 4101,
+        startedAt: "2026-11-10T00:00:01.000Z",
+      });
+      let restarted = false;
+      mocks.probeHostHealthMock.mockImplementation(
+        async (options: HealthProbeOptions) => {
+          if (options.checkReadiness === null)
+            throw new Error("the give waited on no host");
+          if (await options.checkReadiness(givenTo, 10_000))
+            return { healthy: true, detail: "the given process answered" };
+          restarted = true;
+          const ready = await options.checkReadiness(replacement, 10_000);
+          return { healthy: ready, detail: "replacement host asked" };
+        },
+      );
+      mocks.callHostRpcAtResolvedEndpointMock.mockImplementation(
+        (method: string, params: unknown) => {
+          if (restarted) return defaultMoveHostReply(method, params);
+          if (method === "environment.status")
+            return Promise.resolve(moveStatus(moveOutcome("running")));
+          if (method === "environment.host.read")
+            return Promise.resolve(personalBinding);
+          return defaultMoveHostReply(method, params);
+        },
+      );
+      mocks.readHostOwnershipMock.mockImplementation(() =>
+        Promise.resolve(
+          hostOwnership(restarted ? TEAM_OWNER : PERSONAL_OWNER, "personal"),
+        ),
+      );
+
+      await expect(hostUseEnding()).resolves.toEqual(SERVING_ENDING);
+
+      expect(hostCalls("environment.host.read")).toHaveLength(2);
+    },
+  );
 
   it("waits for the computer to serve the row's generation on a repeat give while it still names an older one", async () => {
     mocks.readHostOwnershipMock.mockResolvedValue(

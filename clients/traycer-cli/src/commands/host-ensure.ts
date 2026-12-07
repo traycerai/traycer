@@ -1,3 +1,4 @@
+import { previousAccountHoldMayBePresent } from "../host/previous-account-probe";
 import { managedAccountNote } from "../internal/managed-host-auth";
 import {
   withStagedTeamToken,
@@ -17,6 +18,11 @@ import type { CommandFn, CommandResult } from "../runner/runner";
 import type { Environment } from "../runner/environment";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import { formatServiceLifecycleWarning } from "../service";
+import {
+  PREVIOUS_ACCOUNT_STILL_HERE,
+  readPreviousAccount,
+  REMOVE_PREVIOUS_COMMAND,
+} from "../host/previous-account";
 import {
   formatCredentialProvisionNote,
   maybeProvisionCredential,
@@ -87,6 +93,8 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
     const ensure = async (
       preparedTeamToken: PreparedTeamTokenInstall | null,
       attended: AttendedTeamInstall | null,
+      // Called as the commit begins; see `withStagedTeamToken`.
+      beginCommit: () => void,
     ): Promise<CommandResult> => {
       const teamSession = attended?.kind === "give" ? attended.session : null;
       try {
@@ -145,7 +153,11 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
               );
             }
           },
+          beforeLifecycleMutation: beginCommit,
         });
+        // An ensure that touched nothing leaves the host that was already
+        // running to take the stage, so it is past cancelling too.
+        beginCommit();
         // (A deliberate downgrade through `host ensure --release X` records its
         // version hold inside `provisionHost`, at the committed-install boundary
         // under the CLI lock - see `holdExplicitDowngrade` in `host/ensure.ts` and
@@ -224,6 +236,12 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
               args.team,
             )
           : null;
+        const held =
+          args.lifecycleOrigin === "terminal" &&
+          result.running &&
+          result.postSwapError === null &&
+          (await previousAccountHoldMayBePresent(ctx.runtime.environment)) &&
+          (await readPreviousAccount().catch(() => null))?.held === true;
         // The note that the computer is authorized is about the person's own
         // sign-in, which a give that is pending has ended.
         const shownProvision =
@@ -262,8 +280,9 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
                 ? GIVE_PENDING_PROVISION
                 : credentialProvision,
           },
-          human:
-            teamPending !== null
+          human: held
+            ? `✗ ${PREVIOUS_ACCOUNT_STILL_HERE}.\n  Remove them: ${REMOVE_PREVIOUS_COMMAND}`
+            : teamPending !== null
               ? responsiveness !== null && !responsiveness.responsive
                 ? // The not-responding line advises a forced restart of a
                   // process this give is already replacing.
@@ -287,6 +306,7 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
           // payload is unchanged: Desktop trusts a terminal `ok` line over a
           // non-zero exit and already maps `postSwapError` to a failed converge.
           exitCode:
+            held ||
             result.postSwapError !== null ||
             (args.team !== null &&
               teamBinding === null &&
@@ -306,12 +326,13 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
       args.team,
       process.stdin.isTTY !== true,
       (canPrompt) => readInstallToken(process.stdin, process.stderr, canPrompt),
-      async (pipedTeamToken): Promise<CommandResult> => {
+      async (pipedTeamToken, beginCommit): Promise<CommandResult> => {
         if (args.team === null || pipedTeamToken !== null) {
-          return ensure(pipedTeamToken, null);
+          return ensure(pipedTeamToken, null, beginCommit);
         }
         const attended = await beginAttendedTeamInstall(ctx, args.team);
-        if (attended.kind === "give") return ensure(null, attended);
+        if (attended.kind === "give")
+          return ensure(null, attended, beginCommit);
         // Staged before ensure installs or starts anything, so the host's first
         // start enrols it as the team's and no personal credential is made.
         let succeeded = false;
@@ -320,7 +341,8 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
             ctx.runtime.environment,
             attended.token,
             attended.environmentId,
-            (prepared) => ensure(prepared, attended),
+            (prepared, beginStagedCommit) =>
+              ensure(prepared, attended, beginStagedCommit),
           );
           succeeded = result.exitCode === 0;
           return result;
