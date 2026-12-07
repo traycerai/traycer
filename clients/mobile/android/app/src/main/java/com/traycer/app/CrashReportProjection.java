@@ -48,6 +48,7 @@ final class CrashReportProjection {
     );
     static final String TAG_SCREEN = "screen";
     static final String CONTEXT_SCREEN_DETAILS = "screen_details";
+    private static final String SCREEN_CANVAS = "canvas";
     // One word of the app's fixed lists: a screen kind, a count's name.
     private static final Pattern FIXED_WORD = Pattern.compile("[a-z][a-z_]{0,39}");
     // The fingerprints the SDK gives an ANR, by whether only system frames were
@@ -149,8 +150,11 @@ final class CrashReportProjection {
             kept.setVersion(browser instanceof Browser ? ((Browser) browser).getVersion() : textOf(((Map<?, ?>) browser).get("version")));
             projected.getContexts().setBrowser(kept);
         }
+        // The counts are a canvas's. The scope saved on disk keeps tags and
+        // contexts in separate files, written apart, so a report filled in from
+        // it can pair another screen with a canvas's counts.
         Object screenDetails = event.getContexts().get(CONTEXT_SCREEN_DETAILS);
-        if (screenDetails instanceof Map) {
+        if (SCREEN_CANVAS.equals(projected.getTag(TAG_SCREEN)) && screenDetails instanceof Map) {
             Map<String, Object> counts = new HashMap<>();
             for (Map.Entry<?, ?> entry : ((Map<?, ?>) screenDetails).entrySet()) {
                 boolean isCount = entry.getValue() instanceof Number || entry.getValue() instanceof Boolean;

@@ -188,7 +188,7 @@ final class WebContentProcessGone {
             return;
         }
         pruneOldest(directory, options.getMaxCacheItems(), published);
-        if (WEBVIEW_MAIN.equals(webView) && runOpen.get()) markRunCrashed(options, directory, event.getTimestamp());
+        if (WEBVIEW_MAIN.equals(webView) && !inBackground && runOpen.get()) markRunCrashed(options, directory, event.getTimestamp());
     }
 
     /**
@@ -197,8 +197,11 @@ final class WebContentProcessGone {
      * would close as `exited`. The SDK's crash marker, the file its native crash
      * handler leaves (this app has none), makes the next start close the run
      * as crashed, at this time, and delete the marker. Only while a run is
-     * open: the next start deletes the marker only when it closes one, so a
-     * marker left with none would crash a later run.
+     * open, and only for a restart in use: the next start deletes the marker
+     * only when it closes a run, so a marker left with none would crash a
+     * later one, and in the background the SDK's 30 s timer can end the run on
+     * another thread at any moment. A restart in the background leaves the run
+     * to close as the SDK closes it.
      */
     private static void markRunCrashed(SentryOptions options, File cacheDirectory, Date endedAt) {
         File marker = new File(cacheDirectory, EnvelopeCache.NATIVE_CRASH_MARKER_FILE);

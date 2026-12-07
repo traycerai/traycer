@@ -204,8 +204,10 @@ device. Android sets no `android:screenOrientation`.
   and below Android 11 ANRs from a watchdog in every process), and on
   Android the app runs as sessions, counted by the main process with the
   SDK's distinct id cleared, so no session carries its installation id; a
-  page restart, which ends the app, leaves the SDK's crash marker so the next
-  start closes its run as crashed (`markRunCrashed`). No
+  page restart in use, which ends the app, leaves the SDK's crash marker so
+  the next start closes its run as crashed (`markRunCrashed`), and one in the
+  background, where the SDK's 30 s timer may already be ending the run, leaves
+  the run as the SDK closes it. No
   sessions on iOS (every sentry-cocoa session carries its installation id,
   stable per install), and no tracing, replay, screenshots, network
   breadcrumbs or client reports. Android's main process tells an exit of
@@ -220,7 +222,9 @@ device. Android sets no `android:screenOrientation`.
   `webview` tags, what the page forwards through `TraycerCrashContext` (iOS
   `CrashContextPlugin.swift`, Android `CrashContextPlugin.java`, main process
   only) by its shape - the `screen` tag, one fixed word, the `browser` and
-  `screen_details` contexts, numbers and short fixed strings, and its trail
+  `screen_details` contexts, numbers and short fixed strings (on Android
+  `screen_details` only beside the `canvas` screen, since the scope saved on
+  disk keeps tags and contexts apart), and its trail
   entries whole - lifecycle breadcrumbs, binary paths cut to the file name, and
   `sdk.settings.infer_ip: "never"` (without it Sentry stores the IP of an Apple
   event; Android's SDK sends no such setting and no IP is stored for its
