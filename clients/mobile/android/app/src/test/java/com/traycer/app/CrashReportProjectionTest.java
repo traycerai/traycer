@@ -154,23 +154,29 @@ public class CrashReportProjectionTest {
     public void project_keepsTheWebContentProcessEndedMessage() throws Exception {
         SentryEvent event = new SentryEvent(EVENT_TIME);
         Message message = new Message();
-        message.setFormatted("Web view content process ended: canvas");
+        message.setFormatted("Web view content process ended: canvas (crashed)");
         message.setMessage("template {0}");
         message.setParams(Collections.singletonList("nope"));
         event.setMessage(message);
 
         JSONObject kept = json(CrashReportProjection.project(event)).getJSONObject("message");
-        assertEquals("Web view content process ended: canvas", kept.getString("formatted"));
+        assertEquals("Web view content process ended: canvas (crashed)", kept.getString("formatted"));
         assertEquals(1, kept.length());
 
-        message.setFormatted("Web view content process ended: canvas (in background)");
+        message.setFormatted("Web view content process ended: canvas (killed, in background)");
         JSONObject background = json(CrashReportProjection.project(event)).getJSONObject("message");
-        assertEquals("Web view content process ended: canvas (in background)", background.getString("formatted"));
+        assertEquals("Web view content process ended: canvas (killed, in background)", background.getString("formatted"));
         assertEquals(1, background.length());
 
         message.setFormatted("Web view content process ended");
         assertFalse(json(CrashReportProjection.project(event)).has("message"));
-        message.setFormatted("Web view content process ended: Canvas");
+        message.setFormatted("Web view content process ended: canvas");
+        assertFalse(json(CrashReportProjection.project(event)).has("message"));
+        message.setFormatted("Web view content process ended: canvas (in background)");
+        assertFalse(json(CrashReportProjection.project(event)).has("message"));
+        message.setFormatted("Web view content process ended: canvas (stopped)");
+        assertFalse(json(CrashReportProjection.project(event)).has("message"));
+        message.setFormatted("Web view content process ended: Canvas (crashed)");
         assertFalse(json(CrashReportProjection.project(event)).has("message"));
     }
 
@@ -197,20 +203,33 @@ public class CrashReportProjectionTest {
     @Test
     public void event_namesTheScreenAndWhetherTheAppWasInUse() throws Exception {
         assertReported(WebContentProcessGone.event("main", true, "canvas", false),
-                "Web view content process ended: canvas",
+                "Web view content process ended: canvas (crashed)",
                 Arrays.asList("web-view-content-process-ended", "android", "canvas", "crashed", "in_use"),
                 "main", "canvas", "crashed", "in_use");
+        assertReported(WebContentProcessGone.event("main", false, "canvas", false),
+                "Web view content process ended: canvas (killed)",
+                Arrays.asList("web-view-content-process-ended", "android", "canvas", "killed", "in_use"),
+                "main", "canvas", "killed", "in_use");
+        assertReported(WebContentProcessGone.event("main", true, "canvas", true),
+                "Web view content process ended: canvas (crashed, in background)",
+                Arrays.asList("web-view-content-process-ended", "android", "canvas", "crashed", "background"),
+                "main", "canvas", "crashed", "background");
         assertReported(WebContentProcessGone.event("host_page", false, "host_page", true),
-                "Web view content process ended: host_page (in background)",
+                "Web view content process ended: host_page (killed, in background)",
                 Arrays.asList("web-view-content-process-ended", "android", "host_page", "killed", "background"),
                 "host_page", "host_page", "killed", "background");
     }
 
     @Test
     public void isReportMessage_acceptsOnlyTheTitleEventWrites() {
-        assertTrue(WebContentProcessGone.isReportMessage("Web view content process ended: canvas"));
-        assertTrue(WebContentProcessGone.isReportMessage("Web view content process ended: canvas (in background)"));
-        assertFalse(WebContentProcessGone.isReportMessage("Web view content process ended: Canvas"));
+        assertTrue(WebContentProcessGone.isReportMessage("Web view content process ended: canvas (crashed)"));
+        assertTrue(WebContentProcessGone.isReportMessage("Web view content process ended: canvas (killed)"));
+        assertTrue(WebContentProcessGone.isReportMessage("Web view content process ended: canvas (crashed, in background)"));
+        assertTrue(WebContentProcessGone.isReportMessage("Web view content process ended: canvas (killed, in background)"));
+        assertFalse(WebContentProcessGone.isReportMessage("Web view content process ended: canvas"));
+        assertFalse(WebContentProcessGone.isReportMessage("Web view content process ended: canvas (in background)"));
+        assertFalse(WebContentProcessGone.isReportMessage("Web view content process ended: canvas (stopped)"));
+        assertFalse(WebContentProcessGone.isReportMessage("Web view content process ended: Canvas (crashed)"));
         assertFalse(WebContentProcessGone.isReportMessage("Web view content process ended"));
         assertFalse(WebContentProcessGone.isReportMessage("Web view content process stopped: canvas"));
     }

@@ -800,7 +800,7 @@ public class NativeCrashReportingTest {
         NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_MAIN, true);
 
         SentryEvent event = readStoredEvent(started.options, onlyEnvelope(cacheDirectory(started.options)));
-        assertEquals("Web view content process ended: canvas", event.getMessage().getFormatted());
+        assertEquals("Web view content process ended: canvas (crashed)", event.getMessage().getFormatted());
         assertEquals("canvas", event.getTag(CrashReportProjection.TAG_SCREEN));
         assertEquals("in_use", event.getTag(WebContentProcessGone.TAG_APP_STATE));
         assertEquals(
@@ -825,7 +825,7 @@ public class NativeCrashReportingTest {
         Started started = start(true, "abc123", null);
         NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_MAIN, false);
         SentryEvent event = readStoredEvent(started.options, onlyEnvelope(cacheDirectory(started.options)));
-        assertEquals("Web view content process ended: unknown", event.getMessage().getFormatted());
+        assertEquals("Web view content process ended: unknown (killed)", event.getMessage().getFormatted());
         assertEquals(WebContentProcessGone.SCREEN_UNKNOWN, event.getTag(CrashReportProjection.TAG_SCREEN));
         assertEquals(
                 Arrays.asList(WebContentProcessGone.FINGERPRINT_PREFIX, "android", "unknown", "killed", "in_use"),
@@ -838,7 +838,7 @@ public class NativeCrashReportingTest {
         Sentry.configureScope(scope -> scope.setTag(CrashReportProjection.TAG_SCREEN, "canvas"));
         NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_HOST_PAGE, true);
         SentryEvent event = readStoredEvent(started.options, onlyEnvelope(new File(started.options.getCacheDirPath())));
-        assertEquals("Web view content process ended: host_page", event.getMessage().getFormatted());
+        assertEquals("Web view content process ended: host_page (crashed)", event.getMessage().getFormatted());
         assertEquals(WebContentProcessGone.SCREEN_HOST_PAGE, event.getTag(CrashReportProjection.TAG_SCREEN));
         assertEquals(
                 Arrays.asList(WebContentProcessGone.FINGERPRINT_PREFIX, "android", "host_page", "crashed", "in_use"),
@@ -853,7 +853,7 @@ public class NativeCrashReportingTest {
             Sentry.configureScope(scope -> scope.setTag(CrashReportProjection.TAG_SCREEN, "chat"));
             NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_MAIN, false);
             SentryEvent event = readStoredEvent(started.options, onlyEnvelope(cacheDirectory(started.options)));
-            assertEquals("Web view content process ended: chat (in background)", event.getMessage().getFormatted());
+            assertEquals("Web view content process ended: chat (killed, in background)", event.getMessage().getFormatted());
             assertEquals("background", event.getTag(WebContentProcessGone.TAG_APP_STATE));
             assertEquals("chat", event.getTag(CrashReportProjection.TAG_SCREEN));
             assertEquals(
@@ -993,7 +993,7 @@ public class NativeCrashReportingTest {
         SentryEvent event = readStoredEvent(started.options, stored);
         assertEquals(event.getEventId() + EnvelopeCache.SUFFIX_ENVELOPE_FILE, stored.getName());
         assertEquals(
-                WebContentProcessGone.MESSAGE + ": " + WebContentProcessGone.SCREEN_UNKNOWN,
+                WebContentProcessGone.MESSAGE + ": " + WebContentProcessGone.SCREEN_UNKNOWN + " (" + renderProcess + ")",
                 event.getMessage().getFormatted());
         assertEquals(SentryLevel.ERROR, event.getLevel());
         assertEquals(
