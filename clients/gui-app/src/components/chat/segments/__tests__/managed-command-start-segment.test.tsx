@@ -142,6 +142,7 @@ function startCallElement(input: {
       artifact={null}
       mcpApp={null}
       feedbackDraft={null}
+      sandbox={null}
       variant={input.variant}
       headerFindUnitId={null}
     />
@@ -527,6 +528,7 @@ describe("the run_shell start card", () => {
           artifact={null}
           mcpApp={null}
           feedbackDraft={null}
+          sandbox={null}
           variant="card"
           headerFindUnitId={null}
         />

@@ -1,3 +1,4 @@
+import type { NativeCaptureFocusObservation } from "@traycer/protocol/host/browser/native-capture";
 import type {
   BrowserScreencastMetadata,
   NativeCaptureParams,
@@ -45,6 +46,10 @@ export interface NativeCaptureSourceSink {
 
 /** One way of reading a guest's pixels. Started once, stopped once. */
 export interface NativeCaptureSource {
+  enableTextFocus?(
+    report: (observation: NativeCaptureFocusObservation | null) => void,
+    ready: (supported: boolean) => void,
+  ): void;
   start(params: NativeCaptureParams, sink: NativeCaptureSourceSink): void;
   /** New parameters, and one fresh frame as soon as the guest can draw. */
   configure(params: NativeCaptureParams): void;

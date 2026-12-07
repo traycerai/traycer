@@ -9,10 +9,17 @@ import {
 } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { AuthnItemRow } from "@traycer-clients/shared/environment/authn-environment-schemas";
-import type {
-  EnvironmentCloud,
-  EnvironmentCloudSource,
+import {
+  NEEDS_PERMISSION_MESSAGE,
+  type EnvironmentCloud,
+  type EnvironmentCloudSource,
 } from "@traycer-clients/shared/environment/environment-cloud";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  ENVIRONMENT_WRITE_STALE_CODE,
+  type EnvironmentStaleWrite,
+} from "@traycer/protocol/framework/environment-stale-write";
+import type { EnvironmentConfigurationItemWriteResponse } from "@traycer/protocol/host/environment/configuration-contracts";
 import {
   readSettingsItemRows,
   readSettingsSaveHost,
@@ -23,16 +30,28 @@ import {
   canonicalSettingValue,
   settingsSaveBaseAddress,
   settingsSaveItemEdit,
+  settingsSaveUnchangedPut,
   type SettingsItemEdit,
   type SettingsSave,
+  type SettingsSaveBase,
 } from "@traycer/protocol/host/environment/settings-save-mapping";
 import { useEnvironmentHostReadQuery } from "@/hooks/environment/use-environment-host-read-query";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
-import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
+import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
+import {
+  beginEnvironmentCloudOperation,
+  useEnvironmentCloud,
+  useEnvironmentHandOver,
+} from "@/hooks/environment/use-environment-cloud";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { SettingsSaveCoordinator } from "@/lib/environment/settings-save-coordinator";
-import type { PendingSettingsSave } from "@/lib/environment/settings-save-follow";
+import type {
+  PendingSettingsSave,
+  ServiceSave,
+} from "@/lib/environment/settings-save-follow";
+import type { EnvironmentHandOver } from "@/lib/environment/environment-cloud-calls";
+import { staleWriteMessage } from "@/lib/environment/stale-write";
 import type { SettingsSaveOrigin } from "@/lib/environment/settings-save-origin";
 import { environmentQueryKeys } from "@/lib/query-keys";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
@@ -40,7 +59,8 @@ import { useSettingsSaveCoordinator } from "@/providers/settings-save-coordinato
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 /**
- * Remembers what the host save will propose, so the app applies its own hold. Not
+ * Remembers what the host save will propose, so the app applies its own hold;
+ * on a computer running Personal, writes it to the service instead. Not
  * followed on any host but the requester's; not sent once the pressed sign-in ended.
  */
 export type PrepareSettingsSave = (
@@ -157,6 +177,9 @@ interface SaveScope {
   readonly viewerId: string;
   readonly session: string;
   readonly ledger: SaveLedger;
+  /** The host runs the person's own environment, which takes its saves from the service. */
+  readonly runsPersonal: boolean;
+  readonly handOver: EnvironmentHandOver;
 }
 
 /** A delete is ordered as a put: an absent row says nothing of which save removed it. */
@@ -257,14 +280,22 @@ async function followSave(
     );
   const host = await queryClient.fetchQuery(saveHostQuery(reads, hostId));
   if (host === null) return NOTHING_TO_FOLLOW;
+  if (scope.runsPersonal && itemNamedByTheComputer(save)) {
+    return NOTHING_TO_FOLLOW;
+  }
   const address = settingsSaveBaseAddress(save);
   const baseRows =
     address === null ? [] : await rowsOf(address.kind, address.key);
-  const mapping = settingsSaveItemEdit(save, {
+  const base: SettingsSaveBase = {
     rows: baseRows.map((row) => ({ os: row.os, value: row.value })),
     hostOs: host.hostOs,
-  });
-  if (mapping.kind !== "proposal") return NOTHING_TO_FOLLOW;
+  };
+  const mapping = settingsSaveItemEdit(save, base);
+  if (mapping.kind !== "proposal") {
+    return scope.runsPersonal
+      ? unchangedOnService(environmentId, save, base, baseRows)
+      : NOTHING_TO_FOLLOW;
+  }
   const { edit } = mapping;
   const editRows =
     address?.kind === edit.kind && address.key === edit.key
@@ -274,6 +305,18 @@ async function followSave(
   if (!operation.cloud.onOriginSignIn()) {
     return { kind: "abandoned", method: save.method };
   }
+  const revision = liveRowAt(editRows, edit.os)?.revision ?? null;
+  if (scope.runsPersonal) {
+    return {
+      kind: "service",
+      write: () =>
+        writeToService(scope, operation, {
+          edit,
+          revision: revisionShown(save, revision),
+          method: save.method,
+        }),
+    };
+  }
   const beginning = await coordinator.begin(
     mapping,
     {
@@ -281,7 +324,7 @@ async function followSave(
       environmentId,
       hostId,
       sharingGeneration: host.sharingGeneration,
-      expectedLiveRevision: liveRowAt(editRows, edit.os)?.revision ?? null,
+      expectedLiveRevision: revision,
     },
     () => {
       void keepOwnWrite(scope, operation, edit).catch(() => undefined);
@@ -303,6 +346,136 @@ async function followSave(
   };
 }
 
+/**
+ * Which Personal item an account or a provider's MCP server is, only the
+ * computer decides: it proves a folder signed in to another account is not the
+ * item's, and which provider's copy holds a server and under which key. Those
+ * saves stay the computer's.
+ */
+function itemNamedByTheComputer(save: SettingsSave): boolean {
+  return (
+    save.method === "providers.setEnabled" ||
+    save.method === "providers.nativeMutate"
+  );
+}
+
+/**
+ * The revision a service write edits over: the one the editor showed, for a
+ * save that names it (null for a new one), else the row's this save read.
+ */
+function revisionShown(save: SettingsSave, read: number | null): number | null {
+  switch (save.method) {
+    case "environment.setup.put":
+    case "environment.agentDefinitions.put":
+    case "environment.agentDefinitions.delete":
+      return save.request.expectedRevision;
+    default:
+      return read;
+  }
+}
+
+/**
+ * A save on a computer running Personal that makes no edit: a put of the value
+ * the service already holds is saved, and the computer, which would refuse
+ * it, is not sent it. Any other is the computer's own.
+ */
+function unchangedOnService(
+  environmentId: string,
+  save: SettingsSave,
+  base: SettingsSaveBase,
+  baseRows: readonly AuthnItemRow[],
+): PendingSettingsSave {
+  const unchanged = settingsSaveUnchangedPut(save, base);
+  if (unchanged === null) return NOTHING_TO_FOLLOW;
+  const saved: ServiceSave = {
+    environmentId,
+    revision: liveRowAt(baseRows, unchanged.os)?.revision ?? null,
+  };
+  return { kind: "service", write: () => Promise.resolve(saved) };
+}
+
+interface ServiceWrite {
+  readonly edit: SettingsItemEdit;
+  /** The revision the write edits over; null for a row the editor showed none of. */
+  readonly revision: number | null;
+  readonly method: SettingsSave["method"];
+}
+
+/**
+ * The edit the computer would refuse, written as the cloud page writes it: on
+ * the press's sign-in, at the revision the editor read, and handed to the
+ * computer before it answers.
+ */
+async function writeToService(
+  scope: SaveScope,
+  operation: SaveOperation,
+  { edit, revision, method }: ServiceWrite,
+): Promise<ServiceSave> {
+  const { environmentId, queryClient } = scope;
+  const send = beginEnvironmentCloudOperation(
+    () => operation.cloud,
+    scope.handOver,
+  );
+  const address = {
+    environmentId,
+    kind: edit.kind,
+    key: edit.key,
+    os: edit.os,
+    revision,
+  };
+  const answer =
+    edit.operation === "put"
+      ? await send("environment.configuration.items.put", {
+          ...address,
+          value: edit.value,
+        })
+      : await send("environment.configuration.items.delete", address);
+  invalidateConfigurationReads(queryClient, environmentId, [
+    "environment.configuration.items",
+  ]);
+  if (answer.outcome === "saved") {
+    await keepOwnWrite(scope, operation, edit).catch(() => undefined);
+    return { environmentId, revision: answer.revision };
+  }
+  // The revision edited over is no longer the row's: the next save reads it again.
+  void queryClient.invalidateQueries({
+    queryKey: saveItemsQuery(scope, edit.kind).queryKey,
+    exact: true,
+  });
+  throw refusedServiceSave(answer, method);
+}
+
+/** The refusal a host gives the same answer, so the page's own handling reads it. */
+function refusedServiceSave(
+  answer: Exclude<
+    EnvironmentConfigurationItemWriteResponse,
+    { readonly outcome: "saved" }
+  >,
+  method: string,
+): HostRpcError {
+  if (answer.outcome === "forbidden") {
+    return new HostRpcError({
+      code: "E_ROLE_FORBIDDEN",
+      message: NEEDS_PERMISSION_MESSAGE,
+      requestId: "",
+      method,
+      fatalDetails: null,
+    });
+  }
+  const staleWrite: EnvironmentStaleWrite = {
+    changedBy: { kind: "dashboard" },
+    currentRevision: answer.current?.revision ?? null,
+  };
+  return new HostRpcError({
+    code: ENVIRONMENT_WRITE_STALE_CODE,
+    message: staleWriteMessage(staleWrite),
+    requestId: "",
+    method,
+    fatalDetails: null,
+    staleWrite,
+  });
+}
+
 function useSaveScope(
   client: HostClient<HostRpcRegistry> | null,
   kinds: readonly string[],
@@ -316,10 +489,13 @@ function useSaveScope(
     hostId,
     coordinator !== null && client !== null,
   );
-  const environmentId =
+  const environment =
     environmentRead.kind === "binding"
-      ? (environmentRead.query.data?.environment.environmentId ?? null)
+      ? (environmentRead.query.data?.environment ?? null)
       : null;
+  const environmentId = environment?.environmentId ?? null;
+  const runsPersonal = environment?.ownerKind === "user";
+  const handOver = useEnvironmentHandOver();
   const viewerId = useCloudChatViewerId();
   const source = useEnvironmentCloud();
   const queryClient = useQueryClient();
@@ -340,6 +516,8 @@ function useSaveScope(
             viewerId,
             session,
             ledger,
+            runsPersonal,
+            handOver,
           },
     [
       coordinator,
@@ -350,6 +528,8 @@ function useSaveScope(
       viewerId,
       session,
       ledger,
+      runsPersonal,
+      handOver,
     ],
   );
 

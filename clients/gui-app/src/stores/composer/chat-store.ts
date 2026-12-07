@@ -53,6 +53,7 @@ import type {
   ToolCallManagedCommand,
   ToolCallMcpAppStamp,
   ToolCallFeedbackDraftStamp,
+  ToolCallSandboxCreated,
   ToolCallSandboxSetupProposalStamp,
   ToolCallArtifactStamp,
   ToolCallQuotedPersonMessage,
@@ -220,6 +221,10 @@ export interface ToolSegment {
   // other call). Routes the call to the draft's card.
   feedbackDraft: ToolCallFeedbackDraftStamp | null;
   readonly sandboxSetupProposal?: ToolCallSandboxSetupProposalStamp;
+  // A sandbox the agent created, on the block the host writes for it beside
+  // the agent's own call. Routes the block to the sandbox card. Absent for
+  // every call the agent made.
+  readonly sandbox?: ToolCallSandboxCreated;
   // The person's message a send to them answers, as the host read it from the
   // conversation when it accepted the send (`chat.subscribe@1.50`). Absent for
   // every other call and from an older host.

@@ -1921,6 +1921,7 @@ describe("chat.subscribe@1.6 (image generation)", () => {
     error: null,
     agentMessageSend: null,
     managedCommand: null,
+    sandbox: null,
     agentMessageReceipt: null,
     agentMessageDelivery: null,
     botSendReceipt: null,
@@ -2401,8 +2402,8 @@ describe("chat.subscribe registry membership", () => {
     // the delivery's `worktreeIntent`, stripped for every `<=1.41` peer, and
     // `43` the `slack` user message, degraded to a plain user row for every
     // `<=1.42` peer. `48` adds a sandbox setup proposal stamp to a tool call,
-    // `49` the open request's `expected`, and `50` a send's quoted person
-    // message, stripped for every `<=1.49` peer.
+    // `49` the open request's `expected`, and `50` the created sandbox stamp
+    // and a send's quoted person message, stripped for every `<=1.49` peer.
     expect(entry[1].latestMinor).toBe(50);
     expect(entry[1].versions[6].contract).toBe(chatSubscribeV16);
     expect(entry[1].versions[7].contract).toBe(chatSubscribeV17);

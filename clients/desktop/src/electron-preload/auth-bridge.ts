@@ -50,6 +50,7 @@ import type {
   SandboxCatalogueFetchResult,
   SandboxCostsFetchResult,
   SandboxCostFetchResult,
+  SandboxFetchResult,
   SandboxCreateFetchResult,
   TraycerModelsFetchResult,
   SandboxAutomationOpenTarget,
@@ -226,6 +227,10 @@ export interface AuthBridgeSurface {
     bearerToken: string,
     sandboxId: string,
   ): Promise<SandboxCostFetchResult>;
+  getSandbox(
+    bearerToken: string,
+    sandboxId: string,
+  ): Promise<SandboxFetchResult>;
   getSandboxCatalogue(
     bearerToken: string,
     context: SandboxCatalogueReadinessRequest | null,
@@ -495,6 +500,13 @@ export function buildAuthBridge(): AuthBridgeSurface {
         bearerToken,
         sandboxId,
       ) as Promise<SandboxCostFetchResult>,
+
+    getSandbox: (bearerToken, sandboxId) =>
+      invokeRunnerHost(
+        RunnerHostInvoke.getSandbox,
+        bearerToken,
+        sandboxId,
+      ) as Promise<SandboxFetchResult>,
 
     getSandboxCatalogue: (bearerToken, context) =>
       invokeRunnerHost(

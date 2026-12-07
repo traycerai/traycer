@@ -333,21 +333,29 @@ describe("EnvOverrideEditor on a phone", () => {
     expect(screen.getAllByText(detail)).toHaveLength(1);
   });
 
-  it("shows a saved key as dots under the phone row, with no key line", () => {
+  it("shows a saved key in the phone row preview and sheet, and Save commits an edit", async () => {
+    const onCommit = vi.fn<EnvCommit>();
     renderEditor({
       ...NO_REFUSAL,
       overrides: [{ key: "ANTHROPIC_API_KEY", value: KEY_VALUE }],
-      onCommit: vi.fn<EnvCommit>(),
+      onCommit,
       onDelete: vi.fn<EnvDelete>(),
     });
 
-    const row = screen.getByTestId("env-masked-row");
-    expect(within(row).getByTestId("env-masked-value")).toHaveProperty(
-      "textContent",
-      "••••••••",
+    const dialog = await openPreview("ANTHROPIC_API_KEY", KEY_VALUE);
+    const field = within(dialog).getByLabelText("Value for ANTHROPIC_API_KEY");
+    expect(field).toHaveProperty("value", KEY_VALUE);
+    fireEvent.change(field, { target: { value: "sk-replacement-value" } });
+    const save = within(dialog).getByRole("button", { name: "Save" });
+    expect(save).toHaveProperty("disabled", false);
+    await userEvent.click(save);
+
+    expect(onCommit).toHaveBeenCalledTimes(1);
+    expect(onCommit).toHaveBeenCalledWith(
+      "ANTHROPIC_API_KEY",
+      "ANTHROPIC_API_KEY",
+      "sk-replacement-value",
     );
-    expect(within(row).queryByTestId("env-key-refusal")).toBeNull();
-    expect(document.body.textContent).not.toContain(KEY_VALUE);
   });
 
   it("does not write on blur or Cancel", async () => {
@@ -641,39 +649,6 @@ describe("EnvOverrideEditor on a phone", () => {
       "disabled",
       false,
     );
-  });
-
-  it("keeps a saved key masked and remove-only", async () => {
-    const onDelete = vi.fn<EnvDelete>();
-    renderEditor({
-      ...NO_REFUSAL,
-      overrides: [{ key: "ANTHROPIC_API_KEY", value: KEY_VALUE }],
-      onCommit: vi.fn<EnvCommit>(),
-      onDelete,
-    });
-
-    expect(screen.queryByRole("textbox")).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: "Remove ANTHROPIC_API_KEY" }),
-    ).toBeNull();
-    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
-    expect(document.body.textContent).not.toContain(KEY_VALUE);
-    expect(screen.getByTestId("env-masked-value")).toHaveProperty(
-      "textContent",
-      "••••••••",
-    );
-
-    await userEvent.click(screen.getByTestId("env-masked-value"));
-    const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).queryByRole("button", { name: "Save" })).toBeNull();
-    expect(within(dialog).queryByRole("textbox")).toBeNull();
-    expect(within(dialog).queryByTestId("env-key-refusal")).toBeNull();
-    expect(document.body.textContent).not.toContain(KEY_VALUE);
-    await userEvent.click(
-      within(dialog).getByRole("button", { name: "Remove ANTHROPIC_API_KEY" }),
-    );
-    expect(onDelete).toHaveBeenCalledTimes(1);
-    expect(onDelete).toHaveBeenCalledWith("ANTHROPIC_API_KEY");
   });
 
   it("drops a phone draft when the save is stale and writes nothing", async () => {

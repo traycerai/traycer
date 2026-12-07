@@ -147,6 +147,7 @@ function renderCall(input: {
         artifact={null}
         mcpApp={null}
         feedbackDraft={null}
+        sandbox={null}
         variant={input.variant}
         headerFindUnitId={input.headerFindUnitId}
       />,
@@ -469,6 +470,7 @@ describe("the restart shell card", () => {
           artifact={null}
           mcpApp={null}
           feedbackDraft={null}
+          sandbox={null}
           variant="card"
           headerFindUnitId="restart-only-payload"
         />,
@@ -531,6 +533,7 @@ describe("the restart shell card", () => {
             artifact={null}
             mcpApp={null}
             feedbackDraft={null}
+            sandbox={null}
             variant="card"
             headerFindUnitId="find-start"
           />
@@ -556,6 +559,7 @@ describe("the restart shell card", () => {
             artifact={null}
             mcpApp={null}
             feedbackDraft={null}
+            sandbox={null}
             variant="card"
             headerFindUnitId="find-restart-1"
           />
@@ -581,6 +585,7 @@ describe("the restart shell card", () => {
             artifact={null}
             mcpApp={null}
             feedbackDraft={null}
+            sandbox={null}
             variant="card"
             headerFindUnitId="find-restart-2"
           />
@@ -689,6 +694,7 @@ describe("the restart shell card", () => {
           artifact={null}
           mcpApp={null}
           feedbackDraft={null}
+          sandbox={null}
           variant="card"
           headerFindUnitId={null}
         />

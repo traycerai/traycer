@@ -182,6 +182,7 @@ import type {
   TraycerModelsFetchResult,
   SandboxCostsFetchResult,
   SandboxCostFetchResult,
+  SandboxFetchResult,
   SandboxLifecycleVerbFetchResult,
   SandboxVerbFetchResult,
   SandboxVersionPolicyFetchResult,
@@ -311,6 +312,10 @@ export interface DesktopPreloadBridge {
     bearerToken: string,
     sandboxId: string,
   ): Promise<SandboxCostFetchResult>;
+  getSandbox(
+    bearerToken: string,
+    sandboxId: string,
+  ): Promise<SandboxFetchResult>;
   getSandboxCatalogue(
     bearerToken: string,
     context: SandboxCatalogueReadinessRequest | null,
@@ -1477,6 +1482,13 @@ export class DesktopRunnerHost implements IRunnerHost {
     sandboxId: string,
   ): Promise<SandboxCostFetchResult> {
     return this.bridge.getSandboxCost(bearerToken, sandboxId);
+  }
+
+  getSandbox(
+    bearerToken: string,
+    sandboxId: string,
+  ): Promise<SandboxFetchResult> {
+    return this.bridge.getSandbox(bearerToken, sandboxId);
   }
 
   getSandboxCatalogue(

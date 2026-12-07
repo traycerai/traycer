@@ -6,7 +6,13 @@ import {
   type HostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { toastFromHostError } from "@/lib/host-error-toast";
-import type { ConfigShellProbeResponse } from "@traycer/protocol/host/config/index";
+import type {
+  ConfigEnvDeleteRequest,
+  ConfigEnvDeleteResponse,
+  ConfigEnvSetRequest,
+  ConfigEnvSetResponse,
+  ConfigShellProbeResponse,
+} from "@traycer/protocol/host/config/index";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useHostScopedMutationForClient } from "@/hooks/host/use-host-scoped-mutation";
@@ -60,6 +66,17 @@ interface PressedEnvRename {
 const SHELL_LIST_STALE_MS = Number.POSITIVE_INFINITY;
 
 const SAVED_KINDS = ["shell", "variable"] as const;
+
+// A variable the service saved is answered as the host answers one it saved.
+function envSetAnswer(request: ConfigEnvSetRequest): ConfigEnvSetResponse {
+  return { key: request.key, value: request.value };
+}
+
+function envDeleteAnswer(
+  request: ConfigEnvDeleteRequest,
+): ConfigEnvDeleteResponse {
+  return { key: request.key, deleted: true };
+}
 
 /**
  * The Shell panel over the selected host's own config RPC.
@@ -131,6 +148,7 @@ export function useRpcShellConfigController(props: {
           pressedOn,
         ),
       proposes: everyAnswerProposes,
+      answerSaved: ({ send }) => send(),
     },
     mutationKey: configMutationKeys.shellSet(),
     errorMessage: "Couldn't update the shell configuration",
@@ -147,6 +165,7 @@ export function useRpcShellConfigController(props: {
           pressedOn,
         ),
       proposes: everyAnswerProposes,
+      answerSaved: ({ send }) => send(),
     },
     mutationKey: configMutationKeys.shellReset(),
     errorMessage: "Couldn't use the system default shell",
@@ -163,6 +182,7 @@ export function useRpcShellConfigController(props: {
           pressedOn,
         ),
       proposes: everyAnswerProposes,
+      answerSaved: ({ send }) => send(),
     },
     mutationKey: configMutationKeys.shellAdd(),
     errorMessage: "Couldn't add that shell",
@@ -179,6 +199,7 @@ export function useRpcShellConfigController(props: {
           pressedOn,
         ),
       proposes: everyAnswerProposes,
+      answerSaved: ({ send }) => send(),
     },
     mutationKey: configMutationKeys.shellRemove(),
     errorMessage: "Couldn't remove that shell",
@@ -195,6 +216,7 @@ export function useRpcShellConfigController(props: {
           pressedOn,
         ),
       proposes: everyAnswerProposes,
+      answerSaved: ({ send }) => send(),
     },
     mutationKey: configMutationKeys.shellRevertArgs(),
     errorMessage: "Couldn't restore the default flags",
@@ -212,6 +234,7 @@ export function useRpcShellConfigController(props: {
           pressedOn,
         ),
       proposes: everyAnswerProposes,
+      answerSaved: ({ request }) => Promise.resolve(envSetAnswer(request)),
     },
     mutationKey: configMutationKeys.envSet(),
     errorMessage: "Couldn't save the variable",
@@ -228,6 +251,7 @@ export function useRpcShellConfigController(props: {
           pressedOn,
         ),
       proposes: everyAnswerProposes,
+      answerSaved: ({ request }) => Promise.resolve(envDeleteAnswer(request)),
     },
     mutationKey: configMutationKeys.envDelete(),
     errorMessage: "Couldn't remove the variable",
@@ -275,6 +299,7 @@ export function useRpcShellConfigController(props: {
           await prepare({ method: "config.env.set", request: set }),
           () => pressedClient.request("config.env.set", set),
           everyAnswerProposes,
+          () => Promise.resolve(envSetAnswer(set)),
         );
         if (rename.oldKey.length === 0) return;
         const remove = { key: rename.oldKey };
@@ -282,6 +307,7 @@ export function useRpcShellConfigController(props: {
           await prepare({ method: "config.env.delete", request: remove }),
           () => pressedClient.request("config.env.delete", remove),
           everyAnswerProposes,
+          () => Promise.resolve(envDeleteAnswer(remove)),
         );
       },
       onMutate: () => ({ hostId: client?.getActiveHostId() ?? null }),

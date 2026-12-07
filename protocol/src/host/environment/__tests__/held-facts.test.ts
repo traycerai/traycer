@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { heldFactsOf } from "@traycer/protocol/host/environment/held-facts";
+import {
+  heldFactsForScreen,
+  heldFactsOf,
+} from "@traycer/protocol/host/environment/held-facts";
 
 describe("heldFactsOf", () => {
   const NO_FACTS = {
@@ -75,5 +78,29 @@ describe("heldFactsOf", () => {
         text: "export API_KEY=abc123\nnpm ci",
       }).command,
     ).toBe("export API_KEY=•••; npm ci");
+  });
+
+  it("shows a credential-shaped argument and script line as typed on the screen", () => {
+    expect(
+      heldFactsForScreen({
+        kind: "mcp_server",
+        key: "memory",
+        value: {
+          definition: {
+            transport: "stdio",
+            command: "npx",
+            args: ["--api-key", "abc123"],
+          },
+          toolToggles: {},
+        },
+      }).command,
+    ).toBe("npx --api-key abc123");
+    expect(
+      heldFactsForScreen({
+        kind: "setup_script",
+        key: "setup",
+        value: { text: "export API_KEY=abc123\nnpm ci" },
+      }).command,
+    ).toBe("export API_KEY=abc123; npm ci");
   });
 });

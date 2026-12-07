@@ -606,6 +606,7 @@ describe("a canvas drop written back into the full order (4.7)", () => {
       "runningAgents",
       "changedFiles",
       "background",
+      "sandboxes",
     ]);
     expect(next.toolbarLeft).toBe(arrangement.toolbarLeft);
     expect(next.rail).toBe(arrangement.rail);
@@ -687,6 +688,7 @@ describe("normalizeArrangement", () => {
       "changedFiles",
       "runningAgents",
       "background",
+      "sandboxes",
     ]);
   });
 
@@ -890,6 +892,21 @@ describe("resolvePersistedArrangement", () => {
     expect(arrangement.dock).toEqual([
       "todo",
       "background",
+      "sandboxes",
+      "changedFiles",
+      "runningAgents",
+    ]);
+  });
+
+  it("puts Sandboxes directly after Background in a person's own dock order", () => {
+    const arrangement = resolvePersistedArrangement({
+      dock: ["background", "todo", "changedFiles", "runningAgents"],
+    });
+
+    expect(arrangement.dock).toEqual([
+      "background",
+      "sandboxes",
+      "todo",
       "changedFiles",
       "runningAgents",
     ]);

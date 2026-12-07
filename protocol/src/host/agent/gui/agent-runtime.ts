@@ -45,6 +45,7 @@ import {
   providerNoticeToneSchema,
   toolCallManagedCommandSchema,
   toolCallSandboxSetupProposalStampSchema,
+  toolCallSandboxCreatedSchema,
   toolCallMcpAppStampSchema,
   toolCallArtifactStampSchema,
   toolCallQuotedPersonMessageSchema,
@@ -597,10 +598,16 @@ export const toolCallCompletedEventSchemaPreSandboxSetupProposal = lazySchema(
       mcpApp: toolCallMcpAppStampSchema.nullable().optional(),
     }),
 );
-/** The completed event `chat.subscribe@1.48` ships: no quoted person message. */
-export const toolCallCompletedEventSchemaPreQuotedPerson = lazySchema(() =>
+/** The completed event `chat.subscribe@1.48` and `@1.49` ship: no sandbox created stamp, no quoted person message. */
+export const toolCallCompletedEventSchemaPreSandbox = lazySchema(() =>
   toolCallCompletedEventSchemaPreSandboxSetupProposal.extend({
     sandboxSetupProposal: toolCallSandboxSetupProposalStampSchema.optional(),
+  }),
+);
+/** The completed event `chat.subscribe@1.50` ships: the sandbox created stamp, no quoted person message. */
+export const toolCallCompletedEventSchemaPreQuotedPerson = lazySchema(() =>
+  toolCallCompletedEventSchemaPreSandbox.extend({
+    sandbox: toolCallSandboxCreatedSchema.nullable().optional(),
   }),
 );
 export const toolCallCompletedEventSchema = lazySchema(() =>

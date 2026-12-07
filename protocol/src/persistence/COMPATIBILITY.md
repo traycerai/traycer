@@ -735,6 +735,16 @@ unchanged, and the live stamped leaf is used by the chat store and chat-sync.
 message blocks. Earlier negotiated streams receive the ordinary tool call.
 The offer's task links belong to the origin host's local offer record.
 
+### Sandbox creation stamps (chat-sync 1.17)
+
+For each sandbox the agent creates, the host writes its own completed tool-call
+block, stamped with the sandbox's identity and size. The card appears below the
+agent's tool row when the agent has one. For `chat.subscribe` peers below 1.50,
+the host drops the live completion and omits the card block from snapshots and
+ranges. An older app reading a stored chat directly draws the block as a plain
+tool row. Older readers retain unknown block fields in the raw message envelope,
+and the minimum reader floor is unchanged.
+
 ### Quoted person message (chat-sync 1.17)
 
 A tool block for a send to the person may carry an optional

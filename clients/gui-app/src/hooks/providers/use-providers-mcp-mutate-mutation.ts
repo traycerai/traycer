@@ -23,6 +23,7 @@ import {
   type PrepareSettingsSave,
 } from "@/hooks/environment/use-settings-save";
 import {
+  answeredByTheComputer,
   everyAnswerProposes,
   sendFollowedSave,
 } from "@/lib/environment/settings-save-follow";
@@ -197,6 +198,7 @@ export function useProvidersMcpMutate(
           await pressed.prepare(save, hostId, pressed.origin),
           () => pressedClient.request("providers.nativeMutate", request),
           everyAnswerProposes,
+          answeredByTheComputer,
         );
         return { data: mapNativeMutateToMcpMutate({ response }), snapshot };
       },

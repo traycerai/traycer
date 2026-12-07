@@ -1,5 +1,6 @@
 import {
   Bot,
+  Box,
   FileDiff,
   History,
   ListChecks,
@@ -41,7 +42,7 @@ import {
 const VOICE_INPUT_ANCHOR = GENERAL.definitions.voiceInput.anchor;
 
 /**
- * The composer's eight regions: the four dock rows above the message box, and
+ * The composer's nine regions: the five dock rows above the message box, and
  * the four toolbar elements below it.
  *
  * They share two row shapes, which is why they share a file: a dock row's
@@ -49,8 +50,8 @@ const VOICE_INPUT_ANCHOR = GENERAL.definitions.voiceInput.anchor;
  * and Access's Icon and label / Icon only are each ONE display control, drawn
  * from the value shape rather than declared as a row (L-128 overturned).
  *
- * Todo is a dock row like the other three (L-139, L-142) and so its entry is a
- * copy of `BACKGROUND_REGION` down to the row list. The Message queue is not a
+ * Todo and Sandboxes are dock rows like the other three (L-139, L-142) and so
+ * each entry is a copy of `BACKGROUND_REGION` down to the row list. The Message queue is not a
  * region at all (G1-G2): it is never a pill, never hidden and never reordered.
  */
 
@@ -137,6 +138,23 @@ export const BACKGROUND_REGION: LayoutRegion<"background"> = {
   whereByHost: null,
   hint: null,
   keywords: ["background", "shell", "tasks", "running"],
+  rows: [DOCK_ORDER_ROW],
+  shellGate: alwaysAvailable,
+  availability: alwaysLive,
+  quickVerbs: SIZED_VERBS,
+  stateWord: sizedStateWord,
+};
+
+/** `Box`: the glyph the Sandboxes header and pill print. */
+export const SANDBOXES_REGION: LayoutRegion<"sandboxes"> = {
+  id: "sandboxes",
+  name: "Sandboxes",
+  surface: "composer",
+  icon: Box,
+  where: "Composer - above the message box",
+  whereByHost: null,
+  hint: null,
+  keywords: ["sandbox", "sandboxes", "cloud", "awake", "running"],
   rows: [DOCK_ORDER_ROW],
   shellGate: alwaysAvailable,
   availability: alwaysLive,

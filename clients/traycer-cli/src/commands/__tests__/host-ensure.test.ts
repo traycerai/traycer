@@ -11,13 +11,17 @@ import {
   LegacyTeamHost,
   LEGACY_TEAM,
 } from "../../host/__tests__/legacy-team-host";
-import { CLI_ERROR_CODES } from "../../runner/errors";
+import { config } from "../../config";
+import { CLI_ERROR_CODES, CommandCancelled } from "../../runner/errors";
 import {
   hostEnrollmentRecordPath,
   hostTeamInstallTokenPath,
 } from "../../store/paths";
 import {
   AUTHN_UNREACHABLE_SENTENCE,
+  directoryNamesPersonsComputer,
+  directoryNamesTeamsComputer,
+  ENROLLED_HOST_ID,
   type InlineSignIn,
   inlineSignIn,
   inlineSignInCredentials,
@@ -29,12 +33,14 @@ import {
   mintedAnswer,
   RETAINED_SIGN_IN_WARNING,
   registerHostOnMachine,
+  registerHostWithIdOnMachine,
   signedInAcmeUser,
   signedInNonMemberUser,
   stagedTeamTokenFile,
   stubMintAnswer,
   TEAM_INSTALL_ROADS,
   TEAM_SLUG_SENTENCE,
+  VIEWER_CANNOT_ADD_COMPUTER_SENTENCE,
 } from "../../host/__tests__/team-install-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -109,6 +115,7 @@ const mocks = vi.hoisted(() => ({
   validateIdentityMock: vi.fn(),
   createStoreBackedRevalidatorMock: vi.fn(),
   readHostOwnershipMock: vi.fn(),
+  readOwnTeamSeatRoleMock: vi.fn(),
   ensureHostMock: vi.fn(),
   runSignInPreflightMock: vi.fn(),
   runDeviceAuthFlowMock: vi.fn(),
@@ -208,11 +215,19 @@ vi.mock("../../internal/host-rpc", async (importOriginal) => {
   };
 });
 
+vi.mock("@traycer-clients/shared/host-client/team-seat-role", () => ({
+  readOwnTeamSeatRoleViaHttp: (
+    ...callArgs: Parameters<typeof mocks.readOwnTeamSeatRoleMock>
+  ) => mocks.readOwnTeamSeatRoleMock(...callArgs),
+}));
+
 vi.mock("../../auth/login-flow", () => ({
   runDeviceAuthFlow: async (
     ...callArgs: Parameters<typeof mocks.runDeviceAuthFlowMock>
   ) => mocks.runDeviceAuthFlowMock(...callArgs),
 }));
+
+const noBeginCommit = (): void => undefined;
 
 vi.mock("../../host/team-install-token", async (importOriginal) => {
   const actual =
@@ -224,7 +239,7 @@ vi.mock("../../host/team-install-token", async (importOriginal) => {
         typeof actual.withTeamTokenInstall
       >
     ) => {
-      if (environmentId === null) return run(null);
+      if (environmentId === null) return run(null, noBeginCommit);
       mocks.callOrder.push("team-token-prepare");
       const prepared: PreparedTeamTokenInstall | null =
         await mocks.teamTokenPreparationMock(
@@ -233,9 +248,9 @@ vi.mock("../../host/team-install-token", async (importOriginal) => {
           piped,
           readToken,
         );
-      if (prepared === null) return run(null);
+      if (prepared === null) return run(null, noBeginCommit);
       try {
-        return await run(prepared);
+        return await run(prepared, noBeginCommit);
       } finally {
         mocks.callOrder.push("team-token-finished");
       }
@@ -253,6 +268,7 @@ vi.mock("../../host/team-install-token", async (importOriginal) => {
 // unless a test stages one, so no test reads the developer's real home.
 vi.mock("../../host/pid-metadata", () => ({
   readHostPidMetadata: async () => mocks.pidMetadata,
+  readHostPidMetadataEvidence: async () => ({ kind: "absent" }),
 }));
 
 vi.mock("../../host/ensure", () => ({
@@ -307,7 +323,7 @@ import {
   type PreparedTeamTokenInstall,
 } from "../../host/team-install-token";
 import type { CommandContext } from "../../runner/runner";
-import type { HostEnsureResult } from "../../host/ensure";
+import type { EnsureHostOptions, HostEnsureResult } from "../../host/ensure";
 import type { HostProvisionServiceLifecycle } from "../../host/provision";
 import type { HostCredentialProvisionOutcome } from "../../host/credential-provisioning";
 import type { HostInstallAuthPreflight } from "../../host/install-auth";
@@ -474,6 +490,7 @@ describe("buildHostEnsureCommand", () => {
       kind: "valid",
       user: signedInAcmeUser(),
     });
+    mocks.readOwnTeamSeatRoleMock.mockResolvedValue("admin");
     mocks.completeTeamInstallMock.mockResolvedValue(teamBindingFixture);
     mocks.teamTokenPreparationMock.mockResolvedValue(null);
     mocks.waitForTeamTokenInstallMock.mockResolvedValue({
@@ -487,6 +504,7 @@ describe("buildHostEnsureCommand", () => {
     vi.unstubAllGlobals();
     mocks.callOrder = [];
     rmSync(hostEnrollmentRecordPath("production"), { force: true });
+    rmSync(hostEnrollmentRecordPath(config.environment), { force: true });
     rmSync(hostTeamInstallTokenPath("production"), { force: true });
     if (originalStdoutIsTTYDescriptor === undefined) {
       Reflect.deleteProperty(process.stdout, "isTTY");
@@ -695,6 +713,106 @@ describe("buildHostEnsureCommand", () => {
     },
   );
 
+  it.each(TEAM_INSTALL_ROADS)(
+    "stops --team ensure for a Viewer on $road before anything is installed or started",
+    async ({ hostRegistered }) => {
+      if (hostRegistered) registerHostWithIdOnMachine(ENROLLED_HOST_ID);
+      const mintRequests = stubMintAnswer(mintedAnswer);
+      mocks.readOwnTeamSeatRoleMock.mockResolvedValue("viewer");
+      mocks.readHostOwnershipMock.mockResolvedValue(
+        directoryNamesPersonsComputer(),
+      );
+
+      await expect(
+        buildHostEnsureCommand(baseArgs({ team: "acme" }))(fakeCtx()),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.ENVIRONMENT_SEAT_WITHOUT_WRITE,
+        message: VIEWER_CANNOT_ADD_COMPUTER_SENTENCE,
+        exitCode: 1,
+      });
+
+      expect(mocks.callOrder).not.toContain("ensure-enter");
+      expect(mocks.ensureHostMock).not.toHaveBeenCalled();
+      expect(mocks.completeTeamInstallMock).not.toHaveBeenCalled();
+      expect(mocks.maybeProvisionCredentialMock).not.toHaveBeenCalled();
+      expect(mocks.legacyHost).toBeNull();
+      expect(mintRequests).toEqual([]);
+      expect(stagedTeamTokenFile()).toBeNull();
+    },
+  );
+
+  it("sends --team ensure for a Viewer whose registered computer is already the team's through the shared team completion step", async () => {
+    registerHostWithIdOnMachine(ENROLLED_HOST_ID);
+    mocks.readOwnTeamSeatRoleMock.mockResolvedValue("viewer");
+    mocks.readHostOwnershipMock.mockResolvedValue(
+      directoryNamesTeamsComputer(),
+    );
+    mocks.ensureHostMock.mockResolvedValue(
+      baseEnsureResult({ action: "noop", serviceLifecycle: null }),
+    );
+
+    const result = await buildHostEnsureCommand(baseArgs({ team: "acme" }))(
+      fakeCtx(),
+    );
+
+    expect(mocks.readHostOwnershipMock).toHaveBeenCalledWith(
+      "https://authn.test",
+      "test-token",
+      ENROLLED_HOST_ID,
+    );
+    expect(mocks.completeTeamInstallMock).toHaveBeenCalledOnce();
+    expect(result.data).toMatchObject({ teamBinding: teamBindingFixture });
+  });
+
+  it.each(TEAM_INSTALL_ROADS)(
+    "does not stop --team ensure on $road when the person's role is not read",
+    async ({ hostRegistered }) => {
+      if (hostRegistered) registerHostWithIdOnMachine(ENROLLED_HOST_ID);
+      const mintRequests = stubMintAnswer(mintedAnswer);
+      mocks.readOwnTeamSeatRoleMock.mockResolvedValue(null);
+      mocks.ensureHostMock.mockResolvedValue(
+        baseEnsureResult({
+          action: "started",
+          serviceLifecycle: lifecycle({ postSwapAction: "start" }),
+        }),
+      );
+
+      await buildHostEnsureCommand(baseArgs({ team: "acme" }))(fakeCtx());
+
+      expect(mocks.readHostOwnershipMock).not.toHaveBeenCalled();
+      expect(mocks.ensureHostMock).toHaveBeenCalledOnce();
+      expect(mocks.completeTeamInstallMock).toHaveBeenCalledTimes(
+        hostRegistered ? 1 : 0,
+      );
+      expect(mintRequests).toHaveLength(hostRegistered ? 0 : 1);
+    },
+  );
+
+  it("starts the host, then ends a Viewer's give with the sentence, when the directory did not answer before the start", async () => {
+    registerHostWithIdOnMachine(ENROLLED_HOST_ID);
+    mocks.readOwnTeamSeatRoleMock.mockResolvedValue("viewer");
+    mocks.readHostOwnershipMock
+      .mockResolvedValueOnce({ kind: "network-error" })
+      .mockResolvedValue(directoryNamesPersonsComputer());
+    const actual = await vi.importActual<
+      typeof import("../../host/install-auth")
+    >("../../host/install-auth");
+    mocks.completeTeamInstallMock.mockImplementation(
+      actual.completeTeamInstall,
+    );
+
+    await expect(
+      buildHostEnsureCommand(baseArgs({ team: "acme" }))(fakeCtx()),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.ENVIRONMENT_SEAT_WITHOUT_WRITE,
+      message: VIEWER_CANNOT_ADD_COMPUTER_SENTENCE,
+      exitCode: 1,
+    });
+
+    expect(mocks.ensureHostMock).toHaveBeenCalledOnce();
+    expect(mocks.readHostOwnershipMock).toHaveBeenCalledTimes(2);
+  });
+
   it("the CLI does not send a team target to a host that cannot transfer", async () => {
     registerHostOnMachine();
     mocks.resolveHostAuthMock.mockResolvedValue({
@@ -859,6 +977,79 @@ describe("buildHostEnsureCommand", () => {
       expect(
         JSON.stringify(vi.mocked(ctx.output.human).mock.calls),
       ).not.toContain(MINTED_TOKEN);
+    });
+
+    it("a cancel signal during the held ensure clears the stage, and the abandoned ensure's lifecycle hook is refused", async () => {
+      stubMintAnswer(mintedAnswer);
+      const ensureBegan = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const hookOutcome = Promise.withResolvers<unknown>();
+      let passedHook: EnsureHostOptions["beforeLifecycleMutation"] = null;
+      mocks.ensureHostMock.mockImplementation(
+        async (opts: EnsureHostOptions) => {
+          passedHook = opts.beforeLifecycleMutation;
+          ensureBegan.resolve();
+          await release.promise;
+          try {
+            opts.beforeLifecycleMutation?.();
+            hookOutcome.resolve(null);
+          } catch (error) {
+            hookOutcome.resolve(error);
+          }
+          return baseEnsureResult({
+            action: "started",
+            serviceLifecycle: lifecycle({ postSwapAction: "start" }),
+            postSwapError: null,
+          });
+        },
+      );
+      const listenersBefore = process.listenerCount("SIGINT");
+
+      const settled = buildHostEnsureCommand(baseArgs({ team: "acme" }))(
+        fakeCtx(),
+      ).then(
+        () => null,
+        (error: unknown) => error,
+      );
+      await ensureBegan.promise;
+      expect(typeof passedHook).toBe("function");
+      process.emit("SIGINT");
+      const rejection = await settled;
+
+      expect(rejection).toBeInstanceOf(CommandCancelled);
+      expect(rejection).toMatchObject({ signal: "SIGINT" });
+      expect(stagedTeamTokenFile()).toBeNull();
+      expect(process.listenerCount("SIGINT")).toBe(listenersBefore);
+
+      release.resolve();
+      expect(await hookOutcome.promise).toBeInstanceOf(CommandCancelled);
+      expect(mocks.waitForTeamTokenInstallMock).not.toHaveBeenCalled();
+      expect(stagedTeamTokenFile()).toBeNull();
+    }, 5_000);
+
+    it("leaves no signal listener installed while a no-op ensure waits for the team receipt", async () => {
+      stubMintAnswer(mintedAnswer);
+      const baseline = ["SIGINT", "SIGTERM", "SIGHUP"].map((signal) =>
+        process.listenerCount(signal),
+      );
+      let duringWait: number[] = [];
+      mocks.ensureHostMock.mockResolvedValue(
+        baseEnsureResult({ action: "noop", serviceLifecycle: null }),
+      );
+      mocks.waitForTeamTokenInstallMock.mockImplementation(async () => {
+        duringWait = ["SIGINT", "SIGTERM", "SIGHUP"].map((signal) =>
+          process.listenerCount(signal),
+        );
+        return { hostId: "host-local", environmentId: MINTED_ENVIRONMENT_ID };
+      });
+
+      const result = await buildHostEnsureCommand(baseArgs({ team: "acme" }))(
+        fakeCtx(),
+      );
+
+      expect(result.exitCode).toBe(0);
+      expect(mocks.waitForTeamTokenInstallMock).toHaveBeenCalledTimes(1);
+      expect(duringWait).toEqual(baseline);
     });
 
     it.each(MINT_FAILURES)(

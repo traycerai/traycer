@@ -156,6 +156,7 @@ function startCard(): ReactNode {
       artifact={null}
       mcpApp={null}
       feedbackDraft={null}
+      sandbox={null}
       variant="card"
       headerFindUnitId={null}
     />
@@ -197,6 +198,7 @@ function restartCard(): ReactNode {
       artifact={null}
       mcpApp={null}
       feedbackDraft={null}
+      sandbox={null}
       variant="card"
       headerFindUnitId={null}
     />

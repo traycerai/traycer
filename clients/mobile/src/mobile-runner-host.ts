@@ -182,6 +182,7 @@ import {
   destroySandboxViaHttp,
   fetchSandboxCatalogueViaHttp,
   fetchSandboxCostViaHttp,
+  fetchSandboxViaHttp,
   fetchTraycerModelsViaHttp,
   getSandboxAutomationViaHttp,
   keepSandboxViaHttp,
@@ -195,6 +196,7 @@ import {
   type SandboxCatalogueFetchResult,
   type SandboxCostsFetchResult,
   type SandboxCostFetchResult,
+  type SandboxFetchResult,
   type SandboxCreateFetchResult,
   type SandboxListFetchResult,
   type SandboxLifecycleVerbFetchResult,
@@ -1223,6 +1225,18 @@ export class MobileRunnerHost implements IRunnerHost {
     sandboxId: string,
   ): Promise<SandboxCostFetchResult> {
     return fetchSandboxCostViaHttp(
+      this.serverBaseUrl,
+      bearerToken,
+      null,
+      sandboxId,
+    );
+  }
+
+  getSandbox(
+    bearerToken: string,
+    sandboxId: string,
+  ): Promise<SandboxFetchResult> {
+    return fetchSandboxViaHttp(
       this.serverBaseUrl,
       bearerToken,
       null,

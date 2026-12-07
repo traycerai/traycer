@@ -12,6 +12,7 @@ import type {
   ToolCallManagedCommand,
   ToolCallMcpAppStamp,
   ToolCallFeedbackDraftStamp,
+  ToolCallSandboxCreated,
   ToolCallArtifactStamp,
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
@@ -64,6 +65,7 @@ import { ElapsedTime } from "./segment-elapsed";
 import { ImageGenerationCard } from "./image-generation-card";
 import { ManagedCommandRestartSegment } from "./managed-command-restart-segment";
 import { ManagedCommandStartSegment } from "./managed-command-start-segment";
+import { SandboxCreatedSegment } from "./sandbox-created-segment";
 import { isTraycerBrowserReplToolName } from "@traycer/protocol/host/agent/gui/browser-tools";
 import { McpAppRow } from "./mcp-app-row";
 import { FeedbackDraftCard } from "./feedback-draft-card";
@@ -113,6 +115,9 @@ interface ToolSegmentProps {
   // The feedback the call drafted (null otherwise). Routes the call to the
   // draft's card.
   feedbackDraft: ToolCallFeedbackDraftStamp | null;
+  // The sandbox of a block the host wrote for one (null otherwise). Routes
+  // the block to the sandbox card.
+  sandbox: ToolCallSandboxCreated | null;
   variant: "card" | "row";
   headerFindUnitId: string | null;
 }
@@ -316,6 +321,18 @@ export function ToolSegment(props: ToolSegmentProps) {
       <ArtifactRow
         artifact={props.artifact}
         fallback={<GenericToolSegment {...props} headerFindUnitId={null} />}
+      />
+    );
+  }
+  // A sandbox outlives the turn that created it, and its state is read off
+  // the app's list for the rest of its life. Keyed off the stamp, which only
+  // the host's own block for a created sandbox carries: the agent's create
+  // call is the generic row.
+  if (props.sandbox !== null) {
+    return (
+      <SandboxCreatedSegment
+        sandbox={props.sandbox}
+        startedAt={props.startedAt}
       />
     );
   }

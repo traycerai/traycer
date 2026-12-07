@@ -112,6 +112,7 @@ import {
   ChatLowerInteractionSurfaces,
   type ChatLowerInteractionSurfacesProps,
 } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
+import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
 
 const EPIC_ID = "epic-1";
 const TAB_ID = "tab-1";
@@ -277,6 +278,7 @@ function renderInChatTile(node: ReactNode): void {
         <TooltipProvider>{node}</TooltipProvider>
       </TabHostProvider>
     </EpicSessionContext.Provider>,
+    { wrapper: WithTestQueryClient },
   );
 }
 

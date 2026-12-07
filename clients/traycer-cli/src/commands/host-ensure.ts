@@ -93,6 +93,8 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
     const ensure = async (
       preparedTeamToken: PreparedTeamTokenInstall | null,
       attended: AttendedTeamInstall | null,
+      // Called as the commit begins; see `withStagedTeamToken`.
+      beginCommit: () => void,
     ): Promise<CommandResult> => {
       const teamSession = attended?.kind === "give" ? attended.session : null;
       try {
@@ -151,7 +153,11 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
               );
             }
           },
+          beforeLifecycleMutation: beginCommit,
         });
+        // An ensure that touched nothing leaves the host that was already
+        // running to take the stage, so it is past cancelling too.
+        beginCommit();
         // (A deliberate downgrade through `host ensure --release X` records its
         // version hold inside `provisionHost`, at the committed-install boundary
         // under the CLI lock - see `holdExplicitDowngrade` in `host/ensure.ts` and
@@ -320,12 +326,13 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
       args.team,
       process.stdin.isTTY !== true,
       (canPrompt) => readInstallToken(process.stdin, process.stderr, canPrompt),
-      async (pipedTeamToken): Promise<CommandResult> => {
+      async (pipedTeamToken, beginCommit): Promise<CommandResult> => {
         if (args.team === null || pipedTeamToken !== null) {
-          return ensure(pipedTeamToken, null);
+          return ensure(pipedTeamToken, null, beginCommit);
         }
         const attended = await beginAttendedTeamInstall(ctx, args.team);
-        if (attended.kind === "give") return ensure(null, attended);
+        if (attended.kind === "give")
+          return ensure(null, attended, beginCommit);
         // Staged before ensure installs or starts anything, so the host's first
         // start enrols it as the team's and no personal credential is made.
         let succeeded = false;
@@ -334,7 +341,8 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
             ctx.runtime.environment,
             attended.token,
             attended.environmentId,
-            (prepared) => ensure(prepared, attended),
+            (prepared, beginStagedCommit) =>
+              ensure(prepared, attended, beginStagedCommit),
           );
           succeeded = result.exitCode === 0;
           return result;

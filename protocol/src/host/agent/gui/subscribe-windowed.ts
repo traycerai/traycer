@@ -12,6 +12,7 @@ import {
   openMessageSchema,
   openMessageSchemaPreSandboxSetupProposal,
   openMessageSchemaPreQuotedPerson,
+  openMessageSchemaPreSandbox,
   openMessageSchemaPreFeedbackOrigin,
   openMessageSchemaPreConversationImages,
   openMessageSchemaPreFeedbackDraft,
@@ -25,6 +26,7 @@ import {
   openMessageSchemaPreDelivery,
 } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import {
+  messageSchema,
   messageSchemaPreFeedbackOrigin,
   messageSchemaPreMessageDelivery,
   messageSchemaPreBrowser,
@@ -807,6 +809,7 @@ export const chatTranscriptWindowSchemaPreProviderSelection = lazySchema(() =>
 /** Provider dispatch provenance first rides chat.subscribe@1.44. */
 export const chatTranscriptWindowSchema = lazySchema(() =>
   chatTranscriptWindowSchemaPreProviderSelection.extend({
+    messages: z.array(messageSchema),
     events: z.array(chatEventSchema),
   }),
 );
@@ -886,7 +889,16 @@ export const openChatTranscriptWindowSchemaPreSandboxSetupProposal = lazySchema(
       messages: z.array(openMessageSchemaPreSandboxSetupProposal),
     }),
 );
-/** The tail `chat.subscribe@1.48` ships: the setup proposal stamp, no quoted person message. */
+/**
+ * The tail `chat.subscribe@1.48` and `@1.49` ship: the setup proposal stamp,
+ * no sandbox created stamp and no quoted person message.
+ */
+export const openChatTranscriptWindowSchemaPreSandbox = lazySchema(() =>
+  openChatTranscriptWindowSchemaPreSandboxSetupProposal.extend({
+    messages: z.array(openMessageSchemaPreSandbox),
+  }),
+);
+/** The tail `chat.subscribe@1.50` ships: the host-written sandbox card, no quoted person message. */
 export const openChatTranscriptWindowSchemaPreQuotedPerson = lazySchema(() =>
   openChatTranscriptWindowSchemaPreSandboxSetupProposal.extend({
     messages: z.array(openMessageSchemaPreQuotedPerson),
@@ -1238,6 +1250,7 @@ export const chatRangeResponseSchemaPreProviderSelection = lazySchema(() =>
 /** Provider dispatch provenance first rides chat.subscribe@1.44. */
 export const chatRangeResponseSchema = lazySchema(() =>
   chatRangeResponseSchemaPreProviderSelection.extend({
+    messages: z.array(messageSchema),
     events: z.array(chatEventSchema),
   }),
 );
@@ -1334,7 +1347,16 @@ export const openChatRangeResponseSchemaPreSandboxSetupProposal = lazySchema(
       messages: z.array(openMessageSchemaPreSandboxSetupProposal),
     }),
 );
-/** The range response `chat.subscribe@1.48` ships: the setup proposal stamp, no quoted person message. */
+/**
+ * The range response `chat.subscribe@1.48` and `@1.49` ship: the setup
+ * proposal stamp, no sandbox created stamp and no quoted person message.
+ */
+export const openChatRangeResponseSchemaPreSandbox = lazySchema(() =>
+  openChatRangeResponseSchemaPreSandboxSetupProposal.extend({
+    messages: z.array(openMessageSchemaPreSandbox),
+  }),
+);
+/** The range response `chat.subscribe@1.50` ships: the host-written sandbox card, no quoted person message. */
 export const openChatRangeResponseSchemaPreQuotedPerson = lazySchema(() =>
   openChatRangeResponseSchemaPreSandboxSetupProposal.extend({
     messages: z.array(openMessageSchemaPreQuotedPerson),

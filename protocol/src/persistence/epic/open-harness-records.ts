@@ -58,6 +58,7 @@ import {
   toolCallBlockSchemaPreFeedbackOrigin,
   toolCallBlockSchemaPreSandboxSetupProposal,
   toolCallBlockSchemaPreQuotedPerson,
+  toolCallBlockSchemaPreSandbox,
   toolCallBlockSchemaPreArtifact,
   toolCallBlockSchemaPreBotSendReceipt,
   toolCallBlockSchemaPreFeedbackDraft,
@@ -266,6 +267,13 @@ const openContentBlockSchemaPreSandboxSetupProposal = lazySchema(() =>
   z.discriminatedUnion("type", [
     ...openBlockOptionsBeforeToolCall,
     toolCallBlockSchemaPreSandboxSetupProposal,
+    ...openBlockOptionsAfterToolCall,
+  ]),
+);
+const openContentBlockSchemaPreSandbox = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    ...openBlockOptionsBeforeToolCall,
+    toolCallBlockSchemaPreSandbox,
     ...openBlockOptionsAfterToolCall,
   ]),
 );
@@ -542,7 +550,16 @@ export const openMessageSchemaPreSandboxSetupProposal = lazySchema(() =>
     }),
   ]),
 );
-/** The open rows `chat.subscribe@1.48` ships: no quoted person message. */
+/** The open rows `chat.subscribe@1.48` and `@1.49` ship: no sandbox created stamp, no quoted person message. */
+export const openMessageSchemaPreSandbox = lazySchema(() =>
+  z.discriminatedUnion("role", [
+    openUserMessageSchema,
+    openAssistantMessageSchema.extend({
+      blocks: z.array(openContentBlockSchemaPreSandbox),
+    }),
+  ]),
+);
+/** The open rows `chat.subscribe@1.50` ships: the sandbox created stamp, no quoted person message. */
 export const openMessageSchemaPreQuotedPerson = lazySchema(() =>
   z.discriminatedUnion("role", [
     openUserMessageSchema,

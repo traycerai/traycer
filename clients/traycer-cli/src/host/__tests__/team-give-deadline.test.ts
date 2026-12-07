@@ -533,6 +533,9 @@ function stubAuthn(tokenLifetimeSeconds: number): void {
   );
 }
 
+/** The computer takes a give and publishes the process that replaces the one it was sent to. */
+let restartedForTheGive = false;
+
 function answerHost(): void {
   mocks.requestMock.mockImplementation(
     async (method: string, openToken: unknown) => {
@@ -542,6 +545,7 @@ function answerHost(): void {
         case "environment.move.stage":
           return moveStage();
         case "environment.move.start":
+          restartedForTheGive = true;
           return moveOutcome("running");
         case "environment.status":
           statusAskedAtMs.push(Date.now());
@@ -764,7 +768,12 @@ beforeEach(async () => {
     userId: USER_ID,
   });
   mocks.readHostPidMetadataMock.mockReset();
-  mocks.readHostPidMetadataMock.mockResolvedValue(hostMetadata());
+  restartedForTheGive = false;
+  mocks.readHostPidMetadataMock.mockImplementation(async () =>
+    restartedForTheGive
+      ? { ...hostMetadata(), startedAt: "2026-11-15T00:00:01.000Z" }
+      : hostMetadata(),
+  );
   mocks.validateIdentityMock.mockReset();
   mocks.validateIdentityMock.mockResolvedValue({
     kind: "valid",

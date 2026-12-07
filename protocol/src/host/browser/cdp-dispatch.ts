@@ -24,23 +24,70 @@ export type CuratedCdpSend = (
   params: Record<string, unknown>,
 ) => Promise<unknown>;
 
+export const BROWSER_TEXT_INPUT_TYPES = [
+  "text",
+  "search",
+  "url",
+  "tel",
+  "email",
+  "password",
+  "number",
+];
+
 /**
  * Isolated-world source for the shared expected-empty and focused-resume policy.
  * Each observer owns its own document identity, watch and report ordering.
  */
 export const MARKED_COMPOSITION_WATCH_POLICY_SOURCE = `(() => {
+  function isEditable(active, keyboard) {
+    if (!active?.isConnected) return false;
+    const realm = active.ownerDocument.defaultView;
+    if (!realm) return false;
+    if (active instanceof realm.HTMLInputElement) {
+      if (!${JSON.stringify(BROWSER_TEXT_INPUT_TYPES)}.includes(active.type) ||
+          (!keyboard && active.type === "number")) return false;
+    } else if (!(active instanceof realm.HTMLTextAreaElement)) {
+      return active instanceof realm.HTMLElement && active.isContentEditable;
+    }
+    return !active.readOnly && !active.matches(":disabled");
+  }
   function activeEditable() {
     const active = document.activeElement;
-    if (!active?.isConnected || active.ownerDocument !== document) return null;
-    if (active instanceof HTMLInputElement) {
-      if (!["text", "search", "url", "tel", "email", "password"].includes(active.type)) return null;
-    } else if (!(active instanceof HTMLTextAreaElement)) {
-      return active instanceof HTMLElement && active.isContentEditable ? active : null;
+    return isEditable(active, false) ? active : null;
+  }
+  function readTextFocus() {
+    const roots = [];
+    const frames = [];
+    let active = document.activeElement;
+    while (active) {
+      const shadow = active.shadowRoot;
+      if (shadow?.activeElement) {
+        roots.push(shadow);
+        active = shadow.activeElement;
+        continue;
+      }
+      if (active.localName !== "iframe" && active.localName !== "frame") break;
+      frames.push(active);
+      const child = active.contentDocument;
+      if (!child) return { editable: true, roots, frames };
+      if (child.defaultView) roots.push(child.defaultView);
+      active = child.activeElement;
     }
-    return active.readOnly || active.matches(":disabled") ? null : active;
+    return { editable: isEditable(active, true), roots, frames };
+  }
+  // One frame's part of a tap's read: the frame element focus continues into,
+  // which the caller reads next inside that frame, or whether the focused
+  // element takes text.
+  function focusStep() {
+    let active = document.activeElement;
+    while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+    if (active?.localName === "iframe" || active?.localName === "frame") return active;
+    return isEditable(active, true);
   }
   return {
     activeEditable,
+    readTextFocus,
+    focusStep,
     canResume: (target) => activeEditable() === target,
     observesEnd: (target, paused, event) =>
       !paused && target.isConnected && target.ownerDocument === document &&

@@ -60,6 +60,7 @@ import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-con
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { SubagentContinueAsChatContext } from "@/components/chat/segments/subagent-continue-as-chat";
+import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
 
 const EMPTY_BACKGROUND_STOP_TASK_IDS: ReadonlySet<string> = new Set();
 
@@ -99,6 +100,7 @@ function render(ui: ReactElement) {
         <LazyMotion features={domAnimation}>{ui}</LazyMotion>
       </TooltipProvider>
     </TabHostProvider>,
+    { wrapper: WithTestQueryClient },
   );
 }
 

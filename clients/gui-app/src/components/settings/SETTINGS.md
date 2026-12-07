@@ -1143,8 +1143,8 @@ Local row they are the computer's own tabs, whole. The page's words live in
 `mcp-skills-copy.ts`.
 
 On a Local row's host tabs, a Personal entry the host passes on only Remove and an MCP server's tool
-switches; everything else is changed in the dashboard, so the MCP server switch
-and a skill's edit and update are held off with "Change this in the dashboard."
+switches; everything else is changed in Settings ▸ Personal, so the MCP server switch
+and a skill's edit and update are held off with "Change this in Settings ▸ Personal."
 (`usePersonalEntryApplied`, `PERSONAL_ENTRY_LOCKED_TEXT`). Remove there is the
 item's delete, so its confirmation asks "Remove “<name>” from every provider on
 every host?" (`personalRemoveText`); a local entry's keeps its own config or disk
@@ -1326,18 +1326,24 @@ upload is on record there (a plane `shared_unrecorded`), else Personal's review
 (Team ▸ Review), or Secrets with no computer to read; on a page read from the
 sign-in service it opens Personal's review. A variable is saved as typed, whatever its name or value, on
 Variables and on a provider's Env tab, on every host a sandbox included,
-whether or not a secret declares the same name. A value
-already saved that looks like a key (`classifyCredential`) shows as dots with
-Remove, never in a field, on every Variables and Env list (Personal, a team, a
-Local row). On the host a
+whether or not a secret declares the same name. A saved value is shown in its
+field and can be edited, whatever it looks like, on every Variables and Env
+list (Personal, a team, a Local row), desktop and phone. A value whose saved
+text or draft has a line break (CR or LF) is edited in a multi-line field, where
+Enter is a new line and leaving the field saves; in the single-line field Enter
+saves. A paste with a line break into the single-line field switches that row to
+the multi-line field with the pasted text. A row keeps the multi-line field once
+shown, even when its last line break is removed. The multi-line field reads every line break as LF, so an
+edited value is saved with LF; a value left untouched is never written. On
+the host a
 provider-variable notice came from, "Keep dev-box's value on dev-box" writes
 the value that host has now as its own (`config.env.localOverride.set`, the
 value read as the page reads it: `providers.list`) and
 then undoes the change everywhere; an undo that is refused leaves the kept
 value, equal to the current one, and the row says why. A
 provider-variable row this host keeps its own value for shows the shared
-value with "dev-box uses: error · Use everywhere" beneath (dots for a value
-that looks like a key), and its Set and Remove change
+value with "dev-box uses: error · Use everywhere" beneath, and its Set and
+Remove change
 the shared value only. Use everywhere saves the host's value as the shared one
 and then clears the host's own (`config.env.localOverride.clear`); the host's
 own value is otherwise changed under Access and setup ▸ This host's own
@@ -8111,6 +8117,24 @@ level`, `Host log level` and the host's log tails described the selected host.
     owner of the presentation across the dashboard AND both ticket-12 scoped
     dialogs (epic + chat) - see that file's own doc comment for the current
     rule, not this one, so the rule can't fragment across two descriptions.
+  - **Usage belongs to an environment** (`host.usage.summary@3.0`'s `owner`).
+    Every member of an environment reads its usage; usage from a computer in
+    no environment is the person's alone. The dashboard's read is
+    account-wide, which must name one owner, so it carries a **"Usage for"
+    picker** (`usage-owner-picker.tsx`) beside the window and host controls:
+    each environment from the app's `environment.list` read (Personal, then
+    teams by name), then "No environment". There is no "all" entry. It opens
+    on the environment the active host is in now, read the way
+    `useHostOwnEnvironment` reads it (`use-usage-owner-control.ts`). The
+    reads wait only while one of those reads is in flight. A host in no
+    environment, or a read that failed, was refused or cannot run, opens it
+    on "No environment" rather than holding the dashboard on an answer that
+    is not coming. Against a host below `@3.0` the picker
+    is hidden and the reads send `{ kind: "none" }`, because the downgrade
+    refuses an environment owner. The epic and chat dialogs send a `null`
+    owner: every owner the viewer can read in that task or chat. An exported
+    image names the owner's kind in its subheading ("Personal", "Team" or
+    "No environment"), never a team's own name; a hidden picker names none.
 
 - `Delete account` (`panels/delete-account-settings-panel.tsx`,
   `/settings/delete-account`, last in the **Account** group) **Installed mobile

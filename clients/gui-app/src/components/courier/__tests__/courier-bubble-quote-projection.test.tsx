@@ -69,6 +69,7 @@ function personSend(
     startedAt: 2002,
     endedAt: 2002,
     imageResults: [],
+    sandbox: null,
     ...overrides,
   };
 }

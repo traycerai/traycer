@@ -513,7 +513,10 @@ describe("<EpicUsageEntryPoint /> - real host RPC round trip", () => {
     expect(usageSummaryCallCount.current).toBeGreaterThan(0);
     // Scope, not just traffic: a host-wide request would answer with every
     // epic's usage and this panel would show it under one epic's name.
-    expect(usageSummaryRequests.at(0)).toMatchObject({ epicId: EPIC_ID });
+    expect(usageSummaryRequests.at(0)).toMatchObject({
+      epicId: EPIC_ID,
+      owner: null,
+    });
 
     queryClient.clear();
   });

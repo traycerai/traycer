@@ -1072,6 +1072,7 @@ export function Fixture(): ReactElement {
     heldManagedCommands: [],
     backgroundFailureToken: null,
     portForwardCount: 0,
+    sandboxes: [],
     queue,
     todo: null,
   });
@@ -1150,6 +1151,8 @@ export function Fixture(): ReactElement {
                   runningManagedCommandCount={0}
                   heldManagedCommandCount={0}
                   portForwardCount={0}
+                  sandboxes={[]}
+                  sandboxRow={() => null}
                   backgroundStopPendingTaskIds={NO_BACKGROUND_STOPS}
                   backgroundStopAllPending={false}
                   backgroundSessionStopPending={false}

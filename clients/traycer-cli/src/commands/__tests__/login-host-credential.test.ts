@@ -330,6 +330,7 @@ const PROVISIONED_LINE = `${SIGNED_IN_LINE} Host authorized.`;
 const UNREACHABLE_LINE =
   SIGNED_IN_LINE +
   " Host authorization not confirmed (the host is still recovering) - run `traycer host doctor` to see how to fix it.";
+const NOT_A_MEMBER_LINE = `${SIGNED_IN_LINE} This computer belongs to a team. This account is not a member. Switch accounts to use Traycer here.`;
 function familyBearer(familyId: string): string {
   const header = Buffer.from(JSON.stringify({ alg: "none" })).toString(
     "base64url",
@@ -1064,6 +1065,18 @@ describe("traycer login credentials a host already running", () => {
     expect(result.exitCode).toBe(0);
     expect(result.human).toBe(UNREACHABLE_LINE);
     expect(result.data).toEqual(signedInData({ kind: "unreachable" }));
+    expect(provisionMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("names the team's membership refusal and keeps exit 0 when this account is not a member", async () => {
+    await writeHostPid(process.pid, "host-1", "1.0.0");
+    provisionMock.mockResolvedValue({ kind: "not-a-member" });
+
+    const result = await loginCommand(makeCtx());
+
+    expect(result.exitCode).toBe(0);
+    expect(result.human).toBe(NOT_A_MEMBER_LINE);
+    expect(result.data).toEqual(signedInData({ kind: "not-a-member" }));
     expect(provisionMock).toHaveBeenCalledTimes(1);
   });
 

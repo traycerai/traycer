@@ -456,12 +456,41 @@ describe("useLayoutStore", () => {
         "changedFiles",
         "runningAgents",
         "background",
+        "sandboxes",
       ]);
       const values = effectiveLayoutValues(
         snapshot.basePreset,
         snapshot.overrides,
       );
       expect(values.todo).toEqual({ shown: "hidden", size: "chip" });
+    });
+
+    it("keeps every stored pick of a record written before Sandboxes", async () => {
+      const overrides = {
+        todo: { shown: "hidden", size: "chip" },
+        background: { size: "full" },
+      };
+      const arrangement = {
+        ...DEFAULT_ARRANGEMENT,
+        dock: ["background", "todo", "changedFiles", "runningAgents"],
+        usageHost: "header",
+        minimapSide: "left",
+      };
+      await rehydrateFrom({ basePreset: "compact", overrides, arrangement });
+
+      const snapshot = getLayoutSnapshot();
+      expect(snapshot.basePreset).toBe("compact");
+      expect(snapshot.overrides).toEqual(overrides);
+      expect(snapshot.arrangement).toEqual({
+        ...arrangement,
+        dock: [
+          "background",
+          "sandboxes",
+          "todo",
+          "changedFiles",
+          "runningAgents",
+        ],
+      });
     });
 
     it("falls back to the defaults on a record it cannot read", async () => {

@@ -475,6 +475,9 @@ function shouldPromoteToolSegment(
   // A feedback draft waits on the reader: its card stands on its own.
   if (segment.feedbackDraft !== null) return true;
   if (segment.sandboxSetupProposal !== undefined) return true;
+  // A sandbox outlives the turn that created it: its card is where its state
+  // is read for the rest of its life, so it never folds into "Used N tools".
+  if (segment.sandbox !== undefined) return true;
   if (segment.agentMessageSend !== null) return true;
   // A shell the agent ran or restarted (`traycer_run_shell` /
   // `traycer_restart_shell`, host-stamped) is a background process that

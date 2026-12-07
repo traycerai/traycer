@@ -98,6 +98,7 @@ import type {
   SandboxControlFailure,
   SandboxCostsFetchResult,
   SandboxCostFetchResult,
+  SandboxFetchResult,
   SandboxCreateFetchResult,
   SandboxListFetchResult,
   SandboxLifecycleVerbFetchResult,
@@ -4033,6 +4034,17 @@ export class AuthService
     if (bearer === null) return { kind: "unauthorized" };
     const era = this.currentAuthEra();
     const result = await this.runnerHost.getSandboxCost(bearer, sandboxId);
+    this.assertLiveAuthEra(era);
+    return result;
+  }
+
+  async getSandbox(sandboxId: string): Promise<SandboxFetchResult> {
+    const refusal = this.sandboxControlRefusal();
+    if (refusal !== null) return refusal;
+    const bearer = this.cloudBearer();
+    if (bearer === null) return { kind: "unauthorized" };
+    const era = this.currentAuthEra();
+    const result = await this.runnerHost.getSandbox(bearer, sandboxId);
     this.assertLiveAuthEra(era);
     return result;
   }

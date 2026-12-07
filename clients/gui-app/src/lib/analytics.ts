@@ -1429,6 +1429,7 @@ const ANALYTICS_LAYOUT_REGIONS = new Set<string>(
     runningAgents: true,
     changedFiles: true,
     background: true,
+    sandboxes: true,
     todo: true,
     attachImage: true,
     access: true,
