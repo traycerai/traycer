@@ -1966,6 +1966,32 @@ describe("install auth helpers", () => {
     expect(hostCalls("environment.host.read")).toHaveLength(0);
   });
 
+  it.each([
+    {
+      start: "is answered needs_person",
+      hostReply: hostAnsweringStartWith(NEEDS_PERSON_START),
+    },
+    { start: "loses its reply", hostReply: moveHostReplyLosingStart },
+  ])(
+    "keeps the transfer line for a give the directory confirmed and a claim then undid, when its start $start and the status reports needs_person",
+    async ({ hostReply }) => {
+      mocks.callHostRpcAtResolvedEndpointMock.mockImplementation(
+        (method: string, params: unknown) =>
+          method === "environment.status"
+            ? Promise.resolve(moveStatus(NEEDS_PERSON_START))
+            : hostReply(method, params),
+      );
+      mocks.readHostOwnershipMock
+        .mockResolvedValueOnce(hostOwnership(PERSONAL_OWNER, "personal"))
+        .mockResolvedValueOnce(hostOwnershipAt(TEAM_OWNER, "personal", 2))
+        .mockResolvedValueOnce(hostOwnership(PERSONAL_OWNER, "personal"));
+
+      await expect(hostUseEnding()).resolves.toEqual(TRANSFER_ENDING);
+
+      expect(mocks.readHostOwnershipMock).toHaveBeenCalledTimes(3);
+    },
+  );
+
   it("ends with the transfer line when the authoritative owner read names another team", async () => {
     mocks.readHostOwnershipMock
       .mockResolvedValueOnce(

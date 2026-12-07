@@ -1263,8 +1263,11 @@ async function settleGive(
   )
     return endOnEstablished(give, binding);
   if (binding === null) {
+    // A give an earlier read named was given, whatever became of it since:
+    // only one no read has named ends as not given.
+    const namedBefore = give.cloudConfirmed;
     give.cloudConfirmed = namesTheGive(give, answer);
-    if (refusedAndNotTheTeams(give, answer))
+    if (!namedBefore && refusedAndNotTheTeams(give, answer))
       throw teamNotGiven(give.target.label);
     return endOnEstablished(give, null);
   }
