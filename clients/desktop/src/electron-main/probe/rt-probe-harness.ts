@@ -167,6 +167,9 @@ class Harness {
   private readonly loginEvents: ProbeLogEvent[] = [];
   private readonly downloads: ProbeLogEvent[] = [];
   private probeWindow: BrowserWindow | null = null;
+  // Mode B mitigation: extra renderer switches for one birth, keyed by its
+  // registration id, applied after the production hardening has run.
+  private readonly rendererArgsByRegistration = new Map<string, readonly string[]>();
   private netLogPath: string | null = null;
   private headerVariant = false;
 
@@ -408,6 +411,16 @@ class Harness {
       },
     });
     installWebviewAttachGuards(window.webContents, PROBE_WINDOW_ID);
+    // Registered after the guards, so it runs after `hardenGuestPreferences`
+    // has reset the guest's preferences.
+    window.webContents.on("will-attach-webview", (_event, webPreferences, params: Record<string, string>) => {
+      const registrationId = (params.src ?? "").split("#")[1] ?? "";
+      const rendererArgs = this.rendererArgsByRegistration.get(registrationId);
+      if (rendererArgs === undefined) return;
+      this.rendererArgsByRegistration.delete(registrationId);
+      webPreferences.additionalArguments = [...rendererArgs];
+      this.note({ ev: "guest-renderer-args", count: rendererArgs.length });
+    });
     await window.loadURL("data:text/html,<!doctype html><title>rt probe</title><body style='margin:0'></body>");
     this.probeWindow = window;
     return window;
@@ -468,7 +481,8 @@ class Harness {
     readonly early: boolean;
     readonly webrtcPolicy: string | null;
     readonly disableBlinkFeatures: string | null;
-  }): Promise<{ readonly id: number; readonly proxyAppliedMs: number; readonly readyMs: number }> {
+    readonly rendererArgs: readonly string[] | null;
+  }): Promise<{ readonly id: number; readonly proxyAppliedMs: number; readonly readyMs: number; readonly osPid: number }> {
     const partition = this.partitions.get(args.partition);
     if (partition === undefined) throw new Error("no such partition");
     const window = await this.ensureWindow();
@@ -494,6 +508,7 @@ class Harness {
       onExpired: null,
     });
     const registrationId = grant.mount.registrationId;
+    if (args.rendererArgs !== null) this.rendererArgsByRegistration.set(registrationId, args.rendererArgs);
     await window.webContents.executeJavaScript(
       `(() => { const w = document.createElement('webview'); w.setAttribute('partition', ${JSON.stringify(partition.name)}); ${args.disableBlinkFeatures === null ? "" : `w.setAttribute('disableblinkfeatures', ${JSON.stringify(args.disableBlinkFeatures)});`} w.setAttribute('src', ${JSON.stringify(`about:blank#${registrationId}`)}); w.dataset.reg = ${JSON.stringify(registrationId)}; w.style.cssText = 'width:300px;height:200px;display:inline-block;border:1px solid #ccc'; document.body.appendChild(w); return true; })()`,
     );
@@ -519,7 +534,7 @@ class Harness {
       this.note({ ev: "guest-destroyed", id: guest.id, label: guest.label });
     });
     if (args.url !== null) void contents.loadURL(args.url).catch(() => undefined);
-    return { id: contents.id, proxyAppliedMs: await partition.proxyApplied, readyMs };
+    return { id: contents.id, proxyAppliedMs: await partition.proxyApplied, readyMs, osPid: contents.getOSProcessId() };
   }
 
   private guest(id: unknown): ProbeGuest {
@@ -655,6 +670,7 @@ class Harness {
           early: args.early === true,
           webrtcPolicy: typeof args.webrtcPolicy === "string" ? args.webrtcPolicy : null,
           disableBlinkFeatures: typeof args.disableBlinkFeatures === "string" ? args.disableBlinkFeatures : null,
+          rendererArgs: Array.isArray(args.rendererArgs) ? args.rendererArgs.map(String) : null,
         });
       case "navigate":
         return await this.navigate(args.id, String(args.url), Number(args.timeoutMs ?? 30_000));
