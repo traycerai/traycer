@@ -29,8 +29,8 @@ interface SandboxCreatedSegmentProps {
 const ROW_PADDING = "px-2.5 py-2.5";
 
 /**
- * A sandbox the agent created: the block the host writes for each one, beside
- * the agent's own tool row.
+ * A sandbox the agent created: the block the host writes for each one, below
+ * the agent's own tool row when it has one.
  *
  * A sandbox outlives the turn that created it, so this card keeps changing
  * after its block was written: state is read LIVE off the app's sandbox list

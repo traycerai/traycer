@@ -13,7 +13,6 @@ import {
 import { useState, type ComponentProps, type ReactNode } from "react";
 import { toolCallBlockSchema } from "@traycer/protocol/persistence/epic/content-blocks";
 import { sandboxQueryKeys } from "@/lib/query-keys/sandbox-query-keys";
-import type { SandboxListResponse } from "@traycer/protocol/host/sandbox-control";
 import type { AuthService } from "@/lib/auth/auth-service";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type {
@@ -594,9 +593,10 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
         : { ...real, data: { sandboxes }, isLoading: false };
     },
     useSandboxListSelection: <T,>(
-      select: (list: SandboxListResponse | null) => T,
+      ...args: Parameters<typeof actual.useSandboxListSelection<T>>
     ): T | undefined => {
-      const real = actual.useSandboxListSelection(select);
+      const real = actual.useSandboxListSelection(...args);
+      const [select] = args;
       const sandboxes = taskSandboxTestState.sandboxes;
       return sandboxes === null ? real : select({ sandboxes });
     },

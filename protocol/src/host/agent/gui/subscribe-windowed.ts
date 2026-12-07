@@ -897,7 +897,7 @@ export const openChatTranscriptWindowSchemaPreSandbox = lazySchema(() =>
     messages: z.array(openMessageSchemaPreSandbox),
   }),
 );
-/** The live tail: `chat.subscribe@1.50` adds the sandbox created by a tool call. */
+/** The live tail carries the host-written sandbox card from `chat.subscribe@1.50`. */
 export const openChatTranscriptWindowSchema = lazySchema(() =>
   openChatTranscriptWindowSchemaPreSandboxSetupProposal.extend({
     messages: z.array(openMessageSchema),
@@ -1349,7 +1349,7 @@ export const openChatRangeResponseSchemaPreSandbox = lazySchema(() =>
     messages: z.array(openMessageSchemaPreSandbox),
   }),
 );
-/** The live range response: `chat.subscribe@1.50` adds the sandbox created by a tool call. */
+/** The live range carries the host-written sandbox card from `chat.subscribe@1.50`. */
 export const openChatRangeResponseSchema = lazySchema(() =>
   openChatRangeResponseSchemaPreSandboxSetupProposal.extend({
     messages: z.array(openMessageSchema),

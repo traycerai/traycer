@@ -700,12 +700,12 @@ describe("the sandbox card of a create call", () => {
       idleTags: ["Destroys itself after 12 idle min"],
     },
     {
-      source: "the configuration's saved default for a row that sets none",
+      source: "the built-in default when the created row has no idle period",
       sandboxId: "sbx-idle-default",
       idleMinutes: null,
       burst: false,
       savedDefault: 45,
-      idleTags: ["Suspends after 45 idle min"],
+      idleTags: [`Suspends after ${STAGE_DEFAULT_IDLE_MINUTES} idle min`],
     },
     {
       source:
@@ -742,10 +742,6 @@ describe("the sandbox card of a create call", () => {
       mount(<CreateCallRegion sandboxId={sandboxId} />);
 
       await screen.findByRole("button", { name: `Open ${sandboxId}` });
-      // A row with its own period reads no default.
-      if (idleMinutes === null) {
-        await waitFor(() => expect(itemReads).toHaveBeenCalled());
-      }
       await waitFor(() => expect(queryClient.isFetching()).toBe(0));
       await waitFor(() =>
         expect(tagsOf(sandboxId)).toEqual([

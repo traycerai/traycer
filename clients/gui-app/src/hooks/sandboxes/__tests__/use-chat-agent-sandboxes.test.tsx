@@ -9,7 +9,9 @@ import {
 } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { useChatAgentSandboxes } from "@/hooks/sandboxes/use-chat-agent-sandboxes";
+import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
+import { sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 const boundary = vi.hoisted(() => ({
@@ -19,6 +21,10 @@ const boundary = vi.hoisted(() => ({
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostBinding: () => boundary.binding.current,
+}));
+vi.mock("@/providers/use-runner-host", () => ({
+  useRunnerHost: () => ({ refreshHostFleet: vi.fn() }),
+  useRunnerHostOrNull: () => null,
 }));
 
 beforeEach(() => {
@@ -62,6 +68,145 @@ function serve(own: string, other: string): void {
 }
 
 describe("useChatAgentSandboxes", () => {
+  it.each([
+    {
+      label: "idle and resting",
+      running: false,
+      visible: true,
+      state: "awake",
+      polls: false,
+    },
+    {
+      label: "running",
+      running: true,
+      visible: true,
+      state: "awake",
+      polls: true,
+    },
+    {
+      label: "transitioning",
+      running: false,
+      visible: true,
+      state: "stopping",
+      polls: true,
+    },
+    {
+      label: "background",
+      running: true,
+      visible: false,
+      state: "awake",
+      polls: false,
+    },
+  ] as const)(
+    "polling for $label",
+    async ({ running, visible, state: sandboxState, polls }) => {
+      vi.useFakeTimers();
+      try {
+        const queryClient = new QueryClient({
+          defaultOptions: {
+            queries: { retry: false, gcTime: 0, staleTime: Infinity },
+          },
+        });
+        const wrapper = (props: { readonly children: ReactNode }) => (
+          <QueryClientProvider client={queryClient}>
+            {props.children}
+          </QueryClientProvider>
+        );
+        const binding = boundary.binding.current;
+        if (binding === null) throw new Error("binding not ready");
+        queryClient.setQueryData(sandboxQueryKeys.list(binding.auth, "u1"), {
+          sandboxes: [row({ id: "mine", state: sandboxState })],
+        });
+        const { result } = renderHook(
+          () => useChatAgentSandboxes("epic-1", "chat-1", running, visible),
+          { wrapper },
+        );
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(2);
+        });
+        expect(result.current).toHaveLength(1);
+        const reads = binding.auth.listSandboxes.mock.calls.length;
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(5_000);
+        });
+        expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(
+          reads + (polls ? 1 : 0),
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("polls the chat list every five seconds while a sandbox Stop is pending", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false, gcTime: 0, staleTime: Infinity },
+      },
+    });
+    const wrapper = (props: { readonly children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>
+        {props.children}
+      </QueryClientProvider>
+    );
+    const binding = boundary.binding.current;
+    if (binding === null) throw new Error("binding not ready");
+    let finishVerb: (value: {
+      kind: "ok";
+      settled: false;
+      state: null;
+    }) => void = () => {
+      throw new Error("verb has not started");
+    };
+    binding.auth.runSandboxVerb.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishVerb = resolve;
+      }),
+    );
+    serve("mine", "theirs");
+    const { result } = renderHook(
+      () => {
+        const sandboxes = useChatAgentSandboxes(
+          "epic-1",
+          "chat-1",
+          false,
+          true,
+        );
+        const stop = useSandboxVerb("mine");
+        return { sandboxes, stop };
+      },
+      { wrapper },
+    );
+    await waitFor(() => expect(result.current.sandboxes).toHaveLength(1));
+    const reads = binding.auth.listSandboxes.mock.calls.length;
+    vi.useFakeTimers();
+    binding.auth.listSandboxes.mockResolvedValueOnce({
+      kind: "ok",
+      response: { sandboxes: [row({ id: "mine", state: "stopping" })] },
+    });
+    try {
+      act(() => {
+        void result.current.stop.mutateAsync("stop");
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2);
+      });
+      expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+      expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(reads);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2);
+      });
+      expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(reads + 1);
+      expect(result.current.sandboxes[0]?.state).toBe("stopping");
+      finishVerb({ kind: "ok", settled: false, state: null });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("re-renders its reader only when this chat's own sandboxes change", async () => {
     const queryClient = new QueryClient();
     const wrapper = (props: { readonly children: ReactNode }) => (
@@ -74,7 +219,7 @@ describe("useChatAgentSandboxes", () => {
     const { result } = renderHook(
       () => {
         renders += 1;
-        return useChatAgentSandboxes("epic-1", "chat-1");
+        return useChatAgentSandboxes("epic-1", "chat-1", false, true);
       },
       { wrapper },
     );

@@ -1,11 +1,16 @@
 import { useMemo } from "react";
-import { replaceEqualDeep } from "@tanstack/react-query";
+import { matchMutation, replaceEqualDeep } from "@tanstack/react-query";
 import type {
   SandboxListResponse,
   SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import { useSandboxListSelection } from "@/hooks/sandboxes/use-sandbox-list-query";
-import { chatAgentSandboxes } from "@/lib/sandboxes/chat-agent-sandboxes";
+import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
+import { sandboxMutationKeys } from "@/lib/query-keys";
+import {
+  chatAgentSandboxCounts,
+  chatAgentSandboxes,
+} from "@/lib/sandboxes/chat-agent-sandboxes";
 
 /**
  * The sandboxes this chat's agent created, live from the app's sandbox list.
@@ -16,14 +21,31 @@ import { chatAgentSandboxes } from "@/lib/sandboxes/chat-agent-sandboxes";
 export function useChatAgentSandboxes(
   epicId: string,
   chatId: string,
+  isTurnRunning: boolean,
+  visible: boolean,
 ): ReadonlyArray<SandboxSummary> {
   const select = useMemo(
     () => chatAgentSandboxSelect(epicId, chatId),
     [epicId, chatId],
   );
+  const pending =
+    useIsMutatingOf({
+      predicate: (mutation) =>
+        matchMutation({ mutationKey: sandboxMutationKeys.verbs() }, mutation) ||
+        matchMutation(
+          { mutationKey: sandboxMutationKeys.destroys() },
+          mutation,
+        ),
+    }) > 0;
   return (
-    useSandboxListSelection(select) ??
-    chatAgentSandboxes(undefined, epicId, chatId)
+    useSandboxListSelection(select, (query) => {
+      if (!visible) return false;
+      const rows = select(query.state.data ?? null);
+      const shouldPoll =
+        rows.length > 0 &&
+        (isTurnRunning || chatAgentSandboxCounts(rows).moving > 0 || pending);
+      return shouldPoll ? 5_000 : false;
+    }) ?? chatAgentSandboxes(undefined, epicId, chatId)
   );
 }
 

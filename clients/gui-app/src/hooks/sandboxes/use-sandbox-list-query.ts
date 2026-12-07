@@ -1,6 +1,7 @@
 import {
   queryOptions,
   useQuery,
+  type UseQueryOptions,
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { SandboxListResponse } from "@traycer/protocol/host/sandbox-control";
@@ -100,6 +101,16 @@ function useSignedInSandboxList() {
  */
 export function useSandboxListSelection<T>(
   select: (list: SandboxListResponse | null) => T,
+  refetchInterval: UseQueryOptions<
+    SandboxListResponse | null,
+    Error,
+    T
+  >["refetchInterval"],
 ): T | undefined {
-  return useQuery({ ...useSignedInSandboxList(), select }).data;
+  return useQuery({
+    ...useSignedInSandboxList(),
+    select,
+    refetchInterval,
+    refetchIntervalInBackground: false,
+  }).data;
 }

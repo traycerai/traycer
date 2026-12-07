@@ -69,6 +69,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-control-unavailable-reason", () => ({
 }));
 
 import { useLiveChatSandboxState } from "@/hooks/sandboxes/use-live-chat-sandbox-state";
+import { useSandboxPresence } from "@/hooks/sandboxes/use-sandbox-presence";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { resolveChatSandbox } from "@/lib/sandboxes/chat-sandbox-state";
 import { sandboxQueryKeys } from "@/lib/query-keys";
@@ -366,6 +367,29 @@ describe("a live chat's sandbox lifecycle reconciliation", () => {
       await current.promise;
     });
     await waitFor(() => expect(result.current.listedState).toBe("stopped"));
+  });
+
+  it("refreshes once when a stamped live card is absent from the current list", async () => {
+    const live = setup({ sandboxes: [] });
+    await waitFor(() =>
+      expect(live.result.current.listedState).toBeUndefined(),
+    );
+    await waitFor(() =>
+      expect(live.binding.auth.listSandboxes).toHaveBeenCalledTimes(1),
+    );
+    const { result } = renderHook(
+      () =>
+        useSandboxPresence({
+          sandboxId: "stamped-id-after-list",
+          hostId: HOST,
+        }),
+      { wrapper: live.wrapper },
+    );
+    await waitFor(() => expect(result.current.kind).toBe("unknown"));
+    await waitFor(() =>
+      expect(live.binding.auth.listSandboxes).toHaveBeenCalledTimes(2),
+    );
+    expect(live.binding.auth.listSandboxes).toHaveBeenCalledTimes(2);
   });
 
   it("does not reconcile an ordinary host when its stream disconnects", async () => {

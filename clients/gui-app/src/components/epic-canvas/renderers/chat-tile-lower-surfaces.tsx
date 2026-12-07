@@ -87,6 +87,8 @@ import type { WorkspaceComposerAvailability } from "@/lib/composer/workspace-com
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import { usePortForwardsForChat } from "@/stores/port-forwards/port-forwards-for-chat";
 import { useChatAgentSandboxes } from "@/hooks/sandboxes/use-chat-agent-sandboxes";
+import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
+import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import {
   useHeldManagedCommandsForChat,
   useManagedCommandsForChat,
@@ -580,7 +582,14 @@ export function ChatLowerInteractionSurfaces(
     heldManagedCommandCount,
     portForwardCount,
   });
-  const sandboxes = useChatAgentSandboxes(props.epicId, props.chatId);
+  const paneVisible = usePaneVisible();
+  const tabSelected = useTabBodySelected();
+  const sandboxes = useChatAgentSandboxes(
+    props.epicId,
+    props.chatId,
+    turnActiveTurnStatus === "running",
+    paneVisible && tabSelected && props.subagentView === null,
+  );
   const sandboxRow = useChatSandboxRow(props.access.isViewer);
   const activeAgentsVisible =
     stopControls.self !== null && activeAgents.length > 0;
