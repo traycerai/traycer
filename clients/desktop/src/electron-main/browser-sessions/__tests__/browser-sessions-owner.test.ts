@@ -3545,3 +3545,36 @@ describe("eager remoteDesktopLifecycleReady pre-warm and remoteDesktopPlacementP
     registry.dispose();
   });
 });
+
+describe("status events carry the negotiated reopenTabHere capability", () => {
+  async function liveStatusAt(minor: number) {
+    const harness = createRegistryHarness();
+    const hostId = `remote-reopen-${minor}`;
+    const entry = personalRemoteEntry(hostId);
+    harness.localHostId = null;
+    harness.publishDirectoryEntry(hostId, entry);
+    harness.resolveHost = async () => entry;
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    const nextClient = harness.nextClient();
+    registry.open("window-1", { ...OPEN_REQUEST, hostId });
+    const session = (await nextClient).sessions[0];
+    if (session === undefined) throw new Error("expected session");
+    session.negotiatedSchemaVersion = { major: 2, minor };
+    session.emitStatus("open");
+    const status = harness.emitted
+      .filter((entry) => entry.envelope.key.hostId === hostId)
+      .map((entry) => entry.envelope.event)
+      .filter((event) => event.kind === "status" && event.lifecycle === "live")
+      .at(-1);
+    registry.dispose();
+    return status?.kind === "status" ? status.supportsReopenTabHere : null;
+  }
+
+  it("is true once the stream negotiated browser.sessions@2.5", async () => {
+    expect(await liveStatusAt(5)).toBe(true);
+  });
+
+  it("is false on a stream that negotiated browser.sessions@2.4", async () => {
+    expect(await liveStatusAt(4)).toBe(false);
+  });
+});

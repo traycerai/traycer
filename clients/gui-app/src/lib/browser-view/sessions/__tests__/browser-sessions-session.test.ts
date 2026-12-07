@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import type {
   IStreamSession,
@@ -404,5 +405,35 @@ describe("openBrowserSessionsSession on a shell with no browserView bridge", () 
       "continued",
       null,
     ]);
+  });
+});
+
+describe("openBrowserSessionsSession reports the negotiated reopenTabHere capability", () => {
+  function statusAfterHandshake(minor: number): BrowserSessionsStatus {
+    const client = new FakeStreamClient(false);
+    const statuses: BrowserSessionsStatus[] = [];
+    const { callbacks } = recordingCallbacks();
+    openBrowserSessionsSession({
+      key: KEY,
+      userId: "user-1",
+      browserView: null,
+      openTransport: () => ({ wsStreamClient: client, close: () => undefined }),
+      callbacks: { ...callbacks, onStatus: (status) => statuses.push(status) },
+    });
+    const stream = client.sessions.at(0);
+    if (stream === undefined) throw new Error("expected a subscribed session");
+    stream.negotiatedSchemaVersion = { major: 2, minor };
+    stream.emitStatus("open");
+    const status = statuses.at(-1);
+    if (status === undefined) throw new Error("expected a status");
+    return status;
+  }
+
+  it("is true on a connection that negotiated 2.5", () => {
+    expect(statusAfterHandshake(5).supportsReopenTabHere).toBe(true);
+  });
+
+  it("is false on a connection that negotiated 2.4", () => {
+    expect(statusAfterHandshake(4).supportsReopenTabHere).toBe(false);
   });
 });

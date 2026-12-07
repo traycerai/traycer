@@ -2263,4 +2263,126 @@ describe("remote desktop acceptance and openTabOnWindow", () => {
       browserSessionsCoordinatorState(key)?.remoteDesktopPlacementPending,
     ).toBe(true);
   });
+  describe("reopenTabHere", () => {
+    function status(
+      streamKey: Parameters<
+        FakeBrowserViewBridge["emitSessionsStreamEvent"]
+      >[0]["key"],
+      bridge: FakeBrowserViewBridge,
+      args: {
+        readonly lifecycle: "live" | "reconnecting" | "failed";
+        readonly continuity: "held" | "continued" | null;
+        readonly supportsReopenTabHere: boolean;
+      },
+    ): void {
+      bridge.emitSessionsStreamEvent({
+        key: streamKey,
+        event: {
+          kind: "status",
+          lifecycle: args.lifecycle,
+          errorMessage: null,
+          continuity: args.continuity,
+          remoteDesktopPlacementPending: false,
+          supportsReopenTabHere: args.supportsReopenTabHere,
+        },
+      });
+    }
+
+    it("is offered only on a live status that negotiated it, kept through a held reconnect and dropped on any other loss", () => {
+      const bridge = new FakeBrowserViewBridge(undefined);
+      const { key, streamKey, release } = acquireWithBridge(bridge, "remote-1");
+      onTestFinished(release);
+      expect(browserSessionsCoordinatorState(key)?.reopenTabHere).toBeNull();
+
+      status(streamKey, bridge, {
+        lifecycle: "live",
+        continuity: null,
+        supportsReopenTabHere: false,
+      });
+      expect(browserSessionsCoordinatorState(key)?.reopenTabHere).toBeNull();
+
+      status(streamKey, bridge, {
+        lifecycle: "live",
+        continuity: null,
+        supportsReopenTabHere: true,
+      });
+      expect(browserSessionsCoordinatorState(key)?.reopenTabHere).toBeTypeOf(
+        "function",
+      );
+
+      status(streamKey, bridge, {
+        lifecycle: "reconnecting",
+        continuity: "held",
+        supportsReopenTabHere: false,
+      });
+      expect(browserSessionsCoordinatorState(key)?.reopenTabHere).toBeTypeOf(
+        "function",
+      );
+
+      status(streamKey, bridge, {
+        lifecycle: "reconnecting",
+        continuity: null,
+        supportsReopenTabHere: true,
+      });
+      expect(browserSessionsCoordinatorState(key)?.reopenTabHere).toBeNull();
+    });
+
+    it("sends the request frame, resolves with the host's result and rejects what is pending when the stream closes", async () => {
+      const bridge = new FakeBrowserViewBridge(undefined);
+      const { key, streamKey, release } = acquireWithBridge(bridge, "remote-1");
+      onTestFinished(release);
+      status(streamKey, bridge, {
+        lifecycle: "live",
+        continuity: null,
+        supportsReopenTabHere: true,
+      });
+      const reopen = browserSessionsCoordinatorState(key)?.reopenTabHere;
+      if (reopen === null || reopen === undefined) {
+        throw new Error("expected reopenTabHere");
+      }
+
+      const answered = reopen("sess-1", "tab-1", "win-1");
+      const sent = bridge.sendSessionsFrameCalls.at(0)?.frame;
+      if (sent === undefined || sent.kind !== "reopenTabHere") {
+        throw new Error("expected a reopenTabHere frame");
+      }
+      expect(sent).toMatchObject({
+        sessionId: "sess-1",
+        tabId: "tab-1",
+        targetWindowId: "win-1",
+      });
+      const result = {
+        ok: true,
+        sessionId: "sess-1",
+        tabId: "tab-1",
+        runtimeKind: "electron",
+        alreadyReachable: false,
+      } as const;
+      bridge.emitSessionsStreamEvent({
+        key: streamKey,
+        event: {
+          kind: "frame",
+          frame: {
+            kind: "reopenTabHereResult",
+            hasBinaryPayload: false,
+            requestId: sent.requestId,
+            result,
+          },
+        },
+      });
+      await expect(answered).resolves.toEqual(result);
+
+      const dropped = reopen("sess-1", "tab-1", null);
+      expect(bridge.sendSessionsFrameCalls.at(1)?.frame).toMatchObject({
+        kind: "reopenTabHere",
+        targetWindowId: null,
+      });
+      status(streamKey, bridge, {
+        lifecycle: "reconnecting",
+        continuity: null,
+        supportsReopenTabHere: true,
+      });
+      await expect(dropped).rejects.toThrow("Browser sessions stream closed.");
+    });
+  });
 });
