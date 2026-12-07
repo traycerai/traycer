@@ -463,6 +463,23 @@ export function settingsSaveItemEdit(
     : unlessUnchanged(mapping, base);
 }
 
+/**
+ * The put a save makes of the value its item already holds, which
+ * {@link settingsSaveItemEdit} answers as no edit; null for any other save.
+ */
+export function settingsSaveUnchangedPut(
+  save: SettingsSave,
+  base: SettingsSaveBase,
+): SettingsItemEdit | null {
+  if (settingsSaveBaseAddress(save) === null) return null;
+  const mapping = itemEditOf(save, base);
+  if (mapping.kind !== "proposal" || mapping.edit.operation !== "put")
+    return null;
+  return unlessUnchanged(mapping, base).kind === "proposal"
+    ? null
+    : mapping.edit;
+}
+
 function itemEditOf(
   save: SettingsSave,
   base: SettingsSaveBase,

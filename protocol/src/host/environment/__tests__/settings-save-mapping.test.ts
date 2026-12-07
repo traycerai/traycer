@@ -25,6 +25,7 @@ import {
   settingsSaveBaseAddress,
   settingsItemEditSchema,
   settingsSaveItemEdit,
+  settingsSaveUnchangedPut,
   type SettingsSave,
   type SettingsSaveBase,
   type SettingsSaveMapping,
@@ -1318,6 +1319,33 @@ describe("settingsSaveBaseAddress", () => {
       kind: "managed_profile",
       key: "claude:env-profile-1",
     });
+  });
+});
+
+describe("settingsSaveUnchangedPut", () => {
+  it("answers the put of the value the row holds, which settingsSaveItemEdit answers as no edit", () => {
+    expect(settingsSaveItemEdit(envSet("kept"), LINUX_KEPT)).toEqual({
+      kind: "local_only",
+    });
+    expect(settingsSaveUnchangedPut(envSet("kept"), LINUX_KEPT)).toEqual({
+      kind: "variable",
+      key: "DOCS_TOKEN",
+      os: "linux",
+      operation: "put",
+      value: { value: "kept" },
+      canonicalValue: '{"value":"kept"}',
+    });
+  });
+
+  it("answers null for a changed value, a delete, and a save over no item's rows", () => {
+    expect(settingsSaveUnchangedPut(envSet("changed"), LINUX_KEPT)).toBeNull();
+    expect(settingsSaveUnchangedPut(envDelete(), LINUX_KEPT)).toBeNull();
+    expect(
+      settingsSaveUnchangedPut(
+        { method: "config.browser.set", request: { agentAccess: true } },
+        EMPTY,
+      ),
+    ).toBeNull();
   });
 });
 
