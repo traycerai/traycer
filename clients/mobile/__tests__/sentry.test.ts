@@ -11,6 +11,7 @@ import {
   captureMessage,
   captureSession,
   flush,
+  getClient,
   getCurrentScope,
   init,
   setContext,
@@ -521,7 +522,13 @@ describe("phone details on a captured crash", () => {
 });
 
 const RELEASE = "traycer-mobile@1.2.3";
-const BUNDLE = "http://localhost:3000/assets/app.js";
+const PAGE = "http://localhost:3000";
+const BUNDLE = `${PAGE}/assets/index-BE1HAKFl.js`;
+const WORKER_BUNDLE = `${PAGE}/assets/epic-runtime-worker-entry-BE1HAKFl.js`;
+const MERMAID_BUNDLE = `${PAGE}/assets/mermaid.core-ugXtKVM9.js`;
+const PDF_BUNDLE = `${PAGE}/assets/pdf.worker.min-iDqQPrd3.mjs`;
+const TEXT_LIMIT = 2_000;
+const CUT_MARKER = " <cut>";
 const DEBUG_ID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
 const EVIL_FILE = "https://evil.example/assets/x.js";
 const EVIL_DEBUG_ID = "bbbbbbbb-cccc-dddd-eeee-ffffffffffff";
@@ -565,7 +572,6 @@ let debugKeyCount = 0;
 describe("what leaves the phone", () => {
   beforeEach(async () => {
     await resetSentry();
-    debugKeyCount = 0;
     Reflect.deleteProperty(globalThis, "_sentryDebugIds");
   });
 
@@ -587,14 +593,36 @@ describe("what leaves the phone", () => {
 
   it("cuts a span the length limit falls inside, and masking twice is once", () => {
     const email = "alicia@example.com";
-    const spanBefore = "a".repeat(3_999);
+    const spanBefore = "a".repeat(TEXT_LIMIT - 1);
     const input = `${spanBefore} ${email} tail`;
-    expect(input.length).toBeGreaterThan(4_000);
-    expect(input.charAt(4_000)).toBe("a");
+    expect(input.length).toBeGreaterThan(TEXT_LIMIT);
+    expect(input.charAt(TEXT_LIMIT)).toBe("a");
     const masked = maskReportText(input);
     expect(masked).toBe(`${spanBefore} <cut>`);
     expect(masked).not.toContain("alicia");
-    expect(maskReportText(masked)).toBe(masked);
+    const punctuation = Array.from({ length: 1_400 }, () => "a1").join(" ");
+    const samples = [
+      "The runtime failed while starting.",
+      punctuation,
+      ";".repeat(5_000),
+      "alpha ".repeat(5_000).slice(0, 25_000),
+      "a".repeat(20_000),
+      input,
+    ];
+    for (const sample of samples) {
+      const once = maskReportText(sample);
+      expect(once.length).toBeLessThanOrEqual(TEXT_LIMIT + CUT_MARKER.length);
+      expect(maskReportText(once)).toBe(once);
+    }
+    expect(maskReportText(";".repeat(5_000))).toBe("<cut>");
+    expect(maskReportText("a".repeat(20_000))).toBe("<cut>");
+    expect(maskReportText("The runtime failed while starting.")).toBe(
+      "The runtime failed while starting.",
+    );
+    const firstPass = maskReportText(punctuation);
+    const secondPass = maskReportText(firstPass);
+    expect(firstPass).not.toContain("a1");
+    expect(secondPass).toBe(firstPass);
     expect(maskReportText(maskReportText(ALLOW_TEXT))).toBe(ALLOW_MASKED);
   });
 
@@ -751,6 +779,11 @@ describe("what leaves the phone", () => {
     expect(fieldOf(event, "dist")).toBeUndefined();
     expect(fieldOf(event, "platform")).toBe("javascript");
     expect(fieldOf(event, "sdk")).toEqual({
+      name: "sentry.javascript.browser",
+      version: SDK_VERSION,
+      settings: { infer_ip: "never" },
+    });
+    expect(fieldOf(headerOf(eventWire), "sdk")).toEqual({
       name: "sentry.javascript.browser",
       version: SDK_VERSION,
     });
@@ -1032,6 +1065,16 @@ describe("what leaves the phone", () => {
     expect(wire).toContain("Bearer <redacted>");
     expect(wire).not.toContain(BEARER);
     expect(wire).not.toContain("the original");
+    const internal = eventsFrom(sent)[0];
+    expect(fieldOf(internal, "sdk")).toEqual({
+      name: "sentry.javascript.browser",
+      version: SDK_VERSION,
+      settings: { infer_ip: "never" },
+    });
+    expect(fieldOf(headerOf(wire), "sdk")).toEqual({
+      name: "sentry.javascript.browser",
+      version: SDK_VERSION,
+    });
     expect(headerKeys(wire)).not.toContain("dsn");
     expect(headerKeys(wire)).not.toContain("trace");
   });
@@ -1189,6 +1232,184 @@ describe("what leaves the phone", () => {
     expect(wire).not.toContain('"function"');
     expect(wire).not.toContain(EVIL_DEBUG_ID);
   });
+
+  it("builds a fresh sdk for each event, so a later edit cannot leak", async () => {
+    const sent = startReleasedClient("production", RELEASE);
+    const client = getClient();
+    if (client === undefined) throw new Error("expected a client");
+    const seen: Array<{
+      sdk: object;
+      settings: object | undefined;
+      name: unknown;
+      inferIp: unknown;
+      extra: unknown;
+    }> = [];
+    client.on("beforeSendEvent", (event) => {
+      const sdk = event.sdk;
+      if (sdk === undefined) throw new Error("expected event sdk");
+      const settings = sdk.settings;
+      seen.push({
+        sdk,
+        settings,
+        name: sdk.name,
+        inferIp: settings?.infer_ip,
+        extra: fieldOf(sdk, "extra"),
+      });
+      sdk.name = "x";
+      Reflect.set(sdk, "extra", 1);
+      if (settings !== undefined) settings.infer_ip = "auto";
+    });
+    captureException(new Error("first report"));
+    captureException(new Error("second report"));
+    startSession();
+    captureSession();
+    await flushed();
+
+    expect(seen).toHaveLength(2);
+    const first = seen[0];
+    const second = seen[1];
+    if (first === undefined || second === undefined) {
+      throw new Error("expected both events");
+    }
+    expect(first.sdk).not.toBe(second.sdk);
+    expect(first.settings).not.toBe(second.settings);
+    expect(fieldOf(first.sdk, "name")).toBe("x");
+    expect(fieldOf(first.sdk, "extra")).toBe(1);
+    expect(second.name).toBe("sentry.javascript.browser");
+    expect(second.inferIp).toBe("never");
+    expect(second.extra).toBeUndefined();
+
+    const later = eventsFrom(sent)[1];
+    expect(fieldOf(later, "sdk")).toEqual({
+      name: "sentry.javascript.browser",
+      version: SDK_VERSION,
+      settings: { infer_ip: "never" },
+    });
+    const sessionHeader = headerOf(sessionWire(sent));
+    expect(fieldOf(sessionHeader, "sdk")).toEqual({
+      name: "sentry.javascript.browser",
+      version: SDK_VERSION,
+    });
+    expect(keysOf(fieldOf(sessionHeader, "sdk")).sort()).toEqual([
+      "name",
+      "version",
+    ]);
+    const wires = sent.map((envelope) => wireOf(envelope)).join("\n");
+    expect(wires).not.toContain('"name":"x"');
+    expect(wires).not.toContain('"extra":1');
+  });
+
+  it("keeps only a hash-shaped bundle file, registry entry or not", () => {
+    const dropped = [
+      `${PAGE}/assets/fake/fixture@example.test.js`,
+      `${PAGE}/assets/fixture@example.test.js`,
+      `${PAGE}/assets/app.js`,
+      `${PAGE}/assets/x-ABCDEFGH.js.map`,
+    ];
+    const kept = [BUNDLE, WORKER_BUNDLE, MERMAID_BUNDLE, PDF_BUNDLE];
+    const frames = [
+      ...dropped.map((filename, index) =>
+        stackFrame(`${filename}?account=user-42#team-acme`, 8_100 + index),
+      ),
+      ...kept.map((filename, index) =>
+        stackFrame(`${filename}?account=user-42#team-acme`, 12 + index),
+      ),
+    ];
+    const bare = sendProjected(
+      phoneConfig(""),
+      eventEnvelope("aa".repeat(16), frames),
+    );
+    expect(framesOf(eventsFrom([bare])[0])).toEqual(
+      kept.map((filename, index) => ({
+        filename,
+        lineno: 12 + index,
+        colno: 4,
+        in_app: true,
+      })),
+    );
+    expect(fieldOf(eventsFrom([bare])[0], "debug_meta")).toBeUndefined();
+
+    installDebugIds(
+      [...dropped, ...kept].map((filename) => ({
+        filename: `${filename}?v=acct-42`,
+        debugId: DEBUG_ID,
+      })),
+    );
+    const registered = sendProjected(
+      phoneConfig(""),
+      eventEnvelope("ab".repeat(16), frames),
+    );
+    const event = eventsFrom([registered])[0];
+    expect(framesOf(event)).toEqual(
+      kept.map((filename, index) => ({
+        filename,
+        lineno: 12 + index,
+        colno: 4,
+        in_app: true,
+      })),
+    );
+    const images = arrayOf(fieldOf(fieldOf(event, "debug_meta"), "images"));
+    expect(images).toEqual(
+      kept.map((filename) => ({
+        type: "sourcemap",
+        code_file: filename,
+        debug_id: DEBUG_ID,
+      })),
+    );
+    const wire = wireOf(registered);
+    expect(wire).not.toContain("fixture@example.test.js");
+    expect(wire).not.toContain("/assets/app.js");
+    expect(wire).not.toContain("x-ABCDEFGH.js.map");
+    expect(wire).not.toContain("/assets/fake/");
+    expect(wire).not.toContain("user-42");
+    expect(wire).not.toContain("team-acme");
+    expect(wire).not.toContain("acct-42");
+    for (const line of [8100, 8101, 8102, 8103]) {
+      expect(wire).not.toContain(String(line));
+    }
+  });
+
+  it("keeps a frame whose debug id is an array and builds no image", () => {
+    const filename = `${PAGE}/assets/array-id-AAAAAAAA.js`;
+    installArrayDebugId(filename, DEBUG_ID);
+    const recorded = sendProjected(
+      phoneConfig(""),
+      eventEnvelope("ac".repeat(16), [stackFrame(filename, 21)]),
+    );
+    const event = eventsFrom([recorded])[0];
+    expect(framesOf(event)).toEqual([
+      { filename, lineno: 21, colno: 4, in_app: true },
+    ]);
+    expect(fieldOf(event, "debug_meta")).toBeUndefined();
+    expect(wireOf(recorded)).not.toContain(DEBUG_ID);
+  });
+
+  it("masks a console line the same way at record time and on the wire", async () => {
+    const punctuation = Array.from({ length: 1_400 }, () => "a1").join(" ");
+    const options = sentryInitOptions(phoneConfig(""), NETWORK);
+    const beforeBreadcrumb = options?.beforeBreadcrumb;
+    if (beforeBreadcrumb === undefined) {
+      throw new Error("expected the phone hooks");
+    }
+    const recorded = beforeBreadcrumb(
+      { category: "console", message: punctuation },
+      {},
+    );
+    const atRecord = recorded?.message;
+    const sent = startClient("production");
+    addBreadcrumb({
+      category: "console",
+      level: "error",
+      message: punctuation,
+    });
+    captureException(new Error("ordinary"));
+    await flushed();
+    const consoleCrumb = breadcrumbsOf(eventsFrom(sent)[0]).find(
+      (breadcrumb) => fieldOf(breadcrumb, "category") === "console",
+    );
+    expect(fieldOf(consoleCrumb, "message")).toBe(atRecord);
+    expect(atRecord).toBe(maskReportText(punctuation));
+  });
 });
 
 async function flushed(): Promise<void> {
@@ -1228,6 +1449,79 @@ function sessionOf(envelopes: readonly unknown[]): unknown {
     }
   }
   throw new Error("expected a session item");
+}
+
+function sessionWire(envelopes: readonly unknown[]): string {
+  for (const envelope of envelopes) {
+    for (const item of arrayOf(arrayOf(envelope)[1])) {
+      const pair = arrayOf(item);
+      if (fieldOf(pair[0], "type") === "session") return wireOf(envelope);
+    }
+  }
+  throw new Error("expected a session envelope");
+}
+
+function phoneConfig(sentryRelease: string): SentryBakedConfig {
+  return {
+    sentryDsn: "https://public@sentry.invalid/1",
+    sentryRelease,
+    environment: "production",
+  };
+}
+
+function stackFrame(
+  filename: string,
+  lineno: number,
+): {
+  filename: string;
+  function: string;
+  lineno: number;
+  colno: number;
+  in_app: boolean;
+} {
+  return {
+    filename,
+    function: "secretFn",
+    lineno,
+    colno: 4,
+    in_app: true,
+  };
+}
+
+function framesOf(event: unknown): unknown[] {
+  return arrayOf(fieldOf(fieldOf(exceptionOf(event), "stacktrace"), "frames"));
+}
+
+function eventEnvelope(
+  eventId: string,
+  frames: readonly {
+    filename: string;
+    function: string;
+    lineno: number;
+    colno: number;
+    in_app: boolean;
+  }[],
+): Envelope {
+  return envelopeFrom([
+    { event_id: eventId },
+    [
+      [
+        { type: "event" },
+        {
+          event_id: eventId,
+          exception: {
+            values: [
+              {
+                type: "Error",
+                value: "frames",
+                stacktrace: { frames },
+              },
+            ],
+          },
+        },
+      ],
+    ],
+  ]);
 }
 
 function isEnvelope(value: unknown): value is Envelope {
@@ -1277,8 +1571,24 @@ function installDebugIds(
   }
   const first = entries[0];
   if (first === undefined) throw new Error("expected a debug id");
-  const extra = `Error: extra\n    at tick (${first.filename}:${String(debugKeyCount + 50)}:1)`;
-  map[extra] = first.debugId;
+  // The SDK caches the parsed map by key count, so each install grows.
+  for (let pad = 0; pad < debugKeyCount; pad += 1) {
+    const extra = `Error: extra\n    at pad (${first.filename}:${String(pad + 50)}:1)`;
+    map[extra] = first.debugId;
+  }
+  Reflect.set(globalThis, "_sentryDebugIds", map);
+}
+
+/** A one-element array where the registry is supposed to hold a string. */
+function installArrayDebugId(filename: string, debugId: string): void {
+  debugKeyCount += 1;
+  const map: Record<string, unknown> = {};
+  const stack = `Error: boom\n    at tick (${filename}:1:1)`;
+  map[stack] = [debugId];
+  for (let pad = 0; pad < debugKeyCount; pad += 1) {
+    const extra = `Error: extra\n    at pad (${filename}:${String(pad + 80)}:1)`;
+    map[extra] = [debugId];
+  }
   Reflect.set(globalThis, "_sentryDebugIds", map);
 }
 

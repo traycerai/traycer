@@ -902,4 +902,40 @@ describe("the negotiated manifest crossing to the worker", () => {
       await resetSentry();
     }
   });
+
+  it("finishes teardown when the scheduler itself throws", async () => {
+    await resetSentry();
+    startWebWorkerClient(undefined);
+    const original = globalThis.queueMicrotask.bind(globalThis);
+    globalThis.queueMicrotask = () => {
+      throw new Error("scheduler blew up");
+    };
+    const fatal = createFixture(false);
+    const fatalHandle = spawnEpicRuntimeWorker(
+      spawnOptions(
+        { createWorker: () => fatal.worker, projection: SILENT_PROJECTION },
+        {},
+      ),
+    );
+    fatalHandle.ready.catch(() => undefined);
+    try {
+      expect(() => {
+        fatal.pair.worker.post(
+          {
+            frame: "event",
+            event: { kind: "fatal", message: "runtime blew up", stack: null },
+          },
+          [],
+        );
+      }).not.toThrow();
+      expect(fatal.terminate).toHaveBeenCalledTimes(1);
+      expect(
+        mainEvents(fatal.pair).some((event) => event.kind === "shutdown"),
+      ).toBe(true);
+    } finally {
+      globalThis.queueMicrotask = original;
+      fatalHandle.dispose();
+      await resetSentry();
+    }
+  });
 });

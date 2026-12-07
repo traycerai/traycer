@@ -14,6 +14,10 @@
  *    number of one to three digits, either with sentence punctuation around
  *    it. Every other span is replaced whole: anything with a digit, slash,
  *    colon, `@`, underscore, dot or other separator inside it.
+ * 4. The result keeps the same length budget, whole spans at a time: a
+ *    placeholder can be longer than the span it replaces, and text masked
+ *    twice - at record time and again on the way out - must come out the
+ *    same.
  *
  * What passes, on purpose: ordinary words, including a name or a slug that is
  * an ordinary word. Phone only; the desktop sends its reports through the
@@ -25,7 +29,12 @@ import { scrubClientText } from "@traycer-clients/shared/platform/sentry-scrub";
 export const REDACTED = "<redacted>";
 const CUT = "<cut>";
 
-const MAX_TEXT_LENGTH = 4_000;
+/**
+ * Kept under the 2,048 characters the SDK cuts a breadcrumb message to after
+ * `beforeBreadcrumb`, marker included, so that cut never lands inside a span
+ * and record time and send time see the same text.
+ */
+const MAX_TEXT_LENGTH = 2_000;
 
 /** Whitespace runs, captured so a split keeps them at its odd indexes. */
 const WHITESPACE_RUN = /(\s+)/u;
@@ -55,20 +64,32 @@ export function originOf(value: string): string {
 
 /** `text` as it may leave the phone; see the module comment. */
 export function maskReportText(text: string): string {
-  return scrubClientText(capText(text))
-    .split(WHITESPACE_RUN)
-    .map((part, index) =>
-      index % 2 === 1 || isAllowedSpan(part) ? part : REDACTED,
-    )
-    .join("");
+  const input = withinBudget(text);
+  // Spans at even indexes, the whitespace before each at the odd index ahead
+  // of it.
+  const parts = scrubClientText(input).split(WHITESPACE_RUN);
+  let masked = "";
+  let cut = input.length < text.length;
+  for (let index = 0; index < parts.length; index += 2) {
+    const span = parts[index] ?? "";
+    const piece = `${parts[index - 1] ?? ""}${isAllowedSpan(span) ? span : REDACTED}`;
+    if (masked.length + piece.length > MAX_TEXT_LENGTH) {
+      cut = true;
+      break;
+    }
+    masked += piece;
+  }
+  if (!cut) return masked;
+  const kept = masked.trimEnd();
+  return kept.length === 0 ? CUT : `${kept} ${CUT}`;
 }
 
-function capText(text: string): string {
+/** `text` up to the budget, ending at a whitespace boundary. */
+function withinBudget(text: string): string {
   if (text.length <= MAX_TEXT_LENGTH) return text;
   let end = MAX_TEXT_LENGTH;
   while (end > 0 && !WHITESPACE.test(text.charAt(end))) end -= 1;
-  const kept = text.slice(0, end).trimEnd();
-  return kept.length === 0 ? CUT : `${kept} ${CUT}`;
+  return text.slice(0, end).trimEnd();
 }
 
 /** The markers this module writes stay as they are, so masking twice is masking once. */

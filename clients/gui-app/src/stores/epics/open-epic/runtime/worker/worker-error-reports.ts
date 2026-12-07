@@ -84,25 +84,26 @@ export function listenForErrorReportOptIn(scope: SentryWorkerScope): void {
   const onMessage = (event: unknown): void => {
     if (!isMessageCarrying(event, OPT_IN_KEY)) return;
     scope.removeEventListener("message", onMessage);
-    registerWebWorker({
-      self: {
-        _sentryDebugIds: scope._sentryDebugIds,
-        location: scope.location,
-        postMessage: (message) => {
-          scope.postMessage(message);
-        },
-        // The SDK's own rejection forwarding posts the raw reason, so it is
-        // never attached; rejections take the reduced route below.
-        addEventListener: () => undefined,
-      },
-    });
+    // Forwarding and the debug ids are independent: neither failing may stop
+    // the other, and neither may become the worker's own failure.
     scope.addEventListener("unhandledrejection", (rejection) => {
-      try {
+      bestEffort(() => {
         scope.postMessage({ [REJECTION_KEY]: describeRejection(rejection) });
-      } catch {
-        // A throw here would be the worker's own failure and end the runtime;
-        // the rejection goes unreported instead.
-      }
+      });
+    });
+    bestEffort(() => {
+      registerWebWorker({
+        self: {
+          _sentryDebugIds: scope._sentryDebugIds,
+          location: scope.location,
+          postMessage: (message) => {
+            scope.postMessage(message);
+          },
+          // The SDK's own rejection forwarding posts the raw reason, so it is
+          // never attached; rejections take the reduced route above.
+          addEventListener: () => undefined,
+        },
+      });
     });
   };
   scope.addEventListener("message", onMessage);
@@ -190,20 +191,32 @@ function reportWorkerFailure(
   kind: "fatal" | "rejection",
   failure: WorkerFailure,
 ): void {
-  queueMicrotask(() => {
-    try {
-      captureWorkerFailure(kind, failure);
-    } catch {
-      // Unreported: a failing report must not become an error of its own.
-    }
+  bestEffort(() => {
+    if (installedWebWorkerIntegration() === undefined) return;
+    queueMicrotask(() => {
+      bestEffort(() => {
+        captureWorkerFailure(kind, failure);
+      });
+    });
   });
+}
+
+/**
+ * Runs `work` and drops its throw: reporting is best-effort, and a failure
+ * in it must never become an error of its own, in the worker or on the page.
+ */
+function bestEffort(work: () => void): void {
+  try {
+    work();
+  } catch {
+    // Unreported.
+  }
 }
 
 function captureWorkerFailure(
   kind: "fatal" | "rejection",
   failure: WorkerFailure,
 ): void {
-  if (installedWebWorkerIntegration() === undefined) return;
   const client = getClient();
   if (client === undefined) return;
   const frames =

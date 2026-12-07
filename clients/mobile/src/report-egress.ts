@@ -67,14 +67,16 @@ export interface TrustedReportSource {
 
 export type TransportFactory = NonNullable<BrowserOptions["transport"]>;
 
-/** The name `@sentry/browser` reports itself by, with its own version. */
-const SDK: SdkInfo = {
-  name: "sentry.javascript.browser",
-  version: SDK_VERSION,
-};
+/** The name `@sentry/browser` reports itself by. */
+const SDK_NAME = "sentry.javascript.browser";
 
-/** Where the build puts every bundle file, the workers' included. */
-const BUNDLE_ASSET_DIRECTORY = "/assets/";
+/**
+ * The path of a file the build emits, workers' included: one segment under
+ * `/assets/`, a chunk name of letters, digits, `_` and `-` (module names such
+ * as `mermaid.core` keep their dots), and Vite's eight-character hash.
+ */
+const BUNDLE_FILE_PATH =
+  /^\/assets\/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*-[A-Za-z0-9_-]{8}\.m?js$/u;
 
 /** `network`, with every envelope projected before it is handed over. */
 export function closedReportTransport(
@@ -114,7 +116,7 @@ function projectEnvelope(
       {
         event_id: eventIdOf(headers["event_id"]) ?? "",
         sent_at: sentAt,
-        sdk: SDK,
+        sdk: envelopeSdk(),
       },
       events,
     ];
@@ -128,7 +130,7 @@ function projectEnvelope(
   });
   if (sessions.length > 0) {
     const sessionEnvelope: SessionEnvelope = [
-      { sent_at: sentAt, sdk: SDK },
+      { sent_at: sentAt, sdk: envelopeSdk() },
       sessions,
     ];
     return sessionEnvelope;
@@ -139,7 +141,10 @@ function projectEnvelope(
       ? [[{ type: "client_report" }, projectClientReport(item[1])]]
       : [],
   );
-  const reportEnvelope: ClientReportEnvelope = [{ sdk: SDK }, reports];
+  const reportEnvelope: ClientReportEnvelope = [
+    { sdk: envelopeSdk() },
+    reports,
+  ];
   return reportEnvelope;
 }
 
@@ -170,7 +175,7 @@ export function projectEvent(
     level: oneOf(SEVERITY_LEVELS, fieldOf(raw, "level")),
     release: source.release,
     environment: source.environment,
-    sdk: SDK,
+    sdk: eventSdk(),
     message: maskedTextOf(fieldOf(raw, "message")),
     logentry: logMessage === undefined ? undefined : { message: logMessage },
     exception: exceptions.length === 0 ? undefined : { values: exceptions },
@@ -218,8 +223,8 @@ function projectFrame(raw: unknown): StackFrame[] {
 
 /**
  * `url` without its query or fragment when it is one of the app's own bundle
- * files: the page's own origin and a path under the build's asset directory.
- * A file is never taken to be the app's on any other evidence, the SDK's
+ * files: the page's own origin and the exact path shape the build emits. A
+ * file is never taken to be the app's on any other evidence, the SDK's
  * debug-id registry included.
  */
 function bundleFileOf(url: string | undefined): string | undefined {
@@ -233,7 +238,7 @@ function bundleFileOf(url: string | undefined): string | undefined {
   const origin = originOf(parsed.href);
   return origin !== REDACTED &&
     origin === originOf(globalThis.location.href) &&
-    parsed.pathname.startsWith(BUNDLE_ASSET_DIRECTORY)
+    BUNDLE_FILE_PATH.test(parsed.pathname)
     ? `${origin}${parsed.pathname}`
     : undefined;
 }
@@ -246,11 +251,19 @@ function bundleFileOf(url: string | undefined): string | undefined {
  */
 function bundleFilesWithDebugIds(): ReadonlyMap<string, string> {
   const files = new Map<string, string>();
-  for (const [registered, debugId] of Object.entries(
+  for (const [registered, registeredId] of Object.entries(
     getFilenameToDebugIdMap(defaultStackParser),
   )) {
+    // The registry is whatever the page's globals hold, so its values are
+    // checked as text before their shape: a one-element array would pass a
+    // pattern test by coercion.
+    const debugId: unknown = registeredId;
     const file = bundleFileOf(registered);
-    if (file !== undefined && DEBUG_ID.test(debugId)) {
+    if (
+      file !== undefined &&
+      typeof debugId === "string" &&
+      DEBUG_ID.test(debugId)
+    ) {
       files.set(file, debugId);
     }
   }
@@ -501,6 +514,28 @@ const DATA_CATEGORIES: readonly DataCategory[] = [
 
 const DEBUG_ID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+/**
+ * Built fresh for every header and every event: a later hook that edits an
+ * event's metadata must not reach another event or envelope through a shared
+ * object.
+ */
+function envelopeSdk(): SdkInfo {
+  return { name: SDK_NAME, version: SDK_VERSION };
+}
+
+/**
+ * An event's metadata, with `infer_ip: "never"`: without it Sentry infers the
+ * sender's IP address for a JavaScript event, and `sendDefaultPii: false` sets
+ * it on the SDK's own events for that reason.
+ */
+function eventSdk(): SdkInfo {
+  return {
+    name: SDK_NAME,
+    version: SDK_VERSION,
+    settings: { infer_ip: "never" },
+  };
+}
 
 /** `value` when it is one of `allowed`, typed as that value. */
 function oneOf<T extends string>(

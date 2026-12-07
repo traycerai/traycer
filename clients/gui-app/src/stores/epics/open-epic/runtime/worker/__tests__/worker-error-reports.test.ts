@@ -127,6 +127,18 @@ function workerScope(
   };
 }
 
+function optInEvent(): Event {
+  const optIn = new Event("message");
+  Reflect.set(optIn, "data", { __traycerWorkerErrorReports: true });
+  return optIn;
+}
+
+function rejectionEvent(reason: unknown): Event {
+  const rejection = new Event("unhandledrejection");
+  Reflect.set(rejection, "reason", reason);
+  return rejection;
+}
+
 function record(port: MessagePort): unknown[] {
   const messages: unknown[] = [];
   port.addEventListener("message", (event: MessageEvent) => {
@@ -193,13 +205,24 @@ describe("worker error reports without a WebWorker integration", () => {
       spawnOptions({ createWorker: () => fatal.worker }),
     );
     handle.ready.catch(() => undefined);
-    fatal.pair.worker.post(
-      {
-        frame: "event",
-        event: { kind: "fatal", message: "runtime blew up", stack: null },
-      },
-      [],
-    );
+    const scheduled: Array<() => void> = [];
+    const original = globalThis.queueMicrotask.bind(globalThis);
+    globalThis.queueMicrotask = (callback: () => void) => {
+      scheduled.push(callback);
+    };
+    try {
+      reportRuntimeWorkerFatal("runtime blew up", null);
+      fatal.pair.worker.post(
+        {
+          frame: "event",
+          event: { kind: "fatal", message: "runtime blew up", stack: null },
+        },
+        [],
+      );
+      expect(scheduled).toHaveLength(0);
+    } finally {
+      globalThis.queueMicrotask = original;
+    }
     await Promise.resolve();
     await flushed();
     expect(eventsFrom(sent)).toEqual([]);
@@ -440,6 +463,90 @@ describe("worker error reports with webWorkerIntegration", () => {
     expect(fieldOf(exceptionOf(eventsFrom(sent)[0]), "value")).toBe(
       "posted once",
     );
+  });
+
+  it("contains a scheduler that throws", () => {
+    startWebWorkerClient(undefined);
+    const original = globalThis.queueMicrotask.bind(globalThis);
+    globalThis.queueMicrotask = () => {
+      throw new Error("scheduler blew up");
+    };
+    try {
+      expect(() => {
+        reportRuntimeWorkerFatal("runtime blew up", null);
+      }).not.toThrow();
+    } finally {
+      globalThis.queueMicrotask = original;
+    }
+  });
+
+  it("still forwards a rejection when the debug-id post throws", () => {
+    startWebWorkerClient(undefined);
+    const forwarded: unknown[] = [];
+    const local = new EventTarget();
+    const scope: SentryWorkerScope = {
+      postMessage(message) {
+        if (fieldOf(message, "_sentryMessage") === true) {
+          throw new Error("debug id post failed");
+        }
+        forwarded.push(message);
+      },
+      addEventListener(type, listener) {
+        local.addEventListener(type, listener);
+      },
+      removeEventListener(type, listener) {
+        local.removeEventListener(type, listener);
+      },
+      location: { href: appFile() },
+      _sentryDebugIds: debugIdMap(appFile()),
+    };
+    listenForErrorReportOptIn(scope);
+    expect(() => {
+      local.dispatchEvent(optInEvent());
+    }).not.toThrow();
+    local.dispatchEvent(rejectionEvent(new Error("still forwarded")));
+    expect(forwarded).toHaveLength(1);
+    expect(
+      fieldOf(fieldOf(forwarded[0], "__traycerWorkerRejection"), "message"),
+    ).toBe("still forwarded");
+  });
+
+  it("still posts debug ids when a rejection post throws", () => {
+    startWebWorkerClient(undefined);
+    const posted: unknown[] = [];
+    let rejectionPosts = 0;
+    const local = new EventTarget();
+    const scope: SentryWorkerScope = {
+      postMessage(message) {
+        if (fieldOf(message, "__traycerWorkerRejection") !== undefined) {
+          rejectionPosts += 1;
+          throw new Error("rejection post failed");
+        }
+        posted.push(message);
+      },
+      addEventListener(type, listener) {
+        local.addEventListener(type, listener);
+      },
+      removeEventListener(type, listener) {
+        local.removeEventListener(type, listener);
+      },
+      location: { href: appFile() },
+      _sentryDebugIds: debugIdMap(appFile()),
+    };
+    listenForErrorReportOptIn(scope);
+    expect(() => {
+      local.dispatchEvent(optInEvent());
+    }).not.toThrow();
+    expect(posted).toHaveLength(1);
+    expect(fieldOf(posted[0], "_sentryMessage")).toBe(true);
+    expect(() => {
+      local.dispatchEvent(rejectionEvent(new Error("first")));
+    }).not.toThrow();
+    expect(() => {
+      local.dispatchEvent(rejectionEvent(new Error("second")));
+    }).not.toThrow();
+    expect(rejectionPosts).toBe(2);
+    expect(posted).toHaveLength(1);
   });
 
   it("contains a rejection post that cannot be cloned", () => {
