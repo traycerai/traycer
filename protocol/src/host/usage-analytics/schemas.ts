@@ -316,8 +316,55 @@ export const hostUsageSummaryRequestSchema = lazySchema(() =>
     .extend({ plane: z.literal("local-only").optional() })
     .strict(),
 );
+
+/**
+ * Whose usage a read covers. A fact belongs to the environment the computer
+ * was in when its turn started, readable by every member of that
+ * environment; a turn on a computer in no environment belongs to the person
+ * who ran it alone.
+ *
+ * - `environment`: the facts filed under that environment.
+ * - `none`: the caller's own facts recorded under no environment.
+ *
+ * Wire mirror of `@traycerai/common`'s owner scope, declared here because
+ * this OSS package must not import the internal one. The environment id is
+ * the one shape every environment wire carries, `env_` plus a ULID, so a
+ * malformed id is refused at the host's boundary rather than by the cloud.
+ */
+export const usageOwnerScopeSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("environment"),
+      environmentId: z.string().regex(/^env_[0-9A-HJKMNP-TV-Z]{26}$/),
+    }),
+    z.object({ kind: z.literal("none") }),
+  ]),
+);
+export type UsageOwnerScope = z.infer<typeof usageOwnerScopeSchema>;
+
+/**
+ * `@3.0`: the read names its owner.
+ *
+ * `owner: null` means every owner the caller can read, and is accepted only
+ * on a read scoped by `epicId` or `chatId`; an account-wide read (neither
+ * set) must name one, and the host refuses it with a 400 otherwise. Required
+ * rather than `.optional()`: a new major has no older caller to tolerate,
+ * since `@2.0` callers reach this line through the upgrade path, which
+ * chooses for them.
+ *
+ * A MAJOR for the same mechanical reason as `@2.0`: the request is
+ * `.strict()`, so an older peer rejects the new key instead of stripping it.
+ */
+export const hostUsageSummaryRequestSchemaV30 = lazySchema(() =>
+  hostUsageSummaryRequestFields
+    .extend({
+      plane: z.literal("local-only").optional(),
+      owner: usageOwnerScopeSchema.nullable(),
+    })
+    .strict(),
+);
 export type HostUsageSummaryRequest = z.infer<
-  typeof hostUsageSummaryRequestSchema
+  typeof hostUsageSummaryRequestSchemaV30
 >;
 
 /**
