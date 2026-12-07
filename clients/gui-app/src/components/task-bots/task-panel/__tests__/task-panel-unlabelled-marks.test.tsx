@@ -281,6 +281,28 @@ describe("a chat of another computer", () => {
   });
 });
 
+describe("a chat this window made onto another computer that runs an older Traycer", () => {
+  afterEach(() => {
+    forgetChatCreatedHere("kindless-elsewhere");
+  });
+
+  it("shows the lock and On an older Traycer while the task's own computer is a current one", () => {
+    noteChatCreatedHere("kindless-elsewhere");
+    renderBotsTab();
+    expect(marks()["kindless-elsewhere"]).toBe("full");
+
+    runsOlder(OTHER);
+
+    expect(marks()["kindless-elsewhere"]).toBe("older");
+    const line = within(rowOf("kindless-elsewhere")).getByText(
+      "On an older Traycer",
+    );
+    expect(line.parentElement?.querySelector("svg.lucide-lock")).not.toBeNull();
+    // The task's own computer is unaffected.
+    expect(marks().labelled).toBe("full");
+  });
+});
+
 describe("a task whose own computer runs an older Traycer", () => {
   it("marks every row older, a labelled bot's and another computer's included, with no result ever", () => {
     renderBotsTab();

@@ -16,6 +16,10 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { forgetChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
+import {
+  beginPendingChatCreation,
+  clearPendingChatCreation,
+} from "@/lib/chats/pending-chat-creations";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import {
   CHAT_ARTIFACT,
@@ -289,7 +293,7 @@ describe("the task's own computer runs an older Traycer, known from its handshak
     expect(sendBox()).toBeNull();
   });
 
-  it("leaves the person's own new chat there open", async () => {
+  it("closes the person's own new chat there too, as that computer cannot serve it", async () => {
     renderChatTile();
     await waitForOpenConversation();
     publishRecord({ chatKind: null, originHostId: laneHostId() });
@@ -298,8 +302,8 @@ describe("the task's own computer runs an older Traycer, known from its handshak
       recordNegotiatedHostMethods(laneHostId(), BASE_COMPUTER_METHODS);
     });
 
-    expect(sendBox()).not.toBeNull();
-    expect(screen.queryByText(OLDER_NOTICE)).toBeNull();
+    expect(screen.getByText(OLDER_NOTICE)).not.toBeNull();
+    expect(sendBox()).toBeNull();
   });
 
   it("is open again once that computer offers the migration's methods", async () => {
@@ -317,6 +321,58 @@ describe("the task's own computer runs an older Traycer, known from its handshak
     });
 
     expect(sendBox()).not.toBeNull();
+  });
+});
+
+describe("a chat made in this window onto a computer that runs an older Traycer", () => {
+  afterEach(() => {
+    clearPendingChatCreation(EPIC_ID, CHAT_ARTIFACT.id);
+  });
+
+  it("shows the older notice with Update now and no message box, the task's own computer being a current one", async () => {
+    renderChatTile();
+    await waitForOpenConversation();
+    act(() => {
+      // The task's session is a current computer's; the chat is made onto
+      // another, a base-line one, as a fork there is.
+      handleHostIds.set(liveHandle(), "host-task");
+      recordNegotiatedHostMethods("host-task", BRANCH_COMPUTER_METHODS);
+      recordNegotiatedHostMethods(CHAT_ARTIFACT.hostId, BASE_COMPUTER_METHODS);
+      beginPendingChatCreation(EPIC_ID, {
+        chatId: CHAT_ARTIFACT.id,
+        hostId: CHAT_ARTIFACT.hostId,
+        parentChatId: null,
+        title: "",
+        ownerUserId: OWNER,
+      });
+    });
+
+    expect(screen.getByText(OLDER_NOTICE)).not.toBeNull();
+    expect(screen.getByTestId("chat-older-computer-update")).not.toBeNull();
+    expect(sendBox()).toBeNull();
+  });
+
+  it("leaves a chat made onto a current computer open", async () => {
+    renderChatTile();
+    await waitForOpenConversation();
+    act(() => {
+      handleHostIds.set(liveHandle(), "host-task");
+      recordNegotiatedHostMethods("host-task", BRANCH_COMPUTER_METHODS);
+      recordNegotiatedHostMethods(
+        CHAT_ARTIFACT.hostId,
+        BRANCH_COMPUTER_METHODS,
+      );
+      beginPendingChatCreation(EPIC_ID, {
+        chatId: CHAT_ARTIFACT.id,
+        hostId: CHAT_ARTIFACT.hostId,
+        parentChatId: null,
+        title: "",
+        ownerUserId: OWNER,
+      });
+    });
+
+    expect(sendBox()).not.toBeNull();
+    expect(screen.queryByText(OLDER_NOTICE)).toBeNull();
   });
 });
 
