@@ -4,11 +4,11 @@ import { contentFingerprint } from "@/lib/text-hash";
 /**
  * Global MRU cache for finished highlight renders.
  *
- * Values are the FINAL React nodes (post `codeToHtml` AND post
- * DOMPurify-sanitize + HTML→React parse), so a hit skips the entire per-block
- * pipeline - which matters because the sanitize+parse step is a meaningful
- * share of each highlight's cost. React elements are immutable descriptors,
- * so the same node tree can be rendered by any number of consumers.
+ * Values are the FINAL React nodes (Shiki's tree drawn as React elements), so
+ * a hit skips the entire per-block pipeline: tokenizing, and building tens of
+ * thousands of elements for a long fence. React elements are immutable
+ * descriptors, so the same node tree can be rendered by any number of
+ * consumers.
  *
  * One module-level cache serves every markdown surface (chat tiles, plan
  * views, file previews): re-opening a warm chat re-paints its code blocks
@@ -17,13 +17,12 @@ import { contentFingerprint } from "@/lib/text-hash";
  *
  * Bounded by ESTIMATED RETAINED BYTES rather than by entry count or by output
  * characters. Block sizes vary by ~1000x, so an entry cap bounds memory
- * poorly - but counting highlighted-HTML characters was the deeper mistake:
- * what is retained is a parsed React element tree, not the HTML string it was
- * parsed from. Each shiki span becomes an element object plus a props object
- * plus a style object, so the live footprint runs roughly an order of
- * magnitude above the character count that used to be budgeted. The previous
- * 20M-character bound therefore admitted a cache measured in hundreds of
- * megabytes while reporting itself as bounded.
+ * poorly - and counting characters was the deeper mistake: what is retained is
+ * a React element tree, roughly an order of magnitude above any character
+ * count. An earlier 20M-character bound admitted a cache measured in hundreds
+ * of megabytes while reporting itself as bounded. The tree's size follows its
+ * span count (see {@link ESTIMATED_BYTES_PER_SPAN}); the code's length does
+ * not, since one character of code becomes about nine of highlighted markup.
  *
  * Every fenced block reads and writes through its own
  * {@link HighlightCacheSlot}, which owns at most one entry: the one its block
@@ -37,28 +36,32 @@ import { contentFingerprint } from "@/lib/text-hash";
  */
 
 /**
- * Bytes retained per character of highlighted HTML. A shiki span is roughly
- * `<span style="color:#RRGGBB">token</span>` - about 40 characters that parse
- * into an element object, a props object, a style object, and the token
- * string, landing near 300 bytes. That is ~8 bytes per character; 10 keeps a
- * margin without pretending to more precision than an estimate has.
+ * Bytes retained per highlighted span: its element, props and children, the
+ * `pre` and `code` around the lines, and the text between them, with style
+ * objects shared per distinct style string. Measured on the five fences of
+ * P03's load reply (300 to 1,500 lines of TypeScript, Python and bash) under
+ * Node's V8, which does not compress pointers as Chrome's does: 270 to 283
+ * bytes. 300 keeps a margin without pretending to more precision than an
+ * estimate has.
  *
  * It is an estimate, and the safe direction is over-eviction: too high only
- * costs re-highlights, while too low re-creates the unbounded-cache bug.
+ * costs re-highlights, while too low re-creates the unbounded-cache bug. It
+ * counts text at code's usual token length, so a fence of a few very long
+ * lines (plain text, minified code) holds more than it weighs; the highlight's
+ * 100,000-character cap bounds that per entry.
  */
-export const ESTIMATED_BYTES_PER_HTML_CHAR = 10;
+export const ESTIMATED_BYTES_PER_SPAN = 300;
 
-/** ~6.4M characters of highlighted HTML at the factor above. */
+/** About 447k highlighted spans at the estimate above. */
 // Sized so the byte budget does not quietly shrink the cache's working set:
-// the previous character-count bound admitted ~20M highlighted-HTML chars,
-// which at the estimate below is ~200 MB. Dropping straight to 64 MB cut
-// capacity ~3x and would have traded a measured memory win for unmeasured
-// re-highlight CPU on scrollback. 128 MB keeps most of the old working set
-// while still bounding what the cache can retain.
+// an earlier character-count bound admitted ~200 MB. Dropping straight to
+// 64 MB cut capacity ~3x and would have traded a measured memory win for
+// unmeasured re-highlight CPU on scrollback. 128 MB keeps most of the old
+// working set while still bounding what the cache can retain.
 export const HIGHLIGHT_CACHE_BYTE_BUDGET = 128 * 1024 * 1024;
 
-export function estimatedHighlightBytes(htmlChars: number): number {
-  return htmlChars * ESTIMATED_BYTES_PER_HTML_CHAR;
+export function estimatedHighlightBytes(spans: number): number {
+  return spans * ESTIMATED_BYTES_PER_SPAN;
 }
 
 interface HighlightCacheEntry {
@@ -93,11 +96,8 @@ function cacheKey(theme: string, lang: string, code: string): string {
 
 export interface HighlightRender {
   readonly node: ReactNode;
-  /**
-   * Length of the highlighted HTML the `node` was parsed from - available
-   * pre-parse, and what the retained-bytes estimate is derived from.
-   */
-  readonly htmlChars: number;
+  /** The highlighted spans in `node`, what the retained-bytes estimate counts. */
+  readonly spans: number;
 }
 
 function removeEntry(key: string): void {
@@ -117,7 +117,7 @@ function storeEntry(
   key: string,
   render: HighlightRender,
 ): HighlightCacheEntry | null {
-  const bytes = estimatedHighlightBytes(render.htmlChars);
+  const bytes = estimatedHighlightBytes(render.spans);
   // A single block larger than the whole budget would evict everything and
   // then exceed the bound anyway; just skip caching it.
   if (bytes > HIGHLIGHT_CACHE_BYTE_BUDGET) return null;
