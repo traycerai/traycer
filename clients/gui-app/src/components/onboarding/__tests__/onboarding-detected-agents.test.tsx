@@ -2689,4 +2689,78 @@ describe("Antigravity onboarding code paste", () => {
     view.rerender(<OnboardingDetectedAgents />);
     expect(screen.queryByRole("button", { name: /^sign in$/i })).toBeNull();
   });
+
+  it("preserves a deliberate manual Off toggle made while Sign in & enable is pending", async () => {
+    const capability = fixtures.signInProvider.loginCapability;
+    if (capability === null) throw new Error("Expected login capability");
+    const claudeOn: ProviderCliState = {
+      ...fixtures.signInProvider,
+      providerId: "claude-code",
+      enabled: true,
+    };
+    const antigravityOff: ProviderCliState = {
+      ...fixtures.signInProvider,
+      providerId: "antigravity",
+      enabled: false,
+      loginCapability: { ...capability, codePaste: {} },
+    };
+    fixtures.providers = [claudeOn, antigravityOff];
+    const view = render(<OnboardingDetectedAgents />);
+
+    const antigravityCard = screen.getByText("Antigravity").closest("li");
+    if (antigravityCard === null) {
+      throw new Error("Expected the Antigravity provider card.");
+    }
+    fireEvent.click(
+      within(antigravityCard).getByRole("button", {
+        name: /sign in & enable/i,
+      }),
+    );
+    const [, startOptions] = latestStartLoginCall();
+    await act(() => {
+      startOptions.onSuccess({
+        started: true,
+        url: "https://example.test/login",
+        acceptsCode: true,
+      });
+      return Promise.resolve();
+    });
+
+    // While login completion is pending, user toggles On then back Off.
+    fireEvent.click(providerButton("Antigravity", false));
+    fixtures.providers = [claudeOn, { ...antigravityOff, enabled: true }];
+    act(() => {
+      view.rerender(<OnboardingDetectedAgents />);
+    });
+    fireEvent.click(providerButton("Antigravity", true));
+    fixtures.providers = [claudeOn, { ...antigravityOff, enabled: false }];
+    act(() => {
+      view.rerender(<OnboardingDetectedAgents />);
+    });
+
+    expect(fixtures.setEnabledMutate).toHaveBeenCalledTimes(2);
+    expect(fixtures.setEnabledMutate).toHaveBeenNthCalledWith(1, {
+      providerId: "antigravity",
+      enabled: true,
+      profileAction: null,
+    });
+    expect(fixtures.setEnabledMutate).toHaveBeenNthCalledWith(2, {
+      providerId: "antigravity",
+      enabled: false,
+      profileAction: null,
+    });
+
+    await act(() => {
+      latestAwaitLoginOptions().onSuccess({
+        state: {
+          auth: { status: "authenticated" as const },
+          authPending: false,
+          profiles: [],
+        },
+      });
+      return Promise.resolve();
+    });
+
+    expect(fixtures.setEnabledMutate).toHaveBeenCalledTimes(2);
+  });
 });

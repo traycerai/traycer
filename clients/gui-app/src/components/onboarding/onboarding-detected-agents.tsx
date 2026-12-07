@@ -814,8 +814,47 @@ function onboardingSignInButtonPresentation(input: {
   };
 }
 
+function usePendingOnboardingAutoEnable(
+  enabled: boolean,
+  manualToggleSeq: number,
+): {
+  readonly arm: () => void;
+  readonly clear: () => void;
+  readonly shouldEnable: () => boolean;
+} {
+  const latestEnabledRef = useRef(enabled);
+  const lastManualToggleSeqRef = useRef(manualToggleSeq);
+  const autoEnableRef = useRef(false);
+  useEffect(() => {
+    latestEnabledRef.current = enabled;
+    // Any explicit toggle or external transition to enabled disarms
+    // pending login auto-enablement so a later deliberate Off is preserved.
+    if (enabled || manualToggleSeq !== lastManualToggleSeqRef.current) {
+      autoEnableRef.current = false;
+    }
+    lastManualToggleSeqRef.current = manualToggleSeq;
+  }, [enabled, manualToggleSeq]);
+  return {
+    arm: () => {
+      autoEnableRef.current = !latestEnabledRef.current;
+    },
+    clear: () => {
+      autoEnableRef.current = false;
+    },
+    shouldEnable: () => autoEnableRef.current && !latestEnabledRef.current,
+  };
+}
+
+function manualToggleSeqFor(
+  counts: Readonly<Partial<Record<ProviderId, number>>>,
+  providerId: ProviderId,
+): number {
+  return counts[providerId] ?? 0;
+}
+
 function SignInToEnableButton(props: {
   readonly state: ProviderCliState;
+  readonly manualToggleSeq: number;
   /** True while the parent's `providers.setEnabled` is in flight - see
    *  `isPending` below for why this button has to know. */
   readonly enablementPending: boolean;
@@ -827,7 +866,12 @@ function SignInToEnableButton(props: {
   readonly isLocalHost: boolean;
   readonly onEnable: (providerId: ProviderId) => void;
 }) {
-  const { state, enablementPending, isLocalHost, onEnable } = props;
+  const { state, manualToggleSeq, enablementPending, isLocalHost, onEnable } =
+    props;
+  const autoEnable = usePendingOnboardingAutoEnable(
+    state.enabled,
+    manualToggleSeq,
+  );
   const supportsLoginOwnership = useProvidersLoginOwnership();
   const loginClient = useOptionalHostClient();
   const startLogin = useProvidersStartLogin();
@@ -948,6 +992,7 @@ function SignInToEnableButton(props: {
     // dropped explicitly or it outlives the attempt it belongs to.
     awaitLogin.reset();
     setWaitingLogin(null);
+    autoEnable.arm();
     // Start, then await the honest completion edge, then ENABLE.
     //
     // That third step is not a convenience, it is the whole contract: signing
@@ -1052,9 +1097,11 @@ function SignInToEnableButton(props: {
             completion.state !== null &&
             isProviderAmbientAuthenticated(completion.state)
           ) {
+            const shouldEnable = autoEnable.shouldEnable();
+            autoEnable.clear();
             setWaitingLogin(null);
             setSettling(false);
-            if (!state.enabled) onEnable(providerId);
+            if (shouldEnable) onEnable(providerId);
             return;
           }
           if (
@@ -1246,6 +1293,9 @@ export function OnboardingDetectedAgents() {
   const setEnabled = useProvidersSetEnabled();
   const [pinnedOrder, setPinnedOrder] =
     useState<ReadonlyArray<OrderedProvider> | null>(null);
+  const [manualToggleSeqByProvider, setManualToggleSeqByProvider] = useState<
+    Partial<Record<ProviderId, number>>
+  >({});
   // A disabled query (no host bound yet) never leaves `pending` with an idle
   // fetch, and a hard query error leaves no data; surface both honestly as
   // "Unavailable" instead of an eternal "Detecting…".
@@ -1270,6 +1320,17 @@ export function OnboardingDetectedAgents() {
       enabled,
       profileAction: null,
     });
+  };
+  const handleManualToggle = (
+    providerId: ProviderId,
+    enabled: boolean,
+  ): void => {
+    if (setEnabled.isPending) return;
+    setManualToggleSeqByProvider((prev) => ({
+      ...prev,
+      [providerId]: manualToggleSeqFor(prev, providerId) + 1,
+    }));
+    handleSetEnabled(providerId, enabled);
   };
   // Enabled providers first. The host's one-time seeding enables only the
   // accounts the user actually has, so without this the two or three rows that
@@ -1340,6 +1401,10 @@ export function OnboardingDetectedAgents() {
             {providerSupportsOnboardingSignIn(state, installDetected) ? (
               <SignInToEnableButton
                 state={state}
+                manualToggleSeq={manualToggleSeqFor(
+                  manualToggleSeqByProvider,
+                  providerId,
+                )}
                 isLocalHost={isLocalHost}
                 enablementBlocked={setEnabled.isPending}
                 enablementPending={
@@ -1358,7 +1423,7 @@ export function OnboardingDetectedAgents() {
       onSelect:
         state === undefined || setEnabled.isPending || disablingLastEnabled
           ? null
-          : (providerId) => handleSetEnabled(providerId, !enabled),
+          : (providerId) => handleManualToggle(providerId, !enabled),
     };
   });
 
