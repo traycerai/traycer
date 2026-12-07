@@ -63,7 +63,12 @@ vi.mock("@/lib/host", async (importOriginal) => {
     ...actual,
     useHostBinding: () => ({
       auth: mocks.auth,
-      directory: { refresh: mocks.refreshDirectory },
+      directory: {
+        refresh: mocks.refreshDirectory,
+        findById: () => null,
+        getLocalHostId: () => null,
+        onChange: () => ({ dispose: () => undefined }),
+      },
     }),
   };
 });
@@ -98,6 +103,8 @@ function ownershipResult(): HostOwnershipResult {
       owner: TEAM_OWNER,
       kind: "personal",
       remoteAccess: false,
+      sharingGeneration: null,
+      environmentId: null,
     },
   };
 }

@@ -1,13 +1,16 @@
 import {
   useMutation,
   useQueryClient,
+  type QueryClient,
   type UseMutationResult,
 } from "@tanstack/react-query";
 import {
   readHarnessConnectionKind,
   readManagedProfileBinding,
+  unlinkConfigurationPlanForHost,
   type ManagedProfileBinding,
 } from "@traycer-clients/shared/environment/configuration-settings";
+import { writeForExpectedHost } from "@traycer-clients/shared/environment/expected-host";
 import {
   SETTINGS_REFUSED_MESSAGE,
   type EnvironmentCloud,
@@ -20,13 +23,11 @@ import type {
   ProviderId,
   ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
-import {
-  beginEnvironmentCloudOperation,
-  useEnvironmentCloud,
-} from "@/hooks/environment/use-environment-cloud";
+import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
 import { environmentCloudHostError } from "@/lib/environment/environment-cloud-calls";
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";
+import { expectedHostOf } from "@/lib/host/expected-host";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
 import { retireProfileUsage } from "@/lib/rate-limits/retire-profile-usage";
 import { toastFromHostError } from "@/lib/host-error-toast";
@@ -146,53 +147,73 @@ const SIGN_OUT_METHOD = "providers.signOutProfile";
 
 /**
  * Ends the entry's connection at authn. Sends the entry's binding version, not the row's presence counter (this
- * computer's); no entry means it is already disconnected. Answers whether
- * this call ended the connection.
+ * computer's); no entry means it is already disconnected. The unlink names this
+ * computer, so it lands only while the computer is still in the environment; a
+ * refusal runs the whole check once more only if the computer is still there.
+ * Answers whether this call ended the connection.
  */
 async function disconnect(
   client: HostClient<HostRpcRegistry>,
   cloud: EnvironmentCloud | null,
   connection: BrokeredProfileConnection,
+  queryClient: QueryClient,
 ): Promise<boolean> {
-  const assertBound = (): Promise<void> =>
-    assertBoundTo(client, connection.environmentId);
-  await assertBound();
-  const harness = providerIdToGuiHarnessId(connection.providerId);
-  const binding = await readOnSignIn(cloud, (signedIn) =>
-    readManagedProfileBinding(
-      signedIn,
-      connection.environmentId,
-      harness,
-      connection.environmentProfileId,
-    ),
-  );
-  await assertBound();
-  if (binding === null) return false;
-  const match = rowAccountMatch(connection, binding);
-  if (match === "other") throw bindingChanged();
-  if (match === "setup-token") {
-    const kind = await readOnSignIn(cloud, (signedIn) =>
-      readHarnessConnectionKind(
+  const { environmentId } = connection;
+  const disconnectIn = async (
+    hostId: string | null,
+  ): Promise<"unlinked" | "already_disconnected" | "host_not_bound"> => {
+    const assertBound = (): Promise<void> =>
+      assertBoundTo(client, environmentId);
+    await assertBound();
+    const harness = providerIdToGuiHarnessId(connection.providerId);
+    const binding = await readOnSignIn(cloud, (signedIn) =>
+      readManagedProfileBinding(
         signedIn,
-        connection.environmentId,
+        environmentId,
         harness,
-        binding.entryProfileId,
+        connection.environmentProfileId,
       ),
     );
     await assertBound();
-    if (kind !== "setup_token") throw bindingChanged();
-  }
-  if (typeof binding.bindingVersion !== "number") throw refusedDisconnect();
-  const send = beginEnvironmentCloudOperation(
-    cloud === null ? null : () => cloud,
+    if (binding === null) return "already_disconnected";
+    const match = rowAccountMatch(connection, binding);
+    if (match === "other") throw bindingChanged();
+    if (match === "setup-token") {
+      const kind = await readOnSignIn(cloud, (signedIn) =>
+        readHarnessConnectionKind(
+          signedIn,
+          environmentId,
+          harness,
+          binding.entryProfileId,
+        ),
+      );
+      await assertBound();
+      if (kind !== "setup_token") throw bindingChanged();
+    }
+    const bindingVersion = binding.bindingVersion;
+    if (typeof bindingVersion !== "number") throw refusedDisconnect();
+    const answer = await readOnSignIn(cloud, (signedIn) =>
+      unlinkConfigurationPlanForHost(
+        signedIn,
+        environmentId,
+        binding.entryProfileId,
+        bindingVersion,
+        hostId,
+      ),
+    );
+    if (answer.outcome === "forbidden") throw refusedDisconnect();
+    if (answer.outcome === "host_not_bound") return "host_not_bound";
+    return answer.outcome === "unlinked" ? "unlinked" : "already_disconnected";
+  };
+  const outcome = await writeForExpectedHost(
+    environmentId,
+    expectedHostOf(client, client.getActiveHostId(), queryClient),
+    disconnectIn,
+    (answer) => answer === "host_not_bound",
   );
-  const answer = await send(UNLINK_METHOD, {
-    environmentId: connection.environmentId,
-    profileId: binding.entryProfileId,
-    expectedBindingVersion: binding.bindingVersion,
-  });
-  if (answer.outcome === "forbidden") throw refusedDisconnect();
-  return answer.outcome === "unlinked";
+  // A second refusal is the one any other 409 from this unlink gives.
+  if (outcome === "host_not_bound") throw bindingChanged();
+  return outcome === "unlinked";
 }
 
 /**
@@ -221,6 +242,7 @@ export function useSignOutBrokeredProfile(): UseMutationResult<
         client,
         source === null ? null : source(),
         connection,
+        queryClient,
       );
       await withHostMutationErrorBoundary(SIGN_OUT_METHOD, async () => {
         try {

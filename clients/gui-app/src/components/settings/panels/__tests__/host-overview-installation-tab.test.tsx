@@ -673,7 +673,7 @@ describe("Overview ▸ Installation — account facts", () => {
     ).toBe("under $0.01 an hour");
     expect(
       within(facts).getByTestId("sandbox-card-idle").textContent,
-    ).toContain("Destroyed after 30 min idle");
+    ).toContain("Destroyed after 10 min idle");
     expect(
       within(facts).getByTestId("sandbox-card-last-active").textContent,
     ).toBe("No activity reported yet");

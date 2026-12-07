@@ -227,6 +227,11 @@ describe("useSkillEnvironmentRoute", () => {
     [{ outcome: "not_served", reason: null }, /isn't running Acme/],
     [{ outcome: "refused", reason: "read_only" }, /review-pr/],
     [{ outcome: "refused", reason: "too_large" }, /Couldn't add/],
+    [{ outcome: "refused", reason: "no_skill_md" }, /Couldn't add/],
+    [
+      { outcome: "refused", reason: "not_ready" },
+      /isn't ready to change these settings yet/,
+    ],
     [{ outcome: "forbidden", reason: null }, /Only Acme's editors/],
   ])("words the refusal %j", async (answer, words) => {
     route.binding = TEAM_BINDING;

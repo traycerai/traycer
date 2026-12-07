@@ -371,7 +371,9 @@ export function acquireRemoteSession<
 >(
   identity: RemoteSessionIdentity,
   policy: RemoteSessionAcquirePolicy,
-  createSession: () => IRemoteSession<RpcRegistry, StreamRegistry>,
+  createSession: (
+    hasObserver: () => boolean,
+  ) => IRemoteSession<RpcRegistry, StreamRegistry>,
 ): IRemoteSession<RpcRegistry, StreamRegistry> {
   const key = remoteSessionCacheKey(identity);
   let entry = entriesByKey.get(key);
@@ -405,7 +407,9 @@ export function acquireRemoteSession<
     notifyReadinessChanged();
   }
   if (entry === undefined) {
-    const session = createSession();
+    const session = createSession(
+      () => entry !== undefined && !entry.superseded && entry.refCount > 0,
+    );
     const created: CacheEntry = {
       parkRetained: false,
       endParkObservation: null,

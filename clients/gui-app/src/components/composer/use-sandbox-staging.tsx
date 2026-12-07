@@ -833,7 +833,7 @@ function agentTitleIn(state: OpenEpicState, agentId: string): string {
 
 /**
  * A sandbox row's own line: an agent sandbox says who created it and when it
- * goes (`Agent sandbox · created by Planner · destroys itself after 30 idle
+ * goes (`Agent sandbox · created by Planner · destroys itself after 10 idle
  * min`); one the person started says whose it is and what it cost today
  * (`Personal · $0.03 today`). A computer has none here.
  */

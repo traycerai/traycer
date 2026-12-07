@@ -112,6 +112,7 @@ import { providerRowUnreadableCopy } from "./provider-row-reset-copy";
 import {
   defaultSelectedProfileId,
   profileCommitId,
+  profileSignInWithheld,
   removedProfilesForProvider,
   resolvedProfileRow,
   type RemovedProviderProfile,
@@ -1580,10 +1581,13 @@ function ProviderDetail({
           removedProfiles,
           initialProfileId,
         );
+  // A link that asked for a sign-in was armed from an older read: an account
+  // that now reads waiting opens on its row without starting one.
   const shouldStartInReauth =
     initialSignIn &&
     focusedProfile !== null &&
     selectedProfileId === profileCommitId(focusedProfile) &&
+    !profileSignInWithheld(focusedProfile) &&
     canAddProfile;
   const enabledProviderCount = providers.filter(
     (provider) => provider.enabled,

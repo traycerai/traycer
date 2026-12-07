@@ -11,11 +11,13 @@ import {
 const ME_PATH = "api/v3/environments/me";
 const ITEMS_PATH = "api/v3/environments/env-me/items";
 const SECRETS_PATH = "api/v3/environments/env-me/secrets";
+const PROFILE_RECORDS_PATH = "api/v3/environments/env-me/profile-records";
 
 interface Personal {
   readonly me: { readonly status: number; readonly body: unknown };
   readonly rows: Readonly<Record<string, readonly unknown[]>>;
   readonly secrets: readonly unknown[];
+  readonly profileRecords?: { readonly status: number; readonly body: unknown };
 }
 
 function personalCloud(personal: Personal): {
@@ -46,6 +48,14 @@ function personalCloud(personal: Personal): {
           status: 200,
           text: JSON.stringify({ secrets: personal.secrets, removed: [] }),
         };
+      if (path === PROFILE_RECORDS_PATH) {
+        return personal.profileRecords === undefined
+          ? { status: 404, text: "{}" }
+          : {
+              status: personal.profileRecords.status,
+              text: JSON.stringify(personal.profileRecords.body),
+            };
+      }
       return { status: 404, text: "{}" };
     },
   };
@@ -89,11 +99,13 @@ describe("readPersonalForMove", () => {
     });
 
     await expect(readPersonalForMove(cloud)).resolves.toEqual({
-      items: [
-        { kind: "variable", key: "NODE_ENV", os: null, value: "production" },
-        { kind: "shell", key: "zsh", os: null, value: { path: "/bin/zsh" } },
-      ],
-      holdsSecrets: true,
+      personal: {
+        items: [
+          { kind: "variable", key: "NODE_ENV", os: null, value: "production" },
+          { kind: "shell", key: "zsh", os: null, value: { path: "/bin/zsh" } },
+        ],
+        holdsSecrets: true,
+      },
     });
   });
 
@@ -101,9 +113,52 @@ describe("readPersonalForMove", () => {
     const { cloud } = personalCloud({ me: FOUND_ME, rows: {}, secrets: [] });
 
     await expect(readPersonalForMove(cloud)).resolves.toEqual({
-      items: [],
-      holdsSecrets: false,
+      personal: { items: [], holdsSecrets: false },
     });
+  });
+
+  it("passes only live Personal provider keys to the move plan", async () => {
+    const { cloud, requested } = personalCloud({
+      me: FOUND_ME,
+      rows: {},
+      secrets: [],
+      profileRecords: {
+        status: 200,
+        body: {
+          enabled: true,
+          environmentRevision: "9",
+          records: [],
+          removed: [],
+          aliases: [],
+          providerKeys: [
+            {
+              profileId: "openrouter-profile",
+              providerId: "openrouter",
+              state: "live",
+              signInNumber: "1",
+              recordRevision: "3",
+              personIntentNumber: "0",
+              removedAt: null,
+            },
+            {
+              profileId: "cursor-profile",
+              providerId: "cursor",
+              state: "removed",
+              signInNumber: "1",
+              recordRevision: "4",
+              personIntentNumber: "1",
+              removedAt: 1_700_000_000_000,
+            },
+          ],
+        },
+      },
+    });
+
+    await expect(readPersonalForMove(cloud)).resolves.toEqual({
+      personal: { items: [], holdsSecrets: false },
+      providerKeysInUse: ["openrouter"],
+    });
+    expect(requested).toContain(PROFILE_RECORDS_PATH);
   });
 
   it("is null, and reads no item, when Personal cannot be found on the sign-in", async () => {

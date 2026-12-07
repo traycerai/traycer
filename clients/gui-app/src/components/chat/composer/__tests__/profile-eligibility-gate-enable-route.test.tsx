@@ -194,9 +194,13 @@ describe("the chat and landing composers' Enable profile", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Enable profile" }));
 
+    const readEnvironmentId: unknown = expect.any(Function);
     await waitFor(() =>
       expect(auth.setProfileRecordEnabled).toHaveBeenCalledWith(
-        "record-environment",
+        {
+          environmentId: "record-environment",
+          expectedHost: { hostId: HOST.hostId, readEnvironmentId },
+        },
         "claude",
         { profileId: "shared-work", enabled: true },
         expect.any(AbortSignal),

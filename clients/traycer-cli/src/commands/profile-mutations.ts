@@ -149,6 +149,7 @@ export function buildProfileRenameCommand(opts: {
           profileId,
           label,
           null,
+          null,
         ),
       );
       if (named.kind !== "ok") throw recordActionError(named);
@@ -256,6 +257,7 @@ async function setRecordEnabled(
       profileId,
       enabled,
       null,
+      null,
     ),
   );
   if (result.kind === "ok" && result.enabled !== null)
@@ -351,6 +353,7 @@ export function buildProfileRemoveCommand(opts: {
           target.environmentId,
           providerId,
           profileId,
+          null,
           null,
         ),
       );

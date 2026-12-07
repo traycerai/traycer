@@ -1,3 +1,4 @@
+import { previousAccountHoldMayBePresent } from "../host/previous-account-probe";
 import {
   hostDoctorResponseSchema,
   type HostDoctorIssue,
@@ -16,6 +17,12 @@ import {
   publishedHostProcessGone,
 } from "../host/pid-metadata";
 import { readServingState, servingStateMessage } from "../host/serving-state";
+import {
+  PREVIOUS_ACCOUNT_STILL_HERE,
+  previousAccountDoctorMessage,
+  readPreviousAccount,
+  REMOVE_PREVIOUS_COMMAND,
+} from "../host/previous-account";
 import {
   callHostRpcWithDispatch,
   parseCanonicalHostResponse,
@@ -71,15 +78,18 @@ const LOCAL_ONLY_NOTICE =
 export const hostDoctorCommand: CommandFn = async (
   ctx,
 ): Promise<CommandResult> => {
-  const [local, hostIssues] = await Promise.all([
+  const [local, running] = await Promise.all([
     runDoctor({
       environment: ctx.runtime.environment,
       portConflictDeps: null,
     }),
     readRunningHostIssues(),
   ]);
+  const hostIssues = running?.kind === "issues" ? running.issues : null;
+  // On a held computer the hold's own read decides the words: the serving
+  // record speaks only when that read does not answer.
   const metadata =
-    hostIssues === null
+    hostIssues === null && running?.kind !== "held"
       ? await readHostPidMetadata(ctx.runtime.environment)
       : null;
   const serving =
@@ -90,8 +100,14 @@ export const hostDoctorCommand: CommandFn = async (
     serving?.state === "serving" && serving.authorizationRefused === "team";
   const personalRefusal =
     serving?.state === "serving" && serving.authorizationRefused === "personal";
+  // A hold read that answers not held is the host saying there is no hold:
+  // a record still naming the previous account's settings is not repeated.
   const servingIssues: readonly HostDoctorIssue[] =
-    serving?.state === "not_serving"
+    serving?.state === "not_serving" &&
+    !(
+      running?.kind === "not_held" &&
+      serving.reason === "previous_account_settings"
+    )
       ? [
           {
             code: "HOST_NOT_SERVING",
@@ -135,7 +151,9 @@ export const hostDoctorCommand: CommandFn = async (
   const report: HostDoctorReport = {
     issues:
       hostIssues === null
-        ? [...local.issues, ...servingIssues]
+        ? running?.kind === "held"
+          ? [...local.issues, running.issue]
+          : [...local.issues, ...servingIssues]
         : withThisProcessPathIssue(hostIssues, local.issues),
     lifecycle: local.lifecycle,
     localOnly: hostIssues === null,
@@ -193,7 +211,10 @@ function withThisProcessPathIssue(
  * for the whole response budget - the second reports locally.
  */
 async function readRunningHostIssues(): Promise<
-  readonly HostDoctorIssue[] | null
+  | { readonly kind: "issues"; readonly issues: readonly HostDoctorIssue[] }
+  | { readonly kind: "held"; readonly issue: HostDoctorIssue }
+  | { readonly kind: "not_held" }
+  | null
 > {
   const metadata = await readHostPidMetadata(config.environment);
   if (metadata !== null && metadata.pid === process.ppid) return null;
@@ -226,7 +247,9 @@ async function readRunningHostIssues(): Promise<
     );
     // `triviallyGreenIssueCodes` is a vantage hint for a remote viewer; this
     // command reads the host it shares a machine with and prints every issue.
-    return response.status === "ok" ? response.issues : null;
+    return response.status === "ok"
+      ? { kind: "issues", issues: response.issues }
+      : null;
   } catch (err) {
     createCliLogger(config.environment).info(
       "Host doctor fell back to the local verdict",
@@ -235,7 +258,24 @@ async function readRunningHostIssues(): Promise<
         errorName: errorFromUnknown(err).name,
       },
     );
-    return null;
+    const hold = (await previousAccountHoldMayBePresent(config.environment))
+      ? await readPreviousAccount().catch(() => null)
+      : null;
+    if (hold === null) return null;
+    return hold.held
+      ? {
+          kind: "held",
+          issue: {
+            code: DOCTOR_ISSUE_CODES.PREVIOUS_ACCOUNT_SETTINGS,
+            severity: "error",
+            title: PREVIOUS_ACCOUNT_STILL_HERE,
+            message: previousAccountDoctorMessage(hold),
+            terminalCommand: REMOVE_PREVIOUS_COMMAND,
+            fixAction: null,
+            details: null,
+          },
+        }
+      : { kind: "not_held" };
   }
 }
 
@@ -251,6 +291,17 @@ function renderHumanReport(report: HostDoctorReport): string {
     );
   }
   for (const issue of issues) {
+    if (
+      issue.code === DOCTOR_ISSUE_CODES.PREVIOUS_ACCOUNT_SETTINGS &&
+      issue.terminalCommand !== null
+    ) {
+      lines.push(
+        `✗ ${issue.code} ${issue.message}`,
+        `  Fix: ${issue.terminalCommand}`,
+        "",
+      );
+      continue;
+    }
     lines.push(`[${issue.severity.toUpperCase()}] ${issue.title}`);
     lines.push(`  code: ${issue.code}`);
     if (

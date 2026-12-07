@@ -15,8 +15,7 @@ export interface ChatIndicatorHostScope {
  * The scopes for a set of tabs, one per distinct host, ids de-duplicated.
  *
  * Sorted by host id and by chat id so a re-render that only reorders tabs
- * produces the same scopes - the fan-out's depth and each layer's request would
- * otherwise churn on a drag.
+ * produces the same scopes and requests on a drag.
  */
 export function chatIndicatorHostScopes(
   entries: ReadonlyArray<{ readonly hostId: string; readonly chatId: string }>,

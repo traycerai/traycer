@@ -9,11 +9,14 @@
  * push becomes the GUI's activation envelope - buffered across cold start.
  */
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
+import type { AppInfo } from "@capacitor/app";
+import type { DeviceInfo } from "@capacitor/device";
 import type { Event } from "@sentry/browser";
 import {
   close,
   createTransport,
   flush,
+  getClient,
   getCurrentScope,
   getGlobalScope,
   getIsolationScope,
@@ -46,6 +49,30 @@ import {
   type PushTokenSource,
   type SystemResumeSource,
 } from "../src/push-registration";
+import { attachBuildAndPhoneDetails } from "../src/sentry";
+
+const phoneMocks = vi.hoisted(() => ({
+  deviceGetInfo: vi.fn(),
+  appGetInfo: vi.fn(),
+}));
+
+vi.mock("@capacitor/device", () => ({
+  Device: {
+    getInfo: phoneMocks.deviceGetInfo,
+  },
+}));
+
+vi.mock("@capacitor/app", () => ({
+  App: {
+    getInfo: phoneMocks.appGetInfo,
+  },
+}));
+
+function clearSentryScopes(): void {
+  getGlobalScope().clear();
+  getIsolationScope().clear();
+  getCurrentScope().clear();
+}
 
 const AUTHN_URL = "http://localhost:32350";
 
@@ -2024,7 +2051,13 @@ describe("MobilePushRegistration failure and refresh", () => {
   });
 
   it("sends a sanitized registration failure and drops raw plugin and network text", async () => {
+    // `approved` is module state. This case wants the empty record, and the
+    // case below fills it, so load a fresh module rather than depend on order.
+    vi.resetModules();
+    const { MobilePushRegistration: FreshRegistration } =
+      await import("../src/push-registration");
     const bodies: Array<string | Uint8Array> = [];
+    clearSentryScopes();
     init({
       dsn: "https://public@o0.ingest.sentry.io/0",
       defaultIntegrations: false,
@@ -2054,11 +2087,19 @@ describe("MobilePushRegistration failure and refresh", () => {
       });
       getCurrentScope().setExtra("plugin", "current-scope-extra-secret");
       getCurrentScope().addBreadcrumb({ message: "breadcrumb-secret" });
-      getGlobalScope().addEventProcessor((event: Event) => {
+      let seededFailure = false;
+      getClient()?.addEventProcessor((event: Event) => {
+        seededFailure = true;
         event.user = { email: "processor-secret@example.com" };
         event.request = { url: "https://secret.example/raw-plugin-token" };
         event.breadcrumbs = [{ message: "processor-breadcrumb-secret" }];
-        event.contexts = { secret: { value: "context-secret" } };
+        event.contexts = {
+          secret: { value: "context-secret" },
+          device: {
+            name: "secret-device-name",
+            device_unique_identifier: "secret-device-id",
+          },
+        };
         event.extra = { raw: "network-body-secret" };
         return event;
       });
@@ -2067,7 +2108,7 @@ describe("MobilePushRegistration failure and refresh", () => {
         permission: "granted",
         afterRequest: "granted",
       });
-      const push = new MobilePushRegistration({
+      const push = new FreshRegistration({
         plugin,
         authnBaseUrl: AUTHN_URL,
         platform: "ios",
@@ -2089,6 +2130,7 @@ describe("MobilePushRegistration failure and refresh", () => {
       await flush(2_000);
 
       const events = failureEvents(bodies);
+      expect(seededFailure).toBe(true);
       expect(
         events.map((event) => readTag(event, "push.failure")).sort(),
       ).toEqual(["provider-error", "upload-error"]);
@@ -2099,8 +2141,9 @@ describe("MobilePushRegistration failure and refresh", () => {
         expect(event).not.toHaveProperty("breadcrumbs");
         expect(event).not.toHaveProperty("extra");
         expect(event).not.toHaveProperty("request");
-        // The SDK attaches its own trace after the allowlist. The seeded
-        // context must not survive that.
+        // The SDK attaches its own trace after the reporter rebuilds the
+        // event from the approved record. The seeded context must not
+        // survive that.
         const contexts = event["contexts"];
         if (isPlainRecord(contexts)) {
           expect(contexts).not.toHaveProperty("secret");
@@ -2110,6 +2153,164 @@ describe("MobilePushRegistration failure and refresh", () => {
         expect(text).not.toContain("SECRET");
       }
     } finally {
+      clearSentryScopes();
+      await close();
+    }
+  });
+
+  it("keeps the commit tag and phone contexts on a sanitized registration failure", async () => {
+    const commit = "9e22d16369e50665faa2bc7fc3c3caf25513046a";
+    const deviceName = "PERSONAL-PHONE-NAME";
+    const appDisplayName = "APP-DISPLAY-NAME";
+    const memUsed = 8675309;
+    const device: DeviceInfo = {
+      name: deviceName,
+      model: "iPhone17,2",
+      platform: "ios",
+      operatingSystem: "ios",
+      osVersion: "18.6.2",
+      manufacturer: "Apple",
+      isVirtual: false,
+      memUsed,
+      webViewVersion: "18.6.2",
+    };
+    const app: AppInfo = {
+      name: appDisplayName,
+      id: "ai.traycer.app.ios",
+      build: "42",
+      version: "1.5.7",
+    };
+    const deviceRead = Promise.resolve(device);
+    const appRead = Promise.resolve(app);
+    phoneMocks.deviceGetInfo.mockReturnValue(deviceRead);
+    phoneMocks.appGetInfo.mockReturnValue(appRead);
+
+    const bodies: Array<string | Uint8Array> = [];
+    clearSentryScopes();
+    init({
+      dsn: "https://public@o0.ingest.sentry.io/0",
+      defaultIntegrations: false,
+      integrations: [],
+      transport: (options) =>
+        createTransport(
+          options,
+          (request: { readonly body: string | Uint8Array }) => {
+            bodies.push(request.body);
+            return Promise.resolve({
+              statusCode: 200,
+              headers: {
+                "x-sentry-rate-limits": null,
+                "retry-after": null,
+              },
+            });
+          },
+        ),
+    });
+    try {
+      attachBuildAndPhoneDetails(commit);
+      await Promise.all([deviceRead, appRead]);
+      getGlobalScope().setUser({
+        id: "user-secret-id",
+        email: "secret-user@example.com",
+      });
+      getIsolationScope().setContext("account", {
+        token: "isolation-context-secret",
+      });
+      getCurrentScope().setExtra("plugin", "current-scope-extra-secret");
+      getCurrentScope().addBreadcrumb({ message: "breadcrumb-secret" });
+      // Edits the scope's own objects. A shared reference with the approved
+      // record would carry these strings out on the rebuilt event.
+      let plantedOnScopeCopies = false;
+      getClient()?.addEventProcessor((event: Event) => {
+        const deviceContext = event.contexts?.["device"];
+        const appContext = event.contexts?.["app"];
+        if (isPlainRecord(deviceContext) && isPlainRecord(appContext)) {
+          deviceContext["name"] = "PLANTED-DEVICE-NAME";
+          deviceContext["device_unique_identifier"] = "PLANTED-DEVICE-ID";
+          deviceContext["model"] = "PLANTED-MODEL";
+          appContext["planted_field"] = "PLANTED-APP-FIELD";
+          plantedOnScopeCopies = true;
+        }
+        event.request = { url: "https://secret.example/raw-plugin-token" };
+        return event;
+      });
+
+      const plugin = fakePlugin({
+        permission: "granted",
+        afterRequest: "granted",
+      });
+      const push = new MobilePushRegistration({
+        plugin,
+        authnBaseUrl: AUTHN_URL,
+        platform: "ios",
+        environment: "sandbox",
+        registerToken: async () => OK,
+        removeToken: async () => OK,
+      });
+      const source = new FakeTokenSource();
+      await source.setSignedIn(credentials("user-1", "bearer-1"));
+      push.start(source, NO_RESUME);
+      await drain();
+      plugin.emitRegistrationError("plugin-says-SECRET-apns");
+      await drain();
+      expect(push.registrationState()).toBe("failed");
+      await flush(2_000);
+
+      const events = failureEvents(bodies);
+      expect(plantedOnScopeCopies).toBe(true);
+      expect(events).toHaveLength(1);
+      const event = events[0];
+      if (event === undefined) {
+        throw new Error("missing failure event");
+      }
+      expect(event["tags"]).toEqual({
+        commit,
+        "push.failure": "provider-error",
+      });
+      const contexts = event["contexts"];
+      if (!isPlainRecord(contexts)) {
+        throw new Error("failure event has no contexts");
+      }
+      // The reporter returns the approved copies. The SDK adds `trace` after
+      // that.
+      expect(Object.keys(contexts).sort()).toEqual([
+        "app",
+        "browser",
+        "device",
+        "os",
+        "trace",
+      ]);
+      expect(contexts["device"]).toEqual({
+        model: "iPhone17,2",
+        manufacturer: "Apple",
+        simulator: false,
+      });
+      expect(contexts["os"]).toEqual({ name: "iOS", version: "18.6.2" });
+      expect(contexts["browser"]).toEqual({
+        name: "WebView",
+        version: "18.6.2",
+      });
+      expect(contexts["app"]).toEqual({
+        app_identifier: "ai.traycer.app.ios",
+        app_version: "1.5.7",
+        app_build: "42",
+      });
+      expect(event).not.toHaveProperty("user");
+      expect(event).not.toHaveProperty("breadcrumbs");
+      expect(event).not.toHaveProperty("extra");
+      expect(event).not.toHaveProperty("request");
+      const text = JSON.stringify(event);
+      expect(text).not.toContain("PLANTED-DEVICE-NAME");
+      expect(text).not.toContain("PLANTED-DEVICE-ID");
+      expect(text).not.toContain("PLANTED-MODEL");
+      expect(text).not.toContain("PLANTED-APP-FIELD");
+      expect(text).not.toContain(deviceName);
+      expect(text).not.toContain(appDisplayName);
+      expect(text).not.toContain(String(memUsed));
+      expect(text).not.toContain("SECRET");
+      expect(text).not.toContain("secret");
+    } finally {
+      clearSentryScopes();
       await close();
     }
   });

@@ -1,6 +1,63 @@
-import { describe, expect, it } from "vitest";
-import type { Breadcrumb, ErrorEvent } from "@sentry/browser";
-import { sentryInitOptions, type SentryBakedConfig } from "../src/sentry";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { AppInfo } from "@capacitor/app";
+import type { DeviceInfo } from "@capacitor/device";
+import { type Breadcrumb, type ErrorEvent } from "@sentry/browser";
+import {
+  attachBuildAndPhoneDetails,
+  sentryInitOptions,
+  type SentryBakedConfig,
+} from "../src/sentry";
+import {
+  capturedEvent,
+  fieldOf,
+  resetSentry,
+  startClient,
+} from "./sentry-test-support";
+
+const nativeMocks = vi.hoisted(() => ({
+  deviceGetInfo: vi.fn(),
+  appGetInfo: vi.fn(),
+}));
+
+vi.mock("@capacitor/device", () => ({
+  Device: {
+    getInfo: nativeMocks.deviceGetInfo,
+  },
+}));
+
+vi.mock("@capacitor/app", () => ({
+  App: {
+    getInfo: nativeMocks.appGetInfo,
+  },
+}));
+
+const COMMIT = "9e22d16369e50665faa2bc7fc3c3caf25513046a";
+const DEVICE_NAME = "PERSONAL-PHONE-NAME";
+const APP_DISPLAY_NAME = "APP-DISPLAY-NAME";
+const MEM_USED = 8675309;
+
+function deviceInfo(): DeviceInfo {
+  return {
+    name: DEVICE_NAME,
+    model: "iPhone17,2",
+    platform: "ios",
+    operatingSystem: "ios",
+    osVersion: "18.6.2",
+    manufacturer: "Apple",
+    isVirtual: false,
+    memUsed: MEM_USED,
+    webViewVersion: "18.6.2",
+  };
+}
+
+function appInfo(): AppInfo {
+  return {
+    name: APP_DISPLAY_NAME,
+    id: "ai.traycer.app.ios",
+    build: "42",
+    version: "1.5.7",
+  };
+}
 
 const environments: ReadonlyArray<SentryBakedConfig["environment"]> = [
   "dev",
@@ -12,7 +69,10 @@ describe("sentryInitOptions", () => {
   it.each(environments)(
     "returns null for an empty DSN in the %s environment",
     (environment) => {
-      const config: SentryBakedConfig = { sentryDsn: "", environment };
+      const config: SentryBakedConfig = {
+        sentryDsn: "",
+        environment,
+      };
       expect(sentryInitOptions(config)).toBeNull();
     },
   );
@@ -70,7 +130,7 @@ describe("sentryInitOptions", () => {
     );
   });
 
-  it("reduces a fetch breadcrumb URL to origin and path at record time", () => {
+  it("cuts a fetch breadcrumb URL to its origin at record time", () => {
     const options = sentryInitOptions({
       sentryDsn: "https://example.ingest.sentry.io/1",
       environment: "staging",
@@ -79,8 +139,8 @@ describe("sentryInitOptions", () => {
     const beforeBreadcrumb = options?.beforeBreadcrumb;
     expect(beforeBreadcrumb).toBeTypeOf("function");
     if (beforeBreadcrumb === undefined) return;
-    // The link-login sign-in code travels in a query string; the browser SDK
-    // records the full fetch URL. The hook must drop the query.
+    // Called directly, so the shared scrub does not run again afterwards.
+    // The link-login sign-in code is in the query of the URL the SDK records.
     const breadcrumb: Breadcrumb = {
       category: "fetch",
       data: {
@@ -91,9 +151,8 @@ describe("sentryInitOptions", () => {
     };
     const kept = beforeBreadcrumb(breadcrumb, {});
     expect(kept).toBe(breadcrumb);
-    expect(breadcrumb.data?.["url"]).toBe(
-      "https://authn.test/api/v3/auth/link/status",
-    );
+    expect(breadcrumb.data?.["url"]).toBe("https://authn.test");
+    expect(JSON.stringify(kept)).not.toContain("/api/v3/auth/link/status");
   });
 
   it("registers the transaction and span hooks even with no tracing", () => {
@@ -112,5 +171,174 @@ describe("sentryInitOptions", () => {
     });
 
     expect(() => sentryInitOptions(config)).not.toThrow();
+  });
+});
+
+const APP_CONTEXT = {
+  app_identifier: "ai.traycer.app.ios",
+  app_version: "1.5.7",
+  app_build: "42",
+};
+
+function useNativeReads(
+  device: Promise<DeviceInfo>,
+  app: Promise<AppInfo>,
+): void {
+  nativeMocks.deviceGetInfo.mockReturnValue(device);
+  nativeMocks.appGetInfo.mockReturnValue(app);
+}
+
+describe("phone details on a captured crash", () => {
+  beforeEach(async () => {
+    await resetSentry();
+    nativeMocks.deviceGetInfo.mockReset();
+    nativeMocks.appGetInfo.mockReset();
+  });
+
+  it("tags the commit and sends the phone contexts, not the device name", async () => {
+    const device = Promise.resolve(deviceInfo());
+    const app = Promise.resolve(appInfo());
+    useNativeReads(device, app);
+
+    const sent = startClient("staging");
+    attachBuildAndPhoneDetails(COMMIT);
+    await Promise.all([device, app]);
+    const event = await capturedEvent(sent);
+    const contexts = fieldOf(event, "contexts");
+
+    expect(fieldOf(fieldOf(event, "tags"), "commit")).toBe(COMMIT);
+    expect(fieldOf(contexts, "device")).toEqual({
+      model: "iPhone17,2",
+      manufacturer: "Apple",
+      simulator: false,
+    });
+    expect(fieldOf(contexts, "os")).toEqual({
+      name: "iOS",
+      version: "18.6.2",
+    });
+    expect(fieldOf(contexts, "browser")).toEqual({
+      name: "WebView",
+      version: "18.6.2",
+    });
+    expect(fieldOf(contexts, "app")).toEqual(APP_CONTEXT);
+
+    // Both plugins return a name, and the device payload also carries the
+    // process's memory. A spread of either getInfo() would put them on the
+    // event.
+    const serialized = JSON.stringify(event);
+    expect(serialized).not.toContain(DEVICE_NAME);
+    expect(serialized).not.toContain(APP_DISPLAY_NAME);
+    expect(serialized).not.toContain(String(MEM_USED));
+    expect(serialized).not.toContain("memUsed");
+  });
+
+  it("keeps the app context when the device call fails, and a blank commit tags nothing", async () => {
+    const device = Promise.reject(new Error("device unavailable"));
+    const app = Promise.resolve(appInfo());
+    useNativeReads(device, app);
+
+    const sent = startClient("staging");
+    attachBuildAndPhoneDetails("");
+    await Promise.allSettled([device, app]);
+    const event = await capturedEvent(sent);
+    const contexts = fieldOf(event, "contexts");
+
+    expect(fieldOf(contexts, "app")).toEqual(APP_CONTEXT);
+    expect(fieldOf(contexts, "device")).toBeUndefined();
+    expect(fieldOf(contexts, "os")).toBeUndefined();
+    expect(fieldOf(contexts, "browser")).toBeUndefined();
+    expect(fieldOf(fieldOf(event, "tags"), "commit")).toBeUndefined();
+  });
+
+  it("keeps the device contexts when the app call fails", async () => {
+    const device = Promise.resolve(deviceInfo());
+    const app = Promise.reject(new Error("app unavailable"));
+    useNativeReads(device, app);
+
+    const sent = startClient("staging");
+    attachBuildAndPhoneDetails(COMMIT);
+    await Promise.allSettled([device, app]);
+    const event = await capturedEvent(sent);
+    const contexts = fieldOf(event, "contexts");
+
+    expect(fieldOf(fieldOf(event, "tags"), "commit")).toBe(COMMIT);
+    expect(fieldOf(contexts, "device")).toEqual({
+      model: "iPhone17,2",
+      manufacturer: "Apple",
+      simulator: false,
+    });
+    expect(fieldOf(contexts, "os")).toEqual({
+      name: "iOS",
+      version: "18.6.2",
+    });
+    expect(fieldOf(contexts, "browser")).toEqual({
+      name: "WebView",
+      version: "18.6.2",
+    });
+    expect(fieldOf(contexts, "app")).toBeUndefined();
+  });
+
+  it("sends the app context when the device read never settles", async () => {
+    const device = new Promise<DeviceInfo>(() => {});
+    const app = Promise.resolve(appInfo());
+    useNativeReads(device, app);
+
+    const sent = startClient("staging");
+    attachBuildAndPhoneDetails(COMMIT);
+    await app;
+    const event = await capturedEvent(sent);
+    const contexts = fieldOf(event, "contexts");
+
+    expect(fieldOf(fieldOf(event, "tags"), "commit")).toBe(COMMIT);
+    expect(fieldOf(contexts, "app")).toEqual(APP_CONTEXT);
+    expect(fieldOf(contexts, "device")).toBeUndefined();
+    expect(fieldOf(contexts, "os")).toBeUndefined();
+    expect(fieldOf(contexts, "browser")).toBeUndefined();
+  });
+
+  it("sends the device contexts when the app read never settles", async () => {
+    const device = Promise.resolve(deviceInfo());
+    const app = new Promise<AppInfo>(() => {});
+    useNativeReads(device, app);
+
+    const sent = startClient("staging");
+    attachBuildAndPhoneDetails(COMMIT);
+    await device;
+    const event = await capturedEvent(sent);
+    const contexts = fieldOf(event, "contexts");
+
+    expect(fieldOf(fieldOf(event, "tags"), "commit")).toBe(COMMIT);
+    expect(fieldOf(contexts, "device")).toEqual({
+      model: "iPhone17,2",
+      manufacturer: "Apple",
+      simulator: false,
+    });
+    expect(fieldOf(contexts, "os")).toEqual({
+      name: "iOS",
+      version: "18.6.2",
+    });
+    expect(fieldOf(contexts, "browser")).toEqual({
+      name: "WebView",
+      version: "18.6.2",
+    });
+    expect(fieldOf(contexts, "app")).toBeUndefined();
+  });
+
+  it("keeps the commit tag when both native calls fail", async () => {
+    const device = Promise.reject(new Error("device unavailable"));
+    const app = Promise.reject(new Error("app unavailable"));
+    useNativeReads(device, app);
+
+    const sent = startClient("staging");
+    attachBuildAndPhoneDetails(COMMIT);
+    await Promise.allSettled([device, app]);
+    const event = await capturedEvent(sent);
+    const contexts = fieldOf(event, "contexts");
+
+    expect(fieldOf(fieldOf(event, "tags"), "commit")).toBe(COMMIT);
+    expect(fieldOf(contexts, "device")).toBeUndefined();
+    expect(fieldOf(contexts, "os")).toBeUndefined();
+    expect(fieldOf(contexts, "browser")).toBeUndefined();
+    expect(fieldOf(contexts, "app")).toBeUndefined();
   });
 });

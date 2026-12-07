@@ -97,24 +97,11 @@ vi.mock("@/hooks/pr/use-owner-pr-references", () => ({
   useOwnerListPrReferences: () => OWNER_PR_REFERENCES,
 }));
 vi.mock(
-  "@/hooks/notifications/use-host-notification-indicators-query",
-  async (importOriginal) => {
-    const actual =
-      await importOriginal<
-        typeof import("@/hooks/notifications/use-host-notification-indicators-query")
-      >();
-    const { EMPTY_INDICATOR_STATE_RESPONSE } =
-      await import("@/stores/notifications/notification-indicator-state");
-    const frozen = {
-      data: EMPTY_INDICATOR_STATE_RESPONSE,
-      copy: { kind: "released" as const },
-      isPending: false,
-      isFetching: false,
-      error: null,
-      refetch: (): Promise<void> => Promise.resolve(),
-    } as const;
-    return { ...actual, useHostNotificationIndicators: () => frozen };
-  },
+  "@/hooks/notifications/use-fleet-notification-indicators",
+  async (importOriginal) =>
+    (await import("./chat-tree-host-mocks")).notificationIndicatorsMock(
+      importOriginal,
+    ),
 );
 vi.mock("@/hooks/epic/use-task-hosts-view", () => ({
   useTaskHostsView: (): TaskHostsView => hostState.view.current,

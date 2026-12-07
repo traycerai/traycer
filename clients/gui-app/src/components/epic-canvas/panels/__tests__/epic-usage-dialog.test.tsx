@@ -329,6 +329,7 @@ describe("<EpicUsageDialog />", () => {
       windowDays: 7,
       window: undefined,
       epicId: "epic-1",
+      owner: null,
     });
     expect(
       screen.getByTestId("usage-window-7").getAttribute("data-state"),

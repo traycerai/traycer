@@ -134,8 +134,8 @@ function memberNowSummary(
 }
 
 /** All reads here run inside the drawer's Query, including the fresh export read.
- * Current host names come only from the server's separately authorized status;
- * historical actor labels come only from its reader-filtered history.
+ * Host names come from the history's host states, read through its `shown`;
+ * actor labels are as authn sent them.
  */
 async function environmentDetailsProvider(
   subject: DetailsSubject,
@@ -161,10 +161,14 @@ async function loadEnvironmentDetails(
   context: DetailsProviderContext,
   diagnostics: boolean,
 ): Promise<DetailsEntry> {
-  const response = await context.environmentCloud("environment.history", {
-    environmentId: subject.environmentId,
-    subject: historySubject(subject),
-  });
+  // A computer with Remote access off is named only in its own app, judged
+  // by the history's own answer.
+  const response = (
+    await context.environmentAnswers.history({
+      environmentId: subject.environmentId,
+      subject: historySubject(subject),
+    })
+  ).shown(context.ownHostId);
   const history = detailsHistory(response);
   const latest = history.entries.toSorted((a, b) => b.at - a.at).at(0);
   let title = TITLES[subject.kind] ?? "Settings";

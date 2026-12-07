@@ -10,6 +10,7 @@ import {
   type ConditionPollLane,
   type ErasedConditionPollPolicy,
 } from "@/lib/host-rpc-policy/host-method-policy-table";
+import { appLogger } from "@/lib/logger";
 
 type HostRpcMethod = keyof typeof HOST_METHOD_POLL_TABLE;
 type CacheQuery = QueryCacheNotifyEvent["query"];
@@ -50,8 +51,19 @@ const coordinatorByClient = new WeakMap<
   ConditionPollEpisodeCoordinator
 >();
 
-const shouldAssertPolicy =
-  import.meta.env.DEV || import.meta.env.MODE === "test";
+/**
+ * A broken poll policy is a programming error. Tests fail on it. A development
+ * window logs it and keeps running: thrown from inside a QueryCache event, it
+ * would stop the cache's other listeners and take the whole window to its
+ * crash screen through whichever component raised the event.
+ */
+const policyViolation = policyViolationMode();
+
+function policyViolationMode(): "throw" | "log" | "ignore" {
+  if (import.meta.env.MODE === "test") return "throw";
+  if (import.meta.env.DEV) return "log";
+  return "ignore";
+}
 
 /**
  * Owns table polling for one QueryClient, including configuration attention
@@ -321,7 +333,7 @@ export class ConditionPollEpisodeCoordinator {
     // one-hash-two-methods violation worth crashing on.
     this.assertPolicy(
       stampedMethod === undefined || stampedMethod === latchedMethod,
-      `Query ${query.queryHash} changed hostRpcMethod from ${latchedMethod} to ${stampedMethod}. A query hash maps to exactly one host RPC method.`,
+      `Query ${policySubject(query.queryKey)} changed hostRpcMethod from ${latchedMethod} to ${stampedMethod}. A query key maps to exactly one host RPC method.`,
     );
     return latchedMethod;
   }
@@ -584,7 +596,7 @@ export class ConditionPollEpisodeCoordinator {
 
     this.assertPolicy(
       method !== undefined,
-      `Polling host query ${query.queryHash} is missing a hostRpcMethod stamp.`,
+      `Polling host query ${policySubject(query.queryKey)} is missing a hostRpcMethod stamp.`,
     );
     if (method === undefined) return;
 
@@ -592,11 +604,11 @@ export class ConditionPollEpisodeCoordinator {
     if (brandedMethod !== undefined) {
       this.assertPolicy(
         method === brandedMethod,
-        `Branded condition poller on ${query.queryHash} is missing a matching hostRpcMethod stamp.`,
+        `Branded condition poller on ${policySubject(query.queryKey)} is missing a matching hostRpcMethod stamp.`,
       );
       this.assertPolicy(
         observer.options.retry === false,
-        `Condition poller ${brandedMethod} on ${query.queryHash} must set retry: false.`,
+        `Condition poller ${brandedMethod} on ${policySubject(query.queryKey)} must set retry: false.`,
       );
       return;
     }
@@ -605,7 +617,7 @@ export class ConditionPollEpisodeCoordinator {
     if (policy === null) {
       this.assertPolicy(
         false,
-        `Host query ${method} on ${query.queryHash} does not declare polling.`,
+        `Host query ${method} on ${policySubject(query.queryKey)} does not declare polling.`,
       );
       return;
     }
@@ -613,7 +625,7 @@ export class ConditionPollEpisodeCoordinator {
     if (policy.kind === "condition") {
       this.assertPolicy(
         false,
-        `Condition poller ${method} on ${query.queryHash} must use its coordinator-branded refetchInterval.`,
+        `Condition poller ${method} on ${policySubject(query.queryKey)} must use its coordinator-branded refetchInterval.`,
       );
       return;
     }
@@ -624,14 +636,14 @@ export class ConditionPollEpisodeCoordinator {
           this.configurationIntervals.get(method) &&
           observer.options.refetchIntervalInBackground === true &&
           observer.options.refetchOnWindowFocus === false,
-        `Configuration poller ${method} on ${query.queryHash} must use its window-attention interval.`,
+        `Configuration poller ${method} on ${policySubject(query.queryKey)} must use its window-attention interval.`,
       );
       return;
     }
     this.assertPolicy(
       observer.options.refetchInterval === policy.intervalMs &&
         observer.options.refetchIntervalInBackground === false,
-      `Fixed poller ${method} on ${query.queryHash} must use its table interval and refetchIntervalInBackground: false.`,
+      `Fixed poller ${method} on ${policySubject(query.queryKey)} must use its table interval and refetchIntervalInBackground: false.`,
     );
   }
 
@@ -663,9 +675,14 @@ export class ConditionPollEpisodeCoordinator {
   }
 
   private assertPolicy(condition: boolean, message: string): void {
-    if (shouldAssertPolicy && !condition) {
-      throw new Error(`[condition-poll] ${message}`);
-    }
+    if (condition || policyViolation === "ignore") return;
+    const error = new Error(`[condition-poll] ${message}`);
+    if (policyViolation === "throw") throw error;
+    appLogger.error(
+      "[condition-poll] host query poll policy broken",
+      {},
+      error,
+    );
   }
 }
 
@@ -692,6 +709,17 @@ function readStampedHostRpcMethod(
 
   const method = meta.hostRpcMethod;
   return isHostRpcMethod(method) ? method : undefined;
+}
+
+/**
+ * The query a policy message names: its scope and method. A key's params and
+ * the viewer an authn read ends with (an account id) stay out of the message,
+ * which reaches the crash screen and the log.
+ */
+function policySubject(queryKey: unknown): string {
+  if (!Array.isArray(queryKey)) return "[]";
+  const lead: readonly unknown[] = queryKey.slice(0, 3);
+  return JSON.stringify(lead.filter((part) => typeof part === "string"));
 }
 
 function isHostRpcMethod(value: unknown): value is HostRpcMethod {

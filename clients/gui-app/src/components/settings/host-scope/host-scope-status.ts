@@ -1,6 +1,7 @@
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
+import { hostLabelAtSentenceStart } from "@/hooks/agent/use-host-reachability";
 import {
   MINIMUM_HOST_VERSION,
   hostDirectoryEntryNeedsUpdate,
@@ -95,6 +96,18 @@ export function hostRowDemotion(input: {
  */
 export function hostListedOffline(host: HostScopeOption): boolean {
   return !host.isLocalMachine && host.health.state === "offline";
+}
+
+/** The notice for a picked host that left the account. */
+export function vanishedNoticeTitle(hostLabel: string): string {
+  return `${hostLabelAtSentenceStart(hostLabel)} is no longer registered`;
+}
+
+/** The away notice's title, also the status line of a row that read nothing. */
+export function unreachableNoticeTitle(
+  host: Pick<HostScopeOption, "name">,
+): string {
+  return `Can't reach ${host.name} from here`;
 }
 
 /** One host list's outcome, reduced to what the scope needs from it. */

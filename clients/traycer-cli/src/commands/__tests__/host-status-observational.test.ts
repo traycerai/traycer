@@ -934,6 +934,10 @@ describe("host serving record states", () => {
     ["owner_change", "while it changes owners. Check again shortly."],
     ["owner_unconfirmed", "because its owner could not be confirmed."],
     ["restarting", "because it is restarting. Check again shortly."],
+    [
+      "previous_account_settings",
+      "because the previous account's settings are still here. Remove them in the app, or run `traycer host remove-previous`.",
+    ],
   ])("shows %s", async (reason, message) => {
     const metadata = {
       ...runningPidMetadata,
@@ -1013,6 +1017,7 @@ describe("a record the running host published that cannot be trusted", () => {
     "other-pid",
     "unreadable",
     "identity-unavailable",
+    "unknown-reason",
   ])("says serving is unknown for %s", async (variant) => {
     const metadata = {
       ...runningPidMetadata,
@@ -1039,7 +1044,11 @@ describe("a record the running host published that cannot be trusted", () => {
               pid: variant === "other-pid" ? metadata.pid + 1 : metadata.pid,
               processStartIdentity: metadata.processStartIdentity,
               state: variant === "shape" ? "paused" : "not_serving",
-              reason: "owner_change",
+              // A word from a later host is one this reader cannot trust.
+              reason:
+                variant === "unknown-reason"
+                  ? "a_later_reason"
+                  : "owner_change",
               since: "2026-08-01T00:00:00.000Z",
             }),
       );
