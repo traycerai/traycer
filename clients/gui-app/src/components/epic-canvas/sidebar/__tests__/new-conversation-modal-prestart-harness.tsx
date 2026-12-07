@@ -39,6 +39,7 @@ export function installModalPrestartHost(): void {
   };
   testState.editorRef = null;
   testState.createChat.mockReset();
+  testState.titleWriteError = null;
   useAuthStore.setState({
     profile: { userId: "user-1", userName: "Tester", email: "t@example.com" },
   });

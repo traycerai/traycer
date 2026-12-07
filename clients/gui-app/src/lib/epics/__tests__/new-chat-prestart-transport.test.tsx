@@ -67,12 +67,11 @@ const OTHER = "host-other";
 const pins = { held: 0 };
 let contextClient = new FakePrestartClient("context-client");
 let otherClient = new FakePrestartClient("other-client");
+let contextBinding = prestartBinding(FOLLOWED, contextClient, pins);
 
 function Surround(props: { readonly children: ReactNode }) {
   return (
-    <StreamRuntimeContext.Provider
-      value={prestartBinding(FOLLOWED, contextClient, pins)}
-    >
+    <StreamRuntimeContext.Provider value={contextBinding}>
       {props.children}
     </StreamRuntimeContext.Provider>
   );
@@ -91,6 +90,7 @@ beforeEach(() => {
   pins.held = 0;
   contextClient = new FakePrestartClient("context-client");
   otherClient = new FakePrestartClient("other-client");
+  contextBinding = prestartBinding(FOLLOWED, contextClient, pins);
   world.effectiveHostId = FOLLOWED;
   world.dialed.length = 0;
   for (const hostId of [FOLLOWED, OTHER]) {
@@ -144,5 +144,48 @@ describe("the transport an early start opens its stream on", () => {
     expect(contextClient.sessions).toHaveLength(0);
     expect(world.dialed).toContain(OTHER);
     expect(pins.held).toBe(1);
+  });
+});
+
+describe("an app transport that has closed", () => {
+  it("opens nothing on it, and one stream on the rebuilt transport once that is provided", () => {
+    const composer = mountPrestartComposerIn(draftFor(FOLLOWED), Surround);
+    act(() => {
+      contextClient.close();
+    });
+
+    composer.edit();
+    expect(contextClient.sessions).toHaveLength(0);
+    expect(pins.held).toBe(0);
+
+    const rebuilt = new FakePrestartClient("rebuilt-client");
+    contextBinding = prestartBinding(FOLLOWED, rebuilt, pins);
+    composer.update(draftFor(FOLLOWED));
+
+    expect(rebuilt.live).toHaveLength(1);
+    expect(rebuilt.sessions).toHaveLength(1);
+    expect(contextClient.sessions).toHaveLength(0);
+    expect(pins.held).toBe(1);
+  });
+
+  it("is dropped when it closes under an open stream, and the rebuilt one reopens it", () => {
+    const composer = mountPrestartComposerIn(draftFor(FOLLOWED), Surround);
+    composer.edit();
+    const first = contextClient.live[0];
+    expect(first).toBeDefined();
+
+    act(() => {
+      first.status("closed", { kind: "caller" }, null);
+      contextClient.close();
+    });
+    expect(pins.held).toBe(0);
+    expect(contextClient.sessions).toHaveLength(1);
+
+    const rebuilt = new FakePrestartClient("rebuilt-client");
+    contextBinding = prestartBinding(FOLLOWED, rebuilt, pins);
+    composer.update(draftFor(FOLLOWED));
+
+    expect(rebuilt.live).toHaveLength(1);
+    expect(rebuilt.sessions).toHaveLength(1);
   });
 });

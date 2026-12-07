@@ -36,6 +36,8 @@ export const testState = {
     RefObject<ComposerPromptEditorHandle | null>,
     () => void
   >(),
+  /** Set to make the Send's pending-title write throw, after its ids are taken. */
+  titleWriteError: null as Error | null,
   createChat: vi
     .fn<(input: CreateChatMutationInput) => Promise<CreateChatResponseV12>>()
     .mockResolvedValue({ chatId: "chat-created", initialTurnStarted: false }),
@@ -387,7 +389,9 @@ vi.mock("@/lib/attachments/use-attachment-blob-src", () => ({
 vi.mock("@/stores/epics/canvas/store", () => ({
   useEpicCanvasStore: {
     getState: () => ({
-      markChatTitlePending: vi.fn(),
+      markChatTitlePending: vi.fn(() => {
+        if (testState.titleWriteError !== null) throw testState.titleWriteError;
+      }),
       clearChatTitlePending: vi.fn(),
     }),
   },

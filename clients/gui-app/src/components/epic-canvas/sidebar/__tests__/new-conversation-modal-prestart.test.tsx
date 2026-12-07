@@ -95,6 +95,37 @@ describe("the new-conversation modal's early agent", () => {
     });
   });
 
+  it("closes the stream, and releases its transport retain, when the Send throws after taking the chat id and before the create", async () => {
+    await mountPrestartModal();
+    typeAsPerson("hello");
+    const session = client.live[0];
+    act(() => {
+      session.emitState("ready", null);
+    });
+    expect(pins.held).toBe(1);
+    // The write the Send makes just before it dispatches the create.
+    testState.titleWriteError = new Error("the title write failed");
+    const failures: unknown[] = [];
+    const onRejection = (reason: unknown): void => {
+      failures.push(reason);
+    };
+    process.on("unhandledRejection", onRejection);
+
+    try {
+      submit();
+    } catch {
+      // A synchronous throw reaches here; an async one reaches the listener.
+    }
+
+    await waitFor(() => {
+      expect(session.closed).toBe(true);
+    });
+    expect(pins.held).toBe(0);
+    expect(testState.createChat).not.toHaveBeenCalled();
+    testState.titleWriteError = null;
+    process.off("unhandledRejection", onRejection);
+  });
+
   it("creates with a fresh chat id when the host has not acknowledged the stream", async () => {
     await mountPrestartModal();
     typeAsPerson("hello");

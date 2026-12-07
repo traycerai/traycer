@@ -15,6 +15,7 @@ import {
   type FakePrestartSession,
 } from "@/lib/epics/__tests__/new-chat-prestart-fixtures";
 
+import type { StreamCloseReason } from "@traycer-clients/shared/host-transport/i-stream-session";
 import {
   closeAllNewChatPrestarts,
   takeNewChatLaunchIds,
@@ -377,6 +378,55 @@ describe("a stream the host ended", () => {
     const second = onlyLive(clients.a);
     expect(second.params.chatId).not.toBe(first.params.chatId);
   });
+});
+
+describe("a stream its own client closed", () => {
+  const closes: ReadonlyArray<[string, StreamCloseReason | null]> = [
+    ["a caller close", { kind: "caller" }],
+    [
+      "a CLIENT_CLOSED fatal error",
+      {
+        kind: "fatalError",
+        signInVerdict: null,
+        details: {
+          code: "CLIENT_CLOSED",
+          reason: "the client was closed",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+        },
+      },
+    ],
+  ];
+
+  it.each(closes)(
+    "after %s, the next live client for the host opens the same launch again with no new edit",
+    (_name, reason) => {
+      const composer = mountComposer(draftOf({}));
+      composer.edit();
+      const first = onlyLive(clients.a);
+
+      act(() => {
+        first.status("closed", reason, null);
+        clients.a.close();
+      });
+      expect(first.closed).toBe(true);
+      expect(pins.held).toBe(0);
+      // Nothing reopens on the dead client, and no edit is asked for.
+      expect(clients.a.sessions).toHaveLength(1);
+      expect(composer.isEdited()).toBe(true);
+
+      const rebuilt = new FakePrestartClient("client-a-rebuilt");
+      installHost("host-a", rebuilt);
+      composer.update(draftOf({}));
+
+      const second = onlyLive(rebuilt);
+      expect(second.params.settings).toEqual(first.params.settings);
+      expect(second.params.workspaceMode).toBe(first.params.workspaceMode);
+      expect(second.params.chatId).not.toBe(first.params.chatId);
+      expect(rebuilt.sessions).toHaveLength(1);
+      expect(pins.held).toBe(1);
+    },
+  );
 });
 
 describe("taking a stream's ids", () => {

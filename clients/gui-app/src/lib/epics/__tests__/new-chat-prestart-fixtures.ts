@@ -117,6 +117,8 @@ export class FakePrestartClient implements IHostStreamClient<HostStreamRpcRegist
   readonly sessions: FakePrestartSession[] = [];
   private support: StreamMethodSupport = "supported";
   private readonly supportListeners = new Set<() => void>();
+  private closedFlag = false;
+  private readonly closedListeners = new Set<() => void>();
 
   constructor(readonly instanceId: string) {}
 
@@ -166,9 +168,14 @@ export class FakePrestartClient implements IHostStreamClient<HostStreamRpcRegist
   subscribeAvailabilityRecovered(): () => void {
     return () => undefined;
   }
-  close(): void {}
+  /** Closes the client as the transport does: it reads closed, then its listeners run. */
+  close(): void {
+    if (this.closedFlag) return;
+    this.closedFlag = true;
+    for (const listener of [...this.closedListeners]) listener();
+  }
   isClosed(): boolean {
-    return false;
+    return this.closedFlag;
   }
   isReady(): boolean {
     return true;
@@ -176,8 +183,11 @@ export class FakePrestartClient implements IHostStreamClient<HostStreamRpcRegist
   getClosedReason(): string | null {
     return null;
   }
-  onClosed(): () => void {
-    return () => undefined;
+  onClosed(listener: () => void): () => void {
+    this.closedListeners.add(listener);
+    return () => {
+      this.closedListeners.delete(listener);
+    };
   }
   notifyBearerRotated(): void {}
   notifyCloudVerdictChanged(): void {}
