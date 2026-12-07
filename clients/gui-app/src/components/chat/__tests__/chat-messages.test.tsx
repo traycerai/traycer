@@ -12114,7 +12114,7 @@ describe("ChatMessages scroll policy", () => {
       expect(wait.answer()).toBe("laid-out");
     });
 
-    it("waits for rows appended in the revealing commit, then answers at the strict end", async () => {
+    it("answers a follower caught up in the revealing commit at the strict end, its appended rows drawn, and the view then stays", async () => {
       const messages = makeCompletedTranscript(30);
       setLegendListScrollContainerScrollHeightOverride(
         contentHeightFor(messages.length),
@@ -12144,12 +12144,64 @@ describe("ChatMessages scroll policy", () => {
 
       // The frame the call armed has not run: nothing may be answered yet.
       expect(wait.answer()).toBeNull();
-      expect(await framesToAnswer(wait)).toBeGreaterThan(1);
+      await framesToAnswer(wait);
       expect(wait.answer()).toBe("laid-out");
-      expect(getScrollNode().scrollTop).toBe(strictBottom());
+      const answeredAt = getScrollNode().scrollTop;
+      expect(answeredAt).toBe(strictBottom());
       expect(
         document.querySelector('[data-message-id="caught-up-5"]'),
       ).not.toBeNull();
+
+      await advanceLegendListFrames(10);
+      expect(getScrollNode().scrollTop).toBe(answeredAt);
+    });
+
+    it("answers a follower at the strict end while its queued end command is still held", async () => {
+      const messages = makeCompletedTranscript(30);
+      setLegendListScrollContainerScrollHeightOverride(
+        contentHeightFor(messages.length),
+      );
+      const { rerenderWith, layoutHandleRef } = renderChatMessages({
+        messages,
+        scrollStateKey: "when-laid-out-follower-held-end-command",
+      });
+      await settleLegendList();
+      rerenderWith({ visible: false });
+      const list = requireList();
+      const writeEnd = list.scrollToEnd.bind(list);
+      const scrollToEnd = vi
+        .spyOn(list, "scrollToEnd")
+        .mockImplementation((options) => {
+          void writeEnd(options);
+          return new Promise<void>(() => {});
+        });
+
+      const grown = [
+        ...messages,
+        ...makeCompletedTranscript(36)
+          .slice(30)
+          .map((row, index) => ({
+            ...row,
+            id: `caught-up-${index}`,
+            createdAt: 5_000 + index,
+          })),
+      ];
+      setLegendListScrollContainerScrollHeightOverride(
+        contentHeightFor(grown.length),
+      );
+      rerenderWith({ visible: true, messages: grown });
+      const wait = askWhenLaidOut(layoutHandleRef);
+      await framesToAnswer(wait);
+
+      expect(wait.answer()).toBe("laid-out");
+      // The queued end command was issued and never settles.
+      expect(scrollToEnd).toHaveBeenCalled();
+      const answeredAt = getScrollNode().scrollTop;
+      expect(answeredAt).toBe(strictBottom());
+      expect(getScrollNode().dataset.scrollMode).toBe("following-end");
+      await advanceLegendListFrames(10);
+      expect(getScrollNode().scrollTop).toBe(strictBottom());
+      expect(getScrollNode().dataset.scrollMode).toBe("following-end");
     });
 
     /** Rows 30.. of a 36-row transcript, measured off the 90 px estimate. */

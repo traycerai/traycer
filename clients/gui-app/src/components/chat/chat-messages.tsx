@@ -4639,10 +4639,20 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     }
     const latch = followLatchRef.current;
     if (latch === null) return true;
-    if (latch.hasPendingEndCorrection()) return false;
-    return (
-      timelineScrollModeRef.current !== "following-end" || latch.isAtStrictEnd()
-    );
+    // A follower is laid out once the list has drawn its last row and the
+    // view stands at the strict end, whatever its queued end command is doing:
+    // the list holds that command until its layout has been still for two
+    // frames after a data change, which a streaming chat (or a ticking working
+    // row) does not give it, while the correction's immediate write has
+    // already put the view at the end. If the end moves on, the latch follows
+    // it as it does in any streamed frame.
+    if (timelineScrollModeRef.current === "following-end") {
+      // A window no row meets has nothing of the end to draw.
+      const drawnToEnd =
+        rendered === "empty" || state.endBuffered === state.data.length - 1;
+      return drawnToEnd && latch.isAtStrictEnd();
+    }
+    return !latch.hasPendingEndCorrection();
   }, []);
   const checkLayoutWaiters = useCallback(
     function checkLayoutWaitersOnFrame(): void {
