@@ -55,6 +55,8 @@ describe("browser-contracts-v1-bridge", () => {
       epicId: "epic-1",
     });
     expect(lifted.sessions[0].tabs[0].boundWindowId).toBeNull();
+    expect(lifted.sessions[0].tabs[0].nativePlacement).toBeNull();
+    expect(lifted.sessions[0].tabs[0].humanPark).toBeNull();
   });
 
   it("lifts sessionCreated and sessionUpdated the same way", () => {
@@ -70,6 +72,8 @@ describe("browser-contracts-v1-bridge", () => {
       if (lifted.kind !== kind) throw new Error(`expected ${kind}`);
       expect(lifted.session.scope).toEqual({ kind: "epic", epicId: "epic-1" });
       expect(lifted.session.tabs[0].boundWindowId).toBeNull();
+      expect(lifted.session.tabs[0].nativePlacement).toBeNull();
+      expect(lifted.session.tabs[0].humanPark).toBeNull();
     }
   });
 

@@ -2,11 +2,18 @@ import {
   browserSessionsServerFrameSchema,
   browserSessionsServerFrameV21Schema,
   browserSessionsServerFrameV23Schema,
+  browserSessionsServerFrameV24Schema,
   projectBrowserSessionsClientFrameToV22,
   projectBrowserSessionsClientFrameToV23,
+  projectBrowserSessionsClientFrameToV24,
+  type BrowserSessionInfo,
+  type BrowserSessionInfoV24,
   type BrowserSessionsClientFrame,
   type BrowserSessionsOpenRequest,
   type BrowserSessionsServerFrame,
+  type BrowserSessionsServerFrameV24,
+  type BrowserTabInfo,
+  type BrowserTabInfoV24,
 } from "@traycer/protocol/host/browser/contracts";
 import { browserSessionsServerFrameSchemaV10 } from "@traycer/protocol/host/browser/contracts-v1";
 import type { HostResourceScope } from "@traycer/protocol/host/resource-scope";
@@ -117,6 +124,15 @@ export class BrowserSessionsStreamClient {
     return this.supportsV2Minor(4);
   }
 
+  /**
+   * Whether this session negotiated `browser.sessions@2.5`, so a client may
+   * send `reopenTabHere` and read `nativePlacement` / `humanPark`. `false`
+   * until the handshake settles.
+   */
+  supportsReopenTabHere(): boolean {
+    return this.supportsV2Minor(5);
+  }
+
   private supportsV2Minor(minMinor: number): boolean {
     const version = this.session.getNegotiatedSchemaVersion();
     return (
@@ -154,6 +170,18 @@ export class BrowserSessionsStreamClient {
       });
       return;
     }
+    if (frame.kind === "reopenTabHere" && !this.supportsReopenTabHere()) {
+      this.callbacks.onServerFrame({
+        kind: "reopenTabHereResult",
+        hasBinaryPayload: false,
+        requestId: frame.requestId,
+        result: {
+          ok: false,
+          reason: "no_runtime",
+        },
+      });
+      return;
+    }
     const version = this.session.getNegotiatedSchemaVersion();
     const viewportSupported =
       version !== null &&
@@ -175,11 +203,13 @@ export class BrowserSessionsStreamClient {
       return;
     }
     if (!this.servingFrozenLine()) {
-      const wire = this.servesV2Minor(4)
+      const wire = this.servesV2Minor(5)
         ? frame
-        : this.servesV2Minor(3)
-          ? projectBrowserSessionsClientFrameToV23(frame)
-          : projectBrowserSessionsClientFrameToV22(frame);
+        : this.servesV2Minor(4)
+          ? projectBrowserSessionsClientFrameToV24(frame)
+          : this.servesV2Minor(3)
+            ? projectBrowserSessionsClientFrameToV23(frame)
+            : projectBrowserSessionsClientFrameToV22(frame);
       if (wire !== null) this.session.sendClientFrame(wire, null);
       return;
     }
@@ -248,17 +278,28 @@ export class BrowserSessionsStreamClient {
       );
       return;
     }
-    const schema = this.servesV2Minor(4)
-      ? browserSessionsServerFrameSchema
+    if (this.servesV2Minor(5)) {
+      const parsed = browserSessionsServerFrameSchema.safeParse(envelope);
+      if (!parsed.success) {
+        this.warnMalformedFrame(envelope, parsed.error.issues);
+        return;
+      }
+      this.callbacks.onServerFrame(parsed.data);
+      return;
+    }
+    const legacySchema = this.servesV2Minor(4)
+      ? browserSessionsServerFrameV24Schema
       : this.servesV2Minor(3)
         ? browserSessionsServerFrameV23Schema
         : browserSessionsServerFrameV21Schema;
-    const parsed = schema.safeParse(envelope);
+    const parsed = legacySchema.safeParse(envelope);
     if (!parsed.success) {
       this.warnMalformedFrame(envelope, parsed.error.issues);
       return;
     }
-    this.callbacks.onServerFrame(parsed.data);
+    this.callbacks.onServerFrame(
+      liftBrowserSessionsServerFrameFromV24(parsed.data),
+    );
   }
 
   /**
@@ -299,4 +340,41 @@ function openSessionsSubscription(
     "browser.sessions",
     (onWireVersion) => (onWireVersion?.major === 1 ? { epicId } : { scope }),
   );
+}
+
+function liftTabInfoFromV24(tab: BrowserTabInfoV24): BrowserTabInfo {
+  return {
+    ...tab,
+    nativePlacement: null,
+    humanPark: null,
+  };
+}
+
+function liftSessionInfoFromV24(
+  session: BrowserSessionInfoV24,
+): BrowserSessionInfo {
+  return {
+    ...session,
+    tabs: session.tabs.map(liftTabInfoFromV24),
+  };
+}
+
+function liftBrowserSessionsServerFrameFromV24(
+  frame: BrowserSessionsServerFrameV24,
+): BrowserSessionsServerFrame {
+  switch (frame.kind) {
+    case "snapshot":
+      return {
+        ...frame,
+        sessions: frame.sessions.map(liftSessionInfoFromV24),
+      };
+    case "sessionCreated":
+    case "sessionUpdated":
+      return {
+        ...frame,
+        session: liftSessionInfoFromV24(frame.session),
+      };
+    default:
+      return frame;
+  }
 }

@@ -1206,11 +1206,13 @@ import {
   browserScreencastV22,
   browserScreencastV23,
   browserScreencastV24,
+  browserScreencastV25,
   browserSessionsV20,
   browserSessionsV21,
   browserSessionsV22,
   browserSessionsV23,
   browserSessionsV24,
+  browserSessionsV25,
 } from "@traycer/protocol/host/browser/contracts";
 import { browserDesktopControlV10 } from "@traycer/protocol/host/browser/desktop-control";
 import { browserCatalogReadV10 } from "@traycer/protocol/host/browser/discovery-contracts";
@@ -16420,7 +16422,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 4,
+      latestMinor: 5,
       versions: {
         0: {
           contract: browserSessionsV20,
@@ -16443,6 +16445,12 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         4: {
           contract: browserSessionsV24,
         },
+        // Explicit "Continue here" / "Continue on phone" (`reopenTabHere`),
+        // `nativePlacement`, and owner-only `humanPark` on tab info. Emitted
+        // only at a negotiated 2.5; projected down via `projectBrowserSessions*FrameToV24`.
+        5: {
+          contract: browserSessionsV25,
+        },
       },
     },
   },
@@ -16456,7 +16464,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 4,
+      latestMinor: 5,
       versions: {
         0: {
           contract: browserScreencastV20,
@@ -16472,6 +16480,11 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         },
         4: {
           contract: browserScreencastV24,
+        },
+        // Distinguishes viewers able to offer `reopenTabHere` (>= 2.5) from
+        // older viewers (< 2.5) that auto-reopen remote desktop tabs headless.
+        5: {
+          contract: browserScreencastV25,
         },
       },
     },

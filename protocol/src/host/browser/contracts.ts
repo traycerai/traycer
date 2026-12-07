@@ -100,37 +100,106 @@ const browserTabDriverSchema = lazySchema(() =>
 );
 export type BrowserTabDriver = z.infer<typeof browserTabDriverSchema>;
 
+/**
+ * Where a tab's native Electron page is currently drawn, when live on a
+ * desktop route.
+ *
+ * `deviceLabel` is display text declared by the desktop's readiness frame (never
+ * an address or routing token). `null` when headless or dormant.
+ */
+export const browserTabNativePlacementSchema = lazySchema(() =>
+  z
+    .object({
+      locality: z.enum(["home", "remote"]),
+      deviceLabel: z.string().nullable(),
+    })
+    .strict(),
+);
+export type BrowserTabNativePlacement = z.infer<
+  typeof browserTabNativePlacementSchema
+>;
+
+/**
+ * Live agent request-for-human park on a tab, projected only to subscribers
+ * whose user and task own the session.
+ */
+export const browserTabHumanParkSchema = lazySchema(() =>
+  z
+    .object({
+      reason: z.string(),
+      parkedAt: z.number(),
+      chatId: z.string(),
+    })
+    .strict(),
+);
+export type BrowserTabHumanPark = z.infer<typeof browserTabHumanParkSchema>;
+
+function browserTabInfoV24Fields() {
+  return {
+    tabId: z.string(),
+    url: z.string(),
+    originTier: browserOriginTierSchema,
+    status: browserSessionStatusSchema,
+    title: z.string().nullable(),
+    // Live discovery hint only: the currently viewed/MRU visible tile, or an
+    // active headless screencast peek. It grants no control capability.
+    viewed: z.boolean(),
+    drivenBy: z.array(browserTabDriverSchema),
+    /**
+     * Which desktop window's native route currently holds this tab's binding,
+     * or `null` for a tab no route holds (headless, dormant, or bound nowhere
+     * yet). Native routes are elected per scope AND window, so a tab of a
+     * shared session can be live in one window while another window shows it
+     * as elsewhere - which is a fact the client must be TOLD, not one it can
+     * infer from how long a binding has taken to arrive.
+     *
+     * `.default(null)` rather than required, and the reason is mechanical: the
+     * schema is `.strict()` and the GUI's stream client DROPS any frame that
+     * fails to parse, so a host that does not emit this field yet would blank
+     * every tile in the panel rather than degrade one branch of one tile.
+     */
+    boundWindowId: z.string().nullable().default(null),
+  };
+}
+
+/** Frozen 2.0-2.4 tab shape (without `nativePlacement` or `humanPark`). */
+export const browserTabInfoV24Schema = lazySchema(() =>
+  z.object(browserTabInfoV24Fields()).strict(),
+);
+export type BrowserTabInfoV24 = z.infer<typeof browserTabInfoV24Schema>;
+
 /** One page, addressed by a durable host-minted id rather than a CDP id. */
 const browserTabInfoSchema = lazySchema(() =>
   z
     .object({
-      tabId: z.string(),
-      url: z.string(),
-      originTier: browserOriginTierSchema,
-      status: browserSessionStatusSchema,
-      title: z.string().nullable(),
-      // Live discovery hint only: the currently viewed/MRU visible tile, or an
-      // active headless screencast peek. It grants no control capability.
-      viewed: z.boolean(),
-      drivenBy: z.array(browserTabDriverSchema),
-      /**
-       * Which desktop window's native route currently holds this tab's binding,
-       * or `null` for a tab no route holds (headless, dormant, or bound nowhere
-       * yet). Native routes are elected per scope AND window, so a tab of a
-       * shared session can be live in one window while another window shows it
-       * as elsewhere - which is a fact the client must be TOLD, not one it can
-       * infer from how long a binding has taken to arrive.
-       *
-       * `.default(null)` rather than required, and the reason is mechanical: the
-       * schema is `.strict()` and the GUI's stream client DROPS any frame that
-       * fails to parse, so a host that does not emit this field yet would blank
-       * every tile in the panel rather than degrade one branch of one tile.
-       */
-      boundWindowId: z.string().nullable().default(null),
+      ...browserTabInfoV24Fields(),
+      nativePlacement: browserTabNativePlacementSchema.nullable().default(null),
+      humanPark: browserTabHumanParkSchema.nullable().default(null),
     })
     .strict(),
 );
 export type BrowserTabInfo = z.infer<typeof browserTabInfoSchema>;
+
+/** Frozen 2.0-2.4 session info shape. */
+export const browserSessionInfoV24Schema = lazySchema(() =>
+  z
+    .object({
+      sessionId: z.string(),
+      scope: hostResourceScopeSchema,
+      hostId: z.string(),
+      profile: browserSessionProfileKindSchema,
+      lastActivityAt: z.number(),
+      runtime: z
+        .object({
+          kind: z.enum(["headless", "electron", "dormant"]),
+          revision: z.number().int().nonnegative(),
+        })
+        .strict(),
+      tabs: z.array(browserTabInfoV24Schema),
+    })
+    .strict(),
+);
+export type BrowserSessionInfoV24 = z.infer<typeof browserSessionInfoV24Schema>;
 
 /**
  * A group of tabs sharing one browser profile, addressed under the owner's
@@ -628,29 +697,71 @@ export type BrowserTabOpenedSource = z.infer<
   typeof browserTabOpenedSourceSchema
 >;
 
+const browserSessionsSnapshotFrameV24Schema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("snapshot"),
+      ...textFrameFields,
+      sessions: z.array(browserSessionInfoV24Schema),
+    })
+    .strict(),
+);
+
+const browserSessionsSessionCreatedFrameV24Schema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("sessionCreated"),
+      ...textFrameFields,
+      session: browserSessionInfoV24Schema,
+    })
+    .strict(),
+);
+
+const browserSessionsSessionUpdatedFrameV24Schema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("sessionUpdated"),
+      ...textFrameFields,
+      session: browserSessionInfoV24Schema,
+    })
+    .strict(),
+);
+
+const browserSessionsSnapshotFrameSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("snapshot"),
+      ...textFrameFields,
+      sessions: z.array(browserSessionInfoSchema),
+    })
+    .strict(),
+);
+
+const browserSessionsSessionCreatedFrameSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("sessionCreated"),
+      ...textFrameFields,
+      session: browserSessionInfoSchema,
+    })
+    .strict(),
+);
+
+const browserSessionsSessionUpdatedFrameSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("sessionUpdated"),
+      ...textFrameFields,
+      session: browserSessionInfoSchema,
+    })
+    .strict(),
+);
+
 export const browserSessionsServerFrameV20Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
-    z
-      .object({
-        kind: z.literal("snapshot"),
-        ...textFrameFields,
-        sessions: z.array(browserSessionInfoSchema),
-      })
-      .strict(),
-    z
-      .object({
-        kind: z.literal("sessionCreated"),
-        ...textFrameFields,
-        session: browserSessionInfoSchema,
-      })
-      .strict(),
-    z
-      .object({
-        kind: z.literal("sessionUpdated"),
-        ...textFrameFields,
-        session: browserSessionInfoSchema,
-      })
-      .strict(),
+    browserSessionsSnapshotFrameV24Schema,
+    browserSessionsSessionCreatedFrameV24Schema,
+    browserSessionsSessionUpdatedFrameV24Schema,
     z
       .object({
         kind: z.literal("sessionClosed"),
@@ -1766,15 +1877,15 @@ const browserSessionsServerFrameV24Arms = [
   ),
 ] as const;
 
-/** The live `browser.sessions` server line, `@2.4`. */
-export const browserSessionsServerFrameSchema = lazySchema(() =>
+/** The server line of `@2.4`, frozen. */
+export const browserSessionsServerFrameV24Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...browserSessionsServerFrameV23Schema.options,
     ...browserSessionsServerFrameV24Arms,
   ]),
 );
-export type BrowserSessionsServerFrame = z.infer<
-  typeof browserSessionsServerFrameSchema
+export type BrowserSessionsServerFrameV24 = z.infer<
+  typeof browserSessionsServerFrameV24Schema
 >;
 
 const browserSessionsClientFrameV24Arms = [
@@ -1806,11 +1917,97 @@ const browserSessionsClientFrameV24Arms = [
   ),
 ] as const;
 
-/** The live `browser.sessions` client line, `@2.4`. */
-export const browserSessionsClientFrameSchema = lazySchema(() =>
+/** The client line of `@2.4`, frozen. */
+export const browserSessionsClientFrameV24Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...browserSessionsClientFrameV23Schema.options,
     ...browserSessionsClientFrameV24Arms,
+  ]),
+);
+export type BrowserSessionsClientFrameV24 = z.infer<
+  typeof browserSessionsClientFrameV24Schema
+>;
+
+// --- browser.sessions@2.5: reopenTabHere + nativePlacement + humanPark ------
+
+export const browserReopenTabHereRefusalReasonSchema = z.enum([
+  "not_owner",
+  "tab_not_found",
+  "agent_busy_timeout",
+  "no_runtime",
+]);
+export type BrowserReopenTabHereRefusalReason = z.infer<
+  typeof browserReopenTabHereRefusalReasonSchema
+>;
+
+const browserSessionsServerFrameV25Arms = [
+  lazySchema(() =>
+    z
+      .object({
+        kind: z.literal("reopenTabHereResult"),
+        ...requestFrameFields,
+        result: z.discriminatedUnion("ok", [
+          z
+            .object({
+              ok: z.literal(true),
+              sessionId: z.string(),
+              tabId: z.string(),
+              runtimeKind: z.enum(["headless", "electron"]),
+              alreadyReachable: z.boolean(),
+            })
+            .strict(),
+          z
+            .object({
+              ok: z.literal(false),
+              reason: browserReopenTabHereRefusalReasonSchema,
+            })
+            .strict(),
+        ]),
+      })
+      .strict(),
+  ),
+] as const;
+
+/** The live `browser.sessions` server line, `@2.5`. */
+export const browserSessionsServerFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    browserSessionsSnapshotFrameSchema,
+    browserSessionsSessionCreatedFrameSchema,
+    browserSessionsSessionUpdatedFrameSchema,
+    ...withoutArms(browserSessionsServerFrameV24Schema.options, [
+      browserSessionsSnapshotFrameV24Schema,
+      browserSessionsSessionCreatedFrameV24Schema,
+      browserSessionsSessionUpdatedFrameV24Schema,
+    ]),
+    ...browserSessionsServerFrameV25Arms,
+  ]),
+);
+export type BrowserSessionsServerFrame = z.infer<
+  typeof browserSessionsServerFrameSchema
+>;
+
+const browserSessionsClientFrameV25Arms = [
+  lazySchema(() =>
+    z
+      .object({
+        // Explicit "Continue here" / "Continue on phone": suspend a session
+        // drawn on another device and reopen the tab where the asking subscriber
+        // can reach it, with no demotion debt.
+        kind: z.literal("reopenTabHere"),
+        ...requestFrameFields,
+        sessionId: z.string(),
+        tabId: z.string(),
+        targetWindowId: z.string().nullable(),
+      })
+      .strict(),
+  ),
+] as const;
+
+/** The live `browser.sessions` client line, `@2.5`. */
+export const browserSessionsClientFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...browserSessionsClientFrameV24Schema.options,
+    ...browserSessionsClientFrameV25Arms,
   ]),
 );
 export type BrowserSessionsClientFrame = z.infer<
@@ -1851,16 +2048,80 @@ export const BROWSER_SESSIONS_V24_CLIENT_FRAME_KINDS = [
   "openTabOnWindow",
 ] as const satisfies readonly BrowserSessionsClientFrame["kind"][];
 
+/** The server frame kinds `@2.5` added; a 2.4 or older peer is sent none of them. */
+export const BROWSER_SESSIONS_V25_SERVER_FRAME_KINDS = [
+  "reopenTabHereResult",
+] as const satisfies readonly BrowserSessionsServerFrame["kind"][];
+
+/** The client frame kinds `@2.5` added; a 2.4 or older peer is sent none of them. */
+export const BROWSER_SESSIONS_V25_CLIENT_FRAME_KINDS = [
+  "reopenTabHere",
+] as const satisfies readonly BrowserSessionsClientFrame["kind"][];
+
+export function projectBrowserTabInfoToV24(
+  tab: BrowserTabInfo,
+): BrowserTabInfoV24 {
+  return {
+    tabId: tab.tabId,
+    url: tab.url,
+    originTier: tab.originTier,
+    status: tab.status,
+    title: tab.title,
+    viewed: tab.viewed,
+    drivenBy: tab.drivenBy,
+    boundWindowId: tab.boundWindowId,
+  };
+}
+
+export function projectBrowserSessionInfoToV24(
+  session: BrowserSessionInfo,
+): BrowserSessionInfoV24 {
+  return {
+    sessionId: session.sessionId,
+    scope: session.scope,
+    hostId: session.hostId,
+    profile: session.profile,
+    lastActivityAt: session.lastActivityAt,
+    runtime: session.runtime,
+    tabs: session.tabs.map(projectBrowserTabInfoToV24),
+  };
+}
+
 /**
- * A live server frame as a 2.3 peer may receive it, or `null` for a 2.4 frame
- * kind. Frames 2.3 already spoke pass through unchanged.
+ * A live server frame as a 2.4 peer may receive it, stripping 2.5 tab fields
+ * (`nativePlacement`, `humanPark`) and dropping 2.5 frame kinds.
  */
-export function projectBrowserSessionsServerFrameToV23(
+export function projectBrowserSessionsServerFrameToV24(
   frame: BrowserSessionsServerFrame,
-): BrowserSessionsServerFrameV23 | null {
+): BrowserSessionsServerFrameV24 | null {
   switch (frame.kind) {
-    case "remoteDesktopLifecycleAcceptance":
-    case "openTabOnWindowResult":
+    case "reopenTabHereResult":
+      return null;
+    case "snapshot":
+      return {
+        ...frame,
+        sessions: frame.sessions.map(projectBrowserSessionInfoToV24),
+      };
+    case "sessionCreated":
+    case "sessionUpdated":
+      return {
+        ...frame,
+        session: projectBrowserSessionInfoToV24(frame.session),
+      };
+    default:
+      return frame;
+  }
+}
+
+/**
+ * A live client frame as a 2.4 peer may receive it, or `null` for a 2.5 frame
+ * kind. Frames 2.4 already spoke pass through unchanged.
+ */
+export function projectBrowserSessionsClientFrameToV24(
+  frame: BrowserSessionsClientFrame,
+): BrowserSessionsClientFrameV24 | null {
+  switch (frame.kind) {
+    case "reopenTabHere":
       return null;
     default:
       return frame;
@@ -1868,18 +2129,38 @@ export function projectBrowserSessionsServerFrameToV23(
 }
 
 /**
- * A live client frame as a 2.3 peer may receive it, or `null` for a 2.4 frame
+ * A live server frame as a 2.3 peer may receive it, or `null` for a 2.4+ frame
+ * kind. Frames 2.3 already spoke have 2.5 tab fields stripped.
+ */
+export function projectBrowserSessionsServerFrameToV23(
+  frame: BrowserSessionsServerFrame,
+): BrowserSessionsServerFrameV23 | null {
+  const v24 = projectBrowserSessionsServerFrameToV24(frame);
+  if (v24 === null) return null;
+  switch (v24.kind) {
+    case "remoteDesktopLifecycleAcceptance":
+    case "openTabOnWindowResult":
+      return null;
+    default:
+      return v24;
+  }
+}
+
+/**
+ * A live client frame as a 2.3 peer may receive it, or `null` for a 2.4+ frame
  * kind. Frames 2.3 already spoke pass through unchanged.
  */
 export function projectBrowserSessionsClientFrameToV23(
   frame: BrowserSessionsClientFrame,
 ): BrowserSessionsClientFrameV23 | null {
-  switch (frame.kind) {
+  const v24 = projectBrowserSessionsClientFrameToV24(frame);
+  if (v24 === null) return null;
+  switch (v24.kind) {
     case "remoteDesktopLifecycleReady":
     case "openTabOnWindow":
       return null;
     default:
-      return frame;
+      return v24;
   }
 }
 
@@ -2012,9 +2293,9 @@ export type BrowserSessionsUxServerFrame = Exclude<
  * the eleven kinds out - this type, main's dispatch switch and the direct
  * session's drop - each test membership instead of keeping a copy in step.
  */
-export function isBrowserSessionsJarServerFrame(
-  frame: BrowserSessionsServerFrame,
-): frame is BrowserSessionsJarServerFrame {
+export function isBrowserSessionsJarServerFrame<
+  TFrame extends BrowserSessionsServerFrame | BrowserSessionsServerFrameV24,
+>(frame: TFrame): frame is Extract<TFrame, BrowserSessionsJarServerFrame> {
   return JAR_SERVER_FRAME_KINDS.has(frame.kind);
 }
 
@@ -2083,6 +2364,8 @@ export const BROWSER_SESSIONS_UX_CLIENT_FRAME_KINDS = [
   // Tile/picker request placing an opened or dormant tab onto the asking
   // remote desktop window when accepted.
   "openTabOnWindow",
+  // Explicit "Continue here" / "Continue on phone" reopen request.
+  "reopenTabHere",
 ] as const;
 
 export type BrowserSessionsUxClientFrame = Extract<
@@ -2142,6 +2425,18 @@ export const browserSessionsV23 = defineStreamRpcContract({
 export const browserSessionsV24 = defineStreamRpcContract({
   method: "browser.sessions",
   schemaVersion: { major: 2, minor: 4 } as const,
+  openRequestSchema: browserSessionsOpenRequestSchema,
+  serverFrameSchema: browserSessionsServerFrameV24Schema,
+  clientFrameSchema: browserSessionsClientFrameV24Schema,
+});
+
+/**
+ * Explicit "Continue here" / "Continue on phone" (`reopenTabHere`), tab
+ * native placement (`nativePlacement`), and owner-only `humanPark` on tab info.
+ */
+export const browserSessionsV25 = defineStreamRpcContract({
+  method: "browser.sessions",
+  schemaVersion: { major: 2, minor: 5 } as const,
   openRequestSchema: browserSessionsOpenRequestSchema,
   serverFrameSchema: browserSessionsServerFrameSchema,
   clientFrameSchema: browserSessionsClientFrameSchema,
@@ -3154,6 +3449,19 @@ export const browserScreencastV23 = defineStreamRpcContract({
 export const browserScreencastV24 = defineStreamRpcContract({
   method: "browser.screencast",
   schemaVersion: { major: 2, minor: 4 } as const,
+  openRequestSchema: browserScreencastOpenRequestSchema,
+  serverFrameSchema: browserScreencastServerFrameSchema,
+  clientFrameSchema: browserScreencastClientFrameSchema,
+});
+
+/**
+ * Marks viewers that understand explicit `reopenTabHere` (`browser.sessions@2.5`):
+ * viewers below 2.5 get automatic headless reopen on remote desktop tabs instead
+ * of "native elsewhere". Same wire frame shapes as 2.4.
+ */
+export const browserScreencastV25 = defineStreamRpcContract({
+  method: "browser.screencast",
+  schemaVersion: { major: 2, minor: 5 } as const,
   openRequestSchema: browserScreencastOpenRequestSchema,
   serverFrameSchema: browserScreencastServerFrameSchema,
   clientFrameSchema: browserScreencastClientFrameSchema,

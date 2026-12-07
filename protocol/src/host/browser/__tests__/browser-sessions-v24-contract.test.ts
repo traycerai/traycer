@@ -8,9 +8,11 @@ import {
   browserSessionsClientFrameSchema,
   browserSessionsClientFrameV22Schema,
   browserSessionsClientFrameV23Schema,
+  browserSessionsClientFrameV24Schema,
   browserSessionsServerFrameSchema,
   browserSessionsServerFrameV21Schema,
   browserSessionsServerFrameV23Schema,
+  browserSessionsServerFrameV24Schema,
   browserSessionsV24,
   projectBrowserSessionsClientFrameToV22,
   projectBrowserSessionsClientFrameToV23,
@@ -59,12 +61,12 @@ const clientFrames = [
 ] as const;
 
 describe("browser.sessions@2.4 contract", () => {
-  it("registers and round-trips every 2.4 frame through the live schemas", () => {
+  it("registers and round-trips every 2.4 frame through its frozen contract", () => {
     expect(browserSessionsV24.serverFrameSchema).toBe(
-      browserSessionsServerFrameSchema,
+      browserSessionsServerFrameV24Schema,
     );
     expect(browserSessionsV24.clientFrameSchema).toBe(
-      browserSessionsClientFrameSchema,
+      browserSessionsClientFrameV24Schema,
     );
     expect(serverFrames.map((f) => f.kind).sort()).toEqual(
       [...BROWSER_SESSIONS_V24_SERVER_FRAME_KINDS].sort(),

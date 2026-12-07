@@ -82,6 +82,7 @@ type PassedThroughClientFrameKind = Exclude<
   | "electronTabState"
   | "remoteDesktopLifecycleReady"
   | "openTabOnWindow"
+  | "reopenTabHere"
 >;
 
 /**
@@ -187,7 +188,12 @@ function liftSessionInfoFromV10(
  * other window to speak of.
  */
 function liftTabInfoFromV10(tab: BrowserTabInfoV10): BrowserTabInfo {
-  return { ...tab, boundWindowId: null };
+  return {
+    ...tab,
+    boundWindowId: null,
+    nativePlacement: null,
+    humanPark: null,
+  };
 }
 
 /**
@@ -291,6 +297,7 @@ export function projectBrowserSessionsClientFrameToV10(
     case "attachTab":
     case "moveTab":
     case "openTabOnWindow":
+    case "reopenTabHere":
       return { kind: "unsupported", requestId: frame.requestId };
     case "electronTabLifecycleReady":
       // `desktopWindowId` is the one field stripped here: this line's host
