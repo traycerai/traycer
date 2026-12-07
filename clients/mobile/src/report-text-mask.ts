@@ -1,50 +1,43 @@
 /**
- * Masks whatever in a phone report's free text could point at an account: the
- * message of an error, a console line in the trail. By SHAPE, never by a list
- * of the id formats known today - a list is out of date the day a new id
- * appears, and the miss would send it. Over-masking an ordinary word only
- * costs a little readability.
+ * The only form free text in a phone report leaves in: an error's message, a
+ * console line in the trail. Built from an ALLOW-list of span shapes, never a
+ * list of what to remove - every list of identifier shapes has missed one, and
+ * the miss is sent.
  *
- * The text is cut to a fixed length first, so nothing below runs on an
- * unbounded input, and is then read a whitespace-separated word at a time:
- *
- * - A word with `://` in it becomes `<url>`, and one with `@` inside it,
- *   in any script, `<email>`.
- * - Inside a word, two or more tokens joined by dots become `<host>`: a host
- *   name, an address, or a dotted path a host name cannot be told from.
- * - Any other token with a digit in it becomes `<id>`, except a number of one
- *   to three digits standing alone (a status code, a small count), as does a
- *   UUID or a `word_` prefix followed by an id-like run.
+ * In order:
+ * 1. The text is cut to a fixed length at a whitespace boundary, dropping the
+ *    span the limit falls inside, so nothing below runs on an unbounded input
+ *    and no half-span (the start of an email) is left looking like a word.
+ * 2. The shared credential and home-folder redaction runs on what is left.
+ * 3. The text is split on whitespace, and a span is kept only if it is a word
+ *    (letters in any script, with at most inner apostrophes or hyphens) or a
+ *    number of one to three digits, either with sentence punctuation around
+ *    it. Every other span is replaced whole: anything with a digit, slash,
+ *    colon, `@`, underscore, dot or other separator inside it.
  *
  * What passes, on purpose: ordinary words, including a name or a slug that is
  * an ordinary word. Phone only; the desktop sends its reports through the
  * shared scrub alone.
  */
+import { scrubClientText } from "@traycer-clients/shared/platform/sentry-scrub";
 
 /** What a value becomes when nothing of it can be kept. */
 export const REDACTED = "<redacted>";
-const EMAIL = "<email>";
-const ID = "<id>";
-const URL_MASK = "<url>";
-const HOST = "<host>";
+const CUT = "<cut>";
 
 const MAX_TEXT_LENGTH = 4_000;
-const CUT_MARKER = " <cut>";
 
-// Splits keep their separators (capturing groups): words or tokens at even
-// indexes, what separates them at odd ones.
+/** Whitespace runs, captured so a split keeps them at its odd indexes. */
 const WHITESPACE_RUN = /(\s+)/u;
-const SEPARATOR_RUN = /([^\p{L}\p{N}_-]+)/u;
-const DIGIT = /\p{Nd}/u;
-const SMALL_NUMBER = /^\d{1,3}$/u;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
-// No `_` in the run, so a snake_case word is not taken for one.
-const PREFIXED_ID = /^[A-Za-z]+_[A-Za-z0-9-]{12,}$/u;
+const WHITESPACE = /\s/u;
+const ALLOWED_SPAN =
+  /^[(["'“‘«¿¡]*(?:\p{L}[\p{L}\p{M}]*(?:['’-][\p{L}\p{M}]+)*|\d{1,3})[)\]"'”’».,;:!?…]*$/u;
 
 /**
  * The origin a URL names, or `<redacted>` when it names none: a relative URL,
  * a value that is not a URL, or one with no host (`data:`, `file:`). For the
- * trail's URL fields only; a URL in free text is masked whole.
+ * trail's URL fields and the app's own bundle files only; a URL in free text
+ * is a span like any other.
  */
 export function originOf(value: string): string {
   let url: URL;
@@ -60,53 +53,30 @@ export function originOf(value: string): string {
   return url.host.length > 0 ? `${url.protocol}//${url.host}` : REDACTED;
 }
 
-/** `text` with every account-shaped part masked; see the module comment. */
-export function maskIdentifyingText(text: string): string {
-  const bounded =
-    text.length > MAX_TEXT_LENGTH
-      ? `${text.slice(0, MAX_TEXT_LENGTH)}${CUT_MARKER}`
-      : text;
-  return bounded
+/** `text` as it may leave the phone; see the module comment. */
+export function maskReportText(text: string): string {
+  return scrubClientText(capText(text))
     .split(WHITESPACE_RUN)
-    .map((part, index) => (index % 2 === 0 ? maskWord(part) : part))
+    .map((part, index) =>
+      index % 2 === 1 || isAllowedSpan(part) ? part : REDACTED,
+    )
     .join("");
 }
 
-function maskWord(word: string): string {
-  if (word.includes("://")) return URL_MASK;
-  if (word.slice(1, -1).includes("@")) return EMAIL;
-  const parts = word.split(SEPARATOR_RUN);
-  let masked = "";
-  let start = 0;
-  while (start < parts.length) {
-    const end = endOfDottedRun(parts, start);
-    masked += end > start ? HOST : maskToken(parts[start] ?? "");
-    masked += parts[end + 1] ?? "";
-    start = end + 2;
-  }
-  return masked;
+function capText(text: string): string {
+  if (text.length <= MAX_TEXT_LENGTH) return text;
+  let end = MAX_TEXT_LENGTH;
+  while (end > 0 && !WHITESPACE.test(text.charAt(end))) end -= 1;
+  const kept = text.slice(0, end).trimEnd();
+  return kept.length === 0 ? CUT : `${kept} ${CUT}`;
 }
 
-/**
- * The index of the last token in the run of tokens joined by single dots that
- * starts at `start`: `start` itself when no dot follows it.
- */
-function endOfDottedRun(parts: readonly string[], start: number): number {
-  let end = start;
-  while (
-    parts[end] !== "" &&
-    parts[end + 1] === "." &&
-    (parts[end + 2] ?? "") !== ""
-  ) {
-    end += 2;
-  }
-  return end;
-}
-
-function maskToken(token: string): string {
-  if (SMALL_NUMBER.test(token)) return token;
-  if (DIGIT.test(token) || UUID.test(token) || PREFIXED_ID.test(token)) {
-    return ID;
-  }
-  return token;
+/** The markers this module writes stay as they are, so masking twice is masking once. */
+function isAllowedSpan(span: string): boolean {
+  return (
+    span.length === 0 ||
+    span === REDACTED ||
+    span === CUT ||
+    ALLOWED_SPAN.test(span)
+  );
 }

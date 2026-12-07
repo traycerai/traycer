@@ -104,12 +104,12 @@ function isEnvelope(value: unknown): value is Envelope {
 function openClient(
   environment: SentryBakedConfig["environment"],
   integrations: BrowserOptions["integrations"],
-  release: string | undefined,
+  sentryRelease: string,
   tunnel: string | undefined,
 ): unknown[] {
   const sent: unknown[] = [];
   const options = sentryInitOptions(
-    { sentryDsn: DSN, environment },
+    { sentryDsn: DSN, sentryRelease, environment },
     memoryTransport(sent),
   );
   if (options === null) {
@@ -119,7 +119,6 @@ function openClient(
     ...options,
     defaultIntegrations: false,
     integrations,
-    ...(release === undefined ? {} : { release }),
     ...(tunnel === undefined ? {} : { tunnel }),
   });
   return sent;
@@ -128,7 +127,7 @@ function openClient(
 export function startClient(
   environment: SentryBakedConfig["environment"],
 ): unknown[] {
-  return openClient(environment, [], undefined, undefined);
+  return openClient(environment, [], "", undefined);
 }
 
 /** The shell's options, with a release so the SDK will send a session. */
@@ -146,12 +145,7 @@ export function startReleasedClient(
 export function startTunneledClient(
   environment: SentryBakedConfig["environment"],
 ): unknown[] {
-  return openClient(
-    environment,
-    [],
-    undefined,
-    "https://tunnel.example/ingest",
-  );
+  return openClient(environment, [], "", "https://tunnel.example/ingest");
 }
 
 /** The shell's options, plus the SDK's own fetch breadcrumb and nothing else. */
@@ -170,7 +164,7 @@ export function startClientWithFetchBreadcrumbs(
         xhr: false,
       }),
     ],
-    undefined,
+    "",
     undefined,
   );
 }

@@ -304,7 +304,9 @@ async function guiAppDevConfig(): Promise<TraycerMobileBakedConfig> {
     // verify reporting end to end from the dev loop. Events then land tagged
     // `environment: "dev"`.
     sentryDsn: sentryDsnFromEnv(process.env),
-    // The dev loop builds no release, so there is no build commit to name.
+    // The dev loop builds no release, so there is no release or build commit
+    // to name.
+    sentryRelease: "",
     buildCommit: "",
     devHost: {
       devHostPath: DEV_HOST_PATH,
@@ -358,6 +360,7 @@ export default defineConfig(async (): Promise<UserConfig> => {
       ? await guiAppDevConfig()
       : shippedConfig(environment, {
           sentryDsn: sentryDsnFromEnv(process.env),
+          sentryRelease: sentryUpload?.release?.name ?? "",
           buildCommit: shippedBuildCommit(sentryUpload !== null),
         });
 

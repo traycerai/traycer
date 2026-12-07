@@ -567,10 +567,11 @@ export function spawnEpicRuntimeWorker<TProjection>(
         accounting.handle(event);
         return;
       case "fatal":
-        // Here and not in the relay: only this path is a throw the worker
-        // caught, and a worker fault already reaches the page's `onerror`.
-        reportRuntimeWorkerFatal(event.message, event.stack);
         surfaceFatal(event.message, event.stack);
+        // After the teardown, and here rather than in the relay: only this
+        // path is a throw the worker caught, and a worker fault already
+        // reaches the page's `onerror`.
+        reportRuntimeWorkerFatal(event.message, event.stack);
         return;
       default:
         assertNever(event);

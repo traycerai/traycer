@@ -5,8 +5,21 @@
  * posts debug ids and reduced rejections, and the page builds events from a
  * closed set of fields.
  */
-import { flush } from "@sentry/browser";
-import { afterEach, describe, expect, it } from "vitest";
+import { flush, init } from "@sentry/browser";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  createFakeBridgePair,
+  type FakeBridgePair,
+} from "@traycer-clients/shared/replica-runtime/worker/test-support/fake-bridge-pair";
+import { createFakeWorkerTarget } from "@traycer-clients/shared/replica-runtime/worker/test-support/fake-worker-target";
+import { createRecordingAccountingPort } from "@/stores/epics/open-epic/test-support/accounting-port-fixture";
+import { createRecordingStreamClient } from "@traycer-clients/shared/replica-runtime/worker/test-support/recording-stream-client";
+import type { RuntimeProjectionHandlers } from "@traycer-clients/shared/replica-runtime/worker/runtime-projection-subscription";
+import {
+  spawnEpicRuntimeWorker,
+  type RuntimeWorkerLike,
+  type SpawnEpicRuntimeWorkerOptions,
+} from "../spawn-epic-runtime-worker";
 import {
   arrayOf,
   eventsFrom,
@@ -166,19 +179,31 @@ describe("worker error reports without a WebWorker integration", () => {
     await resetSentry();
   });
 
-  it("posts no opt-in and sends nothing", async () => {
+  it("posts no opt-in and a bridge fatal sends no envelope", async () => {
     await resetSentry();
-    const sent: unknown[] = [];
+    const sent = bareClient();
     const { page, worker } = openPorts();
     const seen = record(worker);
-
     enrollWorkerForErrorReports(pageChannel(page));
-    reportRuntimeWorkerFatal("the runtime threw", stackFor(appFile(), 12));
     await turn();
-    await turn();
-
     expect(seen).toEqual([]);
+
+    const fatal = createFixture();
+    const handle = spawnEpicRuntimeWorker(
+      spawnOptions({ createWorker: () => fatal.worker }),
+    );
+    handle.ready.catch(() => undefined);
+    fatal.pair.worker.post(
+      {
+        frame: "event",
+        event: { kind: "fatal", message: "runtime blew up", stack: null },
+      },
+      [],
+    );
+    await Promise.resolve();
+    await flushed();
     expect(eventsFrom(sent)).toEqual([]);
+    handle.dispose();
   });
 });
 
@@ -386,6 +411,65 @@ describe("worker error reports with webWorkerIntegration", () => {
     expect(serialized).not.toContain("__serialized__");
   });
 
+  it("reads an Error's message once and posts that string", async () => {
+    await resetSentry();
+    const sent = startWebWorkerClient(undefined);
+    const file = appFile();
+    const { page, worker } = openPorts();
+    const side = workerScope(worker, debugIdMap(file));
+    listenForErrorReportOptIn(side.scope);
+    enrollWorkerForErrorReports(pageChannel(page));
+    await until(() => Reflect.get(globalThis, "_sentryDebugIds") !== undefined);
+
+    let reads = 0;
+    const error = new Error("unused");
+    // A later read returns a function, which cannot cross threads. Reading
+    // `stack` may format the message again; the value that was posted is the
+    // first read, taken before that.
+    Reflect.defineProperty(error, "message", {
+      get() {
+        reads += 1;
+        return reads === 1 ? "posted once" : () => "uncloneable";
+      },
+    });
+    expect(() => {
+      side.reject(error);
+    }).not.toThrow();
+    await until(() => eventsFrom(sent).length === 1);
+    expect(reads).toBeGreaterThan(0);
+    expect(fieldOf(exceptionOf(eventsFrom(sent)[0]), "value")).toBe(
+      "posted once",
+    );
+  });
+
+  it("contains a rejection post that cannot be cloned", () => {
+    startWebWorkerClient(undefined);
+    const local = new EventTarget();
+    const scope: SentryWorkerScope = {
+      postMessage(message) {
+        if (fieldOf(message, "__traycerWorkerRejection") !== undefined) {
+          throw new DOMException("could not clone", "DataCloneError");
+        }
+      },
+      addEventListener(type, listener) {
+        local.addEventListener(type, listener);
+      },
+      removeEventListener(type, listener) {
+        local.removeEventListener(type, listener);
+      },
+      location: { href: appFile() },
+    };
+    listenForErrorReportOptIn(scope);
+    const optIn = new Event("message");
+    Reflect.set(optIn, "data", { __traycerWorkerErrorReports: true });
+    local.dispatchEvent(optIn);
+    const rejection = new Event("unhandledrejection");
+    Reflect.set(rejection, "reason", new Error("secret-reason"));
+    expect(() => {
+      local.dispatchEvent(rejection);
+    }).not.toThrow();
+  });
+
   it("maps a stack-keyed debug id onto a fatal and a rejection", async () => {
     await resetSentry();
     const sent = startWebWorkerClient(undefined);
@@ -417,3 +501,75 @@ describe("worker error reports with webWorkerIntegration", () => {
     }
   });
 });
+
+const SILENT_PROJECTION: RuntimeProjectionHandlers<never> = {
+  accept: () => null,
+  apply: () => undefined,
+  reject: () => undefined,
+};
+
+/** A live client with no WebWorker integration, the desktop's shape. */
+function bareClient(): unknown[] {
+  const sent: unknown[] = [];
+  init({
+    dsn: "https://public@sentry.invalid/1",
+    defaultIntegrations: false,
+    integrations: [],
+    transport: () => ({
+      send: (envelope) => {
+        sent.push(envelope);
+        return Promise.resolve({ statusCode: 200 });
+      },
+      flush: () => Promise.resolve(true),
+    }),
+  });
+  return sent;
+}
+
+function spawnOptions(
+  required: Pick<SpawnEpicRuntimeWorkerOptions<never>, "createWorker">,
+): SpawnEpicRuntimeWorkerOptions<never> {
+  return {
+    createWorker: required.createWorker,
+    projection: SILENT_PROJECTION,
+    relay: { log: () => undefined, fatal: () => undefined },
+    accounting: createRecordingAccountingPort().port,
+    epicId: "epic-fixture",
+    streams: createRecordingStreamClient().client,
+    writeCommand: () =>
+      Promise.resolve({
+        ok: false,
+        failure: {
+          kind: "queued",
+          reason: "no write transport in this fixture",
+          boundedRetry: false,
+          retryAfterMs: null,
+        },
+      }),
+    laneUnary: () =>
+      Promise.resolve({
+        ok: false,
+        reason: "no lane unary transport in this fixture",
+      }),
+    methodSupport: {
+      getMethodSupport: () => "unknown",
+      subscribeMethodSupport: () => () => undefined,
+    },
+    hostId: "host-1",
+    windowLabel: "window-1",
+    body: { applyDocUpdate: () => undefined, applyAwareness: () => undefined },
+  };
+}
+
+function createFixture(): {
+  pair: FakeBridgePair;
+  worker: RuntimeWorkerLike;
+} {
+  const pair = createFakeBridgePair("sync");
+  const worker: RuntimeWorkerLike = {
+    ...createFakeWorkerTarget(pair),
+    terminate: vi.fn(),
+    onWorkerFault: () => undefined,
+  };
+  return { pair, worker };
+}

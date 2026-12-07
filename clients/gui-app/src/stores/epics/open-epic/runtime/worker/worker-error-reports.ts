@@ -18,9 +18,10 @@
  * serialized object reaches Sentry, and the shell's own way out projects and
  * masks these like any other report.
  *
- * Reporting is best-effort on both sides: reading a hostile rejection falls
- * back to a fixed description, and the page reports after the code that
- * handles the failure has run, never inside it.
+ * Reporting is best-effort and contained on both sides: in the worker, a
+ * rejection that cannot be read or posted is never the worker's own failure;
+ * on the page, a report runs after the code that handles the failure and
+ * nothing in it can throw back out.
  */
 import {
   captureEvent,
@@ -96,7 +97,12 @@ export function listenForErrorReportOptIn(scope: SentryWorkerScope): void {
       },
     });
     scope.addEventListener("unhandledrejection", (rejection) => {
-      scope.postMessage({ [REJECTION_KEY]: describeRejection(rejection) });
+      try {
+        scope.postMessage({ [REJECTION_KEY]: describeRejection(rejection) });
+      } catch {
+        // A throw here would be the worker's own failure and end the runtime;
+        // the rejection goes unreported instead.
+      }
     });
   };
   scope.addEventListener("message", onMessage);
@@ -107,23 +113,26 @@ export function listenForErrorReportOptIn(scope: SentryWorkerScope): void {
  * its fields, which may hold anything, and never the object itself, whose
  * copy across threads could run its getters or fail outright.
  *
- * Every read is guarded: a revoked proxy throws from `instanceof` itself, and
- * a throw here would become the worker's own failure and end the runtime. The
- * fallback says only that the reason could not be read, and never touches it
- * again.
+ * Each property is read once, into a local checked as text: a getter read
+ * twice can answer a string and then something that cannot cross threads.
+ * Any read can throw - a revoked proxy throws from `instanceof` itself - and
+ * then the fallback says only that the reason could not be read, and never
+ * touches it again.
  */
 function describeRejection(rejection: unknown): WorkerFailure {
   try {
     const reason = fieldOf(rejection, "reason");
-    if (reason instanceof Error) {
+    if (!(reason instanceof Error)) {
       return {
-        message: typeof reason.message === "string" ? reason.message : "",
-        stack: typeof reason.stack === "string" ? reason.stack : null,
+        message: `Non-Error rejection: ${typeOfReason(reason)}`,
+        stack: null,
       };
     }
+    const message: unknown = reason.message;
+    const stack: unknown = reason.stack;
     return {
-      message: `Non-Error rejection: ${typeOfReason(reason)}`,
-      stack: null,
+      message: typeof message === "string" ? message : "",
+      stack: typeof stack === "string" ? stack : null,
     };
   } catch {
     return UNREADABLE_REJECTION;
@@ -161,27 +170,32 @@ export function enrollWorkerForErrorReports(
  *
  * Only the bridge's own `fatal` comes here: a worker that failed to load or
  * let a throw escape fires the Worker's `error` event instead, which already
- * reaches the page's `onerror` and so Sentry.
+ * reaches the page's `onerror` and so Sentry. The caller tears the runtime
+ * down first.
  */
 export function reportRuntimeWorkerFatal(
   message: string,
   stack: string | null,
 ): void {
-  if (installedWebWorkerIntegration() === undefined) return;
   reportWorkerFailure("fatal", { message, stack });
 }
 
 /**
- * Queued, never run in place: the caller is handling the failure - for a
- * fatal, tearing the runtime down - and a report that threw or ran long would
- * do it inside that handling.
+ * Queued, never run in place, and contained: the caller is handling the
+ * failure - for a fatal, tearing the runtime down - and a report is
+ * best-effort, so nothing in it may delay that handling or throw back out as
+ * a new page error.
  */
 function reportWorkerFailure(
   kind: "fatal" | "rejection",
   failure: WorkerFailure,
 ): void {
   queueMicrotask(() => {
-    captureWorkerFailure(kind, failure);
+    try {
+      captureWorkerFailure(kind, failure);
+    } catch {
+      // Unreported: a failing report must not become an error of its own.
+    }
   });
 }
 
@@ -189,6 +203,7 @@ function captureWorkerFailure(
   kind: "fatal" | "rejection",
   failure: WorkerFailure,
 ): void {
+  if (installedWebWorkerIntegration() === undefined) return;
   const client = getClient();
   if (client === undefined) return;
   const frames =

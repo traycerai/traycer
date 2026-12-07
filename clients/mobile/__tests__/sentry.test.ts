@@ -12,19 +12,22 @@ import {
   captureSession,
   flush,
   getCurrentScope,
+  init,
   setContext,
   setExtra,
   setTag,
   setUser,
+  SDK_VERSION,
   startSession,
   webWorkerIntegration,
   type Breadcrumb,
   type BrowserOptions,
   type ErrorEvent,
 } from "@sentry/browser";
+import { type Envelope } from "@sentry/core";
 import { scrubSentryEventInPlace } from "@traycer-clients/shared/platform/sentry-scrub";
 import { reportRuntimeWorkerFatal } from "@/stores/epics/open-epic/runtime/worker/worker-error-reports";
-import { maskIdentifyingText } from "../src/report-text-mask";
+import { maskReportText } from "../src/report-text-mask";
 import { sentryInitOptions, type SentryBakedConfig } from "../src/sentry";
 import {
   arrayOf,
@@ -60,6 +63,39 @@ vi.mock("@capacitor/app", () => ({
     getInfo: nativeMocks.appGetInfo,
   },
 }));
+
+/**
+ * The shared hooks run after the projection. Recording the text they are
+ * handed shows they never scan the original, uncapped string.
+ */
+const scrubSeen = vi.hoisted(() => ({
+  events: [] as string[],
+  breadcrumbs: [] as string[],
+}));
+
+vi.mock("@traycer-clients/shared/platform/sentry-scrub", async () => {
+  const actual = await vi.importActual<
+    typeof import("@traycer-clients/shared/platform/sentry-scrub")
+  >("@traycer-clients/shared/platform/sentry-scrub");
+  return {
+    ...actual,
+    scrubSentryEventInPlace(
+      event: Parameters<typeof actual.scrubSentryEventInPlace>[0],
+    ): void {
+      if (typeof event.message === "string")
+        scrubSeen.events.push(event.message);
+      actual.scrubSentryEventInPlace(event);
+    },
+    scrubSentryBreadcrumbInPlace(
+      breadcrumb: Parameters<typeof actual.scrubSentryBreadcrumbInPlace>[0],
+    ): void {
+      if (typeof breadcrumb.message === "string") {
+        scrubSeen.breadcrumbs.push(breadcrumb.message);
+      }
+      actual.scrubSentryBreadcrumbInPlace(breadcrumb);
+    },
+  };
+});
 
 const COMMIT = "9e22d16369e50665faa2bc7fc3c3caf25513046a";
 const DEVICE_NAME = "PERSONAL-PHONE-NAME";
@@ -101,6 +137,7 @@ describe("sentryInitOptions", () => {
     (environment) => {
       const config: SentryBakedConfig = {
         sentryDsn: "",
+        sentryRelease: "",
         environment,
       };
       expect(sentryInitOptions(config, NETWORK)).toBeNull();
@@ -110,6 +147,7 @@ describe("sentryInitOptions", () => {
   it("returns init options carrying the DSN and environment through unchanged", () => {
     const config: SentryBakedConfig = {
       sentryDsn: "https://example.ingest.sentry.io/1",
+      sentryRelease: "",
       environment: "staging",
     };
 
@@ -124,24 +162,35 @@ describe("sentryInitOptions", () => {
     });
   });
 
-  it("omits release and tracing keys rather than leaving them undefined", () => {
-    const config: SentryBakedConfig = {
-      sentryDsn: "https://example.ingest.sentry.io/1",
-      environment: "production",
-    };
+  it("names the baked release, and names none when the build uploads nothing", () => {
+    const unnamed = sentryInitOptions(
+      {
+        sentryDsn: "https://example.ingest.sentry.io/1",
+        sentryRelease: "",
+        environment: "production",
+      },
+      NETWORK,
+    );
+    const named = sentryInitOptions(
+      {
+        sentryDsn: "https://example.ingest.sentry.io/1",
+        sentryRelease: "traycer-mobile@1.2.3",
+        environment: "production",
+      },
+      NETWORK,
+    );
 
-    const options = sentryInitOptions(config, NETWORK);
-
-    expect(options).not.toBeNull();
-    expect(options).not.toHaveProperty("release");
-    expect(options).not.toHaveProperty("tracesSampleRate");
-    expect(options).not.toHaveProperty("profilesSampleRate");
+    expect(unnamed?.release).toBeUndefined();
+    expect(named?.release).toBe("traycer-mobile@1.2.3");
+    expect(unnamed).not.toHaveProperty("tracesSampleRate");
+    expect(unnamed).not.toHaveProperty("profilesSampleRate");
   });
 
-  it("installs the shared scrub as its beforeSend hook", () => {
+  it("projects an event before the shared scrub sees it", () => {
     const options = sentryInitOptions(
       {
         sentryDsn: "https://example.ingest.sentry.io/1",
+        sentryRelease: "",
         environment: "production",
       },
       NETWORK,
@@ -156,17 +205,22 @@ describe("sentryInitOptions", () => {
         values: [{ value: "refresh failed: Cookie: sessionid=abc123" }],
       },
     };
-    const sent = beforeSend(event, {});
-    expect(sent).toBe(event);
+    const sent = returnedEvent(beforeSend(event, {}));
+    expect(sent).not.toBe(event);
     expect(event.exception?.values?.[0]?.value).toBe(
+      "refresh failed: Cookie: sessionid=abc123",
+    );
+    expect(sent.exception?.values?.[0]?.value).toBe(
       "refresh failed: Cookie: <redacted>",
     );
+    expect(sent.platform).toBe("javascript");
   });
 
   it("cuts a fetch breadcrumb URL to its origin at record time", () => {
     const options = sentryInitOptions(
       {
         sentryDsn: "https://example.ingest.sentry.io/1",
+        sentryRelease: "",
         environment: "staging",
       },
       NETWORK,
@@ -187,9 +241,11 @@ describe("sentryInitOptions", () => {
       },
     };
     const kept = beforeBreadcrumb(breadcrumb, {});
+    // The shared scrub runs after the projection and writes an origin with a
+    // trailing slash. The transport projects again, so the wire origin is bare.
     expect(kept?.data).toEqual({
       method: "GET",
-      url: "https://authn.test",
+      url: "https://authn.test/",
       status_code: 200,
     });
     expect(JSON.stringify(kept)).not.toContain("ABCD-1234");
@@ -200,6 +256,7 @@ describe("sentryInitOptions", () => {
     const options = sentryInitOptions(
       {
         sentryDsn: "https://example.ingest.sentry.io/1",
+        sentryRelease: "",
         environment: "staging",
       },
       NETWORK,
@@ -217,8 +274,8 @@ describe("sentryInitOptions", () => {
     };
     const kept = beforeBreadcrumb(breadcrumb, {});
     expect(kept?.data).toEqual({
-      from: "https://authn.example",
-      to: "https://authn.example",
+      from: "https://authn.example/",
+      to: "https://authn.example/",
     });
     const odd = beforeBreadcrumb(
       {
@@ -240,6 +297,7 @@ describe("sentryInitOptions", () => {
     const options = sentryInitOptions(
       {
         sentryDsn: "https://example.ingest.sentry.io/1",
+        sentryRelease: "",
         environment: "dev",
       },
       NETWORK,
@@ -251,6 +309,7 @@ describe("sentryInitOptions", () => {
   it("does not mutate the config object passed in", () => {
     const config: SentryBakedConfig = Object.freeze({
       sentryDsn: "https://example.ingest.sentry.io/1",
+      sentryRelease: "",
       environment: "dev" as const,
     });
 
@@ -461,48 +520,46 @@ describe("phone details on a captured crash", () => {
   });
 });
 
-const FREE_TEXT = [
-  "user-42",
-  "AB1234",
-  "acct_x7Qk2",
-  "01ARZ3NDEKTSV4RRFFQ69G5FAV",
-  "01arz3ndektsv4rrffq69g5fav",
-  "550e8400-e29b-41d4-a716-446655440000",
-  "env_01JH8Z3K4M5N6P7Q8R9S0T1V2W",
-  "7K3QD-M9X2P",
-  "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG",
-  "482915",
-  "josé@example.invalid",
-  "ada@example.com",
-  "automation.example",
-  "10.0.0.1",
-  "https://authn.example/people/user-42/profile",
-].join(" ");
-
-const MASKED_TEXT = [
-  "<id>",
-  "<id>",
-  "<id>",
-  "<id>",
-  "<id>",
-  "<id>",
-  "<id>",
-  "<id>",
-  "<id>",
-  "<id>",
-  "<email>",
-  "<email>",
-  "<host>",
-  "<host>",
-  "<url>",
-].join(" ");
-
-const READABLE = `${MASKED_TEXT} 404 automation`;
-const ORDINARY =
-  'TypeError: Cannot read properties of undefined (reading "length")';
-
+const RELEASE = "traycer-mobile@1.2.3";
 const BUNDLE = "http://localhost:3000/assets/app.js";
 const DEBUG_ID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+const EVIL_FILE = "https://evil.example/assets/x.js";
+const EVIL_DEBUG_ID = "bbbbbbbb-cccc-dddd-eeee-ffffffffffff";
+const ORDINARY =
+  'TypeError: Cannot read properties of undefined (reading "length")';
+const BEARER = "abcdefghijklmnopqrstuvwxyz";
+
+const REPLACED = [
+  "acct/42",
+  "org_qxvz",
+  "data:text/plain,secretpayload",
+  "//localhost/api/team/night-sky",
+  "foo。bar",
+  "user-42",
+  "AB1234",
+  "5000",
+];
+
+const KEPT = [
+  "don't",
+  "re-try",
+  "O’Neill",
+  "«bonjour»",
+  "¿qué?",
+  "404,",
+  ORDINARY,
+];
+
+const ALLOW_TEXT = [...REPLACED, ...KEPT, '"alice smith"@example.com'].join(
+  " ",
+);
+
+const ALLOW_MASKED = [
+  ...REPLACED.map(() => "<redacted>"),
+  ...KEPT,
+  '"alice <redacted>',
+].join(" ");
+
 let debugKeyCount = 0;
 
 describe("what leaves the phone", () => {
@@ -528,26 +585,62 @@ describe("what leaves the phone", () => {
     );
   });
 
-  it("cuts a long letter run and stays well under 50ms", () => {
-    const text = "a".repeat(20_000);
-    const started = performance.now();
-    const masked = maskIdentifyingText(text);
-    const elapsed = performance.now() - started;
-    expect(elapsed).toBeLessThan(50);
-    expect(masked).toBe(`${"a".repeat(4_000)} <cut>`);
+  it("cuts a span the length limit falls inside, and masking twice is once", () => {
+    const email = "alicia@example.com";
+    const spanBefore = "a".repeat(3_999);
+    const input = `${spanBefore} ${email} tail`;
+    expect(input.length).toBeGreaterThan(4_000);
+    expect(input.charAt(4_000)).toBe("a");
+    const masked = maskReportText(input);
+    expect(masked).toBe(`${spanBefore} <cut>`);
+    expect(masked).not.toContain("alicia");
+    expect(maskReportText(masked)).toBe(masked);
+    expect(maskReportText(maskReportText(ALLOW_TEXT))).toBe(ALLOW_MASKED);
   });
 
-  it("masks free text on the wire and lets a short number through", async () => {
+  it("caps a long message before the shared hooks scan it", () => {
+    const options = sentryInitOptions(
+      {
+        sentryDsn: "https://example.ingest.sentry.io/1",
+        sentryRelease: "",
+        environment: "production",
+      },
+      NETWORK,
+    );
+    const beforeSend = options?.beforeSend;
+    const beforeBreadcrumb = options?.beforeBreadcrumb;
+    if (beforeSend === undefined || beforeBreadcrumb === undefined) {
+      throw new Error("expected the phone hooks");
+    }
+    const long = "a".repeat(20_000);
+    scrubSeen.events.length = 0;
+    scrubSeen.breadcrumbs.length = 0;
+    const event: ErrorEvent = { type: undefined, message: long };
+    const sent = returnedEvent(beforeSend(event, {}));
+    expect(event.message).toBe(long);
+    expect(sent.message).toBe("<cut>");
+    expect(scrubSeen.events).toEqual(["<cut>"]);
+    const breadcrumb: Breadcrumb = {
+      category: "console",
+      type: "http",
+      message: long,
+    };
+    const kept = beforeBreadcrumb(breadcrumb, {});
+    expect(breadcrumb.message).toBe(long);
+    expect(kept?.message).toBe("<cut>");
+    expect(scrubSeen.breadcrumbs).toEqual(["<cut>"]);
+  });
+
+  it("keeps an allow-listed span and replaces every other one", async () => {
     const sent = startClient("production");
     addIntegration(webWorkerIntegration({ worker: [] }));
-    const written = `${FREE_TEXT} 404 automation`;
     addBreadcrumb({
       category: "console",
       level: "error",
-      message: written,
+      message: ALLOW_TEXT,
       data: {
         "ada@example.com": "hidden-key",
-        arguments: [written, 482915, true, { userId: "user-42" }],
+        arguments: [ALLOW_TEXT, 482915, true, { userId: "user-42" }],
       },
     });
     addBreadcrumb({
@@ -567,37 +660,33 @@ describe("what leaves the phone", () => {
         url: "https://authn.example/people/user-42",
       },
     });
-    captureException(new Error(written));
-    captureMessage(written);
-    captureException(new Error(ORDINARY));
-    reportRuntimeWorkerFatal(`worker ${written}`, null);
+    captureException(new Error(ALLOW_TEXT));
+    reportRuntimeWorkerFatal(`worker ${ALLOW_TEXT}`, null);
     await flushed();
 
-    const wire = sent.map((envelope) => wireOf(envelope)).join("\n");
     const values = eventsFrom(sent).map((event) =>
       fieldOf(exceptionOf(event), "value"),
     );
-    expect(wire).toContain(READABLE);
-    expect(values).toContain(ORDINARY);
-    expect(wire).toContain("worker <id>");
-    for (const raw of FREE_TEXT.split(" ")) {
+    expect(values).toContain(ALLOW_MASKED);
+    expect(values).toContain(`worker ${ALLOW_MASKED}`);
+    const wire = sent.map((envelope) => wireOf(envelope)).join("\n");
+    for (const raw of [...REPLACED, "smith", "example.com", "secretpayload"]) {
       expect(wire).not.toContain(raw);
     }
     expect(wire).not.toContain("secret-body");
     expect(wire).not.toContain("hidden-key");
     expect(wire).not.toContain("team-acme");
-    const events = eventsFrom(sent);
-    const consoleCrumb = breadcrumbsOf(events[0]).find(
+    const consoleCrumb = breadcrumbsOf(eventsFrom(sent)[0]).find(
       (breadcrumb) => fieldOf(breadcrumb, "category") === "console",
     );
-    expect(fieldOf(consoleCrumb, "message")).toBe(READABLE);
+    expect(fieldOf(consoleCrumb, "message")).toBe(ALLOW_MASKED);
     expect(fieldOf(fieldOf(consoleCrumb, "data"), "arguments")).toEqual([
-      READABLE,
-      "<id>",
+      ALLOW_MASKED,
+      "<redacted>",
       "true",
       "<redacted>",
     ]);
-    const fetchCrumb = breadcrumbsOf(events[0]).find(
+    const fetchCrumb = breadcrumbsOf(eventsFrom(sent)[0]).find(
       (breadcrumb) => fieldOf(breadcrumb, "category") === "fetch",
     );
     expect(fieldOf(fetchCrumb, "data")).toEqual({
@@ -605,13 +694,275 @@ describe("what leaves the phone", () => {
       method: "POST",
       status_code: 201,
     });
-    const navigation = breadcrumbsOf(events[0]).find(
+    const navigation = breadcrumbsOf(eventsFrom(sent)[0]).find(
       (breadcrumb) => fieldOf(breadcrumb, "category") === "navigation",
     );
     expect(fieldOf(navigation, "data")).toEqual({
       from: "https://authn.example",
       to: "https://server.example",
     });
+  });
+
+  it("copies release and environment from the config, never the report", async () => {
+    const sent: unknown[] = [];
+    const options = sentryInitOptions(
+      {
+        sentryDsn: "https://public@sentry.invalid/1",
+        sentryRelease: RELEASE,
+        environment: "production",
+      },
+      () => ({
+        send: (envelope) => {
+          sent.push(envelope);
+          return Promise.resolve({ statusCode: 200 });
+        },
+        flush: () => Promise.resolve(true),
+      }),
+    );
+    if (options === null) throw new Error("expected options");
+    init({
+      ...options,
+      dist: "acct-42",
+      environment: "ada@example.com",
+      defaultIntegrations: false,
+      integrations: [],
+    });
+    let armed = true;
+    addEventProcessor((event) => {
+      if (!armed) return event;
+      armed = false;
+      event.sdk = { name: "forged.sdk", version: "0" };
+      event.release = "forged-release";
+      event.platform = "forged";
+      return event;
+    });
+    captureException(new Error("trusted source"));
+    startSession();
+    captureSession();
+    await flushed();
+
+    const eventEnvelope = sent.find(
+      (envelope) => eventsFrom([envelope]).length > 0,
+    );
+    const eventWire = wireOf(eventEnvelope);
+    const event = eventsFrom(sent)[0];
+    expect(fieldOf(event, "release")).toBe(RELEASE);
+    expect(fieldOf(event, "environment")).toBe("production");
+    expect(fieldOf(event, "dist")).toBeUndefined();
+    expect(fieldOf(event, "platform")).toBe("javascript");
+    expect(fieldOf(event, "sdk")).toEqual({
+      name: "sentry.javascript.browser",
+      version: SDK_VERSION,
+    });
+    expect(headerKeys(eventWire)).not.toContain("dsn");
+    expect(headerKeys(eventWire)).not.toContain("trace");
+    expect(eventWire).not.toContain("acct-42");
+    expect(eventWire).not.toContain("ada@example.com");
+    expect(eventWire).not.toContain("forged");
+    const session = sessionOf(sent);
+    expect(fieldOf(fieldOf(session, "attrs"), "release")).toBe(RELEASE);
+    expect(fieldOf(fieldOf(session, "attrs"), "environment")).toBe(
+      "production",
+    );
+  });
+
+  it("rebuilds a client report from its valid counts", () => {
+    const recorded = sendProjected(
+      {
+        sentryDsn: "https://public@sentry.invalid/1",
+        sentryRelease: RELEASE,
+        environment: "production",
+      },
+      envelopeFrom([
+        {
+          dsn: "https://public@sentry.invalid/1",
+          trace: { trace_id: "aa".repeat(16) },
+          sdk: { name: "forged.sdk", version: "0" },
+          event_id: "ab".repeat(16),
+        },
+        [
+          [
+            { type: "client_report", extra: "header-field" },
+            {
+              timestamp: 1_700_000_000,
+              extra: "body-field",
+              discarded_events: [
+                {
+                  reason: "queue_overflow",
+                  category: "error",
+                  quantity: 2,
+                  extra: "nested",
+                },
+                { reason: "not_a_reason", category: "error", quantity: 1 },
+                {
+                  reason: "queue_overflow",
+                  category: "not_a_category",
+                  quantity: 1,
+                },
+                {
+                  reason: "sample_rate",
+                  category: "transaction",
+                  quantity: -3,
+                },
+                { reason: "network_error", category: "span", quantity: 1.5 },
+                { reason: "before_send", category: "default", quantity: 4 },
+              ],
+            },
+          ],
+        ],
+      ]),
+    );
+    const wire = wireOf(recorded);
+    const pair = arrayOf(arrayOf(arrayOf(recorded)[1])[0]);
+    expect(pair[0]).toEqual({ type: "client_report" });
+    expect(pair[1]).toEqual({
+      timestamp: 1_700_000_000,
+      discarded_events: [
+        { reason: "queue_overflow", category: "error", quantity: 2 },
+        { reason: "before_send", category: "default", quantity: 4 },
+      ],
+    });
+    expect(headerKeys(wire).sort()).toEqual(["sdk"]);
+    expect(fieldOf(headerOf(wire), "sdk")).toEqual({
+      name: "sentry.javascript.browser",
+      version: SDK_VERSION,
+    });
+    expect(wire).not.toContain("header-field");
+    expect(wire).not.toContain("body-field");
+    expect(wire).not.toContain("nested");
+    expect(wire).not.toContain("not_a_reason");
+    expect(wire).not.toContain("not_a_category");
+    expect(wire).not.toContain("forged");
+    expect(headerKeys(wire)).not.toContain("dsn");
+    expect(headerKeys(wire)).not.toContain("trace");
+  });
+
+  it("drops a name that is outside the fixed lists", () => {
+    const recorded = sendProjected(
+      {
+        sentryDsn: "https://public@sentry.invalid/1",
+        sentryRelease: "",
+        environment: "production",
+      },
+      envelopeFrom([
+        { event_id: "cd".repeat(16) },
+        [
+          [
+            { type: "event" },
+            {
+              event_id: "cd".repeat(16),
+              message: "names",
+              exception: {
+                values: [
+                  {
+                    type: "Error",
+                    value: "unknown mechanism",
+                    mechanism: { type: "acct.42", handled: false },
+                  },
+                  {
+                    type: "Error",
+                    value: "onerror mechanism",
+                    mechanism: {
+                      type: "auto.browser.global_handlers.onerror",
+                      handled: false,
+                    },
+                  },
+                  {
+                    type: "Error",
+                    value: "chained mechanism",
+                    mechanism: { type: "chained", handled: true },
+                  },
+                  {
+                    type: "Error",
+                    value: "worker mechanism",
+                    mechanism: {
+                      type: "epic_runtime_worker.fatal",
+                      handled: false,
+                    },
+                  },
+                ],
+              },
+              breadcrumbs: [
+                {
+                  category: "acct.42",
+                  type: "http",
+                  message: "dropped category",
+                },
+                {
+                  category: "weird.cat",
+                  type: "http",
+                  message: "second category",
+                },
+                {
+                  category: "console",
+                  type: "debug",
+                  message: "dropped type",
+                },
+                { category: "ui.click", type: "http", message: "kept click" },
+                {
+                  category: "console",
+                  type: "http",
+                  message: "kept console",
+                },
+                {
+                  category: "fetch",
+                  type: "http",
+                  data: {
+                    method: "CONNECT",
+                    url: "https://authn.example/secret",
+                    status_code: 200,
+                  },
+                },
+                {
+                  category: "fetch",
+                  type: "http",
+                  data: {
+                    method: "post",
+                    url: "https://authn.example/secret",
+                    status_code: 201,
+                  },
+                },
+              ],
+            },
+          ],
+        ],
+      ]),
+    );
+    const event = eventsFrom([recorded])[0];
+    const exceptions = arrayOf(fieldOf(fieldOf(event, "exception"), "values"));
+    expect(fieldOf(exceptions[0], "mechanism")).toBeUndefined();
+    expect(fieldOf(fieldOf(exceptions[1], "mechanism"), "type")).toBe(
+      "auto.browser.global_handlers.onerror",
+    );
+    expect(fieldOf(fieldOf(exceptions[2], "mechanism"), "type")).toBe(
+      "chained",
+    );
+    expect(fieldOf(fieldOf(exceptions[3], "mechanism"), "type")).toBe(
+      "epic_runtime_worker.fatal",
+    );
+    const crumbs = breadcrumbsOf(event);
+    expect(fieldOf(crumbs[0], "category")).toBeUndefined();
+    expect(fieldOf(crumbs[0], "message")).toBe("dropped category");
+    expect(fieldOf(crumbs[1], "category")).toBeUndefined();
+    expect(fieldOf(crumbs[2], "category")).toBe("console");
+    expect(fieldOf(crumbs[2], "type")).toBeUndefined();
+    expect(fieldOf(crumbs[3], "category")).toBe("ui.click");
+    expect(fieldOf(crumbs[3], "type")).toBe("http");
+    expect(fieldOf(crumbs[4], "category")).toBe("console");
+    expect(fieldOf(crumbs[5], "data")).toEqual({
+      url: "https://authn.example",
+      status_code: 200,
+    });
+    expect(fieldOf(crumbs[6], "data")).toEqual({
+      url: "https://authn.example",
+      method: "POST",
+      status_code: 201,
+    });
+    const wire = wireOf(recorded);
+    expect(wire).not.toContain("acct.42");
+    expect(wire).not.toContain("weird.cat");
+    expect(wire).not.toContain("CONNECT");
+    expect(wire).not.toContain("secret");
   });
 
   it("sends only the shell's tags and contexts", async () => {
@@ -666,21 +1017,20 @@ describe("what leaves the phone", () => {
     expect(fieldOf(event, "fingerprint")).toBeUndefined();
   });
 
-  it("projects the SDK's own internal error, which beforeSend never sees", async () => {
+  it("redacts a bearer token on the SDK's own internal error", async () => {
     const sent = startClient("production");
     let armed = true;
     addEventProcessor((event) => {
       if (!armed) return event;
       armed = false;
-      throw new Error("internal lost ada@example.com user-42");
+      throw new Error(`Authorization: Bearer ${BEARER}`);
     });
-    captureException(new Error("the original ada@example.com"));
+    captureException(new Error("the original"));
     await flushed();
 
     const wire = sent.map((envelope) => wireOf(envelope)).join("\n");
-    expect(wire).toContain("internal lost <email> <id>");
-    expect(wire).not.toContain("ada@example.com");
-    expect(wire).not.toContain("user-42");
+    expect(wire).toContain("Bearer <redacted>");
+    expect(wire).not.toContain(BEARER);
     expect(wire).not.toContain("the original");
     expect(headerKeys(wire)).not.toContain("dsn");
     expect(headerKeys(wire)).not.toContain("trace");
@@ -753,59 +1103,91 @@ describe("what leaves the phone", () => {
     expect(headerKeys(wire)).not.toContain("trace");
   });
 
-  it("keeps a bundle file that has a debug id and redacts every other", async () => {
-    const sent = startClient("production");
-    installDebugIds(BUNDLE, DEBUG_ID);
-    captureEvent({
-      level: "error",
-      exception: {
-        values: [
-          {
-            type: "Error",
-            value: "boom",
-            stacktrace: {
-              frames: [
-                {
-                  filename: `${BUNDLE}?account=user-42#section`,
-                  function: "tick",
-                  lineno: 12,
-                  colno: 4,
-                  in_app: true,
-                },
-                {
-                  filename: "https://cdn.example/lib.js",
-                  function: "libFn",
-                  lineno: 3,
-                  colno: 2,
-                  in_app: false,
-                },
-              ],
-            },
-          },
-        ],
+  it("keeps a same-origin bundle file and drops every other frame", () => {
+    installDebugIds([
+      { filename: EVIL_FILE, debugId: EVIL_DEBUG_ID },
+      { filename: `${BUNDLE}?v=acct-42`, debugId: DEBUG_ID },
+      {
+        filename: "http://localhost:3000/index.html",
+        debugId: "cccccccc-dddd-eeee-ffff-000000000000",
       },
-    });
-    await flushed();
-
-    const wire = wireOf(sent[0]);
-    const frames = arrayOf(
-      fieldOf(
-        fieldOf(exceptionOf(eventsFrom(sent)[0]), "stacktrace"),
-        "frames",
-      ),
+    ]);
+    const recorded = sendProjected(
+      {
+        sentryDsn: "https://public@sentry.invalid/1",
+        sentryRelease: "",
+        environment: "production",
+      },
+      envelopeFrom([
+        { event_id: "ef".repeat(16) },
+        [
+          [
+            { type: "event" },
+            {
+              event_id: "ef".repeat(16),
+              exception: {
+                values: [
+                  {
+                    type: "Error",
+                    value: "frames",
+                    stacktrace: {
+                      frames: [
+                        {
+                          filename: EVIL_FILE,
+                          function: "evilFn",
+                          lineno: 7771,
+                          colno: 8882,
+                          in_app: true,
+                        },
+                        {
+                          filename: `${BUNDLE}?account=user-42#section`,
+                          function: "tick",
+                          lineno: 12,
+                          colno: 4,
+                          in_app: true,
+                        },
+                        {
+                          filename: "http://localhost:3000/index.html?q=1#top",
+                          function: "pageFn",
+                          lineno: 5555,
+                          colno: 6666,
+                          in_app: true,
+                        },
+                      ],
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        ],
+      ]),
     );
+    const event = eventsFrom([recorded])[0];
+    const frames = arrayOf(
+      fieldOf(fieldOf(exceptionOf(event), "stacktrace"), "frames"),
+    );
+    const images = arrayOf(fieldOf(fieldOf(event, "debug_meta"), "images"));
     expect(frames).toEqual([
       { filename: BUNDLE, lineno: 12, colno: 4, in_app: true },
-      { filename: "<redacted>", lineno: 3, colno: 2, in_app: false },
     ]);
-    expect(
-      fieldOf(fieldOf(eventsFrom(sent)[0], "debug_meta"), "images"),
-    ).toEqual([{ type: "sourcemap", code_file: BUNDLE, debug_id: DEBUG_ID }]);
+    expect(images).toEqual([
+      { type: "sourcemap", code_file: BUNDLE, debug_id: DEBUG_ID },
+    ]);
+    const wire = wireOf(recorded);
+    expect(wire).not.toContain("evil.example");
+    expect(wire).not.toContain("7771");
+    expect(wire).not.toContain("8882");
+    expect(wire).not.toContain("5555");
+    expect(wire).not.toContain("6666");
+    expect(wire).not.toContain("index.html");
     expect(wire).not.toContain("user-42");
+    expect(wire).not.toContain("acct-42");
+    expect(wire).not.toContain("evilFn");
     expect(wire).not.toContain("tick");
-    expect(wire).not.toContain("libFn");
-    expect(wire).not.toContain("cdn.example");
+    expect(wire).not.toContain("pageFn");
     expect(wire).not.toContain('"function"');
+    expect(wire).not.toContain(EVIL_DEBUG_ID);
   });
 });
 
@@ -814,9 +1196,13 @@ async function flushed(): Promise<void> {
   if (!done) throw new Error("Sentry client did not flush");
 }
 
-function headerKeys(wire: string): string[] {
+function headerOf(wire: string): unknown {
   const parsed: unknown = JSON.parse(wire.split("\n")[0] ?? "");
-  return keysOf(parsed);
+  return parsed;
+}
+
+function headerKeys(wire: string): string[] {
+  return keysOf(headerOf(wire));
 }
 
 function keysOf(value: unknown): string[] {
@@ -844,13 +1230,64 @@ function sessionOf(envelopes: readonly unknown[]): unknown {
   throw new Error("expected a session item");
 }
 
-/** The SDK caches the debug-id parse by key count, so each map grows. */
-function installDebugIds(filename: string, debugId: string): void {
+function isEnvelope(value: unknown): value is Envelope {
+  return Array.isArray(value) && Array.isArray(value[1]);
+}
+
+function envelopeFrom(value: unknown): Envelope {
+  if (!isEnvelope(value)) throw new Error("expected an envelope");
+  return value;
+}
+
+/** The phone's own transport option, with the memory transport as network. */
+function sendProjected(config: SentryBakedConfig, envelope: Envelope): unknown {
+  const sent: unknown[] = [];
+  const options = sentryInitOptions(config, () => ({
+    send: (item) => {
+      sent.push(item);
+      return Promise.resolve({ statusCode: 200 });
+    },
+    flush: () => Promise.resolve(true),
+  }));
+  if (options === null || options.transport === undefined) {
+    throw new Error("expected the phone transport");
+  }
+  const transport = options.transport({
+    url: "https://sentry.invalid/api/1/envelope/",
+    recordDroppedEvent: () => undefined,
+  });
+  void transport.send(envelope);
+  const recorded = sent[0];
+  if (recorded === undefined) throw new Error("transport sent nothing");
+  return recorded;
+}
+
+/**
+ * The debug-id snippet keys the map by a stack string. The SDK caches that
+ * parse by key count, so each map grows by one extra key.
+ */
+function installDebugIds(
+  entries: readonly { filename: string; debugId: string }[],
+): void {
   debugKeyCount += 1;
   const map: Record<string, string> = {};
-  for (let index = 0; index < debugKeyCount; index += 1) {
-    const stack = `Error: boom\n    at tick (${filename}:${String(index + 1)}:1)`;
-    map[stack] = debugId;
+  for (const [index, entry] of entries.entries()) {
+    const stack = `Error: boom\n    at tick (${entry.filename}:${String(index + 1)}:1)`;
+    map[stack] = entry.debugId;
   }
+  const first = entries[0];
+  if (first === undefined) throw new Error("expected a debug id");
+  const extra = `Error: extra\n    at tick (${first.filename}:${String(debugKeyCount + 50)}:1)`;
+  map[extra] = first.debugId;
   Reflect.set(globalThis, "_sentryDebugIds", map);
+}
+
+/** `beforeSend`'s answer, which the phone's hook gives synchronously. */
+function returnedEvent(
+  answer: ErrorEvent | PromiseLike<ErrorEvent | null> | null,
+): ErrorEvent {
+  if (answer === null || "then" in answer) {
+    throw new Error("expected beforeSend to return an event");
+  }
+  return answer;
 }

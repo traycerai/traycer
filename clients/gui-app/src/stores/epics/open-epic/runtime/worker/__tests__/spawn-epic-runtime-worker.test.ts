@@ -853,7 +853,7 @@ describe("the negotiated manifest crossing to the worker", () => {
     }
   });
 
-  it("finishes teardown even when the report's stack parse throws", async () => {
+  it("finishes teardown before a report, and contains a report that throws", async () => {
     await resetSentry();
     const sent = startWebWorkerClient(() => {
       throw new Error("parser blew up");
@@ -885,12 +885,15 @@ describe("the negotiated manifest crossing to the worker", () => {
         [],
       );
       expect(fatal.terminate).toHaveBeenCalledTimes(1);
+      expect(
+        mainEvents(fatal.pair).some((event) => event.kind === "shutdown"),
+      ).toBe(true);
       expect(eventsFrom(sent)).toEqual([]);
       expect(queued).toHaveLength(1);
       const report = queued[0];
       expect(() => {
         report();
-      }).toThrow("parser blew up");
+      }).not.toThrow();
       expect(fatal.terminate).toHaveBeenCalledTimes(1);
       expect(eventsFrom(sent)).toEqual([]);
     } finally {

@@ -124,20 +124,23 @@ device. Android sets no `android:screenOrientation`.
   otherwise closed report. The SDK's `fetch` breadcrumbs miss every request
   the shell sends natively (each `redirect: "manual"` fetch, the environment
   transport), so `nativeRequest` records those itself in the same shape, on
-  the native platform only. `beforeBreadcrumb` then cuts every trail URL to
-  its origin (`src/sentry.ts`): a path names the person, team, environment,
+  the native platform only. Every trail URL is then cut to its origin
+  (`projectBreadcrumb`, `src/report-egress.ts`): a path names the person, team, environment,
   organisation or session it acts on, and no list of route words can tell a
   word from a value in a parameter's place. The router keeps an in-memory
   history, so the trail has no navigation entries. The phone's only way out
   is its transport (`src/report-egress.ts`): every envelope is rebuilt there
-  from named fields alone - an event's tags and contexts are the shell's
-  approved copies, a frame keeps its position and a bundle file the app
-  serves, sessions keep counts, and every other item type is dropped - so a
-  field nobody listed never leaves, whoever set it. Free text in it is masked
-  by shape (`src/report-text-mask.ts`: emails, URLs, host names, tokens with a
-  digit, UUIDs, prefixed ids), never by a list of known id formats, which a
-  new format would slip past; `beforeBreadcrumb` applies the same breadcrumb
-  projection at record time. The installed app adds
+  from named fields alone, and nothing is copied from a report when a trusted
+  source exists - release and environment from the baked config, tags and
+  contexts from what the shell approved, names (breadcrumb categories,
+  mechanism types, drop reasons) only from fixed enums, frames only from the
+  app's own bundle files under `/assets/` - so a field nobody listed never
+  leaves, whoever set it. Free text keeps only allowed span shapes
+  (`src/report-text-mask.ts`: words and short numbers; every other span is
+  replaced whole), after a length cap and the shared credential redaction -
+  an allow-list, never a list of identifier shapes, which a new format would
+  slip past. `beforeSend` and `beforeBreadcrumb` run the same projections
+  first, then the shared scrub. The installed app adds
   `webWorkerIntegration` after `init`, which is what makes gui-app report the
   epic runtime worker's failures (`worker-error-reports.ts`: it opts each
   worker in, then reports its debug ids, reduced rejections and bridge
