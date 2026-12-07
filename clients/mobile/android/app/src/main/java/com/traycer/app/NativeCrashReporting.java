@@ -9,6 +9,7 @@ import com.getcapacitor.CapConfig;
 import io.sentry.android.core.SentryAndroid;
 import io.sentry.android.core.SentryAndroidOptions;
 import java.io.File;
+import java.util.List;
 import org.json.JSONObject;
 
 /**
@@ -145,8 +146,9 @@ final class NativeCrashReporting {
     private static String processName(Context context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) return Application.getProcessName();
         ActivityManager activityManager = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
-        if (activityManager != null && activityManager.getRunningAppProcesses() != null) {
-            for (ActivityManager.RunningAppProcessInfo process : activityManager.getRunningAppProcesses()) {
+        List<ActivityManager.RunningAppProcessInfo> processes = activityManager == null ? null : activityManager.getRunningAppProcesses();
+        if (processes != null) {
+            for (ActivityManager.RunningAppProcessInfo process : processes) {
                 if (process.pid == Process.myPid()) return process.processName;
             }
         }

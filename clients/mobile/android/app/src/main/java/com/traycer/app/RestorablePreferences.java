@@ -79,6 +79,14 @@ final class RestorablePreferences {
                     if ("string".equals(parser.getName()) && APPEARANCE_MODE.equals(parser.getAttributeValue(null, "name"))) {
                         String value = parser.nextText();
                         if (isAppearanceMode(value)) mode = value;
+                    } else {
+                        int depth = parser.getDepth();
+                        while (true) {
+                            int nested = parser.nextToken();
+                            if (nested == XmlPullParser.END_DOCUMENT || nested == XmlPullParser.DOCDECL || nested == XmlPullParser.ENTITY_REF)
+                                throw new XmlPullParserException("invalid preferences");
+                            if (nested == XmlPullParser.END_TAG && parser.getDepth() == depth) break;
+                        }
                     }
                 } else throw new XmlPullParserException("invalid preferences");
             } else if (event == XmlPullParser.END_TAG && parser.getDepth() == 1) {

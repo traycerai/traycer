@@ -71,6 +71,18 @@ public class RestorablePreferencesTest {
         assertEquals(RestorablePreferences.Result.CLEAN, RestorablePreferences.sanitize(RuntimeEnvironment.getApplication()));
 
         assertEquals("light", RestorablePreferences.appearanceMode(RuntimeEnvironment.getApplication()));
+        File file = new File(new File(RuntimeEnvironment.getApplication().getDataDir(), "shared_prefs"), RestorablePreferences.FILE + ".xml");
+        assertEquals("<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map><string name=\"appearanceMode\">light</string></map>\n", new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
+    }
+
+    @Test
+    public void sanitizingSkipsNestedUnknownFieldsWithoutLosingAppearance() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        File file = new File(new File(context.getDataDir(), "shared_prefs"), RestorablePreferences.FILE + ".xml");
+        Files.createDirectories(file.toPath().getParent());
+        Files.write(file.toPath(), "<map><string name=\"appearanceMode\">dark</string><set name=\"unknown\"><string>secret</string></set></map>".getBytes(StandardCharsets.UTF_8));
+        assertEquals(RestorablePreferences.Result.CLEAN, RestorablePreferences.sanitize(context));
+        assertEquals("<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map><string name=\"appearanceMode\">dark</string></map>\n", new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
     }
 
     @Test

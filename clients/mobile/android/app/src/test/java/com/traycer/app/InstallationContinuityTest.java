@@ -128,6 +128,27 @@ public class InstallationContinuityTest {
     );
 
     @Test
+    public void skipWaitsForReadableJournalAndThenRecordsTheChoice() {
+        Installation installation = new Installation();
+        installation.journal = InstallationContinuity.Journal.UNAVAILABLE;
+        InstallationContinuity.seams = (context) -> new InstallationContinuity.Seams() {
+            public InstallationContinuity.Binding binding() { return installation; }
+            public InstallationContinuity.StoredSignIn signIn() { return installation; }
+            public InstallationContinuity.LocalState local() { return installation; }
+        };
+        try {
+            Context context = RuntimeEnvironment.getApplication();
+            assertFalse(InstallationContinuity.recordLegacyAppearance(context, null));
+            assertFalse(installation.calls.contains("write APPEARANCE_READ"));
+            installation.journal = InstallationContinuity.Journal.RESETTING;
+            assertTrue(InstallationContinuity.recordLegacyAppearance(context, null));
+            assertTrue(installation.calls.contains("write APPEARANCE_READ"));
+        } finally {
+            InstallationContinuity.seams = InstallationContinuity.AndroidSeams::new;
+        }
+    }
+
+    @Test
     public void aVerifiedMarkerTouchesNothing() throws Exception {
         Installation installation = new Installation();
         installation.marker = InstallationContinuity.Marker.VALID;

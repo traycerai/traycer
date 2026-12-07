@@ -324,7 +324,6 @@ function bootstrap(): void {
 async function initializeAndroidAppearance(): Promise<void> {
   await initializeAppearance({
     plugin: RestorablePreferences,
-    storage: () => localStorage,
     timeoutMs: 5000,
     current: () => useSettingsStore.getState().theme,
     apply: (mode) => useSettingsStore.getState().setTheme(mode),
@@ -334,20 +333,26 @@ async function initializeAndroidAppearance(): Promise<void> {
       });
     },
     waitForRetry: () =>
-      new Promise<void>((resolve) => {
+      new Promise<"retry" | "continue">((resolve) => {
         const root = document.getElementById("root");
         if (root === null)
           throw new Error("#root element not found in index.html");
         const message = document.createElement("p");
         message.textContent =
-          "Appearance settings could not be loaded. If Try again does not work, force stop Traycer in Android Settings, then reopen it.";
+          "Appearance settings could not be loaded. You can continue, but appearance changes will not be saved for backup until you reopen Traycer.";
         const retry = document.createElement("button");
         retry.textContent = "Try again";
         retry.onclick = () => {
           root.replaceChildren();
-          resolve();
+          resolve("retry");
         };
-        root.replaceChildren(message, retry);
+        const proceed = document.createElement("button");
+        proceed.textContent = "Continue";
+        proceed.onclick = () => {
+          root.replaceChildren();
+          resolve("continue");
+        };
+        root.replaceChildren(message, retry, proceed);
       }),
   });
 }

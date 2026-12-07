@@ -219,7 +219,9 @@ final class InstallationContinuity {
     static synchronized boolean recordLegacyAppearance(Context context, String mode) {
         Context app = context.getApplicationContext();
         LocalState local = seams.create(app).local();
-        if (local.journal() != Journal.RESETTING) return true;
+        Journal journal = local.journal();
+        if (journal == Journal.UNAVAILABLE) return false;
+        if (journal != Journal.RESETTING) return true;
         try {
             if (RestorablePreferences.appearanceMode(app) == null && RestorablePreferences.isAppearanceMode(mode)) {
                 if (!RestorablePreferences.setAppearanceMode(app, mode)) return false;

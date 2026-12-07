@@ -42,6 +42,8 @@ public class MainActivity extends BridgeActivity {
     private static boolean appearanceFailed;
     private static boolean appearanceResultPending;
     private static String pendingMode;
+    private static boolean appearanceRecordRetry;
+    private static String appearanceRetryMode;
     private static Context owner;
 
     private interface Work {
@@ -65,11 +67,14 @@ public class MainActivity extends BridgeActivity {
             main.post(() -> {
                 running = false;
                 completed = outcome;
+                if (outcome != InstallationContinuity.Outcome.INCOMPLETE) appearanceRecordRetry = false;
                 MainActivity activity = listener.get();
                 if (appearanceResultPending && outcome == InstallationContinuity.Outcome.LEGACY_APPEARANCE) {
                     String mode = pendingMode;
                     appearanceResultPending = false;
                     pendingMode = null;
+                    appearanceRecordRetry = true;
+                    appearanceRetryMode = mode;
                     submit(app, (application) -> {
                         if (!InstallationContinuity.recordLegacyAppearance(application, mode)) return InstallationContinuity.Outcome.INCOMPLETE;
                         return InstallationContinuity.ensure(application);
@@ -117,6 +122,8 @@ public class MainActivity extends BridgeActivity {
             appearanceFailed = false;
             appearanceResultPending = false;
             pendingMode = null;
+            appearanceRecordRetry = false;
+            appearanceRetryMode = null;
             listener.clear();
         }
         bridgeAllowed = completed != null && completed.ready;
@@ -182,6 +189,10 @@ public class MainActivity extends BridgeActivity {
     }
 
     private void retry() {
+        if (appearanceRecordRetry) {
+            recordAppearance(appearanceRetryMode);
+            return;
+        }
         show(0, 0, null, 0, null);
         submit(this, InstallationContinuity::ensure);
     }
@@ -247,6 +258,8 @@ public class MainActivity extends BridgeActivity {
     }
 
     private void recordAppearance(String mode) {
+        appearanceRecordRetry = true;
+        appearanceRetryMode = mode;
         show(0, 0, null, 0, null);
         submit(this, (app) -> {
             if (!InstallationContinuity.recordLegacyAppearance(app, mode)) {

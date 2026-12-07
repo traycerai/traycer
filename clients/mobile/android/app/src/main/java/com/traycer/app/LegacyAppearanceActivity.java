@@ -57,7 +57,7 @@ public class LegacyAppearanceActivity extends ComponentActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         if (dataLease == null) dataLease = WebViewDataLease.tryAcquire(this, "appearance");
-        if (savedInstanceState != null || dataLease == null || !InstallationContinuity.awaitsLegacyAppearance(this)) {
+        if (dataLease == null || !InstallationContinuity.awaitsLegacyAppearance(this)) {
             finishWith(RESULT_CANCELED, null);
             return;
         }
@@ -183,6 +183,7 @@ public class LegacyAppearanceActivity extends ComponentActivity {
 
     @Override
     protected void onDestroy() {
+        main.removeCallbacksAndMessages(null);
         if (webView != null) {
             webView.destroy();
             webView = null;
