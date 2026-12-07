@@ -262,6 +262,14 @@ describe("prepared collaboration state", () => {
     const caret = prepareCollaborationTransaction(editor, second, user);
     if (caret === null) throw new Error("Expected prepared caret");
     expect(caret.transaction.selection.head).toBe(12);
+    expect(caret.transaction.storedMarks).toEqual([
+      editor.schema.marks.bold.create(),
+    ]);
+    editor.view.dispatch(caret.transaction);
+    editor.commands.insertContent("x");
+    expect(editor.state.doc.nodeAt(12)?.marks).toContainEqual(
+      editor.schema.marks.bold.create(),
+    );
     caret.dispose();
     editor.destroy();
     first.awareness.destroy();
