@@ -306,7 +306,7 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   return { useHostOptions: () => options };
 });
 vi.mock("@/hooks/worktree/use-latest-conversation-workspace-seed", () => ({
-  useLatestConversationWorkspaceSeed: () => null,
+  useLatestConversationWorkspaceSeed: () => ({ seed: null, pending: false }),
   latestCreatedConversationOwner: () => null,
 }));
 vi.mock("@/hooks/worktree/use-owner-workspace-inheritance-seed", () => ({

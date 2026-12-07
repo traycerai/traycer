@@ -158,7 +158,7 @@ function canonicalLaunchWorkspace(
 }
 
 /** The workspace a landing Send launches its agent with. */
-export interface LandingLaunchWorkspace {
+interface LandingLaunchWorkspace {
   readonly workspaceMode: WorktreeBindingWorkspaceMode;
   readonly worktreeIntent: WorktreeIntent | null;
   /** Primary first. */

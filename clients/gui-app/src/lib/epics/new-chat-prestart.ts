@@ -18,17 +18,22 @@ import type {
   WorktreeBindingWorkspaceMode,
   WorktreeIntent,
 } from "@traycer/protocol/host/worktree-schemas";
-import type { StreamMethodSupport } from "@traycer/protocol/host-transport/stream-session";
+import type {
+  StreamCloseReason,
+  StreamMethodSupport,
+} from "@traycer/protocol/host-transport/stream-session";
 import { useSurfaceHostStreamBinding } from "@/hooks/host/use-surface-host-stream-binding";
 import {
+  StreamRuntimeContext,
   useStreamMethodSupportFor,
+  useStreamRuntimeBinding,
   type StreamRuntimeBinding,
 } from "@/lib/host/stream-runtime-context";
 
 const DRAFT_PRESTART_METHOD = "chat.draftPrestart.subscribe";
 
 /** Where a new chat's Send creates it: a new task, or a chat inside `epicId`. */
-export type NewChatPrestartTarget =
+type NewChatPrestartTarget =
   | { readonly kind: "new_task" }
   | { readonly kind: "task_chat"; readonly epicId: string };
 
@@ -47,7 +52,7 @@ export interface NewChatLaunch {
 }
 
 /** The ids a Send creates its chat with, and the early agent's stream close. */
-export interface NewChatLaunchIds {
+interface NewChatLaunchIds {
   readonly epicId: string;
   readonly chatId: string;
   /**
@@ -100,6 +105,20 @@ interface PrestartStream {
   /** The host's last state on the current subscription; null before its first. */
   state: ChatDraftPrestartState | null;
   readonly close: () => void;
+}
+
+/**
+ * Whether a close came from the stream's own client rather than the host:
+ * the client closed with the session open (which the session hears as
+ * `caller`), or the session was opened on a client already closed
+ * (`CLIENT_CLOSED`). Neither is the host's verdict on the draft.
+ */
+function closedUnderneath(reason: StreamCloseReason | null): boolean {
+  return (
+    reason === null ||
+    reason.kind === "caller" ||
+    reason.details.code === "CLIENT_CLOSED"
+  );
 }
 
 function acknowledged(stream: PrestartStream): boolean {
@@ -248,6 +267,7 @@ class NewChatPrestartSlot {
     if (
       client === null ||
       client.hostId !== hostId ||
+      client.binding.wsStreamClient.isClosed() ||
       client.support === "unsupported"
     ) {
       return;
@@ -297,13 +317,15 @@ class NewChatPrestartSlot {
       stream.state = frame.data.state;
       this.onState(stream, frame.data.state, frame.data.reason);
     });
-    session.onStatusChange((status, _reason, _retryCause, continuity) => {
+    session.onStatusChange((status, reason, _retryCause, continuity) => {
       // A subscription the host no longer holds is acknowledged again only
       // by the first frame its re-declare brings.
       if (status === "reconnecting" && continuity !== "held") {
         stream.state = null;
       }
-      if (status === "closed" && !closed) this.ended(stream, false);
+      if (status !== "closed" || closed) return;
+      if (closedUnderneath(reason)) this.dropped(stream);
+      else this.ended(stream, false);
     });
     return stream;
   }
@@ -341,6 +363,15 @@ class NewChatPrestartSlot {
         ? AWAITING_EDIT
         : { kind: "stopped", identity: stream.identity },
     );
+  }
+
+  /**
+   * The transport closed `stream`, not the host: the identity still stands,
+   * so the next live client opens it again.
+   */
+  private dropped(stream: PrestartStream): void {
+    if (this.stream !== stream) return;
+    this.closeStream();
   }
 
   private closeStream(): void {
@@ -416,15 +447,28 @@ export function useNewChatPrestart(
 /**
  * The stream transport the app already holds for `hostId` while the window
  * follows that host, or that host's own shared one: an early start never
- * dials a socket of its own beside the app's to the same machine.
+ * dials a socket of its own beside the app's to the same machine. Provided
+ * to the reader below as a surface provides its pin's transport, so a client
+ * that has closed reads as none, and its close re-renders the reader.
  */
 function NewChatPrestartConnection(props: {
   readonly hostId: string;
   readonly onClient: Dispatch<SetStateAction<SlotClient | null>>;
+}): ReactNode {
+  const surface = useSurfaceHostStreamBinding(props.hostId);
+  return createElement(
+    StreamRuntimeContext.Provider,
+    { value: surface?.hostId === props.hostId ? surface : null },
+    createElement(NewChatPrestartClient, props),
+  );
+}
+
+function NewChatPrestartClient(props: {
+  readonly hostId: string;
+  readonly onClient: Dispatch<SetStateAction<SlotClient | null>>;
 }): null {
   const { hostId, onClient } = props;
-  const surface = useSurfaceHostStreamBinding(hostId);
-  const binding = surface?.hostId === hostId ? surface : null;
+  const binding = useStreamRuntimeBinding();
   const support = useStreamMethodSupportFor(
     binding?.wsStreamClient ?? null,
     DRAFT_PRESTART_METHOD,
