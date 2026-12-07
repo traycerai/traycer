@@ -130,7 +130,7 @@ describe("sentryInitOptions", () => {
     );
   });
 
-  it("reduces a fetch breadcrumb URL to origin and path at record time", () => {
+  it("cuts a fetch breadcrumb URL to its origin at record time", () => {
     const options = sentryInitOptions({
       sentryDsn: "https://example.ingest.sentry.io/1",
       environment: "staging",
@@ -139,8 +139,8 @@ describe("sentryInitOptions", () => {
     const beforeBreadcrumb = options?.beforeBreadcrumb;
     expect(beforeBreadcrumb).toBeTypeOf("function");
     if (beforeBreadcrumb === undefined) return;
-    // The link-login sign-in code travels in a query string; the browser SDK
-    // records the full fetch URL. The hook must drop the query.
+    // Called directly, so the shared scrub does not run again afterwards.
+    // The link-login sign-in code is in the query of the URL the SDK records.
     const breadcrumb: Breadcrumb = {
       category: "fetch",
       data: {
@@ -151,9 +151,8 @@ describe("sentryInitOptions", () => {
     };
     const kept = beforeBreadcrumb(breadcrumb, {});
     expect(kept).toBe(breadcrumb);
-    expect(breadcrumb.data?.["url"]).toBe(
-      "https://authn.test/api/v3/auth/link/status",
-    );
+    expect(breadcrumb.data?.["url"]).toBe("https://authn.test");
+    expect(JSON.stringify(kept)).not.toContain("/api/v3/auth/link/status");
   });
 
   it("registers the transaction and span hooks even with no tracing", () => {

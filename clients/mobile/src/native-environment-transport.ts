@@ -89,8 +89,8 @@ export const nativeRequest: NativeRequester = async (request) => {
  * The same shape the SDK records for a `fetch`, so Sentry lists it as an HTTP
  * request: method, URL and status, `error` when nothing answered. Recorded
  * through `addBreadcrumb`, so the shell's `beforeBreadcrumb` cuts the URL to
- * its route's shape before it is kept: no query, so no sign-in code, and no
- * identifier from the path. Nothing is kept while reporting is off.
+ * its origin before it is kept: no path and no query, so no identifier and no
+ * sign-in code. Nothing is kept while reporting is off.
  *
  * Native only: in the dev browser Capacitor's web implementation sends
  * through the global `fetch`, which the SDK already records.

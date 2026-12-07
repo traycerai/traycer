@@ -46,38 +46,47 @@ vi.stubGlobal("fetch", fetchCalls);
 
 const BEARER = "bearer-never-in-an-error";
 const AUTHN = "https://authn.example.invalid";
-const LINK_STATUS = "https://authn.example/api/v3/auth/link/status";
+// `beforeBreadcrumb` stores the bare origin. `beforeSend` runs the shared
+// scrub again, and a bare origin's pathname is `/`, so the sent url keeps it.
+const AUTHN_ORIGIN = "https://authn.example/";
+const SERVER_ORIGIN = "https://server.example/";
+const LINK_STATUS = `${AUTHN_ORIGIN}/api/v3/auth/link/status`;
 const SIGN_IN_CODE = "ABCD-1234";
-const CLOUD = "https://authn.example/api/v3/environments/env-1/secrets";
-const CLOUD_ROUTE = "https://authn.example/api/v3/environments/*/secrets";
-const PERSON =
-  "https://authn.example/api/v3/environments/env-7f3a/people/user-42";
-const PERSON_ROUTE = "https://authn.example/api/v3/environments/*/people/*";
+const CLOUD = `${AUTHN_ORIGIN}/api/v3/environments/env-1/secrets`;
+const PERSON = `${AUTHN_ORIGIN}/api/v3/environments/env-7f3a/people/user-42`;
+const RELATIVE_PERSON = "/api/v3/environments/env-7f3a/people/user-42";
+const NOT_A_URL = "not-a-url";
+const REDACTED = "<redacted>";
 
 const ID_ROUTES: ReadonlyArray<{
   readonly url: string;
-  readonly route: string;
+  readonly origin: string;
   readonly hidden: readonly string[];
 }> = [
   {
     url: PERSON,
-    route: PERSON_ROUTE,
-    hidden: ["env-7f3a", "user-42"],
+    origin: AUTHN_ORIGIN,
+    hidden: [RELATIVE_PERSON, "env-7f3a", "user-42"],
   },
   {
-    url: "https://server.example/api/traycer/chat-auto-archive/teams/team-acme",
-    route: "https://server.example/api/traycer/chat-auto-archive/teams/*",
-    hidden: ["team-acme"],
+    url: `${SERVER_ORIGIN}/api/traycer/chat-auto-archive/teams/team-acme`,
+    origin: SERVER_ORIGIN,
+    hidden: ["/api/traycer/chat-auto-archive/teams/team-acme", "team-acme"],
   },
   {
-    url: "https://server.example/api/organization/acme-handle",
-    route: "https://server.example/api/organization/*",
-    hidden: ["acme-handle"],
+    url: `${SERVER_ORIGIN}/api/organization/acme-handle`,
+    origin: SERVER_ORIGIN,
+    hidden: ["/api/organization/acme-handle", "acme-handle"],
   },
   {
-    url: "https://authn.example/api/v3/user/sessions/family-9c1",
-    route: "https://authn.example/api/v3/user/sessions/*",
-    hidden: ["family-9c1"],
+    url: `${AUTHN_ORIGIN}/api/v3/user/sessions/family-9c1`,
+    origin: AUTHN_ORIGIN,
+    hidden: ["/api/v3/user/sessions/family-9c1", "family-9c1"],
+  },
+  {
+    url: `${SERVER_ORIGIN}/api/organization/automation`,
+    origin: SERVER_ORIGIN,
+    hidden: ["/api/organization/automation", "automation"],
   },
 ];
 
@@ -255,12 +264,14 @@ describe("a native request's report trail", () => {
 
     const event = await capturedEvent(sent);
     expect(breadcrumbsOf(event)).toHaveLength(1);
+    const serialized = JSON.stringify(event);
     expect(fieldOf(httpFetch(event), "data")).toEqual({
       method: "GET",
-      url: LINK_STATUS,
+      url: AUTHN_ORIGIN,
       status_code: 200,
     });
-    expect(JSON.stringify(event)).not.toContain(SIGN_IN_CODE);
+    expect(serialized).not.toContain(SIGN_IN_CODE);
+    expect(serialized).not.toContain("/api/v3/auth/link/status");
   });
 
   it("records a manual-redirect fetch and never calls the platform fetch", async () => {
@@ -283,7 +294,7 @@ describe("a native request's report trail", () => {
     expect(native.request).toHaveBeenCalledTimes(1);
     expect(fieldOf(httpFetch(await capturedEvent(sent)), "data")).toEqual({
       method: "GET",
-      url: CLOUD_ROUTE,
+      url: AUTHN_ORIGIN,
       status_code: 200,
     });
   });
@@ -312,13 +323,13 @@ describe("a native request's report trail", () => {
     expect(fieldOf(crumb, "level")).toBe("error");
     expect(fieldOf(crumb, "data")).toEqual({
       method: "GET",
-      url: CLOUD_ROUTE,
+      url: AUTHN_ORIGIN,
     });
   });
 
   it.each(ID_ROUTES)(
-    "reduces $url to its route and leaves the ids out of the event",
-    async ({ url, route, hidden }) => {
+    "reduces $url to its origin and leaves the path out of the event",
+    async ({ url, origin, hidden }) => {
       const sent = startClient("production");
       answerWith(200, url);
       await nativeRequest(requestOf(url));
@@ -331,11 +342,44 @@ describe("a native request's report trail", () => {
       expect(breadcrumbsOf(event)).toHaveLength(1);
       expect(fieldOf(httpFetch(event), "data")).toEqual({
         method: "GET",
-        url: route,
+        url: origin,
         status_code: 200,
       });
     },
   );
+
+  it("redacts a relative url", async () => {
+    const sent = startClient("production");
+    answerWith(200, RELATIVE_PERSON);
+    await nativeRequest(requestOf(RELATIVE_PERSON));
+
+    const event = await capturedEvent(sent);
+    const serialized = JSON.stringify(event);
+    expect(serialized).not.toContain(RELATIVE_PERSON);
+    expect(serialized).not.toContain("env-7f3a");
+    expect(serialized).not.toContain("user-42");
+    expect(breadcrumbsOf(event)).toHaveLength(1);
+    expect(fieldOf(httpFetch(event), "data")).toEqual({
+      method: "GET",
+      url: REDACTED,
+      status_code: 200,
+    });
+  });
+
+  it("redacts a value that is not a url", async () => {
+    const sent = startClient("production");
+    answerWith(200, NOT_A_URL);
+    await nativeRequest(requestOf(NOT_A_URL));
+
+    const event = await capturedEvent(sent);
+    expect(JSON.stringify(event)).not.toContain(NOT_A_URL);
+    expect(breadcrumbsOf(event)).toHaveLength(1);
+    expect(fieldOf(httpFetch(event), "data")).toEqual({
+      method: "GET",
+      url: REDACTED,
+      status_code: 200,
+    });
+  });
 
   it("reduces a person url on a fetch breadcrumb the SDK records itself", async () => {
     const sent = startClientWithFetchBreadcrumbs("production");
@@ -344,11 +388,12 @@ describe("a native request's report trail", () => {
 
     const event = await capturedEvent(sent);
     const serialized = JSON.stringify(event);
+    expect(serialized).not.toContain(RELATIVE_PERSON);
     expect(serialized).not.toContain("env-7f3a");
     expect(serialized).not.toContain("user-42");
     expect(breadcrumbsOf(event)).toHaveLength(1);
     expect(fieldOf(fieldOf(httpFetch(event), "data"), "url")).toBe(
-      PERSON_ROUTE,
+      AUTHN_ORIGIN,
     );
   });
 
@@ -385,7 +430,7 @@ describe("a native request's report trail", () => {
     expect(breadcrumbsOf(event)).toHaveLength(1);
     expect(fieldOf(httpFetch(event), "data")).toEqual({
       method: "GET",
-      url: PERSON_ROUTE,
+      url: AUTHN_ORIGIN,
       status_code: 200,
     });
   });
@@ -399,11 +444,12 @@ describe("a native request's report trail", () => {
 
     const event = await capturedEvent(sent);
     const serialized = JSON.stringify(event);
+    expect(serialized).not.toContain(RELATIVE_PERSON);
     expect(serialized).not.toContain("env-7f3a");
     expect(serialized).not.toContain("user-42");
     expect(breadcrumbsOf(event)).toHaveLength(1);
     expect(fieldOf(fieldOf(httpFetch(event), "data"), "url")).toBe(
-      PERSON_ROUTE,
+      AUTHN_ORIGIN,
     );
   });
 

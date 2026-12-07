@@ -125,9 +125,9 @@ device. Android sets no `android:screenOrientation`.
   the shell sends natively (each `redirect: "manual"` fetch, the environment
   transport), so `nativeRequest` records those itself in the same shape, on
   the native platform only. `beforeBreadcrumb` then cuts every trail URL to
-  its route's shape (`clients/shared/platform/sentry-route-url.ts`): a path
-  segment that is not a listed route word becomes `*`, because paths name
-  people, teams, environments and sessions. The router keeps an in-memory
+  its origin (`src/sentry.ts`): a path names the person, team, environment,
+  organisation or session it acts on, and no list of route words can tell a
+  word from a value in a parameter's place. The router keeps an in-memory
   history, so the trail has no navigation entries.
   Every event and breadcrumb passes the shared scrub
   (`clients/shared/platform/sentry-scrub.ts`, the same hooks the desktop
