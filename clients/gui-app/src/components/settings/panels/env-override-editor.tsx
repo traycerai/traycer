@@ -26,8 +26,8 @@ import {
 import { cn } from "@/lib/utils";
 import {
   hasLineBreak,
-  useLineBreakPaste,
-} from "@/components/settings/use-line-break-paste";
+  useLineBreakField,
+} from "@/components/settings/use-line-break-field";
 
 /**
  * Shared inline environment-override editor (Settings → Providers per-provider,
@@ -500,7 +500,7 @@ function EnvOverrideRow(props: {
           draft={draft}
           disabled={disabled}
           phone={props.phone}
-          multiline={savedLineBreak(entry.value)}
+          lineBreak={lineBreakIn(entry, draft)}
           nameLabel={`Name for ${entry.key}`}
           valueLabel={`Value for ${entry.key}`}
           onName={(key) => editDraft((current) => ({ ...current, key }))}
@@ -686,7 +686,7 @@ function EnvOverrideAddRow(props: {
         </label>
         <EnvValueField
           phone={props.phone}
-          multiline={props.phone}
+          lineBreak={props.phone}
           value={draft.value}
           mode={draft.mode}
           disabled={disabled}
@@ -756,8 +756,12 @@ function EnvOverrideAddRow(props: {
   );
 }
 
-function savedLineBreak(value: string | null): boolean {
-  return value !== null && hasLineBreak(value);
+/** The saved value or the draft has a line break. */
+function lineBreakIn(entry: EnvOverrideValue, draft: Draft): boolean {
+  return (
+    (entry.value !== null && hasLineBreak(entry.value)) ||
+    hasLineBreak(draft.value)
+  );
 }
 
 function EnvDraftFields(props: {
@@ -765,11 +769,11 @@ function EnvDraftFields(props: {
   readonly disabled: boolean;
   readonly phone: boolean;
   /**
-   * The saved value has a line break: a field that keeps it, Enter a newline.
-   * That field reads every line break as LF, so an edited value is saved with
-   * LF; an untouched one is never written.
+   * The saved value or the draft has a line break: a field that keeps it,
+   * Enter a newline. That field reads every line break as LF, so an edited
+   * value is saved with LF; an untouched one is never written.
    */
-  readonly multiline: boolean;
+  readonly lineBreak: boolean;
   readonly nameLabel: string;
   readonly valueLabel: string;
   readonly onName: (name: string) => void;
@@ -804,7 +808,7 @@ function EnvDraftFields(props: {
       </label>
       <EnvValueField
         phone={props.phone}
-        multiline={props.phone || props.multiline}
+        lineBreak={props.phone || props.lineBreak}
         value={props.draft.value}
         mode={props.draft.mode}
         disabled={props.disabled}
@@ -824,7 +828,7 @@ function EnvDraftFields(props: {
 function EnvValueField(props: {
   /** The sheet's stacked field under a "Value" label, in place of the row's. */
   readonly phone: boolean;
-  readonly multiline: boolean;
+  readonly lineBreak: boolean;
   readonly value: string;
   readonly mode: EnvMode;
   readonly disabled: boolean;
@@ -847,7 +851,10 @@ function EnvValueField(props: {
     onBlur,
     onKeyDown,
   } = props;
-  const { pasted, onPaste, placeCaret } = useLineBreakPaste(onValueChange);
+  const { multiline, onPaste, placeCaret } = useLineBreakField(
+    props.lineBreak,
+    onValueChange,
+  );
   return (
     <div
       className={cn(
@@ -878,7 +885,7 @@ function EnvValueField(props: {
           <SelectItem value="unset">Unset</SelectItem>
         </SelectContent>
       </Select>
-      {props.multiline || pasted ? (
+      {multiline ? (
         <Textarea
           ref={placeCaret}
           value={mode === "unset" ? "" : value}
