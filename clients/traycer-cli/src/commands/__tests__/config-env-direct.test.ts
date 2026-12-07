@@ -15,7 +15,6 @@ const h = vi.hoisted(() => ({
   resolveEndpoint: vi.fn(),
   actualResolveEndpoint: vi.fn(),
   callHostRpcAtResolvedEndpoint: vi.fn(),
-  readSignInEnvironmentLabel: vi.fn(),
 }));
 
 vi.mock("node:os", async (importActual) => {
@@ -57,15 +56,6 @@ vi.mock("../../internal/host-rpc", async (importActual) => {
   };
 });
 
-vi.mock("../../internal/sign-in-environments", async (importActual) => {
-  const actual =
-    await importActual<typeof import("../../internal/sign-in-environments")>();
-  return {
-    ...actual,
-    readSignInEnvironmentLabel: h.readSignInEnvironmentLabel,
-  };
-});
-
 import { cliConfigPath } from "@traycer/protocol/config/paths";
 import { DEV_DESKTOP_SLOT_ENV } from "@traycer-clients/shared/platform/dev-desktop-slot";
 import {
@@ -101,6 +91,8 @@ import { configShellGetCommand } from "../config-shell-get";
 import { configShellResetCommand } from "../config-shell-reset";
 import { buildConfigShellSetCommand } from "../config-shell-set";
 import { makeCtx } from "./command-test-helpers";
+import { createAuthenticatedUserFixture } from "../../../../shared/test-fixtures/authenticated-user";
+import type { AuthenticatedUser } from "@traycer/protocol/auth";
 
 interface FetchCall {
   readonly method: string;
@@ -109,6 +101,7 @@ interface FetchCall {
   readonly expectedHostId: string | null;
 }
 
+const IDENTITY_PATH = "/api/v3/user/negotiated";
 const HOSTS_PATH =
   "/api/v3/hosts?include=binding,owner,remoteAccess,sandboxState";
 const VARIABLE_ROWS_PATH =
@@ -123,6 +116,10 @@ let shellRows: readonly Record<string, unknown>[];
 let hostPlacements: readonly Record<string, unknown>[];
 let responseOverrides: Map<string, Response>;
 let responseSequences: Map<string, Response[]>;
+/** What the identity route answers; it honours the request's own signal. */
+let identityAnswer: (
+  signal: AbortSignal | null | undefined,
+) => Promise<Response>;
 
 const signedInCredentials = {
   token: "test-token",
@@ -149,13 +146,14 @@ beforeEach(async () => {
   h.resolveHostAuth.mockReset().mockResolvedValue(null);
   hostNotRunning();
   h.callHostRpcAtResolvedEndpoint.mockReset();
-  h.readSignInEnvironmentLabel.mockReset();
   calls = [];
   variableRows = [];
   shellRows = [];
   hostPlacements = [{ hostId: "host-test-1", environmentId: "env-test-1" }];
   responseOverrides = new Map();
   responseSequences = new Map();
+  identityAnswer = async () =>
+    Response.json({ error: "not found" }, { status: 404 });
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL, init: RequestInit | undefined) => {
@@ -186,6 +184,9 @@ beforeEach(async () => {
         return sequenced;
       if (method === "GET" && `${url.pathname}${url.search}` === HOSTS_PATH) {
         return Response.json({ hosts: hostPlacements });
+      }
+      if (method === "GET" && url.pathname === IDENTITY_PATH) {
+        return identityAnswer(init?.signal);
       }
       if (method === "POST" && url.pathname === "/api/v3/auth/refresh") {
         return Response.json(
@@ -337,6 +338,55 @@ function hostRefusal(method: string): HostRpcError {
   });
 }
 
+function teamSubscription(
+  teamId: string,
+  slug: string,
+): AuthenticatedUser["teamSubscriptions"][number] {
+  const { userSubscription } = createAuthenticatedUserFixture(undefined);
+  return {
+    ...userSubscription,
+    credit: {
+      id: "credit-test-1",
+      userId: signedInCredentials.user.id,
+      customerId: userSubscription.customerId,
+      bonusCredits: 0,
+      consumedFromPlan: 0,
+      consumedFromBonus: 0,
+      lastResetAt: new Date("2024-01-01T00:00:00Z"),
+      orgId: teamId,
+    },
+    team: {
+      id: teamId,
+      slug,
+      avatarUrl: null,
+      privacyMode: false,
+      createdAt: new Date("2024-01-01T00:00:00Z"),
+      updatedAt: new Date("2024-01-01T00:00:00Z"),
+    },
+    bundleSummary: { bundleTotal: 0, bundleConsumed: 0, bundleRemaining: 0 },
+    totalPlanCredits: 0,
+    hasActiveBundle: false,
+  };
+}
+
+/** The signed-in user's record, as the negotiated identity route serves it. */
+function identityRecord(overrides: Partial<AuthenticatedUser>): Response {
+  const user = createAuthenticatedUserFixture({
+    ...overrides,
+    user: {
+      ...createAuthenticatedUserFixture(undefined).user,
+      id: signedInCredentials.user.id,
+    },
+  });
+  return new Response(JSON.stringify(user), {
+    status: 200,
+    headers: {
+      "content-type": "application/json",
+      "x-traycer-user-record-version": "3.0",
+    },
+  });
+}
+
 /** A pid that ran and is gone. */
 function deadPid(): number {
   const finished = spawnSync(process.execPath, ["-e", ""]);
@@ -469,20 +519,10 @@ describe("config env direct environment storage", () => {
     expect(await configFileContents()).toBe(before);
   });
 
-  it.each([
-    [
-      "names the environment's Settings page when the sign-in labels it",
-      () => h.readSignInEnvironmentLabel.mockResolvedValue("Personal"),
-      "Change this in Settings ▸ Personal, or use config env delete --key SHARED.",
-    ],
-    [
-      "names Settings alone when the label cannot be read",
-      () => h.readSignInEnvironmentLabel.mockRejectedValue(new Error("down")),
-      "Change this in Settings, or use config env delete --key SHARED.",
-    ],
-  ])(
-    "a refused unset of an environment variable %s",
-    async (_name, label, message) => {
+  describe("a refused unset of an environment variable", () => {
+    const TEAM_ID = "team-test-1";
+
+    async function refusedUnset(): Promise<unknown> {
       await signInAndEnroll();
       variableRows = [
         {
@@ -492,22 +532,114 @@ describe("config env direct environment storage", () => {
           revision: 1,
         },
       ];
-      label();
       const before = await configFileContents();
-
       const error = await buildConfigEnvUnsetCommand({ key: "SHARED" })(
         makeCtx(),
       ).catch((value: unknown) => value);
-
-      expect(error).toMatchObject({ message, exitCode: 1 });
-      expect(h.readSignInEnvironmentLabel).toHaveBeenCalledWith(
-        expect.anything(),
-        "env-test-1",
-      );
       expect(await configFileContents()).toBe(before);
       expect(h.callHostRpcAtResolvedEndpoint).not.toHaveBeenCalled();
-    },
-  );
+      return error;
+    }
+
+    function refusalOf(page: string): { message: string; exitCode: number } {
+      return {
+        message: `Change this in ${page}, or use config env delete --key SHARED.`,
+        exitCode: 1,
+      };
+    }
+
+    function refreshCalls(): FetchCall[] {
+      return calls.filter(
+        (call) =>
+          call.method === "POST" && call.path === "/api/v3/auth/refresh",
+      );
+    }
+
+    const settingsPages: readonly (readonly [
+      string,
+      Partial<AuthenticatedUser>,
+      string,
+    ])[] = [
+      [
+        "Personal when the user's personal environment is the target",
+        { environments: { personal: "env-test-1", teams: [] } },
+        "Settings ▸ Personal",
+      ],
+      [
+        "the team's slug when a team subscription names one",
+        {
+          environments: {
+            personal: null,
+            teams: [{ teamId: TEAM_ID, environmentId: "env-test-1" }],
+          },
+          teamSubscriptions: [teamSubscription(TEAM_ID, "acme")],
+        },
+        "Settings ▸ acme",
+      ],
+      [
+        "your team when the team has no subscription slug",
+        {
+          environments: {
+            personal: null,
+            teams: [{ teamId: TEAM_ID, environmentId: "env-test-1" }],
+          },
+        },
+        "Settings ▸ your team",
+      ],
+      [
+        "Settings alone when the user does not list the environment",
+        { environments: { personal: "env-other", teams: [] } },
+        "Settings",
+      ],
+    ];
+
+    it.each(settingsPages)("names %s", async (_name, record, page) => {
+      identityAnswer = async () => identityRecord(record);
+
+      expect(await refusedUnset()).toMatchObject(refusalOf(page));
+      expect(refreshCalls()).toHaveLength(0);
+    });
+
+    it("names Settings alone, without a refresh, when the identity read is rejected", async () => {
+      identityAnswer = async () =>
+        Response.json({ error: "unauthorized" }, { status: 401 });
+
+      expect(await refusedUnset()).toMatchObject(refusalOf("Settings"));
+      expect(refreshCalls()).toHaveLength(0);
+    });
+
+    it("names Settings alone after 3 seconds when the identity read stalls, and never refreshes", async () => {
+      const asked = Promise.withResolvers<void>();
+      identityAnswer = (signal) =>
+        new Promise<Response>((_resolve, reject) => {
+          asked.resolve();
+          signal?.addEventListener("abort", () => reject(signal.reason));
+        });
+      await signInAndEnroll();
+      variableRows = [
+        {
+          key: "SHARED",
+          os: "any",
+          value: { value: "environment" },
+          revision: 1,
+        },
+      ];
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const pending = buildConfigEnvUnsetCommand({ key: "SHARED" })(
+          makeCtx(),
+        ).catch((value: unknown) => value);
+        await asked.promise;
+        await vi.advanceTimersByTimeAsync(3_000);
+
+        expect(await pending).toMatchObject(refusalOf("Settings"));
+        expect(refreshCalls()).toHaveLength(0);
+        expect(h.callHostRpcAtResolvedEndpoint).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
 
   it("sets with a null or existing any-row revision without changing the shared file", async () => {
     await signInAndEnroll();

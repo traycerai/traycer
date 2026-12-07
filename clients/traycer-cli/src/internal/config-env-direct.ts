@@ -44,6 +44,9 @@ import {
   type CliConfig,
 } from "../store/config-store";
 import { readCredentials } from "../store/credentials";
+import type { AuthenticatedUser } from "@traycer/protocol/auth";
+import { composeRequestAbort } from "@traycer-clients/shared/auth/request-abort";
+import { validateAuthTokenIdentityAccessOnceAbortable } from "../../../shared/auth/auth-validation";
 import {
   isProcessAlive,
   matchLiveProcessStartIdentity,
@@ -69,7 +72,6 @@ import {
 import { currentCliAuthMode } from "./managed-host-auth";
 import type { HostAuth } from "./host-auth";
 import { printable } from "./profile-target";
-import { readSignInEnvironmentLabel } from "./sign-in-environments";
 
 // The host already prints these when it refuses an environment write.
 const ENVIRONMENT_REFUSED_MESSAGE =
@@ -137,26 +139,57 @@ export interface EnvironmentTarget {
   readonly userId: string;
 }
 
+/** How long a refusal already decided waits to name its environment's page. */
+const SETTINGS_PAGE_READ_MS = 3_000;
+
 /**
  * Where in the app a setting of `target`'s environment is changed, as its
- * host says it: "Settings ▸ " and the environment's name as the app's picker
- * shows it, or "Settings" when that name cannot be read.
+ * host says it: "Settings ▸ Personal", "Settings ▸ " and a team's name as the
+ * app's picker shows it (its slug), "Settings ▸ your team" while the sign-in
+ * record names no slug for it, or "Settings" while the kind is unknown. It is
+ * one access-only read on the command's own bearer, bounded so it cannot hold
+ * up the refusal: nothing is refreshed, and nothing is left running.
  */
 export async function settingsPageOf(
   target: EnvironmentTarget,
 ): Promise<string> {
-  let label: string | null;
+  let auth: HostAuth;
   try {
-    label = await readSignInEnvironmentLabel(
-      pinnedHostAuth(target),
-      target.environmentId,
-    );
+    auth = pinnedHostAuth(target);
   } catch {
-    label = null;
+    return "Settings";
   }
-  return label === null || label.trim().length === 0
-    ? "Settings"
-    : `Settings ▸ ${printable(label)}`;
+  const deadline = composeRequestAbort(null, SETTINGS_PAGE_READ_MS);
+  try {
+    const read = await validateAuthTokenIdentityAccessOnceAbortable({
+      authnBaseUrl: auth.authnBaseUrl,
+      token: auth.token,
+      signal: deadline.signal,
+    });
+    return read.kind === "valid" && read.user.user.id === auth.userId
+      ? settingsPageIn(read.user, target.environmentId)
+      : "Settings";
+  } finally {
+    deadline.clear();
+  }
+}
+
+function settingsPageIn(
+  user: AuthenticatedUser,
+  environmentId: string,
+): string {
+  if (user.environments.personal === environmentId)
+    return "Settings ▸ Personal";
+  const team = user.environments.teams.find(
+    (row) => row.environmentId === environmentId,
+  );
+  if (team === undefined) return "Settings";
+  const slug = user.teamSubscriptions.find(
+    (subscription) => subscription.team.id === team.teamId,
+  )?.team.slug;
+  return slug === undefined || slug.trim().length === 0
+    ? "Settings ▸ your team"
+    : `Settings ▸ ${printable(slug)}`;
 }
 
 /** `local`: today's way (a running host, else the shared file). */
