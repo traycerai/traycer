@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FileTokenStore } from "../../auth/file-token-store";
@@ -336,7 +336,7 @@ describe("the hostTokensSnapshot handler", () => {
       await vi.waitFor(async () => expect(await passExists()).toBe(false));
     } finally {
       bridge.dispose();
-      await rm(dir, { recursive: true, force: true });
+      // The directory stays with the run's temp root: a disposed store can still finish a write into it.
     }
   });
 
