@@ -8,6 +8,7 @@ import {
   browserSessionsClientFrameSchema,
   browserSessionsClientFrameV22Schema,
   browserSessionsClientFrameV23Schema,
+  browserSessionsClientFrameV24Schema,
   browserSessionsServerFrameSchema,
   browserSessionsServerFrameV21Schema,
   browserSessionsServerFrameV23Schema,
@@ -64,7 +65,7 @@ describe("browser.sessions@2.4 contract", () => {
       browserSessionsServerFrameSchema,
     );
     expect(browserSessionsV24.clientFrameSchema).toBe(
-      browserSessionsClientFrameSchema,
+      browserSessionsClientFrameV24Schema,
     );
     expect(serverFrames.map((f) => f.kind).sort()).toEqual(
       [...BROWSER_SESSIONS_V24_SERVER_FRAME_KINDS].sort(),

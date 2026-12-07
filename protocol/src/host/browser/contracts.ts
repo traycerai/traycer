@@ -329,6 +329,60 @@ export type BrowserPrimaryProfileDelta = z.infer<
   typeof browserPrimaryProfileDeltaSchema
 >;
 
+/**
+ * Whole-partition cookie snapshot sent once at attach for a remote desktop
+ * partition. Never removes by absence: the host only adds/replaces named
+ * cookies into that home's own remote-partition slice.
+ */
+export const browserRemotePartitionCookiesSnapshotSchema = lazySchema(() =>
+  z
+    .object({
+      cookies: z.array(browserStorageCookieSchema),
+      /** When the partition was read, from the sender's clock. */
+      capturedAt: z.number(),
+    })
+    .strict(),
+);
+export type BrowserRemotePartitionCookiesSnapshot = z.infer<
+  typeof browserRemotePartitionCookiesSnapshotSchema
+>;
+
+/**
+ * One coalescing window's worth of cookie changes and witnessed removals for a
+ * single registrable domain on a remote desktop partition. Unlike
+ * `primaryProfileDelta`, this never removes by absence and covers session-cookie
+ * removals too.
+ */
+export const browserRemotePartitionCookiesDeltaSchema = lazySchema(() =>
+  z
+    .object({
+      domain: z.string(),
+      cookies: z.array(browserStorageCookieSchema),
+      removedKeys: z.array(browserCookieKeySchema),
+      /** When the window opened/captured, from the sender's clock. */
+      capturedAt: z.number(),
+    })
+    .strict(),
+);
+export type BrowserRemotePartitionCookiesDelta = z.infer<
+  typeof browserRemotePartitionCookiesDeltaSchema
+>;
+
+/**
+ * Instruction to empty this home's own remote-partition slice without touching
+ * the home's store key or main-jar copy.
+ */
+export const browserForgetRemotePartitionCookiesSchema = lazySchema(() =>
+  z
+    .object({
+      forgottenAt: z.number(),
+    })
+    .strict(),
+);
+export type BrowserForgetRemotePartitionCookies = z.infer<
+  typeof browserForgetRemotePartitionCookiesSchema
+>;
+
 /*
  * Wire bounds for the carry-over path. Both ends import these, so the
  * producer clamps against exactly the number the receiver enforces.
@@ -1766,7 +1820,7 @@ const browserSessionsServerFrameV24Arms = [
   ),
 ] as const;
 
-/** The live `browser.sessions` server line, `@2.4`. */
+/** The live `browser.sessions` server line, `@2.5` (unchanged from `@2.4`). */
 export const browserSessionsServerFrameSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...browserSessionsServerFrameV23Schema.options,
@@ -1806,11 +1860,59 @@ const browserSessionsClientFrameV24Arms = [
   ),
 ] as const;
 
-/** The live `browser.sessions` client line, `@2.4`. */
-export const browserSessionsClientFrameSchema = lazySchema(() =>
+/** The client line of `@2.4`, frozen. */
+export const browserSessionsClientFrameV24Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...browserSessionsClientFrameV23Schema.options,
     ...browserSessionsClientFrameV24Arms,
+  ]),
+);
+export type BrowserSessionsClientFrameV24 = z.infer<
+  typeof browserSessionsClientFrameV24Schema
+>;
+
+// --- browser.sessions@2.5: remote-partition sign-in write-back ------------
+
+const browserSessionsClientFrameV25Arms = [
+  lazySchema(() =>
+    z
+      .object({
+        // Whole remote partition sent once at attach by a remote desktop window.
+        kind: z.literal("remotePartitionCookiesSnapshot"),
+        ...textFrameFields,
+        ...browserRemotePartitionCookiesSnapshotSchema.shape,
+      })
+      .strict(),
+  ),
+  lazySchema(() =>
+    z
+      .object({
+        // Per-domain gains, updates, and witnessed removals (including session
+        // cookies) from a remote desktop partition holding a primary tab.
+        kind: z.literal("remotePartitionCookiesDelta"),
+        ...textFrameFields,
+        ...browserRemotePartitionCookiesDeltaSchema.shape,
+      })
+      .strict(),
+  ),
+  lazySchema(() =>
+    z
+      .object({
+        // Clears this account's remote-partition slice on this home without
+        // touching the store key or main-jar copy.
+        kind: z.literal("forgetRemotePartitionCookies"),
+        ...textFrameFields,
+        ...browserForgetRemotePartitionCookiesSchema.shape,
+      })
+      .strict(),
+  ),
+] as const;
+
+/** The live `browser.sessions` client line, `@2.5`. */
+export const browserSessionsClientFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...browserSessionsClientFrameV24Schema.options,
+    ...browserSessionsClientFrameV25Arms,
   ]),
 );
 export type BrowserSessionsClientFrame = z.infer<
@@ -1851,6 +1953,13 @@ export const BROWSER_SESSIONS_V24_CLIENT_FRAME_KINDS = [
   "openTabOnWindow",
 ] as const satisfies readonly BrowserSessionsClientFrame["kind"][];
 
+/** The client frame kinds `@2.5` added; a 2.4 or older peer is sent none of them. */
+export const BROWSER_SESSIONS_V25_CLIENT_FRAME_KINDS = [
+  "remotePartitionCookiesSnapshot",
+  "remotePartitionCookiesDelta",
+  "forgetRemotePartitionCookies",
+] as const satisfies readonly BrowserSessionsClientFrame["kind"][];
+
 /**
  * A live server frame as a 2.3 peer may receive it, or `null` for a 2.4 frame
  * kind. Frames 2.3 already spoke pass through unchanged.
@@ -1868,18 +1977,37 @@ export function projectBrowserSessionsServerFrameToV23(
 }
 
 /**
- * A live client frame as a 2.3 peer may receive it, or `null` for a 2.4 frame
- * kind. Frames 2.3 already spoke pass through unchanged.
+ * A live client frame as a 2.4 peer may receive it, or `null` for a 2.5 frame
+ * kind. Frames 2.4 already spoke pass through unchanged.
+ */
+export function projectBrowserSessionsClientFrameToV24(
+  frame: BrowserSessionsClientFrame,
+): BrowserSessionsClientFrameV24 | null {
+  switch (frame.kind) {
+    case "remotePartitionCookiesSnapshot":
+    case "remotePartitionCookiesDelta":
+    case "forgetRemotePartitionCookies":
+      return null;
+    default:
+      return frame;
+  }
+}
+
+/**
+ * A live client frame as a 2.3 peer may receive it, or `null` for a 2.4/2.5
+ * frame kind. Frames 2.3 already spoke pass through unchanged.
  */
 export function projectBrowserSessionsClientFrameToV23(
   frame: BrowserSessionsClientFrame,
 ): BrowserSessionsClientFrameV23 | null {
-  switch (frame.kind) {
+  const v24 = projectBrowserSessionsClientFrameToV24(frame);
+  if (v24 === null) return null;
+  switch (v24.kind) {
     case "remoteDesktopLifecycleReady":
     case "openTabOnWindow":
       return null;
     default:
-      return frame;
+      return v24;
   }
 }
 
@@ -2142,6 +2270,18 @@ export const browserSessionsV23 = defineStreamRpcContract({
 export const browserSessionsV24 = defineStreamRpcContract({
   method: "browser.sessions",
   schemaVersion: { major: 2, minor: 4 } as const,
+  openRequestSchema: browserSessionsOpenRequestSchema,
+  serverFrameSchema: browserSessionsServerFrameSchema,
+  clientFrameSchema: browserSessionsClientFrameV24Schema,
+});
+
+/**
+ * Per-account remote-partition cookie write-back (`remotePartitionCookiesSnapshot`,
+ * `remotePartitionCookiesDelta`, `forgetRemotePartitionCookies`).
+ */
+export const browserSessionsV25 = defineStreamRpcContract({
+  method: "browser.sessions",
+  schemaVersion: { major: 2, minor: 5 } as const,
   openRequestSchema: browserSessionsOpenRequestSchema,
   serverFrameSchema: browserSessionsServerFrameSchema,
   clientFrameSchema: browserSessionsClientFrameSchema,
