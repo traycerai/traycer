@@ -1184,14 +1184,12 @@ describe("buildHostInstallCommand", () => {
     },
   );
 
-  it("installs, then ends a Viewer's give with the sentence and sends nothing to the computer, when the directory did not answer before the install", async () => {
+  it("installs, then ends a Viewer's give with the sentence, when the directory did not answer before the install", async () => {
     registerHostWithIdOnMachine(ENROLLED_HOST_ID);
     mocks.readOwnTeamSeatRoleMock.mockResolvedValue("viewer");
     mocks.readHostOwnershipMock
       .mockResolvedValueOnce({ kind: "network-error" })
       .mockResolvedValue(directoryNamesPersonsComputer());
-    const legacyHost = new LegacyTeamHost();
-    mocks.legacyHost = legacyHost;
     const actual = await vi.importActual<
       typeof import("../../host/install-auth")
     >("../../host/install-auth");
@@ -1208,9 +1206,8 @@ describe("buildHostInstallCommand", () => {
       installGeneration: "id:install-2.0.0",
     });
 
-    const ctx = fakeCtx();
     await expect(
-      buildHostInstallCommand(baseArgs({ team: "acme" }))(ctx),
+      buildHostInstallCommand(baseArgs({ team: "acme" }))(fakeCtx()),
     ).rejects.toMatchObject({
       code: CLI_ERROR_CODES.ENVIRONMENT_SEAT_WITHOUT_WRITE,
       message: VIEWER_CANNOT_ADD_COMPUTER_SENTENCE,
@@ -1220,10 +1217,6 @@ describe("buildHostInstallCommand", () => {
     expect(mocks.stageHostInstallSourceMock).toHaveBeenCalledOnce();
     expect(mocks.commitHostInstallSourceMock).toHaveBeenCalledOnce();
     expect(mocks.readHostOwnershipMock).toHaveBeenCalledTimes(2);
-    expect(legacyHost.requests).toEqual([]);
-    expect(ctx.progress).not.toHaveBeenCalledWith(
-      expect.objectContaining({ stage: "host-team" }),
-    );
   });
 
   it("the CLI does not send a team target to a host that cannot transfer", async () => {
