@@ -22,6 +22,7 @@ import {
 } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
 import { resetTileSurfaceMembershipForTesting } from "@/components/epic-canvas/surface-host/tile-surface-membership";
 import {
+  holdTileSurfacePaint,
   publishTileSurfaceEnvironment,
   resetTileSurfaceEnvironmentRegistryForTesting,
 } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
@@ -1329,5 +1330,113 @@ describe("default-on proof (slice 6)", () => {
 
     expect(screen.getByTestId("top-level-surface-epic-epic-a")).not.toBeNull();
     expect(screen.queryByTestId("stable-tile-surface-host")).not.toBeNull();
+  });
+});
+
+describe("StableTileSurfaceHost paint hold", () => {
+  beforeEach(() => resetAll());
+  afterEach(() => {
+    cleanup();
+    resetAll();
+  });
+
+  function mountChat(topLevelVisible: boolean): HTMLElement {
+    useEpicCanvasStore.setState({
+      tabsById: {
+        "tab-1": { tabId: "tab-1", epicId: "epic-1", name: "Epic 1" },
+      },
+      canvasByTabId: { "tab-1": canvasWithChats("p1", ["chat-1"]) },
+      openTabOrder: ["tab-1"],
+      activeTabId: "tab-1",
+    });
+    seedSingleTabStrip([{ kind: "epic", id: "tab-1" }], {
+      kind: "epic",
+      id: "tab-1",
+    });
+    render(<StableTileSurfaceHost renderRecordBody={() => null} />);
+    act(() => {
+      publishTileSurfaceEnvironment(
+        buildSyntheticTileSurfaceEnvironment("chat-1", {
+          presentation: { topLevelVisible, topLevelFocused: false },
+        }),
+      );
+    });
+    return screen.getByTestId("stable-tile-surface-record-chat-1");
+  }
+
+  it("a visible held record carries the held attribute and stays presented until released", () => {
+    const record = mountChat(true);
+    expect(record.hasAttribute("data-paint-held")).toBe(false);
+
+    let release = (): void => {};
+    act(() => {
+      release = holdTileSurfacePaint("chat-1");
+    });
+    expect(record.getAttribute("data-paint-held")).toBe("true");
+    expect(record.getAttribute("aria-hidden")).toBe("false");
+    expect(record.hasAttribute("inert")).toBe(false);
+    expect(record.classList.contains("invisible")).toBe(false);
+
+    act(() => release());
+    expect(record.hasAttribute("data-paint-held")).toBe(false);
+  });
+
+  it("a hidden held record mirrors the hold and stays concealed either way", () => {
+    const record = mountChat(false);
+    let release = (): void => {};
+    act(() => {
+      release = holdTileSurfacePaint("chat-1");
+    });
+    expect(record.getAttribute("data-paint-held")).toBe("true");
+    expect(record.classList.contains("invisible")).toBe(true);
+    expect(record.classList.contains("opacity-0")).toBe(true);
+    expect(record.getAttribute("aria-hidden")).toBe("true");
+    expect(record.hasAttribute("inert")).toBe(true);
+
+    act(() => release());
+    expect(record.hasAttribute("data-paint-held")).toBe(false);
+    expect(record.classList.contains("invisible")).toBe(true);
+  });
+
+  it("taking and releasing a hold does not render the record's body again", () => {
+    const renders: string[] = [];
+    useEpicCanvasStore.setState({
+      tabsById: {
+        "tab-1": { tabId: "tab-1", epicId: "epic-1", name: "Epic 1" },
+      },
+      canvasByTabId: { "tab-1": canvasWithChats("p1", ["chat-1"]) },
+      openTabOrder: ["tab-1"],
+      activeTabId: "tab-1",
+    });
+    seedSingleTabStrip([{ kind: "epic", id: "tab-1" }], {
+      kind: "epic",
+      id: "tab-1",
+    });
+    render(
+      <StableTileSurfaceHost
+        renderRecordBody={(environment) => {
+          renders.push(environment.identity.instanceId);
+          return null;
+        }}
+      />,
+    );
+    act(() => {
+      publishTileSurfaceEnvironment(
+        buildSyntheticTileSurfaceEnvironment("chat-1", {}),
+      );
+    });
+    const record = screen.getByTestId("stable-tile-surface-record-chat-1");
+    expect(renders.length).toBeGreaterThan(0);
+    const rendersBefore = [...renders];
+
+    let release = (): void => {};
+    act(() => {
+      release = holdTileSurfacePaint("chat-1");
+    });
+    expect(record.getAttribute("data-paint-held")).toBe("true");
+    act(() => release());
+    expect(record.hasAttribute("data-paint-held")).toBe(false);
+
+    expect(renders).toEqual(rendersBefore);
   });
 });

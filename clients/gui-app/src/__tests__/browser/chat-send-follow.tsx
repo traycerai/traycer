@@ -997,6 +997,7 @@ export function Fixture(): ReactElement {
       <div className="flex min-h-0 flex-1 flex-col">
         <ChatSessionMessagesSurface
           snapshotLoaded={state.snapshotLoaded}
+          layoutHandleRef={null}
           thinkingTokensSource={handle.store}
           connectionStatus="open"
           fatalClose={null}

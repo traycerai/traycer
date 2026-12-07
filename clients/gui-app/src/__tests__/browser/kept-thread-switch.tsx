@@ -1,6 +1,7 @@
-import { useMemo, type ReactElement, type ReactNode } from "react";
+import { useMemo, useRef, type ReactElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { useStore } from "zustand";
+import { useShallow } from "zustand/react/shallow";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
@@ -17,12 +18,16 @@ import {
 } from "@traycer/protocol/persistence/chat-transcript/read-range";
 import { projectTranscriptRows } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
-import { ChatMessages } from "@/components/chat/chat-messages";
+import {
+  ChatMessages,
+  type ChatTranscriptLayoutHandle,
+} from "@/components/chat/chat-messages";
 import { buildPinnedTodoRenderState } from "@/components/chat/chat-pinned-todos";
 import { queuedPromptMessageIds } from "@/components/chat/chat-queue-utils";
 import { withholdUnpaintedRows } from "@/components/chat/chat-special-segment";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { TileMinimapScope } from "@/components/epic-canvas/tile-minimap/tile-minimap-scope";
+import { useChatTileRevealPaintHold } from "@/components/epic-canvas/renderers/chat-tile-reveal-paint-hold";
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
 import { TileSurfaceSlot } from "@/components/epic-canvas/surface-host/tile-surface-slot";
 import { useRemeasureMovedSurfaces } from "@/components/epic-canvas/surface-host/use-remeasure-moved-surfaces";
@@ -40,14 +45,17 @@ import {
 import { cn } from "@/lib/utils";
 import { foldBackgroundEventRows } from "@/stores/chats/background-event-fold";
 import {
+  chatActivityIndicator,
   composerTurnStatus,
   resolvedTurnStatus,
 } from "@/stores/chats/chat-run-activity";
 import {
   createChatSessionStore,
   isWindowedTranscript,
+  type ChatSessionState,
   type ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
+import { useSurfaceViewStore } from "@/stores/chats/surface-view-store";
 import { useRenderedMessages } from "@/stores/chats/rendered-messages";
 import type { OrdinalRange } from "@/stores/chats/transcript-window";
 import {
@@ -357,8 +365,9 @@ class ThreadHostDouble {
         },
         access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
         queue: { status: "idle", items: [] },
-        runStatus: "idle",
+        runStatus: this.streaming ? "running" : "idle",
         activeTurn: null,
+        ...(this.streaming ? { turnInProgress: true } : {}),
         pendingApprovals: [],
         pendingInterviews: [],
         worktreeBinding: null,
@@ -391,6 +400,13 @@ class ThreadHostDouble {
         },
       },
     });
+  }
+
+  /** Whether the host's snapshots say a turn is streaming. */
+  private streaming = false;
+
+  setStreaming(streaming: boolean): void {
+    this.streaming = streaming;
   }
 
   /** The index delta since the last one: rows past the old length are `appended`. */
@@ -641,6 +657,28 @@ function activeThreadName(activeItemId: string | null): ThreadName {
   return activeItemId === tabItemId(epicRef(THREADS.long)) ? "long" : "short";
 }
 
+/** The session fields a hidden thread draws from its snapshot, as the chat tile does. */
+function selectTranscriptFields(session: ChatSessionState) {
+  return {
+    transcriptBaselineEpoch: session.transcriptBaselineEpoch,
+    transcriptHydrationSequence: session.transcriptHydrationSequence,
+    coldRewrittenMessageIds: session.coldRewrittenMessageIds,
+    messages: session.messages,
+    events: session.events,
+    transcriptRowContext: session.transcriptRowContext,
+    transcriptWindow: session.transcriptWindow,
+    transcriptDerived: session.transcriptDerived,
+    liveAssistantMessage: session.liveAssistantMessage,
+  };
+}
+
+const TRANSCRIPT_VIEW_POLICY = {
+  atRest: (session: ChatSessionState): boolean =>
+    chatActivityIndicator(session) !== "turn",
+  drawsSnapshot: (session: ChatSessionState): boolean => session.snapshotLoaded,
+  select: selectTranscriptFields,
+};
+
 /** What `ChatTileSessionViewBody` hands `ChatMessages`, for one hosted chat. */
 function ThreadBody(props: {
   readonly environment: ReadyTileSurfaceEnvironment;
@@ -649,6 +687,22 @@ function ThreadBody(props: {
   const thread = threadByChatId.get(environment.identity.contentId);
   if (thread === undefined) throw new Error("unknown hosted chat");
   const state = useStore(thread.handle.store);
+  const visible = isTileSurfacePresented(environment);
+  const view = useSurfaceViewStore(
+    thread.handle.store,
+    visible,
+    TRANSCRIPT_VIEW_POLICY,
+  );
+  const transcript = useStore(view.store, useShallow(selectTranscriptFields));
+  const layoutHandleRef = useRef<ChatTranscriptLayoutHandle | null>(null);
+  useChatTileRevealPaintHold({
+    instanceId: environment.identity.instanceId,
+    epicId: thread.spec.epicId,
+    chatId: thread.spec.chatId,
+    visible,
+    reveal: view.reveal,
+    layoutHandleRef,
+  });
   const subagentDrillIn = useSubagentDrillIn(state.snapshotLoaded);
   const turnStatus = composerTurnStatus(state.runStatus);
   const workingRowStatus = resolvedTurnStatus(
@@ -657,16 +711,16 @@ function ThreadBody(props: {
   );
   const rendered = useRenderedMessages(
     {
-      messages: state.messages,
-      events: state.events,
-      rowContext: state.transcriptRowContext,
-      setupCardWindows: state.transcriptDerived?.setupCardWindows ?? [],
+      messages: transcript.messages,
+      events: transcript.events,
+      rowContext: transcript.transcriptRowContext,
+      setupCardWindows: transcript.transcriptDerived?.setupCardWindows ?? [],
       pendingUserMessages: state.pendingUserMessages,
       pendingTurn: state.pendingTurn,
       turnObservedAt: state.turnObservedAt,
       queuedPromptMessageIds: queuedPromptMessageIds(state.queue.items),
       withdrawnMessageId: null,
-      liveAssistantMessage: state.liveAssistantMessage,
+      liveAssistantMessage: transcript.liveAssistantMessage,
       activeTurn: state.activeTurn,
       pendingApprovals: state.pendingApprovals,
       pendingFileEditApprovals: state.pendingFileEditApprovals,
@@ -680,15 +734,15 @@ function ThreadBody(props: {
     },
     DISPLAY_CONTEXT,
   );
-  const transcriptWindow = isWindowedTranscript(state)
-    ? state.transcriptWindow
+  const transcriptWindow = isWindowedTranscript(transcript)
+    ? transcript.transcriptWindow
     : null;
   const unfolded = useMemo(() => withholdUnpaintedRows(rendered), [rendered]);
   const painted = useMemo(
     () => foldBackgroundEventRows(unfolded, transcriptWindow),
     [unfolded, transcriptWindow],
   );
-  const derived = state.transcriptDerived;
+  const derived = transcript.transcriptDerived;
   const messages = useMemo(
     () =>
       buildPinnedTodoRenderState(
@@ -723,18 +777,18 @@ function ThreadBody(props: {
           transcriptWindow={transcriptWindow}
           onVisibleOrdinalRangeChange={reportVisibleRange}
           onFindReadOrdinalChange={reportFindReadOrdinal}
-          baselineEpoch={state.transcriptBaselineEpoch}
-          hydrationSequence={state.transcriptHydrationSequence}
-          coldRewrittenMessageIds={state.coldRewrittenMessageIds}
+          baselineEpoch={transcript.transcriptBaselineEpoch}
+          hydrationSequence={transcript.transcriptHydrationSequence}
+          coldRewrittenMessageIds={transcript.coldRewrittenMessageIds}
           backgroundItems={state.backgroundItems}
           getMessageActions={noMessageActions}
           nextStepActions={null}
           instanceId={environment.identity.instanceId}
-          visible={isTileSurfacePresented(environment)}
+          visible={visible}
           systemOverlayActive={false}
           scrollRequest={null}
           onScrollRequestSettled={null}
-          layoutHandleRef={null}
+          layoutHandleRef={layoutHandleRef}
           composerOverlayHeight={130}
           onReaderMoved={null}
           subagentDrillIn={subagentDrillIn}
@@ -961,6 +1015,13 @@ declare global {
       readonly rowCount: (name: ThreadName) => number;
       /** Whether the thread's hosted body renders this text. */
       readonly hasText: (name: ThreadName, text: string) => boolean;
+      /** A turn the host is streaming: the thread's transcript is then not at rest. */
+      readonly setTurn: (name: ThreadName, streaming: boolean) => void;
+      /** The thread's record as painted: its computed opacity and whether its paint is held. */
+      readonly paint: (name: ThreadName) => {
+        readonly opacity: number;
+        readonly held: boolean;
+      } | null;
     };
   }
 }
@@ -1016,6 +1077,21 @@ window.__switchProbe = {
   rowCount: (name) =>
     threads[name].handle.store.getState().transcriptWindow.rowCount,
   hasText: (name, text) => recordOf(name)?.textContent.includes(text) ?? false,
+  setTurn: (name, streaming) => {
+    threads[name].host.setStreaming(streaming);
+    threads[name].handle.store.setState({
+      runStatus: streaming ? "running" : "idle",
+      turnInProgress: streaming,
+    });
+  },
+  paint: (name) => {
+    const record = recordOf(name);
+    if (record === null) return null;
+    return {
+      opacity: Number(getComputedStyle(record).opacity),
+      held: record.hasAttribute("data-paint-held"),
+    };
+  },
 };
 
 const container = document.querySelector("#root");

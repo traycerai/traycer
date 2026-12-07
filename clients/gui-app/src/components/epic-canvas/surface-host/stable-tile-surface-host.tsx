@@ -59,8 +59,10 @@ import {
 } from "@/components/epic-canvas/surface-host/tile-surface-membership";
 import {
   getTileSurfaceEnvironment,
+  isTileSurfacePaintHeld,
   isTileSurfacePresented,
   subscribeTileSurfaceEnvironment,
+  subscribeTileSurfacePaintHold,
   type ReadyTileSurfaceEnvironment,
 } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
 import {
@@ -188,6 +190,22 @@ function TileSurfaceRecord(props: {
   );
   const environment = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const elementRef = useRef<HTMLDivElement | null>(null);
+  // A paint hold (`holdTileSurfacePaint`) is mirrored onto the element as
+  // `data-paint-held` outside React: it is taken and released around a
+  // reveal, and a re-render here would render the whole revealed body again.
+  useLayoutEffect(() => {
+    const element = elementRef.current;
+    if (element === null) return undefined;
+    const mirror = (): void => {
+      if (isTileSurfacePaintHeld(instanceId)) {
+        element.setAttribute("data-paint-held", "true");
+      } else {
+        element.removeAttribute("data-paint-held");
+      }
+    };
+    mirror();
+    return subscribeTileSurfacePaintHold(instanceId, mirror);
+  }, [instanceId]);
   const appliedRectRef = useRef<TileSurfaceRect | null>(null);
   const appliedRectHasArea = useCallback((): boolean => {
     const applied = appliedRectRef.current;
@@ -272,6 +290,12 @@ function TileSurfaceRecord(props: {
         // retained record an atomic invisible compositor group while keeping
         // its last usable geometry available to the mounted body.
         !visible && "invisible opacity-0",
+        // A held paint only skips drawing: the record stays visible, focusable
+        // and readable so its body lays out under it. It sets nothing a
+        // descendant inherits: an inherited value (`pointer-events`) restyles
+        // every element of the transcript each time the hold is taken and
+        // released.
+        "data-[paint-held]:opacity-0",
       )}
       data-testid={`stable-tile-surface-record-${instanceId}`}
       {...{ [HOSTED_TILE_INSTANCE_ID_ATTRIBUTE]: instanceId }}
