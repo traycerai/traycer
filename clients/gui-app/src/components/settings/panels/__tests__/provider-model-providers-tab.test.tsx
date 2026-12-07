@@ -52,7 +52,6 @@ const hostMocks = vi.hoisted(() => ({
   awaitMutate: vi.fn(),
   cancelMutate: vi.fn(),
   openLink: vi.fn(),
-  /** What `useHostCredentialRefusal` answers; `null` is a host that takes credentials. */
   /** Whether the host reads and writes the picker list (draws the switch). */
   visibilitySupported: false,
   hiddenIds: new Set<string>(),

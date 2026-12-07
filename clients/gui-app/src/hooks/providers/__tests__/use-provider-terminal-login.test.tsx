@@ -13,7 +13,6 @@ const HOST_ID = "host-1";
 
 const mocks = vi.hoisted(() => ({
   startTerminalLoginRequest: vi.fn(),
-  /** What `useHostCredentialRefusal` answers; `null` is a host that takes sign-ins. */
 }));
 
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
@@ -106,7 +105,7 @@ describe("useProviderTerminalLogin", () => {
     cleanup();
   });
 
-  it("exposes a null refusal and starts the login on a host that takes sign-ins", async () => {
+  it("starts the provider login in the task", async () => {
     mocks.startTerminalLoginRequest.mockResolvedValue({
       sessionId: "term-new",
       replacedSessionId: null,

@@ -135,7 +135,6 @@ vi.mock(
   }),
 );
 
-// What `useHostCredentialRefusal` answers; `null` is a host that takes keys.
 const credentialHost = vi.hoisted(() => ({
   refusal: null as string | null,
 }));

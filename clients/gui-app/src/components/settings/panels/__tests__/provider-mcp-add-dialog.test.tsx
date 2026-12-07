@@ -34,7 +34,6 @@ const mcpMocks = vi.hoisted(() => ({
   mutateIsPending: false,
   readTransport: null as (() => ProviderMcpServerTransportWrite) | null,
   dispatchedTransport: null as ProviderMcpServerTransportWrite | null,
-  /** What `useHostCredentialRefusal` answers; `null` is a host that takes credentials. */
 }));
 
 vi.mock("@/hooks/providers/use-providers-mcp-mutate-mutation", () => ({

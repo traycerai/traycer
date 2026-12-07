@@ -53,7 +53,6 @@ const mcpMocks = vi.hoisted(() => ({
   discoverMutate: vi.fn(),
   authMutate: vi.fn(),
   openLink: vi.fn(),
-  /** What `useHostCredentialRefusal` answers; `null` is a host that takes sign-ins. */
   listCalls: [] as Array<{
     providerId: string;
     scope: string;
@@ -1295,7 +1294,7 @@ describe("<ProviderMcpTab />", () => {
     expect(mcpMocks.mutate).not.toHaveBeenCalled();
   });
 
-  it("control: on a host that takes sign-ins the same servers offer Sign in and Re-authenticate, with no refusal", () => {
+  it("offers Sign in and Re-authenticate for a server that needs authentication", () => {
     mcpMocks.listResult.data = {
       servers: [
         connectedServer({

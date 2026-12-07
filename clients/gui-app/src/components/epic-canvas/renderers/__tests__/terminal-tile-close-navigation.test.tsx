@@ -38,8 +38,6 @@ const testState = vi.hoisted(() => ({
     attached: true,
     hostSessionExited: false,
   },
-  // What `useHostCredentialRefusal` answers for the tab's host; `null` is a
-  // host that takes sign-ins.
 }));
 
 // A terminal's task directory is named by its host's directory row; this
@@ -493,7 +491,7 @@ describe("<TerminalTile /> close navigation", () => {
     expect(screen.getByRole("button", { name: /Start again/ })).toBeDefined();
   });
 
-  it("control: the same ended sign-in terminal offers an enabled Start again on a host that takes sign-ins", async () => {
+  it("offers an enabled Start again when a sign-in terminal ends", async () => {
     const store = useEpicCanvasStore.getState();
     const viewTabId = store.openEpicTab(EPIC_ID, "Epic");
     const signInNode = signInTerminalNode("term-signin", "inst-term-signin");

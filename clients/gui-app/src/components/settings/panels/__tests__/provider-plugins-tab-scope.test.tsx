@@ -45,7 +45,6 @@ const pluginMocks = vi.hoisted(() => ({
     suppressToast: boolean | undefined;
   }>,
   mutateIsPending: false,
-  /** What `useHostCredentialRefusal` answers; `null` is a host that takes credentials. */
 }));
 
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
