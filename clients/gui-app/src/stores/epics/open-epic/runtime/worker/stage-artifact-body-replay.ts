@@ -1,4 +1,5 @@
 import {
+  bodyBlockKeys,
   bodyChildIdentity,
   placeAuthoredBodyChanges,
   type ReplayBody,
@@ -8,8 +9,10 @@ import {
   completeUpdatesEqual,
   PassOutput,
   type BodyReplayBlocks,
+  type HeldPlacement,
   type OwedBodyWork,
 } from "./owed-body-work";
+import { HeldBodyStates, type ReadBlockKeys } from "./held-body-states";
 import { BodyCarrySourceReader } from "./body-carry-source-reader";
 import {
   AcknowledgedBodyCutReader,
@@ -247,7 +250,11 @@ function stageSingleCut(
   input: BodyPlacementInput,
   source: ArtifactBodyReplaySource,
   pass: BodyPlacementPass,
-  owner: { raw: Uint8Array | undefined; binding: string | undefined },
+  owner: {
+    raw: Uint8Array | undefined;
+    binding: string | undefined;
+    held: HeldPlacement;
+  },
 ) {
   if (input.work === null) {
     if (!completeUpdatesEqual(source.baseUpdate, source.localUpdate))
@@ -308,22 +315,38 @@ export function stageBodyObligation(
   );
   const sourcePass = { staging, output: new PassOutput(), authority };
   const editPass = { staging, output: new PassOutput(), authority };
-  function placeSource(source: OwedSource): boolean {
+  const replaySource = (source: OwedSource) => {
     const tail = tailByCut.get(source.cutId) ?? [];
     const prior = previousPlacementFor(source, previous);
     const frames = tail.map((edit) => edit.update);
-    const staged = stageSingleCut(
-      input,
-      sourceWithTail(source, frames, prior),
-      sourcePass,
-      {
-        raw:
-          frames.length === 0 && prior === null
-            ? source.workerUpdate
-            : undefined,
-        binding: input.binding,
-      },
-    );
+    return {
+      tail,
+      prior,
+      frames,
+      replay: sourceWithTail(source, frames, prior),
+    };
+  };
+  const head = Y.snapshot(fresh);
+  const states = new HeldBodyStates(readHeldBlockKeys(input.key), {
+    authority: head,
+    start: head,
+  });
+  states.extend(
+    ordered.map((item) =>
+      "source" in item
+        ? () => replaySource(item.source).replay
+        : () =>
+            item.edit.cut === undefined ? null : cuts.captureCut(item.edit.cut),
+    ),
+  );
+  function placeSource(source: OwedSource, index: number): boolean {
+    const { tail, prior, frames, replay } = replaySource(source);
+    const staged = stageSingleCut(input, replay, sourcePass, {
+      raw:
+        frames.length === 0 && prior === null ? source.workerUpdate : undefined,
+      binding: input.binding,
+      held: { states, index },
+    });
     for (const [index, edit] of tail.entries()) {
       rendererUpdates.push({
         cutId: source.cutId,
@@ -334,7 +357,7 @@ export function stageBodyObligation(
     }
     return staged.wrote;
   }
-  function placeEdit(edit: OwedRendererEdit): void {
+  function placeEdit(edit: OwedRendererEdit, index: number): void {
     if (edit.cut === undefined) {
       staging.discardCandidate();
       Y.applyUpdate(fresh, edit.update);
@@ -348,14 +371,15 @@ export function stageBodyObligation(
     const staged = stageSingleCut(input, capture, editPass, {
       raw: edit.update,
       binding: edit.cut.binding,
+      held: { states, index },
     });
     editsPlaced.wrote ||= staged.wrote;
   }
   try {
-    for (const item of ordered) {
+    for (const [index, item] of ordered.entries()) {
       if ("source" in item)
-        wroteSource = placeSource(item.source) || wroteSource;
-      else placeEdit(item.edit);
+        wroteSource = placeSource(item.source, index) || wroteSource;
+      else placeEdit(item.edit, index);
     }
   } finally {
     staging.discardCandidate();
@@ -627,6 +651,16 @@ function readReplayBody(
   }
 }
 
+/** The writer's body blocks as placement compares them, for a staging pass. */
+export function readHeldBlockKeys(artifactId: string): ReadBlockKeys {
+  const bodyName = artifactBodyFragmentName(artifactId);
+  return (doc) => {
+    if (!hasCompleteHistory(doc) || !doc.share.has(bodyName)) return null;
+    const body = readReplayBody(doc, bodyName, artifactReplaySchema);
+    return body === null ? null : bodyBlockKeys(body);
+  };
+}
+
 // This proof is deliberately limited to pure Markdown. Any canvas or other
 // root may carry work outside the body fragment and uses ordinary staging.
 // A proof's body is read with `artifactProofSchema`: it holds what the host
@@ -725,12 +759,10 @@ function prepareMarkdownPlacement({
       removeReplayedBlank(shadow.getXmlFragment(bodyName), priorBlank.id);
     const seed = readReplayBody(shadow, bodyName, artifactReplaySchema);
     if (seed === null) return null;
-    const placement = placeAuthoredBodyChanges(
-      original,
-      edited,
-      seed,
-      blocks?.previous,
-    );
+    const placement = placeAuthoredBodyChanges(original, edited, seed, {
+      previous: blocks?.previous,
+      later: blocks?.later,
+    });
     shadow.transact(() => {
       writeBodyChildren(
         artifactReplaySchema,

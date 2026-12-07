@@ -6,6 +6,7 @@ import {
   BodyCarryStaging,
   PassOutput,
   type BodyCarryAttempt,
+  type HeldPlacement,
   type OwedBodyWork,
 } from "./owed-body-work";
 import * as Y from "yjs";
@@ -16,8 +17,10 @@ import {
 } from "./renderer-body-cut";
 import {
   readArtifactBodyReplayProof,
+  readHeldBlockKeys,
   stageArtifactBodyReplay,
 } from "./stage-artifact-body-replay";
+import { HeldBodyStates } from "./held-body-states";
 
 interface BodyCarryPlacement {
   readonly sourceBinding?: string;
@@ -58,6 +61,9 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
   readonly seedSnapshot: Uint8Array;
   private readonly complete: boolean;
   private readonly staging: BodyCarryStaging;
+  private readonly states: HeldBodyStates;
+  // Each carry's position in the pass's held sequence, across steps.
+  private readonly heldIndex = new Map<Placement, number>();
   private readonly output = new PassOutput();
   // A placement that accounted bytes the authority lacks makes the batch a write.
   private readonly accounted = { wrote: false };
@@ -73,10 +79,15 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
     intervals: BodyCarryIntervals,
   ) {
     const doc = target.candidate;
-    this.seedSnapshot = Y.encodeSnapshot(Y.snapshot(doc));
+    const start = Y.snapshot(doc);
+    this.seedSnapshot = Y.encodeSnapshot(start);
     this.complete =
       doc.store.pendingStructs === null && doc.store.pendingDs === null;
     this.staging = new BodyCarryStaging(doc, intervals, doc.guid, false);
+    this.states = new HeldBodyStates(
+      readHeldBlockKeys(artifactId),
+      target.authority && { authority: target.authority, start },
+    );
   }
 
   /** Whether staging `next` after this batch places it as one stage would. */
@@ -95,6 +106,15 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
       for (const carry of carries) this.unplacedCarries.push(carry);
       return;
     }
+    const first = this.states.extend(
+      carries.map(
+        ({ source }) =>
+          () =>
+            source,
+      ),
+    );
+    for (const [index, carry] of carries.entries())
+      this.heldIndex.set(carry, first + index);
     try {
       let index = this.continueRun(carries);
       while (index < carries.length)
@@ -118,9 +138,11 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
 
   private stageOne(carry: Placement): void {
     if (carry.isCurrent?.() === false) return;
+    const index = this.heldIndex.get(carry);
     const placed = stageCarry(this.artifactId, carry, this.target, {
       staging: this.staging,
       output: this.output,
+      held: index === undefined ? undefined : { states: this.states, index },
     });
     if (placed.kind === "unplaced") {
       this.unplacedCarries.push(carry);
@@ -313,7 +335,15 @@ function stageCarry(
   artifactId: string,
   carry: BodyCarryPlacement,
   { candidate: doc, authority, attempt }: CarryCandidate,
-  { staging, output }: { staging: BodyCarryStaging; output: PassOutput },
+  {
+    staging,
+    output,
+    held,
+  }: {
+    staging: BodyCarryStaging;
+    output: PassOutput;
+    held: HeldPlacement | undefined;
+  },
 ) {
   return carry.work.place(
     doc,
@@ -331,6 +361,7 @@ function stageCarry(
           : (carry.authored?.capture()?.rawUpdate ?? carry.source.workerUpdate),
       staging,
       output,
+      held,
       authority,
       binding: carry.sourceBinding,
     },
