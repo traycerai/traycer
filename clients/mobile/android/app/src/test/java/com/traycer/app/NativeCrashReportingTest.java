@@ -44,6 +44,7 @@ import io.sentry.transport.RateLimiter;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -97,9 +98,12 @@ public class NativeCrashReportingTest {
             "[FATAL:crashpad_client_linux.cc(745)] Render process (17262)'s crash wasn't handled by all associated  webviews, triggering application crash.: Fatal signal SIGTRAP (5), SI_KERNEL (128), pid = 17193 (ai.traycer.app.android)";
 
     private final List<SentryEnvelope> envelopes = Collections.synchronizedList(new ArrayList<>());
+    /** Set for a start whose cached-envelope scan should not wait out the SDK's 4s flush per file. */
+    private Long flushTimeoutMillis;
 
     @Before
     public void clearCachedEnvelopes() throws Exception {
+        flushTimeoutMillis = null;
         setStarted(null);
         deleteEnvelopes(RuntimeEnvironment.getApplication().getCacheDir());
     }
@@ -436,39 +440,81 @@ public class NativeCrashReportingTest {
     }
 
     @Test
-    public void reportWebContentProcessGone_keepsToTheCacheCap() throws Exception {
+    public void reportWebContentProcessGone_dropsTheOldestReportAtTheCap() throws Exception {
         Started started = start(true, "abc123", null);
         started.options.setMaxCacheItems(3);
         File dir = new File(started.options.getCacheDirPath());
-        assertTrue(dir.isDirectory());
         assertEquals(0, envelopesIn(dir).length);
-        File[] full = new File[3];
-        for (int i = 0; i < full.length; i++) {
-            full[i] = new File(dir, "filler-" + i + EnvelopeCache.SUFFIX_ENVELOPE_FILE);
-            assertTrue(full[i].createNewFile());
-        }
-        NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_MAIN, true);
-        assertEquals(full.length, envelopesIn(dir).length);
-        for (File filler : full) assertTrue(filler.exists());
-        assertEquals(0, countSuffix(dir, ".tmp"));
-        assertEquals(0, envelopes.size());
+        long now = System.currentTimeMillis();
+        File oldest = writeCachedReport(started.options, dir, now - 30_000);
+        File middle = writeCachedReport(started.options, dir, now - 20_000);
+        File newest = writeCachedReport(started.options, dir, now - 10_000);
+        assertTrue(oldest.lastModified() < middle.lastModified());
+        assertTrue(middle.lastModified() < newest.lastModified());
+        SentryId oldestId = readStoredEvent(started.options, oldest).getEventId();
+        SentryId middleId = readStoredEvent(started.options, middle).getEventId();
+        SentryId newestId = readStoredEvent(started.options, newest).getEventId();
 
-        assertTrue(full[0].delete());
         NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_MAIN, true);
-        File[] stored = envelopesIn(dir);
-        assertEquals(full.length, stored.length);
+        assertEquals(0, envelopes.size());
+        assertFalse(oldest.exists());
+        assertTrue(middle.exists());
+        assertTrue(newest.exists());
+        File[] remaining = envelopesIn(dir);
+        assertEquals(3, remaining.length);
         File added = null;
-        for (File file : stored) {
-            if (!file.equals(full[1]) && !file.equals(full[2])) added = file;
+        for (File file : remaining) {
+            if (!file.getName().equals(middle.getName()) && !file.getName().equals(newest.getName())) added = file;
         }
         assertNotNull(added);
-        assertTrue(full[1].exists());
-        assertTrue(full[2].exists());
+        SentryEvent event = readStoredEvent(started.options, added);
+        SentryId addedId = event.getEventId();
+        assertEquals(addedId + EnvelopeCache.SUFFIX_ENVELOPE_FILE, added.getName());
+        assertEquals(WebContentProcessGone.WEBVIEW_MAIN, event.getTag(WebContentProcessGone.TAG_WEBVIEW));
+        assertEquals("crashed", event.getTag(WebContentProcessGone.TAG_RENDER_PROCESS));
+
+        // The reader waits out the flush timeout after each file. Three files at
+        // the SDK's 4s timeout can outlast this test's idle wait. A short
+        // timeout still sends each file.
+        Sentry.close();
+        setStarted(null);
+        flushTimeoutMillis = 200L;
+        start(true, "abc123", null);
+        assertEquals(envelopes.toString(), 3, envelopes.size());
+        HashSet<SentryId> sent = new HashSet<>();
+        ISerializer serializer = Sentry.getCurrentScopes().getOptions().getSerializer();
+        for (SentryEnvelope envelope : envelopes) {
+            SentryEvent sentEvent = readEvent(serializer, envelope);
+            assertEquals(sentEvent.getEventId(), envelope.getHeader().getEventId());
+            sent.add(sentEvent.getEventId());
+        }
+        assertEquals(new HashSet<>(Arrays.asList(addedId, middleId, newestId)), sent);
+        assertFalse(sent.contains(oldestId));
+    }
+
+    @Test
+    public void reportWebContentProcessGone_deletesNothingBelowTheCap() throws Exception {
+        Started started = start(true, "abc123", null);
+        started.options.setMaxCacheItems(3);
+        File dir = new File(started.options.getCacheDirPath());
+        long now = System.currentTimeMillis();
+        File older = writeCachedReport(started.options, dir, now - 20_000);
+        File newer = writeCachedReport(started.options, dir, now - 10_000);
+
+        NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_MAIN, true);
+        assertEquals(0, envelopes.size());
+        assertTrue(older.exists());
+        assertTrue(newer.exists());
+        File[] remaining = envelopesIn(dir);
+        assertEquals(3, remaining.length);
+        File added = null;
+        for (File file : remaining) {
+            if (!file.getName().equals(older.getName()) && !file.getName().equals(newer.getName())) added = file;
+        }
+        assertNotNull(added);
         SentryEvent event = readStoredEvent(started.options, added);
         assertEquals(event.getEventId() + EnvelopeCache.SUFFIX_ENVELOPE_FILE, added.getName());
         assertEquals(WebContentProcessGone.WEBVIEW_MAIN, event.getTag(WebContentProcessGone.TAG_WEBVIEW));
-        assertEquals("crashed", event.getTag(WebContentProcessGone.TAG_RENDER_PROCESS));
-        assertEquals(0, envelopes.size());
     }
 
     /**
@@ -606,6 +652,7 @@ public class NativeCrashReportingTest {
             options.setExecutorService(executor);
             NativeCrashReporting.configure(context, options, config(commit), mainProcess);
             if (extraTag != null) options.setTag("dropped", extraTag);
+            if (flushTimeoutMillis != null) options.setFlushTimeoutMillis(flushTimeoutMillis);
             configured[0] = options;
         });
         assertNotNull(configured[0]);
@@ -695,6 +742,19 @@ public class NativeCrashReportingTest {
             if (processor.getClass().getName().endsWith("." + simpleName)) return true;
         }
         return false;
+    }
+
+    /** A real cached envelope, so the next start's reader can send it, stamped at {@code lastModified}. */
+    private static File writeCachedReport(SentryOptions options, File dir, long lastModified) throws Exception {
+        SentryEvent event = new SentryEvent();
+        event.setLevel(SentryLevel.WARNING);
+        SentryEnvelope envelope = SentryEnvelope.from(options.getSerializer(), event, options.getSdkVersion());
+        File file = new File(dir, event.getEventId() + EnvelopeCache.SUFFIX_ENVELOPE_FILE);
+        try (OutputStream out = new FileOutputStream(file)) {
+            options.getSerializer().serialize(envelope, out);
+        }
+        assertTrue(file.getName(), file.setLastModified(lastModified));
+        return file;
     }
 
     /** The {@code *.envelope} files in this folder, not its subfolders and not a {@code .tmp}. */
