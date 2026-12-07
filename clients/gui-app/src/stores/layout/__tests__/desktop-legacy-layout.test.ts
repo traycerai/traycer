@@ -65,7 +65,7 @@ it.each(["without edits", "with one edit"])(
 
       const fresh = await reopenLayout(main);
       expect(fresh.saved).toEqual({
-        version: 9,
+        version: 10,
         state: { ...inherited, arrangement },
       });
       expect(fresh.layout.getLayoutSnapshot()).toEqual({
@@ -177,7 +177,7 @@ it("initializes modern defaults after Clear before a theme change", async () => 
 
     const fresh = await reopenLayout(main);
     expect(fresh.saved).toEqual({
-      version: 9,
+      version: 10,
       state: fresh.layout.DEFAULT_LAYOUT_SNAPSHOT,
     });
     expect(fresh.layout.getLayoutSnapshot()).toEqual(
@@ -189,7 +189,7 @@ it("initializes modern defaults after Clear before a theme change", async () => 
   }
 });
 
-it.each([1, 7, 8, 9])(
+it.each([1, 7, 8, 9, 10])(
   "sends only the field diff for a saved v%s layout",
   async (version) => {
     const main = await DesktopStateTestMain.create();
@@ -210,7 +210,7 @@ it.each([1, 7, 8, 9])(
 
       expect(send.mock.calls.map(([request]) => request.edit)).toEqual([
         {
-          version: 9,
+          version: 10,
           fields: [
             {
               kind: "set",

@@ -27,6 +27,7 @@ import {
   stackRailPanelWithBelow,
   unstackRail,
   unstackRailPanel,
+  USAGE_PROVIDER_IDS,
   TOOLBAR_REGION_IDS,
   WIDE_READING_WIDTH_MAX_PX,
   WIDE_READING_WIDTH_MIN_PX,
@@ -1012,6 +1013,16 @@ describe("resolvePersistedArrangement", () => {
     expect(arrangement.shownProfiles).toEqual({
       "host-1": { codex: ["profile-1", null] },
     });
+  });
+
+  it("places Codex, Claude Code, Antigravity ahead of OpenCode in default USAGE_PROVIDER_IDS", () => {
+    expect(USAGE_PROVIDER_IDS.slice(0, 4)).toEqual([
+      "codex",
+      "claude-code",
+      "antigravity",
+      "opencode",
+    ]);
+    expect(DEFAULT_ARRANGEMENT.usageProviders).toEqual(USAGE_PROVIDER_IDS);
   });
 
   it("reads a stored rail and re-inserts what this build added to it", () => {

@@ -36,6 +36,7 @@ import {
   callEnvironmentCloud,
   environmentCloudHostError,
   type EnvironmentCloudMethod,
+  type EnvironmentCloudResponse,
   type EnvironmentCloudSend,
   type EnvironmentHandOver,
 } from "@/lib/environment/environment-cloud-calls";
@@ -368,7 +369,7 @@ interface UseEnvironmentCloudMutationArgs<
   readonly invalidateMethods: ReadonlyArray<keyof HostRpcRegistry & string>;
   readonly onSuccess?:
     | ((
-        data: ResponseOfMethod<HostRpcRegistry, Method>,
+        data: EnvironmentCloudResponse<Method>,
         variables: RequestOfMethod<HostRpcRegistry, Method>,
         hostId: string | null,
         captured: Captured,
@@ -388,7 +389,7 @@ export function useEnvironmentCloudMutation<
 >(
   args: UseEnvironmentCloudMutationArgs<Method, Captured>,
 ): UseMutationResult<
-  ResponseOfMethod<HostRpcRegistry, Method>,
+  EnvironmentCloudResponse<Method>,
   HostRpcError,
   RequestOfMethod<HostRpcRegistry, Method>,
   HostScopedMutationContext<Captured>
@@ -398,7 +399,7 @@ export function useEnvironmentCloudMutation<
   const handOver = useEnvironmentHandOver();
   const queryClient = useQueryClient();
   return useMutation<
-    ResponseOfMethod<HostRpcRegistry, Method>,
+    EnvironmentCloudResponse<Method>,
     HostRpcError,
     RequestOfMethod<HostRpcRegistry, Method>,
     HostScopedMutationContext<Captured>

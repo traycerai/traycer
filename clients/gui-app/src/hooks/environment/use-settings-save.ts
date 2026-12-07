@@ -542,7 +542,10 @@ async function writeToService(
   };
   const write: ConfigurationItemWrite =
     edit.operation === "put"
-      ? { method: "PUT", request: { ...address, value: edit.value } }
+      ? {
+          method: "PUT",
+          request: { ...address, value: edit.value, from: null },
+        }
       : { method: "DELETE", request: address };
   const answer = await writeForExpectedHost(
     environmentId,

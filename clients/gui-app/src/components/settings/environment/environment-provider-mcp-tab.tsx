@@ -173,6 +173,7 @@ function ProviderServerRow(props: {
                   os: null,
                   value: mcpItemValue(server, item.toolToggles, offFor),
                   revision: item.revision,
+                  from: null,
                 },
                 {
                   onSuccess: (result) =>
