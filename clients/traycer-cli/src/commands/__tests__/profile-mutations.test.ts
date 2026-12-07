@@ -17,6 +17,7 @@ import {
   callHostRpcWithDispatchAndAuth,
   type HostRpcDispatch,
 } from "../../internal/host-rpc";
+import { handSaveToRunningHost } from "../../internal/config-host-write";
 import { resolveHostAuth } from "../../internal/host-auth";
 import { readSignInEnvironmentLabel } from "../../internal/sign-in-environments";
 import { noopLogger } from "../../logger";
@@ -61,6 +62,13 @@ vi.mock("../../internal/host-rpc", async () => {
     callHostRpcWithDispatchAndAuth: vi.fn(),
   };
 });
+
+vi.mock("../../internal/config-host-write", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("../../internal/config-host-write")
+  >()),
+  handSaveToRunningHost: vi.fn(async () => undefined),
+}));
 
 vi.mock("../../internal/host-auth", () => ({ resolveHostAuth: vi.fn() }));
 
@@ -884,6 +892,97 @@ describe("synced profile mutations", () => {
     expect(dispatchMock.mock.calls.map(([method]) => method)).toEqual([
       "providers.list",
     ]);
+  });
+
+  it.each([
+    {
+      verb: "remove",
+      run: () =>
+        buildProfileRemoveCommand({
+          provider: "claude",
+          profile: "old-id",
+          yes: true,
+        })(makeCtx(true, true)),
+    },
+    { verb: "rename", run: () => renameProfile("old-id", "Chosen") },
+    {
+      verb: "enable",
+      run: () =>
+        buildProfileSetEnabledCommand({
+          provider: "claude",
+          profile: "old-id",
+          enabled: true,
+        })(makeCtx(false, false)),
+    },
+    {
+      verb: "disable",
+      run: () =>
+        buildProfileSetEnabledCommand({
+          provider: "claude",
+          profile: "old-id",
+          enabled: false,
+        })(makeCtx(false, false)),
+    },
+  ])(
+    "hands the host the listed environment once authn accepts a synced $verb",
+    async ({ run }) => {
+      installRecord(null);
+      const item = {
+        kind: "managed_profile",
+        key: "claude:row-own",
+        value: { enabled: true, name: "Work" },
+        revision: 5,
+      };
+      const fetchMock = vi.fn<typeof fetch>(async (url, init) => {
+        if (init?.method === "GET") return Response.json({ items: [item] });
+        if (init?.method === "PUT")
+          return Response.json({ item: { ...item, revision: 6 } });
+        return Response.json(
+          String(url).endsWith("/name")
+            ? { ...recordActionResponse(), name: "Chosen" }
+            : recordActionResponse(),
+        );
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      await run();
+
+      expect(handSaveToRunningHost).toHaveBeenCalledExactlyOnceWith(
+        LISTED_AUTH,
+        "fixture-environment",
+      );
+      const lastWrite = Math.max(...fetchMock.mock.invocationCallOrder);
+      expect(
+        vi.mocked(handSaveToRunningHost).mock.invocationCallOrder[0],
+      ).toBeGreaterThan(lastWrite);
+    },
+  );
+
+  it("hands the host nothing when authn refuses the write", async () => {
+    installRecord(null);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async () =>
+        Response.json(
+          {
+            statusCode: 403,
+            error: "Forbidden",
+            code: "environment_action_forbidden",
+          },
+          { status: 403 },
+        ),
+      ),
+    );
+
+    await failureOf(
+      buildProfileRemoveCommand({
+        provider: "claude",
+        profile: "old-id",
+        yes: true,
+      })(makeCtx(true, true)),
+    );
+
+    expect(handSaveToRunningHost).not.toHaveBeenCalled();
   });
 
   it("renames a synced account even when its local backing row is unreadable", async () => {
