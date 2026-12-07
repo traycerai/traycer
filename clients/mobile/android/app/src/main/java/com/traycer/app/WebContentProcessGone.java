@@ -1,22 +1,29 @@
 package com.traycer.app;
 
+import io.sentry.Breadcrumb;
 import io.sentry.EventProcessor;
 import io.sentry.Hint;
+import io.sentry.Sentry;
 import io.sentry.SentryEnvelope;
 import io.sentry.SentryEvent;
 import io.sentry.SentryLevel;
 import io.sentry.SentryOptions;
+import io.sentry.android.core.AppState;
 import io.sentry.cache.EnvelopeCache;
+import io.sentry.protocol.Contexts;
 import io.sentry.protocol.Mechanism;
 import io.sentry.protocol.Message;
 import io.sentry.protocol.SentryException;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.OutputStream;
+import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * One report when a web view's content process ends, crashed or killed.
@@ -30,16 +37,36 @@ import java.util.List;
  * in, which the SDK sends from at that process's next start (the app's, or
  * the next host page's), as it does the reports it reads from Android's exit
  * record.
+ *
+ * <p>Reports group by what happened, the same facts on both platforms: the
+ * platform, the screen that was open, whether the process crashed or was
+ * killed (Android states it), and whether the app was in use or in the
+ * background. Each is a tag as well, and the title names the screen, so the
+ * issue list reads at a glance.
  */
 final class WebContentProcessGone {
     static final String MESSAGE = "Web view content process ended";
-    // One issue for every such report. Without symbols Sentry would group the
+    // The first of the report's fingerprint: without it Sentry would group the
     // report by its stack's bare addresses, into whatever crash shares them.
-    static final List<String> FINGERPRINT = Collections.singletonList("web-view-content-process-ended");
+    static final String FINGERPRINT_PREFIX = "web-view-content-process-ended";
     static final String TAG_WEBVIEW = "webview";
     static final String TAG_RENDER_PROCESS = "render_process";
+    static final String TAG_APP_STATE = "app_state";
     static final String WEBVIEW_MAIN = "main";
     static final String WEBVIEW_HOST_PAGE = "host_page";
+    // `:hostpage` runs no page of ours, so nothing tells it a screen: its own
+    // is the host page.
+    static final String SCREEN_HOST_PAGE = "host_page";
+    // The main web view before its page has named a screen.
+    static final String SCREEN_UNKNOWN = "unknown";
+
+    private static final String PLATFORM = "android";
+    private static final String APP_IN_USE = "in_use";
+    private static final String APP_IN_BACKGROUND = "background";
+    private static final String IN_BACKGROUND_SUFFIX = " (in background)";
+    private static final Pattern SCREEN_KIND = Pattern.compile("[a-z][a-z_]{0,39}");
+    private static final List<String> RENDER_PROCESS_STATES = Arrays.asList("crashed", "killed");
+    private static final List<String> APP_STATES = Arrays.asList(APP_IN_USE, APP_IN_BACKGROUND);
 
     private static final String UNHANDLED_RENDERER_ABORT = "crash wasn't handled by all associated";
     // The SDK's sender reads only `*.envelope` files and deletes one it cannot
@@ -51,16 +78,46 @@ final class WebContentProcessGone {
 
     private WebContentProcessGone() {}
 
-    static SentryEvent event(String webView, boolean crashed) {
+    /**
+     * The report, grouped by the screen that was open, whether the process
+     * crashed or was killed, and the app's state. The rule for the last: the
+     * process ended in the background when the SDK's app state, which follows
+     * the app's activities, says the app was in the background as the callback
+     * ran; Android calls it at once, foreground or not.
+     */
+    static SentryEvent event(String webView, boolean crashed, String screen, boolean inBackground) {
+        String renderProcess = crashed ? "crashed" : "killed";
+        String appState = inBackground ? APP_IN_BACKGROUND : APP_IN_USE;
         Message message = new Message();
-        message.setFormatted(MESSAGE);
+        message.setFormatted(MESSAGE + ": " + screen + (inBackground ? IN_BACKGROUND_SUFFIX : ""));
         SentryEvent event = new SentryEvent();
         event.setMessage(message);
         event.setLevel(SentryLevel.ERROR);
-        event.setFingerprints(FINGERPRINT);
+        event.setFingerprints(Arrays.asList(FINGERPRINT_PREFIX, PLATFORM, screen, renderProcess, appState));
         event.setTag(TAG_WEBVIEW, webView);
-        event.setTag(TAG_RENDER_PROCESS, crashed ? "crashed" : "killed");
+        event.setTag(CrashReportProjection.TAG_SCREEN, screen);
+        event.setTag(TAG_RENDER_PROCESS, renderProcess);
+        event.setTag(TAG_APP_STATE, appState);
         return event;
+    }
+
+    /** A title {@link #event} writes: the screen, and the app's state. */
+    static boolean isReportMessage(String text) {
+        if (text == null || !text.startsWith(MESSAGE + ": ")) return false;
+        String rest = text.substring(MESSAGE.length() + 2);
+        if (rest.endsWith(IN_BACKGROUND_SUFFIX)) rest = rest.substring(0, rest.length() - IN_BACKGROUND_SUFFIX.length());
+        return SCREEN_KIND.matcher(rest).matches();
+    }
+
+    /** A fingerprint {@link #event} writes, word by word from its fixed lists. */
+    static boolean isReportFingerprint(List<String> fingerprint) {
+        return fingerprint != null
+            && fingerprint.size() == 5
+            && FINGERPRINT_PREFIX.equals(fingerprint.get(0))
+            && PLATFORM.equals(fingerprint.get(1))
+            && fingerprint.get(2) != null && SCREEN_KIND.matcher(fingerprint.get(2)).matches()
+            && RENDER_PROCESS_STATES.contains(fingerprint.get(3))
+            && APP_STATES.contains(fingerprint.get(4));
     }
 
     /**
@@ -72,7 +129,26 @@ final class WebContentProcessGone {
      * names this build even when the next start is an updated app.
      */
     static void storeForNextStart(SentryOptions options, String webView, boolean crashed) {
-        SentryEvent event = event(webView, crashed);
+        // What the SDK's client would add from the scope, as this report never
+        // passes it: the page's screen, counts and trail (`CrashContextPlugin`),
+        // and the app's own lifecycle trail.
+        Map<String, String> scopeTags = new HashMap<>();
+        Contexts scopeContexts = new Contexts();
+        List<Breadcrumb> scopeBreadcrumbs = new ArrayList<>();
+        Sentry.configureScope(scope -> {
+            scopeTags.putAll(scope.getTags());
+            scopeContexts.putAll(scope.getContexts());
+            scopeBreadcrumbs.addAll(scope.getBreadcrumbs());
+        });
+        String screen = WEBVIEW_HOST_PAGE.equals(webView) ? SCREEN_HOST_PAGE : scopeTags.get(CrashReportProjection.TAG_SCREEN);
+        if (screen == null || !SCREEN_KIND.matcher(screen).matches()) screen = SCREEN_UNKNOWN;
+        boolean inBackground = Boolean.TRUE.equals(AppState.getInstance().isInBackground());
+        SentryEvent event = event(webView, crashed, screen, inBackground);
+        for (Map.Entry<String, String> tag : scopeTags.entrySet()) {
+            if (event.getTag(tag.getKey()) == null) event.setTag(tag.getKey(), tag.getValue());
+        }
+        event.getContexts().putAll(scopeContexts);
+        event.setBreadcrumbs(scopeBreadcrumbs);
         Hint hint = new Hint();
         for (EventProcessor processor : options.getEventProcessors()) {
             event = processor.process(event, hint);
