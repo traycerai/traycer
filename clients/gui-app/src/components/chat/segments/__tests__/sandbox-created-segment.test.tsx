@@ -10,8 +10,9 @@ import {
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import type { SandboxListFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
+import { STAGE_DEFAULT_IDLE_MINUTES } from "@traycer-clients/shared/sandboxes/sandbox-stage-shape";
+import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import type { EnvironmentConfigurationItem } from "@traycer/protocol/host/environment/configuration-contracts";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
@@ -658,12 +659,13 @@ describe("the sandbox card of a create call", () => {
       idleTags: ["Suspends after 45 idle min"],
     },
     {
-      source: "nothing when neither is known",
+      source:
+        "the built-in default when the row and the configuration set none",
       sandboxId: "sbx-idle-unknown",
       idleMinutes: null,
       burst: false,
       savedDefault: null,
-      idleTags: [],
+      idleTags: [`Suspends after ${STAGE_DEFAULT_IDLE_MINUTES} idle min`],
     },
   ])(
     "tags the idle period with $source, and never the region",

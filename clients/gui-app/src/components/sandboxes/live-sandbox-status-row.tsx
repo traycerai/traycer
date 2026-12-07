@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { STAGE_DEFAULT_IDLE_MINUTES } from "@traycer-clients/shared/sandboxes/sandbox-stage-shape";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { SandboxStopDialog } from "@/components/hosts/sandbox-confirm-dialogs";
 import { toastSandboxVerbOutcome } from "@/components/hosts/sandbox-confirm-model";
@@ -110,8 +111,9 @@ export function LiveSandboxStatusRow(
 
 /**
  * The idle tag for the period in effect: the row's own, else its
- * configuration's default, which is read only for a row that sets none and
- * shows the tag (`shown`).
+ * configuration's saved default, else `STAGE_DEFAULT_IDLE_MINUTES`. The
+ * saved default is read only for a row that sets none and shows the tag
+ * (`shown`).
  */
 function useSandboxIdleTag(
   summary: SandboxSummary,
@@ -127,7 +129,10 @@ function useSandboxIdleTag(
       ? null
       : (configuredDefaults(stageConfigurationKey(configuration))
           ?.idleMinutes ?? null);
-  return sandboxIdleTag(summary, summary.idleMinutes ?? configuredIdleMinutes);
+  return sandboxIdleTag(
+    summary,
+    summary.idleMinutes ?? configuredIdleMinutes ?? STAGE_DEFAULT_IDLE_MINUTES,
+  );
 }
 
 /**
