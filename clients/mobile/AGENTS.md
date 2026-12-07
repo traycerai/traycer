@@ -153,15 +153,18 @@ device. Android sets no `android:screenOrientation`.
   from it from Android 12, read at the next launch by the main process only,
   and below Android 11 ANRs from a watchdog in every process), no sessions,
   tracing, replay, screenshots, network breadcrumbs or client reports.
-  `beforeSend` rebuilds every event from an allow-list: exception type and
-  stack but never its wording, the page's approved
-  `device` / `os` / `app` fields, the `commit` and `webview` tags, lifecycle
-  breadcrumbs, binary paths cut to the file name, and
+  `beforeSend` rebuilds every event from an allow-list: the exception's type,
+  its wording as written (email addresses masked) and the stack, threads
+  with their names, the page's approved `device` / `os` / `app` fields plus
+  the memory readings the SDK takes, the `commit` and `webview` tags,
+  lifecycle breadcrumbs, binary paths cut to the file name, and
   `sdk.settings.infer_ip: "never"` (without it Sentry stores the IP of an
   Apple event; Android's SDK sends no such setting and no IP is stored for
-  its events). Neither keeps thread names. A lifecycle breadcrumb, live or
-  persisted, leaves only with one of the SDK's states or a class-name
-  `screen`, and the type, level and time the SDK gives it. A fingerprint
+  its events). Only emails are masked, so native code that throws or traps
+  keeps a credential, a raw object dump or a URL's path or query out of its
+  message. A lifecycle breadcrumb, live or persisted, leaves only with one
+  of the SDK's states or a class-name `screen`, and the type, level and time
+  the SDK gives it. A fingerprint
   leaves only from a fixed list: the web view report's, and on Android also
   the SDK's own ANR fingerprints. Keep it closed: a field it does not name
   never leaves the phone. One more report, `Web view content process ended` at
