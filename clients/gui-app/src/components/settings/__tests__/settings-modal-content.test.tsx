@@ -34,6 +34,9 @@ vi.mock("@/components/settings/panels/agents-settings-panel", () => ({
 vi.mock("@/components/settings/panels/permissions-settings-panel", () => ({
   PermissionsSettingsPanel: () => <div data-testid="permissions-page-probe" />,
 }));
+vi.mock("@/components/settings/environment/sandboxes-page-slot", () => ({
+  SandboxesSettingsPanel: () => <div data-testid="sandboxes-page-probe" />,
+}));
 
 vi.mock("@/components/settings/panels/alerts-settings-panel", () => ({
   AlertsSettingsPanel: () => <div data-testid="alerts-page-probe" />,
@@ -78,6 +81,12 @@ describe("<SettingsModalContent />", () => {
     render(<SettingsModalContent section="agent-definitions" />);
 
     expect(screen.getByTestId("agents-page-probe")).toBeTruthy();
+  });
+
+  it("opens the Sandboxes page for a modal opened on the retired Machine setup", () => {
+    render(<SettingsModalContent section="machine-setup" />);
+
+    expect(screen.getByTestId("sandboxes-page-probe")).toBeTruthy();
   });
 
   it("opens the Permissions page for a modal opened on the retired Browser agent access", () => {

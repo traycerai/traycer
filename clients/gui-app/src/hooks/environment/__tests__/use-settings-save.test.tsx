@@ -28,7 +28,6 @@ import type {
 } from "@traycer-clients/shared/environment/environment-cloud";
 import type { AuthnItemRow } from "@traycer-clients/shared/environment/authn-environment-schemas";
 import type { EnvironmentProposalsResponse } from "@traycer/protocol/host/environment/settings-proposals";
-import type { SetupScript } from "@traycer/protocol/host/environment-schemas";
 import type { ConfigShellGetResponseV11 } from "@traycer/protocol/host/config/index";
 import { hostRpcRegistry } from "@traycer/protocol/host";
 import { defaultShellArgs } from "@traycer/protocol/config/shell-family";
@@ -90,7 +89,6 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { ProfileEditDialog } from "@/components/settings/panels/provider-profile-edit-dialog";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
-import { MachineSetupSettingsPanel } from "@/components/settings/panels/machine-setup-settings-panel";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
 vi.mock("@/hooks/providers/use-remove-provider-profile-mutation", () => ({
@@ -318,8 +316,6 @@ interface MutableAuthnState {
   reviewPostAnswer: EnvironmentTransportAnswer;
   reviewPostGate: Deferred<EnvironmentTransportAnswer> | null;
   itemReadGates: Deferred<EnvironmentTransportAnswer>[];
-  setupScripts: SetupScript[];
-  setupLocalOnly: boolean;
   originSignInChecks: number;
   itemReadResponsesReturned: number;
   revisionAfterApply: number | null;
@@ -453,8 +449,6 @@ function makeSaveHarness(overrides: {
     reviewPostAnswer: { status: 200, text: "" },
     reviewPostGate: null,
     itemReadGates: [],
-    setupScripts: [],
-    setupLocalOnly: false,
     originSignInChecks: 0,
     itemReadResponsesReturned: 0,
     revisionAfterApply: null,
@@ -575,19 +569,6 @@ function makeSaveHarness(overrides: {
         hostEvents.push("read:environment.proposals");
         return state.proposals;
       },
-      "environment.setup.get": () => {
-        hostRequests.push("environment.setup.get");
-        return { scripts: state.setupScripts };
-      },
-      "environment.setup.put": (request) => {
-        captureSave("environment.setup.put", request);
-        hostEvents.push("answer:environment.setup.put");
-        if (state.setupLocalOnly) return { outcome: "local_only" };
-        return {
-          outcome: "saved",
-          revision: (request.expectedRevision ?? 0) + 1,
-        };
-      },
       "providers.setEnvOverride": (request) => {
         captureSave("providers.setEnvOverride", request);
         if (state.failSave) throw new Error("Test host write failed");
@@ -660,8 +641,6 @@ function makeSaveHarness(overrides: {
     "providers.setEnvOverride": { major: 2, minor: 2 },
     "providers.deleteEnvOverride": { major: 2, minor: 1 },
     "environment.proposals": { major: 1, minor: 0 },
-    "environment.setup.get": { major: 1, minor: 0 },
-    "environment.setup.put": { major: 1, minor: 0 },
     "config.shell.get": { major: 1, minor: 1 },
     "config.shell.listDetected": { major: 1, minor: 0 },
     "config.env.list": { major: 1, minor: 0 },
@@ -879,63 +858,6 @@ function reviewAnswerForEdit(
             live: { revision: liveRevision, value: { value: liveValue } },
             op: "put",
             value: { value },
-          },
-        ],
-      },
-    }),
-  };
-}
-
-function setupProposalForEdit(
-  proposalId: string,
-): EnvironmentProposalsResponse {
-  return {
-    proposals: [
-      {
-        proposal: {
-          proposalId,
-          environmentId: ENVIRONMENT_ID,
-          hostId: HOST_ID,
-          sharingGeneration: SHARING_GENERATION,
-          kind: "setup_script",
-          key: "setup",
-          os: "macos",
-          operation: "put",
-          state: "proposed",
-        },
-        localOverride: false,
-        deliveredRevision: 9,
-      },
-    ],
-  };
-}
-
-function setupReviewAnswerForEdit(
-  heldId: string,
-  text: string,
-  liveRevision: number,
-  liveText: string,
-): EnvironmentTransportAnswer {
-  return {
-    status: 200,
-    text: JSON.stringify({
-      review: {
-        hosts: [],
-        needsYou: [
-          {
-            type: "held",
-            heldId,
-            revision: 9,
-            kind: "setup_script",
-            key: "setup",
-            os: "macos",
-            hostId: HOST_ID,
-            sharingGeneration: SHARING_GENERATION,
-            hostName: "Local host",
-            heldAt: 2,
-            live: { revision: liveRevision, value: { text: liveText } },
-            op: "put",
-            value: { text },
           },
         ],
       },
@@ -2385,211 +2307,6 @@ describe("settings-save callers", () => {
     });
   });
 
-  async function runSetupConflict(
-    secondSaveWhileApplyHeld: boolean,
-  ): Promise<void> {
-    const initialRow = itemRow(
-      { kind: "setup_script", key: "setup" },
-      "macos",
-      { text: "original" },
-      1,
-    );
-    const harness = makeSaveHarness({
-      rowsByKind: { setup_script: [initialRow] },
-      localHostId: HOST_ID,
-    });
-    harness.state.setupScripts = [
-      { os: "macos", text: "original", revision: 1 },
-    ];
-    harness.state.proposals = setupProposalForEdit(
-      "00000000-0000-4000-8000-000000000041",
-    );
-    harness.state.reviewAnswer = setupReviewAnswerForEdit(
-      "held-script-a",
-      "script A",
-      1,
-      "original",
-    );
-    const applyAnswer = deferred<EnvironmentTransportAnswer>();
-    harness.state.reviewPostGate = applyAnswer;
-    harness.state.reviewPostAnswer = {
-      status: 409,
-      text: JSON.stringify({
-        code: "revision_conflict",
-        current: itemRow(
-          { kind: "setup_script", key: "setup" },
-          "macos",
-          { text: "teammate" },
-          2,
-        ),
-      }),
-    };
-
-    render(harness.wrapper({ children: <MachineSetupSettingsPanel /> }));
-    await waitFor(() => {
-      expect(harness.hostRequests).toContain("environment.setup.get");
-      expect(
-        harness.authnRequests.some((request) =>
-          request.url.includes("/items?kind=setup_script"),
-        ),
-      ).toBe(true);
-      expect(harness.queryClient.isFetching()).toBe(0);
-    });
-
-    const scriptField = screen.getByRole("textbox", {
-      name: "macOS setup script",
-    });
-    const saveButton = screen.getByRole("button", { name: "Save" });
-    fireEvent.change(scriptField, { target: { value: "script A" } });
-    fireEvent.click(saveButton);
-    await waitFor(() => {
-      expect(harness.saveRequests).toEqual(["environment.setup.put"]);
-      expect(reviewApplyRequests(harness)).toHaveLength(1);
-    });
-
-    fireEvent.change(scriptField, { target: { value: "script B" } });
-    harness.state.rowsByKind = {
-      ...harness.state.rowsByKind,
-      setup_script: [
-        itemRow(
-          { kind: "setup_script", key: "setup" },
-          "macos",
-          { text: "teammate" },
-          2,
-        ),
-      ],
-    };
-
-    if (secondSaveWhileApplyHeld) {
-      harness.state.proposals = setupProposalForEdit(
-        "00000000-0000-4000-8000-000000000042",
-      );
-      harness.state.reviewAnswer = setupReviewAnswerForEdit(
-        "held-script-b",
-        "script B",
-        2,
-        "teammate",
-      );
-      await waitFor(() =>
-        expect(saveButton.hasAttribute("disabled")).toBe(false),
-      );
-      fireEvent.click(saveButton);
-      await waitFor(() => expect(harness.saveRequests).toHaveLength(2));
-      applyAnswer.resolve(harness.state.reviewPostAnswer);
-      await waitFor(() => {
-        expect(reviewApplyRequests(harness)).toHaveLength(2);
-      });
-    } else {
-      applyAnswer.resolve(harness.state.reviewPostAnswer);
-      await waitFor(() => expect(records()).toEqual([]));
-      harness.state.proposals = setupProposalForEdit(
-        "00000000-0000-4000-8000-000000000042",
-      );
-      harness.state.reviewAnswer = setupReviewAnswerForEdit(
-        "held-script-b",
-        "script B",
-        2,
-        "teammate",
-      );
-      await waitFor(() =>
-        expect(saveButton.hasAttribute("disabled")).toBe(false),
-      );
-      fireEvent.click(saveButton);
-      await waitFor(() => {
-        expect(harness.saveRequests).toHaveLength(2);
-        expect(reviewApplyRequests(harness)).toHaveLength(2);
-      });
-    }
-
-    await waitFor(() => expect(records()).toEqual([]));
-    expect(
-      harness.recordsAtSend.map((record) => record?.expectedLiveRevision),
-    ).toEqual([1, 1]);
-    expect(reviewApplyRequests(harness).map(requestBody)).toMatchObject([
-      { expectedLiveRevision: 1 },
-      { expectedLiveRevision: 1 },
-    ]);
-  }
-
-  it("settles a setup save the host answers local_only as not proposed, and reads no proposals for it", async () => {
-    const harness = makeSaveHarness({
-      rowsByKind: {
-        setup_script: [
-          itemRow(
-            { kind: "setup_script", key: "setup" },
-            "macos",
-            { text: "original" },
-            1,
-          ),
-        ],
-      },
-      localHostId: HOST_ID,
-    });
-    harness.state.setupScripts = [
-      { os: "macos", text: "original", revision: 1 },
-    ];
-    harness.state.setupLocalOnly = true;
-    render(harness.wrapper({ children: <MachineSetupSettingsPanel /> }));
-    await waitFor(() => {
-      expect(
-        harness.authnRequests.some((request) =>
-          request.url.includes("/items?kind=setup_script"),
-        ),
-      ).toBe(true);
-      expect(harness.queryClient.isFetching()).toBe(0);
-    });
-    // A remembered save is reconciled as its host connects, so the host proposes only from its answer on.
-    const proposed = setupProposalForEdit(
-      "00000000-0000-4000-8000-000000000051",
-    );
-    Object.defineProperty(harness.state, "proposals", {
-      get: () =>
-        harness.hostEvents.includes("answer:environment.setup.put")
-          ? proposed
-          : { proposals: [] },
-    });
-    harness.state.reviewAnswer = setupReviewAnswerForEdit(
-      "held-local-only",
-      "script A",
-      1,
-      "original",
-    );
-    const setupReads = (): number =>
-      harness.hostRequests.filter((call) => call === "environment.setup.get")
-        .length;
-    const readsBeforeSave = setupReads();
-
-    fireEvent.change(
-      screen.getByRole("textbox", { name: "macOS setup script" }),
-      { target: { value: "script A" } },
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => {
-      expect(harness.saveRequests).toEqual(["environment.setup.put"]);
-      expect(setupReads()).toBeGreaterThan(readsBeforeSave);
-    });
-    await waitFor(() =>
-      expect(useSettingsSaveMemoryStore.getState().inFlight).toEqual({}),
-    );
-
-    const answerIndex = harness.hostEvents.indexOf(
-      "answer:environment.setup.put",
-    );
-    expect(answerIndex).toBeGreaterThan(-1);
-    expect(harness.hostEvents.slice(answerIndex)).not.toContain(
-      "read:environment.proposals",
-    );
-    expect(reviewApplyRequests(harness)).toEqual([]);
-  });
-
-  it("keeps a typed setup script on its original base when a teammate wins before apply", async () => {
-    await runSetupConflict(false);
-  });
-
-  it("keeps the original base when a second script save starts while the first apply is held", async () => {
-    await runSetupConflict(true);
-  });
-
   it("moves the editor base only when a later reconcile applies its own hold", async () => {
     const harness = makeSaveHarness({ localHostId: HOST_ID });
     const { result } = renderHook(() => useEnvOverrideEditor(), {
@@ -3418,59 +3135,6 @@ describe("on a computer running Personal", () => {
 
     expect(answer).toBe("host-answered");
     expect(itemWrites(harness)).toEqual([]);
-  });
-
-  it("writes a setup script over the revision its editor shows, not a newer one the service's read holds", async () => {
-    const harness = makeSaveHarness({
-      ownerKind: "user",
-      localHostId: HOST_ID,
-      rowsByKind: {
-        setup_script: [
-          itemRow(
-            { kind: "setup_script", key: "setup" },
-            "macos",
-            { text: "teammate" },
-            2,
-          ),
-        ],
-      },
-    });
-    harness.state.setupScripts = [
-      { os: "macos", text: "original", revision: 1 },
-    ];
-
-    render(harness.wrapper({ children: <MachineSetupSettingsPanel /> }));
-    await waitFor(() => {
-      expect(harness.hostRequests).toContain("environment.setup.get");
-      expect(
-        harness.authnRequests.some((request) =>
-          request.url.includes("/items?kind=setup_script"),
-        ),
-      ).toBe(true);
-      expect(harness.queryClient.isFetching()).toBe(0);
-    });
-    const scriptField = screen.getByRole("textbox", {
-      name: "macOS setup script",
-    });
-    expect(scriptField).toHaveProperty("value", "original");
-    fireEvent.change(scriptField, { target: { value: "mine" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
-
-    await waitFor(() =>
-      expect(itemWrites(harness)).toEqual([
-        {
-          method: "PUT",
-          body: {
-            key: "setup",
-            os: "macos",
-            value: { text: "mine" },
-            revision: 1,
-            upload: null,
-          },
-        },
-      ]),
-    );
-    expect(harness.saveRequests).toEqual([]);
   });
 
   it.each([

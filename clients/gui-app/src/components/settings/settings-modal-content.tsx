@@ -35,7 +35,6 @@ import {
   ProvidersSettingsPanel,
   SkillsSettingsPanel,
 } from "@/components/settings/panels/providers-settings-panel";
-import { MachineSetupSettingsPanel } from "@/components/settings/panels/machine-setup-settings-panel";
 import { AgentsSettingsPanel } from "@/components/settings/panels/agents-settings-panel";
 import { AgentMemoriesSettingsPanel } from "@/components/settings/panels/agent-memories-settings-panel";
 import { PermissionsSettingsPanel } from "@/components/settings/panels/permissions-settings-panel";
@@ -126,7 +125,7 @@ const SETTINGS_PANELS = {
   "mcp-servers": McpServersSettingsPanel,
   skills: SkillsSettingsPanel,
   "agent-definitions": AgentsSettingsPanel,
-  "machine-setup": MachineSetupSettingsPanel,
+  "machine-setup": SandboxesSettingsPanel,
   // Retired with notification hooks; opens Alerts like its route.
   notifications: AlertsSettingsPanel,
   permissions: PermissionsSettingsPanel,
