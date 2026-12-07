@@ -1621,7 +1621,7 @@ test.describe("a row that loads while the anchor lock waits", () => {
     await expectRowTopAt(page, "row-26", 0);
   });
 
-  test("a row that did not load, more than a view below where the pass was deferred, is held where it stood", async ({
+  test("a row below the captured viewport does not absorb the shrink above it", async ({
     page,
   }) => {
     await open(page);
@@ -1646,8 +1646,56 @@ test.describe("a row that loads while the anchor lock waits", () => {
       lockId: "row-26",
     });
 
-    // Held where it stood before the shrinks: it moved by the scroll only.
-    await expectRowTopAt(page, "row-31", 350);
+    // Row-31 was outside the old view. Its position after the shrinks and
+    // the reader's scroll matches the position painted by the list.
+    await expectRowTopAt(page, "row-31", 100);
+  });
+
+  test("a measured final row overlapping the old view holds its painted position", async ({
+    page,
+    browserName,
+  }) => {
+    test.skip(
+      browserName !== "chromium",
+      "Chromium scroll delivery regression",
+    );
+    await open(page);
+    await writeScrollTop(page, "end");
+    const from = await sizeLogLength(page);
+    await page.evaluate(() => {
+      if (window.__loadRows === undefined) throw new Error("no fixture");
+      window.__loadRows([{ index: 59, height: 600 }]);
+    });
+    await waitForRowSize(page, "row-59", 600, from);
+    await becomePlaceholders(page, [{ index: 58, height: 110 }]);
+    await writeScrollTop(page, 5960);
+    await viewSettled(page);
+    await expectRowTopAt(page, "row-59", -50);
+
+    const samplesFrom = await sampleCount(page);
+    await page.evaluate(() => {
+      if (
+        window.__structuralPrepend === undefined ||
+        window.__arm === undefined ||
+        window.__loadRows === undefined
+      ) {
+        throw new Error("no fixture");
+      }
+      window.__structuralPrepend();
+      window.__arm({
+        rowIndex: 58,
+        readerDelta: 100,
+        release: "own-write-first",
+      });
+      window.__loadRows([{ index: 58, height: 80 }]);
+    });
+    await settle(page);
+    expectDeferredAtDelivery(await deliveredLock(page, samplesFrom, 1));
+    await viewSettled(page);
+
+    // The final row was visible before the 30px shrink and moves only by the
+    // reader's 100px scroll.
+    await expectRowTopAt(page, "row-59", 50);
   });
 
   test("a row the reader never had in view is not placed at its place from before the load", async ({
@@ -1857,6 +1905,7 @@ test.describe("a row that loads while the anchor lock waits", () => {
     down: number,
     lockId: string,
   ): Promise<void> {
+    const samplesFrom = await sampleCount(page);
     await page.evaluate(
       ([plan, delta]) => {
         if (window.__arm === undefined || window.__hydrate === undefined) {
@@ -1873,6 +1922,9 @@ test.describe("a row that loads while the anchor lock waits", () => {
     );
     await settle(page);
     await expectDeferredUnderLock(page, lockId);
+    const delivered = await deliveredLock(page, samplesFrom, 0);
+    expect(delivered.id).toBe(lockId);
+    expectDeferredAtDelivery(delivered);
     await viewSettled(page);
   }
 
