@@ -391,10 +391,11 @@ interface TeamProfileSelection {
 
 /**
  * With nothing picked, the account first shown stays shown until it is gone: a record that arrives
- * ahead of it in the list never takes the Use switch, Manage or Sign in from under the person.
+ * ahead of it in the list never takes the Use switch, Manage or Sign in from under the person. An
+ * answered read with no account forgets it; a read not answered yet keeps it.
  */
 function useTeamProfileSelection(
-  records: TeamProviderRecordsRead | null,
+  records: TeamProviderRecords | null,
   providerId: ProviderId,
   pickedId: string | null,
   editingId: string | null,
@@ -406,9 +407,13 @@ function useTeamProfileSelection(
     pickedId ?? shownId,
     editingId,
   );
-  const shown = selection.selected;
-  if (pickedId === null && shown !== null && shown.profileId !== shownId)
-    setShownId(shown.profileId);
+  const answered =
+    records !== null && !records.readPending && !records.readFailed;
+  const nextShownId =
+    pickedId !== null || (selection.selected === null && !answered)
+      ? shownId
+      : (selection.selected?.profileId ?? null);
+  if (nextShownId !== shownId) setShownId(nextShownId);
   return selection;
 }
 
