@@ -916,6 +916,7 @@ describe("TeamProviders profiles", () => {
           os: null,
           value: { ...homeValue, enabled: false },
           revision: 9,
+          from: null,
         },
       ]);
     });
@@ -929,6 +930,7 @@ describe("TeamProviders profiles", () => {
           os: null,
           value: { ...homeValue, enabled: false },
           revision: 9,
+          from: null,
         },
         {
           environmentId: "env-a",
@@ -937,6 +939,7 @@ describe("TeamProviders profiles", () => {
           os: null,
           value: { ...workValue, enabled: false },
           revision: 4,
+          from: null,
         },
       ]);
     });
@@ -993,6 +996,7 @@ describe("TeamProviders profiles", () => {
           mergedInto: "kept-work",
         },
         revision: 4,
+        from: null,
       },
     ]);
     expect(
@@ -1168,6 +1172,7 @@ describe("TeamProviders profiles", () => {
             mergedInto: "kept-work",
           },
           revision: 4,
+          from: null,
         },
       ]);
     });
@@ -1236,6 +1241,7 @@ describe("TeamProviders profiles", () => {
             mergedInto: "kept-work",
           },
           revision: 6,
+          from: null,
         },
       ]);
     });
@@ -1349,6 +1355,7 @@ describe("TeamProviders profiles", () => {
             mergedInto: "kept-work",
           },
           revision: 3,
+          from: null,
         },
       ]);
     });
@@ -1407,6 +1414,7 @@ describe("TeamProviders profiles", () => {
           mergedInto: "kept-work",
         },
         revision: 4,
+        from: null,
       },
     ]);
     expect(harness.paramsOf("environment.configuration.items.delete")).toEqual(
@@ -1476,6 +1484,7 @@ describe("TeamProviders profiles", () => {
           mergedInto: "kept-work",
         },
         revision: 4,
+        from: null,
       },
     ]);
     expect(harness.paramsOf("environment.configuration.items.delete")).toEqual(
@@ -1546,6 +1555,7 @@ describe("TeamProviders profiles", () => {
           mergedInto: "kept-work",
         },
         revision: 4,
+        from: null,
       },
     ]);
     expect(harness.paramsOf("environment.configuration.items.delete")).toEqual(
@@ -1627,6 +1637,7 @@ describe("TeamProviders profiles", () => {
           os: null,
           value: { ...stored, name: "Desk" },
           revision: 4,
+          from: null,
         },
         {
           environmentId: "env-a",
@@ -1635,6 +1646,7 @@ describe("TeamProviders profiles", () => {
           os: null,
           value: { ...reread, name: "Desk" },
           revision: 5,
+          from: null,
         },
       ]);
     });
@@ -1714,6 +1726,7 @@ describe("TeamProviders profiles", () => {
           os: null,
           value: { ...stored, color: pickedColor },
           revision: 4,
+          from: null,
         },
         {
           environmentId: "env-a",
@@ -1722,6 +1735,7 @@ describe("TeamProviders profiles", () => {
           os: null,
           value: { ...reread, color: pickedColor },
           revision: 5,
+          from: null,
         },
       ]);
     });

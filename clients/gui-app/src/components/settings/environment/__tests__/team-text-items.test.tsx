@@ -1458,6 +1458,123 @@ describe("TeamTextItems editor", () => {
     });
   });
 
+  it("keeps a refused rename's typed name on the row it renames when the refusal names the other row", async () => {
+    const nextEnv = configurationItem({
+      kind: "variable",
+      key: "NEXT_ENV",
+      os: "any",
+      value: { value: "other" },
+      revision: 2,
+    });
+    const harness = mountEditor(
+      () => ({ items: [variable("development", 1), nextEnv] }),
+      () => ({ outcome: "saved", revision: 3 }),
+    );
+    const puts: unknown[] = [];
+    harness.cloudResponses.set(
+      "PUT /api/v3/environments/env-a/items/variable",
+      (request) => {
+        puts.push(request.body);
+        return authnAnswer(409, {
+          code: "revision_conflict",
+          current: {
+            kind: "variable",
+            key: "NEXT_ENV",
+            os: "any",
+            value: { value: "other" },
+            revision: 2,
+            updatedAt: 2,
+            writtenBy: { source: "live", hostId: null, hostName: null },
+          },
+        });
+      },
+    );
+    render(<TextItemsPage />, { wrapper: harness.Wrapper });
+    const source = await screen.findByRole("region", { name: "NODE_ENV" });
+    const typed = within(source).getByLabelText("Name for NODE_ENV");
+    fireEvent.change(typed, { target: { value: "NEXT_ENV" } });
+    fireEvent.blur(typed);
+    await waitFor(() => expect(puts).toHaveLength(1));
+    await expectUnlocked();
+
+    expect(screen.getAllByRole("region", { name: "NODE_ENV" })).toHaveLength(1);
+    expect(screen.getByLabelText("Name for NODE_ENV")).toHaveProperty(
+      "value",
+      "NEXT_ENV",
+    );
+    expect(screen.getByLabelText("Value for NODE_ENV")).toHaveProperty(
+      "value",
+      "development",
+    );
+    const target = screen.getByRole("region", { name: "NEXT_ENV" });
+    expect(within(target).getByLabelText("Name for NEXT_ENV")).toHaveProperty(
+      "value",
+      "NEXT_ENV",
+    );
+    const targetValue = within(target).getByLabelText("Value for NEXT_ENV");
+    expect(targetValue).toHaveProperty("value", "other");
+    fireEvent.blur(within(target).getByLabelText("Name for NEXT_ENV"));
+    fireEvent.blur(targetValue);
+    await expectUnlocked();
+    expect(puts).toHaveLength(1);
+  });
+
+  it("shows a neighbouring row's own name when it remounts while another row's remove is in flight", async () => {
+    const other = configurationItem({
+      kind: "variable",
+      key: "OTHER_ENV",
+      os: "any",
+      value: { value: "other" },
+      revision: 1,
+    });
+    let items = [variable("development", 1), other];
+    const deletion =
+      Promise.withResolvers<EnvironmentConfigurationItemWriteResponse>();
+    const harness = mountTeamPage(poolSource("editor"), {
+      "environment.configuration.items": () => ({ items }),
+      "environment.configuration.items.delete": () => deletion.promise,
+    });
+    render(<TextItemsPage />, { wrapper: harness.Wrapper });
+    await userEvent.click(
+      within(await screen.findByRole("region", { name: "NODE_ENV" })).getByRole(
+        "button",
+        { name: "Remove NODE_ENV" },
+      ),
+    );
+    const before = screen.getByLabelText("Name for OTHER_ENV");
+    items = [
+      variable("development", 1),
+      configurationItem({
+        kind: "variable",
+        key: "OTHER_ENV",
+        os: "any",
+        value: { value: "other" },
+        revision: 2,
+      }),
+    ];
+    await act(async () => {
+      await harness.queryClient.refetchQueries();
+    });
+
+    await waitFor(() => {
+      const remounted = screen.getByLabelText("Name for OTHER_ENV");
+      expect(remounted).not.toBe(before);
+      expect(remounted).toHaveProperty("value", "OTHER_ENV");
+    });
+    items = [items[1] ?? other];
+    await act(async () => {
+      deletion.resolve({ outcome: "saved", revision: 2 });
+      await deletion.promise;
+    });
+    await expectUnlocked();
+
+    fireEvent.blur(screen.getByLabelText("Name for OTHER_ENV"));
+    await expectUnlocked();
+    expect(
+      harness.paramsOf("environment.configuration.items.put"),
+    ).toHaveLength(0);
+  });
+
   it("shows the save-failed message on the old row when an older service refuses a body with from", async () => {
     const harness = mountEditor(
       () => ({ items: [variable("development", 1)] }),

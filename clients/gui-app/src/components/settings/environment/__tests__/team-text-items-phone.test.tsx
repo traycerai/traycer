@@ -27,6 +27,7 @@ import {
   restorePhoneViewport,
 } from "@/components/settings/__tests__/phone-viewport";
 import {
+  authnAnswer,
   configurationItem,
   mountTeamPage,
   poolSource,
@@ -263,6 +264,72 @@ describe("TeamTextItems on a phone", () => {
       },
     ]);
     expect(previewButton("NEXT_ENV", "development")).toBeTruthy();
+  });
+
+  it("keeps a refused rename's typed name in the renamed row's sheet when the refusal names the other row", async () => {
+    const puts: unknown[] = [];
+    const harness = mountTeamPage(poolSource("editor"), {
+      "environment.configuration.items": () => ({
+        items: [
+          variable("development", 1, "any"),
+          configurationItem({
+            kind: "variable",
+            key: "NEXT_ENV",
+            os: "any",
+            value: { value: "other" },
+            revision: 2,
+          }),
+        ],
+      }),
+    });
+    harness.cloudResponses.set(
+      "PUT /api/v3/environments/env-a/items/variable",
+      (request) => {
+        puts.push(request.body);
+        return authnAnswer(409, {
+          code: "revision_conflict",
+          current: {
+            kind: "variable",
+            key: "NEXT_ENV",
+            os: "any",
+            value: { value: "other" },
+            revision: 2,
+            updatedAt: 2,
+            writtenBy: { source: "live", hostId: null, hostName: null },
+          },
+        });
+      },
+    );
+    renderPhone(<TextItemsPage />, harness);
+    await screen.findByRole("region", { name: "NODE_ENV" });
+    const dialog = await openPreview("NODE_ENV", "development");
+    fireEvent.change(within(dialog).getByLabelText("Name for NODE_ENV"), {
+      target: { value: "NEXT_ENV" },
+    });
+
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(puts).toHaveLength(1));
+    const open = await screen.findByRole("dialog");
+    await waitFor(() =>
+      expect(within(open).getByRole("button", { name: "Save" })).toHaveProperty(
+        "disabled",
+        false,
+      ),
+    );
+    expect(
+      within(open).getByRole("heading", { name: "NODE_ENV" }),
+    ).toBeTruthy();
+    expect(within(open).getByLabelText("Name for NODE_ENV")).toHaveProperty(
+      "value",
+      "NEXT_ENV",
+    );
+    expect(within(open).getByLabelText("Value for NODE_ENV")).toHaveProperty(
+      "value",
+      "development",
+    );
+    expect(previewButton("NEXT_ENV", "other")).toBeTruthy();
+    expect(puts).toHaveLength(1);
   });
 
   it("writes the original key, scope and revision for a changed value", async () => {
