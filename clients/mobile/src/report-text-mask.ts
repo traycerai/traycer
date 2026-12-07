@@ -43,11 +43,12 @@ const MAX_TEXT_LENGTH = 2_000;
 /** Whitespace runs, captured so a split keeps them at its odd indexes. */
 const WHITESPACE_RUN = /(\s+)/u;
 const WHITESPACE = /\s/u;
-// An email address in any script, found the way the native crash reports
-// find it: from each `@` or full-width `＠`, the longest run of local-part
-// characters to the left and of domain characters and label stops - the
-// ASCII, full-width and ideographic ones some scripts use - to the right.
-const LOCAL_PART_BEFORE_AT = /[\p{L}\p{M}\p{N}._%+!#$&'*/=?^`{|}~-]{1,64}$/u;
+// An email address in any script: from each `@` or full-width `＠`, the
+// longest run of local-part characters to the left and of domain characters
+// and label stops - the ASCII, full-width and ideographic ones some scripts
+// use - to the right. The local part stops at a URL's delimiters (`/ ? & = #
+// :`), so an address in a query value is masked and the URL before it kept.
+const LOCAL_PART_BEFORE_AT = /[\p{L}\p{M}\p{N}._%+!$'*^`{|}~-]{1,64}$/u;
 const DOMAIN_AFTER_AT = /^[\p{L}\p{M}\p{N}\-.．。｡]{1,255}/u;
 const LABEL_STOP = /[.．。｡]/u;
 const AT_SIGNS = /[@＠]/gu;
@@ -170,9 +171,9 @@ function isApostrophe(text: string, index: number): boolean {
  * `text` with every email address replaced by `<email>`. An address is a
  * local part (up to 64 characters, or a quoted one) before an `@`, and after
  * it two or more domain labels (up to 255 characters) whose last is at least
- * two characters long. The domain is taken whole before it is judged, so a
- * version such as `@sentry/browser@10.70.0` - its last label one character -
- * is left alone, as is `@handle`, which has no local part.
+ * two characters long and holds a letter. The domain is taken whole before it
+ * is judged, so a version such as `@tanstack/router-core@1.171.15` - its last
+ * label all digits - is left alone, as is `@handle`, which has no local part.
  */
 function maskEmails(text: string): string {
   let masked = "";
@@ -223,7 +224,8 @@ function emailDomainAt(text: string, start: number): number {
   const last = labels.at(-1) ?? "";
   return labels.length >= 2 &&
     labels.every((label) => label.length > 0) &&
-    [...last].length >= 2
+    [...last].length >= 2 &&
+    LETTER.test(last)
     ? domain.length
     : 0;
 }

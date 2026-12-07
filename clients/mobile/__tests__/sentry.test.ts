@@ -550,12 +550,19 @@ const WORDING = [
 /**
  * An address, in any script, becomes `<email>`. Punctuation around it stays.
  * A quoted local part is part of the address, so the quotes go with it.
+ * A version whose last label is all digits stays as written. An address in a
+ * query value is masked and the URL before it stays.
  */
 const EMAILS: ReadonlyArray<readonly [string, string]> = [
   ["ada@example.com", "<email>"],
   ["(josé@example.invalid)", "(<email>)"],
   ["<bob@例え.テスト>,", "<<email>>,"],
   ['"alice smith"@example.com', "<email>"],
+  ["@tanstack/router-core@1.171.15", "@tanstack/router-core@1.171.15"],
+  [
+    "GET https://authn.example/chunks/index.js?recipient=person@example.test failed",
+    "GET https://authn.example/chunks/index.js?recipient=<email> failed",
+  ],
 ];
 
 /** What the shared scrub takes out of free text. */
