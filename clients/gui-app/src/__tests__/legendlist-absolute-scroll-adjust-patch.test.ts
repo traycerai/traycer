@@ -72,6 +72,14 @@ function loadUpdateOneItemSize(
   };
 }
 
+/** The slice of the list state a batch of size updates reads and writes. */
+interface BatchState {
+  itemTypeChangedInBatch: Set<string>;
+  scheduledWork: { has: (key: string) => boolean };
+  mvcpDeferredReplaced: Set<string> | undefined;
+  userScrollAnchorReset: undefined;
+}
+
 interface FlushCalls {
   readonly recalculated: Array<unknown>;
   readonly anchoredEndSpace: Array<unknown>;
@@ -799,12 +807,12 @@ describe("@legendapp/list web patch", () => {
     it(`${file} keeps the keys of a batch that recalculates nothing for a pending frame`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
       const { flush, calls } = loadFlushItemSizeUpdates(source);
-      const stateFor = (pending: boolean) => ({
+      const stateFor = (pending: boolean): BatchState => ({
         itemTypeChangedInBatch: new Set(["k"]),
         scheduledWork: {
           has: (key: string) => key === "mvcpRecalculate" && pending,
         },
-        mvcpDeferredReplaced: undefined as Set<string> | undefined,
+        mvcpDeferredReplaced: undefined,
         userScrollAnchorReset: undefined,
       });
 

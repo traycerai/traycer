@@ -424,7 +424,6 @@ export function Harness() {
           );
           break;
         }
-
         case "unmount":
           root?.unmount();
           root = null;

@@ -155,9 +155,12 @@ async function settle(page: Page): Promise<void> {
 
 /** The release landed while the lock was held and its pass still deferred:
  *  without this the run would not exercise the deferral at all. */
-async function expectDeferredUnderLock(page: Page): Promise<void> {
+async function expectDeferredUnderLock(
+  page: Page,
+  lockId: string,
+): Promise<void> {
   const armed = await page.evaluate(() => window.__armed ?? null);
-  expect(armed).toEqual({ lock: { id: ANCHOR }, framePending: true });
+  expect(armed).toEqual({ lock: { id: lockId }, framePending: true });
 }
 
 /** The shrink is compensated: the anchor moved by the reader's travel only. */
@@ -194,7 +197,7 @@ test.describe("a deferred size pass when its anchor lock is released", () => {
         document.querySelector<HTMLElement>(selector)?.scrollTop === target,
       [SCROLLER, start - SHRINK] as const,
     );
-    await expectDeferredUnderLock(page);
+    await expectDeferredUnderLock(page, ANCHOR);
     await page.evaluate(async (delta) => {
       if (
         window.__readerScroll === undefined ||
@@ -218,7 +221,7 @@ test.describe("a deferred size pass when its anchor lock is released", () => {
       release: "content-commit",
     });
     await settle(page);
-    await expectDeferredUnderLock(page);
+    await expectDeferredUnderLock(page, ANCHOR);
     await expectAnchorHeld(page);
     await expectLockReleased(page);
     expect(await scrollTop(page)).toBe(frameFirst);
@@ -234,7 +237,7 @@ test.describe("a deferred size pass when its anchor lock is released", () => {
       release: "expire-lock",
     });
     await settle(page);
-    await expectDeferredUnderLock(page);
+    await expectDeferredUnderLock(page, ANCHOR);
     await expectAnchorHeld(page);
     await expectLockReleased(page);
   });
@@ -249,7 +252,7 @@ test.describe("a deferred size pass when its anchor lock is released", () => {
       release: "cancel-pending-scroll",
     });
     await settle(page);
-    await expectDeferredUnderLock(page);
+    await expectDeferredUnderLock(page, ANCHOR);
     await expectAnchorHeld(page);
     await expectLockReleased(page);
   });
@@ -267,7 +270,7 @@ test.describe("a deferred size pass when its anchor lock is released", () => {
       release: "unmount",
     });
     await page.waitForFunction(() => window.__released === true);
-    await expectDeferredUnderLock(page);
+    await expectDeferredUnderLock(page, ANCHOR);
     await expect(page.locator(SCROLLER)).toHaveCount(0);
     await nextFrames(page, 5);
     expect(errors).toEqual([]);
@@ -282,7 +285,7 @@ test.describe("a deferred size pass when its anchor lock is released", () => {
       await open(page);
       await armAndResize(page, { rowIndex: RESIZED, readerDelta: 0, release });
       await settle(page);
-      await expectDeferredUnderLock(page);
+      await expectDeferredUnderLock(page, ANCHOR);
       const view = await page.evaluate(() => window.__listView?.() ?? null);
       // The new rows may arm a lock of their own; the old anchor's is gone.
       expect(view?.lock?.id).not.toBe(ANCHOR);
@@ -489,7 +492,7 @@ test.describe("a reader leaving the row an anchor lock holds", () => {
       window.__resizeRow(28, 250);
     }, LEFT_BEHIND);
     await settle(page);
-    await expectDeferredUnderLock(page);
+    await expectDeferredUnderLock(page, ANCHOR);
     expectDeferredAtDelivery(await deliveredLock(page, samplesFrom, 0));
     await expectRowTopAt(page, READ, 0);
   });
@@ -1484,10 +1487,7 @@ test.describe("a row that loads while the anchor lock waits", () => {
       window.__loadRows(load.changes);
     }, plan);
     await settle(page);
-    expect(await page.evaluate(() => window.__armed ?? null)).toEqual({
-      lock: { id: plan.lockId },
-      framePending: true,
-    });
+    await expectDeferredUnderLock(page, plan.lockId);
     expectDeferredAtDelivery(await deliveredLock(page, samplesFrom, 0));
     await viewSettled(page);
   }
@@ -1574,29 +1574,37 @@ test.describe("a row that loads while the anchor lock waits", () => {
     await expectRowTopAt(page, "row-29", before + 150);
   });
 
-  test("a row that starts exactly at the view's bottom is not held when every row inside the view loaded", async ({
+  test("a row whose place from before the load is exactly a view below the reader's top is not held", async ({
     page,
   }) => {
     await open(page);
+    // Four placeholders that add up to 400, so row-30, the first row that
+    // will not load, is 400 below row-26's top.
     await becomePlaceholders(
       page,
-      [26, 27, 28, 29].map((index) => ({ index, height: 130 })),
+      [110, 90, 110, 90].map((height, place) => ({
+        index: 26 + place,
+        height,
+      })),
     );
     await writeScrollTop(page, 26 * ROW + 60);
     await expectRowTopAt(page, "row-26", -60);
+    await expectRowTopAt(page, "row-30", 340);
 
-    // The four rows load to 100 each, and the list's own write is reported
-    // first, which writes those sizes into the positions. The reader's scroll
-    // up then takes the view's top to row-26's, and row-30, the first row
-    // that did not load, starts at the view's bottom, not inside it.
+    // No write of the list's own lands first, so the positions the release
+    // reads are the ones from before the load. The reader's scroll up of 60
+    // takes the view's top to row-26's, and row-30 stands exactly one view
+    // (400) below it: outside the rows the release may hold.
     await loadUnderLock(page, {
-      changes: [26, 27, 28, 29].map((index) => ({ index, height: 100 })),
+      changes: [26, 27, 28, 29].map((index) => ({ index, height: 70 })),
       readerDelta: 60,
-      structural: "prepend",
-      release: "own-write-first",
+      structural: "append",
+      release: "none",
       lockId: "row-27",
     });
 
+    // Holding row-30 would make the four 30 px shrinks up above it and push
+    // row-26 down by their sum; it stays where the reader's scroll put it.
     await expectRowTopAt(page, "row-26", 0);
   });
 
@@ -1627,5 +1635,32 @@ test.describe("a row that loads while the anchor lock waits", () => {
 
     // Held where it stood before the shrinks: it moved by the scroll only.
     await expectRowTopAt(page, "row-31", 350);
+  });
+
+  test("a row the reader never had in view is not placed at its place from before the load", async ({
+    page,
+  }) => {
+    await open(page);
+    const loading = [26, 27, 28, 29, 30];
+    await becomePlaceholders(
+      page,
+      loading.map((index) => ({ index, height: 300 })),
+    );
+    await writeScrollTop(page, 26 * ROW);
+    await expectRowTopAt(page, "row-26", 0);
+    // Row-31 starts 1500 below the view's top, a long way outside the view.
+    await expectRowTopAt(page, "row-31", 1500);
+
+    await loadUnderLock(page, {
+      changes: loading.map((index) => ({ index, height: 100 })),
+      readerDelta: -400,
+      structural: "prepend",
+      release: "own-write-first",
+      lockId: "row-26",
+    });
+
+    // The rows above it shrank by 1000 in all and the reader scrolled 400:
+    // it ends where the scroll left it, not where it stood before the load.
+    await expectRowTopAt(page, "row-31", 100);
   });
 });
