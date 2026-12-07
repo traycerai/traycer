@@ -1,13 +1,5 @@
 import { NO_SERVING_PEER_DECISION } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import type { ModelOption } from "@/components/home/data/landing-options";
-/**
- * On a team's sandbox host only a harness whose credential stays a
- * placeholder may run. The in-task New conversation modal must hold its
- * create to that rule: a Send with the selected chat harness blocked
- * creates nothing, leaves the draft and the modal as the user left them, and
- * says why in the composer's refused notice. The gate is mocked as a per-test
- * predicate, so the suite decides which harness ids are blocked.
- */
 
 import { useRef, useState, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";

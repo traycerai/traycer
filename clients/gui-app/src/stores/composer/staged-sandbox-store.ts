@@ -107,7 +107,7 @@ type StagedSandboxFailureDetail =
   | { readonly kind: "no-provider" }
   /** The sandbox is up; its own Traycer Inference switch is off. */
   | { readonly kind: "traycer-off" }
-  /** The sandbox is up, but its catalogue does not offer the requested agent. */
+  /** Legacy persisted refusal from the former sandbox agent catalogue. */
   | { readonly kind: "agent-not-offered"; readonly harnessId: GuiHarnessId }
   /**
    * The sandbox is up; the requested agent's install there failed. `detail`

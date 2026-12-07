@@ -2,11 +2,9 @@
  * The two Send-time agent checks a sandbox adds to a composer:
  *
  * - `useSandboxAgentGate`: the composer's host IS a sandbox, so the agent the
- *   person picked cannot be swapped for another; one not offered or unusable
- *   there is refused at Send.
- * - `useStagedSendSignInCheck`: the server catalogue says whether the selected
- *   agent can run on a staged sandbox, so an unoffered pick is refused before
- *   create or wake; a legacy catalogue leaves readiness to that host.
+ *   person picked stays selected and is checked against that host's readiness.
+ * - `useStagedSendSignInCheck`: checks credits and the selected Traycer model
+ *   before create or wake. The destination host checks agent readiness.
  *
  * Real hooks and the real host directory; only the host reads are answered.
  */
@@ -380,7 +378,7 @@ describe("useSandboxAgentGate", () => {
     ["Personal's", SANDBOX_HOST],
     ["a team's", TEAM_SANDBOX_HOST],
   ] as const)(
-    "says no agent runs on %s sandbox whose Traycer Inference is on but unavailable, with a model picker remedy",
+    "offers the model picker when Traycer Inference is enabled but unavailable on %s sandbox",
     (_label, hostId) => {
       answers.harnesses = [harnessRow("traycer", { available: false })];
       answers.providers = [providerRow("traycer", { status: "installed" })];
@@ -704,7 +702,7 @@ describe("useStagedSendSignInCheck", () => {
     },
   );
 
-  it("allows a picked agent present in the catalogue regardless of desktop auth", () => {
+  it("lets the staged send proceed when the selected agent is signed out on the desktop", () => {
     answers.harnesses = [
       harnessRow("codex", { authStatus: "unauthenticated" }),
     ];

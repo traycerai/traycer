@@ -27,8 +27,6 @@ const catalogue = vi.hoisted(() => ({
   data: undefined as SandboxCatalogue | undefined,
 }));
 
-// The cloud catalogue: which agents sandboxes run. It offers the picked agent
-// unless a test says otherwise.
 vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
   useSandboxCatalogue: () => ({ data: catalogue.data }),
 }));
