@@ -49,7 +49,7 @@ function cliHomeFor(environment: Environment): string {
   return join(sandboxRoot, "cli", environment);
 }
 function installedExecutable(): string {
-  return join(installDirFor(ENV), "traycer-host");
+  return join(installDirFor(ENV), executableBasename());
 }
 function executableBasename(): string {
   return osPlatform() === "win32" ? "traycer-host.exe" : "traycer-host";
@@ -362,7 +362,7 @@ async function writeInstall(): Promise<void> {
 async function writeStage(bytes: string): Promise<HostStagedRecord> {
   const stagedDir = stagedDirFor(ENV);
   mkdirSync(stagedDir, { recursive: true });
-  writeFileSync(join(stagedDir, "traycer-host"), bytes);
+  writeFileSync(join(stagedDir, executableBasename()), bytes);
   const record: HostStagedRecord = {
     schemaVersion: HOST_STAGED_RECORD_SCHEMA_VERSION,
     stageId: "stage-under-test",
@@ -373,7 +373,7 @@ async function writeStage(bytes: string): Promise<HostStagedRecord> {
     source: { kind: "registry", value: "2.0.0" },
     signatureKeyId: "test-key",
     signatureVerifiedAt: "2026-01-01T00:00:00.000Z",
-    executablePath: "traycer-host",
+    executablePath: executableBasename(),
     platform: currentInstallPlatform(),
     arch: currentInstallArch(),
     executableSha256: null,

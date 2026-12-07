@@ -116,7 +116,11 @@ beforeEach(async () => {
   published.grant = false;
   published.rpcs = [];
   published.finishGrant = null;
-  const spawned = spawn("sleep", ["300"], { stdio: "ignore" });
+  const spawned = spawn(
+    process.execPath,
+    ["-e", "setInterval(() => {}, 1000)"],
+    { stdio: "ignore" },
+  );
   child = spawned;
   await new Promise<void>((resolve, reject) => {
     spawned.once("spawn", () => resolve());
