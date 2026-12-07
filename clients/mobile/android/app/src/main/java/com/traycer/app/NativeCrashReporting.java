@@ -115,7 +115,9 @@ final class NativeCrashReporting {
         options.setEnableAppComponentBreadcrumbs(false);
         options.setEnableUserInteractionBreadcrumbs(false);
         options.setEnableRootCheck(false);
-        options.setCollectAdditionalContext(false);
+        // The SDK's additional device context stays at its default (on): it
+        // is what reads free and low memory, the only parts the projection
+        // keeps.
 
         // From Android 11 the SDK reads ANRs, and from Android 12 native crashes
         // (no NDK), from the exit record Android keeps for the whole app, every
