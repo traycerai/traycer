@@ -12,10 +12,12 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { StartTruncatedText } from "@/components/ui/start-truncated-text";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { LivePulse } from "@/components/ui/live-pulse";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { firstLineOf } from "@/lib/bots/bot-trunk-model";
 import { formatClockDuration } from "@/lib/format-duration";
 import { cn } from "@/lib/utils";
 import {
@@ -209,12 +211,10 @@ function CompactSubagentSegment(props: CompactSubagentSegmentProps) {
           <span aria-hidden className="shrink-0 text-muted-foreground/40">
             ·
           </span>
-          <span
-            data-find-skip
-            className="min-w-0 flex-1 truncate text-ui-sm text-muted-foreground"
-          >
-            {summary}
-          </span>
+          <SubagentLineText
+            line={summary}
+            className="min-w-0 flex-1 text-ui-sm text-muted-foreground"
+          />
         </>
       ) : (
         <span aria-hidden className="flex-1" />
@@ -460,7 +460,7 @@ interface PromotedSubagentTriggerProps {
   readonly headerFindUnitId: string;
   readonly displayName: string;
   readonly displayAgentType: string | null;
-  readonly headerSummary: string | null;
+  readonly headerSummary: SubagentCardLine | null;
   readonly isStreaming: boolean;
   readonly endState: SegmentEndState;
   readonly stopped: boolean;
@@ -552,15 +552,13 @@ function PromotedSubagentTrigger(props: PromotedSubagentTriggerProps) {
             />
           </span>
         </span>
-        {showHeaderSummary ? (
+        {headerSummary !== null ? (
           <span className="flex w-full min-w-0 items-start gap-1.5 pl-2 text-muted-foreground">
             <span
               aria-hidden
               className="mt-[0.2rem] h-2.5 w-3 shrink-0 rounded-bl-sm border-b border-l border-muted-foreground/35"
             />
-            <span data-find-skip className="min-w-0 flex-1 truncate">
-              {headerSummary}
-            </span>
+            <SubagentLineText line={headerSummary} className="min-w-0 flex-1" />
           </span>
         ) : null}
       </span>
@@ -657,16 +655,53 @@ function subagentCardLine(
   progress: ReadonlyArray<ProgressUpdateItem>,
   nested: ReadonlyArray<SubagentChildSegment>,
   isStreaming: boolean,
-): string | null {
+): SubagentCardLine | null {
   const shownResult = shownSubagentResult(result, nested);
-  if (shownResult !== null) return shownResult;
+  if (shownResult !== null) return endTruncated(shownResult);
   const lastProgress = progress.at(-1)?.text ?? null;
-  if (lastProgress !== null) return lastProgress;
+  if (lastProgress !== null) return endTruncated(lastProgress);
   for (let index = nested.length - 1; index >= 0; index -= 1) {
     const line = subagentChildLine(nested[index]);
     if (line !== null) return line;
   }
-  return isStreaming ? "Starting…" : null;
+  return isStreaming ? endTruncated("Starting…") : null;
+}
+
+/**
+ * A card's header line and the end it is cut from when it overflows: a file
+ * path loses its start, as the file row's own path does, so the file name
+ * stays in view.
+ */
+interface SubagentCardLine {
+  readonly text: string;
+  readonly cutFrom: "start" | "end";
+}
+
+function endTruncated(text: string): SubagentCardLine {
+  return { text, cutFrom: "end" };
+}
+
+function endTruncatedLine(text: string | null): SubagentCardLine | null {
+  return text === null ? null : endTruncated(text);
+}
+
+function SubagentLineText(props: {
+  readonly line: SubagentCardLine;
+  readonly className: string;
+}) {
+  const { className, line } = props;
+  if (line.cutFrom === "start") {
+    return (
+      <StartTruncatedText data-find-skip className={className}>
+        {line.text}
+      </StartTruncatedText>
+    );
+  }
+  return (
+    <span data-find-skip className={cn(className, "truncate")}>
+      {line.text}
+    </span>
+  );
 }
 
 /**
@@ -675,7 +710,9 @@ function subagentCardLine(
  * prose by their first line, a nested agent by its name. Reasoning has no line:
  * whether it is drawn at all is the reader's Thinking setting.
  */
-function subagentChildLine(child: SubagentChildSegment): string | null {
+function subagentChildLine(
+  child: SubagentChildSegment,
+): SubagentCardLine | null {
   switch (child.kind) {
     case "tool": {
       const name = genericToolRowName(child.toolName);
@@ -684,20 +721,22 @@ function subagentChildLine(child: SubagentChildSegment): string | null {
         child.inputSummary,
         child.inputDetail,
       );
-      return input === null ? name : `${name} · ${input}`;
+      return endTruncated(input === null ? name : `${name} · ${input}`);
     }
     case "file_change":
-      return child.filePath;
+      return { text: child.filePath, cutFrom: "start" };
     case "command":
-      return firstLine(child.command);
+      return endTruncatedLine(firstLineOf(child.command));
     case "text":
-      return firstLine(child.markdown);
+      return endTruncatedLine(firstLineOf(child.markdown));
     case "subagent":
-      return cleanSubagentNotificationText(child.name) ?? "Subagent";
+      return endTruncated(
+        cleanSubagentNotificationText(child.name) ?? "Subagent",
+      );
     case "provider_notice":
-      return firstLine(child.title);
+      return endTruncatedLine(firstLineOf(child.title));
     case "error":
-      return firstLine(child.message);
+      return endTruncatedLine(firstLineOf(child.message));
     case "reasoning":
       return null;
     default: {
@@ -706,14 +745,6 @@ function subagentChildLine(child: SubagentChildSegment): string | null {
       return null;
     }
   }
-}
-
-function firstLine(text: string): string | null {
-  for (const line of text.split("\n")) {
-    const trimmed = line.trim();
-    if (trimmed.length > 0) return trimmed;
-  }
-  return null;
 }
 
 /**

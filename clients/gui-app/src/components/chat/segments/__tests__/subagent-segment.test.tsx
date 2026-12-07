@@ -1646,6 +1646,36 @@ function toolChild(
   };
 }
 
+function reasoningChild(id: string, markdown: string): SubagentChildSegment {
+  return {
+    id,
+    kind: "reasoning",
+    markdown,
+    isStreaming: false,
+    durationMs: 3_000,
+    parentId: "conv",
+  };
+}
+
+function fileChangeChild(id: string, filePath: string): SubagentChildSegment {
+  return {
+    id,
+    kind: "file_change",
+    filePath,
+    operation: "edit",
+    diffSource: "snapshot",
+    beforeHash: "a".repeat(64),
+    afterHash: "b".repeat(64),
+    additions: 1,
+    deletions: 1,
+    sourceBlockIds: [id],
+    reason: "snapshot",
+    isStreaming: false,
+    endState: null,
+    parentId: "conv",
+  };
+}
+
 interface LineCardProps {
   readonly id: string;
   readonly variant: "card" | "row" | "promoted";
@@ -1807,6 +1837,78 @@ describe("<SubagentSegment /> header line", () => {
       openCard(variant);
       expect(screen.queryByText("Progress")).toBeNull();
       expect(screen.queryByText("Starting…")).toBeNull();
+    },
+  );
+
+  it("shows Starting… and not the reasoning text on a running card whose only child is reasoning", () => {
+    render(
+      <LineCard
+        id="line-reasoning-only"
+        variant="card"
+        nested={[reasoningChild("r1", "private chain of thought")]}
+        progressUpdates={[]}
+        result={null}
+        isStreaming
+      />,
+    );
+    expect(screen.getByText("Starting…")).toBeTruthy();
+    expect(screen.queryByText("private chain of thought")).toBeNull();
+  });
+
+  it("keeps the tool's line when reasoning is the newest child", () => {
+    render(
+      <LineCard
+        id="line-tool-then-reasoning"
+        variant="card"
+        nested={[
+          toolChild("t1", "read_file", "src/a.ts"),
+          reasoningChild("r1", "private chain of thought"),
+        ]}
+        progressUpdates={[]}
+        result={null}
+        isStreaming
+      />,
+    );
+    expect(screen.getByText("read_file · src/a.ts")).toBeTruthy();
+    expect(screen.queryByText("private chain of thought")).toBeNull();
+  });
+
+  it.each(["card", "promoted"] as const)(
+    "cuts a file path from its start and a tool line from its end on a running %s subagent",
+    (variant) => {
+      const path = "/repo/packages/app/src/components/deeply/nested/widget.tsx";
+      const { container, rerender } = render(
+        <LineCard
+          id={`line-path-${variant}`}
+          variant={variant}
+          nested={[fileChangeChild("f1", path)]}
+          progressUpdates={[]}
+          result={null}
+          isStreaming
+        />,
+      );
+      const startCut = container.querySelector<HTMLElement>(
+        'span[style*="direction: rtl"]',
+      );
+      expect(startCut?.textContent).toBe(path);
+      expect(startCut?.closest(".truncate")).toBeNull();
+
+      rerender(
+        lineCard({
+          id: `line-path-${variant}`,
+          variant,
+          nested: [toolChild("t1", "read_file", path)],
+          progressUpdates: [],
+          result: null,
+          isStreaming: true,
+        }),
+      );
+      expect(
+        container.querySelector('span[style*="direction: rtl"]'),
+      ).toBeNull();
+      expect(
+        screen.getByText(`read_file · ${path}`).classList.contains("truncate"),
+      ).toBe(true);
     },
   );
 });
