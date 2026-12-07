@@ -112,7 +112,7 @@ const TYPED_ACTIONS = [
  */
 describe("input made before its grant, with a navigation between", () => {
   it.each(AIMED_ACTIONS)(
-    "sends %s to a host serving @2.2 as it would with no navigation",
+    "sends %s to a current host as it would with no navigation",
     (name) => {
       actOnPaintedPage(ACTIONS[name], CURRENT_SCREENCAST_LINE, () => {});
       const without = reachedHost();
@@ -127,7 +127,7 @@ describe("input made before its grant, with a navigation between", () => {
   );
 
   it.each(TYPED_ACTIONS)(
-    "sends one unaimed wheel for %s to a host serving @2.2, and then the next typing",
+    "sends one unaimed wheel for %s to a current host, and then the next typing",
     (name) => {
       const typeNext = (): Array<Record<string, unknown>> => {
         const before = reachedHost().length;
