@@ -41,6 +41,7 @@ import {
   type ConfigurationItemWriteFailure,
   type ConfigurationItemWrites,
   type ConfigurationWriteTrigger,
+  type PendingItemWrite,
 } from "./configuration-item-writes";
 
 import {
@@ -87,7 +88,7 @@ export function TeamTextItems(props: {
   const accepted = shown !== null && shown.accepted !== null;
   const busy = props.writes.pending !== null;
   const failure = failureInScope(props.writes, scope);
-  const inventory = textInventory(props.items, pending, props.writes.drafts);
+  const inventory = textInventory(props.items, shown, props.writes.drafts);
   const newDraft = newTextDraft(props);
   const rows = inventory.filter(scope);
   const [adding, setAdding] = useState(false);
@@ -297,21 +298,24 @@ function newTextDraft(props: {
 
 function textInventory(
   items: readonly ConfigurationItem[],
-  pending: ConfigurationItemWrite | null,
+  pending: PendingItemWrite | null,
   drafts: readonly ConfigurationItemWrite[],
 ): readonly ConfigurationItem[] {
   const inventory = [...items];
-  const retained = pending === null ? drafts : [...drafts, pending];
+  const retained = pending === null ? drafts : [...drafts, pending.write];
   for (const write of retained) {
     const original = write.original;
-    // A rename's original stays listed at its old address until a read shows
-    // the new one, and is never listed beside either.
+    if (original === null) continue;
+    // A rename's original stays listed at its old address, and is never
+    // listed twice, until a read shows the new name its accepted write made.
+    // A new name another row already holds is not this rename's: a refused
+    // rename keeps its row, even once a teammate removed the original.
+    const madeNewName = write === pending?.write && pending.accepted !== null;
     if (
-      original !== null &&
       !inventory.some(
         (item) =>
-          sameConfigurationItemAddress(item, write) ||
-          sameConfigurationItemAddress(item, original),
+          sameConfigurationItemAddress(item, original) ||
+          (madeNewName && sameConfigurationItemAddress(item, write)),
       )
     )
       inventory.push(original);
@@ -886,8 +890,14 @@ function commitSavedText(
 ): void {
   if (snap.item === null || snap.busy) return;
   const key = savedTextKey(snap, snap.item, trigger);
-  if (key === null || (key === snap.item.key && snap.value === snap.saved))
+  if (key === null) return;
+  if (key === snap.item.key && snap.value === snap.saved) {
+    // The person put the saved name and value back: a draft held for the row
+    // goes, or a remount would type it again. An unmount keeps it.
+    if (trigger === "person" && snap.draft !== null)
+      snap.onDiscardDraft(snap.draft);
     return;
+  }
   putText({
     kind: snap.kind,
     draft: snap.draft,
