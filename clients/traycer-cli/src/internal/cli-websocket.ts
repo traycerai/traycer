@@ -13,6 +13,16 @@ import { createWebSocketProxyDispatcher } from "../net/env-proxy";
 
 const CLOSE_GRACE_MS = 500;
 
+/**
+ * probe/rt-p1 only (never merged): row 9 dials the relay through a local
+ * forwarder. TLS still names the relay host, so the certificate is checked as
+ * before; only the TCP peer changes.
+ */
+let rtProbeRelayViaPort: number | null = null;
+export function setRtProbeRelayVia(port: number | null): void {
+  rtProbeRelayViaPort = port;
+}
+
 /** A one-shot CLI cannot leave an upgraded socket waiting indefinitely for a close reply. */
 export function createCliStreamWebSocketFactory(): IStreamWebSocketFactory {
   return createWhatwgStreamWebSocketFactoryWith((url) =>
@@ -102,7 +112,18 @@ function createCliWebSocket(url: string, local: boolean): WebSocket {
   ) => Socket;
   const connectingSockets = new Set<Socket>();
   const connect: buildConnector.connector = (options, callback) => {
-    const pending = open(options, callback);
+    const via = local ? null : rtProbeRelayViaPort;
+    const pending = open(
+      via === null
+        ? options
+        : {
+            ...options,
+            hostname: "127.0.0.1",
+            port: String(via),
+            servername: options.servername ?? options.hostname,
+          },
+      callback,
+    );
     connectingSockets.add(pending);
     pending.once("close", () => connectingSockets.delete(pending));
     if (retired) pending.destroy();

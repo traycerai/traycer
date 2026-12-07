@@ -70,6 +70,7 @@ import { withDataRootPaths } from "@traycer/protocol/config/data-root";
 // probe only: the staging CLI's relay opener, reused so main can open the VM
 // session with the owner's stored CLI sign-in (lead's option, see setup).
 import { openProbeRelay } from "../../../../traycer-cli/src/probe/rt-relay";
+import { setRtProbeRelayVia } from "../../../../traycer-cli/src/internal/cli-websocket";
 import { ensureBrowserViewSessionForPartition } from "../browser-view/browser-session";
 import {
   installWebviewAttachGuards,
@@ -452,6 +453,7 @@ class Harness {
     readonly url: string | null;
     readonly early: boolean;
     readonly webrtcPolicy: string | null;
+    readonly disableBlinkFeatures: string | null;
   }): Promise<{ readonly id: number; readonly proxyAppliedMs: number; readonly readyMs: number }> {
     const partition = this.partitions.get(args.partition);
     if (partition === undefined) throw new Error("no such partition");
@@ -478,7 +480,7 @@ class Harness {
     });
     const registrationId = grant.mount.registrationId;
     await window.webContents.executeJavaScript(
-      `(() => { const w = document.createElement('webview'); w.setAttribute('partition', ${JSON.stringify(partition.name)}); w.setAttribute('src', ${JSON.stringify(`about:blank#${registrationId}`)}); w.dataset.reg = ${JSON.stringify(registrationId)}; w.style.cssText = 'width:300px;height:200px;display:inline-block;border:1px solid #ccc'; document.body.appendChild(w); return true; })()`,
+      `(() => { const w = document.createElement('webview'); w.setAttribute('partition', ${JSON.stringify(partition.name)}); ${args.disableBlinkFeatures === null ? "" : `w.setAttribute('disableblinkfeatures', ${JSON.stringify(args.disableBlinkFeatures)});`} w.setAttribute('src', ${JSON.stringify(`about:blank#${registrationId}`)}); w.dataset.reg = ${JSON.stringify(registrationId)}; w.style.cssText = 'width:300px;height:200px;display:inline-block;border:1px solid #ccc'; document.body.appendChild(w); return true; })()`,
     );
     await grant.ready;
     const contents = guestContents as WebContents | null;
@@ -609,7 +611,19 @@ class Harness {
       case "partition": {
         const partition = await this.createPartition(String(args.name), args.proxied !== false);
         partition.wrongCredential = args.wrongCredential === true;
-        return { name: partition.name, proxyAppliedMs: await partition.proxyApplied };
+        if (args.dnsPrefetchOff === true) {
+          // Mode B mitigation under test: every response in this partition says
+          // X-DNS-Prefetch-Control: off before Blink parses it.
+          partition.session.webRequest.onHeadersReceived((details, callback) => {
+            const headers = { ...(details.responseHeaders ?? {}) };
+            for (const key of Object.keys(headers)) {
+              if (key.toLowerCase() === "x-dns-prefetch-control") delete headers[key];
+            }
+            headers["X-DNS-Prefetch-Control"] = ["off"];
+            callback({ responseHeaders: headers });
+          });
+        }
+        return { name: partition.name, proxyAppliedMs: await partition.proxyApplied, dnsPrefetchOff: args.dnsPrefetchOff === true };
       }
       case "birth":
         return await this.birth({
@@ -619,6 +633,7 @@ class Harness {
           url: typeof args.url === "string" ? args.url : null,
           early: args.early === true,
           webrtcPolicy: typeof args.webrtcPolicy === "string" ? args.webrtcPolicy : null,
+          disableBlinkFeatures: typeof args.disableBlinkFeatures === "string" ? args.disableBlinkFeatures : null,
         });
       case "navigate":
         return await this.navigate(args.id, String(args.url), Number(args.timeoutMs ?? 30_000));
@@ -676,6 +691,30 @@ class Harness {
         const path = this.netLogPath;
         this.netLogPath = null;
         return { path };
+      }
+      case "relay-reopen": {
+        // Row 9: reopen main's relay session, through a forwarder or direct.
+        const via = typeof args.via === "number" ? args.via : null;
+        this.relay?.close();
+        this.relay = null;
+        this.upstream = null;
+        setRtProbeRelayVia(via);
+        await this.openCliRelay(String(args.hostId));
+        this.note({ ev: "relay-reopen", via: via === null ? "direct" : "forwarder" });
+        return { reopened: true, via: via === null ? "direct" : "forwarder" };
+      }
+      case "input": {
+        // Real input events (the predictor ignores synthetic DOM events).
+        const guest = this.guest(args.id);
+        const events = args.events as ReadonlyArray<Record<string, unknown>>;
+        const mouseTypes = ["mouseDown", "mouseUp", "mouseMove", "mouseEnter", "mouseLeave"] as const;
+        for (const event of events) {
+          const type = mouseTypes.find((candidate) => candidate === event.type);
+          if (type === undefined) throw new Error("unsupported input event");
+          guest.contents.sendInputEvent({ type, x: Number(event.x), y: Number(event.y), button: "left", clickCount: 1 });
+          await new Promise((resolve) => setTimeout(resolve, Number(event.delayMs ?? 50)));
+        }
+        return { sent: events.length };
       }
       case "relay-cut":
         this.relay?.cut("rt-probe harness cut");
