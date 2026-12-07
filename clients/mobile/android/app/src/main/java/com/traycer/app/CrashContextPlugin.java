@@ -9,6 +9,7 @@ import io.sentry.Breadcrumb;
 import io.sentry.Sentry;
 import io.sentry.SentryLevel;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
@@ -20,11 +21,12 @@ import org.json.JSONObject;
  * The page's report context, set on the native SDK's scope
  * (`src/native-crash-context.ts`), so a crash, an ANR or a lost web view
  * process reported from here says what the page was showing. Modelled on
- * `@sentry/capacitor`'s Android plugin, with three differences: contexts are
+ * `@sentry/capacitor`'s Android plugin, with four differences: contexts are
  * real contexts (that package's `setExtra` fallback predates
- * sentry-android 8), a trail entry's data keeps its types (the package reads
- * each value as text, which drops a status code), and each entry is marked
- * with {@link #PAGE_ORIGIN} so the projection keeps it by its shape.
+ * sentry-android 8), a trail entry keeps the time the page recorded it and
+ * its data keeps its types (the package stamps it when the bridge call runs
+ * and reads each value as text, which drops a status code), and each entry is
+ * marked with {@link #PAGE_ORIGIN} so the projection keeps it by its shape.
  *
  * Only the main process registers it: `:hostpage` runs no page of ours.
  * Nothing is checked here; what leaves is decided by
@@ -66,7 +68,9 @@ public class CrashContextPlugin extends Plugin {
 
     @PluginMethod
     public void addBreadcrumb(PluginCall call) {
-        Breadcrumb breadcrumb = new Breadcrumb();
+        // When the page recorded it, in epoch seconds; the bridge call can run later.
+        Double recordedAt = call.getDouble("timestamp");
+        Breadcrumb breadcrumb = recordedAt == null ? new Breadcrumb() : new Breadcrumb(new Date(Math.round(recordedAt * 1000)));
         breadcrumb.setOrigin(PAGE_ORIGIN);
         breadcrumb.setType(call.getString("type"));
         breadcrumb.setCategory(call.getString("category"));

@@ -164,10 +164,13 @@ device. Android sets no `android:screenOrientation`.
   and its cleanup deletes them.
   Each report also names the screen in front: gui-app calls
   `IRunnerHost.reportVisibleScreen` whenever it changes
-  (`VisibleScreenPublisher`; inside a task, the tile the phone shows), and
+  (`VisibleScreenPublisher`; inside a task, the tile in use: of two side by
+  side, the one last touched), and
   `approveVisibleScreen` (`src/sentry.ts`) sets the `screen` tag, one fixed
   word, and for a canvas the `screen_details` context, `boards` and
-  `live_boards` only. Leaving a screen replaces both. In the installed app
+  `live_boards` only. Leaving a screen replaces both: the counts are cleared
+  before the tag changes and set after it, so no report pairs a screen with
+  another's counts. In the installed app
   the page's scopes forward every tag, context (not `device`, `os`, `app`,
   which native owns) and trail entry to the native SDKs through the
   `TraycerCrashContext` plugin (`src/native-crash-context.ts`, after
@@ -200,7 +203,11 @@ device. Android sets no `android:screenOrientation`.
   SDK's distinct id cleared, so no session carries its installation id. No
   sessions on iOS (every sentry-cocoa session carries its installation id,
   stable per install), and no tracing, replay, screenshots, network
-  breadcrumbs or client reports.
+  breadcrumbs or client reports. Android's main process tells an exit of
+  `:hostpage` apart by its record's time (`isHostPageExit`) and reports it as
+  `screen: host_page`, without the main page's `screen_details`, `browser` or
+  forwarded trail; the SDK still lets it close the main process's previous
+  session, which it decides from the exit's hint alone.
   `beforeSend` rebuilds every event from an allow-list: the exception's type,
   its wording and the stack, threads with their names, the page's approved
   `device` / `os` / `app` fields plus the memory readings the SDK takes
@@ -238,10 +245,11 @@ device. Android sets no `android:screenOrientation`.
   after it; so an end in use within those 10 s before the page has called, and
   any such end of the host page, which never calls, reads as background. The
   host page's report drops the main page's `screen_details` and `browser` and
-  keeps its trail. Android counts it as in the background when the
-  SDK's app state, which follows the app's activities, says so as the callback
-  runs: Android calls it at once. Before the page names a screen the report's is
-  `unknown`, and `:hostpage`'s is always `host_page`. Recovery is what it was
+  keeps its trail. Android counts it as in the background when the activity
+  showing the web view (`MainActivity`, or `HostPageActivity` in `:hostpage`)
+  is not resumed as the callback runs: Android calls it at once. Before the
+  page names a screen the report's is `unknown`, and `:hostpage`'s is always
+  `host_page`. Recovery is what it was
   (iOS: `SandboxNavigationGuard` forwards to Capacitor's handler,
   `HostPageViewController` closes the page; Android:
   `WebContentProcessGoneListener` lets WebView end the app as before, and

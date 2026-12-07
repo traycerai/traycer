@@ -1,5 +1,6 @@
 package com.traycer.app;
 
+import androidx.lifecycle.Lifecycle;
 import io.sentry.Breadcrumb;
 import io.sentry.EventProcessor;
 import io.sentry.Hint;
@@ -8,7 +9,6 @@ import io.sentry.SentryEnvelope;
 import io.sentry.SentryEvent;
 import io.sentry.SentryLevel;
 import io.sentry.SentryOptions;
-import io.sentry.android.core.AppState;
 import io.sentry.cache.EnvelopeCache;
 import io.sentry.protocol.Contexts;
 import io.sentry.protocol.Mechanism;
@@ -84,10 +84,8 @@ final class WebContentProcessGone {
 
     /**
      * The report, grouped by the screen that was open, whether the process
-     * crashed or was killed, and the app's state. The rule for the last: the
-     * process ended in the background when the SDK's app state, which follows
-     * the app's activities, says the app was in the background as the callback
-     * ran; Android calls it at once, foreground or not.
+     * crashed or was killed, and the app's state: see
+     * {@link #storeForNextStart} for the rule.
      */
     static SentryEvent event(String webView, boolean crashed, String screen, boolean inBackground) {
         String renderProcess = crashed ? "crashed" : "killed";
@@ -128,8 +126,15 @@ final class WebContentProcessGone {
      * tag, the device, OS and app contexts), then the same projection, and is
      * on disk under its final name before this returns. Serialised now, it
      * names this build even when the next start is an updated app.
+     *
+     * <p>The rule for the app's state: the process ended in the background
+     * when the activity showing its web view (`MainActivity`, or
+     * `HostPageActivity` in `:hostpage`) is not resumed as the callback runs.
+     * Android calls it at once, and pauses the activity as soon as anything
+     * else comes in front, Home included; the app-wide state lags that by
+     * 700 ms and is never set in `:hostpage`.
      */
-    static void storeForNextStart(SentryOptions options, String webView, boolean crashed) {
+    static void storeForNextStart(SentryOptions options, String webView, boolean crashed, Lifecycle activity) {
         // What the SDK's client would add from the scope, as this report never
         // passes it: the page's screen, counts and trail (`CrashContextPlugin`),
         // and the app's own lifecycle trail.
@@ -143,7 +148,7 @@ final class WebContentProcessGone {
         });
         String screen = WEBVIEW_HOST_PAGE.equals(webView) ? SCREEN_HOST_PAGE : scopeTags.get(CrashReportProjection.TAG_SCREEN);
         if (screen == null || !SCREEN_KIND.matcher(screen).matches()) screen = SCREEN_UNKNOWN;
-        boolean inBackground = Boolean.TRUE.equals(AppState.getInstance().isInBackground());
+        boolean inBackground = !activity.getCurrentState().isAtLeast(Lifecycle.State.RESUMED);
         SentryEvent event = event(webView, crashed, screen, inBackground);
         for (Map.Entry<String, String> tag : scopeTags.entrySet()) {
             if (event.getTag(tag.getKey()) == null) event.setTag(tag.getKey(), tag.getValue());

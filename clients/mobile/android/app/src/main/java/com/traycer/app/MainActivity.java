@@ -21,7 +21,7 @@ public class MainActivity extends BridgeActivity {
         super.onCreate(savedInstanceState);
         // Null when WebView failed to load: Capacitor then shows its own
         // no-WebView screen, and there is no web view to watch.
-        if (bridge != null) bridge.addWebViewListener(new WebContentProcessGoneListener());
+        if (bridge != null) bridge.addWebViewListener(new WebContentProcessGoneListener(getLifecycle()));
         EdgeToEdge.enable(this);
     }
 }
