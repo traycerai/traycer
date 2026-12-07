@@ -501,19 +501,6 @@ export async function applyHost(
       throw error;
     }
   }
-  if ("requireDescriptorEligibility" in opts) {
-    // A registered service can still point at an older supervisor which
-    // ignores the additive adoption proof. Until the managed actuator is
-    // positively established as capable, do not create placement debt that
-    // such a supervisor could activate without enforcing the grant.
-    throw cliError({
-      code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
-      message:
-        "protected host activation is deferred until its supervisor can be verified",
-      details: { reason: "protected-supervisor-unverified" },
-      exitCode: 75,
-    });
-  }
   if (opts.onWillCommitStaged !== null) {
     await opts.onWillCommitStaged(staged.version);
   }

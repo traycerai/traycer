@@ -1271,36 +1271,64 @@ describe("applyHost", () => {
       expect(existsSync(aside)).toBe(true);
     });
 
-    it("refuses protected apply before placement after busy succeeds", async () => {
+    it("applies and activates a verified protected stage after busy succeeds", async () => {
       const { staged } = await setupVerifiedStage();
+      const publishHostStartAdoption: HostStartAdoptionPublisher =
+        async () => {};
+      const outcome = await applyHost({
+        environment: ENV,
+        force: false,
+        noService: false,
+        expectedStageFingerprint: staged.stageId,
+        requireDescriptorEligibility: true,
+        publishHostStartAdoption,
+        onProgress: () => {},
+      });
+      expect(outcome).toMatchObject({
+        outcome: "applied",
+        runningActivated: true,
+        postSwapError: null,
+        record: {
+          version: "2.0.0",
+          archiveSha256: staged.archiveSha256,
+          executableSha256: staged.executableSha256,
+        },
+      });
+      expect(mocks.callOrder).toEqual(["busy-check", "lifecycle-created"]);
+      expect(mocks.hostStartAdoptionPublisher).toBe(publishHostStartAdoption);
+      expect(existsSync(stagedDirFor(ENV))).toBe(false);
+      expect(await readHostInstallRecord(ENV)).toMatchObject({
+        version: "2.0.0",
+        archiveSha256: staged.archiveSha256,
+      });
+    });
+
+    it("refuses a protected stage whose descriptor evidence fails, before placement", async () => {
+      const { staged } = await setupVerifiedStage();
+      mocks.protectedEvidenceStatus = "ineligible";
       const installBefore = await readHostInstallRecord(ENV);
       if (installBefore === null)
         throw new Error("expected installed host fixture");
       const installedExecutableBytes = readFileSync(
         installBefore.executablePath,
       );
-      const stagedExecutablePath = join(
-        stagedDirFor(ENV),
-        staged.executablePath,
-      );
-      const stagedExecutableBytes = readFileSync(stagedExecutablePath);
       const attemptBefore = await readUpdateAttemptRecord(hostHomeFor(ENV));
-      expect(attemptBefore.kind).toBe("absent");
-      const record = await applyHost({
-        environment: ENV,
-        force: false,
-        noService: false,
-        expectedStageFingerprint: staged.stageId,
-        requireDescriptorEligibility: true,
-        onProgress: () => {},
-      }).catch((error: unknown) => error);
-      expect(record).toMatchObject({
-        code: "E_HOST_UPDATE_ATTEMPT_ACTIVE",
-        details: { reason: "protected-supervisor-unverified" },
+      await expect(
+        applyHost({
+          environment: ENV,
+          force: false,
+          noService: false,
+          expectedStageFingerprint: staged.stageId,
+          requireDescriptorEligibility: true,
+          publishHostStartAdoption: async () => {},
+          onProgress: () => {},
+        }),
+      ).rejects.toMatchObject({
+        code: "E_HOST_VERIFY_FAILED",
+        details: { targetVersion: "2.0.0", stageId: staged.stageId },
       });
-      expect(mocks.callOrder).toEqual(["busy-check"]);
+      expect(mocks.callOrder).toEqual([]);
       expect(await readHostStagedRecordAt(stagedDirFor(ENV))).toEqual(staged);
-      expect(readFileSync(stagedExecutablePath)).toEqual(stagedExecutableBytes);
       expect(await readHostInstallRecord(ENV)).toEqual(installBefore);
       expect(readFileSync(installBefore.executablePath)).toEqual(
         installedExecutableBytes,
@@ -1309,7 +1337,6 @@ describe("applyHost", () => {
         attemptBefore,
       );
       expect(mocks.lifecycleCalls).toHaveLength(0);
-      expect(mocks.lifecycleStopHooks).toHaveLength(0);
       expect(mocks.hostStartAdoptionPublisher).toBeNull();
     });
   });
