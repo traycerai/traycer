@@ -625,10 +625,10 @@ export class DesktopStateService {
   private readonly pendingDraftSlots = new Set<string>();
   private readonly takenDraftAddresses = new Map<string, DraftTakeAddress>();
   /**
-   * By slot key, the draft id a host delete took off that address's row in
-   * this window's renderer. The row in the record can still carry it until
-   * that renderer's write of the cleared row lands; an edit is not resolved
-   * onto it meanwhile. The record's lease keeps the same fact across a load.
+   * By slot key, the draft id a host delete took off that address's row in a
+   * window's renderer. The row in the record can still carry it until that
+   * renderer's write of the cleared row lands; an edit is not resolved onto
+   * it meanwhile. The record's lease keeps the same fact across a load.
    */
   private readonly releasedDraftIds = new Map<string, string>();
   private readonly admittedDraftEdits = new Map<string, number>();
@@ -5039,13 +5039,16 @@ export class DesktopStateService {
     clearRevision: number,
   ): void {
     if (clearRevision !== this.clearRevision) return;
-    if (this.draftTakeSlot(address)?.draftId !== draftId) return;
     const slotKey = draftTakeSlotKey(address);
-    this.releasedDraftIds.set(slotKey, draftId);
+    const resolved = this.draftTakeSlot(address)?.draftId;
+    // No row write stands on the deleted id's edits any more, whether or not
+    // the cleared row has already landed.
     if (this.draftTakeSlots.get(slotKey)?.draftId === draftId) {
       this.draftTakeSlots.delete(slotKey);
       this.pendingDraftSlots.delete(slotKey);
     }
+    if (resolved !== draftId) return;
+    this.releasedDraftIds.set(slotKey, draftId);
     this.runTurn(() => {
       const unit = this.loadedRecord({
         key: draftTakeRecordKey(address),
@@ -5340,8 +5343,11 @@ export class DesktopStateService {
               : field.draftId === current.draftId)
           );
         const row = serializedDraftRow(field.value, chatId);
-        if (row === null) return true;
-        if (retirements.retiredState(row.draftId) === "retired") return false;
+        // A row with no id: a host delete's clear, or a sent draft's detach.
+        const written = row ?? parseMirroredDraftRow(field.value);
+        if (written === null) return true;
+        if (row !== null && retirements.retiredState(row.draftId) === "retired")
+          return false;
         const kind =
           unit.route.file === "new-conversation-drafts"
             ? "new-chat"
@@ -5351,9 +5357,12 @@ export class DesktopStateService {
         if (kind === null) return true;
         const slot = this.draftTakeSlots.get(draftTakeSlotKey({ kind, key }));
         if (slot === undefined) return true;
+        // Any row, one without an id included, stands only on the latest edit
+        // main admitted for the address: a window that has not seen it cannot
+        // replace it.
         return (
-          slot.draftId === row.draftId &&
-          (slot.editId === null || slot.editId === row.draftEditId)
+          (row === null || slot.draftId === row.draftId) &&
+          (slot.editId === null || slot.editId === written.draftEditId)
         );
       }),
     };

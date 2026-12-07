@@ -433,6 +433,18 @@ describe("listed and streamed documents against a host delete", () => {
     });
     return { counter, unsubscribe };
   };
+  const untilComposer = (reached: () => boolean) =>
+    new Promise<void>((resolve) => {
+      const stop = useComposerDraftStore.subscribe(() => {
+        if (!reached()) return;
+        stop();
+        resolve();
+      });
+      if (reached()) {
+        stop();
+        resolve();
+      }
+    });
   const heldReadsReleased = () => {
     expect(pendingIngestImageHashRoots()).toEqual([]);
   };
@@ -726,13 +738,7 @@ describe("listed and streamed documents against a host delete", () => {
       composerDocument(draftId, 9, ADDRESS),
     ];
 
-    const installed = new Promise<void>((resolve) => {
-      const stop = useComposerDraftStore.subscribe(() => {
-        if (rowAt(0)?.draftId !== "plain-row") return;
-        stop();
-        resolve();
-      });
-    });
+    const installed = untilComposer(() => rowAt(0)?.draftId === "plain-row");
     const refreshing = session.refresh();
     await installed;
 
@@ -896,6 +902,81 @@ describe("listed and streamed documents against a host delete", () => {
     expect(rowAt(0)?.content).toEqual(typed("listed"));
     expect(rowAt(0)?.supersedes).toBeNull();
     expect(rowAt(2)).toBeUndefined();
+  });
+
+  it("empties a row for its owner's delete at a lower revision than another host's earlier delete of the id", async () => {
+    seedComposerRow(address(0), "moved", 1);
+    const first = mountHost(hostLog(), HOST_ID);
+    const other = mountHost(hostLog(), OTHER_HOST_ID);
+    await first.subscribed;
+    await other.subscribed;
+
+    first.stream.emitFrame(deleteFrame("moved", 10));
+    const taken = untilComposer(() => rowAt(0)?.ownerHostId === OTHER_HOST_ID);
+    other.stream.emitFrame(
+      upsertFrame(
+        {
+          ...composerDocument("moved", 2, address(0)),
+          ownerHostId: OTHER_HOST_ID,
+        },
+        2,
+      ),
+    );
+    await taken;
+    other.stream.emitFrame(deleteFrame("moved", 3));
+
+    expect(rowAt(0)?.draftId).toBeNull();
+    expect(rowAt(0)?.content).not.toEqual(typed("listed"));
+  });
+
+  it("keeps an owner's line where it was when another host's later delete of the id clears no row", async () => {
+    seedComposerRow(address(0), "moved", 1);
+    const first = mountHost(hostLog(), HOST_ID);
+    const other = mountHost(hostLog(), OTHER_HOST_ID);
+    await first.subscribed;
+    await other.subscribed;
+
+    first.stream.emitFrame(deleteFrame("moved", 10));
+    expect(rowAt(0)?.draftId).toBeNull();
+    other.stream.emitFrame(deleteFrame("moved", 50));
+    const revived = untilComposer(() => rowAt(0)?.draftId === "moved");
+    first.stream.emitFrame(
+      upsertFrame(composerDocument("moved", 12, address(0)), 12),
+    );
+    await revived;
+
+    expect(rowAt(0)?.content).toEqual(typed("listed"));
+    expect(rowAt(0)?.hostRevision).toBe(12);
+  });
+
+  it("leaves another holder of the id as seeded when a listing's refused older document would acknowledge it by id", async () => {
+    seedComposerRow(address(0), "shared", 1);
+    const key = seedComposerRow(address(1), "shared", 1);
+    useComposerDraftStore.setState((state) => {
+      const row = state.drafts[key];
+      if (row === undefined) throw new Error("no row to point");
+      return {
+        drafts: { ...state.drafts, [key]: { ...row, supersedes: "prior" } },
+      };
+    });
+    const log = hostLog();
+    const { session, stream, subscribed } = mountHost(log, HOST_ID);
+    await subscribed;
+    await session.refresh();
+    stream.emitFrame(deleteFrame("shared", 5));
+    expect(rowAt(0)?.draftId).toBeNull();
+    const other = rowAt(1);
+    // The first open is the one the first listing answered.
+    stream.open();
+    log.rows = [composerDocument("shared", 4, address(0))];
+
+    stream.open();
+    await session.refresh();
+
+    expect(rowAt(0)?.draftId).toBeNull();
+    expect(rowAt(1)).toBe(other);
+    expect(rowAt(1)?.hostRevision).toBe(1);
+    expect(rowAt(1)?.supersedes).toBe("prior");
   });
 
   it("applies a listed tombstone of a shared id once: a re-list leaves the other holder as it was", async () => {

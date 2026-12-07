@@ -537,7 +537,8 @@ export interface DraftMirrorSink {
     stillCurrent: () => boolean,
   ): Promise<void>;
   openListing(): DraftListing;
-  applyDelete(draftId: string, revision: number): void;
+  /** `hostId` is the host whose stream or listing delivered the tombstone. */
+  applyDelete(draftId: string, revision: number, hostId: string): void;
   collectDirtyWrites(hostId: string): Promise<readonly DraftDirtyWrite[]>;
   /**
    * `ownerHostId` is the host that OWNS this row, which is what makes the
@@ -1171,7 +1172,7 @@ export class DraftMirrorSession {
       revision: frame.revision,
       storeSeq: frame.storeSeq,
     });
-    this.sink.applyDelete(frame.draftId, frame.revision);
+    this.sink.applyDelete(frame.draftId, frame.revision, this.hostId);
     this.sink.rememberSynced(
       frame.draftId,
       frame.revision,
@@ -1510,9 +1511,8 @@ export class DraftMirrorSession {
       readonly landed: Promise<boolean>;
     }> = [];
     // The first row whose install failed after the loop moved past it. The
-    // loop stops at the next row, as the row's own awaited apply stopped it
-    // when each was awaited in turn (a row the listing installs with others
-    // is seen at the row after that install); the rows that landed are still
+    // loop stops at the next row (a row the listing installs with others is
+    // seen at the row after that install); the rows that landed are still
     // acknowledged, and then the listing fails.
     const failure: { first: Promise<void> | null } = { first: null };
     try {
@@ -1574,7 +1574,7 @@ export class DraftMirrorSession {
         storeSeq: snapshotSeq,
       });
       if (this.sink.isDirty(tombstone.draftId)) continue;
-      this.sink.applyDelete(tombstone.draftId, tombstone.revision);
+      this.sink.applyDelete(tombstone.draftId, tombstone.revision, this.hostId);
       this.sink.rememberSynced(
         tombstone.draftId,
         tombstone.revision,

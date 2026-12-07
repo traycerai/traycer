@@ -22,6 +22,7 @@ import {
   base,
   dispatchCaptured,
   mountEchoHost,
+  parkComposerProjection,
   target,
   type Renderer,
 } from "./mirrored-draft-delivery-test-support";
@@ -46,17 +47,20 @@ async function type(
 const draftIdOf = (renderer: Renderer) =>
   renderer.composer.readComposerDraftSnapshot(address).draftId;
 
-/** A send, then typing synced to the host: the leased id holds the row. */
-async function syncedAfterSend() {
+/**
+ * Typing synced to the host under `deleted`. After a send, the id is the one
+ * the send leased; without one, the chat was never sent from.
+ */
+async function syncedChat(sendFirst: boolean) {
   const started = await start();
   const { main, renderer } = started;
   renderer.mirror.bindComposerDraftHost(address, target.hostId);
   const host = mountEchoHost(renderer, target.hostId);
   await host.subscribed;
   await type(main, renderer, MESSAGE_CONTENT);
-  const messageId = dispatchCaptured(renderer);
+  const messageId = sendFirst ? dispatchCaptured(renderer) : null;
   await main.flush();
-  await type(main, renderer, editedContent);
+  if (sendFirst) await type(main, renderer, editedContent);
   const deleted = draftIdOf(renderer);
   if (deleted === null) throw new Error("typing minted no draft id");
   await host.session.flush([deleted]);
@@ -65,34 +69,46 @@ async function syncedAfterSend() {
   return { ...started, host, deleted, messageId };
 }
 
-/** The lease main's saved composer record holds for the test's chat. */
-async function savedLease(main: {
+interface SavedComposerState {
+  readonly drafts: Record<string, string | undefined>;
+  readonly draftSlotsByAddress: Record<
+    string,
+    { draftId: string; used: boolean; released?: boolean } | undefined
+  >;
+}
+
+/** The composer record state main has saved, once main has written what it holds. */
+async function savedComposerState(main: {
   flush: () => Promise<void>;
   directory: string;
-}) {
+}): Promise<SavedComposerState> {
   await main.flush();
-  const record: unknown = JSON.parse(
+  const record = JSON.parse(
     await readFile(
       join(main.directory, "composer-drafts-by-task.json"),
       "utf8",
     ),
-  );
-  return (
-    record as {
-      body: {
-        state: {
-          draftSlotsByAddress: Record<
-            string,
-            { draftId: string; used: boolean; released?: boolean } | undefined
-          >;
-        };
-      };
-    }
-  ).body.state.draftSlotsByAddress[chatDraftKey(address)];
+  ) as { body: { state: SavedComposerState } };
+  return record.body.state;
+}
+
+/** The lease main's saved composer record holds for the test's chat. */
+async function savedLease(main: Parameters<typeof savedComposerState>[0]) {
+  return (await savedComposerState(main)).draftSlotsByAddress[
+    chatDraftKey(address)
+  ];
+}
+
+/** The test chat's row in main's saved composer record. */
+async function savedRow(main: Parameters<typeof savedComposerState>[0]) {
+  const raw = (await savedComposerState(main)).drafts[chatDraftKey(address)];
+  return raw === undefined
+    ? null
+    : (JSON.parse(raw) as { draftId: string | null; content: unknown });
 }
 
 it("keeps a draft id a host delete removed from the row out of the next edits and of every upload", async () => {
-  const { main, renderer, host, deleted } = await syncedAfterSend();
+  const { main, renderer, host, deleted } = await syncedChat(true);
   const uploaded = host.upserts.length;
 
   host.emitDelete(deleted, 5);
@@ -113,7 +129,7 @@ it("keeps a draft id a host delete removed from the row out of the next edits an
 });
 
 it("leases a later send a fresh id that the release does not reach, and typing after that send uses it", async () => {
-  const { main, renderer, host, deleted } = await syncedAfterSend();
+  const { main, renderer, host, deleted } = await syncedChat(true);
   host.emitDelete(deleted, 5);
   await type(main, renderer, typedAfter("typed after the delete"));
   const minted = draftIdOf(renderer);
@@ -132,14 +148,14 @@ it("leases a later send a fresh id that the release does not reach, and typing a
 it.each(["a refused send", "a hand-back from the chat"] as const)(
   "does not restore the deleted id into the composer on %s, and typing after it mints a new id",
   async (route) => {
-    const { main, renderer, host, deleted, messageId } =
-      await syncedAfterSend();
+    const { main, renderer, host, deleted, messageId } = await syncedChat(true);
     const uploaded = host.upserts.length;
     host.emitDelete(deleted, 5);
     const action = renderer.session.sent.find(
       (sent) => sent.kind === "send" && sent.messageId === messageId,
     );
-    if (action?.kind !== "send") throw new Error("expected dispatch");
+    if (action?.kind !== "send" || messageId === null)
+      throw new Error("expected dispatch");
     if (route === "a refused send")
       renderer.session.callbacks().onActionAck({
         ...base,
@@ -179,7 +195,7 @@ it.each(["a refused send", "a hand-back from the chat"] as const)(
 );
 
 it("keeps a second window's edit off a deleted id the first window's renderer removed", async () => {
-  const { main, ledger, renderer, host, deleted } = await syncedAfterSend();
+  const { main, ledger, renderer, host, deleted } = await syncedChat(true);
   const second = await openRenderer(main, ledger, "w2");
 
   host.emitDelete(deleted, 5);
@@ -218,7 +234,7 @@ it("resolves a second window's edit onto the id a send leased when no host delet
 });
 
 it("keeps the deleted id off the next edit after main and the renderer reload from the same files", async () => {
-  const { main, ledger, renderer, host, deleted } = await syncedAfterSend();
+  const { main, ledger, renderer, host, deleted } = await syncedChat(true);
   host.emitDelete(deleted, 5);
   await main.flush();
   await ledger.close();
@@ -318,4 +334,49 @@ it("leaves the id a send leased as it was when a host delete clears a different 
 
   expect(leased).toBeDefined();
   expect(draftIdOf(renderer)).toBe(leased);
+});
+
+it("keeps the row a window typed after a host delete when a second window applies the same delete late", async () => {
+  const { main, ledger, renderer, host, deleted } = await syncedChat(true);
+  const release = parkComposerProjection(main, "w2");
+  const second = await openRenderer(main, ledger, "w2");
+  second.mirror.bindComposerDraftHost(address, target.hostId);
+  const secondHost = mountEchoHost(second, target.hostId);
+  await secondHost.subscribed;
+  await secondHost.session.flush([deleted]);
+  await main.flush();
+
+  host.emitDelete(deleted, 5);
+  const content = typedAfter("typed in the first window after the delete");
+  await type(main, renderer, content);
+  expect(draftIdOf(second)).toBe(deleted);
+  secondHost.emitDelete(deleted, 5);
+  await main.flush();
+  release();
+
+  expect((await savedRow(main))?.content).toEqual(content);
+  expect(() => dispatchCaptured(renderer)).not.toThrow();
+});
+
+it("saves a host document for another id that lands in a never-sent chat's composer when main handles the release after the cleared row", async () => {
+  const { main, renderer, host, deleted } = await syncedChat(false);
+  const held: Array<() => void> = [];
+  const call = renderer.landingSends.call.bind(renderer.landingSends);
+  renderer.landingSends.call = (request) => {
+    if (request.kind !== "release-draft-slot") return call(request);
+    held.push(() => {
+      call(request);
+    });
+    return { kind: "chat-draft-send-settled" } as never;
+  };
+
+  host.emitDelete(deleted, 5);
+  await main.flush();
+  for (const run of held.splice(0)) run();
+  await renderer.mirror.applyIncomingDraftDocument(
+    composerDocument("host-row-2", 3, address),
+  );
+
+  expect(draftIdOf(renderer)).toBe("host-row-2");
+  expect((await savedRow(main))?.draftId).toBe("host-row-2");
 });
