@@ -195,7 +195,8 @@ public class NativeCrashReportingTest {
         envelopes.clear();
         SentryAndroid.init(RuntimeEnvironment.getApplication(), options -> {
             options.setTransportFactory(new CapturingTransportFactory(envelopes));
-            NativeCrashReporting.configure(RuntimeEnvironment.getApplication(), options, config("abc123"), true);
+            // The host page is part of a run, not a run of its own.
+            NativeCrashReporting.configure(RuntimeEnvironment.getApplication(), options, config("abc123"), false);
         });
         // The session starts when the app comes to the foreground. Resuming an
         // activity is that moment; with tracking off, nothing is sent for it.
@@ -204,6 +205,96 @@ public class NativeCrashReportingTest {
         Sentry.flush(2_000);
         assertEquals(0, count(SentryItemType.Session));
         assertEquals(1, count(SentryItemType.Event));
+    }
+
+    @Test
+    public void configure_countsRunsInTheMainProcessAndClearsTheInstallId() {
+        SentryAndroidOptions options = new SentryAndroidOptions();
+        // init sets this to the SDK's installation id before configure runs.
+        options.setDistinctId("install-id");
+        NativeCrashReporting.configure(
+                RuntimeEnvironment.getApplication(), options, config("abc123"), true);
+        assertTrue(options.isEnableAutoSessionTracking());
+        assertNull(options.getDistinctId());
+    }
+
+    @Test
+    public void configure_doesNotCountRunsOnTheHostPage() {
+        SentryAndroidOptions options = new SentryAndroidOptions();
+        NativeCrashReporting.configure(
+                RuntimeEnvironment.getApplication(), options, config("abc123"), false);
+        assertFalse(options.isEnableAutoSessionTracking());
+    }
+
+    @Test
+    public void configure_sessionsCarryNoInstallIdAndANewSid() throws Exception {
+        envelopes.clear();
+        SentryAndroid.init(RuntimeEnvironment.getApplication(), options -> {
+            options.setTransportFactory(new CapturingTransportFactory(envelopes));
+            NativeCrashReporting.configure(
+                    RuntimeEnvironment.getApplication(), options, config("abc123"), true);
+        });
+        try {
+            assertNull(Sentry.getCurrentScopes().getOptions().getDistinctId());
+            String first = startedSessionSid();
+            envelopes.clear();
+            String second = startedSessionSid();
+            assertFalse(first.equals(second));
+        } finally {
+            Sentry.close();
+        }
+    }
+
+    /**
+     * The sid of the session {@code startSession} opened, from the envelope
+     * the SDK serializer wrote. Init may already have opened one.
+     */
+    private String startedSessionSid() throws Exception {
+        envelopes.clear();
+        Sentry.startSession();
+        String started = null;
+        for (SentryEnvelope envelope : envelopes) {
+            String sid = sessionSid(envelope);
+            if (sid != null) started = sid;
+        }
+        Sentry.endSession();
+        for (SentryEnvelope envelope : envelopes) sessionSid(envelope);
+        assertNotNull(started);
+        return started;
+    }
+
+    /** The init sid in one serialized envelope, which must carry no install id. */
+    private String sessionSid(SentryEnvelope envelope) throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        Sentry.getCurrentScopes().getOptions().getSerializer().serialize(envelope, out);
+        String wire = out.toString(StandardCharsets.UTF_8);
+        String sid = null;
+        for (SentryEnvelopeItem item : envelope.getItems()) {
+            if (item.getHeader().getType() != SentryItemType.Session) continue;
+            String payload = new String(item.getData(), StandardCharsets.UTF_8);
+            assertTrue(wire.contains(payload));
+            JSONObject session = new JSONObject(payload);
+            assertFalse(session.toString(), session.has("did"));
+            if (session.optBoolean("init", false)) sid = session.getString("sid");
+        }
+        return sid;
+    }
+
+    /** The main process may already have sent its session. The crash must not be on the transport. */
+    private void assertNoCrashSent() {
+        assertEquals(0, count(SentryItemType.Event));
+    }
+
+    private List<SentryEnvelope> crashEnvelopes() {
+        List<SentryEnvelope> crashes = new ArrayList<>();
+        for (SentryEnvelope envelope : envelopes) {
+            for (SentryEnvelopeItem item : envelope.getItems()) {
+                if (item.getHeader().getType() != SentryItemType.Event) continue;
+                crashes.add(envelope);
+                break;
+            }
+        }
+        return crashes;
     }
 
     @Test
@@ -303,7 +394,7 @@ public class NativeCrashReportingTest {
     public void reportWebContentProcessGone_storesTheReportAndSendsNothing() throws Exception {
         Started crashed = start(true, "abc123", null);
         NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_MAIN, true);
-        assertEquals(envelopes.toString(), 0, envelopes.size());
+        assertNoCrashSent();
         assertStoredReport(crashed, WebContentProcessGone.WEBVIEW_MAIN, "crashed", "abc123");
 
         Sentry.close();
@@ -311,7 +402,7 @@ public class NativeCrashReportingTest {
         deleteEnvelopes(RuntimeEnvironment.getApplication().getCacheDir());
         Started killed = start(true, "abc123", null);
         NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_MAIN, false);
-        assertEquals(envelopes.toString(), 0, envelopes.size());
+        assertNoCrashSent();
         assertStoredReport(killed, WebContentProcessGone.WEBVIEW_MAIN, "killed", "abc123");
     }
 
@@ -334,15 +425,16 @@ public class NativeCrashReportingTest {
         NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_MAIN, true);
         File stored = onlyEnvelope(cacheDirectory(first.options));
         SentryId id = readStoredEvent(first.options, stored).getEventId();
-        assertEquals(0, envelopes.size());
+        assertNoCrashSent();
 
         Sentry.close();
         setStarted(null);
         start(true, "abc123", null);
-        assertEquals(envelopes.toString(), 1, envelopes.size());
-        SentryEvent sent = readEvent(Sentry.getCurrentScopes().getOptions().getSerializer(), envelopes.get(0));
+        List<SentryEnvelope> crashes = crashEnvelopes();
+        assertEquals(1, crashes.size());
+        SentryEvent sent = readEvent(Sentry.getCurrentScopes().getOptions().getSerializer(), crashes.get(0));
         assertEquals(id, sent.getEventId());
-        assertEquals(id, envelopes.get(0).getHeader().getEventId());
+        assertEquals(id, crashes.get(0).getHeader().getEventId());
         assertEquals("main", sent.getTag(WebContentProcessGone.TAG_WEBVIEW));
         assertEquals("crashed", sent.getTag(WebContentProcessGone.TAG_RENDER_PROCESS));
         assertFalse(stored.exists());
@@ -399,7 +491,7 @@ public class NativeCrashReportingTest {
                 assertEquals(1, temps.length);
                 assertEquals(1, temps[0].length());
                 new EnvelopeSender(scopes, real, started.options.getLogger(), 1_000, 10).processDirectory(dir);
-                assertEquals(0, envelopes.size());
+                assertNoCrashSent();
                 assertTrue(temps[0].exists());
             } catch (Throwable error) {
                 failure.set(error);
@@ -424,7 +516,7 @@ public class NativeCrashReportingTest {
         assertEquals(event.getEventId() + EnvelopeCache.SUFFIX_ENVELOPE_FILE, stored.getName());
         assertEquals(WebContentProcessGone.WEBVIEW_MAIN, event.getTag(WebContentProcessGone.TAG_WEBVIEW));
         assertEquals("crashed", event.getTag(WebContentProcessGone.TAG_RENDER_PROCESS));
-        assertEquals(0, envelopes.size());
+        assertNoCrashSent();
     }
 
     @Test
@@ -445,7 +537,7 @@ public class NativeCrashReportingTest {
         File cache = RuntimeEnvironment.getApplication().getCacheDir();
         assertEquals(0, countEnvelopes(cache));
         assertEquals(0, countSuffix(cache, ".tmp"));
-        assertEquals(0, envelopes.size());
+        assertNoCrashSent();
     }
 
     @Test
@@ -483,7 +575,7 @@ public class NativeCrashReportingTest {
 
         assertNotNull(parked.get());
         assertTrue(parked.get().isDirectory());
-        assertEquals(0, envelopes.size());
+        assertNoCrashSent();
         assertEquals(0, countSuffix(dir, ".tmp"));
         for (int i = 0; i < cached.length; i++) {
             assertTrue(cached[i].isFile());
@@ -508,7 +600,7 @@ public class NativeCrashReportingTest {
         SentryId newestId = readStoredEvent(started.options, newest).getEventId();
 
         NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_MAIN, true);
-        assertEquals(0, envelopes.size());
+        assertNoCrashSent();
         assertFalse(oldest.exists());
         assertTrue(middle.exists());
         assertTrue(newest.exists());
@@ -532,10 +624,11 @@ public class NativeCrashReportingTest {
         setStarted(null);
         flushTimeoutMillis = 200L;
         start(true, "abc123", null);
-        assertEquals(envelopes.toString(), 3, envelopes.size());
+        List<SentryEnvelope> crashes = crashEnvelopes();
+        assertEquals(3, crashes.size());
         HashSet<SentryId> sent = new HashSet<>();
         ISerializer serializer = Sentry.getCurrentScopes().getOptions().getSerializer();
-        for (SentryEnvelope envelope : envelopes) {
+        for (SentryEnvelope envelope : crashes) {
             SentryEvent sentEvent = readEvent(serializer, envelope);
             assertEquals(sentEvent.getEventId(), envelope.getHeader().getEventId());
             sent.add(sentEvent.getEventId());
@@ -554,7 +647,7 @@ public class NativeCrashReportingTest {
         File newer = writeCachedReport(started.options, dir, now - 10_000);
 
         NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_MAIN, true);
-        assertEquals(0, envelopes.size());
+        assertNoCrashSent();
         assertTrue(older.exists());
         assertTrue(newer.exists());
         File[] remaining = envelopesIn(dir);
@@ -658,7 +751,7 @@ public class NativeCrashReportingTest {
         Started main = start(true, "abc123", null);
         assertEquals(cachePath(context, "sentry"), main.options.getCacheDirPath());
         NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_MAIN, true);
-        assertEquals(0, envelopes.size());
+        assertNoCrashSent();
         File landed = onlyEnvelope(cacheDirectory(main.options));
         assertEquals(main.options.getCacheDirPath(), landed.getParentFile().getAbsolutePath());
         assertEquals(0, countEnvelopes(new File(context.getCacheDir(), "sentry-hostpage")));
