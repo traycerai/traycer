@@ -199,8 +199,10 @@ device. Android sets no `android:screenOrientation`.
   persisted, leaves only with one of the SDK's states or a class-name `screen`,
   and the type, level and time the SDK gives it. A fingerprint leaves only from
   a fixed list: the web view report's, and on Android also the SDK's own ANR
-  fingerprints. Keep it closed: a field it does not name never leaves the phone.
-  One more report,
+  fingerprints. Keep it closed: a field it does not name never leaves the phone,
+  save one exception on Android, whose serializer adds `sdk.packages` and
+  `sdk.integrations` (the SDK's own module names, the same in every install)
+  after `beforeSend`. One more report,
   `Web view content process ended` at level error with tag `webview` (`main` /
   `host_page`; Android adds `render_process`: `crashed` / `killed`), when a web
   view's content process dies; recovery is what it was (iOS:
