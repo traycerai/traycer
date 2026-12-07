@@ -37,7 +37,9 @@ export function PreviousAccountRemoval(props: {
     remove.mutate(
       { planRef: snapshot.planRef },
       {
-        // A lost answer stays silent; the prompt stays either way, so Remove can be pressed again.
+        // A lost answer stays silent, and the next read decides the prompt: a
+        // removal that succeeded clears it. A failed one leaves it, so Remove
+        // can be pressed again.
         onSuccess: (result) => {
           if (result.outcome === "failed") toast.error(REMOVE_FAILED);
         },
