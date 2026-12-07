@@ -29,6 +29,7 @@ interface ScrollRestoreProbe {
     readonly base64: string;
   }>;
   readonly edit: (version: "inserted" | "retexted") => void;
+  readonly conceal: (mode: "shown" | "visibility" | "display") => void;
   readonly reports: () => number;
 }
 interface ProbeWindow extends Window {
@@ -142,4 +143,89 @@ test("an edit that rewrites every block returns the reader to the same offset", 
   await expect
     .poll(async () => Math.abs((await scrollY(page)) - read.scrollTop))
     .toBeLessThanOrEqual(TOLERANCE_PX);
+});
+
+async function conceal(
+  page: Page,
+  mode: "shown" | "visibility" | "display",
+): Promise<void> {
+  await page.evaluate(
+    (next) => (window as ProbeWindow).__scrollRestoreProbe?.conceal(next),
+    mode,
+  );
+}
+
+test("concealing via visibility:hidden keeps live scroll without snapping back to an older report", async ({
+  page,
+}) => {
+  const read = await readMidPage(page);
+  const furtherDown = read.scrollTop + 450;
+
+  // Scroll again without waiting for the 150ms report debounce, then immediately
+  // switch away and back via visibility:hidden (as an inner HTML tab switch does).
+  await pageFrame(page)
+    .locator("body")
+    .evaluate((_, top) => {
+      window.scrollTo({ top, behavior: "instant" });
+    }, furtherDown);
+  await conceal(page, "visibility");
+  await conceal(page, "shown");
+
+  await expect
+    .poll(async () => Math.abs((await scrollY(page)) - furtherDown))
+    .toBeLessThanOrEqual(TOLERANCE_PX);
+});
+
+test("hiding under display:none drops iframe scroll in Chromium and restores it on return", async ({
+  page,
+}) => {
+  const read = await readMidPage(page);
+
+  await conceal(page, "display");
+  // Prove Chromium actually dropped the iframe's layout box and reset scrollY.
+  await expect
+    .poll(async () =>
+      pageFrame(page)
+        .locator("body")
+        .evaluate(() => ({
+          rects: document.documentElement.getClientRects().length,
+          scrollY: window.scrollY,
+        })),
+    )
+    .toEqual({ rects: 0, scrollY: 0 });
+
+  await conceal(page, "shown");
+
+  await expect
+    .poll(async () => Math.abs((await scrollY(page)) - read.scrollTop))
+    .toBeLessThanOrEqual(TOLERANCE_PX);
+});
+
+test("an edit that lands while hidden under display:none restores the reader's block on return", async ({
+  page,
+}) => {
+  const read = await readMidPage(page);
+
+  await conceal(page, "display");
+  await page.evaluate(() =>
+    (window as ProbeWindow).__scrollRestoreProbe?.edit("inserted"),
+  );
+  await expect(pageFrame(page).locator("#edited-marker")).toBeAttached();
+
+  await conceal(page, "shown");
+  const heading = pageFrame(page).getByRole("heading", {
+    name: `Original heading ${String(READ_SECTION)}`,
+  });
+
+  await expect
+    .poll(async () =>
+      Math.abs(
+        (await heading.evaluate((h) => h.getBoundingClientRect().top)) -
+          read.headingTop,
+      ),
+    )
+    .toBeLessThanOrEqual(TOLERANCE_PX);
+  expect(
+    Math.abs((await scrollY(page)) - read.scrollTop - INSERTED_HEIGHT_PX),
+  ).toBeLessThanOrEqual(TOLERANCE_PX);
 });
