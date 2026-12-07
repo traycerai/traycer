@@ -102,7 +102,6 @@ const waitMock = vi.mocked(waitForTaskHost);
 
 function catalogue(): SandboxCatalogue {
   return {
-    offeredAgents: [SANDBOX_SELECTION.harnessId],
     providers: [
       {
         provider: "firecracker",
@@ -390,10 +389,6 @@ describe("planTaskSandbox", () => {
   });
 
   it("blocks a paid sandbox when the models endpoint fails", async () => {
-    catalogueMock.mockResolvedValue({
-      kind: "ok",
-      catalogue: { ...catalogue(), offeredAgents: ["traycer"] },
-    });
     modelsMock.mockResolvedValue({
       kind: "network-error",
       detail: "timeout",
@@ -635,7 +630,7 @@ describe("readyTaskSandbox", () => {
     expect(waitMock).toHaveBeenCalledWith(expect.anything(), "host-sbx-1");
   });
 
-  it("checks offered harnesses then resumes a resting sandbox", async () => {
+  it("resumes a resting sandbox without reading the provisioning catalogue", async () => {
     const accepted = summary({
       id: "sbx_1",
       state: "suspended",
@@ -664,7 +659,7 @@ describe("readyTaskSandbox", () => {
         SANDBOX_SELECTION,
       ),
     ).toEqual(CONNECTABLE);
-    expect(catalogueMock).toHaveBeenCalledTimes(1);
+    expect(catalogueMock).not.toHaveBeenCalled();
     expect(modelsMock).not.toHaveBeenCalled();
     expect(verbMock).toHaveBeenCalledTimes(1);
     expect(verbMock.mock.calls[0][3]).toBe("sbx_1");

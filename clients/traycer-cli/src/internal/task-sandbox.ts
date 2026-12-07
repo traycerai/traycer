@@ -1,8 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import type {
-  SandboxCatalogue,
-  SandboxSummary,
-} from "@traycer/protocol/host/sandbox-control";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import {
   modelMatchIsCovered,
   resolveModelBySlug,
@@ -121,7 +118,7 @@ export async function planTaskSandbox(
   if (catalogue.kind !== "ok") {
     throw sandboxError("couldn't read sandbox sizes and prices. Try again.");
   }
-  await requireOfferedAgent(cloud, proxy, catalogue.catalogue, selection);
+  await checkTraycerSandboxModel(cloud, proxy, selection);
   const environmentId = environment?.environmentId ?? null;
   const defaultsEnvironment = environmentId ?? cloud.user.environments.personal;
   await checkedTaskBearer(cloud);
@@ -174,17 +171,11 @@ export async function planTaskSandbox(
   };
 }
 
-async function requireOfferedAgent(
+async function checkTraycerSandboxModel(
   cloud: TaskCloud,
   proxy: string | null,
-  catalogue: SandboxCatalogue,
   selection: SandboxRunSelection,
 ): Promise<void> {
-  if (catalogue.offeredAgents?.includes(selection.harnessId) === false) {
-    throw sandboxError(
-      "the selected harness isn't offered on sandboxes. Choose a different --harness.",
-    );
-  }
   if (selection.harnessId !== "traycer" || selection.model === null) return;
   const models = await cloud.sendTask({
     signal: null,
@@ -318,19 +309,7 @@ export async function readyTaskSandbox(
   const initial = accepted ?? (await read(null));
   if (initial === null || initial === undefined) throw unreachableTaskHost();
   if (selection !== null && !initial.frozen && isSandboxAsleep(initial.state)) {
-    const catalogue = await cloud.sendTask({
-      signal: null,
-      bearer: null,
-      send: (token) =>
-        fetchSandboxCatalogueViaHttp(config.serverBaseUrl, token, proxy, null),
-      isUnauthorized: isUnauthorized401,
-    });
-    if (catalogue.kind !== "ok") {
-      throw sandboxError(
-        "couldn't check which agents this sandbox offers. Try again.",
-      );
-    }
-    await requireOfferedAgent(cloud, proxy, catalogue.catalogue, selection);
+    await checkTraycerSandboxModel(cloud, proxy, selection);
   }
   let last = initial;
   const answer = await ensureSandboxAwake({

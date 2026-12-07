@@ -243,9 +243,9 @@ function installRecoveryFetch(
 const bearerPair = [`Bearer ${tokenA}`, `Bearer ${tokenB}`];
 
 describe("task sandbox request bearer recovery", () => {
-  it("retries catalogue with same-family replacement", async () => {
+  it("retries the catalogue with same-family replacement and ignores the old harness list", async () => {
     const sent = installRecoveryFetch("/api/sandboxes/catalogue", () =>
-      Response.json(catalogue()),
+      Response.json({ ...catalogue(), offeredAgents: ["traycer"] }),
     );
     const result = await planTaskSandbox(await cloud(), null, {
       harnessId: "codex",
