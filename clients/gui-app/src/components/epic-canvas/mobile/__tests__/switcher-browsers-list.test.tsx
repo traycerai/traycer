@@ -345,6 +345,12 @@ describe("SwitcherBrowsersList", () => {
     expect(screen.getByText("https://shop.example/cart")).toBeTruthy();
   });
 
+  it("draws a local icon without requesting anything from the tab's site", () => {
+    renderList(() => undefined);
+    expect(document.querySelector("img")).toBeNull();
+    expect(document.querySelector(".lucide-earth")).not.toBeNull();
+  });
+
   it("opens a tapped tab as the shown tile and closes the sheet", async () => {
     const user = userEvent.setup();
     const onClose = vi.fn();
