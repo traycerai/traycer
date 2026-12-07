@@ -55,6 +55,8 @@ export function tabInfo(overrides: Partial<BrowserTabInfo>): BrowserTabInfo {
     viewed: false,
     drivenBy: [],
     boundWindowId: null,
+    nativePlacement: null,
+    humanPark: null,
     ...overrides,
   };
 }

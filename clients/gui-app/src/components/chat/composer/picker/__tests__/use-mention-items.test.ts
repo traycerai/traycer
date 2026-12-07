@@ -860,6 +860,8 @@ describe("browserTabMentionEntriesFromSessions", () => {
               viewed: false,
               drivenBy: [],
               boundWindowId: null,
+              nativePlacement: null,
+              humanPark: null,
             },
           ],
         }),
@@ -958,6 +960,8 @@ describe("createBrowserTabMentionEntriesSnapshotCache", () => {
                     viewed: false,
                     drivenBy: [],
                     boundWindowId: null,
+                    nativePlacement: null,
+                    humanPark: null,
                   },
                 ],
               }),
@@ -990,6 +994,8 @@ describe("createBrowserTabMentionEntriesSnapshotCache", () => {
       viewed: false,
       drivenBy: [],
       boundWindowId: null,
+      nativePlacement: null,
+      humanPark: null,
     };
     const first = getSnapshot(
       [

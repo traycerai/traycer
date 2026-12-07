@@ -38,6 +38,8 @@ function tab(overrides: Partial<BrowserTabInfo>): BrowserTabInfo {
     viewed: false,
     drivenBy: [],
     boundWindowId: null,
+    nativePlacement: null,
+    humanPark: null,
     ...overrides,
   };
 }
