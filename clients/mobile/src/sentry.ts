@@ -3,6 +3,7 @@ import { Device } from "@capacitor/device";
 import {
   setContext,
   setTag,
+  webWorkerIntegration,
   type Breadcrumb,
   type BrowserOptions,
 } from "@sentry/browser";
@@ -34,17 +35,17 @@ const NO_ORIGIN = "<redacted>";
 /**
  * Cuts every URL a trail entry carries (the keys the shared scrub reduces) to
  * its origin, so an entry still says which server the app was talking to and
- * nothing of what it asked for. A relative URL, or a value that is not a URL,
- * keeps nothing of itself.
+ * nothing of what it asked for. A relative URL, a value that is not a URL, and
+ * a value under one of those keys that is not a string at all keep nothing of
+ * themselves.
  */
 function reduceBreadcrumbUrlsToOriginInPlace(breadcrumb: Breadcrumb): void {
   const data = breadcrumb.data;
   if (data === undefined) return;
   for (const key of URL_BEARING_KEYS) {
     const value: unknown = data[key];
-    if (typeof value === "string") {
-      data[key] = originOf(value);
-    }
+    if (value === undefined) continue;
+    data[key] = typeof value === "string" ? originOf(value) : NO_ORIGIN;
   }
 }
 
@@ -55,9 +56,11 @@ function originOf(value: string): string {
   } catch {
     return NO_ORIGIN;
   }
-  if (url.host.length === 0) return NO_ORIGIN;
-  // `origin` is "null" for a custom scheme such as iOS's `capacitor:`.
-  return url.origin === "null" ? `${url.protocol}//${url.host}` : url.origin;
+  // A `blob:` URL answers with the origin of the page that made it.
+  if (url.origin !== "null") return url.origin;
+  // "null" for a custom scheme such as iOS's `capacitor:`, which still names
+  // its host; one with no host (`data:`, `file:`) names no server.
+  return url.host.length > 0 ? `${url.protocol}//${url.host}` : NO_ORIGIN;
 }
 
 /**
@@ -90,7 +93,9 @@ function originOf(value: string): string {
  * its origin, beyond what the desktop does: a path names the person, team,
  * environment, organisation or session it acts on, the account stays off
  * events, and no list of route words can tell a word from a value in a
- * parameter's place. The transaction/span hooks are inert
+ * parameter's place. That cut reads the URL as recorded, before the shared
+ * scrub, whose own pass turns an opaque `blob:` URL into something that no
+ * longer parses as one. The transaction/span hooks are inert
  * until a tracing integration exists and are registered anyway, so adding one
  * cannot reopen `url.full` - `beforeSend` never sees a transaction.
  *
@@ -105,6 +110,13 @@ function originOf(value: string): string {
  * sourcemaps agree by construction. Many staging builds share one version, so
  * which code and which native build sent an event is the `commit` tag and the
  * `app` context `attachBuildAndPhoneDetails` adds after `init`.
+ *
+ * `webWorkerIntegration` is what asks gui-app to report the epic runtime
+ * worker's errors (`worker-error-reports.ts`): the worker's debug ids, so its
+ * frames resolve against the maps the upload sends for worker chunks too; its
+ * unhandled rejections; and the bridge `fatal` it sends when it catches a
+ * throw. The desktop installs no such integration and reports none of them.
+ * These are ordinary error events, so `beforeSend` scrubs them like any other.
  *
  * No `setUser` and `sendDefaultPii: false`: the account is not attached to
  * events. Sentry is a third party, and the repo's log-hygiene rule keeps
@@ -121,13 +133,15 @@ export function sentryInitOptions(
     environment: config.environment,
     attachStacktrace: true,
     sendDefaultPii: false,
+    // Workers are handed over as gui-app starts them (`worker-error-reports.ts`).
+    integrations: [webWorkerIntegration({ worker: [] })],
     beforeSend: (event) => {
       scrubSentryEventInPlace(event);
       return event;
     },
     beforeBreadcrumb: (breadcrumb) => {
-      scrubSentryBreadcrumbInPlace(breadcrumb);
       reduceBreadcrumbUrlsToOriginInPlace(breadcrumb);
+      scrubSentryBreadcrumbInPlace(breadcrumb);
       return breadcrumb;
     },
     beforeSendTransaction: (event) => {

@@ -1,7 +1,12 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppInfo } from "@capacitor/app";
 import type { DeviceInfo } from "@capacitor/device";
-import { type Breadcrumb, type ErrorEvent } from "@sentry/browser";
+import {
+  getClient,
+  init,
+  type Breadcrumb,
+  type ErrorEvent,
+} from "@sentry/browser";
 import {
   attachBuildAndPhoneDetails,
   sentryInitOptions,
@@ -139,7 +144,8 @@ describe("sentryInitOptions", () => {
     const beforeBreadcrumb = options?.beforeBreadcrumb;
     expect(beforeBreadcrumb).toBeTypeOf("function");
     if (beforeBreadcrumb === undefined) return;
-    // Called directly, so the shared scrub does not run again afterwards.
+    // The origin is read first. The shared scrub then runs in this same hook,
+    // and a bare origin's pathname is `/`, so the stored url keeps that slash.
     // The link-login sign-in code is in the query of the URL the SDK records.
     const breadcrumb: Breadcrumb = {
       category: "fetch",
@@ -151,8 +157,33 @@ describe("sentryInitOptions", () => {
     };
     const kept = beforeBreadcrumb(breadcrumb, {});
     expect(kept).toBe(breadcrumb);
-    expect(breadcrumb.data?.["url"]).toBe("https://authn.test");
+    expect(breadcrumb.data?.["url"]).toBe("https://authn.test/");
     expect(JSON.stringify(kept)).not.toContain("/api/v3/auth/link/status");
+  });
+
+  it("redacts a non-string trail value and keeps a blob URL's origin", () => {
+    const options = sentryInitOptions({
+      sentryDsn: "https://example.ingest.sentry.io/1",
+      environment: "staging",
+    });
+    expect(options).not.toBeNull();
+    const beforeBreadcrumb = options?.beforeBreadcrumb;
+    expect(beforeBreadcrumb).toBeTypeOf("function");
+    if (beforeBreadcrumb === undefined) return;
+    const breadcrumb: Breadcrumb = {
+      category: "navigation",
+      data: {
+        url: "blob:https://authn.example/private-path",
+        from: ["https://authn.example/private-path"],
+        to: { href: "https://authn.example/private-path" },
+      },
+    };
+    const kept = beforeBreadcrumb(breadcrumb, {});
+    expect(kept).toBe(breadcrumb);
+    expect(breadcrumb.data?.["url"]).toBe("https://authn.example/");
+    expect(breadcrumb.data?.["from"]).toBe("<redacted>");
+    expect(breadcrumb.data?.["to"]).toBe("<redacted>");
+    expect(JSON.stringify(kept)).not.toContain("private-path");
   });
 
   it("registers the transaction and span hooks even with no tracing", () => {
@@ -340,5 +371,35 @@ describe("phone details on a captured crash", () => {
     expect(fieldOf(contexts, "os")).toBeUndefined();
     expect(fieldOf(contexts, "browser")).toBeUndefined();
     expect(fieldOf(contexts, "app")).toBeUndefined();
+  });
+});
+
+describe("the phone's Sentry init", () => {
+  beforeEach(async () => {
+    await resetSentry();
+  });
+
+  afterEach(async () => {
+    await resetSentry();
+  });
+
+  it("installs WebWorker and keeps the SDK's default integrations", () => {
+    const options = sentryInitOptions({
+      sentryDsn: "https://public@sentry.invalid/1",
+      environment: "production",
+    });
+    expect(options).not.toBeNull();
+    if (options === null) return;
+    init({
+      ...options,
+      transport: () => ({
+        send: () => Promise.resolve({ statusCode: 200 }),
+        flush: () => Promise.resolve(true),
+      }),
+    });
+    const client = getClient();
+    expect(client?.getIntegrationByName("WebWorker")).toBeDefined();
+    expect(client?.getIntegrationByName("GlobalHandlers")).toBeDefined();
+    expect(client?.getIntegrationByName("InboundFilters")).toBeDefined();
   });
 });

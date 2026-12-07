@@ -1,7 +1,7 @@
 /**
  * The runtime worker's entry module.
  *
- * Deliberately three lines. Everything this file could contain is in
+ * Deliberately a few lines. Everything this file could contain is in
  * `epic-runtime-worker-host.ts` instead, because an entry module runs on
  * import and can only be exercised by actually starting a worker - which no
  * suite in this package can do (jsdom has no `Worker`) and no type-check can
@@ -18,6 +18,10 @@
  * that is not a worker at all, and that is the guard's business, not this
  * line's.
  *
+ * `registerWorkerWithSentry` runs first, so a rejection during start-up is
+ * forwarded too; see `worker-error-reports.ts` for why it is inert on a shell
+ * that did not ask for worker reports.
+ *
  * Nothing here imports the replica-runtime barrel. A worker entry that pulls
  * `replica-runtime/index.ts` drags the accountant, the session registry and
  * every seam behind them into the worker chunk; the deep imports below are
@@ -29,7 +33,9 @@ import {
   buildProxiedRuntimeFactories,
   installEpicRuntimeCore,
 } from "./install-epic-runtime-core";
+import { registerWorkerWithSentry } from "./worker-error-reports";
 
+registerWorkerWithSentry(self);
 installEpicRuntimeCore(
   startEpicRuntimeWorkerHost(resolveWorkerScopeTransport(self)),
   buildProxiedRuntimeFactories,

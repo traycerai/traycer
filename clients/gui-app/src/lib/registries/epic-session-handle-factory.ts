@@ -3,6 +3,7 @@ import {
   type EpicRuntimeBodyReturnTarget,
   type EpicRuntimeWorkerHandle,
 } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
+import { reportRuntimeWorkerFatal } from "@/stores/epics/open-epic/runtime/worker/worker-error-reports";
 import { createProcessBackedAccountingPort } from "@/stores/epics/open-epic/runtime/process-backed-accounting-port";
 import { createRendererRuntimeEnvironment } from "@/stores/epics/open-epic/runtime/runtime-environment";
 import { dispatchEpicWriteCommand } from "@/stores/epics/open-epic/runtime/epic-write-command-dispatch";
@@ -377,6 +378,8 @@ export function createEpicSessionHandle(
             { epicId },
             { message, stack },
           );
+          // A report only where the shell asked for worker reports.
+          reportRuntimeWorkerFatal(message, stack);
           // RECORDED, not acted on. `failed` is the presentation that carries
           // the Retry affordance, and Retry alone could not recover: it bumps
           // the retry generation, the acquire pass sees the same target host,

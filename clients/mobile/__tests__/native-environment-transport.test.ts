@@ -46,14 +46,16 @@ vi.stubGlobal("fetch", fetchCalls);
 
 const BEARER = "bearer-never-in-an-error";
 const AUTHN = "https://authn.example.invalid";
-// `beforeBreadcrumb` stores the bare origin. `beforeSend` runs the shared
-// scrub again, and a bare origin's pathname is `/`, so the sent url keeps it.
-const AUTHN_ORIGIN = "https://authn.example/";
-const SERVER_ORIGIN = "https://server.example/";
-const LINK_STATUS = `${AUTHN_ORIGIN}/api/v3/auth/link/status`;
+// Request URLs are one slash. The sent breadcrumb is the origin plus the `/`
+// the shared scrub appends when it runs again in `beforeSend`.
+const AUTHN_HOST = "https://authn.example";
+const SERVER_HOST = "https://server.example";
+const AUTHN_ORIGIN = `${AUTHN_HOST}/`;
+const SERVER_ORIGIN = `${SERVER_HOST}/`;
+const LINK_STATUS = `${AUTHN_HOST}/api/v3/auth/link/status`;
 const SIGN_IN_CODE = "ABCD-1234";
-const CLOUD = `${AUTHN_ORIGIN}/api/v3/environments/env-1/secrets`;
-const PERSON = `${AUTHN_ORIGIN}/api/v3/environments/env-7f3a/people/user-42`;
+const CLOUD = `${AUTHN_HOST}/api/v3/environments/env-1/secrets`;
+const PERSON = `${AUTHN_HOST}/api/v3/environments/env-7f3a/people/user-42`;
 const RELATIVE_PERSON = "/api/v3/environments/env-7f3a/people/user-42";
 const NOT_A_URL = "not-a-url";
 const REDACTED = "<redacted>";
@@ -69,22 +71,22 @@ const ID_ROUTES: ReadonlyArray<{
     hidden: [RELATIVE_PERSON, "env-7f3a", "user-42"],
   },
   {
-    url: `${SERVER_ORIGIN}/api/traycer/chat-auto-archive/teams/team-acme`,
+    url: `${SERVER_HOST}/api/traycer/chat-auto-archive/teams/team-acme`,
     origin: SERVER_ORIGIN,
     hidden: ["/api/traycer/chat-auto-archive/teams/team-acme", "team-acme"],
   },
   {
-    url: `${SERVER_ORIGIN}/api/organization/acme-handle`,
+    url: `${SERVER_HOST}/api/organization/acme-handle`,
     origin: SERVER_ORIGIN,
     hidden: ["/api/organization/acme-handle", "acme-handle"],
   },
   {
-    url: `${AUTHN_ORIGIN}/api/v3/user/sessions/family-9c1`,
+    url: `${AUTHN_HOST}/api/v3/user/sessions/family-9c1`,
     origin: AUTHN_ORIGIN,
     hidden: ["/api/v3/user/sessions/family-9c1", "family-9c1"],
   },
   {
-    url: `${SERVER_ORIGIN}/api/organization/automation`,
+    url: `${SERVER_HOST}/api/organization/automation`,
     origin: SERVER_ORIGIN,
     hidden: ["/api/organization/automation", "automation"],
   },

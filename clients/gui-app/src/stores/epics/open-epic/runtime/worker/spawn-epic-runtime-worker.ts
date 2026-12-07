@@ -64,6 +64,7 @@ import {
   takeBytesForTransfer,
 } from "@traycer-clients/shared/replica-runtime/worker/transferable-bytes";
 import { createMainAccountingBridge } from "./main-accounting-bridge";
+import { enrollWorkerForErrorReports } from "./worker-error-reports";
 import type { EpicRuntimeAccountingPort } from "../epic-runtime-accounting-port";
 
 /** The part of `Worker` this module uses. */
@@ -812,6 +813,9 @@ export function createEpicRuntimeWorker(): RuntimeWorkerLike {
       name: "traycer-epic-runtime",
     },
   );
+  // Before anything else listens: a shell that reports worker errors gets the
+  // SDK's messages from this worker before the bridge sees them.
+  enrollWorkerForErrorReports(worker);
   // Forwarded rather than returned directly, and this is the ONE place the
   // DOM-event shape of a worker fault is known. Both events land on the same
   // listener because both mean the same thing to the spawner - no further

@@ -2,8 +2,8 @@
  * A worker entry that boots the runtime host, for the one suite that runs
  * inside a real worker realm.
  *
- * This is NOT a copy of `epic-runtime-worker-entry.ts` kept for convenience -
- * it differs by exactly one call, and that call is why it exists.
+ * This is NOT a copy of `epic-runtime-worker-entry.ts` kept for convenience.
+ * It exists because of one decision the shim cannot satisfy.
  * `@vitest/web-worker` runs worker code against a `self` that is a plain
  * object whose prototype is the jsdom global: it carries `document` and lacks
  * `importScripts`, so `resolveWorkerScopeTransport` correctly refuses it, and
@@ -19,12 +19,16 @@
  * the two, which is one line. Do not "fix" that by loosening the guard.
  *
  * **This module must track the shipped entry.** The delta is the worker-scope
- * decision and nothing else. If the shipped entry ever grows a line beyond
- * guard-then-boot, that line belongs here too - otherwise the boot pin keeps
- * passing against a composition that no longer ships, which is the failure this
- * whole arrangement is trying not to have. The shipped entry's IMPORTS are
- * held by the worker-entry arm of the graph ratchet (empty allowlist); its
- * BODY is held by nothing but this sentence.
+ * decision and nothing else. `registerWorkerWithSentry(self)` runs first, as
+ * it does in the shipped entry, before that decision: a real worker realm
+ * imports `@sentry/browser` and posts its debug ids, and the boot pin has to
+ * answer `ready` with that extra message on the wire. If the shipped entry
+ * ever grows another line beyond register-then-guard-then-boot, that line
+ * belongs here too - otherwise the boot pin keeps passing against a
+ * composition that no longer ships, which is the failure this whole
+ * arrangement is trying not to have. The shipped entry's IMPORTS are held by
+ * the worker-entry arm of the graph ratchet (empty allowlist); its BODY is
+ * held by nothing but this sentence.
  */
 import {
   type BridgeMessageTargetLike,
@@ -36,6 +40,9 @@ import {
   buildProxiedRuntimeFactories,
   installEpicRuntimeCore,
 } from "../install-epic-runtime-core";
+import { registerWorkerWithSentry } from "../worker-error-reports";
+
+registerWorkerWithSentry(self);
 
 /**
  * The narrowing the shipped entry gets from `resolveWorkerScopeTransport`,
