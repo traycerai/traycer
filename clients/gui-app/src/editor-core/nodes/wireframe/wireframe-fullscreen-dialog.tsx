@@ -1,4 +1,5 @@
 import { Copy, X } from "lucide-react";
+import { useRef } from "react";
 import { toast } from "sonner";
 import {
   Dialog,
@@ -35,6 +36,7 @@ export function WireframeFullscreenDialog(
   props: WireframeFullscreenDialogProps,
 ) {
   const { open, onOpenChange, htmlContent, title } = props;
+  const contentRef = useRef<HTMLDivElement>(null);
 
   const handleCopy = (): void => {
     if (typeof navigator === "undefined") return;
@@ -46,9 +48,18 @@ export function WireframeFullscreenDialog(
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
+        ref={contentRef}
         layout="banded"
         showCloseButton={false}
         className="w-[min(95vw,80rem)] sm:max-w-none max-w-[95vw] h-[min(90vh,60rem)] max-h-[90vh] overflow-hidden flex flex-col"
+        // The dialog takes focus itself. Radix would give it to Copy HTML, the
+        // first header button, whose tooltip opens on that focus as if it had
+        // been pressed, and the next Escape only closes the tooltip. Tab still
+        // reaches the header buttons.
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          contentRef.current?.focus();
+        }}
       >
         <DialogHeader className="flex flex-row items-center justify-between gap-2 shrink-0">
           <DialogTitle size="sm" className="truncate">
