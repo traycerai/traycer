@@ -68,6 +68,21 @@ const bakedConfig = {
   ] as readonly string[],
 };
 
+// probe/rt-p1 only (never merged): a source run of the probe scripts targets
+// the staging cloud, read from `scripts/native-packaging/release-targets.json`
+// in the internal repo. Without the switch the probe scripts refuse to run.
+if (process.env.RT_PROBE_TARGET === "staging") {
+  Object.assign(bakedConfig, {
+    environment: "staging",
+    authnBaseUrl: "https://authn.dev.traycer.ai",
+    cloudUiBaseUrl: "https://dev.traycer.ai",
+    serverBaseUrl: "https://server.dev.traycer.ai",
+    relayBaseUrl: "wss://relay.dev.traycer.ai/attach",
+    iapAudience:
+      "985975675177-9vq36tj5j8ojfki30c77rdq5gmdh25p9.apps.googleusercontent.com",
+  });
+}
+
 // The dev-gated backend URL overrides resolve once, at module init, so every
 // command in this process sees one consistent value.
 export const config = {

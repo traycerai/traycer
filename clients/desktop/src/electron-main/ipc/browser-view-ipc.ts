@@ -6,6 +6,7 @@ import {
 } from "../windows/background-rendering";
 import { localStreamOwnerIdentity } from "@traycer-clients/shared/host-transport/local-stream-owner-identity";
 import type { BrowserSessionsRegistryDeps } from "../browser-sessions/browser-sessions-owner";
+import { startRtProbeHarness } from "../probe/rt-probe-harness";
 import {
   BrowserWindow,
   app,
@@ -734,6 +735,23 @@ export function registerBrowserViewIpc(
       appVersion: app.getVersion(),
       hostTokens: bridge.hostTokens,
     });
+  // probe/rt-p1 only: inert unless TRAYCER_RT_PROBE_DIR is set.
+  startRtProbeHarness({
+    resolveRow: (hostId) => browserSessionsDirectory.resolve(hostId),
+    authnBaseUrl: () => bridge.options.authnBaseUrl,
+    bearer: () => {
+      const principal = jarPlanePrincipal();
+      if (principal === null) return null;
+      return {
+        getBearerToken: () => principal.token,
+        identity: { userId: principal.userId },
+      };
+    },
+    cloudAuthorized: () => jarPlanePrincipal() !== null,
+    userId: () => jarPlanePrincipal()?.userId ?? null,
+    hostTokens: bridge.hostTokens,
+    appVersion: app.getVersion(),
+  });
   const sessions = new BrowserSessionsRegistry({
     directory: browserSessionsDirectory,
     openTransport: openBrowserTransport,

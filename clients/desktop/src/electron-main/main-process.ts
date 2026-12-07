@@ -13,6 +13,7 @@ import { config, DESKTOP_APP_NAME } from "../config";
 import { initLogger, log } from "./app/logger";
 import { resolveDesktopRuntimeIdentity } from "./dev-desktop-runtime";
 import { runDesktopStartup } from "./startup/desktop-startup";
+import { applyRtProbeSwitches } from "./probe/rt-probe-harness";
 import { RESOLUTION_TEST_USER_DATA_DIR_ENV } from "./windows/resolution-test-env";
 
 // Electron keys both the single-instance lock and the entire userData directory
@@ -40,6 +41,8 @@ if (
 ) {
   app.setPath("userData", resolutionTestUserDataDir);
 }
+// probe/rt-p1 only: inert unless TRAYCER_RT_PROBE_DIR is set.
+applyRtProbeSwitches();
 
 // Single-instance lock applies uniformly so deep links and dock relaunches
 // target the primary process. With the dev userData split above, a
