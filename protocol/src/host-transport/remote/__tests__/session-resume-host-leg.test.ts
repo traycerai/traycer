@@ -25,7 +25,11 @@ import {
 } from "../../../framework/index";
 import { SERVES_EVERY_INSTALLED_MAJOR } from "../../../framework/capability-manifest";
 import { buildStreamManifest } from "../../../framework/stream-compat";
-import { loopbackTunnelOpenV10 } from "../../../host/loopback-tunnel";
+import {
+  loopbackTunnelOpenForSessionV10,
+  loopbackTunnelOpenV10,
+} from "../../../host/loopback-tunnel";
+import { streamMethodIsTunnel } from "../../../host/tunnel-stream";
 import {
   defineStreamRpcContract,
   defineVersionedStreamRpcRegistry,
@@ -144,6 +148,12 @@ const streamRegistry: VersionedStreamRpcRegistry =
       1: {
         latestMinor: 0,
         versions: { 0: { contract: loopbackTunnelOpenV10 } },
+      },
+    },
+    "loopbackTunnel.openForSession": {
+      1: {
+        latestMinor: 0,
+        versions: { 0: { contract: loopbackTunnelOpenForSessionV10 } },
       },
     },
     "cursor.subscribe": {
@@ -754,7 +764,10 @@ class FakeHost {
       connection.streamIds.push(message.streamId);
       this.subscribedStreams.push(message.streamId);
       for (const resolve of this.subscriptionWaiters) resolve();
-      if (this.autoTick && json.method !== "loopbackTunnel.open") {
+      if (
+        this.autoTick &&
+        !(typeof json.method === "string" && streamMethodIsTunnel(json.method))
+      ) {
         await this.tickOn(connection, 0);
       }
       return;
@@ -799,6 +812,27 @@ class FakeHost {
       connection.ledger.append(plaintext);
       await this.sealAndDeliver(connection, plaintext);
     }
+  }
+
+  async sendServerStreamFrame(
+    streamId: number,
+    json: Record<string, unknown>,
+  ): Promise<void> {
+    const connection = this.connections.at(-1);
+    if (connection === undefined) throw new Error("no host connection");
+    await this.sendMux(connection, {
+      type: MuxFrameType.STREAM_FRAME,
+      streamId,
+      qos: QosClass.BULK,
+      json,
+      binary: null,
+    });
+  }
+
+  async sendRawServerFrame(frame: EncodeMuxFrameInput): Promise<void> {
+    const connection = this.connections.at(-1);
+    if (connection === undefined) throw new Error("no host connection");
+    await this.sealAndDeliver(connection, encodeMuxFrame(frame));
   }
 
   private async sealAndDeliver(
@@ -1250,6 +1284,106 @@ describe("RemoteSession host-leg resume", () => {
         frame.method === "loopbackTunnel.open",
     );
     expect(subscribe?.qos).toBe(QosClass.BULK);
+  });
+
+  it("negotiates loopbackTunnel.openForSession with tunnel.streams and sends its SUBSCRIBE at BULK QoS", async () => {
+    const fixture = await readyFixture({
+      ...LIVE,
+      advertiseTunnelStreams: true,
+    });
+    const subscribedBefore = fixture.host.subscribedStreams.length;
+    fixture.session.subscribe("loopbackTunnel.openForSession", {
+      port: 3000,
+      address: "127.0.0.1",
+    });
+    await until(
+      () => fixture.host.subscribedStreams.length === subscribedBefore + 1,
+    );
+    expect(
+      fixture.session.getMethodSupport("loopbackTunnel.openForSession"),
+    ).toBe("supported");
+    const subscribe = fixture.host.clientFrames.findLast(
+      (frame) =>
+        frame.type === MuxFrameType.SUBSCRIBE &&
+        frame.method === "loopbackTunnel.openForSession",
+    );
+    expect(subscribe?.qos).toBe(QosClass.BULK);
+  });
+
+  it("sends loopbackTunnel.openForSession frames at BULK QoS and refuses chunked server frames on it", async () => {
+    const fixture = await readyFixture({
+      ...LIVE,
+      advertiseTunnelStreams: true,
+    });
+    const subscribedBefore = fixture.host.subscribedStreams.length;
+    const stream = fixture.session.subscribe("loopbackTunnel.openForSession", {
+      port: 3000,
+      address: "127.0.0.1",
+    });
+    const transitions: Array<{
+      status: StreamConnectionStatus;
+      reason: unknown;
+    }> = [];
+    const receivedKinds: string[] = [];
+    stream.onStatusChange((status, reason) =>
+      transitions.push({ status, reason }),
+    );
+    stream.onServerFrame((envelope) => {
+      if (typeof envelope.kind === "string") receivedKinds.push(envelope.kind);
+    });
+    await until(
+      () => fixture.host.subscribedStreams.length === subscribedBefore + 1,
+    );
+    const streamId = fixture.host.subscribedStreams.at(-1);
+    if (streamId === undefined) throw new Error("expected subscribed streamId");
+
+    await fixture.host.sendServerStreamFrame(streamId, {
+      kind: "accept",
+      hasBinaryPayload: false,
+    });
+    await until(() => receivedKinds.includes("accept"));
+
+    stream.sendClientFrame(
+      { kind: "data", hasBinaryPayload: true },
+      new Uint8Array([9]),
+    );
+    await until(() =>
+      fixture.host.clientFrames.some(
+        (frame) =>
+          frame.type === MuxFrameType.STREAM_FRAME &&
+          frame.streamId === streamId,
+      ),
+    );
+    const clientData = fixture.host.clientFrames.findLast(
+      (frame) =>
+        frame.type === MuxFrameType.STREAM_FRAME && frame.streamId === streamId,
+    );
+    expect(clientData?.qos).toBe(QosClass.BULK);
+
+    await fixture.host.sendRawServerFrame({
+      type: MuxFrameType.STREAM_FRAME,
+      streamId,
+      seq: 1,
+      qos: QosClass.BULK,
+      chunked: true,
+      chunkFirst: true,
+      chunkLast: false,
+      compressed: false,
+      json: null,
+      binary: new Uint8Array([1, 2, 3]),
+    });
+    await until(() => transitions.some((entry) => entry.status === "closed"));
+    expect(transitions).toContainEqual(
+      expect.objectContaining({
+        status: "closed",
+        reason: expect.objectContaining({
+          kind: "fatalError",
+          details: expect.objectContaining({
+            code: "STREAM_FRAME_NOT_ALLOWED",
+          }),
+        }),
+      }),
+    );
   });
 
   describe("resume on host_attached", () => {
