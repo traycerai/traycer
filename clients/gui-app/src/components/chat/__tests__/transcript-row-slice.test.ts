@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  constrainTranscriptRowSliceForPinnedRows,
+  hasPinnedRowInTranscriptRowSlice,
   planTranscriptRowSlice,
   resolveTranscriptRowSlice,
   seatTranscriptRowSliceAround,
@@ -346,5 +348,114 @@ describe("planTranscriptRowSlice", () => {
         following: false,
       }),
     ).toBeNull();
+  });
+});
+
+describe("pinned rows in transcript row slices", () => {
+  const rows = rowRange(100);
+  const heightOf = (): number => 10;
+  // limit = 500px (50 rows), span = 250px (25 rows), margin = 62.5px
+  const budget: TranscriptRowSliceBudget = {
+    limit: 500,
+    span: 250,
+    margin: 62.5,
+  };
+  const headSlice = resolveTranscriptRowSlice(rows, {
+    first: null,
+    last: edge(24),
+  });
+
+  it("scopes the pin guard to rows present in this list's current slice", () => {
+    expect(
+      hasPinnedRowInTranscriptRowSlice(rows, headSlice, ["other-tile-row"]),
+    ).toBe(false);
+    expect(hasPinnedRowInTranscriptRowSlice(rows, headSlice, ["row-60"])).toBe(
+      false,
+    );
+    expect(hasPinnedRowInTranscriptRowSlice(rows, headSlice, ["row-10"])).toBe(
+      true,
+    );
+  });
+
+  it("leaves an explicit reveal unchanged when pinned keys belong to another list", () => {
+    const candidate = seatTranscriptRowSliceAtTail(rows, heightOf, budget);
+
+    const constrained = constrainTranscriptRowSliceForPinnedRows({
+      rows,
+      current: headSlice,
+      candidate,
+      targetIndex: rows.length - 1,
+      pinnedKeys: ["other-tile-row"],
+      heightOf,
+      budget,
+    });
+
+    expect(constrained).toBe(candidate);
+  });
+
+  it("expands a nearby explicit reveal to keep a mounted pinned row inside the slice", () => {
+    const candidate = seatTranscriptRowSliceAround(rows, 40, heightOf, budget);
+
+    const constrained = constrainTranscriptRowSliceForPinnedRows({
+      rows,
+      current: headSlice,
+      candidate,
+      targetIndex: 40,
+      pinnedKeys: ["row-10"],
+      heightOf,
+      budget,
+    });
+
+    expect(constrained).not.toBeNull();
+    const resolved = resolveTranscriptRowSlice(
+      rows,
+      constrained ?? WHOLE_TRANSCRIPT_SLICE,
+    );
+    expect(resolved.start).toBeLessThanOrEqual(10);
+    expect(resolved.end).toBeGreaterThan(40);
+    expect((resolved.end - resolved.start) * 10).toBeLessThanOrEqual(
+      budget.limit,
+    );
+  });
+
+  it("trims candidate overhang past the target when needed to keep both pin and target within budget.limit", () => {
+    const candidate = seatTranscriptRowSliceAround(rows, 52, heightOf, budget);
+
+    const constrained = constrainTranscriptRowSliceForPinnedRows({
+      rows,
+      current: headSlice,
+      candidate,
+      targetIndex: 52,
+      pinnedKeys: ["row-10"],
+      heightOf,
+      budget,
+    });
+
+    expect(constrained).not.toBeNull();
+    const resolved = resolveTranscriptRowSlice(
+      rows,
+      constrained ?? WHOLE_TRANSCRIPT_SLICE,
+    );
+    expect(resolved.start).toBeLessThanOrEqual(10);
+    expect(resolved.end).toBeGreaterThan(52);
+    expect((resolved.end - resolved.start) * 10).toBeLessThanOrEqual(
+      budget.limit,
+    );
+  });
+
+  it("refuses to replace the slice when the target and mounted pinned row cannot both fit under budget.limit", () => {
+    const candidate = seatTranscriptRowSliceAtTail(rows, heightOf, budget);
+
+    const constrained = constrainTranscriptRowSliceForPinnedRows({
+      rows,
+      current: headSlice,
+      candidate,
+      targetIndex: rows.length - 1,
+      pinnedKeys: ["row-5"],
+      heightOf,
+      budget,
+    });
+
+    expect(constrained).toBeNull();
   });
 });

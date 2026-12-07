@@ -40,6 +40,8 @@ import {
 } from "@/components/chat/chat-transcript-row-height-memory";
 import { unhydratedRowCount } from "@/stores/chats/transcript-window";
 import {
+  constrainTranscriptRowSliceForPinnedRows,
+  hasPinnedRowInTranscriptRowSlice,
   planTranscriptRowSlice,
   resolveTranscriptRowSlice,
   seatTranscriptRowSliceAround,
@@ -2831,69 +2833,111 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     },
     [],
   );
-  /**
-   * Re-seats the slice around a chat row the list does not hold, and runs
-   * `then` once it does. `false` when there is nothing to re-seat for: the
-   * slice holds the row already (its list index may not be published yet),
-   * nothing caps the list, or the chat has no such row yet. A re-seat that
-   * would leave the slice where it is commits nothing, so `then` would never
-   * run.
-   */
-  const revealRowInSlice = useCallback(
-    (rowKey: string, then: () => void): boolean => {
-      const budget = readRowSliceBudget();
-      if (budget === null) return false;
-      const rows = chatRowsRef.current;
-      const chatIndex = rows.findIndex((row) => row.key === rowKey);
-      if (chatIndex === -1) return false;
-      const resolved = resolvedRowSliceRef.current;
-      if (chatIndex >= resolved.start && chatIndex < resolved.end) return false;
-      reseatRowSlice(
-        seatTranscriptRowSliceAround(
-          rows,
-          chatIndex,
-          readRowSliceHeights(),
-          budget,
-        ),
-        then,
-      );
-      return true;
-    },
-    [readRowSliceBudget, readRowSliceHeights, reseatRowSlice],
-  );
-  /**
-   * Re-seats the slice at the chat's first or latest row, and runs `then` once
-   * the list holds it. `false` when the list already reaches that end.
-   */
-  const revealChatEnd = useCallback(
-    (end: "head" | "tail", then: () => void): boolean => {
-      const resolved = resolvedRowSliceRef.current;
-      if (end === "tail" ? resolved.touchesTail : resolved.touchesHead) {
-        return false;
-      }
-      const rows = chatRowsRef.current;
-      const budget = readRowSliceBudget();
-      const heights = readRowSliceHeights();
-      // With no cap the list holds the whole chat, so only a slice seated
-      // under a cap can stop short of an end.
-      let next = WHOLE_TRANSCRIPT_SLICE;
-      if (budget !== null && end === "tail") {
-        next = seatTranscriptRowSliceAtTail(rows, heights, budget);
-      } else if (budget !== null) {
-        next = seatTranscriptRowSliceAtHead(rows, heights, budget);
-      }
-      reseatRowSlice(next, then);
-      return true;
-    },
-    [readRowSliceBudget, readRowSliceHeights, reseatRowSlice],
-  );
-  // A row whose MCP App is fullscreen must stay mounted (`overlay-owner.ts`),
-  // so the slice holds still while one is.
+  // A row with a fullscreen MCP App, expanded artifact, or open anchored
+  // comment draft must stay mounted (`overlay-owner.ts`), so neither automatic
+  // slides nor explicit reveals may unmount a pinned row in this list.
   const fullscreenPinnedRowKeys = useFullscreenPinnedRowKeys();
   const fullscreenPinnedRowKeysRef = useRef(fullscreenPinnedRowKeys);
   useLayoutEffect(() => {
     fullscreenPinnedRowKeysRef.current = fullscreenPinnedRowKeys;
   }, [fullscreenPinnedRowKeys]);
+  /**
+   * Re-seats the slice around a chat row the list does not hold, and runs
+   * `then` once it does.
+   *
+   * - `"revealing"`: slice re-seated and `then` queued for commit.
+   * - `"blocked"`: row sits outside this slice, and moving to it would unmount
+   *   a pinned row held in this list (`overlay-owner.ts`), so the slice stays.
+   * - `"unchanged"`: nothing to re-seat for (already in slice, uncapped list,
+   *   or chat has no such row yet).
+   */
+  const revealRowInSlice = useCallback(
+    (
+      rowKey: string,
+      then: () => void,
+    ): "revealing" | "blocked" | "unchanged" => {
+      const budget = readRowSliceBudget();
+      if (budget === null) return "unchanged";
+      const rows = chatRowsRef.current;
+      const chatIndex = rows.findIndex((row) => row.key === rowKey);
+      if (chatIndex === -1) return "unchanged";
+      const resolved = resolvedRowSliceRef.current;
+      if (chatIndex >= resolved.start && chatIndex < resolved.end) {
+        return "unchanged";
+      }
+      const heights = readRowSliceHeights();
+      const candidate = seatTranscriptRowSliceAround(
+        rows,
+        chatIndex,
+        heights,
+        budget,
+      );
+      const constrained = constrainTranscriptRowSliceForPinnedRows({
+        rows,
+        current: resolved,
+        candidate,
+        targetIndex: chatIndex,
+        pinnedKeys: fullscreenPinnedRowKeysRef.current,
+        heightOf: heights,
+        budget,
+      });
+      if (constrained === null) return "blocked";
+      reseatRowSlice(constrained, then);
+      return "revealing";
+    },
+    [readRowSliceBudget, readRowSliceHeights, reseatRowSlice],
+  );
+  const revealRowInSliceForFind = useCallback(
+    (rowKey: string, then: () => void): boolean =>
+      revealRowInSlice(rowKey, then) === "revealing",
+    [revealRowInSlice],
+  );
+  /**
+   * Re-seats the slice at the chat's first or latest row, and runs `then` once
+   * the list holds it.
+   *
+   * - `"in-slice"`: the list already reaches that end.
+   * - `"revealing"`: slice re-seated and `then` queued for commit.
+   * - `"blocked"`: moving to that end would unmount a pinned row held in this
+   *   list, so callers must neither replace the slice nor treat the slice edge
+   *   as the chat's end.
+   */
+  const revealChatEnd = useCallback(
+    (
+      end: "head" | "tail",
+      then: () => void,
+    ): "in-slice" | "revealing" | "blocked" => {
+      const resolved = resolvedRowSliceRef.current;
+      if (end === "tail" ? resolved.touchesTail : resolved.touchesHead) {
+        return "in-slice";
+      }
+      const rows = chatRowsRef.current;
+      const budget = readRowSliceBudget();
+      if (budget === null) {
+        // With no cap the list holds the whole chat (including any pinned row).
+        reseatRowSlice(WHOLE_TRANSCRIPT_SLICE, then);
+        return "revealing";
+      }
+      const heights = readRowSliceHeights();
+      const candidate =
+        end === "tail"
+          ? seatTranscriptRowSliceAtTail(rows, heights, budget)
+          : seatTranscriptRowSliceAtHead(rows, heights, budget);
+      const constrained = constrainTranscriptRowSliceForPinnedRows({
+        rows,
+        current: resolved,
+        candidate,
+        targetIndex: end === "tail" ? rows.length - 1 : 0,
+        pinnedKeys: fullscreenPinnedRowKeysRef.current,
+        heightOf: heights,
+        budget,
+      });
+      if (constrained === null) return "blocked";
+      reseatRowSlice(constrained, then);
+      return "revealing";
+    },
+    [readRowSliceBudget, readRowSliceHeights, reseatRowSlice],
+  );
   const cancelRowSliceRestWaitRef = useRef<(() => void) | null>(null);
   // The latest `checkRowSlice`, for the rest wait it arms to call back into.
   const checkRowSliceRef = useRef<(atRest: boolean) => void>(() => undefined);
@@ -2916,7 +2960,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         afterRowSliceCommitRef.current !== null ||
         inFlightNavigationSettleRef.current !== null ||
         pendingHydrationRestoreAnchorIdRef.current !== null ||
-        fullscreenPinnedRowKeysRef.current.length > 0
+        hasPinnedRowInTranscriptRowSlice(
+          chatRowsRef.current,
+          resolvedRowSliceRef.current,
+          fullscreenPinnedRowKeysRef.current,
+        )
       ) {
         cancelRestWait();
         return;
@@ -3113,6 +3161,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       // to a newer operation.
       activeAnimatedImperativeScrollGenerationRef.current = null;
       anchorUserScrollGenerationRef.current += 1;
+      // Supersede any reveal continuation still waiting for a slice commit so
+      // it does not jump the list after the reader has already interacted.
+      afterRowSliceCommitRef.current = null;
       // A bare pointer preflight is not yet a published reading position: the
       // restore converging keeps its measured target, so a subsequent
       // strict-bottom landing can still prove it moved past that frozen target
@@ -3323,7 +3374,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // the list scrolled through are gone, so there is nothing to scroll past.
   const scrollToEnd = useCallback(
     (animated: boolean, cause: ChatEndNavigationCause): void => {
-      if (revealChatEnd("tail", () => scrollListToEnd(false, cause))) return;
+      if (
+        revealChatEnd("tail", () => scrollListToEnd(false, cause)) !==
+        "in-slice"
+      ) {
+        return;
+      }
       scrollListToEnd(animated, cause);
     },
     [revealChatEnd, scrollListToEnd],
@@ -3436,7 +3492,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           checkRowSlice(true);
         }
       };
-      if (scrollAction === "top" && revealChatEnd("head", applyToTimeline)) {
+      if (
+        scrollAction === "top" &&
+        revealChatEnd("head", applyToTimeline) !== "in-slice"
+      ) {
         return;
       }
       applyToTimeline();
@@ -4121,13 +4180,15 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       if (initialIndex === undefined) {
         // A row of the chat outside the list's slice: re-seat around it and
         // restore from there. Issued, as far as the caller is concerned.
-        return revealRowInSlice(messageId, () => {
-          restorePersistedTimelineLocationRef.current(
-            messageId,
-            viewOffset,
-            policy,
-          );
-        });
+        return (
+          revealRowInSlice(messageId, () => {
+            restorePersistedTimelineLocationRef.current(
+              messageId,
+              viewOffset,
+              policy,
+            );
+          }) === "revealing"
+        );
       }
 
       activeNavigationSettleCleanupRef.current?.cancel();
@@ -5103,7 +5164,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       // The top is the chat's first row, which a slice seated further down
       // does not hold. Not animated across the re-seat: the rows in between
       // are gone.
-      if (revealChatEnd("head", () => toFirstRow(false))) return;
+      if (revealChatEnd("head", () => toFirstRow(false)) !== "in-slice") {
+        return;
+      }
       toFirstRow(event.animated);
     };
     container.addEventListener(ScrollToTopRequestEvent.type, answerScrollToTop);
@@ -5232,14 +5295,19 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       if (rawSavedTabState === null) return;
       // A saved row the chat holds outside the list's slice: re-seat around
       // it, and this effect lands it when the rows change.
-      if (revealRowInSlice(anchorId, () => undefined)) return;
+      if (revealRowInSlice(anchorId, () => undefined) !== "unchanged") return;
       const rowKeys = chatRows.map((row) => row.key);
       if (savedAnchorTurnWasSplit(rawSavedTabState, rowKeys)) {
         replaySplitTurnAnchor(rawSavedTabState, rowKeys);
         return;
       }
       const owner = savedChatTabAnchorRowKey(rawSavedTabState, rowKeys);
-      if (owner !== null && revealRowInSlice(owner, () => undefined)) return;
+      if (
+        owner !== null &&
+        revealRowInSlice(owner, () => undefined) !== "unchanged"
+      ) {
+        return;
+      }
       const ownerIndex =
         owner === null ? undefined : rowIndexByKeyRef.current.get(owner);
       if (ownerIndex === undefined) {
@@ -5364,7 +5432,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     requestIndexJump: requestFindIndexJump,
     requestIndexRead: setFindIndexRead,
     rowIndexByKeyRef,
-    revealRowInSlice,
+    revealRowInSlice: revealRowInSliceForFind,
     getScroller,
     scrollToLocation: issueFreeTimelineNavigation,
     cancelManualNavigation: releaseForExplicitNavigation,

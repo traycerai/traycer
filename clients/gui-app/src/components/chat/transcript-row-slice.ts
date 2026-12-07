@@ -334,3 +334,112 @@ function changed(
   if (next.start === resolved.start && next.end === resolved.end) return null;
   return { slice, urgent };
 }
+
+function pinnedIndicesInSlice(
+  rows: readonly TranscriptListRow[],
+  resolved: ResolvedTranscriptRowSlice,
+  pinnedKeys: readonly string[],
+): { readonly min: number; readonly max: number } | null {
+  if (pinnedKeys.length === 0 || resolved.end <= resolved.start) return null;
+  const pinned = new Set(pinnedKeys);
+  let min = -1;
+  let max = -1;
+  for (let index = resolved.start; index < resolved.end; index += 1) {
+    if (!pinned.has(rows[index].key)) continue;
+    if (min === -1) min = index;
+    max = index;
+  }
+  return min === -1 ? null : { min, max };
+}
+
+/**
+ * Whether any window-global pinned row (`useFullscreenPinnedRowKeys`) lives
+ * inside this list's currently mounted slice.
+ */
+export function hasPinnedRowInTranscriptRowSlice(
+  rows: readonly TranscriptListRow[],
+  resolved: ResolvedTranscriptRowSlice,
+  pinnedKeys: readonly string[],
+): boolean {
+  return pinnedIndicesInSlice(rows, resolved, pinnedKeys) !== null;
+}
+
+function rangeHeight(
+  start: number,
+  end: number,
+  heightOf: (chatIndex: number) => number,
+): number {
+  let total = 0;
+  for (let index = start; index < end; index += 1) {
+    total += heightOf(index);
+  }
+  return total;
+}
+
+/**
+ * Ensures an explicit slice move keeps every pinned row mounted in `current`
+ * (an open comment draft composer or fullscreen overlay) inside the new slice
+ * while staying within `budget.limit`.
+ *
+ * Returns `candidate` unchanged when this list holds no pinned row or
+ * `candidate` already contains them all; expands (and trims past `targetIndex`
+ * if needed) when both the target and all mounted pinned rows fit within
+ * `budget.limit`; returns `null` when no slice under `budget.limit` can keep
+ * them mounted together.
+ */
+export function constrainTranscriptRowSliceForPinnedRows(input: {
+  readonly rows: readonly TranscriptListRow[];
+  readonly current: ResolvedTranscriptRowSlice;
+  readonly candidate: TranscriptRowSlice;
+  readonly targetIndex: number;
+  readonly pinnedKeys: readonly string[];
+  readonly heightOf: (chatIndex: number) => number;
+  readonly budget: TranscriptRowSliceBudget;
+}): TranscriptRowSlice | null {
+  const {
+    rows,
+    current,
+    candidate,
+    targetIndex,
+    pinnedKeys,
+    heightOf,
+    budget,
+  } = input;
+  if (rows.length === 0) return candidate;
+  const pinnedSpan = pinnedIndicesInSlice(rows, current, pinnedKeys);
+  if (pinnedSpan === null) return candidate;
+  const resolvedCandidate = resolveTranscriptRowSlice(rows, candidate);
+  if (
+    resolvedCandidate.start <= pinnedSpan.min &&
+    resolvedCandidate.end > pinnedSpan.max
+  ) {
+    return candidate;
+  }
+  const target = Math.max(0, Math.min(targetIndex, rows.length - 1));
+  const requiredStart = Math.min(target, pinnedSpan.min);
+  const requiredEnd = Math.max(target, pinnedSpan.max) + 1;
+  if (rangeHeight(requiredStart, requiredEnd, heightOf) > budget.limit) {
+    return null;
+  }
+  let start = Math.min(resolvedCandidate.start, requiredStart);
+  let end = Math.max(resolvedCandidate.end, requiredEnd);
+  let total = rangeHeight(start, end, heightOf);
+  while (total > budget.limit && (start < requiredStart || end > requiredEnd)) {
+    const canTrimStart = start < requiredStart;
+    const canTrimEnd = end > requiredEnd;
+    if (
+      canTrimStart &&
+      (!canTrimEnd || requiredStart - start >= end - requiredEnd)
+    ) {
+      total -= heightOf(start);
+      start += 1;
+    } else {
+      end -= 1;
+      total -= heightOf(end);
+    }
+  }
+  return {
+    first: start === 0 ? null : edgeAt(rows, start),
+    last: end === rows.length ? null : edgeAt(rows, end - 1),
+  };
+}

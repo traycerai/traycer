@@ -180,6 +180,7 @@ export function ChatTurnMinimap(props: ChatTurnMinimapProps) {
     const next = resolveChatTurnMinimapCurrentIndex(
       {
         ...rawState,
+        sliceRange: { start: listStart, end: listStart + rawState.data.length },
         positionAtIndex: (rowIndex) => {
           const index = listIndex(rowIndex);
           return index === null ? undefined : rawState.positionAtIndex(index);
