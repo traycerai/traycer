@@ -6,7 +6,6 @@ import android.content.Context;
 import android.os.Build;
 import android.os.Process;
 import com.getcapacitor.CapConfig;
-import io.sentry.Sentry;
 import io.sentry.android.core.SentryAndroid;
 import io.sentry.android.core.SentryAndroidOptions;
 import java.io.File;
@@ -127,9 +126,8 @@ final class NativeCrashReporting {
         // `:hostpage` keeps for its own freezes.
         options.setAnrEnabled(mainProcess || Build.VERSION.SDK_INT < Build.VERSION_CODES.R);
         options.setTombstoneEnabled(mainProcess);
-        // Reports the main process caches, its web view report included, are
-        // sent by its own next start. What `:hostpage` caches waits for the
-        // next host page to open.
+        // What a process caches, its web view report included, is sent at
+        // that process's next start: the app's, or the next host page's.
         if (!mainProcess) options.setCacheDirPath(new File(context.getCacheDir(), HOST_PAGE_CACHE_DIR).getAbsolutePath());
 
         options.setBeforeSend((event, hint) ->
@@ -137,13 +135,8 @@ final class NativeCrashReporting {
     }
 
     /** See {@link WebContentProcessGone#storeForNextStart}; nothing while reporting is off. */
-    static void reportMainWebViewGone(boolean crashed) {
-        if (started != null) WebContentProcessGone.storeForNextStart(started, crashed);
-    }
-
-    /** The host page's process lives on, so its report is captured as usual. */
-    static void reportHostPageWebViewGone(boolean crashed) {
-        Sentry.captureEvent(WebContentProcessGone.event(WebContentProcessGone.WEBVIEW_HOST_PAGE, crashed));
+    static void reportWebContentProcessGone(String webView, boolean crashed) {
+        if (started != null) WebContentProcessGone.storeForNextStart(started, webView, crashed);
     }
 
     private static String processName(Context context) {

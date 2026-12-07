@@ -14,7 +14,7 @@ import com.getcapacitor.WebViewListener;
 final class WebContentProcessGoneListener extends WebViewListener {
     @Override
     public boolean onRenderProcessGone(WebView webView, RenderProcessGoneDetail detail) {
-        NativeCrashReporting.reportMainWebViewGone(detail.didCrash());
+        NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_MAIN, detail.didCrash());
         return false;
     }
 }

@@ -6,23 +6,28 @@ import io.sentry.SentryEnvelope;
 import io.sentry.SentryEvent;
 import io.sentry.SentryLevel;
 import io.sentry.SentryOptions;
+import io.sentry.cache.EnvelopeCache;
 import io.sentry.protocol.Mechanism;
 import io.sentry.protocol.Message;
 import io.sentry.protocol.SentryException;
-import java.io.IOException;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStream;
 import java.util.Collections;
 import java.util.List;
 
 /**
  * One report when a web view's content process ends, crashed or killed.
  *
- * <p>The host page's process lives on, so its report is an ordinary capture.
- * The app's own web view is different: WebView ends the whole app as soon as
- * its listeners return, before the SDK's single sending thread, which may
- * still be busy with an earlier envelope, has written a capture to disk. So
- * that report is built here and written straight into the SDK's envelope
- * cache, which the SDK sends from at the next start, as it does the reports
- * it reads from Android's exit record.
+ * <p>Neither web view's app process outlives the incident for long: WebView
+ * ends the whole app as soon as the main web view's listener returns, and the
+ * host page closes and ends `:hostpage`. A capture waits for the SDK's single
+ * sending thread, which may still be busy with an earlier envelope, so it
+ * could be lost with the process. The report is instead built here and
+ * written straight into the SDK's envelope cache of the process it happened
+ * in, which the SDK sends from at that process's next start (the app's, or
+ * the next host page's), as it does the reports it reads from Android's exit
+ * record.
  */
 final class WebContentProcessGone {
     static final String MESSAGE = "Web view content process ended";
@@ -35,6 +40,9 @@ final class WebContentProcessGone {
     static final String WEBVIEW_HOST_PAGE = "host_page";
 
     private static final String UNHANDLED_RENDERER_ABORT = "crash wasn't handled by all associated";
+    // The SDK's sender reads only `*.envelope` files and deletes one it cannot
+    // parse, so the report is written under this suffix and renamed whole.
+    private static final String WRITING_SUFFIX = ".tmp";
 
     private WebContentProcessGone() {}
 
@@ -51,25 +59,37 @@ final class WebContentProcessGone {
     }
 
     /**
-     * The app's own web view, on the main thread before WebView ends the app.
-     * The event gets what the SDK's client would give it before `beforeSend`
-     * (its event processors: release, environment, the commit tag, the device,
-     * OS and app contexts), then the same projection, and is written to disk
-     * before this returns. Serialised now, it names this build even when the
-     * next start is an updated app.
+     * From the web view's callback, on the main thread, before the process
+     * ends. The event gets what the SDK's client would give it before
+     * `beforeSend` (its event processors: release, environment, the commit
+     * tag, the device, OS and app contexts), then the same projection, and is
+     * on disk under its final name before this returns. Serialised now, it
+     * names this build even when the next start is an updated app.
      */
-    static void storeForNextStart(SentryOptions options, boolean crashed) {
-        SentryEvent event = event(WEBVIEW_MAIN, crashed);
+    static void storeForNextStart(SentryOptions options, String webView, boolean crashed) {
+        SentryEvent event = event(webView, crashed);
         Hint hint = new Hint();
         for (EventProcessor processor : options.getEventProcessors()) {
             event = processor.process(event, hint);
             if (event == null) return;
         }
-        try {
+        String cacheDir = options.getCacheDirPath();
+        if (cacheDir == null) return;
+        File directory = new File(cacheDir);
+        directory.mkdirs();
+        String name = event.getEventId() + EnvelopeCache.SUFFIX_ENVELOPE_FILE;
+        File writing = new File(directory, name + WRITING_SUFFIX);
+        try (OutputStream out = new FileOutputStream(writing)) {
             SentryEnvelope envelope = SentryEnvelope.from(options.getSerializer(), CrashReportProjection.project(event), options.getSdkVersion());
-            options.getEnvelopeDiskCache().storeEnvelope(envelope, hint);
-        } catch (IOException e) {
-            options.getLogger().log(SentryLevel.ERROR, "Could not store the web view report", e);
+            options.getSerializer().serialize(envelope, out);
+        } catch (Exception e) {
+            options.getLogger().log(SentryLevel.ERROR, "Could not write the web view report", e);
+            writing.delete();
+            return;
+        }
+        if (!writing.renameTo(new File(directory, name))) {
+            options.getLogger().log(SentryLevel.ERROR, "Could not store the web view report");
+            writing.delete();
         }
     }
 

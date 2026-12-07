@@ -154,32 +154,34 @@ device. Android sets no `android:screenOrientation`.
   and below Android 11 ANRs from a watchdog in every process), no sessions,
   tracing, replay, screenshots, network breadcrumbs or client reports.
   `beforeSend` rebuilds every event from an allow-list: the exception's type,
-  its wording as written (email addresses masked) and the stack, threads
-  with their names, the page's approved `device` / `os` / `app` fields plus
-  the memory readings the SDK takes (Android: `memory_size`, `free_memory`,
-  `low_memory`), the `commit` and `webview` tags, lifecycle breadcrumbs,
-  binary paths cut to the file name, and
-  `sdk.settings.infer_ip: "never"` (without it Sentry stores the IP of an
-  Apple event; Android's SDK sends no such setting and no IP is stored for
-  its events). Only emails are masked, so native code that throws or traps
-  keeps a credential, a raw object dump or a URL's path or query out of its
-  message. A lifecycle breadcrumb, live or persisted, leaves only with one
-  of the SDK's states or a class-name `screen`, and the type, level and time
-  the SDK gives it. A fingerprint
-  leaves only from a fixed list: the web view report's, and on Android also
-  the SDK's own ANR fingerprints. Keep it closed: a field it does not name
-  never leaves the phone. One more report, `Web view content process ended` at
-  level error with tag `webview` (`main` / `host_page`; Android adds
-  `render_process`: `crashed` / `killed`), when a web view's content process
-  dies; recovery is what it was (iOS: `SandboxNavigationGuard` forwards to
-  Capacitor's handler, `HostPageViewController` closes the page; Android:
+  its wording and the stack, threads with their names, the page's approved
+  `device` / `os` / `app` fields plus the memory readings the SDK takes
+  (Android: `memory_size`, `free_memory`, `low_memory`), the `commit` and
+  `webview` tags, lifecycle breadcrumbs, binary paths cut to the file name, and
+  `sdk.settings.infer_ip: "never"` (without it Sentry stores the IP of an Apple
+  event; Android's SDK sends no such setting and no IP is stored for its
+  events). Native crash wording and thread names are sent as written, with email
+  addresses in any script masked as `<email>`, and nothing else masked: our own
+  native code keeps credentials, object dumps and URL paths out of its messages,
+  and the SDK's and the platform's wording is sent as it is. A lifecycle
+  breadcrumb, live or persisted, leaves only with one of the SDK's states or a
+  class-name `screen`, and the type, level and time the SDK gives it. A
+  fingerprint leaves only from a fixed list: the web view report's, and on
+  Android also the SDK's own ANR fingerprints. Keep it closed: a field it does
+  not name never leaves the phone. One more report,
+  `Web view content process ended` at level error with tag `webview` (`main` /
+  `host_page`; Android adds `render_process`: `crashed` / `killed`), when a web
+  view's content process dies; recovery is what it was (iOS:
+  `SandboxNavigationGuard` forwards to Capacitor's handler,
+  `HostPageViewController` closes the page; Android:
   `WebContentProcessGoneListener` lets WebView end the app as before, and
-  `HostPageActivity` closes the page). On Android the app ends right after
-  the main web view's callback, so `WebContentProcessGone.java` writes that
-  report, already projected, straight into the SDK's envelope cache and the
-  next start sends it; the host page's is captured as usual. WebView's abort
-  after a crash, a native crash on Android 12+, is always dropped. `:hostpage`
-  keeps its own SDK cache folder. Native stacks are unreadable in Sentry
+  `HostPageActivity` closes the page). On Android the process ends right after
+  the callback (WebView ends the app; the host page ends `:hostpage`), so
+  `WebContentProcessGone.java` writes the report, already projected, into that
+  process's SDK envelope cache, and its next start (the app's, or the next host
+  page's) sends it. WebView's abort after a crash, a native crash on Android
+  12+, is always dropped. `:hostpage` keeps its own SDK cache folder. Native
+  stacks are unreadable in Sentry
   unless the release lane uploads the archive's dSYMs (Release builds
   `dwarf-with-dsym`) and the R8 mapping under the UUID it passes as the
   Gradle property `sentryProguardUuid` (the manifest's

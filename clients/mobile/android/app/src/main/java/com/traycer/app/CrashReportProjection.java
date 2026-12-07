@@ -23,7 +23,8 @@ import java.util.regex.Pattern;
  * What a native report may carry, rebuilt from an allow-list: anything not
  * named here is left behind, so a field a newer SDK adds never leaves the
  * phone by default. Where it failed (types, frames, named threads, the images
- * they ran in) and an exception's own wording with any email address masked.
+ * they ran in) and an exception's own wording, with any email address in a
+ * thread name or the wording masked.
  * Any message but the app's own fixed text, the person, the account, the
  * installation id and the device's own details stay behind. The contexts kept
  * are the ones the page reports (`src/sentry.ts`), plus the device's memory.
@@ -49,7 +50,13 @@ final class CrashReportProjection {
     );
     // An activity's class name: anything else in `screen` could be data.
     private static final Pattern CLASS_NAME = Pattern.compile("[A-Za-z_$][A-Za-z0-9_$]*(\\.[A-Za-z_$][A-Za-z0-9_$]*)*");
-    private static final Pattern EMAIL = Pattern.compile("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}");
+    // An email address in any script, as the iPhone masks it: letters, marks
+    // and digits of any alphabet, the full-width at sign and the full-width
+    // and ideographic stops some scripts use between domain labels.
+    private static final Pattern EMAIL = Pattern.compile(
+        "[\\p{L}\\p{M}\\p{N}._%+!#$&'*/=?^`{|}~-]+[@\\uFF20][\\p{L}\\p{M}\\p{N}-]+"
+            + "(?:[.\\uFF0E\\u3002\\uFF61][\\p{L}\\p{M}\\p{N}-]+)*[.\\uFF0E\\u3002\\uFF61][\\p{L}\\p{M}\\p{N}-]{2,}"
+    );
 
     private CrashReportProjection() {}
 
@@ -137,7 +144,7 @@ final class CrashReportProjection {
     private static SentryException exception(SentryException source) {
         SentryException kept = new SentryException();
         kept.setType(source.getType());
-        if (source.getValue() != null) kept.setValue(EMAIL.matcher(source.getValue()).replaceAll("<email>"));
+        kept.setValue(maskEmails(source.getValue()));
         kept.setModule(source.getModule());
         kept.setThreadId(source.getThreadId());
         if (source.getMechanism() != null) {
@@ -153,7 +160,7 @@ final class CrashReportProjection {
     private static SentryThread thread(SentryThread source) {
         SentryThread kept = new SentryThread();
         kept.setId(source.getId());
-        kept.setName(source.getName());
+        kept.setName(maskEmails(source.getName()));
         kept.setCrashed(source.isCrashed());
         kept.setCurrent(source.isCurrent());
         kept.setMain(source.isMain());
@@ -228,6 +235,10 @@ final class CrashReportProjection {
         Object screen = source.getData("screen");
         if (screen != null) kept.setData("screen", screen);
         return kept;
+    }
+
+    private static String maskEmails(String text) {
+        return text == null ? null : EMAIL.matcher(text).replaceAll("<email>");
     }
 
     /**
