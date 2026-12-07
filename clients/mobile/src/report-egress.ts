@@ -457,8 +457,13 @@ function maskedArgumentOf(argument: unknown): string {
 // How many elements a tap's description names, the tapped one included; the
 // SDK's own description stops at the same depth.
 const TAP_TARGET_DEPTH = 5;
-const TEST_ID_PATTERN = "[A-Za-z0-9_.:-]{1,120}";
+// Lowercase words and numbers joined by hyphens, as gui-app's own test ids
+// and the uuids in them are. A few test ids embed a file or worktree path, a
+// repo, a PR's owner or a variable's name, and those carry a `/`, `.`, `:`,
+// `_` or a capital letter; such an element is named by its tag alone.
+const TEST_ID_PATTERN = "[a-z0-9]+(?:-[a-z0-9]+)*";
 const TEST_ID = new RegExp(`^${TEST_ID_PATTERN}$`, "u");
+const TEST_ID_MAX_LENGTH = 120;
 const TAP_TARGET_ELEMENT = `[a-z][a-z0-9-]{0,63}(?:\\[data-testid="${TEST_ID_PATTERN}"\\])?`;
 const TAP_TARGET = new RegExp(
   `^${TAP_TARGET_ELEMENT}(?: > ${TAP_TARGET_ELEMENT}){0,${TAP_TARGET_DEPTH - 1}}$`,
@@ -486,7 +491,9 @@ export function tapTargetOf(element: Element): string {
     const tag = current.tagName.toLowerCase();
     const testId = current.getAttribute("data-testid");
     path.unshift(
-      testId !== null && TEST_ID.test(testId)
+      testId !== null &&
+        testId.length <= TEST_ID_MAX_LENGTH &&
+        TEST_ID.test(testId)
         ? `${tag}[data-testid="${testId}"]`
         : tag,
     );
