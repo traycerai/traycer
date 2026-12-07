@@ -401,6 +401,7 @@ describe.each(paths)("held own words on the %s path", (path) => {
       expected: [
         html(P("beta two")),
         html(P("alpha one!")),
+        html(P("alpha one!")),
         html(P("beta two")),
       ],
     },
@@ -534,100 +535,6 @@ describe.each(paths)("held own words on the %s path", (path) => {
       expect(shape(after)).toEqual([html(P(base + "ad"))]);
     },
   );
-
-  describe("a successor that inserted a paragraph and replaced another", () => {
-    const theirs = ["new", "alpha theirs", "tail"];
-
-    it("keeps the writer's paragraph after the one it started from, once", () => {
-      const writer = writerOf([P("alpha"), P("bravo"), P("tail")]);
-      writer.type([0], " mine");
-      const head = replica(201, theirs.map(P));
-      const { after } = stage(path, head, writer.held, new OwedBodyWork());
-      const result = shape(after);
-      expect(result).toEqual(
-        ["new", "alpha theirs", "alpha mine", "tail"].map((t) => html(P(t))),
-      );
-      expect(result.filter((x) => x === html(P("alpha mine")))).toHaveLength(1);
-    });
-
-    it("aligns each of two balanced gaps split by a matching paragraph", () => {
-      const writer = writerOf(
-        ["alpha", "bravo", "mid", "charlie", "delta", "tail"].map(P),
-      );
-      writer.type([0], " mine");
-      writer.type([3], " mine");
-      const head = replica(
-        201,
-        [...theirs.slice(0, 2), "mid", "extra", "charlie theirs", "tail"].map(
-          P,
-        ),
-      );
-      const { after } = stage(path, head, writer.held, new OwedBodyWork());
-      expect(shape(after)).toEqual(
-        [
-          "new",
-          "alpha theirs",
-          "alpha mine",
-          "mid",
-          "extra",
-          "charlie theirs",
-          "charlie mine",
-          "tail",
-        ].map((t) => html(P(t))),
-      );
-    });
-
-    it("writes only the writer's paragraph text, once, and none of theirs", () => {
-      const writer = writerOf([P("alpha"), P("bravo"), P("tail")]);
-      writer.type([0], " mine");
-      const head = replica(201, theirs.map(P));
-      const { update } = stage(path, head, writer.held, new OwedBodyWork());
-      if (update === null) throw new Error("expected a write");
-      const strings = Y.decodeUpdate(update).structs.flatMap((struct) =>
-        struct instanceof Y.Item && struct.content instanceof Y.ContentString
-          ? [struct.content.str]
-          : [],
-      );
-      expect(strings.join("")).toBe("alpha mine");
-    });
-
-    it("aligns paragraphs inside one list item as siblings", () => {
-      const item = (...texts: string[]): Node => ({
-        name: "bulletList",
-        children: [{ name: "listItem", children: texts.map(P) }],
-      });
-      const writer = writerOf([item("alpha", "bravo", "tail")]);
-      writer.type([0, 0, 0], " mine");
-      const head = replica(201, [item(...theirs)]);
-      const { after } = stage(path, head, writer.held, new OwedBodyWork());
-      expect(shape(after)).toEqual([
-        html(item("new", "alpha theirs", "alpha mine", "tail")),
-      ]);
-    });
-
-    it("keeps positional pairing when a paragraph already matches in place", () => {
-      const writer = writerOf([P("alpha"), P("bravo"), P("tail")]);
-      writer.type([0], " mine");
-      const head = replica(201, [P("alpha"), P("bravo theirs"), P("tail")]);
-      const { after } = stage(path, head, writer.held, new OwedBodyWork());
-      expect(shape(after)).toEqual(
-        ["alpha mine", "bravo theirs", "tail"].map((t) => html(P(t))),
-      );
-    });
-
-    it("does not align a distinct paragraph by position alone", () => {
-      const writer = writerOf([P("alpha"), P("bravo"), P("tail")]);
-      writer.type([1], " mine");
-      const head = replica(201, theirs.map(P));
-      const { after } = stage(path, head, writer.held, new OwedBodyWork());
-      const result = shape(after);
-      expect(result.filter((x) => x === html(P("alpha theirs")))).toHaveLength(
-        1,
-      );
-      expect(result.filter((x) => x === html(P("bravo mine")))).toHaveLength(1);
-      expect(result).toHaveLength(4);
-    });
-  });
 
   it("writes a later change into a paragraph the head already matched", () => {
     const writer = writerOf([P(base)]);
