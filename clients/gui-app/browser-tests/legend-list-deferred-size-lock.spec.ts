@@ -1603,8 +1603,9 @@ test.describe("a row that loads while the anchor lock waits", () => {
       lockId: "row-27",
     });
 
-    // Holding row-30 would make the four 30 px shrinks up above it and push
-    // row-26 down by their sum; it stays where the reader's scroll put it.
+    // Holding row-30 would make up the four rows' shrinks above it, 120 in
+    // all, and push row-26 down by them; it stays where the reader's scroll
+    // put it.
     await expectRowTopAt(page, "row-26", 0);
   });
 
