@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BrowserStorageState } from "@traycer/protocol/host/browser/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { IpcMainInvokeEvent } from "electron";
+import { RunnerHostInvoke } from "../../../ipc-contracts/ipc-channels";
 import type {
   BrowserSessionReleaseRequest,
   BrowserViewEnsureTab,
@@ -42,6 +44,10 @@ const state = vi.hoisted(() => ({
   releasedLocalPartitions: [] as string[],
   observedPrimaryUrls: [] as string[],
   retainedOrigins: [] as string[],
+  invokeHandlers: new Map<
+    string,
+    (event: IpcMainInvokeEvent, payload: unknown) => unknown
+  >(),
   capturedOptions: null as {
     readonly resolvePartition: (
       input: BrowserViewEnsureTab,
@@ -309,6 +315,7 @@ describe("browser-view-ipc remote partition and primary-jar isolation", () => {
     state.releasedLocalPartitions = [];
     state.observedPrimaryUrls = [];
     state.retainedOrigins = [];
+    state.invokeHandlers.clear();
     state.capturedOptions = null;
 
     const { registerBrowserViewIpc } = await import("../browser-view-ipc");
@@ -322,6 +329,14 @@ describe("browser-view-ipc remote partition and primary-jar isolation", () => {
       authTokenStore: undefined,
       window: managedWindow,
     });
+    const origHandleInvoke = bridge.handleInvoke.bind(bridge);
+    bridge.handleInvoke = (channel, handler) => {
+      state.invokeHandlers.set(channel, (event, payload) =>
+        handler(event, payload),
+      );
+      origHandleInvoke(channel, handler);
+    };
+    vi.spyOn(bridge, "resolveSenderWindowId").mockReturnValue("window-1");
     registerBrowserViewIpc(bridge);
     disposers.push(...bridge.disposeFns);
   });
@@ -459,5 +474,33 @@ describe("browser-view-ipc remote partition and primary-jar isolation", () => {
         "traycer-isolated-sess-local",
       ]);
     });
+  });
+
+  it("rejects renderer browserViewSessionsSend payloads that declare remoteDesktopLifecycleReady with egressContained", () => {
+    const sendHandler = state.invokeHandlers.get(
+      RunnerHostInvoke.browserViewSessionsSend,
+    );
+    if (sendHandler === undefined) {
+      throw new Error("expected browserViewSessionsSend handler");
+    }
+    const fakeTypedEvent = {} as IpcMainInvokeEvent;
+    for (const egressContained of [true, false]) {
+      expect(() =>
+        sendHandler(fakeTypedEvent, {
+          key: {
+            scope: { kind: "epic", epicId: "epic-1" },
+            hostId: "remote-host-1",
+            identityKey: "identity-1",
+          },
+          frame: {
+            kind: "remoteDesktopLifecycleReady",
+            hasBinaryPayload: false,
+            desktopWindowId: "window-1",
+            deviceLabel: "Spoofed",
+            egressContained,
+          },
+        }),
+      ).toThrow("Only tab requests may be sent from a renderer.");
+    }
   });
 });

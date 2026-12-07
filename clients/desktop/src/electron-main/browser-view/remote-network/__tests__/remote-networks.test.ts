@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import type { AddressInfo, NetConnectOpts, Server, Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,6 +16,7 @@ import type {
   ProxyCredential,
   ResolvedAddress,
 } from "../remote-proxy-listener";
+import { REMOTE_CONNECT_TIMEOUT_MS } from "../remote-host-link";
 import { FakeTunnelSessionPort } from "./tunnel-test-helpers";
 
 interface DirectDialCall {
@@ -23,15 +24,28 @@ interface DirectDialCall {
   readonly port: number;
 }
 
+type HeadersReceivedListener = (
+  details: {
+    readonly responseHeaders: Record<string, string | string[]> | undefined;
+  },
+  callback: (response: {
+    readonly responseHeaders: Record<string, string | string[]> | undefined;
+  }) => void,
+) => void;
+
 interface FakeBrowserSession {
   readonly partition: string;
   readonly proxyConfigs: ProxyConfig[];
   clearStorageDataCalls: number;
+  readonly clearStorageDataOptions: Array<unknown>;
+  clearCacheCalls: number;
+  closeAllConnectionsCalls: number;
+  readonly headersReceivedListeners: HeadersReceivedListener[];
   setProxy(config: ProxyConfig): Promise<void>;
-  clearStorageData(): Promise<void>;
+  clearStorageData(...args: readonly unknown[]): Promise<void>;
   clearCache(): Promise<void>;
   closeAllConnections(): Promise<void>;
-  webRequest: { onHeadersReceived(listener: unknown): void };
+  webRequest: { onHeadersReceived(listener: HeadersReceivedListener): void };
 }
 
 const state = vi.hoisted(() => ({
@@ -39,7 +53,10 @@ const state = vi.hoisted(() => ({
   sessions: new Map<string, FakeBrowserSession>(),
   directDials: [] as DirectDialCall[],
   listenedPorts: [] as number[],
-  clearHook: null as ((partition: string) => Promise<void>) | null,
+  defaultSessionSetProxyCalls: [] as ProxyConfig[],
+  clearHook: null as
+    | ((partition: string, options: unknown) => Promise<void>)
+    | null,
   redirectDirectToPort: null as number | null,
   realConnect: null as ((opts: NetConnectOpts) => Socket) | null,
 }));
@@ -51,16 +68,30 @@ function getOrCreateSession(partition: string): FakeBrowserSession {
     partition,
     proxyConfigs: [],
     clearStorageDataCalls: 0,
+    clearStorageDataOptions: [],
+    clearCacheCalls: 0,
+    closeAllConnectionsCalls: 0,
+    headersReceivedListeners: [],
     setProxy: async (config) => {
       created.proxyConfigs.push(config);
     },
-    clearStorageData: async () => {
+    clearStorageData: async (...args: readonly unknown[]) => {
+      const options = args[0] ?? null;
       created.clearStorageDataCalls += 1;
-      if (state.clearHook !== null) await state.clearHook(partition);
+      created.clearStorageDataOptions.push(options);
+      if (state.clearHook !== null) await state.clearHook(partition, options);
     },
-    clearCache: async () => undefined,
-    closeAllConnections: async () => undefined,
-    webRequest: { onHeadersReceived: () => undefined },
+    clearCache: async () => {
+      created.clearCacheCalls += 1;
+    },
+    closeAllConnections: async () => {
+      created.closeAllConnectionsCalls += 1;
+    },
+    webRequest: {
+      onHeadersReceived: (listener) => {
+        created.headersReceivedListeners.push(listener);
+      },
+    },
   };
   state.sessions.set(partition, created);
   return created;
@@ -109,6 +140,11 @@ vi.mock("electron", () => ({
     getPath: (): string => state.userDataDir,
   },
   session: {
+    defaultSession: {
+      setProxy: async (config: ProxyConfig): Promise<void> => {
+        state.defaultSessionSetProxyCalls.push(config);
+      },
+    },
     fromPartition: (partition: string) => getOrCreateSession(partition),
   },
   safeStorage: {
@@ -265,7 +301,12 @@ describe("RemoteNetworks", () => {
     await initRemotePartitionStore(browserRemotePartitionsFilePath());
   });
 
+  beforeEach(() => {
+    state.defaultSessionSetProxyCalls.length = 0;
+  });
+
   afterEach(async () => {
+    vi.useRealTimers();
     state.clearHook = null;
     for (const net of activeNetworks.splice(0)) net.dispose();
     for (const close of serverClosers.splice(0)) await close();
@@ -382,7 +423,7 @@ describe("RemoteNetworks", () => {
     expect(networks.answerChallenge(makeProxyChallenge(portB))).toBe("cancel");
   });
 
-  it("enforces mode A (direct non-loopback) and mode B (home-only refusal) while keeping local loopback silent", async () => {
+  it("enforces mode A (direct non-loopback) and mode B fail-closed 502 when egress is unsupported while keeping local loopback silent", async () => {
     let canaryConnections = 0;
     const canary = createRawServer((s) => {
       canaryConnections += 1;
@@ -1146,5 +1187,478 @@ describe("RemoteNetworks", () => {
         probe.once("error", reject);
       }),
     ).rejects.toThrow();
+  });
+
+  it("routes Mode B non-loopback HTTP and CONNECT through egressTunnel.open with raw hostnames, zero Mac DNS lookups, zero direct dials, and untouched defaultSession", async () => {
+    const row = makeRemoteEntry({
+      hostId: "host-mode-b",
+      label: "Home B",
+      kind: "personal",
+      ownerId: "user-a",
+      websocketUrl: "wss://relay.test/b",
+      publicKey: "a2V5LWI=",
+    });
+    const session = new FakeTunnelSessionPort(true, "supported", "supported");
+    const lookup = vi.fn(async (): Promise<readonly ResolvedAddress[]> => [
+      { address: "127.0.0.1", family: 4 },
+    ]);
+    const networks = new RemoteNetworks({
+      userId: () => "user-a",
+      directory: {
+        resolve: async () => row,
+        peek: () => row,
+      },
+      openSession: () => session,
+      closeGuests: async () => undefined,
+      lookup,
+    });
+    activeNetworks.push(networks);
+
+    const ans = await networks.ensure("host-mode-b");
+    if (ans.kind !== "ready") throw new Error("expected ready");
+    expect(ans.mode).toBe("home-only");
+    expect(networks.isPartitionEgressContained(ans.partition)).toBe(true);
+    expect(
+      networks.isSessionEgressContained(getOrCreateSession(ans.partition)),
+    ).toBe(true);
+    expect(
+      networks.isHostEgressContained({
+        userId: "user-a",
+        hostId: "host-mode-b",
+        hostSupportsEgressTunnel: true,
+      }),
+    ).toBe(true);
+
+    const partitionSess = getOrCreateSession(ans.partition);
+    expect(partitionSess.proxyConfigs).toEqual([
+      {
+        mode: "fixed_servers",
+        proxyRules: `127.0.0.1:${proxyPortFromSession(ans.partition)}`,
+        proxyBypassRules: "<-loopback>",
+      },
+    ]);
+    expect(state.defaultSessionSetProxyCalls).toHaveLength(0);
+
+    const port = proxyPortFromSession(ans.partition);
+    const cred = networks.answerChallenge(makeProxyChallenge(port));
+    if (cred === null || cred === "cancel") {
+      throw new Error("expected credential");
+    }
+
+    const connectPromise = connectSocket(port, "example.internal:443", cred);
+    await vi.waitFor(() => expect(session.openedEgressStreams).toHaveLength(1));
+    const connectStream = session.openedEgressStreams[0];
+    if (connectStream === undefined) throw new Error("expected egress stream");
+    expect(connectStream.target).toEqual({
+      host: "example.internal",
+      port: 443,
+    });
+    connectStream.emitAccept();
+    const conn = await connectPromise;
+    expect(conn.head).toBe("HTTP/1.1 200 Connection Established");
+    conn.socket.destroy();
+
+    const realConnect = state.realConnect;
+    if (realConnect === null) throw new Error("realConnect missing");
+    const encoded = Buffer.from(`${cred.user}:${cred.secret}`, "utf8").toString(
+      "base64",
+    );
+    const httpReply =
+      "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbody";
+    const httpResPromise = new Promise<string>((resolve, reject) => {
+      const sock = realConnect({ host: "127.0.0.1", port });
+      const chunks: Buffer[] = [];
+      sock.on("error", reject);
+      sock.on("data", (chunk: Buffer) => chunks.push(chunk));
+      sock.on("end", () => resolve(Buffer.concat(chunks).toString("latin1")));
+      sock.once("connect", () => {
+        sock.end(
+          [
+            "GET http://example.internal/hello HTTP/1.1",
+            "Host: example.internal",
+            `Proxy-Authorization: Basic ${encoded}`,
+            "",
+            "",
+          ].join("\r\n"),
+        );
+      });
+    });
+    await vi.waitFor(() => expect(session.openedEgressStreams).toHaveLength(2));
+    const httpStream = session.openedEgressStreams[1];
+    if (httpStream === undefined) throw new Error("expected second stream");
+    expect(httpStream.target).toEqual({ host: "example.internal", port: 80 });
+    httpStream.emitAccept();
+    httpStream.emitData(Buffer.from(httpReply, "latin1"));
+    httpStream.emitEnd();
+    httpStream.emitFinished();
+    expect(await httpResPromise).toBe(httpReply);
+
+    expect(lookup).not.toHaveBeenCalled();
+    expect(state.directDials).toHaveLength(0);
+    expect(session.openedStreams).toHaveLength(0);
+  });
+
+  it("fails Mode B egress closed on 30 s held timeout (504) and on LOOPBACK_NOT_ADMITTED (502) without direct fallback", async () => {
+    const row = makeRemoteEntry({
+      hostId: "host-fail",
+      label: "Home Fail",
+      kind: "personal",
+      ownerId: "user-a",
+      websocketUrl: "wss://relay.test/f",
+      publicKey: "a2V5LWY=",
+    });
+    const session = new FakeTunnelSessionPort(true, "supported", "supported");
+    const openSession = vi.fn(() => session);
+    const lookup = vi.fn(async (): Promise<readonly ResolvedAddress[]> => [
+      { address: "203.0.113.99", family: 4 },
+    ]);
+    const networks = new RemoteNetworks({
+      userId: () => "user-a",
+      directory: {
+        resolve: async () => row,
+        peek: () => row,
+      },
+      openSession,
+      closeGuests: async () => undefined,
+      lookup,
+    });
+    activeNetworks.push(networks);
+
+    const ans = await networks.ensure("host-fail");
+    if (ans.kind !== "ready") throw new Error("expected ready");
+    const port = proxyPortFromSession(ans.partition);
+    const cred = networks.answerChallenge(makeProxyChallenge(port));
+    if (cred === null || cred === "cancel") {
+      throw new Error("expected credential");
+    }
+
+    // Disconnect/unready session holds request until 30 s timeout -> 504 Gateway Timeout.
+    session.setReady(false, "unknown", "unknown");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const heldPromise = connectSocket(port, "example.internal:443", cred);
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+    await vi.advanceTimersByTimeAsync(REMOTE_CONNECT_TIMEOUT_MS);
+    const timedOut = await heldPromise;
+    expect(timedOut.head).toContain("HTTP/1.1 504 Gateway Timeout");
+    timedOut.socket.destroy();
+    vi.useRealTimers();
+
+    // Bring session back and verify LOOPBACK_NOT_ADMITTED tears down with 502 and no retry.
+    session.setReady(true, "supported", "supported");
+    const notAdmittedPromise = connectSocket(
+      port,
+      "example.internal:443",
+      cred,
+    );
+    await vi.waitFor(() => expect(session.openedEgressStreams).toHaveLength(1));
+    session.openedEgressStreams[0]?.emitFatal(
+      LOOPBACK_NOT_ADMITTED_CODE,
+      "not admitted",
+    );
+    const notAdmitted = await notAdmittedPromise;
+    expect(notAdmitted.head).toContain("HTTP/1.1 502 Bad Gateway");
+    notAdmitted.socket.destroy();
+
+    expect(networks.answerChallenge(makeProxyChallenge(port))).toBe("cancel");
+    expect(networks.isPartitionEgressContained(ans.partition)).toBe(false);
+    expect(
+      networks.isSessionEgressContained(getOrCreateSession(ans.partition)),
+    ).toBe(false);
+    expect(
+      networks.isHostEgressContained({
+        userId: "user-a",
+        hostId: "host-fail",
+        hostSupportsEgressTunnel: true,
+      }),
+    ).toBe(false);
+    expect(openSession).toHaveBeenCalledTimes(1);
+    expect(lookup).not.toHaveBeenCalled();
+    expect(state.directDials).toHaveLength(0);
+  });
+
+  it("upgrades Mode A -> Mode B by closing open sockets, closing connections, clearing only serviceworkers+cachestorage, and persisting home-only only after clear succeeds", async () => {
+    const echo = createRawServer((s) => {
+      s.on("data", () => undefined);
+    });
+    await new Promise<void>((resolve) => {
+      echo.listen({ host: "127.0.0.1", port: 0 }, () => resolve());
+    });
+    serverClosers.push(
+      () => new Promise<void>((resolve) => echo.close(() => resolve())),
+    );
+    state.redirectDirectToPort = (echo.address() as AddressInfo).port;
+
+    const row = makeRemoteEntry({
+      hostId: "host-up",
+      label: "Upgrade Host",
+      kind: "personal",
+      ownerId: "user-a",
+      websocketUrl: "wss://relay.test/up",
+      publicKey: "a2V5LXVw",
+    });
+    const session = new FakeTunnelSessionPort(true, "supported", "unsupported");
+    const closeGuests = vi.fn(async () => undefined);
+    const networks = new RemoteNetworks({
+      userId: () => "user-a",
+      directory: {
+        resolve: async () => row,
+        peek: () => row,
+      },
+      openSession: () => session,
+      closeGuests,
+      lookup: async () => [{ address: "203.0.113.10", family: 4 }],
+    });
+    activeNetworks.push(networks);
+    const containmentEvents: number[] = [];
+    networks.subscribeContainmentChange(() => {
+      containmentEvents.push(containmentEvents.length + 1);
+    });
+
+    const ans = await networks.ensure("host-up");
+    if (ans.kind !== "ready") throw new Error("expected ready");
+    expect(ans.mode).toBe("direct");
+    expect(networks.isPartitionEgressContained(ans.partition)).toBe(false);
+    expect(
+      networks.isHostEgressContained({
+        userId: "user-a",
+        hostId: "host-up",
+        hostSupportsEgressTunnel: true,
+      }),
+    ).toBe(false);
+
+    const port = proxyPortFromSession(ans.partition);
+    const cred = networks.answerChallenge(makeProxyChallenge(port));
+    if (cred === null || cred === "cancel") {
+      throw new Error("expected credential");
+    }
+    const modeAConn = await connectSocket(port, "example.com:443", cred);
+    expect(modeAConn.head).toBe("HTTP/1.1 200 Connection Established");
+
+    const clearGate = Promise.withResolvers<void>();
+    state.clearHook = async (partition) => {
+      if (partition === ans.partition) await clearGate.promise;
+    };
+
+    session.setReady(true, "supported", "supported");
+    // Open Mode A proxy socket is closed immediately on upgrade start.
+    await modeAConn.closed;
+    expect(
+      networks.isHostEgressContained({
+        userId: "user-a",
+        hostId: "host-up",
+        hostSupportsEgressTunnel: true,
+      }),
+    ).toBe(false);
+
+    const partitionSess = getOrCreateSession(ans.partition);
+    await vi.waitFor(() => expect(partitionSess.clearStorageDataCalls).toBe(1));
+    expect(partitionSess.clearStorageDataOptions).toEqual([
+      { storages: ["serviceworkers", "cachestorage"] },
+    ]);
+    expect(partitionSess.closeAllConnectionsCalls).toBe(1);
+    expect(closeGuests).toHaveBeenCalledWith(partitionSess);
+
+    // Must not persist "home-only" before the SW/cache clear succeeds.
+    const diskMidUpgrade = JSON.parse(
+      await readFile(browserRemotePartitionsFilePath(), "utf8"),
+    ) as {
+      readonly entries: ReadonlyArray<{
+        readonly partition: string;
+        readonly mode?: string;
+      }>;
+    };
+    expect(
+      diskMidUpgrade.entries.find((e) => e.partition === ans.partition)?.mode,
+    ).toBe("direct");
+
+    state.clearHook = null;
+    clearGate.resolve();
+    await networks.proxyReady(ans.partition);
+
+    expect(
+      networks.isHostEgressContained({
+        userId: "user-a",
+        hostId: "host-up",
+        hostSupportsEgressTunnel: true,
+      }),
+    ).toBe(true);
+    expect(networks.isPartitionEgressContained(ans.partition)).toBe(true);
+    expect(partitionSess.clearCacheCalls).toBe(1);
+    expect(containmentEvents.length).toBeGreaterThanOrEqual(2);
+
+    const diskAfterUpgrade = JSON.parse(
+      await readFile(browserRemotePartitionsFilePath(), "utf8"),
+    ) as {
+      readonly entries: ReadonlyArray<{
+        readonly partition: string;
+        readonly mode?: string;
+      }>;
+    };
+    expect(
+      diskAfterUpgrade.entries.find((e) => e.partition === ans.partition)?.mode,
+    ).toBe("home-only");
+
+    // New non-loopback requests now travel via egressTunnel.open, never direct.
+    state.directDials.length = 0;
+    const modeBConnPromise = connectSocket(port, "example.internal:443", cred);
+    await vi.waitFor(() => expect(session.openedEgressStreams).toHaveLength(1));
+    session.openedEgressStreams[0]?.emitAccept();
+    const modeBConn = await modeBConnPromise;
+    expect(modeBConn.head).toBe("HTTP/1.1 200 Connection Established");
+    expect(state.directDials).toHaveLength(0);
+    modeBConn.socket.destroy();
+
+    // Mode B -> Mode A fallback clears containment and restores onHeadersReceived passthrough.
+    const headersListener = partitionSess.headersReceivedListeners[0];
+    if (headersListener === undefined) {
+      throw new Error("expected onHeadersReceived listener");
+    }
+    const modeBHeaders: Array<unknown> = [];
+    headersListener(
+      {
+        responseHeaders: {
+          "Content-Type": ["text/html"],
+          "x-dns-prefetch-control": ["on"],
+        },
+      },
+      (resp) => modeBHeaders.push(resp),
+    );
+    expect(modeBHeaders).toEqual([
+      {
+        responseHeaders: {
+          "Content-Type": ["text/html"],
+          "X-DNS-Prefetch-Control": ["off"],
+        },
+      },
+    ]);
+
+    session.setReady(true, "supported", "unsupported");
+    await vi.waitFor(() =>
+      expect(networks.isPartitionEgressContained(ans.partition)).toBe(false),
+    );
+    expect(
+      networks.isHostEgressContained({
+        userId: "user-a",
+        hostId: "host-up",
+        hostSupportsEgressTunnel: true,
+      }),
+    ).toBe(false);
+    const modeAHeaders: Array<unknown> = [];
+    headersListener(
+      { responseHeaders: { "Content-Type": ["text/html"] } },
+      (resp) => modeAHeaders.push(resp),
+    );
+    expect(modeAHeaders).toEqual([{}]);
+    expect(state.defaultSessionSetProxyCalls).toHaveLength(0);
+  });
+
+  it("does not persist home-only and tears down the network when Mode A -> Mode B clearStorageData fails", async () => {
+    const row = makeRemoteEntry({
+      hostId: "host-up-fail",
+      label: "Upgrade Fail Host",
+      kind: "personal",
+      ownerId: "user-a",
+      websocketUrl: "wss://relay.test/upf",
+      publicKey: "a2V5LXVwZg==",
+    });
+    const session = new FakeTunnelSessionPort(true, "supported", "unsupported");
+    const networks = new RemoteNetworks({
+      userId: () => "user-a",
+      directory: {
+        resolve: async () => row,
+        peek: () => row,
+      },
+      openSession: () => session,
+      closeGuests: async () => undefined,
+      lookup: async () => [],
+    });
+    activeNetworks.push(networks);
+
+    const ans = await networks.ensure("host-up-fail");
+    if (ans.kind !== "ready") throw new Error("expected ready");
+    expect(ans.mode).toBe("direct");
+    const port = proxyPortFromSession(ans.partition);
+
+    state.clearHook = async () => {
+      throw new Error("clear failed");
+    };
+    session.setReady(true, "supported", "supported");
+
+    await vi.waitFor(() =>
+      expect(networks.answerChallenge(makeProxyChallenge(port))).toBe("cancel"),
+    );
+    expect(networks.isPartitionEgressContained(ans.partition)).toBe(false);
+    expect(
+      networks.isSessionEgressContained(getOrCreateSession(ans.partition)),
+    ).toBe(false);
+    expect(
+      networks.isHostEgressContained({
+        userId: "user-a",
+        hostId: "host-up-fail",
+        hostSupportsEgressTunnel: true,
+      }),
+    ).toBe(false);
+
+    const onDisk = JSON.parse(
+      await readFile(browserRemotePartitionsFilePath(), "utf8"),
+    ) as {
+      readonly entries: ReadonlyArray<{
+        readonly partition: string;
+        readonly mode?: string;
+      }>;
+    };
+    expect(
+      onDisk.entries.find((e) => e.partition === ans.partition)?.mode,
+    ).toBe("direct");
+  });
+
+  it("clears Mode A serviceworkers and cachestorage before proxyReady resolves when reopening a Step 2 disk partition in Mode B", async () => {
+    const legacyPartition = remotePartitionFor("user-a", "host-legacy");
+    await writeFile(
+      browserRemotePartitionsFilePath(),
+      JSON.stringify({
+        entries: [
+          {
+            userId: "user-a",
+            hostId: "host-legacy",
+            partition: legacyPartition,
+          },
+        ],
+      }),
+      "utf8",
+    );
+    await initRemotePartitionStore(browserRemotePartitionsFilePath());
+
+    const row = makeRemoteEntry({
+      hostId: "host-legacy",
+      label: "Legacy Host",
+      kind: "personal",
+      ownerId: "user-a",
+      websocketUrl: "wss://relay.test/leg",
+      publicKey: "a2V5LWxlZw==",
+    });
+    const networks = new RemoteNetworks({
+      userId: () => "user-a",
+      directory: {
+        resolve: async () => row,
+        peek: () => row,
+      },
+      openSession: () =>
+        new FakeTunnelSessionPort(true, "supported", "supported"),
+      closeGuests: async () => undefined,
+      lookup: async () => [],
+    });
+    activeNetworks.push(networks);
+
+    const ans = await networks.ensure("host-legacy");
+    if (ans.kind !== "ready") throw new Error("expected ready");
+    expect(ans.mode).toBe("home-only");
+    const sess = getOrCreateSession(legacyPartition);
+    expect(sess.closeAllConnectionsCalls).toBe(1);
+    expect(sess.clearStorageDataOptions).toEqual([
+      { storages: ["serviceworkers", "cachestorage"] },
+    ]);
+    expect(sess.clearCacheCalls).toBe(1);
   });
 });

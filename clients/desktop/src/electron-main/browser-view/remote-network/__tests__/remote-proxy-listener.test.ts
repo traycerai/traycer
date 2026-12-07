@@ -79,7 +79,10 @@ vi.mock("../../../app/logger", () => ({
   describeLogError: (error: unknown) => String(error),
 }));
 
+import { LOOPBACK_NOT_ADMITTED_CODE } from "@traycer/protocol/host/loopback-tunnel";
 import { createServer as createRawServer } from "node:net";
+import { REMOTE_CONNECT_TIMEOUT_MS, RemoteHostLink } from "../remote-host-link";
+import { FakeTunnelSessionPort } from "./tunnel-test-helpers";
 import {
   mintProxyCredential,
   RemoteProxyListener,
@@ -214,6 +217,7 @@ describe("RemoteProxyListener", () => {
   const serverClosers: Array<() => Promise<void>> = [];
 
   afterEach(async () => {
+    vi.useRealTimers();
     for (const listener of listeners.splice(0)) listener.close();
     for (const close of serverClosers.splice(0)) await close();
     netState.directDials.length = 0;
@@ -283,6 +287,61 @@ describe("RemoteProxyListener", () => {
     };
   }
 
+  interface RecordedEgressTunnel {
+    readonly target: EgressTarget;
+    readonly written: Buffer[];
+    ended: boolean;
+    closed: boolean;
+    readonly handlers: RemoteTunnelHandlers;
+  }
+
+  function createEchoEgressRecorder(replyBody: string): {
+    readonly egressTunnels: RecordedEgressTunnel[];
+    readonly connectEgress: (
+      target: EgressTarget,
+      handlers: RemoteTunnelHandlers,
+    ) => RemoteTunnel;
+  } {
+    const egressTunnels: RecordedEgressTunnel[] = [];
+    const connectEgress = (
+      target: EgressTarget,
+      handlers: RemoteTunnelHandlers,
+    ): RemoteTunnel => {
+      const record: RecordedEgressTunnel = {
+        target,
+        written: [],
+        ended: false,
+        closed: false,
+        handlers,
+      };
+      egressTunnels.push(record);
+      queueMicrotask(() => {
+        if (!record.closed) handlers.onOpen();
+      });
+      return {
+        write: (bytes) => {
+          record.written.push(Buffer.from(bytes));
+          return true;
+        },
+        end: () => {
+          record.ended = true;
+          queueMicrotask(() => {
+            if (!record.closed) {
+              handlers.onData(Buffer.from(replyBody, "latin1"));
+              handlers.onEnd();
+              handlers.onFinished();
+            }
+          });
+        },
+        ackConsumed: () => undefined,
+        close: () => {
+          record.closed = true;
+        },
+      };
+    };
+    return { egressTunnels, connectEgress };
+  }
+
   function spawnListener(options: {
     readonly partition: string;
     readonly mode: RemoteEgressMode;
@@ -293,10 +352,27 @@ describe("RemoteProxyListener", () => {
     ) => RemoteTunnel;
     readonly lookup: (host: string) => Promise<readonly ResolvedAddress[]>;
   }): RemoteProxyListener {
-    const listener = new RemoteProxyListener({
+    return spawnListenerWithEgress({
       ...options,
       connectEgress: unsupportedEgress,
     });
+  }
+
+  function spawnListenerWithEgress(options: {
+    readonly partition: string;
+    readonly mode: RemoteEgressMode;
+    readonly credential: () => ProxyCredential | null;
+    readonly connectHome: (
+      target: LoopbackTarget,
+      handlers: RemoteTunnelHandlers,
+    ) => RemoteTunnel;
+    readonly connectEgress: (
+      target: EgressTarget,
+      handlers: RemoteTunnelHandlers,
+    ) => RemoteTunnel;
+    readonly lookup: (host: string) => Promise<readonly ResolvedAddress[]>;
+  }): RemoteProxyListener {
+    const listener = new RemoteProxyListener(options);
     listeners.push(listener);
     return listener;
   }
@@ -518,7 +594,7 @@ describe("RemoteProxyListener", () => {
     },
   );
 
-  it("refuses non-loopback in home-only mode without dialling, and dials non-loopback directly in direct mode without tunnelling", async () => {
+  it("fails closed with 502/504 without dialling when home-only egress fails, and dials non-loopback directly in direct mode", async () => {
     const echo = await startTcpServer((socket) => {
       socket.on("data", (chunk: Buffer) => {
         socket.end(
@@ -727,5 +803,264 @@ describe("RemoteProxyListener", () => {
     } finally {
       client.destroy();
     }
+  });
+
+  it("routes non-loopback HTTP and CONNECT in home-only mode to connectEgress with raw hostnames and zero Mac DNS lookups or direct dials", async () => {
+    const cred = mintProxyCredential();
+    const httpReply =
+      "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\negress";
+    const { tunnels: loopbackTunnels, connectHome } =
+      createEchoTunnelRecorder("unused");
+    const { egressTunnels, connectEgress } =
+      createEchoEgressRecorder(httpReply);
+    const lookup = vi.fn(async (): Promise<readonly ResolvedAddress[]> => [
+      { address: "127.0.0.1", family: 4 },
+    ]);
+    const listener = spawnListenerWithEgress({
+      partition: "persist:rt-remote-mode-b-egress",
+      mode: "home-only",
+      credential: () => cred,
+      connectHome,
+      connectEgress,
+      lookup,
+    });
+    const port = await listener.listen();
+
+    const connectRes = await sendConnectAndExchange(
+      port,
+      "example.internal:443",
+      [authHeader(cred)],
+      "TLS_HELLO",
+    );
+    expect(connectRes.head).toBe("HTTP/1.1 200 Connection Established");
+    expect(connectRes.body).toBe(httpReply);
+
+    const httpRes = await sendProxyRequest(
+      port,
+      [
+        "GET http://example.internal/resource?x=1 HTTP/1.1",
+        "Host: example.internal",
+        authHeader(cred),
+        "",
+        "",
+      ].join("\r\n"),
+    );
+    expect(httpRes).toBe(httpReply);
+
+    const ipHttpRes = await sendProxyRequest(
+      port,
+      [
+        "GET http://93.184.216.34:8080/ip HTTP/1.1",
+        "Host: 93.184.216.34:8080",
+        authHeader(cred),
+        "",
+        "",
+      ].join("\r\n"),
+    );
+    expect(ipHttpRes).toBe(httpReply);
+
+    const v6ConnectRes = await sendConnectAndExchange(
+      port,
+      "[2001:db8::1]:443",
+      [authHeader(cred)],
+      "V6",
+    );
+    expect(v6ConnectRes.head).toBe("HTTP/1.1 200 Connection Established");
+
+    expect(lookup).not.toHaveBeenCalled();
+    expect(netState.directDials).toHaveLength(0);
+    expect(loopbackTunnels).toHaveLength(0);
+    expect(egressTunnels.map((t) => t.target)).toEqual([
+      { host: "example.internal", port: 443 },
+      { host: "example.internal", port: 80 },
+      { host: "93.184.216.34", port: 8080 },
+      { host: "2001:db8::1", port: 443 },
+    ]);
+    expect(
+      Buffer.concat(egressTunnels[1]?.written ?? []).toString("latin1"),
+    ).toContain("GET /resource?x=1 HTTP/1.1");
+  });
+
+  it("wires RemoteProxyListener through RemoteHostLink to TunnelSessionPort for Mode B egress and fails closed with 504 on 30 s hold or 502 on ended/not-admitted", async () => {
+    const cred = mintProxyCredential();
+    const session = new FakeTunnelSessionPort(true, "supported", "supported");
+    const onEndedForGood = vi.fn();
+    const link = new RemoteHostLink({
+      openSession: () => session,
+      onEndedForGood,
+      onSupportChange: vi.fn(),
+    });
+    const lookup = vi.fn(async (): Promise<readonly ResolvedAddress[]> => [
+      { address: "203.0.113.55", family: 4 },
+    ]);
+    const listener = spawnListenerWithEgress({
+      partition: "persist:rt-remote-link-egress",
+      mode: "home-only",
+      credential: () => cred,
+      connectHome: (target, handlers) => link.connect(target, handlers),
+      connectEgress: (target, handlers) => link.connectEgress(target, handlers),
+      lookup,
+    });
+    const port = await listener.listen();
+
+    const httpReply =
+      "HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\nfrom-vm";
+    const connectPromise = sendConnectAndExchange(
+      port,
+      "example.internal:8443",
+      [authHeader(cred)],
+      "PING",
+    );
+    await vi.waitFor(() => expect(session.openedEgressStreams).toHaveLength(1));
+    const stream = session.openedEgressStreams[0];
+    if (stream === undefined) throw new Error("expected egress stream");
+    expect(stream.target).toEqual({ host: "example.internal", port: 8443 });
+    stream.emitAccept();
+    await vi.waitFor(() =>
+      expect(stream.sentFrames.some((f) => f.envelope.kind === "data")).toBe(
+        true,
+      ),
+    );
+    stream.emitData(Buffer.from(httpReply, "latin1"));
+    stream.emitEnd();
+    stream.emitFinished();
+    const connectRes = await connectPromise;
+    expect(connectRes.head).toBe("HTTP/1.1 200 Connection Established");
+    expect(connectRes.body).toBe(httpReply);
+
+    // Held session timing out at 30 s produces 504 Gateway Timeout with zero direct dials.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const heldSession = new FakeTunnelSessionPort(false, "unknown", "unknown");
+    const heldOpenSession = vi.fn(() => heldSession);
+    const heldLink = new RemoteHostLink({
+      openSession: heldOpenSession,
+      onEndedForGood: vi.fn(),
+      onSupportChange: vi.fn(),
+    });
+    const heldListener = spawnListenerWithEgress({
+      partition: "persist:rt-remote-link-timeout",
+      mode: "home-only",
+      credential: () => cred,
+      connectHome: (target, handlers) => heldLink.connect(target, handlers),
+      connectEgress: (target, handlers) =>
+        heldLink.connectEgress(target, handlers),
+      lookup,
+    });
+    const heldPort = await heldListener.listen();
+    const timeoutResPromise = sendProxyRequest(
+      heldPort,
+      [
+        "GET http://example.internal/slow HTTP/1.1",
+        "Host: example.internal",
+        authHeader(cred),
+        "",
+        "",
+      ].join("\r\n"),
+    );
+    await vi.waitFor(() => expect(heldOpenSession).toHaveBeenCalledTimes(1));
+    await vi.advanceTimersByTimeAsync(REMOTE_CONNECT_TIMEOUT_MS);
+    const timeoutRes = await timeoutResPromise;
+    expect(timeoutRes).toContain("HTTP/1.1 504 Gateway Timeout");
+    vi.useRealTimers();
+
+    // LOOPBACK_NOT_ADMITTED on an egress stream produces 502 and triggers onEndedForGood.
+    const notAdmittedPromise = sendProxyRequest(
+      port,
+      [
+        "GET http://example.internal/denied HTTP/1.1",
+        "Host: example.internal",
+        authHeader(cred),
+        "",
+        "",
+      ].join("\r\n"),
+    );
+    await vi.waitFor(() => expect(session.openedEgressStreams).toHaveLength(2));
+    session.openedEgressStreams[1]?.emitFatal(
+      LOOPBACK_NOT_ADMITTED_CODE,
+      "not admitted",
+    );
+    expect(await notAdmittedPromise).toContain("HTTP/1.1 502 Bad Gateway");
+    expect(onEndedForGood).toHaveBeenCalledTimes(1);
+
+    // Permanently ended link fails subsequent egress requests with 502.
+    link.end();
+    const endedRes = await sendConnectAndExchange(
+      port,
+      "example.internal:443",
+      [authHeader(cred)],
+      "",
+    );
+    expect(endedRes.head).toContain("HTTP/1.1 502 Bad Gateway");
+    expect(lookup).not.toHaveBeenCalled();
+    expect(netState.directDials).toHaveLength(0);
+  });
+
+  it("closes open Mode A sockets on destroySockets and routes subsequent connections through connectEgress after setMode('home-only')", async () => {
+    const echo = await startTcpServer((socket) => {
+      socket.on("data", () => undefined);
+    });
+    serverClosers.push(echo.close);
+    netState.redirectToEchoPort = echo.port;
+
+    const cred = mintProxyCredential();
+    const { connectHome } = createEchoTunnelRecorder("unused");
+    const { egressTunnels, connectEgress } = createEchoEgressRecorder(
+      "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+    );
+    const listener = spawnListenerWithEgress({
+      partition: "persist:rt-remote-upgrade-listener",
+      mode: "direct",
+      credential: () => cred,
+      connectHome,
+      connectEgress,
+      lookup: async () => [{ address: "203.0.113.10", family: 4 }],
+    });
+    const port = await listener.listen();
+
+    const realConnect = netState.realConnect;
+    if (realConnect === null) throw new Error("missing realConnect");
+    const openModeASocket = await new Promise<Socket>((resolve, reject) => {
+      const sock = realConnect({ host: "127.0.0.1", port });
+      let buf = Buffer.alloc(0);
+      sock.once("error", reject);
+      sock.on("data", (chunk: Buffer) => {
+        buf = Buffer.concat([buf, chunk]);
+        if (buf.indexOf("\r\n\r\n") !== -1) resolve(sock);
+      });
+      sock.once("connect", () => {
+        sock.write(
+          [
+            "CONNECT example.com:443 HTTP/1.1",
+            "Host: example.com:443",
+            authHeader(cred),
+            "",
+            "",
+          ].join("\r\n"),
+        );
+      });
+    });
+
+    const modeAClosed = new Promise<void>((resolve) => {
+      openModeASocket.once("close", () => resolve());
+    });
+
+    listener.setMode("home-only");
+    listener.destroySockets();
+    await modeAClosed;
+
+    const afterRes = await sendProxyRequest(
+      port,
+      [
+        "GET http://example.internal/after-upgrade HTTP/1.1",
+        "Host: example.internal",
+        authHeader(cred),
+        "",
+        "",
+      ].join("\r\n"),
+    );
+    expect(afterRes).toContain("ok");
+    expect(egressTunnels.map((t) => t.target)).toEqual([
+      { host: "example.internal", port: 80 },
+    ]);
   });
 });

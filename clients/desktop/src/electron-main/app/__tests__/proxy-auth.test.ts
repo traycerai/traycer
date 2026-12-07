@@ -7,7 +7,7 @@ import {
   hostListItemToDirectoryEntry,
   type RemoteHostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
-import type { AuthInfo, ProxyConfig } from "electron";
+import { session, type AuthInfo, type ProxyConfig } from "electron";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FakeTunnelSessionPort } from "../../browser-view/remote-network/__tests__/tunnel-test-helpers";
 
@@ -273,5 +273,55 @@ describe("installProductionProxyAuthHandler with remote partition proxies", () =
     });
     expect(afterEnd.prevented).toBe(true);
     expect(afterEnd.calls).toEqual([[]]);
+  });
+
+  it("leaves session.defaultSession proxy configuration completely untouched across Mode A/B remote ensures, upgrades, challenges, and teardowns", async () => {
+    const row = remoteEntry("host-default-check");
+    const tunnelSession = new FakeTunnelSessionPort(
+      true,
+      "supported",
+      "unsupported",
+    );
+    const networks = new RemoteNetworks({
+      userId: () => "user-a",
+      directory: {
+        resolve: async () => row,
+        peek: () => row,
+      },
+      openSession: () => tunnelSession,
+      closeGuests: async () => undefined,
+      lookup: async () => [],
+    });
+    networksList.push(networks);
+
+    const ans = await networks.ensure("host-default-check");
+    if (ans.kind !== "ready") throw new Error("expected ready");
+    expect(ans.mode).toBe("direct");
+
+    tunnelSession.setReady(true, "supported", "supported");
+    await networks.proxyReady(ans.partition);
+    expect(networks.isPartitionEgressContained(ans.partition)).toBe(true);
+
+    const port = listenerPortFor(ans.partition);
+    const challenge = fireLogin(undefined, {
+      isProxy: true,
+      scheme: "basic",
+      host: "127.0.0.1",
+      port,
+      realm: "traycer",
+    });
+    expect(challenge.prevented).toBe(true);
+
+    networks.endNetworksExcept(null);
+    networks.dispose();
+
+    expect(state.sessions.get(ans.partition)?.proxyConfigs).toEqual([
+      {
+        mode: "fixed_servers",
+        proxyRules: `127.0.0.1:${port}`,
+        proxyBypassRules: "<-loopback>",
+      },
+    ]);
+    expect(session.defaultSession.setProxy).not.toHaveBeenCalled();
   });
 });
