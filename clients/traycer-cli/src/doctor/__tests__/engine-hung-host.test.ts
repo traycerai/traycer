@@ -368,6 +368,57 @@ describe("runDoctor when an RPC status probe times out", () => {
     expect(issue?.terminalCommand).toBeNull();
   });
 
+  it("names the account, not the host, when the host's own door refuses the sign-in as not a member of its team", async () => {
+    const websocketUrl = `ws://127.0.0.1:${port}/rpc`;
+    const { hostFatalError } =
+      await import("../../../../shared/host-transport/ws-rpc-client");
+    stageWedgedHost(
+      websocketUrl,
+      async () => {
+        throw hostFatalError(
+          {
+            kind: "fatalError",
+            details: {
+              code: "TEAM_MEMBERSHIP_REQUIRED",
+              reason: "team membership required",
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+            },
+          },
+          "r1",
+          "host.status",
+          "beforeRequest",
+        );
+      },
+      "1.2.0",
+    );
+    const { runDoctor } = await import("../engine");
+    const result = await runDoctor({
+      environment: "production",
+      portConflictDeps: {
+        platform: "darwin",
+        runCommand: async () => null,
+      },
+    });
+
+    expect(
+      result.issues.filter(
+        (issue) => issue.details?.websocketUrl !== undefined,
+      ),
+    ).toEqual([
+      {
+        code: "TEAM_MEMBERSHIP_REQUIRED",
+        severity: "warning",
+        title: "This account is not a member of this computer's team",
+        message:
+          "This computer belongs to a team. This account is not a member. Switch accounts to use Traycer here.",
+        fixAction: null,
+        terminalCommand: "traycer login",
+        details: { websocketUrl, rpcCode: "TEAM_MEMBERSHIP_REQUIRED" },
+      },
+    ]);
+  });
+
   it("keeps the generic restart advice when the host answered the RPC with an error", async () => {
     stageWedgedHost(`ws://127.0.0.1:${port}/rpc`, "envelope", "1.0.0");
     const { runDoctor } = await import("../engine");

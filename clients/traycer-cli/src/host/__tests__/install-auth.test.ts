@@ -1946,6 +1946,26 @@ describe("install auth helpers", () => {
     }
   });
 
+  it("ends with the not-given line when the start's reply is lost, the status then reports the attempt needs_person, and the directory still names the person", async () => {
+    mocks.callHostRpcAtResolvedEndpointMock.mockImplementation(
+      (method: string, params: unknown) =>
+        method === "environment.status"
+          ? Promise.resolve(moveStatus(NEEDS_PERSON_START))
+          : moveHostReplyLosingStart(method, params),
+    );
+    mocks.readHostOwnershipMock.mockResolvedValue(
+      hostOwnership(PERSONAL_OWNER, "personal"),
+    );
+
+    await expect(hostUseEnding()).resolves.toEqual({
+      human: NOT_GIVEN_LINE,
+      exitCode: 1,
+    });
+
+    expect(hostCalls("environment.status")).toHaveLength(1);
+    expect(hostCalls("environment.host.read")).toHaveLength(0);
+  });
+
   it("ends with the transfer line when the authoritative owner read names another team", async () => {
     mocks.readHostOwnershipMock
       .mockResolvedValueOnce(

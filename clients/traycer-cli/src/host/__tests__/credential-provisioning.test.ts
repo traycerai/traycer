@@ -539,9 +539,6 @@ const TOKEN_EXPIRED_REFUSAL = {
   doorReason: "token_expired",
 } as const;
 
-const NOT_A_MEMBER_MESSAGE =
-  "traycer: This computer belongs to a team. This account is not a member. Switch accounts to use Traycer here. Run `traycer login` to switch accounts.";
-
 function probeSignal(): AbortSignal {
   const signal = mocks.createStoreBackedRevalidatorMock.mock.calls[0][0].signal;
   if (signal === null) {
@@ -995,10 +992,7 @@ describe("provisionInstalledHostCredential", () => {
     {
       name: "a team admission refusal",
       code: "TEAM_MEMBERSHIP_REQUIRED",
-      expected: {
-        kind: "error",
-        message: NOT_A_MEMBER_MESSAGE,
-      } as HostCredentialProvisionOutcome,
+      expected: { kind: "not-a-member" } as HostCredentialProvisionOutcome,
     },
   ])(
     "reports $name ahead of a first host-token mint refused as not admitted",
@@ -1846,8 +1840,7 @@ describe("provisionInstalledHostCredential", () => {
     );
 
     expect(outcome).toEqual<HostCredentialProvisionOutcome>({
-      kind: "error",
-      message: NOT_A_MEMBER_MESSAGE,
+      kind: "not-a-member",
     });
     expect(mocks.sessions).toHaveLength(1);
     expectCleanTeardown(clearIntervalSpy);

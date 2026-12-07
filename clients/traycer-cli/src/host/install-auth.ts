@@ -1126,7 +1126,7 @@ interface GiveInFlight {
   readonly startedAt: number;
   /** Whether a directory answer named the team at exactly `generation`. */
   cloudConfirmed: boolean;
-  /** Whether the computer answered the start that this give needs a person or is gone. */
+  /** Whether the computer answered that this give needs a person or is gone. */
   refused: boolean;
 }
 
@@ -1264,6 +1264,8 @@ async function settleGive(
     return endOnEstablished(give, binding);
   if (binding === null) {
     give.cloudConfirmed = namesTheGive(give, answer);
+    if (refusedAndNotTheTeams(give, answer))
+      throw teamNotGiven(give.target.label);
     return endOnEstablished(give, null);
   }
   if (
@@ -1484,6 +1486,7 @@ async function awaitGivenBinding(
             bounded,
           );
           if (move?.attemptId === attemptId && move.state === "needs_person") {
+            give.refused = true;
             settled.ended = true;
             return true;
           }

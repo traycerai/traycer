@@ -69,7 +69,10 @@ import {
   earlierRefusalOf,
   finalRefusalOf,
 } from "../../../shared/host-transport/retrying-messenger";
-import { TEAM_MEMBERSHIP_REQUIRED_MESSAGE } from "../../../shared/host-transport/local-open-auth";
+import {
+  TEAM_MEMBERSHIP_REQUIRED,
+  TEAM_MEMBERSHIP_REQUIRED_MESSAGE,
+} from "../../../shared/host-transport/local-open-auth";
 import { isRpcRequestTimeout } from "../../../shared/host-transport/rpc-request-timeout";
 import type { HostTransportEndpoint } from "../../../shared/host-transport/ws-rpc-client";
 import {
@@ -1754,9 +1757,10 @@ function hostRejectedCredentialsIssue(
 }
 
 /**
- * The stored sign-in is not a member of the team this computer belongs to.
- * The account is at fault and the host is not: no restart, and the fix is the
- * sign-in.
+ * The stored sign-in is not a member of the team this computer belongs to,
+ * whether authn refused its host-only token or the host's own door refused
+ * it. The account is at fault and the host is not: no restart, and the fix is
+ * the sign-in.
  */
 function notAMemberIssue(
   websocketUrl: string | null,
@@ -1866,6 +1870,8 @@ async function probeHostRpc(
     const earlier = earlierRefusalOf(caught);
     const err = earlier ?? finalRefusalOf(caught);
     if (err instanceof HostRpcError) {
+      if (err.fatalDetails?.code === TEAM_MEMBERSHIP_REQUIRED)
+        return notAMemberIssue(websocketUrl, err.fatalDetails.code);
       if (err.code === "UNAUTHORIZED") {
         const issue = hostRejectedCredentialsIssue(websocketUrl, err.code);
         return earlier === null
