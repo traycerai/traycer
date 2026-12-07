@@ -45,6 +45,22 @@ export const sandboxQueryKeys = {
     sandboxId,
   ],
   costMissing: (): readonly unknown[] => ["auth", "sandbox-cost", "missing"],
+  // How one sandbox ended. Not under `registeredHostsAll`: a destroyed
+  // sandbox's answer is final, so no tick reads it again. The user id sits
+  // past the part of a key the query log prints.
+  end: (
+    authService: object,
+    userId: string | null,
+    sandboxId: string,
+  ): readonly unknown[] => [
+    "auth",
+    "sandbox",
+    "end",
+    authService,
+    userId,
+    sandboxId,
+  ],
+  endMissing: (): readonly unknown[] => ["auth", "sandbox", "end", "missing"],
   // Under `registeredHostsAll` like the list: the Automations row is a host
   // list row once it exists, so the same tick and the same invalidation
   // refresh it.
