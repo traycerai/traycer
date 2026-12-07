@@ -108,6 +108,39 @@ function shellEditor(): HTMLElement {
 }
 
 describe("TeamVariablesAndShells", () => {
+  it("keeps the typed name on the old row, listed once, when a rename is refused as changed", async () => {
+    const harness = mountTeamPage(poolSource("editor"), {
+      "environment.configuration.items": () => ({
+        items: [variable("NODE_ENV", "production", 3)],
+      }),
+      "environment.configuration.items.put": () => ({
+        outcome: "conflict",
+        current: { revision: 4, changedBy: "Grace", changedAt: 2 },
+      }),
+      "environment.host.list": () => ({ hosts: [] }),
+    });
+    render(<TeamVariablesAndShells />, { wrapper: harness.Wrapper });
+    const name = await screen.findByLabelText("Name for NODE_ENV");
+    fireEvent.change(name, { target: { value: "NEXT_ENV" } });
+    fireEvent.blur(name);
+
+    expect(
+      await screen.findByText("Changed by Grace a moment ago"),
+    ).toBeTruthy();
+    expect(screen.getAllByRole("region", { name: "NODE_ENV" })).toHaveLength(1);
+    expect(screen.getByLabelText("Name for NODE_ENV")).toHaveProperty(
+      "value",
+      "NEXT_ENV",
+    );
+    expect(harness.paramsOf("environment.configuration.items.put")).toEqual([
+      expect.objectContaining({
+        key: "NEXT_ENV",
+        revision: null,
+        from: { key: "NODE_ENV", os: "any", revision: 3 },
+      }),
+    ]);
+  });
+
   it("keeps saved and new variable fields and shell controls visible", async () => {
     const harness = mountTeamPage(poolSource("editor"), {
       "environment.configuration.items": () => ({
@@ -353,6 +386,7 @@ describe("TeamVariablesAndShells", () => {
         os: "any",
         value: { value: "development" },
         revision: 3,
+        from: null,
       },
     ]);
     await userEvent.type(screen.getByLabelText("Value for NODE_ENV"), "!");
@@ -418,6 +452,7 @@ describe("TeamVariablesAndShells", () => {
           os: "linux",
           value: { value: "linux-value!" },
           revision: 3,
+          from: null,
         },
       ]);
     });
@@ -468,6 +503,7 @@ describe("TeamVariablesAndShells", () => {
           os: "macos",
           value: { value: "mac-value!" },
           revision: 2,
+          from: null,
         },
       ]);
     });
@@ -614,6 +650,7 @@ describe("TeamVariablesAndShells", () => {
           os: "any",
           value: { path: "/bin/zsh", args: [] },
           revision: 3,
+          from: null,
         },
         {
           environmentId: "env-a",
@@ -622,6 +659,7 @@ describe("TeamVariablesAndShells", () => {
           os: "any",
           value: { path: "/bin/fish", args: [] },
           revision: 4,
+          from: null,
         },
       ]);
       expect(screen.queryByText(/(?:Saved|Removed)[.,]/)).toBeNull();

@@ -191,7 +191,7 @@ describe("TeamTextItems on a phone", () => {
     ).toHaveProperty("textContent", "Cancel");
   });
 
-  it("keeps a saved name read-only and writes only a new value", async () => {
+  it("writes a saved row's new value at its stored revision from the sheet", async () => {
     let items = [variable("", 4, "any")];
     const harness = mountTeamPage(poolSource("editor"), {
       "environment.configuration.items": () => ({ items }),
@@ -203,10 +203,6 @@ describe("TeamTextItems on a phone", () => {
     renderPhone(<TextItemsPage />, harness);
     await screen.findByRole("region", { name: "NODE_ENV" });
     const dialog = await openPreview("NODE_ENV", "");
-    const name = within(dialog).getByLabelText("Name for NODE_ENV");
-    await userEvent.type(name, "RENAMED");
-    expect(name).toHaveProperty("value", "NODE_ENV");
-
     await userEvent.type(
       within(dialog).getByLabelText("Value for NODE_ENV"),
       "filled",
@@ -223,10 +219,50 @@ describe("TeamTextItems on a phone", () => {
         os: "any",
         revision: 4,
         value: { value: "filled" },
+        from: null,
       },
     ]);
     expect(previewButton("NODE_ENV", "filled")).toBeTruthy();
-    expect(screen.queryByText("RENAMED")).toBeNull();
+  });
+
+  it("renames a saved variable from the sheet in one put that keeps its value", async () => {
+    let items = [variable("development", 4, "any")];
+    const harness = mountTeamPage(poolSource("editor"), {
+      "environment.configuration.items": () => ({ items }),
+      "environment.configuration.items.put": () => {
+        items = [
+          configurationItem({
+            kind: "variable",
+            key: "NEXT_ENV",
+            os: "any",
+            value: { value: "development" },
+            revision: 1,
+          }),
+        ];
+        return saved(1);
+      },
+    });
+    renderPhone(<TextItemsPage />, harness);
+    await screen.findByRole("region", { name: "NODE_ENV" });
+    const dialog = await openPreview("NODE_ENV", "development");
+    fireEvent.change(within(dialog).getByLabelText("Name for NODE_ENV"), {
+      target: { value: "NEXT_ENV" },
+    });
+
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await expectUnlocked();
+    expect(harness.paramsOf("environment.configuration.items.put")).toEqual([
+      {
+        environmentId: "env-a",
+        kind: "variable",
+        key: "NEXT_ENV",
+        os: "any",
+        revision: null,
+        value: { value: "development" },
+        from: { key: "NODE_ENV", os: "any", revision: 4 },
+      },
+    ]);
+    expect(previewButton("NEXT_ENV", "development")).toBeTruthy();
   });
 
   it("writes the original key, scope and revision for a changed value", async () => {
@@ -257,6 +293,7 @@ describe("TeamTextItems on a phone", () => {
         os: "linux",
         revision: 4,
         value: { value: "next" },
+        from: null,
       },
     ]);
     expect(previewButton("NODE_ENV", "next")).toBeTruthy();
@@ -308,6 +345,7 @@ describe("TeamTextItems on a phone", () => {
         os: "linux",
         revision: 4,
         value: { value: "sk-ant-replaced0987654321" },
+        from: null,
       },
     ]);
   });
@@ -378,6 +416,7 @@ describe("TeamTextItems on a phone", () => {
         os: "any",
         revision: 4,
         value: { value: "abandoned-draft" },
+        from: null,
       },
       {
         environmentId: "env-a",
@@ -386,6 +425,7 @@ describe("TeamTextItems on a phone", () => {
         os: "linux",
         revision: 9,
         value: { value: "linux-next" },
+        from: null,
       },
     ]);
   });
@@ -757,6 +797,7 @@ describe("TeamTextItems on a phone", () => {
         os: "any",
         revision: null,
         value: { value: "one" },
+        from: null,
       },
     ]);
     expect(previewButton("FOO", "one")).toBeTruthy();
@@ -859,6 +900,7 @@ describe("TeamTextItems on a phone", () => {
           os: "linux",
           revision: 4,
           value: { value: "production" },
+          from: null,
         },
       ]);
     },
@@ -902,7 +944,6 @@ describe("TeamTextItems on a phone", () => {
     ).toBeTruthy();
     const name = within(dialog).getByLabelText("Name for ANTHROPIC_BASE_URL");
     expect(name).toHaveProperty("value", "ANTHROPIC_BASE_URL");
-    expect(name).toHaveProperty("readOnly", true);
     fireEvent.change(
       within(dialog).getByLabelText("Value for ANTHROPIC_BASE_URL"),
       { target: { value: "https://next.invalid" } },
@@ -919,6 +960,7 @@ describe("TeamTextItems on a phone", () => {
         os: "macos",
         revision: 4,
         value: { value: "https://next.invalid" },
+        from: null,
       },
     ]);
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -967,6 +1009,7 @@ describe("TeamTextItems on a phone", () => {
         os: "any",
         revision: 7,
         value: { value: "production" },
+        from: null,
       },
     ]);
 
