@@ -1965,7 +1965,11 @@ describe("projectFleetUpdateView — record-derived parks (legacyFacts)", () => 
         phase: "failed",
         execution: "terminal",
         liveness: "interrupted",
-        error: { code: "verify-timeout", message: "check failed", phase: "verifying" },
+        error: {
+          code: "verify-timeout",
+          message: "check failed",
+          phase: "verifying",
+        },
       });
     }
 
@@ -1975,7 +1979,10 @@ describe("projectFleetUpdateView — record-derived parks (legacyFacts)", () => 
           operation: failedAttempt("1.3.0-rc.3"),
           legacyFacts: {
             activationDebt: null,
-            stagedWait: { stagedVersion: "1.3.0-rc.4", blockingSessionCount: 2 },
+            stagedWait: {
+              stagedVersion: "1.3.0-rc.4",
+              blockingSessionCount: 2,
+            },
           },
         }),
         nowMs: NOW_MS,
@@ -1991,7 +1998,10 @@ describe("projectFleetUpdateView — record-derived parks (legacyFacts)", () => 
           operation: failedAttempt("1.3.0-rc.4"),
           legacyFacts: {
             activationDebt: null,
-            stagedWait: { stagedVersion: "1.3.0-rc.4", blockingSessionCount: 2 },
+            stagedWait: {
+              stagedVersion: "1.3.0-rc.4",
+              blockingSessionCount: 2,
+            },
           },
         }),
         nowMs: NOW_MS,
@@ -2008,7 +2018,10 @@ describe("projectFleetUpdateView — record-derived parks (legacyFacts)", () => 
           freshUntilMs: NOW_MS - 1,
           legacyFacts: {
             activationDebt: null,
-            stagedWait: { stagedVersion: "1.3.0-rc.4", blockingSessionCount: 2 },
+            stagedWait: {
+              stagedVersion: "1.3.0-rc.4",
+              blockingSessionCount: 2,
+            },
           },
         }),
         nowMs: NOW_MS,
@@ -2025,7 +2038,10 @@ describe("projectFleetUpdateView — record-derived parks (legacyFacts)", () => 
           operation: failedAttempt("1.3.0-rc.2"),
           legacyFacts: {
             activationDebt: { installedVersion: "1.3.0-rc.3" },
-            stagedWait: { stagedVersion: "1.3.0-rc.4", blockingSessionCount: 2 },
+            stagedWait: {
+              stagedVersion: "1.3.0-rc.4",
+              blockingSessionCount: 2,
+            },
           },
         }),
         nowMs: NOW_MS,

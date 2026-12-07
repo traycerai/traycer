@@ -204,7 +204,9 @@ function bindUnreachableLocalHost(): HostClient<HostRpcRegistry> {
 function bindReachableLocalHost(
   status: () => Promise<ResponseOfMethod<HostRpcRegistry, "host.status">>,
   installation:
-    | (() => Promise<ResponseOfMethod<HostRpcRegistry, "host.getInstallationInfo">>)
+    | (() => Promise<
+        ResponseOfMethod<HostRpcRegistry, "host.getInstallationInfo">
+      >)
     | undefined,
 ): HostClient<HostRpcRegistry> {
   const fixture = buildOverviewHostFixture({
@@ -335,7 +337,12 @@ describe("useLocalHostUpdateOperation — local staged-wait installation facts",
   it("projects a busy staged wait from the local host installation read", async () => {
     const installationCalls: string[] = [];
     const client = bindReachableLocalHost(
-      () => Promise.resolve({ ...statusWith(null), busy: true, busySessionCount: 2 }),
+      () =>
+        Promise.resolve({
+          ...statusWith(null),
+          busy: true,
+          busySessionCount: 2,
+        }),
       () => {
         installationCalls.push(LOCAL_HOST_ID);
         return Promise.resolve(installation);
@@ -346,8 +353,12 @@ describe("useLocalHostUpdateOperation — local staged-wait installation facts",
       return client;
     };
 
-    const { result } = renderOperation(notImplementedManagement(CONTROLLER_STATUS_BASE));
-    await waitFor(() => expect(result.current.view.kind).toBe("waiting-for-work"));
+    const { result } = renderOperation(
+      notImplementedManagement(CONTROLLER_STATUS_BASE),
+    );
+    await waitFor(() =>
+      expect(result.current.view.kind).toBe("waiting-for-work"),
+    );
     expect(result.current.hostId).toBe(LOCAL_HOST_ID);
     expect(result.current.view.targetVersion).toBe("1.6.0");
     expect(result.current.view.blockingSessionCount).toBe(2);
@@ -358,7 +369,12 @@ describe("useLocalHostUpdateOperation — local staged-wait installation facts",
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let installationReads = 0;
     bindReachableLocalHost(
-      () => Promise.resolve({ ...statusWith(null), busy: true, busySessionCount: 2 }),
+      () =>
+        Promise.resolve({
+          ...statusWith(null),
+          busy: true,
+          busySessionCount: 2,
+        }),
       () => {
         installationReads += 1;
         return installationReads === 1
@@ -367,12 +383,18 @@ describe("useLocalHostUpdateOperation — local staged-wait installation facts",
       },
     );
     try {
-      const { result } = renderOperation(notImplementedManagement(CONTROLLER_STATUS_BASE));
-      await waitFor(() => expect(result.current.view.kind).toBe("waiting-for-work"));
+      const { result } = renderOperation(
+        notImplementedManagement(CONTROLLER_STATUS_BASE),
+      );
+      await waitFor(() =>
+        expect(result.current.view.kind).toBe("waiting-for-work"),
+      );
       await act(async () => {
         await vi.advanceTimersByTimeAsync(15_000);
       });
-      await waitFor(() => expect(result.current.view.kind).not.toBe("waiting-for-work"));
+      await waitFor(() =>
+        expect(result.current.view.kind).not.toBe("waiting-for-work"),
+      );
       expect(installationReads).toBeGreaterThan(1);
       expect(result.current.view.kind).toBe("unknown");
     } finally {
