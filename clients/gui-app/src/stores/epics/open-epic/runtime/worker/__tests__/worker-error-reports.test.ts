@@ -5,7 +5,7 @@
  * posts debug ids and reduced rejections, and the page builds events from a
  * closed set of fields.
  */
-import { flush, init } from "@sentry/browser";
+import { flush, getClient, init } from "@sentry/browser";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createFakeBridgePair,
@@ -545,6 +545,64 @@ describe("worker error reports with webWorkerIntegration", () => {
     } finally {
       globalThis.queueMicrotask = original;
     }
+  });
+
+  it("keeps the report on the opted-in client when the parser switches clients", async () => {
+    await resetSentry();
+    const second: unknown[] = [];
+    const file = "http://localhost:3000/assets/epic-runtime-worker.js";
+    const optedInSent = startWebWorkerClient((stack: string) => {
+      init({
+        dsn: "https://public@sentry.invalid/1",
+        defaultIntegrations: false,
+        integrations: [],
+        transport: () => ({
+          send: (envelope) => {
+            second.push(envelope);
+            return Promise.resolve({ statusCode: 200 });
+          },
+          flush: () => Promise.resolve(true),
+        }),
+      });
+      const line = stack.split("\n")[1] ?? "";
+      const matched = /\(([^)]+):(\d+):(\d+)\)/u.exec(line);
+      const lineno = matched?.[2];
+      const colno = matched?.[3];
+      return [
+        {
+          filename: matched?.[1] ?? file,
+          function: "tick",
+          lineno: lineno === undefined ? 4 : Number(lineno),
+          colno: colno === undefined ? 1 : Number(colno),
+          in_app: true,
+        },
+      ];
+    });
+    const optedIn = getClient();
+    if (optedIn === undefined) throw new Error("expected the opted-in client");
+    const message = `lost ${EMAIL}`;
+    reportRuntimeWorkerFatal(
+      message,
+      `Error: ${message}\n    at tick (${file}:4:1)`,
+    );
+    await Promise.resolve();
+    const switched = getClient();
+    await optedIn.flush(2_000);
+    if (switched !== undefined && switched !== optedIn) {
+      await switched.flush(2_000);
+    }
+
+    expect(second).toEqual([]);
+    const events = eventsFrom(optedInSent);
+    expect(events).toHaveLength(1);
+    const exception = exceptionOf(events[0]);
+    expect(fieldOf(exception, "type")).toBe("EpicRuntimeWorkerFatal");
+    expect(fieldOf(exception, "value")).toBe(message);
+    const frames = framesOf(events[0]);
+    expect(frames).toHaveLength(1);
+    expect(fieldOf(frames[0], "filename")).toBe(file);
+    expect(fieldOf(frames[0], "function")).toBeUndefined();
+    expect(JSON.stringify(second)).not.toContain(EMAIL);
   });
 
   it("still forwards a rejection when the debug-id post throws", () => {

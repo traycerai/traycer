@@ -223,11 +223,9 @@ function projectFrame(raw: unknown): StackFrame[] {
 
 /**
  * `url` without its query or fragment when it has the page's own origin and
- * exactly the path shape the build emits. That is a shape, not a list of the
- * files the build wrote: on the phone, a script on the app's origin can only
- * be a file the app ships - the WebView serves nothing else there, and the
- * app evaluates no code under a name it chooses - so the shape is taken as
- * enough. No other evidence counts, the SDK's debug-id registry included.
+ * exactly the path shape the build emits. It checks the shape, not that the
+ * build wrote the file: a made-up name of the same shape passes. No other
+ * evidence counts, the SDK's debug-id registry included.
  */
 function bundleFileOf(url: string | undefined): string | undefined {
   if (url === undefined) return undefined;

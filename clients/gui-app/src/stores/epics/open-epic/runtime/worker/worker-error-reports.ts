@@ -24,8 +24,8 @@
  * nothing in it can throw back out.
  */
 import {
-  captureEvent,
   getClient,
+  getCurrentScope,
   registerWebWorker,
   type Event,
   type StackFrame,
@@ -33,7 +33,7 @@ import {
 
 const OPT_IN_KEY = "__traycerWorkerErrorReports";
 const REJECTION_KEY = "__traycerWorkerRejection";
-/** A frame's file that the app did not serve itself could be any text. */
+/** A frame's file from any other origin could be any text. */
 const UNKNOWN_FILE = "<redacted>";
 /** What a rejection is reported as when reading it throws. */
 const UNREADABLE_REJECTION: WorkerFailure = {
@@ -202,10 +202,15 @@ function reportWorkerFailure(
       bestEffort(() => {
         // Through the client that asked for worker reports, or not at all: a
         // client put in its place since then asked for nothing, and need not
-        // project what it sends the way the shell's does.
-        if (getClient() !== client) return;
-        captureEvent(
+        // project what it sends the way the shell's does. Captured on that
+        // client object itself, so a switch while the event is being built
+        // cannot redirect it.
+        const scope = getCurrentScope();
+        if (scope.getClient() !== client) return;
+        client.captureEvent(
           workerFailureEvent(kind, failure, client.getOptions().stackParser),
+          undefined,
+          scope,
         );
       });
     });
@@ -252,20 +257,20 @@ function workerFailureEvent(
 
 /**
  * A frame cut to file, line and column; the uploaded sourcemaps restore its
- * function from those. The file is kept only when the app served it - that is
- * what its debug id resolves - and then without any query or fragment, since
- * a frame's file can be any text.
+ * function from those. The file is kept only when it has the page's own
+ * origin, and then without any query or fragment, since a frame's file can be
+ * any text; the shell's transport narrows that further.
  */
 function projectFrame(frame: StackFrame): StackFrame {
   return {
-    filename: servedPathOf(frame.filename) ?? UNKNOWN_FILE,
+    filename: sameOriginPathOf(frame.filename) ?? UNKNOWN_FILE,
     lineno: frame.lineno,
     colno: frame.colno,
     in_app: frame.in_app,
   };
 }
 
-function servedPathOf(filename: string | undefined): string | undefined {
+function sameOriginPathOf(filename: string | undefined): string | undefined {
   if (filename === undefined) return undefined;
   let file: URL;
   try {
