@@ -4,10 +4,7 @@ import type {
   BodyCarryIntervals,
 } from "./body-carry-source-reader";
 import * as Y from "yjs";
-import {
-  SequentialRendererCut,
-  type CapturedRendererBodyCut,
-} from "./renderer-body-cut";
+import { SequentialRendererCut } from "./renderer-body-cut";
 import type {
   BodyBlockTarget,
   BodyBlockTargets,
@@ -891,49 +888,6 @@ export class OwedBodyWork {
   settle(binding: string, key: string, sequence: number): void {
     if (this.isOutstanding(binding, key, sequence))
       this.retainBinding(binding).covered.set(key, sequence);
-  }
-
-  /** Archive credit establishes the authored basis behind an earlier content match. */
-  creditArchive(
-    binding: string | undefined,
-    source: ArtifactBodyReplaySource | CapturedRendererBodyCut,
-    authority: Y.Snapshot,
-  ): void {
-    const entries = this.bindings.get(binding)?.correspondence;
-    if (!entries?.size) return;
-    let interval:
-      | { before: Y.Snapshot | null; after: Y.Snapshot | null }
-      | undefined;
-    const credited = ({ proof }: BlockCorrespondence) => {
-      if (
-        proof.kind !== "peer-match" ||
-        proof.sourceGuid !== source.sourceDocGuid ||
-        ("rawUpdate" in source &&
-          proof.sequence !== source.includedLocalSequence) ||
-        !snapshotContainsSnapshot(authority, proof.seed)
-      )
-        return false;
-      // An aggregate can cover several earlier matches. The source interval,
-      // not its final sequence, distinguishes those from independent matches.
-      interval ??= {
-        before: completeSnapshot(source.baseUpdate),
-        after: completeSnapshot(source.localUpdate),
-      };
-      const { before, after } = interval;
-      return (
-        before !== null &&
-        after !== null &&
-        snapshotContainsSnapshot(proof.after, before) &&
-        !Y.equalSnapshots(proof.after, before) &&
-        snapshotContainsSnapshot(after, proof.after)
-      );
-    };
-    for (const [block, matches] of entries) {
-      const remaining = matches.filter((entry) => !credited(entry));
-      if (remaining.length === 0) entries.delete(block);
-      else if (remaining.length !== matches.length)
-        entries.set(block, remaining);
-    }
   }
 
   /** Adjacent native edits form one wire delta but retain their individual replay proofs. */

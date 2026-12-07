@@ -4773,7 +4773,6 @@ export function createOpenEpicStore(
             covered.push(carry);
           }
           if (seedSnapshot === undefined) return null;
-          const archiveSeed = seedSnapshot;
           // A later write can only prove its own bytes. Settle the prefix
           // from the frozen authority seed before submitting any suffix.
           let credited = false;
@@ -4797,7 +4796,7 @@ export function createOpenEpicStore(
             () => {
               credited = true;
               if (covered.length < capture.placements.length) continueReading();
-              finishArchiveCredit(covered, archiveSeed, capture);
+              capture.covered();
               if (isCurrent())
                 bodyProgressDestinations.get(artifactId)?.onCaptureReady();
             },
@@ -4805,21 +4804,6 @@ export function createOpenEpicStore(
             credited ? { kind: "wait", for: "capture" } : result,
           );
           return { settlement };
-        }
-
-        function finishArchiveCredit(
-          placements: readonly OpenEpicBodyCarryPlacement[],
-          seedSnapshot: Uint8Array,
-          capture: ProgressCapture,
-        ) {
-          const authority = Y.decodeSnapshot(seedSnapshot);
-          for (const carry of placements)
-            carry.work.creditArchive(
-              carry.sourceBinding,
-              carry.source,
-              authority,
-            );
-          capture.covered();
         }
 
         /**
@@ -4917,7 +4901,7 @@ export function createOpenEpicStore(
               for: capture.isCurrent() ? "proof" : "capture",
             };
           for (const carry of placements) carry.covered();
-          finishArchiveCredit(placements, request.seedSnapshot, capture);
+          capture.covered();
           if (isCurrent())
             bodyProgressDestinations.get(artifactId)?.onCaptureReady();
           return { kind: "wait", for: "capture" };
