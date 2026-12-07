@@ -17,7 +17,7 @@ const mocks = vi.hoisted(() => ({
     readonly versionRequest: string | null;
     readonly automatic: boolean;
   }>,
-  protectedDownloadBindings: [] as unknown[],
+  protectedDownloadFlags: [] as unknown[],
   // `host update`'s own forwarding point since the executor cutover: the run
   // no longer calls `downloadAndStageHost` at all, it resolves an ADVISORY
   // plan first and only then transfers under a claim. The version request an
@@ -141,7 +141,7 @@ vi.mock("../../installer/download-stage", () => ({
     readonly environment: string;
     readonly versionRequest: string | null;
     readonly automatic: boolean;
-    readonly expectedBinding?: unknown;
+    readonly requireDescriptorEligibility?: true;
     readonly onProgress: (info: ProgressInfo) => void;
   }) => {
     mocks.downloadCalls.push({
@@ -149,8 +149,8 @@ vi.mock("../../installer/download-stage", () => ({
       versionRequest: opts.versionRequest,
       automatic: opts.automatic,
     });
-    if (opts.expectedBinding !== undefined) {
-      mocks.protectedDownloadBindings.push(opts.expectedBinding);
+    if (opts.requireDescriptorEligibility !== undefined) {
+      mocks.protectedDownloadFlags.push(opts.requireDescriptorEligibility);
     }
     opts.onProgress({
       stage: "resolve",
@@ -493,127 +493,27 @@ function renderedHelp(cmd: Command): string {
 }
 
 describe("traycer CLI entrypoint registration", () => {
-  it("runs the real protected eligibility capability command through the JSON result envelope", async () => {
-    const write = vi
-      .spyOn(process.stdout, "write")
-      .mockImplementation(() => true);
-    try {
-      const program = buildProgram();
-      program.exitOverride();
-      program.configureOutput({
-        writeErr: () => undefined,
-        writeOut: () => undefined,
-      });
-      await program.parseAsync(
-        ["host", "descriptor-eligibility-capability", "--json"],
-        { from: "user" },
-      );
-      const output = write.mock.calls.map(([chunk]) => String(chunk)).join("");
-      const envelopes = output
-        .split("\n")
-        .filter((line) => line.length > 0)
-        .map((line) => JSON.parse(line) as Record<string, unknown>);
-      expect(envelopes.at(-1)).toMatchObject({
-        type: "result",
-        data: { descriptorEligibilityVersion: 1 },
-      });
-    } finally {
-      write.mockRestore();
-    }
-  });
-
-  it("registers the protected descriptor binding flags on download and apply parsers", () => {
+  it("registers the protected descriptor eligibility flag on download and apply parsers", () => {
     const program = buildProgram();
     const download = expectCommand(program, ["host", "download"]);
     const apply = expectCommand(program, ["host", "apply"]);
     expect(download.options.map((option) => option.long)).toContain(
       "--require-descriptor-eligibility-v1",
     );
-    expect(download.options.map((option) => option.long)).toContain(
-      "--expected-archive-binding",
-    );
     expect(apply.options.map((option) => option.long)).toContain(
       "--require-descriptor-eligibility-v1",
     );
   });
 
-  it("parses the protected download flags and forwards the exact archive binding", async () => {
-    mocks.protectedDownloadBindings.length = 0;
-    const binding = {
-      version: "2.0.0",
-      platformKey: "darwin-arm64",
-      sha256: "a".repeat(64),
-      sizeBytes: 1024,
-    };
+  it("parses the protected download flag and forwards protected mode", async () => {
+    mocks.protectedDownloadFlags.length = 0;
     const program = buildProgram();
     program.exitOverride();
     await program.parseAsync(
-      [
-        "host",
-        "download",
-        "2.0.0",
-        "--require-descriptor-eligibility-v1",
-        "--expected-archive-binding",
-        JSON.stringify(binding),
-      ],
+      ["host", "download", "2.0.0", "--require-descriptor-eligibility-v1"],
       { from: "user" },
     );
-    expect(mocks.protectedDownloadBindings).toEqual([binding]);
-  });
-
-  it("rejects a binding supplied without the descriptor eligibility capability flag", async () => {
-    const program = buildProgram();
-    program.exitOverride();
-    await expect(
-      program.parseAsync(
-        [
-          "host",
-          "download",
-          "2.0.0",
-          "--expected-archive-binding",
-          JSON.stringify({
-            version: "2.0.0",
-            platformKey: "darwin-arm64",
-            sha256: "a".repeat(64),
-            sizeBytes: 1024,
-          }),
-        ],
-        { from: "user" },
-      ),
-    ).rejects.toMatchObject({
-      code: CLI_ERROR_CODES.INVALID_ARGUMENT,
-      exitCode: 1,
-      message: "expected archive binding requires descriptor eligibility v1",
-    });
-  });
-
-  it("rejects uppercase archive binding SHA as a typed invalid argument", async () => {
-    mocks.protectedDownloadBindings.length = 0;
-    const program = buildProgram();
-    program.exitOverride();
-    await expect(
-      program.parseAsync(
-        [
-          "host",
-          "download",
-          "2.0.0",
-          "--require-descriptor-eligibility-v1",
-          "--expected-archive-binding",
-          JSON.stringify({
-            version: "2.0.0",
-            platformKey: "darwin-arm64",
-            sha256: "A".repeat(64),
-            sizeBytes: 1024,
-          }),
-        ],
-        { from: "user" },
-      ),
-    ).rejects.toMatchObject({
-      code: CLI_ERROR_CODES.INVALID_ARGUMENT,
-      exitCode: 1,
-      message: "invalid expected archive binding",
-    });
-    expect(mocks.protectedDownloadBindings).toEqual([]);
+    expect(mocks.protectedDownloadFlags).toEqual([true]);
   });
 
   it("parses protected apply and forwards the exact stage fingerprint", async () => {

@@ -1,5 +1,4 @@
 import { access, lstat, rm, stat } from "node:fs/promises";
-import type { HostDescriptorBinding } from "@traycer-clients/shared/release-verify/descriptor";
 import {
   fetchVerifiedDescriptorEvidence,
   descriptorEvidenceStatus,
@@ -374,7 +373,7 @@ async function ensureHostInstalledPrecondition(
 }
 
 type ProtectedDownloadOptions = DownloadAndStageHostOptions & {
-  readonly expectedBinding: HostDescriptorBinding | null;
+  readonly requireDescriptorEligibility: true;
 };
 
 export async function downloadAndStageHost(
@@ -386,7 +385,7 @@ export async function downloadAndStageHost(
     waitMs: 30_000,
     pollIntervalMs: 100,
     admission:
-      "expectedBinding" in opts
+      "requireDescriptorEligibility" in opts
         ? ("protected-stage-maintenance" as const)
         : ("stage-maintenance" as const),
   };
@@ -413,7 +412,7 @@ export async function downloadAndStageHostInSegment(
 ): Promise<HostDownloadOutcome> {
   const logger = createCliLogger(opts.environment);
   const reconcile =
-    "expectedBinding" in opts
+    "requireDescriptorEligibility" in opts
       ? (environment: Environment, verify: () => Promise<void>) =>
           reconcileProtectedHostStageWithAttempt(environment, verify, null)
       : reconcileHostStageWithAttempt;
@@ -425,7 +424,7 @@ export async function downloadAndStageHostInSegment(
       ...contenderOptions,
       reason: "host-download-precondition",
     },
-    "expectedBinding" in opts,
+    "requireDescriptorEligibility" in opts,
   );
 
   const client =
@@ -452,28 +451,14 @@ export async function downloadAndStageHostInSegment(
     });
   }
 
-  const expectedBinding =
-    "expectedBinding" in opts ? opts.expectedBinding : null;
   const checked =
-    "expectedBinding" in opts
+    "requireDescriptorEligibility" in opts
       ? await fetchVerifiedDescriptorEvidence(
           targetVersion,
           currentHostPlatformKey(),
           AbortSignal.timeout(30_000),
         )
       : null;
-  if (
-    checked !== null &&
-    expectedBinding !== null &&
-    !descriptorBindingsMatch(checked.binding, expectedBinding)
-  ) {
-    throw cliError({
-      code: CLI_ERROR_CODES.HOST_VERIFY_FAILED,
-      message: "host descriptor does not match the expected binding",
-      details: { targetVersion },
-      exitCode: 1,
-    });
-  }
 
   // Phase 1 - brief lock: locked install re-read + yank-heal + short-
   // circuit evaluation. Runs even when no download follows. The install

@@ -22,7 +22,6 @@ import {
   checkDescriptorEvidence,
   descriptorBindingsMatch,
   descriptorEvidenceStatus,
-  parseExpectedArchiveBinding,
   writeDescriptorEvidence,
 } from "../descriptor-eligibility";
 
@@ -59,19 +58,6 @@ describe("protected descriptor stage eligibility", () => {
     expect(
       descriptorBindingsMatch(binding, { ...binding, sizeBytes: 124 }),
     ).toBe(false);
-  });
-
-  it("parses an exact expected binding and refuses malformed or extra fields", () => {
-    expect(parseExpectedArchiveBinding(JSON.stringify(binding))).toEqual(
-      binding,
-    );
-    expect(() => parseExpectedArchiveBinding("{}")).toThrow();
-    expect(() =>
-      parseExpectedArchiveBinding(
-        JSON.stringify({ ...binding, ignored: true }),
-      ),
-    ).toThrow();
-    expect(() => parseExpectedArchiveBinding("not-json")).toThrow();
   });
 
   it("does not treat missing, malformed, or wrong-generation evidence as eligible", async () => {

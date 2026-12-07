@@ -277,24 +277,6 @@ export async function checkDescriptorEvidence(
   );
 }
 
-export function parseExpectedArchiveBinding(
-  input: string,
-): HostDescriptorBinding {
-  const value: unknown = JSON.parse(input);
-  if (
-    value === null ||
-    typeof value !== "object" ||
-    Array.isArray(value) ||
-    Object.keys(value).sort().join(",") !==
-      "platformKey,sha256,sizeBytes,version" ||
-    !("sha256" in value) ||
-    typeof value.sha256 !== "string" ||
-    !/^[a-f0-9]{64}$/.test(value.sha256)
-  )
-    throw new Error("invalid expected archive binding");
-  return parseHostDescriptorBinding(Buffer.from(input));
-}
-
 // Protected placements carry their original signed evidence into install/.
 // An absent sidecar is a legacy installation; an unreadable one is not.
 export async function installedDescriptorEvidencePresence(
