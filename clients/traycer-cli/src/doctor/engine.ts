@@ -69,6 +69,7 @@ import {
   earlierRefusalOf,
   finalRefusalOf,
 } from "../../../shared/host-transport/retrying-messenger";
+import { TEAM_MEMBERSHIP_REQUIRED_MESSAGE } from "../../../shared/host-transport/local-open-auth";
 import { isRpcRequestTimeout } from "../../../shared/host-transport/rpc-request-timeout";
 import type { HostTransportEndpoint } from "../../../shared/host-transport/ws-rpc-client";
 import {
@@ -1752,6 +1753,26 @@ function hostRejectedCredentialsIssue(
   };
 }
 
+/**
+ * The stored sign-in is not a member of the team this computer belongs to.
+ * The account is at fault and the host is not: no restart, and the fix is the
+ * sign-in.
+ */
+function notAMemberIssue(
+  websocketUrl: string | null,
+  rpcCode: string,
+): DoctorIssue {
+  return {
+    code: DOCTOR_ISSUE_CODES.TEAM_MEMBERSHIP_REQUIRED,
+    severity: "warning",
+    title: "This account is not a member of this computer's team",
+    message: TEAM_MEMBERSHIP_REQUIRED_MESSAGE,
+    fixAction: null,
+    terminalCommand: "traycer login",
+    details: { websocketUrl, rpcCode },
+  };
+}
+
 const HOST_RPC_PROBE_FAILED_TITLE = "Host RPC probe failed";
 
 // Local transport timers share their error class with socket errors.
@@ -1824,6 +1845,8 @@ async function probeHostRpc(
     if (ending !== null) {
       if (ending.kind === "sign-in-rejected")
         return hostRejectedCredentialsIssue(websocketUrl, "UNAUTHORIZED");
+      if (ending.failure === "not-a-member")
+        return notAMemberIssue(websocketUrl, ending.failure);
       // No request reached the host: nothing here is the host's to restart, and
       // no sign-in is known to be at fault. The words stay as they were; only
       // the restart is gone.

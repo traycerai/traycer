@@ -3260,8 +3260,7 @@ describe("provisionInstalledHostCredential", () => {
     const outcome = await probe;
 
     expect(outcome).toEqual<HostCredentialProvisionOutcome>({
-      kind: "error",
-      message: NOT_A_MEMBER_MESSAGE,
+      kind: "not-a-member",
     });
     expect(mocks.subscribeMock).toHaveBeenCalledTimes(1);
     expect(Date.now() - startedAt).toBeLessThan(deadlineMs);
@@ -3334,7 +3333,7 @@ describe("provisionInstalledHostCredential", () => {
     expect(events).toContain("recovery-settled");
     expect(settled).toEqual({
       status: "resolved",
-      outcome: { kind: "error", message: NOT_A_MEMBER_MESSAGE },
+      outcome: { kind: "not-a-member" },
     });
     if (settled.status !== "resolved") {
       throw new Error("expected the probe to resolve");
