@@ -9692,7 +9692,7 @@ export const chatSubscribeV149 = defineStreamRpcContract({
   clientFrameSchema: chatSubscribeV148.clientFrameSchema,
 });
 
-/** 1.50 carries the sandbox created by a tool call. */
+/** 1.50 carries the host's block for a sandbox the agent created. */
 export const chatSubscribeV150 = defineStreamRpcContract({
   method: "chat.subscribe",
   schemaVersion: { major: 1, minor: 50 } as const,

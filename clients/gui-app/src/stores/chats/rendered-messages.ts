@@ -5367,7 +5367,7 @@ function toolCallFeedbackDraftStamp(
   return feedbackDraft === undefined ? null : block.feedbackDraft;
 }
 
-/** The sandbox a create call made, as the segment carries it; nothing for a call without one or an older record that omits the field. */
+/** The sandbox of the host's block for one, as the segment carries it; nothing for any other call or an older record that omits the field. */
 function toolCallSandboxField(
   block: Extract<OpenContentBlock, { type: "tool_call" }>,
 ): Pick<ToolSegment, "sandbox"> {

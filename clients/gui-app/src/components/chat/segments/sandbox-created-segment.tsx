@@ -18,7 +18,7 @@ import { cn } from "@/lib/utils";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 interface SandboxCreatedSegmentProps {
-  /** What the call created, stamped at its completion; survives the sandbox. */
+  /** The sandbox as the host recorded it when it was made; survives it. */
   readonly sandbox: ToolCallSandboxCreated;
   /** When the create call began: what the elapsed counts from while it comes up. */
   readonly startedAt: number;
@@ -29,12 +29,12 @@ interface SandboxCreatedSegmentProps {
 const ROW_PADDING = "px-2.5 py-2.5";
 
 /**
- * The `traycer_sandbox_create` call, rendered as the sandbox it created
- * rather than as a generic tool row.
+ * A sandbox the agent created: the block the host writes for each one, beside
+ * the agent's own tool row.
  *
  * A sandbox outlives the turn that created it, so this card keeps changing
- * after its call finished: state is read LIVE off the app's sandbox list by
- * the id the host stamped on the block, and the one card updates in place
+ * after its block was written: state is read LIVE off the app's sandbox list
+ * by the id stamped on the block, and the one card updates in place
  * for the sandbox's whole life. The stamp names it where the list cannot: a
  * list that has not answered, and a sandbox the list no longer holds, which
  * reads Destroyed only once something says it was.

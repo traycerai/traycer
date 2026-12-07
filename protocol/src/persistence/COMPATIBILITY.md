@@ -727,6 +727,8 @@ The offer's task links belong to the origin host's local offer record.
 
 ### Sandbox creation stamps (chat-sync 1.17)
 
-A successful sandbox creation may stamp the tool-call block with the created
-sandbox's identity and size. Older readers retain unknown block fields in the
-raw message envelope; the minimum reader floor is unchanged.
+For each sandbox the agent creates, the host writes a completed tool-call block
+of its own, stamped with the sandbox's identity and size. `chat.subscribe` peers
+below 1.50 receive none of that block. An older app reading a stored chat draws
+it as a plain tool row; older readers retain unknown block fields in the raw
+message envelope, and the minimum reader floor is unchanged.

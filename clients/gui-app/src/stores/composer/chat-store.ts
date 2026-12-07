@@ -217,10 +217,9 @@ export interface ToolSegment {
   // other call). Routes the call to the draft's card.
   feedbackDraft: ToolCallFeedbackDraftStamp | null;
   readonly sandboxSetupProposal?: ToolCallSandboxSetupProposalStamp;
-  // The sandbox a `traycer_sandbox_create` call created, stamped on the block
-  // at completion. Routes the call to the sandbox card. Absent for every
-  // other call, for a create the server refused, and for a create persisted
-  // before the host carried this, which stays a plain row.
+  // A sandbox the agent created, on the block the host writes for it beside
+  // the agent's own call. Routes the block to the sandbox card. Absent for
+  // every call the agent made.
   readonly sandbox?: ToolCallSandboxCreated;
 }
 

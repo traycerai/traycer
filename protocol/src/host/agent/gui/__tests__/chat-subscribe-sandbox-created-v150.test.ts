@@ -15,10 +15,13 @@ const SANDBOX = {
   memoryMb: 8192,
 };
 
-function toolCall(): Record<string, unknown> {
+function toolCall(
+  blockId: string,
+  sandbox: typeof SANDBOX | null,
+): Record<string, unknown> {
   return {
     type: "tool_call",
-    blockId: "block-1",
+    blockId,
     status: "completed",
     timestamp: 5,
     toolName: "traycer_sandbox_create",
@@ -29,7 +32,7 @@ function toolCall(): Record<string, unknown> {
     agentMessageSend: null,
     agentMessageReceipt: null,
     managedCommand: null,
-    sandbox: SANDBOX,
+    sandbox,
     progress: null,
     backgroundOutput: null,
     startedAt: 4,
@@ -150,44 +153,84 @@ function blockDeltaFrame(): ProjectedChatSubscribeServerFrame {
   };
 }
 
-function firstBlock(value: unknown): Record<string, unknown> {
-  const record = value as {
-    snapshot?: { tail?: { messages?: Array<{ blocks?: unknown[] }> } };
-    range?: { messages?: Array<{ blocks?: unknown[] }> };
+// A transcript row as the host stores it: the host's card beside an ordinary
+// call, whose `sandbox` is null.
+function mixedRow(): Record<string, unknown> {
+  return assistantRow([toolCall("card", SANDBOX), toolCall("ordinary", null)]);
+}
+
+function blocksOf(messages: unknown): readonly Record<string, unknown>[] {
+  const rows = messages as Array<{ blocks: Record<string, unknown>[] }>;
+  return rows.flatMap((row) => row.blocks);
+}
+
+/** The blocks of each transcript a frame carries. */
+function transcripts(
+  frame: unknown,
+): readonly (readonly Record<string, unknown>[])[] {
+  const value = frame as {
+    snapshot?: {
+      chat?: { messages?: unknown };
+      tail?: { messages?: unknown };
+    };
+    range?: { messages?: unknown };
   };
-  const message =
-    record.snapshot?.tail?.messages?.[0] ?? record.range?.messages?.[0];
-  return message?.blocks?.[0] as Record<string, unknown>;
+  return [
+    value.snapshot?.chat?.messages,
+    value.snapshot?.tail?.messages,
+    value.range?.messages,
+  ]
+    .filter((messages) => messages !== undefined)
+    .map(blocksOf);
+}
+
+/** A snapshot carrying the row in both its whole-chat and tail transcripts. */
+function bothTranscriptsFrame(): ProjectedChatSubscribeServerFrame {
+  const frame = snapshotFrame(mixedRow());
+  if (frame.kind !== "snapshot") throw new Error("wrong frame");
+  const snapshot = frame.snapshot as { chat: Record<string, unknown> };
+  return {
+    ...frame,
+    snapshot: {
+      ...snapshot,
+      chat: { ...snapshot.chat, messages: [mixedRow()] },
+    },
+  };
 }
 
 describe("chat.subscribe sandbox-created stamp negotiation", () => {
-  it("projects the new stamp away for 1.49 on blockDelta, snapshot and range", () => {
-    const frames = chatSubscribeV149.serverFrameSchema;
+  it("drops the host's card for 1.49 from snapshot chat, tail and range, keeping other calls without the key", () => {
     const oldVersion = { major: 1, minor: 49 } as const;
-    const projectedDelta = projectChatServerFrameForVersion(
-      blockDeltaFrame(),
+    const snapshot = projectChatServerFrameForVersion(
+      bothTranscriptsFrame(),
       oldVersion,
     );
-    if (projectedDelta.kind !== "blockDelta") throw new Error("wrong frame");
-    expect(projectedDelta.event).not.toHaveProperty("sandbox");
-    const delta = frames.parse(projectedDelta);
-    if (delta.kind !== "blockDelta") throw new Error("wrong frame");
-    expect(delta.event).not.toHaveProperty("sandbox");
+    const range = projectChatServerFrameForVersion(
+      rangeFrame(mixedRow()),
+      oldVersion,
+    );
 
-    for (const source of [
-      snapshotFrame(assistantRow([toolCall()])),
-      rangeFrame(assistantRow([toolCall()])),
-    ]) {
-      const projected = projectChatServerFrameForVersion(source, oldVersion);
-      expect(firstBlock(projected)).not.toHaveProperty("sandbox");
-      expect(firstBlock(projected)).toMatchObject({
-        toolName: "traycer_sandbox_create",
-      });
-      expect(firstBlock(frames.parse(projected))).not.toHaveProperty("sandbox");
+    const projected = [...transcripts(snapshot), ...transcripts(range)];
+    expect(projected).toHaveLength(3);
+    for (const blocks of projected) {
+      expect(blocks.map((block) => block.blockId)).toEqual(["ordinary"]);
+      expect(blocks[0]).not.toHaveProperty("sandbox");
     }
+    expect(chatSubscribeV149.serverFrameSchema.safeParse(range).success).toBe(
+      true,
+    );
   });
 
-  it("preserves the stamp for 1.50 on blockDelta, snapshot and range", () => {
+  it("strips the key from a live event that reaches the 1.49 projection", () => {
+    const projected = projectChatServerFrameForVersion(blockDeltaFrame(), {
+      major: 1,
+      minor: 49,
+    });
+    if (projected.kind !== "blockDelta") throw new Error("wrong frame");
+    expect(projected.event).not.toHaveProperty("sandbox");
+  });
+
+  it("preserves the card and the stamp for 1.50 on blockDelta, snapshot and range", () => {
     const frames = chatSubscribeV150.serverFrameSchema;
     const newVersion = { major: 1, minor: 50 } as const;
     const delta = frames.parse(
@@ -196,21 +239,15 @@ describe("chat.subscribe sandbox-created stamp negotiation", () => {
     if (delta.kind !== "blockDelta") throw new Error("wrong frame");
     expect(delta.event).toMatchObject({ sandbox: SANDBOX });
 
-    for (const frame of [
-      frames.parse(
-        projectChatServerFrameForVersion(
-          snapshotFrame(assistantRow([toolCall()])),
-          newVersion,
-        ),
-      ),
-      frames.parse(
-        projectChatServerFrameForVersion(
-          rangeFrame(assistantRow([toolCall()])),
-          newVersion,
-        ),
-      ),
-    ]) {
-      expect(firstBlock(frame)).toMatchObject({ sandbox: SANDBOX });
+    for (const source of [snapshotFrame(mixedRow()), rangeFrame(mixedRow())]) {
+      const parsed = frames.parse(
+        projectChatServerFrameForVersion(source, newVersion),
+      );
+      const [blocks] = transcripts(parsed);
+      expect(blocks).toMatchObject([
+        { blockId: "card", sandbox: SANDBOX },
+        { blockId: "ordinary", sandbox: null },
+      ]);
     }
   });
 });
