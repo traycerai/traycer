@@ -1,16 +1,22 @@
 import { useCallback, useRef, type RefCallback } from "react";
 import { resolveHostedTileOwnership } from "@/components/epic-canvas/surface-host/hosted-tile-resolver";
 import { cssEscape } from "@/lib/dom/css-escape";
-import { hasPrimaryFocusIntent } from "@/lib/focus/primary-focus-coordinator";
+import {
+  hasPrimaryFocusIntent,
+  pendingPrimaryFocusTarget,
+  requestPrimaryFocus,
+  type PrimaryFocusTarget,
+} from "@/lib/focus/primary-focus-coordinator";
+import { restoreFocusedSurfaceFocus } from "@/lib/focus/surface-focus-restore";
 import { sameBrowserGuest } from "@/lib/browser-view/guest/persistent-browser-guest-host";
-import { focusRegisteredActiveComposer } from "@/lib/composer/composer-focus-registry";
-import { isMobileApp } from "@/lib/mobile-app";
 
 type Focusable = HTMLElement | SVGElement;
 
 /** Where focus goes back to when an overlay closes, nearest first. */
 interface ReturnTargets {
   readonly targets: Focusable[];
+  /** The primary-focus request the overlay's own focus cancelled, if any. */
+  interrupted: PrimaryFocusTarget | null;
 }
 
 /** The return targets of each open overlay, by every content node it has mounted. */
@@ -43,11 +49,15 @@ const overlayReturnTargets = new WeakMap<Element, ReturnTargets>();
  * pane it was in when the element has gone or is hidden, or else the focused
  * surface's active pane. The active pane is also where focus goes when the
  * overlay opened with nothing focused and so recorded no place. When none of
- * those can take it (the Start Page has no pane), the composer that owns the
- * focused surface gets it, except on the installed mobile app. When focus
- * has moved on into another open overlay (a dialog one of the palette's
- * commands opened), that overlay takes these places over, after its own, for
- * when it closes in turn.
+ * those can take it (the Start Page has no pane), the focused surface's own
+ * restore places it, in the order that surface ranks its endpoints. A
+ * primary-focus request still waiting when the overlay opened (a terminal
+ * that was starting) was cancelled by the focus the overlay took, so it is
+ * made again after: it takes focus when its endpoint can, as it would have
+ * had the overlay never opened. When focus has moved on into another open
+ * overlay (a dialog one of the palette's commands opened), that overlay takes
+ * these places and that request over, after its own, for when it closes in
+ * turn.
  */
 export function useOverlayFocusReturn<T extends Element>(
   contentRef: RefCallback<T>,
@@ -70,6 +80,7 @@ export function useOverlayFocusReturn<T extends Element>(
         const active = document.activeElement;
         record = {
           targets: node.contains(active) ? [] : focusReturnTargets(active),
+          interrupted: pendingPrimaryFocusTarget(),
         };
         returnTargetsRef.current = record;
       }
@@ -100,34 +111,20 @@ export function useOverlayFocusReturn<T extends Element>(
       const record = returnTargetsRef.current;
       returnTargetsRef.current = null;
       if (event.defaultPrevented || record === null) return;
-      const { targets } = record;
       queueMicrotask(() => {
         // A pending primary-focus request has somewhere to put focus, and a
         // focus moved here first would cancel it.
         if (hasPrimaryFocusIntent(() => true)) return;
         const active = document.activeElement;
         if (active !== null && active !== document.body) {
-          handOver(active, targets);
+          handOver(active, record);
           return;
         }
-        for (const target of [...targets, ...activePaneTargets()]) {
-          if (!canTakeFocus(target)) continue;
-          target.focus({ preventScroll: true });
-          const landed = document.activeElement;
-          // A browser page's `<webview>` and its key catcher hand focus to
-          // each other as the page's input is held and released.
-          if (
-            landed !== null &&
-            (landed === target || sameBrowserGuest(target, landed))
-          ) {
-            return;
-          }
+        placeFocus(record.targets);
+        // After the place, so focusing it does not cancel the request again.
+        if (record.interrupted !== null && !hasPrimaryFocusIntent(() => true)) {
+          requestPrimaryFocus(record.interrupted);
         }
-        // A composer that mounted under the overlay was refused its
-        // autofocus while hidden, and nothing asks it again. On the
-        // installed mobile app, focus no gesture asked for raises the
-        // keyboard.
-        if (!isMobileApp()) focusRegisteredActiveComposer();
       });
     },
     [onCloseAutoFocus],
@@ -167,10 +164,34 @@ function focusReturnTargets(active: Element | null): Focusable[] {
 }
 
 /**
- * Adds a closing overlay's places to the open overlay holding `element`,
- * leaving out those inside that overlay and those it already has.
+ * The first recorded place, then the focused surface's active pane, that can
+ * still take focus; failing those, the focused surface's own restore. A
+ * composer that mounted under the overlay was refused its autofocus while
+ * hidden, and nothing else asks it again.
  */
-function handOver(element: Element, targets: readonly Focusable[]): void {
+function placeFocus(targets: readonly Focusable[]): void {
+  for (const target of [...targets, ...activePaneTargets()]) {
+    if (!canTakeFocus(target)) continue;
+    target.focus({ preventScroll: true });
+    const landed = document.activeElement;
+    // A browser page's `<webview>` and its key catcher hand focus to each
+    // other as the page's input is held and released.
+    if (
+      landed !== null &&
+      (landed === target || sameBrowserGuest(target, landed))
+    ) {
+      return;
+    }
+  }
+  restoreFocusedSurfaceFocus();
+}
+
+/**
+ * Adds a closing overlay's places to the open overlay holding `element`,
+ * leaving out those inside that overlay and those it already has, and its
+ * interrupted request when that overlay has none of its own.
+ */
+function handOver(element: Element, closing: ReturnTargets): void {
   for (
     let node: Element | null = element;
     node !== null;
@@ -178,11 +199,12 @@ function handOver(element: Element, targets: readonly Focusable[]): void {
   ) {
     const record = overlayReturnTargets.get(node);
     if (record === undefined) continue;
-    for (const target of targets) {
+    for (const target of closing.targets) {
       if (!node.contains(target) && !record.targets.includes(target)) {
         record.targets.push(target);
       }
     }
+    record.interrupted ??= closing.interrupted;
     return;
   }
 }

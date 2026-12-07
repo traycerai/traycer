@@ -28,6 +28,7 @@ import {
   restoreLandingSurfaceFocus,
 } from "@/components/home/landing-surface-focus-restore";
 import { usePaneActivationFocusIntent } from "@/components/epic-canvas/pane-activation";
+import { registerSurfaceFocusRestore } from "@/lib/focus/surface-focus-restore";
 import { LandingAppearanceWallpaper } from "@/components/home/landing-appearance-wallpaper";
 import { Palette } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -142,6 +143,14 @@ export function LandingDraftSurface() {
       focusRestorationTargetRef.current,
     );
   }, [draftId, paneActivationFocusIntent, surfaceEffectivelyFocused]);
+
+  useEffect(() => {
+    if (!surfaceEffectivelyFocused) return;
+    return registerSurfaceFocusRestore(() => {
+      if (isMobileApp()) return;
+      restoreLandingSurfaceFocus(draftId, surfaceRef.current, null);
+    });
+  }, [draftId, surfaceEffectivelyFocused]);
 
   return (
     <div
