@@ -36,7 +36,6 @@ const mocks = vi.hoisted(() => ({
   cancelLoginMutate: vi.fn(),
   submittedCodes: vi.fn<(code: string) => void>(),
   startMinor: 5,
-  /** What `useHostCredentialRefusal` answers; `null` is a host that takes sign-ins. */
 }));
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
   readHostMethodSchemaVersion: () => ({ major: 1, minor: mocks.startMinor }),

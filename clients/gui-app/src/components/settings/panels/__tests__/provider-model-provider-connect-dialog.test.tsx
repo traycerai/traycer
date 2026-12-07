@@ -59,7 +59,6 @@ const mocks = vi.hoisted(() => ({
   cancelCalls: [] as CancelCall[],
   openLink: vi.fn(),
   authIsPending: false,
-  /** What `useHostCredentialRefusal` answers; `null` is a host that takes credentials. */
 }));
 
 vi.mock("@/hooks/providers/use-providers-model-provider-auth-mutation", () => ({
@@ -441,13 +440,12 @@ describe("connect with an API key", () => {
     });
   });
 
-  it("shows no refusal and connects when the host takes credentials", () => {
+  it("submits the API key when Connect is pressed", () => {
     renderDialog({
       entry: entry({}),
       capabilities: FULL_CAPS,
       onDone: vi.fn(),
     });
-    expect(screen.queryByTestId("credential-refusal")).toBeNull();
     fireEvent.change(screen.getByLabelText("API key"), {
       target: { value: "sk-secret" },
     });

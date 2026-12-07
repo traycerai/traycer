@@ -300,7 +300,7 @@ describe("ProviderEnvOverridesSection on a sandbox host", () => {
     );
   }
 
-  it("keeps the editor live and saves a credential-shaped variable", async () => {
+  it("keeps the sandbox editor enabled and saves a credential-shaped variable", async () => {
     scopeOverrides.current = {
       host: hostScopeOptionFixture({
         hostId: "host-sandbox",
@@ -319,7 +319,6 @@ describe("ProviderEnvOverridesSection on a sandbox host", () => {
     };
     renderWithOverride();
 
-    expect(screen.queryByTestId("credential-refusal")).toBeNull();
     expect(
       screen
         .getByRole("button", { name: "Add a variable" })

@@ -3657,7 +3657,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
   - **API-key providers (Cursor).** Cursor authenticates with an API key rather
     than a CLI login, so it renders an `ApiKeySection` (masked input +
     Save/Clear) when `state.apiKey.supported` — **as the body of Account**
-    (`ProviderApiKeySection` inside `CredentialsManagedInAccountOr`). Cursor
+    (`ProviderApiKeySection`). Cursor
     also has a usage tab; that tab does not hold the key. The key used to sit ABOVE the tab
     bar as its own pre-tab region, which put a provider's only real setting
     outside the tabs that were supposed to hold its settings. Nothing renders

@@ -24,7 +24,6 @@ const skillMocks = vi.hoisted(() => ({
   createScopes: [] as string[],
   importScopes: [] as string[],
   inspectScopes: [] as string[],
-  /** What `useHostCredentialRefusal` answers; `null` is a host that takes credentials. */
   mutateAsync: vi.fn(),
 }));
 

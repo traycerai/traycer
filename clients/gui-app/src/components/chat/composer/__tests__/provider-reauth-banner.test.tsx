@@ -242,7 +242,6 @@ const mocks = vi.hoisted(() => ({
   realAwaitClient: null as HostClient<HostRpcRegistry> | null,
   useRealAwaitLogin: false,
   realAwaitLoginSuccess: false,
-  /** What `useHostCredentialRefusal` answers for the tab's host; `null` takes sign-ins. */
 }));
 
 let authServiceForTest: AuthService | null = null;

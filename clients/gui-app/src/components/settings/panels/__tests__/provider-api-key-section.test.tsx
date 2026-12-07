@@ -23,7 +23,6 @@ const mocks = vi.hoisted(() => ({
   clearApiKeyMutate: vi.fn(),
   setExpectedEnvironmentIds: new Array<string | null>(),
   clearExpectedEnvironmentIds: new Array<string | null>(),
-  /** What `useHostCredentialRefusal` answers; `null` is a host that takes keys. */
 }));
 const openLink = mocks.openLink;
 
