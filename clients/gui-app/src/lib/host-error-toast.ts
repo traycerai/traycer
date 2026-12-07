@@ -43,6 +43,10 @@ import { HOST_UNKNOWN_OUTCOME_NOTICE } from "@/lib/host/host-write-outcome";
 export { HOST_UNKNOWN_OUTCOME_NOTICE } from "@/lib/host/host-write-outcome";
 export { toastHostUnknownOutcome } from "@/lib/host/host-write-notice";
 import { REMOVED_PROFILE_PIN_TEXT } from "@/components/providers/profile-sync-copy";
+import {
+  ConfigurationNotReadError,
+  SettingsSaveSignInEndedError,
+} from "@/lib/environment/settings-save-follow";
 
 /**
  * One stable id for every PRE-SEND transport notice, across every call site.
@@ -361,6 +365,11 @@ export function toastFromHostError(
   // saying "couldn't do X" for something they themselves cancelled is no
   // better.
   if (isSilentHostError(error)) return;
+  // Nothing went wrong on any computer, so there is nothing to report.
+  if (error instanceof SettingsSaveSignInEndedError) {
+    toast.error(fallback);
+    return;
+  }
   if (error instanceof HostBelowMinimumError) {
     hostUpdateNeededToast();
     return;
@@ -854,6 +863,8 @@ function hostErrorToastMessage(error: HostRpcError, fallback: string) {
   if (error.code === "environment-managed") return error.message;
   // A save whose computer left the environment its page read: nothing was saved.
   if (error.code === "host-left-environment") return error.message;
+  // A save whose computer hasn't read its configuration yet: try again soon.
+  if (error instanceof ConfigurationNotReadError) return error.message;
   if (isLastOwnerRevokeError(error.message)) {
     return "Can't revoke the only Owner. Transfer ownership first.";
   }

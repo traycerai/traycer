@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import {
   queryOptions,
   skipToken,
@@ -52,9 +52,11 @@ import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import type { HostRpcRegistry } from "@/lib/host";
 import { expectedHostOf } from "@/lib/host/expected-host";
 import type { SettingsSaveCoordinator } from "@/lib/environment/settings-save-coordinator";
-import type {
-  PendingSettingsSave,
-  ServiceSave,
+import {
+  ConfigurationNotReadError,
+  SettingsSaveSignInEndedError,
+  type PendingSettingsSave,
+  type ServiceSave,
 } from "@/lib/environment/settings-save-follow";
 import type { EnvironmentHandOver } from "@/lib/environment/environment-cloud-calls";
 import { staleWriteMessage } from "@/lib/environment/stale-write";
@@ -442,7 +444,10 @@ async function namedItemSave(
   if (environmentItems === undefined) return NOTHING_TO_FOLLOW;
   const { placement } = environmentItems;
   if (placement.kind === "unsettled")
-    return { kind: "refused", error: notReadYet(save.method) };
+    return {
+      kind: "refused",
+      error: new ConfigurationNotReadError(save.method),
+    };
   if (
     placement.kind === "none" ||
     placement.environmentId !== scope.environmentId
@@ -460,9 +465,6 @@ async function namedItemSave(
     hostOs: null,
   });
   if (mapping.kind !== "proposal") return null;
-  if (!operation.cloud.onOriginSignIn()) {
-    return { kind: "abandoned", method: save.method };
-  }
   const { edit } = mapping;
   return {
     kind: "service",
@@ -571,18 +573,6 @@ function computerLeft(method: string): HostRpcError {
     code: "host-left-environment",
     message:
       "This computer is no longer in this environment. Nothing was saved.",
-    requestId: "",
-    method,
-    fatalDetails: null,
-  });
-}
-
-/** The computer's own answer to an edit made before it has read its configuration. */
-function notReadYet(method: string): HostRpcError {
-  return new HostRpcError({
-    code: "RPC_ERROR",
-    message:
-      "This computer hasn't read your configuration yet. Try again in a moment.",
     requestId: "",
     method,
     fatalDetails: null,
@@ -707,6 +697,14 @@ export function useSettingsSave(
   kinds: readonly string[],
 ): PrepareSettingsSave {
   const scope = useSaveScope(client, kinds);
+  const viewerId = useCloudChatViewerId();
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   return useCallback(
     async (
       save: SettingsSave,
@@ -717,16 +715,22 @@ export function useSettingsSave(
       // A press with no sign-in stays host-only even if an account appears.
       if (origin.kind === "no_sign_in_at_press") return NOTHING_TO_FOLLOW;
       const pressedOn = origin.operation;
-      if (!pressedOn.onOriginSignIn()) {
-        return { kind: "abandoned", method: save.method };
-      }
+      // A press whose sign-in ended is not sent. Its page says so while it is
+      // still open to the account that pressed it; a sign-in screen, or the
+      // next account, is told nothing.
+      const ended = (): PendingSettingsSave =>
+        mounted.current && viewerId.length > 0 && signedInViewer() === viewerId
+          ? {
+              kind: "refused",
+              error: new SettingsSaveSignInEndedError(save.method),
+            }
+          : { kind: "abandoned", method: save.method };
+      if (!pressedOn.onOriginSignIn()) return ended();
       if (scope === null) return NOTHING_TO_FOLLOW;
       // A save prepared once anyone else is signed in is not sent.
       const isEditorsAccount = (): boolean =>
         signedInViewer() === scope.viewerId;
-      if (!isEditorsAccount()) {
-        return { kind: "abandoned", method: save.method };
-      }
+      if (!isEditorsAccount()) return ended();
       if (sentOn !== scope.hostId) return NOTHING_TO_FOLLOW;
       const operation: SaveOperation = {
         cloud: pressedOn,
@@ -738,12 +742,18 @@ export function useSettingsSave(
         save,
         scope.coordinator.account(),
       );
-      if (pressedOn.onOriginSignIn() && isEditorsAccount()) return pending;
+      if (
+        pressedOn.onOriginSignIn() &&
+        isEditorsAccount() &&
+        pending.kind !== "abandoned"
+      ) {
+        return pending;
+      }
       // Pressed on a sign-in that has ended: not sent, and its remembered record is not out.
       if (pending.kind === "send") pending.failed();
-      return { kind: "abandoned", method: save.method };
+      return ended();
     },
-    [scope],
+    [scope, viewerId],
   );
 }
 

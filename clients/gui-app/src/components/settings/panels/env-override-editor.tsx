@@ -251,7 +251,10 @@ export function EnvOverrideEditor(props: {
     } catch (error) {
       submittingRef.current = false;
       setPending(null);
-      const failure = reportedSaveFailure(error);
+      const failure = reportedSaveFailure(
+        error,
+        "Couldn't save this variable.",
+      );
       if (failure === null) return;
       setWriteError(
         failure instanceof Error

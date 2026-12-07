@@ -36,6 +36,7 @@ import { useProvidersSetPackPolicy } from "@/hooks/providers/use-providers-set-p
 import { useBotSlackDisconnectMutation } from "@/hooks/bots/use-bot-slack-mutations";
 import { useConfigurationItemMutations } from "@/hooks/environment/team/use-configuration-item-mutations";
 import { useBotSlackPendingInstallStore } from "@/stores/bots/bot-slack-pending-install-store";
+import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 import { settingsSaveMemoryKey } from "@/lib/persist";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -434,7 +435,7 @@ describe("settings save origin through the real AuthService", () => {
     expect(harness.authnRequests).toHaveLength(readsBeforeSend);
   });
 
-  it("abandons an active press after the same account signs in again", async () => {
+  it("refuses an active press, sending nothing, after the same account signs in again", async () => {
     const gate = deferred<void>();
     const harness = makeHarness(gate.promise);
     await startAuth(harness);
@@ -462,9 +463,11 @@ describe("settings save origin through the real AuthService", () => {
     gate.resolve(undefined);
     if (pendingSave === undefined) throw new Error("The save did not start");
     await act(async () => {
+      await expect(pendingSave).rejects.toBeInstanceOf(
+        SettingsSaveSignInEndedError,
+      );
       await expect(pendingSave).rejects.toMatchObject({
         method: "providers.setPackPolicy",
-        mayHaveDispatched: false,
       });
     });
 

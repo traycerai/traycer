@@ -1110,9 +1110,18 @@ function ProfileEditDialogContent(props: ProfileEditDialogProps): ReactNode {
       />
 
       <ProfileEditErrors
-        renameError={reportedSaveFailure(renameProfile.error)}
-        recolorError={reportedSaveFailure(recolorProfile.error)}
-        removeError={removeProfile.error}
+        renameError={reportedSaveFailure(
+          renameProfile.error,
+          "Couldn't rename profile.",
+        )}
+        recolorError={reportedSaveFailure(
+          recolorProfile.error,
+          "Couldn't recolor profile.",
+        )}
+        removeError={reportedSaveFailure(
+          removeProfile.error,
+          "Couldn't remove profile.",
+        )}
       />
     </ProfileEditDialogPresentation>
   );

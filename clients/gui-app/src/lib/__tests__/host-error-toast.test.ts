@@ -49,6 +49,10 @@ import {
   isUnknownOutcomeTransportFailure,
   HOST_UNSUPPORTED_MESSAGE,
 } from "@/lib/host-error-toast";
+import {
+  ConfigurationNotReadError,
+  SettingsSaveSignInEndedError,
+} from "@/lib/environment/settings-save-follow";
 import { HOST_UPDATE_SKEW_COPY } from "@/lib/host/version-skew-copy";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
@@ -251,6 +255,36 @@ describe("toastFromHostError", () => {
     expect(toast.error).toHaveBeenCalledWith(
       "This computer is no longer in this environment. Nothing was saved.",
     );
+  });
+
+  it("shows its own sentence for a computer that has not read its configuration yet, and the fallback for a plain error of the same words", () => {
+    const message =
+      "This computer hasn't read your configuration yet. Try again in a moment.";
+    toastFromHostError(
+      new ConfigurationNotReadError("environment.configuration.item.write"),
+      "Couldn't remove profile.",
+    );
+    expect(toast.error).toHaveBeenLastCalledWith(message);
+
+    toastFromHostError(
+      makeError("RPC_ERROR", message),
+      "Couldn't remove profile.",
+    );
+    expect(toast.error).toHaveBeenLastCalledWith("Couldn't remove profile.");
+  });
+
+  it("toasts exactly the page's fallback for a save whose sign-in ended, with no report-issue action even where one is offered", () => {
+    useDesktopDialogStore.setState({ reportIssueAvailable: true });
+    try {
+      toastFromHostError(
+        new SettingsSaveSignInEndedError("providers.setEnabled"),
+        "Couldn't remove profile.",
+      );
+    } finally {
+      useDesktopDialogStore.setState({ reportIssueAvailable: false });
+    }
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(toast.error).toHaveBeenCalledWith("Couldn't remove profile.");
   });
 
   it("shows last-owner copy when the host message preserves that reason", () => {
