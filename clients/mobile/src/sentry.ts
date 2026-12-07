@@ -239,21 +239,23 @@ export function approvedBuildAndPhoneDetails(): ApprovedReportDetails {
  * replaces both, so a report never carries a count from the screen before.
  * Set on the isolation scope, they also reach the native SDKs
  * (`native-crash-context.ts`), so a native crash, a freeze or a lost web view
- * process names the screen too.
+ * process names the screen too. There each write is its own bridge call, and
+ * the web view's process can end between two of them, so the counts go before
+ * the screen changes and come back only after: a native report names the old
+ * screen or the new one without counts, never a screen with another's counts.
  */
 export function approveVisibleScreen(screen: VisibleScreen): void {
+  delete approved.contexts["screen_details"];
+  setContext("screen_details", null);
   approved.tags["screen"] = screen.kind;
   setTag("screen", screen.kind);
   const counts = screen.kind === "canvas" ? screen.counts : null;
-  if (counts === null) {
-    delete approved.contexts["screen_details"];
-    setContext("screen_details", null);
-    return;
+  if (counts !== null) {
+    approveContext("screen_details", {
+      boards: counts.boards,
+      live_boards: counts.liveBoards,
+    });
   }
-  approveContext("screen_details", {
-    boards: counts.boards,
-    live_boards: counts.liveBoards,
-  });
 }
 
 /**
