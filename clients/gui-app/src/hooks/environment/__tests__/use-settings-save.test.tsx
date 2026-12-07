@@ -4018,6 +4018,31 @@ describe("a press whose sign-in ended", () => {
     expectNothingSent(harness);
   });
 
+  it("takes the toast down when another account signs in after it was shown", async () => {
+    const harness = makeSaveHarness({});
+    const digest = deferred<string>();
+    const digestSpy = vi
+      .spyOn(environmentReview, "settingValueDigest")
+      .mockReturnValue(digest.promise);
+    const toastError = vi.spyOn(toast, "error");
+    const dismiss = vi.spyOn(toast, "dismiss");
+    const page = renderEnvOverridePage(harness);
+    await waitForPreparedReads(harness, "env_override");
+    act(() => page.apply());
+    await waitFor(() => expect(digestSpy).toHaveBeenCalled());
+    await signOutAndReenterSameAccount();
+    act(() => digest.resolve("held-digest"));
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith(ENV_FAILED_TOAST),
+    );
+    const shown: unknown = toastError.mock.results[0]?.value;
+    expect(dismiss).not.toHaveBeenCalledWith(shown);
+
+    act(() => setAccount(ACCOUNT_B));
+
+    expect(dismiss).toHaveBeenCalledWith(shown);
+  });
+
   it("tells a page nothing when another account signed in before the press was followed", async () => {
     const harness = makeSaveHarness({});
     const toastError = vi.spyOn(toast, "error");

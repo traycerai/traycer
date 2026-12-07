@@ -68,20 +68,34 @@ export function everyAnswerProposes(): boolean {
 }
 
 /**
- * A press not sent because the sign-in it was made on ended, while its page is
- * still open to the account that pressed it. The page says so in its own
- * words: a toast in its fallback, a line on the page in the text it passes to
- * `reportedSaveFailure`.
+ * Where a press's notice may show: on the page that pressed, while it is open
+ * to the account that pressed. Asked when the notice is delivered, not when
+ * the press is refused.
+ */
+export interface SaveNotice {
+  readonly shows: () => boolean;
+  /** Ends a shown notice once its page closes or its account changes. */
+  readonly hold: (dismiss: () => void) => void;
+}
+
+/**
+ * A press not sent because the sign-in it was made on ended. Its page says so
+ * in its own words, `pageText` when the save names them: a toast in its
+ * fallback, a line on the page in the text it passes to `reportedSaveFailure`.
+ * Either shows only where `notice` does.
  */
 export class SettingsSaveSignInEndedError extends HostRpcError {
-  constructor(method: string) {
+  readonly notice: SaveNotice;
+
+  constructor(method: string, notice: SaveNotice, pageText: string | null) {
     super({
       code: "RPC_ERROR",
-      message: "The sign-in ended before the save was sent",
+      message: pageText ?? "The sign-in ended before the save was sent",
       requestId: crypto.randomUUID(),
       method,
       fatalDetails: null,
     });
+    this.notice = notice;
   }
 }
 
@@ -104,6 +118,15 @@ export class ConfigurationNotReadError extends HostRpcError {
 }
 
 /**
+ * A press whose sign-in ended, where no one may be told of it now: its page
+ * closed, or another account is signed in. A page showing a save's failure in
+ * the failure's own words hides this one.
+ */
+export function isUntoldSaveFailure(error: unknown): boolean {
+  return error instanceof SettingsSaveSignInEndedError && !error.notice.shows();
+}
+
+/**
  * What a page shows of a failed save, given its own words for one. Null for a
  * request abandoned before it was sent, with no one left to tell: nothing went
  * out, so the screen says nothing.
@@ -113,7 +136,7 @@ export function reportedSaveFailure<E>(
   failedText: string,
 ): E | Error | null {
   if (error instanceof SettingsSaveSignInEndedError) {
-    return new Error(failedText);
+    return error.notice.shows() ? new Error(failedText) : null;
   }
   return error instanceof HostRequestAbortedError && !error.mayHaveDispatched
     ? null

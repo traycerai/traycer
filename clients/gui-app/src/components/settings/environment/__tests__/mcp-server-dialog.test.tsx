@@ -8,10 +8,15 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
+import {
+  QueryClientProvider,
+  onlineManager,
+  type QueryClient,
+} from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { toast } from "sonner";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { EnvironmentSecretV12 } from "@traycer/protocol/host/environment-schemas";
@@ -41,6 +46,7 @@ import {
   type FakeEnvironmentAuthn,
 } from "./environment-authn-test-support";
 import {
+  controlTeamSignIn,
   mountTeamPage as mountTeamHarness,
   personalPoolSource,
   poolSource,
@@ -444,6 +450,40 @@ describe("The MCP server dialog", () => {
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
+  });
+
+  it("tells the next account nothing, and sends nothing as them, when the window switched while the save was held", async () => {
+    negotiate(PUT_1_1);
+    const harness = mountTeamPage(
+      poolSource("editor"),
+      handlers({ servers: [], secrets: [], answer: SAVED }),
+    );
+    const signIn = controlTeamSignIn(harness);
+    signIn.switchTo("user-me");
+    const toastError = vi.spyOn(toast, "error");
+    onTestFinished(() => toastError.mockRestore());
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    const dialog = await openAdd();
+    await userEvent.type(within(dialog).getByLabelText("Name"), "github");
+    await userEvent.type(
+      within(dialog).getByLabelText("Web address"),
+      "https://api.acme.test/mcp",
+    );
+    onlineManager.setOnline(false);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add" }));
+    await waitFor(() =>
+      expect(harness.queryClient.isMutating()).toBeGreaterThan(0),
+    );
+
+    signIn.switchTo("user-b");
+    act(() => onlineManager.setOnline(true));
+    await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
+
+    expect(toastError).not.toHaveBeenCalled();
+    expect(screen.queryByText("Couldn't save this server.")).toBeNull();
+    expect(
+      harness.paramsOf("environment.configuration.mcpServers.put"),
+    ).toEqual([]);
   });
 
   it("offers only the unrevoked secrets sent to the address, plus Add a secret, and binds the one picked", async () => {

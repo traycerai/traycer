@@ -365,9 +365,12 @@ export function toastFromHostError(
   // saying "couldn't do X" for something they themselves cancelled is no
   // better.
   if (isSilentHostError(error)) return;
-  // Nothing went wrong on any computer, so there is nothing to report.
+  // Nothing went wrong on any computer, so there is nothing to report. Told
+  // only on the page that pressed, while it is open to the account that did.
   if (error instanceof SettingsSaveSignInEndedError) {
-    toast.error(fallback);
+    if (!error.notice.shows()) return;
+    const shown = toast.error(fallback);
+    error.notice.hold(() => toast.dismiss(shown));
     return;
   }
   if (error instanceof HostBelowMinimumError) {

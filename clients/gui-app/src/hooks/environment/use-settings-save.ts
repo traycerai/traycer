@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useMemo } from "react";
 import {
   queryOptions,
   skipToken,
@@ -63,12 +63,15 @@ import { staleWriteMessage } from "@/lib/environment/stale-write";
 import type { SettingsSaveOrigin } from "@/lib/environment/settings-save-origin";
 import { environmentQueryKeys } from "@/lib/query-keys";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
+import {
+  useSaveNotice,
+  signedInViewer,
+} from "@/hooks/environment/use-save-notice";
 import { useSettingsSaveCoordinator } from "@/providers/settings-save-coordinator-context";
 import {
   useSettingsSaveEditor,
   type SaveLedger,
 } from "@/providers/settings-save-editor-context";
-import { useAuthStore } from "@/stores/auth/auth-store";
 
 /**
  * Remembers what the host save will propose, so the app applies its own hold;
@@ -80,10 +83,6 @@ export type PrepareSettingsSave = (
   sentOn: string | null,
   origin: SettingsSaveOrigin,
 ) => Promise<PendingSettingsSave>;
-
-function signedInViewer(): string {
-  return useAuthStore.getState().contextMetadata?.userId ?? "";
-}
 
 const NOTHING_TO_FOLLOW: PendingSettingsSave = {
   kind: "send",
@@ -697,14 +696,7 @@ export function useSettingsSave(
   kinds: readonly string[],
 ): PrepareSettingsSave {
   const scope = useSaveScope(client, kinds);
-  const viewerId = useCloudChatViewerId();
-  const mounted = useRef(false);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
+  const notice = useSaveNotice();
   return useCallback(
     async (
       save: SettingsSave,
@@ -718,11 +710,16 @@ export function useSettingsSave(
       // A press whose sign-in ended is not sent. Its page says so while it is
       // still open to the account that pressed it; a sign-in screen, or the
       // next account, is told nothing.
+      const pressNotice = notice();
       const ended = (): PendingSettingsSave =>
-        mounted.current && viewerId.length > 0 && signedInViewer() === viewerId
+        pressNotice.shows()
           ? {
               kind: "refused",
-              error: new SettingsSaveSignInEndedError(save.method),
+              error: new SettingsSaveSignInEndedError(
+                save.method,
+                pressNotice,
+                null,
+              ),
             }
           : { kind: "abandoned", method: save.method };
       if (!pressedOn.onOriginSignIn()) return ended();
@@ -753,7 +750,7 @@ export function useSettingsSave(
       if (pending.kind === "send") pending.failed();
       return ended();
     },
-    [scope, viewerId],
+    [scope, notice],
   );
 }
 
