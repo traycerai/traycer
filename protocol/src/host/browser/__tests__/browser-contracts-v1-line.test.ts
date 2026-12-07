@@ -14,6 +14,7 @@ import {
   browserSessionsV22,
   browserSessionsV23,
   browserSessionsV24,
+  browserSessionsV25,
 } from "@traycer/protocol/host/browser/contracts";
 import {
   browserScreencastOpenRequestSchemaV10,
@@ -84,11 +85,12 @@ describe("browser stream majors", () => {
     expect(Object.keys(screencast).sort()).toEqual(["1", "2"]);
     expect(sessions[1].versions[0]?.contract).toBe(browserSessionsV10);
     expect(sessions[2].versions[0]?.contract).toBe(browserSessionsV20);
-    expect(sessions[2].latestMinor).toBe(4);
+    expect(sessions[2].latestMinor).toBe(5);
     expect(sessions[2].versions[1]?.contract).toBe(browserSessionsV21);
     expect(sessions[2].versions[2]?.contract).toBe(browserSessionsV22);
     expect(sessions[2].versions[3]?.contract).toBe(browserSessionsV23);
     expect(sessions[2].versions[4]?.contract).toBe(browserSessionsV24);
+    expect(sessions[2].versions[5]?.contract).toBe(browserSessionsV25);
     expect(screencast[1].versions[0]?.contract).toBe(browserScreencastV10);
     expect(screencast[2].versions[0]?.contract).toBe(browserScreencastV20);
     expect(screencast[2].latestMinor).toBe(4);

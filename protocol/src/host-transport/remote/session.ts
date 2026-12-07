@@ -30,6 +30,7 @@ import {
 } from "@traycer/protocol/framework/capability-manifest";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import {
+  EGRESS_TUNNEL_OPEN_METHOD,
   HOST_TUNNEL_OPEN_METHOD,
   LOOPBACK_SESSION_TUNNEL_OPEN_METHOD,
   LOOPBACK_TUNNEL_OPEN_METHOD,
@@ -219,6 +220,7 @@ const BULK_QOS_STREAM_METHODS: ReadonlySet<string> = new Set([
   HOST_TUNNEL_OPEN_METHOD,
   LOOPBACK_TUNNEL_OPEN_METHOD,
   LOOPBACK_SESSION_TUNNEL_OPEN_METHOD,
+  EGRESS_TUNNEL_OPEN_METHOD,
 ]);
 
 function qosForStreamMethod(method: string): QosClassValue {

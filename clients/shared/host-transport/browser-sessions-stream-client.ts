@@ -4,6 +4,7 @@ import {
   browserSessionsServerFrameV23Schema,
   projectBrowserSessionsClientFrameToV22,
   projectBrowserSessionsClientFrameToV23,
+  projectBrowserSessionsClientFrameToV24,
   type BrowserSessionsClientFrame,
   type BrowserSessionsOpenRequest,
   type BrowserSessionsServerFrame,
@@ -11,6 +12,7 @@ import {
 import { browserSessionsServerFrameSchemaV10 } from "@traycer/protocol/host/browser/contracts-v1";
 import type { HostResourceScope } from "@traycer/protocol/host/resource-scope";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import { EGRESS_TUNNEL_OPEN_METHOD } from "@traycer/protocol/host/tunnel-stream";
 import {
   BROWSER_SESSIONS_V1_NO_WINDOW_BINDING_REASON,
   liftBrowserSessionsServerFrameFromV10,
@@ -23,6 +25,7 @@ import type {
   StreamFrameEnvelope,
 } from "./i-stream-session";
 import type { IHostStreamClient } from "./host-stream-client";
+import type { StreamMethodSupport } from "./ws-stream-client";
 
 export interface BrowserSessionsStreamCallbacks {
   /**
@@ -78,12 +81,14 @@ export type BrowserSessionsStreamClientOptions = BrowserSessionsOpenRequest & {
  * its strict scope-shaped request, so it cannot open an unrelated inventory.
  */
 export class BrowserSessionsStreamClient {
+  private readonly wsStreamClient: IHostStreamClient<HostStreamRpcRegistry>;
   private readonly session: IStreamSession;
   private readonly callbacks: BrowserSessionsStreamCallbacks;
   private closed: boolean;
 
   constructor(options: BrowserSessionsStreamClientOptions) {
     const { wsStreamClient, callbacks, ...openRequest } = options;
+    this.wsStreamClient = wsStreamClient;
     this.callbacks = callbacks;
     this.closed = false;
     this.session = openSessionsSubscription(wsStreamClient, openRequest.scope);
@@ -115,6 +120,31 @@ export class BrowserSessionsStreamClient {
    */
   supportsRemoteDesktopPlacement(): boolean {
     return this.supportsV2Minor(4);
+  }
+
+  /**
+   * Whether this session negotiated `browser.sessions@2.5`, so a remote
+   * desktop may declare home-egress containment (`egressContained`) on
+   * `remoteDesktopLifecycleReady`. `false` until the handshake settles.
+   */
+  supportsRemoteDesktopEgressContainment(): boolean {
+    return this.supportsV2Minor(5);
+  }
+
+  /**
+   * What this connection's negotiated manifest (and `tunnel.streams` session
+   * capability) reports for `egressTunnel.open`.
+   */
+  egressTunnelSupport(): StreamMethodSupport {
+    return this.wsStreamClient.getMethodSupport(EGRESS_TUNNEL_OPEN_METHOD);
+  }
+
+  /**
+   * Subscribes to changes in manifest support on this connection (including
+   * `egressTunnel.open`).
+   */
+  subscribeEgressTunnelSupport(listener: () => void): () => void {
+    return this.wsStreamClient.subscribeMethodSupport(listener);
   }
 
   private supportsV2Minor(minMinor: number): boolean {
@@ -175,11 +205,13 @@ export class BrowserSessionsStreamClient {
       return;
     }
     if (!this.servingFrozenLine()) {
-      const wire = this.servesV2Minor(4)
+      const wire = this.servesV2Minor(5)
         ? frame
-        : this.servesV2Minor(3)
-          ? projectBrowserSessionsClientFrameToV23(frame)
-          : projectBrowserSessionsClientFrameToV22(frame);
+        : this.servesV2Minor(4)
+          ? projectBrowserSessionsClientFrameToV24(frame)
+          : this.servesV2Minor(3)
+            ? projectBrowserSessionsClientFrameToV23(frame)
+            : projectBrowserSessionsClientFrameToV22(frame);
       if (wire !== null) this.session.sendClientFrame(wire, null);
       return;
     }

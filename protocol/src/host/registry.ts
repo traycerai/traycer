@@ -1160,6 +1160,7 @@ import {
 } from "@traycer/protocol/host/git-asset-stream";
 import { hostTunnelOpenV10 } from "@traycer/protocol/host/tunnel-stream";
 import {
+  egressTunnelOpenV10,
   loopbackGrantCreateV10,
   loopbackGrantReleaseV10,
   loopbackTunnelOpenForSessionV10,
@@ -1211,6 +1212,7 @@ import {
   browserSessionsV22,
   browserSessionsV23,
   browserSessionsV24,
+  browserSessionsV25,
 } from "@traycer/protocol/host/browser/contracts";
 import { browserDesktopControlV10 } from "@traycer/protocol/host/browser/desktop-control";
 import { browserCatalogReadV10 } from "@traycer/protocol/host/browser/discovery-contracts";
@@ -16420,7 +16422,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 4,
+      latestMinor: 5,
       versions: {
         0: {
           contract: browserSessionsV20,
@@ -16442,6 +16444,12 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         // sender projects for a 2.3 peer with `projectBrowserSessions*FrameToV23`.
         4: {
           contract: browserSessionsV24,
+        },
+        // Home-egress containment declaration (`egressContained`) on
+        // `remoteDesktopLifecycleReady`. A client projects for a 2.4 peer
+        // with `projectBrowserSessionsClientFrameToV24`.
+        5: {
+          contract: browserSessionsV25,
         },
       },
     },
@@ -16616,6 +16624,19 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       versions: {
         0: {
           contract: loopbackTunnelOpenForSessionV10,
+        },
+      },
+    },
+  },
+  // A desktop's real tabs' home-egress byte stream: same frames, window, and
+  // session admission as `loopbackTunnel.openForSession`, naming a destination
+  // host and port resolved on the home computer. Absent from older hosts.
+  "egressTunnel.open": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: egressTunnelOpenV10,
         },
       },
     },

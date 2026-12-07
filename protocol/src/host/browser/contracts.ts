@@ -1777,19 +1777,31 @@ export type BrowserSessionsServerFrame = z.infer<
   typeof browserSessionsServerFrameSchema
 >;
 
+const remoteDesktopLifecycleReadyFields = {
+  kind: z.literal("remoteDesktopLifecycleReady"),
+  ...textFrameFields,
+  desktopWindowId: z.string().min(1),
+  deviceLabel: z.string().max(REMOTE_DESKTOP_LABEL_MAX_CHARS).nullable(),
+};
+
+const remoteDesktopLifecycleReadyFrameV24Schema = lazySchema(() =>
+  z.object(remoteDesktopLifecycleReadyFields).strict(),
+);
+
+const remoteDesktopLifecycleReadyFrameSchema = lazySchema(() =>
+  z
+    .object({
+      ...remoteDesktopLifecycleReadyFields,
+      // Whether every TCP connection of remote tabs on this route goes
+      // through this home computer (including home DNS). `false` for a 2.4
+      // desktop or a Mode A partition.
+      egressContained: z.boolean().default(false),
+    })
+    .strict(),
+);
+
 const browserSessionsClientFrameV24Arms = [
-  lazySchema(() =>
-    z
-      .object({
-        // Main-only readiness for a remote desktop window that holds no local
-        // host attestation here (e.g. a Mac running only the desktop app).
-        kind: z.literal("remoteDesktopLifecycleReady"),
-        ...textFrameFields,
-        desktopWindowId: z.string().min(1),
-        deviceLabel: z.string().max(REMOTE_DESKTOP_LABEL_MAX_CHARS).nullable(),
-      })
-      .strict(),
-  ),
+  remoteDesktopLifecycleReadyFrameV24Schema,
   lazySchema(() =>
     z
       .object({
@@ -1806,11 +1818,24 @@ const browserSessionsClientFrameV24Arms = [
   ),
 ] as const;
 
-/** The live `browser.sessions` client line, `@2.4`. */
-export const browserSessionsClientFrameSchema = lazySchema(() =>
+/** The client line of `@2.4`, frozen. */
+export const browserSessionsClientFrameV24Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...browserSessionsClientFrameV23Schema.options,
     ...browserSessionsClientFrameV24Arms,
+  ]),
+);
+export type BrowserSessionsClientFrameV24 = z.infer<
+  typeof browserSessionsClientFrameV24Schema
+>;
+
+/** The live `browser.sessions` client line, `@2.5`. */
+export const browserSessionsClientFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    remoteDesktopLifecycleReadyFrameSchema,
+    ...withoutArms(browserSessionsClientFrameV24Schema.options, [
+      remoteDesktopLifecycleReadyFrameV24Schema,
+    ]),
   ]),
 );
 export type BrowserSessionsClientFrame = z.infer<
@@ -1865,6 +1890,41 @@ export function projectBrowserSessionsServerFrameToV23(
     default:
       return frame;
   }
+}
+
+/**
+ * A remote desktop readiness frame as `@2.4` parses it: without
+ * `egressContained`, which `@2.4`'s `.strict()` arm refuses.
+ */
+export function projectRemoteDesktopLifecycleReadyToV24(
+  frame: Extract<
+    BrowserSessionsClientFrame,
+    { readonly kind: "remoteDesktopLifecycleReady" }
+  >,
+): Extract<
+  BrowserSessionsClientFrameV24,
+  { readonly kind: "remoteDesktopLifecycleReady" }
+> {
+  return {
+    kind: frame.kind,
+    hasBinaryPayload: frame.hasBinaryPayload,
+    desktopWindowId: frame.desktopWindowId,
+    deviceLabel: frame.deviceLabel,
+  };
+}
+
+/**
+ * A live client frame as a 2.4 peer may receive it: strips `egressContained`
+ * from `remoteDesktopLifecycleReady`, and passes everything else through
+ * unchanged.
+ */
+export function projectBrowserSessionsClientFrameToV24(
+  frame: BrowserSessionsClientFrame,
+): BrowserSessionsClientFrameV24 {
+  if (frame.kind === "remoteDesktopLifecycleReady") {
+    return projectRemoteDesktopLifecycleReadyToV24(frame);
+  }
+  return frame;
 }
 
 /**
@@ -2142,6 +2202,18 @@ export const browserSessionsV23 = defineStreamRpcContract({
 export const browserSessionsV24 = defineStreamRpcContract({
   method: "browser.sessions",
   schemaVersion: { major: 2, minor: 4 } as const,
+  openRequestSchema: browserSessionsOpenRequestSchema,
+  serverFrameSchema: browserSessionsServerFrameSchema,
+  clientFrameSchema: browserSessionsClientFrameV24Schema,
+});
+
+/**
+ * Whole-partition home-egress containment declaration (`egressContained`)
+ * on `remoteDesktopLifecycleReady`.
+ */
+export const browserSessionsV25 = defineStreamRpcContract({
+  method: "browser.sessions",
+  schemaVersion: { major: 2, minor: 5 } as const,
   openRequestSchema: browserSessionsOpenRequestSchema,
   serverFrameSchema: browserSessionsServerFrameSchema,
   clientFrameSchema: browserSessionsClientFrameSchema,

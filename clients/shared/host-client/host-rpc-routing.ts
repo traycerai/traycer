@@ -1127,6 +1127,7 @@ export const HOST_STREAM_RPC_ROUTES = {
   "epic.communicationGraph.subscribe": "target-host",
   "epic.state.subscribe": "addressed-peer",
   "epic.status.subscribe": "addressed-peer",
+  "egressTunnel.open": "target-host",
   "epic.subscribe": "target-host",
   // The environment arm: a team environment's own rows in one task, for a
   // member of it. Only the server pool serves them; the app composes them

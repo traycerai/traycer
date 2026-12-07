@@ -77,3 +77,13 @@ export {
   poolSessionPresence,
   type PoolSessionPresence,
 } from "./pool-session-presence";
+export {
+  HostTunnelUnsupportedStreamError,
+  openEgressTunnel,
+  openHostTunnel,
+  openLoopbackSessionTunnel,
+  type HostTunnel,
+  type HostTunnelHandlers,
+  type HostTunnelResetReason,
+  type TunnelStreamClient,
+} from "./tunnel-client";

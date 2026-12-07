@@ -269,6 +269,7 @@ describe("browser-contracts-v1-bridge", () => {
           hasBinaryPayload: false,
           desktopWindowId: "window-1",
           deviceLabel: "My Mac",
+          egressContained: false,
         }),
       ),
     ).toEqual({ kind: "ignored" });

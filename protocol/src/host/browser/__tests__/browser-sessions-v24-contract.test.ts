@@ -8,12 +8,15 @@ import {
   browserSessionsClientFrameSchema,
   browserSessionsClientFrameV22Schema,
   browserSessionsClientFrameV23Schema,
+  browserSessionsClientFrameV24Schema,
   browserSessionsServerFrameSchema,
   browserSessionsServerFrameV21Schema,
   browserSessionsServerFrameV23Schema,
   browserSessionsV24,
+  browserSessionsV25,
   projectBrowserSessionsClientFrameToV22,
   projectBrowserSessionsClientFrameToV23,
+  projectBrowserSessionsClientFrameToV24,
   projectBrowserSessionsServerFrameToV22,
   projectBrowserSessionsServerFrameToV23,
 } from "@traycer/protocol/host/browser/contracts";
@@ -59,11 +62,17 @@ const clientFrames = [
 ] as const;
 
 describe("browser.sessions@2.4 contract", () => {
-  it("registers and round-trips every 2.4 frame through the live schemas", () => {
+  it("registers and round-trips every 2.4 frame through the frozen 2.4 schemas", () => {
     expect(browserSessionsV24.serverFrameSchema).toBe(
       browserSessionsServerFrameSchema,
     );
     expect(browserSessionsV24.clientFrameSchema).toBe(
+      browserSessionsClientFrameV24Schema,
+    );
+    expect(browserSessionsV25.serverFrameSchema).toBe(
+      browserSessionsServerFrameSchema,
+    );
+    expect(browserSessionsV25.clientFrameSchema).toBe(
       browserSessionsClientFrameSchema,
     );
     expect(serverFrames.map((f) => f.kind).sort()).toEqual(
@@ -122,14 +131,26 @@ describe("browser.sessions@2.4 contract", () => {
         deviceLabel: "x".repeat(REMOTE_DESKTOP_LABEL_MAX_CHARS + 1),
       }).success,
     ).toBe(false);
+    const readiness = {
+      kind: "remoteDesktopLifecycleReady",
+      hasBinaryPayload: false,
+      desktopWindowId: "win-1",
+      deviceLabel: null,
+    } as const;
+    expect(browserSessionsClientFrameSchema.parse(readiness)).toEqual({
+      ...readiness,
+      egressContained: false,
+    });
+    const contained = browserSessionsClientFrameSchema.parse({
+      ...readiness,
+      egressContained: true,
+    });
     expect(
-      browserSessionsClientFrameSchema.safeParse({
-        kind: "remoteDesktopLifecycleReady",
-        hasBinaryPayload: false,
-        desktopWindowId: "win-1",
-        deviceLabel: null,
-      }).success,
-    ).toBe(true);
+      browserSessionsClientFrameV24Schema.safeParse(contained).success,
+    ).toBe(false);
+    expect(projectBrowserSessionsClientFrameToV24(contained)).toEqual(
+      readiness,
+    );
     expect(
       browserSessionsClientFrameSchema.safeParse({
         kind: "openTabOnWindow",

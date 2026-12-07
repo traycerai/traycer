@@ -38,6 +38,7 @@ import type {
   StreamCloseReason,
   StreamConnectionStatus,
 } from "../i-stream-session";
+import { resetStreamMethodSupportMemo } from "../stream-method-support-registry";
 import { WsStreamClient } from "../ws-stream-client";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
@@ -1025,7 +1026,7 @@ describe("browser.sessions / browser.screencast with independent scope", () => {
     stream.close();
   });
 
-  it("subscribes at @2.4 with scope: independent against a host serving both majors", () => {
+  it("subscribes at @2.5 with scope: independent against a host serving both majors", () => {
     const { factory, sockets } = makeFactory();
     const client = makeClient(factory);
     const stream = new BrowserSessionsStreamClient({
@@ -1040,7 +1041,7 @@ describe("browser.sessions / browser.screencast with independent scope", () => {
     completeHandshake(sockets[0]);
 
     const subscribeFrame = parseSent(sockets[0].textSent[1]);
-    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 4 });
+    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 5 });
     expect(subscribeFrame.params).toEqual({ scope: { kind: "independent" } });
 
     stream.close();
@@ -1066,7 +1067,7 @@ describe("browser.sessions against a host serving @1 and @2 (epic scope)", () =>
     completeHandshake(sockets[0]);
 
     const subscribeFrame = parseSent(sockets[0].textSent[1]);
-    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 4 });
+    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 5 });
     expect(subscribeFrame.params).toEqual({
       scope: { kind: "epic", epicId: "epic-1" },
     });
@@ -1277,6 +1278,7 @@ describe("browser.sessions@2.2 and @2.3 minor gate", () => {
       hasBinaryPayload: false,
       desktopWindowId: "win-1",
       deviceLabel: "My Mac",
+      egressContained: false,
     });
     stream.sendClientFrame({
       kind: "openTabOnWindow",
@@ -1324,16 +1326,19 @@ describe("browser.sessions@2.2 and @2.3 minor gate", () => {
     });
     completeHandshakeAtBrowserSessionsMinor(sockets24[0], 4);
     expect(stream24.supportsRemoteDesktopPlacement()).toBe(true);
+    expect(stream24.supportsRemoteDesktopEgressContainment()).toBe(false);
 
     const sent24Before = sockets24[0].textSent.length;
-    const readyFrame = {
+    const readyFrameV24 = {
       kind: "remoteDesktopLifecycleReady" as const,
       hasBinaryPayload: false as const,
       desktopWindowId: "win-1",
       deviceLabel: "My Mac",
     };
-    stream24.sendClientFrame(readyFrame);
-    expect(parseSent(sockets24[0].textSent[sent24Before])).toEqual(readyFrame);
+    stream24.sendClientFrame({ ...readyFrameV24, egressContained: true });
+    expect(parseSent(sockets24[0].textSent[sent24Before])).toEqual(
+      readyFrameV24,
+    );
 
     const openWindowFrame = {
       kind: "openTabOnWindow" as const,
@@ -1360,5 +1365,35 @@ describe("browser.sessions@2.2 and @2.3 minor gate", () => {
     sockets24[0].fireText(acceptFrame);
     expect(received24).toEqual([acceptFrame]);
     stream24.close();
+
+    resetStreamMethodSupportMemo();
+    const { factory: factory25, sockets: sockets25 } = makeFactory();
+    const client25 = makeClient(factory25);
+    const stream25 = new BrowserSessionsStreamClient({
+      wsStreamClient: client25,
+      scope: { kind: "epic", epicId: "epic-1" },
+      callbacks: {
+        onServerFrame: () => undefined,
+        onConnectionStatus: () => undefined,
+      },
+    });
+    expect(stream25.supportsRemoteDesktopEgressContainment()).toBe(false);
+    expect(stream25.egressTunnelSupport()).toBe("unknown");
+    completeHandshake(sockets25[0]);
+    expect(stream25.supportsRemoteDesktopEgressContainment()).toBe(true);
+    expect(stream25.egressTunnelSupport()).toBe("supported");
+    const sent25Before = sockets25[0].textSent.length;
+    const readyFrame25 = {
+      kind: "remoteDesktopLifecycleReady" as const,
+      hasBinaryPayload: false as const,
+      desktopWindowId: "win-1",
+      deviceLabel: "My Mac",
+      egressContained: true,
+    };
+    stream25.sendClientFrame(readyFrame25);
+    expect(parseSent(sockets25[0].textSent[sent25Before])).toEqual(
+      readyFrame25,
+    );
+    stream25.close();
   });
 });

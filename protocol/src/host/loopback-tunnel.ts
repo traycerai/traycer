@@ -32,16 +32,26 @@
  * is {@link LOOPBACK_TARGET_REFUSED_CODE}. No grant code appears on it, and it
  * ends with its session.
  *
- * The client refuses either stream locally unless the host advertised
+ * Desktop real tabs reach non-loopback TCP destinations through a third
+ * stream, `egressTunnel.open`, with the same frames, window, and in-memory
+ * session admission as `loopbackTunnel.openForSession`, naming a host (DNS
+ * name or IP literal, never resolved by the client) and a port. The home
+ * resolves the host once with its own resolver, refuses loopback addresses and
+ * its own interfaces on host control or published DevTools ports
+ * (`LOOPBACK_TARGET_REFUSED_CODE`), and dials only the checked address.
+ *
+ * The client refuses any tunnel stream locally unless the host advertised
  * `SESSION_CAPABILITY_TUNNEL_STREAMS` in that session's `openAck`; method
  * presence comes from the negotiated manifest, so the phone shows the action
- * only when both verbs and the stream are there.
+ * only when both verbs and the stream are there, and the desktop enters
+ * whole-partition home egress only when `egressTunnel.open` is supported.
  */
 import { defineRpcContract } from "@traycer/protocol/framework/index";
 import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
+  EGRESS_TUNNEL_OPEN_METHOD,
   hostTunnelClientFrameSchema,
   hostTunnelServerFrameSchema,
   LOOPBACK_SESSION_TUNNEL_OPEN_METHOD,
@@ -219,6 +229,33 @@ export const loopbackTunnelOpenForSessionV10 = defineStreamRpcContract({
   method: LOOPBACK_SESSION_TUNNEL_OPEN_METHOD,
   schemaVersion: { major: 1, minor: 0 } as const,
   openRequestSchema: loopbackTunnelOpenForSessionRequestSchema,
+  serverFrameSchema: hostTunnelServerFrameSchema,
+  clientFrameSchema: hostTunnelClientFrameSchema,
+});
+
+export const EGRESS_HOST_MAX_CHARS = 255;
+
+export const egressTunnelOpenRequestSchema = lazySchema(() =>
+  z
+    .object({
+      /**
+       * Destination DNS name or IP literal, as the page named it (never
+       * resolved by the client).
+       */
+      host: z.string().min(1).max(EGRESS_HOST_MAX_CHARS),
+      /** Destination TCP port on the target host. */
+      port: loopbackPortSchema,
+    })
+    .strict(),
+);
+export type EgressTunnelOpenRequest = z.infer<
+  typeof egressTunnelOpenRequestSchema
+>;
+
+export const egressTunnelOpenV10 = defineStreamRpcContract({
+  method: EGRESS_TUNNEL_OPEN_METHOD,
+  schemaVersion: { major: 1, minor: 0 } as const,
+  openRequestSchema: egressTunnelOpenRequestSchema,
   serverFrameSchema: hostTunnelServerFrameSchema,
   clientFrameSchema: hostTunnelClientFrameSchema,
 });

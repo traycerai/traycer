@@ -55,6 +55,13 @@ export const LOOPBACK_SESSION_TUNNEL_OPEN_METHOD =
   "loopbackTunnel.openForSession";
 
 /**
+ * A desktop's real tabs' home-egress stream (`loopback-tunnel.ts`): the same
+ * frames and window, admitted by the session rather than by a grant, for
+ * non-loopback TCP targets resolved at the home computer.
+ */
+export const EGRESS_TUNNEL_OPEN_METHOD = "egressTunnel.open";
+
+/**
  * Whether a stream of `method` is a byte tunnel: it carries these frames and
  * runs the per-stream window of `host-transport/remote/tunnel-stream.ts`, so
  * a dialer must not open one against a host that did not advertise
@@ -64,7 +71,8 @@ export function streamMethodIsTunnel(method: string): boolean {
   return (
     method === HOST_TUNNEL_OPEN_METHOD ||
     method === LOOPBACK_TUNNEL_OPEN_METHOD ||
-    method === LOOPBACK_SESSION_TUNNEL_OPEN_METHOD
+    method === LOOPBACK_SESSION_TUNNEL_OPEN_METHOD ||
+    method === EGRESS_TUNNEL_OPEN_METHOD
   );
 }
 
