@@ -1,3 +1,4 @@
+import { PROFILE_DISABLED_HINT } from "@/components/providers/provider-profile-model";
 import { recordComposerAuthoredEdit } from "@/stores/composer/composer-draft-store";
 import { useUltracodeCarrierSupported } from "@/components/home/data/model-ultracode";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
@@ -156,8 +157,8 @@ import {
 } from "./use-chat-composer-submit";
 import { NO_LOCAL_SLASH_COMMANDS } from "@/hooks/composer/use-slash-commands";
 import { sideChatSlashCommands } from "@/lib/chats/side-chat-command";
+import { MISSING_PROFILE_MESSAGE } from "@traycer-clients/shared/host-transport/profile-lifecycle-rejection";
 import {
-  SIGNED_OUT_SEND_HINT,
   continueOnTerminalOffered,
   useProviderReauthGate,
   type ProviderReauthGate,
@@ -1604,9 +1605,9 @@ function resolveSendBlockedHint(args: {
 }): string | null {
   if (args.workspaceDisabledHint !== null) return args.workspaceDisabledHint;
   if (args.profileDisabled) {
-    return "Profile disabled — enable it or choose another profile";
+    return PROFILE_DISABLED_HINT;
   }
-  if (args.profileMissing) return SIGNED_OUT_SEND_HINT;
+  if (args.profileMissing) return MISSING_PROFILE_MESSAGE;
   if (args.packPreparingHint !== null) return args.packPreparingHint;
   if (args.sendDisabled === true) return args.sendDisabledHint ?? null;
   return args.defaultAccountReady ? null : ACCOUNTS_LOADING_HINT;
