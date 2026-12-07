@@ -6,20 +6,80 @@
  * and the registry's inactive fallback would focus a visible partner and
  * re-activate that partner's surface.
  */
+import { useState, type ReactNode } from "react";
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import {
+  PaneActivationFocusIntentContext,
+  usePaneActivationOwnership,
+} from "@/components/epic-canvas/pane-activation";
+import { SurfacePresentationBoundary } from "@/components/layout/surface-presentation-boundary";
 import { resetPrimaryFocusCoordinatorForTests } from "@/lib/focus/primary-focus-coordinator";
 import { PrimaryFocusCoordinatorProvider } from "@/lib/focus/primary-focus-coordinator-provider";
-import {
-  FocusTestEditor,
-  FocusTestSurface,
-} from "./composer-focus-test-support";
+import { ComposerPromptEditor } from "../composer-prompt-editor";
+import { createComposerPickerStore } from "../picker/composer-picker-store";
 
 afterEach(() => {
   cleanup();
   resetPrimaryFocusCoordinatorForTests();
 });
+
+function Surface(props: {
+  readonly focused: boolean;
+  readonly activate: () => void;
+  readonly children: ReactNode;
+}): ReactNode {
+  const paneActivation = usePaneActivationOwnership({
+    active: props.focused,
+    activate: props.activate,
+  });
+  return (
+    <PaneActivationFocusIntentContext.Provider
+      value={paneActivation.focusIntent}
+    >
+      <div onFocusCapture={paneActivation.onFocusCapture}>
+        <SurfacePresentationBoundary visible focused={props.focused}>
+          {props.children}
+        </SurfacePresentationBoundary>
+      </div>
+    </PaneActivationFocusIntentContext.Provider>
+  );
+}
+
+function Editor(props: {
+  readonly label: string;
+  readonly isActive: boolean;
+}): ReactNode {
+  const [pickerStore] = useState(() => createComposerPickerStore());
+  return (
+    <ComposerPromptEditor
+      ref={null}
+      initialContent={{ type: "doc", content: [{ type: "paragraph" }] }}
+      initialSelection={null}
+      pickerStore={pickerStore}
+      placeholder={props.label}
+      editorClassName={undefined}
+      isActive={props.isActive}
+      disabled={false}
+      slashProviderId="claude"
+      hasPastedImageBytes={null}
+      ingestPastedComposerImages={null}
+      stabilizeImageAttachmentCaret={false}
+      onDocumentChange={() => undefined}
+      onSelectionChange={() => undefined}
+      onSubmit={() => undefined}
+      onPaste={() => undefined}
+      onDragOver={() => undefined}
+      onDrop={() => undefined}
+      onKeyDown={undefined}
+      interceptKeyDown={null}
+      onFocus={() => undefined}
+      onBlur={() => undefined}
+      onEditorReady={null}
+    />
+  );
+}
 
 function focusedEditorLabel(): string | null {
   const active = document.activeElement;
@@ -33,9 +93,9 @@ describe("a composer that mounts active in a focused surface", () => {
   it("holds focus after the commit that mounts its surface boundary", () => {
     render(
       <PrimaryFocusCoordinatorProvider>
-        <FocusTestSurface focused activate={() => undefined}>
-          <FocusTestEditor label="new" isActive />
-        </FocusTestSurface>
+        <Surface focused activate={() => undefined}>
+          <Editor label="new" isActive />
+        </Surface>
       </PrimaryFocusCoordinatorProvider>,
     );
 
@@ -46,13 +106,13 @@ describe("a composer that mounts active in a focused surface", () => {
     const activatePartner = vi.fn();
     const tree = (withNew: boolean) => (
       <PrimaryFocusCoordinatorProvider>
-        <FocusTestSurface focused={false} activate={activatePartner}>
-          <FocusTestEditor label="partner" isActive={false} />
-        </FocusTestSurface>
+        <Surface focused={false} activate={activatePartner}>
+          <Editor label="partner" isActive={false} />
+        </Surface>
         {withNew ? (
-          <FocusTestSurface focused activate={() => undefined}>
-            <FocusTestEditor label="new" isActive />
-          </FocusTestSurface>
+          <Surface focused activate={() => undefined}>
+            <Editor label="new" isActive />
+          </Surface>
         ) : null}
       </PrimaryFocusCoordinatorProvider>
     );

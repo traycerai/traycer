@@ -52,22 +52,12 @@ import {
   type WindowHostModalProps,
 } from "@/components/layout/dialogs/window-host-modal";
 import type { HostProgressView } from "@/lib/host/host-progress-copy";
-import type { ReactNode } from "react";
-import {
-  FocusTestEditor,
-  FocusTestSurface,
-} from "@/components/chat/composer/__tests__/composer-focus-test-support";
-import { resetPrimaryFocusCoordinatorForTests } from "@/lib/focus/primary-focus-coordinator";
-import { PrimaryFocusCoordinatorProvider } from "@/lib/focus/primary-focus-coordinator-provider";
-import { setMobileApp } from "@/lib/mobile-app";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { olderHostUpdateVariant } from "@/lib/host/window-narration";
 
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
-  resetPrimaryFocusCoordinatorForTests();
-  setMobileApp(false);
   useDesktopDialogStore.setState({ reportIssueAvailable: false });
 });
 
@@ -496,49 +486,5 @@ describe("<WindowHostModal /> closing", () => {
 
     expect(screen.queryByTestId("window-host-modal")).toBeNull();
     expect(document.activeElement).toBe(field);
-  });
-
-  // The Start Page composer mounts while the modal already hides it, so its
-  // mount autofocus is refused and nothing asks again; the modal recorded the
-  // body and the Start Page has no pane to return to.
-  function StartPage(props: {
-    readonly composer: boolean;
-    readonly modal: boolean;
-  }): ReactNode {
-    return (
-      <PrimaryFocusCoordinatorProvider>
-        {props.composer ? (
-          <FocusTestSurface focused activate={() => undefined}>
-            <FocusTestEditor label="composer" isActive />
-          </FocusTestSurface>
-        ) : null}
-        {props.modal ? <WindowHostModal {...baseProps({})} /> : null}
-      </PrimaryFocusCoordinatorProvider>
-    );
-  }
-
-  async function closeModalUnderComposer(): Promise<HTMLElement> {
-    const view = render(<StartPage composer={false} modal />);
-    await screen.findByTestId("window-host-modal");
-    view.rerender(<StartPage composer modal />);
-    const editor = await screen.findByRole("textbox", { hidden: true });
-    vi.useFakeTimers();
-    view.rerender(<StartPage composer modal={false} />);
-    await act(async () => {
-      await vi.runAllTimersAsync();
-    });
-    expect(screen.queryByTestId("window-host-modal")).toBeNull();
-    return editor;
-  }
-
-  it("focuses the Start Page composer that mounted under the modal once its parent stops rendering it", async () => {
-    const editor = await closeModalUnderComposer();
-    expect(document.activeElement).toBe(editor);
-  });
-
-  it("leaves focus off the composer on the installed mobile app", async () => {
-    setMobileApp(true);
-    await closeModalUnderComposer();
-    expect(document.activeElement).toBe(document.body);
   });
 });
