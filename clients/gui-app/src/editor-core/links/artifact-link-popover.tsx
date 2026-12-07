@@ -413,6 +413,12 @@ function refreshEditTarget(
   const href = typeof mark?.attrs.href === "string" ? mark.attrs.href : "";
   if (mark === null || href.length === 0) return null;
   const mappedText = editor.state.doc.textBetween(from, to);
+  // A same-link insertion can expand both the bookmark and the mark together.
+  if (
+    mappedText !== target.text &&
+    (mappedText.startsWith(target.text) || mappedText.endsWith(target.text))
+  )
+    return null;
   return {
     ...target,
     range: mappedRange,
