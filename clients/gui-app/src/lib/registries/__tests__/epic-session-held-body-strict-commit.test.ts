@@ -4,6 +4,8 @@
  * there keeps the commit from going out without it.
  */
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import * as Y from "yjs";
+import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import { cleanup } from "@testing-library/react";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import {
@@ -14,6 +16,7 @@ import {
   edits,
   makeBodyFromUpdate,
   openReleaseRig,
+  paragraphTexts,
   prepareHeldBodyReleaseWorld,
   type ReleaseRig,
 } from "@/lib/registries/test-support/epic-session-held-body-release-rig";
@@ -28,6 +31,30 @@ import type {
   RendererBodyCutRef,
 } from "@/stores/epics/open-epic/runtime/worker/renderer-body-cut";
 
+let containment = 0;
+vi.mock(
+  "@/stores/epics/open-epic/runtime/body-update-coverage",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/stores/epics/open-epic/runtime/body-update-coverage")
+      >();
+    return {
+      ...actual,
+      snapshotContainsSnapshot: (a: Y.Snapshot, b: Y.Snapshot) => {
+        containment += 1;
+        return actual.snapshotContainsSnapshot(a, b);
+      },
+      snapshotContainsBodyProof: (
+        ...args: Parameters<typeof actual.snapshotContainsBodyProof>
+      ) => {
+        containment += 1;
+        return actual.snapshotContainsBodyProof(...args);
+      },
+    };
+  },
+);
+
 const LINE = "published words vn2a vn2b vn2c";
 
 let restoreWorld: (() => void) | null = null;
@@ -35,6 +62,7 @@ beforeEach(() => {
   restoreWorld = prepareHeldBodyReleaseWorld();
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   cleanup();
   restoreWorld?.();
   restoreWorld = null;
@@ -43,6 +71,8 @@ afterEach(() => {
 interface Attempts {
   readonly prepares: () => number;
   readonly commits: () => number;
+  /** The `update` of each commit sent, in order. */
+  readonly commitUpdates: () => readonly (Uint8Array | null)[];
   /** Holds the next prepare result; resolves with the function that lets it in. */
   readonly nextPrepare: () => Promise<() => void>;
 }
@@ -53,6 +83,7 @@ function watchAttempts(): Attempts {
   assertTestFixture(spawn, "expected an installed worker factory");
   let prepares = 0;
   let commits = 0;
+  const commitUpdates: (Uint8Array | null)[] = [];
   let waiting: ((release: () => void) => void) | null = null;
   let holding = false;
   __setEpicRuntimeWorkerFactoryForTests(() => {
@@ -72,7 +103,10 @@ function watchAttempts(): Attempts {
           prepares += 1;
           prepared.add(message.callId);
         }
-        if (message.call.request.admission === "commit") commits += 1;
+        if (message.call.request.admission === "commit") {
+          commits += 1;
+          commitUpdates.push(message.call.request.update);
+        }
       },
       addEventListener: (type, listener) => {
         worker.addEventListener(type, (event: BridgeMessageEventLike) => {
@@ -98,6 +132,7 @@ function watchAttempts(): Attempts {
   return {
     prepares: () => prepares,
     commits: () => commits,
+    commitUpdates: () => commitUpdates,
     nextPrepare: () =>
       new Promise((resolve) => {
         holding = true;
@@ -107,7 +142,7 @@ function watchAttempts(): Attempts {
 }
 
 /** The window's held display has typed b and c; the computer takes the move. */
-async function startHeldMove(name: string) {
+async function startHeldMove(name: string, heldKeys: number) {
   const rig = await openReleaseRig({
     name,
     paragraphs: ["published words"],
@@ -118,9 +153,12 @@ async function startHeldMove(name: string) {
   const lagging = rig.poolSavedUpdate();
   await rig.type(edits.append(0, "vn2b"));
   await rig.poolAnswers(72, undefined);
-  const applySavedB = edits.applyUpdate(rig.poolSavedUpdate());
+  const savedB = rig.poolSavedUpdate();
+  const applySavedB = edits.applyUpdate(savedB);
   await rig.poolLeaves();
   rig.typeWithoutSending(edits.append(0, "vn2c"));
+  for (let key = 0; key < heldKeys; key += 1)
+    rig.typeWithoutSending(edits.append(0, `h${String(key)}`));
   const attempts = watchAttempts();
   const stale = attempts.nextPrepare();
   await rig.computerSeeds({
@@ -134,7 +172,14 @@ async function startHeldMove(name: string) {
   // saved edit arrives; the attempt that commits is the second.
   const second = attempts.nextPrepare();
   (await stale)();
-  return { rig, attempts, release: await second, moved, name };
+  return {
+    rig,
+    attempts,
+    release: await second,
+    moved,
+    name,
+    seed: [lagging, savedB],
+  };
 }
 
 function heldCuts(
@@ -149,9 +194,26 @@ function heldCuts(
   return held.source.readOwedBodyCuts?.(rig.artifactId) ?? [];
 }
 
+/** The text of `seed` with `update` applied, as the destination would show it. */
+function afterCommit(
+  rig: ReleaseRig,
+  seed: readonly Uint8Array[],
+  update: Uint8Array | null | undefined,
+): string[] {
+  assertTestFixture(update, "expected the commit to carry an update");
+  const doc = new Y.Doc();
+  for (const part of seed) Y.applyUpdate(doc, part);
+  Y.applyUpdate(doc, update);
+  return paragraphTexts(
+    doc.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
+  );
+}
+
 it("carries keys typed during the prepare in the attempt's one commit", async () => {
-  const { rig, attempts, release, moved, name } =
-    await startHeldMove("strict-commit-late");
+  const { rig, attempts, release, moved, name, seed } = await startHeldMove(
+    "strict-commit-late",
+    0,
+  );
   const before = new Set(heldCuts(rig, name));
   rig.typeWithoutSending(edits.append(0, "vn2d"));
   rig.typeWithoutSending(edits.append(0, "vn2e"));
@@ -169,6 +231,10 @@ it("carries keys typed during the prepare in the attempt's one commit", async ()
     "the lagging seed's attempt and the committing one; none sent round",
   ).toBe(2);
   expect(attempts.commits(), "one commit for the attempt").toBe(1);
+  expect(
+    afterCommit(rig, seed, attempts.commitUpdates()[0]),
+    "the commit carries the prefix and the late keys, each once",
+  ).toEqual([`${LINE} vn2d vn2e`]);
   expect(rig.snapshot().computerWrites).toBe(1);
   expect(rig.snapshot().unsynced).toBe(false);
   expect(
@@ -184,6 +250,7 @@ it("carries keys typed during the prepare in the attempt's one commit", async ()
 it("keeps a key typed after the commit owed and carries it in the next commit", async () => {
   const { rig, attempts, release, moved } = await startHeldMove(
     "strict-commit-after",
+    0,
   );
   rig.typeWithoutSending(edits.append(0, "vn2d"));
   release();
@@ -196,38 +263,74 @@ it("keeps a key typed after the commit owed and carries it in the next commit", 
   expect(rig.snapshot().computerWrites).toBe(2);
 });
 
-it("does not commit without a late key it cannot place; the next capture carries it", async () => {
-  const { rig, attempts, release, moved, name } = await startHeldMove(
+/** The cut's first capture reads nothing; later ones read as usual. */
+function readNothingOnce(cut: RendererBodyCutRef): () => boolean {
+  let failed = false;
+  const read = (original: () => CapturedRendererBodyCut | null) => {
+    if (failed) return original();
+    failed = true;
+    return null;
+  };
+  const capture = cut.capture.bind(cut);
+  vi.spyOn(cut, "capture").mockImplementation(() => read(capture));
+  const captureWith = cut.captureWith?.bind(cut);
+  if (captureWith)
+    vi.spyOn(cut, "captureWith").mockImplementation((reader) =>
+      read(() => captureWith(reader)),
+    );
+  return () => failed;
+}
+
+it("sends no commit for late keys it cannot all read; they stay owed and the next capture carries them", async () => {
+  const { rig, attempts, release, moved, name, seed } = await startHeldMove(
     "strict-commit-fallback",
+    0,
   );
   const before = new Set(heldCuts(rig, name));
   rig.typeWithoutSending(edits.append(0, "vn2d"));
-  const [late] = heldCuts(rig, name).filter((cut) => !before.has(cut));
-  assertTestFixture(late, "expected the late key's cut");
-  // The commit's own capture of the late key finds nothing to read once.
-  let unreadable = true;
-  const read = (original: () => CapturedRendererBodyCut | null) => {
-    if (!unreadable) return original();
-    unreadable = false;
-    return null;
-  };
-  const capture = late.capture.bind(late);
-  vi.spyOn(late, "capture").mockImplementation(() => read(capture));
-  const captureWith = late.captureWith?.bind(late);
-  if (captureWith)
-    vi.spyOn(late, "captureWith").mockImplementation((reader) =>
-      read(() => captureWith(reader)),
-    );
+  rig.typeWithoutSending(edits.append(0, "vn2e"));
+  const late = heldCuts(rig, name).filter((cut) => !before.has(cut));
+  assertTestFixture(late.length === 2, "expected two late cuts");
+  // The first late key reads; the second finds nothing to read once.
+  const tried = readNothingOnce(late[1]);
+  const recapture = attempts.nextPrepare();
   release();
-  await moved;
-  await rig.reaches({ text: [`${LINE} vn2d`], order: "exact" });
-  expect(unreadable, "the commit tried to place the late key").toBe(false);
+  const retry = await recapture;
+  expect(tried(), "the commit tried to place the late keys").toBe(true);
+  expect(attempts.prepares(), "the recapture's prepare is sent").toBe(3);
+  expect(attempts.commits(), "nothing is committed before it").toBe(0);
   expect(
-    attempts.prepares(),
-    "the lagging seed, the refused commit, then the recapture",
-  ).toBe(3);
-  expect(attempts.commits(), "only the commit that carries the key").toBe(1);
+    late.every((cut) => cut.isOwed() && heldCuts(rig, name).includes(cut)),
+    "the late keys are still owed",
+  ).toBe(true);
+  retry();
+  await moved;
+  await rig.reaches({ text: [`${LINE} vn2d vn2e`], order: "exact" });
+  expect(attempts.commits(), "only the commit that carries the keys").toBe(1);
+  expect(afterCommit(rig, seed, attempts.commitUpdates()[0])).toEqual([
+    `${LINE} vn2d vn2e`,
+  ]);
   expect(rig.snapshot().computerWrites).toBe(1);
-  expect(late.isOwed()).toBe(false);
+  expect(late.every((cut) => !cut.isOwed())).toBe(true);
   expect(rig.snapshot().unsynced).toBe(false);
+});
+
+const heldKeys = 100;
+
+// Staging's containment checks grow with the keys it stages. A late key
+// placed on the kept staging costs a few; restaging costs one per held key.
+it("restages every held key when the destination's body changed during the prepare", async () => {
+  const { rig, attempts, release } = await startHeldMove(
+    "strict-commit-changed",
+    heldKeys,
+  );
+  rig.typeWithoutSending(edits.append(0, "vn2d"));
+  await rig.computerEdits(edits.append(0, "zz"), 73, "now");
+  containment = 0;
+  release();
+  while (attempts.prepares() < 3 && attempts.commits() < 1) await rig.drive();
+  expect(attempts.prepares(), "the attempt went round").toBe(3);
+  expect(containment, "the held keys are staged again").toBeGreaterThanOrEqual(
+    heldKeys,
+  );
 });
