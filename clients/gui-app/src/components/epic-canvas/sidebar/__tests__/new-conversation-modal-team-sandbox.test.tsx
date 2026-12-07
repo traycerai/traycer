@@ -90,8 +90,8 @@ import {
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import {
   readNewConversationAnnotations,
-  useNewConversationAnnotationStore,
-} from "@/stores/epics/new-conversation-annotation-store";
+  setNewConversationAnnotations,
+} from "@/stores/epics/new-conversation-modal-store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import { expectFocusRingInset } from "@/components/ui/__tests__/dialog-scroll-layout-assertions";
 import { newConversationSurfaceKey } from "@/stores/host/surface-host-selection-store";
@@ -1651,10 +1651,12 @@ describe("new-conversation modal's send on a staged sandbox", () => {
       imageHash: null,
       droppedElementCount: 0,
     };
-    renderModal(null);
+    await renderSignedInModal(null);
     act(() => {
-      useNewConversationAnnotationStore.getState().add("epic-1", capture);
+      setNewConversationAnnotations("epic-1", "modal-user", [capture]);
       useStagedSandboxStore.getState().stage(SANDBOX_SURFACE, NEW_SANDBOX);
+    });
+    act(() => {
       testState.bodySubmit?.();
     });
 
