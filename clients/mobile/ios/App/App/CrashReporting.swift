@@ -71,6 +71,8 @@ enum CrashReporting {
             options.enableMetricKit = false
             options.enableLogs = false
             options.enableMetrics = false
+            // Counts of what the SDK dropped, sent alongside the reports.
+            options.sendClientReports = false
 
             // Capacitor's native HTTP runs on NSURLSession. Without these the
             // SDK records each request's path and query, files a 5xx answer
@@ -136,11 +138,11 @@ enum CrashReporting {
 
     /// Rebuilds what leaves from an allow-list. The SDK's own event object is
     /// kept, because the SDK reads its internal flags (fatal, previous run)
-    /// after `beforeSend`, and every public field of sentry-cocoa 9.36.1's
-    /// event is either kept as named here or cleared. Nested objects are
-    /// built new, so nothing on them survives unless it is copied here.
-    /// `type` stays: it is nil for errors and decides how the SDK files the
-    /// event.
+    /// after `beforeSend`, and every field sentry-cocoa 9.36.1 serializes is
+    /// either kept as named here or cleared: the public ones, and the private
+    /// list of persisted breadcrumbs. Nested objects are built new, so
+    /// nothing on them survives unless it is copied here. `type` stays: it is
+    /// nil for errors and decides how the SDK files the event.
     static func project(_ event: Event) -> Event {
         // Kept as they are: event id, timestamp, level, platform, release and
         // environment.
@@ -148,9 +150,9 @@ enum CrashReporting {
         event.message = isWebContentReport
             ? SentryMessage(formatted: webContentProcessEndedMessage)
             : nil
-        // The SDK's own fingerprint, and on the web view report exactly its
-        // fixed one.
-        event.fingerprint = isWebContentReport ? webContentProcessEndedFingerprint : event.fingerprint
+        // The SDK sets no fingerprint of its own, so the only one that leaves
+        // is the web view report's fixed one.
+        event.fingerprint = isWebContentReport ? webContentProcessEndedFingerprint : nil
         event.error = nil
         event.startTimestamp = nil
         event.logger = nil
@@ -169,7 +171,41 @@ enum CrashReporting {
         event.stacktrace = event.stacktrace.map(projectStacktrace)
         event.debugMeta = event.debugMeta?.map(projectImage)
         event.breadcrumbs = event.breadcrumbs?.compactMap(projectBreadcrumb)
+        projectPersistedBreadcrumbs(of: event)
         return event
+    }
+
+    /// A watchdog-termination report carries the ended run's breadcrumbs,
+    /// read back from disk, in a list of its own that the SDK keeps off its
+    /// public interface (`SentryEvent.serializedBreadcrumbs`) and appends to
+    /// `breadcrumbs` when it serializes the event. They passed
+    /// `projectBreadcrumb` when they were recorded; they pass the same
+    /// allow-list again here, and an entry that cannot be read is dropped.
+    private static func projectPersistedBreadcrumbs(of event: Event) {
+        let key = "serializedBreadcrumbs"
+        guard event.responds(to: NSSelectorFromString(key)),
+              event.responds(to: NSSelectorFromString("setSerializedBreadcrumbs:"))
+        else { return }
+        let persisted = event.value(forKey: key) as? [Any] ?? []
+        let kept = persisted.compactMap { ($0 as? [String: Any]).flatMap(projectPersistedBreadcrumb) }
+        event.setValue(kept.isEmpty ? nil : kept, forKey: key)
+    }
+
+    private static func projectPersistedBreadcrumb(_ source: [String: Any]) -> [String: Any]? {
+        guard let category = source["category"] as? String, lifecycleCategories.contains(category) else {
+            return nil
+        }
+        var breadcrumb: [String: Any] = ["category": category]
+        for key in ["level", "timestamp", "type"] {
+            if let value = source[key] as? String {
+                breadcrumb[key] = value
+            }
+        }
+        let data = lifecycleData(source["data"] as? [String: Any])
+        if !data.isEmpty {
+            breadcrumb["data"] = data
+        }
+        return breadcrumb
     }
 
     /// Name and version, plus the one setting that keeps Sentry from storing
@@ -213,9 +249,10 @@ enum CrashReporting {
         return exception
     }
 
+    /// Which thread, its state and its stack. Not its name: any code in the
+    /// process can name a thread.
     private static func projectThread(_ source: SentryThread) -> SentryThread {
         let thread = SentryThread(threadId: source.threadId)
-        thread.name = source.name
         thread.crashed = source.crashed
         thread.current = source.current
         thread.isMain = source.isMain
@@ -268,16 +305,21 @@ enum CrashReporting {
         let breadcrumb = Breadcrumb(level: source.level, category: source.category)
         breadcrumb.timestamp = source.timestamp
         breadcrumb.type = source.type
-        var data: [String: Any] = [:]
-        for key in lifecycleDataKeys {
-            if let value = source.data?[key] as? String {
-                data[key] = value
-            }
-        }
-        if !data.isEmpty {
-            breadcrumb.data = data
+        for (key, value) in lifecycleData(source.data) {
+            breadcrumb.setData(value: value, key: key)
         }
         return breadcrumb
+    }
+
+    /// A lifecycle entry's screen and state, the only data it keeps.
+    private static func lifecycleData(_ data: [String: Any]?) -> [String: String] {
+        var kept: [String: String] = [:]
+        for key in lifecycleDataKeys {
+            if let value = data?[key] as? String {
+                kept[key] = value
+            }
+        }
+        return kept
     }
 
     private static func fileName(_ path: String) -> String {
