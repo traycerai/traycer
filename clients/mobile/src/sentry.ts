@@ -3,10 +3,14 @@ import { Device } from "@capacitor/device";
 import {
   setContext,
   setTag,
-  webWorkerIntegration,
   type Breadcrumb,
   type BrowserOptions,
+  type ErrorEvent,
 } from "@sentry/browser";
+import {
+  deepScrubSentryRecord,
+  deepScrubSentryValue,
+} from "@traycer/protocol/utils/text/sentry-scrub";
 import {
   URL_BEARING_KEYS,
   scrubSentryBreadcrumbInPlace,
@@ -14,6 +18,7 @@ import {
   scrubSentrySpanInPlace,
   scrubSentryTransactionInPlace,
 } from "@traycer-clients/shared/platform/sentry-scrub";
+import { NO_ORIGIN, maskIdentifyingText, originOf } from "./report-text-mask";
 
 /**
  * The slice of the baked config that decides crash reporting. Narrowed so the
@@ -28,9 +33,6 @@ export interface SentryBakedConfig {
   readonly sentryDsn: string;
   readonly environment: "dev" | "staging" | "production";
 }
-
-/** What a trail URL becomes when it has no origin to keep. */
-const NO_ORIGIN = "<redacted>";
 
 /**
  * Cuts every URL a trail entry carries (the keys the shared scrub reduces) to
@@ -49,18 +51,45 @@ function reduceBreadcrumbUrlsToOriginInPlace(breadcrumb: Breadcrumb): void {
   }
 }
 
-function originOf(value: string): string {
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    return NO_ORIGIN;
+/**
+ * A report's free text masked (`report-text-mask.ts`): its message, each
+ * exception's value, and the text of its trail.
+ */
+function maskEventTextInPlace(event: ErrorEvent): void {
+  if (event.message !== undefined) {
+    event.message = maskIdentifyingText(event.message);
   }
-  // A `blob:` URL answers with the origin of the page that made it.
-  if (url.origin !== "null") return url.origin;
-  // "null" for a custom scheme such as iOS's `capacitor:`, which still names
-  // its host; one with no host (`data:`, `file:`) names no server.
-  return url.host.length > 0 ? `${url.protocol}//${url.host}` : NO_ORIGIN;
+  if (event.logentry?.message !== undefined) {
+    event.logentry.message = maskIdentifyingText(event.logentry.message);
+  }
+  if (event.logentry?.params !== undefined) {
+    const params = deepScrubSentryValue(
+      event.logentry.params,
+      maskIdentifyingText,
+    );
+    event.logentry.params = Array.isArray(params) ? params : [];
+  }
+  for (const exception of event.exception?.values ?? []) {
+    if (exception.value !== undefined) {
+      exception.value = maskIdentifyingText(exception.value);
+    }
+  }
+  for (const breadcrumb of event.breadcrumbs ?? []) {
+    maskBreadcrumbTextInPlace(breadcrumb);
+  }
+}
+
+/** A trail entry's free text masked: its message and every string it carries. */
+function maskBreadcrumbTextInPlace(breadcrumb: Breadcrumb): void {
+  if (breadcrumb.message !== undefined) {
+    breadcrumb.message = maskIdentifyingText(breadcrumb.message);
+  }
+  if (breadcrumb.data !== undefined) {
+    breadcrumb.data = deepScrubSentryRecord(
+      breadcrumb.data,
+      maskIdentifyingText,
+    );
+  }
 }
 
 /**
@@ -95,7 +124,12 @@ function originOf(value: string): string {
  * events, and no list of route words can tell a word from a value in a
  * parameter's place. That cut reads the URL as recorded, before the shared
  * scrub, whose own pass turns an opaque `blob:` URL into something that no
- * longer parses as one. The transaction/span hooks are inert
+ * longer parses as one. Both `beforeSend` and `beforeBreadcrumb` then mask
+ * the free text of a report and its trail - messages, exception values,
+ * console lines - by shape (`report-text-mask.ts`): emails, UUIDs, prefixed
+ * and mixed tokens, long numbers, and URLs cut to their origin. The shared
+ * scrub only knows credential patterns and home-folder names, and an error's
+ * text can name an account. The transaction/span hooks are inert
  * until a tracing integration exists and are registered anyway, so adding one
  * cannot reopen `url.full` - `beforeSend` never sees a transaction.
  *
@@ -111,12 +145,15 @@ function originOf(value: string): string {
  * which code and which native build sent an event is the `commit` tag and the
  * `app` context `attachBuildAndPhoneDetails` adds after `init`.
  *
- * `webWorkerIntegration` is what asks gui-app to report the epic runtime
- * worker's errors (`worker-error-reports.ts`): the worker's debug ids, so its
- * frames resolve against the maps the upload sends for worker chunks too; its
- * unhandled rejections; and the bridge `fatal` it sends when it catches a
- * throw. The desktop installs no such integration and reports none of them.
- * These are ordinary error events, so `beforeSend` scrubs them like any other.
+ * The installed app also adds `webWorkerIntegration` after `init`
+ * (`main.tsx`), which is what asks gui-app to report the epic runtime
+ * worker's failures (`worker-error-reports.ts`): the worker's debug ids, so
+ * its frames resolve against the maps the upload sends for worker chunks too;
+ * its unhandled rejections, reduced; and the bridge `fatal` it sends when it
+ * catches a throw. The desktop and the dev browser tab add no such
+ * integration and report none of them. gui-app builds those events from a
+ * closed set of fields, and `beforeSend` scrubs and masks them like any
+ * other.
  *
  * No `setUser` and `sendDefaultPii: false`: the account is not attached to
  * events. Sentry is a third party, and the repo's log-hygiene rule keeps
@@ -133,15 +170,15 @@ export function sentryInitOptions(
     environment: config.environment,
     attachStacktrace: true,
     sendDefaultPii: false,
-    // Workers are handed over as gui-app starts them (`worker-error-reports.ts`).
-    integrations: [webWorkerIntegration({ worker: [] })],
     beforeSend: (event) => {
       scrubSentryEventInPlace(event);
+      maskEventTextInPlace(event);
       return event;
     },
     beforeBreadcrumb: (breadcrumb) => {
       reduceBreadcrumbUrlsToOriginInPlace(breadcrumb);
       scrubSentryBreadcrumbInPlace(breadcrumb);
+      maskBreadcrumbTextInPlace(breadcrumb);
       return breadcrumb;
     },
     beforeSendTransaction: (event) => {

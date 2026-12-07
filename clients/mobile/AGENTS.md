@@ -128,13 +128,19 @@ device. Android sets no `android:screenOrientation`.
   its origin (`src/sentry.ts`): a path names the person, team, environment,
   organisation or session it acts on, and no list of route words can tell a
   word from a value in a parameter's place. The router keeps an in-memory
-  history, so the trail has no navigation entries. The init installs
-  `webWorkerIntegration`, which is what makes gui-app report the epic runtime
-  worker's errors (`worker-error-reports.ts`: its debug ids, unhandled
-  rejections and bridge `fatal`); the desktop installs none and sends nothing
-  of the kind. Uploading builds stamp worker chunks with debug ids too
-  (`worker.plugins`, `scripts/sentry-upload.ts`), so the page build's upload
-  sends their maps and its cleanup deletes them.
+  history, so the trail has no navigation entries. `beforeSend` and
+  `beforeBreadcrumb` also mask every report's free text by shape
+  (`src/report-text-mask.ts`: emails, UUIDs, prefixed and mixed tokens, long
+  numbers, URLs cut to their origin) - never by a list of known id formats,
+  which a new format would slip past. The installed app adds
+  `webWorkerIntegration` after `init`, which is what makes gui-app report the
+  epic runtime worker's failures (`worker-error-reports.ts`: it opts each
+  worker in, then reports its debug ids, reduced rejections and bridge
+  `fatal` from a closed set of fields); the desktop and the dev browser tab
+  add none, so their workers never even register. Uploading builds stamp
+  worker chunks with debug ids too (`worker.plugins`,
+  `scripts/sentry-upload.ts`), so the page build's upload sends their maps
+  and its cleanup deletes them.
   Every event and breadcrumb passes the shared scrub
   (`clients/shared/platform/sentry-scrub.ts`, the same hooks the desktop
   renderer installs) - not optional, the link-login code rides in a query

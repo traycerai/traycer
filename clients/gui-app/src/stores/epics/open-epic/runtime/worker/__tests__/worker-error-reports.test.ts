@@ -1,121 +1,144 @@
 /**
- * The page/worker switch in `worker-error-reports.ts`, through the real
- * `@sentry/browser` web-worker integration. A client without that integration
- * is the desktop, and a shell with no client at all: handing a worker over
- * must not listen, and a runtime `fatal` must not send. The phone installs
- * `webWorkerIntegration({ worker: [] })` and then does both.
+ * The phone-only worker report path, through the real SDK and a real
+ * `MessageChannel`. Without `WebWorker` the page posts no opt-in and sends
+ * nothing, so the worker only keeps its one listener. With it, the worker
+ * posts debug ids and reduced rejections, and the page builds events from a
+ * closed set of fields.
  */
-import {
-  flush,
-  getClient,
-  init,
-  webWorkerIntegration,
-  type BrowserOptions,
-} from "@sentry/browser";
+import { flush } from "@sentry/browser";
 import { afterEach, describe, expect, it } from "vitest";
-import { sentryInitOptions } from "../../../../../../../../mobile/src/sentry";
 import {
   arrayOf,
+  eventsFrom,
   fieldOf,
   resetSentry,
-  startClient,
+  startWebWorkerClient,
 } from "../../../../../../../../mobile/__tests__/sentry-test-support";
 import {
   enrollWorkerForErrorReports,
-  registerWorkerWithSentry,
+  listenForErrorReportOptIn,
   reportRuntimeWorkerFatal,
   type SentryWorkerScope,
+  type WorkerMessageChannel,
 } from "../worker-error-reports";
 
-const DSN = "https://public@sentry.invalid/1";
-const WORKER_URL = "https://localhost/assets/epic-runtime-worker.js";
 const DEBUG_ID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
-const FATAL_MESSAGE = "the runtime threw";
-const FATAL_STACK = [
-  "EpicRuntimeWorkerFatal: the runtime threw",
-  `    at tick (${WORKER_URL}:12:4)`,
-  `    at ${WORKER_URL}:40:2`,
-].join("\n");
-const CREDENTIAL = "Authorization: Bearer abc.def.ghi";
-const HOME_FILE = "/home/synthetic-user/.traycer/assets/epic-runtime-worker.js";
-const SCRUBBED_CREDENTIAL = "Authorization: Bearer <redacted>";
-const SCRUBBED_FILE = "/home/<redacted>/.traycer/assets/epic-runtime-worker.js";
+const USER_ID = "user-9f3a";
+const TEAM_ID = "team-acme";
+const EMAIL = "ada@example.com";
+const CAUSE_SECRET = "cause-secret-value";
+const EXTRA_SECRET = "user-secret-on-the-error";
+const STRING_REASON = "session-token-value";
+const ARRAY_SECRET = "array-secret";
 
-function handoff(): {
-  target: EventTarget;
-  worker: Worker;
-  messageListeners: { count: number };
-} {
-  const target = new EventTarget();
-  const messageListeners = { count: 0 };
-  const worker = {
-    addEventListener(
-      type: string,
-      listener: EventListenerOrEventListenerObject | null,
-      options: boolean | AddEventListenerOptions | undefined,
-    ): void {
-      if (type === "message" && listener !== null) {
-        messageListeners.count += 1;
-      }
-      target.addEventListener(type, listener, options);
+let debugIdKeyCount = 0;
+
+function appFile(): string {
+  return new URL("/assets/epic-runtime-worker.js", globalThis.location.href)
+    .href;
+}
+
+function stackFor(filename: string, line: number): string {
+  return `Error: boom\n    at tick (${filename}:${String(line)}:4)`;
+}
+
+/**
+ * The debug-id snippet keys the map by an `Error().stack` string. The SDK
+ * caches that parse by key count, so each map grows by one key.
+ */
+function debugIdMap(filename: string): Record<string, string> {
+  debugIdKeyCount += 1;
+  const map: Record<string, string> = {};
+  for (let index = 0; index < debugIdKeyCount; index += 1) {
+    map[stackFor(filename, index + 1)] = DEBUG_ID;
+  }
+  return map;
+}
+
+function openPorts(): { page: MessagePort; worker: MessagePort } {
+  const channel = new MessageChannel();
+  channel.port1.start();
+  channel.port2.start();
+  return { page: channel.port1, worker: channel.port2 };
+}
+
+function pageChannel(port: MessagePort): WorkerMessageChannel {
+  return {
+    addEventListener(type, listener) {
+      port.addEventListener(type, listener);
     },
-    removeEventListener(
-      type: string,
-      listener: EventListenerOrEventListenerObject | null,
-      options: boolean | EventListenerOptions | undefined,
-    ): void {
-      target.removeEventListener(type, listener, options);
-    },
-    dispatchEvent(event: Event): boolean {
-      return target.dispatchEvent(event);
+    postMessage(message) {
+      port.postMessage(message);
     },
   };
-  // The integration only calls `addEventListener`. The DOM `Worker` type is
-  // what the hand-off takes; the target is that listener surface.
-  return { target, worker: worker as Worker, messageListeners };
 }
 
-function deliver(target: EventTarget, data: unknown): void {
-  target.dispatchEvent(new MessageEvent("message", { data }));
-}
-
-function memoryTransport(sent: unknown[]): BrowserOptions["transport"] {
-  return () => ({
-    send: (envelope) => {
-      sent.push(envelope);
-      return Promise.resolve({ statusCode: 200 });
+/**
+ * Messages cross the real port. `unhandledrejection` is a worker-global event,
+ * and a `MessagePort` from another realm refuses the jsdom `Event`, so that
+ * listener sits on a same-realm target.
+ */
+function workerScope(
+  port: MessagePort,
+  debugIds: Record<string, string> | undefined,
+): { scope: SentryWorkerScope; reject(reason: unknown): void } {
+  const local = new EventTarget();
+  const scope: SentryWorkerScope = {
+    postMessage(message) {
+      port.postMessage(message);
     },
-    flush: () => Promise.resolve(true),
+    addEventListener(type, listener) {
+      if (type === "message") {
+        port.addEventListener(type, listener);
+        return;
+      }
+      local.addEventListener(type, listener);
+    },
+    removeEventListener(type, listener) {
+      if (type === "message") {
+        port.removeEventListener(type, listener);
+        return;
+      }
+      local.removeEventListener(type, listener);
+    },
+    location: { href: appFile() },
+    _sentryDebugIds: debugIds,
+  };
+  return {
+    scope,
+    reject(reason) {
+      const event = new Event("unhandledrejection");
+      Reflect.set(event, "reason", reason);
+      local.dispatchEvent(event);
+    },
+  };
+}
+
+function record(port: MessagePort): unknown[] {
+  const messages: unknown[] = [];
+  port.addEventListener("message", (event: MessageEvent) => {
+    messages.push(event.data);
+  });
+  return messages;
+}
+
+async function turn(): Promise<void> {
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, 0);
   });
 }
 
-function installWebWorker(sent: unknown[]): void {
-  init({
-    dsn: DSN,
-    defaultIntegrations: false,
-    integrations: [webWorkerIntegration({ worker: [] })],
-    transport: memoryTransport(sent),
-  });
+async function until(ready: () => boolean): Promise<void> {
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    if (ready()) return;
+    await turn();
+  }
+  throw new Error("timed out waiting for the worker report");
 }
 
 async function flushed(): Promise<void> {
   const done = await flush(2_000);
-  if (!done) {
-    throw new Error("Sentry client did not flush");
-  }
-}
-
-function eventsFrom(envelopes: readonly unknown[]): unknown[] {
-  const events: unknown[] = [];
-  for (const envelope of envelopes) {
-    for (const item of arrayOf(arrayOf(envelope)[1])) {
-      const pair = arrayOf(item);
-      if (fieldOf(pair[0], "type") === "event") {
-        events.push(pair[1]);
-      }
-    }
-  }
-  return events;
+  if (!done) throw new Error("Sentry client did not flush");
 }
 
 function exceptionOf(event: unknown): unknown {
@@ -124,14 +147,17 @@ function exceptionOf(event: unknown): unknown {
   return values[0];
 }
 
-function frameFilenames(event: unknown): string[] {
-  const names: string[] = [];
-  const stacktrace = fieldOf(exceptionOf(event), "stacktrace");
-  for (const frame of arrayOf(fieldOf(stacktrace, "frames"))) {
-    const filename = fieldOf(frame, "filename");
-    if (typeof filename === "string") names.push(filename);
+function keysOf(value: unknown): string[] {
+  if (typeof value !== "object" || value === null) {
+    throw new Error("expected a stack frame");
   }
-  return names;
+  return Object.keys(value).sort();
+}
+
+function framesOf(event: unknown): unknown[] {
+  const stacktrace = fieldOf(exceptionOf(event), "stacktrace");
+  if (stacktrace === undefined) return [];
+  return arrayOf(fieldOf(stacktrace, "frames"));
 }
 
 describe("worker error reports without a WebWorker integration", () => {
@@ -140,40 +166,18 @@ describe("worker error reports without a WebWorker integration", () => {
     await resetSentry();
   });
 
-  it("attaches nothing and sends nothing when there is no client", async () => {
+  it("posts no opt-in and sends nothing", async () => {
     await resetSentry();
-    const { target, worker, messageListeners } = handoff();
-    const seen: unknown[] = [];
+    const sent: unknown[] = [];
+    const { page, worker } = openPorts();
+    const seen = record(worker);
 
-    enrollWorkerForErrorReports(worker);
-    expect(messageListeners.count).toBe(0);
-    target.addEventListener("message", (event: Event) => {
-      seen.push(Reflect.get(event, "data"));
-    });
-    deliver(target, {
-      _sentryMessage: true,
-      _sentryDebugIds: { [WORKER_URL]: DEBUG_ID },
-    });
+    enrollWorkerForErrorReports(pageChannel(page));
+    reportRuntimeWorkerFatal("the runtime threw", stackFor(appFile(), 12));
+    await turn();
+    await turn();
 
-    reportRuntimeWorkerFatal(FATAL_MESSAGE, FATAL_STACK);
-    expect(getClient()).toBeUndefined();
-    expect(seen).toEqual([
-      { _sentryMessage: true, _sentryDebugIds: { [WORKER_URL]: DEBUG_ID } },
-    ]);
-    expect(Reflect.get(globalThis, "_sentryDebugIds")).toBeUndefined();
-  });
-
-  it("attaches nothing and sends nothing for a desktop client", async () => {
-    await resetSentry();
-    const sent = startClient("production");
-    const { worker, messageListeners } = handoff();
-
-    enrollWorkerForErrorReports(worker);
-    expect(messageListeners.count).toBe(0);
-    expect(getClient()?.getIntegrationByName("WebWorker")).toBeUndefined();
-
-    reportRuntimeWorkerFatal(FATAL_MESSAGE, FATAL_STACK);
-    await flushed();
+    expect(seen).toEqual([]);
     expect(eventsFrom(sent)).toEqual([]);
   });
 });
@@ -184,164 +188,181 @@ describe("worker error reports with webWorkerIntegration", () => {
     await resetSentry();
   });
 
-  it("claims a worker's Sentry messages before the bridge sees them", async () => {
+  it("opts the worker in once, and the worker stays quiet until then", async () => {
     await resetSentry();
-    const sent: unknown[] = [];
-    installWebWorker(sent);
-    const { target, worker, messageListeners } = handoff();
-    const seen: unknown[] = [];
+    const sent = startWebWorkerClient();
+    const file = appFile();
+    const { page, worker } = openPorts();
+    const fromWorker = record(page);
+    const side = workerScope(worker, debugIdMap(file));
+    listenForErrorReportOptIn(side.scope);
 
-    enrollWorkerForErrorReports(worker);
-    expect(messageListeners.count).toBe(1);
-    target.addEventListener("message", (event: Event) => {
-      seen.push(Reflect.get(event, "data"));
-    });
+    side.reject("too soon");
+    await turn();
+    expect(fromWorker).toEqual([]);
 
-    deliver(target, {
-      _sentryMessage: true,
-      _sentryDebugIds: { [WORKER_URL]: DEBUG_ID },
-    });
-    const bridge = { frame: "event", event: { kind: "log" } };
-    deliver(target, bridge);
+    const toWorker = record(worker);
+    enrollWorkerForErrorReports(pageChannel(page));
+    await until(() => toWorker.length > 0 && fromWorker.length > 0);
 
-    expect(seen).toEqual([bridge]);
-    expect(Reflect.get(globalThis, "_sentryDebugIds")).toEqual({
-      [WORKER_URL]: DEBUG_ID,
-    });
+    expect(toWorker).toEqual([{ __traycerWorkerErrorReports: true }]);
+    expect(fromWorker).toEqual([
+      {
+        _sentryMessage: true,
+        _sentryDebugIds: side.scope._sentryDebugIds,
+        _sentryModuleMetadata: undefined,
+      },
+    ]);
     expect(eventsFrom(sent)).toEqual([]);
   });
 
-  it("sends one unhandled exception whose frames come from the fatal stack", async () => {
+  it("sends a message-only fatal when the stack is null", async () => {
     await resetSentry();
-    const sent: unknown[] = [];
-    installWebWorker(sent);
+    const sent = startWebWorkerClient();
 
-    reportRuntimeWorkerFatal(FATAL_MESSAGE, FATAL_STACK);
+    reportRuntimeWorkerFatal("the worker failed to load", null);
     await flushed();
 
     const events = eventsFrom(sent);
     expect(events).toHaveLength(1);
-    const event = events[0];
-    const exception = exceptionOf(event);
+    const exception = exceptionOf(events[0]);
     expect(fieldOf(exception, "type")).toBe("EpicRuntimeWorkerFatal");
-    expect(fieldOf(exception, "value")).toBe(FATAL_MESSAGE);
+    expect(fieldOf(exception, "value")).toBe("the worker failed to load");
+    expect(fieldOf(exception, "stacktrace")).toBeUndefined();
     expect(fieldOf(exception, "mechanism")).toMatchObject({
       type: "epic_runtime_worker.fatal",
       handled: false,
     });
-    const filenames = frameFilenames(event);
-    expect(filenames.length).toBeGreaterThan(0);
-    expect(filenames.every((filename) => filename === WORKER_URL)).toBe(true);
   });
 
-  it("sends nothing for a fatal whose stack is null", async () => {
+  it("keeps only a served file, and redacts any other frame file", async () => {
     await resetSentry();
-    const sent: unknown[] = [];
-    installWebWorker(sent);
-
-    reportRuntimeWorkerFatal("the worker failed to load", null);
-    await flushed();
-    expect(eventsFrom(sent)).toEqual([]);
-  });
-});
-
-describe("registerWorkerWithSentry", () => {
-  it("posts the worker's debug ids and forwards an unhandled rejection", () => {
-    const posted: unknown[] = [];
-    const listeners: Array<(event: unknown) => void> = [];
-    const scope: SentryWorkerScope = {
-      postMessage(message) {
-        posted.push(message);
-      },
-      addEventListener(type, listener) {
-        if (type === "unhandledrejection") listeners.push(listener);
-      },
-      location: { href: WORKER_URL },
-      _sentryDebugIds: { [WORKER_URL]: DEBUG_ID },
-    };
-
-    registerWorkerWithSentry(scope);
-
-    expect(posted).toEqual([
-      {
-        _sentryMessage: true,
-        _sentryDebugIds: { [WORKER_URL]: DEBUG_ID },
-        _sentryModuleMetadata: undefined,
-      },
-    ]);
-    expect(listeners).toHaveLength(1);
-    listeners[0]({ reason: "worker blew up" });
-    expect(posted[1]).toEqual({
-      _sentryMessage: true,
-      _sentryWorkerError: {
-        reason: "worker blew up",
-        filename: WORKER_URL,
-      },
-    });
-  });
-
-  it("drops an uncloneable rejection instead of escaping the listener", () => {
-    const posted: unknown[] = [];
-    const listeners: Array<(event: unknown) => void> = [];
-    const scope: SentryWorkerScope = {
-      postMessage(message) {
-        structuredClone(message);
-        posted.push(message);
-      },
-      addEventListener(type, listener) {
-        if (type === "unhandledrejection") listeners.push(listener);
-      },
-      location: { href: WORKER_URL },
-      _sentryDebugIds: { [WORKER_URL]: DEBUG_ID },
-    };
-
-    expect(() => {
-      registerWorkerWithSentry(scope);
-    }).not.toThrow();
-    expect(listeners).toHaveLength(1);
-    const reason = { report(): void {} };
-    expect(() => {
-      listeners[0]({ reason });
-    }).not.toThrow();
-    expect(posted).toHaveLength(1);
-  });
-});
-
-describe("a runtime fatal through the phone's beforeSend", () => {
-  afterEach(async () => {
-    await resetSentry();
-  });
-
-  it("scrubs a credential in the message and a home folder in the stack", async () => {
-    await resetSentry();
-    const options = sentryInitOptions({
-      sentryDsn: DSN,
-      environment: "production",
-    });
-    expect(options).not.toBeNull();
-    if (options === null) return;
-    const sent: unknown[] = [];
-    init({
-      ...options,
-      transport: memoryTransport(sent),
-    });
-    expect(getClient()?.getIntegrationByName("WebWorker")).toBeDefined();
-
+    const sent = startWebWorkerClient();
+    const file = appFile();
     const stack = [
-      "EpicRuntimeWorkerFatal: boom",
-      `    at run (${HOME_FILE}:12:4)`,
+      "Error: boom",
+      `    at tick (${file}:12:4)`,
+      "    at other (https://cdn.example/lib.js:3:2)",
+      "    at local (/home/synthetic-user/worker.js:4:1)",
     ].join("\n");
-    reportRuntimeWorkerFatal(CREDENTIAL, stack);
+
+    reportRuntimeWorkerFatal("boom", stack);
+    await flushed();
+
+    const frames = framesOf(eventsFrom(sent)[0]);
+    // `debug_id` is the SDK's annotation on the way to `debug_meta`.
+    const allowed = [
+      "colno",
+      "debug_id",
+      "filename",
+      "function",
+      "in_app",
+      "lineno",
+    ];
+    const filenames = frames.map((frame) => {
+      expect(keysOf(frame).every((key) => allowed.includes(key))).toBe(true);
+      return fieldOf(frame, "filename");
+    });
+    expect(filenames).toContain(file);
+    expect(filenames.filter((filename) => filename === "<redacted>")).toEqual([
+      "<redacted>",
+      "<redacted>",
+    ]);
+    expect(JSON.stringify(frames)).not.toContain("synthetic-user");
+    expect(JSON.stringify(frames)).not.toContain("cdn.example");
+  });
+
+  it("forwards an Error as its message and stack, and anything else as its type", async () => {
+    await resetSentry();
+    const sent = startWebWorkerClient();
+    const file = appFile();
+    const { page, worker } = openPorts();
+    const side = workerScope(worker, debugIdMap(file));
+    listenForErrorReportOptIn(side.scope);
+    enrollWorkerForErrorReports(pageChannel(page));
+    await until(() => Reflect.get(globalThis, "_sentryDebugIds") !== undefined);
+
+    const error = new Error("disk failed");
+    error.stack = stackFor(file, 8);
+    error.cause = { token: CAUSE_SECRET };
+    Reflect.set(error, "userId", EXTRA_SECRET);
+    const thrown = new Error("hidden-message");
+    Reflect.defineProperty(thrown, "message", {
+      get() {
+        throw new Error("getter");
+      },
+    });
+    const reasons: unknown[] = [
+      error,
+      { userId: USER_ID, teamId: TEAM_ID, email: EMAIL },
+      STRING_REASON,
+      [ARRAY_SECRET],
+      null,
+      thrown,
+    ];
+    for (const reason of reasons) {
+      side.reject(reason);
+      await until(
+        () => eventsFrom(sent).length === reasons.indexOf(reason) + 1,
+      );
+    }
+    await flushed();
+
+    const values = eventsFrom(sent).map((event) =>
+      fieldOf(exceptionOf(event), "value"),
+    );
+    expect(values).toEqual([
+      "disk failed",
+      "Non-Error rejection: object",
+      "Non-Error rejection: string",
+      "Non-Error rejection: array",
+      "Non-Error rejection: null",
+      "Non-Error rejection: error",
+    ]);
+    const objectEvent = eventsFrom(sent)[1];
+    expect(fieldOf(objectEvent, "extra")).toBeUndefined();
+    const serialized = JSON.stringify(eventsFrom(sent));
+    expect(serialized).not.toContain(USER_ID);
+    expect(serialized).not.toContain(TEAM_ID);
+    expect(serialized).not.toContain(EMAIL);
+    expect(serialized).not.toContain("userId");
+    expect(serialized).not.toContain("teamId");
+    expect(serialized).not.toContain(CAUSE_SECRET);
+    expect(serialized).not.toContain(EXTRA_SECRET);
+    expect(serialized).not.toContain(STRING_REASON);
+    expect(serialized).not.toContain(ARRAY_SECRET);
+    expect(serialized).not.toContain("hidden-message");
+    expect(serialized).not.toContain("__serialized__");
+  });
+
+  it("maps a stack-keyed debug id onto a fatal and a rejection", async () => {
+    await resetSentry();
+    const sent = startWebWorkerClient();
+    const file = appFile();
+    const { page, worker } = openPorts();
+    const side = workerScope(worker, debugIdMap(file));
+    listenForErrorReportOptIn(side.scope);
+    enrollWorkerForErrorReports(pageChannel(page));
+    await until(() => Reflect.get(globalThis, "_sentryDebugIds") !== undefined);
+
+    reportRuntimeWorkerFatal("the runtime threw", stackFor(file, 12));
+    const error = new Error("rejected");
+    error.stack = stackFor(file, 9);
+    side.reject(error);
+    await until(() => eventsFrom(sent).length === 2);
     await flushed();
 
     const events = eventsFrom(sent);
-    expect(events).toHaveLength(1);
-    const event = events[0];
-    const exception = exceptionOf(event);
-    expect(fieldOf(exception, "value")).toBe(SCRUBBED_CREDENTIAL);
-    expect(frameFilenames(event)).toEqual([SCRUBBED_FILE]);
-    const serialized = JSON.stringify(event);
-    expect(serialized).not.toContain("abc.def.ghi");
-    expect(serialized).not.toContain("synthetic-user");
+    expect(events).toHaveLength(2);
+    for (const event of events) {
+      const images = arrayOf(fieldOf(fieldOf(event, "debug_meta"), "images"));
+      expect(images).toEqual([
+        { type: "sourcemap", code_file: file, debug_id: DEBUG_ID },
+      ]);
+      const filenames = framesOf(event).map((frame) =>
+        fieldOf(frame, "filename"),
+      );
+      expect(filenames).toContain(file);
+    }
   });
 });

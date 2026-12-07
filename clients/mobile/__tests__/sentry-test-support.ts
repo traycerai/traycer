@@ -7,6 +7,7 @@ import {
   getGlobalScope,
   getIsolationScope,
   init,
+  webWorkerIntegration,
   type BrowserOptions,
 } from "@sentry/browser";
 import { sentryInitOptions, type SentryBakedConfig } from "../src/sentry";
@@ -24,16 +25,47 @@ export function arrayOf(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
 }
 
-export function eventFrom(envelopes: readonly unknown[]): unknown {
+export function eventsFrom(envelopes: readonly unknown[]): unknown[] {
+  const events: unknown[] = [];
   for (const envelope of envelopes) {
     for (const item of arrayOf(arrayOf(envelope)[1])) {
       const pair = arrayOf(item);
       if (fieldOf(pair[0], "type") === "event") {
-        return pair[1];
+        events.push(pair[1]);
       }
     }
   }
-  return undefined;
+  return events;
+}
+
+export function eventFrom(envelopes: readonly unknown[]): unknown {
+  return eventsFrom(envelopes)[0];
+}
+
+function memoryTransport(sent: unknown[]): BrowserOptions["transport"] {
+  return () => ({
+    send: (envelope) => {
+      sent.push(envelope);
+      return Promise.resolve({ statusCode: 200 });
+    },
+    flush: () => Promise.resolve(true),
+  });
+}
+
+/**
+ * The bare browser SDK with the `WebWorker` integration the phone adds and
+ * none of the shell's hooks, so what a gui-app worker report leaves with is
+ * decided by gui-app alone and not by the phone's masking.
+ */
+export function startWebWorkerClient(): unknown[] {
+  const sent: unknown[] = [];
+  init({
+    dsn: DSN,
+    defaultIntegrations: false,
+    integrations: [webWorkerIntegration({ worker: [] })],
+    transport: memoryTransport(sent),
+  });
+  return sent;
 }
 
 /**
@@ -58,13 +90,7 @@ function openClient(
     ...options,
     defaultIntegrations: false,
     integrations,
-    transport: () => ({
-      send: (envelope) => {
-        sent.push(envelope);
-        return Promise.resolve({ statusCode: 200 });
-      },
-      flush: () => Promise.resolve(true),
-    }),
+    transport: memoryTransport(sent),
   });
   return sent;
 }

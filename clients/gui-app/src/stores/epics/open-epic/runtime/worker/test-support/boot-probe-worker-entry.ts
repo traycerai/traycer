@@ -19,16 +19,16 @@
  * the two, which is one line. Do not "fix" that by loosening the guard.
  *
  * **This module must track the shipped entry.** The delta is the worker-scope
- * decision and nothing else. `registerWorkerWithSentry(self)` runs first, as
+ * decision and nothing else. `listenForErrorReportOptIn(self)` runs first, as
  * it does in the shipped entry, before that decision: a real worker realm
- * imports `@sentry/browser` and posts its debug ids, and the boot pin has to
- * answer `ready` with that extra message on the wire. If the shipped entry
- * ever grows another line beyond register-then-guard-then-boot, that line
- * belongs here too - otherwise the boot pin keeps passing against a
- * composition that no longer ships, which is the failure this whole
- * arrangement is trying not to have. The shipped entry's IMPORTS are held by
- * the worker-entry arm of the graph ratchet (empty allowlist); its BODY is
- * held by nothing but this sentence.
+ * imports `@sentry/browser` and waits for the page's opt-in. The boot pin
+ * never opts in, so the listener stays and posts nothing, and `ready` still
+ * has to arrive. If the shipped entry ever grows another line beyond
+ * listen-then-guard-then-boot, that line belongs here too - otherwise the
+ * boot pin keeps passing against a composition that no longer ships, which is
+ * the failure this whole arrangement is trying not to have. The shipped
+ * entry's IMPORTS are held by the worker-entry arm of the graph ratchet
+ * (empty allowlist); its BODY is held by nothing but this sentence.
  */
 import {
   type BridgeMessageTargetLike,
@@ -40,9 +40,9 @@ import {
   buildProxiedRuntimeFactories,
   installEpicRuntimeCore,
 } from "../install-epic-runtime-core";
-import { registerWorkerWithSentry } from "../worker-error-reports";
+import { listenForErrorReportOptIn } from "../worker-error-reports";
 
-registerWorkerWithSentry(self);
+listenForErrorReportOptIn(self);
 
 /**
  * The narrowing the shipped entry gets from `resolveWorkerScopeTransport`,

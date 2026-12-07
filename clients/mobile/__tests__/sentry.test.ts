@@ -2,18 +2,25 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppInfo } from "@capacitor/app";
 import type { DeviceInfo } from "@capacitor/device";
 import {
-  getClient,
-  init,
+  addBreadcrumb,
+  addIntegration,
+  captureException,
+  flush,
+  webWorkerIntegration,
   type Breadcrumb,
   type ErrorEvent,
 } from "@sentry/browser";
+import { scrubSentryEventInPlace } from "@traycer-clients/shared/platform/sentry-scrub";
+import { reportRuntimeWorkerFatal } from "@/stores/epics/open-epic/runtime/worker/worker-error-reports";
 import {
   attachBuildAndPhoneDetails,
   sentryInitOptions,
   type SentryBakedConfig,
 } from "../src/sentry";
 import {
+  arrayOf,
   capturedEvent,
+  eventsFrom,
   fieldOf,
   resetSentry,
   startClient,
@@ -144,8 +151,8 @@ describe("sentryInitOptions", () => {
     const beforeBreadcrumb = options?.beforeBreadcrumb;
     expect(beforeBreadcrumb).toBeTypeOf("function");
     if (beforeBreadcrumb === undefined) return;
-    // The origin is read first. The shared scrub then runs in this same hook,
-    // and a bare origin's pathname is `/`, so the stored url keeps that slash.
+    // The origin is read first, the shared scrub appends `/`, and masking
+    // reads the origin again, so the stored url is the bare origin.
     // The link-login sign-in code is in the query of the URL the SDK records.
     const breadcrumb: Breadcrumb = {
       category: "fetch",
@@ -157,7 +164,7 @@ describe("sentryInitOptions", () => {
     };
     const kept = beforeBreadcrumb(breadcrumb, {});
     expect(kept).toBe(breadcrumb);
-    expect(breadcrumb.data?.["url"]).toBe("https://authn.test/");
+    expect(breadcrumb.data?.["url"]).toBe("https://authn.test");
     expect(JSON.stringify(kept)).not.toContain("/api/v3/auth/link/status");
   });
 
@@ -180,7 +187,7 @@ describe("sentryInitOptions", () => {
     };
     const kept = beforeBreadcrumb(breadcrumb, {});
     expect(kept).toBe(breadcrumb);
-    expect(breadcrumb.data?.["url"]).toBe("https://authn.example/");
+    expect(breadcrumb.data?.["url"]).toBe("https://authn.example");
     expect(breadcrumb.data?.["from"]).toBe("<redacted>");
     expect(breadcrumb.data?.["to"]).toBe("<redacted>");
     expect(JSON.stringify(kept)).not.toContain("private-path");
@@ -374,7 +381,26 @@ describe("phone details on a captured crash", () => {
   });
 });
 
-describe("the phone's Sentry init", () => {
+const IDENTIFYING = [
+  "ada@example.com",
+  "550e8400-e29b-41d4-a716-446655440000",
+  "env_01JH8Z3K4M5N6P7Q8R9S0T1V2W",
+  "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+  "01arz3ndektsv4rrffq69g5fav",
+  "7K3QD-M9X2P",
+  "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG",
+  "482915",
+  "acct_x7Qk2",
+  "see https://authn.example/people/user-42/profile",
+].join(" ");
+
+const MASKED =
+  "<email> <id> <id> <id> <id> <id> <id> <id> <id> see https://authn.example";
+
+const ORDINARY =
+  'TypeError: Cannot read properties of undefined (reading "length")';
+
+describe("identifying text in a phone report", () => {
   beforeEach(async () => {
     await resetSentry();
   });
@@ -383,23 +409,88 @@ describe("the phone's Sentry init", () => {
     await resetSentry();
   });
 
-  it("installs WebWorker and keeps the SDK's default integrations", () => {
+  it("masks each account-shaped token and leaves an ordinary error readable", () => {
     const options = sentryInitOptions({
       sentryDsn: "https://public@sentry.invalid/1",
       environment: "production",
     });
-    expect(options).not.toBeNull();
-    if (options === null) return;
-    init({
-      ...options,
-      transport: () => ({
-        send: () => Promise.resolve({ statusCode: 200 }),
-        flush: () => Promise.resolve(true),
-      }),
+    const beforeSend = options?.beforeSend;
+    const beforeBreadcrumb = options?.beforeBreadcrumb;
+    if (beforeSend === undefined || beforeBreadcrumb === undefined) {
+      throw new Error(
+        "the phone's options have no beforeSend/beforeBreadcrumb",
+      );
+    }
+    const event: ErrorEvent = {
+      type: undefined,
+      exception: { values: [{ value: IDENTIFYING }] },
+    };
+    expect(beforeSend(event, {})).toBe(event);
+    expect(event.exception?.values?.[0]?.value).toBe(MASKED);
+    const ordinary: ErrorEvent = {
+      type: undefined,
+      exception: { values: [{ value: ORDINARY }] },
+    };
+    expect(beforeSend(ordinary, {})).toBe(ordinary);
+    expect(ordinary.exception?.values?.[0]?.value).toBe(ORDINARY);
+    const breadcrumb: Breadcrumb = {
+      category: "console",
+      message: IDENTIFYING,
+    };
+    expect(beforeBreadcrumb(breadcrumb, {})?.message).toBe(MASKED);
+  });
+
+  it("keeps an id when only the shared scrub runs", () => {
+    const event: ErrorEvent = {
+      type: undefined,
+      exception: { values: [{ value: "env_01JH8Z3K4M5N6P7Q8R9S0T1V2W" }] },
+    };
+    scrubSentryEventInPlace(event);
+    expect(event.exception?.values?.[0]?.value).toBe(
+      "env_01JH8Z3K4M5N6P7Q8R9S0T1V2W",
+    );
+  });
+
+  it("masks a page error, a worker fatal, and a console breadcrumb on the way out", async () => {
+    const sent = startClient("production");
+    addIntegration(webWorkerIntegration({ worker: [] }));
+    addBreadcrumb({
+      category: "console",
+      level: "error",
+      message: "sign-in failed for ada@example.com code 482915",
+      data: {
+        arguments: ["user env_01JH8Z3K4M5N6P7Q8R9S0T1V2W", "acct_x7Qk2"],
+      },
     });
-    const client = getClient();
-    expect(client?.getIntegrationByName("WebWorker")).toBeDefined();
-    expect(client?.getIntegrationByName("GlobalHandlers")).toBeDefined();
-    expect(client?.getIntegrationByName("InboundFilters")).toBeDefined();
+    captureException(new Error("page lost ada@example.com"));
+    reportRuntimeWorkerFatal("worker lost acct_x7Qk2", null);
+    const done = await flush(2_000);
+    if (!done) throw new Error("Sentry client did not flush");
+
+    const events = eventsFrom(sent);
+    expect(events).toHaveLength(2);
+    const serialized = JSON.stringify(events);
+    expect(serialized).toContain("page lost <email>");
+    expect(serialized).toContain("worker lost <id>");
+    for (const identifying of [
+      "ada@example.com",
+      "acct_x7Qk2",
+      "env_01JH8Z3K4M5N6P7Q8R9S0T1V2W",
+      "482915",
+    ]) {
+      expect(serialized).not.toContain(identifying);
+    }
+    for (const event of events) {
+      const crumb = arrayOf(fieldOf(event, "breadcrumbs")).find(
+        (breadcrumb) => fieldOf(breadcrumb, "category") === "console",
+      );
+      expect(fieldOf(crumb, "message")).toBe(
+        "sign-in failed for <email> code <id>",
+      );
+      expect(fieldOf(fieldOf(crumb, "data"), "arguments")).toEqual([
+        "user <id>",
+        "<id>",
+      ]);
+    }
   });
 });
