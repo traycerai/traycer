@@ -7,7 +7,11 @@ import {
   type Fragment,
   type Node as ProseMirrorNode,
 } from "@tiptap/pm/model";
-import type { EditorState, Transaction } from "@tiptap/pm/state";
+import {
+  TextSelection,
+  type EditorState,
+  type Transaction,
+} from "@tiptap/pm/state";
 import {
   AddMarkStep,
   AddNodeMarkStep,
@@ -146,6 +150,33 @@ function updateMarkup(
   return null;
 }
 
+function restoreProvenCaretMarks(
+  state: EditorState,
+  transaction: Transaction,
+): void {
+  const selection = state.selection;
+  if (
+    state.storedMarks === null ||
+    !(selection instanceof TextSelection) ||
+    !selection.empty ||
+    !(transaction.selection instanceof TextSelection) ||
+    !transaction.selection.empty
+  )
+    return;
+  const before = transaction.mapping.mapResult(selection.head, -1);
+  const after = transaction.mapping.mapResult(selection.head, 1);
+  if (
+    !before.deleted &&
+    !after.deleted &&
+    before.pos === after.pos &&
+    transaction.selection.head === after.pos
+  ) {
+    transaction.setStoredMarks(
+      transaction.selection.$head.parent.type.allowedMarks(state.storedMarks),
+    );
+  }
+}
+
 function applyChanges(
   state: EditorState,
   candidate: ProseMirrorNode,
@@ -166,7 +197,10 @@ function applyChanges(
   const mismatch =
     updateMarkup(transaction, 0, transaction.doc.content, candidate.content) ??
     transaction.doc.content.findDiffStart(candidate.content);
-  if (mismatch === null) return transaction;
+  if (mismatch === null) {
+    restoreProvenCaretMarks(state, transaction);
+    return transaction;
+  }
   const index = changes.findIndex((change) => change.toB >= mismatch);
   return index < 0 ? changes.length - 1 : index;
 }

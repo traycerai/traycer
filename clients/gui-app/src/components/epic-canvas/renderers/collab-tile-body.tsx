@@ -201,6 +201,14 @@ function artifactPasteHandlers(
         const text = event.clipboardData.getData("text/plain");
         if (text.length > 0 && editor !== null && editor.isEditable) {
           editor.view.dispatch(editor.state.tr.insertText(text));
+        } else if (editor !== null && editor.isEditable) {
+          const html = event.clipboardData.getData("text/html");
+          const template = document.createElement("template");
+          template.innerHTML = html;
+          template.content
+            .querySelectorAll("img, script, style")
+            .forEach((node) => node.remove());
+          editor.view.pasteHTML(template.innerHTML);
         }
       }
     },
@@ -1199,9 +1207,9 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
   });
   const onActivateThread = useCallback(
     (threadId: string) => {
-      if (mayUseComments()) activateThread(threadId);
+      if (canNavigateNow()) activateThread(threadId);
     },
-    [activateThread, mayUseComments],
+    [activateThread, canNavigateNow],
   );
 
   useEffect(() => {
@@ -1381,8 +1389,8 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
             canSubmit: mayUseComments,
           }}
           hover={{
-            blocked: !canUseComments,
-            canInteract: mayUseComments,
+            blocked: !canNavigate,
+            canInteract: canNavigateNow,
             epicId,
             hostClient: sessionHostClient,
             artifactId: node.id,

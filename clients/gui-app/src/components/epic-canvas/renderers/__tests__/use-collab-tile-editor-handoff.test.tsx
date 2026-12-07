@@ -231,6 +231,111 @@ describe("collaborative tile editor handoff", () => {
     second.doc.destroy();
   });
 
+  it("wakes a later handoff on settlement of the document the editor adopted", async () => {
+    const first = body("Alpha one");
+    const second = body("Alpha two");
+    const user = { name: "Synthetic", color: "#112233" };
+    const handoff: { current: EditorHandoff | null } = { current: null };
+    const hook = renderHook(() =>
+      useCollabTileEditor({
+        ...first,
+        editable: true,
+        user,
+        onCommentShortcut: null,
+        anchorScope: null,
+        placeholderText: "Start",
+        titlePlaceholderText: "Title",
+        registerHandoff: (value) => {
+          handoff.current = value;
+          return () => {
+            handoff.current = null;
+          };
+        },
+      }),
+    );
+    await waitFor(() => expect(hook.result.current).not.toBeNull());
+    const editor = hook.result.current;
+    const active = handoff.current;
+    if (editor === null || active === null)
+      throw new Error("Expected editor handoff");
+    const woke = vi.fn();
+    const unsubscribe = active.onInputSettled(woke);
+    const prepared = active.prepareInstall(second);
+    if (prepared === null) throw new Error("Expected prepared handoff");
+    act(() => prepared.install());
+    expect(editor.state.doc.textContent).toBe("Alpha two");
+    woke.mockClear();
+
+    const finishImage = beginArtifactImageSettlement(editor);
+    expect(active.drain()).toBe(false);
+    act(() => finishImage());
+    expect(woke).toHaveBeenCalledTimes(1);
+    expect(active.drain()).toBe(true);
+    unsubscribe();
+    hook.unmount();
+    first.doc.destroy();
+    second.doc.destroy();
+  });
+
+  it("keeps one callback reachable on the old document when a sibling moves to a successor", async () => {
+    const first = body("Alpha one");
+    const second = body("Alpha two");
+    const user = { name: "Synthetic", color: "#112233" };
+    const handoffs: EditorHandoff[] = [];
+    const mount = () =>
+      renderHook(() =>
+        useCollabTileEditor({
+          ...first,
+          editable: true,
+          user,
+          onCommentShortcut: null,
+          anchorScope: null,
+          placeholderText: "Start",
+          titlePlaceholderText: "Title",
+          registerHandoff: (value) => {
+            handoffs.push(value);
+            return () => {};
+          },
+        }),
+      );
+    const mover = mount();
+    const stayer = mount();
+    await waitFor(() => {
+      expect(mover.result.current).not.toBeNull();
+      expect(stayer.result.current).not.toBeNull();
+    });
+    const movingEditor = mover.result.current;
+    const stayingEditor = stayer.result.current;
+    const movingHandoff = handoffs.at(0);
+    const stayingHandoff = handoffs.at(-1);
+    if (
+      movingEditor === null ||
+      stayingEditor === null ||
+      movingHandoff === undefined ||
+      stayingHandoff === undefined
+    )
+      throw new Error("Expected two registered editors");
+    const wake = vi.fn();
+    const stopMoving = movingHandoff.onInputSettled(wake);
+    const stopStaying = stayingHandoff.onInputSettled(wake);
+    const prepared = movingHandoff.prepareInstall(second);
+    if (prepared === null) throw new Error("Expected prepared handoff");
+    act(() => prepared.install());
+    expect(movingEditor.state.doc.textContent).toBe("Alpha two");
+    expect(stayingEditor.state.doc.textContent).toBe("Alpha one");
+
+    act(() => beginArtifactImageSettlement(stayingEditor)());
+    expect(wake).toHaveBeenCalledTimes(1);
+    act(() => beginArtifactImageSettlement(movingEditor)());
+    expect(wake).toHaveBeenCalledTimes(2);
+    stopMoving();
+    stopStaying();
+    mover.unmount();
+    stayer.unmount();
+    first.doc.destroy();
+    second.doc.destroy();
+  });
+
   it("keeps a managed live editor and rebuilds only destroyed or unmanaged bindings", async () => {
     const first = body("Alpha one");
     const second = body("Alpha two");
