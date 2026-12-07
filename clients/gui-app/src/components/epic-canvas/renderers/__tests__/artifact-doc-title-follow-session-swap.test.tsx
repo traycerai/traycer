@@ -228,6 +228,53 @@ describe("a heading rename waiting out its debounce while the task's session is 
     ]);
   });
 
+  it.each([false, true])(
+    "carries a deferred first heading through session replacement (explicit: %s)",
+    async (explicit) => {
+      const outgoing = recordingSession();
+      const successor = recordingSession();
+      mountEpicSession(outgoing.session);
+      const editor = makeEditor();
+      let ready = false;
+      const isServerReady = () => ready;
+      const rendered = renderTitleFollowWith({
+        editor,
+        editable: true,
+        serverReady: false,
+        isServerReady,
+      });
+      act(() => {
+        editor.commands.setContent("<h1>First heading</h1>", {
+          emitUpdate: true,
+        });
+      });
+      act(() => replaceMountedEpicSession(outgoing.session, successor.session));
+      if (explicit) successor.setTitle("Explicit title");
+      ready = true;
+      act(() =>
+        rendered.rerender({
+          editor,
+          editable: true,
+          serverReady: true,
+          isServerReady,
+        }),
+      );
+      await act(() => vi.advanceTimersByTimeAsync(RENAME_PERSIST_DEBOUNCE_MS));
+      expect(renames(outgoing)).toEqual([]);
+      expect(renames(successor)).toEqual(
+        explicit
+          ? []
+          : [
+              {
+                kind: "rename-artifact",
+                artifactId: ARTIFACT_ID,
+                title: "First heading",
+              },
+            ],
+      );
+    },
+  );
+
   it("sends the rename through the successor once the debounce has elapsed", async () => {
     const { outgoing, successor } = typeThenReplace();
 

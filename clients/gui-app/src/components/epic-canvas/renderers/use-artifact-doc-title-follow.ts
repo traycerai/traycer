@@ -122,7 +122,7 @@ function initialFollowBasis(
   carried: CarriedTitleFollow | null,
   title: string | null,
 ): string | null {
-  return carried?.lastFollowBasis ?? title;
+  return carried === null ? title : carried.lastFollowBasis;
 }
 
 /**
