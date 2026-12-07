@@ -1,7 +1,13 @@
 import { App } from "@capacitor/app";
 import { Device } from "@capacitor/device";
-import { setContext, setTag, type BrowserOptions } from "@sentry/browser";
 import {
+  setContext,
+  setTag,
+  type Breadcrumb,
+  type BrowserOptions,
+} from "@sentry/browser";
+import {
+  URL_BEARING_KEYS,
   scrubSentryBreadcrumbInPlace,
   scrubSentryEventInPlace,
   scrubSentrySpanInPlace,
@@ -20,6 +26,38 @@ import {
 export interface SentryBakedConfig {
   readonly sentryDsn: string;
   readonly environment: "dev" | "staging" | "production";
+}
+
+/** What a trail URL becomes when it has no origin to keep. */
+const NO_ORIGIN = "<redacted>";
+
+/**
+ * Cuts every URL a trail entry carries (the keys the shared scrub reduces) to
+ * its origin, so an entry still says which server the app was talking to and
+ * nothing of what it asked for. A relative URL, or a value that is not a URL,
+ * keeps nothing of itself.
+ */
+function reduceBreadcrumbUrlsToOriginInPlace(breadcrumb: Breadcrumb): void {
+  const data = breadcrumb.data;
+  if (data === undefined) return;
+  for (const key of URL_BEARING_KEYS) {
+    const value: unknown = data[key];
+    if (typeof value === "string") {
+      data[key] = originOf(value);
+    }
+  }
+}
+
+function originOf(value: string): string {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return NO_ORIGIN;
+  }
+  if (url.host.length === 0) return NO_ORIGIN;
+  // `origin` is "null" for a custom scheme such as iOS's `capacitor:`.
+  return url.origin === "null" ? `${url.protocol}//${url.host}` : url.origin;
 }
 
 /**
@@ -48,7 +86,11 @@ export interface SentryBakedConfig {
  * link-login flow carries its one-time sign-in code in a query string
  * (`clients/shared/auth/link-login.ts`), so an unfiltered event would upload
  * a credential. `beforeBreadcrumb` runs at RECORD time, not send time,
- * because the scope outlives the event. The transaction/span hooks are inert
+ * because the scope outlives the event. Here it also cuts every trail URL to
+ * its origin, beyond what the desktop does: a path names the person, team,
+ * environment, organisation or session it acts on, the account stays off
+ * events, and no list of route words can tell a word from a value in a
+ * parameter's place. The transaction/span hooks are inert
  * until a tracing integration exists and are registered anyway, so adding one
  * cannot reopen `url.full` - `beforeSend` never sees a transaction.
  *
@@ -85,6 +127,7 @@ export function sentryInitOptions(
     },
     beforeBreadcrumb: (breadcrumb) => {
       scrubSentryBreadcrumbInPlace(breadcrumb);
+      reduceBreadcrumbUrlsToOriginInPlace(breadcrumb);
       return breadcrumb;
     },
     beforeSendTransaction: (event) => {
