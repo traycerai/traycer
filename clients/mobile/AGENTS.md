@@ -121,8 +121,11 @@ device. Android sets no `android:screenOrientation`.
   plugins: model, maker, emulator, system name and version, WebView version,
   bundle id, version and build number. Never the device's name or an
   identifier. Push registration failures keep exactly these fields on their
-  otherwise closed report. Every event and
-  breadcrumb passes the shared scrub
+  otherwise closed report. The SDK's `fetch` breadcrumbs miss every request
+  the shell sends natively (each `redirect: "manual"` fetch, the environment
+  transport), so `nativeRequest` records those itself in the same shape. The
+  router keeps an in-memory history, so the trail has no navigation entries.
+  Every event and breadcrumb passes the shared scrub
   (`clients/shared/platform/sentry-scrub.ts`, the same hooks the desktop
   renderer installs) - not optional, the link-login code rides in a query
   string. `@sentry/browser` and NOT `@sentry/capacitor`, deliberately - the

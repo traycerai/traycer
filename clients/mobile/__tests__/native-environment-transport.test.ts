@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { getClient } from "@sentry/browser";
 import {
   listSecrets,
   verifySecret,
@@ -8,7 +9,19 @@ import {
   sendSettings,
   type EnvironmentCloud,
 } from "@traycer-clients/shared/environment/environment-cloud";
-import { nativeEnvironmentTransport } from "../src/native-environment-transport";
+import { manualRedirectFetch } from "../src/manual-redirect-fetch";
+import {
+  nativeEnvironmentTransport,
+  nativeRequest,
+  type NativeRequest,
+} from "../src/native-environment-transport";
+import {
+  arrayOf,
+  capturedEvent,
+  fieldOf,
+  resetSentry,
+  startClient,
+} from "./sentry-test-support";
 
 const native = vi.hoisted(() => ({ request: vi.fn() }));
 
@@ -18,6 +31,50 @@ vi.mock("@capacitor/core", () => ({
 
 const BEARER = "bearer-never-in-an-error";
 const AUTHN = "https://authn.example.invalid";
+const LINK_STATUS = "https://authn.example/api/v3/auth/link/status";
+const SIGN_IN_CODE = "ABCD-1234";
+const CLOUD = "https://authn.example/api/v3/environments/env-1/secrets";
+
+const ANSWERED_LEVELS: ReadonlyArray<{
+  readonly status: number;
+  readonly level: "warning" | "error" | undefined;
+}> = [
+  { status: 200, level: undefined },
+  { status: 302, level: undefined },
+  { status: 400, level: "warning" },
+  { status: 500, level: "error" },
+];
+
+function breadcrumbsOf(event: unknown): unknown[] {
+  return arrayOf(fieldOf(event, "breadcrumbs"));
+}
+
+function httpFetch(event: unknown): unknown {
+  const matches = breadcrumbsOf(event).filter(
+    (crumb) =>
+      fieldOf(crumb, "category") === "fetch" &&
+      fieldOf(crumb, "type") === "http",
+  );
+  expect(matches).toHaveLength(1);
+  const crumb = matches[0];
+  if (crumb === undefined) {
+    throw new Error("expected the fetch breadcrumb");
+  }
+  return crumb;
+}
+
+function requestOf(url: string): NativeRequest {
+  return { url, method: "get", headers: {}, data: null };
+}
+
+function answerWith(status: number, url: string): void {
+  native.request.mockResolvedValue({
+    status,
+    data: "",
+    headers: {},
+    url,
+  });
+}
 
 const PHONE_CLOUD: EnvironmentCloud = {
   authnBaseUrl: AUTHN,
@@ -26,8 +83,9 @@ const PHONE_CLOUD: EnvironmentCloud = {
   onOriginSignIn: () => true,
 };
 
-afterEach(() => {
+afterEach(async () => {
   native.request.mockReset();
+  await resetSentry();
 });
 
 describe("the phone's environment transport", () => {
@@ -114,5 +172,98 @@ describe("the phone's environment transport", () => {
         data: {},
       }),
     );
+  });
+});
+
+describe("a native request's report trail", () => {
+  it("drops the link-login code from the fetch breadcrumb", async () => {
+    const sent = startClient("production");
+    answerWith(200, LINK_STATUS);
+    await nativeRequest(requestOf(`${LINK_STATUS}?code=${SIGN_IN_CODE}`));
+
+    const event = await capturedEvent(sent);
+    expect(breadcrumbsOf(event)).toHaveLength(1);
+    expect(fieldOf(httpFetch(event), "data")).toEqual({
+      method: "GET",
+      url: LINK_STATUS,
+      status_code: 200,
+    });
+    expect(JSON.stringify(event)).not.toContain(SIGN_IN_CODE);
+  });
+
+  it("records a manual-redirect fetch and never calls the platform fetch", async () => {
+    const sent = startClient("production");
+    answerWith(200, CLOUD);
+    const platform = vi.fn(
+      (
+        _input: RequestInfo | URL,
+        _init: RequestInit | undefined,
+      ): Promise<Response> => Promise.resolve(new Response("platform")),
+    );
+
+    const response = await manualRedirectFetch(platform, nativeRequest)(CLOUD, {
+      method: "GET",
+      redirect: "manual",
+    });
+
+    expect(response.status).toBe(200);
+    expect(platform).not.toHaveBeenCalled();
+    expect(native.request).toHaveBeenCalledTimes(1);
+    expect(fieldOf(httpFetch(await capturedEvent(sent)), "data")).toEqual({
+      method: "GET",
+      url: CLOUD,
+      status_code: 200,
+    });
+  });
+
+  it.each(ANSWERED_LEVELS)(
+    "records status $status at level $level",
+    async ({ status, level }) => {
+      const sent = startClient("production");
+      answerWith(status, CLOUD);
+      await nativeRequest(requestOf(CLOUD));
+
+      expect(fieldOf(httpFetch(await capturedEvent(sent)), "level")).toBe(
+        level,
+      );
+    },
+  );
+
+  it("rethrows the native rejection and records an error breadcrumb with no status", async () => {
+    const failure = new Error("nothing answered");
+    native.request.mockRejectedValue(failure);
+    const sent = startClient("production");
+
+    await expect(nativeRequest(requestOf(CLOUD))).rejects.toBe(failure);
+
+    const crumb = httpFetch(await capturedEvent(sent));
+    expect(fieldOf(crumb, "level")).toBe("error");
+    expect(fieldOf(crumb, "data")).toEqual({
+      method: "GET",
+      url: CLOUD,
+    });
+  });
+
+  it("returns the native answer when reporting was never started", async () => {
+    expect(getClient()).toBeUndefined();
+    native.request.mockResolvedValue({
+      status: 201,
+      data: "created",
+      headers: { "content-type": "text/plain" },
+      url: CLOUD,
+    });
+
+    await expect(
+      nativeRequest({
+        url: CLOUD,
+        method: "POST",
+        headers: { "content-type": "text/plain" },
+        data: "created",
+      }),
+    ).resolves.toEqual({
+      status: 201,
+      headers: { "content-type": "text/plain" },
+      text: "created",
+    });
   });
 });
