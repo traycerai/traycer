@@ -57,15 +57,71 @@ vi.mock(
 
 const LINE = "published words vn2a vn2b vn2c";
 
+/**
+ * Work a case starts without awaiting it at once. Each must have finished
+ * when the case ends: this file shares its worker process with other files,
+ * and a drive still running past teardown goes on flushing workers and
+ * calling `act` while the next file runs.
+ */
+const started: {
+  readonly label: string;
+  readonly work: Promise<void>;
+  settled: boolean;
+}[] = [];
+function track(label: string, work: Promise<void>): Promise<void> {
+  const entry = {
+    label,
+    work: work.finally(() => {
+      entry.settled = true;
+    }),
+    settled: false,
+  };
+  started.push(entry);
+  return entry.work;
+}
+let watching: Attempts | null = null;
+let rigInCase: ReleaseRig | null = null;
+
+async function openRig(name: string): Promise<ReleaseRig> {
+  const rig = await openReleaseRig({
+    name,
+    paragraphs: ["published words"],
+    staysOnComputer: false,
+    minors: { pool: 5, computer: 5 },
+  });
+  rigInCase = rig;
+  return rig;
+}
+
 let restoreWorld: (() => void) | null = null;
 beforeEach(() => {
   restoreWorld = prepareHeldBodyReleaseWorld();
 });
-afterEach(() => {
+afterEach(async () => {
+  const running = started
+    .filter(({ settled }) => !settled)
+    .map(({ label }) => label);
+  // Finish it before teardown, so a failing case still leaves nothing behind.
+  await Promise.allSettled(started.map(({ work }) => work));
+  started.length = 0;
+  const attempts = watching;
+  watching = null;
+  const settled = rigInCase?.snapshot();
+  rigInCase = null;
   vi.restoreAllMocks();
   cleanup();
   restoreWorld?.();
   restoreWorld = null;
+  expect(running, "work the case started is still running").toEqual([]);
+  expect(attempts?.unanswered() ?? 0, "carry calls still unanswered").toBe(0);
+  expect(attempts?.holding() ?? false, "a prepare reply still held").toBe(
+    false,
+  );
+  expect(
+    settled?.unsynced ?? false,
+    "the window still had keys on their way to the computer",
+  ).toBe(false);
+  expect(settled?.held ?? null, "the window still held its display").toBe(null);
 });
 
 interface Attempts {
@@ -77,6 +133,10 @@ interface Attempts {
   readonly nextPrepare: () => Promise<() => void>;
   /** Lets prepare results in again; a hold nobody released is dropped. */
   readonly passThrough: () => void;
+  /** Carry calls sent to the worker whose result has not reached the store. */
+  readonly unanswered: () => number;
+  /** Whether a prepare result is held, or a hold is waiting for one. */
+  readonly holding: () => boolean;
 }
 
 /** Counts the worker's prepare and commit calls and holds each prepare result. */
@@ -88,6 +148,8 @@ function watchAttempts(): Attempts {
   const commitUpdates: (Uint8Array | null)[] = [];
   let waiting: ((release: () => void) => void) | null = null;
   let holding = false;
+  let held = 0;
+  const unanswered = new Set<number>();
   __setEpicRuntimeWorkerFactoryForTests(() => {
     const worker = spawn();
     const prepared = new Set<number>();
@@ -101,6 +163,7 @@ function watchAttempts(): Attempts {
           message.call.kind !== "body/accept-carry"
         )
           return;
+        unanswered.add(message.callId);
         if (message.call.request.admission === "prepare") {
           prepares += 1;
           prepared.add(message.callId);
@@ -113,25 +176,34 @@ function watchAttempts(): Attempts {
       addEventListener: (type, listener) => {
         worker.addEventListener(type, (event: BridgeMessageEventLike) => {
           const frame = event.data;
+          const answered =
+            isWorkerToMainFrame(frame) && frame.frame === "result"
+              ? frame.callId
+              : undefined;
           if (
             holding &&
             waiting !== null &&
-            isWorkerToMainFrame(frame) &&
-            frame.frame === "result" &&
-            prepared.has(frame.callId)
+            answered !== undefined &&
+            prepared.has(answered)
           ) {
             holding = false;
             const notify = waiting;
             waiting = null;
-            notify(() => listener(event));
+            held += 1;
+            notify(() => {
+              held -= 1;
+              unanswered.delete(answered);
+              listener(event);
+            });
             return;
           }
+          if (answered !== undefined) unanswered.delete(answered);
           listener(event);
         });
       },
     };
   });
-  return {
+  const attempts: Attempts = {
     prepares: () => prepares,
     commits: () => commits,
     commitUpdates: () => commitUpdates,
@@ -144,17 +216,16 @@ function watchAttempts(): Attempts {
       holding = false;
       waiting = null;
     },
+    unanswered: () => unanswered.size,
+    holding: () => holding || held > 0,
   };
+  watching = attempts;
+  return attempts;
 }
 
 /** The window's held display has typed b and c; the computer takes the move. */
 async function startHeldMove(name: string, heldKeys: number) {
-  const rig = await openReleaseRig({
-    name,
-    paragraphs: ["published words"],
-    staysOnComputer: false,
-    minors: { pool: 5, computer: 5 },
-  });
+  const rig = await openRig(name);
   rig.otherWindowTypesOnPool("vn2a");
   const lagging = rig.poolSavedUpdate();
   await rig.type(edits.append(0, "vn2b"));
@@ -173,7 +244,7 @@ async function startHeldMove(name: string, heldKeys: number) {
     makeBody: makeBodyFromUpdate(lagging),
   });
   await rig.computerEdits(applySavedB, 72, "frame-only");
-  const moved = rig.drive();
+  const moved = track("the move's first drive", rig.drive());
   // The first attempt prepares the lagging seed and is recaptured when the
   // saved edit arrives; the attempt that commits is the second.
   const second = attempts.nextPrepare();
@@ -326,7 +397,7 @@ const heldKeys = 100;
 // Staging's containment checks grow with the keys it stages. A late key
 // placed on the kept staging costs a few; restaging costs one per held key.
 it("restages every held key when the destination's body changed during the prepare", async () => {
-  const { rig, attempts, release } = await startHeldMove(
+  const { rig, attempts, release, moved } = await startHeldMove(
     "strict-commit-changed",
     heldKeys,
   );
@@ -339,12 +410,23 @@ it("restages every held key when the destination's body changed during the prepa
   expect(containment, "the held keys are staged again").toBeGreaterThanOrEqual(
     heldKeys,
   );
+  await moved;
+  await rig.reaches({
+    text: [
+      `published words vn2a vn2b zz vn2c ${Array.from(
+        { length: heldKeys },
+        (_, key) => `h${String(key)}`,
+      ).join(" ")} vn2d`,
+    ],
+    order: "exact",
+  });
+  expect(rig.snapshot().unsynced).toBe(false);
 });
 
 it.each([1, 5])(
   "commits the captured attempt while %i keys arrive in every window",
   async (perWindow) => {
-    const { rig, attempts, release, seed } = await startHeldMove(
+    const { rig, attempts, release, seed, moved } = await startHeldMove(
       `strict-commit-stream-${String(perWindow)}`,
       0,
     );
@@ -379,6 +461,7 @@ it.each([1, 5])(
       typed.push(key);
       await rig.type(edits.append(0, key));
     }
+    await moved;
     await rig.reaches({ text: [`${LINE} ${typed.join(" ")}`], order: "exact" });
     expect(rig.snapshot().unsynced).toBe(false);
     expect(attempts.commits(), "the later keys needed no carry commit").toBe(1);
@@ -387,12 +470,7 @@ it.each([1, 5])(
 );
 
 it("commits within one extra round when the run it extends was a lone key", async () => {
-  const rig = await openReleaseRig({
-    name: "strict-commit-lone-key",
-    paragraphs: ["published words"],
-    staysOnComputer: false,
-    minors: { pool: 5, computer: 5 },
-  });
+  const rig = await openRig("strict-commit-lone-key");
   rig.otherWindowTypesOnPool("vn2a");
   const lagging = rig.poolSavedUpdate();
   await rig.type(edits.append(0, "vn2b"));
@@ -409,7 +487,7 @@ it("commits within one extra round when the run it extends was a lone key", asyn
     position: 71,
     makeBody: makeBodyFromUpdate(lagging),
   });
-  void rig.drive();
+  const seeded = track("the seed's drive", rig.drive());
   const typed: string[] = [];
   for (let round = 0; round < 8 && attempts.commits() === 0; round += 1) {
     const letIn = await held;
@@ -431,6 +509,7 @@ it("commits within one extra round when the run it extends was a lone key", asyn
   expect(afterCommit(rig, [lagging], attempts.commitUpdates()[0])).toEqual([
     `${LINE} ${typed.join(" ")}`,
   ]);
+  await seeded;
   await rig.type(edits.append(0, "x0"));
   await rig.reaches({
     text: [`${LINE} ${typed.join(" ")} x0`],
