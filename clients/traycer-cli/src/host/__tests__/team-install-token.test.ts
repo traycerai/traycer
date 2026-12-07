@@ -13,7 +13,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import {
   afterEach,
@@ -786,6 +786,135 @@ describe("withStagedTeamToken", () => {
       expect(settlement.status).toBe("rejected");
       expect(() => held.commitOf()()).toThrow(CommandCancelled);
     }, 5_000);
+
+    const tokenLockPath = (): string =>
+      `${hostTeamInstallTokenPath(environment)}.lock`;
+
+    /** The real lock, with the stage's own handle passed through `intercept` as it is acquired. */
+    function interceptStageLock(
+      intercept: (
+        handle: credentialsLock.CredentialsLockHandle,
+      ) => credentialsLock.CredentialsLockHandle,
+    ): void {
+      const realAcquire = credentialsLock.acquireCredentialsLock;
+      vi.spyOn(credentialsLock, "acquireCredentialsLock").mockImplementation(
+        async (options) => {
+          const result = await realAcquire(options);
+          if (options.reason !== "team-install-token-stage" || !result.acquired)
+            return result;
+          return { acquired: true, handle: intercept(result.handle) };
+        },
+      );
+    }
+
+    it("ends a run cancelled while its stage waits for the held token-file lock, with the lock still held and nothing staged", async () => {
+      const baseline = signalListeners();
+      const held = await credentialsLock.acquireCredentialsLock({
+        lockPath: tokenLockPath(),
+        reason: "held-host-fixture",
+        waitMs: 0,
+        pollIntervalMs: 50,
+        signal: null,
+      });
+      if (!held.acquired) throw new Error("the fixture host lock is busy");
+      onTestFinished(() => held.handle.release());
+      const heldBytes = await readFile(tokenLockPath(), "utf8");
+      // The stage asks whether the lock's holder is alive only once it has
+      // found the lock taken.
+      const waiting = Promise.withResolvers<void>();
+      const realProbe = processLiveness.probeProcessLivenessAsync;
+      vi.spyOn(processLiveness, "probeProcessLivenessAsync").mockImplementation(
+        async (pid) => {
+          const verdict = await realProbe(pid);
+          if (pid === process.pid && verdict === "alive") waiting.resolve();
+          return verdict;
+        },
+      );
+      const run = vi.fn(async () => ({ exitCode: 0 as const }));
+      const pending = observeSettlement(
+        withStagedTeamToken(environment, TOKEN, resolvedEnvironmentId, run),
+      );
+      await waiting.promise;
+
+      process.emit("SIGINT");
+      const settlement = await pending;
+
+      if (settlement.status === "fulfilled") {
+        throw new Error("expected the cancelled run to reject");
+      }
+      expect(settlement.reason).toBeInstanceOf(CommandCancelled);
+      expect(settlement.reason).toEqual(new CommandCancelled("SIGINT"));
+      expect(run).not.toHaveBeenCalled();
+      await expectNoStagedToken(environment);
+      expect(await readFile(tokenLockPath(), "utf8")).toBe(heldBytes);
+      expect(signalListeners()).toBe(baseline);
+    }, 5_000);
+
+    it("publishes and retires nothing when the cancel lands as the stage takes its lock", async () => {
+      const stagePath = hostTeamInstallTokenPath(environment);
+      await mkdir(dirname(stagePath), { recursive: true });
+      const earlier = [
+        stagePath,
+        identityFile(environment, "team-install-refused.json"),
+        identityFile(environment, "team-install-completed.json"),
+        identityFile(environment, RECORD),
+      ];
+      for (const file of earlier) await writeFile(file, `earlier ${file}`);
+      interceptStageLock((handle) => {
+        process.emit("SIGTERM");
+        return handle;
+      });
+      const run = vi.fn(async () => ({ exitCode: 0 as const }));
+
+      const settlement = await observeSettlement(
+        withStagedTeamToken(environment, TOKEN, resolvedEnvironmentId, run),
+      );
+
+      if (settlement.status === "fulfilled") {
+        throw new Error("expected the cancelled run to reject");
+      }
+      expect(settlement.reason).toBeInstanceOf(CommandCancelled);
+      expect(settlement.reason).toEqual(new CommandCancelled("SIGTERM"));
+      expect(run).not.toHaveBeenCalled();
+      // The lock the aborted acquisition took was released, and no part of
+      // the stage is left beside the files that were there before it.
+      expect((await readdir(dirname(stagePath))).sort()).toEqual(
+        earlier.map((file) => basename(file)).sort(),
+      );
+      for (const file of earlier)
+        await expect(readFile(file, "utf8")).resolves.toBe(`earlier ${file}`);
+    });
+
+    it("clears a stage that was published before the cancel landed, without entering the run", async () => {
+      let publishedAtCancel = false;
+      interceptStageLock((handle) => ({
+        ...handle,
+        release: async () => {
+          publishedAtCancel = await stat(
+            hostTeamInstallTokenPath(environment),
+          ).then(
+            () => true,
+            () => false,
+          );
+          process.emit("SIGHUP");
+          await handle.release();
+        },
+      }));
+      const run = vi.fn(async () => ({ exitCode: 0 as const }));
+
+      const settlement = await observeSettlement(
+        withStagedTeamToken(environment, TOKEN, resolvedEnvironmentId, run),
+      );
+
+      if (settlement.status === "fulfilled") {
+        throw new Error("expected the cancelled run to reject");
+      }
+      expect(settlement.reason).toBeInstanceOf(CommandCancelled);
+      expect(settlement.reason).toEqual(new CommandCancelled("SIGHUP"));
+      expect(publishedAtCancel).toBe(true);
+      expect(run).not.toHaveBeenCalled();
+      await expectNoStagedToken(environment);
+    });
   });
 
   it.each([
