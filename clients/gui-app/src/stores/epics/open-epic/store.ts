@@ -203,6 +203,7 @@ import {
 import {
   AcknowledgedBodyCutReader,
   combineBodyCutCapturesWith,
+  type CapturedRendererBodyCut,
   type CapturedBodyCarryManifest,
   type RendererBodyBasis,
   type RendererBodyCutEvent,
@@ -1464,6 +1465,14 @@ interface ManagedHeldBodyCarry {
   ) => StagedBodyCarries | null;
   /** Whether the destination keeps this candidate for its next capture. */
   readonly keeps: (candidate: Y.Doc) => boolean;
+  /**
+   * `staged` with these held cuts placed after it on the same candidate, or
+   * null when any of them cannot be placed there.
+   */
+  readonly extend: (
+    tail: readonly RendererBodyCutRef[],
+    staged: StagedBodyCarries,
+  ) => StagedBodyCarries | null;
   readonly commit: (
     request: HeldBodyCarryCommit,
     staged: StagedBodyCarries,
@@ -1552,6 +1561,9 @@ export interface OpenEpicStoreHandle {
     prefixCuts: readonly RendererBodyCutRef[],
     priorCuts: readonly RendererBodyCutRef[],
   ) => readonly RendererBodyCutRef[] | null;
+  readonly captureBodyCut?: (
+    cut: RendererBodyCutRef,
+  ) => CapturedRendererBodyCut | null;
   readonly hasAcknowledgedBodyCarry?: () => boolean;
   readonly readAcknowledgedBodyCarry?: (
     artifactId: string,
@@ -3400,6 +3412,8 @@ export function createOpenEpicStore(
       staged: StagedBodyCarries,
       expected: BodyTarget,
     ): HeldCarryAttempt {
+      let carried = staged;
+      let carriedCuts = prefixCuts;
       const sourceBinding = source.getBodyWriteBinding?.();
       const sourceTarget = source.getDisplayedBodyTarget?.(artifactId);
       const sourceState = source.store.getState();
@@ -3458,33 +3472,48 @@ export function createOpenEpicStore(
           )
         )
           return { kind: "wait", for: isReadOnly() ? "admission" : "proof" };
+        const readTail = () =>
+          source.readRendererBodyTail?.(
+            artifactId,
+            sourceBinding,
+            sourceTarget,
+            carriedCuts,
+            priorCuts,
+          ) ?? null;
         const waitForRendererCuts = (): HeldCarryAttempt | null => {
-          const tail =
-            source.readRendererBodyTail?.(
-              artifactId,
-              sourceBinding,
-              sourceTarget,
-              prefixCuts,
-              priorCuts,
-            ) ?? null;
+          const tail = readTail();
           if (tail === null) return { kind: "wait", for: "proof" };
           if (tail.length === 0) return null;
           bodyProgressDestinations.get(artifactId)?.onCaptureReady();
           return { kind: "wait", for: "capture" };
         };
+        // Keys typed after the capture are drained into the held display.
+        // Place them on the same candidate so this commit carries them;
+        // otherwise they stay owed and the attempt recaptures. A prepare
+        // that only proved equality reserved no write: it recaptures.
+        const drainedTail = staged.update === null ? null : readTail();
+        if (drainedTail !== null && drainedTail.length > 0) {
+          const extended = managed?.extend(drainedTail, staged) ?? null;
+          if (extended !== null) {
+            carried = extended;
+            carriedCuts = [...prefixCuts, ...drainedTail];
+          }
+        }
         const afterDrain = waitForRendererCuts();
         if (afterDrain !== null) return afterDrain;
 
         const candidate =
-          staged.update === null ? resident : (staged.candidate ?? new Y.Doc());
+          carried.update === null
+            ? resident
+            : (carried.candidate ?? new Y.Doc());
         let awareness: Awareness | null = null;
         let candidateSnapshot: Y.Snapshot | null = null;
         const accepted = { value: false };
         const prepared: PreparedBodyEditorInstall[] = [];
         try {
-          if (staged.update !== null && staged.candidate === undefined) {
+          if (carried.update !== null && carried.candidate === undefined) {
             Y.applyUpdate(candidate, Y.encodeStateAsUpdate(resident));
-            Y.applyUpdate(candidate, staged.update);
+            Y.applyUpdate(candidate, carried.update);
             assertOwedBodyCandidateCanInstall(artifactId, candidate);
           }
           const currentAwareness = bodyDocs.awareness(artifactId);
@@ -3547,7 +3576,7 @@ export function createOpenEpicStore(
               () => {
                 const commit = {
                   ...request,
-                  update: staged.update,
+                  update: carried.update,
                   admission: "commit",
                 } as const;
                 const fallback = (
@@ -3569,11 +3598,11 @@ export function createOpenEpicStore(
                   namedBodies.retainAdoptedHold(artifactId, expected);
                   if (needsReservation) {
                     if (managed !== undefined)
-                      settlement = managed.commit(commit, staged);
+                      settlement = managed.commit(commit, carried);
                     else
                       void dispatchBodyProgressCarry(
                         commit,
-                        staged,
+                        carried,
                         () =>
                           isSameCarryTarget(
                             getBodyTarget(artifactId),
@@ -3905,6 +3934,63 @@ export function createOpenEpicStore(
         releaseHeldStaging();
         appLogger.error(
           "[open-epic] could not stage a held body carry",
+          { artifactId },
+          cause,
+        );
+        return null;
+      }
+    }
+    function extendKeptStaging(
+      tail: readonly RendererBodyCutRef[],
+      {
+        staged,
+        capture,
+      }: { staged: StagedBodyCarries; capture: ProgressCapture },
+      {
+        source,
+        receipted,
+        seed,
+      }: {
+        source: OpenEpicStoreHandle;
+        receipted: (
+          carry: OpenEpicBodyCarryPlacement,
+        ) => OpenEpicBodyCarryPlacement;
+        seed: ArtifactBodyTakeoverSeed;
+      },
+    ): StagedBodyCarries | null {
+      const staging = keptStaging;
+      if (staging === null || staging.candidate !== staged.candidate)
+        return null;
+      const read = source.captureBodyCut;
+      const added = capture.extend?.(tail, (cut) =>
+        read === undefined ? cut.capture() : read(cut),
+      );
+      if (
+        added === undefined ||
+        added === null ||
+        inspectCarrySources(
+          seed,
+          added.map((carry) => carry.source),
+        ).unreadable !== null
+      )
+        return null;
+      const carries = [...staging.carries, ...added.map(receipted)];
+      try {
+        staging.batch.stage(carries.slice(staging.carries.length));
+        staging.carries = carries;
+        const staged = staging.batch.result();
+        assertOwedBodyCandidateCanInstall(artifactId, staging.candidate);
+        // A partly placed tail has changed the candidate: it is not committed.
+        if (staged.placedCarries.length !== carries.length) {
+          keptStaging = null;
+          return null;
+        }
+        const { attempt, candidate } = staging;
+        return { ...staged, placedCarries: carries, attempt, candidate };
+      } catch (cause: unknown) {
+        keptStaging = null;
+        appLogger.error(
+          "[open-epic] could not stage keys typed during a held carry",
           { artifactId },
           cause,
         );
@@ -4689,6 +4775,7 @@ export function createOpenEpicStore(
                   adoption,
                   stage,
                   capture,
+                  receipted: receiptedCarries(),
                 })
               : placeUnheld({ generation, stage, ownsPlacement, capture });
           return residentRead.unreadable === null
@@ -4706,6 +4793,7 @@ export function createOpenEpicStore(
           adoption,
           stage,
           capture,
+          receipted,
         }: {
           seed: ArtifactBodyTakeoverSeed;
           adoption: HeldBodyCarryAdoption;
@@ -4714,6 +4802,9 @@ export function createOpenEpicStore(
             keepCandidate: boolean,
           ) => StagedBodyCarries | null;
           capture: ProgressCapture;
+          receipted: (
+            carry: OpenEpicBodyCarryPlacement,
+          ) => OpenEpicBodyCarryPlacement;
         }): Promise<PlacementSettlement> {
           const result = await placeHeldBodyCarry(
             artifactId,
@@ -4724,6 +4815,12 @@ export function createOpenEpicStore(
               managed: {
                 stage,
                 keeps: (candidate) => keptStaging?.candidate === candidate,
+                extend: (tail, staged) =>
+                  extendKeptStaging(
+                    tail,
+                    { staged, capture },
+                    { source: adoption.source, receipted, seed },
+                  ),
                 commit: (request, staged) => {
                   if (keptStaging?.candidate === staged.candidate)
                     keptStaging = null;
@@ -6588,6 +6685,7 @@ export function createOpenEpicStore(
         ? tail
         : null;
     },
+    captureBodyCut: (cut) => carryCutReader.captureCut(cut),
     hasAcknowledgedBodyCarry: namedBodies.hasAcknowledgedCarry,
     readAcknowledgedBodyCarry: (artifactId) =>
       namedBodies.readAcknowledgedCarry((key) => key === artifactId),
