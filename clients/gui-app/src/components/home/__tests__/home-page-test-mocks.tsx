@@ -223,7 +223,9 @@ vi.mock("@/components/home/composer/landing-composer", () => ({
         {
           focus: () => composer.focus(),
           containsActiveElement: (activeElement) => activeElement === composer,
-          isEligible: () => composer.isConnected,
+          isEligible: () =>
+            composer.isConnected &&
+            composer.closest('[aria-hidden="true"], [inert]') === null,
         },
         activityEnabled,
         () => true,
