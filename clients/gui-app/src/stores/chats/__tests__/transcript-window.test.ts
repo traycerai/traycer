@@ -7737,20 +7737,19 @@ describe("what a range answer owes the active turn", () => {
       rowIds: ["row-10"],
       messages: [served],
     });
-    const seated = applyRangeResponse(
-      windowWithSkeleton(40),
-      response,
-      null,
-      null,
-    );
+    const before = windowWithSkeleton(40);
+    const seated = applyRangeResponse(before, response, null, null);
 
-    expect(rangeRecordsInstalled(seated, [served], "t-9")).toBe(true);
+    expect(rangeRecordsInstalled(before, seated, [served], "t-9")).toBe(true);
     // A content-equal copy is installed: the fold keeps the held object when
     // the served record equals it, so identity cannot be the test.
-    expect(rangeRecordsInstalled(seated, [{ ...served }], "t-9")).toBe(true);
+    expect(rangeRecordsInstalled(before, seated, [{ ...served }], "t-9")).toBe(
+      true,
+    );
     // A copy whose body differs from the held record is not installed.
     expect(
       rangeRecordsInstalled(
+        before,
         seated,
         [
           {
@@ -7771,6 +7770,6 @@ describe("what a range answer owes the active turn", () => {
       ),
     ).toBe(false);
     // And an answer carrying nothing of the turn cannot close its gap.
-    expect(rangeRecordsInstalled(seated, [], "t-9")).toBe(false);
+    expect(rangeRecordsInstalled(before, seated, [], "t-9")).toBe(false);
   });
 });

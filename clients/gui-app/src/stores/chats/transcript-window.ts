@@ -4740,13 +4740,16 @@ export function activeTurnOrdinalsOf(
  * turn on the mark alone declared the row current while the copy on screen was
  * the torn one the answer had been sent to replace.
  *
- * So the test is whether the window holds the served body: the served object
- * itself, or the held object {@link keepEqualHeldCopies} kept because it is
- * content-equal to it. A substituted copy that differs from the serve is the
- * case this refuses.
+ * So each record must pass two tests. THIS fold seated it: every seat stamps
+ * `servedAt` past the clock of the window the answer was applied to, the held
+ * object {@link keepEqualHeldCopies} kept included, while a record the fold
+ * withheld (its row served incomplete) keeps the older stamp it already had.
+ * And what it seated is the served body: the served object, or a held one
+ * content-equal to it. A substituted copy that differs is refused.
  */
 export function rangeRecordsInstalled(
-  window: TranscriptWindow,
+  before: TranscriptWindow,
+  seated: TranscriptWindow,
   messages: readonly OpenMessage[],
   activeTurnId: string | null,
 ): boolean {
@@ -4754,8 +4757,12 @@ export function rangeRecordsInstalled(
   const served = messages.filter(assistantMessageOfTurn(activeTurnId));
   if (served.length === 0) return false;
   return served.every((message) => {
-    const installed = window.records.messages.get(message.messageId)?.record;
-    return installed !== undefined && jsonValuesEqual(installed, message);
+    const entry = seated.records.messages.get(message.messageId);
+    return (
+      entry !== undefined &&
+      entry.servedAt > before.clock &&
+      jsonValuesEqual(entry.record, message)
+    );
   });
 }
 
