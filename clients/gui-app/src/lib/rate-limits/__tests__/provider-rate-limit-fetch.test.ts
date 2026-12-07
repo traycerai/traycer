@@ -22,6 +22,7 @@ import { buildProviderRateLimitEnvelope } from "@/lib/rate-limits/rate-limit-env
 import {
   RATE_LIMIT_READ_FOLLOW_UP_DELAY_MS,
   RATE_LIMIT_USAGE_RESPONSE_TIMEOUT_MS,
+  RATE_LIMIT_WAVE_STAGGER_MS,
 } from "@/lib/rate-limits/rate-limit-timing";
 import {
   HostTransportFailureError,
@@ -1078,6 +1079,99 @@ describe("fetchProviderRateLimitsWave", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  describe("stagger", () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("starts the next account exactly RATE_LIMIT_WAVE_STAGGER_MS after a read that never answers, and converges once only after that read lands", async () => {
+      const { queryClient, invalidate } = clientWithProvidersLists();
+      const { request, settlers, requested } = makeObservedRequest();
+      const scope = scopeFor(HOST_ID, queryClient, request);
+      let waveDone = false;
+
+      const wave = fetchProviderRateLimitsWave(scope, [
+        target("codex", "work"),
+        target("codex", "home"),
+      ]).then(() => {
+        waveDone = true;
+      });
+      await requested(0);
+
+      await vi.advanceTimersByTimeAsync(RATE_LIMIT_WAVE_STAGGER_MS - 1);
+      expect(settlers).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await requested(1);
+      expect(settlers).toHaveLength(2);
+
+      // The fast second read answers; the slow first one still holds the
+      // wave's convergence.
+      settlers[1].okWith({
+        totalTokens: 0,
+        remainingTokens: 0,
+        providerRateLimits: CODEX_AVAILABLE,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(waveDone).toBe(false);
+      expect(invalidate).not.toHaveBeenCalled();
+
+      settlers[0].okWith(unavailableResponse("timeout"));
+      await wave;
+      expect(invalidate).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps reads that answer before the stagger strictly serial", async () => {
+      const { queryClient, invalidate } = clientWithProvidersLists();
+      const inner = makeObservedRequest();
+      let outstanding = 0;
+      let peak = 0;
+      const request: ProviderRateLimitRequestFn = (
+        method,
+        params,
+        responseTimeoutMs,
+      ) => {
+        outstanding += 1;
+        peak = Math.max(peak, outstanding);
+        return inner.request(method, params, responseTimeoutMs).finally(() => {
+          outstanding -= 1;
+        });
+      };
+      const scope = scopeFor(HOST_ID, queryClient, request);
+      const available = {
+        totalTokens: 0,
+        remainingTokens: 0,
+        providerRateLimits: CODEX_AVAILABLE,
+      };
+
+      const wave = fetchProviderRateLimitsWave(scope, [
+        target("codex", "a"),
+        target("codex", "b"),
+        target("codex", "c"),
+      ]);
+      await inner.requested(0);
+      await vi.advanceTimersByTimeAsync(RATE_LIMIT_WAVE_STAGGER_MS - 1);
+      expect(inner.settlers).toHaveLength(1);
+
+      inner.settlers[0].okWith(available);
+      await inner.requested(1);
+      expect(inner.settlers).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(RATE_LIMIT_WAVE_STAGGER_MS - 1);
+      expect(inner.settlers).toHaveLength(2);
+
+      inner.settlers[1].okWith(available);
+      await inner.requested(2);
+      inner.settlers[2].okWith(available);
+      await wave;
+
+      expect(peak).toBe(1);
+      expect(invalidate).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("a read made outside a wave still refetches providers.list as soon as its own response lands", async () => {

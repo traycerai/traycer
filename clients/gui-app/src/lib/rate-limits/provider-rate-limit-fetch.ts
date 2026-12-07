@@ -23,6 +23,7 @@ import { isRateLimitReadStillRunningOnHost } from "@/lib/rate-limits/rate-limit-
 import {
   RATE_LIMIT_READ_FOLLOW_UP_DELAY_MS,
   RATE_LIMIT_USAGE_RESPONSE_TIMEOUT_MS,
+  RATE_LIMIT_WAVE_STAGGER_MS,
 } from "@/lib/rate-limits/rate-limit-timing";
 
 /**
@@ -38,7 +39,9 @@ import {
  * tool, the fallback ladder - and only it knows which reads it can answer from
  * its gauge without spawning anything. The one exception is the background
  * poll's own wave (`fetchProviderRateLimitsWave`), which asks for its accounts
- * one after another so a poll never starts a burst of probes by itself.
+ * one after another, each holding the next for at most
+ * `RATE_LIMIT_WAVE_STAGGER_MS`, so a poll never starts a burst of probes by
+ * itself.
  *
  * `force` is the whole difference between the triggers:
  *
@@ -151,20 +154,22 @@ export function fetchProviderRateLimits(
 
 /**
  * The background poll's wave: {@link fetchProviderRateLimits} with
- * `force: false` for each target in turn, the next one asked only once the
- * one before has been answered, so the accounts a wave reads start their host
- * probes one after another rather than together. Each account holds the wave
- * for at most its read's response budget
- * (`RATE_LIMIT_USAGE_RESPONSE_TIMEOUT_MS`): a read the host is still running
- * at the end of it is collected later on its own, as any read's is, while the
- * wave moves on. Then ONE `providers.list` convergence once the last read has
- * been answered, if any read of the wave brought back usage it could change.
- * A read of the wave converges nothing on its own, so a wave of N accounts
- * refetches `providers.list` once rather than N times; a late collection,
- * landing when the wave may be over, converges as any single read does. A
- * read the wave joins (another trigger's, already in flight) converges as
- * that trigger's does, and one this renderer read meanwhile is skipped as
- * fresh when its turn comes.
+ * `force: false` for each target in turn, so the accounts a wave reads start
+ * their host probes one after another rather than together. The next account
+ * starts when the one before has been answered, or once that read has gone
+ * `RATE_LIMIT_WAVE_STAGGER_MS` unanswered: a slow read keeps running, within
+ * its own response budget (`RATE_LIMIT_USAGE_RESPONSE_TIMEOUT_MS`), and lands
+ * on its own while the wave moves on. A read the host is still running at the
+ * end of that budget is collected later on its own, as any read's is.
+ *
+ * Then ONE `providers.list` convergence, once every read of the wave has been
+ * answered or has spent its budget, if any of them brought back usage it
+ * could change. A read of the wave converges nothing on its own, so a wave of
+ * N accounts refetches `providers.list` once rather than N times; a late
+ * collection, landing when the wave may be over, converges as any single read
+ * does. A read the wave joins (another trigger's, already in flight)
+ * converges as that trigger's does, and one this renderer read meanwhile is
+ * skipped as fresh when its turn comes.
  *
  * Resolves when the convergence has been asked for; never rejects.
  */
@@ -177,15 +182,30 @@ export async function fetchProviderRateLimitsWave(
   const onWaveResponse = (response: RateLimitUsageResponse): void => {
     responses.push(response);
   };
+  const answers: Promise<void>[] = [];
   for (const target of targets) {
-    await readProviderRateLimits(scope, target, {
+    const answered = readProviderRateLimits(scope, target, {
       force: false,
       respectRendererFreshness: true,
       onWaveResponse,
     }).answered;
+    answers.push(answered);
+    await answeredOrStaggered(answered);
   }
+  await Promise.all(answers);
   if (responses.some(isProvidersListConvergingResponse))
     convergeProvidersList(scope.queryClient);
+}
+
+/** Settles at `answered`, or `RATE_LIMIT_WAVE_STAGGER_MS` from now if sooner. */
+function answeredOrStaggered(answered: Promise<void>): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const stagger = setTimeout(resolve, RATE_LIMIT_WAVE_STAGGER_MS);
+    void answered.then(() => {
+      clearTimeout(stagger);
+      resolve();
+    });
+  });
 }
 
 /**
