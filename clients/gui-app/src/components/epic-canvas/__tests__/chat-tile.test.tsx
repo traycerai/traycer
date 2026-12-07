@@ -6792,6 +6792,9 @@ describe("<ChatTile />", () => {
   );
 
   it("offers a created sandbox's actions to the chat's owner and none of them to a viewer", async () => {
+    // The cards are rows of the transcript, which a task's top-level chat
+    // draws in Detailed view (the shared cleanup switches it off).
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     // The binding carries the sandbox verbs a Stop is sent through. Its list
     // read has to answer, or a row reads as kept from before a failed one.
     poolChatRoutingTestState.directoryEnabled = true;
