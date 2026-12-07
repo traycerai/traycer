@@ -271,6 +271,8 @@ window.__newDraftShortcut = {
               owner: { kind: "user", id: userId },
               kind: "personal",
               remoteAccess: false,
+              sharingGeneration: null,
+              environmentId: null,
             },
           }
         : { kind: "network-error" };

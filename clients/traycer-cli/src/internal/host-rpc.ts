@@ -83,13 +83,16 @@ import {
 } from "../../../shared/host-transport/host-messenger";
 import {
   HOST_POST_OPEN_ATTESTATION_WINDOW_MS,
+  isPreviousAccountMethod,
   WsRpcClient,
+  type WsRpcClientOptions,
 } from "../../../shared/host-transport/ws-rpc-client";
 import { createCliWebSocketFactory } from "./cli-websocket";
 import type { IWebSocketFactory } from "../../../shared/host-transport/ws-factory";
 import {
   isProfileLifecycleRejection,
   isRemovedProfileRefusal,
+  MISSING_PROFILE_MESSAGE,
 } from "../../../shared/host-transport/profile-lifecycle-rejection";
 import { config } from "../config";
 import { createCliLogger, errorFromUnknown } from "../logger";
@@ -708,6 +711,15 @@ async function requestAtEndpoint<Method extends keyof HostRpcRegistry & string>(
   retryPolicy: TransportRetryPolicy,
   dispatch: HostRpcDispatch,
 ): Promise<ResponseOfMethod<HostRpcRegistry, Method>> {
+  const metadata = isPreviousAccountMethod(method)
+    ? await readHostPidMetadata(config.environment)
+    : null;
+  const localMaintenance = () =>
+    metadata !== null &&
+    metadata.hostId === endpoint.hostId &&
+    metadata.websocketUrl === endpoint.websocketUrl &&
+    isValidLocalHostWebsocketUrl(metadata.websocketUrl) &&
+    !publishedHostProcessGone(metadata);
   const session = await requireCliHostSession(
     auth,
     endpoint.hostId,
@@ -751,7 +763,9 @@ async function requestAtEndpoint<Method extends keyof HostRpcRegistry & string>(
     // One race covers the mint and the gate's verdict on it; the clock is
     // read first after it, and past the budget the call goes with what is
     // held.
-    const minted = session.tokens.mintBeforeWork(endpoint.hostId);
+    const minted = localMaintenance()
+      ? null
+      : session.tokens.mintBeforeWork(endpoint.hostId);
     const budgetMs = dispatch.responseTimeoutMs ?? FRAME_TIMEOUT_MS;
     const budgetEndsAt = Date.now() + budgetMs;
     // Never rejects: a verdict that fails is no verdict. An aborted caller
@@ -785,6 +799,14 @@ async function requestAtEndpoint<Method extends keyof HostRpcRegistry & string>(
         session.tokens.unaryRecovery(endpoint.hostId),
         {
           releasedSignOn: session.releasedSignOn,
+          previousAccountAuth: () => {
+            const bearer = localMaintenance()
+              ? session.releasedSignOn.signIn()
+              : null;
+            return bearer === null
+              ? null
+              : { authnBaseUrl: auth.authnBaseUrl, bearer };
+          },
           // Every later open with no usable token starts the mint through the
           // one starter, as every bearer read did before.
           hostBearerFor: (waitForMint) => {
@@ -858,6 +880,9 @@ const rejectionOfRefusal = new WeakMap<HostRpcError, SignInRejection>();
 
 /** This machine's host, reached with this CLI's host-only token. */
 interface LocalHostDoor {
+  readonly previousAccountAuth: NonNullable<
+    WsRpcClientOptions<HostRpcRegistry>["previousAccountAuth"]
+  >;
   readonly releasedSignOn: ReleasedSignOn;
   /** `CliHostTokens.hostBearerFor` of the host. */
   readonly hostBearerFor: (
@@ -976,6 +1001,7 @@ function createLocalRpcClient(
             waitForMint: boolean,
           ) => localDoor.hostBearerFor(waitForMint),
           runningHostMintFor: () => localDoor.runningMint(),
+          previousAccountAuth: localDoor.previousAccountAuth,
           doorFor: () => ({
             refused: () => undefined,
             admitted: localDoor.admitted,
@@ -1053,7 +1079,9 @@ async function requestWithHostToken<
     createAuthAwareMessenger<HostRpcRegistry>(
       client,
       recovery,
-      dispatch.reauthenticate,
+      method === "host.previousAccount.remove"
+        ? "before-request"
+        : dispatch.reauthenticate,
     ),
     retryPolicy,
   );
@@ -1705,18 +1733,36 @@ function mapHostRpcError(err: HostRpcError): CliError {
       exitCode: 1,
     });
   }
-  // A request that names a managed profile the host cannot use (removed, not
-  // registered, still being set up, wrong provider) is the person's own
-  // selection and expected. The host sends it as `RPC_ERROR` with a fixed
-  // message, so it is recognized by message; if the host later sends the same
-  // refusal as `E_INVALID_ARGUMENT`, the output below does not change. An
-  // account a person removed is refused with the unknown-id sentence under
-  // `removed-by-person`, and prints exactly what an unknown id prints.
+  // A request that names a managed profile the host cannot use is the
+  // person's own selection and expected. The host words it as the account's
+  // state, with no id, and names it by code (`PROFILE_*`) for this client;
+  // older hosts send `RPC_ERROR` or `E_INVALID_ARGUMENT` with a fixed message,
+  // recognized by message. An account a person removed is refused under
+  // `removed-by-person` with a sentence that names its id, so it prints the
+  // missing-profile sentence instead.
+  if (isRemovedProfileRefusal(err.code, err.message)) {
+    return cliError({
+      code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+      message: `traycer: ${MISSING_PROFILE_MESSAGE}`,
+      details: null,
+      exitCode: 1,
+    });
+  }
+  if (err.code === "PROFILE_NOT_READY") {
+    return cliError({
+      code: CLI_ERROR_CODES.PROFILE_NOT_READY,
+      message: `traycer: ${err.message}`,
+      details: null,
+      exitCode: 1,
+    });
+  }
   if (
     err.code === "E_INVALID_ARGUMENT" ||
     err.code === "MESSAGE_TOO_LARGE" ||
-    isProfileLifecycleRejection(err.code, err.message) ||
-    isRemovedProfileRefusal(err.code, err.message)
+    err.code === "PROFILE_NOT_FOUND" ||
+    err.code === "PROFILE_DISABLED" ||
+    err.code === "PROFILE_NOT_INHERITED" ||
+    isProfileLifecycleRejection(err.code, err.message)
   ) {
     return cliError({
       code: CLI_ERROR_CODES.INVALID_ARGUMENT,

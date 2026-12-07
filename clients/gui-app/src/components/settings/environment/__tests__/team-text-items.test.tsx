@@ -181,6 +181,27 @@ async function expectUnlocked(): Promise<void> {
   });
 }
 
+const KEY_SHAPED = "sk-ant-fixture1234567890example";
+
+/** The saved key-shaped value shows as dots with Remove, and in no field. */
+async function expectKeyHidden(regionName: string): Promise<void> {
+  const row = await screen.findByRole("region", { name: regionName });
+  expect(within(row).getByTestId("env-masked-value").textContent).toBe(
+    "••••••••",
+  );
+  expect(
+    within(row).getByRole("button", { name: "Remove ANTHROPIC_API_KEY" }),
+  ).toBeTruthy();
+  expect(
+    Array.from(
+      document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
+        "input, textarea",
+      ),
+      (element) => element.value,
+    ),
+  ).not.toContain(KEY_SHAPED);
+}
+
 function mountEditor(
   items: () => { items: EnvironmentConfigurationItem[] },
   put: () => EnvironmentConfigurationItemWriteResponse,
@@ -1229,6 +1250,123 @@ describe("TeamTextItems editor", () => {
     ).toMatchObject([{ key: "FOO", revision: null, value: { value: "one" } }]);
   });
 
+  it.each([["New variable name"], ["New variable value"]])(
+    "adds a new variable on Enter in its %s box",
+    async (field) => {
+      let items: EnvironmentConfigurationItem[] = [];
+      const harness = mountEditor(
+        () => ({ items }),
+        () => {
+          items = [
+            configurationItem({
+              kind: "variable",
+              key: "FOO",
+              os: "any",
+              value: { value: "one" },
+              revision: 2,
+            }),
+          ];
+          return { outcome: "saved", revision: 2 };
+        },
+      );
+      render(<TextItemsPage />, { wrapper: harness.Wrapper });
+      await openAdd();
+      await userEvent.type(screen.getByLabelText("New variable name"), "FOO");
+      await userEvent.type(screen.getByLabelText("New variable value"), "one");
+      await userEvent.type(screen.getByLabelText(field), "{Enter}");
+      await expectUnlocked();
+      expect(
+        harness.paramsOf("environment.configuration.items.put"),
+      ).toMatchObject([
+        { key: "FOO", revision: null, value: { value: "one" } },
+      ]);
+      expect(screen.getByLabelText("Value for FOO")).toHaveProperty(
+        "value",
+        "one",
+      );
+    },
+  );
+
+  it("does not add on Enter while Apply is disabled", async () => {
+    const harness = mountEditor(
+      () => ({ items: [] }),
+      () => ({ outcome: "saved", revision: 2 }),
+    );
+    render(<TextItemsPage />, { wrapper: harness.Wrapper });
+    await openAdd();
+    await userEvent.type(screen.getByLabelText("New variable name"), "1BAD");
+    await userEvent.type(
+      screen.getByLabelText("New variable value"),
+      "one{Enter}",
+    );
+    expect(screen.getByLabelText("New variable name")).toHaveProperty(
+      "value",
+      "1BAD",
+    );
+    expect(
+      harness.paramsOf("environment.configuration.items.put"),
+    ).toHaveLength(0);
+  });
+
+  it.each([
+    ["an IME composition", { isComposing: true }],
+    ["Safari's IME confirmation", { keyCode: 229 }],
+  ])("does not add on an Enter that confirms %s", async (_name, init) => {
+    const harness = mountEditor(
+      () => ({ items: [] }),
+      () => ({ outcome: "saved", revision: 2 }),
+    );
+    render(<TextItemsPage />, { wrapper: harness.Wrapper });
+    await openAdd();
+    fireEvent.change(screen.getByLabelText("New variable name"), {
+      target: { value: "FOO" },
+    });
+    fireEvent.keyDown(screen.getByLabelText("New variable value"), {
+      key: "Enter",
+      ...init,
+    });
+    // An Apply marks the page busy in the same render that starts the write.
+    expect(
+      screen.getByRole("button", { name: "Apply variable" }),
+    ).toHaveProperty("disabled", false);
+    expect(
+      harness.paramsOf("environment.configuration.items.put"),
+    ).toHaveLength(0);
+  });
+
+  it("spends an adding Enter so an enclosing form or key handler does not also act", async () => {
+    const harness = mountEditor(
+      () => ({ items: [] }),
+      () => ({ outcome: "saved", revision: 2 }),
+    );
+    const onSubmit = vi.fn();
+    const onAncestorKeyDown = vi.fn();
+    render(
+      <form onSubmit={onSubmit}>
+        <div role="toolbar" tabIndex={-1} onKeyDown={onAncestorKeyDown}>
+          <TextItemsPage />
+        </div>
+      </form>,
+      { wrapper: harness.Wrapper },
+    );
+    await openAdd();
+    fireEvent.change(screen.getByLabelText("New variable name"), {
+      target: { value: "FOO" },
+    });
+    const delivered = fireEvent.keyDown(
+      screen.getByLabelText("New variable name"),
+      { key: "Enter" },
+    );
+    expect(delivered).toBe(false);
+    expect(onAncestorKeyDown).not.toHaveBeenCalled();
+    expect(onSubmit).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(
+        harness.paramsOf("environment.configuration.items.put"),
+      ).toMatchObject([{ key: "FOO", revision: null }]),
+    );
+  });
+
   it("discards a new variable without writing", async () => {
     const harness = mountEditor(
       () => ({ items: [] }),
@@ -1355,7 +1493,7 @@ describe("TeamTextItems editor", () => {
     ).toMatchObject([{ key: "NODE_ENV", revision: 1, value: { value: "" } }]);
   });
 
-  it("snaps a saved name back and writes the stored key with a changed value", async () => {
+  it("keeps a saved name read-only and writes its changed value at the stored revision", async () => {
     let items = [variable("development", 1)];
     const harness = mountEditor(
       () => ({ items }),
@@ -1366,35 +1504,86 @@ describe("TeamTextItems editor", () => {
     );
     render(<TextItemsPage />, { wrapper: harness.Wrapper });
     const row = await screen.findByRole("region", { name: "NODE_ENV" });
-    fireEvent.change(within(row).getByLabelText("Name for NODE_ENV"), {
-      target: { value: "RENAMED" },
-    });
-    fireEvent.blur(within(row).getByLabelText("Name for NODE_ENV"));
     expect(within(row).getByLabelText("Name for NODE_ENV")).toHaveProperty(
-      "value",
-      "NODE_ENV",
+      "readOnly",
+      true,
     );
-    expect(
-      harness.paramsOf("environment.configuration.items.put"),
-    ).toHaveLength(0);
-    fireEvent.change(within(row).getByLabelText("Name for NODE_ENV"), {
-      target: { value: "RENAMED" },
-    });
-    fireEvent.change(within(row).getByLabelText("Value for NODE_ENV"), {
-      target: { value: "next" },
-    });
-    fireEvent.blur(within(row).getByLabelText("Name for NODE_ENV"));
+    const field = within(row).getByLabelText("Value for NODE_ENV");
+    fireEvent.change(field, { target: { value: "next" } });
+    fireEvent.blur(field);
     await expectUnlocked();
-    const saved = screen.getByRole("region", { name: "NODE_ENV" });
-    expect(within(saved).getByLabelText("Name for NODE_ENV")).toHaveProperty(
-      "value",
-      "NODE_ENV",
-    );
     expect(
       harness.paramsOf("environment.configuration.items.put"),
     ).toMatchObject([
       { key: "NODE_ENV", revision: 1, value: { value: "next" } },
     ]);
+  });
+
+  it.each([
+    ["an IME composition", { isComposing: true }],
+    ["Safari's IME confirmation", { keyCode: 229 }],
+  ])(
+    "keeps a saved value's edit open on an Enter that confirms %s",
+    async (_name, init) => {
+      const harness = mountEditor(
+        () => ({ items: [variable("development", 1)] }),
+        () => ({ outcome: "saved", revision: 2 }),
+      );
+      render(<TextItemsPage />, { wrapper: harness.Wrapper });
+      const row = await screen.findByRole("region", { name: "NODE_ENV" });
+      const field = within(row).getByLabelText("Value for NODE_ENV");
+      field.focus();
+      fireEvent.change(field, { target: { value: "next" } });
+      fireEvent.keyDown(field, { key: "Enter", ...init });
+      expect(document.activeElement).toBe(field);
+      expect(
+        harness.paramsOf("environment.configuration.items.put"),
+      ).toHaveLength(0);
+    },
+  );
+
+  it("masks a saved key-shaped team variable", async () => {
+    const item = configurationItem({
+      kind: "variable",
+      key: "ANTHROPIC_API_KEY",
+      os: "any",
+      value: { value: KEY_SHAPED },
+      revision: 1,
+    });
+    const harness = mountEditor(
+      () => ({ items: [item] }),
+      () => ({ outcome: "saved", revision: 2 }),
+    );
+    render(<TextItemsPage />, { wrapper: harness.Wrapper });
+    await expectKeyHidden("ANTHROPIC_API_KEY");
+  });
+
+  it("masks a saved key-shaped provider variable", async () => {
+    const item = configurationItem({
+      kind: "env_override",
+      key: "claude:ANTHROPIC_API_KEY",
+      os: "any",
+      value: { value: KEY_SHAPED },
+      revision: 1,
+    });
+    const harness = mountEditor(
+      () => ({ items: [item] }),
+      () => ({ outcome: "saved", revision: 2 }),
+    );
+    render(<ProviderEnvPage />, { wrapper: harness.Wrapper });
+    await expectKeyHidden("claude:ANTHROPIC_API_KEY");
+  });
+
+  it("masks a saved key-shaped Personal variable", async () => {
+    const item = configurationItem({
+      kind: "variable",
+      key: "ANTHROPIC_API_KEY",
+      os: "any",
+      value: { value: KEY_SHAPED },
+      revision: 1,
+    });
+    mountAuthPersonalVariables([item], "user-example", "token-example");
+    await expectKeyHidden("ANTHROPIC_API_KEY");
   });
 
   it("strips a provider prefix from the visible name and writes the prefixed key", async () => {

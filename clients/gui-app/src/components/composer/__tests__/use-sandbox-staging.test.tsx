@@ -284,7 +284,7 @@ const DEFAULT_SHAPE: StageShape = {
   memoryMb: 4096,
   diskMb: null,
   region: "us-east",
-  idleMinutes: 30,
+  idleMinutes: 10,
   destroyAfterRestingMinutes: 10_080,
 };
 
@@ -422,6 +422,7 @@ function StagingPickerHarness(props: {
         disabled={false}
         isLoading={false}
         listsFailed={false}
+        accountHasHost={false}
         onRetryLists={() => undefined}
         updateViewForHost={null}
         environmentLabelForHost={null}

@@ -7,6 +7,10 @@ import {
 import { z } from "zod";
 import { composeRequestAbort, untilAborted } from "../auth/request-abort";
 import { PATH_ID_PATTERN } from "./path-id";
+import {
+  expectedHostHeaders,
+  isHostNotBound,
+} from "../environment/expected-host";
 
 /**
  * The two calls a client makes to the secrets broker (authn) with the user's
@@ -131,11 +135,21 @@ type RawCall =
     }
   | { readonly kind: "network-error"; readonly detail: string };
 
-async function call(
+function call(
   url: string,
   method: "GET" | "POST",
   body: string | null,
   bearerToken: string,
+): Promise<RawCall> {
+  return callWithHeaders(url, method, body, bearerToken, {});
+}
+
+async function callWithHeaders(
+  url: string,
+  method: "GET" | "POST",
+  body: string | null,
+  bearerToken: string,
+  extraHeaders: Readonly<Record<string, string>>,
 ): Promise<RawCall> {
   // Not `AbortSignal.timeout`, which the iOS WebView floor does not have; see
   // `request-abort.ts`. Cleared once the body is read, which the timeout also
@@ -155,6 +169,7 @@ async function call(
                 Authorization: `Bearer ${bearerToken}`,
                 Accept: "application/json",
                 "Content-Type": "application/json",
+                ...extraHeaders,
               },
         body,
         signal: abort.signal,
@@ -459,12 +474,16 @@ export interface EnvironmentApiKeyReplaceRequest {
   readonly profileId: string;
   readonly harnessId: string;
   readonly key: string;
+  /** The computer the person acted from, or null when the environment was named some other way. */
+  readonly expectedHostId: string | null;
 }
 
+/** `host-not-bound`: the named computer has left `environmentId`, and nothing was written. */
 export type EnvironmentApiKeyReplaceResult = {
   readonly kind:
     | "ok"
     | "binding-changed"
+    | "host-not-bound"
     | "malformed-key"
     | "unauthorized"
     | "forbidden"
@@ -522,7 +541,7 @@ export async function replaceEnvironmentApiKeyViaHttp(
     );
     if (rows.length !== 1 || rows[0].bindingVersion == null)
       return { kind: "failed" };
-    const result = await call(
+    const result = await callWithHeaders(
       secretsUrl(
         authnBaseUrl,
         request.environmentId,
@@ -536,10 +555,13 @@ export async function replaceEnvironmentApiKeyViaHttp(
         expectedBindingVersion: rows[0].bindingVersion,
       }),
       bearer,
+      expectedHostHeaders(request.expectedHostId),
     );
     if (result.kind !== "response") return { kind: "failed" };
     if (result.status === 401) return { kind: "unauthorized" };
     if (result.status === 403) return { kind: "forbidden" };
+    if (isHostNotBound(result.status, result.body))
+      return { kind: "host-not-bound" };
     const code = refusalCodeSchema.safeParse(result.body);
     if (code.success) {
       if (result.status === 409 && code.data.code === "binding-changed")

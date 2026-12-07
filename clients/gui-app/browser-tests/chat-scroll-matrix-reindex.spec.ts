@@ -79,13 +79,23 @@ async function parkNearTail(page: Page): Promise<ChatScrollView> {
   );
   if (rowCount === null) throw new Error("no window state");
   await pointAtTranscript(page);
-  for (let step = 0; step < MAX_WHEEL_STEPS; step += 1) {
+  let step = 0;
+  for (; step < MAX_WHEEL_STEPS; step += 1) {
     const ordinal = await readingOrdinal(page);
     if (ordinal !== null && ordinal <= rowCount - TAIL_MARGIN_ROWS) break;
     await wheel(page, [-300], 0);
     await nextFrames(page, 2);
   }
-  const view = await restHydrated(page);
+  let view = await restHydrated(page);
+  // The park is judged at rest: a read taken between a list task and its
+  // deferred frame can show a row the view will not rest on.
+  for (; step < MAX_WHEEL_STEPS; step += 1) {
+    const ordinal = await readingOrdinal(page);
+    if (ordinal !== null && ordinal <= rowCount - TAIL_MARGIN_ROWS) break;
+    await wheel(page, [-300], 0);
+    await nextFrames(page, 2);
+    view = await restHydrated(page);
+  }
   expect(view.mode).toBe("free-scrolling");
   expect(
     await readingOrdinal(page),
@@ -446,16 +456,6 @@ test.describe("R2: a reader parked while the pane changes under a running turn",
     test(`the pane narrows and widens back: the reading row is held (${position})`, async ({
       page,
     }) => {
-      // Near the tail, after the pane narrows and widens back under a
-      // running turn, the reading row rests at a different offset from the
-      // one the reader left. With no turn and no re-index the same width
-      // change holds it (the case after this loop). The marker comes off
-      // when the reading row is held through a width change made across
-      // the turn's re-indexes.
-      test.fail(
-        position === "near the tail",
-        "near the tail, the reading row rests at a different offset after the pane narrows and widens back under a running turn",
-      );
       await parkedCase(page, {
         position,
         label: `R2 ${position} the pane narrows and widens back`,

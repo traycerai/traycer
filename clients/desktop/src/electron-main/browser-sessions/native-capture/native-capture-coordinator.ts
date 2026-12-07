@@ -1,3 +1,4 @@
+import type { NativeCaptureFocusObservation } from "@traycer/protocol/host/browser/native-capture";
 import { log } from "../../app/logger";
 import type {
   NativeCaptureParams,
@@ -44,6 +45,7 @@ export interface NativeCaptureStreamHandlers {
    * transport, and its credit with it, so the producer starts here.
    */
   readonly onOpened: () => void;
+  readonly onTextFocusEnabled?: () => void;
   readonly onAck: (sequence: number) => void;
   readonly onConfigure: (params: NativeCaptureParams) => void;
   /**
@@ -56,6 +58,10 @@ export interface NativeCaptureStreamHandlers {
 /** One generation's `nativeCapture.open` stream. */
 export interface NativeCaptureStream extends NativeCaptureOutput {
   readonly close: () => void;
+  readonly sendTextFocusReady?: (supported: boolean) => void;
+  readonly sendTextFocus?: (
+    observation: NativeCaptureFocusObservation | null,
+  ) => void;
 }
 
 export interface NativeCaptureCoordinatorDeps {
@@ -177,6 +183,21 @@ export class NativeCaptureCoordinator {
     active = { start, source, producer, stream: null };
     this.activeByTab.set(start.tabId, active);
     const stream = this.deps.openStream(start, {
+      onTextFocusEnabled: () => {
+        if (!current()) return;
+        if (source.enableTextFocus === undefined) {
+          active?.stream?.sendTextFocusReady?.(false);
+          return;
+        }
+        source.enableTextFocus(
+          (observation) => {
+            if (current()) active?.stream?.sendTextFocus?.(observation);
+          },
+          (supported) => {
+            if (current()) active?.stream?.sendTextFocusReady?.(supported);
+          },
+        );
+      },
       onOpened: () => {
         if (current()) producer.start();
       },

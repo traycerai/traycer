@@ -1,6 +1,7 @@
 import type { AuthService } from "@/lib/auth/auth-service";
 import type { QueryClient } from "@tanstack/react-query";
 import type { EnvironmentCloudSend } from "@/lib/environment/environment-cloud-calls";
+import type { EnvironmentCloudAnswers } from "@/hooks/environment/use-environment-cloud";
 
 export interface DetailsSubject {
   readonly environmentId: string;
@@ -115,7 +116,15 @@ export interface DetailsProviderContext {
   readonly auth: AuthService | null;
   /** Every read it makes goes on the sign-in current when this provider began. */
   readonly environmentCloud: EnvironmentCloudSend;
+  /** The history, on the same sign-in, read only through its `shown`. */
+  readonly environmentAnswers: EnvironmentCloudAnswers;
   readonly queryClient: QueryClient;
+  /**
+   * This app's own computer as the drawer was opened for it; null where the
+   * app runs on none. Its entry is keyed by it, so the drawer reads again
+   * once it is known or moves.
+   */
+  readonly ownHostId: string | null;
 }
 
 export type DetailsProvider = (

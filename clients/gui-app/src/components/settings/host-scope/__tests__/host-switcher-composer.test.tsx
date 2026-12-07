@@ -188,6 +188,7 @@ function renderPicker(input: {
         disabled={false}
         isLoading={false}
         listsFailed={false}
+        accountHasHost={false}
         onRetryLists={() => undefined}
         updateViewForHost={null}
         environmentLabelForHost={null}
@@ -634,6 +635,7 @@ describe("<HostSwitcher /> composer mode New rows", () => {
             disabled={false}
             isLoading={false}
             listsFailed={false}
+            accountHasHost={false}
             onRetryLists={() => undefined}
             updateViewForHost={null}
             environmentLabelForHost={null}

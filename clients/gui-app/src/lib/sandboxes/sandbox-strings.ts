@@ -405,7 +405,7 @@ export function wakeString(suspendFidelity: string): string | null {
   }
 }
 
-/** `Suspends after 30 idle min · destroyed after 7 days suspended or stopped`. */
+/** `Suspends after 10 idle min · destroyed after 7 days suspended or stopped`. */
 export function idleAndRestingLine(
   idleMinutes: number,
   destroyAfterRestingMinutes: number | null,
@@ -418,7 +418,7 @@ export function idleAndRestingLine(
 }
 
 /**
- * `Suspends after 30 idle min`: the idle half alone, for a row whose resting
+ * `Suspends after 10 idle min`: the idle half alone, for a row whose resting
  * policy says nothing about how long it is kept, as a withdrawn row's does
  * not. The two share this clause so they cannot drift apart.
  */
@@ -806,12 +806,12 @@ export function agentSandboxCreatedByLine(agent: string): string {
   return `${AGENT_SANDBOX} · created by ${agent}`;
 }
 
-/** `destroys itself after 30 idle minutes · files on it are lost then`. */
+/** `destroys itself after 10 idle minutes · files on it are lost then`. */
 export function burstIdleLine(idleMinutes: number): string {
   return `destroys itself after ${idleMinutes} idle minutes · files on it are lost then`;
 }
 
-/** The shorter picker form: `destroys itself after 30 idle min`. */
+/** The shorter picker form: `destroys itself after 10 idle min`. */
 export function burstIdleShortLine(idleMinutes: number): string {
   return `destroys itself after ${idleMinutes} idle min`;
 }

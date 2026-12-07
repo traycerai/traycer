@@ -8,7 +8,11 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
   const { hostScopeFixture } =
     await import("@/components/settings/host-scope/host-scope-fixture");
   const useHostScope = () => hostScopeFixture(scopeOverrides.current);
-  return { useHostScope, usePersonalHostScope: useHostScope };
+  return {
+    useHostScope,
+    usePersonalHostScope: useHostScope,
+    useHostScopeFor: useHostScope,
+  };
 });
 const windowHost = vi.hoisted(
   (): {
@@ -69,6 +73,11 @@ import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-ru
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import { PersonalPageFrame } from "@/components/settings/personal/personal-page-frame";
 import { ShellSettingsPanel } from "@/components/settings/panels/shell-settings-panel";
+import { ProvidersSettingsPanel } from "@/components/settings/panels/providers-settings-panel";
+import {
+  profile,
+  provider,
+} from "@/components/settings/panels/permissions/__tests__/judge-test-support";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import { EnvironmentSkillsPage } from "@/components/settings/environment/environment-skills";
 import type { SettingsSectionId } from "@/lib/settings-sections";
@@ -146,6 +155,35 @@ const environments = {
   ],
 };
 
+/** One agent with a profile that is signed out on this computer. */
+const PROVIDERS_LIST = {
+  providers: [
+    {
+      ...provider("claude-code", [
+        {
+          ...profile("work", "managed"),
+          label: "Work",
+          auth: {
+            status: "unauthenticated" as const,
+            badgeText: null,
+            label: null,
+            detail: null,
+          },
+        },
+      ]),
+      loginCapability: {
+        oauthArgs: ["auth", "login"],
+        token: null,
+        codePaste: null,
+        terminalLogin: null,
+        remoteSafe: null,
+        selfOpensBrowser: null,
+      },
+    },
+  ],
+  native: null,
+};
+
 const HOST_READS = ["config.shell.get", "environment.localOverrides"];
 
 interface Mounted {
@@ -191,6 +229,7 @@ function mountSection(options: {
       deletedBundled: [],
     }),
     "environment.host.list": () => ({ hosts: [] }),
+    "providers.list": () => PROVIDERS_LIST,
     "environment.members": () => ({
       members: [],
       nextCursor: null,
@@ -361,6 +400,22 @@ describe("PersonalPageFrame's source, one per pick", () => {
       expect(mounted.sent("config.shell.get").length).toBeGreaterThan(0);
     });
     expect(mounted.sent("environment.configuration.items")).toHaveLength(0);
+  });
+
+  it("shows Providers as the window's computer's own page, with Add a profile and Sign in, when it runs Personal", async () => {
+    mountSection({
+      section: "providers",
+      page: <ProvidersSettingsPanel />,
+      pick: { kind: "personal" },
+      methods: [...WINDOW_METHODS, "providers.list"],
+      status: () =>
+        environmentStatusFixture({ principal: { kind: "personal" } }),
+    });
+
+    expect(
+      await screen.findByRole("button", { name: "Add a profile" }),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeTruthy();
   });
 
   it("shows a spinner and sends neither source's reads until the host's status answers, then mounts the right one", async () => {

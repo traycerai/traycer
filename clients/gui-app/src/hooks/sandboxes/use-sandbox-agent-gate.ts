@@ -20,6 +20,7 @@ import {
 } from "@/lib/sandboxes/sandbox-agent-refusal";
 import type { HostRpcRegistry } from "@/lib/host";
 import { queryKeys } from "@/lib/query-keys";
+import { useQueryEntrySubscribe } from "@/lib/query/use-query-entry-subscribe";
 import {
   requestedAgentReadiness,
   traycerInferenceOff,
@@ -203,6 +204,14 @@ const CHECKING_OFFERED_AGENTS: SandboxAgentGate = {
   },
 };
 
+function providersListKey(hostId: string) {
+  return queryKeys.hostMethod<HostRpcRegistry, "providers.list">(
+    hostId,
+    "providers.list",
+    { native: null },
+  );
+}
+
 /**
  * What this client last read of a host's own Traycer Inference switch: its
  * providers list as the cache still holds it, never a read of its own, since
@@ -215,21 +224,14 @@ const CHECKING_OFFERED_AGENTS: SandboxAgentGate = {
  */
 function useLastKnownTraycerInferenceOff(hostId: string | null): boolean {
   const queryClient = useQueryClient();
-  const subscribe = useCallback(
-    (onChange: () => void) => queryClient.getQueryCache().subscribe(onChange),
-    [queryClient],
+  const subscribe = useQueryEntrySubscribe(
+    hostId === null ? null : providersListKey(hostId),
   );
   const read = useCallback((): boolean => {
     if (hostId === null) return false;
     const cached = queryClient.getQueryData<
       ResponseOfMethod<HostRpcRegistry, "providers.list">
-    >(
-      queryKeys.hostMethod<HostRpcRegistry, "providers.list">(
-        hostId,
-        "providers.list",
-        { native: null },
-      ),
-    );
+    >(providersListKey(hostId));
     return traycerInferenceOff(cached?.providers);
   }, [hostId, queryClient]);
   return useSyncExternalStore(subscribe, read, read);

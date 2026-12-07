@@ -25,6 +25,8 @@ import {
   runSignInPreflight,
   beginAttendedTeamInstall,
   completeTeamInstall,
+  GIVE_PENDING_PROVISION,
+  TeamGivePending,
   teamEnrolmentConfirmation,
   warnIfTeamInstallSignInRemains,
   type AttendedTeamInstall,
@@ -290,6 +292,8 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
     const install = async (
       preparedTeamToken: PreparedTeamTokenInstall | null,
       attended: AttendedTeamInstall | null,
+      // Called as the commit begins; see `withStagedTeamToken`.
+      beginCommit: () => void,
     ): Promise<CommandResult> => {
       const teamSession = attended?.kind === "give" ? attended.session : null;
       try {
@@ -411,6 +415,7 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
                   if (args.ifIdle) {
                     await assertHostNotBusy(ctx.runtime.environment);
                   }
+                  beginCommit();
                   // Version hold recorded via the committer's post-swap observer,
                   // at the true successful-swap boundary under this mutation lock
                   // and keyed on the ACTUAL committed vs previous records: a `host
@@ -498,14 +503,26 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
                 authPreflight,
               )
             : null;
-        const teamBinding =
+        const teamResult =
           args.team !== null &&
           teamSession !== null &&
           handle !== null &&
           handle.state.postSwapError === null &&
           handle.state.postSwapWarning === null
-            ? await completeTeamInstall(args.team, teamSession, ctx.progress)
+            ? await completeTeamInstall(
+                args.team,
+                teamSession,
+                ctx.progress,
+              ).then(
+                (binding) => ({ binding, pending: null }),
+                (error: unknown) => {
+                  if (!(error instanceof TeamGivePending)) throw error;
+                  return { binding: null, pending: error };
+                },
+              )
             : null;
+        const teamBinding = teamResult?.binding ?? null;
+        const teamPending = teamResult?.pending ?? null;
         const waitingForTeamInstall =
           args.team !== null &&
           preparedTeamToken !== null &&
@@ -558,12 +575,21 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
         if (authPreflight.state === "unauthenticated") {
           human = `${human}; not signed in - the host is unprovisioned until you run \`traycer login\``;
         }
+        // The note that the computer is authorized is about the person's own
+        // sign-in, which a give that is pending has ended.
         const provisionNote =
-          formatCredentialProvisionNote(credentialProvision);
+          teamPending !== null && credentialProvision?.kind === "active"
+            ? null
+            : formatCredentialProvisionNote(credentialProvision);
         if (provisionNote !== null) {
           human = `${human}; ${provisionNote}`;
         }
-        if (teamBinding !== null) {
+        if (teamPending !== null) {
+          human = `${human}; belongs to ${teamPending.label}`;
+          // The credential probe may already have appended the same note.
+          if (provisionNote !== teamPending.message)
+            human = `${human}\n${teamPending.message}`;
+        } else if (teamBinding !== null) {
           human = `${human}; belongs to ${teamBinding.environment.label}`;
         } else if (teamInstallReceipt !== null && attended?.kind === "enrol") {
           human = `${human}\n${teamEnrolmentConfirmation(attended.slug)}`;
@@ -588,7 +614,12 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
             serviceLifecycle: lifecycleData,
             installGeneration: result.installGeneration,
             authPreflight,
-            credentialProvision,
+            // A pending give replaced the process the probe judged.
+            credentialProvision:
+              teamPending !== null
+                ? GIVE_PENDING_PROVISION
+                : credentialProvision,
+            teamRecoveryPending: teamPending !== null,
           },
           human,
           // A post-swap start that failed is a failed install to a shell: the
@@ -603,6 +634,7 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
             (handle !== null && handle.state.postSwapError !== null) ||
             (args.team !== null &&
               teamBinding === null &&
+              teamPending === null &&
               teamInstallReceipt === null)
               ? 1
               : 0,
@@ -616,12 +648,13 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
       args.team,
       process.stdin.isTTY !== true,
       (canPrompt) => readInstallToken(process.stdin, process.stderr, canPrompt),
-      async (pipedTeamToken): Promise<CommandResult> => {
+      async (pipedTeamToken, beginCommit): Promise<CommandResult> => {
         if (args.team === null || pipedTeamToken !== null) {
-          return install(pipedTeamToken, null);
+          return install(pipedTeamToken, null, beginCommit);
         }
         const attended = await beginAttendedTeamInstall(ctx, args.team);
-        if (attended.kind === "give") return install(null, attended);
+        if (attended.kind === "give")
+          return install(null, attended, beginCommit);
         // Staged before anything is downloaded or started, so the host's first
         // start enrols it as the team's and no personal credential is made.
         let succeeded = false;
@@ -630,7 +663,8 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
             ctx.runtime.environment,
             attended.token,
             attended.environmentId,
-            (prepared) => install(prepared, attended),
+            (prepared, beginStagedCommit) =>
+              install(prepared, attended, beginStagedCommit),
           );
           succeeded = result.exitCode === 0;
           return result;

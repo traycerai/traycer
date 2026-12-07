@@ -211,9 +211,9 @@ function expectDowngradeUnsupported(thrown: unknown): void {
 // ── (a) ─────────────────────────────────────────────────────────────────────
 
 describe("new methods are off every released floor", () => {
-  it("registers exactly 27 environment methods", () => {
-    expect(ENVIRONMENT_METHOD_NAMES).toHaveLength(27);
-    expect(Object.keys(ENVIRONMENT_RPC_METHODS)).toHaveLength(27);
+  it("registers exactly 28 environment methods", () => {
+    expect(ENVIRONMENT_METHOD_NAMES).toHaveLength(28);
+    expect(Object.keys(ENVIRONMENT_RPC_METHODS)).toHaveLength(28);
   });
 
   it("keeps all of them out of RELEASED_FLOOR_METHOD_NAMES", () => {
@@ -1661,6 +1661,62 @@ const REVIEW_ENTRY = {
   hostId: null,
   heldAt: 1_700_000_000_000,
 };
+
+describe("environment.status@1.3 attempt targets", () => {
+  const answer = {
+    consent: null,
+    planes: { records: "moved", broker: "moved", room: "moved" },
+    returnedFromTeam: null,
+    stoppedAt: null,
+    principal: { kind: "personal" },
+    reachability: "connected",
+    bindingGeneration: 1,
+    desiredRevision: 1,
+    receivedRevision: 1,
+    appliedRevision: 1,
+    receiptAgeMs: 0,
+    items: [],
+    pendingUploads: [],
+    acceptedUploads: [],
+    setup: null,
+    remoteAccess: "off",
+  } as const;
+  const outcome = {
+    state: "running",
+    attemptId: "attempt-1",
+    acceptanceId: "acceptance-1",
+  } as const;
+
+  it("defaults a missing target to null", () => {
+    expect(
+      env.environmentStatusResponseSchemaV13.parse({
+        ...answer,
+        move: outcome,
+      }),
+    ).toEqual({
+      ...answer,
+      stopResults: null,
+      move: { ...outcome, target: null },
+    });
+  });
+
+  it("round-trips a team target", () => {
+    const teamMove = {
+      ...outcome,
+      target: {
+        kind: "team",
+        environmentId: "env-acme",
+        teamId: "team-acme",
+      },
+    } as const;
+    expect(
+      env.environmentStatusResponseSchemaV13.parse({
+        ...answer,
+        move: teamMove,
+      }),
+    ).toEqual({ ...answer, stopResults: null, move: teamMove });
+  });
+});
 
 describe("environment.status@1.1 and environment.review@1.1 upgrade from @1.0 to exactly their defaults", () => {
   it("upgrades a status answer with no consent, every plane moved, no return from a team and not stopped", () => {

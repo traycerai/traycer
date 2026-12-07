@@ -1123,6 +1123,7 @@ function StagedHostChip(): ReactElement {
       disabled={false}
       isLoading={false}
       listsFailed={false}
+      accountHasHost={false}
       onRetryLists={() => undefined}
       updateViewForHost={null}
       composer={staging?.composer ?? null}

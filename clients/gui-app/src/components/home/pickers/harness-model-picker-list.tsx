@@ -43,6 +43,9 @@ interface HarnessModelPickerListProps {
   readonly terminalLoginSurface: ProviderTerminalLoginSurface | null;
   readonly runTargetHostId: string | null;
   readonly onClosePicker: () => void;
+  readonly onSignInProfile: (() => void) | null;
+  readonly onChooseAccount: (() => void) | null;
+  readonly onRetryModels: (() => void) | null;
   /** Every row listed but not selectable. */
   readonly rowsDisabled: boolean;
 }
@@ -76,6 +79,9 @@ export function HarnessModelPickerList(
     terminalLoginSurface,
     runTargetHostId,
     onClosePicker,
+    onSignInProfile,
+    onChooseAccount,
+    onRetryModels,
     rowsDisabled,
   } = props;
 
@@ -92,6 +98,9 @@ export function HarnessModelPickerList(
     terminalLoginSurface,
     runTargetHostId,
     onClosePicker,
+    onSignInProfile,
+    onChooseAccount,
+    onRetryModels,
   });
 
   if (stateRow !== null) {

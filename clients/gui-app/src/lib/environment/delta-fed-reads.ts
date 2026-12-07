@@ -6,6 +6,19 @@ export const SECRET_READS = [
 ] as const;
 
 /**
+ * The host reads a Stop using Personal can move: it removes or keeps this
+ * computer's own variables and shell per choice, and its own values stop
+ * standing in for Personal's. Re-read when the Stop settles and again as each
+ * removal it still owed finishes, since neither moves a revision.
+ */
+export const STOP_CLEANUP_READS = [
+  "config.env.list",
+  "config.shell.get",
+  "config.shell.listDetected",
+  "environment.localOverrides",
+] as const;
+
+/**
  * The host reads a change made elsewhere (the dashboard, another host) can
  * move, re-read when the host reports a new revision of the person's
  * settings. A read joins only once it is shown stale without it:

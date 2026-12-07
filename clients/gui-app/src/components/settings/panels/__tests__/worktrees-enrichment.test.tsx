@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  notifyManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { StrictMode, useEffect, useLayoutEffect, type ReactNode } from "react";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -176,7 +180,7 @@ describe("useCachedWorktreeEnrichment (cache-backed overlay)", () => {
     expect(result.current.get("/wt/a")).toBe(fresh);
   });
 
-  it("grows monotonically as new per-path results land, never dropping prior paths", () => {
+  it("grows monotonically as new per-path results land, never dropping prior paths", async () => {
     const qc = new QueryClient();
     seedEnriched(qc, enrichedEntry("/wt/a", "feat-a"));
     const { result } = renderHook(() =>
@@ -184,8 +188,9 @@ describe("useCachedWorktreeEnrichment (cache-backed overlay)", () => {
     );
     expect(result.current.has("/wt/a")).toBe(true);
 
-    act(() => {
+    await act(async () => {
       seedEnriched(qc, enrichedEntry("/wt/c", "feat-c"));
+      await new Promise<void>((resolve) => notifyManager.schedule(resolve));
     });
 
     expect(result.current.has("/wt/a")).toBe(true); // kept
@@ -1267,6 +1272,9 @@ describe("useWorktreeActivityEnrichment (live fetch → cache → overlay)", () 
           queryKey: METHOD_SCOPE,
           refetchType: "active",
         });
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
       });
       await act(async () => {
         await vi.advanceTimersByTimeAsync(2_000);
