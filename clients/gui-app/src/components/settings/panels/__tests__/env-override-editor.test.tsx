@@ -653,6 +653,53 @@ describe("EnvOverrideEditor saved multi-line value", () => {
     expect(onCommit).toHaveBeenCalledTimes(1);
     expect(onCommit).toHaveBeenCalledWith("SIGNING_KEY", "SIGNING_KEY", edited);
   });
+
+  it("switches to a multi-line field on a paste with CRLF and commits it as LF", () => {
+    const onCommit = vi.fn<EnvCommit>();
+    renderEditor({
+      overrides: [{ key: "NOTES", value: "old" }],
+      onCommit,
+      onDelete: vi.fn<EnvDelete>(),
+    });
+    const input = screen.getByLabelText<HTMLInputElement>("Value for NOTES");
+    input.setSelectionRange(0, input.value.length);
+
+    fireEvent.paste(input, { clipboardData: { getData: () => "a\r\nb" } });
+
+    const textarea = screen.getByLabelText("Value for NOTES");
+    expect(textarea).toBeInstanceOf(HTMLTextAreaElement);
+    expect(textarea).toHaveProperty("value", "a\nb");
+    fireEvent.blur(textarea);
+    expect(onCommit).toHaveBeenCalledTimes(1);
+    expect(onCommit).toHaveBeenCalledWith("NOTES", "NOTES", "a\nb");
+  });
+
+  it("shows a saved value with only a CR in a multi-line field", () => {
+    renderEditor({
+      overrides: [{ key: "NOTES", value: "a\rb" }],
+      onCommit: vi.fn<EnvCommit>(),
+      onDelete: vi.fn<EnvDelete>(),
+    });
+
+    expect(screen.getByLabelText("Value for NOTES")).toBeInstanceOf(
+      HTMLTextAreaElement,
+    );
+  });
+
+  it("commits nothing when a saved CRLF value is focused and blurred untouched", () => {
+    const onCommit = vi.fn<EnvCommit>();
+    renderEditor({
+      overrides: [{ key: "NOTES", value: "a\r\nb" }],
+      onCommit,
+      onDelete: vi.fn<EnvDelete>(),
+    });
+    const field = screen.getByLabelText("Value for NOTES");
+
+    field.focus();
+    fireEvent.blur(field);
+
+    expect(onCommit).not.toHaveBeenCalled();
+  });
 });
 
 describe("EnvOverrideEditor saved row Enter", () => {

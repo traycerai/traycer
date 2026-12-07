@@ -24,6 +24,10 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
+import {
+  hasLineBreak,
+  useLineBreakPaste,
+} from "@/components/settings/use-line-break-paste";
 
 /**
  * Shared inline environment-override editor (Settings → Providers per-provider,
@@ -495,7 +499,7 @@ function EnvOverrideRow(props: {
           draft={draft}
           disabled={disabled}
           phone={props.phone}
-          multiline={hasLineBreak(entry.value)}
+          multiline={savedLineBreak(entry.value)}
           nameLabel={`Name for ${entry.key}`}
           valueLabel={`Value for ${entry.key}`}
           onName={(key) => editDraft((current) => ({ ...current, key }))}
@@ -751,15 +755,19 @@ function EnvOverrideAddRow(props: {
   );
 }
 
-function hasLineBreak(value: string | null): boolean {
-  return value !== null && value.includes("\n");
+function savedLineBreak(value: string | null): boolean {
+  return value !== null && hasLineBreak(value);
 }
 
 function EnvDraftFields(props: {
   readonly draft: Draft;
   readonly disabled: boolean;
   readonly phone: boolean;
-  /** The saved value has a line break: a field that keeps it, Enter a newline. */
+  /**
+   * The saved value has a line break: a field that keeps it, Enter a newline.
+   * That field reads every line break as LF, so an edited value is saved with
+   * LF; an untouched one is never written.
+   */
   readonly multiline: boolean;
   readonly nameLabel: string;
   readonly valueLabel: string;
@@ -838,6 +846,7 @@ function EnvValueField(props: {
     onBlur,
     onKeyDown,
   } = props;
+  const { pasted, onPaste, placeCaret } = useLineBreakPaste(onValueChange);
   return (
     <div
       className={cn(
@@ -868,8 +877,9 @@ function EnvValueField(props: {
           <SelectItem value="unset">Unset</SelectItem>
         </SelectContent>
       </Select>
-      {props.multiline ? (
+      {props.multiline || pasted ? (
         <Textarea
+          ref={placeCaret}
           value={mode === "unset" ? "" : value}
           disabled={disabled || mode === "unset"}
           spellCheck={false}
@@ -890,6 +900,7 @@ function EnvValueField(props: {
           placeholder={mode === "unset" ? "not set" : "value"}
           className="h-8 min-w-0 flex-1"
           onChange={(event) => onValueChange(event.target.value)}
+          onPaste={onPaste}
           onKeyDown={onKeyDown}
           onBlur={onBlur}
           font="mono"

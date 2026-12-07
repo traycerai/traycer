@@ -1600,6 +1600,51 @@ describe("TeamTextItems editor", () => {
     });
   });
 
+  it("switches a saved row to a multi-line field on a paste with a line break and saves it on blur", async () => {
+    const item = configurationItem({
+      kind: "variable",
+      key: "NOTES",
+      os: "linux",
+      value: { value: "old" },
+      revision: 2,
+    });
+    const harness = mountEditor(
+      () => ({ items: [item] }),
+      () => ({ outcome: "saved", revision: 3 }),
+    );
+    render(<TextItemsPage />, { wrapper: harness.Wrapper });
+    const input = await screen.findByLabelText("Value for NOTES");
+    if (!(input instanceof HTMLInputElement)) {
+      throw new Error("a single-line value renders an input");
+    }
+    input.setSelectionRange(0, input.value.length);
+
+    fireEvent.paste(input, {
+      clipboardData: { getData: () => "line1\nline2" },
+    });
+
+    const textarea = await screen.findByRole("textbox", {
+      name: "Value for NOTES",
+    });
+    expect(textarea).toBeInstanceOf(HTMLTextAreaElement);
+    expect(textarea).toHaveProperty("value", "line1\nline2");
+    fireEvent.blur(textarea);
+    await waitFor(() => {
+      expect(
+        harness.paramsOf("environment.configuration.items.put"),
+      ).toHaveLength(1);
+    });
+    expect(
+      harness.paramsOf("environment.configuration.items.put")[0],
+    ).toMatchObject({
+      key: "NOTES",
+      kind: "variable",
+      os: "linux",
+      revision: 2,
+      value: { value: "line1\nline2" },
+    });
+  });
+
   it("shows a saved key-shaped provider variable in its field", async () => {
     const item = configurationItem({
       kind: "env_override",

@@ -1,45 +1,19 @@
-// One copy the host and the app both draw the masked line from.
+// One copy the host and the app both draw a held change's line from. Each line
+// reaches only the person's screen: the review and move sheets, and the host's
+// `environment.review` answer to the app. Nothing writes one down.
 import { z } from "zod";
-import { classifyCredential } from "@traycer/protocol/environment/credential-rule";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
 export const PIECE_SEPARATORS = /[\s=&?:,;"']+/;
 
 const SHOWN_MAX = 8192;
-const MASK = "•••";
-const PIECES = new RegExp(`(${PIECE_SEPARATORS.source})`);
-
-/** The migrator's rule decides (`classifyCredential`); a piece after a credential's name also reads `•••`. */
-function masked(text: string): string {
-  return (
-    text
-      .split(PIECES)
-      .map((piece, index, parts) => {
-        // Odd indexes are the separators the split kept.
-        if (index % 2 === 1) return piece;
-        const name = index >= 2 ? (parts[index - 2] ?? "") : "";
-        return classifyCredential({ name, value: piece }).credentialLike
-          ? MASK
-          : piece;
-      })
-      .join("")
-      // A whole word the pieces hide, a URL with a password among them.
-      .split(/(\s+)/)
-      .map((word) =>
-        classifyCredential({ name: "", value: word }).credentialLike
-          ? MASK
-          : word,
-      )
-      .join("")
-  );
-}
 
 function shown(text: string): string | null {
-  const bounded = masked(text).slice(0, SHOWN_MAX);
+  const bounded = text.slice(0, SHOWN_MAX);
   return bounded.trim().length === 0 ? null : bounded;
 }
 
-export { shown as maskedHeldText };
+export { shown as heldText };
 
 export interface HeldFacts {
   readonly command: string | null;

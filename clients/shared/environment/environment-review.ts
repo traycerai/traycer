@@ -79,7 +79,7 @@ function heldPath(environmentId: string, heldId: string, verb: string): string {
   return `${environmentPath(environmentId)}/review/held/${encodeURIComponent(heldId)}/${verb}`;
 }
 
-/** A held value is read for the masked line alone; never kept, logged or shown unmasked. */
+/** A held value is read for its line on the person's screen alone; never kept or logged. */
 export type ReviewHeldEntry = EnvironmentReviewEntryV12 & {
   readonly op: "put" | "delete";
   readonly heldRevision: number;
@@ -100,7 +100,7 @@ export async function readReviewHolds(
   return readProjectedReviewHolds(cloud, environmentId, ({ entry }) => entry);
 }
 
-/** Values exist only while a caller makes its validated, masked projection. */
+/** Values exist only while a caller makes its validated projection for the screen. */
 export interface ReviewHeldProjectionInput {
   readonly entry: ReviewHeldEntry;
   readonly proposed: unknown;

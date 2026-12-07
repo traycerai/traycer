@@ -1329,7 +1329,13 @@ sign-in service it opens Personal's review. A variable is saved as typed, whatev
 Variables and on a provider's Env tab, on every host a sandbox included,
 whether or not a secret declares the same name. A saved value is shown in its
 field and can be edited, whatever it looks like, on every Variables and Env
-list (Personal, a team, a Local row), desktop and phone. On the host a
+list (Personal, a team, a Local row), desktop and phone. A value with a line
+break (CR or LF) is edited in a multi-line field, where Enter is a new line and
+leaving the field saves; in the single-line field Enter saves. A paste with a
+line break into the single-line field switches that row to the multi-line field
+with the pasted text. The multi-line field reads every line break as LF, so an
+edited value is saved with LF; a value left untouched is never written. On
+the host a
 provider-variable notice came from, "Keep dev-box's value on dev-box" writes
 the value that host has now as its own (`config.env.localOverride.set`, the
 value read as the page reads it: `providers.list`) and

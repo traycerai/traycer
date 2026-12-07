@@ -24,6 +24,10 @@ import { configurationTextValueSchema } from "@/hooks/environment/team/configura
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
 import { isPlainEnter } from "@/lib/keybindings/plain-enter";
 import { cn } from "@/lib/utils";
+import {
+  hasLineBreak,
+  useLineBreakPaste,
+} from "@/components/settings/use-line-break-paste";
 import { useCanEditConfiguration } from "./configuration-source";
 
 import {
@@ -748,7 +752,7 @@ function InlineTeamTextEditor(props: TeamTextEditorProps): ReactNode {
           name={name}
           value={value}
           displayName={displayName}
-          multiline={saved.includes("\n")}
+          multiline={hasLineBreak(saved)}
           osLabel={props.osLabel}
           busy={props.busy}
           removing={removing}
@@ -897,7 +901,11 @@ function EditableTextRow(props: {
   readonly name: string;
   readonly value: string;
   readonly displayName: string;
-  /** The saved value has a line break: a field that keeps it, Enter a newline. */
+  /**
+   * The saved value has a line break: a field that keeps it, Enter a newline.
+   * That field reads every line break as LF, so an edited value is saved with
+   * LF; an untouched one is never written.
+   */
   readonly multiline: boolean;
   readonly osLabel: string | null;
   readonly busy: boolean;
@@ -911,6 +919,7 @@ function EditableTextRow(props: {
   readonly onDismiss: () => void;
 }): ReactNode {
   const isNew = props.item === null;
+  const { pasted, onPaste, placeCaret } = useLineBreakPaste(props.onValue);
   const valueLabel = isNew
     ? "New variable value"
     : `Value for ${props.displayName}`;
@@ -952,8 +961,9 @@ function EditableTextRow(props: {
           </Badge>
         )}
       </div>
-      {props.multiline ? (
+      {props.multiline || pasted ? (
         <Textarea
+          ref={placeCaret}
           value={props.value}
           disabled={props.busy}
           spellCheck={false}
@@ -975,6 +985,7 @@ function EditableTextRow(props: {
           placeholder="value"
           className={cn("h-8 min-w-0", VALUE_FIELD_PLACEMENT)}
           onChange={(event) => props.onValue(event.target.value)}
+          onPaste={onPaste}
           onKeyDown={onKeyDown}
           onBlur={props.onCommit}
           font="mono"
