@@ -303,23 +303,42 @@ test("a set-aside bot's row opens nothing wherever it is pressed, and offers Rep
   expect(await settingsOpenFor(page)).toBeNull();
 });
 
-test("Tab reaches a set-aside bot's Report from the row above it", async () => {
+test("Tab passes the bot that could not be checked, which offers no New thread, and reaches a set-aside bot's Report", async () => {
   const page = getPage();
-  await rowOf(page, UNCHECKED_BOT_ID)
+  await rowOf(page, FAILED_BOT_ID)
     .getByRole("button", { name: "New thread", exact: true })
     .focus();
 
   await page.keyboard.press("Tab");
 
+  // The unchecked bot's message box is closed, so its row has no New thread.
+  const unchecked = rowOf(page, UNCHECKED_BOT_ID);
+  await expect(
+    unchecked.getByRole("button", { name: "New thread", exact: true }),
+  ).toHaveCount(0);
+  await expect(unchecked.locator(":focus")).toHaveCount(1);
+  const setAside = rowOf(page, SET_ASIDE_BOT_ID);
+  for (let presses = 0; presses < 6; presses += 1) {
+    if ((await setAside.locator(":focus").count()) === 1) break;
+    await page.keyboard.press("Tab");
+  }
   await expect(page.locator(":focus")).toHaveAccessibleName("Report issue");
-  await expect(rowOf(page, SET_ASIDE_BOT_ID).locator(":focus")).toHaveCount(1);
+  await expect(setAside.locator(":focus")).toHaveCount(1);
 });
 
-test("a thread that could not be checked still opens, and names its reason to assistive technology", async () => {
+test("a thread under a bot that could not be checked stays open, with no reason on its row", async () => {
   const page = getPage();
-  const row = threadRowOf(page, "unchecked");
-  await expect(row).toHaveAccessibleName("Old question Couldn't be checked");
-  await expect(row.locator("svg.lucide-lock")).toHaveCount(1);
+  // The thread states which bot it is of, so it states its role and is open
+  // whatever the task's result says of the bot: only the bot's row is locked.
+  await expect(
+    rowOf(page, UNCHECKED_BOT_ID).getByText("Couldn't be checked", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  const row = threadRowOf(page, "full");
+  await expect(row).toHaveAccessibleName("Old question");
+  await expect(row.locator("svg.lucide-lock")).toHaveCount(0);
+  await expect(row.getByText("Couldn't be checked")).toHaveCount(0);
 
   const point = await centreOf(row);
   await page.mouse.click(point.x, point.y);
@@ -346,12 +365,11 @@ test("a set-aside thread opens nothing when pressed, and offers Report alone", a
   ).not.toContain(SET_ASIDE_THREAD_ID);
 });
 
-test("in the Threads tab, a thread that could not be checked says why and still opens", async () => {
+test("in the Threads tab, a thread under a bot that could not be checked says nothing of it and opens", async () => {
   const page = getPage();
   const row = threadsTabRowOf(page, "Old question");
-  await expect(
-    row.getByText("Couldn't be checked", { exact: true }),
-  ).toBeVisible();
+  await expect(row).toBeVisible();
+  await expect(row.getByText("Couldn't be checked")).toHaveCount(0);
 
   const point = await centreOf(row);
   await page.mouse.click(point.x, point.y);
@@ -382,7 +400,7 @@ function threadsTabRowOf(page: Page, title: string): Locator {
   return page.getByTestId("task-panel-threads-row").filter({ hasText: title });
 }
 
-function threadRowOf(page: Page, powers: "unchecked" | "set-aside"): Locator {
+function threadRowOf(page: Page, powers: "full" | "set-aside"): Locator {
   return page.locator(
     `[data-testid="task-panel-thread-row"][data-chat-powers="${powers}"]`,
   );

@@ -18,6 +18,7 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import {
   setWorkingAgentsOpen,
@@ -87,8 +88,9 @@ const SET_ASIDE_THREAD_ID = "bot-row-thread-set-aside";
 const OWNER_ID = "bot-row-owner";
 const NOW = Date.now();
 
+/** A bot as its host labels it: it states `bot`, so it is open to a person. */
 function botRow(id: string, title: string): TaskChatRow {
-  return threadRow(id, title, null);
+  return { ...threadRow(id, title, null), chatKind: "bot" };
 }
 
 function threadRow(
@@ -135,19 +137,20 @@ const BOTS: ReadonlyArray<TaskBotSummary> = [
   {
     chat: botRow(UNCHECKED_BOT_ID, "Report writer"),
     state: { kind: "working", agents: 1 },
-    threads: [],
+    threads: [
+      {
+        chat: threadRow(UNCHECKED_THREAD_ID, "Old question", UNCHECKED_BOT_ID),
+        botId: UNCHECKED_BOT_ID,
+        working: false,
+        needsYou: false,
+      },
+    ],
     archivedThreadIds: [],
   },
   {
     chat: botRow(SET_ASIDE_BOT_ID, "Old helper"),
     state: { kind: "idle" },
     threads: [
-      {
-        chat: threadRow(UNCHECKED_THREAD_ID, "Old question", SET_ASIDE_BOT_ID),
-        botId: SET_ASIDE_BOT_ID,
-        working: false,
-        needsYou: false,
-      },
       {
         chat: threadRow(
           SET_ASIDE_THREAD_ID,
@@ -244,18 +247,32 @@ const SESSION = openFixtureSession({
 });
 handleHostIds.set(SESSION, HOST_ID);
 
+function labelledBot(id: string): ChatProjection {
+  return chatProjection(id, {
+    hostId: HOST_ID,
+    userId: OWNER_ID,
+    chatKind: "bot",
+  });
+}
+
 // Two of the bots, and the set-aside bot's two older threads (no stated
 // kind), carry a reason while the task's chats are updated: the status lane's
 // result names them unchecked or set aside, on this host.
 SESSION.store.setState({
   chats: {
     allIds: [
+      IDLE_BOT_ID,
+      WORKING_BOT_ID,
+      FAILED_BOT_ID,
       UNCHECKED_BOT_ID,
       SET_ASIDE_BOT_ID,
       UNCHECKED_THREAD_ID,
       SET_ASIDE_THREAD_ID,
     ],
     byId: {
+      [IDLE_BOT_ID]: labelledBot(IDLE_BOT_ID),
+      [WORKING_BOT_ID]: labelledBot(WORKING_BOT_ID),
+      [FAILED_BOT_ID]: labelledBot(FAILED_BOT_ID),
       [UNCHECKED_BOT_ID]: chatProjection(UNCHECKED_BOT_ID, {
         hostId: HOST_ID,
         userId: OWNER_ID,
@@ -267,8 +284,8 @@ SESSION.store.setState({
       [UNCHECKED_THREAD_ID]: chatProjection(UNCHECKED_THREAD_ID, {
         hostId: HOST_ID,
         userId: OWNER_ID,
-        parentId: SET_ASIDE_BOT_ID,
-        threadOf: SET_ASIDE_BOT_ID,
+        parentId: UNCHECKED_BOT_ID,
+        threadOf: UNCHECKED_BOT_ID,
       }),
       [SET_ASIDE_THREAD_ID]: chatProjection(SET_ASIDE_THREAD_ID, {
         hostId: HOST_ID,
