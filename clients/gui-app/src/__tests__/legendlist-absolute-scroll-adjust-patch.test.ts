@@ -1097,6 +1097,18 @@ describe("@legendapp/list web patch", () => {
       expect(state.positionsStaleFrom).toBe(28);
     });
 
+    it(`${file} moves the mark to where a later pass from before it stops`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const update = loadUpdateItemPositions(source);
+      const { ctx, state } = layoutList(10);
+
+      // A pass that starts at or before the mark makes every row it reaches
+      // current, so the mark is where that pass stops, even past the old one.
+      update(ctx, { scrollVelocity: 1, startIndex: 0 });
+
+      expect(state.positionsStaleFrom).toBe(28);
+    });
+
     it(`${file} keeps and searches only the rows before the mark for the deferred baseline`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
       const { baseline } = loadLockFunctions(source);
@@ -1123,9 +1135,11 @@ describe("@legendapp/list web patch", () => {
       const source = readFileSync(join(packageDir, file), "utf8");
       const { release } = loadLockFunctions(source);
       const { ctx, state } = lockList();
-      // The row under the view's top and the three below it loaded; the last
-      // kept row, r14, was laid before the rows above it moved, so its kept
-      // top of 1380 is inside the view but 20 short of where it stands.
+      // r10-r13 loaded and moved r14 down by 20 since the capture. r14, the
+      // last kept row, is the last row the layout reached: its kept top is
+      // current, but the row after it was not kept, so its height before the
+      // change cannot be judged and it is not held in place of the rows that
+      // loaded.
       state.mvcpDeferredReplaced = new Set(["r10", "r11", "r12", "r13"]);
       state.mvcpDeferredBaseline = new Map([
         ["r10", 1000],
@@ -1138,7 +1152,8 @@ describe("@legendapp/list web patch", () => {
 
       const held = release(ctx, 1000, 50);
 
-      // Held where it stands: the hold writes nothing.
+      // The row under the view's top is held where it stands, so the hold
+      // writes nothing.
       expect(held).toEqual({ id: "r10", position: 1000 });
     });
 
