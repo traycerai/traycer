@@ -12,8 +12,11 @@ import android.content.Context;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebView;
 import io.sentry.DataCategory;
+import io.sentry.EnvelopeSender;
 import io.sentry.EventProcessor;
 import io.sentry.Hint;
+import io.sentry.IScopes;
+import io.sentry.JsonDeserializer;
 import io.sentry.ISentryExecutorService;
 import io.sentry.ISerializer;
 import io.sentry.ITransportFactory;
@@ -34,13 +37,19 @@ import io.sentry.protocol.Mechanism;
 import io.sentry.protocol.Message;
 import io.sentry.protocol.SentryException;
 import io.sentry.protocol.SentryId;
+import io.sentry.protocol.SentryThread;
 import io.sentry.protocol.User;
 import io.sentry.transport.ITransport;
 import io.sentry.transport.RateLimiter;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.io.Reader;
+import java.io.Writer;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -50,7 +59,10 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
@@ -70,8 +82,8 @@ import org.robolectric.annotation.Config;
 
 /**
  * {@link NativeCrashReporting} as a capturing transport receives it after
- * {@code Sentry.init} with {@link NativeCrashReporting#configure}. The main
- * web view's report is the envelope {@code reportMainWebViewGone} stores.
+ * {@code Sentry.init} with {@link NativeCrashReporting#configure}. A web
+ * view's report is the envelope {@code reportWebContentProcessGone} stores.
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 36)
@@ -243,6 +255,10 @@ public class NativeCrashReportingTest {
         exception.setType("IllegalStateException");
         exception.setValue("Failed for a.b@c.com at https://h.example/p?q=1 (id 42)");
         event.setExceptions(Collections.singletonList(exception));
+        SentryThread thread = new SentryThread();
+        thread.setId(7L);
+        thread.setName("pool-1-thread-2 for o'neil+x@mail.co.uk");
+        event.setThreads(Collections.singletonList(thread));
         event.setLevel(SentryLevel.ERROR);
         Sentry.captureEvent(event);
 
@@ -256,6 +272,10 @@ public class NativeCrashReportingTest {
         assertEquals(
                 "Failed for <email> at https://h.example/p?q=1 (id 42)",
                 value.getString("value"));
+        assertEquals(
+                "pool-1-thread-2 for <email>",
+                sent.getJSONObject("threads").getJSONArray("values").getJSONObject(0).getString("name"));
+        assertFalse(sent.toString().contains("o'neil+x@mail.co.uk"));
         assertEquals("error", sent.getString("level"));
     }
 
@@ -267,27 +287,27 @@ public class NativeCrashReportingTest {
     }
 
     @Test
-    public void reportMainWebViewGone_storesTheReportAndSendsNothing() throws Exception {
+    public void reportWebContentProcessGone_storesTheReportAndSendsNothing() throws Exception {
         Started crashed = start(true, "abc123", null);
-        NativeCrashReporting.reportMainWebViewGone(true);
+        NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_MAIN, true);
         assertEquals(envelopes.toString(), 0, envelopes.size());
-        assertStoredReport(crashed, "crashed", "abc123");
+        assertStoredReport(crashed, WebContentProcessGone.WEBVIEW_MAIN, "crashed", "abc123");
 
         Sentry.close();
         setStarted(null);
         deleteEnvelopes(RuntimeEnvironment.getApplication().getCacheDir());
         Started killed = start(true, "abc123", null);
-        NativeCrashReporting.reportMainWebViewGone(false);
+        NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_MAIN, false);
         assertEquals(envelopes.toString(), 0, envelopes.size());
-        assertStoredReport(killed, "killed", "abc123");
+        assertStoredReport(killed, WebContentProcessGone.WEBVIEW_MAIN, "killed", "abc123");
     }
 
     @Test
-    public void reportMainWebViewGone_storesTheProjectedEvent() throws Exception {
+    public void reportWebContentProcessGone_storesTheProjectedEvent() throws Exception {
         Started started = start(true, "abc123", "not-on-the-wire");
         assertEquals("not-on-the-wire", started.options.getTags().get("dropped"));
         assertTrue(hasProcessor(started.options, "DefaultAndroidEventProcessor"));
-        NativeCrashReporting.reportMainWebViewGone(true);
+        NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_MAIN, true);
         SentryEvent event = readStoredEvent(started.options, onlyEnvelope(cacheDirectory(started.options)));
         assertNull(event.getUser());
         assertNull(event.getTag("dropped"));
@@ -296,9 +316,9 @@ public class NativeCrashReportingTest {
     }
 
     @Test
-    public void reportMainWebViewGone_isSentAtTheNextStart() throws Exception {
+    public void reportWebContentProcessGone_isSentAtTheNextStart() throws Exception {
         Started first = start(true, "abc123", null);
-        NativeCrashReporting.reportMainWebViewGone(true);
+        NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_MAIN, true);
         File stored = onlyEnvelope(cacheDirectory(first.options));
         SentryId id = readStoredEvent(first.options, stored).getEventId();
         assertEquals(0, envelopes.size());
@@ -316,15 +336,129 @@ public class NativeCrashReportingTest {
     }
 
     @Test
-    public void reportMainWebViewGone_writesNothingWhileReportingIsOff() throws Exception {
+    public void reportWebContentProcessGone_writesNothingWhileReportingIsOff() throws Exception {
         setStarted(null);
         Sentry.close();
         File cache = RuntimeEnvironment.getApplication().getCacheDir();
         int before = countEnvelopes(cache);
-        NativeCrashReporting.reportMainWebViewGone(true);
-        NativeCrashReporting.reportMainWebViewGone(false);
+        NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_MAIN, true);
+        NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_MAIN, false);
+        NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_HOST_PAGE, false);
         assertEquals(before, countEnvelopes(cache));
+        assertEquals(before, countSuffix(cache, ".tmp"));
         assertEquals(0, envelopes.size());
+    }
+
+    /**
+     * The report is renamed onto its final name only after the bytes are
+     * written. While the write is held, the SDK's cached-envelope reader has
+     * nothing it will send, and it leaves the temporary file alone.
+     */
+    @Test
+    public void reportWebContentProcessGone_isNeverSeenHalfWritten() throws Exception {
+        Started started = start(true, "abc123", null);
+        ISerializer real = started.options.getSerializer();
+        CountDownLatch writing = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        started.options.setSerializer(new DelegatingSerializer(real) {
+            @Override
+            public void serialize(SentryEnvelope envelope, OutputStream outputStream) throws Exception {
+                ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+                real.serialize(envelope, buffer);
+                byte[] bytes = buffer.toByteArray();
+                assertTrue(bytes.length > 1);
+                outputStream.write(bytes, 0, 1);
+                outputStream.flush();
+                writing.countDown();
+                assertTrue(release.await(15, TimeUnit.SECONDS));
+                outputStream.write(bytes, 1, bytes.length - 1);
+            }
+        });
+        File dir = new File(started.options.getCacheDirPath());
+        IScopes scopes = Sentry.getCurrentScopes();
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        Thread reader = new Thread(() -> {
+            try {
+                assertTrue(writing.await(15, TimeUnit.SECONDS));
+                assertEquals(0, countSuffix(dir, EnvelopeCache.SUFFIX_ENVELOPE_FILE));
+                File[] temps = dir.listFiles((ignored, name) -> name.endsWith(".envelope.tmp"));
+                assertNotNull(temps);
+                assertEquals(1, temps.length);
+                assertEquals(1, temps[0].length());
+                new EnvelopeSender(scopes, real, started.options.getLogger(), 1_000, 10).processDirectory(dir);
+                assertEquals(0, envelopes.size());
+                assertTrue(temps[0].exists());
+            } catch (Throwable error) {
+                failure.set(error);
+            } finally {
+                release.countDown();
+            }
+        });
+        reader.start();
+        try {
+            NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_MAIN, true);
+        } finally {
+            release.countDown();
+            reader.join(15_000);
+            started.options.setSerializer(real);
+        }
+        assertFalse(reader.isAlive());
+        if (failure.get() != null) throw new AssertionError(failure.get());
+
+        assertEquals(0, countSuffix(dir, ".tmp"));
+        File stored = onlyEnvelope(dir);
+        SentryEvent event = readStoredEvent(started.options, stored);
+        assertEquals(event.getEventId() + EnvelopeCache.SUFFIX_ENVELOPE_FILE, stored.getName());
+        assertEquals(WebContentProcessGone.WEBVIEW_MAIN, event.getTag(WebContentProcessGone.TAG_WEBVIEW));
+        assertEquals("crashed", event.getTag(WebContentProcessGone.TAG_RENDER_PROCESS));
+        assertEquals(0, envelopes.size());
+    }
+
+    @Test
+    public void reportWebContentProcessGone_leavesNothingWhenTheWriteFails() throws Exception {
+        Started started = start(true, "abc123", null);
+        ISerializer real = started.options.getSerializer();
+        started.options.setSerializer(new DelegatingSerializer(real) {
+            @Override
+            public void serialize(SentryEnvelope envelope, OutputStream outputStream) throws Exception {
+                throw new IOException("disk full");
+            }
+        });
+        try {
+            NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_MAIN, true);
+        } finally {
+            started.options.setSerializer(real);
+        }
+        File cache = RuntimeEnvironment.getApplication().getCacheDir();
+        assertEquals(0, countEnvelopes(cache));
+        assertEquals(0, countSuffix(cache, ".tmp"));
+        assertEquals(0, envelopes.size());
+    }
+
+    @Test
+    public void reportWebContentProcessGone_storesTheHostPageForItsNextStart() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        Started first = start(false, "abc123", null);
+        NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_HOST_PAGE, false);
+        assertEquals(envelopes.toString(), 0, envelopes.size());
+        File stored = onlyEnvelope(new File(first.options.getCacheDirPath()));
+        assertEquals(cachePath(context, "sentry-hostpage"), stored.getParentFile().getAbsolutePath());
+        SentryEvent event = readStoredEvent(first.options, stored);
+        assertEquals(WebContentProcessGone.WEBVIEW_HOST_PAGE, event.getTag(WebContentProcessGone.TAG_WEBVIEW));
+        assertEquals("killed", event.getTag(WebContentProcessGone.TAG_RENDER_PROCESS));
+        assertEquals(0, countEnvelopes(new File(context.getCacheDir(), "sentry")));
+        SentryId id = event.getEventId();
+
+        Sentry.close();
+        setStarted(null);
+        start(false, "abc123", null);
+        assertEquals(envelopes.toString(), 1, envelopes.size());
+        SentryEvent sent = readEvent(Sentry.getCurrentScopes().getOptions().getSerializer(), envelopes.get(0));
+        assertEquals(id, sent.getEventId());
+        assertEquals(id, envelopes.get(0).getHeader().getEventId());
+        assertEquals(WebContentProcessGone.WEBVIEW_HOST_PAGE, sent.getTag(WebContentProcessGone.TAG_WEBVIEW));
+        assertEquals("killed", sent.getTag(WebContentProcessGone.TAG_RENDER_PROCESS));
+        assertFalse(stored.exists());
     }
 
     @Test
@@ -360,23 +494,11 @@ public class NativeCrashReportingTest {
     }
 
     @Test
-    public void reportHostPageWebViewGone_sendsALiveReport() throws Exception {
-        init(config("abc123"), null);
-        envelopes.clear();
-        NativeCrashReporting.reportHostPageWebViewGone(false);
-        JSONObject event = capturedEvent();
-        assertContentProcessReport(event, "host_page", "killed");
-        assertEquals(RELEASE, event.getString("release"));
-        assertEquals(ENVIRONMENT, event.getString("environment"));
-        assertEquals("abc123", event.getJSONObject("tags").getString("commit"));
-    }
-
-    @Test
     public void configure_keepsTheMainCacheAndGivesTheHostPageItsOwnFolder() throws Exception {
         Context context = RuntimeEnvironment.getApplication();
         Started main = start(true, "abc123", null);
         assertEquals(cachePath(context, "sentry"), main.options.getCacheDirPath());
-        NativeCrashReporting.reportMainWebViewGone(true);
+        NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_MAIN, true);
         assertEquals(0, envelopes.size());
         File landed = onlyEnvelope(cacheDirectory(main.options));
         assertEquals(main.options.getCacheDirPath(), landed.getParentFile().getAbsolutePath());
@@ -387,10 +509,11 @@ public class NativeCrashReportingTest {
         deleteEnvelopes(context.getCacheDir());
         Started host = start(false, "abc123", null);
         assertEquals(cachePath(context, "sentry-hostpage"), host.options.getCacheDirPath());
-        NativeCrashReporting.reportMainWebViewGone(false);
+        NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_HOST_PAGE, false);
         assertEquals(0, envelopes.size());
         File hostLanded = onlyEnvelope(new File(host.options.getCacheDirPath()));
         assertEquals(host.options.getCacheDirPath(), hostLanded.getParentFile().getAbsolutePath());
+        assertEquals(WebContentProcessGone.WEBVIEW_HOST_PAGE, readStoredEvent(host.options, hostLanded).getTag(WebContentProcessGone.TAG_WEBVIEW));
         assertEquals(0, countEnvelopes(new File(context.getCacheDir(), "sentry")));
     }
 
@@ -402,7 +525,7 @@ public class NativeCrashReportingTest {
     }
 
     /**
-     * {@code reportMainWebViewGone} stores with the options {@code start} saved.
+     * {@code reportWebContentProcessGone} stores with the options {@code start} saved.
      * {@code start} reads the generated Capacitor config, so a test saves the
      * same field after initialising through {@code configure}.
      */
@@ -433,12 +556,14 @@ public class NativeCrashReportingTest {
         return new Started(configured[0]);
     }
 
-    private void assertStoredReport(Started started, String renderProcess, String commit) throws Exception {
-        SentryEvent event = readStoredEvent(started.options, onlyEnvelope(cacheDirectory(started.options)));
+    private void assertStoredReport(Started started, String webView, String renderProcess, String commit) throws Exception {
+        File stored = onlyEnvelope(cacheDirectory(started.options));
+        SentryEvent event = readStoredEvent(started.options, stored);
+        assertEquals(event.getEventId() + EnvelopeCache.SUFFIX_ENVELOPE_FILE, stored.getName());
         assertEquals(WebContentProcessGone.MESSAGE, event.getMessage().getFormatted());
         assertEquals(SentryLevel.ERROR, event.getLevel());
         assertEquals(WebContentProcessGone.FINGERPRINT, event.getFingerprints());
-        assertEquals(WebContentProcessGone.WEBVIEW_MAIN, event.getTag(WebContentProcessGone.TAG_WEBVIEW));
+        assertEquals(webView, event.getTag(WebContentProcessGone.TAG_WEBVIEW));
         assertEquals(renderProcess, event.getTag(WebContentProcessGone.TAG_RENDER_PROCESS));
         assertEquals(RELEASE, event.getRelease());
         assertEquals(ENVIRONMENT, event.getEnvironment());
@@ -449,17 +574,6 @@ public class NativeCrashReportingTest {
                         WebContentProcessGone.TAG_WEBVIEW,
                         WebContentProcessGone.TAG_RENDER_PROCESS)),
                 new HashSet<>(event.getTags().keySet()));
-    }
-
-    private static void assertContentProcessReport(JSONObject event, String webView, String renderProcess) throws JSONException {
-        assertEquals("Web view content process ended", event.getJSONObject("message").getString("formatted"));
-        assertEquals("error", event.getString("level"));
-        JSONObject tags = event.getJSONObject("tags");
-        assertEquals(webView, tags.getString("webview"));
-        assertEquals(renderProcess, tags.getString("render_process"));
-        JSONArray fingerprint = event.getJSONArray("fingerprint");
-        assertEquals(1, fingerprint.length());
-        assertEquals("web-view-content-process-ended", fingerprint.getString(0));
     }
 
     /** A crash beforeSend did not turn into the web view report, after the projection. */
@@ -530,13 +644,18 @@ public class NativeCrashReportingTest {
     }
 
     private static int countEnvelopes(File dir) {
+        return countSuffix(dir, EnvelopeCache.SUFFIX_ENVELOPE_FILE);
+    }
+
+    /** Files whose name ends with {@code suffix}. {@code .envelope.tmp} does not end with {@code .envelope}. */
+    private static int countSuffix(File dir, String suffix) {
         if (dir == null || !dir.exists()) return 0;
         File[] children = dir.listFiles();
         if (children == null) return 0;
         int count = 0;
         for (File child : children) {
-            if (child.isDirectory()) count += countEnvelopes(child);
-            else if (child.getName().endsWith(EnvelopeCache.SUFFIX_ENVELOPE_FILE)) count++;
+            if (child.isDirectory()) count += countSuffix(child, suffix);
+            else if (child.getName().endsWith(suffix)) count++;
         }
         return count;
     }
@@ -573,7 +692,8 @@ public class NativeCrashReportingTest {
         if (children == null) return;
         for (File child : children) {
             if (child.isDirectory()) deleteEnvelopes(child);
-            else if (child.getName().endsWith(EnvelopeCache.SUFFIX_ENVELOPE_FILE)) child.delete();
+            else if (child.getName().endsWith(EnvelopeCache.SUFFIX_ENVELOPE_FILE)
+                    || child.getName().endsWith(".envelope.tmp")) child.delete();
         }
     }
 
@@ -737,6 +857,46 @@ public class NativeCrashReportingTest {
 
         private Started(SentryAndroidOptions options) {
             this.options = options;
+        }
+    }
+
+    /** The SDK serializer, with one method left for a test to replace. */
+    private static class DelegatingSerializer implements ISerializer {
+
+        private final ISerializer real;
+
+        private DelegatingSerializer(ISerializer real) {
+            this.real = real;
+        }
+
+        @Override
+        public <T, R> T deserializeCollection(Reader reader, Class<T> clazz, JsonDeserializer<R> elementDeserializer) {
+            return real.deserializeCollection(reader, clazz, elementDeserializer);
+        }
+
+        @Override
+        public <T> T deserialize(Reader reader, Class<T> clazz) {
+            return real.deserialize(reader, clazz);
+        }
+
+        @Override
+        public SentryEnvelope deserializeEnvelope(InputStream inputStream) {
+            return real.deserializeEnvelope(inputStream);
+        }
+
+        @Override
+        public <T> void serialize(T entity, Writer writer) throws IOException {
+            real.serialize(entity, writer);
+        }
+
+        @Override
+        public void serialize(SentryEnvelope envelope, OutputStream outputStream) throws Exception {
+            real.serialize(envelope, outputStream);
+        }
+
+        @Override
+        public String serialize(Map<String, Object> data) throws Exception {
+            return real.serialize(data);
         }
     }
 }

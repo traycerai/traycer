@@ -177,6 +177,24 @@ public class CrashReportProjectionTest {
     }
 
     @Test
+    public void project_masksEmailsInTheWordingAndTheThreadName() throws Exception {
+        String[][] cases = {
+            {"Failed for a.b@c.com at https://h.example/p?q=1 (id 42)", "Failed for <email> at https://h.example/p?q=1 (id 42)"},
+            {"почта@пример.рф", "<email>"},
+            {"用户＠例子。中国", "<email>"},
+            {"pool-1-thread-2 for o'neil+x@mail.co.uk", "pool-1-thread-2 for <email>"},
+            {"x@y", "x@y"},
+            {"App/CrashReporting.swift:100", "App/CrashReporting.swift:100"},
+            {"java.lang.Object@1a2b3c", "java.lang.Object@1a2b3c"},
+            {"com.apple.main-thread", "com.apple.main-thread"}
+        };
+        for (String[] row : cases) {
+            assertEquals(row[0], row[1], projectedExceptionValue(row[0]));
+            assertEquals(row[0], row[1], projectedThreadName(row[0]));
+        }
+    }
+
+    @Test
     public void project_omitsANullExceptionValue() throws Exception {
         SentryEvent event = new SentryEvent(EVENT_TIME);
         SentryException exception = new SentryException();
@@ -531,6 +549,26 @@ public class CrashReportProjectionTest {
     /** The timestamp string the SDK writes for this instant. */
     private static String timestamp(Date date) throws IOException, JSONException {
         return json(new SentryEvent(date)).getString("timestamp");
+    }
+
+    private static String projectedExceptionValue(String wording) throws Exception {
+        SentryEvent event = new SentryEvent(EVENT_TIME);
+        SentryException exception = new SentryException();
+        exception.setType("SIGTRAP");
+        exception.setValue(wording);
+        event.setExceptions(Collections.singletonList(exception));
+        return json(CrashReportProjection.project(event))
+                .getJSONObject("exception").getJSONArray("values").getJSONObject(0).getString("value");
+    }
+
+    private static String projectedThreadName(String name) throws Exception {
+        SentryEvent event = new SentryEvent(EVENT_TIME);
+        SentryThread thread = new SentryThread();
+        thread.setId(1L);
+        thread.setName(name);
+        event.setThreads(Collections.singletonList(thread));
+        return json(CrashReportProjection.project(event))
+                .getJSONObject("threads").getJSONArray("values").getJSONObject(0).getString("name");
     }
 
     private static JSONObject json(SentryEvent event) throws IOException, JSONException {
