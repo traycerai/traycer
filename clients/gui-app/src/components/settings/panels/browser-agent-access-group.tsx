@@ -188,6 +188,7 @@ function TeamBrowserAccessRow(): ReactNode {
             os: null,
             value: { enabled },
             revision: query.data.revision,
+            from: null,
           });
         }}
       />
