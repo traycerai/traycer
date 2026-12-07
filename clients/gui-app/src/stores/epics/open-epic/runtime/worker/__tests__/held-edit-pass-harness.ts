@@ -104,12 +104,18 @@ interface Typing {
     readonly cut: RendererBodyCutRef;
   }[];
 }
-type Seed = "native" | "rebuilt";
+/** `prefixed`: a rebuilt copy that holds the first half of the held keys. */
+type Seed = "native" | "rebuilt" | "prefixed";
 
 function seedFor(kind: Seed, typing: Typing): Y.Doc {
-  return kind === "rebuilt"
-    ? withParagraph(doc(rebuiltSeedClient, null), baseText)
-    : doc(nativeSeedClient, typing.baseState);
+  if (kind === "native") return doc(nativeSeedClient, typing.baseState);
+  const landed =
+    kind === "prefixed"
+      ? Array.from({ length: typing.edits.length / 2 }, (_, index) =>
+          String.fromCharCode(97 + (index % 26)),
+        ).join("")
+      : "";
+  return withParagraph(doc(rebuiltSeedClient, null), baseText + landed);
 }
 
 function structIds(update: Uint8Array): string[] {
@@ -150,12 +156,17 @@ function checkResult(run: {
   const typed = textOf(typing.source);
   // Each key exactly once, in order.
   expect(textOf(served)).toBe(typed);
-  expect(typed.length - baseText.length).toBe(
-    textOf(authority).length + n - baseText.length,
-  );
+  const owed = kind === "prefixed" ? n - n / 2 : n;
+  expect(typed.length).toBe(textOf(authority).length + owed);
   const foreign = foreignClients(update);
   if (kind === "native") expect(foreign).toHaveLength(0);
-  else {
+  else if (kind === "prefixed") {
+    // The first half is already in the seed, so one Yjs client holds the rest.
+    expect(foreign).toHaveLength(1);
+    expect(foreign.reduce((keys, [, clock]) => keys + clock, 0)).toBe(
+      n - n / 2,
+    );
+  } else {
     // One Yjs client per staging pass, holding every key once.
     expect(foreign).toHaveLength(passes);
     expect(foreign.reduce((keys, [, clock]) => keys + clock, 0)).toBe(n);
@@ -292,9 +303,13 @@ function assertLinear(
   }
 }
 
-export function defineHeldEditPassCases(sizes: readonly number[]): void {
-  for (const kind of ["native", "rebuilt"] as const) {
+export function defineHeldEditPassCases(all: readonly number[]): void {
+  // The prefixed seed runs up to 100 keys, also in the nightly measure.
+  const sizesFor = (kind: Seed) =>
+    kind === "prefixed" ? all.filter((n) => n <= 100) : all;
+  for (const kind of ["native", "rebuilt", "prefixed"] as const) {
     const limits = kind === "native" ? nativeLimits : rebuiltLimits;
+    const sizes = sizesFor(kind);
 
     it(`install on a ${kind} seed is linear and writes every key once`, () => {
       const by: Record<number, Counts> = {};
@@ -361,7 +376,8 @@ export function defineHeldEditPassCases(sizes: readonly number[]): void {
     });
   }
 
-  for (const kind of ["native", "rebuilt"] as const) {
+  for (const kind of ["native", "rebuilt", "prefixed"] as const) {
+    const sizes = sizesFor(kind);
     it(`the install on a ${kind} seed visits each earlier write a fixed number of times`, () => {
       for (const n of sizes) {
         const run = install(heldTyping(n), kind, new OwedBodyWork());
@@ -369,9 +385,10 @@ export function defineHeldEditPassCases(sizes: readonly number[]): void {
         expect(run.counts.visits, `visits at ${n}`).toBeLessThanOrEqual(2 * n);
         // On a rebuilt seed each write is still one visit; `canReuse` makes two
         // containment checks in it, so the count is 2(n-1) for n-1 visits.
-        expect(run.counts.visits, `visits at ${n}`).toBe(
-          kind === "native" ? n - 1 : 2 * (n - 1),
-        );
+        if (kind !== "prefixed")
+          expect(run.counts.visits, `visits at ${n}`).toBe(
+            kind === "native" ? n - 1 : 2 * (n - 1),
+          );
       }
     });
 
