@@ -3,8 +3,9 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { centreOf, fixture } from "./support/fixtures.ts";
 
 // Browser regression: a chat mermaid diagram's fullscreen dialog takes focus
-// itself on open, and gives it back to the diagram showing a focus ring only
-// when the person opened it from the keyboard.
+// itself on open. A mouse press on the diagram leaves focus where it was, so
+// closing puts it back there and the block's toolbar stays hidden; a keyboard
+// open gives focus back to the diagram with its ring.
 //
 // Drives `src/__tests__/browser/mermaid-dialog-focus.html`: the real
 // `MermaidBlock`, its expand button and `MermaidFullscreenDialog`. Where focus
@@ -29,10 +30,18 @@ function showsFocusRing(locator: Locator): Promise<boolean> {
   return locator.evaluate((element) => element.matches(":focus-visible"));
 }
 
-test("a mouse open focuses the dialog, not Copy code, and one Escape leaves the diagram without a focus ring", async ({
+function toolbarOpacity(page: Page): Promise<string> {
+  return page
+    .locator(".tc-node-mermaid > .tc-node-block-toolbar")
+    .evaluate((element) => getComputedStyle(element).opacity);
+}
+
+test("a mouse open focuses the dialog, not Copy code, and one Escape puts focus back where it was", async ({
   page,
 }) => {
   await page.goto(fixture("mermaid-dialog-focus"));
+  const before = page.getByRole("button", { name: "Before the diagram" });
+  await before.click();
   await expect(diagram(page)).toBeVisible();
 
   const { x, y } = await centreOf(diagram(page));
@@ -44,8 +53,11 @@ test("a mouse open focuses the dialog, not Copy code, and one Escape leaves the 
   await page.keyboard.press("Escape");
 
   await expect(dialog(page)).toHaveCount(0);
-  await expect(diagram(page)).toBeFocused();
-  expect(await showsFocusRing(diagram(page))).toBe(false);
+  await expect(before).toBeFocused();
+  expect(await showsFocusRing(before)).toBe(false);
+  // With nothing in the block focused, its toolbar shows only on hover.
+  await page.mouse.move(0, 0);
+  await expect.poll(() => toolbarOpacity(page)).toBe("0");
 });
 
 test("a keyboard open returns focus to the diagram with its focus ring", async ({
