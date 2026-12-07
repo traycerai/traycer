@@ -1086,13 +1086,12 @@ async function stashPendingMessage(
   },
 ): Promise<string | null> {
   const recoveryId = pendingSandboxRecoveryDraftId(send.id);
+  const requireComplete = send.request.kind === "chat";
   const target = draftImageByteTargetForHost(
     send.request.kind === "chat"
       ? newChatBoundHostId(send.epicId)
       : boundMessageHostId(send),
   );
-  // The draft is created on the sandbox: it is listed in Drafts before its
-  // image reads settle.
   const outcome = await buildUnrecordedPromptHandoff({
     recovery: { draftId: recoveryId, settings: send.settings },
     ...prompt,
@@ -1103,7 +1102,11 @@ async function stashPendingMessage(
     returnedSandbox: destination,
     // The pending copy stays until the draft is saved.
     durability: "saved",
+    requireComplete,
   });
+  // The importer releases a timed-out read's reservation when it settles.
+  // Let the pending return retry even if that read never answers.
+  if (requireComplete && !outcome.complete) return null;
   // The pending copy and its image roots stay until the reads settle.
   await outcome.readsSettled;
   if (outcome.draftId === null || !boundReturnCurrent(send)) return null;
@@ -1247,6 +1250,7 @@ async function saveCapturedLandingDraft(
     return { kind: "none" };
   }
   let content = send.content;
+  let hasCrop = false;
   for (const {
     comment,
     source,
@@ -1260,7 +1264,8 @@ async function saveCapturedLandingDraft(
         : source.pageTitle || source.pageUrl;
     const caption = [comment, label].filter(Boolean).join(" — ");
     if (caption !== "") content = appendPromptQualification(content, caption);
-    if (imageHash !== null && imageFileName !== null)
+    if (imageHash !== null && imageFileName !== null) {
+      hasCrop = true;
       content = appendImageAttachmentAtoms(content, [
         {
           id: annotationId,
@@ -1271,11 +1276,14 @@ async function saveCapturedLandingDraft(
           b64content: null,
         },
       ]);
+    }
   }
   const draftId = await stashPendingMessage(send, destination, {
     content,
     browserAnnotations: [],
-    reason: "Your message wasn't sent. The capture card format was omitted.",
+    reason: hasCrop
+      ? "Your message wasn't sent. The capture is kept as an image."
+      : "Your message wasn't sent.",
   });
   if (draftId === null) return { kind: "none" };
   endPendingSandboxSend(id);

@@ -66,8 +66,9 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
-import { startImageWrite, sha256Hex } from "@/lib/composer/landing-image-store";
+import * as landingImageStore from "@/lib/composer/landing-image-store";
 import { resetDraftBlobTransportForTests } from "@/lib/drafts/draft-blob-transport";
+import { HANDOFF_IMAGE_RESOLUTION_TIMEOUT_MS } from "@/lib/drafts/unrecorded-prompt-handoff";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -1444,7 +1445,7 @@ describe("a sandbox setup Fix file", () => {
       const log = "make test\ninstallation failed 🐙\n";
       const text = `${JSON.stringify({ versionId: source.versionId, buildId: source.buildId, log: "end" })}\n\n${log}`;
       const bytes = new TextEncoder().encode(text);
-      const hash = await sha256Hex(bytes);
+      const hash = await landingImageStore.sha256Hex(bytes);
       const withFile = {
         type: "doc",
         content: [
@@ -3708,7 +3709,7 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
       format === "png"
         ? IMAGE_BYTES
         : new TextEncoder().encode("RIFF\u0004\u0000\u0000\u0000WEBP");
-    const hash = await startImageWrite().put(bytes);
+    const hash = await landingImageStore.startImageWrite().put(bytes);
     return {
       kind: "browser-annotation",
       annotationId: "capture-1",
@@ -3860,12 +3861,83 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
       ).toEqual([capture.imageHash]);
       const caption = composerDisplayPlainText(recovered.content);
       expect(caption).toContain("Check this element — Board");
-      expect(caption).toContain("The capture card format was omitted.");
+      expect(caption).toContain("The capture is kept as an image.");
       if (destination === "occupied task draft")
         expect(
           useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
             ?.content,
         ).toEqual(OCCUPIED_NEW_CHAT_CONTENT);
+    },
+  );
+
+  it.each(["timed-out", "refused"] as const)(
+    "keeps a capture and retries after a %s recovery image read",
+    async (failure) => {
+      onTestFinished(installImmediateExclusiveLocks());
+      const capture = await capturedMessage("png");
+      const hash = capture.imageHash;
+      if (hash === null) throw new Error("Expected a capture crop");
+      seedCapture(capture, true);
+      mocks.createSandbox.mockResolvedValue(CREDITS_REFUSED);
+      mount();
+      await screen.findByTestId("sandbox-refusal-line");
+
+      const read = vi.spyOn(landingImageStore, "getImageBytes");
+      onTestFinished(() => read.mockRestore());
+      const held = Promise.withResolvers<Uint8Array<ArrayBuffer> | undefined>();
+      if (failure === "timed-out") {
+        vi.useFakeTimers();
+        onTestFinished(() => {
+          vi.useRealTimers();
+        });
+        read.mockReturnValueOnce(held.promise);
+        await act(async () => {
+          returnPendingSandboxSendToDraft(SEND_ID);
+          await vi.advanceTimersByTimeAsync(
+            HANDOFF_IMAGE_RESOLUTION_TIMEOUT_MS,
+          );
+        });
+        vi.useRealTimers();
+      } else {
+        read.mockRejectedValueOnce(
+          new DOMException("Read refused", "NotReadableError"),
+        );
+        act(() => {
+          returnPendingSandboxSendToDraft(SEND_ID);
+        });
+      }
+
+      const recoveryId = pendingSandboxRecoveryDraftId(SEND_ID);
+      const recovered = () =>
+        useLandingDraftStore
+          .getState()
+          .drafts.filter((draft) => draft.id === recoveryId);
+      expect(
+        await screen.findByText(
+          "Couldn't return your message. It is still kept here.",
+        ),
+      ).toBeDefined();
+      expect(read).toHaveBeenCalledWith(hash);
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID]?.request,
+      ).toMatchObject({ browserAnnotations: [capture] });
+      expect(landingLiveImageRootHashes().has(hash)).toBe(true);
+      expect(recovered()).toEqual([]);
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Cancel the message" }),
+      );
+      await waitFor(() => {
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID],
+        ).toBeUndefined();
+      });
+      if (failure === "timed-out") held.resolve(undefined);
+      expect(
+        recovered().map((draft) =>
+          imageNodes(draft.content).map((node) => node.attrs?.hash),
+        ),
+      ).toEqual([[hash]]);
     },
   );
 
@@ -3962,7 +4034,7 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
   });
 
   it("inlines the bytes from this device when the sandbox does not take images by hash, leaving no hash-only node", async () => {
-    const hash = await startImageWrite().put(IMAGE_BYTES);
+    const hash = await landingImageStore.startImageWrite().put(IMAGE_BYTES);
     seed({
       ...SEEDED,
       send: { content: withImage(hash) },
@@ -3989,7 +4061,7 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
   });
 
   it("uploads the image to the sandbox before the create, and sends by hash, when it takes them", async () => {
-    const hash = await startImageWrite().put(IMAGE_BYTES);
+    const hash = await landingImageStore.startImageWrite().put(IMAGE_BYTES);
     seed({
       ...SEEDED,
       send: { content: withImage(hash) },
