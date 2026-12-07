@@ -155,7 +155,15 @@ function useHtmlScrollRestore(options: {
       if (scrollRef.current?.path !== path) scrollRef.current = null;
     },
     onHtmlScroll: (scroll) => {
-      if (provenPage !== null && paneVisible)
+      // Ignore reports from a hidden pane or from a replacement document whose
+      // deferred restore has not yet been dispatched (e.g. a background reload
+      // zoomed while unselected), while still accepting trailing reports from a
+      // concealed document that has not reloaded.
+      if (
+        provenPage !== null &&
+        paneVisible &&
+        restoredPageRef.current === provenPage
+      )
         scrollRef.current = { path: provenPage.path, scroll };
     },
   };

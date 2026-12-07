@@ -496,6 +496,31 @@ describe("the reader's place across a reload", () => {
       onlyIfAtTop: false,
     });
   });
+
+  it("keeps the pre-reload position across an unselected tab reload while still accepting trailing reports before reload", () => {
+    const { report, setVisibility } = renderPages({ pages: TWO_PAGES });
+    const bridge = realBridge();
+    const restore = vi.spyOn(bridge, "restoreHtmlScroll");
+    act(() => frameProps().onBridge?.(bridge));
+    load(report, "index.html");
+    act(() => frameProps().onHtmlScroll?.(PLACE));
+
+    // Switch away within the same pane (paneVisible stays true).
+    setVisibility({ paneVisible: true, tabSelected: false });
+    const trailing = { top: 1450, left: 0, anchor: PLACE.anchor };
+    act(() => frameProps().onHtmlScroll?.(trailing));
+
+    // A reload completes while unselected and the replacement document emits a
+    // scroll report (e.g. from zoom adjustment) before the deferred restore.
+    load(report, "index.html");
+    act(() => frameProps().onHtmlScroll?.({ top: 60, left: 0, anchor: null }));
+    expect(restore).not.toHaveBeenCalled();
+
+    setVisibility({ paneVisible: true, tabSelected: true });
+    expect(restore).toHaveBeenCalledExactlyOnceWith(trailing, {
+      onlyIfAtTop: false,
+    });
+  });
 });
 
 describe("the More actions menu", () => {

@@ -276,7 +276,11 @@ function render(): void {
         <TooltipProvider>
           <PaneVisibilityContext value={paneVisible}>
             <TabBodySelectedContext value={tabSelected}>
-              <div className={wrapperClass} style={{ height: TILE_HEIGHT_PX }}>
+              <div
+                data-testid="frame-wrapper"
+                className={wrapperClass}
+                style={{ height: TILE_HEIGHT_PX }}
+              >
                 <HtmlArtifactFrame
                   source={sources[currentVersion]}
                   title={FRAME_TITLE}
