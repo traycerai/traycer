@@ -200,6 +200,12 @@ export interface ElectronTabs {
   isTabViewed(tabId: string): boolean | null;
   /** Every guest this stream has provisioned and not retired. */
   liveTabs(): readonly BrowserViewNativeTabCapability[];
+  /** Whether this stream owns a host-accepted primary tab (or is finishing its close). */
+  hasLivePrimaryTab(): boolean;
+  /** Marks a closed primary tab registration retired after last-tab cookie flush completes. */
+  retireClosedPrimaryRegistration(
+    capability: BrowserViewNativeTabCapability,
+  ): void;
   hasDemand(): boolean;
   replayBindings(): void;
   connect(): void;
@@ -261,6 +267,8 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
    * tasks later it arrives.
    */
   let releasesInFlight = 0;
+  let primaryReleasesInFlight = 0;
+  const closedPrimaryRegistrationIds = new Set<string>();
   const holdingDemand = <T>(release: Promise<T>): Promise<T> => {
     releasesInFlight += 1;
     return release.finally(() => {
@@ -489,6 +497,9 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
     }
     if (requestIdByTabKey.get(tabKey) === birth.create.requestId) {
       requestIdByTabKey.delete(tabKey);
+    }
+    if (birth.provisioned !== null) {
+      closedPrimaryRegistrationIds.delete(birth.provisioned.registrationId);
     }
     if (notifyReleased && birth.provisioned !== null) {
       options.onTabReleased(
@@ -757,8 +768,18 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
       if (birth.provisioned?.registrationId !== frame.registrationId) {
         return Promise.resolve();
       }
+      const keepPrimaryDuringRelease =
+        birth.create.profile === "primary" &&
+        acceptedProvisioning(birth)?.registrationId === frame.registrationId &&
+        !closedPrimaryRegistrationIds.has(frame.registrationId);
+      if (keepPrimaryDuringRelease) primaryReleasesInFlight += 1;
       retireBirth(birth, false);
-      return releaseBirth(birth);
+      const pendingRelease = releaseBirth(birth);
+      return keepPrimaryDuringRelease
+        ? pendingRelease.finally(() => {
+            primaryReleasesInFlight -= 1;
+          })
+        : pendingRelease;
     };
     return birth.provisioned === null
       ? birth.settled.then(releaseProvisioned)
@@ -1073,6 +1094,38 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
           ? []
           : [provisioned];
       }),
+    hasLivePrimaryTab: () => {
+      if (disposed) return false;
+      if (primaryReleasesInFlight > 0) return true;
+      for (const birth of birthByRequestId.values()) {
+        const accepted = acceptedProvisioning(birth);
+        if (
+          birth.create.profile === "primary" &&
+          accepted !== null &&
+          !closedPrimaryRegistrationIds.has(accepted.registrationId)
+        ) {
+          return true;
+        }
+      }
+      return false;
+    },
+    retireClosedPrimaryRegistration: (capability) => {
+      if (capability.hostId !== options.hostId) return;
+      const birth = findProvisionedBirth(
+        birthByRequestId.values(),
+        options.hostId,
+        capability.sessionId,
+        capability.tabId,
+      );
+      if (
+        birth === null ||
+        birth.create.profile !== "primary" ||
+        birth.provisioned?.registrationId !== capability.registrationId
+      ) {
+        return;
+      }
+      closedPrimaryRegistrationIds.add(capability.registrationId);
+    },
     isTabViewed: (tabId) => {
       for (const birth of birthByRequestId.values()) {
         if (birth.create.tabId !== tabId) continue;
@@ -1089,6 +1142,7 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
       connectionGeneration += 1;
       coordinator?.retireAll();
       retireEveryBirth();
+      closedPrimaryRegistrationIds.clear();
     },
     dispose: () => {
       disposed = true;
@@ -1098,6 +1152,7 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
       disposeCaptureSubscriptions?.();
       disposeCaptureSubscriptions = null;
       retireEveryBirth();
+      closedPrimaryRegistrationIds.clear();
       disposeStatusSubscription?.();
       disposeStatusSubscription = null;
       disposeTransferSubscription?.();

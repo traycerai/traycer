@@ -28,6 +28,7 @@ import {
 } from "./browser-view-ipc-payload";
 import type { IpcManagedWindow } from "./runner-ipc-bridge";
 import { BrowserViewManager } from "../browser-view/browser-view-manager";
+import { observeNativeTabClosed } from "../browser-view/native-tab-close-observer";
 import type {
   BrowserViewGuestAttachResult,
   BrowserViewPopupCreateWindowOptions,
@@ -971,6 +972,12 @@ export function registerBrowserViewIpc(
       return release === null ? null : { windowId: record.windowId, release };
     },
   });
+  const stopObservingNativeTabClosed = observeNativeTabClosed(
+    manager,
+    (capability) => {
+      sessions.notifyNativeTabClosed(capability);
+    },
+  );
 
   /**
    * The real tabs' tunnel network: one listener and credential per remote
@@ -1612,6 +1619,7 @@ export function registerBrowserViewIpc(
     desktopControl.dispose();
     bridge.authSession.off("change", followAccountForRemoteTabs);
     stopFollowingDirectoryForRemoteTabs();
+    stopObservingNativeTabClosed();
     createdRemoteNetworks.dispose();
     sessions.dispose();
     manager.dispose();
