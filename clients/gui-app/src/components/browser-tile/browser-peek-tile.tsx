@@ -658,6 +658,9 @@ function ScreencastPeekSurface(props: {
       ? {}
       : screencastArmedInputAttributes(inputOwnerId)),
     autoComplete: "off",
+    // Without a hint the soft keyboard's action key can be "Next", which moves
+    // focus to the app's next field instead of sending Enter to the page.
+    enterKeyHint: "enter" as const,
     disabled: props.showStartPage,
     className: "pointer-events-none absolute left-0 top-0 size-px opacity-0",
     ...session.imeHandlers,

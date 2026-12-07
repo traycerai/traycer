@@ -241,6 +241,27 @@ describe("BrowserPeekTile on a coarse pointer", () => {
     expect(framesOfKind(stream, "goBack")).toHaveLength(1);
   });
 
+  it("asks the soft keyboard for an Enter key on both of the page's key inputs", () => {
+    renderPeekTile(
+      <BrowserPeekTile
+        scope={{ kind: "epic", epicId: "epic-1" }}
+        visible={hookState.visible}
+        onConvertToPip={() => {}}
+        onRequestNewTab={null}
+        onRequestCloseTab={null}
+        node={PEEK_NODE}
+        completeMeans="ended"
+      />,
+    );
+
+    expect(imeInput().getAttribute("enterkeyhint")).toBe("enter");
+    expect(
+      screen
+        .getByRole("textbox", { name: "Browser IME input 2" })
+        .getAttribute("enterkeyhint"),
+    ).toBe("enter");
+  });
+
   it.each([true, false])(
     "uses address Enter focus behavior for text-focus readiness=%s",
     (supported) => {

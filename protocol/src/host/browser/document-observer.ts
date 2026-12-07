@@ -8,6 +8,12 @@ export const BROWSER_DOCUMENT_MARKED_END_BINDING =
   "traycerMarkedCompositionEnded";
 export const READ_DOCUMENT_TEXT_FOCUS =
   "globalThis.traycerReadDocumentTextFocus?.()";
+/**
+ * One frame's step of a tap's read, evaluated in that frame's isolated world
+ * without `returnByValue`: the frame element focus continues into, or whether
+ * the focused element takes text.
+ */
+export const READ_FOCUS_STEP = `(${MARKED_COMPOSITION_WATCH_POLICY_SOURCE}).focusStep()`;
 
 export const browserDocumentTextFocusSchema = lazySchema(() =>
   z
@@ -50,8 +56,9 @@ export const BROWSER_DOCUMENT_OBSERVER_SOURCE = `(() => {
   let pin = null;
   const { activeEditable, readTextFocus, canResume, observesEnd } = ${MARKED_COMPOSITION_WATCH_POLICY_SOURCE};
   const onFocusIn = () => reportScope(false);
-  // Removing the focused field fires no focus event.
-  const removals = new MutationObserver(onFocusIn);
+  // Removing the focused field, or making it read-only or disabled, fires no
+  // focus event.
+  const fieldChanges = new MutationObserver(onFocusIn);
   const onFocusOut = (event) => {
     if (event.composedPath()[0] === focusTarget) {
       focusTarget = null;
@@ -81,11 +88,16 @@ export const BROWSER_DOCUMENT_OBSERVER_SOURCE = `(() => {
     };
     for (const root of focus.roots) watch(root, [["focusin", onFocusIn], ["focusout", onFocusOut]]);
     for (const frame of focus.frames) watch(frame, [["load", onFocusIn]]);
-    removals.disconnect();
+    fieldChanges.disconnect();
     if (focus.editable) {
       // A frame's window watches its document; a shadow root watches itself.
+      // Subtree attributes include an ancestor's disabled or contenteditable.
       for (const root of [window, ...focus.roots]) {
-        removals.observe(root.document ?? root, { childList: true, subtree: true });
+        fieldChanges.observe(root.document ?? root, {
+          childList: true,
+          subtree: true,
+          attributeFilter: ["readonly", "disabled", "contenteditable", "type"],
+        });
       }
     }
     if (targetToken !== reportedTargetToken || focus.editable !== editable) {
