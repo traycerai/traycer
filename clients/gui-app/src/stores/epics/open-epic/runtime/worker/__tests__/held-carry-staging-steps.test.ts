@@ -9,7 +9,11 @@ import {
   type RendererBodyCutRef,
 } from "../renderer-body-cut";
 import { BodyCarryAttempt, OwedBodyWork } from "../owed-body-work";
-import { BodyCarryBatch } from "../stage-body-carries";
+import {
+  BodyCarryBatch,
+  extendBodyCarryBatch,
+  stageBodyCarries,
+} from "../stage-body-carries";
 import { inspectBodyCarrySources } from "../body-carry-source-reader";
 
 const artifactId = "steps-artifact";
@@ -85,7 +89,7 @@ function heldCarries(n: number, script: readonly string[] | null) {
     if (captured === null) throw new Error("capture");
     return { work, sourceBinding: "binding", source: captured, authored: cut };
   });
-  return { base, typed: leaf(source).toJSON(), carries };
+  return { base, source, typed: leaf(source).toJSON(), carries };
 }
 
 type Seed = "native" | "rebuilt";
@@ -139,6 +143,70 @@ function stageInChunks(
     placed: result.placedCarries.length,
   };
 }
+
+/**
+ * `place` refuses a carry the candidate cannot hold, here a candidate with
+ * pending structs: a later key's structs reached it before the key they
+ * follow. The first stage then reports that carry unplaced, and extending a
+ * batch with it reports "partial". Nothing is sent, so the next attempt
+ * stages every owed key again on a clean candidate.
+ */
+it("reports a carry the candidate cannot hold as unplaced, and an extension with it as partial", () => {
+  const { base, source, carries } = heldCarries(3, null);
+  const seed = doc(nativeSeedClient, base);
+  const candidate = doc(401, Y.encodeStateAsUpdate(seed));
+  const authority = Y.snapshot(seed);
+  const attempt = new BodyCarryAttempt();
+  const batch = new BodyCarryBatch(
+    artifactId,
+    { candidate, authority, attempt },
+    inspectBodyCarrySources(
+      artifactId,
+      carries.map(({ source: cut }) => cut),
+    ).intervals,
+    authority,
+  );
+  batch.stage([carries[0]]);
+  expect(batch.result().placedCarries).toEqual([carries[0]]);
+
+  const afterB = doc(303, base);
+  Y.applyUpdate(afterB, carries[0].source.localUpdate);
+  Y.applyUpdate(afterB, carries[1].source.localUpdate);
+  Y.applyUpdate(
+    candidate,
+    Y.encodeStateAsUpdate(source, Y.encodeStateVector(afterB)),
+  );
+  expect(candidate.store.pendingStructs).not.toBeNull();
+  const firstStage = stageBodyCarries(
+    artifactId,
+    { candidate, authority, attempt },
+    [carries[1]],
+  );
+  expect(firstStage.unplacedCarries).toEqual([carries[1]]);
+
+  expect(
+    extendBodyCarryBatch(artifactId, batch, [carries[0]], [carries[1]]),
+  ).toBe("partial");
+  const left = batch.result();
+  expect(left.unplacedCarries).toContain(carries[1]);
+  expect(left.placedCarries).not.toContain(carries[1]);
+
+  const retry = stageBodyCarries(
+    artifactId,
+    {
+      candidate: doc(402, Y.encodeStateAsUpdate(seed)),
+      authority,
+      attempt: new BodyCarryAttempt(),
+    },
+    [carries[0], carries[1]],
+  );
+  expect(retry.placedCarries).toEqual([carries[0], carries[1]]);
+  const retried = doc(502, base);
+  if (retry.update !== null) Y.applyUpdate(retried, retry.update);
+  expect(retried.getXmlFragment(bodyName).toJSON()).toBe(
+    "<paragraph>published wordsab</paragraph>",
+  );
+});
 
 /**
  * Client ids are random and Yjs orders clients by id, so nothing here depends

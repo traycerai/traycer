@@ -4005,13 +4005,13 @@ export function createOpenEpicStore(
           tailCarries,
         );
         if (extended === "refused") return null;
-        const carries = [...staging.carries, ...tailCarries];
-        staging.carries = carries;
-        assertOwedBodyCandidateCanInstall(artifactId, staging.candidate);
         if (extended === "partial") {
           releaseHeldStaging();
           return null;
         }
+        const carries = [...staging.carries, ...tailCarries];
+        staging.carries = carries;
+        assertOwedBodyCandidateCanInstall(artifactId, staging.candidate);
         const { attempt, candidate } = staging;
         return {
           ...extended,
