@@ -368,45 +368,13 @@ describe("runDoctor when an RPC status probe times out", () => {
     expect(issue?.terminalCommand).toBeNull();
   });
 
-  it("names the account, not the host, when the host's own door refuses the sign-in as not a member of its team", async () => {
-    const websocketUrl = `ws://127.0.0.1:${port}/rpc`;
-    const { hostFatalError } =
-      await import("../../../../shared/host-transport/ws-rpc-client");
-    stageWedgedHost(
-      websocketUrl,
-      async () => {
-        throw hostFatalError(
-          {
-            kind: "fatalError",
-            details: {
-              code: "TEAM_MEMBERSHIP_REQUIRED",
-              reason: "team membership required",
-              incompatibleMethods: null,
-              upgradeGuidance: null,
-            },
-          },
-          "r1",
-          "host.status",
-          "beforeRequest",
-        );
-      },
-      "1.2.0",
-    );
-    const { runDoctor } = await import("../engine");
-    const result = await runDoctor({
-      environment: "production",
-      portConflictDeps: {
-        platform: "darwin",
-        runCommand: async () => null,
-      },
-    });
-
-    expect(
-      result.issues.filter(
-        (issue) => issue.details?.websocketUrl !== undefined,
-      ),
-    ).toEqual([
-      {
+  // A current host names the door's reason with the membership code; an older
+  // host sends the code alone, as its refusal of the token.
+  it.each([
+    {
+      frame: "names its reason, as a current host's does",
+      doorReason: { doorReason: "membership_removed" },
+      expected: {
         code: "TEAM_MEMBERSHIP_REQUIRED",
         severity: "warning",
         title: "This account is not a member of this computer's team",
@@ -414,10 +382,69 @@ describe("runDoctor when an RPC status probe times out", () => {
           "This computer belongs to a team. This account is not a member. Switch accounts to use Traycer here.",
         fixAction: null,
         terminalCommand: "traycer login",
-        details: { websocketUrl, rpcCode: "TEAM_MEMBERSHIP_REQUIRED" },
+        rpcCode: "TEAM_MEMBERSHIP_REQUIRED",
       },
-    ]);
-  });
+    },
+    {
+      frame: "names no reason, as an older host's does",
+      doorReason: {},
+      expected: {
+        code: "PORT_UNREACHABLE",
+        severity: "error",
+        title: "Host endpoint not answering RPC",
+        message:
+          "The host's port is open but it did not complete an RPC handshake (RPC_ERROR). Restart the service.",
+        fixAction: "host-restart",
+        terminalCommand: "traycer host restart",
+        rpcCode: "RPC_ERROR",
+      },
+    },
+  ] as const)(
+    "reads the host door's membership refusal that $frame",
+    async ({ doorReason, expected }) => {
+      const websocketUrl = `ws://127.0.0.1:${port}/rpc`;
+      const { hostFatalError } =
+        await import("../../../../shared/host-transport/ws-rpc-client");
+      stageWedgedHost(
+        websocketUrl,
+        async () => {
+          throw hostFatalError(
+            {
+              kind: "fatalError",
+              details: {
+                code: "TEAM_MEMBERSHIP_REQUIRED",
+                reason:
+                  "Session grant was not issued for a member of this host's team",
+                incompatibleMethods: null,
+                upgradeGuidance: null,
+                retryable: false,
+                ...doorReason,
+              },
+            },
+            "r1",
+            "host.status",
+            "beforeRequest",
+          );
+        },
+        "1.2.0",
+      );
+      const { runDoctor } = await import("../engine");
+      const result = await runDoctor({
+        environment: "production",
+        portConflictDeps: {
+          platform: "darwin",
+          runCommand: async () => null,
+        },
+      });
+
+      const { rpcCode, ...issue } = expected;
+      expect(
+        result.issues.filter(
+          (reported) => reported.details?.websocketUrl !== undefined,
+        ),
+      ).toEqual([{ ...issue, details: { websocketUrl, rpcCode } }]);
+    },
+  );
 
   it("keeps the generic restart advice when the host answered the RPC with an error", async () => {
     stageWedgedHost(`ws://127.0.0.1:${port}/rpc`, "envelope", "1.0.0");

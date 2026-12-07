@@ -58,6 +58,7 @@ import {
   callHostRpcAtEndpoint,
   hostRpcGateEndingOf,
 } from "../internal/host-rpc";
+import { isNamedTeamMembershipRefusal } from "../internal/local-open-auth";
 import { readCliAuthModeSync } from "@traycer/protocol/config/managed-cli-auth";
 import type { HostStatusCrossHostMessaging } from "@traycer/protocol/host/status/contracts";
 import { resolveHostAuth } from "../internal/host-auth";
@@ -69,10 +70,7 @@ import {
   earlierRefusalOf,
   finalRefusalOf,
 } from "../../../shared/host-transport/retrying-messenger";
-import {
-  TEAM_MEMBERSHIP_REQUIRED,
-  TEAM_MEMBERSHIP_REQUIRED_MESSAGE,
-} from "../../../shared/host-transport/local-open-auth";
+import { TEAM_MEMBERSHIP_REQUIRED_MESSAGE } from "../../../shared/host-transport/local-open-auth";
 import { isRpcRequestTimeout } from "../../../shared/host-transport/rpc-request-timeout";
 import type { HostTransportEndpoint } from "../../../shared/host-transport/ws-rpc-client";
 import {
@@ -1759,8 +1757,8 @@ function hostRejectedCredentialsIssue(
 /**
  * The stored sign-in is not a member of the team this computer belongs to,
  * whether authn refused its host-only token or the host's own door refused
- * it. The account is at fault and the host is not: no restart, and the fix is
- * the sign-in.
+ * it and named its reason. The refusal is about the account, not the host:
+ * no restart, and the fix is the sign-in.
  */
 function notAMemberIssue(
   websocketUrl: string | null,
@@ -1870,7 +1868,10 @@ async function probeHostRpc(
     const earlier = earlierRefusalOf(caught);
     const err = earlier ?? finalRefusalOf(caught);
     if (err instanceof HostRpcError) {
-      if (err.fatalDetails?.code === TEAM_MEMBERSHIP_REQUIRED)
+      if (
+        err.fatalDetails !== null &&
+        isNamedTeamMembershipRefusal(err.fatalDetails)
+      )
         return notAMemberIssue(websocketUrl, err.fatalDetails.code);
       if (err.code === "UNAUTHORIZED") {
         const issue = hostRejectedCredentialsIssue(websocketUrl, err.code);

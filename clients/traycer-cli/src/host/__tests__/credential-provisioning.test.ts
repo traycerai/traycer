@@ -539,6 +539,9 @@ const TOKEN_EXPIRED_REFUSAL = {
   doorReason: "token_expired",
 } as const;
 
+const NOT_A_MEMBER_MESSAGE =
+  "traycer: This computer belongs to a team. This account is not a member. Switch accounts to use Traycer here. Run `traycer login` to switch accounts.";
+
 function probeSignal(): AbortSignal {
   const signal = mocks.createStoreBackedRevalidatorMock.mock.calls[0][0].signal;
   if (signal === null) {
@@ -548,6 +551,15 @@ function probeSignal(): AbortSignal {
 }
 
 function fatalReason(reason: string, code: string): StreamCloseReason {
+  return doorFatalReason(reason, code, {});
+}
+
+/** A fatal close with what a host's door adds to it. */
+function doorFatalReason(
+  reason: string,
+  code: string,
+  door: Pick<FatalErrorDetails, "doorReason" | "retryable">,
+): StreamCloseReason {
   return {
     kind: "fatalError",
     signInVerdict: null,
@@ -556,6 +568,7 @@ function fatalReason(reason: string, code: string): StreamCloseReason {
       reason,
       incompatibleMethods: null,
       upgradeGuidance: null,
+      ...door,
     },
   };
 }
@@ -987,16 +1000,27 @@ describe("provisionInstalledHostCredential", () => {
     {
       name: "a version refusal",
       code: "INCOMPATIBLE",
+      door: {},
       expected: { kind: "unsupported" } as HostCredentialProvisionOutcome,
     },
     {
-      name: "a team admission refusal",
+      name: "a team admission refusal that names the door's reason, as a current host's does",
       code: "TEAM_MEMBERSHIP_REQUIRED",
+      door: { doorReason: "membership_removed", retryable: false },
       expected: { kind: "not-a-member" } as HostCredentialProvisionOutcome,
     },
-  ])(
+    {
+      name: "a team admission refusal with no door reason, as an older host's is",
+      code: "TEAM_MEMBERSHIP_REQUIRED",
+      door: {},
+      expected: {
+        kind: "error",
+        message: NOT_A_MEMBER_MESSAGE,
+      } as HostCredentialProvisionOutcome,
+    },
+  ] as const)(
     "reports $name ahead of a first host-token mint refused as not admitted",
-    async ({ code, expected }) => {
+    async ({ code, door, expected }) => {
       const ownershipReads: string[] = [];
       vi.stubGlobal(
         "fetch",
@@ -1038,7 +1062,7 @@ describe("provisionInstalledHostCredential", () => {
               // The sign-in's allowance is read once the mint is refused.
               session.emitStatus(
                 "closed",
-                fatalReason("the host named the cause", code),
+                doorFatalReason("the host named the cause", code, door),
                 null,
               );
             })();
@@ -1840,7 +1864,8 @@ describe("provisionInstalledHostCredential", () => {
     );
 
     expect(outcome).toEqual<HostCredentialProvisionOutcome>({
-      kind: "not-a-member",
+      kind: "error",
+      message: NOT_A_MEMBER_MESSAGE,
     });
     expect(mocks.sessions).toHaveLength(1);
     expectCleanTeardown(clearIntervalSpy);

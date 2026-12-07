@@ -1,4 +1,7 @@
-import { localTeamAdmissionCliError } from "../internal/local-open-auth";
+import {
+  isNamedTeamMembershipRefusal,
+  localTeamAdmissionCliError,
+} from "../internal/local-open-auth";
 import {
   acquireCliSignIn,
   cliReleasedSignOn,
@@ -20,7 +23,6 @@ import {
   type ReleasedSignOn,
 } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { readLeaseBearer } from "../../../shared/auth/bearer-source";
-import { TEAM_MEMBERSHIP_REQUIRED } from "../../../shared/host-transport/local-open-auth";
 import type {
   RevalidateOutcome,
   StreamAuthRevalidator,
@@ -123,7 +125,7 @@ export type HostCredentialProvisionOutcome =
   | { readonly kind: "unauthorized" }
   // The computer is a team's and the stored sign-in is not a member of it:
   // authn refused the host-only token for that reason, or the host's own door
-  // refused the session.
+  // refused the session and named its reason.
   | { readonly kind: "not-a-member" }
   // Unexpected throw; the message is diagnostic only.
   | { readonly kind: "error"; readonly message: string };
@@ -977,7 +979,7 @@ export async function provisionInstalledHostCredential(
             ) {
               return { kind: "host-update-required" };
             }
-            if (reason.details.code === TEAM_MEMBERSHIP_REQUIRED)
+            if (isNamedTeamMembershipRefusal(reason.details))
               return { kind: "not-a-member" };
             const admissionError = localTeamAdmissionCliError(reason.details);
             if (admissionError !== null)
