@@ -2487,6 +2487,7 @@ function createEpicSessionController(): EpicSessionController {
     };
     const commitReplacement = (): void => {
       if (run.cancelled) return;
+      if (replaceUnreadyLivePoolWinner()) return;
       if (settled) {
         if (
           installPhase === "reading" &&
@@ -2624,6 +2625,32 @@ function createEpicSessionController(): EpicSessionController {
       // outgoing session is still reading its pending writes.
       settled = false;
       run.cleanup();
+      bumpRetry(entry);
+      return true;
+    }
+
+    function replaceUnreadyLivePoolWinner(): boolean {
+      if (
+        poolWinner === undefined ||
+        entry.session !== current ||
+        isEpicSessionHandleDead(poolWinner)
+      )
+        return false;
+      const state = poolWinner.store.getState();
+      if (
+        state.accessLost ||
+        state.epicDeleted !== null ||
+        state.poolTaskStatus === "refused" ||
+        state.poolTaskStatus === "replace" ||
+        state.hostTransportStatus === "closed" ||
+        (state.poolTaskStatus === "status-ready" && state.snapshotLoaded)
+      )
+        return false;
+      settled = false;
+      entry.poolRetry = {
+        deadline: deadlineAt ?? Date.now(),
+        mayRedial: poolRetry?.mayRedial ?? false,
+      };
       bumpRetry(entry);
       return true;
     }
