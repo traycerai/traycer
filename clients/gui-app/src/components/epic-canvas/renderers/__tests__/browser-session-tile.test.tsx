@@ -205,6 +205,7 @@ function sessionsContextValue() {
     canMaterializeElectron: harness.canMaterializeElectron,
     remoteDesktopAcceptance: harness.remoteDesktopAcceptance,
     remoteDesktopPlacementPending: harness.remoteDesktopPlacementPending,
+    reopenTabHere: null,
     openTabOnWindow: harness.openTabOnWindow,
     prepareOpenTabOnWindow: () => {
       throw new Error("not used");

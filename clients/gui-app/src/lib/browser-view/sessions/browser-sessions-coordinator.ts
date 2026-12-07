@@ -40,6 +40,7 @@ import {
 import {
   openBrowserSessionsSession,
   type BrowserSessionsSession,
+  type BrowserSessionsStatus,
 } from "@/lib/browser-view/sessions/browser-sessions-session";
 import {
   publishElectronTabBinding,
@@ -74,6 +75,17 @@ export type BrowserOpenTabOnWindowOutcome = Extract<
   BrowserSessionsUxServerFrame,
   { readonly kind: "openTabOnWindowResult" }
 >["result"];
+
+export type BrowserReopenTabHereOutcome = Extract<
+  BrowserSessionsUxServerFrame,
+  { readonly kind: "reopenTabHereResult" }
+>["result"];
+
+export type BrowserReopenTabHere = (
+  sessionId: string,
+  tabId: string,
+  targetWindowId: string | null,
+) => Promise<BrowserReopenTabHereOutcome>;
 
 export interface PreparedBrowserTabOpen extends PendingBrowserTabRequest {
   /** Null releases the caller on dismissal; an in-flight result is still cleaned up. */
@@ -149,6 +161,11 @@ export interface BrowserSessionsState {
     url: string,
     desktopWindowId: string,
   ) => Promise<BrowserOpenTabOnWindowOutcome>;
+  /**
+   * Reopens a tab drawn on another device where this client can reach it;
+   * `null` while the connection has not negotiated it (`browser.sessions@2.5`).
+   */
+  readonly reopenTabHere: BrowserReopenTabHere | null;
   /** Reserve presentation synchronously; send only after the canvas has opened it. */
   readonly prepareOpenTab: (
     url: string,
@@ -777,6 +794,8 @@ function createBrowserSessionsCoordinator(args: {
   const pendingOpens: PendingRequests<BrowserOpenedTab> = new Map();
   const pendingOpensOnWindow: PendingRequests<BrowserOpenTabOnWindowOutcome> =
     new Map();
+  const pendingReopens: PendingRequests<BrowserReopenTabHereOutcome> =
+    new Map();
   const pendingPreviews: PendingRequests<BrowserTabPreview> = new Map();
   // Request-only overlay. Publishing it through state would wake inventory consumers.
   const pendingPresentations = new Map<string, () => void>();
@@ -805,6 +824,7 @@ function createBrowserSessionsCoordinator(args: {
         | "canMaterializeElectron"
         | "remoteDesktopAcceptance"
         | "remoteDesktopPlacementPending"
+        | "reopenTabHere"
         | "connectionGeneration"
         | "errorMessage"
         | "inventoryReady"
@@ -1070,6 +1090,20 @@ function createBrowserSessionsCoordinator(args: {
       desktopWindowId,
     }));
 
+  const reopenTabHere: BrowserReopenTabHere = (
+    sessionId: string,
+    tabId: string,
+    targetWindowId: string | null,
+  ): Promise<BrowserReopenTabHereOutcome> =>
+    sendRequest(pendingReopens, null, (requestId) => ({
+      kind: "reopenTabHere",
+      hasBinaryPayload: false,
+      requestId,
+      sessionId,
+      tabId,
+      targetWindowId,
+    }));
+
   const captureTabPreview = (tabId: string): Promise<BrowserTabPreview> =>
     sendRequest(pendingPreviews, TAB_PREVIEW_TIMEOUT_MS, (requestId) => ({
       kind: "captureTabPreview",
@@ -1091,15 +1125,18 @@ function createBrowserSessionsCoordinator(args: {
     rejectPendingRequests(pendingViewports, closed);
     rejectPendingRequests(pendingOpens, closed);
     rejectPendingRequests(pendingOpensOnWindow, closed);
+    rejectPendingRequests(pendingReopens, closed);
     rejectPendingRequests(pendingPreviews, closed);
   };
 
-  const onStatus = (
-    next: BrowserSessionsLifecycle,
-    errorMessage: string | null,
-    continuity: StreamContinuity,
-    remoteDesktopPlacementPending: boolean,
-  ): void => {
+  const onStatus = (status: BrowserSessionsStatus): void => {
+    const {
+      lifecycle: next,
+      errorMessage,
+      continuity,
+      remoteDesktopPlacementPending,
+      supportsReopenTabHere,
+    } = status;
     const wasLive = lifecycle === "live" || heldLiveCycle;
     heldLiveCycle = false;
     lifecycle = next;
@@ -1139,6 +1176,8 @@ function createBrowserSessionsCoordinator(args: {
       inventoryReady: next === "live" && coordinator.state.inventoryReady,
       remoteDesktopAcceptance: nextAcceptance,
       remoteDesktopPlacementPending: nextPlacementPending,
+      reopenTabHere:
+        next === "live" && supportsReopenTabHere ? reopenTabHere : null,
       canMaterializeElectron: canMaterializeElectronTab(
         runtime,
         args.owner.hostId,
@@ -1224,6 +1263,7 @@ function createBrowserSessionsCoordinator(args: {
       pendingViewports,
       pendingOpens,
       pendingOpensOnWindow,
+      pendingReopens,
       pendingPreviews,
       onRemoteDesktopAcceptance: (acceptance) => {
         patchState({
@@ -1254,6 +1294,7 @@ function createBrowserSessionsCoordinator(args: {
       inventoryReady: false,
       remoteDesktopAcceptance: null,
       remoteDesktopPlacementPending: false,
+      reopenTabHere: null,
       canMaterializeElectron: canMaterializeElectronTab(
         runtime,
         args.owner.hostId,
@@ -1310,6 +1351,7 @@ function createBrowserSessionsCoordinator(args: {
       inventoryReady: false,
       remoteDesktopAcceptance: null,
       remoteDesktopPlacementPending: false,
+      reopenTabHere: null,
       canMaterializeElectron: canMaterializeElectronTab(
         args.runtime,
         args.owner.hostId,
@@ -1437,6 +1479,7 @@ function handleBrowserSessionsFrame(args: {
   readonly pendingViewports: PendingRequests<void>;
   readonly pendingOpens: PendingRequests<BrowserOpenedTab>;
   readonly pendingOpensOnWindow: PendingRequests<BrowserOpenTabOnWindowOutcome>;
+  readonly pendingReopens: PendingRequests<BrowserReopenTabHereOutcome>;
   readonly pendingPreviews: PendingRequests<BrowserTabPreview>;
   readonly onRemoteDesktopAcceptance: (
     acceptance: RemoteDesktopAcceptance,
@@ -1493,6 +1536,7 @@ function handleBrowserSessionsFrame(args: {
       surfaceTabOpenedFrame(frame, args.scope, args.hostId, args.presenters);
       return;
     case "reopenTabHereResult":
+      handleReopenTabHereResult(frame, args.pendingReopens);
       return;
     default: {
       // Unreachable: the union is the protocol's own UX projection, so the
@@ -1643,6 +1687,18 @@ function handleOpenTabOnWindowResult(
       frame.result.handoffToken,
     );
   }
+  pending.resolve(frame.result);
+}
+
+function handleReopenTabHereResult(
+  frame: Extract<
+    BrowserSessionsUxServerFrame,
+    { readonly kind: "reopenTabHereResult" }
+  >,
+  pendingReopens: PendingRequests<BrowserReopenTabHereOutcome>,
+): void {
+  const pending = pendingReopens.get(frame.requestId);
+  if (pending === undefined) return;
   pending.resolve(frame.result);
 }
 

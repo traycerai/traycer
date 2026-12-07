@@ -1,5 +1,6 @@
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import type {
+  BrowserReopenTabHere,
   BrowserSessionsState,
   PendingBrowserTabRequest,
   RemoteDesktopAcceptance,
@@ -19,6 +20,7 @@ import type { BrowserSessionInfo } from "@traycer/protocol/host/browser/contract
 import type { BrowserViewViewportPresetId } from "@traycer-clients/shared/platform/browser-view";
 import { isBrowserSessionsV1NoWindowBindingRefusal } from "@traycer-clients/shared/host-transport/browser-contracts-v1-bridge";
 import { ElectronTabSurface } from "./agent-browser-tile";
+import { BrowserNativeElsewhereSurface } from "./browser-native-elsewhere-surface";
 import {
   BrowserPeekTile,
   type BrowserPeekCompleteMeaning,
@@ -208,6 +210,8 @@ interface BrowserTabTileSurfaceProps extends BrowserTabTileProps {
    * which the note toasts before putting its button back.
    */
   readonly onShowHere: () => Promise<void>;
+  readonly remoteDesktopAcceptance: RemoteDesktopAcceptance | null;
+  readonly reopenTabHere: BrowserReopenTabHere | null;
   readonly remoteDesktopPlacementPending: boolean;
   readonly remoteWakeStatus: "pending" | "placed" | null;
 }
@@ -251,6 +255,47 @@ function tabBoundInAnotherWindow(
 }
 
 /**
+ * Whether a live Electron tab is drawn in a desktop app on another device,
+ * which only a reload can bring here. An accepted remote desktop's other
+ * windows count: the host moves a live tab between windows only on the
+ * host's own machine. A co-located desktop's other window is
+ * {@link tabBoundInAnotherWindow}'s case.
+ */
+function tabOpenOnAnotherDevice(
+  session: BrowserSessionInfo,
+  tab: BrowserSessionInfo["tabs"][number],
+  desktopWindowId: string | null,
+  remoteDesktopAcceptance: RemoteDesktopAcceptance | null,
+): boolean {
+  if (session.runtime.kind !== "electron" || tab.boundWindowId === null) {
+    return false;
+  }
+  if (remoteDesktopAcceptance?.accepted === true) {
+    return tab.boundWindowId !== remoteDesktopAcceptance.desktopWindowId;
+  }
+  return (
+    tab.nativePlacement?.locality === "remote" &&
+    tab.boundWindowId !== desktopWindowId
+  );
+}
+
+/** A session is one runtime, so any of its tabs on another device holds all of them there. */
+function sessionHeldOnAnotherDevice(
+  session: BrowserSessionInfo,
+  desktopWindowId: string | null,
+  remoteDesktopAcceptance: RemoteDesktopAcceptance | null,
+): boolean {
+  return session.tabs.some((tab) =>
+    tabOpenOnAnotherDevice(
+      session,
+      tab,
+      desktopWindowId,
+      remoteDesktopAcceptance,
+    ),
+  );
+}
+
+/**
  * The activation edge that asks the host to attach this tab on THIS window's
  * route: the body is on screen, this client could place a native tab on the
  * session's host, and no route has handed it a binding.
@@ -273,6 +318,8 @@ function shouldRequestTabAttach(args: {
   readonly session: BrowserSessionInfo | undefined;
   readonly tab: BrowserSessionInfo["tabs"][number] | undefined;
   readonly binding: ElectronTabBinding | null;
+  readonly desktopWindowId: string | null;
+  readonly remoteDesktopAcceptance: RemoteDesktopAcceptance | null;
   readonly hostReachable: boolean;
   /**
    * The host has already said it cannot place a tab in a window at all. Asking
@@ -288,6 +335,17 @@ function shouldRequestTabAttach(args: {
   if (!args.visible || !args.hostReachable) return false;
   if (args.session === undefined || args.tab === undefined) return false;
   if (args.binding !== null) return false;
+  // Looking never relocates: a session live on another device stays there
+  // until the reader presses Continue here.
+  if (
+    sessionHeldOnAnotherDevice(
+      args.session,
+      args.desktopWindowId,
+      args.remoteDesktopAcceptance,
+    )
+  ) {
+    return false;
+  }
   // A LIVE headless session is neither of the two cases above and must not
   // ask. `canMaterializeElectron` is a property of the CLIENT, not of the
   // session, so without this term every local agent-driven Playwright tile on
@@ -386,6 +444,8 @@ function BrowserTabTileSurface(props: BrowserTabTileSurfaceProps) {
         session={props.session}
         tab={props.tab}
         desktopWindowId={props.desktopWindowId}
+        remoteDesktopAcceptance={props.remoteDesktopAcceptance}
+        reopenTabHere={props.reopenTabHere}
         attachUnsupportedReason={props.attachUnsupportedReason}
         onShowHere={props.onShowHere}
         onRequestWake={props.onRequestWake}
@@ -421,6 +481,8 @@ function BrowserTabMissingBindingSurface(props: {
   readonly session: BrowserSessionInfo;
   readonly tab: BrowserSessionInfo["tabs"][number];
   readonly desktopWindowId: string | null;
+  readonly remoteDesktopAcceptance: RemoteDesktopAcceptance | null;
+  readonly reopenTabHere: BrowserReopenTabHere | null;
   readonly attachUnsupportedReason: string | null;
   readonly onShowHere: () => Promise<void>;
   readonly onRequestWake: () => void;
@@ -440,6 +502,29 @@ function BrowserTabMissingBindingSurface(props: {
   if (props.attachUnsupportedReason !== null) {
     return (
       <BrowserTabAttachUnsupportedNote reason={props.attachUnsupportedReason} />
+    );
+  }
+  if (
+    props.reopenTabHere !== null &&
+    tabOpenOnAnotherDevice(
+      props.session,
+      props.tab,
+      props.desktopWindowId,
+      props.remoteDesktopAcceptance,
+    )
+  ) {
+    return (
+      <BrowserNativeElsewhereSurface
+        sessionId={props.session.sessionId}
+        tabId={props.tab.tabId}
+        nativePlacement={props.tab.nativePlacement}
+        targetWindowId={
+          props.remoteDesktopAcceptance?.accepted === true
+            ? props.remoteDesktopAcceptance.desktopWindowId
+            : props.desktopWindowId
+        }
+        reopenTabHere={props.reopenTabHere}
+      />
     );
   }
   if (
@@ -853,6 +938,17 @@ function resolveRemoteDormantWakeTarget(args: {
   ) {
     return null;
   }
+  // A dormant sibling of a session live on another device would be split
+  // from it by a wake here.
+  if (
+    sessionHeldOnAnotherDevice(
+      session,
+      args.remoteAcceptance.desktopWindowId,
+      args.remoteAcceptance,
+    )
+  ) {
+    return null;
+  }
   if (tab.status !== "dormant") return null;
   return {
     sessionId: session.sessionId,
@@ -1234,6 +1330,8 @@ export function BrowserTabTile(props: BrowserTabTileProps) {
     session,
     tab,
     binding,
+    desktopWindowId,
+    remoteDesktopAcceptance: sessions.remoteDesktopAcceptance,
     hostReachable: reachability.status !== "unreachable",
     attachUnsupported: attachUnsupportedReason !== null,
     suppressRemoteTabAttach,
@@ -1307,7 +1405,9 @@ export function BrowserTabTile(props: BrowserTabTileProps) {
 
   return (
     <div className="flex h-full w-full min-h-0 flex-col">
-      {demotionNote.visible ? (
+      {/* Against a host that offers Continue here, a tab that left this
+          desktop shows where it went in the tile itself: no separate note. */}
+      {demotionNote.visible && sessions.reopenTabHere === null ? (
         <BrowserRuntimeDemotionNote
           hostLabel={reachability.hostLabel}
           onDismiss={demotionNote.dismiss}
@@ -1322,6 +1422,8 @@ export function BrowserTabTile(props: BrowserTabTileProps) {
           inventoryReady={sessions.inventoryReady}
           canMaterializeElectron={sessions.canMaterializeElectron}
           desktopWindowId={desktopWindowId}
+          remoteDesktopAcceptance={sessions.remoteDesktopAcceptance}
+          reopenTabHere={sessions.reopenTabHere}
           wakeRequested={wakeActive}
           wakeExpired={wakeExpired}
           onRequestWake={requestWake}

@@ -1,0 +1,134 @@
+import { useState } from "react";
+import type {
+  BrowserReopenTabHereRefusalReason,
+  BrowserTabNativePlacement,
+} from "@traycer/protocol/host/browser/contracts";
+import type { BrowserReopenTabHere } from "@/lib/browser-view/sessions/browser-sessions-coordinator";
+import { isMobileApp } from "@/lib/mobile-app";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
+
+export interface BrowserNativeElsewhereSurfaceProps {
+  readonly sessionId: string;
+  readonly tabId: string;
+  readonly nativePlacement: BrowserTabNativePlacement | null;
+  /** This desktop window, when the tab can open here as a real tab; else `null`. */
+  readonly targetWindowId: string | null;
+  readonly reopenTabHere: BrowserReopenTabHere;
+}
+
+function refusalMessage(reason: BrowserReopenTabHereRefusalReason): string {
+  switch (reason) {
+    case "not_owner":
+      return "Only the person who opened this tab can continue it here.";
+    case "tab_not_found":
+      return "This tab is no longer open.";
+    case "agent_busy_timeout":
+      return "An agent is still using this tab. Try again in a moment.";
+    case "no_runtime":
+      return "This tab can't open here right now. Try again in a moment.";
+  }
+}
+
+/**
+ * A tab drawn in a desktop app on another device, and the one action that
+ * reopens it where this device can reach it. Looking moves nothing; the action
+ * asks first, because the page reloads and does not go back by itself.
+ *
+ * Success needs no handling here: the host moves the session, and the tile
+ * re-renders from the session's new runtime.
+ */
+export function BrowserNativeElsewhereSurface(
+  props: BrowserNativeElsewhereSurfaceProps,
+) {
+  const { sessionId, tabId, targetWindowId, reopenTabHere } = props;
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const deviceLabel = props.nativePlacement?.deviceLabel?.trim() ?? "";
+  const heading =
+    deviceLabel.length > 0
+      ? `Open on ${deviceLabel}`
+      : "Open in the desktop app on another device";
+  const onPhone = isMobileApp();
+  const actionLabel = onPhone ? "Continue on phone" : "Continue here";
+
+  const confirm = (): void => {
+    setConfirmOpen(false);
+    setErrorMessage(null);
+    setPending(true);
+    reopenTabHere(sessionId, tabId, targetWindowId).then(
+      (outcome) => {
+        setPending(false);
+        if (!outcome.ok) setErrorMessage(refusalMessage(outcome.reason));
+      },
+      () => {
+        setPending(false);
+        setErrorMessage("Connection lost. Try again once reconnected.");
+      },
+    );
+  };
+
+  return (
+    <div
+      data-testid="browser-native-elsewhere"
+      className="flex h-full w-full flex-col items-center justify-center gap-3 px-6 text-center"
+    >
+      <p role="status" className="text-ui-sm font-medium text-foreground">
+        {heading}
+      </p>
+      <p className="max-w-md text-ui-sm text-muted-foreground">
+        Continuing reloads the page.
+      </p>
+      <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
+        <DialogTrigger asChild>
+          <Button type="button" variant="outline" size="sm" disabled={pending}>
+            {pending ? (
+              <AgentSpinningDots
+                className={undefined}
+                testId="browser-continue-here-spinner"
+                variant={undefined}
+              />
+            ) : null}
+            {actionLabel}
+          </Button>
+        </DialogTrigger>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{`${actionLabel}?`}</DialogTitle>
+            <DialogDescription>
+              The page reloads here and stays here. Anything not saved on it is
+              lost.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <DialogClose asChild>
+              <Button type="button" variant="outline" size="sm">
+                Cancel
+              </Button>
+            </DialogClose>
+            <Button type="button" size="sm" onClick={confirm}>
+              Reload and continue
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      {errorMessage !== null ? (
+        <p role="alert" className="max-w-md text-ui-sm text-destructive">
+          {errorMessage}
+        </p>
+      ) : null}
+    </div>
+  );
+}

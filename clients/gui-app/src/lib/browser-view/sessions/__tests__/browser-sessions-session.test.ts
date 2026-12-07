@@ -16,7 +16,10 @@ import type {
 } from "@traycer-clients/shared/platform/browser-view";
 import type { BrowserSessionsUxServerFrame } from "@traycer/protocol/host/browser/contracts";
 import type { DurableStreamTransport } from "@/lib/host/durable-stream-transport";
-import { openBrowserSessionsSession } from "@/lib/browser-view/sessions/browser-sessions-session";
+import {
+  openBrowserSessionsSession,
+  type BrowserSessionsStatus,
+} from "@/lib/browser-view/sessions/browser-sessions-session";
 import { FakeBrowserViewBridge } from "@/lib/browser-view/__tests__/fake-browser-view-bridge";
 import { epicScope } from "@/lib/browser-view/sessions/__tests__/browser-session-test-kit";
 
@@ -37,12 +40,7 @@ function recordingCallbacks(): {
   readonly bound: BrowserViewNativeTabCapability[];
   readonly released: BrowserViewNativeTabCapability[];
   readonly callbacks: {
-    readonly onStatus: (
-      lifecycle: BrowserSessionsLifecycle,
-      errorMessage: string | null,
-      continuity: StreamContinuity,
-      remoteDesktopPlacementPending: boolean,
-    ) => void;
+    readonly onStatus: (status: BrowserSessionsStatus) => void;
     readonly onFrame: (frame: BrowserSessionsUxServerFrame) => void;
     readonly onTabBound: (capability: BrowserViewNativeTabCapability) => void;
     readonly onTabReleased: (
@@ -65,17 +63,12 @@ function recordingCallbacks(): {
     bound,
     released,
     callbacks: {
-      onStatus: (
-        lifecycle,
-        errorMessage,
-        continuity,
-        remoteDesktopPlacementPending,
-      ) => {
+      onStatus: (status) => {
         statuses.push({
-          lifecycle,
-          errorMessage,
-          continuity,
-          remoteDesktopPlacementPending,
+          lifecycle: status.lifecycle,
+          errorMessage: status.errorMessage,
+          continuity: status.continuity,
+          remoteDesktopPlacementPending: status.remoteDesktopPlacementPending,
         });
       },
       onFrame: (frame) => {
@@ -124,6 +117,7 @@ describe("openBrowserSessionsSession on a desktop shell (browserView present)", 
         errorMessage: null,
         continuity: null,
         remoteDesktopPlacementPending: false,
+        supportsReopenTabHere: false,
       },
     });
     expect(statuses).toEqual([]);
@@ -136,6 +130,7 @@ describe("openBrowserSessionsSession on a desktop shell (browserView present)", 
         errorMessage: null,
         continuity: null,
         remoteDesktopPlacementPending: true,
+        supportsReopenTabHere: false,
       },
     });
     bridge.emitSessionsStreamEvent({
@@ -204,6 +199,7 @@ describe("openBrowserSessionsSession on a desktop shell (browserView present)", 
         errorMessage: null,
         continuity: "held",
         remoteDesktopPlacementPending: false,
+        supportsReopenTabHere: false,
       },
     });
     bridge.emitSessionsStreamEvent({
@@ -214,6 +210,7 @@ describe("openBrowserSessionsSession on a desktop shell (browserView present)", 
         errorMessage: null,
         continuity: "continued",
         remoteDesktopPlacementPending: false,
+        supportsReopenTabHere: false,
       },
     });
 

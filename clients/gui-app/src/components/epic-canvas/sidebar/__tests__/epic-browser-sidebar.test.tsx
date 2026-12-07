@@ -204,6 +204,7 @@ const sessionsState = vi.hoisted<{
     canMaterializeElectron: false,
     remoteDesktopAcceptance: null,
     remoteDesktopPlacementPending: false,
+    reopenTabHere: null,
     openTabOnWindow: () => Promise.reject(new Error("not used")),
     prepareOpenTabOnWindow: () => {
       throw new Error("not used");
@@ -397,6 +398,7 @@ describe("BrowsersPanelBody", () => {
       canMaterializeElectron: false,
       remoteDesktopAcceptance: null,
       remoteDesktopPlacementPending: false,
+      reopenTabHere: null,
       openTabOnWindow: () => Promise.reject(new Error("not used")),
       prepareOpenTabOnWindow: () => {
         throw new Error("not used");
@@ -1589,6 +1591,7 @@ describe("BrowsersPanelActions", () => {
       canMaterializeElectron: false,
       remoteDesktopAcceptance: null,
       remoteDesktopPlacementPending: false,
+      reopenTabHere: null,
       openTabOnWindow: () => Promise.reject(new Error("not used")),
       prepareOpenTabOnWindow: () => {
         throw new Error("not used");

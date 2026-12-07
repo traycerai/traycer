@@ -581,6 +581,7 @@ function fakeBrowserSessionsState(hostId: string): BrowserSessionsState {
     canMaterializeElectron: false,
     remoteDesktopAcceptance: null,
     remoteDesktopPlacementPending: false,
+    reopenTabHere: null,
     openTabOnWindow: () => Promise.reject(new Error("not used")),
     prepareOpenTabOnWindow: () => {
       throw new Error("not used");

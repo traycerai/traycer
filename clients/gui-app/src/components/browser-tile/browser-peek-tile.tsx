@@ -9,6 +9,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
   type RefObject,
 } from "react";
 import {
@@ -25,6 +26,7 @@ import {
   type BrowserPictureInPictureControl,
 } from "@/components/epic-canvas/renderers/browser-tile-toolbar";
 import { BrowserDialogOverlay } from "./browser-dialog-overlay";
+import { BrowserNativeElsewhereSurface } from "./browser-native-elsewhere-surface";
 import { BrowserStartPage } from "./browser-start-page";
 import { OpenOnThisPhoneButton } from "./open-on-this-phone-button";
 import { useBrowserAddressShortcut } from "@/lib/browser-view/tiles/browser-address-shortcut";
@@ -609,38 +611,80 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
             armedEpoch !== null && "ring-2 ring-primary ring-inset",
           )}
         >
-          {showStartPage ? (
-            <BrowserStartPage
-              scope={props.scope}
-              hostId={node.hostId}
-              browserRunsOnHost
-              visible={visible}
-              onNavigate={chrome.navigateToUrl}
+          <PeekNativeElsewhereGate
+            sessionId={node.sessionId}
+            tabId={node.tabId}
+            streamComplete={session.lifecycle === "complete"}
+            completeMeans={props.completeMeans}
+          >
+            {showStartPage ? (
+              <BrowserStartPage
+                scope={props.scope}
+                hostId={node.hostId}
+                browserRunsOnHost
+                visible={visible}
+                onNavigate={chrome.navigateToUrl}
+              />
+            ) : null}
+            <ScreencastPeekSurface
+              session={session}
+              overlay={status.overlay}
+              showStartPage={showStartPage}
+              inputOwnerId={inputOwnerId}
             />
-          ) : null}
-          <ScreencastPeekSurface
-            session={session}
-            overlay={status.overlay}
-            showStartPage={showStartPage}
-            inputOwnerId={inputOwnerId}
-          />
-          {showStartPage || dialog === null ? null : (
-            <BrowserDialogOverlay
-              key={dialog.generation}
-              dialog={dialog}
-              sheet={coarsePointer}
-              acceptOnEnter={false}
-              promptAnswerMaxChars={promptAnswerMaxChars}
-              onRespond={session.respondToDialog}
-              onCloseAutoFocus={(event) => {
-                // The key input is the page's only by a tap's answer.
-                if (hasTextFocusSupport()) event.preventDefault();
-              }}
-            />
-          )}
+            {showStartPage || dialog === null ? null : (
+              <BrowserDialogOverlay
+                key={dialog.generation}
+                dialog={dialog}
+                sheet={coarsePointer}
+                acceptOnEnter={false}
+                promptAnswerMaxChars={promptAnswerMaxChars}
+                onRespond={session.respondToDialog}
+                onCloseAutoFocus={(event) => {
+                  // The key input is the page's only by a tap's answer.
+                  if (hasTextFocusSupport()) event.preventDefault();
+                }}
+              />
+            )}
+          </PeekNativeElsewhereGate>
         </div>
       </BrowserViewportFrame>
     </div>
+  );
+}
+
+/**
+ * The stream's children, or Continue here in their place once the host has
+ * answered that this tab is drawn in a desktop app elsewhere and offers to
+ * reopen it here.
+ */
+function PeekNativeElsewhereGate(props: {
+  readonly sessionId: string;
+  readonly tabId: string;
+  readonly streamComplete: boolean;
+  readonly completeMeans: BrowserPeekCompleteMeaning;
+  readonly children: ReactNode;
+}) {
+  const browserSessions = useMaybeBrowserSessionsContext();
+  const reopenTabHere = browserSessions?.reopenTabHere ?? null;
+  if (
+    !props.streamComplete ||
+    props.completeMeans !== "native-elsewhere" ||
+    reopenTabHere === null
+  ) {
+    return props.children;
+  }
+  const tab = browserSessions?.items
+    .find((item) => item.sessionId === props.sessionId)
+    ?.tabs.find((candidate) => candidate.tabId === props.tabId);
+  return (
+    <BrowserNativeElsewhereSurface
+      sessionId={props.sessionId}
+      tabId={props.tabId}
+      nativePlacement={tab?.nativePlacement ?? null}
+      targetWindowId={null}
+      reopenTabHere={reopenTabHere}
+    />
   );
 }
 

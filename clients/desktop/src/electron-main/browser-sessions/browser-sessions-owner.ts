@@ -369,6 +369,7 @@ export class BrowserSessionsRegistry {
           lifecycle: "failed",
           errorMessage: BROWSER_SESSIONS_WINDOW_CAP_MESSAGE,
           remoteDesktopPlacementPending: false,
+          supportsReopenTabHere: false,
         },
       });
       return null;
@@ -1317,6 +1318,7 @@ class BrowserSessionsStream {
       continuity,
       remoteDesktopPlacementPending:
         this.isRemoteDesktopPlacementPending(lifecycle),
+      supportsReopenTabHere: this.client?.supportsReopenTabHere() ?? false,
     });
   }
 

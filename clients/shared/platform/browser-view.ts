@@ -928,6 +928,7 @@ export type BrowserSessionsStreamEvent =
       readonly lifecycle: BrowserSessionsLifecycle;
       readonly errorMessage: string | null;
       readonly remoteDesktopPlacementPending: boolean;
+      readonly supportsReopenTabHere: boolean;
     }
   | { readonly kind: "frame"; readonly frame: BrowserSessionsUxServerFrame }
   | {

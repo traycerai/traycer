@@ -1901,6 +1901,7 @@ describe("remote desktop acceptance and openTabOnWindow", () => {
         errorMessage: null,
         continuity: null,
         remoteDesktopPlacementPending: true,
+        supportsReopenTabHere: false,
       },
     });
     expect(browserSessionsCoordinatorState(key)?.canMaterializeElectron).toBe(
@@ -2005,6 +2006,7 @@ describe("remote desktop acceptance and openTabOnWindow", () => {
         errorMessage: null,
         continuity: null,
         remoteDesktopPlacementPending: false,
+        supportsReopenTabHere: false,
       },
     });
     bridge.emitSessionsStreamEvent({
@@ -2032,6 +2034,7 @@ describe("remote desktop acceptance and openTabOnWindow", () => {
         errorMessage: null,
         continuity: "held",
         remoteDesktopPlacementPending: false,
+        supportsReopenTabHere: false,
       },
     });
     expect(browserSessionsCoordinatorState(key)?.canMaterializeElectron).toBe(
@@ -2053,6 +2056,7 @@ describe("remote desktop acceptance and openTabOnWindow", () => {
         errorMessage: null,
         continuity: "continued",
         remoteDesktopPlacementPending: false,
+        supportsReopenTabHere: false,
       },
     });
     expect(browserSessionsCoordinatorState(key)?.canMaterializeElectron).toBe(
@@ -2067,6 +2071,7 @@ describe("remote desktop acceptance and openTabOnWindow", () => {
         errorMessage: null,
         continuity: null,
         remoteDesktopPlacementPending: false,
+        supportsReopenTabHere: false,
       },
     });
     expect(
@@ -2090,6 +2095,7 @@ describe("remote desktop acceptance and openTabOnWindow", () => {
         errorMessage: null,
         continuity: null,
         remoteDesktopPlacementPending: false,
+        supportsReopenTabHere: false,
       },
     });
 
@@ -2188,6 +2194,7 @@ describe("remote desktop acceptance and openTabOnWindow", () => {
         errorMessage: null,
         continuity: null,
         remoteDesktopPlacementPending: true,
+        supportsReopenTabHere: false,
       },
     });
     expect(
@@ -2202,6 +2209,7 @@ describe("remote desktop acceptance and openTabOnWindow", () => {
         errorMessage: null,
         continuity: null,
         remoteDesktopPlacementPending: true,
+        supportsReopenTabHere: false,
       },
     });
     expect(
@@ -2233,6 +2241,7 @@ describe("remote desktop acceptance and openTabOnWindow", () => {
         errorMessage: null,
         continuity: "continued",
         remoteDesktopPlacementPending: true,
+        supportsReopenTabHere: false,
       },
     });
     expect(
@@ -2247,6 +2256,7 @@ describe("remote desktop acceptance and openTabOnWindow", () => {
         errorMessage: null,
         continuity: null,
         remoteDesktopPlacementPending: true,
+        supportsReopenTabHere: false,
       },
     });
     expect(

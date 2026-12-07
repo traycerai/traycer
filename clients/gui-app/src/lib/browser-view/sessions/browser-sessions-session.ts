@@ -21,13 +21,17 @@ import type { HostResourceScope } from "@traycer/protocol/host/resource-scope";
 import type { DurableStreamTransport } from "@/lib/host/durable-stream-transport";
 import { appLogger } from "@/lib/logger";
 
+export interface BrowserSessionsStatus {
+  readonly lifecycle: BrowserSessionsLifecycle;
+  readonly errorMessage: string | null;
+  readonly continuity: StreamContinuity;
+  readonly remoteDesktopPlacementPending: boolean;
+  /** Whether the connection negotiated `reopenTabHere` (`browser.sessions@2.5`). */
+  readonly supportsReopenTabHere: boolean;
+}
+
 export interface BrowserSessionsSessionCallbacks {
-  readonly onStatus: (
-    lifecycle: BrowserSessionsLifecycle,
-    errorMessage: string | null,
-    continuity: StreamContinuity,
-    remoteDesktopPlacementPending: boolean,
-  ) => void;
+  readonly onStatus: (status: BrowserSessionsStatus) => void;
   readonly onFrame: (frame: BrowserSessionsUxServerFrame) => void;
   readonly onTabBound: (capability: BrowserViewNativeTabCapability) => void;
   readonly onTabReleased: (capability: BrowserViewNativeTabCapability) => void;
@@ -92,12 +96,7 @@ function openIpcSession(
     const event = envelope.event;
     switch (event.kind) {
       case "status":
-        args.callbacks.onStatus(
-          event.lifecycle,
-          event.errorMessage,
-          event.continuity,
-          event.remoteDesktopPlacementPending,
-        );
+        args.callbacks.onStatus(event);
         return;
       case "frame":
         args.callbacks.onFrame(event.frame);
@@ -129,12 +128,13 @@ function openIpcSession(
     // incarnations, so a late `failed` from a dead session would be reported
     // against the live one that replaced it.
     if (closed) return;
-    args.callbacks.onStatus(
-      "failed",
-      "Browser sessions stream failed.",
-      null,
-      false,
-    );
+    args.callbacks.onStatus({
+      lifecycle: "failed",
+      errorMessage: "Browser sessions stream failed.",
+      continuity: null,
+      remoteDesktopPlacementPending: false,
+      supportsReopenTabHere: false,
+    });
   });
   return {
     send: (frame) => {
@@ -166,12 +166,14 @@ function openDirectSession(
           args.callbacks.onFrame(ux);
         },
         onConnectionStatus: (status, reason, _retryCause, continuity) => {
-          args.callbacks.onStatus(
-            browserSessionsLifecycle(status, reason),
-            browserSessionsError(status, reason),
+          args.callbacks.onStatus({
+            lifecycle: browserSessionsLifecycle(status, reason),
+            errorMessage: browserSessionsError(status, reason),
             continuity,
-            false,
-          );
+            remoteDesktopPlacementPending: false,
+            // `null` only inside the constructor, before any handshake.
+            supportsReopenTabHere: stream?.supportsReopenTabHere() ?? false,
+          });
         },
       },
     });

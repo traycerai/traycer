@@ -247,6 +247,7 @@ function unavailableBrowserSessionsState(
     canMaterializeElectron: false,
     remoteDesktopAcceptance: null,
     remoteDesktopPlacementPending: false,
+    reopenTabHere: null,
     // No connection has been established, so nothing has answered anything on
     // one. A reader comparing a latched per-connection answer against this
     // sees a generation that can only go up.

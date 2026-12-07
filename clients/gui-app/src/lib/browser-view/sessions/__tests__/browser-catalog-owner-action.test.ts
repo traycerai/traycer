@@ -195,6 +195,7 @@ describe("runBrowserCatalogOwnerAction waits on remoteDesktopPlacementPending", 
         errorMessage: null,
         continuity: null,
         remoteDesktopPlacementPending: true,
+        supportsReopenTabHere: false,
       },
     });
     bridge.emitSessionsStreamEvent({
@@ -274,6 +275,7 @@ describe("runBrowserCatalogOwnerAction waits on remoteDesktopPlacementPending", 
         errorMessage: null,
         continuity: null,
         remoteDesktopPlacementPending: true,
+        supportsReopenTabHere: false,
       },
     });
     bridge.emitSessionsStreamEvent({
@@ -298,6 +300,7 @@ describe("runBrowserCatalogOwnerAction waits on remoteDesktopPlacementPending", 
         errorMessage: null,
         continuity: "continued",
         remoteDesktopPlacementPending: false,
+        supportsReopenTabHere: false,
       },
     });
     const sent = await vi.waitFor(() => {
