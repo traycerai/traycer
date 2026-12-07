@@ -5,6 +5,7 @@ import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/enviro
 import {
   settleDesktopChatDraftSend,
   trackDesktopChatDraftSend,
+  useLandingSendStamps,
 } from "@/lib/persist/landing-sends-port";
 import { SandboxRetryApplyingButton } from "@/components/sandboxes/sandbox-retry-applying-button";
 import { SandboxOperationFailure } from "@/components/hosts/sandbox-operation-failure";
@@ -428,11 +429,17 @@ function PendingMessageReturnDriver(props: {
   readonly send: PendingSandboxSend;
 }): ReactNode {
   const { id, returnRequested } = props.send;
+  // Desktop main can hold the return until its drafts are readable for this
+  // account; it announces the release by moving these, so the return runs again.
+  const mainCoverage = useLandingSendStamps((state) => state.view?.coverage);
+  const mainDraftRevision = useLandingSendStamps(
+    (state) => state.view?.displacedDraftRevision,
+  );
   useEffect(() => {
     if (returnRequested === undefined) return;
     // As it was decided when it began, sandbox and all.
     void resumePendingSandboxMessageReturn(id).catch(() => undefined);
-  }, [id, returnRequested]);
+  }, [id, returnRequested, mainCoverage, mainDraftRevision]);
   return null;
 }
 
