@@ -476,6 +476,9 @@ function shouldPromoteToolSegment(
   // A feedback draft waits on the reader: its card stands on its own.
   if (segment.feedbackDraft !== null) return true;
   if (segment.sandboxSetupProposal !== undefined) return true;
+  // A sandbox outlives the turn that created it: its card is where its state
+  // is read for the rest of its life, so it never folds into "Used N tools".
+  if (segment.sandbox !== undefined) return true;
   if (segment.agentMessageSend !== null) return true;
   // A bot's reply, question or announcement is what its
   // session said to people: a send, drawn as its own card. Keyed on the name,

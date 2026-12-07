@@ -573,6 +573,51 @@ describe("TeamTextItems accepted writes", () => {
     ).toMatchObject({ revision: 2 });
   });
 
+  it("shows a held multi-line draft in a multi-line field after a newer single-line read remounts the row, and saves an edit with its line break", async () => {
+    let puts = 0;
+    const firstWrite =
+      Promise.withResolvers<EnvironmentConfigurationItemWriteResponse>();
+    let items = [variable("x\ny", 1)];
+    const harness = mountTeamPage(poolSource("editor"), {
+      "environment.configuration.items": () => ({ items }),
+      "environment.configuration.items.put": () => {
+        puts += 1;
+        if (puts === 1) return firstWrite.promise;
+        items = [variable("a\nb!", 3)];
+        return { outcome: "saved", revision: 3 };
+      },
+    });
+    render(<TextItemsPage />, { wrapper: harness.Wrapper });
+    const first = await within(
+      await screen.findByRole("region", { name: "NODE_ENV" }),
+    ).findByRole("textbox", { name: "Value for NODE_ENV" });
+    fireEvent.change(first, { target: { value: "a\nb" } });
+    commitNodeValue();
+    items = [variable("server-value", 2)];
+    await act(async () => {
+      await harness.queryClient.refetchQueries();
+    });
+    await act(async () => {
+      firstWrite.reject(new Error("the cloud could not be reached"));
+      await firstWrite.promise.catch(() => undefined);
+    });
+
+    await waitFor(() => {
+      const field = nodeValue();
+      expect(field).not.toBe(first);
+      expect(field).toBeInstanceOf(HTMLTextAreaElement);
+      expect(field).toHaveProperty("value", "a\nb");
+      expect(field).toHaveProperty("disabled", false);
+    });
+    fireEvent.change(nodeValue(), { target: { value: "a\nb!" } });
+    commitNodeValue();
+
+    await waitFor(() => expect(puts).toBe(2));
+    expect(
+      harness.paramsOf("environment.configuration.items.put")[1],
+    ).toMatchObject({ value: { value: "a\nb!" } });
+  });
+
   it("the hook's unmount writer skips a failed draft restored to its submitted text", async () => {
     const harness = mountEditor(
       () => ({ items: [variable("development", 1)] }),
