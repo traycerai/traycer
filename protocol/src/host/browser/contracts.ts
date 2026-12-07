@@ -1811,21 +1811,22 @@ export type BrowserSessionsClientFrameV23 = z.infer<
 
 export const REMOTE_DESKTOP_LABEL_MAX_CHARS = 120;
 
-export const remoteDesktopRefusalReasonSchema = z.enum([
-  "host_disallows_remote_runtime",
-  "not_owner_scope",
-]);
+export const remoteDesktopRefusalReasonSchema = lazySchema(() =>
+  z.enum(["host_disallows_remote_runtime", "not_owner_scope"]),
+);
 export type RemoteDesktopRefusalReason = z.infer<
   typeof remoteDesktopRefusalReasonSchema
 >;
 
-export const remoteNativePlacementOutcomeSchema = z.enum([
-  "placed",
-  "not_accepted",
-  "route_gone",
-  "session_not_native",
-  "failed",
-]);
+export const remoteNativePlacementOutcomeSchema = lazySchema(() =>
+  z.enum([
+    "placed",
+    "not_accepted",
+    "route_gone",
+    "session_not_native",
+    "failed",
+  ]),
+);
 export type RemoteNativePlacementOutcome = z.infer<
   typeof remoteNativePlacementOutcomeSchema
 >;
@@ -1930,12 +1931,9 @@ export type BrowserSessionsClientFrameV24 = z.infer<
 
 // --- browser.sessions@2.5: reopenTabHere + nativePlacement + humanPark ------
 
-export const browserReopenTabHereRefusalReasonSchema = z.enum([
-  "not_owner",
-  "tab_not_found",
-  "agent_busy_timeout",
-  "no_runtime",
-]);
+export const browserReopenTabHereRefusalReasonSchema = lazySchema(() =>
+  z.enum(["not_owner", "tab_not_found", "agent_busy_timeout", "no_runtime"]),
+);
 export type BrowserReopenTabHereRefusalReason = z.infer<
   typeof browserReopenTabHereRefusalReasonSchema
 >;
