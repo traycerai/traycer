@@ -96,6 +96,16 @@ describe("sentryInitOptions", () => {
     });
   });
 
+  it("sets release from the baked sentry release", () => {
+    const options = sentryInitOptions({
+      sentryDsn: "https://example.ingest.sentry.io/1",
+      sentryRelease: "traycer-mobile@1.2.3",
+      environment: "staging",
+    });
+
+    expect(options).toMatchObject({ release: "traycer-mobile@1.2.3" });
+  });
+
   it("omits release and tracing keys rather than leaving them undefined", () => {
     const config: SentryBakedConfig = {
       sentryDsn: "https://example.ingest.sentry.io/1",

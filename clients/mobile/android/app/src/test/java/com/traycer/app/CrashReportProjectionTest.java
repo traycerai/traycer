@@ -2,8 +2,8 @@ package com.traycer.app;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.fail;
 import static org.junit.Assert.assertNotNull;
-import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import io.sentry.Breadcrumb;
@@ -56,9 +56,6 @@ public class CrashReportProjectionTest {
     private static final String CODE_FILE = INSTALL_DIR + "TrichromeLibrary.apk";
     private static final String DEBUG_FILE = INSTALL_DIR + "TrichromeLibrary.apk!libmonochrome_64.so";
     private static final String FRAME_PACKAGE = "/data/app/~~K7Vt==/com.traycer/base.apk";
-    /** WebView's own abort when no listener handled the lost content process. Two spaces before webviews. */
-    private static final String UNHANDLED_RENDERER_ABORT =
-            "[FATAL:crashpad_client_linux.cc(745)] Render process (17262)'s crash wasn't handled by all associated  webviews, triggering application crash.: Fatal signal SIGTRAP (5), SI_KERNEL (128), pid = 17193 (ai.traycer.app.android)";
 
     private static final String[] DROPPED = {
         "the wording of the crash",
@@ -83,6 +80,11 @@ public class CrashReportProjectionTest {
         "context line",
         "local-var",
         "0xlock",
+        "0xheld",
+        "0xreg",
+        "RUNNABLE",
+        "thread-name-drop",
+        "daemon",
         "raw-function",
         "mangled-symbol",
         "https://secret.example/path",
@@ -104,13 +106,41 @@ public class CrashReportProjectionTest {
         for (String dropped : DROPPED) assertTrue(dropped, source.contains(dropped));
 
         JSONObject projected = json(CrashReportProjection.project(event));
-        JSONObject sdk = projected.getJSONObject("sdk");
-        assertEquals("sentry.java.android", sdk.getString("name"));
-        assertEquals("8.67.0", sdk.getString("version"));
-        sdk.remove("packages");
-        sdk.remove("integrations");
+        JSONObject expected = allowList(event);
+        JSONObject sdk = registrySdk();
+        // Packages come from the SDK's global registry. Integrations are written
+        // only when that registry has some; this process has none, so the key
+        // is absent, and the compare below keeps whichever the serializer wrote.
+        assertTrue(sdk.getJSONArray("packages").length() > 0);
+        expected.put("sdk", sdk);
 
-        assertSameJson(allowList(event), projected);
+        assertSameJson(expected, projected);
+    }
+
+    @Test
+    public void project_keepsOnlyTheAnrFingerprints() throws Exception {
+        List<List<String>> kept = Arrays.asList(
+                Arrays.asList("{{ default }}", "foreground-anr"),
+                Arrays.asList("{{ default }}", "background-anr"),
+                Arrays.asList("system-frames-only-anr", "foreground-anr"),
+                Arrays.asList("system-frames-only-anr", "background-anr"));
+        for (List<String> fingerprint : kept) {
+            SentryEvent event = new SentryEvent(EVENT_TIME);
+            event.setFingerprints(fingerprint);
+            JSONArray out = json(CrashReportProjection.project(event)).getJSONArray("fingerprint");
+            assertEquals(fingerprint.toString(), fingerprint.size(), out.length());
+            for (int i = 0; i < fingerprint.size(); i++) {
+                assertEquals(fingerprint.get(i), out.getString(i));
+            }
+        }
+
+        for (List<String> fingerprint : Arrays.asList(
+                Arrays.asList("{{ default }}", "custom"),
+                Collections.singletonList("custom"))) {
+            SentryEvent event = new SentryEvent(EVENT_TIME);
+            event.setFingerprints(fingerprint);
+            assertFalse(fingerprint.toString(), json(CrashReportProjection.project(event)).has("fingerprint"));
+        }
     }
 
     @Test
@@ -154,40 +184,62 @@ public class CrashReportProjectionTest {
     }
 
     @Test
-    public void project_dropsWebViewsUnhandledRendererAbort() {
-        for (String type : Arrays.asList("Tombstone", "TombstoneMerged")) {
-            assertNull(type, CrashReportProjection.project(abort(type, UNHANDLED_RENDERER_ABORT)));
+    public void project_keepsTheOtherLifecycleStates() throws Exception {
+        for (String state : Arrays.asList("started", "paused", "stopped", "saveInstanceState", "destroyed")) {
+            SentryEvent event = new SentryEvent(EVENT_TIME);
+            event.setBreadcrumbs(Collections.singletonList(breadcrumb("ui.lifecycle", "MainActivity", state)));
+            JSONArray breadcrumbs = json(CrashReportProjection.project(event)).getJSONArray("breadcrumbs");
+            assertEquals(state, 1, breadcrumbs.length());
+            assertEquals(state, breadcrumbs.getJSONObject(0).getJSONObject("data").getString("state"));
+            assertEquals("MainActivity", breadcrumbs.getJSONObject(0).getJSONObject("data").getString("screen"));
         }
     }
 
     @Test
-    public void project_keepsATombstoneWithAnotherMessage() {
-        SentryEvent event = abort("Tombstone", "Fatal signal SIGSEGV (11), code 1 (SEGV_MAPERR), fault addr 0x0");
-        SentryEvent projected = CrashReportProjection.project(event);
-        assertNotNull(projected);
-        assertEquals(event.getEventId(), projected.getEventId());
+    public void project_dropsAStateOutsideTheList() throws Exception {
+        assertNoBreadcrumb(breadcrumb("app.lifecycle", "MainActivity", "resuming"));
     }
 
     @Test
-    public void project_keepsANonTombstoneWhoseMessageContainsTheAbortText() {
-        SentryEvent event = abort("signal", UNHANDLED_RENDERER_ABORT);
-        SentryEvent projected = CrashReportProjection.project(event);
-        assertNotNull(projected);
-        assertEquals(event.getEventId(), projected.getEventId());
+    public void project_dropsABreadcrumbWithNoState() throws Exception {
+        Breadcrumb breadcrumb = new Breadcrumb(BREADCRUMB_TIME);
+        breadcrumb.setType("default");
+        breadcrumb.setCategory("ui.lifecycle");
+        breadcrumb.setLevel(SentryLevel.INFO);
+        breadcrumb.setData("screen", "MainActivity");
+        assertNoBreadcrumb(breadcrumb);
     }
 
-    private static SentryEvent abort(String mechanismType, String text) {
+    @Test
+    public void project_dropsAScreenThatIsAMap() throws Exception {
+        Breadcrumb breadcrumb = breadcrumb("app.lifecycle", "MainActivity", "resumed");
+        Map<String, Object> screen = new HashMap<>();
+        screen.put("title", "Main Activity");
+        breadcrumb.setData("screen", screen);
+        assertNoBreadcrumb(breadcrumb);
+    }
+
+    @Test
+    public void project_dropsAScreenThatIsANumber() throws Exception {
+        Breadcrumb breadcrumb = breadcrumb("app.lifecycle", "MainActivity", "resumed");
+        breadcrumb.setData("screen", 4);
+        assertNoBreadcrumb(breadcrumb);
+    }
+
+    @Test
+    public void project_dropsAScreenWithASpace() throws Exception {
+        assertNoBreadcrumb(breadcrumb("ui.lifecycle", "Main Activity", "resumed"));
+    }
+
+    @Test
+    public void project_dropsANavigationBreadcrumbWhoseScreenHasASlash() throws Exception {
+        assertNoBreadcrumb(breadcrumb("navigation", "a/b", "foreground"));
+    }
+
+    private static void assertNoBreadcrumb(Breadcrumb breadcrumb) throws Exception {
         SentryEvent event = new SentryEvent(EVENT_TIME);
-        Message message = new Message();
-        message.setFormatted(text);
-        event.setMessage(message);
-        Mechanism mechanism = new Mechanism();
-        mechanism.setType(mechanismType);
-        SentryException exception = new SentryException();
-        exception.setType("SIGTRAP");
-        exception.setMechanism(mechanism);
-        event.setExceptions(Collections.singletonList(exception));
-        return event;
+        event.setBreadcrumbs(Collections.singletonList(breadcrumb));
+        assertFalse(json(CrashReportProjection.project(event)).has("breadcrumbs"));
     }
 
     private static SentryEvent loadedEvent() {
@@ -240,7 +292,7 @@ public class CrashReportProjectionTest {
 
         SentryThread thread = new SentryThread();
         thread.setId(12L);
-        thread.setName("main");
+        thread.setName("thread-name-drop");
         thread.setState("RUNNABLE");
         thread.setCrashed(Boolean.TRUE);
         thread.setCurrent(Boolean.TRUE);
@@ -295,11 +347,12 @@ public class CrashReportProjectionTest {
 
         event.setBreadcrumbs(Arrays.asList(
                 breadcrumb("network.event"),
-                breadcrumb("app.lifecycle", "tasks", "created"),
+                breadcrumb("app.lifecycle", "MainActivity", "created"),
                 breadcrumb("device.event"),
-                breadcrumb("ui.lifecycle", "chat", "resumed"),
+                breadcrumb("ui.lifecycle", "com.traycer.app.MainActivity", "resumed"),
                 breadcrumb("http"),
-                breadcrumb("navigation", "settings", "foreground")
+                breadcrumb("navigation", "Outer$Inner", "foreground"),
+                breadcrumb("app.lifecycle", null, "background")
         ));
         return event;
     }
@@ -313,7 +366,7 @@ public class CrashReportProjectionTest {
         breadcrumb.setType("navigation".equals(category) ? "navigation" : "default");
         breadcrumb.setCategory(category);
         breadcrumb.setLevel(SentryLevel.INFO);
-        breadcrumb.setData("screen", screen);
+        if (screen != null) breadcrumb.setData("screen", screen);
         breadcrumb.setData("state", state);
         breadcrumb.setData("url", "https://secret.example/path");
         breadcrumb.setMessage("opened home");
@@ -351,6 +404,7 @@ public class CrashReportProjectionTest {
 
         SentryStackTrace stack = new SentryStackTrace();
         stack.setSnapshot(Boolean.TRUE);
+        stack.setInstructionAddressAdjustment(SentryStackTrace.InstructionAddressAdjustment.NONE);
         stack.setRegisters(Collections.singletonMap("pc", "0xreg"));
         stack.setFrames(Collections.singletonList(frame));
         return stack;
@@ -373,7 +427,8 @@ public class CrashReportProjectionTest {
                 .put("native", true);
         JSONObject stack = new JSONObject()
                 .put("frames", new JSONArray().put(frame))
-                .put("snapshot", true);
+                .put("snapshot", true)
+                .put("instruction_addr_adjustment", "none");
         return new JSONObject()
                 .put("timestamp", timestamp(EVENT_TIME))
                 .put("level", "fatal")
@@ -391,11 +446,8 @@ public class CrashReportProjectionTest {
                         .put("stacktrace", stack))))
                 .put("threads", new JSONObject().put("values", new JSONArray().put(new JSONObject()
                         .put("id", 12)
-                        .put("name", "main")
-                        .put("state", "RUNNABLE")
                         .put("crashed", true)
                         .put("current", true)
-                        .put("daemon", false)
                         .put("main", true)
                         .put("stacktrace", stack))))
                 .put("debug_meta", new JSONObject().put("images", new JSONArray().put(new JSONObject()
@@ -423,18 +475,28 @@ public class CrashReportProjectionTest {
                                 .put("app_version", "1.4.0")
                                 .put("app_build", "41")))
                 .put("breadcrumbs", new JSONArray()
-                        .put(breadcrumbJson("app.lifecycle", "default", "tasks", "created"))
-                        .put(breadcrumbJson("ui.lifecycle", "default", "chat", "resumed"))
-                        .put(breadcrumbJson("navigation", "navigation", "settings", "foreground")));
+                        .put(breadcrumbJson("app.lifecycle", "default", "MainActivity", "created"))
+                        .put(breadcrumbJson("ui.lifecycle", "default", "com.traycer.app.MainActivity", "resumed"))
+                        .put(breadcrumbJson("navigation", "navigation", "Outer$Inner", "foreground"))
+                        .put(breadcrumbJson("app.lifecycle", "default", null, "background")));
     }
 
     private static JSONObject breadcrumbJson(String category, String type, String screen, String state) throws Exception {
+        JSONObject data = new JSONObject().put("state", state);
+        if (screen != null) data.put("screen", screen);
         return new JSONObject()
                 .put("timestamp", timestamp(BREADCRUMB_TIME))
                 .put("type", type)
                 .put("category", category)
                 .put("level", "info")
-                .put("data", new JSONObject().put("screen", screen).put("state", state));
+                .put("data", data);
+    }
+
+    /** The sdk object the serializer writes, packages and integrations included. */
+    private static JSONObject registrySdk() throws Exception {
+        SentryEvent event = new SentryEvent(EVENT_TIME);
+        event.setSdk(new SdkVersion("sentry.java.android", "8.67.0"));
+        return json(event).getJSONObject("sdk");
     }
 
     /** The timestamp string the SDK writes for this instant. */
@@ -453,7 +515,16 @@ public class CrashReportProjectionTest {
      * order is not part of the document. Compare a sorted encoding instead.
      */
     private static void assertSameJson(JSONObject expected, JSONObject actual) throws JSONException {
-        assertEquals(canonical(expected), canonical(actual));
+        String left = canonical(expected);
+        String right = canonical(actual);
+        if (left.equals(right)) return;
+        int i = 0;
+        int n = Math.min(left.length(), right.length());
+        while (i < n && left.charAt(i) == right.charAt(i)) i++;
+        int from = Math.max(0, i - 120);
+        fail("json differs at " + i
+                + "\nexpected: " + left.substring(from, Math.min(left.length(), i + 160))
+                + "\nactual:   " + right.substring(from, Math.min(right.length(), i + 160)));
     }
 
     private static String canonical(Object value) throws JSONException {

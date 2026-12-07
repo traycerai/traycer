@@ -8,6 +8,7 @@ import static org.junit.Assert.assertTrue;
 import android.app.Activity;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebView;
+import io.sentry.DataCategory;
 import io.sentry.Hint;
 import io.sentry.ITransportFactory;
 import io.sentry.RequestDetails;
@@ -18,6 +19,7 @@ import io.sentry.SentryEvent;
 import io.sentry.SentryItemType;
 import io.sentry.SentryLevel;
 import io.sentry.SentryOptions;
+import io.sentry.clientreport.DiscardReason;
 import io.sentry.android.core.SentryAndroid;
 import io.sentry.android.core.SentryAndroidOptions;
 import io.sentry.protocol.Message;
@@ -25,10 +27,13 @@ import io.sentry.protocol.SentryException;
 import io.sentry.protocol.User;
 import io.sentry.transport.ITransport;
 import io.sentry.transport.RateLimiter;
+import java.io.File;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.UUID;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -129,7 +134,7 @@ public class NativeCrashReportingTest {
         envelopes.clear();
         SentryAndroid.init(RuntimeEnvironment.getApplication(), options -> {
             options.setTransportFactory(new CapturingTransportFactory(envelopes));
-            NativeCrashReporting.configure(options, config("abc123"));
+            NativeCrashReporting.configure(options, config("abc123"), true, new WebContentProcessGone(newMarkerFile()));
         });
         // The session starts when the app comes to the foreground. Resuming an
         // activity is that moment; with tracking off, nothing is sent for it.
@@ -138,6 +143,40 @@ public class NativeCrashReportingTest {
         Sentry.flush(2_000);
         assertEquals(0, count(SentryItemType.Session));
         assertEquals(1, count(SentryItemType.Event));
+    }
+
+    @Test
+    public void configure_sendsNoClientReport() throws Exception {
+        init(config(""), null);
+        SentryOptions live = Sentry.getCurrentScopes().getOptions();
+        live.getClientReportRecorder().recordLostEvent(DiscardReason.BEFORE_SEND, DataCategory.Error);
+        Sentry.captureMessage("an error");
+        Sentry.flush(2_000);
+        assertEquals(0, count(SentryItemType.ClientReport));
+        assertEquals(1, count(SentryItemType.Event));
+        assertEquals(1, envelopes.size());
+        // The HTTP transport attaches a client report as it sends. A capturing
+        // transport is handed the envelope before that, so ask the recorder
+        // for the envelope that transport would have put on the wire.
+        SentryEnvelope wire = live.getClientReportRecorder().attachReportToEnvelope(envelopes.get(0));
+        int reports = 0;
+        for (SentryEnvelopeItem item : wire.getItems()) {
+            if (item.getHeader().getType() == SentryItemType.ClientReport) reports++;
+        }
+        assertEquals(0, reports);
+    }
+
+    @Test
+    public void configure_readsExitRecordsOnlyInTheMainProcess() {
+        SentryAndroidOptions other = new SentryAndroidOptions();
+        NativeCrashReporting.configure(other, config(""), false, new WebContentProcessGone(newMarkerFile()));
+        assertFalse(other.isAnrEnabled());
+        assertFalse(other.isTombstoneEnabled());
+
+        SentryAndroidOptions main = new SentryAndroidOptions();
+        NativeCrashReporting.configure(main, config(""), true, new WebContentProcessGone(newMarkerFile()));
+        assertTrue(main.isAnrEnabled());
+        assertTrue(main.isTombstoneEnabled());
     }
 
     @Test
@@ -170,46 +209,79 @@ public class NativeCrashReportingTest {
     }
 
     @Test
-    public void report_fromTheListenerIsOneErrorForTheMainWebView() throws Exception {
-        init(config(""), null);
+    public void listener_returnsFalse() {
         WebView webView = new WebView(RuntimeEnvironment.getApplication());
         boolean handled = new WebContentProcessGoneListener().onRenderProcessGone(webView, detail(true));
         assertFalse(handled);
-
-        JSONObject event = capturedEvent();
-        assertEquals("Web view content process ended", event.getJSONObject("message").getString("formatted"));
-        assertEquals("error", event.getString("level"));
-        JSONObject tags = event.getJSONObject("tags");
-        assertEquals("main", tags.getString("webview"));
-        assertEquals("crashed", tags.getString("render_process"));
-        assertEquals(2, tags.length());
     }
 
     @Test
-    public void report_forTheHostPageSaysTheRendererWasKilled() throws Exception {
+    public void report_forTheMainWebViewWritesAMarkerBesideTheEvent() throws Exception {
         init(config(""), null);
-        NativeCrashReporting.reportWebContentProcessGone(NativeCrashReporting.WEBVIEW_HOST_PAGE, false);
+        File marker = newMarkerFile();
+        try {
+            new WebContentProcessGone(marker).report(WebContentProcessGone.WEBVIEW_MAIN, true);
 
-        JSONObject event = capturedEvent();
+            JSONObject event = capturedEvent();
+            assertContentProcessReport(event, "main", "crashed");
+            JSONObject written = new JSONObject(new String(Files.readAllBytes(marker.toPath()), StandardCharsets.UTF_8));
+            assertEquals(event.getString("event_id"), written.getString("eventId"));
+            assertEquals("crashed", written.getString("renderProcess"));
+            assertEquals(3, written.length());
+            long writtenAt = written.getLong("writtenAt");
+            long now = System.currentTimeMillis();
+            assertTrue(writtenAt <= now && now - writtenAt < 10_000);
+        } finally {
+            marker.delete();
+        }
+    }
+
+    @Test
+    public void report_forTheHostPageWritesNoMarker() throws Exception {
+        init(config(""), null);
+        File marker = newMarkerFile();
+        try {
+            new WebContentProcessGone(marker).report(WebContentProcessGone.WEBVIEW_HOST_PAGE, false);
+
+            assertContentProcessReport(capturedEvent(), "host_page", "killed");
+            assertFalse(marker.exists());
+        } finally {
+            marker.delete();
+        }
+    }
+
+    @Test
+    public void report_writesTheMainMarkerWhenSentryIsNotInitialised() throws Exception {
+        Sentry.close();
+        File main = newMarkerFile();
+        File host = newMarkerFile();
+        try {
+            new WebContentProcessGone(main).report(WebContentProcessGone.WEBVIEW_MAIN, false);
+            new WebContentProcessGone(host).report(WebContentProcessGone.WEBVIEW_HOST_PAGE, true);
+
+            assertFalse(Sentry.isEnabled());
+            assertEquals(0, envelopes.size());
+            JSONObject written = new JSONObject(new String(Files.readAllBytes(main.toPath()), StandardCharsets.UTF_8));
+            assertEquals(32, written.getString("eventId").length());
+            assertEquals("killed", written.getString("renderProcess"));
+            assertTrue(written.has("writtenAt"));
+            assertFalse(host.exists());
+        } finally {
+            main.delete();
+            host.delete();
+        }
+    }
+
+    private static void assertContentProcessReport(JSONObject event, String webView, String renderProcess) throws JSONException {
         assertEquals("Web view content process ended", event.getJSONObject("message").getString("formatted"));
         assertEquals("error", event.getString("level"));
         JSONObject tags = event.getJSONObject("tags");
-        assertEquals("host_page", tags.getString("webview"));
-        assertEquals("killed", tags.getString("render_process"));
+        assertEquals(webView, tags.getString("webview"));
+        assertEquals(renderProcess, tags.getString("render_process"));
         assertEquals(2, tags.length());
         JSONArray fingerprint = event.getJSONArray("fingerprint");
         assertEquals(1, fingerprint.length());
         assertEquals("web-view-content-process-ended", fingerprint.getString(0));
-    }
-
-    @Test
-    public void report_doesNothingWhenSentryIsNotInitialised() {
-        Sentry.close();
-        WebView webView = new WebView(RuntimeEnvironment.getApplication());
-        new WebContentProcessGoneListener().onRenderProcessGone(webView, detail(false));
-        NativeCrashReporting.reportWebContentProcessGone(NativeCrashReporting.WEBVIEW_HOST_PAGE, true);
-        assertFalse(Sentry.isEnabled());
-        assertEquals(0, envelopes.size());
     }
 
     private void init(NativeCrashReporting.Config config, String proguardUuid) {
@@ -217,8 +289,12 @@ public class NativeCrashReportingTest {
         SentryAndroidOptions options = new SentryAndroidOptions();
         if (proguardUuid != null) options.setProguardUuid(proguardUuid);
         options.setTransportFactory(new CapturingTransportFactory(envelopes));
-        NativeCrashReporting.configure(options, config);
+        NativeCrashReporting.configure(options, config, true, new WebContentProcessGone(newMarkerFile()));
         Sentry.init(options);
+    }
+
+    private static File newMarkerFile() {
+        return new File(System.getProperty("java.io.tmpdir"), "web-content-" + UUID.randomUUID() + ".json");
     }
 
     private NativeCrashReporting.Config config(String commit) {
