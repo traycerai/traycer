@@ -29,6 +29,7 @@ import type { ArtifactImagePreparation } from "@/hooks/artifacts/use-artifact-im
 import { useArtifactImagePaste } from "@/hooks/artifacts/use-artifact-image-paste";
 import {
   artifactImagesSettled,
+  beginArtifactImageSettlement,
   subscribeArtifactImageSettlement,
 } from "@/hooks/artifacts/artifact-image-settlement-barrier";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -573,6 +574,68 @@ describe("useArtifactImagePaste", () => {
     expect(countImages(editor)).toBe(0);
     unsubscribe();
     editor.destroy();
+  });
+
+  it("keeps a surviving sibling unsettled after the origin editor closes until Finish rolls back", async () => {
+    let rejectFinish: (error: Error) => void = () => {
+      throw new Error("Finish was not started");
+    };
+    commit.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectFinish = reject;
+        }),
+    );
+    const ydoc = new Y.Doc();
+    const origin = makeEditorForDoc(ydoc);
+    const sibling = makeEditorForDoc(ydoc);
+    const siblingSettled = vi.fn(() => expect(countImages(sibling)).toBe(0));
+    const unsubscribe = subscribeArtifactImageSettlement(
+      sibling,
+      siblingSettled,
+    );
+    const hook = renderHook(() =>
+      useArtifactImagePaste(origin, "epic-1", "artifact-1", {
+        canInsert: () => true,
+        subscribe: noReadinessSubscription,
+      }),
+    );
+    act(() =>
+      hook.result.current.paste.attachImageFiles([tinyPngFile("a.png")]),
+    );
+    await waitFor(() => {
+      expect(countImages(origin)).toBe(1);
+      expect(countImages(sibling)).toBe(1);
+      expect(commit).toHaveBeenCalledWith("artifact-1", "op-1");
+    });
+    hook.unmount();
+    act(() => origin.destroy());
+    expect(artifactImagesSettled(sibling)).toBe(false);
+    expect(siblingSettled).not.toHaveBeenCalled();
+
+    act(() => rejectFinish(new Error("synthetic failure")));
+    await waitFor(() => expect(artifactImagesSettled(sibling)).toBe(true));
+    expect(siblingSettled).toHaveBeenCalledTimes(1);
+    expect(countImages(sibling)).toBe(0);
+    unsubscribe();
+    sibling.destroy();
+  });
+
+  it("keeps a shared callback subscribed on a sibling after the other sibling unsubscribes", () => {
+    const ydoc = new Y.Doc();
+    const first = makeEditorForDoc(ydoc);
+    const second = makeEditorForDoc(ydoc);
+    const wake = vi.fn();
+    const stopFirst = subscribeArtifactImageSettlement(first, wake);
+    const stopSecond = subscribeArtifactImageSettlement(second, wake);
+    stopFirst();
+    act(() => beginArtifactImageSettlement(second)());
+    expect(wake).toHaveBeenCalledTimes(1);
+    stopSecond();
+    act(() => beginArtifactImageSettlement(second)());
+    expect(wake).toHaveBeenCalledTimes(1);
+    first.destroy();
+    second.destroy();
   });
 
   it("rolls back an image restored by redo without removing an identical image", async () => {

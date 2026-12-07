@@ -201,6 +201,14 @@ function artifactPasteHandlers(
         const text = event.clipboardData.getData("text/plain");
         if (text.length > 0 && editor !== null && editor.isEditable) {
           editor.view.dispatch(editor.state.tr.insertText(text));
+        } else if (editor !== null && editor.isEditable) {
+          const html = event.clipboardData.getData("text/html");
+          const template = document.createElement("template");
+          template.innerHTML = html;
+          template.content
+            .querySelectorAll("img, script, style")
+            .forEach((node) => node.remove());
+          editor.view.pasteHTML(template.innerHTML);
         }
       }
     },
