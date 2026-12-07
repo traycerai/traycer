@@ -25,10 +25,7 @@ import {
 } from "../../../framework/index";
 import { SERVES_EVERY_INSTALLED_MAJOR } from "../../../framework/capability-manifest";
 import { buildStreamManifest } from "../../../framework/stream-compat";
-import {
-  loopbackTunnelOpenForSessionV10,
-  loopbackTunnelOpenV10,
-} from "../../../host/loopback-tunnel";
+import { loopbackTunnelOpenForSessionV10 } from "../../../host/loopback-tunnel";
 import { streamMethodIsTunnel } from "../../../host/tunnel-stream";
 import {
   defineStreamRpcContract,
@@ -144,12 +141,6 @@ const rpcRegistry: VersionedRpcRegistry = defineFloorAwareVersionedRpcRegistry(
 
 const streamRegistry: VersionedStreamRpcRegistry =
   defineVersionedStreamRpcRegistry({
-    "loopbackTunnel.open": {
-      1: {
-        latestMinor: 0,
-        versions: { 0: { contract: loopbackTunnelOpenV10 } },
-      },
-    },
     "loopbackTunnel.openForSession": {
       1: {
         latestMinor: 0,
@@ -1219,9 +1210,7 @@ describe("RemoteSession host-leg resume", () => {
       advertiseTunnelStreams: false,
     });
     const subscribedBefore = fixture.host.subscribedStreams.length;
-    const denied = fixture.session.subscribe("loopbackTunnel.open", {
-      epicId: "epic",
-      grantId: "grant",
+    const denied = fixture.session.subscribe("loopbackTunnel.openForSession", {
       port: 3000,
       address: "localhost",
     });
@@ -1232,15 +1221,15 @@ describe("RemoteSession host-leg resume", () => {
     denied.onStatusChange((status, reason) =>
       transitions.push({ status, reason }),
     );
-    expect(fixture.session.getMethodSupport("loopbackTunnel.open")).toBe(
-      "unsupported",
-    );
     expect(
-      fixture.session.getMethodSchemaVersion("loopbackTunnel.open"),
+      fixture.session.getMethodSupport("loopbackTunnel.openForSession"),
+    ).toBe("unsupported");
+    expect(
+      fixture.session.getMethodSchemaVersion("loopbackTunnel.openForSession"),
     ).toBeNull();
-    expect(fixture.publishedStreamVersions.has("loopbackTunnel.open")).toBe(
-      false,
-    );
+    expect(
+      fixture.publishedStreamVersions.has("loopbackTunnel.openForSession"),
+    ).toBe(false);
     expect(fixture.host.subscribedStreams).toHaveLength(subscribedBefore);
     expect(transitions).toContainEqual(
       expect.objectContaining({
@@ -1251,39 +1240,6 @@ describe("RemoteSession host-leg resume", () => {
         }),
       }),
     );
-  });
-
-  it("negotiates loopback tunnel with tunnel.streams and sends its SUBSCRIBE at BULK QoS", async () => {
-    const fixture = await readyFixture({
-      ...LIVE,
-      advertiseTunnelStreams: true,
-    });
-    const subscribedBefore = fixture.host.subscribedStreams.length;
-    fixture.session.subscribe("loopbackTunnel.open", {
-      epicId: "epic",
-      grantId: "grant",
-      port: 3000,
-      address: "127.0.0.1",
-    });
-    await until(
-      () => fixture.host.subscribedStreams.length === subscribedBefore + 1,
-    );
-    expect(fixture.session.getMethodSupport("loopbackTunnel.open")).toBe(
-      "supported",
-    );
-    expect(
-      fixture.session.getMethodSchemaVersion("loopbackTunnel.open"),
-    ).toEqual({ major: 1, minor: 0 });
-    expect(fixture.publishedStreamVersions.get("loopbackTunnel.open")).toEqual({
-      major: 1,
-      minor: 0,
-    });
-    const subscribe = fixture.host.clientFrames.findLast(
-      (frame) =>
-        frame.type === MuxFrameType.SUBSCRIBE &&
-        frame.method === "loopbackTunnel.open",
-    );
-    expect(subscribe?.qos).toBe(QosClass.BULK);
   });
 
   it("negotiates loopbackTunnel.openForSession with tunnel.streams and sends its SUBSCRIBE at BULK QoS", async () => {
@@ -1302,6 +1258,12 @@ describe("RemoteSession host-leg resume", () => {
     expect(
       fixture.session.getMethodSupport("loopbackTunnel.openForSession"),
     ).toBe("supported");
+    expect(
+      fixture.session.getMethodSchemaVersion("loopbackTunnel.openForSession"),
+    ).toEqual({ major: 1, minor: 0 });
+    expect(
+      fixture.publishedStreamVersions.get("loopbackTunnel.openForSession"),
+    ).toEqual({ major: 1, minor: 0 });
     const subscribe = fixture.host.clientFrames.findLast(
       (frame) =>
         frame.type === MuxFrameType.SUBSCRIBE &&
