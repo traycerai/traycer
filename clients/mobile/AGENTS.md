@@ -170,15 +170,12 @@ device. Android sets no `android:screenOrientation`.
   dies; recovery is what it was (iOS: `SandboxNavigationGuard` forwards to
   Capacitor's handler, `HostPageViewController` closes the page; Android:
   `WebContentProcessGoneListener` lets WebView end the app as before, and
-  `HostPageActivity` closes the page). On Android the live report can be
-  lost (the app ends right after the callback, and a killed renderer leaves
-  no trace), so `WebContentProcessGone.java` first writes each incident to a
-  marker file: the live report carries the marker's event id and timestamp,
-  the next start of the main process captures it again under the same id and
-  timestamp (Sentry keeps one) and deletes the marker once that replay is
-  queued. WebView's abort after a crash, a native crash on Android 12+, is
-  dropped when a marker covers it, and otherwise becomes the same report
-  under an id derived from the abort. Native stacks are unreadable in Sentry
+  `HostPageActivity` closes the page). On Android the app ends right after
+  the main web view's callback, so `WebContentProcessGone.java` writes that
+  report, already projected, straight into the SDK's envelope cache and the
+  next start sends it; the host page's is captured as usual. WebView's abort
+  after a crash, a native crash on Android 12+, is always dropped. `:hostpage`
+  keeps its own SDK cache folder. Native stacks are unreadable in Sentry
   unless the release lane uploads the archive's dSYMs (Release builds
   `dwarf-with-dsym`) and the R8 mapping under the UUID it passes as the
   Gradle property `sentryProguardUuid` (the manifest's

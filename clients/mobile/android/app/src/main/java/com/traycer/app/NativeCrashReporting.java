@@ -6,7 +6,7 @@ import android.content.Context;
 import android.os.Build;
 import android.os.Process;
 import com.getcapacitor.CapConfig;
-import io.sentry.SentryEvent;
+import io.sentry.Sentry;
 import io.sentry.android.core.SentryAndroid;
 import io.sentry.android.core.SentryAndroidOptions;
 import java.io.File;
@@ -27,10 +27,13 @@ final class NativeCrashReporting {
     static final String CONFIG_PLUGIN_ID = "TraycerCrashReporting";
     static final String TAG_COMMIT = "commit";
 
-    private static final String WEB_CONTENT_MARKERS = "web-content-process-gone";
+    // The SDK's cache folder in `:hostpage`. The SDK writes cached reports in
+    // place and deletes one it cannot read, so a process sending from a folder
+    // another process is writing to can lose that report.
+    private static final String HOST_PAGE_CACHE_DIR = "sentry-hostpage";
 
     // Set once reporting has started in this process; null while it is off.
-    private static WebContentProcessGone webContentProcessGone;
+    private static SentryAndroidOptions started;
 
     private NativeCrashReporting() {}
 
@@ -70,14 +73,14 @@ final class NativeCrashReporting {
     static void start(Context context) {
         Config config = Config.from(CapConfig.loadDefault(context).getPluginConfiguration(CONFIG_PLUGIN_ID).getConfigJSON());
         if (!config.enabled()) return;
-        WebContentProcessGone reporter = new WebContentProcessGone(new File(context.getNoBackupFilesDir(), WEB_CONTENT_MARKERS));
         boolean mainProcess = context.getPackageName().equals(processName(context));
-        SentryAndroid.init(context, options -> configure(options, config, mainProcess, reporter));
-        webContentProcessGone = reporter;
-        if (mainProcess) new Thread(reporter::replayPending, "WebContentProcessGoneReplay").start();
+        SentryAndroid.init(context, options -> {
+            configure(context, options, config, mainProcess);
+            started = options;
+        });
     }
 
-    static void configure(SentryAndroidOptions options, Config config, boolean mainProcess, WebContentProcessGone reporter) {
+    static void configure(Context context, SentryAndroidOptions options, Config config, boolean mainProcess) {
         options.setDsn(config.dsn);
         options.setRelease(config.release);
         options.setEnvironment(config.environment);
@@ -122,16 +125,23 @@ final class NativeCrashReporting {
         // `:hostpage` keeps for its own freezes.
         options.setAnrEnabled(mainProcess || Build.VERSION.SDK_INT < Build.VERSION_CODES.R);
         options.setTombstoneEnabled(mainProcess);
+        // Reports the main process caches, its web view report included, are
+        // sent by its own next start. What `:hostpage` caches waits for the
+        // next host page to open.
+        if (!mainProcess) options.setCacheDirPath(new File(context.getCacheDir(), HOST_PAGE_CACHE_DIR).getAbsolutePath());
 
-        options.setBeforeSend((event, hint) -> {
-            SentryEvent toSend = reporter.replaceRendererAbort(event);
-            return toSend == null ? null : CrashReportProjection.project(toSend);
-        });
+        options.setBeforeSend((event, hint) ->
+            WebContentProcessGone.isUnhandledRendererAbort(event) ? null : CrashReportProjection.project(event));
     }
 
-    /** See {@link WebContentProcessGone}; nothing while reporting is off. */
-    static void reportWebContentProcessGone(String webView, boolean crashed) {
-        if (webContentProcessGone != null) webContentProcessGone.report(webView, crashed);
+    /** See {@link WebContentProcessGone#storeForNextStart}; nothing while reporting is off. */
+    static void reportMainWebViewGone(boolean crashed) {
+        if (started != null) WebContentProcessGone.storeForNextStart(started, crashed);
+    }
+
+    /** The host page's process lives on, so its report is captured as usual. */
+    static void reportHostPageWebViewGone(boolean crashed) {
+        Sentry.captureEvent(WebContentProcessGone.event(WebContentProcessGone.WEBVIEW_HOST_PAGE, crashed));
     }
 
     private static String processName(Context context) {
