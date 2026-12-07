@@ -2977,10 +2977,11 @@ describe("WsRpcClient", () => {
       });
       await kernel.start();
       const { factory, sockets } = makeFactory();
+      let nextId = 0;
       const rpc = new WsRpcClient<typeof testRegistry>({
         clientIdentity: TEST_CLIENT_IDENTITY,
         registry: testRegistry,
-        requestId: () => "req-cancelled-dials",
+        requestId: () => `req-cancelled-dial-${(nextId += 1)}`,
         webSocketFactory: factory,
         dialTimeoutMs: 1000,
         frameTimeoutMs: 1000,
@@ -3006,10 +3007,10 @@ describe("WsRpcClient", () => {
         // dials contributed nothing, so one short of the threshold survives
         // and the threshold itself kills.
         for (let n = 0; n < CONFIRMED_DEATH_REFUSAL_STREAK - 1; n += 1) {
-          kernel.reportDialRefusal(hostId, `refusal-${n}`, "remote-relay");
+          kernel.reportDialRefusal(hostId, `refusal-${n}`, "local-ws");
         }
         expect(leaseStatus()).not.toBe("dead");
-        kernel.reportDialRefusal(hostId, "refusal-last", "remote-relay");
+        kernel.reportDialRefusal(hostId, "refusal-last", "local-ws");
         expect(leaseStatus()).toBe("dead");
       } finally {
         kernel.dispose();
