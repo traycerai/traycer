@@ -29,7 +29,10 @@ import {
   ProviderLoginRefusalAction,
   ProviderLoginRefusalMessage,
 } from "@/components/providers/provider-login-refusal";
-import { providerHostBlock } from "@/components/providers/provider-signin-availability";
+import {
+  isProviderLoginStartBlocked,
+  providerHostBlock,
+} from "@/components/providers/provider-signin-availability";
 import { providerLoginRetryLabel } from "@/lib/providers/provider-login-retry-label";
 import {
   AddProfileIdentityStep,
@@ -264,7 +267,7 @@ export function ProviderProfileReauthPanel({
           void openLink(url, "auth", null);
         }}
         onCancel={cancel}
-        retryBlocked={hostBlock?.kind === "macos"}
+        retryBlocked={isProviderLoginStartBlocked(hostBlock)}
         onRetry={() => {
           if (signInHostId !== null) redialHostForRetry(signInHostId);
           start();

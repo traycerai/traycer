@@ -417,6 +417,19 @@ describe("SandboxSetupLine's agent refusals", () => {
     expect(onChooseModel).toHaveBeenCalledOnce();
   });
 
+  it("hides Choose a model when the caller explicitly withholds it", () => {
+    const line = mountRefusal(
+      { kind: "personal" },
+      { kind: "no-provider" },
+      false,
+      { ...ACTIONS, onChooseModel: null },
+    );
+
+    expect(
+      within(line).queryByRole("button", { name: "Choose a model" }),
+    ).toBeNull();
+  });
+
   // Traycer Inference is the sandbox's own switch, which no Settings page
   // reaches: the line names it and links no Providers, on a team's sandbox as
   // on Personal's. Choose a model leads every agent refusal.

@@ -1,3 +1,4 @@
+import { openActiveModelPickerForHarness } from "@/lib/commands/active-model-picker-registry";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import { sandboxCapacityFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { useState, type ReactNode } from "react";
@@ -164,6 +165,7 @@ export interface SandboxSetupLineActions {
    * refusal. `null` until the host can open one, or where the surface cannot.
    */
   readonly onOpenTerminal: (() => void) | null;
+  /** Omit to open the active picker. `null` hides the action. */
   readonly onChooseModel?: (() => void) | null;
 }
 
@@ -465,7 +467,13 @@ function SandboxAgentRefusalRemedies(props: {
     <LineButton
       label="Choose a model"
       testId="sandbox-refusal-choose-model"
-      onClick={actions.onChooseModel ?? null}
+      onClick={
+        actions.onChooseModel === undefined
+          ? () => {
+              openActiveModelPickerForHarness("traycer", null);
+            }
+          : actions.onChooseModel
+      }
     />
   );
 }
