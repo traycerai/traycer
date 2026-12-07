@@ -172,6 +172,12 @@ class StubWebSocket implements WebSocketLike {
   readonly sent: string[] = [];
   closed: { readonly code: number; readonly reason: string } | null = null;
   readonly sentFrames: ClientFrame[] = [];
+  /**
+   * Opt-in model of the platform failing a handshake that is cancelled: a
+   * `close()` while still connecting delivers `error`, then `close`.
+   */
+  failsHandshakeWhenClosed = false;
+  private hasOpened = false;
   private readonly sendWaiters: Array<() => void> = [];
 
   send(data: string): void {
@@ -191,9 +197,14 @@ class StubWebSocket implements WebSocketLike {
 
   close(code: number, reason: string): void {
     this.closed = { code, reason };
+    if (this.failsHandshakeWhenClosed && !this.hasOpened) {
+      this.fireError("handshake cancelled");
+      this.fireClose(1006, "handshake cancelled", false);
+    }
   }
 
   fireOpen(): void {
+    this.hasOpened = true;
     if (this.onopen !== null) {
       this.onopen({ type: "open" });
     }
@@ -2924,6 +2935,87 @@ describe("WsRpcClient", () => {
       sockets[0].socket.fireClose(1006, "connection refused", false);
 
       expect(dialOutcomes(recorder)).toEqual(["reportDialRefusal"]);
+    });
+
+    it("an authority abort mid-handshake is not a refusal when the platform answers our close with error then close", async () => {
+      const { sockets, recorder, client } = makeDialScenario(
+        "req-abort-error-close",
+      );
+      const lifetime = new AbortController();
+      const pending = requestWithSignal(client, lifetime.signal);
+      await flush();
+      expect(sockets).toHaveLength(1);
+      sockets[0].socket.failsHandshakeWhenClosed = true;
+
+      lifetime.abort("host-replaced");
+
+      await expect(pending).rejects.toBeInstanceOf(HostRequestAbortedError);
+      expect(dialOutcomes(recorder)).toEqual(["reportDialIndeterminate"]);
+    });
+
+    it("dials cancelled mid-handshake never bank refusals toward a host's death", async () => {
+      const hostId = mockLocalHostEntry.hostId;
+      const clock = createFakeAuthorityClock(0);
+      const authority = createTestAuthority({
+        initialFleet: {
+          identityGeneration: 0,
+          localHostId: null,
+          hosts: [{ hostId, kind: "remote", teamOwned: false, route: "relay" }],
+        },
+        initialIdentityKey: "cancelled-dials",
+        poolConfigured: false,
+        clock,
+      });
+      const authorityClient = createInProcessSelectionAuthorityClient(
+        authority.engine,
+        silentAuthorityLog,
+      );
+      const kernel = new SelectionEvidenceKernel({
+        client: authorityClient,
+        now: clock.now,
+        log: silentAuthorityLog,
+      });
+      await kernel.start();
+      const { factory, sockets } = makeFactory();
+      const rpc = new WsRpcClient<typeof testRegistry>({
+        clientIdentity: TEST_CLIENT_IDENTITY,
+        registry: testRegistry,
+        requestId: () => "req-cancelled-dials",
+        webSocketFactory: factory,
+        dialTimeoutMs: 1000,
+        frameTimeoutMs: 1000,
+        hostAttestationWindowMs: 0,
+        evidence: kernel,
+      });
+      const leaseStatus = (): string | undefined =>
+        authority.engine.snapshot().leases.find((l) => l.hostId === hostId)
+          ?.status;
+      try {
+        for (let n = 0; n < CONFIRMED_DEATH_REFUSAL_STREAK; n += 1) {
+          const lifetime = new AbortController();
+          const pending = requestWithSignal(rpc, lifetime.signal);
+          await flush();
+          expect(sockets).toHaveLength(n + 1);
+          sockets[n].socket.failsHandshakeWhenClosed = true;
+          lifetime.abort("query-unmounted");
+          await expect(pending).rejects.toBeInstanceOf(HostRequestAbortedError);
+        }
+        expect(leaseStatus()).not.toBe("dead");
+
+        // The streak is exactly as long as the genuine refusals: the aborted
+        // dials contributed nothing, so one short of the threshold survives
+        // and the threshold itself kills.
+        for (let n = 0; n < CONFIRMED_DEATH_REFUSAL_STREAK - 1; n += 1) {
+          kernel.reportDialRefusal(hostId, `refusal-${n}`, "remote-relay");
+        }
+        expect(leaseStatus()).not.toBe("dead");
+        kernel.reportDialRefusal(hostId, "refusal-last", "remote-relay");
+        expect(leaseStatus()).toBe("dead");
+      } finally {
+        kernel.dispose();
+        authority.dispose();
+        authorityClient.dispose();
+      }
     });
   });
 
