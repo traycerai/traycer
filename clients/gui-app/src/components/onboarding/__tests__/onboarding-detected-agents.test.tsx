@@ -245,6 +245,7 @@ const fixtures = vi.hoisted(() => {
     // than from local state, so a mock that carried only `mutate` would leave
     // that message permanently unrenderable - and the test asserting it
     // permanently vacuous.
+    awaitLoginPending: false,
     awaitLoginSuccess: false,
     awaitLoginData: undefined as AwaitLoginCompletion | undefined,
     setEnabledMutate: vi.fn<SetEnabledMutate>(),
@@ -388,7 +389,7 @@ vi.mock(
         }
         return {
           mutate: fixtures.awaitLoginMutate,
-          isPending: false,
+          isPending: fixtures.awaitLoginPending,
           isSuccess: fixtures.awaitLoginSuccess,
           data: fixtures.awaitLoginData,
           reset: () => {
@@ -545,6 +546,7 @@ function resetFixtures(): void {
   fixtures.ensurePackMutateAsync.mockClear();
   fixtures.awaitLoginMutate.mockReset();
   fixtures.awaitLoginReset.mockReset();
+  fixtures.awaitLoginPending = false;
   fixtures.awaitLoginSuccess = false;
   fixtures.awaitLoginData = undefined;
   fixtures.cancelLoginMutate.mockReset();
@@ -2794,6 +2796,20 @@ describe("Antigravity onboarding code paste", () => {
         profiles: [],
       },
     };
+    // Clear the initial reset from onSignIn, then verify a transient unknown
+    // row bridges across the fresh attempt echo without retiring it yet.
+    fixtures.awaitLoginReset.mockClear();
+    fixtures.providers = [
+      {
+        ...signedOutAntigravity,
+        auth: {
+          status: "unknown",
+          badgeText: null,
+          label: null,
+          detail: null,
+        },
+      },
+    ];
     await act(() => {
       latestAwaitLoginOptions().onSuccess(signedInCompletion);
       return Promise.resolve();
@@ -2803,6 +2819,7 @@ describe("Antigravity onboarding code paste", () => {
     act(() => {
       view.rerender(<OnboardingDetectedAgents />);
     });
+    expect(fixtures.awaitLoginReset).not.toHaveBeenCalled();
     expect(screen.queryByRole("button", { name: /^sign in$/i })).toBeNull();
 
     // Live provider state catches up to authenticated, retiring the echo.
@@ -2820,7 +2837,7 @@ describe("Antigravity onboarding code paste", () => {
     act(() => {
       view.rerender(<OnboardingDetectedAgents />);
     });
-    expect(fixtures.awaitLoginReset).toHaveBeenCalled();
+    expect(fixtures.awaitLoginReset).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("button", { name: /^sign in$/i })).toBeNull();
 
     // User then signs out / revokes credentials while still on onboarding.
@@ -2831,5 +2848,74 @@ describe("Antigravity onboarding code paste", () => {
 
     expect(screen.getByRole("button", { name: /^sign in$/i })).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("shows the Sign in CTA when the optimistic overlay becomes authoritatively signed out before awaitLogin settles", async () => {
+    const capability = fixtures.signInProvider.loginCapability;
+    if (capability === null) throw new Error("Expected login capability");
+    const signedOutAntigravity: ProviderCliState = {
+      ...fixtures.signInProvider,
+      providerId: "antigravity",
+      enabled: true,
+      loginCapability: { ...capability, codePaste: {} },
+    };
+    fixtures.providers = [signedOutAntigravity];
+    const view = render(<OnboardingDetectedAgents />);
+
+    fireEvent.click(screen.getByRole("button", { name: /^sign in$/i }));
+    const [, startOptions] = latestStartLoginCall();
+    await act(() => {
+      startOptions.onSuccess({
+        started: true,
+        url: "https://example.test/login",
+        acceptsCode: true,
+      });
+      return Promise.resolve();
+    });
+
+    // While awaitLogin is still pending, hook writes optimistic authenticated
+    // overlay and then the awaited providers.list refetch reports revoked auth.
+    fixtures.awaitLoginPending = true;
+    fixtures.providers = [
+      {
+        ...signedOutAntigravity,
+        auth: {
+          status: "authenticated",
+          badgeText: null,
+          label: null,
+          detail: null,
+        },
+      },
+    ];
+    act(() => {
+      view.rerender(<OnboardingDetectedAgents />);
+    });
+
+    fixtures.providers = [signedOutAntigravity];
+    act(() => {
+      view.rerender(<OnboardingDetectedAgents />);
+    });
+
+    const signedInCompletion = {
+      state: {
+        auth: { status: "authenticated" as const },
+        authPending: false,
+        profiles: [],
+      },
+    };
+    await act(() => {
+      latestAwaitLoginOptions().onSuccess(signedInCompletion);
+      return Promise.resolve();
+    });
+    fixtures.awaitLoginPending = false;
+    fixtures.awaitLoginSuccess = true;
+    fixtures.awaitLoginData = signedInCompletion;
+    act(() => {
+      view.rerender(<OnboardingDetectedAgents />);
+    });
+
+    expect(screen.getByRole("button", { name: /^sign in$/i })).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(fixtures.awaitLoginReset).toHaveBeenCalled();
   });
 });

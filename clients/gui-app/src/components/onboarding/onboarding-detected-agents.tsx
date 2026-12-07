@@ -61,6 +61,7 @@ import {
   AMBIENT_AUTH_PENDING_REPOLL_DELAY_MS,
   isAmbientAuthVerdictPending,
   isProviderAmbientAuthenticated,
+  isProviderAmbientSignedOut,
 } from "@/lib/providers/provider-ambient-auth";
 import {
   orderProvidersByEnablement,
@@ -427,6 +428,12 @@ function providerSupportsOnboardingSignIn(
  * components, and the row's own tests already drive every branch through the
  * rendered button.
  */
+function isLiveProviderAuthoritativelySignedOut(
+  state: ProviderCliState,
+): boolean {
+  return !state.authPending && isProviderAmbientSignedOut(state);
+}
+
 function resolveAttemptAuthPhase(input: {
   readonly state: ProviderCliState;
   /** This attempt's completed `awaitLogin` echo, or null when none settled. */
@@ -442,17 +449,23 @@ function resolveAttemptAuthPhase(input: {
     input.awaitSuccess &&
     input.awaitState !== null &&
     isProviderAmbientAuthenticated(input.awaitState);
+  const liveAuthenticated = isProviderAmbientAuthenticated(input.state);
+  const liveSignedOut = isLiveProviderAuthoritativelySignedOut(input.state);
   const authenticatedAwaitingEnable =
-    attemptAuthenticated || isProviderAmbientAuthenticated(input.state);
+    liveAuthenticated || (attemptAuthenticated && !liveSignedOut);
   return {
     authenticatedAwaitingEnable,
     hideAction: authenticatedAwaitingEnable && !input.isPending,
     // Gated on `!isPending` so a fresh press hides the previous verdict while
     // the new attempt runs: `startLogin.mutate` does not touch `awaitLogin`,
     // so its `data` would otherwise linger across the retry it is no longer
-    // about.
+    // about. Also exclude `attemptAuthenticated` so a later settled live
+    // sign-out reveals the CTA without flashing a stale failure alert.
     notAuthenticated:
-      !input.isPending && input.awaitSuccess && !authenticatedAwaitingEnable,
+      !input.isPending &&
+      input.awaitSuccess &&
+      !attemptAuthenticated &&
+      !liveAuthenticated,
   };
 }
 
@@ -854,19 +867,22 @@ function useRetireAuthenticatedAwaitEcho(input: {
 }): void {
   const { state, awaitSuccess, awaitData, isPending, resetAwaitLogin } = input;
   const awaitState = awaitData?.state ?? null;
-  const liveAuthenticated = isProviderAmbientAuthenticated(state);
+  const liveSettledVerdict =
+    isProviderAmbientAuthenticated(state) ||
+    isLiveProviderAuthoritativelySignedOut(state);
   const echoAuthenticated =
     awaitSuccess &&
     awaitState !== null &&
     isProviderAmbientAuthenticated(awaitState);
   useEffect(() => {
-    // Once live provider state reflects the authenticated login, retire the
-    // attempt echo so a later sign-out or credential revocation in onboarding
-    // reveals the Sign in CTA again instead of leaving hideAction stuck true.
-    if (!isPending && liveAuthenticated && echoAuthenticated) {
+    // Once live provider state has settled on either definitive verdict
+    // (authenticated or authoritatively signed out), retire the attempt echo so
+    // a later or already-revoked signed-out row never stays hidden behind it,
+    // while keeping transient `unknown`/`authPending` states bridged.
+    if (!isPending && liveSettledVerdict && echoAuthenticated) {
       resetAwaitLogin();
     }
-  }, [isPending, liveAuthenticated, echoAuthenticated, resetAwaitLogin]);
+  }, [isPending, liveSettledVerdict, echoAuthenticated, resetAwaitLogin]);
 }
 
 function manualToggleSeqFor(
