@@ -10,13 +10,14 @@ import {
   useRef,
   useState,
   type ClipboardEventHandler,
+  type DependencyList,
   type DragEventHandler,
   type KeyboardEventHandler,
   type Ref,
 } from "react";
 import { markStartupComposerReady } from "@/lib/perf/startup-marks";
 import { isAndroid, isiOS, isSafari, type Editor } from "@tiptap/core";
-import { EditorContent, useEditor } from "@tiptap/react";
+import { EditorContent, useEditor, type UseEditorOptions } from "@tiptap/react";
 import { closeHistory } from "@tiptap/pm/history";
 import { EditorState, Selection, type Transaction } from "@tiptap/pm/state";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -35,7 +36,7 @@ import type {
 import { isMobileApp } from "@/lib/mobile-app";
 import { cn } from "@/lib/utils";
 import {
-  focusActiveComposer,
+  focusRegisteredActiveComposer,
   registerComposerFocus,
 } from "@/lib/composer/composer-focus-registry";
 import { normalizeComposerContentWithSelection } from "@/lib/composer/composer-content-normalizer";
@@ -86,6 +87,19 @@ const composerEditorIncarnations = new WeakMap<
   ComposerEditorIncarnation
 >();
 
+/**
+ * `useEditor` typed as it behaves. Its `immediatelyRender` overload promises
+ * an editor on every render, but the instance manager destroys one whose
+ * component has not run its passive effects within a millisecond of the
+ * render (hidden by a Suspense boundary, or a commit whose passive effects run
+ * a task later), drops it (`null`), and builds the next when those effects
+ * run. Until the drop, the committed editor is non-null and destroyed.
+ */
+const useComposerEditor: (
+  options: UseEditorOptions,
+  deps: DependencyList,
+) => Editor | null = useEditor;
+
 function focusComposerAtEnd(
   editor: Editor,
   scroll: "reveal-caret" | "hold-view",
@@ -130,12 +144,15 @@ function incarnationForEditor(editor: Editor): ComposerEditorIncarnation {
 
 export interface ComposerPromptEditorHandle {
   /**
-   * Whether the async Tiptap editor behind this handle exists yet. The handle
-   * itself is created on first commit - before `useEditor` (with
-   * `immediatelyRender: false`) has produced an editor - and every method
-   * below silently no-ops until then. Callers that must not lose a write
-   * (the draft-reset bridge) check this instead of treating a non-null handle
-   * as "ready".
+   * Whether a live Tiptap editor is behind this handle. `useEditor` builds it
+   * in the component's first render, and destroys it, then drops it, when the
+   * component has not reached its passive effects in time (unmounted, hidden
+   * by a Suspense boundary, or a commit whose effects ran a task later) until
+   * the component reconnects and builds the next. Every method below that
+   * writes or focuses silently no-ops without a live one; the reads answer
+   * from the last document. Callers that must not lose a write (the
+   * draft-reset bridge) check this instead of treating a non-null handle as
+   * "ready".
    */
   readonly isReady: () => boolean;
   /**
@@ -332,9 +349,9 @@ export interface ComposerPromptEditorProps {
   readonly onFocus: () => void;
   readonly onBlur: () => void;
   /**
-   * Fired (once per editor instance) when the async Tiptap editor is created
-   * and the handle's methods stop no-oping. Ref mutations are invisible to the
-   * owner's render cycle, so owners that must react to readiness (the
+   * Fired once per editor instance, after the commit that first shows it,
+   * when the handle's methods stop no-oping. Ref mutations are invisible to
+   * the owner's render cycle, so owners that must react to readiness (the
    * draft-reset bridge's handle-ready catch-up) take this explicit signal.
    */
   readonly onEditorReady: (() => void) | null;
@@ -511,15 +528,18 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
     () => editorAttributes(placeholder, editorClassName),
     [editorClassName, placeholder],
   );
-  const editor = useEditor(
+  const editor = useComposerEditor(
     {
       extensions,
       content: normalizedInitial.content,
       // Initial focus is coordinated by the guarded effect below. Tiptap's
-      // intrinsic autofocus runs after its deferred mount and bypasses pane
-      // activation / restored-terminal ownership checks.
+      // intrinsic autofocus bypasses pane activation / restored-terminal
+      // ownership checks.
       autofocus: false,
-      immediatelyRender: false,
+      // Built in this component's first render, so the commit that shows the
+      // composer already holds an editor that can take focus, instead of one
+      // created by a passive effect queued behind the rest of the surface's.
+      immediatelyRender: true,
       editable: !disabled,
       editorProps: {
         attributes: editorAttributesObject,
@@ -607,7 +627,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   );
 
   useEffect(() => {
-    if (editor === null) return;
+    if (editor === null || editor.isDestroyed) return;
     onEditorReadyRef.current?.();
     markStartupComposerReady();
   }, [editor]);
@@ -616,7 +636,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   // reported back: a newer draft that arrived while the editor was being
   // built keeps its own caret.
   useEffect(() => {
-    if (editor === null) return;
+    if (editor === null || editor.isDestroyed) return;
     const selection = initialSelectionRef.current;
     if (selection === null) return;
     caretPlacedRef.current = true;
@@ -631,13 +651,14 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   // Text typed while the window was starting lands where typing after the
   // start would: at the draft's caret, at its end when the draft keeps no
   // caret, and after a restored selection rather than over it. It runs in the
-  // same task as the editor becoming ready and before its deferred autofocus,
+  // same task as the editor becoming ready and before its autofocus effect,
   // so no later key can reach the editor ahead of it. `take` first brings the
-  // editor to the draft as it is now. The insert is the person's own edit,
+  // editor to the draft as it is now, so it waits for a live editor: one
+  // Tiptap destroyed would drop the text. The insert is the person's own edit,
   // typed into a focused composer, and one undo step of its own; the next key
   // typed starts another.
   useEffect(() => {
-    if (editor === null) return;
+    if (editor === null || editor.isDestroyed) return;
     const text = startupTextRef.current?.take() ?? null;
     if (text === null) return;
     const active = document.activeElement;
@@ -670,35 +691,49 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   }, [editor, disabled]);
 
   useLayoutEffect(() => {
-    if (editor === null) return;
+    if (editor === null || editor.isDestroyed) return;
     return registerComposerFocus(
       composerSurfaceId,
       {
         focus: (isCurrent) => {
-          if (editor.view.hasFocus()) return;
-          // Preserve Tiptap's synchronous keyboard/Safari handling, but own
-          // the deferred focus: its command queues an uncancellable frame
-          // that could steal focus after another surface has taken ownership.
+          if (editor.isDestroyed || editor.view.hasFocus()) return;
+          // Focus at once, in the task that made this composer current, so a
+          // key pressed right behind that gesture (New Task's shortcut) is
+          // dispatched to the editor and not to the body. The frame after
+          // places the selection where only the DOM was focused (Safari, a
+          // phone), retries an editor that could not take focus yet, and
+          // scrolls to the caret once laid out; it is cancellable, unlike
+          // Tiptap's focus command, so it never pulls focus back from a
+          // surface that has taken ownership since.
+          let selectionPlaced = false;
           if (isiOS() || isAndroid()) {
             editor.view.dom.focus();
           } else if (isSafari()) {
             editor.view.dom.focus({ preventScroll: true });
+          } else {
+            editor.view.focus();
+            selectionPlaced = editor.view.hasFocus();
           }
           window.requestAnimationFrame(() => {
             if (editor.isDestroyed || !isCurrent()) return;
-            editor.view.focus();
+            if (!selectionPlaced || !editor.view.hasFocus()) {
+              editor.view.focus();
+            }
             editor.commands.scrollIntoView();
           });
         },
         containsActiveElement: (activeElement) =>
-          activeElement === editor.view.dom ||
-          (activeElement !== null && editor.view.dom.contains(activeElement)),
+          !editor.isDestroyed &&
+          (activeElement === editor.view.dom ||
+            (activeElement !== null &&
+              editor.view.dom.contains(activeElement))),
         // A modal dialog aria-hides (and may inert) the chat behind it while
         // its own new-agent composer stays mounted. Both editors can still
         // claim `isActive` in the same pane; the hidden one's DOM is connected
         // but cannot own keyboard focus. Let the registry skip it so a picker
         // closing in the dialog returns focus to the dialog's editor.
         isEligible: () =>
+          !editor.isDestroyed &&
           editor.view.dom.isConnected &&
           editor.view.dom.closest('[aria-hidden="true"], [inert]') === null,
       },
@@ -708,7 +743,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   }, [composerSurfaceId, editor, isActive, isPaneFocusedNow]);
 
   useEffect(() => {
-    if (editor === null) return;
+    if (editor === null || editor.isDestroyed) return;
     if (!isActive) return;
     // Becoming the active composer is not a user gesture. On the installed
     // mobile app that alone must not raise the software keyboard; the explicit
@@ -734,11 +769,13 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       editor.commands.setTextSelection(editor.state.doc.content.size);
     }
     initialAutofocusSelectionPreparedRef.current = true;
-    focusActiveComposer();
+    // Only a composer whose own surface owns focus now; never the registry's
+    // inactive fallback, which could focus (and so re-activate) a partner.
+    focusRegisteredActiveComposer();
   }, [editor, isActive, paneActivationFocusIntent]);
 
   useEffect(() => {
-    if (editor === null) return;
+    if (editor === null || editor.isDestroyed) return;
     Object.entries(editorAttributesObject).forEach(([name, value]) => {
       editor.view.dom.setAttribute(name, value);
     });
@@ -750,20 +787,24 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
     // (empty), so a mid-turn steer hint appears without waiting for a keystroke.
     // Skipped while non-empty to avoid disturbing an in-progress edit / IME.
     // `usePlaceholderGetter`'s layout effect has already landed the new value.
-    if (editor !== null && editor.isEmpty) {
+    if (editor !== null && !editor.isDestroyed && editor.isEmpty) {
       editor.view.dispatch(editor.state.tr);
     }
   }, [editor, placeholder]);
 
-  const isReady = useCallback(() => editor !== null, [editor]);
+  const isReady = useCallback(
+    () => editor !== null && !editor.isDestroyed,
+    [editor],
+  );
 
   const focus = useCallback(() => {
-    editor?.commands.focus();
+    if (editor === null || editor.isDestroyed) return;
+    editor.commands.focus();
   }, [editor]);
 
   const focusAtEnd = useCallback(
     (scroll: "reveal-caret" | "hold-view") => {
-      if (editor === null) return;
+      if (editor === null || editor.isDestroyed) return;
       focusComposerAtEnd(editor, scroll);
     },
     [editor],
@@ -790,7 +831,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   );
 
   const clear = useCallback(() => {
-    if (editor === null) return;
+    if (editor === null || editor.isDestroyed) return;
     // Whatever async work was filling THIS draft (a cross-host tab screenshot
     // still in flight) must not write into the empty one that replaces it.
     bumpComposerDraftGeneration(editor);
@@ -805,7 +846,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       selection: { readonly from: number; readonly to: number } | null,
       emitUpdate: boolean,
     ) => {
-      if (editor === null) return;
+      if (editor === null || editor.isDestroyed) return;
       const normalized = normalizeComposerContentWithSelection(
         content,
         selection,
@@ -842,7 +883,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       content: JsonContent,
       selection: { readonly from: number; readonly to: number } | null,
     ) => {
-      if (editor === null) return;
+      if (editor === null || editor.isDestroyed) return;
       withEditorGuard(projectingContentRef, () =>
         applyContent(content, selection, false),
       );
@@ -859,7 +900,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       content: JsonContent,
       selection: { readonly from: number; readonly to: number } | null,
     ) => {
-      if (editor === null) return;
+      if (editor === null || editor.isDestroyed) return;
       withEditorGuard(projectingContentRef, () => {
         applyContent(content, selection, false);
         // A fresh state over the same plugins: their states, the history's
@@ -875,7 +916,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
 
   const insertImageAttachments = useCallback(
     (attrs: ReadonlyArray<ImageAttachmentAttrs>, at: ImageAttachmentPlace) => {
-      if (editor === null) return;
+      if (editor === null || editor.isDestroyed) return;
       if (at === "end") {
         authorComposerCommand(editor, () =>
           appendImageAttachmentsCommand(editor, attrs),
@@ -936,7 +977,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
 
   const removeImageAttachmentById = useCallback(
     (id: string) => {
-      if (editor === null) return;
+      if (editor === null || editor.isDestroyed) return;
       applyComposerAttachmentResult(editor, () =>
         editor.commands.removeImageAttachmentById(id),
       );
@@ -976,7 +1017,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
 
   const insertDictatedText = useCallback(
     (text: string) => {
-      if (editor === null) return;
+      if (editor === null || editor.isDestroyed) return;
       const trimmed = text.trim();
       if (trimmed.length === 0) return;
       // A trailing space keeps consecutive segments from running together.
@@ -1010,7 +1051,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   );
 
   const dismissActiveSuggestion = useCallback((): boolean => {
-    if (editor === null) return false;
+    if (editor === null || editor.isDestroyed) return false;
     // The store's `open` flips with the suggestion plugin's active state (the
     // render's onStart/onExit drive it), so this gates on a picker actually
     // showing. Dispatch the suggestion-exit meta to every plugin key; the

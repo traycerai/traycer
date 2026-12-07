@@ -297,6 +297,13 @@ export interface LandingComposerActions {
    */
   readonly isPending: boolean;
   /**
+   * Whether the first read of the local host's owner is still running. A
+   * create waits for that answer (`resolveOwnerForCreate`), so Send waits
+   * too; typing and the composer's controls do not, since none of them
+   * depend on who owns the host.
+   */
+  readonly ownerReadPending: boolean;
+  /**
    * Where the by-hash submit's image upload is, while one runs; `null` the
    * rest of the time. `isPending` is already true throughout that window; this
    * is what lets the composer say "k of N" instead of only disabling Send.
@@ -1848,11 +1855,11 @@ export function useLandingComposerActions(
       // without it the composer would report itself idle for the whole of a
       // multi-megabyte `drafts.putBlob` pass and keep Send live through it.
       isPending:
-        (localOwnership.isPending &&
-          localOwnership.fetchStatus === "fetching") ||
         createEpic.isPending ||
         attachEnvironment.isPending ||
         attachmentUpload !== null,
+      ownerReadPending:
+        localOwnership.isPending && localOwnership.fetchStatus === "fetching",
       // The upload burst's position, for the composer to render beside its
       // disabled Send; `null` whenever no by-hash submit is uploading.
       attachmentUpload,

@@ -69,10 +69,9 @@ export function restoreLandingSurfaceFocus(
     previous.focus({ preventScroll: true });
     if (focusLandedOn(previous, document.activeElement)) return;
   }
-  // The local Tiptap editor may not have registered yet
-  // (`immediatelyRender: false`). Never fall back to a retained inactive split
-  // partner here; if no active endpoint exists, the local editor's own
-  // autofocus effect will run as soon as it registers.
+  // Never fall back to a retained inactive split partner here. A local
+  // composer that has not registered yet (its surface is still loading)
+  // focuses itself through its own autofocus when it mounts.
   focusRegisteredActiveComposer();
 }
 

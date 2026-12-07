@@ -148,7 +148,7 @@ function Harness({
 }
 
 describe("ComposerPromptEditor render isolation", () => {
-  it("drops its queued DOM focus after another surface takes ownership", async () => {
+  it("does not pull focus back in its frame after another surface takes ownership", async () => {
     const handleRef: { current: ComposerPromptEditorHandle | null } = {
       current: null,
     };
@@ -172,22 +172,26 @@ describe("ComposerPromptEditor render isolation", () => {
     });
     const viewFocus = vi.spyOn(EditorView.prototype, "focus");
 
+    // The editor takes focus in the task that asks for it; only the frame
+    // that places the caret is deferred.
     expect(focusActiveComposer()).toBe(true);
+    expect(viewFocus).toHaveBeenCalledTimes(1);
     expect(frames).toHaveLength(1);
+    competingSurface.focus();
     handlePrimaryFocus(document.createElement("webview"));
     act(() => {
       frames[0]?.(0);
     });
 
     expect(document.activeElement).toBe(competingSurface);
-    expect(viewFocus).not.toHaveBeenCalled();
+    expect(viewFocus).toHaveBeenCalledTimes(1);
 
     expect(focusActiveComposer()).toBe(true);
     expect(frames).toHaveLength(2);
     act(() => {
       frames[1]?.(0);
     });
-    expect(viewFocus).toHaveBeenCalledTimes(1);
+    expect(viewFocus).toHaveBeenCalledTimes(2);
   });
 
   it("does not overwrite restored terminal focus after its delayed editor mount", async () => {

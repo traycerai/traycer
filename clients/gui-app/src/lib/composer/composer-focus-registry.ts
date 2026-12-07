@@ -74,8 +74,8 @@ export function focusActiveComposer(): boolean {
  * Focuses a composer only when one has explicitly registered as active.
  *
  * Mount-time autofocus must not use `focusActiveComposer`'s inactive fallback:
- * the newly active Tiptap editor registers asynchronously, so a retained split
- * partner may temporarily be the only endpoint in the registry.
+ * while the newly active composer's surface is still loading, a retained split
+ * partner may be the only endpoint in the registry.
  */
 export function focusRegisteredActiveComposer(): boolean {
   for (const entry of entries) {

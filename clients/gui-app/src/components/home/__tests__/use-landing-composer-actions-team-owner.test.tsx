@@ -499,7 +499,10 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
 
     await waitFor(() => expect(ownership.reads).toHaveLength(1));
     expect(result.current.owner).toBeNull();
-    const pendingUi = result.current.actions.isPending;
+    const pendingUi = {
+      isPending: result.current.actions.isPending,
+      ownerReadPending: result.current.actions.ownerReadPending,
+    };
     vi.useFakeTimers();
     let refusal: { readonly message: string } | null = null;
     act(() => {
@@ -528,7 +531,7 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
       kind: "team",
       teamId: "t1",
     });
-    expect(pendingUi).toBe(true);
+    expect(pendingUi).toEqual({ isPending: false, ownerReadPending: true });
     expect(ownership.reads).toEqual([
       { hostId: TEST_HOST_ID, era: LOCAL_OWNERSHIP_ERA },
     ]);
@@ -551,7 +554,10 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
     });
 
     await waitFor(() => expect(ownership.reads).toHaveLength(1));
-    const pendingUi = result.current.actions.isPending;
+    const pendingUi = {
+      isPending: result.current.actions.isPending,
+      ownerReadPending: result.current.actions.ownerReadPending,
+    };
     vi.useFakeTimers();
     act(() => {
       result.current.actions.submit({
@@ -572,7 +578,7 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
     vi.useRealTimers();
     await waitFor(() => expect(hasEpicCreateRequest()).toBe(true));
 
-    expect(pendingUi).toBe(true);
+    expect(pendingUi).toEqual({ isPending: false, ownerReadPending: true });
     expect(createdBeforeOwnershipResolved).toBe(false);
     expect(ownerFromCreatePayload(epicCreatePayload())).toBeNull();
     queryClient.clear();
