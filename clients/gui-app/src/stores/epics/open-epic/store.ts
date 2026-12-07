@@ -177,6 +177,7 @@ import {
 } from "./runtime/worker/body-carry-source-reader";
 import {
   BodyCarryBatch,
+  extendBodyCarryBatch,
   stageBodyCarries,
   type StagedBodyCarryBatch,
 } from "./runtime/worker/stage-body-carries";
@@ -3995,17 +3996,19 @@ export function createOpenEpicStore(
         ).unreadable !== null
       )
         return null;
-      const carries = [...staging.carries, ...added.map(receipted)];
-      if (!staging.batch.extends(carries[staging.carries.length])) return null;
+      const tailCarries = added.map(receipted);
       try {
-        const extended = stageBodyCarries(
+        const extended = extendBodyCarryBatch(
           artifactId,
-          { batch: staging.batch },
-          carries.slice(staging.carries.length),
+          staging.batch,
+          staging.carries,
+          tailCarries,
         );
+        if (extended === "refused") return null;
+        const carries = [...staging.carries, ...tailCarries];
         staging.carries = carries;
         assertOwedBodyCandidateCanInstall(artifactId, staging.candidate);
-        if (extended.placedCarries.length !== carries.length) {
+        if (extended === "partial") {
           releaseHeldStaging();
           return null;
         }

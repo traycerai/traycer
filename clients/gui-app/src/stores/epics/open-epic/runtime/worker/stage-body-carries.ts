@@ -381,6 +381,26 @@ export function stageBodyCarries<Placement extends BodyCarryPlacement>(
   return batch.result();
 }
 
+/**
+ * `held`, already placed on `batch`, with `tail` placed after it as one stage
+ * of all the carries would place them. `"refused"` when the tail would not
+ * continue the batch's last run that way; the batch is then untouched.
+ * `"partial"` when any carry is left unplaced: the batch's candidate then
+ * holds part of the tail, so it must be neither committed nor extended.
+ */
+export function extendBodyCarryBatch<Placement extends BodyCarryPlacement>(
+  artifactId: string,
+  batch: BodyCarryBatch<Placement>,
+  held: readonly Placement[],
+  tail: readonly Placement[],
+): StagedBodyCarryBatch<Placement> | "refused" | "partial" {
+  if (!batch.extends(tail[0])) return "refused";
+  const staged = stageBodyCarries(artifactId, { batch }, tail);
+  return staged.placedCarries.length === held.length + tail.length
+    ? staged
+    : "partial";
+}
+
 function nativeSequence<Placement extends BodyCarryPlacement>(
   carries: readonly Placement[],
   index: number,
