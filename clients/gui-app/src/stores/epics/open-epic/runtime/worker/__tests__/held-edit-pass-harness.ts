@@ -3,7 +3,14 @@
 // the previous key's. `defineHeldEditPassCases` registers them for the sizes
 // a file runs: the push test at 20 and 100, the nightly measurement at 300.
 // The file that calls it registers the counting mocks first.
-import { expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  expect,
+  it,
+  vi,
+  type MockInstance,
+} from "vitest";
 import * as Y from "yjs";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import {
@@ -274,22 +281,11 @@ const slack = 20;
 /**
  * Linear growth keeps each count per key the same at every size; quadratic
  * growth multiplies it by 5 from 20 to 100 keys and by 3 from 100 to 300.
- * Every count except merged bytes is exact, so per key it may grow by 1.2x.
- *
- * Merged bytes name the staging pass's translation client: a random 32-bit
- * Yjs client id, drawn per pass, whose varint takes 1 to 5 bytes wherever a
- * struct names it. With one id the bytes per key are the same at 20 and 100
- * keys (53.7 and 53.9 with a 5-byte id, 42.0 and 42.0 with a 3-byte id); two
- * passes with different ids differ per key by at most 1.8x. Bytes per key may
- * grow by 2x, which any two ids meet and quadratic growth does not.
+ * Per key, a count may grow by at most 6/5 from one size to the next: 6x from
+ * 20 to 100 keys and 3.6x from 100 to 300. The check multiplies integers, so
+ * the bound is exact.
  */
-const perKeyGrowth: Record<keyof Limits, number> = {
-  mergeCalls: 1.2,
-  mergeInputs: 1.2,
-  mergeInBytes: 2,
-  snapshots: 1.2,
-  containment: 1.2,
-};
+const growth = { numerator: 6, denominator: 5 };
 
 function assertLinear(
   label: string,
@@ -300,16 +296,15 @@ function assertLinear(
   for (const key of Object.keys(limits) as (keyof Limits)[]) {
     const limit = limits[key];
     if (limit === null) continue;
-    const perKey = (n: number) => by[n][key] / n;
     for (const [index, small] of sizes.entries()) {
       const large = sizes.at(index + 1);
       if (large !== undefined)
         expect
           .soft(
-            perKey(large),
-            `${label} ${key} per key at ${String(large)} vs ${String(small)}`,
+            by[large][key] * small * growth.denominator,
+            `${label} ${key} per key: ${String(by[large][key])} / ${String(large)} against 6/5 of ${String(by[small][key])} / ${String(small)}`,
           )
-          .toBeLessThanOrEqual(perKeyGrowth[key] * perKey(small));
+          .toBeLessThanOrEqual(by[small][key] * large * growth.numerator);
     }
     for (const n of sizes)
       expect
@@ -318,7 +313,37 @@ function assertLinear(
   }
 }
 
+/**
+ * Each staging pass writes its translations under a random 32-bit Yjs client
+ * id, drawn from `crypto.getRandomValues`, and the id's varint takes 1 to 5
+ * bytes wherever a struct names it. Two sizes measured under ids of different
+ * widths differ per key by the width alone. Every draw here is a distinct id
+ * of one width, so merged bytes are exact; `drawIds` sets the ids a case needs.
+ */
+let idDraws: MockInstance<Crypto["getRandomValues"]> | null = null;
+
+function drawIds(next: () => number): void {
+  idDraws?.mockImplementation((array) => {
+    if (array instanceof Uint32Array)
+      for (let index = 0; index < array.length; index++) array[index] = next();
+    return array;
+  });
+}
+
+function drawDistinctFiveByteIds(): void {
+  let id = 0xf000_0000;
+  drawIds(() => id++);
+}
+
 export function defineHeldEditPassCases(all: readonly number[]): void {
+  beforeEach(() => {
+    idDraws = vi.spyOn(crypto, "getRandomValues");
+    drawDistinctFiveByteIds();
+  });
+  afterEach(() => {
+    idDraws?.mockRestore();
+    idDraws = null;
+  });
   // The prefixed seed runs up to 100 keys, also in the nightly measure.
   const sizesFor = (kind: Seed) =>
     kind === "prefixed" ? all.filter((n) => n <= 100) : all;
@@ -418,27 +443,38 @@ export function defineHeldEditPassCases(all: readonly number[]): void {
       });
   }
 
-  // The gate once drew a 3-byte id for the 20-key pass and a 5-byte id for the
-  // 100-key pass. Each pass reads its id from `crypto.getRandomValues`.
-  it("carry bytes on a rebuilt seed stay linear per key whichever ids the passes draw", () => {
-    const by: Record<number, Counts> = {};
-    for (const [n, id] of [
-      [20, 0x001fffff],
-      [100, 0xffffffff],
-    ] as const) {
-      const pin = vi
-        .spyOn(crypto, "getRandomValues")
-        .mockImplementation((array) => {
-          if (array instanceof Uint32Array) array.fill(id);
-          return array;
-        });
-      try {
+  // The gate once measured the 20-key pass under a 3-byte id and the 100-key
+  // pass under a 5-byte id: 840 and 5394 bytes, 42.0 and 53.9 per key.
+  it("carry bytes on a rebuilt seed differ per key only by the id's width", () => {
+    const threeByte = 0x10_0000;
+    const fiveByte = 0xf000_0000;
+    const measureFrom = (first: Record<number, number>) => {
+      const by: Record<number, Counts> = {};
+      for (const n of [20, 100]) {
+        let id = first[n];
+        drawIds(() => id++);
         by[n] = carry(heldTyping(n), "rebuilt", false).counts;
-      } finally {
-        pin.mockRestore();
       }
+      return by;
+    };
+    const three = measureFrom({ 20: threeByte, 100: threeByte });
+    const five = measureFrom({ 20: fiveByte, 100: fiveByte });
+    const mixed = measureFrom({ 20: threeByte, 100: fiveByte });
+    // Under one width the bytes per key meet the bound like every other count.
+    assertLinear("carry rebuilt, 3-byte ids", [20, 100], three, rebuiltLimits);
+    assertLinear("carry rebuilt, 5-byte ids", [20, 100], five, rebuiltLimits);
+    // Each pass's bytes follow its own id's width, and nothing else does.
+    for (const n of [20, 100]) {
+      const width = n === 20 ? three : five;
+      expect(mixed[n]).toEqual(width[n]);
+      expect({ ...three[n], mergeInBytes: 0 }).toEqual({
+        ...five[n],
+        mergeInBytes: 0,
+      });
+      expect(three[n].mergeInBytes).toBeLessThan(five[n].mergeInBytes);
     }
-    expect(by[100].mergeInBytes).toBeGreaterThan(6 * by[20].mergeInBytes);
-    assertLinear("carry rebuilt, two ids", [20, 100], by, rebuiltLimits);
+    // So a 3-byte draw at 20 keys against a 5-byte draw at 100 keys breaks a
+    // bound that holds for either width alone.
+    expect(mixed[100].mergeInBytes).toBeGreaterThan(6 * mixed[20].mergeInBytes);
   });
 }
