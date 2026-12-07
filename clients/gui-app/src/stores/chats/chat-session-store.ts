@@ -7105,6 +7105,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       }
       return settleActiveTurnCatchUp({
         response,
+        before,
         seated,
         activeTurnId,
         markIsCurrent,
@@ -7122,6 +7123,8 @@ export function createChatSessionStoreWithNotificationDependencies(
      */
     const settleActiveTurnCatchUp = (input: {
       readonly response: OpenChatRangeResponse;
+      /** The window the answer was applied to. */
+      readonly before: TranscriptWindow;
       readonly seated: TranscriptWindow;
       readonly activeTurnId: string | null;
       /** No write was observed between this answer's request and its arrival. */
@@ -7129,8 +7132,14 @@ export function createChatSessionStoreWithNotificationDependencies(
       /** The active turn's own rows among the ones this answer served. */
       readonly turnOrdinals: readonly number[];
     }): TranscriptWindow => {
-      const { response, seated, activeTurnId, markIsCurrent, turnOrdinals } =
-        input;
+      const {
+        response,
+        before,
+        seated,
+        activeTurnId,
+        markIsCurrent,
+        turnOrdinals,
+      } = input;
       // The turn's RECORDS are what a write staled, so records are what this
       // asks about. Scrollback from the same era is current and must not be
       // re-fetched; a sibling row of the turn is stale even though the echo
@@ -7166,7 +7175,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       // sent to replace. So the records have to have actually landed.
       const closesTheGap =
         markIsCurrent &&
-        rangeRecordsInstalled(seated, response.messages, activeTurnId);
+        rangeRecordsInstalled(before, seated, response.messages, activeTurnId);
       if (closesTheGap) {
         catchUpBudget = { ...budget, turnId: activeTurnId, unsound: false };
         // And the demotion that never became a request is cancelled with it.
