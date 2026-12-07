@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Android 11 and below: what Auto Backup, and its restore, carries. An
+    <include> list leaves out everything it does not name. Only
+    RestorablePreferences.FILE; keep data_extraction_rules.xml the same.
+-->
+<full-backup-content>
+    <include domain="sharedpref" path="restorable_preferences.xml" />
+</full-backup-content>

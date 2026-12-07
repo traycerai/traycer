@@ -76,6 +76,11 @@ import {
   pushRegistrationTarget,
 } from "../push-registration";
 import { PushBinding } from "../push-binding";
+import {
+  RestorablePreferences,
+  initializeAppearance,
+} from "../restorable-preferences";
+import { useSettingsStore } from "@traycer-clients/gui-app/src/stores/settings/settings-store";
 
 /**
  * OS push exists only inside the native shells - the dev web entry has no
@@ -315,6 +320,38 @@ function bootstrap(): void {
   void mount({ pushRegistration, linkLoginDeepLinks });
 }
 
+/** Keep the first product view behind the restored setting. */
+async function initializeAndroidAppearance(): Promise<void> {
+  await initializeAppearance({
+    plugin: RestorablePreferences,
+    storage: () => localStorage,
+    timeoutMs: 5000,
+    current: () => useSettingsStore.getState().theme,
+    apply: (mode) => useSettingsStore.getState().setTheme(mode),
+    subscribe: (listener) => {
+      useSettingsStore.subscribe((state, previous) => {
+        if (state.theme !== previous.theme) listener(state.theme);
+      });
+    },
+    waitForRetry: () =>
+      new Promise<void>((resolve) => {
+        const root = document.getElementById("root");
+        if (root === null)
+          throw new Error("#root element not found in index.html");
+        const message = document.createElement("p");
+        message.textContent =
+          "Appearance settings could not be loaded. If Try again does not work, force stop Traycer in Android Settings, then reopen it.";
+        const retry = document.createElement("button");
+        retry.textContent = "Try again";
+        retry.onclick = () => {
+          root.replaceChildren();
+          resolve();
+        };
+        root.replaceChildren(message, retry);
+      }),
+  });
+}
+
 /**
  * The rest of bootstrap, after the one thing the OS must be asked.
  *
@@ -330,6 +367,9 @@ async function mount(input: {
   readonly linkLoginDeepLinks: MobileLinkLoginDeepLinks | null;
 }): Promise<void> {
   const { pushRegistration, linkLoginDeepLinks } = input;
+  if (Capacitor.getPlatform() === "android") {
+    await initializeAndroidAppearance();
+  }
   // The stylesheet that matches `setPhoneLayoutOnly` above: the installed
   // app's disables every Tailwind breakpoint, the browser tab's keeps them.
   // Started here so it loads alongside the probe below, and awaited before

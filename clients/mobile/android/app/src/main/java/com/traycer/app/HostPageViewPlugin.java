@@ -121,7 +121,15 @@ public class HostPageViewPlugin extends Plugin {
         if (preparing) return;
         preparing = true;
         new Thread(() -> {
-            boolean ready = awaitHostPageProcessEnd() && deleteHostPageData();
+            boolean ready = false;
+            if (awaitHostPageProcessEnd()) {
+                try (WebViewDataLease lease = WebViewDataLease.tryAcquire(getContext(), "hostpage")) {
+                    ready = lease != null && deleteHostPageData();
+                } catch (IOException error) {
+                    Log.w(TAG, "host page data lease failed", error);
+                }
+            }
+            boolean prepared = ready;
             main.post(() -> {
                 preparing = false;
                 PendingOpen next = pending;
@@ -129,7 +137,7 @@ public class HostPageViewPlugin extends Plugin {
                 if (next == null) return;
                 if (next.owner.destroyed || next.owner.getActivity().isFinishing()) {
                     resolveUnopened(next.call);
-                } else if (!ready) {
+                } else if (!prepared) {
                     Log.w(TAG, "the last host page view's process or data is still there");
                     next.call.reject(OPEN_FAILED);
                 } else {
@@ -389,7 +397,7 @@ public class HostPageViewPlugin extends Plugin {
         return clean;
     }
 
-    private static boolean deleteTree(File file) {
+    static boolean deleteTree(File file) {
         File[] children = file.listFiles();
         if (children != null) for (File child : children) deleteTree(child);
         if (file.delete() || !file.exists()) return true;

@@ -50,6 +50,8 @@ public class HostPageActivity extends ComponentActivity {
     static final String EXTRA_USER = "user";
     static final String EXTRA_PASSWORD = "password";
 
+    // WebView may retain its directory after destroy; keep this for process life.
+    private static WebViewDataLease dataLease;
     private WebView webView;
     private String viewId;
     private boolean linked;
@@ -76,8 +78,10 @@ public class HostPageActivity extends ComponentActivity {
         super.onCreate(savedInstanceState);
         Intent intent = getIntent();
         viewId = intent.getStringExtra(EXTRA_VIEW_ID);
-        // A re-created view would point at a proxy that no longer exists.
-        if (savedInstanceState != null || viewId == null) {
+        // A re-created view would point at a proxy that no longer exists. And
+        // never beside a reset, which deletes this process's web view data.
+        if (dataLease == null) dataLease = WebViewDataLease.tryAcquire(this, "hostpage");
+        if (savedInstanceState != null || viewId == null || dataLease == null || !InstallationContinuity.admitsHostPage(this)) {
             end("failed");
             return;
         }

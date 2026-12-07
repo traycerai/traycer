@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Android 12 and above: what cloud backup and device-to-device transfer
+    carry, each named separately. An <include> list leaves out everything it
+    does not name. Only RestorablePreferences.FILE; keep backup_rules.xml the
+    same.
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <include domain="sharedpref" path="restorable_preferences.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <include domain="sharedpref" path="restorable_preferences.xml" />
+    </device-transfer>
+</data-extraction-rules>
