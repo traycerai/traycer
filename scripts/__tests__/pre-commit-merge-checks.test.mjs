@@ -776,10 +776,6 @@ describe.skipIf(!hasPreCommit)(
       };
 
       it.each([
-        [
-          "a scripts-only root package.json edit",
-          [["package.json", rootPackageJson(true, { hello: "echo hello" })]],
-        ],
         ["an nx.json edit", [["nx.json", '{"useDaemonProcess":false}']]],
         ["an ordinary source file", [["b/b.txt", "main\n"]]],
         [
@@ -807,12 +803,13 @@ describe.skipIf(!hasPreCommit)(
       it(
         "and a scripts-only root package.json edit selects no project, not even `scripts`",
         () => {
-          const { commit, expected } = mergeChange([
+          const { f, commit, expected } = mergeChange([
             ["package.json", rootPackageJson(true, { hello: "echo hello" })],
           ]);
 
           expect(expected).toEqual([]);
-          expect(selectedProjects(commit)).toEqual([]);
+          expect(selectedProjects(commit)).toEqual(expected);
+          expectComparison(f, commit);
         },
         TEST_TIMEOUT_MS,
       );
@@ -820,9 +817,8 @@ describe.skipIf(!hasPreCommit)(
 
     describe("the comparison commit", () => {
       const FIXED = "merge-checks <merge-checks@localhost> 0 +0000";
-      const commitObject = (f, sha) => f.git("cat-file", "commit", sha);
       const expectFixedUnsigned = (f, sha) => {
-        const object = commitObject(f, sha);
+        const object = f.git("cat-file", "commit", sha);
         expect(object).toContain(`\nauthor ${FIXED}\n`);
         expect(object).toContain(`\ncommitter ${FIXED}\n`);
         expect(object).not.toContain("gpgsig");
