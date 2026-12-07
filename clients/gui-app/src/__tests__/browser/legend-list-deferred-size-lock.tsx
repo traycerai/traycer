@@ -34,7 +34,8 @@ import { isRecord } from "@/lib/editor/prosemirror-json";
  * list's own, so the list's write for the size change and the reader's scroll
  * reach the list as one scroll report, and `two-reports` scrolls twice and
  * sends a scroll event after each, as two reports ahead of the deferred
- * frame (the browser sends one scroll event per frame). `__structuralPrepend`
+ * frame (the browser sends one scroll event per frame), and `own-write-first`
+ * sends a report with no reader move first, then the reader's. `__structuralPrepend`
  * is a structural commit that appends no row, for a list whose last row must
  * stay last. `__scrollToIndex` is a non-animated `scrollToIndex` on the list,
  * and `__commandInFlight` says whether the list still holds that command.
@@ -67,6 +68,7 @@ type Release =
   | "remove-anchor-row"
   | "after-deferred-frame"
   | "two-reports"
+  | "own-write-first"
   | "structural-first";
 
 interface ArmPlan {
@@ -155,6 +157,8 @@ interface SizeChange {
 type RowKind = "placeholder" | "row";
 
 interface RowChange {
+  /** The number in the row's id (`row-<index>`), whatever its place in the
+   *  data: a commit that adds a row above shifts every place. */
   readonly index: number;
   readonly height: number;
 }
@@ -286,6 +290,34 @@ function scrollInTwoReports(node: HTMLElement, delta: number): void {
   window.__released = true;
 }
 
+/** A report of where the view stands, as the list's own write left it, and
+ *  then the reader's scroll and its report: two reports ahead of the deferred
+ *  frame, the first of them no move of the reader's. */
+function scrollAfterOwnReport(node: HTMLElement, delta: number): void {
+  node.dispatchEvent(new Event("scroll"));
+  node.scrollTop -= delta;
+  node.dispatchEvent(new Event("scroll"));
+  window.__released = true;
+}
+
+/** The releases that scroll the reader themselves, later than the measure's
+ *  microtask. Whether `armed` is one of them. */
+function runLateRelease(node: HTMLElement, armed: ArmPlan): boolean {
+  switch (armed.release) {
+    case "after-deferred-frame":
+      scrollAfterDeferredFrame(node, armed.readerDelta);
+      return true;
+    case "two-reports":
+      scrollInTwoReports(node, armed.readerDelta);
+      return true;
+    case "own-write-first":
+      scrollAfterOwnReport(node, armed.readerDelta);
+      return true;
+    default:
+      return false;
+  }
+}
+
 /** What every release but the late-scrolling ones ends with: the reader's
  *  scroll, and the release marked done unless a commit still owes it. */
 function finishArmed(node: HTMLElement, armed: ArmPlan): void {
@@ -354,6 +386,7 @@ export function Harness() {
       if (node === null) throw new Error("no scroller");
       const view = readListView();
       window.__armed = view;
+      if (runLateRelease(node, armed)) return;
       switch (armed.release) {
         case "structural-first":
           appendRow();
@@ -391,12 +424,7 @@ export function Harness() {
           );
           break;
         }
-        case "after-deferred-frame":
-          scrollAfterDeferredFrame(node, armed.readerDelta);
-          return;
-        case "two-reports":
-          scrollInTwoReports(node, armed.readerDelta);
-          return;
+
         case "unmount":
           root?.unmount();
           root = null;
@@ -408,8 +436,10 @@ export function Harness() {
     const setKinds = (kind: RowKind, changes: readonly RowChange[]): void => {
       flushSync(() => {
         setRows((current) => ({
-          rows: current.rows.map((row, index) => {
-            const change = changes.find((entry) => entry.index === index);
+          rows: current.rows.map((row) => {
+            const change = changes.find(
+              (entry) => `row-${String(entry.index)}` === row.id,
+            );
             return change === undefined
               ? row
               : { ...row, kind, height: change.height };

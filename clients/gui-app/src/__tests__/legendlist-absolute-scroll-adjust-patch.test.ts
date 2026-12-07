@@ -72,6 +72,53 @@ function loadUpdateOneItemSize(
   };
 }
 
+interface FlushCalls {
+  readonly recalculated: Array<unknown>;
+  readonly anchoredEndSpace: Array<unknown>;
+  readonly maintainedAtEnd: Array<unknown>;
+}
+
+/**
+ * `flushItemSizeUpdates` of the installed build, evaluated the way
+ * `updateOneItemSize` is: sliced out of the source and run on its own, with
+ * the three functions it calls stubbed to record that they ran.
+ */
+function loadFlushItemSizeUpdates(source: string): {
+  readonly flush: (ctx: unknown, result: object) => void;
+  readonly calls: FlushCalls;
+} {
+  const start = source.indexOf("function flushItemSizeUpdates(");
+  const end = source.indexOf("\n}\n", start);
+  if (start === -1 || end === -1) {
+    throw new Error("flushItemSizeUpdates is not in the installed build");
+  }
+  const body = source.slice(start, end + 2);
+  const calls: FlushCalls = {
+    recalculated: [],
+    anchoredEndSpace: [],
+    maintainedAtEnd: [],
+  };
+  const factory: unknown = runInNewContext(
+    `(function (runOrScheduleMVCPRecalculate, maybeUpdateAnchoredEndSpace, doMaintainScrollAtEnd) { ${body}\n return flushItemSizeUpdates; })`,
+    {},
+  );
+  if (typeof factory !== "function") throw new Error("no factory");
+  const flushItemSizeUpdates: unknown = Reflect.apply(factory, undefined, [
+    (...args: unknown[]) => calls.recalculated.push(args),
+    (...args: unknown[]) => calls.anchoredEndSpace.push(args),
+    (...args: unknown[]) => calls.maintainedAtEnd.push(args),
+  ]);
+  if (typeof flushItemSizeUpdates !== "function") {
+    throw new Error("no flushItemSizeUpdates");
+  }
+  return {
+    flush: (ctx, result) => {
+      Reflect.apply(flushItemSizeUpdates, undefined, [ctx, result]);
+    },
+    calls,
+  };
+}
+
 interface AnnouncedMove {
   readonly from: number;
   readonly fromEnd: number;
@@ -340,7 +387,11 @@ function adjustFixture(scrollTop: number): AdjustFixture {
 
 /** A list of two rows, `a` and `k`, whose `k` changes item type as the chat's
  *  transcript does when a placeholder hydrates. */
-function twoRowList() {
+function twoRowList(
+  getFixedItemSize:
+    | ((item: SizedItem, index: number, type: string) => number | undefined)
+    | undefined,
+) {
   const data: SizedItem[] = [{ type: "assistant" }, { type: "assistant" }];
   const averageSizes: Partial<Record<string, AverageEntry>> = {};
   const itemTypeChangedInBatch = new Set<string>();
@@ -356,7 +407,7 @@ function twoRowList() {
       data,
       horizontal: false,
       getItemType: (item: SizedItem) => item.type,
-      getFixedItemSize: undefined,
+      getFixedItemSize,
     },
   };
   const extra = new Map<PropertyKey, unknown>();
@@ -668,22 +719,105 @@ describe("@legendapp/list web patch", () => {
     it(`${file} counts a key's size once, under the item type it was measured as`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
       const updateOneItemSize = loadUpdateOneItemSize(source);
-      const { ctx, data, averageSizes, itemTypeChangedInBatch } = twoRowList();
+      const { ctx, data, averageSizes, itemTypeChangedInBatch } =
+        twoRowList(undefined);
       const measure = (key: string, height: number) =>
         updateOneItemSize(ctx, key, { height, width: 0 }, undefined);
 
       measure("a", 100);
       expect(averageSizes.assistant).toMatchObject({ avg: 100, num: 1 });
+      expect([...itemTypeChangedInBatch]).toEqual([]);
+
+      // A key's first measurement is no change of type, whatever type it has.
+      data[1].type = "placeholder:assistant";
+      measure("k", 700);
+      expect([...itemTypeChangedInBatch]).toEqual([]);
 
       for (let cycle = 0; cycle < 3; cycle += 1) {
-        data[1].type = "placeholder:assistant";
-        measure("k", 700);
+        // The row that replaces the placeholder, smaller than it.
+        itemTypeChangedInBatch.clear();
         data[1].type = "assistant";
         measure("k", 100);
-        expect(itemTypeChangedInBatch.has("k")).toBe(true);
+        expect([...itemTypeChangedInBatch]).toEqual(["k"]);
         expect(averageSizes.assistant).toMatchObject({ avg: 100, num: 2 });
         expect(averageSizes["placeholder:assistant"]?.num ?? 0).toBe(0);
+
+        // And a placeholder replacing it, larger.
+        itemTypeChangedInBatch.clear();
+        data[1].type = "placeholder:assistant";
+        measure("k", 700);
+        expect([...itemTypeChangedInBatch]).toEqual(["k"]);
       }
+    });
+
+    // The type a measurement was taken under is known whether or not the
+    // average takes it: a row with a fixed size for its type is never
+    // averaged, and a row measured at no height is not either.
+    it(`${file} sees a type change of a row whose size is fixed for its type`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const updateOneItemSize = loadUpdateOneItemSize(source);
+      const { ctx, data, itemTypeChangedInBatch } = twoRowList(
+        (_item, _index, type) => (type === "assistant" ? 100 : undefined),
+      );
+      const measure = (key: string, height: number) =>
+        updateOneItemSize(ctx, key, { height, width: 0 }, undefined);
+
+      data[1].type = "placeholder:assistant";
+      measure("k", 200);
+      expect([...itemTypeChangedInBatch]).toEqual([]);
+
+      data[1].type = "assistant";
+      measure("k", 100);
+
+      expect([...itemTypeChangedInBatch]).toEqual(["k"]);
+    });
+
+    it(`${file} sees a type change of a row measured at no height, and does not average it`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const updateOneItemSize = loadUpdateOneItemSize(source);
+      const { ctx, data, averageSizes, itemTypeChangedInBatch } =
+        twoRowList(undefined);
+      const measure = (key: string, height: number) =>
+        updateOneItemSize(ctx, key, { height, width: 300 }, undefined);
+
+      measure("a", 100);
+      data[1].type = "placeholder:assistant";
+      measure("k", 200);
+      expect([...itemTypeChangedInBatch]).toEqual([]);
+
+      data[1].type = "assistant";
+      measure("k", 0);
+
+      expect([...itemTypeChangedInBatch]).toEqual(["k"]);
+      expect(averageSizes.assistant).toMatchObject({ avg: 100, num: 1 });
+    });
+
+    // A size batch that changes a type but recalculates nothing still leaves
+    // its keys for a pass already waiting for its frame: they are rows that
+    // loaded, and the pass must not hold them. Without a frame waiting the
+    // keys have nothing to be told to.
+    it(`${file} keeps the keys of a batch that recalculates nothing for a pending frame`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const { flush, calls } = loadFlushItemSizeUpdates(source);
+      const stateFor = (pending: boolean) => ({
+        itemTypeChangedInBatch: new Set(["k"]),
+        scheduledWork: {
+          has: (key: string) => key === "mvcpRecalculate" && pending,
+        },
+        mvcpDeferredReplaced: undefined as Set<string> | undefined,
+        userScrollAnchorReset: undefined,
+      });
+
+      const waiting = stateFor(true);
+      flush({ state: waiting }, { needsRecalculate: false });
+      expect(waiting.mvcpDeferredReplaced?.has("k")).toBe(true);
+      expect(waiting.itemTypeChangedInBatch.size).toBe(0);
+
+      const idle = stateFor(false);
+      flush({ state: idle }, { needsRecalculate: false });
+      expect(idle.mvcpDeferredReplaced).toBeUndefined();
+      expect(idle.itemTypeChangedInBatch.size).toBe(0);
+      expect(calls.recalculated).toEqual([]);
     });
 
     // A row measured above the view during a touch fling asks for an adjust.

@@ -21,6 +21,7 @@ type Release =
   | "remove-anchor-row"
   | "after-deferred-frame"
   | "two-reports"
+  | "own-write-first"
   | "structural-first";
 
 interface ArmPlan {
@@ -1446,38 +1447,63 @@ test.describe("a row that loads while the anchor lock waits", () => {
     await viewSettled(page);
   }
 
+  interface LoadUnderLock {
+    readonly changes: readonly RowChange[];
+    /** Up from where the view stands; negative scrolls down. */
+    readonly readerDelta: number;
+    /** What takes the lock: a row appended, or one added above the rest. */
+    readonly structural: "append" | "prepend";
+    readonly release: "none" | "own-write-first";
+    /** The row the lock is on. */
+    readonly lockId: string;
+  }
+
   /** A structural commit takes the lock, the rows load in one content commit
-   *  whose size batch defers the pass, and the reader scrolls up before that
+   *  whose size batch defers the pass, and the reader scrolls before that
    *  frame. Resolves once the pass has run and the view has rested. */
-  async function loadUnderLockWithReaderScroll(
+  async function loadUnderLock(page: Page, plan: LoadUnderLock): Promise<void> {
+    const samplesFrom = await sampleCount(page);
+    await page.evaluate((load) => {
+      const commit =
+        load.structural === "append"
+          ? window.__structural
+          : window.__structuralPrepend;
+      if (
+        commit === undefined ||
+        window.__arm === undefined ||
+        window.__loadRows === undefined
+      ) {
+        throw new Error("no fixture");
+      }
+      commit();
+      window.__arm({
+        rowIndex: load.changes[0].index,
+        readerDelta: load.readerDelta,
+        release: load.release,
+      });
+      window.__loadRows(load.changes);
+    }, plan);
+    await settle(page);
+    expect(await page.evaluate(() => window.__armed ?? null)).toEqual({
+      lock: { id: plan.lockId },
+      framePending: true,
+    });
+    expectDeferredAtDelivery(await deliveredLock(page, samplesFrom, 0));
+    await viewSettled(page);
+  }
+
+  function loadUnderLockWithReaderScroll(
     page: Page,
     changes: readonly RowChange[],
     readerDelta: number,
   ): Promise<void> {
-    const samplesFrom = await sampleCount(page);
-    await page.evaluate(
-      ([rows, delta]) => {
-        if (
-          window.__structural === undefined ||
-          window.__arm === undefined ||
-          window.__loadRows === undefined
-        ) {
-          throw new Error("no fixture");
-        }
-        window.__structural();
-        window.__arm({
-          rowIndex: rows[0].index,
-          readerDelta: delta,
-          release: "none",
-        });
-        window.__loadRows(rows);
-      },
-      [changes, readerDelta] as const,
-    );
-    await settle(page);
-    await expectDeferredUnderLock(page);
-    expectDeferredAtDelivery(await deliveredLock(page, samplesFrom, 0));
-    await viewSettled(page);
+    return loadUnderLock(page, {
+      changes,
+      readerDelta,
+      structural: "append",
+      release: "none",
+      lockId: ANCHOR,
+    });
   }
 
   test("a row above the edge that loads smaller moves the row below it by the reader's scroll only", async ({
@@ -1546,5 +1572,60 @@ test.describe("a row that loads while the anchor lock waits", () => {
     // No row inside the view is left that did not load: the row under the
     // top stays where the reader's scroll put it.
     await expectRowTopAt(page, "row-29", before + 150);
+  });
+
+  test("a row that starts exactly at the view's bottom is not held when every row inside the view loaded", async ({
+    page,
+  }) => {
+    await open(page);
+    await becomePlaceholders(
+      page,
+      [26, 27, 28, 29].map((index) => ({ index, height: 130 })),
+    );
+    await writeScrollTop(page, 26 * ROW + 60);
+    await expectRowTopAt(page, "row-26", -60);
+
+    // The four rows load to 100 each, and the list's own write is reported
+    // first, which writes those sizes into the positions. The reader's scroll
+    // up then takes the view's top to row-26's, and row-30, the first row
+    // that did not load, starts at the view's bottom, not inside it.
+    await loadUnderLock(page, {
+      changes: [26, 27, 28, 29].map((index) => ({ index, height: 100 })),
+      readerDelta: 60,
+      structural: "prepend",
+      release: "own-write-first",
+      lockId: "row-27",
+    });
+
+    await expectRowTopAt(page, "row-26", 0);
+  });
+
+  test("a row that did not load, more than a view below where the pass was deferred, is held where it stood", async ({
+    page,
+  }) => {
+    await open(page);
+    const loading = [26, 27, 28, 29, 30];
+    await becomePlaceholders(
+      page,
+      loading.map((index) => ({ index, height: 150 })),
+    );
+    await writeScrollTop(page, 26 * ROW);
+    await expectRowTopAt(page, "row-26", 0);
+    // Row-31, the first row that will not load, starts 750 below the view's
+    // top: past the row after the one standing a view below it.
+    await expectRowTopAt(page, "row-31", 750);
+
+    // The list's own write is reported, and writes the shrinks into the
+    // positions, before the reader's scroll down a view arrives.
+    await loadUnderLock(page, {
+      changes: loading.map((index) => ({ index, height: 100 })),
+      readerDelta: -400,
+      structural: "prepend",
+      release: "own-write-first",
+      lockId: "row-26",
+    });
+
+    // Held where it stood before the shrinks: it moved by the scroll only.
+    await expectRowTopAt(page, "row-31", 350);
   });
 });
