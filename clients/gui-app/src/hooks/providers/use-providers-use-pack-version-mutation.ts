@@ -86,6 +86,23 @@ export function useProvidersUsePackVersionForClient(
           pressedOn,
         ),
       proposes: everyAnswerProposes,
+      // The pin this computer ended up with once it holds the service's policy.
+      answerSaved: async ({ request, client: savedOn }) => {
+        const { providers } = await savedOn.request("providers.list", {
+          native: null,
+        });
+        const pack = providers.find(
+          (row) =>
+            row.packId === request.packId && row.managedVersions !== null,
+        );
+        return {
+          result: {
+            ok: true,
+            pinnedVersion:
+              pack?.managedVersions?.pinnedVersion ?? request.version,
+          },
+        };
+      },
     },
     options: {
       mutationKey: providersMutationKeys.usePackVersion(),
