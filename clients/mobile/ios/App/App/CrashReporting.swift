@@ -128,10 +128,12 @@ enum CrashReporting {
     // MARK: - The closed projection
 
     private static let keptTags: Set<String> = ["commit", "webview"]
+    /// The page's approved fields, plus the memory readings that explain a
+    /// crash or a hang.
     private static let keptContexts: [String: [String]] = [
-        "device": ["model", "manufacturer", "simulator"],
+        "device": ["model", "manufacturer", "simulator", "memory_size", "free_memory", "usable_memory"],
         "os": ["name", "version"],
-        "app": ["app_identifier", "app_version", "app_build"],
+        "app": ["app_identifier", "app_version", "app_build", "app_memory"],
     ]
     /// The app states sentry-cocoa 9.36.1 records in an `app.lifecycle` entry.
     private static let appStates: Set<String> = ["foreground", "active", "inactive", "background"]
@@ -244,10 +246,15 @@ enum CrashReporting {
         return kept
     }
 
-    /// Type, module, mechanism type and handled flag, and the stack: never
-    /// the value, which is the crash's own wording.
+    /// Type, the crash's own wording with any email address masked, module,
+    /// mechanism type and handled flag, and the stack.
     private static func projectException(_ source: Exception) -> Exception {
-        let exception = Exception(value: nil, type: source.type)
+        let value = source.value?.replacingOccurrences(
+            of: "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}",
+            with: "<email>",
+            options: .regularExpression
+        )
+        let exception = Exception(value: value, type: source.type)
         exception.module = source.module
         if let mechanism = source.mechanism {
             let kept = Mechanism(type: mechanism.type)
@@ -259,10 +266,9 @@ enum CrashReporting {
         return exception
     }
 
-    /// Which thread, its state and its stack. Not its name: any code in the
-    /// process can name a thread.
     private static func projectThread(_ source: SentryThread) -> SentryThread {
         let thread = SentryThread(threadId: source.threadId)
+        thread.name = source.name
         thread.crashed = source.crashed
         thread.current = source.current
         thread.isMain = source.isMain
