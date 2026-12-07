@@ -9,8 +9,11 @@ import static org.junit.Assert.assertTrue;
 import android.app.Activity;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebView;
+import io.sentry.Breadcrumb;
 import io.sentry.DataCategory;
 import io.sentry.Hint;
+import io.sentry.ILogger;
+import io.sentry.IScope;
 import io.sentry.ITransportFactory;
 import io.sentry.JsonSerializer;
 import io.sentry.RequestDetails;
@@ -24,6 +27,7 @@ import io.sentry.SentryOptions;
 import io.sentry.clientreport.DiscardReason;
 import io.sentry.android.core.SentryAndroid;
 import io.sentry.android.core.SentryAndroidOptions;
+import io.sentry.protocol.Mechanism;
 import io.sentry.protocol.Message;
 import io.sentry.protocol.SentryException;
 import io.sentry.protocol.SentryId;
@@ -235,6 +239,45 @@ public class NativeCrashReportingTest {
     }
 
     @Test
+    public void configure_dropsACoveredAbortAndSendsTheDerivedReport() throws Exception {
+        long at = 1_700_000_000_000L;
+        File covered = newMarkersDir();
+        List<String> logs = new ArrayList<>();
+        try {
+            writeMarker(covered, new SentryId(), "killed", WebContentProcessGone.WEBVIEW_MAIN, at);
+            init(config(""), null, new WebContentProcessGone(covered), logs);
+            Sentry.captureEvent(abortTombstone(at));
+            Sentry.flush(2_000);
+            assertEquals(0, events().size());
+            // A thrown beforeSend is an error log. Debug is on, so that line
+            // would be here. A null return is the debug line instead, and the
+            // scope gains no failure breadcrumb.
+            String logged = String.join("\n", logs);
+            assertFalse(logged, logged.contains("threw an exception") || logged.contains("callback failed"));
+            assertTrue(logged, logged.contains("Event was dropped by beforeSend"));
+            assertNoBeforeSendFailure(Sentry.getCurrentScopes().getScope());
+            assertNoBeforeSendFailure(Sentry.getCurrentScopes().getIsolationScope());
+            assertNoBeforeSendFailure(Sentry.getCurrentScopes().getGlobalScope());
+        } finally {
+            deleteRecursively(covered);
+        }
+
+        Sentry.close();
+        File empty = newMarkersDir();
+        try {
+            init(config(""), null, new WebContentProcessGone(empty), null);
+            Sentry.captureEvent(abortTombstone(at));
+            JSONObject sent = capturedEvent();
+            assertContentProcessReport(sent, "main", "crashed");
+            assertEquals(derivedAbortId(at).toString(), sent.getString("event_id"));
+            assertEquals(timestampOf(at), sent.getString("timestamp"));
+            assertFalse(sent.has("exception"));
+        } finally {
+            deleteRecursively(empty);
+        }
+    }
+
+    @Test
     public void listener_returnsFalse() {
         WebView webView = new WebView(RuntimeEnvironment.getApplication());
         boolean handled = new WebContentProcessGoneListener().onRenderProcessGone(webView, detail(true));
@@ -373,12 +416,49 @@ public class NativeCrashReportingTest {
     }
 
     private void init(NativeCrashReporting.Config config, String proguardUuid) {
+        init(config, proguardUuid, new WebContentProcessGone(newMarkersDir()), null);
+    }
+
+    private void init(NativeCrashReporting.Config config, String proguardUuid, WebContentProcessGone reporter, List<String> logs) {
         envelopes.clear();
         SentryAndroidOptions options = new SentryAndroidOptions();
         if (proguardUuid != null) options.setProguardUuid(proguardUuid);
+        if (logs != null) {
+            options.setDebug(true);
+            options.setLogger(new CapturingLogger(logs));
+        }
         options.setTransportFactory(new CapturingTransportFactory(envelopes));
-        NativeCrashReporting.configure(options, config, true, new WebContentProcessGone(newMarkersDir()));
+        NativeCrashReporting.configure(options, config, true, reporter);
         Sentry.init(options);
+    }
+
+    private static void assertNoBeforeSendFailure(IScope scope) {
+        for (Breadcrumb breadcrumb : scope.getBreadcrumbs()) {
+            String text = String.valueOf(breadcrumb.getMessage()) + " " + breadcrumb.getCategory()
+                    + " " + breadcrumb.getType() + " " + breadcrumb.getData();
+            assertFalse(text, text.contains("BeforeSend callback failed") || text.contains("threw an exception"));
+        }
+    }
+
+    private static SentryEvent abortTombstone(long timestamp) {
+        SentryEvent event = new SentryEvent(new Date(timestamp));
+        Message message = new Message();
+        message.setFormatted(
+                "[FATAL:crashpad_client_linux.cc(745)] Render process (17262)'s crash wasn't handled by all associated  webviews, triggering application crash.: Fatal signal SIGTRAP (5), SI_KERNEL (128), pid = 17193 (ai.traycer.app.android)");
+        event.setMessage(message);
+        Mechanism mechanism = new Mechanism();
+        mechanism.setType("Tombstone");
+        SentryException exception = new SentryException();
+        exception.setType("SIGTRAP");
+        exception.setMechanism(mechanism);
+        event.setExceptions(Collections.singletonList(exception));
+        return event;
+    }
+
+    /** The id an uncovered abort keeps: derived from its own timestamp. */
+    private static SentryId derivedAbortId(long timestamp) {
+        String key = "web-view-abort:" + timestamp;
+        return new SentryId(UUID.nameUUIDFromBytes(key.getBytes(StandardCharsets.UTF_8)));
     }
 
     private void assertOneReport(File markers, String webView, String renderProcess) throws Exception {
@@ -554,6 +634,36 @@ public class NativeCrashReportingTest {
                 @Override
                 public void close(boolean isRestarting) {}
             };
+        }
+    }
+
+    /** Keeps the lines the SDK logs, so a thrown beforeSend is visible. */
+    private static final class CapturingLogger implements ILogger {
+
+        private final List<String> lines;
+
+        private CapturingLogger(List<String> lines) {
+            this.lines = lines;
+        }
+
+        @Override
+        public void log(SentryLevel level, String message, Object... args) {
+            lines.add(level + " " + message);
+        }
+
+        @Override
+        public void log(SentryLevel level, String message, Throwable throwable) {
+            lines.add(level + " " + message);
+        }
+
+        @Override
+        public void log(SentryLevel level, Throwable throwable, String message, Object... args) {
+            lines.add(level + " " + message);
+        }
+
+        @Override
+        public boolean isEnabled(SentryLevel level) {
+            return true;
         }
     }
 }
