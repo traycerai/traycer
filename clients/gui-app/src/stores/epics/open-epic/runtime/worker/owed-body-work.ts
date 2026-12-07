@@ -420,13 +420,38 @@ export interface HeldPlacement {
   readonly index: number;
 }
 
+/**
+ * A block and every block a recorded placement carried it into. When a
+ * translated install rebuilt the writer's display, the writer's later edits
+ * name the rebuilt block, and only this link ties them to the earlier ones.
+ */
+function linkedBlocks(
+  block: string,
+  owner: BindingWork | undefined,
+  pending: readonly PlannedPlacement[],
+): Set<string> {
+  const linked = new Set([block]);
+  for (const source of linked) {
+    for (const { target } of owner?.correspondence.get(source) ?? [])
+      linked.add(target.id);
+    for (const { blocks } of pending) {
+      const target = blocks?.get(source);
+      if (target !== undefined) linked.add(target.id);
+    }
+  }
+  return linked;
+}
+
 /** What a translation reads from its staging pass. */
 function heldReplay(
   held: HeldPlacement | undefined,
+  owner: BindingWork | undefined,
+  pending: readonly PlannedPlacement[],
 ): Pick<BodyReplayBlocks, "later" | "client"> {
   if (held === undefined) return { later: undefined, client: undefined };
   return {
-    later: (block, seed) => held.states.holds(held.index, [block], seed),
+    later: (block, seed) =>
+      held.states.holds(held.index, linkedBlocks(block, owner, pending), seed),
     client: held.states.client,
   };
 }
@@ -1221,7 +1246,10 @@ export class OwedBodyWork {
               context,
             }),
             translated,
-            ...heldReplay(plan.target.held),
+            ...heldReplay(plan.target.held, owner, [
+              ...pending,
+              ...plan.reserved,
+            ]),
           },
         );
         if (result.kind === "unplaced") return false;
