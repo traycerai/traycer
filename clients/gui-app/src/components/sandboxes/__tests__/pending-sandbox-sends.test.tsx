@@ -180,6 +180,10 @@ import {
 } from "@/lib/canvas/focus-pane-opener";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import {
+  BASE_COMPUTER_METHODS,
+  manifestOf,
+} from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 
 describe("the empty task canvas while its first sandbox send waits", () => {
   beforeEach(() => {
@@ -3530,10 +3534,12 @@ describe("a message for an existing chat whose sandbox rests", () => {
 
     it("holds a message to a chat on a computer running an older Traycer: Not sent, nothing sent, the message kept, and says why", async () => {
       seedAwakeMessage();
-      recordNegotiatedHostManifest(SANDBOX_HOST, {
-        "epic.createChat": { major: 1, minor: 2 },
-        "epic.listChatRecords": { major: 1, minor: 0 },
-      });
+      recordNegotiatedHostManifest(
+        SANDBOX_HOST,
+        manifestOf(BASE_COMPUTER_METHODS, {
+          "epic.createChat": { major: 1, minor: 2 },
+        }),
+      );
       session.openAsOwner();
       mountInChat();
 

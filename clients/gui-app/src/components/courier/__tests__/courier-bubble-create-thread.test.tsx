@@ -19,6 +19,11 @@ import {
   EpicSessionContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import {
+  BASE_COMPUTER_METHODS,
+  BRANCH_COMPUTER_METHODS,
+  manifestOf,
+} from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 
 /**
  * "Create thread" on a bot's bubble is offered only while a person may write
@@ -99,20 +104,19 @@ describe("a bot's bubble", () => {
 
     // Serves thread creation still, but not the migration: an older Traycer.
     act(() => {
-      recordNegotiatedHostManifest(HOST, {
-        ...CREATES_THREADS,
-        "epic.listChatRecords": { major: 1, minor: 0 },
-      });
+      recordNegotiatedHostManifest(
+        HOST,
+        manifestOf(BASE_COMPUTER_METHODS, CREATES_THREADS),
+      );
     });
     expect(offersCreateThread()).toBe(false);
     expect(screen.getByRole("button", { name: "Reply" })).not.toBeNull();
 
     act(() => {
-      recordNegotiatedHostManifest(HOST, {
-        ...CREATES_THREADS,
-        "epic.listChatRecords": { major: 1, minor: 0 },
-        "epic.retryChatMigration": { major: 1, minor: 0 },
-      });
+      recordNegotiatedHostManifest(
+        HOST,
+        manifestOf(BRANCH_COMPUTER_METHODS, CREATES_THREADS),
+      );
     });
     expect(offersCreateThread()).toBe(true);
   });

@@ -222,6 +222,7 @@ import {
   markEpicCreateSeedPending,
   readEpicCreateSeed,
 } from "@/lib/worktree/pending-epic-create-seeds";
+import { BASE_COMPUTER_METHODS } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 
 function makeError(code: RpcErrorCode): HostRpcError {
   return new HostRpcError({
@@ -409,7 +410,7 @@ describe("useEpicCreateChatForHostClient", () => {
     const handle = __getOpenEpicRegistryForTests().peek("e-older");
     if (handle === null) throw new Error("expected the task's session");
     handleHostIds.set(handle, "host-older");
-    recordNegotiatedHostMethods("host-older", ["epic.listChatRecords"]);
+    recordNegotiatedHostMethods("host-older", BASE_COMPUTER_METHODS);
     try {
       renderHook(() => useEpicCreateChatForHostClient(null), {
         wrapper: makeWrapper(),

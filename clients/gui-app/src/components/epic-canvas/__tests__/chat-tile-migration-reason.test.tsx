@@ -47,6 +47,10 @@ import {
   SHELL_UNDER_A,
   toastTitles,
 } from "./chat-tile-queue-edit-harness";
+import {
+  BASE_COMPUTER_METHODS,
+  BRANCH_COMPUTER_METHODS,
+} from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 
 // A chat that carries a reason while the task's chats are updated takes no
 // person's message, closed at the same points as an agent's chat; a chat set
@@ -477,7 +481,7 @@ describe("a chat on another computer that runs an older Traycer", () => {
     renderChatTile();
     await waitForOpenConversation();
 
-    chatHostShows(["epic.listChatRecords"]);
+    chatHostShows(BASE_COMPUTER_METHODS);
 
     expect(screen.getByText(OLDER_NOTICE)).not.toBeNull();
     expect(screen.getByTestId("chat-older-computer-update")).not.toBeNull();
@@ -485,9 +489,9 @@ describe("a chat on another computer that runs an older Traycer", () => {
 
     // The task's own host offers Try again; it asks that host, not this one.
     act(() => {
-      recordNegotiatedHostMethods("host-task", ["epic.retryChatMigration"]);
+      recordNegotiatedHostMethods("host-task", BRANCH_COMPUTER_METHODS);
     });
-    chatHostShows(["epic.listChatRecords", "epic.retryChatMigration"]);
+    chatHostShows(BRANCH_COMPUTER_METHODS);
 
     expect(screen.queryByText(OLDER_NOTICE)).toBeNull();
     expect(screen.getByText(UNKNOWN_NOTICE)).not.toBeNull();
@@ -505,7 +509,7 @@ describe("a chat on another computer that runs an older Traycer", () => {
     await waitForOpenConversation();
     const sendBefore = submitCapture.onSubmitMessage;
 
-    chatHostShows(["epic.listChatRecords"]);
+    chatHostShows(BASE_COMPUTER_METHODS);
 
     expect(await saveEdit(sendBefore)).toBe(false);
     expect(chatHarness.sent).toEqual([]);
@@ -518,7 +522,7 @@ describe("a chat on another computer that runs an older Traycer", () => {
     void saveEdit(submitCapture.onSubmitMessage);
     await screen.findByTestId("teardown-commit-dialog");
 
-    chatHostShows(["epic.listChatRecords"]);
+    chatHostShows(BASE_COMPUTER_METHODS);
     const toastsBefore = toastTitles().length;
     fireEvent.click(screen.getByTestId("teardown-commit-immediate"));
 

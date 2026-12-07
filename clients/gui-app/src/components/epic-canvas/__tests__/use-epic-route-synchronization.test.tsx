@@ -88,6 +88,7 @@ import {
   HOSTED_TILE_PANE_ID_ATTRIBUTE,
   HOSTED_TILE_VIEW_TAB_ID_ATTRIBUTE,
 } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
+import { BASE_COMPUTER_METHODS } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 
 type CanvasStoreSlice = Pick<
   EpicCanvasStore,
@@ -2244,7 +2245,7 @@ describe("useEpicRouteSynchronization", () => {
     });
 
     it("opens the last-updated chat of a task whose own computer runs an older Traycer, a labelled bot's included", async () => {
-      recordNegotiatedHostMethods("host-1", ["epic.listChatRecords"]);
+      recordNegotiatedHostMethods("host-1", BASE_COMPUTER_METHODS);
       try {
         await landWith({
           chats: [{ ...settledBotChat("bot-labelled"), updatedAt: 3 }],
@@ -2281,7 +2282,7 @@ describe("useEpicRouteSynchronization", () => {
     });
 
     it("passes over a chat of another computer that runs an older Traycer, newest as it is, and opens the task's own computer's bot", async () => {
-      recordNegotiatedHostMethods("host-2", ["epic.listChatRecords"]);
+      recordNegotiatedHostMethods("host-2", BASE_COMPUTER_METHODS);
       try {
         await landWith({
           chats: [
@@ -2698,7 +2699,7 @@ describe("useEpicRouteSynchronization", () => {
         });
 
         it("passes over a bot whose computer runs an older Traycer", async () => {
-          recordNegotiatedHostMethods("host-b", ["epic.listChatRecords"]);
+          recordNegotiatedHostMethods("host-b", BASE_COMPUTER_METHODS);
 
           expect(await landingOnOwnChat({ chatKind: "bot" })).toEqual([]);
         });

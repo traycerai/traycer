@@ -46,6 +46,10 @@ import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import "@/lib/theme-applier";
 import "@/index.css";
+import {
+  BASE_COMPUTER_METHODS,
+  BRANCH_COMPUTER_METHODS,
+} from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 
 /**
  * A CHAT WITH NO STATED KIND, in real Chrome.
@@ -288,11 +292,7 @@ function listChat(chatKind: "bot" | "thread" | null, revision: number): void {
 }
 listChat(null, 1);
 
-const CURRENT_METHODS = [
-  "epic.createChat",
-  "epic.listChatRecords",
-  "epic.retryChatMigration",
-];
+const CURRENT_METHODS = BRANCH_COMPUTER_METHODS;
 recordNegotiatedHostMethods(HOST_ID, CURRENT_METHODS);
 useDesktopDialogStore.setState({ reportIssueAvailable: true });
 
@@ -455,8 +455,7 @@ window.__unlabelledClosed = {
   },
   stateKind: (kind) => listChat(kind, 2),
   madeHere: () => noteChatCreatedHere(CHAT_ID),
-  runsOlder: () =>
-    recordNegotiatedHostMethods(HOST_ID, ["epic.listChatRecords"]),
+  runsOlder: () => recordNegotiatedHostMethods(HOST_ID, BASE_COMPUTER_METHODS),
   runsCurrent: () => recordNegotiatedHostMethods(HOST_ID, CURRENT_METHODS),
   sent: () => [...sentFrames],
 };

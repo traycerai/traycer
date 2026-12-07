@@ -35,6 +35,7 @@ import {
   SHELL_UNDER_A,
   toastTitles,
 } from "./chat-tile-queue-edit-harness";
+import { BRANCH_COMPUTER_METHODS } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 
 // What a chat's own host says of a person's write on its stream
 // (`chat.subscribe@1.50`) decides the tile's message box, over the task's view
@@ -226,10 +227,7 @@ describe("a chat of another computer", () => {
   });
 
   it("not checked: the notice and Report, and no Try again, which asks the task's own host", async () => {
-    recordNegotiatedHostMethods("host-after-repoint", [
-      "epic.listChatRecords",
-      "epic.retryChatMigration",
-    ]);
+    recordNegotiatedHostMethods("host-after-repoint", BRANCH_COMPUTER_METHODS);
     await chatOnAnotherHost();
 
     hostSays(null, NOT_CHECKED);
@@ -246,10 +244,7 @@ describe("a chat of the task's own host that its host says was not checked", () 
     await neutralLaneChat();
     const retry = vi.fn();
     act(() => {
-      recordNegotiatedHostMethods(laneHostId(), [
-        "epic.listChatRecords",
-        "epic.retryChatMigration",
-      ]);
+      recordNegotiatedHostMethods(laneHostId(), BRANCH_COMPUTER_METHODS);
       liveHandle().store.setState({ retryChatMigration: retry });
     });
 

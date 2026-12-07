@@ -13,6 +13,10 @@ import type {
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
 import { CHAT_POWERS_NOTICE } from "@/lib/bots-in-tasks/chat-powers";
 import { OLDER_TASK_COMPUTER_NOTICE } from "@/lib/bots-in-tasks/older-computer";
+import {
+  BASE_COMPUTER_METHODS,
+  manifestOf,
+} from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 
 vi.mock("sonner", () => ({
   toast: {
@@ -343,16 +347,20 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
       for (const answer of heldCreates.splice(0)) answer();
     },
     runOlderTraycerOnTaskHost: () => {
-      manifests.recordNegotiatedHostManifest(hostId, {
-        "epic.createChat": { major: 1, minor: 6, supportedMajors: [1] },
-        "epic.listChatRecords": { major: 1, minor: 0, supportedMajors: [1] },
-      });
+      manifests.recordNegotiatedHostManifest(
+        hostId,
+        manifestOf(BASE_COMPUTER_METHODS, {
+          "epic.createChat": { major: 1, minor: 6 },
+        }),
+      );
     },
     runOlderTraycerOn: (olderHostId) => {
-      manifests.recordNegotiatedHostManifest(olderHostId, {
-        "epic.createChat": { major: 1, minor: 6, supportedMajors: [1] },
-        "epic.listChatRecords": { major: 1, minor: 0, supportedMajors: [1] },
-      });
+      manifests.recordNegotiatedHostManifest(
+        olderHostId,
+        manifestOf(BASE_COMPUTER_METHODS, {
+          "epic.createChat": { major: 1, minor: 6 },
+        }),
+      );
     },
     nameBotUnchecked: () => {
       act(() => {

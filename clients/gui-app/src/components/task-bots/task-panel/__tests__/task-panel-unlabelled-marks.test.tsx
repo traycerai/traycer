@@ -34,6 +34,11 @@ import {
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { TaskPanelBotsTab } from "../task-panel-bots-tab";
 import { useOpenTaskBots } from "../use-task-bots";
+import {
+  BASE_COMPUTER_METHODS,
+  BRANCH_COMPUTER_METHODS,
+  manifestOf,
+} from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 
 const freshThreads = vi.hoisted(() => ({ startedFor: [] as string[] }));
 
@@ -87,8 +92,8 @@ const EPIC_ID = "epic-unlabelled-marks";
 const HOST = "host-a";
 const OTHER = "host-b";
 const OWNER = "owner-1";
-const LANE_METHODS = ["epic.listChatRecords", "epic.retryChatMigration"];
-const OLDER_METHODS = ["epic.listChatRecords"];
+const LANE_METHODS = BRANCH_COMPUTER_METHODS;
+const OLDER_METHODS = BASE_COMPUTER_METHODS;
 
 const DONE: ChatMigrationResult = {
   runId: 1,
@@ -329,11 +334,12 @@ describe("New thread under a bot with no stated kind that a person may write to"
   }
 
   beforeEach(() => {
-    recordNegotiatedHostManifest(HOST, {
-      "epic.createChat": { major: 1, minor: 6 },
-      "epic.listChatRecords": { major: 1, minor: 0 },
-      "epic.retryChatMigration": { major: 1, minor: 0 },
-    });
+    recordNegotiatedHostManifest(
+      HOST,
+      manifestOf(BRANCH_COMPUTER_METHODS, {
+        "epic.createChat": { major: 1, minor: 6 },
+      }),
+    );
   });
 
   afterEach(() => {

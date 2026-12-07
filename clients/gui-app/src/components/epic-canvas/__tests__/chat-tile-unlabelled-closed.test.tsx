@@ -25,6 +25,10 @@ import {
   renderChatTile,
   resetQueueEditTileTest,
 } from "./chat-tile-queue-edit-harness";
+import {
+  BASE_COMPUTER_METHODS,
+  BRANCH_COMPUTER_METHODS,
+} from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 
 // A chat with no stated kind takes no person's message until its own host says
 // it is open, in the tile a person types into. The person's own new chat, a
@@ -206,10 +210,7 @@ describe("a kind-less chat of the lane's host, while the lane has no result yet"
     setResult(null);
     const retry = vi.fn();
     act(() => {
-      recordNegotiatedHostMethods(laneHostId(), [
-        "epic.listChatRecords",
-        "epic.retryChatMigration",
-      ]);
+      recordNegotiatedHostMethods(laneHostId(), BRANCH_COMPUTER_METHODS);
       liveHandle().store.setState({ retryChatMigration: retry });
     });
 
@@ -280,7 +281,7 @@ describe("the task's own computer runs an older Traycer, known from its handshak
     expect(sendBox()).not.toBeNull();
 
     act(() => {
-      recordNegotiatedHostMethods(laneHostId(), ["epic.listChatRecords"]);
+      recordNegotiatedHostMethods(laneHostId(), BASE_COMPUTER_METHODS);
     });
 
     expect(screen.getByText(OLDER_NOTICE)).not.toBeNull();
@@ -294,7 +295,7 @@ describe("the task's own computer runs an older Traycer, known from its handshak
     publishRecord({ chatKind: null, originHostId: laneHostId() });
 
     act(() => {
-      recordNegotiatedHostMethods(laneHostId(), ["epic.listChatRecords"]);
+      recordNegotiatedHostMethods(laneHostId(), BASE_COMPUTER_METHODS);
     });
 
     expect(sendBox()).not.toBeNull();
@@ -307,15 +308,12 @@ describe("the task's own computer runs an older Traycer, known from its handshak
     notMadeHere();
     publishRecord({ chatKind: "bot", originHostId: laneHostId() });
     act(() => {
-      recordNegotiatedHostMethods(laneHostId(), ["epic.listChatRecords"]);
+      recordNegotiatedHostMethods(laneHostId(), BASE_COMPUTER_METHODS);
     });
     expect(sendBox()).toBeNull();
 
     act(() => {
-      recordNegotiatedHostMethods(laneHostId(), [
-        "epic.listChatRecords",
-        "epic.retryChatMigration",
-      ]);
+      recordNegotiatedHostMethods(laneHostId(), BRANCH_COMPUTER_METHODS);
     });
 
     expect(sendBox()).not.toBeNull();

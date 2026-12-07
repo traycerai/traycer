@@ -32,6 +32,7 @@ import {
   renderChatTile,
   resetQueueEditTileTest,
 } from "./chat-tile-queue-edit-harness";
+import { BASE_COMPUTER_METHODS } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 
 // A bot's simple question card (the chips above its message box) answers and
 // skips only while the chat takes a person's message, as the full card does:
@@ -176,7 +177,7 @@ describe("a bot's simple question card", () => {
     expect(chip(card(), "Option A").disabled).toBe(false);
 
     act(() => {
-      recordNegotiatedHostMethods(laneHostId(), ["epic.listChatRecords"]);
+      recordNegotiatedHostMethods(laneHostId(), BASE_COMPUTER_METHODS);
     });
 
     expect(chip(card(), "Option A").disabled).toBe(true);

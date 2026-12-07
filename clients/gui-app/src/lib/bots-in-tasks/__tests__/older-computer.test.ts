@@ -7,6 +7,10 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
+  BASE_COMPUTER_METHODS,
+  BRANCH_COMPUTER_METHODS,
+} from "@/lib/bots-in-tasks/test-support/negotiated-methods";
+import {
   hostRunsOlderTraycer,
   olderComputerNotice,
 } from "@/lib/bots-in-tasks/older-computer";
@@ -20,10 +24,22 @@ describe("hostRunsOlderTraycer", () => {
     expect(hostRunsOlderTraycer(HOST)).toBe(false);
   });
 
-  it("reads a full handshake with no chat labels as an older Traycer", () => {
-    recordNegotiatedHostMethods(HOST, ["epic.listChatRecords"]);
+  it("reads what a real base-line computer negotiates, which has no chat labels, as an older Traycer", () => {
+    recordNegotiatedHostMethods(HOST, BASE_COMPUTER_METHODS);
 
     expect(hostRunsOlderTraycer(HOST)).toBe(true);
+  });
+
+  it("reads what a real computer of this branch negotiates as not older", () => {
+    recordNegotiatedHostMethods(HOST, BRANCH_COMPUTER_METHODS);
+
+    expect(hostRunsOlderTraycer(HOST)).toBe(false);
+  });
+
+  it("never finds a stream's name in what a real computer negotiates, so a stream can never be the marker", () => {
+    for (const methods of [BASE_COMPUTER_METHODS, BRANCH_COMPUTER_METHODS]) {
+      expect(methods).not.toContain("epic.status.subscribe");
+    }
   });
 
   it("reads a host built from this tree as not older", () => {
