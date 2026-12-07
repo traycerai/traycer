@@ -1798,6 +1798,7 @@ const browserSessionsClientFrameV24Arms = [
         kind: z.literal("openTabOnWindow"),
         ...requestFrameFields,
         sessionId: z.string().nullable(),
+        tabId: z.string().min(1).nullable(),
         url: z.string(),
         desktopWindowId: z.string().min(1),
       })

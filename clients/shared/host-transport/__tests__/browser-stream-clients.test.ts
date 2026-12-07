@@ -1283,6 +1283,7 @@ describe("browser.sessions@2.2 and @2.3 minor gate", () => {
       hasBinaryPayload: false,
       requestId: "req-23",
       sessionId: null,
+      tabId: null,
       url: "http://localhost:5173",
       desktopWindowId: "win-1",
     });
@@ -1333,6 +1334,21 @@ describe("browser.sessions@2.2 and @2.3 minor gate", () => {
     };
     stream24.sendClientFrame(readyFrame);
     expect(parseSent(sockets24[0].textSent[sent24Before])).toEqual(readyFrame);
+
+    const openWindowFrame = {
+      kind: "openTabOnWindow" as const,
+      hasBinaryPayload: false as const,
+      requestId: "req-24",
+      sessionId: "sess-1",
+      tabId: "tab-1",
+      url: "http://localhost:5173",
+      desktopWindowId: "win-1",
+    };
+    const sentOpenBefore = sockets24[0].textSent.length;
+    stream24.sendClientFrame(openWindowFrame);
+    expect(parseSent(sockets24[0].textSent[sentOpenBefore])).toEqual(
+      openWindowFrame,
+    );
 
     const acceptFrame = {
       kind: "remoteDesktopLifecycleAcceptance",

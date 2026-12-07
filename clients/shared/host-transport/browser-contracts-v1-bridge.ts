@@ -251,7 +251,7 @@ export function liftBrowserSessionsServerFrameFromV10(
 }
 
 /**
- * One live client frame in the `@1` shape, or a refusal for the two frames that
+ * One live client frame in the `@1` shape, or a refusal for the four frames that
  * line never had.
  *
  * The frozen schemas are `.strict()`, so a field the live line added is not a

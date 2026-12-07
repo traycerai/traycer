@@ -52,6 +52,7 @@ const clientFrames = [
     hasBinaryPayload: false,
     requestId: "req-1",
     sessionId: null,
+    tabId: null,
     url: "https://example.com",
     desktopWindowId: "win-1",
   },
@@ -129,6 +130,28 @@ describe("browser.sessions@2.4 contract", () => {
         deviceLabel: null,
       }).success,
     ).toBe(true);
+    expect(
+      browserSessionsClientFrameSchema.safeParse({
+        kind: "openTabOnWindow",
+        hasBinaryPayload: false,
+        requestId: "req-wake-1",
+        sessionId: "sess-1",
+        tabId: "tab-1",
+        url: "https://example.com",
+        desktopWindowId: "win-1",
+      }).success,
+    ).toBe(true);
+    expect(
+      browserSessionsClientFrameSchema.safeParse({
+        kind: "openTabOnWindow",
+        hasBinaryPayload: false,
+        requestId: "req-wake-bad",
+        sessionId: "sess-1",
+        tabId: "",
+        url: "https://example.com",
+        desktopWindowId: "win-1",
+      }).success,
+    ).toBe(false);
     expect(BROWSER_SESSIONS_UX_CLIENT_FRAME_KINDS).toContain("openTabOnWindow");
     expect(BROWSER_SESSIONS_UX_CLIENT_FRAME_KINDS).not.toContain(
       "remoteDesktopLifecycleReady",

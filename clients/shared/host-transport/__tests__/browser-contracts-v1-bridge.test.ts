@@ -279,6 +279,7 @@ describe("browser-contracts-v1-bridge", () => {
           hasBinaryPayload: false,
           requestId: "open-win-1",
           sessionId: null,
+          tabId: null,
           url: "https://example.com",
           desktopWindowId: "window-1",
         }),
