@@ -7,6 +7,8 @@ import {
   claimShutdownRequestSchemaV11,
   claimShutdownRequestSchemaV12,
   claimShutdownResponseSchema,
+  clientDepartingRequestSchema,
+  clientDepartingResponseSchema,
   commitShutdownRequestSchema,
   commitShutdownResponseSchema,
   releaseShutdownRequestSchema,
@@ -87,4 +89,16 @@ export const lifecycleReleaseShutdownV10 = defineRpcContract({
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: releaseShutdownRequestSchema,
   responseSchema: releaseShutdownResponseSchema,
+});
+
+/**
+ * A desktop that is quitting tells its own machine's host. With nobody else
+ * connected, the host ends the agent processes it keeps warm with nothing to
+ * do; anything running or held in the background stays.
+ */
+export const lifecycleClientDepartingV10 = defineRpcContract({
+  method: "lifecycle.clientDeparting",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: clientDepartingRequestSchema,
+  responseSchema: clientDepartingResponseSchema,
 });

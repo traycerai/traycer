@@ -2499,6 +2499,12 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  // A quitting window's one announcement; a repeat is not coalesced away.
+  "lifecycle.clientDeparting": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   // Config reads and bounded diagnostics reads can coalesce safely. Config
   // writes are `fifo` so an identical repeat is persisted rather than coalesced
   // onto the one already waiting - not to sequence DIFFERENT writes, which this

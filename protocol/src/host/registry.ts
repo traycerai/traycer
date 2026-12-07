@@ -597,6 +597,7 @@ import {
   lifecycleClaimShutdownV10,
   lifecycleClaimShutdownV11,
   lifecycleClaimShutdownV12,
+  lifecycleClientDepartingV10,
   lifecycleCommitShutdownV10,
   lifecycleReleaseShutdownV10,
 } from "@traycer/protocol/host/lifecycle/contracts";
@@ -8125,6 +8126,21 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       versions: {
         0: {
           contract: lifecycleReleaseShutdownV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "lifecycle.clientDeparting": {
+    // An older host keeps its warm agent processes for their idle window, as
+    // it always has; a quitting client has nothing else to ask of it.
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: lifecycleClientDepartingV10,
           upgradeFromPreviousVersion: null,
         },
       },

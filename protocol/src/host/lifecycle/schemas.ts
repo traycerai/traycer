@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { CLIENT_INSTANCE_ID_MAX_LENGTH } from "@traycer/protocol/framework/client-identity";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
 /**
@@ -94,6 +95,27 @@ export const releaseShutdownResponseSchema = lazySchema(() =>
     z.object({ released: z.literal(true) }),
     z.object({ denied: z.literal("expired-or-unknown") }),
   ]),
+);
+
+/**
+ * A client that is quitting names itself by the `instanceId` its connections
+ * carry (`ClientHandshakeIdentity.instanceId`).
+ */
+export const clientDepartingRequestSchema = lazySchema(() =>
+  z.object({
+    instanceId: z.string().min(1).max(CLIENT_INSTANCE_ID_MAX_LENGTH),
+  }),
+);
+
+/**
+ * `released`: nobody else was connected, so the agent processes the host kept
+ * warm with nothing to do are going. `kept-other-clients`: someone else is
+ * connected, and everything stays.
+ */
+export const clientDepartingResponseSchema = lazySchema(() =>
+  z.object({
+    outcome: z.enum(["released", "kept-other-clients"]),
+  }),
 );
 
 export type ClaimShutdownRequest = z.infer<typeof claimShutdownRequestSchema>;

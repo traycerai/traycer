@@ -1,4 +1,5 @@
 export {
+  lifecycleClientDepartingV10,
   lifecycleClaimShutdownUpgradeV10ToV11,
   lifecycleClaimShutdownV10,
   lifecycleClaimShutdownV11,

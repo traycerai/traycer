@@ -84,7 +84,18 @@ export type ClientHandshakeIdentity = {
   readonly compatibilityEpoch?: number;
   /** Diagnostic string. Strict SemVer is validated outside wire parsing. */
   readonly appVersion?: string;
+  /**
+   * One running client: every connection a desktop launch opens, from any
+   * window or its main process, carries the same id. The host reads it only
+   * to tell that client's connections from everyone else's when it says it is
+   * quitting (`lifecycle.clientDeparting`); a wrong value can at most keep
+   * idle agent processes warm longer or end them early. Never gates admission.
+   */
+  readonly instanceId?: string;
 };
+
+/** The longest `instanceId` a host records; a longer one is ignored. */
+export const CLIENT_INSTANCE_ID_MAX_LENGTH = 128;
 
 /**
  * Canonical wire schema. Deliberately NOT `.strict()` and deliberately
@@ -125,6 +136,7 @@ export const clientHandshakeIdentitySchema: z.ZodType<ClientHandshakeIdentity> =
     kind: z.string().optional(),
     compatibilityEpoch: z.number().optional(),
     appVersion: z.string().optional(),
+    instanceId: z.string().optional(),
   });
 
 /** The client kinds first-party builds declare. */
@@ -142,26 +154,23 @@ export type FirstPartyClientIdentity = {
   readonly kind: FirstPartyClientKind;
   readonly compatibilityEpoch: number;
   readonly appVersion: string | null;
+  /** `null` for a client that never announces its departure. */
+  readonly instanceId: string | null;
 };
 
 /**
- * Projects a first-party identity onto the wire shape, dropping only a null
- * `appVersion`. Single-sourced so the three planes cannot drift in how they
+ * Projects a first-party identity onto the wire shape, dropping a null
+ * `appVersion` or `instanceId`. Single-sourced so the three planes cannot drift in how they
  * serialize the same process constant.
  */
 export function toClientHandshakeIdentity(
   identity: FirstPartyClientIdentity,
 ): ClientHandshakeIdentity {
-  if (identity.appVersion === null) {
-    return {
-      kind: identity.kind,
-      compatibilityEpoch: identity.compatibilityEpoch,
-    };
-  }
   return {
     kind: identity.kind,
     compatibilityEpoch: identity.compatibilityEpoch,
-    appVersion: identity.appVersion,
+    ...(identity.appVersion === null ? {} : { appVersion: identity.appVersion }),
+    ...(identity.instanceId === null ? {} : { instanceId: identity.instanceId }),
   };
 }
 

@@ -956,6 +956,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "host.update.install": "target-host",
   "host.usage.summary": "target-host",
   "lifecycle.claimShutdown": "target-host",
+  "lifecycle.clientDeparting": "target-host",
   "lifecycle.commitShutdown": "target-host",
   "lifecycle.releaseShutdown": "target-host",
   "loopbackGrant.create": "target-host",
