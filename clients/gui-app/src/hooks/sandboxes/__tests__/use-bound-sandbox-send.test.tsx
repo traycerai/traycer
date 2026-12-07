@@ -143,7 +143,7 @@ describe("useBoundSandboxSend", () => {
   });
 
   it("hands the send to the pending driver without a cloud catalogue", () => {
-    catalogue.data = { providers: [] };
+    catalogue.data = undefined;
     const { result } = renderHook(() =>
       useBoundSandboxSend({
         epicId: "epic-1",

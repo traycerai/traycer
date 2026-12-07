@@ -1,3 +1,4 @@
+import { registerActiveModelPicker } from "@/lib/commands/active-model-picker-registry";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import type { SandboxVerbOutcome } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import type { SandboxLifecycleVerb } from "@traycer/protocol/host/sandbox-control";
@@ -1686,6 +1687,16 @@ describe("useStagedSandboxSend's refused resubmit", () => {
       "The selected agent can't run on api-refactor.",
     );
     expect(screen.getByTestId("sandbox-refusal-details")).toBeDefined();
+
+    const openForHarness = vi.fn();
+    const unregister = registerActiveModelPicker({
+      toggle: () => undefined,
+      openForHarness,
+      getSelectionSummary: () => null,
+    });
+    onTestFinished(unregister);
+    fireEvent.click(screen.getByRole("button", { name: "Choose a model" }));
+    expect(openForHarness).toHaveBeenCalledExactlyOnceWith("traycer");
 
     // The person's next send is their own, on the host the surface is on.
     let taken = true;
