@@ -128,6 +128,8 @@ function AgentBrowserAccessRow(): ReactNode {
           pressedOn,
         ),
       proposes: everyAnswerProposes,
+      answerSaved: ({ request }) =>
+        Promise.resolve({ agentAccess: request.agentAccess }),
     },
   });
 

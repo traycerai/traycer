@@ -75,9 +75,19 @@ export const MARKED_COMPOSITION_WATCH_POLICY_SOURCE = `(() => {
     }
     return { editable: isEditable(active, true), roots, frames };
   }
+  // One frame's part of a tap's read: the frame element focus continues into,
+  // which the caller reads next inside that frame, or whether the focused
+  // element takes text.
+  function focusStep() {
+    let active = document.activeElement;
+    while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+    if (active?.localName === "iframe" || active?.localName === "frame") return active;
+    return isEditable(active, true);
+  }
   return {
     activeEditable,
     readTextFocus,
+    focusStep,
     canResume: (target) => activeEditable() === target,
     observesEnd: (target, paused, event) =>
       !paused && target.isConnected && target.ownerDocument === document &&
