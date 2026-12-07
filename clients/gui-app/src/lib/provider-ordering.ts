@@ -13,6 +13,7 @@ export interface OrderedProvider {
 const PROVIDER_ID_ORDER = [
   "codex",
   "claude-code",
+  "antigravity",
   "opencode",
   "traycer",
   "openrouter",
@@ -25,7 +26,6 @@ const PROVIDER_ID_ORDER = [
   "kilocode",
   "kimi",
   "qwen",
-  "antigravity",
   "amp",
   "devin",
   "pi",
