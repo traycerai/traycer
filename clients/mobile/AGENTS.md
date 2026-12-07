@@ -133,8 +133,29 @@ device. Android sets no `android:screenOrientation`.
   (`clients/shared/platform/sentry-scrub.ts`, the same hooks the desktop
   renderer installs) - not optional, the link-login code rides in a query
   string. `@sentry/browser` and NOT `@sentry/capacitor`, deliberately - the
-  header comment in `src/sentry.ts` has the version-carrier reason. WebView
-  layer only; native crashes are not reported yet.
+  header comment in `src/sentry.ts` has the version-carrier reason. The page
+  keeps the browser's sessions, one per page load: they are the only count of
+  app runs, because the native SDKs keep none.
+- Native crash reporting - Sentry's own native SDKs, added directly beside
+  the page's: iOS `Sentry` (static, on the App target; pinned exactly) in
+  `ios/App/App/CrashReporting.swift`, started from `AppDelegate` before the
+  bridge. Their settings are `plugins.TraycerCrashReporting` in
+  `capacitor.config.ts` (`dsn`, `release`, `environment`, `commit`), computed
+  by the page's own helpers so both layers report alike; an empty `dsn` is
+  off. Errors only: crashes and freezes (iOS: app hangs over 2 s and
+  watchdog terminations), no sessions, tracing, replay, screenshots or
+  network breadcrumbs. `beforeSend` rebuilds every event from an allow-list:
+  exception type and stack but never its wording, the page's approved
+  `device` / `os` / `app` fields, the `commit` and `webview` tags, lifecycle
+  breadcrumbs, binary paths cut to the file name, and
+  `sdk.settings.infer_ip: "never"` (without it Sentry stores the IP of an
+  Apple event). Keep it closed: a field it does not name never leaves the
+  phone. One more report, `Web view content process ended` at level error
+  with tag `webview` (`main` / `host_page`), when a web view's content
+  process dies; recovery is what it was (iOS: `SandboxNavigationGuard`
+  forwards to Capacitor's handler, `HostPageViewController` closes the
+  page). Native stacks are unreadable in Sentry unless the release lane
+  uploads the archive's dSYMs (Release builds `dwarf-with-dsym`).
 - `src/web/index.css` — its `@source` for `gui-app` is required or shared
   utility classes vanish from the bundle. `mobile.css` — mobile-only overrides.
 - `scripts/dev-run.ts` + `dev-ios.ts` / `dev-android.ts` — slot-consuming
