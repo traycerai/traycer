@@ -16,7 +16,8 @@ export function PersonalRowNoteText(props: {
   if (note.kind === "pending") return "Pending";
   return (
     <span data-testid="env-row-own-value">
-      {note.hostName} uses: <span className="font-mono">{note.value}</span>
+      {note.hostName} uses:{" "}
+      <span className="font-mono break-all">{note.value}</span>
       {" · "}
       <Button
         type="button"

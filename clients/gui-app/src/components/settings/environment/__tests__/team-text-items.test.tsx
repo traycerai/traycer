@@ -1563,6 +1563,43 @@ describe("TeamTextItems editor", () => {
     });
   });
 
+  it("keeps the line breaks of a saved multi-line team variable and saves an edited one", async () => {
+    const saved = "-----BEGIN KEY-----\nabc\n-----END KEY-----";
+    const edited = "-----BEGIN KEY-----\ndef\nghi\n-----END KEY-----";
+    const item = configurationItem({
+      kind: "variable",
+      key: "SIGNING_KEY",
+      os: "linux",
+      value: { value: saved },
+      revision: 3,
+    });
+    const harness = mountEditor(
+      () => ({ items: [item] }),
+      () => ({ outcome: "saved", revision: 4 }),
+    );
+    render(<TextItemsPage />, { wrapper: harness.Wrapper });
+    const field = await screen.findByLabelText("Value for SIGNING_KEY");
+    expect(field).toHaveProperty("value", saved);
+
+    fireEvent.change(field, { target: { value: edited } });
+    fireEvent.blur(field);
+
+    await waitFor(() => {
+      expect(
+        harness.paramsOf("environment.configuration.items.put"),
+      ).toHaveLength(1);
+    });
+    expect(
+      harness.paramsOf("environment.configuration.items.put")[0],
+    ).toMatchObject({
+      key: "SIGNING_KEY",
+      kind: "variable",
+      os: "linux",
+      revision: 3,
+      value: { value: edited },
+    });
+  });
+
   it("shows a saved key-shaped provider variable in its field", async () => {
     const item = configurationItem({
       kind: "env_override",

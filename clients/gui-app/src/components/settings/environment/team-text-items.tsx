@@ -748,6 +748,7 @@ function InlineTeamTextEditor(props: TeamTextEditorProps): ReactNode {
           name={name}
           value={value}
           displayName={displayName}
+          multiline={saved.includes("\n")}
           osLabel={props.osLabel}
           busy={props.busy}
           removing={removing}
@@ -896,6 +897,8 @@ function EditableTextRow(props: {
   readonly name: string;
   readonly value: string;
   readonly displayName: string;
+  /** The saved value has a line break: a field that keeps it, Enter a newline. */
+  readonly multiline: boolean;
   readonly osLabel: string | null;
   readonly busy: boolean;
   readonly removing: boolean;
@@ -949,19 +952,35 @@ function EditableTextRow(props: {
           </Badge>
         )}
       </div>
-      <Input
-        value={props.value}
-        disabled={props.busy}
-        spellCheck={false}
-        aria-label={valueLabel}
-        placeholder="value"
-        className={cn("h-8 min-w-0", VALUE_FIELD_PLACEMENT)}
-        onChange={(event) => props.onValue(event.target.value)}
-        onKeyDown={onKeyDown}
-        onBlur={props.onCommit}
-        font="mono"
-        size="xs"
-      />
+      {props.multiline ? (
+        <Textarea
+          value={props.value}
+          disabled={props.busy}
+          spellCheck={false}
+          aria-label={valueLabel}
+          placeholder="value"
+          className={cn("min-w-0", VALUE_FIELD_PLACEMENT)}
+          onChange={(event) => props.onValue(event.target.value)}
+          onBlur={props.onCommit}
+          font="mono"
+          size="xs"
+          rows={4}
+        />
+      ) : (
+        <Input
+          value={props.value}
+          disabled={props.busy}
+          spellCheck={false}
+          aria-label={valueLabel}
+          placeholder="value"
+          className={cn("h-8 min-w-0", VALUE_FIELD_PLACEMENT)}
+          onChange={(event) => props.onValue(event.target.value)}
+          onKeyDown={onKeyDown}
+          onBlur={props.onCommit}
+          font="mono"
+          size="xs"
+        />
+      )}
       <TextRowActions
         isNew={isNew}
         canRemove={props.canRemove}

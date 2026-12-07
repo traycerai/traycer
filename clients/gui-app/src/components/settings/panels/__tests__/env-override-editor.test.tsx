@@ -633,6 +633,28 @@ describe("EnvOverrideEditor saved values that look like a key", () => {
   });
 });
 
+describe("EnvOverrideEditor saved multi-line value", () => {
+  it("keeps the line breaks of a saved value and commits an edited one with the row's key", () => {
+    const saved = "-----BEGIN KEY-----\nabc\n-----END KEY-----";
+    const edited = "-----BEGIN KEY-----\ndef\nghi\n-----END KEY-----";
+    const onCommit = vi.fn<EnvCommit>();
+    renderEditor({
+      overrides: [{ key: "SIGNING_KEY", value: saved }],
+      onCommit,
+      onDelete: vi.fn<EnvDelete>(),
+    });
+
+    const field = screen.getByLabelText("Value for SIGNING_KEY");
+    expect(field).toHaveProperty("value", saved);
+
+    fireEvent.change(field, { target: { value: edited } });
+    fireEvent.blur(field);
+
+    expect(onCommit).toHaveBeenCalledTimes(1);
+    expect(onCommit).toHaveBeenCalledWith("SIGNING_KEY", "SIGNING_KEY", edited);
+  });
+});
+
 describe("EnvOverrideEditor saved row Enter", () => {
   it.each([
     ["an IME composition", { isComposing: true }],

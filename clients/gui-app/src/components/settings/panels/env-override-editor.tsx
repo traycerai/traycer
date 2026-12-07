@@ -495,6 +495,7 @@ function EnvOverrideRow(props: {
           draft={draft}
           disabled={disabled}
           phone={props.phone}
+          multiline={hasLineBreak(entry.value)}
           nameLabel={`Name for ${entry.key}`}
           valueLabel={`Value for ${entry.key}`}
           onName={(key) => editDraft((current) => ({ ...current, key }))}
@@ -679,6 +680,7 @@ function EnvOverrideAddRow(props: {
           />
         </label>
         <EnvValueField
+          phone={props.phone}
           multiline={props.phone}
           value={draft.value}
           mode={draft.mode}
@@ -749,10 +751,16 @@ function EnvOverrideAddRow(props: {
   );
 }
 
+function hasLineBreak(value: string | null): boolean {
+  return value !== null && value.includes("\n");
+}
+
 function EnvDraftFields(props: {
   readonly draft: Draft;
   readonly disabled: boolean;
   readonly phone: boolean;
+  /** The saved value has a line break: a field that keeps it, Enter a newline. */
+  readonly multiline: boolean;
   readonly nameLabel: string;
   readonly valueLabel: string;
   readonly onName: (name: string) => void;
@@ -786,7 +794,8 @@ function EnvDraftFields(props: {
         />
       </label>
       <EnvValueField
-        multiline={props.phone}
+        phone={props.phone}
+        multiline={props.phone || props.multiline}
         value={props.draft.value}
         mode={props.draft.mode}
         disabled={props.disabled}
@@ -804,6 +813,8 @@ function EnvDraftFields(props: {
 }
 
 function EnvValueField(props: {
+  /** The sheet's stacked field under a "Value" label, in place of the row's. */
+  readonly phone: boolean;
   readonly multiline: boolean;
   readonly value: string;
   readonly mode: EnvMode;
@@ -830,13 +841,13 @@ function EnvValueField(props: {
   return (
     <div
       className={cn(
-        props.multiline
+        props.phone
           ? "flex w-full flex-col gap-2 text-ui-sm"
           : "flex min-w-0 items-center gap-2",
         className,
       )}
     >
-      {props.multiline ? "Value" : null}
+      {props.phone ? "Value" : null}
       <Select
         value={mode}
         disabled={disabled}
@@ -864,9 +875,11 @@ function EnvValueField(props: {
           spellCheck={false}
           aria-label={ariaLabel}
           placeholder={mode === "unset" ? "not set" : "value"}
+          className={props.phone ? undefined : "min-w-0 flex-1"}
           font="mono"
           rows={4}
           onChange={(event) => onValueChange(event.target.value)}
+          onBlur={onBlur}
         />
       ) : (
         <Input
