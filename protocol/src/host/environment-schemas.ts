@@ -134,7 +134,10 @@ const emptyRequestSchema = lazySchema(() => z.object({}));
 
 // ── environment.status ──────────────────────────────────────────────────────
 
-/** Remote access on this host (closed). */
+/**
+ * Remote access on this host (closed). A current host always reports `on`;
+ * the field stays for released apps.
+ */
 export const remoteAccessStateSchema = lazySchema(() =>
   z.enum(["on", "off", "turning_off"]),
 );
@@ -785,47 +788,6 @@ export const configEnvLocalOverrideResponseSchema = lazySchema(() =>
 );
 export type ConfigEnvLocalOverrideResponse = z.infer<
   typeof configEnvLocalOverrideResponseSchema
->;
-
-// ── host.remoteAccess.set ───────────────────────────────────────────────────
-
-/**
- * `host.remoteAccess.set@1.0`: the deliberate enable, and the visible Off.
- * Off answers `turning_off` until the host confirms its sessions are closed;
- * the page then reads `environment.status`.
- */
-export const hostRemoteAccessSetRequestSchema = lazySchema(() =>
-  z.object({ enabled: z.boolean() }),
-);
-export type HostRemoteAccessSetRequest = z.infer<
-  typeof hostRemoteAccessSetRequestSchema
->;
-
-export const hostRemoteAccessSetResponseSchema = lazySchema(() =>
-  z.object({ state: remoteAccessStateSchema }),
-);
-export type HostRemoteAccessSetResponse = z.infer<
-  typeof hostRemoteAccessSetResponseSchema
->;
-
-/**
- * `host.remoteAccess.set@2.0` turns remote access off only; turning it on is
- * the app's call to authn. The request is strict, so an `enabled` key is
- * refused rather than stripped and read as Off.
- */
-export const hostRemoteAccessSetRequestSchemaV20 = lazySchema(() =>
-  z.object({}).strict(),
-);
-export type HostRemoteAccessSetRequestV20 = z.infer<
-  typeof hostRemoteAccessSetRequestSchemaV20
->;
-
-/** `environment.status`'s `remoteAccess` keeps its three states. */
-export const hostRemoteAccessSetResponseSchemaV20 = lazySchema(() =>
-  z.object({ state: z.literal("off") }),
-);
-export type HostRemoteAccessSetResponseV20 = z.infer<
-  typeof hostRemoteAccessSetResponseSchemaV20
 >;
 
 // ── host.status.refresh ─────────────────────────────────────────────────────

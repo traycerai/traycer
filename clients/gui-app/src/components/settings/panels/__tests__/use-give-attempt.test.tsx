@@ -38,7 +38,6 @@ function owner(kind: "team" | "user", id: string): HostOwnershipResult {
       hostId: HOST,
       owner: kind === "team" ? { kind, id, name: "Team" } : { kind, id },
       kind: "personal",
-      remoteAccess: false,
       sharingGeneration: null,
       environmentId: null,
     },
