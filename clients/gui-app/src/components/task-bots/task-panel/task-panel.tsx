@@ -6,7 +6,6 @@ import {
   type RefObject,
 } from "react";
 import {
-  BookOpen,
   Bot,
   FolderTree,
   MessageSquareText,
@@ -53,7 +52,6 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { SoundtrackMenuItems } from "@/components/soundtrack/soundtrack-playback-controls";
 import { FactoryMenuItem } from "@/components/task-bots/factory-offer-dialog";
-import { useListedTask } from "@/components/task-bots/listed-task";
 import { useEpicSnapshotLoaded } from "@/lib/epic-selectors";
 import type { LeftPanelId } from "@/lib/left-panel-ids";
 import { LinkTargetProvider } from "@/lib/links/link-target-provider";
@@ -82,7 +80,6 @@ import {
   TaskPanelOpenTab,
   TaskPanelSection,
 } from "./task-panel-sections";
-import { TaskPanelSkillsTab } from "./task-panel-skills-tab";
 import { TaskPanelThreadsTab } from "./task-panel-threads-tab";
 import {
   TeammateTaskBotsContext,
@@ -99,7 +96,6 @@ import {
 const TAB_LABELS: Readonly<Record<TaskPanelTab, string>> = {
   bots: "Bots",
   artifacts: "Artifacts",
-  skills: "Skills",
   threads: "Threads",
   changes: "Changes",
   open: "Open",
@@ -109,7 +105,6 @@ const TAB_LABELS: Readonly<Record<TaskPanelTab, string>> = {
 const TAB_ICONS: Readonly<Record<TaskPanelTab, LucideIcon>> = {
   bots: Bot,
   artifacts: getLeftPanelDefinition("artifacts").icon,
-  skills: BookOpen,
   threads: MessagesSquare,
   changes: getLeftPanelDefinition("git-diff").icon,
   open: getLeftPanelDefinition("terminals").icon,
@@ -268,14 +263,6 @@ function TaskPanelBody(props: {
               epicId={epicId}
               sessionHostId={handle.hostId}
               bots={bots}
-            />
-          </ScrollContent>
-          <ScrollContent value="skills">
-            <TaskPanelSkillsTab
-              epicId={epicId}
-              sessionHostId={handle.hostId}
-              bots={bots}
-              frontBotId={frontBotId}
             />
           </ScrollContent>
           <ScrollContent value="threads">
@@ -671,25 +658,18 @@ function TaskPanelFooter(props: {
   readonly view: TaskPanelView;
 }): ReactNode {
   const threadFilter = useTaskThreadFilter(props.tabId);
-  const factory = useListedTask(props.epicId).row?.kind === "factory";
   if (props.view === "changes") {
     return <TaskChangesFooter epicId={props.epicId} />;
   }
-  const text = footerText(props.view, threadFilter === "mine", factory);
+  const text = footerText(props.view, threadFilter === "mine");
   if (text === null) return null;
   return <PanelFooter>{text}</PanelFooter>;
 }
 
-function footerText(
-  view: TaskPanelView,
-  myThreads: boolean,
-  factory: boolean,
-): string | null {
+function footerText(view: TaskPanelView, myThreads: boolean): string | null {
   switch (view) {
     case "artifacts":
       return "What the bots made in this task. Click one to open it beside the chat.";
-    case "skills":
-      return `What every bot in this ${factory ? "factory" : "task"} knows how to do. Click one to read or change it.`;
     case "threads":
       return myThreads
         ? "Threads you follow."
