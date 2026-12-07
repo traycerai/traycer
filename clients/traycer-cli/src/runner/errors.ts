@@ -452,6 +452,20 @@ export function cliError(init: CliErrorInit): CliError {
   return new CliError(init);
 }
 
+export type CancelSignal = "SIGINT" | "SIGTERM" | "SIGHUP";
+
+/**
+ * A cancel signal a command took while it could still be cancelled. The
+ * command has finished its own cleanup and removed its listeners by the time
+ * this reaches the runner, which ends the process by that signal.
+ */
+export class CommandCancelled extends Error {
+  constructor(readonly signal: CancelSignal) {
+    super(`cancelled by ${signal}`);
+    this.name = "CommandCancelled";
+  }
+}
+
 // Narrow an unknown thrown value to a NodeJS.ErrnoException. Centralised
 // here so the dozen platform/store/installer files that need to branch on
 // `err.code` don't each define their own copy.
