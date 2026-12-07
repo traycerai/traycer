@@ -17,7 +17,8 @@
  * write makes them hundreds of ms. Each budget sits between the two.
  */
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { interviewDocument } from "@/lib/drafts/__tests__/draft-listing-test-support";
 import { signallingDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 import type { DraftDocument } from "@traycer/protocol/host";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -35,6 +36,7 @@ import {
   useTabRecoveryHistory,
 } from "@/lib/tab-recovery/history";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import { STORE_KEYS, persistKey } from "@/lib/persist/keys";
 import {
   applyComposerHostDocument,
   composerDraftIsDirty,
@@ -71,6 +73,8 @@ const LANDING_ROWS = 5_000;
 const LOOKUP_BUDGET_MS = 30;
 const RECOVERY_TABS = 40_000;
 const RECOVERY_BUDGET_MS = 100;
+const LIVE_ROWS = 20;
+const LIVE_BUDGET_MS = 600;
 
 function typed(text: string): JsonContent {
   return {
@@ -273,6 +277,20 @@ function composerInsertDocument(n: number): DraftDocument {
   };
 }
 
+/** A live document for the stored composer row `composer-<n>`, newer than it. */
+function composerLiveDocument(n: number): DraftDocument {
+  return {
+    ...composerInsertDocument(n),
+    draftId: `composer-${String(n)}`,
+    target: {
+      epicId: `epic-${String(n % 50)}`,
+      chatId: `chat-${String(n)}`,
+      blockId: null,
+    },
+    revision: 2,
+  };
+}
+
 function resetStores(): void {
   resetDraftMirrorCoordinatorForTests();
   useComposerDraftStore.setState({
@@ -286,9 +304,12 @@ function resetStores(): void {
 }
 
 /** Milliseconds from the `drafts.list` answer to the `drafts.subscribe` call. */
-async function timeTombstoneListing(): Promise<number> {
+async function timeListing(
+  rows: readonly DraftDocument[],
+  tombstoneCount: number,
+): Promise<number> {
   const subscribed = Promise.withResolvers<number>();
-  const tombstones = Array.from({ length: TOMBSTONES }, (_, index) => ({
+  const tombstones = Array.from({ length: tombstoneCount }, (_, index) => ({
     draftId: `gone-${String(index)}`,
     revision: index + 1,
   }));
@@ -301,7 +322,7 @@ async function timeTombstoneListing(): Promise<number> {
           return Promise.reject(new Error(`unexpected ${method}`));
         answeredAt = performance.now();
         return Promise.resolve({
-          drafts: [],
+          drafts: rows,
           tombstones,
           snapshotSeq: 1,
           scopeId: null,
@@ -329,31 +350,87 @@ beforeEach(async () => {
 
 afterEach(() => {
   resetStores();
+  vi.restoreAllMocks();
 });
 
 describe("drafts listing cost against stored drafts", () => {
   it(`applies ${String(TOMBSTONES)} tombstones for unheld ids over ${String(STORED_DRAFTS)} stored drafts within ${String(BUDGET_MS)} ms`, async () => {
     seedStores();
-    await timeTombstoneListing();
+    await timeListing([], TOMBSTONES);
     resetStores();
     seedStores();
 
-    const elapsedMs = await timeTombstoneListing();
+    const elapsedMs = await timeListing([], TOMBSTONES);
 
     expect(elapsedMs).toBeLessThan(BUDGET_MS);
+  }, 60_000);
+});
+
+describe("drafts listing cost against stored composer rows", () => {
+  it(`lists ${String(LIVE_ROWS)} live rows over ${String(STORED_DRAFTS)} stored composer rows within ${String(LIVE_BUDGET_MS)} ms, saving the store twice`, async () => {
+    const documents = Array.from({ length: LIVE_ROWS }, (_, n) =>
+      composerLiveDocument(n),
+    );
+    seedComposerRows(STORED_DRAFTS);
+    await timeListing(documents, 0);
+    resetStores();
+    seedComposerRows(STORED_DRAFTS);
+    const setItem = vi.spyOn(Storage.prototype, "setItem");
+
+    const elapsedMs = await timeListing(documents, 0);
+
+    expect(
+      setItem.mock.calls.filter(
+        (call) => call[0] === persistKey(STORE_KEYS.composerDraftByTask),
+      ),
+    ).toHaveLength(2);
+    expect(elapsedMs).toBeLessThan(LIVE_BUDGET_MS);
+  }, 60_000);
+
+  it(`lists ${String(LIVE_ROWS)} live composer rows alternating with ${String(LIVE_ROWS)} live interview rows over ${String(STORED_DRAFTS)} stored composer rows within ${String(LIVE_BUDGET_MS)} ms, saving the composer store twice`, async () => {
+    const documents = Array.from({ length: 2 * LIVE_ROWS }, (_, n) => {
+      const row = Math.floor(n / 2);
+      return n % 2 === 0
+        ? composerLiveDocument(row)
+        : interviewDocument(
+            `interview-${String(row)}`,
+            2,
+            {
+              epicId: `iepic-${String(row % 50)}`,
+              chatId: `ichat-${String(row)}`,
+            },
+            `block-${String(row)}`,
+          );
+    });
+    seedComposerRows(STORED_DRAFTS);
+    seedInterviewRows(LIVE_ROWS);
+    await timeListing(documents, 0);
+    resetStores();
+    seedComposerRows(STORED_DRAFTS);
+    seedInterviewRows(LIVE_ROWS);
+    const setItem = vi.spyOn(Storage.prototype, "setItem");
+
+    const elapsedMs = await timeListing(documents, 0);
+
+    expect(
+      setItem.mock.calls.filter(
+        (call) => call[0] === persistKey(STORE_KEYS.composerDraftByTask),
+      ),
+    ).toHaveLength(2);
+    expect(elapsedMs).toBeLessThan(LIVE_BUDGET_MS);
   }, 60_000);
 });
 
 describe("drafts listing cost against the tab-recovery history", () => {
   it(`applies ${String(TOMBSTONES)} tombstones for unheld ids over ${String(RECOVERY_TABS)} closed draft tabs within ${String(RECOVERY_BUDGET_MS)} ms`, async () => {
     seedRecoveryHistory(RECOVERY_TABS);
-    await timeTombstoneListing();
+    await timeListing([], TOMBSTONES);
     resetStores();
     // An array the history has not been asked about, so the timed listing
     // builds the held-id set itself.
     seedRecoveryHistory(RECOVERY_TABS);
 
-    const elapsedMs = await timeTombstoneListing();
+    const elapsedMs = await timeListing([], TOMBSTONES);
 
     expect(recoveryItemCount()).toBe(RECOVERY_TABS);
     expect(elapsedMs).toBeLessThan(RECOVERY_BUDGET_MS);

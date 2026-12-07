@@ -624,6 +624,13 @@ export class DesktopStateService {
   private readonly draftTakeSlots = new Map<string, DraftTakeSlot>();
   private readonly pendingDraftSlots = new Set<string>();
   private readonly takenDraftAddresses = new Map<string, DraftTakeAddress>();
+  /**
+   * By slot key, the draft id a host delete took off that address's row in a
+   * window's renderer. The row in the record can still carry it until that
+   * renderer's write of the cleared row lands; an edit is not resolved onto
+   * it meanwhile. The record's lease keeps the same fact across a load.
+   */
+  private readonly releasedDraftIds = new Map<string, string>();
   private readonly admittedDraftEdits = new Map<string, number>();
   private landingStagingPlacement: LandingStagingPlacement | null = null;
   private heldStagingScans: DesktopStateAccountLoad[] = [];
@@ -2012,6 +2019,7 @@ export class DesktopStateService {
     this.draftTakeSlots.clear();
     this.pendingDraftSlots.clear();
     this.takenDraftAddresses.clear();
+    this.releasedDraftIds.clear();
     this.admittedDraftEdits.clear();
     this.ledger.blocked = false;
     this.startupNames = [];
@@ -4988,7 +4996,11 @@ export class DesktopStateService {
   admitDraftAuthorEdit(edit: AuthoredDraftEdit): DraftTakeSlot | null {
     if (edit.clearRevision !== this.clearRevision) return null;
     const { address } = edit;
-    const current = this.draftTakeSlot(address);
+    const held = this.draftTakeSlot(address);
+    const current =
+      held !== null && this.draftSlotReleased(address, held.draftId)
+        ? null
+        : held;
     const writer = JSON.stringify([edit.editorId, address.kind, address.key]);
     const previous = this.admittedDraftEdits.get(writer) ?? 0;
     if (edit.sequence <= previous)
@@ -5013,6 +5025,56 @@ export class DesktopStateService {
     const slot = this.draftTakeSlot(address);
     if (slot?.leased === true && !slot.used)
       this.installDraftTakeSlot(address, { ...slot, used: true });
+  }
+
+  /**
+   * A host delete took `draftId` off the address's row: an edit there is no
+   * longer resolved onto it. Released only when it is the id the address's
+   * edits would be resolved onto now; the slot otherwise stays as it was, so
+   * a send's take, a restore and the record's other readers see it as before.
+   */
+  releaseDraftSlot(
+    address: DraftTakeAddress,
+    draftId: string,
+    clearRevision: number,
+  ): void {
+    if (clearRevision !== this.clearRevision) return;
+    const slotKey = draftTakeSlotKey(address);
+    const resolved = this.draftTakeSlot(address)?.draftId;
+    // No row write stands on the deleted id's edits any more, whether or not
+    // the cleared row has already landed.
+    if (this.draftTakeSlots.get(slotKey)?.draftId === draftId) {
+      this.draftTakeSlots.delete(slotKey);
+      this.pendingDraftSlots.delete(slotKey);
+    }
+    if (resolved !== draftId) return;
+    this.releasedDraftIds.set(slotKey, draftId);
+    this.runTurn(() => {
+      const unit = this.loadedRecord({
+        key: draftTakeRecordKey(address),
+        accountId: null,
+      });
+      if (mirroredDraftField(unit) === null) return Promise.resolve();
+      const value = unit.current.value;
+      const state = asRecordValue(value?.state ?? null);
+      const leases = asRecordValue(state?.draftSlotsByAddress ?? null);
+      const lease = asRecordValue(leases?.[address.key] ?? null);
+      if (lease?.draftId !== draftId || lease.released === true)
+        return Promise.resolve();
+      this.applyOrdinary(unit, {
+        version: CURRENT_PERSIST_VERSION,
+        ...value,
+        state: {
+          ...state,
+          draftSlotsByAddress: {
+            ...leases,
+            [address.key]: { draftId, used: true, released: true },
+          },
+        },
+      });
+      this.publishRecord(null, unit, null, true);
+      return Promise.resolve();
+    });
   }
 
   prepareChatDraftTake(source: DraftTakeSource): DraftTake | null {
@@ -5116,6 +5178,23 @@ export class DesktopStateService {
           used: true,
           leased: leasedId === row.draftId,
         };
+  }
+
+  /** Whether a host delete released `draftId` at the address. */
+  private draftSlotReleased(
+    address: DraftTakeAddress,
+    draftId: string,
+  ): boolean {
+    if (this.releasedDraftIds.get(draftTakeSlotKey(address)) === draftId)
+      return true;
+    const unit = this.loadedRecord({
+      key: draftTakeRecordKey(address),
+      accountId: null,
+    });
+    const state = asRecordValue(unit.current.value?.state ?? null);
+    const leases = asRecordValue(state?.draftSlotsByAddress ?? null);
+    const lease = asRecordValue(leases?.[address.key] ?? null);
+    return lease?.draftId === draftId && lease.released === true;
   }
 
   private installDraftTakeSlot(
@@ -5264,8 +5343,11 @@ export class DesktopStateService {
               : field.draftId === current.draftId)
           );
         const row = serializedDraftRow(field.value, chatId);
-        if (row === null) return true;
-        if (retirements.retiredState(row.draftId) === "retired") return false;
+        // A row with no id: a host delete's clear, or a sent draft's detach.
+        const written = row ?? parseMirroredDraftRow(field.value);
+        if (written === null) return true;
+        if (row !== null && retirements.retiredState(row.draftId) === "retired")
+          return false;
         const kind =
           unit.route.file === "new-conversation-drafts"
             ? "new-chat"
@@ -5275,9 +5357,12 @@ export class DesktopStateService {
         if (kind === null) return true;
         const slot = this.draftTakeSlots.get(draftTakeSlotKey({ kind, key }));
         if (slot === undefined) return true;
+        // Any row, one without an id included, stands only on the latest edit
+        // main admitted for the address: a window that has not seen it cannot
+        // replace it.
         return (
-          slot.draftId === row.draftId &&
-          (slot.editId === null || slot.editId === row.draftEditId)
+          (row === null || slot.draftId === row.draftId) &&
+          (slot.editId === null || slot.editId === written.draftEditId)
         );
       }),
     };

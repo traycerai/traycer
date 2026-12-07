@@ -98,9 +98,11 @@ import {
 import {
   applyComposerHostDelete,
   applyComposerHostDocument,
+  applyComposerHostDocuments,
   collectComposerDirtyWrites,
   composerDraftIsDirty,
   composerDraftRememberSynced,
+  composerDraftsRememberSynced,
   composerDraftRowIsForeign,
   composerSubmittedDraftDeleteIsPending,
   dropComposerAbsentFromList,
@@ -165,6 +167,7 @@ import {
   type DraftDeleteOutcome,
   type DraftDirtyWrite,
   type DraftMirrorSink,
+  type DraftSync,
   type QueuedDraftUpsert,
 } from "./draft-mirror-session";
 import type { DraftMirrorTiming } from "./draft-mirror-timing";
@@ -199,6 +202,22 @@ const sessionClients = new Map<
   VersionedHostRequester<HostRpcRegistry>
 >();
 const knownLandingDraftIds = new Set<string>();
+
+/**
+ * The draft lines host deletes took off chat-composer rows: by deleted id,
+ * then by the host that delivered the delete, the revision of its latest
+ * delete of the id applied here. A revision numbers one host's line, and a
+ * chat-composer draft is listed only by the host that owns it, so the
+ * delivering host's entry fences the documents and acknowledgements that
+ * host owns. A cleared row holds no id, so this is what fences its line: a
+ * document from before the delete (still reading its images when the delete
+ * landed), an acknowledgement no later than it (the tombstone's own
+ * included), or the same tombstone listed again reaches no chat-composer row,
+ * where it would land on the cleared row or on another row holding the same
+ * id. The host's later revisions of the id, a revival among them, land as on
+ * any row, and another host's line of a shared legacy id is not fenced by it.
+ */
+const deletedComposerLines = new Map<string, Map<string, number>>();
 const cloudScopeIdByHost = new Map<string, string | null>();
 const cloudScopeListeners = new Set<() => void>();
 const sessionListeners = new Set<() => void>();
@@ -704,10 +723,20 @@ const sink: DraftMirrorSink = {
     // writes bytes on the strength of the apply.
     await applyHostDocument(document, null, null, stillCurrent);
   },
-  queueUpsert(document, stillCurrent) {
-    return queueHostDocument(document, stillCurrent);
+  openListing() {
+    const composerInstalls = new ComposerListingInstalls();
+    return {
+      queueUpsert: (document, stillCurrent) =>
+        queueHostDocument(document, stillCurrent, composerInstalls),
+      install: () => {
+        composerInstalls.install();
+      },
+      rememberSynced: (syncs) => {
+        rememberListedSyncs(syncs, composerInstalls.installedAt);
+      },
+    };
   },
-  applyDelete(draftId) {
+  applyDelete(draftId, revision, hostId) {
     rememberInheritableLandingTab(draftId);
     // A tombstone can arrive while the first landing upsert awaits its images.
     const knownLanding = knownLandingDraftIds.has(draftId);
@@ -722,7 +751,7 @@ const sink: DraftMirrorSink = {
         undefined
     )
       applyLandingHostDelete(draftId);
-    applyComposerHostDelete(draftId);
+    applyComposerLineDelete(draftId, revision, hostId);
     applyInterviewHostDelete(draftId);
     applyNewChatHostDelete(draftId);
   },
@@ -740,12 +769,21 @@ const sink: DraftMirrorSink = {
       collectedGeneration,
       ownerHostId,
     );
-    composerDraftRememberSynced(
-      draftId,
-      hostRevision,
-      collectedGeneration,
-      ownerHostId,
-    );
+    if (
+      !composerSyncPredatesDelete({
+        draftId,
+        hostRevision,
+        collectedGeneration,
+        ownerHostId,
+      })
+    ) {
+      composerDraftRememberSynced(
+        draftId,
+        hostRevision,
+        collectedGeneration,
+        ownerHostId,
+      );
+    }
     interviewDraftRememberSynced(draftId, hostRevision, collectedGeneration);
     newChatDraftRememberSynced(draftId, hostRevision, collectedGeneration);
   },
@@ -773,6 +811,204 @@ const sink: DraftMirrorSink = {
     setCloudScopeId(hostId, scopeId);
   },
 };
+
+/**
+ * A listing's acknowledgements, each as `rememberSynced` would record it, with
+ * the chat composer's in one store write, each on the row its document was
+ * installed into (`installedAt`).
+ */
+function rememberListedSyncs(
+  syncs: ReadonlyArray<DraftSync>,
+  installedAt: ReadonlyMap<string, string>,
+): void {
+  for (const sync of syncs) {
+    landingDraftRememberSynced(
+      sync.draftId,
+      sync.hostRevision,
+      sync.collectedGeneration,
+      sync.ownerHostId,
+    );
+    interviewDraftRememberSynced(
+      sync.draftId,
+      sync.hostRevision,
+      sync.collectedGeneration,
+    );
+    newChatDraftRememberSynced(
+      sync.draftId,
+      sync.hostRevision,
+      sync.collectedGeneration,
+    );
+  }
+  composerDraftsRememberSynced(
+    syncs.filter((sync) => !composerSyncPredatesDelete(sync)),
+    installedAt,
+  );
+}
+
+/**
+ * Clear the chat-composer row holding `draftId` for the delete `hostId`
+ * delivered at `revision`, once per delete. A tombstone names no owner and
+ * numbers `hostId`'s line, so it is compared with `hostId`'s earlier deletes
+ * of the id alone: one no later than them is that delete listed again, and
+ * leaves any other row holding the id alone. A delete of an id a delete
+ * already took off a row here records its revision even when it clears no
+ * row, so a revival of `hostId`'s still reading its images stays out.
+ */
+function applyComposerLineDelete(
+  draftId: string,
+  revision: number,
+  hostId: string,
+): void {
+  const lines = deletedComposerLines.get(draftId);
+  const applied = lines?.get(hostId);
+  if (applied !== undefined && revision <= applied) return;
+  const cleared = applyComposerHostDelete(draftId);
+  if (lines !== undefined) {
+    lines.set(hostId, revision);
+  } else if (cleared) {
+    deletedComposerLines.set(draftId, new Map([[hostId, revision]]));
+  }
+}
+
+/**
+ * The latest recorded delete of `draftId` on `ownerHostId`'s line. A delete's
+ * own acknowledgement names no owner and is not known to be on another line,
+ * so it meets every host's.
+ */
+function composerDeleteRevision(
+  draftId: string,
+  ownerHostId: string | null,
+): number | null {
+  const lines = deletedComposerLines.get(draftId);
+  if (lines === undefined) return null;
+  if (ownerHostId !== null) return lines.get(ownerHostId) ?? null;
+  return Math.max(...lines.values());
+}
+
+/** A chat-composer document older than the delete that cleared its row. */
+function predatesComposerDelete(document: DraftDocument): boolean {
+  const deleted = composerDeleteRevision(
+    document.draftId,
+    document.ownerHostId,
+  );
+  return deleted !== null && document.revision < deleted;
+}
+
+/** An acknowledgement no later than the delete that cleared its row. */
+function composerSyncPredatesDelete(sync: DraftSync): boolean {
+  const deleted = composerDeleteRevision(sync.draftId, sync.ownerHostId);
+  return deleted !== null && sync.hostRevision <= deleted;
+}
+
+interface WaitingComposerRow {
+  readonly document: DraftDocument;
+  readonly stillCurrent: () => boolean;
+  readonly settle: (taken: boolean) => void;
+  readonly fail: (error: unknown) => void;
+}
+
+/** How a caller applying a listing's rows one after another hears of each. */
+interface ApplyQueue {
+  /** The row has passed its reads and waits for its install. */
+  readonly queued: () => void;
+  /** Where a chat-composer row waits for the listing's install. */
+  readonly composerInstalls: ComposerListingInstalls;
+}
+
+/**
+ * The chat-composer rows a drafts listing has read and not yet installed.
+ * They land together in one store write, since every write saves the whole
+ * composer store. They wait only while the listing stays within the task
+ * that applies it: the rows install before a listed row's apply waits across
+ * a task (`applyWaitsAcrossTask`), and when the listing ends. Nothing a
+ * person or the host does can come between a row and its install. Within
+ * that task an interview or new-chat row listed after them may reach its own
+ * store first; each store still takes its rows in the order they were listed.
+ */
+class ComposerListingInstalls {
+  private readonly waiting: WaitingComposerRow[] = [];
+
+  /** By draft id, the row each document this listing installed went into. */
+  readonly installedAt = new Map<string, string>();
+
+  /** Whether the row took `document`, once `install` has run. */
+  wait(document: DraftDocument, stillCurrent: () => boolean): Promise<boolean> {
+    const { promise, resolve, reject } = Promise.withResolvers<boolean>();
+    this.waiting.push({
+      document,
+      stillCurrent,
+      settle: resolve,
+      fail: reject,
+    });
+    return promise;
+  }
+
+  install(): void {
+    const live: WaitingComposerRow[] = [];
+    // Checked again at the install, as a landing row is after its turn: other
+    // work's continuations run between a row's reads and the install. A row
+    // whose check throws fails alone, and every row taken off the queue
+    // settles, so each apply reaches the `finally` that releases its images.
+    for (const row of this.waiting.splice(0)) {
+      try {
+        if (
+          applyWasAbandoned(row.stillCurrent, row.document) ||
+          predatesComposerDelete(row.document) ||
+          rejectRetiredDraftDocument(row.document)
+        ) {
+          row.settle(false);
+        } else {
+          live.push(row);
+        }
+      } catch (error: unknown) {
+        row.fail(error);
+      }
+    }
+    if (live.length === 0) return;
+    try {
+      const takenBy = applyComposerHostDocuments(
+        live.map((row) => row.document),
+      );
+      live.forEach((row, index) => {
+        const key = takenBy[index];
+        if (key !== null) this.installedAt.set(row.document.draftId, key);
+        row.settle(key !== null);
+      });
+    } catch (error: unknown) {
+      for (const row of live) row.fail(error);
+    }
+  }
+}
+
+/**
+ * Whether a listed document's apply waits across a task before it is queued
+ * or installed: a submitted delete to retry, an image to read, or a stash
+ * row's conversion. Any other row is queued or installed within the task
+ * that applies the listing. A landing row is queued there and installs at
+ * its turn, a later task, after the listing's chat-composer rows.
+ */
+function applyWaitsAcrossTask(document: DraftDocument): boolean {
+  return (
+    document.kind === "stash-entry" ||
+    composerSubmittedDraftDeleteIsPending(document.draftId) ||
+    documentBlobRead(document) !== null
+  );
+}
+
+/**
+ * The images a document's apply reads from its owner host, with the client
+ * it reads them on, or `null` when it reads none.
+ */
+function documentBlobRead(document: DraftDocument): {
+  readonly client: VersionedHostRequester<HostRpcRegistry>;
+  readonly hashes: readonly string[];
+} | null {
+  const client = sessionClients.get(document.ownerHostId);
+  const hashes = blobHashesOfDocument(document);
+  return client === undefined || hashes.length === 0
+    ? null
+    : { client, hashes };
+}
 
 function rejectRetiredDraftDocument(document: DraftDocument): boolean {
   if (document.kind === "stash-entry") return false;
@@ -943,13 +1179,12 @@ async function prefetchDocumentBlobs(
   applySeq: number,
   stillCurrent: () => boolean,
 ): Promise<"abandoned" | "ingested" | "continue"> {
-  const client = sessionClients.get(document.ownerHostId);
-  const hashes = blobHashesOfDocument(document);
-  if (client === undefined || hashes.length === 0) return "continue";
+  const read = documentBlobRead(document);
+  if (read === null) return "continue";
   const images = await readDraftBlobsIntoLocalStore(
     document.ownerHostId,
-    client,
-    hashes,
+    read.client,
+    read.hashes,
   );
   if (
     document.kind === "landing" &&
@@ -991,14 +1226,12 @@ async function prefetchDocumentBlobs(
  * `mintPendingIngestHolderId`.
  */
 function holdDocumentBlobs(document: DraftDocument): string | null {
-  const hashes = blobHashesOfDocument(document);
-  if (!sessionClients.has(document.ownerHostId) || hashes.length === 0) {
-    return null;
-  }
+  const read = documentBlobRead(document);
+  if (read === null) return null;
   const holderId = mintPendingIngestHolderId(
     `draft-mirror-prefetch:${document.ownerHostId}:${document.draftId}`,
   );
-  for (const hash of hashes) holdPendingIngestImageHash(holderId, hash);
+  for (const hash of read.hashes) holdPendingIngestImageHash(holderId, hash);
   return holderId;
 }
 
@@ -1048,13 +1281,14 @@ export async function settleLandingAppliesForTests(): Promise<void> {
  * The document's hashes are held until the apply has installed it or given it
  * up, so custody passes to the document's own root with no gap.
  *
- * `onQueued` is called once a landing document has passed its reads and is
- * waiting for its turn, for a caller that need not wait for the install.
+ * `queue` is for a caller that need not wait for the install: its `queued`
+ * is called once a landing document has passed its reads and is waiting for
+ * its turn, or a chat-composer document for its listing's install.
  */
 async function applyHostDocument(
   document: DraftDocument,
   stashImages: ReadonlyMap<string, ImageBlob> | null,
-  onQueued: (() => void) | null,
+  queue: ApplyQueue | null,
   stillCurrent: () => boolean,
 ): Promise<boolean> {
   if (!stillCurrent()) return false;
@@ -1063,7 +1297,7 @@ async function applyHostDocument(
     return await applyHeldHostDocument(
       document,
       stashImages,
-      onQueued,
+      queue,
       stillCurrent,
     );
   } finally {
@@ -1073,14 +1307,16 @@ async function applyHostDocument(
 
 /**
  * Apply a host document for a caller that need not wait for its install:
- * resolves once a landing document is queued for its turn, so a caller
- * applying rows one after another does not wait a window per row and its rows
- * land together; anything else resolves once applied. It never rejects:
- * `installed` settles when the apply has, and carries its failure.
+ * resolves once a landing document is queued for its turn, or a chat-composer
+ * document for `composerInstalls`, so a caller applying rows one after
+ * another does not wait per row and its rows land together; anything else
+ * resolves once applied. It never rejects: `installed` settles when the apply
+ * has, and carries its failure.
  */
 function queueHostDocument(
   document: DraftDocument,
   stillCurrent: () => boolean,
+  composerInstalls: ComposerListingInstalls,
 ): Promise<QueuedDraftUpsert> {
   return new Promise((resolve) => {
     const queued = (): void => {
@@ -1089,7 +1325,7 @@ function queueHostDocument(
     const installed = applyHostDocument(
       document,
       null,
-      queued,
+      { queued, composerInstalls },
       stillCurrent,
     ).then(() => undefined);
     installed.then(queued, queued);
@@ -1112,7 +1348,7 @@ async function applyHeldHostDocument(
    * host's blobs and converts the row itself, answering `"ingested"` above.
    */
   stashImages: ReadonlyMap<string, ImageBlob> | null,
-  onQueued: (() => void) | null,
+  queue: ApplyQueue | null,
   stillCurrent: () => boolean,
 ): Promise<boolean> {
   if (document.kind === "landing") {
@@ -1129,6 +1365,8 @@ async function applyHeldHostDocument(
   // its head read), and cloud heads carry revision 0 so nothing later
   // fences an older head by revision: whoever reserved last wins the row.
   const applySeq = cloudIngestSeq;
+  if (queue !== null && applyWaitsAcrossTask(document))
+    queue.composerInstalls.install();
   if (rejectRetiredDraftDocument(document)) return false;
   if (composerSubmittedDraftDeleteIsPending(document.draftId)) {
     await retrySubmittedDraftDelete(document.draftId);
@@ -1156,12 +1394,32 @@ async function applyHeldHostDocument(
     return true;
   }
   if (document.kind === "landing") {
-    return installLandingHostDocument(document, stillCurrent, onQueued);
+    return installLandingHostDocument(
+      document,
+      stillCurrent,
+      queue === null ? null : queue.queued,
+    );
   }
   if (document.kind === "chat-composer") {
-    return applyComposerHostDocument(document);
+    return installComposerHostDocument(document, queue, stillCurrent);
   }
   return applyNewChatHostDocument(document);
+}
+
+/**
+ * A chat-composer document past its reads: installed now, or with its
+ * listing's other queued rows.
+ */
+async function installComposerHostDocument(
+  document: Extract<DraftDocument, { kind: "chat-composer" }>,
+  queue: ApplyQueue | null,
+  stillCurrent: () => boolean,
+): Promise<boolean> {
+  if (predatesComposerDelete(document)) return false;
+  if (queue === null) return applyComposerHostDocument(document);
+  const taken = queue.composerInstalls.wait(document, stillCurrent);
+  queue.queued();
+  return taken;
 }
 
 /** A landing document past its reads: it waits for its turn, then installs. */
@@ -2026,6 +2284,7 @@ export function resetDraftMirrorCoordinatorForTests(): void {
   drainingWrites.clear();
   sessionClients.clear();
   knownLandingDraftIds.clear();
+  deletedComposerLines.clear();
   cloudScopeIdByHost.clear();
   composerHostByDraftKey.clear();
   interviewHostByKey.clear();
