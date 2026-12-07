@@ -32,4 +32,32 @@ describe("theme surfaces", () => {
     expect(compiled).toMatch(/background-color:\s*var\(--popover\)/);
     expect(compiled).toMatch(/background-color:\s*var\(--canvas\)/);
   });
+
+  it("never selects through :is(), which Chrome cannot file under the attribute", () => {
+    const rulesWithIs: string[] = [];
+    transform({
+      filename: "theme-surfaces.css",
+      code: Buffer.from(SURFACES_CSS),
+      visitor: {
+        Rule: {
+          style(rule) {
+            const selectsThroughIs = rule.value.selectors.some((selector) =>
+              selector.some(
+                (component) =>
+                  component.type === "pseudo-class" && component.kind === "is",
+              ),
+            );
+            if (selectsThroughIs) {
+              rulesWithIs.push(
+                `theme-surfaces.css:${String(rule.value.loc.line + 1)}`,
+              );
+            }
+            return undefined;
+          },
+        },
+      },
+    });
+
+    expect(rulesWithIs).toEqual([]);
+  });
 });
