@@ -147,10 +147,27 @@ describe("a re-served transcript record keeps the held object", () => {
       byteLength: 128,
       bodyDigest: `d-${row.messageId}`,
     }));
-    const base = applySkeletonChunk(
-      snapshot(emptyTranscriptWindow(), [], null),
-      { epoch: EPOCH, fromOrdinal: 0, entries: skeleton, isFinal: true },
+    const unhydrated = applyWindowedSnapshot(
+      emptyTranscriptWindow(),
+      {
+        epoch: EPOCH,
+        rowCount: rows.length,
+        indexRevision: null,
+        tail: { fromOrdinal: rows.length, messages: [], events: [] },
+      },
+      null,
+      null,
     );
+    const base = applySkeletonChunk(unhydrated, {
+      epoch: EPOCH,
+      fromOrdinal: 0,
+      entries: skeleton,
+      isFinal: true,
+    });
+    expect({ rowCount: base.rowCount, invalidated: base.invalidated }).toEqual({
+      rowCount: rows.length,
+      invalidated: false,
+    });
     const range = (messages: readonly Message[]): ChatRangeResponse => ({
       requestId: "req-0",
       epoch: EPOCH,

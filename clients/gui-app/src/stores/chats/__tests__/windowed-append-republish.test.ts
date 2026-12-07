@@ -5,6 +5,7 @@ import type {
   AssistantMessage,
   Message,
 } from "@traycer/protocol/persistence/epic/schemas";
+import { assistantRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import {
@@ -674,11 +675,14 @@ describe("a windowed snapshot that re-serves an unchanged tail", () => {
             rowCount: 2,
             indexRevision: null,
             tailMessages: structuredClone([userMessage("m-1", 2), assistant]),
-            tailRowIds: ["m-1", "a-1"],
+            tailRowIds: ["m-1", assistantRowId("turn-1")],
           }),
         );
       };
       reserve();
+      const windowBefore = harness.handle.store.getState().transcriptWindow;
+      const servedAtBefore = windowBefore.records.messages.get("a-1")?.servedAt;
+      expect(servedAtBefore).toBeDefined();
 
       const { result, rerender } = renderHook(
         ({ state }) =>
@@ -709,6 +713,11 @@ describe("a windowed snapshot that re-serves an unchanged tail", () => {
       expect(before.map((row) => row.role)).toEqual(["user", "assistant"]);
 
       reserve();
+      const windowAfter = harness.handle.store.getState().transcriptWindow;
+      expect(windowAfter).not.toBe(windowBefore);
+      expect(windowAfter.records.messages.get("a-1")?.servedAt).toBeGreaterThan(
+        servedAtBefore ?? Number.POSITIVE_INFINITY,
+      );
       rerender({ state: harness.handle.store.getState() });
 
       before.forEach((row, index) => {
