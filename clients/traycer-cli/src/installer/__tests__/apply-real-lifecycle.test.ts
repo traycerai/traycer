@@ -208,12 +208,8 @@ vi.mock("../../store/paths", async () => {
 import { applyHostWithAttempt } from "../../host/update-mutation";
 import type { WithCliUpdateContenderOptions } from "../../host/update-contender";
 import type { UpdateMutationCapability } from "@traycer-clients/shared/host-update";
-import {
-  commitInstallFromSource,
-  currentInstallArch,
-  currentInstallPlatform,
-  type InstallPhaseHooks,
-} from "../install";
+import { commitInstallFromSource, type InstallPhaseHooks } from "../install";
+import { currentInstallArch, currentInstallPlatform } from "../platform";
 import { createBytesOnlyInstallLifecycle } from "../../service/install-lifecycle";
 import { atServiceSpawnEdge } from "../../service/spawn-edge";
 import { ungatedStoreFormatFloorEvidence } from "../../host/store-format-floor";

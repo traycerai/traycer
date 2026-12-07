@@ -88,6 +88,8 @@ vi.mock("../../installer", () => ({
     mocks.callOrder.push("discard");
     return mocks.discardStagedHostInstallSourceMock(...callArgs);
   },
+}));
+vi.mock("../../installer/platform", () => ({
   currentInstallPlatform: mocks.currentInstallPlatformMock,
 }));
 
@@ -175,6 +177,7 @@ vi.mock("../../service/registration-disabled", async (importOriginal) => {
 // adoption handshake (that's `host-start-adoption.test.ts`), so replace it
 // with an immediately-satisfied lease.
 vi.mock("../host-start-adoption", () => ({
+  requireProtectedStartInnerLock: async () => undefined,
   publishHostStartAdoption: (
     ...callArgs: Parameters<typeof mocks.publishHostStartAdoptionMock>
   ) => {

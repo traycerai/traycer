@@ -1,3 +1,4 @@
+import { assertProtectedRecoveryForLock } from "../host/protected-automatic-recovery";
 import { platform as osPlatform } from "node:os";
 import {
   finalizePendingCliUpgrade,
@@ -150,7 +151,11 @@ export interface HostRestartArgs {
   readonly lifecycleOrigin: HostStartOrigin;
 }
 
-export function buildHostRestartCommand(args: HostRestartArgs): CommandFn {
+export function buildHostRestartCommand(
+  args:
+    | HostRestartArgs
+    | (HostRestartArgs & { readonly protectedAutomaticRecovery: true }),
+): CommandFn {
   return async (ctx): Promise<CommandResult> => {
     // Validated INSIDE the CommandFn so the runner catches it (CliError →
     // NDJSON error envelope) - same reason as host install's flag check.
@@ -171,9 +176,19 @@ export function buildHostRestartCommand(args: HostRestartArgs): CommandFn {
         reason: "host-restart",
         waitMs: 30_000,
         pollIntervalMs: 100,
-        admission: "recovery-maintenance",
+        admission:
+          "protectedAutomaticRecovery" in args
+            ? "protected-recovery-maintenance"
+            : "recovery-maintenance",
       },
-      async (capability, _cliLock, contenderContext) => {
+      async (capability, cliLock, contenderContext) => {
+        if ("protectedAutomaticRecovery" in args) {
+          await assertProtectedRecoveryForLock(
+            ctx.runtime.environment,
+            false,
+            cliLock,
+          );
+        }
         if (args.lifecycleOrigin === "desktop") {
           await refuseForegroundHostRun(
             "host restart",
@@ -255,7 +270,10 @@ export function buildHostRestartCommand(args: HostRestartArgs): CommandFn {
                   reason: "host-restart",
                   waitMs: 30_000,
                   pollIntervalMs: 100,
-                  admission: "recovery-maintenance",
+                  admission:
+                    "protectedAutomaticRecovery" in args
+                      ? "protected-recovery-maintenance"
+                      : "recovery-maintenance",
                 },
                 controller,
                 label,
@@ -289,7 +307,10 @@ export function buildHostRestartCommand(args: HostRestartArgs): CommandFn {
             reason: "host-restart",
             waitMs: 30_000,
             pollIntervalMs: 100,
-            admission: "recovery-maintenance",
+            admission:
+              "protectedAutomaticRecovery" in args
+                ? "protected-recovery-maintenance"
+                : "recovery-maintenance",
           },
           args.expectedHost,
         );

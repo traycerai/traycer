@@ -14,7 +14,6 @@ export type {
 } from "./install";
 export {
   commitHostInstallSource,
-  currentInstallPlatform,
   discardStagedHostInstallSource,
   installHost,
   NO_INSTALL_PHASE_HOOKS,

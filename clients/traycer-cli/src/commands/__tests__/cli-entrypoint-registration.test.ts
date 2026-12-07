@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
     readonly versionRequest: string | null;
     readonly automatic: boolean;
   }>,
+  protectedDownloadBindings: [] as unknown[],
   // `host update`'s own forwarding point since the executor cutover: the run
   // no longer calls `downloadAndStageHost` at all, it resolves an ADVISORY
   // plan first and only then transfers under a claim. The version request an
@@ -30,6 +31,8 @@ const mocks = vi.hoisted(() => ({
     readonly environment: string;
     readonly force: boolean;
     readonly noService: boolean;
+    readonly requireDescriptorEligibility: boolean;
+    readonly expectedStageFingerprint: string | null;
   }>,
   stampRuntimeCalls: [] as Array<{
     readonly environment: string;
@@ -45,6 +48,7 @@ const mocks = vi.hoisted(() => ({
   }>,
   serviceControllerCalls: [] as string[],
   progressEvents: [] as ProgressInfo[],
+  commandResults: [] as Array<unknown>,
 }));
 
 // `host free-port-and-restart`'s handler calls `createServiceController().restart(...)`
@@ -137,6 +141,7 @@ vi.mock("../../installer/download-stage", () => ({
     readonly environment: string;
     readonly versionRequest: string | null;
     readonly automatic: boolean;
+    readonly expectedBinding?: unknown;
     readonly onProgress: (info: ProgressInfo) => void;
   }) => {
     mocks.downloadCalls.push({
@@ -144,6 +149,9 @@ vi.mock("../../installer/download-stage", () => ({
       versionRequest: opts.versionRequest,
       automatic: opts.automatic,
     });
+    if (opts.expectedBinding !== undefined) {
+      mocks.protectedDownloadBindings.push(opts.expectedBinding);
+    }
     opts.onProgress({
       stage: "resolve",
       message: "test-progress",
@@ -241,12 +249,16 @@ vi.mock("../../installer/apply", () => ({
     readonly environment: string;
     readonly force: boolean;
     readonly noService: boolean;
+    readonly requireDescriptorEligibility?: boolean;
+    readonly expectedStageFingerprint?: string | null;
     readonly onProgress: (info: ProgressInfo) => void;
   }) => {
     mocks.applyCalls.push({
       environment: opts.environment,
       force: opts.force,
       noService: opts.noService,
+      requireDescriptorEligibility: opts.requireDescriptorEligibility === true,
+      expectedStageFingerprint: opts.expectedStageFingerprint ?? null,
     });
     opts.onProgress({
       stage: "swap",
@@ -398,13 +410,14 @@ vi.mock("../../runner/runner", async (importOriginal) => {
         },
         progress: (info) => mocks.progressEvents.push(info),
       };
-      await fn(ctx);
+      mocks.commandResults.push(await fn(ctx));
     },
   };
 });
 
 import { buildProgram, buildProgramWithAgentRoles } from "../../index";
 import { CLI_ERROR_CODES } from "../../runner/errors";
+import { createOutput } from "../../runner/output";
 
 // Native-packaging follow-up bug: previously `traycer-cli/src/index.ts`
 // only wired up `login`, `logout`, `whoami`, `host start`,
@@ -480,6 +493,155 @@ function renderedHelp(cmd: Command): string {
 }
 
 describe("traycer CLI entrypoint registration", () => {
+  it("runs the real protected eligibility capability command through the JSON result envelope", async () => {
+    const write = vi
+      .spyOn(process.stdout, "write")
+      .mockImplementation(() => true);
+    try {
+      const program = buildProgram();
+      program.exitOverride();
+      program.configureOutput({
+        writeErr: () => undefined,
+        writeOut: () => undefined,
+      });
+      await program.parseAsync(
+        ["host", "descriptor-eligibility-capability", "--json"],
+        { from: "user" },
+      );
+      const output = write.mock.calls.map(([chunk]) => String(chunk)).join("");
+      const envelopes = output
+        .split("\n")
+        .filter((line) => line.length > 0)
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+      expect(envelopes.at(-1)).toMatchObject({
+        type: "result",
+        data: { descriptorEligibilityVersion: 1 },
+      });
+    } finally {
+      write.mockRestore();
+    }
+  });
+
+  it("registers the protected descriptor binding flags on download and apply parsers", () => {
+    const program = buildProgram();
+    const download = expectCommand(program, ["host", "download"]);
+    const apply = expectCommand(program, ["host", "apply"]);
+    expect(download.options.map((option) => option.long)).toContain(
+      "--require-descriptor-eligibility-v1",
+    );
+    expect(download.options.map((option) => option.long)).toContain(
+      "--expected-archive-binding",
+    );
+    expect(apply.options.map((option) => option.long)).toContain(
+      "--require-descriptor-eligibility-v1",
+    );
+  });
+
+  it("parses the protected download flags and forwards the exact archive binding", async () => {
+    mocks.protectedDownloadBindings.length = 0;
+    const binding = {
+      version: "2.0.0",
+      platformKey: "darwin-arm64",
+      sha256: "a".repeat(64),
+      sizeBytes: 1024,
+    };
+    const program = buildProgram();
+    program.exitOverride();
+    await program.parseAsync(
+      [
+        "host",
+        "download",
+        "2.0.0",
+        "--require-descriptor-eligibility-v1",
+        "--expected-archive-binding",
+        JSON.stringify(binding),
+      ],
+      { from: "user" },
+    );
+    expect(mocks.protectedDownloadBindings).toEqual([binding]);
+  });
+
+  it("rejects a binding supplied without the descriptor eligibility capability flag", async () => {
+    const program = buildProgram();
+    program.exitOverride();
+    await expect(
+      program.parseAsync(
+        [
+          "host",
+          "download",
+          "2.0.0",
+          "--expected-archive-binding",
+          JSON.stringify({
+            version: "2.0.0",
+            platformKey: "darwin-arm64",
+            sha256: "a".repeat(64),
+            sizeBytes: 1024,
+          }),
+        ],
+        { from: "user" },
+      ),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+      exitCode: 1,
+      message: "expected archive binding requires descriptor eligibility v1",
+    });
+  });
+
+  it("rejects uppercase archive binding SHA as a typed invalid argument", async () => {
+    mocks.protectedDownloadBindings.length = 0;
+    const program = buildProgram();
+    program.exitOverride();
+    await expect(
+      program.parseAsync(
+        [
+          "host",
+          "download",
+          "2.0.0",
+          "--require-descriptor-eligibility-v1",
+          "--expected-archive-binding",
+          JSON.stringify({
+            version: "2.0.0",
+            platformKey: "darwin-arm64",
+            sha256: "A".repeat(64),
+            sizeBytes: 1024,
+          }),
+        ],
+        { from: "user" },
+      ),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+      exitCode: 1,
+      message: "invalid expected archive binding",
+    });
+    expect(mocks.protectedDownloadBindings).toEqual([]);
+  });
+
+  it("parses protected apply and forwards the exact stage fingerprint", async () => {
+    mocks.applyCalls.length = 0;
+    const program = buildProgram();
+    program.exitOverride();
+    await program.parseAsync(
+      [
+        "host",
+        "apply",
+        "--require-descriptor-eligibility-v1",
+        "--expected-stage-fingerprint",
+        "stage-generation-42",
+        "--no-service",
+      ],
+      { from: "user" },
+    );
+    expect(mocks.applyCalls).toEqual([
+      {
+        environment: "production",
+        force: false,
+        noService: true,
+        requireDescriptorEligibility: true,
+        expectedStageFingerprint: "stage-generation-42",
+      },
+    ]);
+  });
+
   it("keeps epic and sender context env-only across the entire command tree", () => {
     const flags = collectOptionFlags(buildProgramWithAgentRoles(true));
     expect(flags).not.toContain("--epic-id");
@@ -1139,9 +1301,27 @@ describe("traycer CLI entrypoint registration", () => {
     });
 
     expect(mocks.applyCalls).toEqual([
-      { environment: "production", force: false, noService: false },
-      { environment: "production", force: true, noService: false },
-      { environment: "production", force: false, noService: true },
+      {
+        environment: "production",
+        force: false,
+        noService: false,
+        requireDescriptorEligibility: false,
+        expectedStageFingerprint: null,
+      },
+      {
+        environment: "production",
+        force: true,
+        noService: false,
+        requireDescriptorEligibility: false,
+        expectedStageFingerprint: null,
+      },
+      {
+        environment: "production",
+        force: false,
+        noService: true,
+        requireDescriptorEligibility: false,
+        expectedStageFingerprint: null,
+      },
     ]);
     // `ctx.progress` forwarding through `host-apply.ts`'s
     // `(info) => ctx.progress(info)` bridge - one event per invocation.

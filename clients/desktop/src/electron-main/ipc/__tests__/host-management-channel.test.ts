@@ -313,8 +313,13 @@ class FakeHostController implements IpcHostController {
   }
   async activateInstalled(
     force: boolean,
+    promoteReadyStage: boolean,
+    intent: "automatic" | "explicit",
   ): Promise<MutationOutcome<ActivateInstalledOk>> {
-    this.calls.push({ method: "activateInstalled", args: [force] });
+    this.calls.push({
+      method: "activateInstalled",
+      args: [force, promoteReadyStage, intent],
+    });
     return this.activateInstalledResult;
   }
   async installVersion(
@@ -785,8 +790,8 @@ describe("host-management IPC - CLI subprocess argv carries NO --environment (CL
     await handler(null, { force: true, retryWhenIdle: true });
 
     expect(activate.mock.calls).toEqual([
-      [true, true],
-      [true, true],
+      [true, true, "explicit"],
+      [true, true, "explicit"],
     ]);
   });
 

@@ -47,6 +47,7 @@ const mocks = vi.hoisted(() => ({
   // command-level wiring and never publishes.
   crossSpawnEdge: false,
   publishedOrigins: [] as string[],
+  publishedAdmissions: [] as string[],
 }));
 
 vi.mock("../../service", async (importOriginal) => {
@@ -118,13 +119,15 @@ vi.mock("../../service", async (importOriginal) => {
 // the adoption handshake (that's `host-start-adoption.test.ts`), so
 // replace it with an immediately-satisfied lease.
 vi.mock("../../host/host-start-adoption", () => ({
+  requireProtectedStartInnerLock: async () => undefined,
   publishHostStartAdoption: async (
     _capability: unknown,
-    _contenderOptions: unknown,
+    contenderOptions: { admission: string },
     _serviceLabel: string,
     origin: string,
   ) => {
     mocks.publishedOrigins.push(origin);
+    mocks.publishedAdmissions.push(contenderOptions.admission);
     return {
       waitForSpawn:
         mocks.spawnWaitFor === null
@@ -149,7 +152,7 @@ vi.mock("../../store/cli-lock", async (importOriginal) => {
   return {
     ...actual,
     withCliLock: async <T>(
-      opts: { reason: string },
+      opts: import("../../store/cli-lock").AcquireCliLockOptions,
       fn: () => Promise<T>,
     ): Promise<T> => {
       mocks.lockCalls.push({ reason: opts.reason });
@@ -267,6 +270,7 @@ describe("buildHostRestartCommand", () => {
     mocks.stopForRestartForceValues = [];
     mocks.crossSpawnEdge = false;
     mocks.publishedOrigins = [];
+    mocks.publishedAdmissions = [];
     mocks.launchCall = null;
     mocks.launches = 0;
     mocks.realController = null;

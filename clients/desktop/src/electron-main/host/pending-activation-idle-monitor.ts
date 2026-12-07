@@ -16,7 +16,7 @@ import type { HostBusyVerdict } from "./host-state";
 // Modeled on `pending-login-item-revision-monitor.ts`: this module owns the
 // interval, the failure budget and the armed flag, and nothing else. The
 // restart itself is the controller's existing idle-gated
-// `activateInstalled(false, false)`, the exact call the launch reconcile
+// `activateInstalled(false, false, "automatic")`, the exact call the launch reconcile
 // makes, so it re-probes busy under its own lock and never promotes a stage.
 //
 // Armed in memory only. An app relaunch drops the arm and makes the launch
@@ -50,6 +50,7 @@ export interface PendingActivationIdleMonitorHostController {
   activateInstalled(
     force: boolean,
     promoteReadyStage: boolean,
+    intent: "automatic" | "explicit",
   ): Promise<MutationOutcome<ActivateInstalledOk>>;
 }
 
@@ -124,7 +125,7 @@ export function createPendingActivationIdleMonitor(
     const verdict = await deps.probeHostBusy();
     if (armed !== generation) return null;
     if (verdict === "busy") return STILL_BUSY;
-    return deps.hostController.activateInstalled(false, false);
+    return deps.hostController.activateInstalled(false, false, "automatic");
   };
 
   const tick = async (): Promise<void> => {

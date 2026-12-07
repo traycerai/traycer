@@ -1238,7 +1238,11 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
       // activation debt" promotion (`promoteReadyStage: true`). Only the
       // implicit launch reconcile suppresses promotion, and it does so for
       // every launch activation.
-      return bridge.options.hostController.activateInstalled(force, true);
+      return bridge.options.hostController.activateInstalled(
+        force,
+        true,
+        "explicit",
+      );
     },
   );
 

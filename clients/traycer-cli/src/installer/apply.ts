@@ -2,7 +2,7 @@ import { dirname, join } from "node:path";
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
 import type { Environment } from "../runner/environment";
 import { createCliLogger } from "../logger";
-import { CLI_ERROR_CODES, cliError } from "../runner/errors";
+import { CLI_ERROR_CODES, CliError, cliError } from "../runner/errors";
 import type { ProgressInfo } from "../runner/output";
 import type { HostStartAdoptionPublisher } from "../host/host-start-adoption";
 import {
@@ -27,13 +27,14 @@ import {
 import type { ServiceState } from "../service";
 import { createServiceInstallLifecycle } from "../service/install-lifecycle";
 import type { ServiceRegistrationWarning } from "../service/registration-owner";
-import { reconcileHostStageWithAttempt } from "./stage-reconcile";
-import { refuseOlderHostWhileDataMoved } from "./moved-data-root-guard";
 import {
-  commitInstallFromSource,
-  currentInstallPlatform,
-  type InstallPhaseHooks,
-} from "./install";
+  reconcileHostStageWithAttempt,
+  reconcileProtectedHostStageWithAttempt,
+  protectedStageStatus,
+} from "./stage-reconcile";
+import { refuseOlderHostWhileDataMoved } from "./moved-data-root-guard";
+import { commitInstallFromSource, type InstallPhaseHooks } from "./install";
+import { currentInstallPlatform } from "./platform";
 import { readExtractedStoreFormats } from "./version-sidecar";
 
 // `host apply` core - Host Update Layer Redesign Tech Plan, "New/changed
@@ -245,7 +246,9 @@ export type ApplyHostOutcome =
     };
 
 export async function applyHost(
-  opts: ApplyHostOptions,
+  opts:
+    | ApplyHostOptions
+    | (ApplyHostOptions & { readonly requireDescriptorEligibility: true }),
 ): Promise<ApplyHostOutcome> {
   const logger = createCliLogger(opts.environment);
 
@@ -258,10 +261,56 @@ export async function applyHost(
     });
   }
 
-  await reconcileHostStageWithAttempt(
-    opts.environment,
-    opts.verifyMutationCapability,
-  );
+  if (
+    "requireDescriptorEligibility" in opts &&
+    opts.expectedStageFingerprint === null
+  ) {
+    throw cliError({
+      code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+      message: "protected apply requires an expected stage fingerprint",
+      details: null,
+      exitCode: 1,
+    });
+  }
+
+  // Reconciliation may delete an equal/older stage. Do not let an apply
+  // pinned to one generation reconcile away another actor's replacement.
+  // Both reads are inside the caller's mutation lock.
+  if ("requireDescriptorEligibility" in opts) {
+    const currentStage = await readHostStagedRecord(opts.environment);
+    if (
+      currentStage !== null &&
+      currentStage.stageId !== opts.expectedStageFingerprint
+    ) {
+      const currentInstall = await readHostInstallRecord(opts.environment);
+      if (currentInstall === null)
+        throw cliError({
+          code: CLI_ERROR_CODES.HOST_NOT_INSTALLED,
+          message: `host apply: no host installed for environment=${opts.environment}`,
+          details: { environment: opts.environment },
+          exitCode: 1,
+        });
+      return {
+        outcome: "stage-fingerprint-mismatch",
+        installedVersion: currentInstall.version,
+        expectedStageFingerprint: opts.expectedStageFingerprint,
+        actualStageFingerprint: currentStage.stageId,
+      };
+    }
+  }
+
+  if ("requireDescriptorEligibility" in opts) {
+    await reconcileProtectedHostStageWithAttempt(
+      opts.environment,
+      opts.verifyMutationCapability,
+      opts.expectedStageFingerprint,
+    );
+  } else {
+    await reconcileHostStageWithAttempt(
+      opts.environment,
+      opts.verifyMutationCapability,
+    );
+  }
 
   const installed = await readHostInstallRecord(opts.environment);
   if (installed === null) {
@@ -303,6 +352,23 @@ export async function applyHost(
       environment: opts.environment,
     });
     return { outcome: "no-op", installedVersion: installed.version };
+  }
+  if ("requireDescriptorEligibility" in opts) {
+    const status = await protectedStageStatus(
+      hostStagedDir(opts.environment),
+      staged,
+    );
+    if (status !== "eligible") {
+      throw cliError({
+        code:
+          status === "unavailable"
+            ? CLI_ERROR_CODES.REGISTRY_UNAVAILABLE
+            : CLI_ERROR_CODES.HOST_VERIFY_FAILED,
+        message: "staged host descriptor evidence could not be verified",
+        details: { targetVersion: staged.version, stageId: staged.stageId },
+        exitCode: 1,
+      });
+    }
   }
   if (
     opts.expectedStagedVersion !== null &&
@@ -405,7 +471,48 @@ export async function applyHost(
     );
   }
   if (!opts.noService && !opts.force) {
-    await assertHostNotBusy(opts.environment);
+    try {
+      await assertHostNotBusy(opts.environment);
+    } catch (error) {
+      // Attribute only this pre-mutation probe, after the protected stage and
+      // its signed evidence have been checked under the caller's lock. An
+      // earlier contender yield or a later service error is not this verdict.
+      if (
+        "requireDescriptorEligibility" in opts &&
+        error instanceof CliError &&
+        error.code === CLI_ERROR_CODES.HOST_BUSY &&
+        (error.details === null ||
+          error.details.reason === "host-state-unverifiable")
+      ) {
+        throw cliError({
+          code: error.code,
+          message: error.message,
+          details: {
+            targetVersion: staged.version,
+            stageId: staged.stageId,
+            reason:
+              error.details?.reason === "host-state-unverifiable"
+                ? "host-state-unverifiable"
+                : "host-busy",
+          },
+          exitCode: error.exitCode,
+        });
+      }
+      throw error;
+    }
+  }
+  if ("requireDescriptorEligibility" in opts) {
+    // A registered service can still point at an older supervisor which
+    // ignores the additive adoption proof. Until the managed actuator is
+    // positively established as capable, do not create placement debt that
+    // such a supervisor could activate without enforcing the grant.
+    throw cliError({
+      code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+      message:
+        "protected host activation is deferred until its supervisor can be verified",
+      details: { reason: "protected-supervisor-unverified" },
+      exitCode: 75,
+    });
   }
   if (opts.onWillCommitStaged !== null) {
     await opts.onWillCommitStaged(staged.version);

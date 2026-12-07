@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 // The canonical resolver, exported precisely so callers do not duplicate this
 // mapping and drift from it.
-import { currentInstallPlatform } from "../installer/install";
+import { currentInstallPlatform } from "../installer/platform";
 import type { Environment } from "../runner/environment";
 import {
   runLocalAttemptExecutorSegment,

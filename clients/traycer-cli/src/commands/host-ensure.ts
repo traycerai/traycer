@@ -54,7 +54,11 @@ export interface HostEnsureArgs {
   readonly lifecycleOrigin: HostStartOrigin;
 }
 
-export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
+export function buildHostEnsureCommand(
+  args:
+    | HostEnsureArgs
+    | (HostEnsureArgs & { readonly protectedAutomaticRecovery: true }),
+): CommandFn {
   return async (ctx): Promise<CommandResult> => {
     // This command can install + register + START a host (three of its four
     // actions), so it owns the same sign-in pre-flight and post-start
@@ -84,6 +88,9 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
       Date.now(),
     );
     const result = await ensureHost({
+      ...("protectedAutomaticRecovery" in args
+        ? { protectedAutomaticRecovery: true as const }
+        : {}),
       adoption,
       lifecycleOrigin: args.lifecycleOrigin,
       runtime: ctx.runtime,

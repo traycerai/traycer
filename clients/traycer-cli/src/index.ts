@@ -100,6 +100,7 @@ import { buildConfigShellRemoveCommand } from "./commands/config-shell-remove";
 import { configShellResetCommand } from "./commands/config-shell-reset";
 import { buildConfigShellRevertArgsCommand } from "./commands/config-shell-revert-args";
 import { buildConfigShellSetCommand } from "./commands/config-shell-set";
+import { assertProtectedAutomaticRecovery } from "./host/protected-automatic-recovery";
 import { buildHostApplyCommand } from "./commands/host-apply";
 import { buildHostStoreFormatsCommand } from "./commands/host-store-formats";
 import { buildHostPurgeStageCommand } from "./commands/host-purge-stage";
@@ -178,7 +179,8 @@ import {
 } from "./runner/exit";
 import { parsePositiveIntegerArg } from "./runner/parse-positive-integer-arg";
 import { runCommand, type CommandFn } from "./runner/runner";
-import { readonlyEnv } from "./runner/runtime";
+import { readonlyEnv, resolveRuntimeContext } from "./runner/runtime";
+import { createOutput } from "./runner/output";
 import {
   agentWorktreeCreateOffered,
   assertAgentWorktreeCreateAllowed,
@@ -1443,6 +1445,12 @@ function registerHostCommands(program: Command): void {
           "Internal: when a parked packaged activation makes a generic restart unsafe, refuse without stopping the service instead of stopping it",
         ).hideHelp(),
       )
+      .addOption(
+        new Option(
+          "--require-descriptor-recovery-v1",
+          "Internal: defer unverified automatic recovery",
+        ).hideHelp(),
+      )
       .addOption(expectHostPidOption())
       .addOption(expectHostStartIdentityOption())
       .addOption(lifecycleOriginOption()),
@@ -1451,6 +1459,9 @@ function registerHostCommands(program: Command): void {
         ifIdle: opts.ifIdle === true,
         force: opts.force === true,
         deferIfParked: opts.deferIfParked === true,
+        ...(opts.requireDescriptorRecoveryV1 === true
+          ? { protectedAutomaticRecovery: true as const }
+          : {}),
         expectedHost: expectedRestartHostArg("host restart", opts),
         lifecycleOrigin: hostStartOriginFromOption(opts.lifecycleOrigin),
       })(ctx),
@@ -1634,6 +1645,12 @@ function registerHostCommands(program: Command): void {
         "--keep-installed",
         "Liveness only: keep whatever non-yanked host is installed, whatever its version, instead of converging to this build's default. Ignored when --release names a version. The default when nothing is installed still installs the packaged/pinned host.",
       )
+      .addOption(
+        new Option(
+          "--require-descriptor-recovery-v1",
+          "Internal: guard automatic recovery",
+        ).hideHelp(),
+      )
       .addOption(attemptAdoptionOption())
       .addOption(lifecycleOriginOption()),
     (opts) => {
@@ -1655,6 +1672,9 @@ function registerHostCommands(program: Command): void {
           });
         }
         return buildHostEnsureCommand({
+          ...(opts.requireDescriptorRecoveryV1 === true
+            ? { protectedAutomaticRecovery: true as const }
+            : {}),
           attemptAdoption: attemptAdoptionNonce(opts),
           lifecycleOrigin: hostStartOriginFromOption(opts.lifecycleOrigin),
           versionRequest: explicitVersion,
@@ -1687,6 +1707,12 @@ function registerHostCommands(program: Command): void {
         new Option(
           "--expected-stage-fingerprint <fingerprint>",
           "Internal: expected staged archive handoff identity",
+        ).hideHelp(),
+      )
+      .addOption(
+        new Option(
+          "--require-descriptor-eligibility-v1",
+          "Internal: require signed descriptor eligibility",
         ).hideHelp(),
       )
       // Hidden: the desktop-owned packaged-macOS path, which drives its own
@@ -1738,6 +1764,9 @@ function registerHostCommands(program: Command): void {
             ? opts.expectedStageFingerprint
             : null,
         respectHold: opts.respectHold === true,
+        ...(opts.requireDescriptorEligibilityV1 === true
+          ? { requireDescriptorEligibility: true as const }
+          : {}),
         attemptAdoption: attemptAdoptionNonce(opts),
         lifecycleOrigin: hostStartOriginFromOption(opts.lifecycleOrigin),
       }),
@@ -2006,6 +2035,36 @@ function registerHostCommands(program: Command): void {
     },
   );
 
+  addRunnerFlags(
+    host.command("descriptor-eligibility-capability", { hidden: true }),
+  ).action((...actionArgs: unknown[]) => {
+    const command = actionArgs[actionArgs.length - 1] as CommanderCommand;
+    const flags = extractRunnerFlags(
+      command.optsWithGlobals() as Record<string, unknown>,
+    );
+    const output = createOutput(resolveRuntimeContext(flags, readonlyEnv()));
+    output.human("descriptor eligibility v1");
+    output.emitResult({ descriptorEligibilityVersion: 1 });
+  });
+
+  withRunner(
+    host.command("check-protected-recovery", { hidden: true }),
+    () => async (ctx) => {
+      const admission = await assertProtectedAutomaticRecovery(
+        ctx.runtime.environment,
+        false,
+      );
+      if (admission === null)
+        throw cliError({
+          code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+          message: "protected recovery admission unavailable",
+          details: { reason: "protected-recovery" },
+          exitCode: 75,
+        });
+      return { data: { eligible: true, admission }, human: null, exitCode: 0 };
+    },
+  );
+
   withRunner(
     host
       .command("download")
@@ -2021,8 +2080,34 @@ function registerHostCommands(program: Command): void {
           "--automatic",
           "Internal: the controller's contract",
         ).hideHelp(),
+      )
+      .addOption(
+        new Option(
+          "--require-descriptor-eligibility-v1",
+          "Internal: require signed descriptor eligibility",
+        ).hideHelp(),
+      )
+      .addOption(
+        new Option(
+          "--expected-archive-binding <json>",
+          "Internal: expected signed archive binding",
+        ).hideHelp(),
       ),
     (opts, args) => {
+      if (
+        typeof opts.expectedArchiveBinding === "string" &&
+        opts.requireDescriptorEligibilityV1 !== true
+      ) {
+        return async () => {
+          throw cliError({
+            code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+            message:
+              "expected archive binding requires descriptor eligibility v1",
+            details: null,
+            exitCode: 1,
+          });
+        };
+      }
       const versionArg = typeof args[0] === "string" ? args[0] : null;
       // "latest" is not a registry version - it's the same request as
       // omitting the positional entirely. Normalizing it here (rather
@@ -2032,6 +2117,14 @@ function registerHostCommands(program: Command): void {
       return buildHostDownloadCommand({
         versionRequest: requestedLatest ? null : versionArg,
         automatic: opts.automatic === true,
+        ...(opts.requireDescriptorEligibilityV1 === true
+          ? {
+              expectedBindingJson:
+                typeof opts.expectedArchiveBinding === "string"
+                  ? opts.expectedArchiveBinding
+                  : null,
+            }
+          : {}),
       });
     },
   );
@@ -4030,8 +4123,26 @@ if (isTraycerCliEntrypoint(entryArgv) && !dataControl) {
   // and `installProcessFailureHandlers` above is the backstop for anything
   // that escapes it.
   const supervisedStart = argvSelectsSupervisedHostStart(process.argv);
+  const probeArgs = process.argv
+    .slice(2)
+    .filter(
+      (arg) =>
+        arg !== "--json" &&
+        arg !== "--quiet" &&
+        arg !== "--no-progress" &&
+        arg !== "--no-bootstrap",
+    );
+  const capabilityProbe =
+    probeArgs.length === 2 &&
+    probeArgs[0] === "host" &&
+    probeArgs[1] === "descriptor-eligibility-capability";
   const runEntry = async (): Promise<void> => {
     try {
+      // This constant capability answer does not read or mutate the data root.
+      if (capabilityProbe) {
+        await program.parseAsync(process.argv);
+        return;
+      }
       // Before the slot refresh and before Commander: the slot, the CLI log and
       // every command write under the data root, and none of that may happen
       // while a data migration holds its startup barrier. A refusal writes

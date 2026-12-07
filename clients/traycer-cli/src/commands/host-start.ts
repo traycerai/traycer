@@ -61,7 +61,7 @@ import {
   STDERR_END_WAIT_TIMEOUT_MS,
   STDERR_FLUSH_TIMEOUT_MS,
 } from "../service/spawn-edge-bounds";
-import { hostHomeDir } from "../store/paths";
+import { cliLockPath, hostHomeDir } from "../store/paths";
 import {
   HOST_CRASH_REPORT_TIMEOUT_MS,
   reportHostCrashToSentry,
@@ -153,10 +153,15 @@ import {
 } from "../store/config-store";
 import {
   withSupervisorRelaunchContender,
+  withUpdateContender,
   type HostUpdateAttemptRecord,
   type UpdateContenderOutcome,
 } from "@traycer-clients/shared/host-update";
-import { readSupervisorRelaunchInstalledIdentity } from "../host/update-contender";
+import {
+  readSupervisorRelaunchInstalledIdentity,
+  withCliAttemptMutation,
+} from "../host/update-contender";
+import { assertProtectedAutomaticRecovery } from "../host/protected-automatic-recovery";
 import { SUPERVISOR_ADMISSION_WAIT_MS } from "../host/update-budget";
 import { RELAUNCH_BACKOFF_MS } from "../host/relaunch-schedule";
 import { createCliLogger, errorFromUnknown, type ILogger } from "../logger";
@@ -846,11 +851,48 @@ const defaultRunDeps: RunHostStartDeps = {
       throw new Error(adoption.reason);
     }
     if (adoption.kind === "grant") {
+      if (
+        config.hostTrustedMldsaPubkeys.length > 0 &&
+        adoption.grant.protectedAdmission !== null
+      ) {
+        const proof = adoption.grant.protectedAdmission;
+        const identity = await readSupervisorRelaunchInstalledIdentity(
+          options.environment,
+        );
+        if (
+          identity === null ||
+          identity.installGeneration !== proof.installGeneration ||
+          !(await adoption.grant.validateLive()) ||
+          !(await adoption.grant.validateInnerLock(
+            cliLockPath(options.environment),
+          ))
+        ) {
+          await adoption.grant.abandon();
+          throw new Error(
+            "host-start protected adoption could not be verified",
+          );
+        }
+      }
       handoff.onGranted(adoption.grant.origin);
       let child: ChildProcess | null = null;
       try {
         child = await run();
-        if (!(await adoption.grant.acknowledgeSpawn())) {
+        const current =
+          config.hostTrustedMldsaPubkeys.length > 0 &&
+          adoption.grant.protectedAdmission !== null
+            ? await readSupervisorRelaunchInstalledIdentity(options.environment)
+            : null;
+        if (
+          (config.hostTrustedMldsaPubkeys.length > 0 &&
+            adoption.grant.protectedAdmission !== null &&
+            (current === null ||
+              current.installGeneration !==
+                adoption.grant.protectedAdmission?.installGeneration ||
+              !(await adoption.grant.validateInnerLock(
+                cliLockPath(options.environment),
+              )))) ||
+          !(await adoption.grant.acknowledgeSpawn())
+        ) {
           child.kill("SIGTERM");
           throw new Error(
             "host-start adoption parent capability was lost before spawn acknowledgement",
@@ -868,6 +910,31 @@ const defaultRunDeps: RunHostStartDeps = {
       } finally {
         await adoption.grant.abandon();
       }
+    }
+    if (config.hostTrustedMldsaPubkeys.length > 0) {
+      const lockOptions = {
+        environment: options.environment,
+        reason: "host-supervisor-spawn",
+        waitMs: SUPERVISOR_ADMISSION_WAIT_MS,
+        pollIntervalMs: 50,
+        admission: "protected-recovery-maintenance" as const,
+      };
+      return withUpdateContender(
+        {
+          hostHomeDir: hostHomeDir(options.environment),
+          reason: lockOptions.reason,
+          waitMs: lockOptions.waitMs,
+          pollIntervalMs: lockOptions.pollIntervalMs,
+          admission: lockOptions.admission,
+        },
+        async (capability, context) =>
+          withCliAttemptMutation(capability, lockOptions, async () => {
+            await assertProtectedAutomaticRecovery(options.environment, false);
+            if (context.activeAttempt !== null)
+              onAdmittedBeside(context.activeAttempt);
+            return run();
+          }),
+      );
     }
     return withSupervisorRelaunchContender(
       {

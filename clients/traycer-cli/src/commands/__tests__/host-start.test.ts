@@ -1,9 +1,15 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { constants as osConstants } from "node:os";
 import {
   afterAll,
@@ -90,7 +96,15 @@ import {
   HOST_CRASH_REPORT_TIMEOUT_MS,
   type HostCrashTelemetry,
 } from "../../host/crash-telemetry";
-import { hostHomeDir, hostStopIntentPath } from "../../store/paths";
+import {
+  cliLockPath,
+  hostHomeDir,
+  hostStopIntentPath,
+} from "../../store/paths";
+import {
+  acquireLock,
+  lockTokenMatches,
+} from "@traycer-clients/shared/host-lock/cross-process-lock";
 import { withDevDesktopSlotAsync as withDevDesktopSlot } from "@traycer-clients/shared/test-fixtures/dev-desktop-slot";
 import type { ProbeMarker } from "@traycer-clients/shared/host-lifecycle";
 import type {
@@ -105,6 +119,8 @@ import type {
   HostStartAdoptionGrant,
 } from "../../host/host-start-adoption";
 import * as hostStartAdoptionModule from "../../host/host-start-adoption";
+import * as updateContenderModule from "../../host/update-contender";
+import { config } from "../../config";
 
 // HOME is redirected to a private temp dir BEFORE anything reads it:
 // `store/paths` binds `homedir()` at module load, and a row below writes a
@@ -7558,7 +7574,15 @@ function withLifecyclePolicy(
 }
 
 /** A minimal adoption grant, tracking how many times each method fired. */
-function makeFakeGrant(origin: HostStartOrigin | null): {
+function makeFakeGrant(
+  origin: HostStartOrigin | null,
+  options: {
+    readonly protectedAdmission?: HostStartAdoptionGrant["protectedAdmission"];
+    readonly live?: boolean;
+    readonly acknowledgement?: boolean;
+    readonly validateInnerLock?: (expectedPath: string) => Promise<boolean>;
+  },
+): {
   readonly grant: HostStartAdoptionGrant;
   readonly abandonCalls: number[];
   readonly acknowledgeSpawnCalls: number[];
@@ -7567,9 +7591,12 @@ function makeFakeGrant(origin: HostStartOrigin | null): {
   const acknowledgeSpawnCalls: number[] = [];
   const grant: HostStartAdoptionGrant = {
     origin,
+    protectedAdmission: options.protectedAdmission ?? null,
+    validateInnerLock: options.validateInnerLock ?? (async () => true),
+    validateLive: async () => options.live ?? true,
     acknowledgeSpawn: async () => {
       acknowledgeSpawnCalls.push(acknowledgeSpawnCalls.length);
-      return true;
+      return options.acknowledgement ?? true;
     },
     abandon: async () => {
       abandonCalls.push(abandonCalls.length);
@@ -7683,7 +7710,7 @@ describe("runHostStart - lifecycle admission never parks a run-worthy start", ()
 
   it("never parks a start the gate consumed a grant for, whatever presence says", async () => {
     const { child, recorded, deps } = makeRunStubs(sampleRecord(exec), null);
-    const { grant } = makeFakeGrant("terminal");
+    const { grant } = makeFakeGrant("terminal", {});
     const tracking = withChildExit(
       withLifecyclePolicy(
         deps,
@@ -7786,7 +7813,7 @@ describe("runHostStart - host-start adoption handoff", () => {
 
   it("hands the gate's consumed proof to only the first admission call, and null to every relaunch", async () => {
     const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
-    const { grant } = makeFakeGrant("terminal");
+    const { grant } = makeFakeGrant("terminal", {});
     const consumedResult: HostStartAdoptionConsumeResult = {
       kind: "grant",
       grant,
@@ -8137,7 +8164,7 @@ describe("runHostStart - an unspent gate-consumed grant is abandoned", () => {
 
   it("abandons the grant when a stop lands before the first spawn", async () => {
     const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
-    const { grant, abandonCalls } = makeFakeGrant("terminal");
+    const { grant, abandonCalls } = makeFakeGrant("terminal", {});
     const tracking: Partial<RunHostStartDeps> = {
       ...withLifecyclePolicy(
         deps,
@@ -9315,8 +9342,10 @@ describe("runHostStart - admission for a probed service-labelled launch", () => 
 
 describe("defaultRunHostStartDeps.admitHostStartSpawn - a handed-off grant is honoured without re-consuming", () => {
   it("acknowledges and runs on the gate's handed-off grant, never calling consumeHostStartAdoption itself", async () => {
-    const { grant, abandonCalls, acknowledgeSpawnCalls } =
-      makeFakeGrant("desktop");
+    const { grant, abandonCalls, acknowledgeSpawnCalls } = makeFakeGrant(
+      "desktop",
+      {},
+    );
     const onGrantedCalls: Array<HostStartOrigin | null> = [];
     const consumeSpy = vi.spyOn(
       hostStartAdoptionModule,
@@ -9349,6 +9378,284 @@ describe("defaultRunHostStartDeps.admitHostStartSpawn - a handed-off grant is ho
     expect(result).toEqual({ kind: "ran", result: child });
 
     consumeSpy.mockRestore();
+  });
+});
+
+describe("trust-on protected start adoption child checks", () => {
+  const generation = "host-generation-7";
+  let oldKeys: readonly string[];
+
+  async function acquireChildTestLock(reason: string) {
+    const path = cliLockPath("production");
+    mkdirSync(dirname(path), { recursive: true });
+    return acquireLock({
+      lockPath: path,
+      reason,
+      waitMs: 0,
+      pollIntervalMs: 10,
+    });
+  }
+
+  beforeEach(() => {
+    oldKeys = config.hostTrustedMldsaPubkeys;
+    config.hostTrustedMldsaPubkeys = ["test-trust-key"];
+  });
+  afterEach(() => {
+    config.hostTrustedMldsaPubkeys = oldKeys;
+  });
+
+  it("admits an ordinary-recovery protected grant with exact generation without reacquiring the child lock", async () => {
+    const innerPath = cliLockPath("production");
+    const inner = await acquireChildTestLock("protected-child-positive");
+    if (inner.kind !== "acquired") throw new Error("inner lock not acquired");
+    const token = inner.handle.metadata.token;
+    if (token === null) throw new Error("inner lock token missing");
+    const { grant, abandonCalls, acknowledgeSpawnCalls } = makeFakeGrant(
+      "desktop",
+      {
+        protectedAdmission: {
+          kind: "ordinary-recovery",
+          installGeneration: generation,
+        },
+        validateInnerLock: (expectedPath) =>
+          lockTokenMatches(expectedPath, token),
+      },
+    );
+    const identity = vi
+      .spyOn(updateContenderModule, "readSupervisorRelaunchInstalledIdentity")
+      .mockResolvedValue({
+        installId: "install-1",
+        installedVersion: "1.5.5",
+        installGeneration: generation,
+      } as never);
+    const lock = vi.spyOn(updateContenderModule, "withCliAttemptMutation");
+    const child = asChildProcess(makeStubChild());
+    try {
+      const result = await defaultRunHostStartDeps.admitHostStartSpawn(
+        {
+          environment: "production",
+          cwd: null,
+          serviceLabel: "com.traycer.host",
+          adoptionNonce: "nonce",
+        },
+        async () => child,
+        () => undefined,
+        { consumed: { kind: "grant", grant }, onGranted: () => undefined },
+      );
+      expect(result).toEqual({ kind: "ran", result: child });
+      expect(identity).toHaveBeenCalledTimes(2);
+      expect(grant.validateLive).toBeDefined();
+      expect(acknowledgeSpawnCalls).toHaveLength(1);
+      expect(abandonCalls).toHaveLength(1);
+      expect(lock).not.toHaveBeenCalled();
+    } finally {
+      identity.mockRestore();
+      lock.mockRestore();
+      await inner.handle.release();
+    }
+  });
+
+  it.each<
+    [
+      string,
+      HostStartAdoptionGrant["protectedAdmission"],
+      string[],
+      boolean,
+      number,
+    ]
+  >([
+    [
+      "stale initial generation",
+      { kind: "verified-install", installGeneration: "old-generation" },
+      [generation],
+      true,
+      0,
+    ],
+    [
+      "parent holder lost",
+      { kind: "verified-install", installGeneration: generation },
+      [generation],
+      false,
+      0,
+    ],
+    [
+      "generation changed before acknowledgement",
+      { kind: "verified-install", installGeneration: generation },
+      [generation, "changed-generation"],
+      true,
+      1,
+    ],
+  ])(
+    "refuses protected child spawn on %s",
+    async (_label, proof, identities, live, expectedSpawnCalls) => {
+      const innerPath = cliLockPath("production");
+      const inner = await acquireChildTestLock("protected-child-negative");
+      if (inner.kind !== "acquired") throw new Error("inner lock not acquired");
+      const token = inner.handle.metadata.token;
+      if (token === null) throw new Error("inner lock token missing");
+      const { grant, abandonCalls, acknowledgeSpawnCalls } = makeFakeGrant(
+        "desktop",
+        {
+          protectedAdmission: proof,
+          live: live as boolean,
+          validateInnerLock: (expectedPath) =>
+            lockTokenMatches(expectedPath, token),
+        },
+      );
+      let identityRead = 0;
+      const identity = vi
+        .spyOn(updateContenderModule, "readSupervisorRelaunchInstalledIdentity")
+        .mockImplementation(
+          async () =>
+            ({
+              installId: "install-1",
+              installedVersion: "1.5.5",
+              installGeneration: identities[identityRead++] ?? generation,
+            }) as never,
+        );
+      const child = asChildProcess(makeStubChild());
+      let spawnCalls = 0;
+      try {
+        await expect(
+          defaultRunHostStartDeps.admitHostStartSpawn(
+            {
+              environment: "production",
+              cwd: null,
+              serviceLabel: "com.traycer.host",
+              adoptionNonce: "nonce",
+            },
+            async () => {
+              spawnCalls += 1;
+              return child;
+            },
+            () => undefined,
+            { consumed: { kind: "grant", grant }, onGranted: () => undefined },
+          ),
+        ).rejects.toThrow();
+        expect(spawnCalls).toBe(expectedSpawnCalls);
+        expect(abandonCalls).toHaveLength(1);
+        expect(acknowledgeSpawnCalls).toHaveLength(
+          proof === null || live === false ? 0 : 0,
+        );
+      } finally {
+        identity.mockRestore();
+        await inner.handle.release();
+      }
+    },
+  );
+
+  it("refuses a replaced canonical inner-lock token before spawning a child", async () => {
+    const innerPath = cliLockPath("production");
+    const original = await acquireChildTestLock("protected-child-original");
+    if (original.kind !== "acquired")
+      throw new Error("original inner lock not acquired");
+    const token = original.handle.metadata.token;
+    if (token === null) throw new Error("original inner lock token missing");
+    const replacement = await (async () => {
+      await original.handle.release();
+      const acquired = await acquireChildTestLock(
+        "protected-child-replacement",
+      );
+      if (acquired.kind !== "acquired")
+        throw new Error("replacement inner lock not acquired");
+      return acquired;
+    })();
+    const { grant, abandonCalls, acknowledgeSpawnCalls } = makeFakeGrant(
+      "desktop",
+      {
+        protectedAdmission: {
+          kind: "verified-install",
+          installGeneration: generation,
+        },
+        validateInnerLock: (expectedPath) =>
+          lockTokenMatches(expectedPath, token),
+      },
+    );
+    const identity = vi
+      .spyOn(updateContenderModule, "readSupervisorRelaunchInstalledIdentity")
+      .mockResolvedValue({
+        installId: "install-1",
+        installedVersion: "1.5.5",
+        installGeneration: generation,
+      } as never);
+    const child = asChildProcess(makeStubChild());
+    let spawnCalls = 0;
+    try {
+      await expect(
+        defaultRunHostStartDeps.admitHostStartSpawn(
+          {
+            environment: "production",
+            cwd: null,
+            serviceLabel: "com.traycer.host",
+            adoptionNonce: "nonce",
+          },
+          async () => {
+            spawnCalls += 1;
+            return child;
+          },
+          () => undefined,
+          { consumed: { kind: "grant", grant }, onGranted: () => undefined },
+        ),
+      ).rejects.toThrow();
+      expect(spawnCalls).toBe(0);
+      expect(abandonCalls).toHaveLength(1);
+      expect(acknowledgeSpawnCalls).toHaveLength(0);
+    } finally {
+      identity.mockRestore();
+      await replacement.handle.release();
+    }
+  });
+
+  it("kills a spawned child and withholds acknowledgement if the canonical lock is lost", async () => {
+    const innerPath = cliLockPath("production");
+    const inner = await acquireChildTestLock("protected-child-ack-race");
+    if (inner.kind !== "acquired") throw new Error("inner lock not acquired");
+    const token = inner.handle.metadata.token;
+    if (token === null) throw new Error("inner lock token missing");
+    const { grant, abandonCalls, acknowledgeSpawnCalls } = makeFakeGrant(
+      "desktop",
+      {
+        protectedAdmission: {
+          kind: "verified-install",
+          installGeneration: generation,
+        },
+        validateInnerLock: (expectedPath) =>
+          lockTokenMatches(expectedPath, token),
+      },
+    );
+    const identity = vi
+      .spyOn(updateContenderModule, "readSupervisorRelaunchInstalledIdentity")
+      .mockResolvedValue({
+        installId: "install-1",
+        installedVersion: "1.5.5",
+        installGeneration: generation,
+      } as never);
+    const child = asChildProcess(makeStubChild());
+    const kill = vi.spyOn(child, "kill");
+    try {
+      await expect(
+        defaultRunHostStartDeps.admitHostStartSpawn(
+          {
+            environment: "production",
+            cwd: null,
+            serviceLabel: "com.traycer.host",
+            adoptionNonce: "nonce",
+          },
+          async () => {
+            await inner.handle.release();
+            return child;
+          },
+          () => undefined,
+          { consumed: { kind: "grant", grant }, onGranted: () => undefined },
+        ),
+      ).rejects.toThrow();
+      expect(kill).toHaveBeenCalledWith("SIGTERM");
+      expect(acknowledgeSpawnCalls).toHaveLength(0);
+      expect(abandonCalls).toHaveLength(1);
+    } finally {
+      identity.mockRestore();
+      await inner.handle.release();
+    }
   });
 });
 
@@ -9392,7 +9699,7 @@ describe("runHostStart - a proof published during a slow presence probe (settlin
 
   it("honours a late grant instead of parking", async () => {
     const { child, recorded, deps } = makeRunStubs(sampleRecord(exec), null);
-    const { grant } = makeFakeGrant("desktop");
+    const { grant } = makeFakeGrant("desktop", {});
     let consumeCalls = 0;
     const consumeAdoptionFake: RunHostStartDeps["lifecycle"]["consumeAdoption"] =
       async () => {

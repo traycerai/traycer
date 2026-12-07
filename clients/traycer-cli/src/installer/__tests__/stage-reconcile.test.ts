@@ -168,7 +168,7 @@ vi.mock("../../store/paths", async () => {
   };
 });
 
-import { currentInstallArch, currentInstallPlatform } from "../install";
+import { currentInstallArch, currentInstallPlatform } from "../platform";
 import {
   readHostInstallRecord,
   writeHostInstallRecord,

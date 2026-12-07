@@ -1,3 +1,6 @@
+import type { HostDescriptorBinding } from "@traycer-clients/shared/release-verify/descriptor";
+import { parseExpectedArchiveBinding } from "../registry/descriptor-eligibility";
+import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import {
   clearHostDownloadFailure,
   writeHostUpdateLastAttempt,
@@ -26,7 +29,13 @@ export interface HostDownloadArgs {
   readonly automatic: boolean;
 }
 
-export function buildHostDownloadCommand(args: HostDownloadArgs): CommandFn {
+type ProtectedHostDownloadArgs = HostDownloadArgs & {
+  readonly expectedBindingJson: string | null;
+};
+
+export function buildHostDownloadCommand(
+  args: HostDownloadArgs | ProtectedHostDownloadArgs,
+): CommandFn {
   return async (ctx): Promise<CommandResult> => {
     ctx.runtime.logger.info("Host download command started", {
       environment: ctx.runtime.environment,
@@ -37,10 +46,24 @@ export function buildHostDownloadCommand(args: HostDownloadArgs): CommandFn {
     const target = { version: args.versionRequest, transferring: false };
     let outcome: HostDownloadOutcome;
     try {
+      let binding: HostDescriptorBinding | null = null;
+      if ("expectedBindingJson" in args && args.expectedBindingJson !== null) {
+        try {
+          binding = parseExpectedArchiveBinding(args.expectedBindingJson);
+        } catch {
+          throw cliError({
+            code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+            message: "invalid expected archive binding",
+            details: { targetVersion: args.versionRequest },
+            exitCode: 1,
+          });
+        }
+      }
       outcome = await downloadAndStageHost({
         environment: ctx.runtime.environment,
         versionRequest: args.versionRequest,
         automatic: args.automatic,
+        ...("expectedBindingJson" in args ? { expectedBinding: binding } : {}),
         onProgress: (info) => ctx.progress(info),
         registryClient: null,
         // No marker to publish from here: `host download` never touches the
@@ -96,11 +119,17 @@ function humanSummary(outcome: HostDownloadOutcome): string {
     if (outcome.reason === "already-staged") {
       return `host ${outcome.stagedVersion} already staged (no-op)`;
     }
+    if (outcome.reason === "automatic-existing-stage") {
+      return `host ${outcome.stagedVersion} is already staged; automatic download deferred`;
+    }
     return `automatic download refused: installed version ${outcome.installedVersion} is not comparable to the registry`;
   }
   if (outcome.outcome === "discarded") {
     if (outcome.reason === "install-record-vanished") {
       return `discarded download ${outcome.targetVersion}: host was uninstalled during download`;
+    }
+    if (outcome.reason === "automatic-existing-stage") {
+      return `discarded download ${outcome.targetVersion}: another eligible host is already staged`;
     }
     return `discarded download ${outcome.targetVersion}: no longer newer than the current install/stage`;
   }

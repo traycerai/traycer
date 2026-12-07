@@ -110,7 +110,7 @@ import {
   type AttemptRecoveryEvidenceObservation,
 } from "./update-recovery-evidence";
 import { VERIFY_BUDGET_MS } from "./update-budget";
-import { currentInstallPlatform } from "../installer/install";
+import { currentInstallPlatform } from "../installer/platform";
 
 // `traycer host update`, on the schema-v2 attempt executor (Plan D1).
 //
@@ -2607,6 +2607,13 @@ function discardedExplicitRequestError(
         message: `host update: the installed host's version cannot be compared with ${target}; nothing was applied - run 'traycer host status' to see what is installed`,
         details: { targetVersion: target, reason: outcome.reason },
         exitCode: 1,
+      });
+    case "automatic-existing-stage":
+      return cliError({
+        code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+        message: `host update: another eligible host is already staged, so ${target} was not applied. Run 'traycer host status' to see the staged host`,
+        details: { targetVersion: target, reason: outcome.reason },
+        exitCode: 75,
       });
   }
 }

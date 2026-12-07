@@ -1,6 +1,7 @@
 import type { UpdateMutationCapabilityAdoption } from "@traycer-clients/shared/host-update";
 import { config } from "../config";
-import { currentInstallPlatform, type InstallSourceArg } from "../installer";
+import type { InstallSourceArg } from "../installer";
+import { currentInstallPlatform } from "../installer/platform";
 import { resolveBundledHostArchive } from "../installer/bundled-host";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import type { RegistryYankLookup } from "../registry/client";
@@ -65,7 +66,7 @@ import type { HostStartOrigin } from "./lifecycle-origin";
 // command-facing name.
 export type HostEnsureResult = HostProvisionResult;
 
-export interface EnsureHostOptions {
+interface BaseEnsureHostOptions {
   readonly runtime: RuntimeContext;
   // null means "use the build-stamped default" after checking for a
   // packaged archive. "latest" remains an explicit registry request.
@@ -104,6 +105,10 @@ export interface EnsureHostOptions {
   /** See `ProvisionHostOptions.lifecycleOrigin`. Forwarded verbatim. */
   readonly lifecycleOrigin: HostStartOrigin;
 }
+
+export type EnsureHostOptions =
+  | BaseEnsureHostOptions
+  | (BaseEnsureHostOptions & { readonly protectedAutomaticRecovery: true });
 
 export async function ensureHost(
   opts: EnsureHostOptions,
@@ -192,6 +197,9 @@ export async function ensureHost(
   const holdExplicitDowngrade =
     opts.versionRequest !== null && opts.versionRequest !== "latest";
   const result = await provisionHost({
+    ...("protectedAutomaticRecovery" in opts
+      ? { protectedAutomaticRecovery: true as const }
+      : {}),
     adoption: opts.adoption,
     lifecycleOrigin: opts.lifecycleOrigin,
     runtime: opts.runtime,

@@ -1,3 +1,8 @@
+import {
+  readOwnedLockToken,
+  lockTokenMatches,
+  type LockHandle,
+} from "@traycer-clients/shared/host-lock/cross-process-lock";
 import { randomUUID } from "node:crypto";
 import { link, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -67,6 +72,11 @@ export function __setBeforeHostStartAdoptionReadHookForTest(
   return previous;
 }
 
+export type ProtectedHostStartAdmission = {
+  readonly kind: "verified-install" | "ordinary-recovery";
+  readonly installGeneration: string;
+};
+
 type HostStartAdoptionFile = {
   readonly version: 2;
   readonly issuedAtMs: number;
@@ -82,6 +92,9 @@ type HostStartAdoptionFile = {
    * informational and a grant runs whatever it says.
    */
   readonly origin: HostStartOrigin;
+  readonly protectedAdmission:
+    | (ProtectedHostStartAdmission & { readonly innerLockToken: string })
+    | null;
 };
 
 /** What a reader gets back: the origin may be missing or unknown. */
@@ -113,6 +126,9 @@ export interface HostStartAdoptionGrant {
    * build does not know). Never a reason to refuse: every grant runs.
    */
   readonly origin: HostStartOrigin | null;
+  readonly protectedAdmission: ProtectedHostStartAdmission | null;
+  validateLive(): Promise<boolean>;
+  validateInnerLock(expectedPath: string): Promise<boolean>;
   /**
    * Called only after the supervisor has synchronously spawned its selected
    * target. It repeats the parent-holder check before acknowledging, so a
@@ -157,9 +173,60 @@ export async function publishHostStartAdoption(
   serviceLabel: string,
   origin: HostStartOrigin,
 ): Promise<HostStartAdoptionLease> {
+  return publishHostStartAdoptionWithProof(
+    capability,
+    home,
+    serviceLabel,
+    origin,
+    null,
+    null,
+  );
+}
+
+export async function publishProtectedHostStartAdoption(
+  capability: UpdateMutationCapability,
+  home: string,
+  serviceLabel: string,
+  origin: HostStartOrigin,
+  protectedAdmission: ProtectedHostStartAdmission,
+  innerLock: LockHandle,
+  expectedInnerPath: string,
+): Promise<HostStartAdoptionLease> {
+  const token = await readOwnedLockToken(innerLock, expectedInnerPath);
+  if (token === null)
+    throw new Error("protected host-start inner lock is not owned");
+  return publishHostStartAdoptionWithProof(
+    capability,
+    home,
+    serviceLabel,
+    origin,
+    { ...protectedAdmission, innerLockToken: token },
+    { handle: innerLock, expectedPath: expectedInnerPath, token },
+  );
+}
+
+async function publishHostStartAdoptionWithProof(
+  capability: UpdateMutationCapability,
+  home: string,
+  serviceLabel: string,
+  origin: HostStartOrigin,
+  protectedAdmission:
+    | (ProtectedHostStartAdmission & { readonly innerLockToken: string })
+    | null,
+  inner: {
+    readonly handle: LockHandle;
+    readonly expectedPath: string;
+    readonly token: string;
+  } | null,
+): Promise<HostStartAdoptionLease> {
   if (serviceLabel.length === 0) {
     throw new Error("host-start adoption requires a service label");
   }
+  if (
+    inner !== null &&
+    (await readOwnedLockToken(inner.handle, inner.expectedPath)) !== inner.token
+  )
+    throw new Error("protected host-start inner lock was lost");
   const adoption = await createUpdateMutationCapabilityAdoption(
     capability,
     home,
@@ -179,6 +246,8 @@ export async function publishHostStartAdoption(
         serviceLabel,
         adoption,
         origin,
+        protectedAdmission,
+        ...(protectedAdmission === null ? {} : { admissionKind: "protected" }),
       } satisfies HostStartAdoptionFile),
       { encoding: "utf8", mode: 0o600, flag: "wx" },
     );
@@ -199,7 +268,12 @@ export async function publishHostStartAdoption(
           }
           const parentStillLive =
             await validateUpdateMutationCapabilityAdoption(adoption, home);
-          if (!parentStillLive) {
+          if (
+            !parentStillLive ||
+            (inner !== null &&
+              (await readOwnedLockToken(inner.handle, inner.expectedPath)) !==
+                inner.token)
+          ) {
             throw new Error("host-start adoption parent capability was lost");
           }
           return;
@@ -439,6 +513,19 @@ export async function consumeHostStartAdoption(
       kind: "grant",
       grant: {
         origin: parsed.origin,
+        protectedAdmission: parsed.protectedAdmission,
+        validateInnerLock: async (expectedPath) =>
+          parsed.protectedAdmission !== null &&
+          (await lockTokenMatches(
+            expectedPath,
+            parsed.protectedAdmission.innerLockToken,
+          )),
+        validateLive: async () =>
+          claimed &&
+          (await validateUpdateMutationCapabilityAdoption(
+            parsed.adoption,
+            home,
+          )),
         acknowledgeSpawn: async (): Promise<boolean> => {
           if (!claimed) return false;
           const parentStillLive =
@@ -666,6 +753,15 @@ function parseAdoption(input: string): ParsedHostStartAdoptionFile | null {
   ) {
     return null;
   }
+  const protectedAdmission = parseProtectedAdmission(file.protectedAdmission);
+  if (
+    (file.admissionKind !== undefined && file.admissionKind !== "protected") ||
+    (file.admissionKind === "protected" && protectedAdmission === null) ||
+    (file.protectedAdmission !== undefined &&
+      file.protectedAdmission !== null &&
+      protectedAdmission === null)
+  )
+    return null;
   return {
     version: 2,
     issuedAtMs: file.issuedAtMs,
@@ -673,6 +769,32 @@ function parseAdoption(input: string): ParsedHostStartAdoptionFile | null {
     serviceLabel: file.serviceLabel,
     adoption: adoption as UpdateMutationCapabilityAdoption,
     origin: parseHostStartOrigin(file.origin),
+    protectedAdmission,
+  };
+}
+
+function parseProtectedAdmission(
+  value: unknown,
+): (ProtectedHostStartAdmission & { readonly innerLockToken: string }) | null {
+  if (
+    value === null ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    !("kind" in value) ||
+    !("installGeneration" in value) ||
+    !("innerLockToken" in value) ||
+    typeof value.innerLockToken !== "string" ||
+    !isNonce(value.innerLockToken) ||
+    typeof value.installGeneration !== "string" ||
+    value.installGeneration.length === 0
+  )
+    return null;
+  if (value.kind !== "verified-install" && value.kind !== "ordinary-recovery")
+    return null;
+  return {
+    kind: value.kind,
+    installGeneration: value.installGeneration,
+    innerLockToken: value.innerLockToken,
   };
 }
 

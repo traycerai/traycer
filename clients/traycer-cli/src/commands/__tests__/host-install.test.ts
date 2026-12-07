@@ -90,6 +90,8 @@ vi.mock("../../installer", () => ({
     mocks.callOrder.push("discard");
     return mocks.discardStagedHostInstallSourceMock(...callArgs);
   },
+}));
+vi.mock("../../installer/platform", () => ({
   currentInstallPlatform: mocks.currentInstallPlatformMock,
 }));
 
@@ -220,6 +222,7 @@ vi.mock("../../host/credential-provisioning", () => ({
 // a service-manager child ack that never comes, against the operator's real
 // `~/.traycer` home.
 vi.mock("../../host/host-start-adoption", () => ({
+  requireProtectedStartInnerLock: async () => undefined,
   publishHostStartAdoption: (
     ...callArgs: Parameters<typeof mocks.publishHostStartAdoptionMock>
   ) => {
