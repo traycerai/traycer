@@ -128,7 +128,7 @@ const EMPTY_NOTES: ReadonlyMap<string, PersonalRowNote> = new Map();
  * switches for an entry that is one of the person's settings, and refuses the
  * rest with this same sentence.
  */
-export const PERSONAL_ENTRY_LOCKED_TEXT = "Change this in the dashboard.";
+export const PERSONAL_ENTRY_LOCKED_TEXT = "Change this in Settings ▸ Personal.";
 
 /**
  * A draft held while editing was taken away for another reason than the
