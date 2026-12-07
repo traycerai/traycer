@@ -1,7 +1,4 @@
-import {
-  answeredByTheComputer,
-  everyAnswerProposes,
-} from "@/lib/environment/settings-save-follow";
+import { everyAnswerProposes } from "@/lib/environment/settings-save-follow";
 import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
@@ -18,6 +15,7 @@ import {
   useSettingsItemExists,
   useSettingsSave,
 } from "@/hooks/environment/use-settings-save";
+import { providerStateAnswer } from "@/hooks/providers/provider-state-answer";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import {
   confirmEnvironmentProfile,
@@ -88,7 +86,12 @@ export function useRenameProviderProfileForClient(
           pressedOn,
         ),
       proposes: everyAnswerProposes,
-      answerSaved: answeredByTheComputer,
+      answerSaved: ({ request, client: savedOn }) =>
+        providerStateAnswer(
+          savedOn,
+          request.providerId,
+          "providers.setEnabled",
+        ),
     },
     options: {
       mutationKey: providersMutationKeys.renameProfile(),

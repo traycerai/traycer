@@ -945,8 +945,10 @@ Account; the rest is the app itself.
   Browser tab of Permissions (a region below the policy on a team, whose page
   has no tabs). `agent-definitions`,
   `browser-agent-access` and `machine-setup` are retired
-  (`RETIRED_SETTINGS_SECTION_IDS`): the first two redirect to Agents and
-  Permissions (`RETIRED_SECTION_REPLACEMENTS`, and their routes). These pages
+  (`RETIRED_SETTINGS_SECTION_IDS`): they redirect to Agents, Permissions and
+  Sandboxes (`RETIRED_SECTION_REPLACEMENTS`, and their routes). Machine
+  setup's per-OS script runs only on a sandbox without the newer sandbox
+  setup, which Sandboxes edits. These pages
   read through the window's own host (`usePersonalHostScope()`), never
   through the picker.
   - **Memories** is one switch, "Let agents use and update common memory":

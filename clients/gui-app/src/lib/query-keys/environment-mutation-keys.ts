@@ -1,6 +1,6 @@
 /**
  * Write keys for the Personal settings the host forwards to the person's
- * environment (`environment.*`): agent definitions and machine setup, and the
+ * environment (`environment.*`): agent definitions and setup retries, and the
  * environments redesign's writes: the move, a team configuration's items and
  * policy, members, and the retrospective sheet's held items.
  */
@@ -8,7 +8,6 @@ export const environmentMutationKeys = {
   agentDefinitionsPut: () => ["environment.agentDefinitions.put"] as const,
   agentDefinitionsDelete: () =>
     ["environment.agentDefinitions.delete"] as const,
-  setupPut: () => ["environment.setup.put"] as const,
   setupRetry: () => ["environment.setup.retry"] as const,
   moveDiagnosticsExport: () => ["environment.move.diagnosticsExport"] as const,
   undo: () => ["environment.undo"] as const,
