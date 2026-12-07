@@ -87,6 +87,15 @@ export function focusedPageIn(host: WebContents): WebContents {
     : (webContents.fromFrame(frame) ?? host);
 }
 
+/**
+ * Reloads a page shown as a browser tab, by its contents id; false for any
+ * other page.
+ */
+export type ReloadBrowserTab = (
+  webContentsId: number,
+  ignoreCache: boolean,
+) => boolean;
+
 /** Reload the page owning keyboard focus in this window, including a guest. */
 export function reloadFocusedPage(
   window: BaseWindow | undefined,
@@ -94,8 +103,15 @@ export function reloadFocusedPage(
   requestWindowReload:
     | ((owner: BrowserWindow, ignoreCache: boolean) => boolean | void)
     | undefined,
+  reloadBrowserTab: ReloadBrowserTab,
 ): void {
-  reloadMenuPage(window, ignoreCache, requestWindowReload, undefined);
+  reloadMenuPage(
+    window,
+    ignoreCache,
+    requestWindowReload,
+    reloadBrowserTab,
+    undefined,
+  );
 }
 
 export function reloadMenuPage(
@@ -104,6 +120,7 @@ export function reloadMenuPage(
   requestWindowReload:
     | ((owner: BrowserWindow, ignoreCache: boolean) => boolean | void)
     | undefined,
+  reloadBrowserTab: ReloadBrowserTab,
   savedTarget: WebContents | undefined,
 ): void {
   try {
@@ -144,6 +161,7 @@ export function reloadMenuPage(
       )
         return;
     }
+    if (reloadBrowserTab(page.id, ignoreCache)) return;
     if (ignoreCache) page.reloadIgnoringCache();
     else page.reload();
   } catch (error) {

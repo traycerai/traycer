@@ -1262,7 +1262,29 @@ export class BrowserViewManager {
 
   private reloadEntry(entry: BrowserViewEntry): void {
     this.startNavigationAttempt(entry);
-    entry.webContents.reload();
+    this.reloadGuest(entry, false);
+  }
+
+  /**
+   * The menu's reload (Mod+R, Mod+Shift+R) of a page shown as one of this
+   * manager's tabs. False for any other page, which the menu reloads itself.
+   */
+  reloadBrowserTab(webContentsId: number, ignoreCache: boolean): boolean {
+    const entry = this.findEntryByWebContentsId(webContentsId);
+    if (entry === null) return false;
+    this.reloadGuest(entry, ignoreCache);
+    return true;
+  }
+
+  private reloadGuest(entry: BrowserViewEntry, ignoreCache: boolean): void {
+    this.debugSessions
+      .ensure(entry)
+      .reloadGuest(ignoreCache)
+      .catch((err: unknown) => {
+        log.warn("[browser-view] reload failed", {
+          error: describeLogError(err),
+        });
+      });
   }
 
   /**

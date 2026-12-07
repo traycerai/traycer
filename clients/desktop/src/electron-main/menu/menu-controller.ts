@@ -4,6 +4,7 @@ import {
   heldGuestIn,
   reloadFocusedPage,
   watchMenuReloadPress,
+  type ReloadBrowserTab,
 } from "./reload-focused-page";
 import { isBrowserViewWebContents } from "../browser-view/browser-session";
 import { isFromDebugger } from "../browser-view/manager/browser-view-agent-focus";
@@ -108,6 +109,7 @@ export interface MenuControllerOptions {
     command: MenuCommandId,
     hostUpdateVersion: string | null,
   ) => boolean;
+  readonly reloadBrowserTab: ReloadBrowserTab;
   readonly checkForUpdates: () => Promise<void>;
   // Whether this instance runs the local-host lanes, whether the running host
   // is a terminal's, and when either may have changed (`none` committed this
@@ -528,6 +530,7 @@ export class MenuController {
           );
           return true;
         },
+        this.options.reloadBrowserTab,
       );
       return;
     }
