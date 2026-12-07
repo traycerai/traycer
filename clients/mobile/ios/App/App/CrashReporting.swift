@@ -19,6 +19,10 @@ enum CrashReporting {
     /// The one message a native event may carry: a web view's content process
     /// ended (`reportWebContentProcessEnded`).
     static let webContentProcessEndedMessage = "Web view content process ended"
+    /// Groups every such report as one issue. Its stack is only the callback
+    /// that saw the process go, and without symbols Sentry would group it by
+    /// bare addresses, alongside unrelated native reports.
+    static let webContentProcessEndedFingerprint = ["web-view-content-process-ended"]
 
     /// The web view whose content process ended, as the `webview` tag says it.
     enum WebView: String {
@@ -96,6 +100,7 @@ enum CrashReporting {
     static func reportWebContentProcessEnded(_ webView: WebView) {
         SentrySDK.capture(message: webContentProcessEndedMessage) { scope in
             scope.setLevel(.error)
+            scope.setFingerprint(webContentProcessEndedFingerprint)
             scope.setTag(value: webView.rawValue, key: "webview")
         }
     }
@@ -137,11 +142,15 @@ enum CrashReporting {
     /// `type` stays: it is nil for errors and decides how the SDK files the
     /// event.
     static func project(_ event: Event) -> Event {
-        // Kept as they are: event id, timestamp, level, platform, release,
-        // environment and the SDK's own fingerprint.
-        event.message = event.message?.formatted == webContentProcessEndedMessage
+        // Kept as they are: event id, timestamp, level, platform, release and
+        // environment.
+        let isWebContentReport = event.message?.formatted == webContentProcessEndedMessage
+        event.message = isWebContentReport
             ? SentryMessage(formatted: webContentProcessEndedMessage)
             : nil
+        // The SDK's own fingerprint, and on the web view report exactly its
+        // fixed one.
+        event.fingerprint = isWebContentReport ? webContentProcessEndedFingerprint : event.fingerprint
         event.error = nil
         event.startTimestamp = nil
         event.logger = nil
