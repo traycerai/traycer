@@ -129,7 +129,7 @@ describe("createPendingActivationIdleMonitor", () => {
     verdict = "idle";
     await ticks(1);
     expect(activateInstalled).toHaveBeenCalledTimes(1);
-    expect(activateInstalled).toHaveBeenCalledWith(false, false);
+    expect(activateInstalled).toHaveBeenCalledWith(false, false, "automatic");
 
     probe.mockClear();
     await ticks(3);
