@@ -88640,14 +88640,51 @@ export const FROZEN_CATALOG_LINE_SNAPSHOTS = {
         "environmentItems": {
           "type": "object",
           "properties": {
-            "environmentId": {
-              "anyOf": [
+            "placement": {
+              "oneOf": [
                 {
-                  "type": "string",
-                  "minLength": 1
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "const": "environment"
+                    },
+                    "environmentId": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "environmentId"
+                  ],
+                  "additionalProperties": false
                 },
                 {
-                  "type": "null"
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "const": "unsettled"
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "const": "none"
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ],
+                  "additionalProperties": false
                 }
               ]
             },
@@ -88713,7 +88750,7 @@ export const FROZEN_CATALOG_LINE_SNAPSHOTS = {
             }
           },
           "required": [
-            "environmentId",
+            "placement",
             "profiles",
             "mcpServers"
           ],

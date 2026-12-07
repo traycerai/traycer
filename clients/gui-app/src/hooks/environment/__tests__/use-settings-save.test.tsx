@@ -3667,13 +3667,18 @@ describe("on a computer running Personal", () => {
       enabled: true,
     };
 
-    /** The computer names `NAMED_PROFILE_KEY` for the account `p1`, as an item of `environmentId`. */
+    const IN_ENVIRONMENT: ProvidersListEnvironmentItems["placement"] = {
+      kind: "environment",
+      environmentId: ENVIRONMENT_ID,
+    };
+
+    /** The computer, at `placement`, names `NAMED_PROFILE_KEY` for the account `p1`. */
     function namedProfileItems(
       renames: boolean,
-      environmentId: string | null,
+      placement: ProvidersListEnvironmentItems["placement"],
     ): ProvidersListEnvironmentItems {
       return {
-        environmentId,
+        placement,
         profiles: [
           {
             providerId: "claude-code",
@@ -3709,7 +3714,7 @@ describe("on a computer running Personal", () => {
       harness.state.listedProviders = [providerMutationState("claude-code")];
       harness.state.listedEnvironmentItems = namedProfileItems(
         renames,
-        ENVIRONMENT_ID,
+        IN_ENVIRONMENT,
       );
       return harness;
     }
@@ -3816,14 +3821,51 @@ describe("on a computer running Personal", () => {
       expect(harness.saveRequests).toEqual([]);
     });
 
+    const LEFT =
+      "This computer is no longer in this environment. Nothing was saved.";
+    const NOT_READ_YET =
+      "This computer hasn't read your configuration yet. Try again in a moment.";
+
     it.each([
-      { label: "another environment's items", itemsOf: "environment-b" },
-      { label: "the items of no environment", itemsOf: null },
-    ])(
-      "sends an account's Remove nowhere when its computer names $label",
-      async ({ itemsOf }) => {
+      {
+        label: "in another environment",
+        placement: { kind: "environment", environmentId: "environment-b" },
+        hostListed: true,
+        message: LEFT,
+      },
+      {
+        label: "in no environment",
+        placement: { kind: "none" },
+        hostListed: true,
+        message: LEFT,
+      },
+      {
+        label: "in no environment, which the old one no longer lists",
+        placement: { kind: "none" },
+        hostListed: false,
+        message: LEFT,
+      },
+      {
+        label: "not settled yet",
+        placement: { kind: "unsettled" },
+        hostListed: true,
+        message: NOT_READ_YET,
+      },
+      {
+        label: "not settled yet, which the old environment no longer lists",
+        placement: { kind: "unsettled" },
+        hostListed: false,
+        message: NOT_READ_YET,
+      },
+    ] as const)(
+      "sends an account's Remove nowhere when its computer is $label",
+      async ({ placement, hostListed, message }) => {
         const harness = namedProfileHarness(true);
-        harness.state.listedEnvironmentItems = namedProfileItems(true, itemsOf);
+        harness.state.hostListed = hostListed;
+        harness.state.listedEnvironmentItems = namedProfileItems(
+          true,
+          placement,
+        );
         harness.state.listedProviders = [
           {
             ...providerMutationState("claude-code"),
@@ -3846,10 +3888,7 @@ describe("on a computer running Personal", () => {
         });
 
         expect(failure).toBeInstanceOf(HostRpcError);
-        expect(failure).toHaveProperty(
-          "message",
-          "This computer is no longer in this environment. Nothing was saved.",
-        );
+        expect(failure).toHaveProperty("message", message);
         expect(itemWrites(harness)).toEqual([]);
         expect(harness.saveRequests).toEqual([]);
       },
@@ -3934,7 +3973,7 @@ describe("on a computer running Personal", () => {
     it("keeps the remove of an account the computer names no item for on the computer", async () => {
       const harness = namedProfileHarness(true);
       harness.state.listedEnvironmentItems = {
-        environmentId: ENVIRONMENT_ID,
+        placement: IN_ENVIRONMENT,
         profiles: [],
         mcpServers: [],
       };
@@ -3976,7 +4015,7 @@ describe("on a computer running Personal", () => {
         },
       });
       harness.state.listedEnvironmentItems = {
-        environmentId: ENVIRONMENT_ID,
+        placement: IN_ENVIRONMENT,
         profiles: [],
         mcpServers: [
           {

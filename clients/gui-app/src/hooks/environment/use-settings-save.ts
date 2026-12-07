@@ -271,11 +271,13 @@ async function followSave(
     (await queryClient.fetchQuery(saveItemsQuery(reads, kind))).filter(
       (row) => row.key === key,
     );
-  const host = await queryClient.fetchQuery(saveHostQuery(reads, hostId));
-  if (host === null) return NOTHING_TO_FOLLOW;
+  // Where such an act goes is the computer's to say, never authn's host row,
+  // which a move or a Stop clears before the act reaches the computer.
   if (scope.runsPersonal && isComputerNamedSave(save)) {
     return followNamedItem(scope, operation, save, rowsOf);
   }
+  const host = await queryClient.fetchQuery(saveHostQuery(reads, hostId));
+  if (host === null) return NOTHING_TO_FOLLOW;
   const address = settingsSaveBaseAddress(save);
   const baseRows =
     address === null ? [] : await rowsOf(address.kind, address.key);
@@ -353,9 +355,9 @@ function isComputerNamedSave(save: SettingsSave): save is ComputerNamedSave {
  * provider's entry holds a server, under which key. It is written to the
  * service by the item the computer names in its list (`environmentItems`); an
  * act it names no item for, or a computer too old to say, stays its own. One
- * whose computer names the items of no environment, or of another than the one
- * this save was read for, has left that environment: it is sent nowhere, since
- * the computer's own act there could remove what its move kept.
+ * whose computer is unsettled, in no environment, or in another than the one
+ * this save was read for is sent nowhere: the computer's own act where it is
+ * now could remove what its move kept.
  */
 async function followNamedItem(
   scope: SaveScope,
@@ -367,7 +369,13 @@ async function followNamedItem(
     native: null,
   });
   if (environmentItems === undefined) return NOTHING_TO_FOLLOW;
-  if (environmentItems.environmentId !== scope.environmentId)
+  const { placement } = environmentItems;
+  if (placement.kind === "unsettled")
+    return { kind: "refused", error: notReadYet(save.method) };
+  if (
+    placement.kind === "none" ||
+    placement.environmentId !== scope.environmentId
+  )
     return { kind: "refused", error: computerLeft(save.method) };
   const address = settingsSaveNamedItem(save, environmentItems);
   if (address === null) return NOTHING_TO_FOLLOW;
@@ -489,6 +497,18 @@ function computerLeft(method: string): HostRpcError {
     code: "host-left-environment",
     message:
       "This computer is no longer in this environment. Nothing was saved.",
+    requestId: "",
+    method,
+    fatalDetails: null,
+  });
+}
+
+/** The computer's own answer to an edit made before it has read its configuration. */
+function notReadYet(method: string): HostRpcError {
+  return new HostRpcError({
+    code: "RPC_ERROR",
+    message:
+      "This computer hasn't read your configuration yet. Try again in a moment.",
     requestId: "",
     method,
     fatalDetails: null,

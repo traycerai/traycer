@@ -2848,13 +2848,23 @@ export const providersListResponseSchemaV1014Preimage = lazySchema(() =>
 export const providersListEnvironmentItemsSchema = lazySchema(() =>
   z.object({
     /**
-     * The environment these items are of: the one whose configuration this
-     * computer holds. Null, with no items, while it holds none or once that
-     * environment changed as it read: then no act names an item of any
-     * environment, unlike a computer that omits the field, whose acts stay its
-     * own.
+     * Where this computer's acts are now:
+     * - `environment`: in `environmentId`. The items below are the ones its
+     *   acts there edit; an act they don't name is its own.
+     * - `unsettled`: it can't name them yet. Its placement, or that
+     *   environment's configuration, is not read yet, or changed as it read.
+     * - `none`: in no environment.
+     * Each is an answer: a computer that omits the field leaves its acts its
+     * own. Only `environment` carries items.
      */
-    environmentId: z.string().min(1).nullable(),
+    placement: z.discriminatedUnion("kind", [
+      z.object({
+        kind: z.literal("environment"),
+        environmentId: z.string().min(1),
+      }),
+      z.object({ kind: z.literal("unsettled") }),
+      z.object({ kind: z.literal("none") }),
+    ]),
     /**
      * By the id an account's acts name. Its Remove deletes `itemKey`; its rename
      * and colour edit that item only when `renames`.

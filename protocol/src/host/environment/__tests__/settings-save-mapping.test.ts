@@ -1365,7 +1365,7 @@ describe("settingsSaveUnchangedPut", () => {
 });
 
 const NAMED_ITEMS: ProvidersListEnvironmentItems = {
-  environmentId: "environment-a",
+  placement: { kind: "environment", environmentId: "environment-a" },
   profiles: [
     {
       providerId: "claude-code",
