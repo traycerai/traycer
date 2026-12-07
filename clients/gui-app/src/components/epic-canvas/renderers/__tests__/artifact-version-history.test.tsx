@@ -1077,6 +1077,21 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
     expect(state.blobRefetchCalls).toEqual(["observation-failed-body"]);
   });
 
+  it("disables retry for a cached body error during a handoff", () => {
+    state.historyEntries = [observation("failed", "Failed")];
+    state.blobErrorObservationIds.add("failed");
+    const result = openHistory();
+    expect(
+      screen.getByRole("button", { name: "Retry" }).hasAttribute("disabled"),
+    ).toBe(false);
+    result.rerender(historyTree(epicHandle, true));
+    const retry = screen.getByRole("button", { name: "Retry" });
+    expect(retry.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(retry);
+    expect(state.blobRefetchCalls).toEqual([]);
+    closeHistory();
+  });
+
   it("restores missing-image history as a new body-only version", () => {
     state.historyEntries = [
       observation("observation-target", "Target snapshot"),
@@ -1408,6 +1423,49 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
           call.cacheKeyIdentity?.[0] === HASH_A,
       ),
     ).toBe(true);
+  });
+
+  it("does not fabricate a diff when a cached version's parent is uncached during a handoff", () => {
+    const hashC = "c".repeat(64);
+    const a = {
+      ...observation("a", "A"),
+      contentHash: HASH_A,
+      parentContentHash: HASH_B,
+    };
+    const b = {
+      ...observation("b", "B"),
+      contentHash: HASH_B,
+      parentContentHash: hashC,
+    };
+    const c = { ...observation("c", "C"), contentHash: hashC };
+    state.historyEntries = [a, b, c];
+    state.blobByObservationId.set("a", {
+      contentHash: HASH_A,
+      markdown: "A body",
+    });
+    state.blobByObservationId.set("b", {
+      contentHash: HASH_B,
+      markdown: "B body",
+    });
+    const result = openHistory();
+    expect(
+      state.queryCalls.some(
+        (call) => call.params.observationId === "b" && call.options.enabled,
+      ),
+    ).toBe(true);
+    result.rerender(historyTree(epicHandle, true));
+    fireEvent.click(screen.getByTestId("artifact-version-observation-b"));
+    expect(screen.getByText("Couldn't load this version's body.")).toBeTruthy();
+    expect(screen.queryByText("Loading comparison…")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Retry" }).hasAttribute("disabled"),
+    ).toBe(true);
+    expect(
+      state.queryCalls.some(
+        (call) => call.params.observationId === "c" && call.options.enabled,
+      ),
+    ).toBe(false);
+    closeHistory();
   });
 
   it("shows an exact Initial version state for a root version and never requests an adjacent comparison", () => {
