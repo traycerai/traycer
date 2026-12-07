@@ -4416,7 +4416,7 @@ export function createOpenEpicStore(
             bodyProgressDestinations.delete(artifactId);
             namedBodies.carryWorkChanged(artifactId);
           }
-          // Its history document serves owed work only; none is left here.
+          // No destination is left here; the next read rebuilds the document.
           if (bodyProgressDestinations.size === 0) carryCutReader.destroy();
           seedRead = null;
         };

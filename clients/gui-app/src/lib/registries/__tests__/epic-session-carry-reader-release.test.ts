@@ -4,6 +4,15 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cleanup } from "@testing-library/react";
 import type * as Y from "yjs";
+import {
+  __setEpicRuntimeWorkerFactoryForTests,
+  getEpicRuntimeWorkerFactoryOverride,
+} from "@/lib/registries/epic-runtime-worker-factory-slot";
+import {
+  isMainToWorkerFrame,
+  isWorkerToMainFrame,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type { BridgeMessageEventLike } from "@traycer-clients/shared/replica-runtime/worker/bridge-transports";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import {
   edits,
@@ -78,12 +87,13 @@ afterEach(() => {
   restoreWorld = null;
 });
 
-/** The window on the pool, with a second document open beside the first. */
-async function openOnPool(name: string) {
+/** The window on the pool, with a second document open beside the first when
+ * `companion` is set. */
+async function openOnPool(name: string, companion: boolean) {
   const rig = await openReleaseRig({
     name,
     paragraphs: ["published words"],
-    companionParagraphs: ["companion words"],
+    ...(companion ? { companionParagraphs: ["companion words"] } : {}),
     minors: { pool: 5, computer: 5 },
     staysOnComputer: false,
   });
@@ -126,27 +136,11 @@ async function twoAnsweredKeys(rig: ReleaseRig, store: OpenEpicStoreHandle) {
   return { first, second, releasedByAnswer };
 }
 
-/** The same reads through a reader that is never released. */
-function readThroughKeptReader(
-  reads: readonly Read[],
-): SequentialRendererCut[] {
-  const kept = new AcknowledgedBodyCutReader();
-  try {
-    return reads.map(({ args }) => kept.capture(...args));
-  } finally {
-    kept.destroy();
-  }
-}
-
-it("drops the store's history document when no document owes work and rebuilds the same bytes", async () => {
-  const { rig, store } = await openOnPool("reader-release-drained");
-  const { first, second, releasedByAnswer } = await twoAnsweredKeys(rig, store);
+it("drops the store's history document when no document owes work", async () => {
+  const { rig, store } = await openOnPool("reader-release-drained", false);
+  const { second, releasedByAnswer } = await twoAnsweredKeys(rig, store);
   expect(releasedByAnswer, "the answer drained the last owed work").toBe(true);
-  expect(second.doc, "the next read rebuilt a document").not.toBe(first.doc);
   expect(second.doc.isDestroyed, "released after the second answer").toBe(true);
-  const [, kept] = readThroughKeptReader([first, second]);
-  expect(second.cut.baseUpdate).toEqual(kept.baseUpdate);
-  expect(second.cut.localUpdate).toEqual(kept.localUpdate);
   expect(rig.snapshot()).toMatchObject({
     shown: ["published words a1 a2"],
     unsynced: false,
@@ -154,7 +148,7 @@ it("drops the store's history document when no document owes work and rebuilds t
 });
 
 it("keeps the store's history document while another document still owes work", async () => {
-  const { rig, store } = await openOnPool("reader-release-companion");
+  const { rig, store } = await openOnPool("reader-release-companion", true);
   const companion = rig.companionArtifactId;
   assertTestFixture(companion, "expected the second document");
   const fragment = store.store.getState().getArtifactFragment(companion);
@@ -167,4 +161,96 @@ it("keeps the store's history document while another document still owes work", 
     false,
   );
   expect(second.doc.isDestroyed).toBe(false);
+});
+
+/** Holds the next prepare result of a carry; resolves with what lets it in. */
+function holdNextPrepare(): Promise<() => void> {
+  const spawn = getEpicRuntimeWorkerFactoryOverride();
+  assertTestFixture(spawn, "expected an installed worker factory");
+  return new Promise((resolve) => {
+    let held = false;
+    __setEpicRuntimeWorkerFactoryForTests(() => {
+      const worker = spawn();
+      const prepared = new Set<number>();
+      return {
+        ...worker,
+        postMessage: (message, transfer) => {
+          worker.postMessage(message, transfer);
+          if (
+            isMainToWorkerFrame(message) &&
+            message.frame === "call" &&
+            message.call.kind === "body/accept-carry" &&
+            message.call.request.admission === "prepare"
+          )
+            prepared.add(message.callId);
+        },
+        addEventListener: (type, listener) => {
+          worker.addEventListener(type, (event: BridgeMessageEventLike) => {
+            const frame = event.data;
+            if (
+              !held &&
+              isWorkerToMainFrame(frame) &&
+              frame.frame === "result" &&
+              prepared.has(frame.callId)
+            ) {
+              held = true;
+              resolve(() => listener(event));
+              return;
+            }
+            listener(event);
+          });
+        },
+      };
+    });
+  });
+}
+
+it("rebuilds the history document after a release with keys owed, and reads the same bytes", async () => {
+  const { rig, store } = await openOnPool("reader-release-owed", false);
+  await rig.type(edits.append(0, "a1"));
+  const first = await readOwed(store, rig.artifactId);
+  rig.typeWithoutSending(edits.append(0, "a2"));
+  const owed = store.readOwedBodyCuts?.(rig.artifactId) ?? [];
+  expect(owed, "a1 and a2 are owed").toHaveLength(2);
+  const before = reads.length;
+  const prepared = holdNextPrepare();
+  await rig.poolLeaves();
+  await rig.computerSeeds({
+    paragraphs: ["published words"],
+    position: 71,
+    makeBody: undefined,
+  });
+  // The successor has read the pool store's owed keys; none is acknowledged.
+  const letIn = await prepared;
+  expect(first.doc.isDestroyed, "released with the keys owed").toBe(true);
+  expect(
+    owed.every((cut) => cut.isOwed()),
+    "a1 and a2 are still owed by the pool store",
+  ).toBe(true);
+  const after = reads.slice(before);
+  expect(after, "one read after the release, on one new document").toHaveLength(
+    1,
+  );
+  const [second] = after;
+  assertTestFixture(second, "expected the read after the release");
+  expect(second.reader, "the pool store's reader").toBe(first.reader);
+  expect(second.doc, "a rebuilt document").not.toBe(first.doc);
+  const kept = new AcknowledgedBodyCutReader();
+  try {
+    const [keptFirst, keptSecond] = [first, second].map(({ args }) =>
+      kept.capture(...args),
+    );
+    expect(second.cut.baseUpdate).toEqual(keptSecond.baseUpdate);
+    expect(second.cut.localUpdate).toEqual(keptSecond.localUpdate);
+    expect(keptFirst.localUpdate).toEqual(first.cut.localUpdate);
+    expect(
+      reads.at(-1)?.doc,
+      "the kept reader's second read continued its first document",
+    ).toBe(reads.at(-2)?.doc);
+  } finally {
+    kept.destroy();
+  }
+  letIn();
+  await rig.reaches({ text: ["published words a1 a2"], order: "exact" });
+  expect(rig.snapshot().unsynced).toBe(false);
 });
