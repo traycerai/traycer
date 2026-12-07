@@ -199,28 +199,15 @@ export interface SandboxOpenStopOffer {
   readonly stop: boolean;
 }
 
-export const SANDBOX_OFFERS_NOTHING: SandboxOpenStopOffer = {
-  open: false,
-  stop: false,
-};
-
-/**
- * What the row offers: Open on a sandbox that is awake or at rest, and Stop
- * on an awake one. A sandbox between two states, a destroyed one, a failed
- * one and one out of credits offer neither: nothing here can wake the last.
- */
+/** Listed sandboxes can be inspected. Stop is only for an awake, funded sandbox. */
 export function sandboxOpenStopOffer(
   summary: Pick<SandboxSummary, "state" | "kind" | "frozen">,
 ): SandboxOpenStopOffer {
-  if (summary.kind === "automation" || summary.frozen)
-    return SANDBOX_OFFERS_NOTHING;
-  switch (summary.state) {
-    case "awake":
-      return { open: true, stop: true };
-    case "suspended":
-    case "stopped":
-      return { open: true, stop: false };
-    default:
-      return SANDBOX_OFFERS_NOTHING;
-  }
+  return {
+    open: summary.state !== "destroyed",
+    stop:
+      summary.state === "awake" &&
+      summary.kind !== "automation" &&
+      !summary.frozen,
+  };
 }

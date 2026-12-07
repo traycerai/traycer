@@ -9,7 +9,6 @@ import {
   SandboxStatusRow,
   type SandboxStatusRowDensity,
 } from "@/components/sandboxes/sandbox-status-row";
-import { useOpenSandboxOnLanding } from "@/components/settings/panels/use-open-sandbox-on-landing";
 import {
   sandboxConfigurationOf,
   useSandboxConfigurations,
@@ -20,16 +19,16 @@ import {
   type SandboxRowOperation,
 } from "@/hooks/sandboxes/use-sandbox-operation";
 import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
-import type { SandboxPageConfiguration } from "@/lib/sandboxes/sandbox-row-lines";
 import {
   sandboxOpenStopOffer,
-  SANDBOX_OFFERS_NOTHING,
   sandboxIdleTag,
   sandboxShapeTags,
   sandboxStatusPills,
   sandboxStatusQuiet,
   sandboxStatusTimer,
 } from "@/lib/sandboxes/sandbox-status-row";
+import { requestSandboxesPageConfiguration } from "@/stores/sandboxes/sandboxes-page-store";
+import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 
 interface LiveSandboxStatusRowProps {
   readonly summary: SandboxSummary;
@@ -39,7 +38,7 @@ interface LiveSandboxStatusRowProps {
    * up; `null` on a surface that has no start to count from.
    */
   readonly creatingSince: number | null;
-  /** A surface that only shows: the row keeps its live state and offers no action. */
+  /** A read-only surface can open sandbox information but cannot stop it. */
   readonly readOnly: boolean;
   readonly className: string | undefined;
   readonly testId: string | undefined;
@@ -54,23 +53,12 @@ export function LiveSandboxStatusRow(
   props: LiveSandboxStatusRowProps,
 ): ReactNode {
   const { summary, density } = props;
-  // Whose sandbox it is; `null` until that is known, and Open waits for it:
-  // opening a resting sandbox says whose credits its wake draws on.
-  const configuration = sandboxConfigurationOf(
-    summary,
-    useSandboxConfigurations(),
-  );
-  const offer = props.readOnly
-    ? SANDBOX_OFFERS_NOTHING
-    : sandboxOpenStopOffer(summary);
-  const openWith = offer.open ? configuration : null;
-  // Only Stop's failure: this row runs no other verb, and another surface's
-  // failed action is that surface's to report. Its line carries Retry and
-  // Details, so a read-only row shows none of it.
+  const offer = sandboxOpenStopOffer(summary);
+  const stopOffered = !props.readOnly && offer.stop;
   const operation = useSandboxOperation(summary.id);
   const stopFailure =
     !props.readOnly && operation?.kind === "failed" && operation.verb === "stop"
-      ? sandboxOperationShown(operation, () => offer.stop)
+      ? sandboxOperationShown(operation, () => stopOffered)
       : null;
   const quiet = sandboxStatusQuiet(summary.state);
   const idleTag = quiet
@@ -89,21 +77,13 @@ export function LiveSandboxStatusRow(
       timer={sandboxStatusTimer(summary, props.creatingSince)}
       details={idleTag === null ? shape : [...shape, idleTag]}
       actions={
-        openWith !== null || offer.stop ? (
-          <SandboxOpenStopButtons
-            summary={summary}
-            openWith={openWith}
-            stopOffered={offer.stop}
-          />
+        offer.open ? (
+          <SandboxOpenStopButtons summary={summary} stopOffered={stopOffered} />
         ) : null
       }
       notice={
         stopFailure === null ? null : (
-          <SandboxStopFailure
-            summary={summary}
-            configuration={configuration}
-            failure={stopFailure}
-          />
+          <SandboxStopFailure summary={summary} failure={stopFailure} />
         )
       }
       quiet={quiet}
@@ -113,18 +93,12 @@ export function LiveSandboxStatusRow(
   );
 }
 
-/**
- * Open goes where Settings › Sandboxes' `Open a tab` goes: a new task with
- * this sandbox as its host. Stop asks in the same confirmation.
- */
 function SandboxOpenStopButtons(props: {
   readonly summary: SandboxSummary;
-  /** Whose sandbox Open opens it as; `null` offers no Open. */
-  readonly openWith: SandboxPageConfiguration | null;
   readonly stopOffered: boolean;
 }): ReactNode {
-  const { summary, openWith, stopOffered } = props;
-  const openOnLanding = useOpenSandboxOnLanding();
+  const { summary, stopOffered } = props;
+  const { openSettings } = useSystemTabModalActions();
   const operation = useSandboxOperation(summary.id);
   const pending = operation?.kind === "pending";
   const stopPending = pending && operation.verb === "stop";
@@ -137,14 +111,19 @@ function SandboxOpenStopButtons(props: {
     <>
       <SandboxOpenStopButtonsView
         name={summary.displayName}
-        openOffered={openWith !== null}
+        openOffered
         stopOffered={stopOffered}
         pending={pending}
         stopPending={stopPending}
         onOpen={() => {
-          if (openWith !== null) {
-            openOnLanding(summary, openWith, { terminal: false });
-          }
+          requestSandboxesPageConfiguration({ kind: "sandbox", summary });
+          openSettings({
+            section: "sandboxes",
+            resetToGeneral: false,
+            tab: null,
+            draft: null,
+            hostId: null,
+          });
         }}
         onStop={() => setConfirmingStop(true)}
       />
@@ -160,16 +139,19 @@ function SandboxOpenStopButtons(props: {
 /** A Stop that failed, with the line and remedies every sandbox surface shows. */
 function SandboxStopFailure(props: {
   readonly summary: SandboxSummary;
-  readonly configuration: SandboxPageConfiguration | null;
   readonly failure: SandboxRowOperation;
 }): ReactNode {
   const { summary } = props;
+  const configuration = sandboxConfigurationOf(
+    summary,
+    useSandboxConfigurations(),
+  );
   const verb = useSandboxVerb(summary.id);
   return (
     <SandboxOperationFailure
       sandboxId={summary.id}
       name={summary.displayName}
-      configuration={props.configuration ?? undefined}
+      configuration={configuration ?? undefined}
       operation={props.failure}
       busy={verb.isPending}
       onRetry={() =>
