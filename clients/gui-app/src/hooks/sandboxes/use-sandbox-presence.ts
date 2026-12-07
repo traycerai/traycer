@@ -65,9 +65,9 @@ export function useSandboxPresence(sandbox: {
     (readSentAt === null || readSentAt < seenAt);
   const { refetch } = list;
   useEffect(() => {
-    // An in-flight read may also predate the card.
-    if (predatesSandbox) void refetch({ cancelRefetch: true });
-  }, [predatesSandbox, refetch]);
+    // A joined read can answer with an older send time and still owe a refresh.
+    if (predatesSandbox) void refetch({ cancelRefetch: false });
+  }, [predatesSandbox, readSentAt, refetch]);
   // The row itself is asked for only once the list has answered without it
   // and nothing here already says how it ended.
   const end = useSandboxEnd(

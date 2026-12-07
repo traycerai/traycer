@@ -369,59 +369,76 @@ describe("a live chat's sandbox lifecycle reconciliation", () => {
     await waitFor(() => expect(result.current.listedState).toBe("stopped"));
   });
 
-  it("refreshes a stamped card past an older held empty read", async () => {
-    const live = setup({ sandboxes: [] });
-    const listKey = sandboxQueryKeys.list(live.binding.auth, VIEWER);
-    await waitFor(() =>
-      expect(live.queryClient.getQueryData(listKey)).toEqual({ sandboxes: [] }),
-    );
-    const older = deferredAnswer();
-    const fresh = deferredAnswer();
-    live.binding.auth.listSandboxes
-      .mockReturnValueOnce(older.promise)
-      .mockReturnValueOnce(fresh.promise);
-    void live.queryClient.invalidateQueries({
-      queryKey: listKey,
-      exact: true,
-    });
-    await waitFor(() =>
-      expect(live.binding.auth.listSandboxes).toHaveBeenCalledTimes(2),
-    );
-    const { result } = renderHook(
-      () =>
-        useSandboxPresence({
-          sandboxId: "stamped-id-after-list",
-          hostId: HOST,
-        }),
-      { wrapper: live.wrapper },
-    );
-    await waitFor(() => expect(result.current.kind).toBe("unknown"));
-    await waitFor(() =>
-      expect(live.binding.auth.listSandboxes).toHaveBeenCalledTimes(3),
-    );
-    await act(async () => {
-      older.answer({ sandboxes: [] });
-      await older.promise;
-    });
-    await act(async () => {
-      fresh.answer({
-        sandboxes: [
+  it.each([
+    { cards: "one stamped card", ids: ["stamped-single"] },
+    { cards: "two stamped cards", ids: ["stamped-first", "stamped-second"] },
+  ])(
+    "refreshes the list once after attaching $cards to an older empty read",
+    async ({ ids }) => {
+      const now = vi.spyOn(Date, "now").mockReturnValue(100);
+      try {
+        const live = setup({ sandboxes: [] });
+        const listKey = sandboxQueryKeys.list(live.binding.auth, VIEWER);
+        await waitFor(() =>
+          expect(live.queryClient.getQueryData(listKey)).toEqual({
+            sandboxes: [],
+          }),
+        );
+        now.mockReturnValue(200);
+        const older = deferredAnswer();
+        const fresh = deferredAnswer();
+        live.binding.auth.listSandboxes
+          .mockReturnValueOnce(older.promise)
+          .mockReturnValueOnce(fresh.promise);
+        void live.queryClient.invalidateQueries({
+          queryKey: listKey,
+          exact: true,
+        });
+        await waitFor(() =>
+          expect(live.binding.auth.listSandboxes).toHaveBeenCalledTimes(2),
+        );
+
+        now.mockReturnValue(300);
+        const cards = ids.map((sandboxId) =>
+          renderHook(() => useSandboxPresence({ sandboxId, hostId: HOST }), {
+            wrapper: live.wrapper,
+          }),
+        );
+        expect(cards.map(({ result }) => result.current.kind)).toEqual(
+          ids.map(() => "unknown"),
+        );
+        expect(live.binding.auth.listSandboxes).toHaveBeenCalledTimes(2);
+        await act(async () => {
+          older.answer({ sandboxes: [] });
+          await older.promise;
+        });
+        await waitFor(() =>
+          expect(live.binding.auth.listSandboxes).toHaveBeenCalledTimes(3),
+        );
+
+        const sandboxes = ids.map((id) =>
           sandboxSummaryFixture({
-            id: "stamped-id-after-list",
+            id,
             hostId: HOST,
-            displayName: "test-box",
             environmentId: PERSONAL_ENVIRONMENT_ID,
             state: "awake",
           }),
-        ],
-      });
-      await fresh.promise;
-    });
-    await waitFor(() =>
-      expect(result.current).toMatchObject({ kind: "present" }),
-    );
-    expect(live.binding.auth.listSandboxes).toHaveBeenCalledTimes(3);
-  });
+        );
+        await act(async () => {
+          fresh.answer({ sandboxes });
+          await fresh.promise;
+        });
+        await waitFor(() =>
+          expect(cards.map(({ result }) => result.current)).toEqual(
+            sandboxes.map((summary) => ({ kind: "present", summary })),
+          ),
+        );
+        expect(live.binding.auth.listSandboxes).toHaveBeenCalledTimes(3);
+      } finally {
+        now.mockRestore();
+      }
+    },
+  );
 
   it("does not reconcile an ordinary host when its stream disconnects", async () => {
     const { result, rerender, binding } = setup({ sandboxes: [] });
