@@ -1,0 +1,230 @@
+package com.traycer.app;
+
+import io.sentry.Breadcrumb;
+import io.sentry.SentryEvent;
+import io.sentry.protocol.App;
+import io.sentry.protocol.DebugImage;
+import io.sentry.protocol.DebugMeta;
+import io.sentry.protocol.Device;
+import io.sentry.protocol.Mechanism;
+import io.sentry.protocol.Message;
+import io.sentry.protocol.OperatingSystem;
+import io.sentry.protocol.SdkVersion;
+import io.sentry.protocol.SentryException;
+import io.sentry.protocol.SentryStackFrame;
+import io.sentry.protocol.SentryStackTrace;
+import io.sentry.protocol.SentryThread;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+
+/**
+ * What a native report may carry, rebuilt from an allow-list: anything not
+ * named here is left behind, so a field a newer SDK adds never leaves the
+ * phone by default. Code, not data: where it failed (types, frames, threads,
+ * the images they ran in), never what it said. An exception's wording, any
+ * message but the app's own fixed text, the person, the account, the
+ * installation id and the device's own details stay behind. The contexts kept
+ * are the ones the page reports (`src/sentry.ts`).
+ */
+final class CrashReportProjection {
+    private static final List<String> KEPT_TAGS = Arrays.asList(
+        NativeCrashReporting.TAG_COMMIT,
+        NativeCrashReporting.TAG_WEBVIEW,
+        NativeCrashReporting.TAG_RENDER_PROCESS
+    );
+    private static final List<String> KEPT_BREADCRUMB_CATEGORIES = Arrays.asList("app.lifecycle", "ui.lifecycle", "navigation");
+    private static final List<String> KEPT_BREADCRUMB_DATA = Arrays.asList("screen", "state");
+
+    // WebView's own abort when no listener handled a lost content process.
+    // The web view report (NativeCrashReporting) already covers that incident.
+    private static final String UNHANDLED_RENDERER_ABORT = "crash wasn't handled by all associated";
+
+    private CrashReportProjection() {}
+
+    /** The event to send, or null to send nothing. */
+    static SentryEvent project(SentryEvent event) {
+        if (isUnhandledRendererAbort(event)) return null;
+
+        SentryEvent projected = new SentryEvent(event.getTimestamp());
+        projected.setEventId(event.getEventId());
+        projected.setLevel(event.getLevel());
+        projected.setPlatform(event.getPlatform());
+        projected.setRelease(event.getRelease());
+        projected.setEnvironment(event.getEnvironment());
+        projected.setFingerprints(event.getFingerprints());
+        SdkVersion sdk = event.getSdk();
+        if (sdk != null) projected.setSdk(new SdkVersion(sdk.getName(), sdk.getVersion()));
+
+        Message message = event.getMessage();
+        if (message != null && NativeCrashReporting.WEB_CONTENT_PROCESS_ENDED.equals(message.getFormatted())) {
+            Message kept = new Message();
+            kept.setFormatted(NativeCrashReporting.WEB_CONTENT_PROCESS_ENDED);
+            projected.setMessage(kept);
+        }
+
+        if (event.getExceptions() != null) {
+            List<SentryException> exceptions = new ArrayList<>();
+            for (SentryException exception : event.getExceptions()) exceptions.add(exception(exception));
+            projected.setExceptions(exceptions);
+        }
+        if (event.getThreads() != null) {
+            List<SentryThread> threads = new ArrayList<>();
+            for (SentryThread thread : event.getThreads()) threads.add(thread(thread));
+            projected.setThreads(threads);
+        }
+        if (event.getDebugMeta() != null && event.getDebugMeta().getImages() != null) {
+            List<DebugImage> images = new ArrayList<>();
+            for (DebugImage image : event.getDebugMeta().getImages()) images.add(image(image));
+            DebugMeta debugMeta = new DebugMeta();
+            debugMeta.setImages(images);
+            projected.setDebugMeta(debugMeta);
+        }
+
+        if (event.getTags() != null) {
+            for (String key : KEPT_TAGS) {
+                String value = event.getTag(key);
+                if (value != null) projected.setTag(key, value);
+            }
+        }
+
+        Device device = event.getContexts().getDevice();
+        if (device != null) {
+            Device kept = new Device();
+            kept.setModel(device.getModel());
+            kept.setManufacturer(device.getManufacturer());
+            kept.setSimulator(device.isSimulator());
+            projected.getContexts().setDevice(kept);
+        }
+        OperatingSystem os = event.getContexts().getOperatingSystem();
+        if (os != null) {
+            OperatingSystem kept = new OperatingSystem();
+            kept.setName(os.getName());
+            kept.setVersion(os.getVersion());
+            projected.getContexts().setOperatingSystem(kept);
+        }
+        App app = event.getContexts().getApp();
+        if (app != null) {
+            App kept = new App();
+            kept.setAppIdentifier(app.getAppIdentifier());
+            kept.setAppVersion(app.getAppVersion());
+            kept.setAppBuild(app.getAppBuild());
+            projected.getContexts().setApp(kept);
+        }
+
+        if (event.getBreadcrumbs() != null) {
+            List<Breadcrumb> breadcrumbs = new ArrayList<>();
+            for (Breadcrumb breadcrumb : event.getBreadcrumbs()) {
+                if (KEPT_BREADCRUMB_CATEGORIES.contains(breadcrumb.getCategory())) breadcrumbs.add(breadcrumb(breadcrumb));
+            }
+            projected.setBreadcrumbs(breadcrumbs);
+        }
+        return projected;
+    }
+
+    private static boolean isUnhandledRendererAbort(SentryEvent event) {
+        Message message = event.getMessage();
+        if (message == null || message.getFormatted() == null) return false;
+        if (!message.getFormatted().contains(UNHANDLED_RENDERER_ABORT)) return false;
+        if (event.getExceptions() == null) return false;
+        for (SentryException exception : event.getExceptions()) {
+            Mechanism mechanism = exception.getMechanism();
+            if (mechanism != null && mechanism.getType() != null && mechanism.getType().startsWith("Tombstone")) return true;
+        }
+        return false;
+    }
+
+    private static SentryException exception(SentryException source) {
+        SentryException kept = new SentryException();
+        kept.setType(source.getType());
+        kept.setModule(source.getModule());
+        kept.setThreadId(source.getThreadId());
+        if (source.getMechanism() != null) {
+            Mechanism mechanism = new Mechanism();
+            mechanism.setType(source.getMechanism().getType());
+            mechanism.setHandled(source.getMechanism().isHandled());
+            kept.setMechanism(mechanism);
+        }
+        if (source.getStacktrace() != null) kept.setStacktrace(stacktrace(source.getStacktrace()));
+        return kept;
+    }
+
+    private static SentryThread thread(SentryThread source) {
+        SentryThread kept = new SentryThread();
+        kept.setId(source.getId());
+        kept.setName(source.getName());
+        kept.setState(source.getState());
+        kept.setCrashed(source.isCrashed());
+        kept.setCurrent(source.isCurrent());
+        kept.setDaemon(source.isDaemon());
+        kept.setMain(source.isMain());
+        if (source.getStacktrace() != null) kept.setStacktrace(stacktrace(source.getStacktrace()));
+        return kept;
+    }
+
+    private static SentryStackTrace stacktrace(SentryStackTrace source) {
+        SentryStackTrace kept = new SentryStackTrace();
+        // Marks an ANR's stacks as a snapshot of a live thread, not a crash.
+        kept.setSnapshot(source.getSnapshot());
+        if (source.getFrames() != null) {
+            List<SentryStackFrame> frames = new ArrayList<>();
+            for (SentryStackFrame frame : source.getFrames()) frames.add(frame(frame));
+            kept.setFrames(frames);
+        }
+        return kept;
+    }
+
+    private static SentryStackFrame frame(SentryStackFrame source) {
+        SentryStackFrame kept = new SentryStackFrame();
+        kept.setFilename(source.getFilename());
+        kept.setFunction(source.getFunction());
+        kept.setModule(source.getModule());
+        kept.setLineno(source.getLineno());
+        kept.setColno(source.getColno());
+        kept.setInApp(source.isInApp());
+        kept.setNative(source.isNative());
+        kept.setPlatform(source.getPlatform());
+        kept.setPackage(fileName(source.getPackage()));
+        kept.setInstructionAddr(source.getInstructionAddr());
+        kept.setImageAddr(source.getImageAddr());
+        kept.setSymbolAddr(source.getSymbolAddr());
+        kept.setAddrMode(source.getAddrMode());
+        return kept;
+    }
+
+    private static DebugImage image(DebugImage source) {
+        DebugImage kept = new DebugImage();
+        kept.setType(source.getType());
+        kept.setUuid(source.getUuid());
+        kept.setDebugId(source.getDebugId());
+        kept.setCodeId(source.getCodeId());
+        kept.setCodeFile(fileName(source.getCodeFile()));
+        kept.setDebugFile(fileName(source.getDebugFile()));
+        kept.setImageAddr(source.getImageAddr());
+        kept.setImageSize(source.getImageSize());
+        kept.setArch(source.getArch());
+        return kept;
+    }
+
+    private static Breadcrumb breadcrumb(Breadcrumb source) {
+        Breadcrumb kept = new Breadcrumb(source.getTimestamp());
+        kept.setType(source.getType());
+        kept.setCategory(source.getCategory());
+        kept.setLevel(source.getLevel());
+        for (String key : KEPT_BREADCRUMB_DATA) {
+            Object value = source.getData(key);
+            if (value != null) kept.setData(key, value);
+        }
+        return kept;
+    }
+
+    /**
+     * A path cut to its last segment: an app's install folder is random per
+     * install. `TrichromeLibrary.apk!libmonochrome_64.so` keeps the part after
+     * the APK, which names the library.
+     */
+    private static String fileName(String path) {
+        if (path == null) return null;
+        return path.substring(path.lastIndexOf('/') + 1);
+    }
+}

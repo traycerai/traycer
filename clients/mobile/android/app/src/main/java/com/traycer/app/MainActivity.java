@@ -18,6 +18,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(VoiceAudioPlugin.class);
         registerPlugin(WindowBackgroundPlugin.class);
         super.onCreate(savedInstanceState);
+        bridge.addWebViewListener(new WebContentProcessGoneListener());
         EdgeToEdge.enable(this);
     }
 }

@@ -139,6 +139,7 @@ public class HostPageActivity extends ComponentActivity {
 
             @Override
             public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                NativeCrashReporting.reportWebContentProcessGone(NativeCrashReporting.WEBVIEW_HOST_PAGE, detail.didCrash());
                 destroyWebView();
                 end("failed");
                 return true;
