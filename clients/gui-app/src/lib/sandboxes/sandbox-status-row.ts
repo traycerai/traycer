@@ -181,17 +181,25 @@ export function sandboxShapeTags(shape: {
 }
 
 /**
- * Whether the sandbox's idle clock runs, or will once it is up: nothing
- * suspends or destroys a sandbox for idleness while it rests, moves to rest,
- * fails or goes.
+ * Whether the sandbox's idle clock runs, or will once it is up: awake or on
+ * its way up, and an agent's own sandbox that failed, whose idle period
+ * starts at the failure. Nothing suspends or destroys a sandbox for idleness
+ * while it rests, moves to rest or goes.
  */
-export function sandboxIdleClockRuns(state: HostSandboxState): boolean {
-  return (
-    state === "awake" ||
-    state === "creating" ||
-    state === "resuming" ||
-    state === "starting"
-  );
+export function sandboxIdleClockRuns(
+  summary: Pick<SandboxSummary, "state" | "burst">,
+): boolean {
+  switch (summary.state) {
+    case "awake":
+    case "creating":
+    case "resuming":
+    case "starting":
+      return true;
+    case "failed":
+      return summary.burst;
+    default:
+      return false;
+  }
 }
 
 /**
@@ -208,7 +216,7 @@ export function sandboxIdleTag(
   if (
     summary.kind === "automation" ||
     idleMinutes === null ||
-    !sandboxIdleClockRuns(summary.state)
+    !sandboxIdleClockRuns(summary)
   )
     return null;
   return summary.burst

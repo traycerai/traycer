@@ -998,7 +998,7 @@ describe("the sandbox card of a create call", () => {
   });
 
   it("tags the idle period only while the idle clock runs", async () => {
-    const states = ["awake", "suspended", "stopped"] as const;
+    const states = ["awake", "suspended", "stopped", "failed"] as const;
     serveList(
       states.map((state) =>
         row(`sbx-${state}`, { state, burst: true, idleMinutes: 12 }),
@@ -1018,6 +1018,7 @@ describe("the sandbox card of a create call", () => {
       [...shape, "Destroys itself after 12 idle min"],
       shape,
       shape,
+      [...shape, "Destroys itself after 12 idle min"],
     ]);
   });
 
