@@ -2766,6 +2766,73 @@ describe("Antigravity onboarding code paste", () => {
     expect(fixtures.setEnabledMutate).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps auto-enable armed when a manual On click fails before login completes", async () => {
+    const capability = fixtures.signInProvider.loginCapability;
+    if (capability === null) throw new Error("Expected login capability");
+    const claudeOn: ProviderCliState = {
+      ...fixtures.signInProvider,
+      providerId: "claude-code",
+      enabled: true,
+    };
+    const antigravityOff: ProviderCliState = {
+      ...fixtures.signInProvider,
+      providerId: "antigravity",
+      enabled: false,
+      loginCapability: { ...capability, codePaste: {} },
+    };
+    fixtures.providers = [claudeOn, antigravityOff];
+    const view = render(<OnboardingDetectedAgents />);
+
+    const antigravityCard = screen.getByText("Antigravity").closest("li");
+    if (antigravityCard === null) {
+      throw new Error("Expected the Antigravity provider card.");
+    }
+    fireEvent.click(
+      within(antigravityCard).getByRole("button", {
+        name: /sign in & enable/i,
+      }),
+    );
+    const [, startOptions] = latestStartLoginCall();
+    await act(() => {
+      startOptions.onSuccess({
+        started: true,
+        url: "https://example.test/login",
+        acceptsCode: true,
+      });
+      return Promise.resolve();
+    });
+
+    // User clicks card to turn On manually, but request fails so provider stays Off.
+    fireEvent.click(providerButton("Antigravity", false));
+    expect(fixtures.setEnabledMutate).toHaveBeenCalledTimes(1);
+    expect(fixtures.setEnabledMutate).toHaveBeenNthCalledWith(1, {
+      providerId: "antigravity",
+      enabled: true,
+      profileAction: null,
+    });
+    act(() => {
+      view.rerender(<OnboardingDetectedAgents />);
+    });
+
+    await act(() => {
+      latestAwaitLoginOptions().onSuccess({
+        state: {
+          auth: { status: "authenticated" as const },
+          authPending: false,
+          profiles: [],
+        },
+      });
+      return Promise.resolve();
+    });
+
+    expect(fixtures.setEnabledMutate).toHaveBeenCalledTimes(2);
+    expect(fixtures.setEnabledMutate).toHaveBeenNthCalledWith(2, {
+      providerId: "antigravity",
+      enabled: true,
+      profileAction: null,
+    });
+  });
+
   it("shows the Sign in CTA again if a provider later signs out after an authenticated onboarding login", async () => {
     const capability = fixtures.signInProvider.loginCapability;
     if (capability === null) throw new Error("Expected login capability");

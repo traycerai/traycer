@@ -829,24 +829,25 @@ function onboardingSignInButtonPresentation(input: {
 
 function usePendingOnboardingAutoEnable(
   enabled: boolean,
-  manualToggleSeq: number,
+  manualOffSeq: number,
 ): {
   readonly arm: () => void;
   readonly clear: () => void;
   readonly shouldEnable: () => boolean;
 } {
   const latestEnabledRef = useRef(enabled);
-  const lastManualToggleSeqRef = useRef(manualToggleSeq);
+  const lastManualOffSeqRef = useRef(manualOffSeq);
   const autoEnableRef = useRef(false);
   useEffect(() => {
     latestEnabledRef.current = enabled;
-    // Any explicit toggle or external transition to enabled disarms
-    // pending login auto-enablement so a later deliberate Off is preserved.
-    if (enabled || manualToggleSeq !== lastManualToggleSeqRef.current) {
+    // An explicit transition to enabled (from any source) or a deliberate
+    // manual Off disarms pending login auto-enablement, while a failed manual
+    // On keeps it armed so login completion still finishes Sign in & enable.
+    if (enabled || manualOffSeq !== lastManualOffSeqRef.current) {
       autoEnableRef.current = false;
     }
-    lastManualToggleSeqRef.current = manualToggleSeq;
-  }, [enabled, manualToggleSeq]);
+    lastManualOffSeqRef.current = manualOffSeq;
+  }, [enabled, manualOffSeq]);
   return {
     arm: () => {
       autoEnableRef.current = !latestEnabledRef.current;
@@ -885,7 +886,7 @@ function useRetireAuthenticatedAwaitEcho(input: {
   }, [isPending, liveSettledVerdict, echoAuthenticated, resetAwaitLogin]);
 }
 
-function manualToggleSeqFor(
+function manualOffSeqFor(
   counts: Readonly<Partial<Record<ProviderId, number>>>,
   providerId: ProviderId,
 ): number {
@@ -894,7 +895,7 @@ function manualToggleSeqFor(
 
 function SignInToEnableButton(props: {
   readonly state: ProviderCliState;
-  readonly manualToggleSeq: number;
+  readonly manualOffSeq: number;
   /** True while the parent's `providers.setEnabled` is in flight - see
    *  `isPending` below for why this button has to know. */
   readonly enablementPending: boolean;
@@ -906,11 +907,11 @@ function SignInToEnableButton(props: {
   readonly isLocalHost: boolean;
   readonly onEnable: (providerId: ProviderId) => void;
 }) {
-  const { state, manualToggleSeq, enablementPending, isLocalHost, onEnable } =
+  const { state, manualOffSeq, enablementPending, isLocalHost, onEnable } =
     props;
   const autoEnable = usePendingOnboardingAutoEnable(
     state.enabled,
-    manualToggleSeq,
+    manualOffSeq,
   );
   const supportsLoginOwnership = useProvidersLoginOwnership();
   const loginClient = useOptionalHostClient();
@@ -1340,7 +1341,7 @@ export function OnboardingDetectedAgents() {
   const setEnabled = useProvidersSetEnabled();
   const [pinnedOrder, setPinnedOrder] =
     useState<ReadonlyArray<OrderedProvider> | null>(null);
-  const [manualToggleSeqByProvider, setManualToggleSeqByProvider] = useState<
+  const [manualOffSeqByProvider, setManualOffSeqByProvider] = useState<
     Partial<Record<ProviderId, number>>
   >({});
   // A disabled query (no host bound yet) never leaves `pending` with an idle
@@ -1373,10 +1374,12 @@ export function OnboardingDetectedAgents() {
     enabled: boolean,
   ): void => {
     if (setEnabled.isPending) return;
-    setManualToggleSeqByProvider((prev) => ({
-      ...prev,
-      [providerId]: manualToggleSeqFor(prev, providerId) + 1,
-    }));
+    if (!enabled) {
+      setManualOffSeqByProvider((prev) => ({
+        ...prev,
+        [providerId]: manualOffSeqFor(prev, providerId) + 1,
+      }));
+    }
     handleSetEnabled(providerId, enabled);
   };
   // Enabled providers first. The host's one-time seeding enables only the
@@ -1448,8 +1451,8 @@ export function OnboardingDetectedAgents() {
             {providerSupportsOnboardingSignIn(state, installDetected) ? (
               <SignInToEnableButton
                 state={state}
-                manualToggleSeq={manualToggleSeqFor(
-                  manualToggleSeqByProvider,
+                manualOffSeq={manualOffSeqFor(
+                  manualOffSeqByProvider,
                   providerId,
                 )}
                 isLocalHost={isLocalHost}
