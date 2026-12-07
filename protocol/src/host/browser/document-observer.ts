@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { MARKED_COMPOSITION_WATCH_POLICY_SOURCE } from "./cdp-dispatch";
 
 export const BROWSER_DOCUMENT_OBSERVER_WORLD = "traycerMarkedComposition";
@@ -8,22 +9,26 @@ export const BROWSER_DOCUMENT_MARKED_END_BINDING =
 export const READ_DOCUMENT_TEXT_FOCUS =
   "globalThis.traycerReadDocumentTextFocus?.()";
 
-export const browserDocumentTextFocusSchema = z
-  .object({
-    documentToken: z.string().min(1).max(256),
-    editable: z.boolean(),
-    revision: z.number().int().nonnegative(),
-    lastNonEditableRevision: z.number().int().nonnegative().nullable(),
-  })
-  .strict();
+export const browserDocumentTextFocusSchema = lazySchema(() =>
+  z
+    .object({
+      documentToken: z.string().min(1).max(256),
+      editable: z.boolean(),
+      revision: z.number().int().nonnegative(),
+      lastNonEditableRevision: z.number().int().nonnegative().nullable(),
+    })
+    .strict(),
+);
 
 export type BrowserDocumentTextFocus = z.infer<
   typeof browserDocumentTextFocusSchema
 >;
 
-export const browserDocumentScopeSchema = browserDocumentTextFocusSchema
-  .extend({ targetToken: z.string().min(1).max(256).nullable() })
-  .strict();
+export const browserDocumentScopeSchema = lazySchema(() =>
+  browserDocumentTextFocusSchema
+    .extend({ targetToken: z.string().min(1).max(256).nullable() })
+    .strict(),
+);
 
 // Only the isolated-world authority path can set the pin. Page code can
 // dispatch an end on that same target, which is allowed to retire the mark.
