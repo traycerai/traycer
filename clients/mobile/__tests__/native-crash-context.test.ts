@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   addBreadcrumb,
+  getGlobalScope,
   getIsolationScope,
   Scope,
+  setTag,
   type Breadcrumb,
 } from "@sentry/browser";
 import { forwardScopeToNative } from "../src/native-crash-context";
@@ -70,9 +72,7 @@ describe("forwardScopeToNative", () => {
   it("sends a string tag unchanged", () => {
     const scope = patchedScope();
     expect(scope.setTag("screen", "canvas")).toBe(scope);
-    // Scope.setTag calls setTags, and the patched setTags forwards again.
     expect(bridge.plugin.setTag.mock.calls.map((call) => call[0])).toEqual([
-      { key: "screen", value: "canvas" },
       { key: "screen", value: "canvas" },
     ]);
     expect(scope.getScopeData().tags.screen).toBe("canvas");
@@ -84,8 +84,6 @@ describe("forwardScopeToNative", () => {
     scope.setTag("gone", undefined);
     expect(bridge.plugin.setTag.mock.calls.map((call) => call[0])).toEqual([
       { key: "screen", value: null },
-      { key: "screen", value: null },
-      { key: "gone", value: null },
       { key: "gone", value: null },
     ]);
   });
@@ -96,8 +94,6 @@ describe("forwardScopeToNative", () => {
     scope.setTag("live", false);
     expect(bridge.plugin.setTag.mock.calls.map((call) => call[0])).toEqual([
       { key: "boards", value: "200" },
-      { key: "boards", value: "200" },
-      { key: "live", value: "false" },
       { key: "live", value: "false" },
     ]);
     expect(scope.getScopeData().tags.boards).toBe(200);
@@ -235,6 +231,19 @@ describe("forwardScopeToNative", () => {
     twice.setTag("screen", "home");
     expect(onceCalls).toBeGreaterThan(0);
     expect(bridge.plugin.setTag.mock.calls.length).toBe(onceCalls);
+  });
+
+  it("sends a tag from Sentry.setTag once", () => {
+    startClient("staging");
+    // The page patches both scopes. Sentry.setTag writes the isolation scope.
+    forwardScopeToNative(getIsolationScope());
+    forwardScopeToNative(getGlobalScope());
+    bridge.plugin.setTag.mockClear();
+    setTag("screen", "canvas");
+    expect(bridge.plugin.setTag.mock.calls.map((call) => call[0])).toEqual([
+      { key: "screen", value: "canvas" },
+    ]);
+    expect(getIsolationScope().getScopeData().tags.screen).toBe("canvas");
   });
 
   it("forwards the fetch breadcrumb beforeBreadcrumb already cut to its origin", () => {

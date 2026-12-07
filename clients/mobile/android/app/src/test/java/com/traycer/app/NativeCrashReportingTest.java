@@ -35,6 +35,7 @@ import io.sentry.android.core.SentryAndroid;
 import io.sentry.android.core.SentryAndroidOptions;
 import io.sentry.android.core.cache.AndroidEnvelopeCache;
 import io.sentry.cache.EnvelopeCache;
+import io.sentry.cache.PersistingScopeObserver;
 import io.sentry.clientreport.DiscardReason;
 import io.sentry.protocol.Mechanism;
 import io.sentry.protocol.Message;
@@ -66,6 +67,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.Executors;
@@ -769,6 +771,81 @@ public class NativeCrashReportingTest {
         }
     }
 
+    @Test
+    public void setContexts_dropsARemovedContextFromThePersistedFile() throws Exception {
+        File cache = new File(RuntimeEnvironment.getApplication().getCacheDir(), "scope-persistence-test");
+        // PersistingScopeObserver flushes on the SDK executor. That single thread
+        // never writes the contexts file under Robolectric, so this test runs the
+        // flush on the caller and then reads the file the observer wrote.
+        InlineFlushExecutor executor = new InlineFlushExecutor();
+        SentryAndroidOptions[] held = new SentryAndroidOptions[1];
+        SentryAndroid.init(RuntimeEnvironment.getApplication(), options -> {
+            NativeCrashReporting.configure(
+                    RuntimeEnvironment.getApplication(), options, config("abc123"), true);
+            options.setAnrEnabled(false);
+            options.setTombstoneEnabled(false);
+            options.setCacheDirPath(cache.getAbsolutePath());
+            options.setTransportFactory(new CapturingTransportFactory(envelopes));
+            options.setExecutorService(executor);
+            held[0] = options;
+        });
+        SentryAndroidOptions options = held[0];
+        assertNotNull(options);
+        assertSame(executor, options.getExecutorService());
+        try {
+            Map<String, Object> counts = new HashMap<>();
+            counts.put("boards", 200);
+            counts.put("live_boards", 8);
+            Sentry.configureScope(scope -> scope.setContexts("screen_details", counts));
+            JSONObject kept = readContexts(contextsFile(options));
+            assertNotNull(contextsFile(options).getAbsolutePath(), kept);
+            JSONObject details = kept.getJSONObject("screen_details");
+            assertEquals(200, details.getInt("boards"));
+            assertEquals(8, details.getInt("live_boards"));
+
+            // null matches setContexts(String, Object), which notifies the observer.
+            // removeContexts does not, so the file would keep the old counts.
+            Sentry.configureScope(scope -> scope.setContexts("screen_details", (Object) null));
+            JSONObject cleared = readContexts(contextsFile(options));
+            assertNotNull(contextsFile(options).getAbsolutePath(), cleared);
+            assertFalse(cleared.toString(), cleared.has("screen_details"));
+        } finally {
+            try {
+                Sentry.close();
+            } finally {
+                deleteTree(cache);
+            }
+        }
+    }
+
+    /** The contexts file {@code PersistingScopeObserver} writes under the options' cache dir. */
+    private static File contextsFile(SentryOptions options) {
+        return new File(
+                new File(options.getCacheDirPath(), PersistingScopeObserver.SCOPE_CACHE),
+                PersistingScopeObserver.CONTEXTS_FILENAME);
+    }
+
+    private static JSONObject readContexts(File file) {
+        if (!file.isFile()) return null;
+        try {
+            return new JSONObject(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static void deleteTree(File dir) {
+        if (dir == null || !dir.exists()) return;
+        File[] children = dir.listFiles();
+        if (children != null) {
+            for (File child : children) {
+                if (child.isDirectory()) deleteTree(child);
+                else child.delete();
+            }
+        }
+        dir.delete();
+    }
+
     /**
      * {@code setInBackground} is package-private. The observer's owner is unused,
      * so these callbacks are how a test in this package sets the process-wide flag.
@@ -1103,6 +1180,43 @@ public class NativeCrashReportingTest {
                 @Override
                 public void close(boolean isRestarting) {}
             };
+        }
+    }
+
+    /**
+     * Runs submitted work on the caller. Scope persistence flushes through
+     * {@code submit}, and the SDK's own executor never drains that flush here.
+     */
+    private static final class InlineFlushExecutor implements ISentryExecutorService {
+
+        @Override
+        public Future<?> submit(Runnable runnable) {
+            runnable.run();
+            return CompletableFuture.completedFuture(null);
+        }
+
+        @Override
+        public <T> Future<T> submit(Callable<T> callable) throws RejectedExecutionException {
+            try {
+                return CompletableFuture.completedFuture(callable.call());
+            } catch (Exception error) {
+                CompletableFuture<T> failed = new CompletableFuture<>();
+                failed.completeExceptionally(error);
+                return failed;
+            }
+        }
+
+        @Override
+        public Future<?> schedule(Runnable runnable, long delayMillis) {
+            return CompletableFuture.completedFuture(null);
+        }
+
+        @Override
+        public void close(long timeoutMillis) {}
+
+        @Override
+        public boolean isClosed() {
+            return false;
         }
     }
 
