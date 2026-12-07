@@ -172,7 +172,11 @@ export class RemoteNetworks {
     }
     const link = this.createLink(userId, target.hostId, partition);
     const support = await link.probeSupport(REMOTE_CONNECT_TIMEOUT_MS);
-    if (support !== "supported" || this.deps.userId() !== userId) {
+    if (this.disposed || this.deps.userId() !== userId) {
+      link.end();
+      return { kind: "unavailable" };
+    }
+    if (support !== "supported") {
       link.end();
       if (support === "no-session" || support === "unsupported") {
         log.info("[remote-network] computer has no tunnel network", {
@@ -188,12 +192,26 @@ export class RemoteNetworks {
       link.end();
       return { kind: "unavailable" };
     }
-    network.link.end();
-    network.link = link;
+    if (this.disposed || this.deps.userId() !== userId) {
+      link.end();
+      if (this.disposed) this.retireListener(network);
+      return { kind: "unavailable" };
+    }
+    if (network.link !== link) {
+      network.link.end();
+      network.link = link;
+    }
     network.ownerKey = ownerKeyOf(target);
     network.transportKey = transportKeyOf(target);
     network.credential = mintProxyCredential();
     await network.proxyReady;
+    if (
+      this.disposed ||
+      this.deps.userId() !== userId ||
+      network.credential === null
+    ) {
+      return { kind: "unavailable" };
+    }
     log.info("[remote-network] partition network ready", {
       computer: target.label,
       partition,
