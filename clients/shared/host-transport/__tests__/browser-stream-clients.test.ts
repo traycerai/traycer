@@ -1363,4 +1363,171 @@ describe("browser.sessions@2.2 and @2.3 minor gate", () => {
     expect(received24).toEqual([acceptFrame]);
     stream24.close();
   });
+
+  it.each([3, 4])(
+    "refuses reopenTabHere locally and strips/lifts 2.5 tab fields at minor 2.%i",
+    (minor) => {
+      const { factory, sockets } = makeFactory();
+      const client = makeClient(factory);
+      const received: BrowserSessionsServerFrame[] = [];
+      const stream = new BrowserSessionsStreamClient({
+        wsStreamClient: client,
+        scope: { kind: "epic", epicId: "epic-1" },
+        callbacks: {
+          onServerFrame: (frame) => received.push(frame),
+          onConnectionStatus: () => undefined,
+        },
+      });
+      expect(stream.supportsReopenTabHere()).toBe(false);
+      completeHandshakeAtBrowserSessionsMinor(sockets[0], minor);
+      expect(stream.supportsReopenTabHere()).toBe(false);
+
+      const sentBefore = sockets[0].textSent.length;
+      stream.sendClientFrame({
+        kind: "reopenTabHere",
+        hasBinaryPayload: false,
+        requestId: "req-below-25",
+        sessionId: "sess-1",
+        tabId: "tab-1",
+        targetWindowId: null,
+      });
+      expect(sockets[0].textSent).toHaveLength(sentBefore);
+      expect(received).toEqual([
+        {
+          kind: "reopenTabHereResult",
+          hasBinaryPayload: false,
+          requestId: "req-below-25",
+          result: { ok: false, reason: "no_runtime" },
+        },
+      ]);
+
+      // A 2.5 frame emitted anyway is dropped by the strict legacy schema.
+      sockets[0].fireText({
+        kind: "reopenTabHereResult",
+        hasBinaryPayload: false,
+        requestId: "req-unexpected-25",
+        result: {
+          ok: true,
+          sessionId: "sess-1",
+          tabId: "tab-1",
+          runtimeKind: "headless",
+          alreadyReachable: false,
+        },
+      });
+      expect(received).toHaveLength(1);
+
+      // Legacy 2.4 snapshot without 2.5 fields lifts with null defaults.
+      sockets[0].fireText({
+        kind: "snapshot",
+        hasBinaryPayload: false,
+        sessions: [
+          {
+            sessionId: "sess-1",
+            scope: { kind: "epic", epicId: "epic-1" },
+            hostId: "host-1",
+            profile: "primary",
+            lastActivityAt: 100,
+            runtime: { kind: "electron", revision: 1 },
+            tabs: [
+              {
+                tabId: "tab-1",
+                url: "https://example.com/",
+                originTier: "external",
+                status: "ready",
+                title: "Example",
+                viewed: false,
+                drivenBy: [],
+                boundWindowId: "win-1",
+              },
+            ],
+          },
+        ],
+      });
+      expect(received).toHaveLength(2);
+      const snap = received[1];
+      if (snap.kind !== "snapshot") throw new Error("expected snapshot");
+      expect(snap.sessions[0]?.tabs[0]?.nativePlacement).toBeNull();
+      expect(snap.sessions[0]?.tabs[0]?.humanPark).toBeNull();
+
+      stream.close();
+    },
+  );
+
+  it("sends reopenTabHere and delivers nativePlacement and humanPark verbatim at 2.5", () => {
+    const { factory, sockets } = makeFactory();
+    const client = makeClient(factory);
+    const received: BrowserSessionsServerFrame[] = [];
+    const stream = new BrowserSessionsStreamClient({
+      wsStreamClient: client,
+      scope: { kind: "epic", epicId: "epic-1" },
+      callbacks: {
+        onServerFrame: (frame) => received.push(frame),
+        onConnectionStatus: () => undefined,
+      },
+    });
+    completeHandshakeAtBrowserSessionsMinor(sockets[0], 5);
+    expect(stream.supportsReopenTabHere()).toBe(true);
+
+    const reopenFrame = {
+      kind: "reopenTabHere" as const,
+      hasBinaryPayload: false as const,
+      requestId: "req-25",
+      sessionId: "sess-1",
+      tabId: "tab-1",
+      targetWindowId: null,
+    };
+    const sentBefore = sockets[0].textSent.length;
+    stream.sendClientFrame(reopenFrame);
+    expect(parseSent(sockets[0].textSent[sentBefore])).toEqual(reopenFrame);
+
+    const resultFrame: BrowserSessionsServerFrame = {
+      kind: "reopenTabHereResult",
+      hasBinaryPayload: false,
+      requestId: "req-25",
+      result: {
+        ok: true,
+        sessionId: "sess-1",
+        tabId: "tab-1",
+        runtimeKind: "headless",
+        alreadyReachable: false,
+      },
+    };
+    const updatedFrame: BrowserSessionsServerFrame = {
+      kind: "sessionUpdated",
+      hasBinaryPayload: false,
+      session: {
+        sessionId: "sess-1",
+        scope: { kind: "epic", epicId: "epic-1" },
+        hostId: "host-1",
+        profile: "primary",
+        lastActivityAt: 200,
+        runtime: { kind: "electron", revision: 2 },
+        tabs: [
+          {
+            tabId: "tab-1",
+            url: "https://example.com/",
+            originTier: "external",
+            status: "ready",
+            title: "Example",
+            viewed: false,
+            drivenBy: [],
+            boundWindowId: "win-1",
+            nativePlacement: {
+              locality: "remote",
+              deviceLabel: "Work MacBook",
+            },
+            humanPark: {
+              reason: "Complete SSO login",
+              parkedAt: 150,
+              chatId: "chat-1",
+            },
+          },
+        ],
+      },
+    };
+    sockets[0].fireText(resultFrame);
+    sockets[0].fireText(updatedFrame);
+    expect(received).toEqual([resultFrame, updatedFrame]);
+    stream.close();
+  });
 });

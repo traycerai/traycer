@@ -375,4 +375,36 @@ describe("browser-contracts-v1-bridge", () => {
     ).toBe(false);
     expect(isBrowserSessionsV1NoWindowBindingRefusal(null)).toBe(false);
   });
+
+  it("drops reopenTabHere as unsupported on @1 and lifts @1 tabs with null nativePlacement and humanPark", () => {
+    const projected = projectBrowserSessionsClientFrameToV10(
+      browserSessionsClientFrameSchema.parse({
+        kind: "reopenTabHere",
+        hasBinaryPayload: false,
+        requestId: "req-reopen-v1",
+        sessionId: "browser-session-1",
+        tabId: "browser-tab-1",
+        targetWindowId: null,
+      }),
+    );
+    expect(projected).toEqual({
+      kind: "unsupported",
+      requestId: "req-reopen-v1",
+    });
+
+    const lifted = liftBrowserSessionsServerFrameFromV10(
+      browserSessionsServerFrameSchemaV10.parse({
+        kind: "sessionUpdated",
+        hasBinaryPayload: false,
+        session: v10Session,
+      }),
+    );
+    expect(lifted).not.toBeNull();
+    if (lifted === null || lifted.kind !== "sessionUpdated") {
+      throw new Error("expected lifted sessionUpdated");
+    }
+    expect(browserSessionsServerFrameSchema.parse(lifted)).toEqual(lifted);
+    expect(lifted.session.tabs[0]?.nativePlacement).toBeNull();
+    expect(lifted.session.tabs[0]?.humanPark).toBeNull();
+  });
 });
