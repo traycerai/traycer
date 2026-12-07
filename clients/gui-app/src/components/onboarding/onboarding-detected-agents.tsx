@@ -32,6 +32,7 @@ import {
 import {
   providerSignInUnavailableHint,
   providerSupportsTerminalLogin,
+  type ProviderSignInGesture,
 } from "@/components/providers/provider-signin-availability";
 import {
   ProviderLoginRefusalAction,
@@ -186,7 +187,7 @@ function accountLineFor(state: ProviderCliState): AccountLine {
     return { text: "Checking account…", tone: "muted", title: null };
   }
   // A terminal-login provider's row carries no sign-in affordance here (see
-  // `providerNeedsSignInToEnable`), so without this the row's only word about
+  // `providerSupportsOnboardingSignIn`), so without this the row's only word about
   // it would be a status whose remedy cannot be performed on this screen. Say
   // what the gesture is instead.
   //
@@ -215,7 +216,7 @@ function accountLineFor(state: ProviderCliState): AccountLine {
   // one string match.
   //
   // Reading the auth verdict is safe HERE and nowhere near the guard: this is
-  // display only. The prohibition on `providerNeedsSignInToEnable` is about
+  // display only. The prohibition on `providerSupportsOnboardingSignIn` is about
   // MOUNTING, where a verdict that flips mid-attempt deletes the row and
   // strands the enable.
   if (
@@ -351,50 +352,20 @@ function providerStatusLine(
 }
 
 /**
- * Whether this row should offer "Sign in & enable": the provider is off, and
- * its CLI is actually on this machine.
+ * Whether this row should mount onboarding's browser Sign in affordance: the CLI
+ * is detected on this machine and signs in via headless browser OAuth rather
+ * than a terminal PTY or Traycer session.
  *
- * The host leaves a provider disabled at first boot when it found no account
- * for it, and onboarding is precisely where a user would fix that. Only for a
- * provider whose sign-in this screen can start, though - a terminal-login
- * provider's sign-in happens in a PTY, and onboarding has no epic and no
- * terminal surface to open one into, so it is excluded HERE by its own guard
- * below. It used to be excluded downstream instead, by the shared hint
- * helper, which is not the same thing: that path still MOUNTED the affordance
- * and rendered its dead "Not signed in" fallback where an action belongs. The
- * row's description says what the next gesture actually is (see
- * `accountLineFor`), and the enable switch beside it is unaffected.
+ * Kept independent of `state.enabled` so default-enabled providers that arrive
+ * signed out (such as Antigravity) still offer an immediate Sign in action in
+ * onboarding, while disabled rows keep the "Sign in & enable" flow.
  *
- * The INSTALL gate is what keeps this from becoming noise. Seeded defaults
- * leave most of a dozen-plus rows off, and offering to sign a user in to a CLI
- * they have never installed is an invitation to a failure.
- *
- * "Off" is not itself evidence of a missing account. A configured API key is
- * stored config that needs no probe, and it is the case that was actively
- * wrong rather than merely redundant: an API-key-only provider ships no
- * `oauthArgs`, so it fell to `providerSignInUnavailableHint`'s first branch
- * and rendered the affordance's "Not signed in" fallback over a key the user
- * had already set, under a hint telling them to go set one.
- *
- * THIS PREDICATE DECIDES MOUNTING, which constrains what may be read here far
- * more than correctness alone would. `SignInToEnableButton` owns the attempt,
- * and the enable runs from a per-`mutate` `onSuccess` that TanStack DROPS once
- * the observer unmounts (spelled out in `use-host-scoped-mutation.ts`). So an
- * input that flips as a RESULT of the attempt unmounts the row mid-flight and
- * strands it: the account authenticates and the provider stays off, which is
- * the single outcome this button exists to prevent.
- *
- * `state.enabled` flips that way and is safe only because it flips when the
- * work is DONE. The ambient auth verdict is not safe: `awaitLogin`'s own
- * `onSuccess` overlays the authenticated echo into `providers.list` and awaits
- * that invalidation BEFORE the per-`mutate` callback runs, so keying on it
- * unmounts the row in precisely the window the enable still needs. It belongs
- * to the button's own already-signed-in branch instead, where it changes what
- * a press DOES without changing whether the row is there to press.
- *
- * Read only inputs that are constant across an attempt.
+ * Read only inputs that are constant across an attempt (`traycer`, `apiKey`,
+ * `terminalLogin`, `installDetected`). Attempt-dependent auth state belongs to
+ * {@link resolveAttemptAuthPhase} inside `SignInToEnableButton` so a row never
+ * unmounts mid-flight while an enable mutation or await still runs.
  */
-function providerNeedsSignInToEnable(
+function providerSupportsOnboardingSignIn(
   state: ProviderCliState,
   installDetected: boolean,
 ): boolean {
@@ -423,7 +394,7 @@ function providerNeedsSignInToEnable(
   // unvalidated credential resolves `configured`, seeds off, and lands here
   // too.
   if (providerSupportsTerminalLogin(state.loginCapability)) return false;
-  return !state.enabled && installDetected;
+  return installDetected;
 }
 
 /**
@@ -444,7 +415,7 @@ function providerNeedsSignInToEnable(
  * button could never complete the action it advertises, leaving no way out but
  * abandoning onboarding.
  *
- * Read HERE and not in `providerNeedsSignInToEnable`, deliberately - see that
+ * Read HERE and not in `providerSupportsOnboardingSignIn`, deliberately - see that
  * function for why an attempt-dependent input must never reach the MOUNT
  * decision. At this level it changes what a press does; there it would delete
  * the row mid-attempt and strand the enable in a dropped callback.
@@ -757,6 +728,7 @@ function resolveStartRefusal(
 
 function SignInToEnableAlerts(props: {
   readonly providerId: ProviderId;
+  readonly enabled: boolean;
   readonly declined: boolean;
   readonly declinedMessage: string;
   readonly notAuthenticated: boolean;
@@ -784,11 +756,62 @@ function SignInToEnableAlerts(props: {
       ) : null}
       {props.notAuthenticated && props.refusal === null ? (
         <span className="text-ui-xs text-destructive" role="alert">
-          Sign-in did not complete. This provider is still off.
+          {props.enabled
+            ? "Sign-in did not complete."
+            : "Sign-in did not complete. This provider is still off."}
         </span>
       ) : null}
     </>
   );
+}
+
+function onboardingSignInUnavailableHint(
+  state: ProviderCliState | undefined,
+  installDetected: boolean,
+  isLocalHost: boolean,
+): string | null {
+  if (
+    state === undefined ||
+    !providerSupportsOnboardingSignIn(state, installDetected) ||
+    isProviderAmbientAuthenticated(state)
+  ) {
+    return null;
+  }
+  return providerSignInUnavailableHint(
+    state,
+    isLocalHost,
+    state.enabled ? "sign-in" : "sign-in-and-enable",
+  );
+}
+
+function onboardingSignInButtonPresentation(input: {
+  readonly state: ProviderCliState;
+  readonly authenticatedAwaitingEnable: boolean;
+  readonly isLocalHost: boolean;
+  readonly isPending: boolean;
+  readonly enablementBlocked: boolean;
+}): {
+  readonly unavailableHint: string | null;
+  readonly disabled: boolean;
+  readonly label: string;
+} {
+  const {
+    state,
+    authenticatedAwaitingEnable,
+    isLocalHost,
+    isPending,
+    enablementBlocked,
+  } = input;
+  const gesture: ProviderSignInGesture = state.enabled
+    ? "sign-in"
+    : "sign-in-and-enable";
+  return {
+    unavailableHint: authenticatedAwaitingEnable
+      ? null
+      : providerSignInUnavailableHint(state, isLocalHost, gesture),
+    disabled: [isPending, !state.enabled && enablementBlocked].includes(true),
+    label: state.enabled ? "Sign in" : "Sign in & enable",
+  };
 }
 
 function SignInToEnableButton(props: {
@@ -1031,7 +1054,7 @@ function SignInToEnableButton(props: {
           ) {
             setWaitingLogin(null);
             setSettling(false);
-            onEnable(providerId);
+            if (!state.enabled) onEnable(providerId);
             return;
           }
           if (
@@ -1086,14 +1109,19 @@ function SignInToEnableButton(props: {
   // structurally unreachable for exactly those combinations.
   //
   // A terminal-login provider used to be the third member of that list and no
-  // longer reaches this component at all: `providerNeedsSignInToEnable` now
+  // longer reaches this component at all: `providerSupportsOnboardingSignIn` now
   // refuses to mount it, so the whole class is answered one level up by the
   // row's description rather than by a fallback label here. Nothing is
   // withheld by that - the enable switch is this component's SIBLING and
   // renders unconditionally.
-  const unavailableHint = authenticatedAwaitingEnable
-    ? null
-    : providerSignInUnavailableHint(state, isLocalHost, "sign-in-and-enable");
+  const { unavailableHint, disabled, label } =
+    onboardingSignInButtonPresentation({
+      state,
+      authenticatedAwaitingEnable,
+      isLocalHost,
+      isPending,
+      enablementBlocked: props.enablementBlocked,
+    });
   if (hideAction) return null;
   // Nothing in the footer. The refusal used to be a grey caption on every card
   // whose provider has no headless sign-in - most of them - which made a third
@@ -1127,6 +1155,7 @@ function SignInToEnableButton(props: {
         />
         <SignInToEnableAlerts
           providerId={state.providerId}
+          enabled={state.enabled}
           declined={declined}
           declinedMessage={declinedMessage}
           notAuthenticated={notAuthenticated}
@@ -1136,7 +1165,7 @@ function SignInToEnableButton(props: {
           type="button"
           variant="outline"
           size="sm"
-          disabled={[isPending, props.enablementBlocked].includes(true)}
+          disabled={disabled}
           aria-busy={isPending}
           className="w-full disabled:opacity-100"
           onClick={() =>
@@ -1148,10 +1177,10 @@ function SignInToEnableButton(props: {
             )
           }
         >
-          Sign in &amp; enable
+          {label}
           {/* Unchanged label + inline spinner: starting a login spawns the
-              provider CLI host-side, so a press with no feedback invites a
-              second one. */}
+                provider CLI host-side, so a press with no feedback invites a
+                second one. */}
           {isPending ? <MutedAgentSpinner /> : null}
         </Button>
       </span>
@@ -1270,18 +1299,13 @@ export function OnboardingDetectedAgents() {
     // otherwise have offered one. Gated on the AMBIENT verdict rather than the
     // button's `authenticatedAwaitingEnable`, which folds in this attempt's
     // echo: that half is attempt-dependent and must not reach the row model
-    // (see `providerNeedsSignInToEnable`). The two can differ for one render
+    // (see `providerSupportsOnboardingSignIn`). The two can differ for one render
     // after a login lands, and only in the direction that retires the hint.
-    const signInHint =
-      state !== undefined &&
-      providerNeedsSignInToEnable(state, installDetected) &&
-      !isProviderAmbientAuthenticated(state)
-        ? providerSignInUnavailableHint(
-            state,
-            isLocalHost,
-            "sign-in-and-enable",
-          )
-        : null;
+    const signInHint = onboardingSignInUnavailableHint(
+      state,
+      installDetected,
+      isLocalHost,
+    );
     return {
       providerId,
       active: false,
@@ -1313,7 +1337,7 @@ export function OnboardingDetectedAgents() {
               visible
               presentation="popover"
             />
-            {providerNeedsSignInToEnable(state, installDetected) ? (
+            {providerSupportsOnboardingSignIn(state, installDetected) ? (
               <SignInToEnableButton
                 state={state}
                 isLocalHost={isLocalHost}

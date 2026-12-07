@@ -165,7 +165,7 @@ type CancelLoginVariables = {
 };
 
 // `codex` is disabled with a DETECTED candidate, so it's the one row that
-// satisfies `providerNeedsSignInToEnable` (`!state.enabled && installDetected`)
+// satisfies `providerSupportsOnboardingSignIn` (`installDetected`)
 // and renders `SignInToEnableButton` - every other provider's row has no
 // cached `ProviderCliState` at all, so its trailing content is null and
 // cannot collide with the role queries below.
@@ -711,7 +711,7 @@ describe("OnboardingDetectedAgents", () => {
   it("shows a disabled Traycer card without sign-in or 'Not signed in' copy", () => {
     // Traycer seeds disabled on purpose (its inference bills credits), and its
     // account IS the host session - there is nothing to sign into. Without the
-    // traycer guard in `providerNeedsSignInToEnable`, the row would fall
+    // traycer guard in `providerSupportsOnboardingSignIn`, the row would fall
     // through `providerSignInUnavailableHint` to a muted "Not signed in",
     // which is exactly backwards for the one provider that is always signed
     // in. The card is the enable gesture.
@@ -882,6 +882,11 @@ describe("OnboardingDetectedAgents", () => {
     expect(enabledCodexButton.getAttribute("aria-disabled")).toBeNull();
 
     fixtures.setEnabledPending = true;
+    fixtures.setEnabledVariables = {
+      providerId: "codex",
+      enabled: false,
+      profileAction: null,
+    };
     view.rerender(<OnboardingDetectedAgents />);
     const pendingCodexButton = providerButton("Codex", true);
     expect(pendingCodexButton.disabled).toBe(true);
@@ -2002,7 +2007,7 @@ describe("OnboardingDetectedAgents terminal-login rows", () => {
     // The row where the two predicates part company, and the one the matrix
     // gets wrong. The matrix says "unchanged from today (direct-enable arm
     // still reached)", which the specified change cannot deliver: the guard
-    // lives in `providerNeedsSignInToEnable`, which DECIDES MOUNTING and may
+    // lives in `providerSupportsOnboardingSignIn`, which DECIDES MOUNTING and may
     // only read inputs constant across an attempt - and the ambient auth
     // verdict is the docblock's own named counter-example, because keying
     // mounting on it unmounts the row in the window the enable still needs.
@@ -2561,30 +2566,127 @@ describe("Antigravity onboarding code paste", () => {
   afterEach(resetFixtures);
 
   it.each([
-    [true, true],
-    [false, false],
-    [null, false],
-  ] as const)("uses the attempt marker %s", async (acceptsCode, visible) => {
+    [false, true, true],
+    [true, true, true],
+    [true, false, false],
+    [true, null, false],
+  ] as const)(
+    "with enabled=%s uses the attempt marker %s",
+    async (enabled, acceptsCode, visible) => {
+      const capability = fixtures.signInProvider.loginCapability;
+      if (capability === null) throw new Error("Expected login capability");
+      fixtures.providers = [
+        {
+          ...fixtures.signInProvider,
+          providerId: "antigravity",
+          enabled,
+          loginCapability: { ...capability, codePaste: {} },
+        },
+      ];
+      render(<OnboardingDetectedAgents />);
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: enabled ? /^sign in$/i : /sign in & enable/i,
+        }),
+      );
+      const [, startOptions] = latestStartLoginCall();
+      await act(() => {
+        startOptions.onSuccess({
+          started: true,
+          url: "https://example.test/login",
+          acceptsCode,
+        });
+        return Promise.resolve();
+      });
+      expect(screen.queryByRole("textbox") !== null).toBe(visible);
+    },
+  );
+
+  it("offers Sign in without toggling enablement when an installed provider is already enabled and signed out", async () => {
     const capability = fixtures.signInProvider.loginCapability;
     if (capability === null) throw new Error("Expected login capability");
-    fixtures.providers = [
-      {
-        ...fixtures.signInProvider,
-        providerId: "antigravity",
-        loginCapability: { ...capability, codePaste: {} },
-      },
-    ];
-    render(<OnboardingDetectedAgents />);
-    fireEvent.click(signInButton());
+    const antigravityRow: ProviderCliState = {
+      ...fixtures.signInProvider,
+      providerId: "antigravity",
+      enabled: true,
+      loginCapability: { ...capability, codePaste: {} },
+    };
+    fixtures.providers = [antigravityRow];
+    const view = render(<OnboardingDetectedAgents />);
+
+    const button = screen.getByRole("button", { name: /^sign in$/i });
+    expect(
+      screen.queryByRole("button", { name: /sign in & enable/i }),
+    ).toBeNull();
+    fireEvent.click(button);
+
     const [, startOptions] = latestStartLoginCall();
     await act(() => {
       startOptions.onSuccess({
         started: true,
         url: "https://example.test/login",
-        acceptsCode,
+        acceptsCode: true,
       });
       return Promise.resolve();
     });
-    expect(screen.queryByRole("textbox") !== null).toBe(visible);
+
+    const failedCompletion = {
+      state: {
+        auth: { status: "unauthenticated" as const },
+        authPending: false,
+        profiles: [],
+      },
+    };
+    await act(() => {
+      latestAwaitLoginOptions().onSuccess(failedCompletion);
+      return Promise.resolve();
+    });
+    fixtures.awaitLoginSuccess = true;
+    fixtures.awaitLoginData = failedCompletion;
+    act(() => {
+      view.rerender(<OnboardingDetectedAgents />);
+    });
+    expect(screen.getByText("Sign-in did not complete.")).toBeTruthy();
+
+    fixtures.awaitLoginSuccess = false;
+    fixtures.awaitLoginData = undefined;
+    fireEvent.click(screen.getByRole("button", { name: /^sign in$/i }));
+    const [, retryStartOptions] = latestStartLoginCall();
+    await act(() => {
+      retryStartOptions.onSuccess({
+        started: true,
+        url: "https://example.test/login",
+        acceptsCode: true,
+      });
+      return Promise.resolve();
+    });
+    const signedInCompletion = {
+      state: {
+        auth: { status: "authenticated" as const },
+        authPending: false,
+        profiles: [],
+      },
+    };
+    await act(() => {
+      latestAwaitLoginOptions().onSuccess(signedInCompletion);
+      return Promise.resolve();
+    });
+    expect(fixtures.setEnabledMutate).not.toHaveBeenCalled();
+
+    fixtures.providers = [
+      {
+        ...antigravityRow,
+        auth: {
+          status: "authenticated",
+          badgeText: null,
+          label: null,
+          detail: null,
+        },
+      },
+    ];
+    fixtures.awaitLoginSuccess = true;
+    fixtures.awaitLoginData = signedInCompletion;
+    view.rerender(<OnboardingDetectedAgents />);
+    expect(screen.queryByRole("button", { name: /^sign in$/i })).toBeNull();
   });
 });
