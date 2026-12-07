@@ -272,6 +272,9 @@ describe("HostPageConnection", () => {
       }
       expect(tunnel.write(Uint8Array.of(2))).toBe(false);
       tunnel.end();
+      expect(session.framesOfKind("data")).toHaveLength(
+        TUNNEL_STREAM_WINDOW_FRAMES,
+      );
       expect(session.framesOfKind("end")).toHaveLength(0);
 
       await vi.advanceTimersByTimeAsync(30_000);
@@ -281,6 +284,16 @@ describe("HostPageConnection", () => {
         { kind: "credit", hasBinaryPayload: false, credits: 1 },
         null,
       );
+      await Promise.resolve();
+      expect(session.framesOfKind("data")).toHaveLength(
+        TUNNEL_STREAM_WINDOW_FRAMES + 1,
+      );
+      expect(session.sentFrames.slice(-2).map((frame) => frame.kind)).toEqual([
+        "data",
+        "end",
+      ]);
+      expect(session.closed).toBe(false);
+
       let releaseSettled = false;
       const releasing = connection.release().then(() => {
         releaseSettled = true;

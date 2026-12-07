@@ -278,7 +278,7 @@ public class HostPageViewPlugin: CAPPlugin, CAPBridgedPlugin {
         guard current === view else { return }
         view.closing = true
         view.controller = nil
-        // Publish socket closes before resolving the view and releasing its grant.
+        // Publish socket closes before resolving the view.
         view.proxy.close { [weak self] in
             guard let self, self.current === view else { return }
             self.current = nil

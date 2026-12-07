@@ -18,7 +18,7 @@ import { loopbackAddressOf } from "./loopback-page";
 
 const DISMISSED_VIEW_DRAIN_DEADLINE_MS = 10_000;
 
-export interface HostPageConnectorDeps {
+interface HostPageConnectorDeps {
   /** Opens `loopbackTunnel.openForSession` on the host the page is on. */
   readonly openStream: (
     request: LoopbackTunnelOpenForSessionRequest,
