@@ -71,6 +71,7 @@ import {
   finalRefusalOf,
 } from "../../../shared/host-transport/retrying-messenger";
 import { TEAM_MEMBERSHIP_REQUIRED_MESSAGE } from "../../../shared/host-transport/local-open-auth";
+import { hostRefusalOf } from "../../../shared/host-transport/host-door-state";
 import { isRpcRequestTimeout } from "../../../shared/host-transport/rpc-request-timeout";
 import type { HostTransportEndpoint } from "../../../shared/host-transport/ws-rpc-client";
 import {
@@ -1868,11 +1869,11 @@ async function probeHostRpc(
     const earlier = earlierRefusalOf(caught);
     const err = earlier ?? finalRefusalOf(caught);
     if (err instanceof HostRpcError) {
-      if (
-        err.fatalDetails !== null &&
-        isNamedTeamMembershipRefusal(err.fatalDetails)
-      )
-        return notAMemberIssue(websocketUrl, err.fatalDetails.code);
+      // A door's refusal is carried as the close's details, or beside the
+      // error when the socket stayed up.
+      const refusal = hostRefusalOf(err);
+      if (refusal !== null && isNamedTeamMembershipRefusal(refusal))
+        return notAMemberIssue(websocketUrl, refusal.code);
       if (err.code === "UNAUTHORIZED") {
         const issue = hostRejectedCredentialsIssue(websocketUrl, err.code);
         return earlier === null

@@ -2011,6 +2011,11 @@ describe("install auth helpers", () => {
       settled: hostOwnershipAt(PERSONAL_OWNER, "personal", 3),
       ending: TRANSFER_ENDING,
     },
+    {
+      row: "the person with no generation",
+      settled: hostOwnershipAt(PERSONAL_OWNER, "personal", null),
+      ending: TRANSFER_ENDING,
+    },
   ])(
     "ends a started give whose status reports needs_person by the row the directory then answers: $row",
     async ({ settled, ending }) => {

@@ -1135,6 +1135,11 @@ function isLater(seen: number | null, own: number | null): boolean {
   return seen !== null && own !== null && seen > own;
 }
 
+/** Both named, and `seen` at or below `own`: no tenure after the give's. */
+function notPast(seen: number | null, own: number | null): boolean {
+  return seen !== null && own !== null && seen <= own;
+}
+
 /**
  * The stored token of the person the give began as; null once another
  * account's sign-in, or none, is stored. A token that person's sign-in was
@@ -1163,12 +1168,12 @@ function namesTheGive(
 
 /**
  * A give the computer refused, and a directory that answered with an owner
- * other than the team at a generation not past this give's: the give did not
- * land. None of these says this give's outcome: a row past the give's
+ * other than the team at a named generation not past this give's: the give
+ * did not land. None of these says this give's outcome: a row past the give's
  * generation has changed hands since (a give that landed and a claim that
- * returned it leave one), a row naming the team at another generation is the
- * team's by another give, and a directory that does not list the computer
- * names no owner.
+ * returned it leave one), a row with no generation cannot be told from that
+ * one, a row naming the team at another generation is the team's by another
+ * give, and a directory that does not list the computer names no owner.
  */
 function refusedAndNotTheTeams(
   give: GiveInFlight,
@@ -1181,7 +1186,7 @@ function refusedAndNotTheTeams(
       answer.host.owner.kind === "team" &&
       answer.host.owner.id === give.target.ownerId
     ) &&
-    !isLater(answer.host.sharingGeneration, give.generation)
+    notPast(answer.host.sharingGeneration, give.generation)
   );
 }
 
