@@ -3,10 +3,18 @@
  * are carried by the commit of that same attempt. A key that cannot be placed
  * there keeps the commit from going out without it.
  */
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  expect,
+  it,
+  vi,
+  type MockInstance,
+} from "vitest";
 import * as Y from "yjs";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
-import { cleanup } from "@testing-library/react";
+import { createElement } from "react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import {
   __setEpicRuntimeWorkerFactoryForTests,
@@ -57,15 +65,90 @@ vi.mock(
 
 const LINE = "published words vn2a vn2b vn2c";
 
+let watching: Attempts | null = null;
+let rigInCase: ReleaseRig | null = null;
+/** The running case. Its drive loops capture it and stop once it has ended,
+ * even after a later case has started. */
+let currentCase: { open: boolean } | null = null;
+/** Drives not yet finished; teardown waits for them before restoring the
+ * world, so no flush runs on a restored fixture. */
+const drivesInFlight = new Set<Promise<void>>();
+/** `act` warns this way when two of its scopes overlap. Overlapping scopes
+ * can leave React's act depth wrong for the rest of the worker process, so
+ * a later file's render never commits. */
+const overlappingAct = /overlapping act\(\) calls/;
+let actWarnings: MockInstance<typeof console.error> | null = null;
+
+async function openRig(name: string): Promise<ReleaseRig> {
+  const rig = await openReleaseRig({
+    name,
+    paragraphs: ["published words"],
+    staysOnComputer: false,
+    minors: { pool: 5, computer: 5 },
+  });
+  rigInCase = rig;
+  return rig;
+}
+
+function drive(rig: ReleaseRig): Promise<void> {
+  const running: Promise<void> = rig.drive().finally(() => {
+    drivesInFlight.delete(running);
+  });
+  drivesInFlight.add(running);
+  return running;
+}
+
+/** Drives the rig until `done`, at most `limit` times, and never once its
+ * own case has ended: a loop left running would drive a torn-down world. */
+async function driveUntil(
+  rig: ReleaseRig,
+  done: () => boolean,
+  limit: number,
+): Promise<void> {
+  const owner = currentCase;
+  for (let drives = 0; ; drives += 1) {
+    if (owner === null || !owner.open)
+      throw new Error("the case ended while its drive loop ran");
+    if (done()) return;
+    if (drives === limit)
+      throw new Error(`not done after ${String(limit)} drives`);
+    await drive(rig);
+  }
+}
+
 let restoreWorld: (() => void) | null = null;
 beforeEach(() => {
+  currentCase = { open: true };
+  actWarnings = vi.spyOn(console, "error");
   restoreWorld = prepareHeldBodyReleaseWorld();
 });
-afterEach(() => {
+afterEach(async () => {
+  if (currentCase !== null) currentCase.open = false;
+  currentCase = null;
+  await Promise.allSettled(drivesInFlight);
+  const overlaps =
+    actWarnings?.mock.calls.filter(([message]) =>
+      overlappingAct.test(String(message)),
+    ).length ?? 0;
+  actWarnings = null;
+  const attempts = watching;
+  watching = null;
+  const settled = rigInCase?.snapshot();
+  rigInCase = null;
   vi.restoreAllMocks();
   cleanup();
   restoreWorld?.();
   restoreWorld = null;
+  expect(overlaps, "act scopes overlapped during the case").toBe(0);
+  expect(attempts?.unanswered() ?? 0, "carry calls still unanswered").toBe(0);
+  expect(attempts?.holding() ?? false, "a prepare reply still held").toBe(
+    false,
+  );
+  expect(
+    settled?.unsynced ?? false,
+    "the window still had keys on their way to the computer",
+  ).toBe(false);
+  expect(settled?.held ?? null, "the window still held its display").toBe(null);
 });
 
 interface Attempts {
@@ -77,6 +160,10 @@ interface Attempts {
   readonly nextPrepare: () => Promise<() => void>;
   /** Lets prepare results in again; a hold nobody released is dropped. */
   readonly passThrough: () => void;
+  /** Carry calls sent to the worker whose result has not reached the store. */
+  readonly unanswered: () => number;
+  /** Whether a prepare result is held, or a hold is waiting for one. */
+  readonly holding: () => boolean;
 }
 
 /** Counts the worker's prepare and commit calls and holds each prepare result. */
@@ -88,6 +175,8 @@ function watchAttempts(): Attempts {
   const commitUpdates: (Uint8Array | null)[] = [];
   let waiting: ((release: () => void) => void) | null = null;
   let holding = false;
+  let held = 0;
+  const unanswered = new Set<number>();
   __setEpicRuntimeWorkerFactoryForTests(() => {
     const worker = spawn();
     const prepared = new Set<number>();
@@ -101,6 +190,7 @@ function watchAttempts(): Attempts {
           message.call.kind !== "body/accept-carry"
         )
           return;
+        unanswered.add(message.callId);
         if (message.call.request.admission === "prepare") {
           prepares += 1;
           prepared.add(message.callId);
@@ -113,25 +203,34 @@ function watchAttempts(): Attempts {
       addEventListener: (type, listener) => {
         worker.addEventListener(type, (event: BridgeMessageEventLike) => {
           const frame = event.data;
+          const answered =
+            isWorkerToMainFrame(frame) && frame.frame === "result"
+              ? frame.callId
+              : undefined;
           if (
             holding &&
             waiting !== null &&
-            isWorkerToMainFrame(frame) &&
-            frame.frame === "result" &&
-            prepared.has(frame.callId)
+            answered !== undefined &&
+            prepared.has(answered)
           ) {
             holding = false;
             const notify = waiting;
             waiting = null;
-            notify(() => listener(event));
+            held += 1;
+            notify(() => {
+              held -= 1;
+              unanswered.delete(answered);
+              listener(event);
+            });
             return;
           }
+          if (answered !== undefined) unanswered.delete(answered);
           listener(event);
         });
       },
     };
   });
-  return {
+  const attempts: Attempts = {
     prepares: () => prepares,
     commits: () => commits,
     commitUpdates: () => commitUpdates,
@@ -144,17 +243,16 @@ function watchAttempts(): Attempts {
       holding = false;
       waiting = null;
     },
+    unanswered: () => unanswered.size,
+    holding: () => holding || held > 0,
   };
+  watching = attempts;
+  return attempts;
 }
 
 /** The window's held display has typed b and c; the computer takes the move. */
 async function startHeldMove(name: string, heldKeys: number) {
-  const rig = await openReleaseRig({
-    name,
-    paragraphs: ["published words"],
-    staysOnComputer: false,
-    minors: { pool: 5, computer: 5 },
-  });
+  const rig = await openRig(name);
   rig.otherWindowTypesOnPool("vn2a");
   const lagging = rig.poolSavedUpdate();
   await rig.type(edits.append(0, "vn2b"));
@@ -173,7 +271,8 @@ async function startHeldMove(name: string, heldKeys: number) {
     makeBody: makeBodyFromUpdate(lagging),
   });
   await rig.computerEdits(applySavedB, 72, "frame-only");
-  const moved = rig.drive();
+  // Each drive finishes before the next act-using step starts.
+  await drive(rig);
   // The first attempt prepares the lagging seed and is recaptured when the
   // saved edit arrives; the attempt that commits is the second.
   const second = attempts.nextPrepare();
@@ -182,7 +281,6 @@ async function startHeldMove(name: string, heldKeys: number) {
     rig,
     attempts,
     release: await second,
-    moved,
     name,
     seed: [lagging, savedB],
   };
@@ -216,7 +314,7 @@ function afterCommit(
 }
 
 it("carries keys typed during the prepare in the attempt's one commit", async () => {
-  const { rig, attempts, release, moved, name, seed } = await startHeldMove(
+  const { rig, attempts, release, name, seed } = await startHeldMove(
     "strict-commit-late",
     0,
   );
@@ -230,7 +328,6 @@ it("carries keys typed during the prepare in the attempt's one commit", async ()
     return { cut, retire };
   });
   release();
-  await moved;
   await rig.reaches({ text: [`${LINE} vn2d vn2e`], order: "exact" });
   expect(
     attempts.prepares(),
@@ -254,13 +351,12 @@ it("carries keys typed during the prepare in the attempt's one commit", async ()
 });
 
 it("keeps a key typed after the commit owed and carries it in the next commit", async () => {
-  const { rig, attempts, release, moved } = await startHeldMove(
+  const { rig, attempts, release } = await startHeldMove(
     "strict-commit-after",
     0,
   );
   rig.typeWithoutSending(edits.append(0, "vn2d"));
   release();
-  await moved;
   await rig.reaches({ text: [`${LINE} vn2d`], order: "exact" });
   expect(attempts.commits()).toBe(1);
   await rig.type(edits.append(0, "vn2e"));
@@ -288,7 +384,7 @@ function readNothingOnce(cut: RendererBodyCutRef): () => boolean {
 }
 
 it("sends no commit for late keys it cannot all read; they stay owed and the next capture carries them", async () => {
-  const { rig, attempts, release, moved, name, seed } = await startHeldMove(
+  const { rig, attempts, release, name, seed } = await startHeldMove(
     "strict-commit-fallback",
     0,
   );
@@ -310,7 +406,6 @@ it("sends no commit for late keys it cannot all read; they stay owed and the nex
     "the late keys are still owed",
   ).toBe(true);
   retry();
-  await moved;
   await rig.reaches({ text: [`${LINE} vn2d vn2e`], order: "exact" });
   expect(attempts.commits(), "only the commit that carries the keys").toBe(1);
   expect(afterCommit(rig, seed, attempts.commitUpdates()[0])).toEqual([
@@ -334,11 +429,25 @@ it("restages every held key when the destination's body changed during the prepa
   await rig.computerEdits(edits.append(0, "zz"), 73, "now");
   containment = 0;
   release();
-  while (attempts.prepares() < 3 && attempts.commits() < 1) await rig.drive();
+  await driveUntil(
+    rig,
+    () => attempts.prepares() >= 3 || attempts.commits() >= 1,
+    50,
+  );
   expect(attempts.prepares(), "the attempt went round").toBe(3);
   expect(containment, "the held keys are staged again").toBeGreaterThanOrEqual(
     heldKeys,
   );
+  await rig.reaches({
+    text: [
+      `published words vn2a vn2b zz vn2c ${Array.from(
+        { length: heldKeys },
+        (_, key) => `h${String(key)}`,
+      ).join(" ")} vn2d`,
+    ],
+    order: "exact",
+  });
+  expect(rig.snapshot().unsynced).toBe(false);
 });
 
 it.each([1, 5])(
@@ -362,8 +471,11 @@ it.each([1, 5])(
       const sent = attempts.prepares();
       const next = attempts.nextPrepare();
       letIn();
-      while (attempts.commits() === 0 && attempts.prepares() === sent)
-        await rig.drive();
+      await driveUntil(
+        rig,
+        () => attempts.commits() > 0 || attempts.prepares() > sent,
+        50,
+      );
       if (attempts.commits() === 0) letIn = await next;
     }
     attempts.passThrough();
@@ -387,12 +499,7 @@ it.each([1, 5])(
 );
 
 it("commits within one extra round when the run it extends was a lone key", async () => {
-  const rig = await openReleaseRig({
-    name: "strict-commit-lone-key",
-    paragraphs: ["published words"],
-    staysOnComputer: false,
-    minors: { pool: 5, computer: 5 },
-  });
+  const rig = await openRig("strict-commit-lone-key");
   rig.otherWindowTypesOnPool("vn2a");
   const lagging = rig.poolSavedUpdate();
   await rig.type(edits.append(0, "vn2b"));
@@ -409,7 +516,7 @@ it("commits within one extra round when the run it extends was a lone key", asyn
     position: 71,
     makeBody: makeBodyFromUpdate(lagging),
   });
-  void rig.drive();
+  await drive(rig);
   const typed: string[] = [];
   for (let round = 0; round < 8 && attempts.commits() === 0; round += 1) {
     const letIn = await held;
@@ -419,8 +526,11 @@ it("commits within one extra round when the run it extends was a lone key", asyn
     held = attempts.nextPrepare();
     const sent = attempts.prepares();
     letIn();
-    while (attempts.commits() === 0 && attempts.prepares() === sent)
-      await rig.drive();
+    await driveUntil(
+      rig,
+      () => attempts.commits() > 0 || attempts.prepares() > sent,
+      50,
+    );
   }
   attempts.passThrough();
   expect(attempts.commits(), "the first commit went out").toBe(1);
@@ -438,3 +548,10 @@ it("commits within one extra round when the run it extends was a lone key", asyn
   });
   expect(rig.snapshot().unsynced).toBe(false);
 }, 60_000);
+
+// Runs last: a scope these cases left open would keep this render from
+// committing, as it kept the next file's renders from committing.
+it("leaves React able to render once the cases are done", () => {
+  render(createElement("p", null, "rendered after the held carries"));
+  expect(screen.getByText("rendered after the held carries")).toBeTruthy();
+});
