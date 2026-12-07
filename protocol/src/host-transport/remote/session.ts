@@ -32,7 +32,6 @@ import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-flo
 import {
   HOST_TUNNEL_OPEN_METHOD,
   LOOPBACK_SESSION_TUNNEL_OPEN_METHOD,
-  LOOPBACK_TUNNEL_OPEN_METHOD,
   streamMethodForbidsChunking,
   streamMethodIsTunnel,
 } from "@traycer/protocol/host/tunnel-stream";
@@ -217,7 +216,6 @@ const BULK_QOS_STREAM_METHODS: ReadonlySet<string> = new Set([
   // Tunnel data must yield to interactive traffic exactly as a bulk transfer
   // does; its own per-stream window (`tunnel-stream.ts`) sits above this.
   HOST_TUNNEL_OPEN_METHOD,
-  LOOPBACK_TUNNEL_OPEN_METHOD,
   LOOPBACK_SESSION_TUNNEL_OPEN_METHOD,
 ]);
 
