@@ -16,6 +16,7 @@ import type {
   ProxyConfig,
 } from "electron";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { FakeTunnelSessionPort } from "./tunnel-test-helpers";
 import {
   makeCookie,
@@ -512,17 +513,27 @@ describe("RemoteNetworks cookie observation, write-back, clear, forget, and disp
     await networks.flushPartition(answer.partition);
 
     expect(delivered).toEqual([]);
-    const persisted = JSON.parse(
-      await readFile(browserRemotePartitionsFilePath(), "utf8"),
-    ) as {
-      readonly entries: ReadonlyArray<{
-        readonly hostId: string;
-        readonly pendingRemovals: ReadonlyArray<{
-          readonly domain: string;
-          readonly key: { readonly name: string };
-        }>;
-      }>;
-    };
+    const persisted = z
+      .object({
+        entries: z.array(
+          z.object({
+            hostId: z.string(),
+            pendingRemovals: z.array(
+              z.object({
+                domain: z.string(),
+                key: z.object({
+                  domain: z.string(),
+                  name: z.string(),
+                  path: z.string(),
+                }),
+              }),
+            ),
+          }),
+        ),
+      })
+      .parse(
+        JSON.parse(await readFile(browserRemotePartitionsFilePath(), "utf8")),
+      );
     expect(persisted.entries[0]?.pendingRemovals).toEqual([
       expect.objectContaining({
         domain: "logout.test",
