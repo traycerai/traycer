@@ -1669,4 +1669,175 @@ test.describe("a row that loads while the anchor lock waits", () => {
     // it ends where the scroll left it, not where it stood before the load.
     await expectRowTopAt(page, "row-31", 100);
   });
+
+  test("a row with no height that did not load is not the row the pass holds", async ({
+    page,
+  }) => {
+    await open(page);
+    // Row-26 is the row under the view's top and grows by 50 when it loads.
+    // Row-27, the only row inside the view that does not load, has no height.
+    // Rows 28-31 fill the rest of the view and load too; row-32 starts below
+    // it.
+    await becomePlaceholders(page, [
+      { index: 26, height: 80 },
+      { index: 27, height: 0 },
+      ...[28, 29, 30, 31].map((index) => ({ index, height: 90 })),
+    ]);
+    await writeScrollTop(page, 26 * ROW + 60);
+    await expectRowTopAt(page, "row-26", -60);
+    await expectRowTopAt(page, "row-27", 20);
+
+    await loadUnderLock(page, {
+      changes: [
+        { index: 26, height: 130 },
+        ...[28, 29, 30, 31].map((index) => ({ index, height: 140 })),
+      ],
+      readerDelta: 60,
+      structural: "append",
+      release: "none",
+      lockId: "row-27",
+    });
+
+    // Holding the row with no height writes row-26's growth into the view: it
+    // would end 50 above where the reader's scroll left it.
+    await expectRowTopAt(page, "row-26", 0);
+  });
+
+  test("a row with no height directly above the row under the view's top does not stand in for it", async ({
+    page,
+  }) => {
+    await open(page);
+    // Row-25 has no height and does not load, so it starts where row-26 does.
+    // Row-26 shrinks by 50 when it loads; row-27, below it, does not load.
+    await becomePlaceholders(page, [
+      { index: 25, height: 0 },
+      { index: 26, height: 130 },
+    ]);
+    await writeScrollTop(page, 25 * ROW + 60);
+    await expectRowTopAt(page, "row-26", -60);
+    await expectRowTopAt(page, "row-27", 70);
+
+    await loadUnderLock(page, {
+      changes: [{ index: 26, height: 80 }],
+      readerDelta: 60,
+      structural: "append",
+      release: "none",
+      lockId: "row-27",
+    });
+
+    // Row-27 is the first row with height that did not load: it moved by the
+    // reader's scroll only. Holding row-26's top instead would let the
+    // shrink pull it up 50.
+    await expectRowTopAt(page, "row-27", 130);
+  });
+
+  /** Rows 26-31 are placeholders of 200 and the view's top is at row-26; they
+   *  load to 100 each under a prepend whose own write lands first, and the
+   *  reader scrolls down by `down`. */
+  async function loadSixAndScrollDown(page: Page, down: number): Promise<void> {
+    await open(page);
+    const six = [26, 27, 28, 29, 30, 31];
+    await becomePlaceholders(
+      page,
+      six.map((index) => ({ index, height: 200 })),
+    );
+    await writeScrollTop(page, 26 * ROW);
+    await expectRowTopAt(page, "row-26", 0);
+
+    await loadUnderLock(page, {
+      changes: six.map((index) => ({ index, height: 100 })),
+      readerDelta: -down,
+      structural: "prepend",
+      release: "own-write-first",
+      lockId: "row-26",
+    });
+  }
+
+  test("six rows that load smaller than a view's worth leave the view moved by the reader's scroll down a view only", async ({
+    page,
+  }) => {
+    await loadSixAndScrollDown(page, 400);
+
+    // Row-30 stood 400 below row-26's top after the prepend; the reader's 400
+    // is the whole move.
+    await expectRowTopAt(page, "row-30", 0);
+  });
+
+  test("six rows that load smaller than a view's worth hold the row under the top where it was when the reader scrolls half a view", async ({
+    page,
+  }) => {
+    await loadSixAndScrollDown(page, 200);
+
+    await expectRowTopAt(page, "row-26", 0);
+  });
+
+  test("a row measured at a place the capture does not reach is held live, not at its place from before the load", async ({
+    page,
+  }) => {
+    await open(page);
+    // Row-27 is a row of 50 that stays; rows 26 and 28 are placeholders of 200
+    // and 300 that load to 50 each; row-29 stays at 100.
+    const fromRow = await sizeLogLength(page);
+    await page.evaluate(() => {
+      if (window.__loadRows === undefined) throw new Error("no fixture");
+      window.__loadRows([{ index: 27, height: 50 }]);
+    });
+    await waitForRowSize(page, "row-27", 50, fromRow);
+    await becomePlaceholders(page, [
+      { index: 26, height: 200 },
+      { index: 28, height: 300 },
+    ]);
+    // The view's top is 200 above row-26's when the pass is deferred.
+    await writeScrollTop(page, 26 * ROW - 200);
+    await expectRowTopAt(page, "row-26", 200);
+    await expectRowTopAt(page, "row-29", 750);
+
+    // Both load to 50 and the list's own write lays the new sizes down. The
+    // reader's report then puts the view's top 160 below row-26's top, inside
+    // row-29, the first row after the two that loaded.
+    await loadUnderLock(page, {
+      changes: [
+        { index: 26, height: 50 },
+        { index: 28, height: 50 },
+      ],
+      readerDelta: -360,
+      structural: "prepend",
+      release: "own-write-first",
+      lockId: "row-24",
+    });
+
+    // Row-29 moved by the reader's scroll only: row-26's top is 160 above the
+    // view's, and 50 + 50 + 50 = 150 puts row-29's top 10 above it.
+    await expectRowTopAt(page, "row-29", -10);
+  });
+
+  test("a row that shares its top with a row of no height at the end of the capture is not held at its place from before the load", async ({
+    page,
+  }) => {
+    await open(page);
+    // Row-29 has no height and stays. Rows 26-28, 30 and 31 are placeholders
+    // of 200 that load to 100: row-30 starts where row-29 does.
+    const loading = [26, 27, 28, 30, 31];
+    await becomePlaceholders(page, [
+      ...loading.map((index) => ({ index, height: 200 })),
+      { index: 29, height: 0 },
+    ]);
+    // The view's top is 50 into row-26, off the row boundary.
+    await writeScrollTop(page, 26 * ROW + 50);
+    await expectRowTopAt(page, "row-26", -50);
+    await expectRowTopAt(page, "row-29", 550);
+    await expectRowTopAt(page, "row-30", 550);
+
+    await loadUnderLock(page, {
+      changes: loading.map((index) => ({ index, height: 100 })),
+      readerDelta: -300,
+      structural: "prepend",
+      release: "own-write-first",
+      lockId: "row-27",
+    });
+
+    // The view's top is 50 into row-30, which moved by the reader's scroll
+    // only.
+    await expectRowTopAt(page, "row-30", -50);
+  });
 });

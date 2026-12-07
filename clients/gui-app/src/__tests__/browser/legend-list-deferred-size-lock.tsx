@@ -54,7 +54,8 @@ import { isRecord } from "@/lib/editor/prosemirror-json";
  * `__makePlaceholders` swaps rows to a placeholder, and `__loadRows` swaps
  * rows from a placeholder to their content, each in one content commit with a
  * new height. The list counts a row's type when it measures it, so a row is
- * made a placeholder and measured before it loads.
+ * made a placeholder and measured before it loads. A row given height 0 is
+ * truly 0px tall: no padding, no border.
  */
 
 /** What an armed run does once the measure has deferred its pass. */
@@ -512,8 +513,11 @@ export function Harness() {
           style={{
             height: item.height,
             boxSizing: "border-box",
-            borderBottom: "1px solid #ccc",
-            padding: 8,
+            // A row of no height has no padding and no border either, or it
+            // would still measure 17px.
+            borderBottom: item.height === 0 ? "none" : "1px solid #ccc",
+            padding: item.height === 0 ? 0 : 8,
+            overflow: item.height === 0 ? "hidden" : "visible",
           }}
         >
           {item.kind === "placeholder" ? (
