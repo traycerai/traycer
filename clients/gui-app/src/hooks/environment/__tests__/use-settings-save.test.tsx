@@ -3951,7 +3951,7 @@ describe("on a computer running Personal", () => {
       expect(harness.saveRequests).toEqual([]);
     });
 
-    it("writes an account's Remove to the service while the save memory is not yet the signed-in account's", async () => {
+    it("writes an account's Remove to the service when the signed-in account's save memory is installed while the computer's list is read", async () => {
       const harness = namedProfileHarness(true);
       const { result } = renderHook(
         () => useRemoveProviderProfileForClient(harness.client),
@@ -3961,12 +3961,20 @@ describe("on a computer running Personal", () => {
       useSettingsSaveMemoryStore.persist.setOptions({
         name: settingsSaveMemoryKey(ACCOUNT_B),
       });
+      const listAnswered = deferred<void>();
+      harness.state.providersListGate = listAnswered;
 
+      const removing = result.current.mutateAsync({
+        providerId: "claude-code",
+        profileId: "p1",
+      });
+      await waitFor(() => expect(harness.state.providersListGate).toBeNull());
+      useSettingsSaveMemoryStore.persist.setOptions({
+        name: settingsSaveMemoryKey(ACCOUNT_A),
+      });
+      listAnswered.resolve(undefined);
       await act(async () => {
-        await result.current.mutateAsync({
-          providerId: "claude-code",
-          profileId: "p1",
-        });
+        await removing;
       });
 
       expect(itemWrites(harness)).toHaveLength(1);

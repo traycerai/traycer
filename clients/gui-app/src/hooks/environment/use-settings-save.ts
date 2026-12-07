@@ -273,21 +273,28 @@ function rowsReader(
     );
 }
 
-function followPress(
+async function followPress(
   scope: SaveScope,
   operation: SaveOperation,
   save: SettingsSave,
   accountId: string | null,
 ): Promise<PendingSettingsSave> {
   // Where such an act goes is the computer's to say, never authn's host row,
-  // which a move or a Stop clears before the act reaches the computer.
+  // which a move or a Stop clears before the act reaches the computer. It
+  // remembers nothing, so the account's memory has no say in it.
   if (scope.runsPersonal && isComputerNamedSave(save)) {
     return followNamedItem(scope, operation, save);
   }
   // A hold is remembered in the signed-in account's memory: until that memory
-  // is installed, no other save is followed.
-  if (accountId === null) return Promise.resolve(NOTHING_TO_FOLLOW);
-  return followSave(scope, operation, save, accountId);
+  // is installed, no other save is followed, and once it is no longer
+  // installed, the hold is not sent.
+  if (accountId === null) return NOTHING_TO_FOLLOW;
+  const pending = await followSave(scope, operation, save, accountId).catch(
+    () => NOTHING_TO_FOLLOW,
+  );
+  if (scope.coordinator.account() === accountId) return pending;
+  if (pending.kind === "send") pending.failed();
+  return { kind: "abandoned", method: save.method };
 }
 
 async function followSave(
@@ -721,24 +728,17 @@ export function useSettingsSave(
         return { kind: "abandoned", method: save.method };
       }
       if (sentOn !== scope.hostId) return NOTHING_TO_FOLLOW;
-      const accountId = scope.coordinator.account();
       const operation: SaveOperation = {
         cloud: pressedOn,
         order: scope.ledger.take(),
       };
-      let pending: PendingSettingsSave;
-      try {
-        pending = await followPress(scope, operation, save, accountId);
-      } catch {
-        pending = NOTHING_TO_FOLLOW;
-      }
-      if (
-        pressedOn.onOriginSignIn() &&
-        isEditorsAccount() &&
-        scope.coordinator.account() === accountId
-      ) {
-        return pending;
-      }
+      const pending = await followPress(
+        scope,
+        operation,
+        save,
+        scope.coordinator.account(),
+      );
+      if (pressedOn.onOriginSignIn() && isEditorsAccount()) return pending;
       // Pressed on a sign-in that has ended: not sent, and its remembered record is not out.
       if (pending.kind === "send") pending.failed();
       return { kind: "abandoned", method: save.method };
