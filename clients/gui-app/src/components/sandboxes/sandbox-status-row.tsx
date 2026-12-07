@@ -205,7 +205,7 @@ export function SandboxOpenStopButtonsView(props: {
   readonly name: string;
   readonly openOffered: boolean;
   readonly stopOffered: boolean;
-  /** An action on this sandbox is in flight: both buttons hold. */
+  /** A lifecycle operation is in flight. */
   readonly pending: boolean;
   /** That action is Stop, which shows it on its own button. */
   readonly stopPending: boolean;
@@ -221,7 +221,6 @@ export function SandboxOpenStopButtonsView(props: {
           // beside it; alone, Open is the quiet outline every resting row has.
           variant={props.stopOffered ? "default" : "outline"}
           size="sm"
-          disabled={props.pending}
           aria-label={`Open ${props.name}`}
           data-testid="sandbox-status-row-open"
           onClick={props.onOpen}

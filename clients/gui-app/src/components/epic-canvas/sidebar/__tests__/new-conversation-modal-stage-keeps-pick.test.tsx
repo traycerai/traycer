@@ -255,10 +255,6 @@ vi.mock("@/components/composer/use-staged-sandbox-send", () => ({
   useStagedSandboxSend: () => ({ intercept: () => false, line: null }),
   useStagedSandboxHandoff: () => undefined,
 }));
-vi.mock("@/hooks/sandboxes/use-team-sandbox-harness-blocked", () => ({
-  useTeamSandboxHarnessGate: () => () => false,
-  useTeamSandboxHarnessBlocked: () => false,
-}));
 vi.mock("@/hooks/composer/use-composer-mirror-line", () => ({
   useComposerMirrorLine: () => ({ notice: null, markSeen: () => undefined }),
 }));

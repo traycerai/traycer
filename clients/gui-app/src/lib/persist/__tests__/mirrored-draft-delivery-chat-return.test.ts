@@ -20,6 +20,7 @@ import {
   HELD_LANDING_SEND_DEADLINE_MS,
 } from "@traycer-clients/shared/landing-send-operations";
 import { expect, it, vi } from "vitest";
+import type { CanvasAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -194,96 +195,165 @@ it("returns a refused sandbox fallback to its chat composer and owes the origina
   ).not.toContain(messageId);
 });
 
-it("saves a sandbox opening as a draft when its source modal is closed", async () => {
-  const { main, ledger } = await start();
-  const sends = await UndeliveredSendsTestMain.attach({
-    service: main.service,
-    folder: main.directory,
-    clock: ledger.clock,
-    fs: new FaultyLandingSendsFs(),
-    staleTombstonesKept: UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
-  });
-  try {
-    const renderer = await openRendererBeforeSnapshot(
-      main,
-      ledger,
-      "sandbox-opening",
-      sends,
-    );
-    const { markMintedUndeliveredSend } =
-      await import("@/lib/persist/undelivered-sends-port");
-    const draft = await seedMirroredModalDraft(renderer, "sandbox-modal");
-    await main.flush();
-    const sandboxSendId = crypto.randomUUID();
-    const draftDeliveries = [{ ...draft, sandboxSendId }];
-    expect(
-      renderer.port.reserveDesktopSandboxDraft(
-        sandboxSendId,
-        address.epicId,
-        target.accountId,
-        draftDeliveries,
-      ),
-    ).toBe(true);
-    const { persistKey, STORE_KEYS } = await import("@/lib/persist");
-    const { recordMapStorageKey } = await import("@/lib/persist/keys");
-    const mailboxKey = recordMapStorageKey(
-      persistKey(STORE_KEYS.pendingSandboxSend),
-      sandboxSendId,
-    );
-    markMintedUndeliveredSend(mailboxKey);
-    const { usePendingSandboxSendStore } =
-      await import("@/stores/sandboxes/pending-sandbox-send-store");
-    usePendingSandboxSendStore.getState().add(
-      pendingSend({
-        id: sandboxSendId,
-        userId: target.accountId,
-        epicId: address.epicId,
-        request: { kind: "chat", parentId: null, placement: null },
-        draftDeliveries,
-      }),
-    );
-    await main.flush();
-    expect(JSON.parse(sends.read(mailboxKey) ?? "null")).toMatchObject({
-      id: sandboxSendId,
-      content: MESSAGE_CONTENT,
+it.each(["closed", "open"] as const)(
+  "returns a sandbox opening whose task composer is %s",
+  async (composer) => {
+    const { main, ledger } = await start();
+    const sendsFs = new FaultyLandingSendsFs();
+    const sends = await UndeliveredSendsTestMain.attach({
+      service: main.service,
+      folder: main.directory,
+      clock: ledger.clock,
+      fs: sendsFs,
+      staleTombstonesKept: UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
     });
-
-    const { window } = await openRecoveryDrafts(ledger, "sandbox-opening");
-    renderer.port.installDesktopLandingSends(window.landingSends);
-    const { returnPendingSandboxSend, pendingSandboxRecoveryDraftId } =
-      await import("@/lib/sandboxes/pending-sandbox-send");
-    const { holdPendingSandboxSendOwnership } =
-      await import("@/lib/sandboxes/pending-sandbox-send-ownership");
-    cleanup.push(installFifoTakeLocks().restore);
-    const owner = holdPendingSandboxSendOwnership(sandboxSendId);
-    cleanup.push(owner.release);
-    expect(await owner.ready).toBe(true);
-    const recoveryId = pendingSandboxRecoveryDraftId(sandboxSendId);
-    expect(returnPendingSandboxSend(sandboxSendId)).toEqual({
-      kind: "landing-draft",
-      draftId: recoveryId,
-    });
-    const modal = await import("@/stores/epics/new-conversation-modal-store");
-    await vi.waitFor(async () => {
-      await ledger.disk.flush();
+    try {
+      const renderer = await openRendererBeforeSnapshot(
+        main,
+        ledger,
+        "sandbox-opening",
+        sends,
+      );
+      const { markMintedUndeliveredSend } =
+        await import("@/lib/persist/undelivered-sends-port");
+      const draft = await seedMirroredModalDraft(renderer, "sandbox-modal");
       await main.flush();
-      expect(window.firstSnapshot().landingDrafts).toMatchObject([
-        { id: recoveryId, closed: true, content: MESSAGE_CONTENT },
-      ]);
-      expect(ledger.view().deliveries).toMatchObject([
-        { draftId: draft.draftId, deleteTarget: target },
-      ]);
-      expect(sends.read(mailboxKey)).toBe("null");
+      const capture: CanvasAnnotationRecord = {
+        kind: "browser-annotation",
+        annotationId: "desktop-capture",
+        source: {
+          kind: "canvas",
+          artifactId: "artifact",
+          artifactTitle: "Board",
+          boardPath: "board.html",
+          canvasPage: null,
+        },
+        capturedAt: 1,
+        comment: "Check this element",
+        counts: { elements: 0, regions: 1, strokes: 0 },
+        elements: [],
+        imageHash: null,
+        imageFileName: null,
+        droppedElementCount: 0,
+      };
+      const sandboxSendId = crypto.randomUUID();
+      const draftDeliveries = [{ ...draft, sandboxSendId }];
       expect(
-        modal.useNewConversationModalStore.getState().draftPatchesByEpicId[
-          address.epicId
-        ]?.content,
-      ).toBeUndefined();
-    });
-  } finally {
-    await sends.close();
-  }
-});
+        renderer.port.reserveDesktopSandboxDraft(
+          sandboxSendId,
+          address.epicId,
+          target.accountId,
+          draftDeliveries,
+        ),
+      ).toBe(true);
+      const { persistKey, STORE_KEYS } = await import("@/lib/persist");
+      const { recordMapStorageKey } = await import("@/lib/persist/keys");
+      const mailboxKey = recordMapStorageKey(
+        persistKey(STORE_KEYS.pendingSandboxSend),
+        sandboxSendId,
+      );
+      markMintedUndeliveredSend(mailboxKey);
+      const { usePendingSandboxSendStore } =
+        await import("@/stores/sandboxes/pending-sandbox-send-store");
+      usePendingSandboxSendStore.getState().add(
+        pendingSend({
+          id: sandboxSendId,
+          userId: target.accountId,
+          epicId: address.epicId,
+          request: {
+            kind: "chat",
+            parentId: null,
+            placement: null,
+            ...(composer === "open" ? { browserAnnotations: [capture] } : {}),
+          },
+          draftDeliveries,
+        }),
+      );
+      await main.flush();
+      expect(JSON.parse(sends.read(mailboxKey) ?? "null")).toMatchObject({
+        id: sandboxSendId,
+        content: MESSAGE_CONTENT,
+      });
+
+      const { window } = await openRecoveryDrafts(ledger, "sandbox-opening");
+      renderer.port.installDesktopLandingSends(window.landingSends);
+      const {
+        returnPendingSandboxSend,
+        pendingSandboxRecoveryDraftId,
+        resumePendingSandboxMessageReturn,
+      } = await import("@/lib/sandboxes/pending-sandbox-send");
+      const { holdPendingSandboxSendOwnership } =
+        await import("@/lib/sandboxes/pending-sandbox-send-ownership");
+      cleanup.push(installFifoTakeLocks().restore);
+      const owner = holdPendingSandboxSendOwnership(sandboxSendId);
+      cleanup.push(owner.release);
+      expect(await owner.ready).toBe(true);
+      const modal = await import("@/stores/epics/new-conversation-modal-store");
+      if (composer === "open") {
+        renderer.mirror.bindNewChatDraftHost(address.epicId, target.hostId);
+        sendsFs.failNext = "write";
+        expect(returnPendingSandboxSend(sandboxSendId)).toEqual({
+          kind: "none",
+        });
+        expect(sendsFs.failNext).toBeNull();
+        expect(sends.read(mailboxKey)).not.toContain("returnRequested");
+        expect(modal.readNewConversationAnnotations(address.epicId)).toEqual(
+          [],
+        );
+        expect(ledger.view().deliveries).toEqual([]);
+
+        const saving = Promise.withResolvers<void>();
+        const awaitDurable = main.service.awaitDurable.bind(main.service);
+        vi.spyOn(main.service, "awaitDurable").mockImplementation((request) => {
+          saving.resolve();
+          return awaitDurable(request);
+        });
+        expect(returnPendingSandboxSend(sandboxSendId)).toMatchObject({
+          kind: "task",
+          epicId: address.epicId,
+        });
+        const returned = resumePendingSandboxMessageReturn(sandboxSendId);
+        await saving.promise;
+        expect(sends.read(mailboxKey)).not.toBe("null");
+        await main.flush();
+        expect(await returned).toMatchObject({
+          kind: "task",
+          epicId: address.epicId,
+        });
+        await openRenderer(main, ledger, "sandbox-return-reader");
+        const reloadedModal =
+          await import("@/stores/epics/new-conversation-modal-store");
+        expect(
+          reloadedModal.readNewConversationAnnotations(address.epicId),
+        ).toEqual([capture]);
+        return;
+      }
+      const recoveryId = pendingSandboxRecoveryDraftId(sandboxSendId);
+      expect(returnPendingSandboxSend(sandboxSendId)).toEqual({
+        kind: "landing-draft",
+        draftId: recoveryId,
+      });
+      await vi.waitFor(async () => {
+        await ledger.disk.flush();
+        await main.flush();
+        expect(window.firstSnapshot().landingDrafts).toMatchObject([
+          { id: recoveryId, closed: true, content: MESSAGE_CONTENT },
+        ]);
+        expect(ledger.view().deliveries).toMatchObject([
+          { draftId: draft.draftId, deleteTarget: target },
+        ]);
+        expect(sends.read(mailboxKey)).toBe("null");
+        expect(
+          modal.useNewConversationModalStore.getState().draftPatchesByEpicId[
+            address.epicId
+          ]?.content,
+        ).toBeUndefined();
+      });
+    } finally {
+      await sends.close();
+    }
+  },
+);
 
 it("keeps a bound sandbox take and mailbox until the composer batch is durable", async () => {
   const { main, ledger } = await start();

@@ -18,6 +18,7 @@ import {
   type SandboxLifecycleVerbFetchResult,
   type SandboxWakeOutcome,
   type SandboxCreateFetchResult,
+  WINDOWS_SANDBOX_CREATE_READY_TIMEOUT_MS,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import {
   SANDBOX_REFUSAL_CODE_ENVIRONMENT_NOT_FOUND,
@@ -95,6 +96,10 @@ import {
  * then covers the settle that follows it.
  */
 export const STAGED_CREATE_BUDGET_MS = 360_000;
+const STAGED_CREATE_FALLBACK_MS = {
+  linux: STAGED_CREATE_BUDGET_MS,
+  windows: WINDOWS_SANDBOX_CREATE_READY_TIMEOUT_MS,
+};
 /** Past this the line reads "taking longer than usual". */
 export const STAGED_TAKING_LONGER_MS = 90_000;
 const POLL_INTERVAL_MS = 2_000;
@@ -315,12 +320,18 @@ async function prepareRun(
     };
   }
   const attempt = fresh ? null : (stage.createAttempt ?? null);
+  const fallbackBudgetMs = STAGED_CREATE_FALLBACK_MS[stage.target.shape.os];
   const prepared =
     sandboxAlreadyMade(stage, fresh, run.resume) === null
-      ? await prepareCreate(stage.target, deps, attempt?.budgetMs ?? null)
+      ? await prepareCreate(
+          stage.target,
+          deps,
+          attempt?.budgetMs ?? null,
+          fallbackBudgetMs,
+        )
       : {
           environmentId: null,
-          budgetMs: attempt?.budgetMs ?? STAGED_CREATE_BUDGET_MS,
+          budgetMs: attempt?.budgetMs ?? fallbackBudgetMs,
         };
   if (
     prepared === null ||
@@ -341,6 +352,7 @@ async function prepareCreate(
   target: Extract<StagedSandboxTarget, { kind: "new" }>,
   deps: StagedSandboxRunDeps,
   retainedBudgetMs: number | null,
+  fallbackBudgetMs: number,
 ): Promise<PreparedCreate | null> {
   const environmentId = await environmentIdFor(target, deps);
   if (environmentId === undefined) return null;
@@ -371,7 +383,7 @@ async function prepareCreate(
     catalogue === null ? null : stageProviderForShape(catalogue, target.shape);
   return {
     environmentId,
-    budgetMs: Math.max(STAGED_CREATE_BUDGET_MS, entry?.createBudgetMs ?? 0),
+    budgetMs: Math.max(fallbackBudgetMs, entry?.createBudgetMs ?? 0),
   };
 }
 

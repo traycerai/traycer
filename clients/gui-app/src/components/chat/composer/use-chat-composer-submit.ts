@@ -923,6 +923,19 @@ export function useChatComposerSubmit(
             annotationRecords.length === 0
               ? EMPTY_ANNOTATION_IMAGES
               : await resolveAnnotationImageAtoms(annotationRecords);
+          if (annotationImages === "timed-out") {
+            reportableErrorToast(
+              "The capture's image didn't load in time.",
+              { description: "The capture is kept. Try sending again." },
+              {
+                title: "Annotation image read timed out",
+                message: null,
+                code: null,
+                source: "Chat composer",
+              },
+            );
+            return;
+          }
           if (annotationImages === null) {
             reportableErrorToast(
               "Couldn't attach the annotation image.",

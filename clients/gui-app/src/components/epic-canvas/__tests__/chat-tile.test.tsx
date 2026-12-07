@@ -4473,7 +4473,6 @@ describe("<ChatTile />", () => {
     });
     sandboxCatalogueTestState.catalogue = {
       providers: [],
-      offeredAgents: ["codex"],
     };
     harness.teardown();
     chatHarness.teardown();
@@ -8463,10 +8462,8 @@ describe("<ChatTile />", () => {
     }
     liveTile.unmount();
 
-    // The send wakes the sandbox only for an agent the catalogue offers.
     sandboxCatalogueTestState.catalogue = {
       providers: [],
-      offeredAgents: ["codex"],
     };
     renderRestingCopy(handle);
 
@@ -8532,7 +8529,6 @@ describe("<ChatTile />", () => {
       ];
       sandboxCatalogueTestState.catalogue = {
         providers: [],
-        offeredAgents: ["codex"],
       };
       renderChatTile();
       await waitForChatTileLoaded();
@@ -8597,7 +8593,7 @@ describe("<ChatTile />", () => {
     },
   );
 
-  it("offers a created sandbox's actions to the chat's owner and none of them to a viewer", async () => {
+  it("offers Open on created sandboxes to owners and viewers, with Stop available only to the owner", async () => {
     // The binding carries the sandbox verbs a Stop is sent through. Its list
     // read has to answer, or a row reads as kept from before a failed one.
     poolChatRoutingTestState.directoryEnabled = true;
@@ -8654,7 +8650,7 @@ describe("<ChatTile />", () => {
       awake: ["Open box-awake", "Stop box-awake"],
       suspended: ["Open box-suspended"],
       stopped: ["Open box-stopped"],
-      failed: [],
+      failed: ["Open box-failed"],
     };
     /** The cards come in call order; the dock's rows, made together, by id. */
     const expectOffered = (offered: Offered): void => {
@@ -8721,7 +8717,12 @@ describe("<ChatTile />", () => {
     snapshotFor("viewer");
     await waitFor(() => {
       expect(screen.queryByTestId("sandbox-confirm-stop")).toBeNull();
-      expectOffered({ awake: [], suspended: [], stopped: [], failed: [] });
+      expectOffered({
+        awake: ["Open box-awake"],
+        suspended: ["Open box-suspended"],
+        stopped: ["Open box-stopped"],
+        failed: ["Open box-failed"],
+      });
     });
   });
 
@@ -8736,7 +8737,6 @@ describe("<ChatTile />", () => {
     ];
     sandboxCatalogueTestState.catalogue = {
       providers: [],
-      offeredAgents: ["codex"],
     };
     renderChatTile();
     await waitForChatTileLoaded();
@@ -8892,7 +8892,6 @@ describe("<ChatTile />", () => {
     liveTile.unmount();
     sandboxCatalogueTestState.catalogue = {
       providers: [],
-      offeredAgents: ["codex"],
     };
 
     renderServedAtRest(handle);

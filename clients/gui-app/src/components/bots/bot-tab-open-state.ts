@@ -32,9 +32,8 @@ export function botPausedCopy(
         text: `Paused: the host this bot runs on is away, and this one doesn't run ${environmentLabel}'s bots. Messages you send are delivered when it's back.`,
         retry: false,
       };
-    // Neither answer says the bot is stopped - a teammate's machine is outside
-    // this reader's directory even while it runs - so the copy states only
-    // what the reader gets here: the channel, and posts that reach the bot.
+    // The legacy sandbox pause shares copy with a bot whose host is outside
+    // this reader's directory. The channel and posting are still available.
     case "bound-to-sandbox":
     case "bound-host-not-observable":
       return {
