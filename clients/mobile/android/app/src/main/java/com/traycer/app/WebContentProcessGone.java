@@ -92,11 +92,13 @@ final class WebContentProcessGone {
             writing.delete();
             return;
         }
-        makeRoom(directory, options.getMaxCacheItems());
-        if (!writing.renameTo(new File(directory, name))) {
+        File published = new File(directory, name);
+        if (!writing.renameTo(published)) {
             options.getLogger().log(SentryLevel.ERROR, "Could not store the web view report");
             writing.delete();
+            return;
         }
+        pruneOldest(directory, options.getMaxCacheItems(), published);
     }
 
     /**
@@ -114,14 +116,22 @@ final class WebContentProcessGone {
 
     /**
      * The SDK caps its cache (`maxCacheItems`) on its own writes only, so an
-     * offline crash loop could grow the folder without bound. At the cap the
-     * oldest reports go, as the SDK's own rotation drops its oldest for new
-     * ones: this incident is always kept.
+     * offline crash loop could grow the folder without bound. Over the cap
+     * the oldest reports go, never the one just published, as the SDK's own
+     * rotation drops its oldest for new ones. Pruning runs after publishing:
+     * a process that dies in between leaves the folder one over the cap,
+     * which the SDK sends all the same, and never loses an old report for a
+     * new one that was not stored.
      */
-    private static void makeRoom(File directory, int maxItems) {
+    private static void pruneOldest(File directory, int maxItems, File published) {
         File[] stored = files(directory, EnvelopeCache.SUFFIX_ENVELOPE_FILE);
         Arrays.sort(stored, Comparator.comparingLong(File::lastModified));
-        for (int i = 0; i <= stored.length - maxItems; i++) stored[i].delete();
+        int excess = stored.length - maxItems;
+        for (int i = 0; i < stored.length && excess > 0; i++) {
+            if (stored[i].equals(published)) continue;
+            stored[i].delete();
+            excess--;
+        }
     }
 
     private static File[] files(File directory, String suffix) {
