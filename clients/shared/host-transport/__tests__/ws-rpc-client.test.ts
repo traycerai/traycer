@@ -2881,9 +2881,9 @@ describe("WsRpcClient", () => {
       expect(dialOutcomes(recorder)).toEqual(["reportDialIndeterminate"]);
     });
 
-    // Boundary pin, not a defect repro: this one passes on the unfixed tree.
-    // It records WHY a self-closed dial is reachable only mid-dial, so a refactor that moves
-    // the early abort check reddens here instead of silently widening it.
+    // Boundary pin: the early abort check runs before the socket is built, so
+    // an already-aborted authority never dials and a self-closed dial is
+    // reachable only mid-dial.
     it("an already-aborted authority never dials, so it cannot report against a host", async () => {
       const { sockets, recorder, client } = makeDialScenario("req-abort-early");
       const lifetime = new AbortController();
@@ -2900,10 +2900,11 @@ describe("WsRpcClient", () => {
     });
 
     it("a host-initiated close before open is still reported as a refusal", async () => {
-      const { sockets, recorder, client } = makeDialScenario("req-refused");
+      const { sockets, nextSocket, recorder, client } =
+        makeDialScenario("req-refused");
+      const created = nextSocket();
       const pending = requestWithSignal(client, new AbortController().signal);
-      await flush();
-      expect(sockets).toHaveLength(1);
+      await created;
 
       // Nobody on this side asked for this: the connection was refused, or
       // something answered and hung up before the handshake.
@@ -2921,12 +2922,12 @@ describe("WsRpcClient", () => {
     // `erroredBeforeOpen` this refusal is misreported as `indeterminate` and
     // silently dropped from death detection.
     it("a pre-open error, followed by our own close() reacting to it, is still reported as a refusal", async () => {
-      const { sockets, recorder, client } = makeDialScenario(
+      const { sockets, nextSocket, recorder, client } = makeDialScenario(
         "req-error-then-own-close",
       );
+      const created = nextSocket();
       const pending = requestWithSignal(client, new AbortController().signal);
-      await flush();
-      expect(sockets).toHaveLength(1);
+      await created;
 
       sockets[0].socket.fireError("connection refused");
       // Awaiting the rejection lets `request()`'s `finally` run to completion,
@@ -3001,6 +3002,7 @@ describe("WsRpcClient", () => {
           const created = nextSocket();
           const pending = requestWithSignal(rpc, lifetime.signal);
           await created;
+          expect(sockets).toHaveLength(n + 1);
           sockets[n].socket.failsHandshakeWhenClosed = true;
           lifetime.abort("query-unmounted");
           await expect(pending).rejects.toBeInstanceOf(HostRequestAbortedError);
