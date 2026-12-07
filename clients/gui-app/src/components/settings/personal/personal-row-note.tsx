@@ -1,12 +1,10 @@
 import type { ReactNode } from "react";
-import { classifyCredential } from "@traycer/protocol/environment/credential-rule";
 import type { PersonalRowNote } from "@/components/settings/personal/personal-page-context";
 import { Button } from "@/components/ui/button";
 
 /**
  * A row's note: "Pending", or "dev-box uses: error · Use everywhere"
- * where this host keeps its own value. A value that looks like a key is
- * never shown.
+ * where this host keeps its own value.
  */
 export function PersonalRowNoteText(props: {
   readonly name: string;
@@ -16,14 +14,9 @@ export function PersonalRowNoteText(props: {
 }): ReactNode {
   const { note } = props;
   if (note.kind === "pending") return "Pending";
-  const keyShaped = classifyCredential({
-    name: props.name,
-    value: note.value,
-  }).credentialLike;
   return (
     <span data-testid="env-row-own-value">
-      {note.hostName} uses:{" "}
-      <span className="font-mono">{keyShaped ? "••••••••" : note.value}</span>
+      {note.hostName} uses: <span className="font-mono">{note.value}</span>
       {" · "}
       <Button
         type="button"

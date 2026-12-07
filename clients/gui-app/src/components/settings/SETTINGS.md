@@ -1327,18 +1327,17 @@ upload is on record there (a plane `shared_unrecorded`), else Personal's review
 (Team ▸ Review), or Secrets with no computer to read; on a page read from the
 sign-in service it opens Personal's review. A variable is saved as typed, whatever its name or value, on
 Variables and on a provider's Env tab, on every host a sandbox included,
-whether or not a secret declares the same name. A value
-already saved that looks like a key (`classifyCredential`) shows as dots with
-Remove, never in a field, on every Variables and Env list (Personal, a team, a
-Local row). On the host a
+whether or not a secret declares the same name. A saved value is shown in its
+field and can be edited, whatever it looks like, on every Variables and Env
+list (Personal, a team, a Local row), desktop and phone. On the host a
 provider-variable notice came from, "Keep dev-box's value on dev-box" writes
 the value that host has now as its own (`config.env.localOverride.set`, the
 value read as the page reads it: `providers.list`) and
 then undoes the change everywhere; an undo that is refused leaves the kept
 value, equal to the current one, and the row says why. A
 provider-variable row this host keeps its own value for shows the shared
-value with "dev-box uses: error · Use everywhere" beneath (dots for a value
-that looks like a key), and its Set and Remove change
+value with "dev-box uses: error · Use everywhere" beneath, and its Set and
+Remove change
 the shared value only. Use everywhere saves the host's value as the shared one
 and then clears the host's own (`config.env.localOverride.clear`); the host's
 own value is otherwise changed under Access and setup ▸ This host's own

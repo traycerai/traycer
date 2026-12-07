@@ -75,7 +75,6 @@ import {
   render,
   screen,
   waitFor,
-  within,
   type RenderResult,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -563,51 +562,51 @@ describe("ProviderEnvOverridesSection on a Personal page with a held value", () 
     expect(screen.queryByTestId("env-key-refusal")).toBeNull();
   });
 
-  it("masks a saved key-shaped own key variable and leaves it saved", async () => {
+  it("shows a saved key-shaped own key variable in its field and saves an edit", async () => {
     renderProviderEnvTab("kiro", [{ key: "KIRO_API_KEY", value: HELD_VALUE }]);
 
-    const row = await screen.findByTestId("env-masked-row");
-    expect(within(row).getByTestId("env-masked-value").textContent).toBe(
-      "••••••••",
-    );
-    expect(screen.getByLabelText("KIRO_API_KEY is hidden")).toBeTruthy();
-    expect(screen.queryByLabelText("Value for KIRO_API_KEY")).toBeNull();
-    expect(screen.queryByLabelText("Name for KIRO_API_KEY")).toBeNull();
-    expect(screen.queryByDisplayValue(HELD_VALUE)).toBeNull();
-    expect(document.body.textContent).not.toContain(HELD_VALUE);
-    expect(within(row).queryByTestId("env-key-refusal")).toBeNull();
+    const field = await screen.findByLabelText("Value for KIRO_API_KEY");
+    expect(field).toHaveProperty("value", HELD_VALUE);
     expect(mocks.setOverrideMutate).not.toHaveBeenCalled();
+
+    fireEvent.change(field, { target: { value: "sk-replacement-value" } });
+    fireEvent.blur(field);
+
+    await waitFor(() =>
+      expect(mocks.setOverrideMutate).toHaveBeenCalledTimes(1),
+    );
+    expect(mocks.setOverrideMutate.mock.calls[0]?.[0]).toEqual({
+      providerId: "kiro",
+      key: "KIRO_API_KEY",
+      value: "sk-replacement-value",
+      executableWriteGrant: null,
+    });
     expect(mocks.deleteOverrideMutate).not.toHaveBeenCalled();
   });
 
-  it("masks a saved key-shaped value and leaves it saved", async () => {
+  it("shows a saved key-shaped value in its field and leaves it saved", async () => {
     renderProviderEnvTab("claude-code", [
       { key: "ANTHROPIC_API_KEY", value: HELD_VALUE },
     ]);
 
-    const row = await screen.findByTestId("env-masked-row");
-    expect(within(row).getByTestId("env-masked-value").textContent).toBe(
-      "••••••••",
-    );
-    expect(screen.queryByDisplayValue(HELD_VALUE)).toBeNull();
-    expect(screen.queryByLabelText("Value for ANTHROPIC_API_KEY")).toBeNull();
-    expect(within(row).queryByTestId("env-key-refusal")).toBeNull();
+    expect(
+      await screen.findByLabelText("Value for ANTHROPIC_API_KEY"),
+    ).toHaveProperty("value", HELD_VALUE);
     expect(screen.queryByTestId("add-secret-dialog")).toBeNull();
     expect(mocks.setOverrideMutate).not.toHaveBeenCalled();
     expect(mocks.deleteOverrideMutate).not.toHaveBeenCalled();
   });
 
-  it("keeps an ordinary saved value editable, with no masked row", async () => {
+  it("keeps an ordinary saved value editable", async () => {
     renderProviderEnvTab("kiro", [
       { key: "KIRO_BASE_URL", value: "https://example.invalid" },
     ]);
 
     const field = await screen.findByLabelText("Value for KIRO_BASE_URL");
     expect((field as HTMLInputElement).value).toBe("https://example.invalid");
-    expect(screen.queryByTestId("env-masked-row")).toBeNull();
   });
 
-  it("removes a masked row by its key", async () => {
+  it("removes a saved key-shaped row by its key", async () => {
     renderProviderEnvTab("kiro", [{ key: "KIRO_API_KEY", value: HELD_VALUE }]);
 
     fireEvent.click(
@@ -684,22 +683,20 @@ describe("ProviderEnvOverridesSection on a Personal page with a held value", () 
     };
 
     // Nothing binds a secret to a name in one provider's env, so a saved
-    // key-shaped value there stays this provider's own masked value —
+    // key-shaped value there stays this provider's own value, shown in its
+    // field —
     // whether or not a Personal secret of that name exists.
     it.each([
       ["with no secret of that name", []],
       ["with a secret of that name", [secretSettingIt]],
     ] as const)(
-      "masks a saved key-shaped value %s",
+      "shows a saved key-shaped value in its field %s",
       async (_label, secrets) => {
         renderClaudeEnvTab({ localOverrides: [], secrets }, TOKEN_ROW);
 
-        const row = await screen.findByTestId("env-masked-row");
-        expect(within(row).getByTestId("env-masked-value").textContent).toBe(
-          "••••••••",
-        );
-        expect(within(row).queryByTestId("env-key-refusal")).toBeNull();
-        expect(document.body.textContent).not.toContain(HELD_VALUE);
+        expect(
+          await screen.findByLabelText("Value for ANTHROPIC_AUTH_TOKEN"),
+        ).toHaveProperty("value", HELD_VALUE);
       },
     );
 

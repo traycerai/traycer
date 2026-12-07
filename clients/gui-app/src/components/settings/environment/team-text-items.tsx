@@ -24,8 +24,6 @@ import { configurationTextValueSchema } from "@/hooks/environment/team/configura
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
 import { isPlainEnter } from "@/lib/keybindings/plain-enter";
 import { cn } from "@/lib/utils";
-import { HiddenVariableValue } from "@/components/settings/panels/env-override-editor";
-import { classifyCredential } from "@traycer/protocol/environment/credential-rule";
 import { useCanEditConfiguration } from "./configuration-source";
 
 import {
@@ -109,10 +107,7 @@ export function TeamTextItems(props: {
           <ul className="divide-y divide-border/40">
             {fresh === null ? null : (
               <li>
-                <AcceptedNewTextItem
-                  write={fresh}
-                  providerId={props.providerId}
-                />
+                <AcceptedNewTextItem write={fresh} />
               </li>
             )}
             {rows.map((item) => (
@@ -218,14 +213,9 @@ function TeamTextHeader(): ReactNode {
 
 function AcceptedNewTextItem(props: {
   readonly write: ConfigurationItemWrite;
-  readonly providerId: string | null;
 }): ReactNode {
   const phone = useIsSmallViewport();
   const value = configurationTextValueSchema.parse(props.write.value).value;
-  const masked = classifyCredential({
-    name: storedName(props.write.key, props.providerId),
-    value,
-  }).credentialLike;
   return (
     <section
       aria-label={props.write.key}
@@ -234,16 +224,7 @@ function AcceptedNewTextItem(props: {
       {phone ? (
         <VariablePhoneRow
           name={props.write.key}
-          value={
-            masked ? (
-              <HiddenVariableValue
-                name={props.write.key}
-                className={undefined}
-              />
-            ) : (
-              value
-            )
-          }
+          value={value}
           badge={null}
           disabled
           onEdit={null}
@@ -253,29 +234,14 @@ function AcceptedNewTextItem(props: {
           <span className="truncate font-mono text-ui-xs text-foreground">
             {props.write.key}
           </span>
-          <TextValue name={props.write.key} value={value} masked={masked} />
+          <TextValue value={value} />
         </div>
       )}
     </section>
   );
 }
 
-/** A value shown as text, or dots when it looks like a key. */
-function TextValue(props: {
-  readonly name: string;
-  readonly value: string;
-  readonly masked: boolean;
-}): ReactNode {
-  if (props.masked)
-    return (
-      <HiddenVariableValue
-        name={props.name}
-        className={cn(
-          VALUE_FIELD_PLACEMENT,
-          "font-mono text-ui-xs text-muted-foreground",
-        )}
-      />
-    );
+function TextValue(props: { readonly value: string }): ReactNode {
   return (
     <span
       className={cn(
@@ -494,9 +460,6 @@ function PhoneTeamTextEditor(props: TeamTextEditorProps): ReactNode {
   const saved = shownText(props.item, props.pending, props.accepted);
   const displayName =
     props.item === null ? "" : storedName(props.item.key, props.providerId);
-  const masked =
-    props.item !== null &&
-    classifyCredential({ name: displayName, value: saved }).credentialLike;
   const [name, setName] = useState(
     props.item === null
       ? textDraftName(props.draft, props.providerId)
@@ -552,7 +515,6 @@ function PhoneTeamTextEditor(props: TeamTextEditorProps): ReactNode {
       value={value}
       saved={saved}
       displayName={displayName}
-      masked={masked}
       open={open}
       canEdit={canEdit}
       onSave={save}
@@ -573,8 +535,6 @@ interface PhoneTeamTextContentProps extends TeamTextEditorProps {
   readonly value: string;
   readonly saved: string;
   readonly displayName: string;
-  /** The saved value looks like a key: shown as dots, only removed. */
-  readonly masked: boolean;
   readonly open: boolean;
   readonly canEdit: boolean;
   readonly onSave: () => void;
@@ -601,13 +561,7 @@ function PhoneTeamTextContent(props: PhoneTeamTextContentProps): ReactNode {
       {props.item === null ? null : (
         <VariablePhoneRow
           name={displayName}
-          value={
-            props.masked ? (
-              <HiddenVariableValue name={displayName} className={undefined} />
-            ) : (
-              saved
-            )
-          }
+          value={saved}
           badge={
             props.osLabel === null ? null : (
               <Badge variant="secondary" size="xs">
@@ -638,9 +592,7 @@ function PhoneTeamTextSheet(
       title={props.item === null ? "Add a variable" : props.displayName}
       busy={props.busy}
       saveDisabled={
-        props.item === null
-          ? !NAME_PATTERN.test(props.name.trim())
-          : props.masked
+        props.item === null ? !NAME_PATTERN.test(props.name.trim()) : false
       }
       removeLabel={`Remove ${props.displayName}`}
       onSave={props.onSave}
@@ -667,7 +619,6 @@ function PhoneTeamTextSheet(
         busy={props.busy}
         isNew={props.item === null}
         displayName={props.displayName}
-        masked={props.masked}
         onName={props.onName}
         onValue={props.onValue}
       />
@@ -683,7 +634,6 @@ function PhoneTeamTextFields(props: {
   readonly busy: boolean;
   readonly isNew: boolean;
   readonly displayName: string;
-  readonly masked: boolean;
   readonly onName: (name: string) => void;
   readonly onValue: (value: string) => void;
 }): ReactNode {
@@ -707,34 +657,24 @@ function PhoneTeamTextFields(props: {
           onChange={(event) => props.onName(event.target.value)}
         />
       </label>
-      {props.masked ? (
-        <div className="flex flex-col gap-2 text-ui-sm">
-          Value
-          <HiddenVariableValue
-            name={props.displayName}
-            className="font-mono text-ui-xs text-muted-foreground"
-          />
-        </div>
-      ) : (
-        <label htmlFor={valueId} className="flex flex-col gap-2 text-ui-sm">
-          Value
-          <Textarea
-            id={valueId}
-            value={props.value}
-            disabled={props.busy}
-            spellCheck={false}
-            font="mono"
-            rows={4}
-            placeholder="value"
-            aria-label={
-              props.isNew
-                ? "New variable value"
-                : `Value for ${props.displayName}`
-            }
-            onChange={(event) => props.onValue(event.target.value)}
-          />
-        </label>
-      )}
+      <label htmlFor={valueId} className="flex flex-col gap-2 text-ui-sm">
+        Value
+        <Textarea
+          id={valueId}
+          value={props.value}
+          disabled={props.busy}
+          spellCheck={false}
+          font="mono"
+          rows={4}
+          placeholder="value"
+          aria-label={
+            props.isNew
+              ? "New variable value"
+              : `Value for ${props.displayName}`
+          }
+          onChange={(event) => props.onValue(event.target.value)}
+        />
+      </label>
     </>
   );
 }
@@ -744,9 +684,6 @@ function InlineTeamTextEditor(props: TeamTextEditorProps): ReactNode {
   const saved = shownText(props.item, props.pending, props.accepted);
   const displayName =
     props.item === null ? "" : storedName(props.item.key, props.providerId);
-  const masked =
-    props.item !== null &&
-    classifyCredential({ name: displayName, value: saved }).credentialLike;
   const [name, setName] = useState(() =>
     props.item === null
       ? textDraftName(props.draft, props.providerId)
@@ -811,7 +748,6 @@ function InlineTeamTextEditor(props: TeamTextEditorProps): ReactNode {
           name={name}
           value={value}
           displayName={displayName}
-          masked={masked}
           osLabel={props.osLabel}
           busy={props.busy}
           removing={removing}
@@ -858,7 +794,6 @@ function InlineTeamTextEditor(props: TeamTextEditorProps): ReactNode {
         <ReadOnlyTextRow
           name={displayName}
           value={saved}
-          masked={masked}
           osLabel={props.osLabel}
         />
       )}
@@ -961,8 +896,6 @@ function EditableTextRow(props: {
   readonly name: string;
   readonly value: string;
   readonly displayName: string;
-  /** The saved value looks like a key: dots in place of its field. */
-  readonly masked: boolean;
   readonly osLabel: string | null;
   readonly busy: boolean;
   readonly removing: boolean;
@@ -1016,23 +949,19 @@ function EditableTextRow(props: {
           </Badge>
         )}
       </div>
-      {props.masked ? (
-        <TextValue name={props.displayName} value={props.value} masked />
-      ) : (
-        <Input
-          value={props.value}
-          disabled={props.busy}
-          spellCheck={false}
-          aria-label={valueLabel}
-          placeholder="value"
-          className={cn("h-8 min-w-0", VALUE_FIELD_PLACEMENT)}
-          onChange={(event) => props.onValue(event.target.value)}
-          onKeyDown={onKeyDown}
-          onBlur={props.onCommit}
-          font="mono"
-          size="xs"
-        />
-      )}
+      <Input
+        value={props.value}
+        disabled={props.busy}
+        spellCheck={false}
+        aria-label={valueLabel}
+        placeholder="value"
+        className={cn("h-8 min-w-0", VALUE_FIELD_PLACEMENT)}
+        onChange={(event) => props.onValue(event.target.value)}
+        onKeyDown={onKeyDown}
+        onBlur={props.onCommit}
+        font="mono"
+        size="xs"
+      />
       <TextRowActions
         isNew={isNew}
         canRemove={props.canRemove}
@@ -1116,7 +1045,6 @@ function NewTextActions(props: {
 function ReadOnlyTextRow(props: {
   readonly name: string;
   readonly value: string;
-  readonly masked: boolean;
   readonly osLabel: string | null;
 }): ReactNode {
   return (
@@ -1131,7 +1059,7 @@ function ReadOnlyTextRow(props: {
           </Badge>
         )}
       </span>
-      <TextValue name={props.name} value={props.value} masked={props.masked} />
+      <TextValue value={props.value} />
     </div>
   );
 }

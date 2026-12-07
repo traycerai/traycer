@@ -23,15 +23,13 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { classifyCredential } from "@traycer/protocol/environment/credential-rule";
 import { cn } from "@/lib/utils";
 
 /**
  * Shared inline environment-override editor (Settings → Providers per-provider,
  * and Settings → Shell host-process). One flat, column-aligned table:
  * `Name · Set/Unset value · actions`, with an explicit staged add row; a row
- * on hold reads `NAME · on hold until you choose · Review`, and a saved value
- * that looks like a key shows as dots, never in a field. `value:
+ * on hold reads `NAME · on hold until you choose · Review`. `value:
  * null` is an explicit unset (drop a variable the process would otherwise
  * inherit). The parent owns the mutations.
  */
@@ -170,30 +168,6 @@ function EnvValueWhitespaceNotice(props: {
         Trim spaces
       </button>
     </p>
-  );
-}
-
-/** Whether a saved value looks like a key: such a row never shows it. */
-function savedKeyShaped(entry: EnvOverrideValue): boolean {
-  return (
-    entry.value !== null &&
-    classifyCredential({ name: entry.key, value: entry.value }).credentialLike
-  );
-}
-
-/** Dots in place of a saved value that looks like a key. */
-export function HiddenVariableValue(props: {
-  readonly name: string;
-  readonly className: string | undefined;
-}): ReactNode {
-  return (
-    <span
-      className={props.className}
-      aria-label={`${props.name} is hidden`}
-      data-testid="env-masked-value"
-    >
-      ••••••••
-    </span>
   );
 }
 
@@ -339,40 +313,23 @@ export function EnvOverrideEditor(props: {
       ) : null}
       {overrides.length > 0 ? (
         <ul className="divide-y divide-border/40">
-          {overrides.map((entry) => {
-            if (savedKeyShaped(entry)) {
-              return (
-                <EnvMaskedRow
-                  phone={phone}
-                  feedback={feedback}
-                  onSheetToggle={clearSheetError}
-                  key={entry.key}
-                  entry={entry}
-                  disabled={disabled}
-                  note={props.rowNotes.get(entry.key) ?? null}
-                  details={props.renderDetails?.(entry.key) ?? null}
-                  onDelete={onDelete}
-                />
-              );
-            }
-            return (
-              <EnvOverrideRow
-                phone={phone}
-                feedback={feedback}
-                onSheetToggle={clearSheetError}
-                key={entry.key}
-                entry={entry}
-                otherKeys={keys.filter((k) => k !== entry.key)}
-                disabled={disabled}
-                note={props.rowNotes.get(entry.key) ?? null}
-                details={props.renderDetails?.(entry.key) ?? null}
-                staleRefusal={props.staleRefusal}
-                savedRow={savedRow}
-                onCommit={onCommit}
-                onDelete={onDelete}
-              />
-            );
-          })}
+          {overrides.map((entry) => (
+            <EnvOverrideRow
+              phone={phone}
+              feedback={feedback}
+              onSheetToggle={clearSheetError}
+              key={entry.key}
+              entry={entry}
+              otherKeys={keys.filter((k) => k !== entry.key)}
+              disabled={disabled}
+              note={props.rowNotes.get(entry.key) ?? null}
+              details={props.renderDetails?.(entry.key) ?? null}
+              staleRefusal={props.staleRefusal}
+              savedRow={savedRow}
+              onCommit={onCommit}
+              onDelete={onDelete}
+            />
+          ))}
         </ul>
       ) : null}
       {adding ? (
@@ -598,91 +555,6 @@ function EnvOverrideRow(props: {
         }}
         onRemove={() => onDelete(entry.key)}
         onDismiss={dismiss}
-      >
-        {editor}
-        {props.feedback}
-      </VariableEditSheet>
-    </li>
-  );
-}
-
-/**
- * A saved value that looks like a key: its name, dots in place of the value
- * and Remove.
- */
-function EnvMaskedRow(props: {
-  readonly phone: boolean;
-  readonly feedback: ReactNode;
-  readonly onSheetToggle: () => void;
-  readonly entry: EnvOverrideValue;
-  readonly disabled: boolean;
-  readonly note: ReactNode;
-  readonly details: ReactNode;
-  readonly onDelete: (key: string) => void;
-}) {
-  const { entry, disabled } = props;
-  const [open, setOpen] = useState(false);
-  const editor = (
-    <>
-      <div className={GRID}>
-        <span className="truncate font-mono text-ui-xs text-foreground">
-          {entry.key}
-        </span>
-        <HiddenVariableValue
-          name={entry.key}
-          className={cn(
-            VALUE_FIELD_PLACEMENT,
-            "font-mono text-ui-xs text-muted-foreground",
-          )}
-        />
-        {props.phone ? null : (
-          <RemoveVariableButton
-            name={entry.key}
-            disabled={disabled}
-            onDelete={props.onDelete}
-          />
-        )}
-      </div>
-      <EnvRowNote note={props.note} />
-      <EnvRowDetails details={props.details} />
-    </>
-  );
-  if (!props.phone)
-    return (
-      <li
-        className="flex flex-col gap-1 px-3 py-2"
-        data-testid="env-masked-row"
-      >
-        {editor}
-      </li>
-    );
-  return (
-    <li className="flex min-w-0 flex-col gap-1" data-testid="env-masked-row">
-      <VariablePhoneRow
-        name={entry.key}
-        value={<HiddenVariableValue name={entry.key} className={undefined} />}
-        badge={null}
-        disabled={disabled}
-        onEdit={() => {
-          setOpen(true);
-          props.onSheetToggle();
-        }}
-      />
-      {open ? null : (
-        <EnvPhoneRowStatus note={props.note} details={props.details} />
-      )}
-      <VariableEditSheet
-        open={open}
-        title={entry.key}
-        busy={disabled}
-        saveDisabled
-        removeLabel={`Remove ${entry.key}`}
-        onSave={null}
-        onRemove={() => props.onDelete(entry.key)}
-        onDismiss={() => {
-          setOpen(false);
-          props.onSheetToggle();
-        }}
       >
         {editor}
         {props.feedback}

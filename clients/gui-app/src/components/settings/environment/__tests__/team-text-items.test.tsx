@@ -183,23 +183,12 @@ async function expectUnlocked(): Promise<void> {
 
 const KEY_SHAPED = "sk-ant-fixture1234567890example";
 
-/** The saved key-shaped value shows as dots with Remove, and in no field. */
-async function expectKeyHidden(regionName: string): Promise<void> {
+/** The saved key-shaped value is in its "Value for" field, not dots. */
+async function expectKeyShown(regionName: string): Promise<void> {
   const row = await screen.findByRole("region", { name: regionName });
-  expect(within(row).getByTestId("env-masked-value").textContent).toBe(
-    "••••••••",
-  );
   expect(
-    within(row).getByRole("button", { name: "Remove ANTHROPIC_API_KEY" }),
-  ).toBeTruthy();
-  expect(
-    Array.from(
-      document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
-        "input, textarea",
-      ),
-      (element) => element.value,
-    ),
-  ).not.toContain(KEY_SHAPED);
+    within(row).getByLabelText("Value for ANTHROPIC_API_KEY"),
+  ).toHaveProperty("value", KEY_SHAPED);
 }
 
 function mountEditor(
@@ -1542,7 +1531,7 @@ describe("TeamTextItems editor", () => {
     },
   );
 
-  it("masks a saved key-shaped team variable", async () => {
+  it("shows a saved key-shaped team variable in its field and saves an edit with its key and revision", async () => {
     const item = configurationItem({
       kind: "variable",
       key: "ANTHROPIC_API_KEY",
@@ -1555,10 +1544,26 @@ describe("TeamTextItems editor", () => {
       () => ({ outcome: "saved", revision: 2 }),
     );
     render(<TextItemsPage />, { wrapper: harness.Wrapper });
-    await expectKeyHidden("ANTHROPIC_API_KEY");
+    await expectKeyShown("ANTHROPIC_API_KEY");
+    const field = screen.getByLabelText("Value for ANTHROPIC_API_KEY");
+    fireEvent.change(field, { target: { value: "sk-ant-replaced0987654321" } });
+    fireEvent.blur(field);
+    await waitFor(() => {
+      expect(
+        harness.paramsOf("environment.configuration.items.put"),
+      ).toHaveLength(1);
+    });
+    expect(
+      harness.paramsOf("environment.configuration.items.put")[0],
+    ).toMatchObject({
+      key: "ANTHROPIC_API_KEY",
+      kind: "variable",
+      revision: 1,
+      value: { value: "sk-ant-replaced0987654321" },
+    });
   });
 
-  it("masks a saved key-shaped provider variable", async () => {
+  it("shows a saved key-shaped provider variable in its field", async () => {
     const item = configurationItem({
       kind: "env_override",
       key: "claude:ANTHROPIC_API_KEY",
@@ -1571,10 +1576,10 @@ describe("TeamTextItems editor", () => {
       () => ({ outcome: "saved", revision: 2 }),
     );
     render(<ProviderEnvPage />, { wrapper: harness.Wrapper });
-    await expectKeyHidden("claude:ANTHROPIC_API_KEY");
+    await expectKeyShown("claude:ANTHROPIC_API_KEY");
   });
 
-  it("masks a saved key-shaped Personal variable", async () => {
+  it("shows a saved key-shaped Personal variable in its field", async () => {
     const item = configurationItem({
       kind: "variable",
       key: "ANTHROPIC_API_KEY",
@@ -1583,7 +1588,7 @@ describe("TeamTextItems editor", () => {
       revision: 1,
     });
     mountAuthPersonalVariables([item], "user-example", "token-example");
-    await expectKeyHidden("ANTHROPIC_API_KEY");
+    await expectKeyShown("ANTHROPIC_API_KEY");
   });
 
   it("strips a provider prefix from the visible name and writes the prefixed key", async () => {
