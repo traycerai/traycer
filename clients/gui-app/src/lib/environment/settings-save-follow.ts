@@ -23,15 +23,9 @@ export type PendingSettingsSave =
   | {
       readonly kind: "service";
       readonly write: () => Promise<ServiceSave>;
-    };
-
-/**
- * The `answerSaved` of a save whose item only the computer names: the app never
- * writes it to the service, so it is always sent to the computer.
- */
-export function answeredByTheComputer(): Promise<never> {
-  return Promise.reject(new Error("This save is answered by the computer."));
-}
+    }
+  /** Sent nowhere, neither to the service nor to the computer: it ends as `error`. */
+  | { readonly kind: "refused"; readonly error: Error };
 
 /**
  * An answer that proposes nothing settles the save as not proposed, so nothing
@@ -52,6 +46,7 @@ export async function sendFollowedSave<T>(
       mayHaveDispatched: false,
     });
   }
+  if (pending.kind === "refused") throw pending.error;
   if (pending.kind === "service") return answerSaved(await pending.write());
   let answer: T;
   try {

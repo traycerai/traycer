@@ -23,7 +23,6 @@ import {
   type PrepareSettingsSave,
 } from "@/hooks/environment/use-settings-save";
 import {
-  answeredByTheComputer,
   everyAnswerProposes,
   sendFollowedSave,
 } from "@/lib/environment/settings-save-follow";
@@ -31,14 +30,27 @@ import { useHostClient, type HostRpcRegistry } from "@/lib/host";
 import {
   isProviderNativeRpcError,
   mapNativeMutateToMcpMutate,
+  mapProvidersListToMcpServers,
   type McpListData,
   type McpMutateData,
+  type ProvidersNativeMutateWireResponse,
 } from "@/hooks/providers/native-response-map";
 import { providersMutationKeys } from "@/lib/query-keys";
-import { providersNativeQueryKeys } from "@/lib/query-keys/providers-native-query-keys";
+import {
+  nativeMcpListParams,
+  providersNativeQueryKeys,
+} from "@/lib/query-keys/providers-native-query-keys";
 import { toastFromHostError } from "@/lib/host-error-toast";
 
 const SAVED_KINDS = ["mcp_server"] as const;
+
+/** The host's own answer, or the list read once a save the service took reached it. */
+type McpMutateAnswer =
+  | {
+      readonly kind: "host";
+      readonly response: ProvidersNativeMutateWireResponse;
+    }
+  | { readonly kind: "service"; readonly data: McpMutateData };
 
 // Count only mutation completions, including writes that structural sharing
 // makes referentially identical. Keep this out of shared list data and let the
@@ -194,13 +206,36 @@ export function useProvidersMcpMutate(
           method: "providers.nativeMutate",
           request,
         };
-        const response = await sendFollowedSave(
+        const sendToComputer = async (): Promise<McpMutateAnswer> => ({
+          kind: "host",
+          response: await pressedClient.request(
+            "providers.nativeMutate",
+            request,
+          ),
+        });
+        // The list as this computer holds it once it has the service's value.
+        // A server the computer kept through a Remove (a local edit made
+        // since) stays listed; its own Remove of it is a later press.
+        const savedByService = async (): Promise<McpMutateAnswer> => ({
+          kind: "service",
+          data: mapProvidersListToMcpServers({
+            response: await pressedClient.request(
+              "providers.list",
+              nativeMcpListParams(listParams),
+            ),
+          }),
+        });
+        const answer = await sendFollowedSave<McpMutateAnswer>(
           await pressed.prepare(save, hostId, pressed.origin),
-          () => pressedClient.request("providers.nativeMutate", request),
+          sendToComputer,
           everyAnswerProposes,
-          answeredByTheComputer,
+          savedByService,
         );
-        return { data: mapNativeMutateToMcpMutate({ response }), snapshot };
+        const data =
+          answer.kind === "host"
+            ? mapNativeMutateToMcpMutate({ response: answer.response })
+            : answer.data;
+        return { data, snapshot };
       },
       onSuccess: ({ data, snapshot }, _variables, ctx) => {
         if (ctx.hostId === null) return;
