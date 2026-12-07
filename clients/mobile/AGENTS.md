@@ -152,17 +152,19 @@ device. Android sets no `android:screenOrientation`.
   ANRs from Android's own exit record from Android 11 and native crashes
   from it from Android 12, read at the next launch by the main process only,
   and below Android 11 ANRs from a watchdog in every process), no sessions,
-  client reports, tracing, replay, screenshots or network breadcrumbs.
+  tracing, replay, screenshots, network breadcrumbs or client reports.
   `beforeSend` rebuilds every event from an allow-list: exception type and
   stack but never its wording, the page's approved
   `device` / `os` / `app` fields, the `commit` and `webview` tags, lifecycle
   breadcrumbs, binary paths cut to the file name, and
   `sdk.settings.infer_ip: "never"` (without it Sentry stores the IP of an
   Apple event; Android's SDK sends no such setting and no IP is stored for
-  its events). Android also keeps only the SDK's own ANR fingerprints, no
-  thread names, and a lifecycle breadcrumb only with one of the SDK's states
-  and a class-name `screen`. Keep it closed: a field it does not name never
-  leaves the phone. One more report, `Web view content process ended` at
+  its events). Neither keeps thread names. A lifecycle breadcrumb, live or
+  persisted, leaves only with one of the SDK's states or a class-name
+  `screen`, and the type, level and time the SDK gives it. A fingerprint
+  leaves only from a fixed list: the web view report's, and on Android also
+  the SDK's own ANR fingerprints. Keep it closed: a field it does not name
+  never leaves the phone. One more report, `Web view content process ended` at
   level error with tag `webview` (`main` / `host_page`; Android adds
   `render_process`: `crashed` / `killed`), when a web view's content process
   dies; recovery is what it was (iOS: `SandboxNavigationGuard` forwards to
