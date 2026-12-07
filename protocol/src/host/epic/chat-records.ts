@@ -25,6 +25,7 @@ import {
 } from "@traycer/protocol/persistence/epic/foundation";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { chatAppearanceSchema } from "@traycer/protocol/host/epic/chat-appearance";
+import { chatKindSchema } from "@traycer/protocol/host/bot/schemas";
 
 const textFrameFields = {
   hasBinaryPayload: lazySchema(() => z.literal(false)),
@@ -571,20 +572,8 @@ export type ListChatRecordsResponseV17 = z.infer<
   typeof listChatRecordsResponseV17Schema
 >;
 
-/**
- * What a chat of a task is, as the host that created it stated it once:
- *
- * - `bot`: a person's chat (a person's copy of another chat and a chat on an
- *   artifact included), or one an agent of another task started.
- * - `agent`: a child an agent of the same task started.
- * - `thread`: a thread of a bot; `threadOf` names which.
- *
- * Absent means the chat's own host has not stated it yet.
- */
-export const chatKindSchema = lazySchema(() =>
-  z.enum(["bot", "agent", "thread"]),
-);
-export type ChatKind = z.infer<typeof chatKindSchema>;
+export { chatKindSchema };
+export type { ChatKind } from "@traycer/protocol/host/bot/schemas";
 
 /**
  * What a chat says about itself as a bot, on both row forks from
