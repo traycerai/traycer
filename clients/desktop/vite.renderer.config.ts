@@ -5,6 +5,7 @@ import react from "@vitejs/plugin-react";
 import { resolve } from "path";
 import { defineConfig, type HtmlTagDescriptor, type UserConfig } from "vite";
 import { asciiOnlyOutput } from "../gui-app/vite/ascii-only-output";
+import { selectorAncestorFilter } from "../gui-app/vite/selector-ancestor-filter";
 import { pdfjsAssets } from "../gui-app/vite/pdfjs-assets";
 import { sandboxAssets } from "../gui-app/vite/sandbox-assets";
 import { reactCompilerPlugin } from "./scripts/react-compiler-plugin";
@@ -80,6 +81,9 @@ export default defineConfig((): UserConfig => {
       }),
       react(),
       tailwindcss(),
+      // Gives Tailwind's wrapped selectors their tags and ancestors back, so
+      // style recalc rejects them cheaply (see the plugin). After Tailwind.
+      selectorAncestorFilter(),
       pdfjsAssets(),
       sandboxAssets(),
       // Emitted JS as pure ASCII: one character above U+00FF makes the engine

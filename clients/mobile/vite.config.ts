@@ -9,6 +9,7 @@ import { tanstackRouter } from "@tanstack/router-plugin/vite";
 import react, { reactCompilerPreset } from "@vitejs/plugin-react";
 import { defineConfig, type Connect, type Plugin, type UserConfig } from "vite";
 import { asciiOnlyOutput } from "../gui-app/vite/ascii-only-output";
+import { selectorAncestorFilter } from "../gui-app/vite/selector-ancestor-filter";
 import { pdfjsAssets } from "../gui-app/vite/pdfjs-assets";
 import { sandboxAssets } from "../gui-app/vite/sandbox-assets";
 import { sanitizeDevDesktopSlot } from "../shared/platform/dev-desktop-slot";
@@ -425,6 +426,9 @@ export default defineConfig(async (): Promise<UserConfig> => {
       react(),
       phoneTiersAtEveryWidth(),
       tailwindcss(),
+      // Gives Tailwind's wrapped selectors their tags and ancestors back, so
+      // style recalc rejects them cheaply (see the plugin). After Tailwind.
+      selectorAncestorFilter(),
       pdfjsAssets(),
       sandboxAssets(),
       // Emitted JS as pure ASCII: one character above U+00FF makes the engine

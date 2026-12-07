@@ -110,13 +110,17 @@ code,
     [data-slot="mention-suggestion"],
     [data-slot="quote-selection-popover"],
     [data-slot="office-legend-popover"],
-    [data-slot="collapsible-trigger"] svg,
     [data-profile-usage-sidecar],
     [data-minimap-list-card],
     [data-landing-terminal-panel],
     .tc-editor-bubble-menu,
     .tc-node-block-toolbar
   ) {
+  animation-duration: var(--panel-motion-duration);
+}
+/* Its own rule: an argument of another specificity keeps the list above in
+   one `:is()`, which the style engine tries on every element. */
+:root [data-slot="collapsible-trigger"] svg {
   animation-duration: var(--panel-motion-duration);
 }
 /*
@@ -135,10 +139,12 @@ code,
     [data-slot="sidebar-group-action"],
     [data-slot="sidebar-menu-button"],
     [data-slot="sidebar-menu-action"],
-    [data-slot="collapsible-trigger"] svg,
     [data-landing-terminal-panel],
     .tc-node-block-toolbar
   ) {
+  transition-duration: var(--panel-motion-duration);
+}
+:root [data-slot="collapsible-trigger"] svg {
   transition-duration: var(--panel-motion-duration);
 }
 /* Vaul writes inline settle durations; preserve its transition-property: none while dragging. */
