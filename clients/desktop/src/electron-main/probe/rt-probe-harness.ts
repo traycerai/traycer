@@ -119,6 +119,9 @@ interface ProbePartition {
   credential: { readonly header: string; readonly user: string; readonly pass: string } | null;
   gateCancelled: number;
   errors: Record<string, number>;
+  /** Row 10: answer this partition's challenges with a wrong credential once, then cancel. */
+  wrongCredential: boolean;
+  wrongAnswered: number;
 }
 
 interface ProbeGuest {
@@ -203,6 +206,13 @@ class Harness {
         }
         credential = guest.credential;
         label = guest.label;
+      } else if (partitionName !== null && this.partitions.get(partitionName)?.wrongCredential === true) {
+        const partition = this.partitions.get(partitionName);
+        if (partition !== undefined && partition.wrongAnswered === 0) {
+          partition.wrongAnswered += 1;
+          credential = { user: "wrong", pass: randomBytes(12).toString("base64url") };
+        }
+        label = `wrong:${partitionName}`;
       } else if (partitionName !== null) {
         const partition = this.partitions.get(partitionName);
         if (partition !== undefined) {
@@ -419,6 +429,8 @@ class Harness {
       credential: null,
       gateCancelled: 0,
       errors: {},
+      wrongCredential: false,
+      wrongAnswered: 0,
     };
     target.webRequest.onErrorOccurred((details) => {
       if (details.error === "net::ERR_BLOCKED_BY_CLIENT") partition.gateCancelled += 1;
@@ -596,6 +608,7 @@ class Harness {
         return { realmMode: this.realmMode };
       case "partition": {
         const partition = await this.createPartition(String(args.name), args.proxied !== false);
+        partition.wrongCredential = args.wrongCredential === true;
         return { name: partition.name, proxyAppliedMs: await partition.proxyApplied };
       }
       case "birth":
