@@ -1155,8 +1155,11 @@ text.
 
 Variables and shells, on Personal and on a team (`team-text-items.tsx`),
 keeps a saved row as the name, the value, and Remove. The value is labelled
-"Value for {name}" and commits on blur. A saved name is read-only: a saved row
-does not rename. **Add a variable** reveals a row whose
+"Value for {name}" and commits on blur. Typing a new name and saving renames
+the variable in one step, keeping its value: one save that names the old row
+(`from`), refused with nothing written when the old row moved or the new name
+is taken at that OS; a name that is not a variable name snaps back. **Add a
+variable** reveals a row whose
 value is labelled "New variable value", with Apply and Discard. A Local host's
 own variables (`EnvOverrideEditor`) stay the name, Set or Unset, the value, and
 a trash control. Shell path and arguments stay editable

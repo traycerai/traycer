@@ -14,6 +14,7 @@ import {
   listConfigurationMcpServers,
   listConfigurationPlans,
   putConfigurationItem,
+  type ConfigurationItemPutRefusal,
   putConfigurationPolicy,
   readConfigurationItems,
   readConfigurationRevision,
@@ -81,7 +82,10 @@ export type EnvironmentCloudMethod =
   | EnvironmentCloudReadMethod
   | EnvironmentCloudWriteMethod;
 
-/** Authn's value writes answer no host-side pending-upload arm. */
+/**
+ * Authn's value writes answer no host-side pending-upload arm. A put's
+ * refusal also says which row it named, which a rename needs.
+ */
 export type EnvironmentCloudResponse<Method extends EnvironmentCloudMethod> =
   ResponseOfMethod<HostRpcRegistry, Method> &
     (Method extends "environment.secrets.create"
@@ -89,6 +93,9 @@ export type EnvironmentCloudResponse<Method extends EnvironmentCloudMethod> =
       : unknown) &
     (Method extends "environment.secrets.replaceValue"
       ? AuthnSecretsReplaceValueResponse
+      : unknown) &
+    (Method extends "environment.configuration.items.put"
+      ? ConfigurationItemPutRefusal
       : unknown);
 
 type EnvironmentCloudCall<Method extends EnvironmentCloudMethod> = (

@@ -11,6 +11,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
 import type {
   EnvironmentConfigurationItem,
   EnvironmentConfigurationItemWriteResponse,
@@ -29,6 +30,7 @@ import { useConfigurationVariablesQuery } from "@/hooks/environment/team/use-var
 import { READ_BOUND_MS } from "@/hooks/environment/team/use-bounded-read";
 import {
   authSessionForUser,
+  authnAnswer,
   configurationItem,
   mountTeamPage,
   personalPoolSource,
@@ -360,6 +362,101 @@ describe("TeamTextItems accepted writes", () => {
       { key: "OLD_NAME", revision: null },
       { key: "NEW_NAME", revision: null },
     ]);
+  });
+
+  it("creates a refused Add's value under a free name from the shown row, never as a put over the taken name's revision", async () => {
+    const puts: Record<string, unknown>[] = [];
+    let items = [variable("saved-value", 5)];
+    const harness = mountTeamPage(poolSource("editor"), {
+      "environment.configuration.items": () => ({ items }),
+    });
+    harness.cloudResponses.set(
+      "PUT /api/v3/environments/env-a/items/variable",
+      (request) => {
+        if (typeof request.body !== "object" || request.body === null)
+          throw new Error("a put carries a body");
+        puts.push({ ...request.body });
+        if (puts.length === 1)
+          return authnAnswer(409, {
+            code: "revision_conflict",
+            current: {
+              kind: "variable",
+              key: "NODE_ENV",
+              os: "any",
+              value: { value: "saved-value" },
+              revision: 5,
+              updatedAt: 2,
+              writtenBy: { source: "live", hostId: null, hostName: null },
+            },
+          });
+        items = [
+          ...items,
+          configurationItem({
+            kind: "variable",
+            key: "NEXT_ENV",
+            os: "any",
+            value: { value: "typed-value" },
+            revision: 1,
+          }),
+        ];
+        return authnAnswer(200, { item: null, replayed: false, revision: 1 });
+      },
+    );
+    render(<TextItemsPage />, { wrapper: harness.Wrapper });
+    await screen.findByRole("region", { name: "NODE_ENV" });
+    await openAdd();
+    fireEvent.change(screen.getByLabelText("New variable name"), {
+      target: { value: "NODE_ENV" },
+    });
+    fireEvent.change(screen.getByLabelText("New variable value"), {
+      target: { value: "typed-value" },
+    });
+    await userEvent.click(
+      screen.getByRole("button", { name: "Apply variable" }),
+    );
+    await waitFor(() => expect(puts).toHaveLength(1));
+    await expectUnlocked();
+    const shown = screen.getByRole("region", { name: "NODE_ENV" });
+    expect(within(shown).getByLabelText("Value for NODE_ENV")).toHaveProperty(
+      "value",
+      "typed-value",
+    );
+
+    const name = within(shown).getByLabelText("Name for NODE_ENV");
+    fireEvent.change(name, { target: { value: "NEXT_ENV" } });
+    fireEvent.blur(name);
+    await waitFor(() => expect(puts).toHaveLength(2));
+    await expectUnlocked();
+
+    expect(puts).toEqual([
+      {
+        key: "NODE_ENV",
+        os: "any",
+        value: { value: "typed-value" },
+        revision: null,
+        upload: null,
+      },
+      {
+        key: "NEXT_ENV",
+        os: "any",
+        value: { value: "typed-value" },
+        revision: null,
+        upload: null,
+      },
+    ]);
+    expect(
+      harness.paramsOf("environment.configuration.items.delete"),
+    ).toHaveLength(0);
+    expect(
+      within(screen.getByRole("region", { name: "NODE_ENV" })).getByLabelText(
+        "Value for NODE_ENV",
+      ),
+    ).toHaveProperty("value", "saved-value");
+    expect(
+      within(screen.getByRole("region", { name: "NEXT_ENV" })).getByLabelText(
+        "Value for NEXT_ENV",
+      ),
+    ).toHaveProperty("value", "typed-value");
   });
 
   it("retains a disappearing delete until acceptance and a successful absent read, despite a shell collision", async () => {
@@ -1342,6 +1439,418 @@ describe("TeamTextItems editor", () => {
     ).toHaveLength(0);
   });
 
+  it("renames a saved variable on a name blur in one put that keeps its value", async () => {
+    let items = [variable("development", 1)];
+    const harness = mountEditor(
+      () => ({ items }),
+      () => {
+        items = [
+          configurationItem({
+            kind: "variable",
+            key: "NEXT_ENV",
+            os: "any",
+            value: { value: "development" },
+            revision: 1,
+          }),
+        ];
+        return { outcome: "saved", revision: 1 };
+      },
+    );
+    render(<TextItemsPage />, { wrapper: harness.Wrapper });
+    const name = await within(
+      await screen.findByRole("region", { name: "NODE_ENV" }),
+    ).findByLabelText("Name for NODE_ENV");
+    fireEvent.change(name, { target: { value: "NEXT_ENV" } });
+    fireEvent.blur(name);
+
+    await expectUnlocked();
+    expect(harness.paramsOf("environment.configuration.items.put")).toEqual([
+      {
+        environmentId: "env-a",
+        kind: "variable",
+        key: "NEXT_ENV",
+        os: "any",
+        revision: null,
+        value: { value: "development" },
+        from: { key: "NODE_ENV", os: "any", revision: 1 },
+      },
+    ]);
+    expect(screen.getByLabelText("Name for NEXT_ENV")).toHaveProperty(
+      "value",
+      "NEXT_ENV",
+    );
+  });
+
+  it("snaps an invalid new name back to the saved name and sends nothing", async () => {
+    const harness = mountEditor(
+      () => ({ items: [variable("development", 1)] }),
+      () => ({ outcome: "saved", revision: 2 }),
+    );
+    render(<TextItemsPage />, { wrapper: harness.Wrapper });
+    const name = await within(
+      await screen.findByRole("region", { name: "NODE_ENV" }),
+    ).findByLabelText("Name for NODE_ENV");
+    fireEvent.change(name, { target: { value: "1BAD" } });
+    fireEvent.blur(name);
+
+    await waitFor(() => expect(name).toHaveProperty("value", "NODE_ENV"));
+    expect(
+      harness.paramsOf("environment.configuration.items.put"),
+    ).toHaveLength(0);
+  });
+
+  it("writes nothing when a row with a new name and a new value unmounts", async () => {
+    const harness = mountEditor(
+      () => ({ items: [variable("development", 1)] }),
+      () => ({ outcome: "saved", revision: 2 }),
+    );
+    const page = render(<TextItemsPage />, { wrapper: harness.Wrapper });
+    const row = await screen.findByRole("region", { name: "NODE_ENV" });
+    fireEvent.change(within(row).getByLabelText("Name for NODE_ENV"), {
+      target: { value: "NEXT_ENV" },
+    });
+    fireEvent.change(within(row).getByLabelText("Value for NODE_ENV"), {
+      target: { value: "next" },
+    });
+
+    page.unmount();
+    await act(async () => {
+      await harness.queryClient.refetchQueries();
+    });
+
+    expect(
+      harness.paramsOf("environment.configuration.items.put"),
+    ).toHaveLength(0);
+  });
+
+  it("shows the new name when a renamed row remounts while its put is in flight", async () => {
+    const write =
+      Promise.withResolvers<EnvironmentConfigurationItemWriteResponse>();
+    let items = [variable("development", 1)];
+    const harness = mountTeamPage(poolSource("editor"), {
+      "environment.configuration.items": () => ({ items }),
+      "environment.configuration.items.put": () => write.promise,
+    });
+    render(<TextItemsPage />, { wrapper: harness.Wrapper });
+    const name = await within(
+      await screen.findByRole("region", { name: "NODE_ENV" }),
+    ).findByLabelText("Name for NODE_ENV");
+    fireEvent.change(name, { target: { value: "NEXT_ENV" } });
+    fireEvent.blur(name);
+    items = [variable("development", 2)];
+    await act(async () => {
+      await harness.queryClient.refetchQueries();
+    });
+
+    await waitFor(() => {
+      const remounted = screen.getByLabelText("Name for NODE_ENV");
+      expect(remounted).not.toBe(name);
+      expect(remounted).toHaveProperty("value", "NEXT_ENV");
+    });
+    expect(screen.getAllByRole("region", { name: "NODE_ENV" })).toHaveLength(1);
+    await act(async () => {
+      write.resolve({ outcome: "saved", revision: 1 });
+      await write.promise;
+    });
+  });
+
+  it("keeps a refused rename's typed name on the row it renames when the refusal names the other row", async () => {
+    const nextEnv = configurationItem({
+      kind: "variable",
+      key: "NEXT_ENV",
+      os: "any",
+      value: { value: "other" },
+      revision: 2,
+    });
+    const harness = mountEditor(
+      () => ({ items: [variable("development", 1), nextEnv] }),
+      () => ({ outcome: "saved", revision: 3 }),
+    );
+    const puts: unknown[] = [];
+    harness.cloudResponses.set(
+      "PUT /api/v3/environments/env-a/items/variable",
+      (request) => {
+        puts.push(request.body);
+        return authnAnswer(409, {
+          code: "revision_conflict",
+          current: {
+            kind: "variable",
+            key: "NEXT_ENV",
+            os: "any",
+            value: { value: "other" },
+            revision: 2,
+            updatedAt: 2,
+            writtenBy: { source: "live", hostId: null, hostName: null },
+          },
+        });
+      },
+    );
+    render(<TextItemsPage />, { wrapper: harness.Wrapper });
+    const source = await screen.findByRole("region", { name: "NODE_ENV" });
+    const typed = within(source).getByLabelText("Name for NODE_ENV");
+    fireEvent.change(typed, { target: { value: "NEXT_ENV" } });
+    fireEvent.blur(typed);
+    await waitFor(() => expect(puts).toHaveLength(1));
+    await expectUnlocked();
+
+    expect(screen.getAllByRole("region", { name: "NODE_ENV" })).toHaveLength(1);
+    expect(screen.getByLabelText("Name for NODE_ENV")).toHaveProperty(
+      "value",
+      "NEXT_ENV",
+    );
+    expect(screen.getByLabelText("Value for NODE_ENV")).toHaveProperty(
+      "value",
+      "development",
+    );
+    const target = screen.getByRole("region", { name: "NEXT_ENV" });
+    expect(within(target).getByLabelText("Name for NEXT_ENV")).toHaveProperty(
+      "value",
+      "NEXT_ENV",
+    );
+    const targetValue = within(target).getByLabelText("Value for NEXT_ENV");
+    expect(targetValue).toHaveProperty("value", "other");
+    fireEvent.blur(within(target).getByLabelText("Name for NEXT_ENV"));
+    fireEvent.blur(targetValue);
+    await expectUnlocked();
+    expect(puts).toHaveLength(1);
+  });
+
+  it("keeps a refused rename's source row with its typed name and value when a teammate deletes the source and a read lists only the new name", async () => {
+    const nextEnv = configurationItem({
+      kind: "variable",
+      key: "NEXT_ENV",
+      os: "any",
+      value: { value: "other" },
+      revision: 2,
+    });
+    let items = [variable("development", 1), nextEnv];
+    const held = Promise.withResolvers<EnvironmentTransportAnswer>();
+    const puts: unknown[] = [];
+    const harness = mountEditor(
+      () => ({ items }),
+      () => ({ outcome: "saved", revision: 3 }),
+    );
+    harness.cloudResponses.set(
+      "PUT /api/v3/environments/env-a/items/variable",
+      (request) => {
+        puts.push(request.body);
+        if (puts.length === 1) return held.promise;
+        return authnAnswer(409, {
+          code: "revision_conflict",
+          current: {
+            kind: "variable",
+            key: "NEXT_ENV",
+            os: "any",
+            value: { value: "other" },
+            revision: 2,
+            updatedAt: 2,
+            writtenBy: { source: "live", hostId: null, hostName: null },
+          },
+        });
+      },
+    );
+    render(<TextItemsPage />, { wrapper: harness.Wrapper });
+    const typed = within(
+      await screen.findByRole("region", { name: "NODE_ENV" }),
+    ).getByLabelText("Name for NODE_ENV");
+    fireEvent.change(typed, { target: { value: "NEXT_ENV" } });
+    fireEvent.blur(typed);
+    await waitFor(() => expect(puts).toHaveLength(1));
+
+    expect(screen.getByRole("status").textContent).toContain("Saving");
+    expect(screen.getByRole("region", { name: "NODE_ENV" })).toBeTruthy();
+    const target = screen.getByRole("region", { name: "NEXT_ENV" });
+    expect(within(target).getByLabelText("Name for NEXT_ENV")).toHaveProperty(
+      "value",
+      "NEXT_ENV",
+    );
+    expect(within(target).getByLabelText("Value for NEXT_ENV")).toHaveProperty(
+      "value",
+      "other",
+    );
+
+    items = [nextEnv];
+    await act(async () => {
+      held.resolve(
+        authnAnswer(409, {
+          code: "revision_conflict",
+          current: {
+            kind: "variable",
+            key: "NEXT_ENV",
+            os: "any",
+            value: { value: "other" },
+            revision: 2,
+            updatedAt: 2,
+            writtenBy: { source: "live", hostId: null, hostName: null },
+          },
+        }),
+      );
+      await held.promise;
+    });
+    await expectUnlocked();
+
+    expect(screen.getByLabelText("Name for NODE_ENV")).toHaveProperty(
+      "value",
+      "NEXT_ENV",
+    );
+    expect(screen.getByLabelText("Value for NODE_ENV")).toHaveProperty(
+      "value",
+      "development",
+    );
+    expect(
+      within(screen.getByRole("region", { name: "NEXT_ENV" })).getByLabelText(
+        "Value for NEXT_ENV",
+      ),
+    ).toHaveProperty("value", "other");
+    fireEvent.blur(screen.getByLabelText("Name for NODE_ENV"));
+    await waitFor(() => expect(puts).toHaveLength(2));
+    await expectUnlocked();
+    expect(puts).toMatchObject([
+      { key: "NEXT_ENV", from: { key: "NODE_ENV", os: "any", revision: 1 } },
+      { key: "NEXT_ENV", from: { key: "NODE_ENV", os: "any", revision: 1 } },
+    ]);
+  });
+
+  it("forgets a refused rename's draft when the name and value are put back as saved, so a remount shows the saved name", async () => {
+    const nextEnv = configurationItem({
+      kind: "variable",
+      key: "NEXT_ENV",
+      os: "any",
+      value: { value: "other" },
+      revision: 2,
+    });
+    let items = [variable("development", 1), nextEnv];
+    const puts: unknown[] = [];
+    const harness = mountEditor(
+      () => ({ items }),
+      () => ({ outcome: "saved", revision: 3 }),
+    );
+    harness.cloudResponses.set(
+      "PUT /api/v3/environments/env-a/items/variable",
+      (request) => {
+        puts.push(request.body);
+        return authnAnswer(409, {
+          code: "revision_conflict",
+          current: {
+            kind: "variable",
+            key: "NEXT_ENV",
+            os: "any",
+            value: { value: "other" },
+            revision: 2,
+            updatedAt: 2,
+            writtenBy: { source: "live", hostId: null, hostName: null },
+          },
+        });
+      },
+    );
+    render(<TextItemsPage />, { wrapper: harness.Wrapper });
+    const typed = within(
+      await screen.findByRole("region", { name: "NODE_ENV" }),
+    ).getByLabelText("Name for NODE_ENV");
+    fireEvent.change(typed, { target: { value: "NEXT_ENV" } });
+    fireEvent.blur(typed);
+    await waitFor(() => expect(puts).toHaveLength(1));
+    await expectUnlocked();
+    const held = screen.getByLabelText("Name for NODE_ENV");
+    expect(held).toHaveProperty("value", "NEXT_ENV");
+
+    fireEvent.change(held, { target: { value: "NODE_ENV" } });
+    fireEvent.blur(held);
+    expect(puts).toHaveLength(1);
+    items = [variable("development", 2), nextEnv];
+    await act(async () => {
+      await harness.queryClient.refetchQueries();
+    });
+
+    await waitFor(() => {
+      const remounted = screen.getByLabelText("Name for NODE_ENV");
+      expect(remounted).not.toBe(held);
+      expect(remounted).toHaveProperty("value", "NODE_ENV");
+    });
+    expect(screen.getByLabelText("Value for NODE_ENV")).toHaveProperty(
+      "value",
+      "development",
+    );
+    expect(puts).toHaveLength(1);
+  });
+
+  it("shows a neighbouring row's own name when it remounts while another row's remove is in flight", async () => {
+    const other = configurationItem({
+      kind: "variable",
+      key: "OTHER_ENV",
+      os: "any",
+      value: { value: "other" },
+      revision: 1,
+    });
+    let items = [variable("development", 1), other];
+    const deletion =
+      Promise.withResolvers<EnvironmentConfigurationItemWriteResponse>();
+    const harness = mountTeamPage(poolSource("editor"), {
+      "environment.configuration.items": () => ({ items }),
+      "environment.configuration.items.delete": () => deletion.promise,
+    });
+    render(<TextItemsPage />, { wrapper: harness.Wrapper });
+    await userEvent.click(
+      within(await screen.findByRole("region", { name: "NODE_ENV" })).getByRole(
+        "button",
+        { name: "Remove NODE_ENV" },
+      ),
+    );
+    const before = screen.getByLabelText("Name for OTHER_ENV");
+    items = [
+      variable("development", 1),
+      configurationItem({
+        kind: "variable",
+        key: "OTHER_ENV",
+        os: "any",
+        value: { value: "other" },
+        revision: 2,
+      }),
+    ];
+    await act(async () => {
+      await harness.queryClient.refetchQueries();
+    });
+
+    await waitFor(() => {
+      const remounted = screen.getByLabelText("Name for OTHER_ENV");
+      expect(remounted).not.toBe(before);
+      expect(remounted).toHaveProperty("value", "OTHER_ENV");
+    });
+    items = [items[1] ?? other];
+    await act(async () => {
+      deletion.resolve({ outcome: "saved", revision: 2 });
+      await deletion.promise;
+    });
+    await expectUnlocked();
+
+    fireEvent.blur(screen.getByLabelText("Name for OTHER_ENV"));
+    await expectUnlocked();
+    expect(
+      harness.paramsOf("environment.configuration.items.put"),
+    ).toHaveLength(0);
+  });
+
+  it("shows the save-failed message on the old row when an older service refuses a body with from", async () => {
+    const harness = mountEditor(
+      () => ({ items: [variable("development", 1)] }),
+      () => ({ outcome: "saved", revision: 2 }),
+    );
+    harness.cloudResponses.set(
+      "PUT /api/v3/environments/env-a/items/variable",
+      () => authnAnswer(400, { code: "invalid_body" }),
+    );
+    render(<TextItemsPage />, { wrapper: harness.Wrapper });
+    const name = await within(
+      await screen.findByRole("region", { name: "NODE_ENV" }),
+    ).findByLabelText("Name for NODE_ENV");
+    fireEvent.change(name, { target: { value: "NEXT_ENV" } });
+    fireEvent.blur(name);
+
+    const row = screen.getByRole("region", { name: "NODE_ENV" });
+    expect(await within(row).findByRole("alert")).toBeTruthy();
+    expect(screen.getAllByRole("region", { name: "NODE_ENV" })).toHaveLength(1);
+  });
+
   it.each([
     ["an IME composition", { isComposing: true }],
     ["Safari's IME confirmation", { keyCode: 229 }],
@@ -1527,7 +2036,7 @@ describe("TeamTextItems editor", () => {
     ).toMatchObject([{ key: "NODE_ENV", revision: 1, value: { value: "" } }]);
   });
 
-  it("keeps a saved name read-only and writes its changed value at the stored revision", async () => {
+  it("writes a saved row's changed value at the stored revision", async () => {
     let items = [variable("development", 1)];
     const harness = mountEditor(
       () => ({ items }),
@@ -1538,10 +2047,6 @@ describe("TeamTextItems editor", () => {
     );
     render(<TextItemsPage />, { wrapper: harness.Wrapper });
     const row = await screen.findByRole("region", { name: "NODE_ENV" });
-    expect(within(row).getByLabelText("Name for NODE_ENV")).toHaveProperty(
-      "readOnly",
-      true,
-    );
     const field = within(row).getByLabelText("Value for NODE_ENV");
     fireEvent.change(field, { target: { value: "next" } });
     fireEvent.blur(field);

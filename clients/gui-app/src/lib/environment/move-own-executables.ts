@@ -72,6 +72,7 @@ export async function saveOwnExecutables(
       os: row.kind === "setup_script" ? row.os : null,
       value: { text },
       revision: null,
+      from: null,
     });
     if (answer.outcome === "saved") continue;
     if (answer.outcome === "conflict" && answer.current !== null) continue;
