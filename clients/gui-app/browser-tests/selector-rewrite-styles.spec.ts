@@ -90,9 +90,7 @@ test("a select item's text span is a flex box", async ({ page }) => {
   expect(display).toBe("flex");
 });
 
-test("a nested markdown list keeps typography's margins, and a popover its surface fill", async ({
-  page,
-}) => {
+test("a nested markdown list keeps typography's margins", async ({ page }) => {
   await load(page);
   const margins = await page
     .getByTestId("prose-alone")
@@ -119,17 +117,22 @@ test("a nested markdown list keeps typography's margins, and a popover its surfa
     1.25 * Number.parseFloat(margins.outer.fontSize),
     1,
   );
+});
 
-  const fills = await page.evaluate(() => ({
-    popover: getComputedStyle(
-      document.querySelector('[data-slot="popover-content"]') ?? document.body,
-    ).backgroundColor,
-    token: getComputedStyle(
-      document.querySelector('[data-testid="popover-token"]') ?? document.body,
-    ).backgroundColor,
-  }));
-  expect(fills.popover).toBe(fills.token);
-  expect(fills.popover).not.toBe("rgba(0, 0, 0, 0)");
+test("a popover gets the shared surface declarations the rewritten theme-surfaces rule sets", async ({
+  page,
+}) => {
+  await load(page);
+  // `PopoverContent` carries `bg-popover` itself, so the fill proves nothing
+  // about the rule; the custom property only that rule declares does.
+  const surface = await page
+    .getByTestId("popover")
+    .evaluate((popover) =>
+      getComputedStyle(popover).getPropertyValue(
+        "--command-surface-background",
+      ),
+    );
+  expect(surface.trim()).toBe("transparent");
 });
 
 test("the page's stylesheet carries the spread selectors, not Tailwind's whole-wrapped ones", async ({
@@ -165,4 +168,110 @@ test("the page's stylesheet carries the spread selectors, not Tailwind's whole-w
       /^:where\(\.space-y-[^)]* > :not\(:last-child\)\)$/.test(s),
     ),
   ).toEqual([]);
+});
+
+test("every rule the rewrite changed matches the same elements as before, in Chrome", async ({
+  page,
+}) => {
+  await load(page);
+  const report = await page.evaluate(() => {
+    const original: unknown = Reflect.get(window, "__originalIndexCss");
+    if (typeof original !== "string") throw new Error("no original sheet");
+    const served = Array.from(
+      document.querySelectorAll<HTMLStyleElement>("style[data-vite-dev-id]"),
+    ).find((style) =>
+      (style.getAttribute("data-vite-dev-id") ?? "").endsWith("/src/index.css"),
+    )?.sheet;
+    if (served === null || served === undefined) {
+      throw new Error("the served index.css sheet is not on the page");
+    }
+    const before = new CSSStyleSheet();
+    before.replaceSync(original.replace(/@import[^;]*;/g, ""));
+
+    interface Pair {
+      readonly before: string;
+      readonly after: string;
+    }
+    const pairs: Pair[] = [];
+    const structural: string[] = [];
+    let nested = 0;
+    const walk = (a: CSSRuleList, b: CSSRuleList, inStyle: boolean): void => {
+      if (a.length !== b.length) {
+        structural.push(`${a.length} rules before, ${b.length} after`);
+        return;
+      }
+      for (let index = 0; index < a.length; index += 1) {
+        const x = a[index];
+        const y = b[index];
+        if (x instanceof CSSStyleRule && y instanceof CSSStyleRule) {
+          if (inStyle) nested += 1;
+          else if (x.selectorText !== y.selectorText) {
+            pairs.push({ before: x.selectorText, after: y.selectorText });
+          }
+          walk(x.cssRules, y.cssRules, true);
+        } else if (
+          x instanceof CSSGroupingRule &&
+          y instanceof CSSGroupingRule
+        ) {
+          walk(x.cssRules, y.cssRules, inStyle);
+        } else if (x.constructor !== y.constructor) {
+          structural.push(
+            `${x.constructor.name} against ${y.constructor.name}`,
+          );
+        }
+      }
+    };
+    walk(before.cssRules, served.cssRules, false);
+
+    const root = document.documentElement;
+    const elements = Array.from(document.querySelectorAll("*"));
+    const mismatches: string[] = [];
+    const describe = (element: Element): string =>
+      `<${element.tagName.toLowerCase()} class="${element.getAttribute("class") ?? ""}">`;
+    const check = (theme: string): void => {
+      for (const pair of pairs) {
+        for (const element of elements) {
+          let was: boolean | string;
+          let now: boolean | string;
+          try {
+            was = element.matches(pair.before);
+          } catch {
+            was = "throws";
+          }
+          try {
+            now = element.matches(pair.after);
+          } catch {
+            now = "throws";
+          }
+          if (was !== now) {
+            mismatches.push(
+              `${theme}: ${describe(element)} ${String(was)} for ${pair.before} but ${String(now)} for ${pair.after}`,
+            );
+          }
+        }
+      }
+    };
+    check("light");
+    root.classList.add("dark");
+    check("dark");
+    root.classList.remove("dark");
+    return {
+      compiledByTailwind:
+        !original.includes('@import "tailwindcss"') &&
+        original.includes(".space-y-1"),
+      structural,
+      differing: pairs.length,
+      nested,
+      elements: elements.length,
+      mismatches: mismatches.slice(0, 20),
+    };
+  });
+
+  // Guards against a vacuous run: the original is Tailwind's output, the two
+  // sheets line up rule for rule, and the rewrite changed a good many rules.
+  expect(report.compiledByTailwind).toBe(true);
+  expect(report.structural).toEqual([]);
+  expect(report.differing).toBeGreaterThan(20);
+  expect(report.elements).toBeGreaterThan(100);
+  expect(report.mismatches).toEqual([]);
 });

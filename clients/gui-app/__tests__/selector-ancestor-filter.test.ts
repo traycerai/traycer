@@ -34,13 +34,13 @@ describe("spreadWrappedSelectors: lists", () => {
     );
   });
 
-  it("splits a typography list inside nesting, and the lists stay behind their `:not()`", () => {
+  it("splits a typography list inside nesting, each argument staying one wrapped selector behind its `:not()`", () => {
     expect(
       spread(
         '.prose { & :where(ul ul, ol ol):not(:where([class~="not-prose"] *)) { margin: 0 } }',
       ),
     ).toBe(
-      '.prose { & :where(ul) :where(ul):not(:where([class~="not-prose"] *)), & :where(ol) :where(ol):not(:where([class~="not-prose"] *)) { margin: 0 } }',
+      '.prose { & :where(ul ul):not(:where([class~="not-prose"] *)), & :where(ol ol):not(:where([class~="not-prose"] *)) { margin: 0 } }',
     );
   });
 });
@@ -65,8 +65,12 @@ describe("spreadWrappedSelectors: single complex arguments", () => {
     // A type beside the wrapper leads the subject compound.
     ["div:is(.a > *)", ".a > div"],
     [":is(.a > b):is(.c)", ".a > b.c"],
-    // Pseudo-elements go last, however they were written.
-    [":is(.a > b)::after:hover", ".a > b:hover:after"],
+    // A pseudo-element and what follows it keep their written order.
+    [":is(.a > b)::after:hover", ".a > b:after:hover"],
+    [
+      ":is(.a > b)::-webkit-scrollbar-thumb:hover",
+      ".a > b::-webkit-scrollbar-thumb:hover",
+    ],
     [":where(.a b)::after", ":where(.a) :where(b):after"],
   ])("joins what sits beside the wrapper to the subject: %s", (input, out) => {
     expect(spreadSelector(input)).toBe(out);
@@ -74,38 +78,39 @@ describe("spreadWrappedSelectors: single complex arguments", () => {
 });
 
 describe("spreadWrappedSelectors: Tailwind's shapes", () => {
+  // As Tailwind writes them in a built sheet: nesting already flattened.
   it.each([
-    // `focus:**:` utilities: `**:` is `:is(& *)`.
+    // `focus:**:`: `**:` is `:is(& *)`.
     [
-      ".focus\\:\\*\\*\\:text-red:focus { :is(& *) { color: red } }",
-      ".focus\\:\\*\\*\\:text-red:focus { & * { color: red } }",
+      ":is(.focus\\:\\*\\*\\:text-red:focus *)",
+      ".focus\\:\\*\\*\\:text-red:focus *",
     ],
-    // `not-data-[x]:focus:**:`, the same under a `:not()` and a nested `&:focus`.
+    // `not-data-[x]:focus:**:`, the same behind a `:not()`.
     [
-      ".not-data-\\[x\\]\\:focus\\:\\*\\*\\:t:not(*[data-x]) { &:focus { :is(& *) { color: red } } }",
-      ".not-data-\\[x\\]\\:focus\\:\\*\\*\\:t:not(*[data-x]) { &:focus { & * { color: red } } }",
+      ":is(.not-data-\\[x\\]\\:focus\\:\\*\\*\\:t:not(*[data-x]):focus *)",
+      ".not-data-\\[x\\]\\:focus\\:\\*\\*\\:t:not([data-x]):focus *",
     ],
     // `*:[span]:last:flex`: `*:` is `:is(& > *)`.
     [
-      ".\\*\\:\\[span\\]\\:last\\:flex { :is(& > *) { &:is(span) { &:last-child { display: flex } } } }",
-      ".\\*\\:\\[span\\]\\:last\\:flex { & > * { &:is(span) { &:last-child { display: flex } } } }",
+      ":is(.\\*\\:\\[span\\]\\:last\\:flex > *):is(span):last-child",
+      ".\\*\\:\\[span\\]\\:last\\:flex > :is(span):last-child",
     ],
     // `space-y-1` and `divide-y`: `:where(& > :not(:last-child))`.
     [
-      ".space-y-1 { :where(& > :not(:last-child)) { margin-top: 1px } }",
-      ".space-y-1 { :where(&) > :where(:not(:last-child)) { margin-top: 1px } }",
+      ":where(.space-y-1 > :not(:last-child))",
+      ":where(.space-y-1) > :where(:not(:last-child))",
     ],
     [
-      ".divide-y { :where(& > :not(:last-child)) { border-top-width: 1px } }",
-      ".divide-y { :where(&) > :where(:not(:last-child)) { border-top-width: 1px } }",
+      ":where(.divide-y > :not(:last-child))",
+      ":where(.divide-y) > :where(:not(:last-child))",
     ],
     // `group-hover:`: the group's ancestor test becomes a plain compound.
     [
-      ".group-hover\\:x { &:is(:where(.group):hover *) { color: red } }",
-      ".group-hover\\:x { :where(.group):hover & { color: red } }",
+      ".group-hover\\:x:is(:where(.group):hover *)",
+      ":where(.group):hover .group-hover\\:x",
     ],
   ])("rewrites %#", (input, expected) => {
-    expect(spread(input)).toBe(expected);
+    expect(spreadSelector(input)).toBe(expected);
   });
 });
 
@@ -136,6 +141,36 @@ describe("spreadWrappedSelectors: selectors left as written", () => {
       kept: ":is(.a b, .c > #d)",
       rewritten: ":is(.a b, .c d)",
       to: ".a b, .c d",
+    },
+    {
+      why: "a wrapper that is not in the first compound: `X` could be `A` itself",
+      kept: ".x :is(.a > .b)",
+      rewritten: ":is(.a > .b)",
+      to: ".a > .b",
+    },
+    {
+      why: "a wrapper after a sibling combinator, which would gain matches",
+      kept: ".x + :is(.a > .b)",
+      rewritten: ":is(.a > .b)",
+      to: ".a > .b",
+    },
+    {
+      why: "a wrapped selector whose descendant combinators are all written after the first compound",
+      kept: ".prose-sm :where(.prose-sm > ul > li p)",
+      rewritten: ":where(.prose-sm > ul > li p)",
+      to: ":where(.prose-sm) > :where(ul) > :where(li) :where(p)",
+    },
+    {
+      why: "an `:is()` list holding a pseudo-class not every engine knows",
+      kept: ".open\\:x:is([open], :popover-open, :open)",
+      rewritten: ".open\\:x:is([open], .y)",
+      to: ".open\\:x[open], .open\\:x.y",
+    },
+    {
+      why: "a wrapped selector holding a vendor pseudo-class, which an `:is()` would drop and a list would not",
+      kept: ":is(.a > b:-moz-foo), .c",
+      rewritten: ":is(.a > b:hover), .c",
+      to: ".a > b:hover, .c",
     },
     {
       why: "two wrapped complex selectors in one compound",
@@ -196,9 +231,9 @@ describe("spreadWrappedSelectors: everything but the selector is left as written
     const untouched =
       ".plain  >  .kept{-webkit-backdrop-filter:blur(2px);backdrop-filter:blur(2px)}\n/* c */\n";
     const rewritten =
-      ".a  :is(.b > .c)   {  color:red;  -webkit-backdrop-filter:blur(2px) ;/* hi */ }";
+      ":is(.b > .c)   {  color:red;  -webkit-backdrop-filter:blur(2px) ;/* hi */ }";
     expect(exact(`${untouched}${rewritten}${untouched}`)).toBe(
-      `${untouched}.a .b > .c {  color:red;  -webkit-backdrop-filter:blur(2px) ;/* hi */ }${untouched}`,
+      `${untouched}.b > .c {  color:red;  -webkit-backdrop-filter:blur(2px) ;/* hi */ }${untouched}`,
     );
   });
 
@@ -209,6 +244,37 @@ describe("spreadWrappedSelectors: everything but the selector is left as written
     ).toBe(
       '.k{content:"\u00e9\u2014\u2026"}.a :where(b), .a :where(c) {x:1}.d{y:2}',
     );
+  });
+
+  it("replaces a selector that has a comment in its prelude, and keeps the comment before it", () => {
+    expect(exact("/* c */ .a /* mid */ :where(b, c) /* end */ {x:1}")).toBe(
+      "/* c */ .a :where(b), .a :where(c) {x:1}",
+    );
+  });
+
+  it.each([
+    ["\\r", "\r"],
+    ["\\f", "\f"],
+    ["\\r\\n", "\r\n"],
+  ])("finds the rule after %s line breaks", (_name, lineBreak) => {
+    // The tokenizer counts a form feed and a lone carriage return as line
+    // breaks; the splice must count them the same way.
+    expect(exact(`.k{y:1}${lineBreak}.a :where(b,c){x:1}`)).toBe(
+      `.k{y:1}${lineBreak}.a :where(b), .a :where(c) {x:1}`,
+    );
+  });
+
+  it("leaves a stylesheet that holds `@scope` whole", () => {
+    const scoped = "@scope (.a) { :is(.b > .c){x:1} } .d :where(b,c){y:1}";
+    expect(exact(scoped)).toBe(scoped);
+    expect(exact(".d :where(b,c){y:1}")).toBe(
+      ".d :where(b), .d :where(c) {y:1}",
+    );
+  });
+
+  it("leaves a stylesheet that starts with a byte-order mark whole", () => {
+    const marked = "\uFEFF.a :where(b,c){x:1}";
+    expect(exact(marked)).toBe(marked);
   });
 
   it("rewrites two rules with identical selector lists in one sheet", () => {

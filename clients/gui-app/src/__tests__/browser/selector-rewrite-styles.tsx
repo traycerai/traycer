@@ -7,6 +7,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Kbd } from "@/components/ui/kbd";
 import { Popover, PopoverContent } from "@/components/ui/popover";
 import {
   Select,
@@ -19,6 +20,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { TraycerMarkdown } from "@/markdown/traycer-markdown";
 import "@/lib/theme-applier";
 import "@/index.css";
+import originalIndexCss from "@/index.css?inline";
 
 /**
  * THE APP'S STYLESHEET AS THE PACKAGED RENDERER SHIPS IT, AROUND THE REAL
@@ -76,7 +78,21 @@ function Markdown(): ReactElement {
   );
 }
 
+declare global {
+  interface Window {
+    __originalIndexCss: string;
+  }
+}
+
 const queryClient = new QueryClient();
+
+/**
+ * `index.css` as Vite compiles it when imported `?inline`: Tailwind has run,
+ * and `selectorAncestorFilter()` skips this import, so it is the sheet the
+ * plugin receives as it is. The spec reads it to compare with the sheet the
+ * page was served.
+ */
+window.__originalIndexCss = originalIndexCss;
 
 export function Fixture(): ReactElement {
   return (
@@ -127,6 +143,69 @@ export function Fixture(): ReactElement {
         </div>
         <div data-testid="prose-alone" style={{ width: 640 }}>
           <Markdown />
+        </div>
+        <div data-testid="shapes">
+          <div data-slot="tooltip-content">
+            <Kbd>K</Kbd>
+          </div>
+          <div className="prose prose-sm md-prose tc-editor-prose ProseMirror">
+            <ul>
+              <li>
+                <p>parent</p>
+                <ul>
+                  <li>
+                    <p>child one</p>
+                  </li>
+                  <li>
+                    <p>child two</p>
+                  </li>
+                </ul>
+              </li>
+              <li>
+                <p>two a</p>
+                <p>two b</p>
+              </li>
+            </ul>
+            <ol>
+              <li>
+                <p>a</p>
+                <p>b</p>
+              </li>
+            </ol>
+          </div>
+          <ul className="m-0 flex list-none flex-col gap-1.5 pl-0">
+            <li>
+              <div className="prose prose-sm md-prose">
+                <div data-tailmark>
+                  <p>intro</p>
+                  <ul>
+                    <li>x</li>
+                  </ul>
+                  <p>outro</p>
+                </div>
+              </div>
+            </li>
+          </ul>
+          <div className="space-y-1">
+            <div className="space-y-1">
+              <div>a</div>
+              <div>b</div>
+            </div>
+            <div>c</div>
+          </div>
+          <div className="divide-y">
+            <div className="divide-y">
+              <div>a</div>
+              <div>b</div>
+            </div>
+            <div>c</div>
+          </div>
+          <div className="group">
+            <div className="group">
+              <span>inner</span>
+            </div>
+            <span>sibling</span>
+          </div>
         </div>
       </TooltipProvider>
     </QueryClientProvider>
