@@ -81,6 +81,7 @@ import { WindowsBridgeProvider } from "@/providers/windows-bridge-provider";
 import { AppTelemetryBridge } from "@/providers/app-telemetry-bridge";
 import { withStartupNavigationIntent } from "@/lib/host/startup-navigation-intent";
 import { createAppRouter, type AppRouter } from "@/router";
+import { useStartPageShown } from "@/hooks/host/use-start-page-shown";
 // Side-effect import: installs the WCO → `.wco` class bridge at module
 // load (mirrors `theme-applier.ts`). The class drives the `wco:`
 // Tailwind variant so titlebar insets toggle on fullscreen.
@@ -215,6 +216,7 @@ export function TraycerApp(props: TraycerAppProps): ReactNode {
   // THE FIRST of a launch's three boot surfaces - see
   // `HostRuntimeBootFallback` for why it is the same card as the other two and
   // why it reserves the header's slot.
+  const startPageShown = useStartPageShown(router);
   const hostRuntimeFallback = useMemo(
     () => (
       <HostRuntimeBootFallback
@@ -259,6 +261,7 @@ export function TraycerApp(props: TraycerAppProps): ReactNode {
                         <HostReadinessControllerProvider
                           onConfigureShell={configureShell}
                           onOpenSettings={openSettings}
+                          startPageShown={startPageShown}
                         >
                           <RootErrorBoundary
                             router={router}

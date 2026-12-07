@@ -235,12 +235,14 @@ const LAUNCH_CONTROLLER: HostReadinessController = {
   readinessFor: () => GATE_BLOCKING,
   defaultHostPresentation: EMPTY_PRESENTATION,
   hasBeenDefaultHostReady: false,
+  openedBeforeHost: false,
 };
 
 const READY_CONTROLLER: HostReadinessController = {
   readinessFor: () => ({ kind: "ready" }),
   defaultHostPresentation: EMPTY_PRESENTATION,
   hasBeenDefaultHostReady: true,
+  openedBeforeHost: false,
 };
 
 function applySnapshot(overrides: Partial<SelectionKernelSnapshot>): void {

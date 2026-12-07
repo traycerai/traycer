@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { ActionToastContent } from "@/components/layout/bridges/action-toast-content";
 import {
   gateBlocksApp,
+  gateLatched,
   useHostReadinessController,
   useSurfaceReadiness,
   windowNarratorOwns,
@@ -77,12 +78,12 @@ export function LoginImportAnnouncementController(): null {
   // until the API exists; the effect re-runs when it is published.
   const settingsReachable = useSystemTabModalApiPublished();
   const readiness = useSurfaceReadiness("default-host", null);
-  const { hasBeenDefaultHostReady } = useHostReadinessController();
+  const readinessController = useHostReadinessController();
   const narrated =
     windowNarratorOwns(readiness) &&
     !gateBlocksApp({
       readiness,
-      hasBeenReady: hasBeenDefaultHostReady,
+      hasBeenReady: gateLatched(readinessController),
       signedIn,
       bypassed: false,
     });

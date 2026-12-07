@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { ActionToastContent } from "@/components/layout/bridges/action-toast-content";
 import {
   gateBlocksApp,
+  gateLatched,
   useHostReadinessController,
   useSurfaceReadiness,
   windowNarratorOwns,
@@ -99,12 +100,12 @@ export function SessionImportAnnouncementController(): ReactNode {
   );
   const claim = useFeatureAnnouncementsStore((state) => state.claim);
   const readiness = useSurfaceReadiness("default-host", null);
-  const { hasBeenDefaultHostReady } = useHostReadinessController();
+  const readinessController = useHostReadinessController();
   const narrated =
     windowNarratorOwns(readiness) &&
     !gateBlocksApp({
       readiness,
-      hasBeenReady: hasBeenDefaultHostReady,
+      hasBeenReady: gateLatched(readinessController),
       signedIn,
       bypassed: false,
     });

@@ -218,6 +218,84 @@ export interface HostReadinessController {
    * that cost into a recurring one.
    */
   readonly hasBeenDefaultHostReady: boolean;
+  /**
+   * Whether this window let its Start page through before the default host had
+   * ever been ready (see {@link admitsStartPageBeforeHost}). The person types
+   * into the real composer while this machine's host starts; Send waits for
+   * the host.
+   *
+   * Monotonic and render-adjusted by its owner, like
+   * {@link hasBeenDefaultHostReady}, and for the same reason: the gate's
+   * output is a function of it. Once set, the window is past its cold-start
+   * block exactly as if the host had been ready once, so navigating off the
+   * Start page before the host answers does not throw the app away again.
+   * Read it through {@link gateLatched}.
+   */
+  readonly openedBeforeHost: boolean;
+}
+
+/**
+ * The gate's latch: the window is past its cold-start block, because the
+ * default host has been ready once or because the Start page opened before it.
+ * What every {@link gateBlocksApp} reader passes as `hasBeenReady`.
+ */
+export function gateLatched(
+  controller: Pick<
+    HostReadinessController,
+    "hasBeenDefaultHostReady" | "openedBeforeHost"
+  >,
+): boolean {
+  return controller.hasBeenDefaultHostReady || controller.openedBeforeHost;
+}
+
+/**
+ * Whether the window is showing a Start page that opened before this
+ * machine's host, and that host has still not been ready: Send waits, and a
+ * healthy start draws nothing over the page.
+ */
+export function startPageBeforeHost(
+  controller: Pick<
+    HostReadinessController,
+    "hasBeenDefaultHostReady" | "openedBeforeHost"
+  >,
+): boolean {
+  return controller.openedBeforeHost && !controller.hasBeenDefaultHostReady;
+}
+
+/**
+ * Whether a window still waiting for its first ready default host may show
+ * its Start page now, while this machine's own host starts.
+ *
+ * Nothing on the Start page needs the host to draw or to take typing: the
+ * composer's draft is this window's own, kept by main, and every host read
+ * inside it gates Send or a banner, never the editor. The cold-start block is
+ * there for the wait the window narrator owns; on the Start page that wait
+ * is spent typing instead.
+ *
+ * Every condition is a case the block still covers:
+ *  - another surface (a restored chat or task tab, Settings, onboarding):
+ *    the caller's `startPageShown`;
+ *  - a session that is not admitted, or whose request context is still being
+ *    restored (`restoring-request-context`), and every gate-drawn terminal:
+ *    only a narrator-owned wait qualifies;
+ *  - a remote or unresolved target: only this machine's own boot qualifies;
+ *  - a first install, whose progress card is the only thing worth showing for
+ *    minutes: the directory must already know this machine's host.
+ */
+export function admitsStartPageBeforeHost(args: {
+  readonly startPageShown: boolean;
+  readonly authStatus: AuthStatus;
+  readonly readiness: SurfaceReadiness;
+  readonly presentation: DefaultHostReadinessPresentation;
+  readonly localHostKnown: boolean;
+}): boolean {
+  return (
+    args.startPageShown &&
+    admitsLocalPlane(args.authStatus) &&
+    windowNarratorOwns(args.readiness) &&
+    args.presentation.localBootIntent &&
+    args.localHostKnown
+  );
 }
 
 /**
@@ -242,8 +320,8 @@ export function gateBlocksApp(args: {
   // edits the launch config through the CLI with no running host involved.
   if (args.bypassed) return false;
   if (args.readiness.kind === "ready") return false;
-  // After the first `ready` render the gate LATCHES and never replaces the app
-  // again; `mobile-no-host` is the one kind that keeps its full-screen surface.
+  // Once latched (`gateLatched`) the gate never replaces the app again;
+  // `mobile-no-host` is the one kind that keeps its full-screen surface.
   if (args.hasBeenReady && !keepsSplashAfterLatch(args.readiness.kind)) {
     return false;
   }
@@ -336,6 +414,7 @@ export const HostReadinessControllerContext =
     readinessFor: () => READY,
     defaultHostPresentation: EMPTY_DEFAULT_HOST_PRESENTATION,
     hasBeenDefaultHostReady: false,
+    openedBeforeHost: false,
   });
 
 export function useHostReadinessController(): HostReadinessController {

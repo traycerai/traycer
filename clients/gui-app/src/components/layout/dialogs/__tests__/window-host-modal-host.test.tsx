@@ -415,6 +415,7 @@ function controllerFor(
     readinessFor: () => readiness,
     defaultHostPresentation: presentation,
     hasBeenDefaultHostReady: false,
+    openedBeforeHost: false,
   };
 }
 
@@ -515,6 +516,18 @@ function renderHostWithGate(
   traycerCli: ITraycerCli | null | undefined,
   readiness: SurfaceReadiness,
 ) {
+  return renderHostWithController(
+    controllerFor(presentation, readiness),
+    bypassed,
+    traycerCli,
+  );
+}
+
+function renderHostWithController(
+  controller: HostReadinessController,
+  bypassed: boolean,
+  traycerCli: ITraycerCli | null | undefined,
+) {
   const runnerHost = new MockRunnerHost({
     signInUrl: "https://auth.traycer.invalid/sign-in",
     authnBaseUrl: "http://localhost:5005",
@@ -530,9 +543,7 @@ function renderHostWithGate(
   const rendered = render(
     <QueryClientProvider client={client}>
       <RunnerHostProvider runnerHost={runnerHost}>
-        <HostReadinessControllerContext.Provider
-          value={controllerFor(presentation, readiness)}
-        >
+        <HostReadinessControllerContext.Provider value={controller}>
           <WindowHostModalHost bypassed={bypassed} />
         </HostReadinessControllerContext.Provider>
       </RunnerHostProvider>
@@ -4721,6 +4732,158 @@ describe("<WindowHostModalHost />", () => {
         expect(screen.getByTestId("window-host-modal")).toBeTruthy();
       });
       expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
+    });
+  });
+
+  describe("a Start page opened before the host was ever ready", () => {
+    function renderStartPageHost(
+      presentation: DefaultHostReadinessPresentation,
+      hasBeenDefaultHostReady: boolean,
+      readiness: SurfaceReadiness,
+    ) {
+      return renderHostWithController(
+        {
+          ...controllerFor(presentation, readiness),
+          openedBeforeHost: true,
+          hasBeenDefaultHostReady,
+        },
+        false,
+        undefined,
+      );
+    }
+
+    const COLD_START_PRESENTATION: DefaultHostReadinessPresentation = {
+      ...EMPTY_PRESENTATION,
+      targetKind: "local",
+      localBootIntent: true,
+    };
+
+    function connectingLocalHost(): void {
+      applySnapshot({
+        attached: true,
+        effectiveHostId: LOCAL_HOST_ID,
+        targetHostId: LOCAL_HOST_ID,
+        leases: [
+          lease({ hostId: LOCAL_HOST_ID, status: "connecting", dead: null }),
+        ],
+      });
+    }
+
+    function expectCardWithoutDialog(): void {
+      expect(screen.getByTestId("window-host-startup-card-layer")).toBeTruthy();
+      expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
+      expect(screen.queryByTestId("window-host-modal")).toBeNull();
+    }
+
+    it("draws nothing for a healthy cold start, and speaks once the window cannot be served", async () => {
+      connectingLocalHost();
+      renderStartPageHost(COLD_START_PRESENTATION, false, GATE_BLOCKING);
+
+      // A later revision of the same state: the narrator has re-read the
+      // authority and still has nothing to draw.
+      applySnapshot({
+        attached: true,
+        effectiveHostId: LOCAL_HOST_ID,
+        targetHostId: LOCAL_HOST_ID,
+        leases: [
+          lease({ hostId: LOCAL_HOST_ID, status: "connecting", dead: null }),
+        ],
+        selectionRevision: 2,
+      });
+      expect(narratorSurface()).toBeNull();
+      expect(screen.queryByTestId("window-host-startup-card-layer")).toBeNull();
+
+      applySnapshot({
+        attached: true,
+        effectiveHostId: null,
+        targetHostId: LOCAL_HOST_ID,
+        leases: [deadLease(LOCAL_HOST_ID, { reason: "offline" })],
+        selectionRevision: 3,
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
+      });
+    });
+
+    it("draws the startup card, not the dialog, for a slow start", async () => {
+      connectingLocalHost();
+      renderStartPageHost(
+        { ...COLD_START_PRESENTATION, canManageHost: true, stage: "slow" },
+        false,
+        GATE_BLOCKING,
+      );
+
+      await waitFor(() => {
+        expectCardWithoutDialog();
+      });
+    });
+
+    it("draws the startup card, not the dialog, for a provisioning error", async () => {
+      connectingLocalHost();
+      renderStartPageHost(
+        {
+          ...COLD_START_PRESENTATION,
+          canManageHost: true,
+          provisioningError: new Error("bootstrap exited 1"),
+        },
+        false,
+        GATE_BLOCKING,
+      );
+
+      await waitFor(() => {
+        expectCardWithoutDialog();
+      });
+    });
+
+    it("draws the startup card, not the dialog, for a settled ensure failure", async () => {
+      connectingLocalHost();
+      renderStartPageHost(
+        {
+          ...COLD_START_PRESENTATION,
+          canManageHost: true,
+          ensureFailure: { message: "the host task is disabled", code: null },
+        },
+        false,
+        GATE_BLOCKING,
+      );
+
+      await waitFor(() => {
+        expectCardWithoutDialog();
+      });
+    });
+
+    it("draws the startup card, not the dialog, when no host can serve the window", async () => {
+      applySnapshot({
+        attached: true,
+        effectiveHostId: null,
+        targetHostId: LOCAL_HOST_ID,
+        leases: [deadLease(LOCAL_HOST_ID, { reason: "offline" })],
+      });
+      renderStartPageHost(COLD_START_PRESENTATION, false, GATE_BLOCKING);
+
+      await waitFor(() => {
+        expectCardWithoutDialog();
+      });
+      expect(
+        screen
+          .getByTestId("window-host-startup-card")
+          .getAttribute("data-cause"),
+      ).toBe("no-usable-host");
+    });
+
+    it("keeps the dialog for a host lost after it had been ready", async () => {
+      applySnapshot({
+        attached: true,
+        effectiveHostId: null,
+        targetHostId: LOCAL_HOST_ID,
+        leases: [deadLease(LOCAL_HOST_ID, { reason: "offline" })],
+      });
+      renderStartPageHost(COLD_START_PRESENTATION, true, GATE_OPEN);
+
+      await waitFor(() => {
+        expect(screen.getByTestId("window-host-modal")).toBeTruthy();
+      });
+      expect(screen.queryByTestId("window-host-startup-card-layer")).toBeNull();
     });
   });
 });

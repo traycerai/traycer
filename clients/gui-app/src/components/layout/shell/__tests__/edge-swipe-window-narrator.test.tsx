@@ -99,6 +99,7 @@ const LATCHED_CONTROLLER: HostReadinessController = {
   readinessFor: () => ({ kind: "ready" }),
   defaultHostPresentation: EMPTY_PRESENTATION,
   hasBeenDefaultHostReady: true,
+  openedBeforeHost: false,
 };
 
 function deadLease(hostId: string): HostLeaseSnapshot {

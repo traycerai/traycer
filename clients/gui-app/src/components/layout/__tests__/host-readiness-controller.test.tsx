@@ -19,6 +19,7 @@ import type {
   IRunnerHost,
 } from "@traycer-clients/shared/platform/runner-host";
 import {
+  admitsStartPageBeforeHost,
   gateBlocksApp,
   HostReadinessControllerContext,
   projectDefaultHostReadiness,
@@ -137,6 +138,57 @@ describe("projectDefaultHostReadiness", () => {
       ).toEqual({ kind: "ready" });
     });
   }
+});
+
+describe("admitsStartPageBeforeHost", () => {
+  const admitted: Parameters<typeof admitsStartPageBeforeHost>[0] = {
+    startPageShown: true,
+    authStatus: "signed-in",
+    readiness: { kind: "unavailable-host" },
+    presentation: DEFAULT_PRESENTATION,
+    localHostKnown: true,
+  };
+
+  it("admits a narrator-owned wait on this machine's known host", () => {
+    for (const kind of [
+      "loading-host",
+      "unavailable-host",
+      "provisioning-host",
+    ] as const) {
+      expect(
+        admitsStartPageBeforeHost({ ...admitted, readiness: { kind } }),
+      ).toBe(true);
+    }
+    expect(
+      admitsStartPageBeforeHost({ ...admitted, authStatus: "unverified" }),
+    ).toBe(true);
+  });
+
+  it("keeps the block for every input the Start page does not cover", () => {
+    const blocked: readonly Parameters<typeof admitsStartPageBeforeHost>[0][] =
+      [
+        { ...admitted, startPageShown: false },
+        { ...admitted, authStatus: "signed-out" },
+        { ...admitted, authStatus: "signing-in" },
+        { ...admitted, readiness: { kind: "restoring-request-context" } },
+        { ...admitted, readiness: { kind: "provisioning-error" } },
+        { ...admitted, readiness: { kind: "removed-host" } },
+        { ...admitted, readiness: { kind: "mobile-no-host" } },
+        { ...admitted, readiness: { kind: "ready" } },
+        {
+          ...admitted,
+          presentation: {
+            ...DEFAULT_PRESENTATION,
+            targetKind: "remote",
+            localBootIntent: false,
+          },
+        },
+        { ...admitted, localHostKnown: false },
+      ];
+    for (const input of blocked) {
+      expect(admitsStartPageBeforeHost(input)).toBe(false);
+    }
+  });
 });
 
 describe("pool readiness", () => {
@@ -414,6 +466,7 @@ describe("local-plane admission for the removal-sentinel read", () => {
               <HostReadinessControllerProvider
                 onConfigureShell={() => undefined}
                 onOpenSettings={() => undefined}
+                startPageShown={false}
               >
                 <DefaultHostReadyGate>
                   <main aria-label="mounted app" data-testid="app-mounted">
@@ -601,6 +654,7 @@ describe("SurfaceReadinessFallback - desktop no-local-host card", () => {
       readinessFor: () => ({ kind: "mobile-no-host" }),
       defaultHostPresentation: DEFAULT_PRESENTATION,
       hasBeenDefaultHostReady: false,
+      openedBeforeHost: false,
     };
     return render(
       <RunnerHostProvider runnerHost={runnerHost}>

@@ -10,9 +10,12 @@ import {
 import {
   gateBlocksApp,
   gateCardReadiness,
+  gateLatched,
   presentsLocalHostLifecycle,
+  startPageBeforeHost,
   useHostReadinessController,
   type DefaultHostReadinessPresentation,
+  type HostReadinessController,
 } from "@/components/layout/host-readiness-controller-context";
 import { HostEnsureFailureMessage } from "@/components/host/host-ensure-failure-message";
 import { LocalBootstrapAttempts } from "@/components/host/local-bootstrap-attempts";
@@ -206,7 +209,7 @@ function NarratingWindowHostModal(props: {
   // this point the narrator has already decided it is speaking.
   const predicateInput = {
     readiness: controller.readinessFor("default-host", null),
-    hasBeenReady: controller.hasBeenDefaultHostReady,
+    hasBeenReady: gateLatched(controller),
     // Must track `HostReadyGate`'s own input exactly (SHELL admission, not
     // `signed-in` and not the status-only `admitsLocalPlane`): these two read
     // ONE shared predicate precisely so they can never disagree about whether
@@ -225,7 +228,8 @@ function NarratingWindowHostModal(props: {
   // surface. The authority's no-peer wait also uses the startup card over a
   // mounted app, without a pointer trap.
   const showStartupCard = usesStartupCard(
-    gateBlocksApp(predicateInput),
+    gateBlocksApp(predicateInput) ||
+      startPageCoverBeforeHost(controller, narration, settled),
     narration,
   );
   // `gateCardReadiness` rather than the boolean wrapper: the log's whole value
@@ -316,7 +320,8 @@ function NarratingWindowHostModal(props: {
     return <WindowHostStartupCard {...narrationProps} />;
   }
   if (narration.cause === "cold-start") {
-    // Post-latch cold start: the app is mounted and interactive, and its own
+    // Post-latch cold start, including a healthy start under a Start page that
+    // opened before the host: the app is mounted and interactive, and its own
     // surfaces (tiles' bounded loading, the chip) tell the connecting story.
     // A dialog here was a modal FLASH at the tail of every warm launch -
     // gate open, first session still a beat away - blocking an app that was
@@ -352,6 +357,29 @@ function NarratingWindowHostModal(props: {
     return <WindowHostStartupCard {...narrationProps} />;
   }
   return <WindowHostModal {...narrationProps} />;
+}
+
+/**
+ * Whether a Start page that opened before this machine's host was ever ready
+ * gets the startup card over it.
+ *
+ * A healthy start draws nothing there: the page is the progress, and the
+ * person is typing into its composer. Anything else - a start gone slow, a
+ * start that failed, a window nothing can serve - gets the startup card the
+ * blocked window would have shown, never the dialog: the card takes no focus
+ * from the composer, and a start that never answered is still the launch's
+ * story, not an outage of a host that served this window.
+ */
+function startPageCoverBeforeHost(
+  controller: Pick<
+    HostReadinessController,
+    "hasBeenDefaultHostReady" | "openedBeforeHost"
+  >,
+  narration: Extract<WindowNarrationState, { readonly kind: "narrating" }>,
+  settled: SettledFailure,
+): boolean {
+  if (!startPageBeforeHost(controller)) return false;
+  return narration.cause !== "cold-start" || settled.failed || settled.slow;
 }
 
 /**

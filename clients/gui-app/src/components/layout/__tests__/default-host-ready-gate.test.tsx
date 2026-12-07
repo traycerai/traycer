@@ -177,6 +177,7 @@ function controllerFor(
     readinessFor: () => readiness,
     defaultHostPresentation: presentation,
     hasBeenDefaultHostReady,
+    openedBeforeHost: false,
   };
 }
 
@@ -657,6 +658,54 @@ describe("<HostReadyGate />", () => {
     const gate = screen.getByTestId("host-ready-gate");
     expect(gate.dataset.readiness).toBe("loading-host");
     expect(screen.getByRole("banner").dataset.variant).toBe("host-loading");
+  });
+
+  it("keeps an early-opened app's DOM node and typed value when the host becomes ready", () => {
+    // `openedBeforeHost` is the latch the Start page set while the host
+    // started: the gate must neither block it nor rebuild the app under it
+    // when `ready` arrives.
+    const runnerHost = new MockRunnerHost({
+      signInUrl: "https://auth.traycer.invalid/sign-in",
+      authnBaseUrl: "http://localhost:5005",
+      localHost: null,
+      hosts: [],
+      workspaceFolderPickerPaths: undefined,
+      hasLocalHost: undefined,
+      traycerCli: undefined,
+    });
+    const client = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    const tree = (readiness: SurfaceReadiness, hasBeenReady: boolean) => (
+      <QueryClientProvider client={client}>
+        <RunnerHostProvider runnerHost={runnerHost}>
+          <HostReadinessControllerContext.Provider
+            value={{
+              ...controllerFor(readiness, PRESENTATION, hasBeenReady),
+              openedBeforeHost: true,
+            }}
+          >
+            <HostReadyGate>
+              <input data-testid="early-draft" />
+            </HostReadyGate>
+          </HostReadinessControllerContext.Provider>
+        </RunnerHostProvider>
+      </QueryClientProvider>
+    );
+    const view = render(tree({ kind: "loading-host" }, false));
+
+    expect(screen.queryByTestId("host-ready-gate")).toBeNull();
+    const draft = screen.getByTestId<HTMLInputElement>("early-draft");
+    draft.value = "typed-while-starting";
+
+    view.rerender(tree({ kind: "ready" }, true));
+
+    expect(screen.getByTestId("early-draft")).toBe(draft);
+    expect(draft.value).toBe("typed-while-starting");
+    expect(screen.queryByTestId("host-ready-gate")).toBeNull();
   });
 
   it("keeps the app mounted after latching for every non-splash non-ready kind", () => {

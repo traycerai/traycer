@@ -8,6 +8,7 @@ import {
 import { toast } from "sonner";
 import {
   gateBlocksApp,
+  gateLatched,
   useHostReadinessController,
   useSurfaceReadiness,
   windowNarratorOwns,
@@ -74,12 +75,12 @@ export function ShareOnXController(): ReactNode {
     (state) => state.status === "active",
   );
   const readiness = useSurfaceReadiness("default-host", null);
-  const { hasBeenDefaultHostReady } = useHostReadinessController();
+  const readinessController = useHostReadinessController();
   const narrated =
     windowNarratorOwns(readiness) &&
     !gateBlocksApp({
       readiness,
-      hasBeenReady: hasBeenDefaultHostReady,
+      hasBeenReady: gateLatched(readinessController),
       signedIn,
       bypassed: false,
     });

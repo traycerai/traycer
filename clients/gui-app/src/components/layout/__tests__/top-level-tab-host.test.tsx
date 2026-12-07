@@ -379,6 +379,7 @@ const SETTINGS: TabRef = { kind: "settings", id: "settings" };
 const UNAVAILABLE_DEFAULT_HOST_CONTROLLER: HostReadinessController = {
   readinessFor: () => ({ kind: "restoring-request-context" }),
   hasBeenDefaultHostReady: false,
+  openedBeforeHost: false,
   defaultHostPresentation: {
     targetKind: "local",
     localBootIntent: true,

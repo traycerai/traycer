@@ -20,6 +20,7 @@ import {
 import { requestAppUpdateInstall } from "@/lib/app-update/request-app-update-install";
 import {
   gateBlocksApp,
+  gateLatched,
   useHostReadinessController,
   useSurfaceReadiness,
   windowNarratorOwns,
@@ -89,13 +90,13 @@ export function AppUpdateToastController(): null {
   // (`NarratingWindowHostModal`), so the two cannot disagree about whether a
   // dialog exists for this toast to be dead behind.
   const readiness = useSurfaceReadiness("default-host", null);
-  const { hasBeenDefaultHostReady } = useHostReadinessController();
+  const readinessController = useHostReadinessController();
   const shellAdmission = useShellLocalPlaneAdmission();
   const narrated =
     windowNarratorOwns(readiness) &&
     !gateBlocksApp({
       readiness,
-      hasBeenReady: hasBeenDefaultHostReady,
+      hasBeenReady: gateLatched(readinessController),
       // SHELL admission, matching `HostReadyGate` and
       // `NarratingWindowHostModal` exactly. The comment above promises these
       // cannot disagree about whether a dialog exists for this toast to be

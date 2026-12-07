@@ -155,6 +155,7 @@ function controllerFor(
     readinessFor: () => readiness,
     defaultHostPresentation: presentation,
     hasBeenDefaultHostReady,
+    openedBeforeHost: false,
   };
 }
 

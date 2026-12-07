@@ -195,6 +195,11 @@ function messengerFactory(): MessengerFactory<HostRpcRegistry> {
     });
 }
 
+interface MountedChain {
+  readonly runnerHost: MockRunnerHost;
+  readonly setStartPageShown: (shown: boolean) => void;
+}
+
 /**
  * The production chain, in production order (see traycer-app.tsx). The bug
  * lived in how `HostReadinessControllerProvider` drives
@@ -203,39 +208,50 @@ function messengerFactory(): MessengerFactory<HostRpcRegistry> {
 function mountRealChain(
   management: IHostManagement,
   startsWithLocalHost: boolean,
-): MockRunnerHost {
+  startPageShown: boolean,
+): MountedChain {
   const runnerHost = buildRunnerHost(management, startsWithLocalHost);
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  render(
+  // Held across rerenders: a fresh factory or fetcher would restart the runtime.
+  const factory = messengerFactory();
+  const remoteFetcher = () =>
+    Promise.resolve({ kind: "hosts" as const, entries: [] });
+  const chain = (shown: boolean) => (
     <RunnerHostProvider runnerHost={runnerHost}>
       <QueryClientProvider client={queryClient}>
         <HostRuntimeProvider
           registry={hostRpcRegistry}
-          messengerFactory={messengerFactory()}
+          messengerFactory={factory}
           invalidator={null}
           requestId={null}
           // No remote rows: the persisted remote pick stays UNRESOLVED, which
           // is the whole scenario.
-          remoteFetcher={() => Promise.resolve({ kind: "hosts", entries: [] })}
+          remoteFetcher={remoteFetcher}
           fallback={<div data-testid="runtime-fallback">runtime loading</div>}
         >
           <HostCompatibilityProvider>
             <HostReadinessControllerProvider
               onConfigureShell={() => undefined}
               onOpenSettings={() => undefined}
+              startPageShown={shown}
             >
               <DefaultHostReadyGate>
                 <main>app</main>
+                <input data-testid="start-page-draft" />
               </DefaultHostReadyGate>
             </HostReadinessControllerProvider>
           </HostCompatibilityProvider>
         </HostRuntimeProvider>
       </QueryClientProvider>
-    </RunnerHostProvider>,
+    </RunnerHostProvider>
   );
-  return runnerHost;
+  const { rerender } = render(chain(startPageShown));
+  return {
+    runnerHost,
+    setStartPageShown: (shown) => rerender(chain(shown)),
+  };
 }
 
 /**
@@ -378,6 +394,7 @@ describe("local-boot intent", () => {
               <HostReadinessControllerProvider
                 onConfigureShell={() => undefined}
                 onOpenSettings={() => undefined}
+                startPageShown={false}
               >
                 <DefaultHostReadyGate>
                   <main>app</main>
@@ -449,7 +466,7 @@ describe("local-boot intent", () => {
     // must leave the controller alone.
     const spy = buildManagementSpy();
 
-    mountRealChain(spy.management, true);
+    mountRealChain(spy.management, true, false);
 
     await waitFor(() => {
       expect(spy.convergeReadyCalls()).toBe(1);
@@ -477,7 +494,7 @@ describe("local-boot intent", () => {
     // it waits.
     const spy = buildManagementSpy();
 
-    mountRealChain(spy.management, false);
+    mountRealChain(spy.management, false, false);
 
     await waitFor(() => {
       expect(screen.queryByTestId("runtime-fallback")).toBeNull();
@@ -486,5 +503,49 @@ describe("local-boot intent", () => {
     // Still the local surface rather than the remote one - the window knows
     // this is a local boot, it simply is not the thing booting it.
     expect(screen.queryByText("Connecting to Traycer Host…")).toBeNull();
+  });
+
+  describe("Start page before the host", () => {
+    it("lets the Start page through while this machine's host starts", async () => {
+      mountRealChain(buildManagementSpy().management, true, true);
+
+      await waitFor(() => {
+        expect(screen.getByTestId("start-page-draft")).toBeTruthy();
+      });
+      expect(screen.queryByTestId("host-ready-gate")).toBeNull();
+    });
+
+    it("blocks the same start when the Start page is not shown", async () => {
+      mountRealChain(buildManagementSpy().management, true, false);
+
+      await waitFor(() => {
+        expect(screen.getByTestId("host-ready-gate")).toBeTruthy();
+      });
+      expect(screen.queryByTestId("start-page-draft")).toBeNull();
+    });
+
+    it("keeps its children mounted when the Start page route is left before the host is ready", async () => {
+      const chain = mountRealChain(buildManagementSpy().management, true, true);
+      await waitFor(() => {
+        expect(screen.getByTestId("start-page-draft")).toBeTruthy();
+      });
+      const draft = screen.getByTestId<HTMLInputElement>("start-page-draft");
+      draft.value = "half-typed";
+
+      chain.setStartPageShown(false);
+
+      expect(screen.getByTestId("start-page-draft")).toBe(draft);
+      expect(draft.value).toBe("half-typed");
+      expect(screen.queryByTestId("host-ready-gate")).toBeNull();
+    });
+
+    it("still blocks a first install, which has no known local host", async () => {
+      mountRealChain(buildManagementSpy().management, false, true);
+
+      await waitFor(() => {
+        expect(screen.getByTestId("host-ready-gate")).toBeTruthy();
+      });
+      expect(screen.queryByTestId("start-page-draft")).toBeNull();
+    });
   });
 });

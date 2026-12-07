@@ -24,8 +24,10 @@ import { hostFailureReportIssueAction } from "@/components/layout/host-failure-r
 import { compatibilityPresentation } from "@/components/layout/host-compatibility-presentation";
 import {
   HostReadinessControllerContext,
+  admitsStartPageBeforeHost,
   gateBlocksApp,
   gateCardReadiness,
+  gateLatched,
   isHostDialable,
   type GateDrawnReadiness,
   targetPresentsLocalHostLifecycle,
@@ -92,6 +94,11 @@ import { useStagedSandbox } from "@/stores/composer/staged-sandbox-store";
 export function HostReadinessControllerProvider(props: {
   readonly onConfigureShell: () => void;
   readonly onOpenSettings: () => void;
+  /**
+   * Whether the window is showing its Start page, from the caller's router
+   * (`useStartPageShown`): this controller sits above the router.
+   */
+  readonly startPageShown: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   const binding = useHostBinding();
@@ -222,6 +229,10 @@ export function HostReadinessControllerProvider(props: {
           compatibility={compatibility}
           targetKind={targetKind}
           localBootIntent={localBootIntent}
+          startPageShown={props.startPageShown}
+          localHostKnown={
+            selectionIntent !== null && selectionIntent.localHostId !== null
+          }
           onConfigureShell={props.onConfigureShell}
           onRefreshDirectory={refreshDirectory}
           onOpenSettings={props.onOpenSettings}
@@ -254,6 +265,9 @@ function HostReadinessControllerContents(props: {
   readonly compatibility: HostCompatibility;
   readonly targetKind: HostTargetKind;
   readonly localBootIntent: boolean;
+  readonly startPageShown: boolean;
+  /** The directory knows this machine's host: it is not a first install. */
+  readonly localHostKnown: boolean;
   readonly onConfigureShell: () => void;
   readonly onRefreshDirectory: () => void;
   readonly onOpenSettings: () => void;
@@ -344,11 +358,26 @@ function HostReadinessControllerContents(props: {
   // extra pass per window rather than a recurring global invalidation.
   const [hasBeenDefaultHostReady, setHasBeenDefaultHostReady] =
     useState<boolean>(false);
-  if (
-    resolveFor("default-host", null).kind === "ready" &&
-    !hasBeenDefaultHostReady
-  ) {
+  const defaultHostReadiness = resolveFor("default-host", null);
+  if (defaultHostReadiness.kind === "ready" && !hasBeenDefaultHostReady) {
     setHasBeenDefaultHostReady(true);
+  }
+  // The latch's other half, adjusted the same way and for the same reason:
+  // the Start page opening while this machine's host starts. See
+  // `HostReadinessController.openedBeforeHost`.
+  const [openedBeforeHost, setOpenedBeforeHost] = useState<boolean>(false);
+  if (
+    !openedBeforeHost &&
+    !hasBeenDefaultHostReady &&
+    admitsStartPageBeforeHost({
+      startPageShown: props.startPageShown,
+      authStatus: props.authStatus,
+      readiness: defaultHostReadiness,
+      presentation: defaultHostPresentation,
+      localHostKnown: props.localHostKnown,
+    })
+  ) {
+    setOpenedBeforeHost(true);
   }
 
   const controller = useMemo<HostReadinessController>(
@@ -356,8 +385,14 @@ function HostReadinessControllerContents(props: {
       readinessFor: resolveFor,
       defaultHostPresentation,
       hasBeenDefaultHostReady,
+      openedBeforeHost,
     }),
-    [resolveFor, defaultHostPresentation, hasBeenDefaultHostReady],
+    [
+      resolveFor,
+      defaultHostPresentation,
+      hasBeenDefaultHostReady,
+      openedBeforeHost,
+    ],
   );
 
   return (
@@ -547,7 +582,10 @@ export function SurfaceReadinessFallback(props: {
  * drive host-dependent affordances during setup.
  *
  * After the first `ready` render the gate LATCHES and never replaces the app
- * again (one exception below). Blocking a second time is what made every host
+ * again (one exception below). A window showing its Start page while this
+ * machine's host starts latches without waiting for it
+ * (`HostReadinessController.openedBeforeHost`): its composer takes typing
+ * while the host comes up. Blocking a second time is what made every host
  * switch - and every transient probe failure on a host that was running the
  * whole time - throw away the entire DOM: editors, terminals, scroll
  * positions, popovers. The recovery actions did not disappear with the block:
@@ -590,8 +628,8 @@ export function DefaultHostReadyGate(props: {
   // controller so the window modal can read it too. See
   // `HostReadinessController.hasBeenDefaultHostReady`, which carries the reason
   // it stays render-adjusted rather than becoming an effect.
-  const { hasBeenDefaultHostReady, defaultHostPresentation } =
-    useHostReadinessController();
+  const controller = useHostReadinessController();
+  const { defaultHostPresentation } = controller;
   // Both questions come from ONE place, shared with the window modal. They are
   // genuinely different questions: for a narrator-owned kind this gate still
   // BLOCKS - the app must not mount against a host that cannot serve it - while
@@ -599,7 +637,7 @@ export function DefaultHostReadyGate(props: {
   // one here as well as there is what let two surfaces narrate one failure.
   const predicateInput = {
     readiness,
-    hasBeenReady: hasBeenDefaultHostReady,
+    hasBeenReady: gateLatched(controller),
     // Admission, not validation: an `unverified` session DOES have a local
     // host that can be ready, so the gate must be allowed to narrate its
     // startup rather than short-circuit to "not signed in" and mount the app

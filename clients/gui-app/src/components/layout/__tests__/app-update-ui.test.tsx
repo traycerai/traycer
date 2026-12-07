@@ -315,6 +315,7 @@ function readinessController(
     readinessFor: () => readiness,
     defaultHostPresentation: READINESS_STUB_PRESENTATION,
     hasBeenDefaultHostReady: false,
+    openedBeforeHost: false,
   };
 }
 
