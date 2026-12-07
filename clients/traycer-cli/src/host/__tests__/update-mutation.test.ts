@@ -786,6 +786,7 @@ describe("CLI capability-consuming mutation facades", () => {
     expect(stopForRestart).toHaveBeenCalledWith(serviceOptions.label, {
       force: false,
       shutdownMode: "require-cooperative",
+      stagedUpdate: false,
     });
   });
 

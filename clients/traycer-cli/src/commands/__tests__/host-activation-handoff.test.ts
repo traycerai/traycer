@@ -523,7 +523,11 @@ describe("host activation-handoff command", () => {
     expect(fixture.activityBusy).toHaveBeenCalledTimes(1);
     expect(fixture.serviceController.stopForRestart).toHaveBeenCalledWith(
       expect.objectContaining({ id: "ai.traycer.host" }),
-      { force: false, shutdownMode: "require-cooperative" },
+      {
+        force: false,
+        shutdownMode: "require-cooperative",
+        stagedUpdate: false,
+      },
     );
     expect(fixture.serviceController.relaunchAfterRestart).toHaveBeenCalledWith(
       expect.objectContaining({ id: "ai.traycer.host" }),
@@ -708,7 +712,11 @@ describe("host activation-handoff command", () => {
     expect(fixture.activityBusy).not.toHaveBeenCalled();
     expect(fixture.serviceController.stopForRestart).toHaveBeenCalledWith(
       expect.objectContaining({ id: "ai.traycer.host" }),
-      { force: false, shutdownMode: "require-cooperative" },
+      {
+        force: false,
+        shutdownMode: "require-cooperative",
+        stagedUpdate: false,
+      },
     );
     expect(fixture.serviceController.relaunchAfterRestart).toHaveBeenCalledWith(
       expect.objectContaining({ id: "ai.traycer.host" }),
