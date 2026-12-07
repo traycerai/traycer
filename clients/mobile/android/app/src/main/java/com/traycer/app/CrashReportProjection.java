@@ -50,13 +50,6 @@ final class CrashReportProjection {
     );
     // An activity's class name: anything else in `screen` could be data.
     private static final Pattern CLASS_NAME = Pattern.compile("[A-Za-z_$][A-Za-z0-9_$]*(\\.[A-Za-z_$][A-Za-z0-9_$]*)*");
-    // An email address in any script, as the iPhone masks it: letters, marks
-    // and digits of any alphabet, the full-width at sign and the full-width
-    // and ideographic stops some scripts use between domain labels.
-    private static final Pattern EMAIL = Pattern.compile(
-        "[\\p{L}\\p{M}\\p{N}._%+!#$&'*/=?^`{|}~-]+[@\\uFF20][\\p{L}\\p{M}\\p{N}-]+"
-            + "(?:[.\\uFF0E\\u3002\\uFF61][\\p{L}\\p{M}\\p{N}-]+)*[.\\uFF0E\\u3002\\uFF61][\\p{L}\\p{M}\\p{N}-]{2,}"
-    );
 
     private CrashReportProjection() {}
 
@@ -144,7 +137,7 @@ final class CrashReportProjection {
     private static SentryException exception(SentryException source) {
         SentryException kept = new SentryException();
         kept.setType(source.getType());
-        kept.setValue(maskEmails(source.getValue()));
+        kept.setValue(EmailMask.mask(source.getValue()));
         kept.setModule(source.getModule());
         kept.setThreadId(source.getThreadId());
         if (source.getMechanism() != null) {
@@ -160,7 +153,7 @@ final class CrashReportProjection {
     private static SentryThread thread(SentryThread source) {
         SentryThread kept = new SentryThread();
         kept.setId(source.getId());
-        kept.setName(maskEmails(source.getName()));
+        kept.setName(EmailMask.mask(source.getName()));
         kept.setCrashed(source.isCrashed());
         kept.setCurrent(source.isCurrent());
         kept.setMain(source.isMain());
@@ -235,10 +228,6 @@ final class CrashReportProjection {
         Object screen = source.getData("screen");
         if (screen != null) kept.setData("screen", screen);
         return kept;
-    }
-
-    private static String maskEmails(String text) {
-        return text == null ? null : EMAIL.matcher(text).replaceAll("<email>");
     }
 
     /**

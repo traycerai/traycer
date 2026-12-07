@@ -43,6 +43,9 @@ final class WebContentProcessGone {
     // The SDK's sender reads only `*.envelope` files and deletes one it cannot
     // parse, so the report is written under this suffix and renamed whole.
     private static final String WRITING_SUFFIX = ".tmp";
+    // Longer than any write takes, so a `.tmp` this old was left by a process
+    // that died writing it.
+    private static final long ABANDONED_WRITE_AGE_MILLIS = 60_000;
 
     private WebContentProcessGone() {}
 
@@ -76,6 +79,12 @@ final class WebContentProcessGone {
         String cacheDir = options.getCacheDirPath();
         if (cacheDir == null) return;
         File directory = new File(cacheDir);
+        // The SDK caps its cache (`maxCacheItems`) on its own writes only; an
+        // offline crash loop must not grow the folder past it either.
+        if (files(directory, EnvelopeCache.SUFFIX_ENVELOPE_FILE).length >= options.getMaxCacheItems()) {
+            options.getLogger().log(SentryLevel.DEBUG, "The SDK's cache is full; the web view report is not stored");
+            return;
+        }
         directory.mkdirs();
         String name = event.getEventId() + EnvelopeCache.SUFFIX_ENVELOPE_FILE;
         File writing = new File(directory, name + WRITING_SUFFIX);
@@ -91,6 +100,24 @@ final class WebContentProcessGone {
             options.getLogger().log(SentryLevel.ERROR, "Could not store the web view report");
             writing.delete();
         }
+    }
+
+    /**
+     * At the SDK's start: the SDK never reads or removes a `.tmp`, so one a
+     * process died writing would otherwise stay in its cache folder for good.
+     */
+    static void deleteAbandonedWrites(SentryOptions options) {
+        String cacheDir = options.getCacheDirPath();
+        if (cacheDir == null) return;
+        long abandonedBefore = System.currentTimeMillis() - ABANDONED_WRITE_AGE_MILLIS;
+        for (File writing : files(new File(cacheDir), WRITING_SUFFIX)) {
+            if (writing.lastModified() < abandonedBefore) writing.delete();
+        }
+    }
+
+    private static File[] files(File directory, String suffix) {
+        File[] files = directory.listFiles((dir, name) -> name.endsWith(suffix));
+        return files == null ? new File[0] : files;
     }
 
     /**

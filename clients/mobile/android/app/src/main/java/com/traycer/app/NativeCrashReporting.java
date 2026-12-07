@@ -77,6 +77,7 @@ final class NativeCrashReporting {
             configure(context, options, config, mainProcess);
             started = options;
         });
+        if (started != null) WebContentProcessGone.deleteAbandonedWrites(started);
     }
 
     static void configure(Context context, SentryAndroidOptions options, Config config, boolean mainProcess) {
