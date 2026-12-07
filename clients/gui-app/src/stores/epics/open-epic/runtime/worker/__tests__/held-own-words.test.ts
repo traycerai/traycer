@@ -415,6 +415,46 @@ describe.each(paths)("held own words on the %s path", (path) => {
     },
   );
 
+  /** "Hel" of a new paragraph landed; then they added a paragraph at `at`. */
+  function newParagraphWithTheirs(at: number): {
+    writer: Writer;
+    head: Y.Doc;
+  } {
+    const writer = writerOf([P(base)]);
+    writer.enter(1);
+    writer.type([1], "Hello");
+    const head = replica(201, [P(base), P("Hel")]);
+    head.getXmlFragment(bodyName).insert(at, [build(P("Theirs"))]);
+    return { writer, head };
+  }
+
+  it("completes the writer's landed new paragraph when they added a paragraph below it", () => {
+    const { writer, head } = newParagraphWithTheirs(2);
+    const { after, update } = stage(
+      path,
+      head,
+      writer.held,
+      new OwedBodyWork(),
+    );
+    expect(shape(after)).toEqual([
+      html(P(base)),
+      html(P("Hello")),
+      html(P("Theirs")),
+    ]);
+    expect(insertedText(update)).toBe("lo");
+  });
+
+  it("keeps their paragraphs and then the writer's when they added a paragraph above the writer's landed new paragraph", () => {
+    const { writer, head } = newParagraphWithTheirs(1);
+    const { after } = stage(path, head, writer.held, new OwedBodyWork());
+    expect(shape(after)).toEqual([
+      html(P(base)),
+      html(P("Theirs")),
+      html(P("Hello")),
+      html(P("Hel")),
+    ]);
+  });
+
   it.each([0, 3])(
     "completes a new paragraph in place when the head holds %i of its keys",
     (landed) => {
