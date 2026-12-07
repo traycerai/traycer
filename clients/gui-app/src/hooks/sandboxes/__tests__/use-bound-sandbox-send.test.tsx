@@ -35,7 +35,6 @@ vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
 
 const OFFERS_PICK: SandboxCatalogue = {
   providers: [],
-  offeredAgents: [PICKED_SETTINGS.harnessId],
 };
 
 /**
@@ -145,39 +144,7 @@ describe("useBoundSandboxSend", () => {
     ).toHaveLength(1);
   });
 
-  it("refuses an agent sandboxes don't offer before anything is staged, so nothing wakes", () => {
-    catalogue.data = { providers: [], offeredAgents: ["traycer"] };
-    const { result } = renderHook(() =>
-      useBoundSandboxSend({
-        epicId: "epic-1",
-        chatId: "chat-1",
-        target: resting("suspended"),
-      }),
-    );
-
-    expect(result.current(INPUT)).toBe(false);
-
-    expect(pendingSends()).toEqual([]);
-    expect(useStagedSandboxStore.getState().bySurface).toEqual({});
-  });
-
-  it("refuses when the catalogue couldn't be read: nothing is recorded or staged, so nothing wakes", () => {
-    catalogue.data = undefined;
-    const { result } = renderHook(() =>
-      useBoundSandboxSend({
-        epicId: "epic-1",
-        chatId: "chat-1",
-        target: resting("suspended"),
-      }),
-    );
-
-    expect(result.current(INPUT)).toBe(false);
-
-    expect(pendingSends()).toEqual([]);
-    expect(useStagedSandboxStore.getState().bySurface).toEqual({});
-  });
-
-  it("sends when an older server's catalogue names no agents, and the pending driver runs the wake", () => {
+  it("hands the send to the pending driver without a cloud catalogue", () => {
     catalogue.data = { providers: [] };
     const { result } = renderHook(() =>
       useBoundSandboxSend({

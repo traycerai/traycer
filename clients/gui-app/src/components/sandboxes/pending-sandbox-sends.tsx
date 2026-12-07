@@ -1,3 +1,6 @@
+import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
+import { resolveAnnotationImageAtoms } from "@/lib/composer/annotation-image-atoms";
+import { appendImageAttachmentAtoms } from "@/lib/composer/image-atoms";
 import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
 import {
   settleDesktopChatDraftSend,
@@ -160,7 +163,10 @@ import type {
 } from "@/lib/epic-nested-focus-navigation";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
-import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
+import {
+  hostCreatesChatWithAnnotations,
+  readNegotiatedMethodVersion,
+} from "@/lib/host/read-negotiated-method-version";
 import { guiHarnessIdToProviderId } from "@/lib/provider-ordering";
 import {
   completePendingSandboxTerminal,
@@ -800,12 +806,7 @@ function executePendingReadiness(input: {
     decision.effects.includes("report-provider") &&
     requested.readiness !== null
   ) {
-    agentNotReady(
-      surfaceKey,
-      current.failure,
-      send.settings.harnessId,
-      requested.readiness,
-    );
+    agentNotReady(surfaceKey, current.failure, requested.readiness);
   }
   if (decision.effects.includes("fetch-model")) void refetchModel();
   if (decision.effects.includes("report-not-sent")) notSent(surfaceKey);
@@ -1369,14 +1370,10 @@ function projectSandboxRest(
 function agentNotReady(
   surfaceKey: string,
   failure: StagedSandbox["failure"],
-  harnessId: GuiHarnessId,
   readiness: RequestedAgentReadiness,
 ): void {
   let next: StagedSandbox["failure"];
   switch (readiness.kind) {
-    case "not-offered":
-      next = { kind: "agent-not-offered", harnessId };
-      break;
     case "traycer-off":
       next = { kind: "traycer-off" };
       break;
@@ -1422,13 +1419,24 @@ function prepareAndDeliverSend(input: {
   const surfaceKey = pendingSendSurfaceKey(send.id);
   if (deliveriesPreparing.has(send.id)) return;
   deliveriesPreparing.add(send.id);
-  void contentForHost(hostId, input.client, send.content)
+  const browserAnnotations =
+    send.request.kind === "chat" ? (send.request.browserAnnotations ?? []) : [];
+  void preparePendingChatContent(
+    hostId,
+    input.client,
+    send.content,
+    browserAnnotations,
+  )
     .then(async (prepared) => {
       if (!preparingSendCurrent(send)) return;
-      if (prepared === null) {
+      if (prepared?.kind !== "ready") {
         reportableErrorToast(
-          "Couldn't attach an image.",
-          { description: "Re-add the image and try sending again." },
+          prepared?.kind === "unsupported"
+            ? "Update the host to start a chat with this capture."
+            : "Couldn't attach an image.",
+          prepared?.kind === "unsupported"
+            ? {}
+            : { description: "Re-add the image and try sending again." },
           {
             title: "Could not attach image",
             message: null,
@@ -1487,6 +1495,24 @@ function prepareAndDeliverSend(input: {
       if (decision.effects.includes("report-not-sent")) notSent(surfaceKey);
     })
     .finally(() => deliveriesPreparing.delete(send.id));
+}
+
+async function preparePendingChatContent(
+  hostId: string,
+  client: HostClient<HostRpcRegistry>,
+  content: JsonContent,
+  browserAnnotations: readonly BrowserAnnotationRecord[],
+) {
+  if (browserAnnotations.length > 0 && !hostCreatesChatWithAnnotations(hostId))
+    return { kind: "unsupported" as const };
+  const crops = await resolveAnnotationImageAtoms(browserAnnotations);
+  if (crops === null) return null;
+  const prepared = await contentForHost(
+    hostId,
+    client,
+    appendImageAttachmentAtoms(content, crops),
+  );
+  return prepared === null ? null : { kind: "ready" as const, ...prepared };
 }
 
 /** Preparation may outlive its composer or account; only its own send can continue. */
@@ -1617,6 +1643,10 @@ function deliverPendingSend(input: {
             settings,
             accountContext: useAccountContextStore.getState().accountContext,
             sentFromHostId: readLocalHostIdSnapshot(),
+            ...(send.request.kind === "chat" &&
+            send.request.browserAnnotations !== undefined
+              ? { browserAnnotations: [...send.request.browserAnnotations] }
+              : {}),
             ...(input.attachmentsByHash
               ? { attachmentsByHash: true as const }
               : {}),
@@ -3117,14 +3147,13 @@ type PendingLineRemedies = Pick<
 
 /**
  * A message to an existing chat is handed back to that chat's composer first:
- * "Choose a model" then opens its picker on what sandboxes run, and "Choose
+ * "Choose a model" opens its picker, and "Choose
  * another host" the chat's clone flow, which carries the message to the clone
  * unsent. A message the composer could not take went to Drafts instead, and
  * nothing is carried. Every other request takes `otherwise`.
  */
 function pendingMessageRemedies(
   send: PendingSandboxSend,
-  offeredAgents: ReadonlyArray<string> | null,
   otherwise: PendingLineRemedies,
 ): PendingLineRemedies {
   const request = send.request;
@@ -3134,7 +3163,7 @@ function pendingMessageRemedies(
       void returnPendingSandboxMessage(send.id, false, true).catch(
         () => undefined,
       );
-      openActiveModelPickerForHarness("traycer", null, offeredAgents);
+      openActiveModelPickerForHarness("traycer", null);
     },
     onChooseAnotherHost: () => {
       // Another host is the person's choice: a draft keeps no sandbox.
@@ -3343,7 +3372,7 @@ function PendingStagedSendItem(props: {
     draftOccupied: taskDraftOccupied,
     pick: returnedSandboxPick(send, stage, rowState),
   });
-  const lineRemedies = pendingMessageRemedies(send, facts.offeredAgents, {
+  const lineRemedies = pendingMessageRemedies(send, {
     onChooseModel: chooseModel,
     onChooseAnotherHost: () => backToComposer(false, null),
     chooseAnotherHostLabel: giveBackLabel,

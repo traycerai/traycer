@@ -1,5 +1,10 @@
 import {
+  readNewConversationAnnotations,
+  useNewConversationAnnotationStore,
+} from "@/stores/epics/new-conversation-annotation-store";
+import {
   appendPromptQualification,
+  teardownQualification,
   buildUnrecordedPromptHandoff,
 } from "@/lib/drafts/unrecorded-prompt-handoff";
 import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
@@ -119,9 +124,7 @@ export type RequestedAgentReadiness =
   /** Its availability is still being probed, or its install is in flight. */
   | { readonly kind: "waiting" }
   | { readonly kind: "ready"; readonly opencodeLine: OpencodeLine | null }
-  /** Sandbox hosts do not offer this agent. */
-  | { readonly kind: "not-offered" }
-  /** The sandbox's own Traycer Inference switch is off, so no agent runs there. */
+  /** The selected Traycer provider is switched off on this host. */
   | { readonly kind: "traycer-off" }
   /** Offered, but the sandbox cannot run it. */
   | { readonly kind: "unusable" }
@@ -151,8 +154,7 @@ function catalogRefusesWithoutSetup(
 
 /**
  * Whether a host's own providers list has Traycer Inference switched off.
- * The switch is that computer's own: a sandbox seeds it on, and turning it
- * off there leaves nothing a sandbox runs. `false` while the list is unread.
+ * `false` while the list is unread.
  */
 export function traycerInferenceOff(
   providers: ReadonlyArray<ProviderCliState> | undefined,
@@ -183,10 +185,10 @@ export function requestedAgentReadiness(
   if (harnesses === undefined || providers === undefined) {
     return { kind: "waiting" };
   }
-  if (traycerInferenceOff(providers)) return { kind: "traycer-off" };
+  if (harnessId === "traycer" && traycerInferenceOff(providers))
+    return { kind: "traycer-off" };
   const harness = harnesses.find((row) => row.id === harnessId);
-  if (harness === undefined) return { kind: "not-offered" };
-  if (!harness.enabled) return { kind: "unusable" };
+  if (harness === undefined || !harness.enabled) return { kind: "unusable" };
   const family = isOpencodeFamilyHarness(harnessId);
   const opencodeLine = family
     ? (boundOpencodeLine ?? newChatOpencodeLineFromProviders(providers))
@@ -232,11 +234,10 @@ export function stagedChatAgentReadiness(
   const traycerEnabled =
     providers?.find((row) => row.providerId === "traycer")?.enabled ??
     harnesses.find((row) => row.id === "traycer")?.enabled;
-  if (traycerEnabled === false) return { kind: "traycer-off" };
+  if (harnessId === "traycer" && traycerEnabled === false)
+    return { kind: "traycer-off" };
   const harness = harnesses.find((row) => row.id === harnessId);
-  const credentialOnly =
-    harness?.unavailableReason === "missing-credential" &&
-    harness.sandboxCredentialMode !== "unsupported";
+  const credentialOnly = harness?.unavailableReason === "missing-credential";
   const executable = credentialOnly
     ? [{ ...harness, available: true, availabilityPending: false }]
     : harnesses;
@@ -1125,9 +1126,26 @@ function installReturnedLandingDraft(
   send: PendingSandboxSend,
   destination: ReturnedSandbox | null,
 ): void {
+  const droppedAnnotations =
+    send.request.kind === "chat"
+      ? (send.request.browserAnnotations?.length ?? 0)
+      : 0;
+  const content =
+    droppedAnnotations === 0
+      ? send.content
+      : appendPromptQualification(
+          send.content,
+          teardownQualification({
+            reason: "Your message wasn't sent.",
+            reasonIsRemovedProfile: false,
+            droppedImages: 0,
+            droppedImageCause: null,
+            droppedAnnotations,
+          }),
+        );
   useLandingDraftStore.getState().installLandingDraft({
     id: draftId,
-    content: send.content,
+    content,
     selection: null,
     lastTouchedAt: Date.now(),
     settings: send.settings,
@@ -1158,12 +1176,15 @@ function restorePendingMessage(
 ): ReturnedPendingSandboxSend | null {
   const modal = useNewConversationModalStore.getState();
   const draft = modal.draftPatchesByEpicId[send.epicId];
-  const putAway =
+  const saveRecoveryDraft =
     send.ended === true ||
     saveInDrafts ||
-    send.sandboxSetupFixFile !== undefined ||
+    send.sandboxSetupFixFile !== undefined;
+  const putAway =
+    saveRecoveryDraft ||
     !send.epicConfirmed ||
     isNewConversationDraftOccupied(draft) ||
+    readNewConversationAnnotations(send.epicId).length > 0 ||
     (desktopLandingSends() && newChatBoundHostId(send.epicId) === null);
   const prepared = prepareDesktopSandboxDraftReturn(
     send.id,
@@ -1172,12 +1193,7 @@ function restorePendingMessage(
   );
   if (prepared === "held") return null;
   if (prepared === "cleared") return { kind: "none" };
-  if (
-    send.ended === true ||
-    saveInDrafts ||
-    send.sandboxSetupFixFile !== undefined ||
-    prepared === "displaced"
-  )
+  if (saveRecoveryDraft || prepared === "displaced")
     return restoreSavedPendingMessage(send, destination);
   if (putAway) {
     const draftId = allocateLandingDraftId();
@@ -1186,16 +1202,29 @@ function restorePendingMessage(
   }
   // Main already restored its taken slot. Browser-only sends still own
   // their prompt through the pending sandbox record.
-  if (prepared === "ordinary") modal.setContent(send.epicId, send.content);
-  modal.setSettings(send.epicId, send.settings);
-  modal.clearSelection(send.epicId);
-  modal.setReturnedSandbox(send.epicId, destination);
+  restorePendingModal(send, request, destination, prepared === "ordinary");
   return {
     kind: "task",
     epicId: send.epicId,
     parentId: request.parentId,
     placement: request.placement,
   };
+}
+
+function restorePendingModal(
+  send: PendingSandboxSend,
+  request: Extract<PendingSandboxSendRequest, { kind: "chat" }>,
+  destination: ReturnedSandbox | null,
+  restoreContent: boolean,
+): void {
+  const modal = useNewConversationModalStore.getState();
+  if (restoreContent) modal.setContent(send.epicId, send.content);
+  for (const record of request.browserAnnotations ?? []) {
+    useNewConversationAnnotationStore.getState().add(send.epicId, record);
+  }
+  modal.setSettings(send.epicId, send.settings);
+  modal.clearSelection(send.epicId);
+  modal.setReturnedSandbox(send.epicId, destination);
 }
 
 /**

@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
-import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { hostListItemToDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   buildHostScopeOptions,
@@ -9,9 +8,7 @@ import {
 } from "@/components/settings/host-scope/host-scope-model";
 import {
   AVAILABLE_HOST_ROW_SURFACE_STATE,
-  credentialTargetHostOptions,
   groupHostOptions,
-  hostEntryTakesCredentials,
   hostOptionCanActivate,
   hostOptionKindLabel,
   hostOptionPickerGroup,
@@ -19,8 +16,6 @@ import {
   isHostOptionSelectable,
   isSleepingSandboxPick,
   pickableHostOptions,
-  SANDBOX_CREDENTIALS_REFUSED,
-  hostTakesCredentials,
   sandboxStateWord,
 } from "@/components/settings/host-scope/host-option-model";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
@@ -452,57 +447,6 @@ describe("sleeping sandbox picks", () => {
   });
 });
 
-describe("credentialTargetHostOptions", () => {
-  const sandboxOf = (
-    hostId: string,
-    state: "awake" | "suspended",
-    frozen: boolean,
-    burst: boolean,
-  ): HostScopeOption =>
-    hostScopeOptionFixture({
-      hostId,
-      kind: "sandbox",
-      sandbox: {
-        state,
-        frozen,
-        summary: sandboxSummaryFixture({ hostId, state, frozen, burst }),
-        ownerKind: "unknown",
-        teamOwned: false,
-      },
-    });
-
-  it("drops every sandbox row, awake, frozen or burst, and keeps personal hosts in their order", () => {
-    const first = hostScopeOptionFixture({ hostId: "laptop" });
-    const second = hostScopeOptionFixture({ hostId: "desktop" });
-
-    expect(
-      credentialTargetHostOptions([
-        first,
-        sandboxOf("sbx-awake", "awake", false, false),
-        sandboxOf("sbx-frozen", "suspended", true, false),
-        second,
-        sandboxOf("sbx-burst", "awake", false, true),
-      ]).map((h) => h.hostId),
-    ).toEqual(["laptop", "desktop"]);
-  });
-
-  it("drops a sandbox whose control-plane row has not answered, and is empty for no hosts", () => {
-    const unanswered = hostScopeOptionFixture({
-      hostId: "sbx-unknown",
-      kind: "sandbox",
-      sandbox: {
-        state: "awake",
-        frozen: false,
-        summary: null,
-        ownerKind: "unknown",
-        teamOwned: false,
-      },
-    });
-    expect(credentialTargetHostOptions([unanswered])).toEqual([]);
-    expect(credentialTargetHostOptions([])).toEqual([]);
-  });
-});
-
 describe("sandbox row words", () => {
   it("shows the lifecycle word and reports an unknown state directly", () => {
     expect(
@@ -560,104 +504,5 @@ describe("sandbox row words", () => {
         }),
       ),
     ).toBe("Host");
-  });
-});
-
-describe("SANDBOX_CREDENTIALS_REFUSED", () => {
-  it("is the one line every credential control shows", () => {
-    expect(SANDBOX_CREDENTIALS_REFUSED).toBe("Sandboxes don't take sign-ins");
-  });
-});
-
-describe("hostTakesCredentials", () => {
-  it("is false for a sandbox row in every state, even one whose control-plane row has not answered", () => {
-    for (const [state, frozen, summary] of [
-      ["awake", false, sandboxSummaryFixture({ hostId: "s", state: "awake" })],
-      ["suspended", true, null],
-      ["awake", false, null],
-    ] as const) {
-      expect(
-        hostTakesCredentials(
-          hostScopeOptionFixture({
-            hostId: "s",
-            kind: "sandbox",
-            sandbox: {
-              state,
-              frozen,
-              summary,
-              ownerKind: "unknown",
-              teamOwned: false,
-            },
-          }),
-        ),
-      ).toBe(false);
-    }
-  });
-
-  it("is true for a personal host, local or remote", () => {
-    expect(hostTakesCredentials(hostScopeOptionFixture({ hostId: "p" }))).toBe(
-      true,
-    );
-    expect(
-      hostTakesCredentials(
-        hostScopeOptionFixture({ hostId: "p", isLocalMachine: true }),
-      ),
-    ).toBe(true);
-  });
-
-  it("agrees with credentialTargetHostOptions: exactly the rows it keeps", () => {
-    const rows = [
-      hostScopeOptionFixture({ hostId: "laptop" }),
-      hostScopeOptionFixture({
-        hostId: "sbx",
-        kind: "sandbox",
-        sandbox: {
-          state: "awake",
-          frozen: false,
-          summary: null,
-          ownerKind: "unknown",
-          teamOwned: false,
-        },
-      }),
-    ];
-    expect(credentialTargetHostOptions(rows)).toEqual(
-      rows.filter(hostTakesCredentials),
-    );
-  });
-});
-
-describe("hostEntryTakesCredentials", () => {
-  function remote(kind: "personal" | "sandbox"): HostDirectoryEntry {
-    const row = item({
-      hostId: "host-r",
-      kind,
-      ...(kind === "sandbox"
-        ? {
-            sandboxState: "awake" as const,
-            sandboxFrozen: false,
-            profile: "agent" as const,
-          }
-        : {}),
-    });
-    return hostListItemToDirectoryEntry(row, "wss://relay.example.test");
-  }
-
-  it("is false for a sandbox directory entry", () => {
-    expect(hostEntryTakesCredentials(remote("sandbox"))).toBe(false);
-  });
-
-  it("is true for a personal remote entry, this machine's own entry, and an unknown host (null)", () => {
-    expect(hostEntryTakesCredentials(remote("personal"))).toBe(true);
-    expect(
-      hostEntryTakesCredentials({
-        hostId: "host-local",
-        label: "This machine",
-        kind: "local",
-        websocketUrl: "ws://127.0.0.1:9/stream",
-        version: "1.5.0",
-        transportDialability: "dialable",
-      }),
-    ).toBe(true);
-    expect(hostEntryTakesCredentials(null)).toBe(true);
   });
 });

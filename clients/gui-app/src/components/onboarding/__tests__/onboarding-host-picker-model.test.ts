@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  onboardingHostIsSandbox,
   onboardingHostIsUsable,
   onboardingHostReadiness,
   type OnboardingHostPicker,
@@ -25,20 +24,6 @@ const SANDBOX = hostScopeOptionFixture({
     teamOwned: false,
   },
 });
-/** A sandbox whose control-plane row has not answered: still a sandbox. */
-const SANDBOX_UNANSWERED = hostScopeOptionFixture({
-  hostId: "sbx-2",
-  name: "Unlisted box",
-  kind: "sandbox",
-  sandbox: {
-    state: "awake",
-    frozen: false,
-    summary: null,
-    ownerKind: "unknown",
-    teamOwned: false,
-  },
-});
-
 function picker(input: {
   readonly host: typeof PERSONAL | null;
   readonly hasExplicitPick: boolean;
@@ -55,83 +40,28 @@ function picker(input: {
   };
 }
 
-describe("onboardingHostIsSandbox", () => {
-  it("is true when the scope's host carries sandbox facts, answered or not", () => {
-    for (const host of [SANDBOX, SANDBOX_UNANSWERED]) {
-      expect(
-        onboardingHostIsSandbox(
-          picker({ host, hasExplicitPick: false, streamOnPickedHost: true }),
-        ),
-      ).toBe(true);
-    }
-  });
-
-  it("is false for a personal host and for no host at all", () => {
-    expect(
-      onboardingHostIsSandbox(
-        picker({
-          host: PERSONAL,
-          hasExplicitPick: true,
-          streamOnPickedHost: true,
-        }),
-      ),
-    ).toBe(false);
-    expect(
-      onboardingHostIsSandbox(
-        picker({
-          host: null,
-          hasExplicitPick: false,
-          streamOnPickedHost: true,
-        }),
-      ),
-    ).toBe(false);
-  });
-});
-
 describe("onboardingHostReadiness on a sandbox scope", () => {
-  it("is unavailable even when the user made no pick, where the shared rule would say ready", () => {
-    expect(
-      onboardingHostReadiness(
-        picker({
-          host: SANDBOX,
-          hasExplicitPick: false,
-          streamOnPickedHost: true,
-        }),
-      ),
-    ).toBe("unavailable");
-  });
-
-  it("is unavailable whatever the pick and the stream say", () => {
-    for (const hasExplicitPick of [true, false]) {
-      for (const streamOnPickedHost of [true, false]) {
-        expect(
-          onboardingHostReadiness(
-            picker({ host: SANDBOX, hasExplicitPick, streamOnPickedHost }),
-          ),
-        ).toBe("unavailable");
-      }
-    }
-  });
-
-  it("holds the stages: not usable", () => {
+  it("opens the tour on an awake sandbox", () => {
     expect(
       onboardingHostIsUsable(
         picker({
           host: SANDBOX,
-          hasExplicitPick: false,
+          hasExplicitPick: true,
           streamOnPickedHost: true,
         }),
       ),
-    ).toBe(false);
+    ).toBe(true);
   });
 
-  it("control: a personal host with no pick is still ready, and usable", () => {
-    const personal = picker({
-      host: PERSONAL,
-      hasExplicitPick: false,
-      streamOnPickedHost: true,
-    });
-    expect(onboardingHostReadiness(personal)).toBe("ready");
-    expect(onboardingHostIsUsable(personal)).toBe(true);
+  it("waits for the picked sandbox's stream", () => {
+    expect(
+      onboardingHostReadiness(
+        picker({
+          host: SANDBOX,
+          hasExplicitPick: true,
+          streamOnPickedHost: false,
+        }),
+      ),
+    ).toBe("connecting");
   });
 });

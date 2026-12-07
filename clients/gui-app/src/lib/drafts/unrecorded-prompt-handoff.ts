@@ -618,7 +618,7 @@ function blobReaderFor(
  * One builder for both paths so the two cannot drift into describing the same
  * loss differently - and so a NEW kind of loss has one place to be added.
  */
-function teardownQualification(args: {
+export function teardownQualification(args: {
   readonly reason: string;
   readonly reasonIsRemovedProfile: boolean;
   readonly droppedImages: number;

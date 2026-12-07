@@ -37,3 +37,14 @@ export function readNegotiatedMethodVersion(
   if (!methods.has(method)) return false;
   return getNegotiatedHostMethodVersion(hostId, method);
 }
+
+/** The initial message's capture sidecar is part of epic.createChat@1.5. */
+export function hostCreatesChatWithAnnotations(hostId: string): boolean {
+  const version = readNegotiatedMethodVersion(hostId, "epic.createChat");
+  return (
+    version !== null &&
+    version !== false &&
+    version.major === 1 &&
+    version.minor >= 5
+  );
+}

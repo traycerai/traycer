@@ -85,8 +85,6 @@ import {
   ProviderListSearchEmptyState,
 } from "./provider-list-search";
 import { useProviderNativeScope } from "./use-provider-native-scope";
-import { CredentialRefusalNote } from "@/components/providers/credential-refusal-note";
-import { useHostCredentialRefusal } from "@/hooks/host/use-host-credential-refusal";
 import { HostReadFailure } from "@/components/settings/host-scope/host-scope-gate";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
@@ -341,7 +339,6 @@ function useResumeOauthPolling(
 function mcpMutationFlags(
   capabilities: ProviderMcpCapabilities,
   effectiveScope: ProviderNativeScope,
-  credentialRefusal: string | null,
 ) {
   const scopes = capabilities.actionScopes;
   const canAdd = scopes.add.includes(effectiveScope);
@@ -366,9 +363,6 @@ function mcpMutationFlags(
     canApplyRemedy,
     canDiscover,
     canAuth,
-    // A server's sign-in is a credential, and a sandbox takes none: Login and
-    // Force re-auth hold on this. Log out sends nothing secret (`canAuth`).
-    canSignIn: canAuth && credentialRefusal === null,
     toolsReadOnly,
   };
 }
@@ -554,9 +548,6 @@ export function ProviderMcpTab(props: {
     effectiveScope,
   );
 
-  // `handleAuth` refuses a sign-in on a sandbox as the floor under every
-  // caller; the flags hide its controls (`canSignIn`).
-  const credentialRefusal = useHostCredentialRefusal(hostId);
   const {
     canAdd,
     canRemove,
@@ -564,9 +555,8 @@ export function ProviderMcpTab(props: {
     canApplyRemedy,
     canDiscover,
     canAuth,
-    canSignIn,
     toolsReadOnly,
-  } = mcpMutationFlags(capabilities, effectiveScope, credentialRefusal);
+  } = mcpMutationFlags(capabilities, effectiveScope);
 
   const markPending = useCallback((name: string, pending: boolean) => {
     setPendingServerNames((prev) => {
@@ -826,7 +816,6 @@ export function ProviderMcpTab(props: {
 
   const handleAuth = useCallback(
     (serverName: string, action: "login" | "logout" | "forceReauth") => {
-      if (credentialRefusal !== null && action !== "logout") return;
       markPending(serverName, true);
       setAuthInstruction(null);
       clearRowError(serverName);
@@ -898,7 +887,6 @@ export function ProviderMcpTab(props: {
     [
       auth,
       clearRowError,
-      credentialRefusal,
       hostId,
       markPending,
       openLink,
@@ -975,16 +963,15 @@ export function ProviderMcpTab(props: {
 
   const handleAdded = useCallback(
     (args: { name: string; requiresAuth: boolean }) => {
-      if (args.requiresAuth && canSignIn) {
+      if (args.requiresAuth && canAuth) {
         handleAuth(args.name, "login");
       }
     },
-    [canSignIn, handleAuth],
+    [canAuth, handleAuth],
   );
 
   return (
     <div className="flex flex-col gap-3" data-testid="provider-mcp-tab">
-      <CredentialRefusalNote refusal={credentialRefusal} />
       <McpScopeHeader
         multiScope={multiScope}
         effectiveScope={effectiveScope}
@@ -1081,7 +1068,6 @@ export function ProviderMcpTab(props: {
         canApplyRemedy={canApplyRemedy}
         canDiscover={canDiscover}
         canAuth={canAuth}
-        canSignIn={canSignIn}
         toolsReadOnly={toolsReadOnly}
         onRefresh={handleRefresh}
         onToggleServer={handleToggleServer}
@@ -1408,8 +1394,6 @@ function McpServerList(props: {
   readonly canApplyRemedy: boolean;
   readonly canDiscover: boolean;
   readonly canAuth: boolean;
-  /** `canAuth`, less a host that takes no credentials (a sandbox). */
-  readonly canSignIn: boolean;
   readonly toolsReadOnly: boolean;
   readonly onRefresh: (serverName: string) => void;
   readonly onToggleServer: (
@@ -1540,7 +1524,6 @@ function McpServerList(props: {
                 canApplyRemedy={props.canApplyRemedy}
                 canDiscover={props.canDiscover}
                 canAuth={props.canAuth}
-                canSignIn={props.canSignIn}
                 toolsReadOnly={props.toolsReadOnly}
                 markTarget={props.markTarget}
                 onRefresh={() => {
@@ -1673,12 +1656,11 @@ function serverRowFlags(
   server: ProviderMcpServer,
   capabilities: ProviderMcpCapabilities,
   canAuth: boolean,
-  canSignIn: boolean,
 ) {
   // Auth action buttons require both the action in authActions and the
   // selected scope advertising auth support (actionScopes.auth).
   const showLogin =
-    canSignIn &&
+    canAuth &&
     capabilities.authActions.includes("login") &&
     (server.status === "needs_auth" || server.status === "error");
   const showLogout =
@@ -1686,7 +1668,7 @@ function serverRowFlags(
     capabilities.authActions.includes("logout") &&
     server.status === "connected";
   const showForceReauth =
-    canSignIn &&
+    canAuth &&
     capabilities.authActions.includes("forceReauth") &&
     (server.status === "needs_auth" || server.status === "error");
   const toolsListable =
@@ -1722,8 +1704,6 @@ function McpServerRow(props: {
   readonly canApplyRemedy: boolean;
   readonly canDiscover: boolean;
   readonly canAuth: boolean;
-  /** `canAuth`, less a host that takes no credentials (a sandbox). */
-  readonly canSignIn: boolean;
   readonly toolsReadOnly: boolean;
   /** Where the row's Personal mark reads from (`PersonalEntryMark`). */
   readonly markTarget: PersonalMarkTarget;
@@ -1749,7 +1729,6 @@ function McpServerRow(props: {
     canApplyRemedy,
     canDiscover,
     canAuth,
-    canSignIn,
     toolsReadOnly,
     onRefresh,
     onToggleServer,
@@ -1766,7 +1745,7 @@ function McpServerRow(props: {
 
   const statusLabel = statusLabelFor(server);
   const { showLogin, showLogout, showForceReauth, toolsListable } =
-    serverRowFlags(server, capabilities, canAuth, canSignIn);
+    serverRowFlags(server, capabilities, canAuth);
   // One of the person's settings: the host forwards only Remove and the
   // tool switches for it, so turning the server on or off is the dashboard's.
   const personal = usePersonalEntryApplied(
@@ -1855,7 +1834,7 @@ function McpServerRow(props: {
               <ToolsUnavailableState
                 server={server}
                 onLogin={
-                  canSignIn && capabilities.authActions.includes("login")
+                  canAuth && capabilities.authActions.includes("login")
                     ? onLogin
                     : null
                 }

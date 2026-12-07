@@ -1154,7 +1154,7 @@ export const CODEX_SETUP_FAILED: HostAnswers = {
   ],
 };
 
-export const CODEX_NOT_OFFERED: HostAnswers = {
+export const CODEX_MISSING_FROM_HOST: HostAnswers = {
   harnesses: [harnessRow("claude", { available: true })],
   providers: [providerRow("claude-code", { status: "installed" })],
 };

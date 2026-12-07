@@ -181,7 +181,6 @@ import {
 } from "@/components/home/composer/composer-host-notice";
 import { LandingTeamChatLine } from "@/components/home/composer/landing-team-chat-line";
 import { useLandingOwner } from "@/hooks/home/use-landing-owner";
-import { useTeamSandboxHarnessGate } from "@/hooks/sandboxes/use-team-sandbox-harness-blocked";
 import { useLandingReturnedSandbox } from "@/hooks/sandboxes/use-returned-sandbox-stage";
 import { ComposerUploadProgressNotice } from "@/components/home/composer/composer-upload-progress-notice";
 import {
@@ -485,11 +484,6 @@ function ComputerLandingComposer(
   // Who the task belongs to, read at submit.
   const owner = useLandingOwner(resolvedHostId);
   const hostClient = placementTarget.client;
-  // A harness a team sandbox does not offer is refused at submit.
-  const teamSandboxHarnessBlockedFor = useTeamSandboxHarnessGate({
-    hostId: resolvedHostId,
-    client: hostClient,
-  });
   const activityEnabled = useSurfaceActivity();
   const runtime = draftRuntimeRegistry.getOrHydrate(props.draftId);
   const [unboundRuntime] = useState(() =>
@@ -1287,8 +1281,7 @@ function ComputerLandingComposer(
         JSON.stringify(toolbarStore.getState().values) === settingsKey &&
         generation.stillCurrent();
 
-      // An agent the sandbox does not offer is refused here,
-      // before anything is created or woken; the draft and the chip stay.
+      // Check the selected model and credits before creating or waking the sandbox.
       const run = async (): Promise<boolean> => {
         try {
           const ownerResolution = actions.resolveOwnerForCreate(owner);
@@ -1420,9 +1413,6 @@ function ComputerLandingComposer(
         slashCatalog: pickerStore.getState().knownSlashCommands,
         toolbar,
         owner,
-        teamSandboxHarnessBlocked: teamSandboxHarnessBlockedFor(
-          toolbar.selection.harnessId,
-        ),
         settled: null,
       });
       // Nothing was created when a refusal comes back - the draft, its content
@@ -1450,7 +1440,6 @@ function ComputerLandingComposer(
       setComposerExpanded,
       stagedOwnerId,
       submitStagedSandbox,
-      teamSandboxHarnessBlockedFor,
       toolbarStore,
     ],
   );

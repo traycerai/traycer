@@ -76,7 +76,6 @@ function facts(smallerShapeAffordable: boolean): SandboxSetupLineFacts {
     regionLabel: "US East",
     shapeLabel: "2 vCPU · 4 GB",
     smallerShapeAffordable,
-    offeredAgents: null,
     sandboxAwake: null,
     sandboxStoppable: true,
     sandboxResting: false,
@@ -403,9 +402,7 @@ describe("SandboxSetupLine's agent refusals", () => {
       },
     );
 
-    expect(line.textContent).toContain(
-      "Codex doesn't run on sandboxes. Choose a Traycer model to run agents here.",
-    );
+    expect(line.textContent).toContain("Agents can't run on api-refactor.");
     expect(buttonLabels(line)).toEqual([
       "Choose a model",
       "Open terminal instead",
@@ -425,7 +422,7 @@ describe("SandboxSetupLine's agent refusals", () => {
     [
       "its Traycer Inference is off",
       { kind: "traycer-off" },
-      "Traycer Inference is off on api-refactor, so agents can't run on it.",
+      "Traycer Inference is off on api-refactor.",
     ],
     [
       "Traycer Inference is on and still runs nothing",

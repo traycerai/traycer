@@ -37,11 +37,6 @@ const mocks = vi.hoisted(() => ({
   submittedCodes: vi.fn<(code: string) => void>(),
   startMinor: 5,
   /** What `useHostCredentialRefusal` answers; `null` is a host that takes sign-ins. */
-  credentialRefusal: null as string | null,
-}));
-
-vi.mock("@/hooks/host/use-host-credential-refusal", () => ({
-  useHostCredentialRefusal: () => mocks.credentialRefusal,
 }));
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
   readHostMethodSchemaVersion: () => ({ major: 1, minor: mocks.startMinor }),
@@ -103,8 +98,6 @@ vi.mock("@/hooks/providers/use-providers-ensure-pack-mutation", () => ({
 vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => vi.fn() }));
 
 import { ProviderProfileReauthPanel } from "@/components/settings/panels/provider-profile-reauth-panel";
-
-const REFUSAL = "Sandboxes don't take sign-ins";
 
 function managedProfile(): ProviderProfile {
   return {
@@ -181,11 +174,10 @@ afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   mocks.startLoginAsync.mockReset();
-  mocks.credentialRefusal = null;
   mocks.startMinor = 5;
 });
 
-describe("<ProviderProfileReauthPanel /> on a host that takes no credentials", () => {
+describe("<ProviderProfileReauthPanel /> connection action", () => {
   it("calls a folderless account needing sign-in a reconnection", () => {
     const profile = managedProfile();
     renderPanel(vi.fn(), undefined, {
@@ -211,25 +203,10 @@ describe("<ProviderProfileReauthPanel /> on a host that takes no credentials", (
     expect(screen.getByText("Switching account")).toBeTruthy();
   });
 
-  it("starts no sign-in on mount, shows the refusal and a Back button that cancels", () => {
-    mocks.credentialRefusal = REFUSAL;
-    const onCancel = vi.fn();
-    renderPanel(onCancel, undefined, managedProfile());
-
-    expect(mocks.startLoginAsync).not.toHaveBeenCalled();
-    expect(screen.getByTestId("credential-refusal").textContent).toBe(REFUSAL);
-
-    fireEvent.click(screen.getByRole("button", { name: "Back" }));
-
-    expect(onCancel).toHaveBeenCalledTimes(1);
-    expect(mocks.startLoginAsync).not.toHaveBeenCalled();
-  });
-
-  it("control: on a host that takes sign-ins the panel starts the sign-in on mount and shows no refusal", () => {
+  it("starts sign-in on mount", () => {
     renderPanel(vi.fn(), undefined, managedProfile());
 
     expect(mocks.startLoginAsync).toHaveBeenCalledTimes(1);
-    expect(screen.queryByTestId("credential-refusal")).toBeNull();
     expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
   });
 });
