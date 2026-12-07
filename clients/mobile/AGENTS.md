@@ -150,18 +150,20 @@ device. Android sets no `android:screenOrientation`.
   both layers report alike; an empty `dsn` is off. Errors only: crashes and
   freezes (iOS: app hangs over 2 s and watchdog terminations; Android: ANRs
   and native crashes from Android's own exit record, read at the next launch
-  by the main process only), no sessions, tracing, replay, screenshots or
-  network breadcrumbs (Android: no client reports either).
+  by the main process only), no sessions, tracing, replay, screenshots,
+  network breadcrumbs or client reports.
   `beforeSend` rebuilds every event from an allow-list: exception type and
   stack but never its wording, the page's approved
   `device` / `os` / `app` fields, the `commit` and `webview` tags, lifecycle
   breadcrumbs, binary paths cut to the file name, and
   `sdk.settings.infer_ip: "never"` (without it Sentry stores the IP of an
   Apple event; Android's SDK sends no such setting and no IP is stored for
-  its events). Android also keeps only the SDK's own ANR fingerprints, no
-  thread names, and a lifecycle breadcrumb only with one of the SDK's states
-  and a class-name `screen`. Keep it closed: a field it does not name never
-  leaves the phone. One more report, `Web view content process ended` at
+  its events). Neither keeps thread names. A lifecycle breadcrumb, live or
+  persisted, leaves only with one of the SDK's states or a class-name
+  `screen`, and the type, level and time the SDK gives it. A fingerprint
+  leaves only from a fixed list: the web view report's, and on Android also
+  the SDK's own ANR fingerprints. Keep it closed: a field it does not name
+  never leaves the phone. One more report, `Web view content process ended` at
   level error with tag `webview` (`main` / `host_page`; Android adds
   `render_process`: `crashed` / `killed`), when a web view's content process
   dies; recovery

@@ -133,8 +133,16 @@ enum CrashReporting {
         "os": ["name", "version"],
         "app": ["app_identifier", "app_version", "app_build"],
     ]
-    private static let lifecycleCategories: Set<String> = ["app.lifecycle", "ui.lifecycle", "navigation"]
-    private static let lifecycleDataKeys = ["screen", "state"]
+    /// The app states sentry-cocoa 9.36.1 records in an `app.lifecycle` entry.
+    private static let appStates: Set<String> = ["foreground", "active", "inactive", "background"]
+    /// The type the SDK gives both lifecycle entries.
+    private static let lifecycleType = "navigation"
+    /// How the SDK writes a breadcrumb's time, and how a persisted one is read.
+    private static let timestampFormat: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
 
     /// Rebuilds what leaves from an allow-list. The SDK's own event object is
     /// kept, because the SDK reads its internal flags (fatal, previous run)
@@ -179,8 +187,8 @@ enum CrashReporting {
     /// read back from disk, in a list of its own that the SDK keeps off its
     /// public interface (`SentryEvent.serializedBreadcrumbs`) and appends to
     /// `breadcrumbs` when it serializes the event. They passed
-    /// `projectBreadcrumb` when they were recorded; they pass the same
-    /// allow-list again here, and an entry that cannot be read is dropped.
+    /// `projectBreadcrumb` when they were recorded; they pass the same schema
+    /// again here and are written anew from what it kept.
     private static func projectPersistedBreadcrumbs(of event: Event) {
         let key = "serializedBreadcrumbs"
         guard event.responds(to: NSSelectorFromString(key)),
@@ -192,20 +200,22 @@ enum CrashReporting {
     }
 
     private static func projectPersistedBreadcrumb(_ source: [String: Any]) -> [String: Any]? {
-        guard let category = source["category"] as? String, lifecycleCategories.contains(category) else {
-            return nil
-        }
-        var breadcrumb: [String: Any] = ["category": category]
-        for key in ["level", "timestamp", "type"] {
-            if let value = source[key] as? String {
-                breadcrumb[key] = value
-            }
-        }
-        let data = lifecycleData(source["data"] as? [String: Any])
-        if !data.isEmpty {
-            breadcrumb["data"] = data
-        }
-        return breadcrumb
+        guard let category = source["category"] as? String,
+              let kept = lifecycleBreadcrumb(
+                  category: category,
+                  isInfo: source["level"] as? String == "info",
+                  type: source["type"] as? String,
+                  timestamp: (source["timestamp"] as? String).flatMap(timestampFormat.date(from:)),
+                  data: source["data"] as? [String: Any]
+              )
+        else { return nil }
+        return [
+            "category": kept.category,
+            "level": "info",
+            "type": lifecycleType,
+            "timestamp": timestampFormat.string(from: kept.timestamp),
+            "data": [kept.dataKey: kept.dataValue],
+        ]
     }
 
     /// Name and version, plus the one setting that keeps Sentry from storing
@@ -299,27 +309,60 @@ enum CrashReporting {
         return image
     }
 
-    /// App and screen lifecycle only, with their screen and state.
+    /// App and screen lifecycle only, written anew from what the schema kept.
     static func projectBreadcrumb(_ source: Breadcrumb) -> Breadcrumb? {
-        guard lifecycleCategories.contains(source.category) else { return nil }
-        let breadcrumb = Breadcrumb(level: source.level, category: source.category)
-        breadcrumb.timestamp = source.timestamp
-        breadcrumb.type = source.type
-        for (key, value) in lifecycleData(source.data) {
-            breadcrumb.setData(value: value, key: key)
-        }
+        guard let kept = lifecycleBreadcrumb(
+            category: source.category,
+            isInfo: source.level == .info,
+            type: source.type,
+            timestamp: source.timestamp,
+            data: source.data
+        ) else { return nil }
+        let breadcrumb = Breadcrumb(level: .info, category: kept.category)
+        breadcrumb.timestamp = kept.timestamp
+        breadcrumb.type = lifecycleType
+        breadcrumb.setData(value: kept.dataValue, key: kept.dataKey)
         return breadcrumb
     }
 
-    /// A lifecycle entry's screen and state, the only data it keeps.
-    private static func lifecycleData(_ data: [String: Any]?) -> [String: String] {
-        var kept: [String: String] = [:]
-        for key in lifecycleDataKeys {
-            if let value = data?[key] as? String {
-                kept[key] = value
-            }
+    /// A lifecycle breadcrumb that fits the schema, by either path.
+    private struct LifecycleBreadcrumb {
+        let category: String
+        let timestamp: Date
+        let dataKey: String
+        let dataValue: String
+    }
+
+    /// The one schema for live and persisted breadcrumbs, the two entries
+    /// sentry-cocoa 9.36.1 records: `app.lifecycle` with one of its app
+    /// states, `ui.lifecycle` with the screen's class name, both type
+    /// `navigation` at level info with a time. Anything else drops the
+    /// breadcrumb, so free text can reach neither field.
+    private static func lifecycleBreadcrumb(
+        category: String,
+        isInfo: Bool,
+        type: String?,
+        timestamp: Date?,
+        data: [String: Any]?
+    ) -> LifecycleBreadcrumb? {
+        guard isInfo, type == lifecycleType, let timestamp else { return nil }
+        switch category {
+        case "app.lifecycle":
+            guard let state = data?["state"] as? String, appStates.contains(state) else { return nil }
+            return LifecycleBreadcrumb(category: category, timestamp: timestamp, dataKey: "state", dataValue: state)
+        case "ui.lifecycle":
+            guard let screen = data?["screen"] as? String, isClassName(screen) else { return nil }
+            return LifecycleBreadcrumb(category: category, timestamp: timestamp, dataKey: "screen", dataValue: screen)
+        default:
+            return nil
         }
-        return kept
+    }
+
+    /// A type name, optionally module-qualified: no spaces, slashes, colons
+    /// or query characters, so neither a URL nor a sentence passes.
+    private static func isClassName(_ value: String) -> Bool {
+        value.count <= 128
+            && value.range(of: "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$", options: .regularExpression) != nil
     }
 
     private static func fileName(_ path: String) -> String {
