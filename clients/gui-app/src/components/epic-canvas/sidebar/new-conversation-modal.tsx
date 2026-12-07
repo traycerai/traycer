@@ -194,7 +194,7 @@ import {
   type AnnotationImageAtom,
 } from "@/lib/composer/annotation-image-atoms";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
-import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
+import { hostCreatesChatWithAnnotations } from "@/lib/host/read-negotiated-method-version";
 import { BrowserAnnotationCard } from "@/components/chat/composer/browser-annotation-card";
 import { useLandingImageFetcher } from "@/hooks/composer/use-landing-image-fetcher";
 import {
@@ -313,14 +313,12 @@ import {
   worktreeStagingKeyString,
 } from "@/stores/worktree/worktree-intent-staging-store";
 import { useWorktreeIntentMemoryStore } from "@/stores/worktree/worktree-intent-memory-store";
-import { useTeamSandboxHarnessGate } from "@/hooks/sandboxes/use-team-sandbox-harness-blocked";
 import {
   restingTargetFor,
   useStageTaskSandboxDefault,
   useTaskSandboxHost,
 } from "@/hooks/sandboxes/use-task-sandbox-placement";
 import { useNewConversationReturnedSandbox } from "@/hooks/sandboxes/use-returned-sandbox-stage";
-import { TEAM_SANDBOX_HARNESS_UNAVAILABLE } from "@/lib/sandboxes/team-sandbox-harness";
 
 /** Nothing confirmed: below `epic.createChat@1.2`, or an upload that failed. */
 const NO_CONFIRMED_HASHES: ReadonlySet<string> = new Set<string>();
@@ -377,10 +375,6 @@ async function confirmCreateAttachmentHashes(input: {
 }
 
 const NO_ANNOTATIONS: readonly never[] = [];
-
-/** A staged sandbox's create carries no sidecar, so a capture cannot ride it. */
-const STAGED_SANDBOX_CAPTURE_UNAVAILABLE =
-  "A chat waiting for a sandbox can't start with a capture. Remove the capture to send.";
 
 /**
  * The Epic remembers the workspace its new agent was created in, so the next
@@ -450,16 +444,6 @@ function modalInitialMessage(
       ? { browserAnnotations: [...browserAnnotations] }
       : {}),
   };
-}
-
-function hostCreatesChatWithAnnotations(hostId: string): boolean {
-  const version = readNegotiatedMethodVersion(hostId, "epic.createChat");
-  return (
-    version !== null &&
-    version !== false &&
-    version.major === 1 &&
-    version.minor >= 5
-  );
 }
 
 /**
@@ -1122,7 +1106,6 @@ function ComputerNewConversationModalBody(
         opened = openActiveModelPickerForHarness(
           harnessId,
           newConversationSurfaceKey(epicId),
-          null,
         );
     };
     open();
@@ -1234,11 +1217,6 @@ function ComputerNewConversationModalBody(
   }, [epicId, sessionHostId]);
   const resolvedHostId = composerPlacement.target.resolvedHostId;
   const hostClient = composerPlacement.target.client;
-  // A harness a team sandbox does not offer is refused at Send.
-  const teamSandboxHarnessBlocked = useTeamSandboxHarnessGate({
-    hostId: resolvedHostId,
-    client: hostClient,
-  });
   const submitTarget = composerPlacement.submitTarget;
   const composerFollowsEffective = composerPlacement.followsEffective;
   const hostLabelFor = composerPlacement.hostLabelFor;
@@ -2173,23 +2151,6 @@ function ComputerNewConversationModalBody(
     [],
   );
 
-  /**
-   * The staged create carries the message alone, with no sidecar, and the
-   * sandbox's host is not up to ask: a capture would arrive as a bare image
-   * without its card. Asked at Send and again at the handoff, because a
-   * capture can land during the sign-in check without moving the draft's
-   * revision, and the handoff clears the cards.
-   */
-  const refuseStagedCapture = useCallback((): boolean => {
-    if (readNewConversationAnnotations(epicId).length === 0) return false;
-    raiseHostNotice({
-      kind: "refused",
-      message: STAGED_SANDBOX_CAPTURE_UNAVAILABLE,
-      action: null,
-    });
-    return true;
-  }, [epicId, raiseHostNotice]);
-
   const submitStagedSandbox = useCallback(
     (
       stagedKey: string,
@@ -2208,8 +2169,7 @@ function ComputerNewConversationModalBody(
         useNewConversationModalStore.getState().draftPatchesByEpicId[epicId]
           ?.revision ?? 0;
 
-      // An agent the sandbox does not offer is refused here,
-      // before anything is created or woken; the draft and the chip stay.
+      // Check the selected model and credits before creating or waking the sandbox.
       return stagedSignInCheck
         .beforeSend(staged)
         .then((signedOut) => {
@@ -2227,7 +2187,6 @@ function ComputerNewConversationModalBody(
             raiseSendRefusal();
             return;
           }
-          if (refuseStagedCapture()) return;
           const content = buildSubmittedChatJSONContent(
             captured,
             pickerStore.getState().knownSlashCommands,
@@ -2237,11 +2196,19 @@ function ComputerNewConversationModalBody(
             submitTargetRef.current.resolvedHostId,
           );
           handStagedSandbox(stagedKey, staged, () => {
+            const browserAnnotations = readNewConversationAnnotations(epicId);
             const handed = handPendingSandboxSend({
               fromSurfaceKey: stagedKey,
               epicId,
               // The pane this modal was opened for, as the ordinary create takes it.
-              request: { kind: "chat", parentId, placement },
+              request: {
+                kind: "chat",
+                parentId,
+                placement,
+                ...(browserAnnotations.length > 0
+                  ? { browserAnnotations }
+                  : {}),
+              },
               content,
               ...(delivery === null ? {} : { draftDeliveries: [delivery] }),
               text: composerDisplayPlainText(content),
@@ -2251,7 +2218,10 @@ function ComputerNewConversationModalBody(
             });
             if (handed !== null) {
               if (delivery === null) cleanupAfterSubmit(lifetime);
-              else onSubmitted();
+              else {
+                useNewConversationAnnotationStore.getState().clear(epicId);
+                onSubmitted();
+              }
             }
           });
           return;
@@ -2269,7 +2239,6 @@ function ComputerNewConversationModalBody(
       pickerStore,
       placement,
       raiseSendRefusal,
-      refuseStagedCapture,
       stagedSignInCheck,
       toolbarStore,
     ],
@@ -2366,24 +2335,10 @@ function ComputerNewConversationModalBody(
     const stagedKey = stagingSurfaceKey(sandboxStaging);
     const staged = stagedKey === null ? null : readStagedSandbox(stagedKey);
     if (stagedKey !== null && staged !== null && staged.phase !== "handoff") {
-      // Before the sign-in check wakes anything; asked again at the handoff.
-      if (refuseStagedCapture()) return;
       void submitStagedSandbox(stagedKey, staged, editorContent);
       return;
     }
 
-    // This host's own gate, after the stage's: a staged sandbox is not this
-    // host, and the send runs on it under its own.
-    if (
-      teamSandboxHarnessBlocked(toolbarStore.getState().selection.harnessId)
-    ) {
-      raiseHostNotice({
-        kind: "refused",
-        message: TEAM_SANDBOX_HARNESS_UNAVAILABLE,
-        action: null,
-      });
-      return;
-    }
     // The draft this submit is FOR. The editor stays editable across the reads
     // below and the create ends in `cleanupAfterSubmit`, which clears the draft
     // store and the editor - so without this, a sentence typed during the read
@@ -2684,10 +2639,8 @@ function ComputerNewConversationModalBody(
     // received.
     submitTarget,
     setSubmitReentryTick,
-    refuseStagedCapture,
     submitStagedSandbox,
     submitPreparedDraft,
-    teamSandboxHarnessBlocked,
     toolbarStore,
   ]);
   // The re-entry itself. Declared AFTER `handleSubmit` so it can name it

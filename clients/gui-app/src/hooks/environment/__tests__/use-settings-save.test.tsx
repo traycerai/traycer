@@ -124,9 +124,6 @@ vi.mock(
     }),
   }),
 );
-vi.mock("@/hooks/host/use-host-credential-refusal", () => ({
-  useHostCredentialRefusal: () => null,
-}));
 const addressableHostMock = vi.hoisted((): { id: string } => ({
   id: "host-a",
 }));

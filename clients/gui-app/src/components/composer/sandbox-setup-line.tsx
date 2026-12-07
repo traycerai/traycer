@@ -51,7 +51,6 @@ import {
   idleRuleLine,
   SANDBOX_READY,
   SANDBOX_AWAKE,
-  agentNotOfferedOnSandboxesLine,
   agentsCantRunOnSandboxLine,
   traycerOffOnSandboxLine,
   stepApplyingSettings,
@@ -64,8 +63,6 @@ import {
   type StagedSandboxFailure,
   type StagedSandboxStep,
 } from "@/stores/composer/staged-sandbox-store";
-import { sandboxAgentDisplayName } from "@/lib/sandboxes/sandbox-agent-refusal";
-import { openActiveModelPickerForHarness } from "@/lib/commands/active-model-picker-registry";
 import { openSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
 import { sandboxSettingsStepsLine } from "@traycer/protocol/host/sandbox-settings";
 
@@ -179,8 +176,6 @@ export interface SandboxSetupLineFacts {
   readonly shapeLabel: string;
   /** A cheaper shape the balance covers exists. */
   readonly smallerShapeAffordable: boolean;
-  /** The agents sandboxes run, which Choose a model opens on; `null` unknown. */
-  readonly offeredAgents: ReadonlyArray<string> | null;
   /** Whether the stage's sandbox is awake now; `null` before its row is listed. */
   readonly sandboxAwake: boolean | null;
   /**
@@ -398,12 +393,7 @@ function SandboxRefusalLine(props: {
     case "agent-not-offered":
     case "agent-setup-failed":
       sentence = agentRefusalSentence(failure, props.name);
-      remedies = (
-        <SandboxAgentRefusalRemedies
-          actions={actions}
-          offeredAgents={props.facts.offeredAgents}
-        />
-      );
+      remedies = <SandboxAgentRefusalRemedies actions={actions} />;
       break;
     case "not-sent":
       // Kept: the draft is still there, and Retry hands it to the sandbox.
@@ -451,12 +441,9 @@ function agentRefusalSentence(
   name: string,
 ): string {
   switch (failure.kind) {
-    case "agent-not-offered":
-      return agentNotOfferedOnSandboxesLine(
-        sandboxAgentDisplayName(failure.harnessId),
-      );
     case "traycer-off":
       return traycerOffOnSandboxLine(name);
+    case "agent-not-offered":
     case "no-provider":
       return agentsCantRunOnSandboxLine(name);
     case "agent-setup-failed":
@@ -464,28 +451,15 @@ function agentRefusalSentence(
   }
 }
 
-/**
- * Remedies keep the sandbox and preserve the requested agent until the person
- * chooses: every agent refusal leads with Choose a model on what sandboxes
- * offer. Traycer Inference is that sandbox's own switch, and no Settings page
- * reaches it, so no refusal links a Providers page.
- */
 function SandboxAgentRefusalRemedies(props: {
   readonly actions: SandboxSetupLineActions;
-  readonly offeredAgents: ReadonlyArray<string> | null;
 }): ReactNode {
-  const { actions, offeredAgents } = props;
-  if (actions.onChooseModel === null) return null;
+  const { actions } = props;
   return (
     <LineButton
       label="Choose a model"
       testId="sandbox-refusal-choose-model"
-      onClick={
-        actions.onChooseModel ??
-        (() => {
-          openActiveModelPickerForHarness("traycer", null, offeredAgents);
-        })
-      }
+      onClick={actions.onChooseModel ?? null}
     />
   );
 }

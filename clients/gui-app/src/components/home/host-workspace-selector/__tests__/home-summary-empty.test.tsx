@@ -588,7 +588,6 @@ function DelayedBranchValidationHarness() {
             editor: editorHandleForPrompt("Investigate the worktree race"),
             slashCatalog: null,
             owner: null,
-            teamSandboxHarnessBlocked: false,
             settled: null,
             toolbar: {
               ultracode: false,

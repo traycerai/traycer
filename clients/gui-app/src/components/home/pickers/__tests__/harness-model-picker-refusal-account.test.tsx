@@ -121,7 +121,6 @@ function renderPanel(input: {
     activeDescendant: undefined,
     catalogHarnesses: catalog,
     fallbackHarnesses: catalog,
-    offeredAgents: null,
     // The pin names an account the answered list does not hold, which is
     // what shows the account dropdown; the list holds one other account.
     profilesByHarnessId: new Map<GuiHarnessId, ReadonlyArray<ProviderProfile>>([

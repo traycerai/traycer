@@ -9,12 +9,6 @@ import {
   PickerProviderAuthLine,
   PickerTerminalSetupGuidance,
 } from "@/components/home/pickers/harness-model-picker-auth-line";
-import { PickerSandboxCredentialLine } from "@/components/home/pickers/harness-sandbox-credential-line";
-import { useOnTeamSandbox } from "@/hooks/sandboxes/use-on-team-sandbox";
-import {
-  TEAM_SANDBOX_HARNESS_UNAVAILABLE,
-  teamSandboxHarnessBlocked,
-} from "@/lib/sandboxes/team-sandbox-harness";
 import { PickerProfileDropdown } from "@/components/home/pickers/picker-profile-dropdown";
 import type { ProfileDropdownOpenHandle } from "@/components/providers/profile-dropdown";
 import { TerminalAccountFirstMention } from "@/components/home/pickers/terminal-account-first-mention";
@@ -84,8 +78,6 @@ export interface HarnessModelPickerPanelBodyProps {
   readonly activeDescendant: string | undefined;
   readonly catalogHarnesses: ReadonlyArray<HarnessOption>;
   readonly fallbackHarnesses: ReadonlyArray<HarnessOption>;
-  /** See `VisibleRailEntriesInput.offeredAgents`. */
-  readonly offeredAgents: ReadonlyArray<string> | null;
   readonly profilesByHarnessId: ReadonlyMap<
     GuiHarnessId,
     ReadonlyArray<ProviderProfile>
@@ -292,7 +284,6 @@ export function HarnessModelPickerPanelBody(
     activeDescendant,
     catalogHarnesses,
     fallbackHarnesses,
-    offeredAgents,
     profilesByHarnessId,
     removedProfilesByHarnessId,
     resolvedActiveProviderId,
@@ -340,15 +331,6 @@ export function HarnessModelPickerPanelBody(
     createProfileDisabledReason,
     profileAdmission,
   } = props;
-  // On a team sandbox only a harness whose credential stays a placeholder is
-  // offered; any other is listed, not selectable.
-  const onTeamSandbox = useOnTeamSandbox(runTargetHostId);
-  const teamBlocked =
-    activeProvider !== null &&
-    teamSandboxHarnessBlocked(
-      activeProvider.sandboxCredentialMode,
-      onTeamSandbox,
-    );
   const openAddProfile = useProviderProfileAddFlowStore(
     (state) => state.openForHarness,
   );
@@ -406,7 +388,6 @@ export function HarnessModelPickerPanelBody(
           onRefresh={onRefreshCatalog}
           refreshDisabledReason={hostUnavailableLabel ?? undefined}
           onOpenProviderSettings={onOpenProviderSettings}
-          offeredAgents={offeredAgents}
         />
         <div
           ref={bindProfileDropdownContainer}
@@ -481,16 +462,6 @@ export function HarnessModelPickerPanelBody(
               onClosePicker={onClosePicker}
             />
           )}
-          {teamBlocked ? (
-            <p
-              className="px-3 py-1 text-ui-xs text-muted-foreground"
-              data-testid="picker-team-sandbox-unavailable"
-            >
-              {TEAM_SANDBOX_HARNESS_UNAVAILABLE}
-            </p>
-          ) : (
-            <PickerSandboxCredentialLine harness={activeProvider} />
-          )}
           <div className="min-h-0 flex-1 overflow-hidden">
             <HarnessModelPickerList
               idPrefix={idPrefix}
@@ -532,7 +503,6 @@ export function HarnessModelPickerPanelBody(
                   : null
               }
               onRetryModels={onRetryModels}
-              rowsDisabled={teamBlocked}
             />
           </div>
           {ultracodeFooter === null ? null : (

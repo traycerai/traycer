@@ -180,7 +180,7 @@ import { fallbackSeedSource } from "@/lib/composer/composer-seed-source";
 import type { ModelOption } from "@/components/home/data/landing-options";
 import { useStagedSendSignInCheck } from "@/hooks/sandboxes/use-staged-send-sign-in-check";
 import { pickedRunSettings } from "@/lib/sandboxes/pending-sandbox-send";
-import { CHECKING_SANDBOX_AGENTS } from "@/lib/sandboxes/sandbox-strings";
+import { CHECKING_SANDBOX_MODELS } from "@/lib/sandboxes/sandbox-strings";
 import {
   chipModelName,
   type ComposerToolbarStoreState,
@@ -413,7 +413,7 @@ describe("a composer with a sandbox staged (E19)", () => {
     expect(store.getState().values.selection.harnessId).toBe("claude");
   });
 
-  it("refuses the shown pick at Send when the sandbox does not offer it", async () => {
+  it("leaves the shown pick for the destination host to check", async () => {
     host.offeredAgents = ["codex"];
     const { result } = renderLandingToolbar(null, PICK);
     const store = result.current;
@@ -438,12 +438,8 @@ describe("a composer with a sandbox staged (E19)", () => {
       }),
     ).result.current;
 
-    expect(gate.check(stage)?.message).toBe(
-      "Claude Code doesn't run on sandboxes. Choose a Traycer model to run agents here.",
-    );
-    expect((await gate.beforeSend(stage))?.message).toBe(
-      "Claude Code doesn't run on sandboxes. Choose a Traycer model to run agents here.",
-    );
+    expect(gate.check(stage)).toBeNull();
+    expect(await gate.beforeSend(stage)).toBeNull();
   });
 
   it("keeps the shown model when the saved one is not on the host, through the cloud catalogue loading and answering", async () => {
@@ -574,7 +570,7 @@ describe("the staged gate's model check against the sandbox's list read", () => 
     const checking = {
       kind: "mirror",
       pending: true,
-      message: CHECKING_SANDBOX_AGENTS,
+      message: CHECKING_SANDBOX_MODELS,
     };
     expect(gate.check(stage)).toMatchObject(checking);
     expect(await gate.beforeSend(stage)).toMatchObject(checking);
@@ -588,7 +584,7 @@ describe("the staged gate's model check against the sandbox's list read", () => 
     const checking = {
       kind: "mirror",
       pending: true,
-      message: CHECKING_SANDBOX_AGENTS,
+      message: CHECKING_SANDBOX_MODELS,
     };
     expect(gate.check(stage)).toMatchObject(checking);
     expect(await gate.beforeSend(stage)).toMatchObject(checking);

@@ -475,6 +475,15 @@ export const HOST_OVERVIEW = defineSettingsSection("host", {
     availableWhen: alwaysAvailable,
     keywords: [],
   },
+  destroySandbox: {
+    kind: "row",
+    group: "dangerZone",
+    search: { contributesTo: "page" },
+    label: "Destroy sandbox",
+    description: null,
+    availableWhen: alwaysAvailable,
+    keywords: [],
+  },
   removeFromAccount: {
     kind: "row",
     group: "dangerZone",

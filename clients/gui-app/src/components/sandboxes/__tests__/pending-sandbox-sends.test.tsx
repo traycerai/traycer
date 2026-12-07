@@ -1,3 +1,4 @@
+import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 // Load the shared boundary mocks before importing the components under test.
 import {
   toastSpies,
@@ -23,7 +24,7 @@ import {
   CODEX_READY,
   CODEX_UNAVAILABLE,
   CODEX_SETUP_FAILED,
-  CODEX_NOT_OFFERED,
+  CODEX_MISSING_FROM_HOST,
   TRAYCER_OFF,
   PANE,
   FORK_REQUEST,
@@ -698,29 +699,6 @@ describe("a send waiting for the requested agent on its sandbox", () => {
     });
   });
 
-  it("keeps a new chat blocked when Codex is available but destination Traycer is off and provider rows are unread", async () => {
-    seed({
-      ...SEEDED,
-      send: { settings: { ...PICKED_SETTINGS, profileId: "codex-named" } },
-    });
-    answerHost(SANDBOX_HOST, {
-      harnesses: [
-        harnessRow("codex", { available: true }),
-        harnessRow("traycer", { enabled: false }),
-      ],
-    });
-    mount();
-
-    const line = await screen.findByTestId("sandbox-refusal-line");
-    expect(line.textContent).toContain(
-      "Traycer Inference is off on api-refactor, so agents can't run on it.",
-    );
-    expect(readStagedSandbox(SURFACE)?.failure).toEqual({
-      kind: "traycer-off",
-    });
-    expect(createChatCalls()).toEqual([]);
-  });
-
   it.each(["chat", "fork"] as const)(
     "waits for Traycer's Managed 2 engine before a %s, then creates on that exact line",
     async (kind) => {
@@ -1030,7 +1008,7 @@ describe("a send waiting for the requested agent on its sandbox", () => {
       const taskSurface = newConversationSurfaceKey("epic-1");
       useStagedSandboxStore.getState().stage(taskSurface, NEW_TARGET);
       seed(SEEDED);
-      answerHost(SANDBOX_HOST, CODEX_NOT_OFFERED);
+      answerHost(SANDBOX_HOST, CODEX_MISSING_FROM_HOST);
       mount();
 
       const line = await screen.findByTestId("sandbox-refusal-line");
@@ -1061,23 +1039,20 @@ describe("a send waiting for the requested agent on its sandbox", () => {
     const restoreLocks = installImmediateExclusiveLocks();
     try {
       seed(SEEDED);
-      answerHost(SANDBOX_HOST, CODEX_NOT_OFFERED);
+      answerHost(SANDBOX_HOST, CODEX_MISSING_FROM_HOST);
       mount();
 
       const line = await screen.findByTestId("sandbox-refusal-line");
       await waitFor(() => {
         expect(readStagedSandbox(SURFACE)?.failure).toEqual({
-          kind: "agent-not-offered",
-          harnessId: "codex",
+          kind: "no-provider",
         });
         expect(
           within(line).getByRole("button", { name: "Use Task host" }),
         ).toBeDefined();
       });
       expect(
-        within(line).getByText(
-          "Codex doesn't run on sandboxes. Choose a Traycer model to run agents here.",
-        ),
+        within(line).getByText("Agents can't run on api-refactor."),
       ).toBeDefined();
       expect(
         within(line).getByRole("button", { name: "Choose a model" }),
@@ -1157,11 +1132,7 @@ describe("a send waiting for the requested agent on its sandbox", () => {
 
   it.each([
     ["no-provider", CODEX_UNAVAILABLE, { kind: "no-provider" }],
-    [
-      "not offered",
-      CODEX_NOT_OFFERED,
-      { kind: "agent-not-offered", harnessId: "codex" },
-    ],
+    ["harness absent", CODEX_MISSING_FROM_HOST, { kind: "no-provider" }],
     [
       "offered but off",
       {
@@ -1304,9 +1275,7 @@ describe("a send waiting for the requested agent on its sandbox", () => {
 
         const line = await screen.findByTestId("sandbox-refusal-line");
         expect(
-          within(line).getByText(
-            "Traycer Inference is off on api-refactor, so agents can't run on it.",
-          ),
+          within(line).getByText("Traycer Inference is off on api-refactor."),
         ).toBeDefined();
         expect(
           await within(line).findByRole("button", { name: "Choose a model" }),
@@ -2927,7 +2896,6 @@ describe("a message for an existing chat whose sandbox rests", () => {
     };
     mocks.sandboxCatalogue = {
       providers: [],
-      offeredAgents: [PICKED_SETTINGS.harnessId],
     };
     answerSandboxRows([rowIn("suspended")], FRESH);
     answerHost(SANDBOX_HOST, CODEX_READY);
@@ -3042,14 +3010,12 @@ describe("a message for an existing chat whose sandbox rests", () => {
       return line;
     }
 
-    const NOT_OFFERED: StagedSandboxFailure = {
-      kind: "agent-not-offered",
-      harnessId: "codex",
-    };
-
     it.each([
-      ["an agent sandboxes don't offer", CODEX_NOT_OFFERED, NOT_OFFERED],
-      ["its own Traycer Inference off", TRAYCER_OFF, { kind: "traycer-off" }],
+      [
+        "the selected agent absent",
+        CODEX_MISSING_FROM_HOST,
+        { kind: "no-provider" },
+      ],
       ["no agent it can run", CODEX_UNAVAILABLE, { kind: "no-provider" }],
       ["a failed install", CODEX_SETUP_FAILED, { kind: "agent-setup-failed" }],
     ] as const)(
@@ -3085,9 +3051,9 @@ describe("a message for an existing chat whose sandbox rests", () => {
       const openClone = vi.fn<() => void>();
       const unregister = registerChatCloneOpener("existing-chat", openClone);
       try {
-        seedRefused(CODEX_NOT_OFFERED);
+        seedRefused(CODEX_MISSING_FROM_HOST);
         mountInChat();
-        const line = await refusalLine(NOT_OFFERED);
+        const line = await refusalLine({ kind: "no-provider" });
 
         fireEvent.click(
           await within(line).findByRole("button", {
@@ -3113,28 +3079,22 @@ describe("a message for an existing chat whose sandbox rests", () => {
 
     it("Choose a model hands the message back to the chat's composer and opens its picker on Traycer", async () => {
       const restoreLocks = installImmediateExclusiveLocks();
-      const openForHarness =
-        vi.fn<
-          (
-            harnessId: string,
-            offeredAgents: ReadonlyArray<string> | null,
-          ) => void
-        >();
+      const openForHarness = vi.fn<(harnessId: string) => void>();
       const unregister = registerActiveModelPicker({
         toggle: () => undefined,
         openForHarness,
         getSelectionSummary: () => null,
       });
       try {
-        seedRefused(CODEX_NOT_OFFERED);
+        seedRefused(CODEX_MISSING_FROM_HOST);
         mountInChat();
-        const line = await refusalLine(NOT_OFFERED);
+        const line = await refusalLine({ kind: "no-provider" });
 
         fireEvent.click(
           await within(line).findByRole("button", { name: "Choose a model" }),
         );
 
-        expect(openForHarness).toHaveBeenCalledWith("traycer", null);
+        expect(openForHarness).toHaveBeenCalledWith("traycer");
         await waitFor(() => {
           expect(usePendingSandboxSendStore.getState().sends).toEqual({});
         });
@@ -3725,6 +3685,56 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     }
   });
 
+  it("delivers the first chat message with its capture sidecar and crop to the sandbox", async () => {
+    const hash = await startImageWrite().put(IMAGE_BYTES);
+    const capture: BrowserAnnotationRecord = {
+      kind: "browser-annotation",
+      annotationId: "capture-1",
+      source: {
+        kind: "canvas",
+        artifactId: "board-1",
+        artifactTitle: "Board",
+        boardPath: "board.html",
+        canvasPage: null,
+      },
+      capturedAt: 1,
+      comment: "Check this element",
+      counts: { elements: 0, regions: 1, strokes: 0 },
+      elements: [],
+      imageFileName: "crop.png",
+      imageHash: hash,
+      droppedElementCount: 0,
+    };
+    seed({
+      ...SEEDED,
+      send: {
+        request: {
+          kind: "chat",
+          parentId: null,
+          placement: null,
+          browserAnnotations: [capture],
+        },
+      },
+    });
+    recordNegotiatedHostManifest(SANDBOX_HOST, {
+      "epic.createChat": { major: 1, minor: 5 },
+    });
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mount();
+
+    await waitFor(() => expect(createChatCalls()).toHaveLength(1));
+    expect(createChatCalls()[0]?.input).toMatchObject({
+      hostId: SANDBOX_HOST,
+      initialMessage: { browserAnnotations: [capture] },
+    });
+    const crops = imageNodes(sentMessage().content);
+    expect(crops).toHaveLength(1);
+    expect(crops[0]?.attrs?.hash).toBe(hash);
+    expect(crops[0]?.attrs?.b64content).toEqual(
+      Buffer.from(IMAGE_BYTES).toString("base64"),
+    );
+  });
+
   it("inlines the bytes from this device when the sandbox does not take images by hash, leaving no hash-only node", async () => {
     const hash = await startImageWrite().put(IMAGE_BYTES);
     seed({
@@ -3808,13 +3818,12 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
 describe("a fork waiting on its sandbox", () => {
   it("does not reopen a model picker when a pending fork's sandbox lacks its agent", async () => {
     seed({ ...SEEDED, send: { request: FORK_REQUEST } });
-    answerHost(SANDBOX_HOST, CODEX_NOT_OFFERED);
+    answerHost(SANDBOX_HOST, CODEX_MISSING_FROM_HOST);
     mount();
 
     await waitFor(() => {
       expect(readStagedSandbox(SURFACE)?.failure).toEqual({
-        kind: "agent-not-offered",
-        harnessId: "codex",
+        kind: "no-provider",
       });
     });
     const line = screen.getByTestId("sandbox-refusal-line");

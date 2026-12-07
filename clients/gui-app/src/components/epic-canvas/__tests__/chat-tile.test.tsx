@@ -4398,7 +4398,6 @@ describe("<ChatTile />", () => {
     });
     sandboxCatalogueTestState.catalogue = {
       providers: [],
-      offeredAgents: ["codex"],
     };
     harness.teardown();
     chatHarness.teardown();
@@ -6439,7 +6438,6 @@ describe("<ChatTile />", () => {
     // The send wakes the sandbox only for an agent the catalogue offers.
     sandboxCatalogueTestState.catalogue = {
       providers: [],
-      offeredAgents: ["codex"],
     };
     renderRestingCopy(handle);
 
@@ -6505,7 +6503,6 @@ describe("<ChatTile />", () => {
       ];
       sandboxCatalogueTestState.catalogue = {
         providers: [],
-        offeredAgents: ["codex"],
       };
       renderChatTile();
       await waitForChatTileLoaded();
@@ -6709,7 +6706,6 @@ describe("<ChatTile />", () => {
     ];
     sandboxCatalogueTestState.catalogue = {
       providers: [],
-      offeredAgents: ["codex"],
     };
     renderChatTile();
     await waitForChatTileLoaded();
@@ -6865,7 +6861,6 @@ describe("<ChatTile />", () => {
     liveTile.unmount();
     sandboxCatalogueTestState.catalogue = {
       providers: [],
-      offeredAgents: ["codex"],
     };
 
     renderServedAtRest(handle);

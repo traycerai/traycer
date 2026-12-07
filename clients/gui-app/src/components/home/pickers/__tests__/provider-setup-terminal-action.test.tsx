@@ -12,8 +12,6 @@ import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-term
 const mocks = vi.hoisted(() => ({
   epicStart: vi.fn(),
   landingStart: vi.fn(),
-  /** What both hooks report as `credentialRefusal`. */
-  credentialRefusal: null as string | null,
   isPending: false,
 }));
 
@@ -21,20 +19,17 @@ vi.mock("@/hooks/providers/use-provider-terminal-login", () => ({
   useProviderTerminalLogin: () => ({
     start: mocks.epicStart,
     isPending: mocks.isPending,
-    credentialRefusal: mocks.credentialRefusal,
   }),
 }));
 vi.mock("@/hooks/providers/use-landing-provider-terminal-login", () => ({
   useLandingProviderStartTerminalLogin: () => ({
     start: mocks.landingStart,
     isPending: mocks.isPending,
-    credentialRefusal: mocks.credentialRefusal,
   }),
 }));
 
 import { ProviderSetupTerminalAction } from "@/components/home/pickers/provider-setup-terminal-action";
 
-const REFUSAL = "Sandboxes don't take sign-ins";
 const HINT = "Reasonix asks for your key in that terminal.";
 
 const GUIDANCE: ProviderSetupGuidance = {
@@ -75,37 +70,11 @@ function renderAction(
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
-  mocks.credentialRefusal = null;
   mocks.isPending = false;
 });
 
 describe("<ProviderSetupTerminalAction />", () => {
-  it.each([
-    ["epic", EPIC_SURFACE],
-    ["landing", landingSurface()],
-  ])(
-    "on the %s surface, disables the button and shows the refusal in place of the hint when the host takes no credentials",
-    (_label, surface) => {
-      mocks.credentialRefusal = REFUSAL;
-      const onBeforeStart = vi.fn();
-      renderAction(surface, onBeforeStart);
-
-      const button = screen.getByRole<HTMLButtonElement>("button", {
-        name: "Set up in terminal",
-      });
-      expect(button.disabled).toBe(true);
-      expect(screen.getByText(REFUSAL)).toBeDefined();
-      expect(screen.queryByText(HINT)).toBeNull();
-
-      fireEvent.click(button);
-
-      expect(onBeforeStart).not.toHaveBeenCalled();
-      expect(mocks.epicStart).not.toHaveBeenCalled();
-      expect(mocks.landingStart).not.toHaveBeenCalled();
-    },
-  );
-
-  it("control, epic: on a host that takes sign-ins the button is live, shows the hint, and starts the login after onBeforeStart", () => {
+  it("epic: shows the hint and starts the login after onBeforeStart", () => {
     const onBeforeStart = vi.fn();
     renderAction(EPIC_SURFACE, onBeforeStart);
 
@@ -114,7 +83,6 @@ describe("<ProviderSetupTerminalAction />", () => {
     });
     expect(button.disabled).toBe(false);
     expect(screen.getByText(HINT)).toBeDefined();
-    expect(screen.queryByText(REFUSAL)).toBeNull();
 
     fireEvent.click(button);
 
