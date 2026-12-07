@@ -58,12 +58,8 @@ export function forwardScopeToNative(scope: Scope): void {
   if (forwardingScopes.has(scope)) return;
   forwardingScopes.add(scope);
 
-  const setTag = scope.setTag.bind(scope);
-  scope.setTag = (key, value) => {
-    forward(() => TraycerCrashContext.setTag({ key, value: tagValue(value) }));
-    return setTag(key, value);
-  };
-
+  // `setTag` is `setTags` with one entry (`@sentry/core`'s `Scope`), so
+  // patching both would send each tag twice.
   const setTags = scope.setTags.bind(scope);
   scope.setTags = (tags) => {
     for (const [key, value] of Object.entries(tags)) {

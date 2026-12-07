@@ -57,10 +57,10 @@ public class CrashContextPlugin extends Plugin {
             return;
         }
         JSObject value = call.getObject("value");
-        Sentry.configureScope(scope -> {
-            if (value == null) scope.removeContexts(key);
-            else scope.setContexts(key, mapOf(value));
-        });
+        // A null value unsets it. Not `removeContexts`: that skips the scope's
+        // observers, so the copy kept on disk for the next start's ANR and
+        // native crash reports would still carry the context the page removed.
+        Sentry.configureScope(scope -> scope.setContexts(key, value == null ? null : (Object) mapOf(value)));
         call.resolve();
     }
 
