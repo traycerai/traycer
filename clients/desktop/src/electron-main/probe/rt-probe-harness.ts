@@ -354,8 +354,10 @@ class Harness {
     });
     this.relay = {
       createGrant: (epicId) => inRoot(() => relay.createGrant(epicId)),
-      cut: (reason) => relay.cutLink(reason),
-      close: () => relay.close(),
+      // The redial re-mints with the CLI sign-in, so it must start inside the
+      // CLI data root like every other call on this session.
+      cut: (reason) => inRoot(() => relay.cutLink(reason)),
+      close: () => inRoot(() => relay.close()),
     };
     this.note({ ev: "relay-open", signIn: "staging-cli", hostKind: relay.hostRow.kind });
   }
