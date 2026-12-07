@@ -62,6 +62,25 @@ function swap(before: ProseMirrorNode, after: ProseMirrorNode): Transaction {
 }
 
 describe("buildDocumentSwapTransaction", () => {
+  it("keeps explicit empty marks at a proven caret but not across deleted text", () => {
+    const before = doc("red alpha blue");
+    const state = EditorState.create({
+      doc: before,
+      selection: TextSelection.create(before, 5),
+      storedMarks: [],
+    });
+    expect(
+      buildDocumentSwapTransaction(state, doc("prefix red alpha blue"))
+        .storedMarks,
+    ).toEqual([]);
+    const bold = state.apply(
+      state.tr.setStoredMarks([schema.marks.strong.create()]),
+    );
+    expect(
+      buildDocumentSwapTransaction(bold, doc("red replacement blue"))
+        .storedMarks,
+    ).toBeNull();
+  });
   it("returns a metadata-only transaction for an equal projection", () => {
     const transaction = swap(doc("repeat", "repeat"), doc("repeat", "repeat"));
     expect(transaction.steps).toHaveLength(0);

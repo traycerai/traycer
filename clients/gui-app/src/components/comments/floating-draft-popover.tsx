@@ -327,12 +327,22 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
       // mark only to the binding that owned the submitted positions.
       const binding = editorYjsBinding(editor);
       // Track the submitted anchor until acknowledgement, even after UI teardown.
-      const submitted: { anchor: DraftAnchor | null } = { anchor: current };
+      const submitted: { anchor: DraftAnchor | null; bindingChanged: boolean } =
+        {
+          anchor: current,
+          bindingChanged: false,
+        };
       const mapSubmittedRange = ({
         transaction,
       }: {
         transaction: Transaction;
       }) => {
+        if (
+          transaction.getMeta(artifactCollaborationRebindKey) !== undefined ||
+          editorYjsBinding(editor) !== binding
+        ) {
+          submitted.bindingChanged = true;
+        }
         if (submitted.anchor !== null) {
           submitted.anchor = remapDraftAnchor(
             editor,
@@ -366,7 +376,7 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
       if (currentDraft?.draftId === current.draftId) setDraft(epicId, null);
       if (editor.isDestroyed) return;
       if (
-        binding !== null &&
+        !submitted.bindingChanged &&
         editorYjsBinding(editor) === binding &&
         submitted.anchor !== null &&
         draftRangeTextMatches(editor.state.doc, submitted.anchor)

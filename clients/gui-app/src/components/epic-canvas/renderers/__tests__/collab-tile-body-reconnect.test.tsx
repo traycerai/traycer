@@ -103,6 +103,8 @@ const EPIC_ID = "epic-collab-tile-reconnect";
 const fixture = vi.hoisted(() => ({
   mountDraftPopover: false,
   mountToolbar: false,
+  mountThreadProbe: false,
+  activateThread: vi.fn(),
   moving: false,
   commentsUnavailable: false,
   queryHash: "reconnect-query",
@@ -194,7 +196,21 @@ vi.mock("@/components/comments", async (importOriginal) => {
       fixture.mountDraftPopover ? (
         <actual.FloatingDraftPopover {...props} />
       ) : null,
-    ThreadAnchorHoverPopover: () => null,
+    ThreadAnchorHoverPopover: (
+      props: ComponentProps<typeof actual.ThreadAnchorHoverPopover>,
+    ) =>
+      fixture.mountThreadProbe ? (
+        <button
+          type="button"
+          disabled={props.blocked}
+          onClick={() => {
+            if (props.canInteract?.() !== false)
+              props.onActivateThread("existing-thread");
+          }}
+        >
+          Open existing thread
+        </button>
+      ) : null,
   };
 });
 vi.mock("@/editor-core", async (importOriginal) => {
@@ -211,7 +227,7 @@ vi.mock("@/editor-core", async (importOriginal) => {
   };
 });
 vi.mock("@/hooks/comments/use-activate-comment-thread", () => ({
-  useActivateCommentThread: () => () => undefined,
+  useActivateCommentThread: () => fixture.activateThread,
 }));
 vi.mock("@/hooks/comments/use-epic-comment-threads", async (importOriginal) => {
   const actual =
@@ -290,9 +306,82 @@ vi.mock("../artifact-quote/use-artifact-quote-surface", () => ({
     dismiss: () => undefined,
   }),
 }));
-vi.mock("@/hooks/artifacts/use-artifact-image-paste", () => ({
-  useArtifactImagePaste: () => ({ supported: false, paste: {} }),
+const imagePasteHandlers = vi.hoisted(() => ({
+  onPaste: vi.fn(),
+  onDrop: vi.fn(),
+  onDragOver: vi.fn(),
+  onDragEnter: vi.fn(),
+  onDragLeave: vi.fn(),
 }));
+vi.mock("@/providers/use-runner-host", () => ({
+  useRunnerHost: () => ({
+    fileDrops: {
+      resolveDroppedFilePaths: () => Promise.resolve([]),
+      copyDroppedFilePaths: (paths: string[]) => Promise.resolve([...paths]),
+      readNativeClipboardFilePaths: () => Promise.resolve([]),
+    },
+  }),
+}));
+/**
+ * jsdom has no `ClipboardEvent`; ProseMirror's `pasteHTML` constructs a bare
+ * one, so the fixture supplies the browser's shape: an `Event` carrying
+ * `clipboardData` (null when none is given).
+ */
+class FixtureClipboardEvent extends Event {
+  readonly clipboardData: DataTransfer | null;
+  constructor(type: string, init: ClipboardEventInit | undefined) {
+    super(type, init);
+    this.clipboardData = init?.clipboardData ?? null;
+  }
+}
+beforeEach(() => {
+  if (typeof globalThis.ClipboardEvent === "undefined")
+    Object.defineProperty(globalThis, "ClipboardEvent", {
+      configurable: true,
+      writable: true,
+      value: FixtureClipboardEvent,
+    });
+});
+afterEach(() => {
+  Reflect.deleteProperty(globalThis, "ClipboardEvent");
+});
+const realImagePaste = vi.hoisted(() => ({ enabled: false }));
+const imageOperations = vi.hoisted(() => ({
+  prepareBytes: vi.fn(),
+  prepareRemote: vi.fn(),
+  commit: vi.fn(),
+  abort: vi.fn(),
+}));
+vi.mock("@/hooks/artifacts/use-artifact-image-operations", () => ({
+  useArtifactImageOperations: () => ({
+    supported: true,
+    ...imageOperations,
+  }),
+}));
+vi.mock(
+  "@/hooks/artifacts/use-artifact-image-paste",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/hooks/artifacts/use-artifact-image-paste")
+      >();
+    return {
+      ...actual,
+      useArtifactImagePaste: (
+        editor: Editor | null,
+        epicId: string,
+        artifactId: string,
+        readiness: {
+          readonly canInsert: () => boolean;
+          readonly subscribe: (listener: () => void) => () => void;
+        },
+      ) =>
+        realImagePaste.enabled
+          ? actual.useArtifactImagePaste(editor, epicId, artifactId, readiness)
+          : { supported: true, paste: imagePasteHandlers },
+    };
+  },
+);
 
 function statusSnapshot(
   permissionRole: "editor" | "viewer" | "owner",
@@ -1198,6 +1287,8 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
   afterEach(() => {
     fixture.mountDraftPopover = false;
     fixture.mountToolbar = false;
+    fixture.mountThreadProbe = false;
+    fixture.activateThread.mockReset();
     fixture.moving = false;
     fixture.commentsUnavailable = false;
     cleanup();
@@ -2167,6 +2258,229 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     args.view.unmount();
   });
 
+  it("keeps the text of an HTML-only image paste while image insertion is held", async () => {
+    const rig = rigUnderTestWithSeeds(
+      new Map([[NODE_A.id, makeBodySeed("held-html-paste", "")]]),
+    );
+    await rig.announceEpoch("editor");
+    render(
+      <QueryClientProvider client={createAppQueryClient()}>
+        {tileElement(
+          rig.handle,
+          COMMENT_NODE_A,
+          handoverClient("pool-html", undefined, undefined),
+        )}
+      </QueryClientProvider>,
+    );
+    await settleLeaseAttach(rig.handle);
+    await rig.seedDoc(NODE_A.id, "held-html-paste", false);
+    const editor = latestBodyEditor();
+    if (editor === undefined)
+      throw new Error("the body editor must be mounted");
+    act(() => {
+      rig.handle.store.setState((state) => ({
+        artifactRooms: {
+          ...state.artifactRooms,
+          reconnectingByArtifactId: {
+            ...state.artifactRooms.reconnectingByArtifactId,
+            [NODE_A.id]: true,
+          },
+        },
+      }));
+    });
+    const html =
+      '<p>kept <strong>words</strong></p><img src="https://example.test/x.png">';
+    const data: Record<string, string> = { "text/html": html };
+    const transfer = {
+      files: [],
+      items: [],
+      types: ["text/html"],
+      getData: (type: string) => data[type] ?? "",
+    };
+    const target = screen.getByTestId("editor-content");
+    const notPrevented = fireEvent.paste(target, { clipboardData: transfer });
+    expect(notPrevented).toBe(false);
+    expect(editor.state.doc.textContent).toBe("kept words");
+    const marks: string[] = [];
+    editor.state.doc.descendants((node) => {
+      if (node.isText && node.text === "words")
+        marks.push(...node.marks.map((mark) => mark.type.name));
+    });
+    expect(marks).toEqual(["bold"]);
+    // The image hook's paste handler (the Prepare entry) is never reached.
+    // The hook is mocked here, so this proves no hook call, not no RPC.
+    expect(imagePasteHandlers.onPaste).not.toHaveBeenCalled();
+    let images = 0;
+    editor.state.doc.descendants((node) => {
+      if (node.type.name === "image") images += 1;
+    });
+    expect(images).toBe(0);
+  });
+
+  describe("with the real image paste hook", () => {
+    const tinyPng = Uint8Array.from(
+      atob(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      ),
+      (c) => c.charCodeAt(0),
+    );
+
+    function clipboard(
+      flavors: Record<string, string>,
+      files: ReadonlyArray<File>,
+    ) {
+      return {
+        files,
+        types: [
+          ...Object.keys(flavors),
+          ...(files.length > 0 ? ["Files"] : []),
+        ],
+        items: files.map((file) => ({
+          kind: "file",
+          type: file.type,
+          getAsFile: () => file,
+        })),
+        getData: (type: string) => flavors[type] ?? "",
+      };
+    }
+
+    function setReconnecting(rig: BodyRig, reconnecting: boolean): void {
+      act(() => {
+        rig.handle.store.setState((state) => ({
+          artifactRooms: {
+            ...state.artifactRooms,
+            reconnectingByArtifactId: {
+              ...state.artifactRooms.reconnectingByArtifactId,
+              [NODE_A.id]: reconnecting ? true : undefined,
+            },
+          },
+        }));
+      });
+    }
+
+    function nodeNames(editor: Editor): string[] {
+      const names: string[] = [];
+      editor.state.doc.descendants((node) => {
+        names.push(node.type.name);
+      });
+      return names;
+    }
+
+    async function mountBody(): Promise<{
+      readonly rig: BodyRig;
+      readonly editor: Editor;
+    }> {
+      realImagePaste.enabled = true;
+      imageOperations.prepareBytes.mockReset();
+      imageOperations.prepareRemote.mockReset();
+      const rig = rigUnderTestWithSeeds(
+        new Map([[NODE_A.id, makeBodySeed("real-hook-paste", "")]]),
+      );
+      await rig.announceEpoch("editor");
+      render(
+        <QueryClientProvider client={createAppQueryClient()}>
+          {tileElement(
+            rig.handle,
+            COMMENT_NODE_A,
+            handoverClient("pool-real-hook", undefined, undefined),
+          )}
+        </QueryClientProvider>,
+      );
+      await settleLeaseAttach(rig.handle);
+      await rig.seedDoc(NODE_A.id, "real-hook-paste", false);
+      const editor = latestBodyEditor();
+      if (editor === undefined)
+        throw new Error("the body editor must be mounted");
+      return { rig, editor };
+    }
+
+    afterEach(() => {
+      realImagePaste.enabled = false;
+    });
+
+    it("keeps formatted list text and never reaches Prepare for a held HTML-only image paste", async () => {
+      const { rig, editor } = await mountBody();
+      setReconnecting(rig, true);
+      const html =
+        '<p>lead <strong>bold</strong></p><ul><li><p>one</p></li><li><p>two</p></li></ul><img src="https://example.test/x.png">';
+      const notPrevented = fireEvent.paste(
+        screen.getByTestId("editor-content"),
+        {
+          clipboardData: clipboard({ "text/html": html }, []),
+        },
+      );
+      expect(notPrevented).toBe(false);
+      expect(editor.state.doc.textContent).toBe("lead boldonetwo");
+      expect(nodeNames(editor)).toEqual(
+        expect.arrayContaining(["bulletList", "listItem"]),
+      );
+      expect(nodeNames(editor)).not.toContain("image");
+      let boldText = "";
+      editor.state.doc.descendants((node) => {
+        if (node.isText && node.marks.some((mark) => mark.type.name === "bold"))
+          boldText += node.text;
+      });
+      expect(boldText).toBe("bold");
+      expect(imageOperations.prepareBytes).not.toHaveBeenCalled();
+      expect(imageOperations.prepareRemote).not.toHaveBeenCalled();
+    });
+
+    it("reaches Prepare for an admitted image and keeps normal formatted paste once writable", async () => {
+      const { rig, editor } = await mountBody();
+      imageOperations.prepareBytes.mockReturnValue(
+        new Promise(() => undefined),
+      );
+      // The rig seeds only the body; a writable tile also needs the artifact
+      // row the server-readiness check resolves.
+      act(() => {
+        rig.handle.store.setState({
+          artifacts: {
+            byId: {
+              [NODE_A.id]: {
+                id: NODE_A.id,
+                kind: "spec",
+                title: "notes-a",
+                folderName: "",
+                parentId: null,
+                artifactRoomId: null,
+                createdAt: 0,
+                updatedAt: 0,
+                status: null,
+                createdManually: true,
+              },
+            },
+            allIds: [NODE_A.id],
+          },
+        });
+      });
+      setReconnecting(rig, false);
+      const target = screen.getByTestId("editor-content");
+      const image = new File([tinyPng], "shot.png", { type: "image/png" });
+      fireEvent.paste(target, { clipboardData: clipboard({}, [image]) });
+      await waitFor(() =>
+        expect(imageOperations.prepareBytes).toHaveBeenCalledTimes(1),
+      );
+
+      act(() => {
+        editor.commands.focus();
+      });
+      fireEvent.paste(editor.view.dom, {
+        clipboardData: clipboard(
+          { "text/html": "<p>plain <strong>formatted</strong></p>" },
+          [],
+        ),
+      });
+      expect(editor.state.doc.textContent).toContain("plain formatted");
+      let boldText = "";
+      editor.state.doc.descendants((node) => {
+        if (node.isText && node.marks.some((mark) => mark.type.name === "bold"))
+          boldText += node.text;
+      });
+      expect(boldText).toBe("formatted");
+      expect(imageOperations.prepareBytes).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it("clears a textless node-selection draft when its image atom is replaced", async () => {
     fixture.mountDraftPopover = true;
     const hostSeed = makeImageBodySeed(
@@ -2648,6 +2962,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
   });
   it("retained toolbar cannot write after the real lane marks its tile read-only", async () => {
     fixture.mountToolbar = true;
+    fixture.mountThreadProbe = true;
     const seed = makeBodySeed("synthetic-read-only-seed", "Alpha target");
     const rig = rigUnderTestWithSeeds(new Map([[NODE_A.id, seed]]));
     const queryClient = createAppQueryClient();
@@ -2674,6 +2989,12 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     await rig.seedDoc(NODE_A.id, seed.docGuid, true);
     expect(latestBodyEditor()).toBe(editor);
     expect(editor.view.dom.getAttribute("contenteditable")).toBe("false");
+    const openThread = screen.getByRole("button", {
+      name: "Open existing thread",
+    });
+    expect(openThread.hasAttribute("disabled")).toBe(false);
+    fireEvent.click(openThread);
+    expect(fixture.activateThread).toHaveBeenCalledWith("existing-thread");
     if (bold.isConnected) fireEvent.click(bold);
     expect(fragment.toJSON()).toBe(before);
   });

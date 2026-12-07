@@ -1,33 +1,50 @@
 import type { Editor } from "@tiptap/core";
+import { editorYjsBinding } from "@/editor-core/yjs-editor-positions";
 
 interface SettlementState {
   pending: number;
   readonly listeners: Set<() => void>;
 }
 
-const states = new WeakMap<Editor, SettlementState>();
+const states = new WeakMap<object, SettlementState>();
 
 function stateFor(editor: Editor): SettlementState {
-  let state = states.get(editor);
+  const owner = editorYjsBinding(editor)?.doc ?? editor;
+  let state = states.get(owner);
   if (state === undefined) {
     state = { pending: 0, listeners: new Set() };
-    states.set(editor, state);
+    states.set(owner, state);
   }
   return state;
 }
 
 export function artifactImagesSettled(editor: Editor): boolean {
-  return (states.get(editor)?.pending ?? 0) === 0;
+  return (
+    (states.get(editorYjsBinding(editor)?.doc ?? editor)?.pending ?? 0) === 0
+  );
 }
 
 export function subscribeArtifactImageSettlement(
   editor: Editor,
   listener: () => void,
 ): () => void {
-  const state = stateFor(editor);
-  state.listeners.add(listener);
+  // Each registration owns its entry, even when siblings share a wake callback.
+  const notify = () => listener();
+  let state = stateFor(editor);
+  state.listeners.add(notify);
+  // A managed editor can retain its identity while adopting a new Y.Doc.
+  // Follow that binding so a later settlement wakes the next handoff too.
+  const rebind = () => {
+    const next = stateFor(editor);
+    if (next === state) return;
+    state.listeners.delete(notify);
+    state = next;
+    state.listeners.add(notify);
+  };
+  editor.on("transaction", rebind);
   return () => {
-    state.listeners.delete(listener);
+    editor.off("transaction", rebind);
+    state.listeners.delete(notify);
   };
 }
 

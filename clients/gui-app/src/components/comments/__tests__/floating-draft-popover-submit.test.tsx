@@ -482,6 +482,50 @@ describe("<FloatingDraftPopover /> positioning lifecycle", () => {
 });
 
 describe("<FloatingDraftPopover /> duplicate submit", () => {
+  it("paints a saved anchor on the same standalone editor", async () => {
+    useStandaloneEditorForExistingRemountCase();
+    await renderPopover(true);
+    typeIntoEditor(composerEditorAt(0), "looks good");
+    fireEvent.click(submitButton());
+    await waitFor(() => expect(creates).toHaveLength(1));
+    createAt(0).answer.resolve({ threadId: "thread-standalone" });
+    await waitFor(() =>
+      expect(onCreated).toHaveBeenCalledWith("thread-standalone"),
+    );
+    expect(paintedAnchors()).toEqual([
+      { threadId: "thread-standalone", text: "commentable" },
+    ]);
+  });
+  it("does not paint an old create acknowledgement onto a successor binding", async () => {
+    await renderPopover(true);
+    typeIntoEditor(composerEditorAt(0), "looks good");
+    fireEvent.click(submitButton());
+    await waitFor(() => expect(creates).toHaveLength(1));
+    const successor = new Y.Doc();
+    Y.applyUpdate(successor, Y.encodeStateAsUpdate(bodyDoc));
+    const oldPlugin = ySyncPluginKey.get(artifactEditor.state);
+    if (oldPlugin === undefined)
+      throw new Error("Expected the collaboration plugin");
+    const nextPlugin: unknown = ySyncPlugin(
+      successor.getXmlFragment("default"),
+    );
+    if (!(nextPlugin instanceof Plugin))
+      throw new Error("Expected a sync plugin");
+    act(() => {
+      artifactEditor.view.updateState(
+        artifactEditor.state.reconfigure({
+          plugins: artifactEditor.state.plugins.map((plugin) =>
+            plugin === oldPlugin ? nextPlugin : plugin,
+          ),
+        }),
+      );
+    });
+    expect(editorYjsBinding(artifactEditor)?.doc).toBe(successor);
+    createAt(0).answer.resolve({ threadId: "thread-old" });
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith("thread-old"));
+    expect(paintedAnchors()).toEqual([]);
+    successor.destroy();
+  });
   it("does not select a portalled mention while server actions are blocked", async () => {
     let ready = true;
     const canSubmit = () => ready;
