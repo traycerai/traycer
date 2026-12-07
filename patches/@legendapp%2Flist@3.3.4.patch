@@ -75,7 +75,7 @@ index b6c7481..26bd686 100644
       * Sets whether scroll processing is enabled.
       * @param enabled - If true, scroll processing is enabled.
 diff --git a/react-native.web.js b/react-native.web.js
-index ea03488..9b2ff72 100644
+index ea03488..5ad2904 100644
 --- a/react-native.web.js
 +++ b/react-native.web.js
 @@ -789,7 +789,15 @@ function recalculateSettledScroll(ctx) {
@@ -479,10 +479,10 @@ index ea03488..9b2ff72 100644
 +  const last = findPositionIndexAtOrBeforeOffset(ctx, viewTop + 2 * state.scrollLength);
 +  const start = first !== void 0 ? first : 0;
 +  const end = Math.min(state.props.data.length - 1, last !== void 0 ? last + 1 : start);
-+  // Patched: how many of the kept rows the capture reached before it was
-+  // widened to two views down - those up to the row after the row a view
-+  // below the top stands in. The row the top stands in is held at its kept
-+  // position only if it is one of them (`releaseAnchorLockForReaderScroll`).
++  // Patched: how many of the kept rows lie up to the row after the row a
++  // view below the top stands in - the range within which the row the top
++  // stands in is held at its kept position
++  // (`releaseAnchorLockForReaderScroll`).
 +  const nearLast = findPositionIndexAtOrBeforeOffset(ctx, viewTop + state.scrollLength);
 +  const nearEnd = Math.min(state.props.data.length - 1, nearLast !== void 0 ? nearLast + 1 : start);
 +  let nearCount = 0;
@@ -574,11 +574,11 @@ index ea03488..9b2ff72 100644
 +  const id = index === void 0 ? void 0 : getId(state, index);
 +  const baseline = state.mvcpDeferredBaseline;
 +  const capturedPosition = id === void 0 || baseline === void 0 ? void 0 : baseline.get(id);
-+  // Patched: the row the top stands in, held as before, takes its kept
-+  // position only if it is one of the kept rows the capture reached before it
-+  // was widened for the row held in place of a loaded one - the first
-+  // `mvcpDeferredBaselineNearCount` of them, in the order they were kept;
-+  // past them it is held where it stands, as it was.
++  // Patched: the row the top stands in, when no row is held in place of a
++  // loaded one, takes its kept position only if it is one of the kept rows up
++  // to the row after the row a view below the top stands in - the first
++  // `mvcpDeferredBaselineNearCount` of them, in the order they were kept.
++  // Past them it is held where it stands now.
 +  let inNearRows = false;
 +  if (capturedPosition !== void 0 && !heldInPlaceOfLoaded) {
 +    let order = 0;
@@ -1445,7 +1445,7 @@ index ea03488..9b2ff72 100644
      onMomentumScrollEnd,
      onScroll: throttleScrollFn,
 diff --git a/react-native.web.mjs b/react-native.web.mjs
-index c96345b..bd47ddb 100644
+index c96345b..60fd0e3 100644
 --- a/react-native.web.mjs
 +++ b/react-native.web.mjs
 @@ -768,7 +768,15 @@ function recalculateSettledScroll(ctx) {
@@ -1849,10 +1849,10 @@ index c96345b..bd47ddb 100644
 +  const last = findPositionIndexAtOrBeforeOffset(ctx, viewTop + 2 * state.scrollLength);
 +  const start = first !== void 0 ? first : 0;
 +  const end = Math.min(state.props.data.length - 1, last !== void 0 ? last + 1 : start);
-+  // Patched: how many of the kept rows the capture reached before it was
-+  // widened to two views down - those up to the row after the row a view
-+  // below the top stands in. The row the top stands in is held at its kept
-+  // position only if it is one of them (`releaseAnchorLockForReaderScroll`).
++  // Patched: how many of the kept rows lie up to the row after the row a
++  // view below the top stands in - the range within which the row the top
++  // stands in is held at its kept position
++  // (`releaseAnchorLockForReaderScroll`).
 +  const nearLast = findPositionIndexAtOrBeforeOffset(ctx, viewTop + state.scrollLength);
 +  const nearEnd = Math.min(state.props.data.length - 1, nearLast !== void 0 ? nearLast + 1 : start);
 +  let nearCount = 0;
@@ -1944,11 +1944,11 @@ index c96345b..bd47ddb 100644
 +  const id = index === void 0 ? void 0 : getId(state, index);
 +  const baseline = state.mvcpDeferredBaseline;
 +  const capturedPosition = id === void 0 || baseline === void 0 ? void 0 : baseline.get(id);
-+  // Patched: the row the top stands in, held as before, takes its kept
-+  // position only if it is one of the kept rows the capture reached before it
-+  // was widened for the row held in place of a loaded one - the first
-+  // `mvcpDeferredBaselineNearCount` of them, in the order they were kept;
-+  // past them it is held where it stands, as it was.
++  // Patched: the row the top stands in, when no row is held in place of a
++  // loaded one, takes its kept position only if it is one of the kept rows up
++  // to the row after the row a view below the top stands in - the first
++  // `mvcpDeferredBaselineNearCount` of them, in the order they were kept.
++  // Past them it is held where it stands now.
 +  let inNearRows = false;
 +  if (capturedPosition !== void 0 && !heldInPlaceOfLoaded) {
 +    let order = 0;
@@ -2891,7 +2891,7 @@ index b6c7481..26bd686 100644
       * Sets whether scroll processing is enabled.
       * @param enabled - If true, scroll processing is enabled.
 diff --git a/react.js b/react.js
-index ea03488..aa468d9 100644
+index ea03488..6f15e74 100644
 --- a/react.js
 +++ b/react.js
 @@ -785,11 +785,31 @@ function checkThresholds(ctx, allowedEdge) {
@@ -3440,10 +3440,10 @@ index ea03488..aa468d9 100644
 +  const last = findPositionIndexAtOrBeforeOffset(ctx, viewTop + 2 * state.scrollLength);
 +  const start = first !== void 0 ? first : 0;
 +  const end = Math.min(state.props.data.length - 1, last !== void 0 ? last + 1 : start);
-+  // Patched: how many of the kept rows the capture reached before it was
-+  // widened to two views down - those up to the row after the row a view
-+  // below the top stands in. The row the top stands in is held at its kept
-+  // position only if it is one of them (`releaseAnchorLockForReaderScroll`).
++  // Patched: how many of the kept rows lie up to the row after the row a
++  // view below the top stands in - the range within which the row the top
++  // stands in is held at its kept position
++  // (`releaseAnchorLockForReaderScroll`).
 +  const nearLast = findPositionIndexAtOrBeforeOffset(ctx, viewTop + state.scrollLength);
 +  const nearEnd = Math.min(state.props.data.length - 1, nearLast !== void 0 ? nearLast + 1 : start);
 +  let nearCount = 0;
@@ -3539,11 +3539,11 @@ index ea03488..aa468d9 100644
 +  const id = index === void 0 ? void 0 : getId(state, index);
 +  const baseline = state.mvcpDeferredBaseline;
 +  const capturedPosition = id === void 0 || baseline === void 0 ? void 0 : baseline.get(id);
-+  // Patched: the row the top stands in, held as before, takes its kept
-+  // position only if it is one of the kept rows the capture reached before it
-+  // was widened for the row held in place of a loaded one - the first
-+  // `mvcpDeferredBaselineNearCount` of them, in the order they were kept;
-+  // past them it is held where it stands, as it was.
++  // Patched: the row the top stands in, when no row is held in place of a
++  // loaded one, takes its kept position only if it is one of the kept rows up
++  // to the row after the row a view below the top stands in - the first
++  // `mvcpDeferredBaselineNearCount` of them, in the order they were kept.
++  // Past them it is held where it stands now.
 +  let inNearRows = false;
 +  if (capturedPosition !== void 0 && !heldInPlaceOfLoaded) {
 +    let order = 0;
@@ -4545,7 +4545,7 @@ index ea03488..aa468d9 100644
      onMomentumScrollEnd,
      onScroll: throttleScrollFn,
 diff --git a/react.mjs b/react.mjs
-index c96345b..8f69fae 100644
+index c96345b..d8b9009 100644
 --- a/react.mjs
 +++ b/react.mjs
 @@ -764,11 +764,31 @@ function checkThresholds(ctx, allowedEdge) {
@@ -5094,10 +5094,10 @@ index c96345b..8f69fae 100644
 +  const last = findPositionIndexAtOrBeforeOffset(ctx, viewTop + 2 * state.scrollLength);
 +  const start = first !== void 0 ? first : 0;
 +  const end = Math.min(state.props.data.length - 1, last !== void 0 ? last + 1 : start);
-+  // Patched: how many of the kept rows the capture reached before it was
-+  // widened to two views down - those up to the row after the row a view
-+  // below the top stands in. The row the top stands in is held at its kept
-+  // position only if it is one of them (`releaseAnchorLockForReaderScroll`).
++  // Patched: how many of the kept rows lie up to the row after the row a
++  // view below the top stands in - the range within which the row the top
++  // stands in is held at its kept position
++  // (`releaseAnchorLockForReaderScroll`).
 +  const nearLast = findPositionIndexAtOrBeforeOffset(ctx, viewTop + state.scrollLength);
 +  const nearEnd = Math.min(state.props.data.length - 1, nearLast !== void 0 ? nearLast + 1 : start);
 +  let nearCount = 0;
@@ -5193,11 +5193,11 @@ index c96345b..8f69fae 100644
 +  const id = index === void 0 ? void 0 : getId(state, index);
 +  const baseline = state.mvcpDeferredBaseline;
 +  const capturedPosition = id === void 0 || baseline === void 0 ? void 0 : baseline.get(id);
-+  // Patched: the row the top stands in, held as before, takes its kept
-+  // position only if it is one of the kept rows the capture reached before it
-+  // was widened for the row held in place of a loaded one - the first
-+  // `mvcpDeferredBaselineNearCount` of them, in the order they were kept;
-+  // past them it is held where it stands, as it was.
++  // Patched: the row the top stands in, when no row is held in place of a
++  // loaded one, takes its kept position only if it is one of the kept rows up
++  // to the row after the row a view below the top stands in - the first
++  // `mvcpDeferredBaselineNearCount` of them, in the order they were kept.
++  // Past them it is held where it stands now.
 +  let inNearRows = false;
 +  if (capturedPosition !== void 0 && !heldInPlaceOfLoaded) {
 +    let order = 0;
