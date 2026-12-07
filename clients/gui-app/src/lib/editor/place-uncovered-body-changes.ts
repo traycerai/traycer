@@ -286,6 +286,42 @@ function orderedGapMatches(
   return result;
 }
 
+// Equal-sized gaps can still contain both an insertion and a deletion.
+// Only move away from positional pairing when paragraph evidence improves it.
+function balancedGapMatches(
+  count: number,
+  similarity: (base: number, peer: number) => number,
+): Match[] {
+  const scores = Array.from(
+    { length: count + 1 },
+    () => new Float64Array(count + 1),
+  );
+  for (let i = count - 1; i >= 0; i--) {
+    for (let j = count - 1; j >= 0; j--) {
+      scores[i][j] = Math.max(
+        similarity(i, j) + scores[i + 1][j + 1],
+        scores[i + 1][j],
+        scores[i][j + 1],
+      );
+    }
+  }
+  let positional = 0;
+  for (let i = 0; i < count; i++) positional += similarity(i, i);
+  if (scores[0][0] <= positional)
+    return Array.from({ length: count }, (_, i) => [i, i]);
+  const matches: Match[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < count && j < count) {
+    const score = similarity(i, j);
+    if (score + scores[i + 1][j + 1] === scores[i][j]) {
+      matches.push([i++, j++]);
+    } else if (scores[i][j + 1] === scores[i][j]) j++;
+    else i++;
+  }
+  return matches;
+}
+
 function paragraphCharacters(block: Block): string[] | undefined {
   const text = paragraphText(block);
   return text === undefined ? undefined : Array.from(text);
@@ -299,7 +335,7 @@ function gapMatches(
   const positions = base.flatMap((block, i) =>
     missing?.has(block) ? [] : [i],
   );
-  if (missing === undefined || positions.length === side.length)
+  if (missing === undefined)
     return positions.slice(0, side.length).map((i, j) => [i, j]);
   const basis = positions.map((i) => paragraphCharacters(base[i]));
   if (basis.every((text) => text === undefined))
@@ -311,14 +347,19 @@ function gapMatches(
     (total, text) => total + (text?.length ?? 0),
     1,
   );
-  return orderedGapMatches(positions.length, side.length, (i, j) => {
+  const similarity = (i: number, j: number): number => {
     const left = basis[i];
     const right = peer[j];
     if (left === undefined || right === undefined) return 0;
     return equalContent(base[positions[i]], side[j])
       ? exactWeight
       : sharedEdges(left, right);
-  }).map(([i, j]) => [positions[i], j]);
+  };
+  const matches =
+    positions.length === side.length
+      ? balancedGapMatches(positions.length, similarity)
+      : orderedGapMatches(positions.length, side.length, similarity);
+  return matches.map(([i, j]) => [positions[i], j]);
 }
 
 /** Project each anchored gap in order, leaving skipped peer paragraphs in
