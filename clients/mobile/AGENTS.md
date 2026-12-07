@@ -222,8 +222,8 @@ device. Android sets no `android:screenOrientation`.
   `webview` tags, what the page forwards through `TraycerCrashContext` (iOS
   `CrashContextPlugin.swift`, Android `CrashContextPlugin.java`, main process
   only) by its shape - the `screen` tag, one fixed word, the `browser` and
-  `screen_details` contexts, numbers and short fixed strings (on Android
-  `screen_details` only beside the `canvas` screen, since the scope saved on
+  `screen_details` contexts, numbers and short fixed strings
+  (`screen_details` only beside the `canvas` screen, since the scope saved on
   disk keeps tags and contexts apart), and its trail
   entries whole - lifecycle breadcrumbs, binary paths cut to the file name, and
   `sdk.settings.infer_ip: "never"` (without it Sentry stores the IP of an Apple

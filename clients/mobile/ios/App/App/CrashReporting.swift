@@ -218,6 +218,9 @@ enum CrashReporting {
     ]
     /// The page's screen context: counts that explain memory use.
     private static let screenContextName = "screen_details"
+    /// The one screen kind the page gives counts (`approveVisibleScreen` in
+    /// `src/sentry.ts`).
+    private static let countedScreen = "canvas"
     /// The contexts the page forwards, kept by shape: numbers, flags and short
     /// fixed strings (`isFixedText`). `device`, `os` and `app` are the SDK's own.
     private static let forwardedContexts: Set<String> = ["browser", screenContextName]
@@ -275,7 +278,7 @@ enum CrashReporting {
         event.user = nil
         event.request = nil
         event.sdk = projectSdk(event.sdk)
-        event.context = projectContexts(event.context)
+        event.context = projectContexts(event.context, screen: tags["screen"])
         event.exceptions = event.exceptions?.map(projectException)
         event.threads = event.threads?.map(projectThread)
         event.stacktrace = event.stacktrace.map(projectStacktrace)
@@ -353,7 +356,10 @@ enum CrashReporting {
         return kept
     }
 
-    private static func projectContexts(_ contexts: [String: [String: Any]]?) -> [String: [String: Any]]? {
+    /// The SDK saves tags and contexts to disk separately, so a report read
+    /// back after a crash can pair one screen's tag with another's counts:
+    /// `screen_details` is kept only beside a `canvas` screen tag.
+    private static func projectContexts(_ contexts: [String: [String: Any]]?, screen: String?) -> [String: [String: Any]]? {
         guard let contexts else { return nil }
         var kept: [String: [String: Any]] = [:]
         for (name, keys) in keptContexts {
@@ -367,7 +373,7 @@ enum CrashReporting {
             }
         }
         for name in forwardedContexts {
-            guard let context = contexts[name] else { continue }
+            guard let context = contexts[name], name != screenContextName || screen == countedScreen else { continue }
             let values = context.filter { _, value in
                 value is NSNumber || (value as? String).map(isFixedText) == true
             }
