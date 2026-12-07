@@ -678,8 +678,10 @@ vi.mock("@/lib/host", () => ({
   }),
 }));
 vi.mock("@/hooks/worktree/use-latest-conversation-workspace-seed", () => ({
-  useLatestConversationWorkspaceSeed: () =>
-    latestConversationWorkspaceSeedMock.seed,
+  useLatestConversationWorkspaceSeed: () => ({
+    seed: latestConversationWorkspaceSeedMock.seed,
+    pending: false,
+  }),
 }));
 // chats-subpage resolves a mismatched chat's hostId to a friendly label; a
 // host id absent from this list (e.g. an unlisted/offline host) falls back to

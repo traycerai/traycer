@@ -448,7 +448,7 @@ vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
 }));
 
 vi.mock("@/hooks/worktree/use-latest-conversation-workspace-seed", () => ({
-  useLatestConversationWorkspaceSeed: () => null,
+  useLatestConversationWorkspaceSeed: () => ({ seed: null, pending: false }),
   latestCreatedConversationOwner: () => null,
 }));
 
