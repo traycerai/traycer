@@ -111,14 +111,12 @@ async function runApp(workDir: string): Promise<Report> {
     ELECTRON_APP_DIR,
     bundlePath,
   ];
-  // `scripts/test-worker-environment.ts` lets DISPLAY and XAUTHORITY through:
-  // a Linux machine with a display runs the app on it, a headless runner
-  // under xvfb-run.
-  const needsVirtualDisplay =
-    process.platform === "linux" && electronEnv.DISPLAY === undefined;
+  // `scripts/test-worker-environment.ts` strips DISPLAY from every test, so on
+  // Linux the app always runs under xvfb-run.
+  const onLinux = process.platform === "linux";
   const child = spawn(
-    needsVirtualDisplay ? "xvfb-run" : executable,
-    needsVirtualDisplay
+    onLinux ? "xvfb-run" : executable,
+    onLinux
       ? [
           "--auto-servernum",
           "--server-args=-screen 0 1280x1024x24",
@@ -156,7 +154,13 @@ async function runApp(workDir: string): Promise<Report> {
       }, APP_DEADLINE_MS);
       child.once("error", (error) => {
         clearTimeout(deadline);
-        reject(error);
+        reject(
+          onLinux && "code" in error && error.code === "ENOENT"
+            ? new Error(
+                "xvfb-run is not installed: on Linux this test runs Electron under it",
+              )
+            : error,
+        );
       });
       child.once("close", (code) => {
         clearTimeout(deadline);
