@@ -164,14 +164,17 @@ export function fetchProviderRateLimits(
  *
  * Then ONE `providers.list` convergence, once every read of the wave has been
  * answered or has spent its budget, if any of them brought back usage it
- * could change. A read of the wave converges nothing on its own, so a wave of
+ * could change. It runs on its own: the wave itself is over once it has
+ * started its last read, so a slow read never holds the next wave, and that
+ * wave's read of an account still in flight joins the read already running.
+ * A read of the wave converges nothing on its own, so a wave of
  * N accounts refetches `providers.list` once rather than N times; a late
  * collection, landing when the wave may be over, converges as any single read
  * does. A read the wave joins (another trigger's, already in flight)
  * converges as that trigger's does, and one this renderer read meanwhile is
  * skipped as fresh when its turn comes.
  *
- * Resolves when the convergence has been asked for; never rejects.
+ * Resolves once every target's read has started; never rejects.
  */
 export async function fetchProviderRateLimitsWave(
   scope: ProviderRateLimitFetchScope | null,
@@ -183,18 +186,19 @@ export async function fetchProviderRateLimitsWave(
     responses.push(response);
   };
   const answers: Promise<void>[] = [];
-  for (const target of targets) {
+  for (const [index, target] of targets.entries()) {
     const answered = readProviderRateLimits(scope, target, {
       force: false,
       respectRendererFreshness: true,
       onWaveResponse,
     }).answered;
     answers.push(answered);
-    await answeredOrStaggered(answered);
+    if (index < targets.length - 1) await answeredOrStaggered(answered);
   }
-  await Promise.all(answers);
-  if (responses.some(isProvidersListConvergingResponse))
-    convergeProvidersList(scope.queryClient);
+  void Promise.all(answers).then(() => {
+    if (responses.some(isProvidersListConvergingResponse))
+      convergeProvidersList(scope.queryClient);
+  });
 }
 
 /** Settles at `answered`, or `RATE_LIMIT_WAVE_STAGGER_MS` from now if sooner. */

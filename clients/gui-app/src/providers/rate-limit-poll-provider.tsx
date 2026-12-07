@@ -25,7 +25,7 @@ import { EPHEMERAL_RATE_LIMIT_POLL_INTERVAL_MS } from "@/lib/rate-limits/rate-li
  *    shown again (`startRateLimitPollSchedule`), it asks for every
  *    fetch-eligible target whose persisted reading is stale
  *    (`rateLimitPollTargets`), with `force: false`, one read at a time, and
- *    refreshes `providers.list` once when the wave has settled
+ *    refreshes `providers.list` once when every read of the wave has answered
  *    (`fetchProviderRateLimitsWave`). The host serves what its gauge already
  *    holds and bounds the probes it does run; a target whose reading is still
  *    fresh in this renderer is skipped before it reaches the wire.

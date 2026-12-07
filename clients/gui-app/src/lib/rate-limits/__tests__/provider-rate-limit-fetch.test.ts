@@ -912,6 +912,7 @@ describe("fetchProviderRateLimitsWave", () => {
   });
   afterEach(() => {
     __resetProviderRateLimitFetchesForTests();
+    vi.useRealTimers();
   });
 
   /** A controllable request that also says when its nth call is made. */
@@ -971,6 +972,7 @@ describe("fetchProviderRateLimitsWave", () => {
   });
 
   it("refetches providers.list once, after the last read, when any read of the wave brought usage back", async () => {
+    vi.useFakeTimers();
     const { queryClient, invalidate, invalidated } = clientWithProvidersLists();
     const { request, settlers, requested } = makeObservedRequest();
     const scope = scopeFor(HOST_ID, queryClient, request);
@@ -986,18 +988,20 @@ describe("fetchProviderRateLimitsWave", () => {
       providerRateLimits: CODEX_AVAILABLE,
     });
     // The first read settled with usage `providers.list` can converge on, and
-    // converged nothing: the wave is not over.
+    // converged nothing: the wave's last read has not answered.
     await requested(1);
+    await wave;
     expect(invalidate).not.toHaveBeenCalled();
 
     settlers[1].okWith(unavailableResponse("timeout"));
-    await wave;
+    await vi.advanceTimersByTimeAsync(0);
 
     expect(invalidate).toHaveBeenCalledTimes(1);
     expect(invalidated()).toEqual([true, true]);
   });
 
   it("leaves providers.list alone when no read of the wave brought usage back", async () => {
+    vi.useFakeTimers();
     const { queryClient, invalidate, invalidated } = clientWithProvidersLists();
     const { request, settlers, requested } = makeObservedRequest();
     const scope = scopeFor(HOST_ID, queryClient, request);
@@ -1011,6 +1015,7 @@ describe("fetchProviderRateLimitsWave", () => {
     await requested(1);
     settlers[1].okWith(response());
     await wave;
+    await vi.advanceTimersByTimeAsync(0);
 
     expect(invalidate).not.toHaveBeenCalled();
     expect(invalidated()).toEqual([false, false]);
@@ -1093,14 +1098,11 @@ describe("fetchProviderRateLimitsWave", () => {
       const { queryClient, invalidate } = clientWithProvidersLists();
       const { request, settlers, requested } = makeObservedRequest();
       const scope = scopeFor(HOST_ID, queryClient, request);
-      let waveDone = false;
 
       const wave = fetchProviderRateLimitsWave(scope, [
         target("codex", "work"),
         target("codex", "home"),
-      ]).then(() => {
-        waveDone = true;
-      });
+      ]);
       await requested(0);
 
       await vi.advanceTimersByTimeAsync(RATE_LIMIT_WAVE_STAGGER_MS - 1);
@@ -1110,19 +1112,19 @@ describe("fetchProviderRateLimitsWave", () => {
       await requested(1);
       expect(settlers).toHaveLength(2);
 
-      // The fast second read answers; the slow first one still holds the
-      // wave's convergence.
+      // The wave is over once its last read has started; the fast second read
+      // answers, and the slow first one still holds the convergence.
+      await wave;
       settlers[1].okWith({
         totalTokens: 0,
         remainingTokens: 0,
         providerRateLimits: CODEX_AVAILABLE,
       });
       await vi.advanceTimersByTimeAsync(0);
-      expect(waveDone).toBe(false);
       expect(invalidate).not.toHaveBeenCalled();
 
       settlers[0].okWith(unavailableResponse("timeout"));
-      await wave;
+      await vi.advanceTimersByTimeAsync(0);
       expect(invalidate).toHaveBeenCalledTimes(1);
     });
 
@@ -1168,9 +1170,77 @@ describe("fetchProviderRateLimitsWave", () => {
       await inner.requested(2);
       inner.settlers[2].okWith(available);
       await wave;
+      await vi.advanceTimersByTimeAsync(0);
 
       expect(peak).toBe(1);
       expect(invalidate).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("a wave that ends before its reads answer", () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    it("lets the next wave start while a slow read is pending; that wave joins the pending read instead of asking again, and each wave converges once after its own reads", async () => {
+      const { queryClient, invalidate } = clientWithProvidersLists();
+      const asked: Array<string | null> = [];
+      const answers = new Map<
+        string | null,
+        PromiseWithResolvers<RateLimitUsageResponse>
+      >();
+      const arrivals = new Map<string | null, PromiseWithResolvers<void>>();
+      const arrival = (
+        profileId: string | null,
+      ): PromiseWithResolvers<void> => {
+        const known = arrivals.get(profileId);
+        if (known !== undefined) return known;
+        const fresh = Promise.withResolvers<void>();
+        arrivals.set(profileId, fresh);
+        return fresh;
+      };
+      const request: ProviderRateLimitRequestFn = (_method, params) => {
+        asked.push(params.profileId);
+        const answer = Promise.withResolvers<RateLimitUsageResponse>();
+        answers.set(params.profileId, answer);
+        arrival(params.profileId).resolve();
+        return answer.promise;
+      };
+      const scope = scopeFor(HOST_ID, queryClient, request);
+      const available = {
+        totalTokens: 0,
+        remainingTokens: 0,
+        providerRateLimits: CODEX_AVAILABLE,
+      };
+
+      const first = fetchProviderRateLimitsWave(scope, [target("codex", "a")]);
+      await arrival("a").promise;
+      // The only target's read has started: the wave is over, its read pending.
+      await first;
+      expect(invalidate).not.toHaveBeenCalled();
+
+      const second = fetchProviderRateLimitsWave(scope, [
+        target("codex", "a"),
+        target("codex", "b"),
+      ]);
+      // "a" is in flight: the second wave joins it and waits out the stagger
+      // before asking for "b".
+      await vi.advanceTimersByTimeAsync(RATE_LIMIT_WAVE_STAGGER_MS);
+      await arrival("b").promise;
+      await second;
+      expect(asked).toEqual(["a", "b"]);
+
+      // "b" answers first: neither wave's reads are all answered yet.
+      answers.get("b")?.resolve(available);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(invalidate).not.toHaveBeenCalled();
+
+      // "a" lands: the first wave's only read and the second's joined read
+      // are answered, so each wave converges once.
+      answers.get("a")?.resolve(available);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(asked).toEqual(["a", "b"]);
+      expect(invalidate).toHaveBeenCalledTimes(2);
     });
   });
 
