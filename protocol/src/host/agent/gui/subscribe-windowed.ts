@@ -904,7 +904,7 @@ export const openChatTranscriptWindowSchemaPreQuotedPerson = lazySchema(() =>
     messages: z.array(openMessageSchemaPreQuotedPerson),
   }),
 );
-/** The live tail: `chat.subscribe@1.50` adds a tool call's quoted person message. */
+/** The live tail: `chat.subscribe@1.51` adds a tool call's quoted person message. */
 export const openChatTranscriptWindowSchema = lazySchema(() =>
   openChatTranscriptWindowSchemaPreQuotedPerson.extend({
     messages: z.array(openMessageSchema),
@@ -1362,7 +1362,7 @@ export const openChatRangeResponseSchemaPreQuotedPerson = lazySchema(() =>
     messages: z.array(openMessageSchemaPreQuotedPerson),
   }),
 );
-/** The live range response: `chat.subscribe@1.50` adds a tool call's quoted person message. */
+/** The live range response: `chat.subscribe@1.51` adds a tool call's quoted person message. */
 export const openChatRangeResponseSchema = lazySchema(() =>
   openChatRangeResponseSchemaPreQuotedPerson.extend({
     messages: z.array(openMessageSchema),

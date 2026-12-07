@@ -1905,12 +1905,12 @@ export interface ChatSessionState {
    */
   readonly portForwards: ReadonlyArray<ChatPortForward>;
   /**
-   * What the chat's own host answers a person's write (`chat.subscribe@1.50`),
+   * What the chat's own host answers a person's write (`chat.subscribe@1.51`),
    * from its snapshot and each `personWriteChanged`. A snapshot's answer lands
    * in the same notification as the transcript it was stated beside, on its
    * fold or its deferral; a held snapshot's later fold leaves it as the
    * latest `personWriteChanged` set it. `null` while that host has not said: a
-   * host below `1.50`, a copy another serves, or a value that could not be
+   * host below `1.51`, a copy another serves, or a value that could not be
    * read. A reader takes `null` as unknown, never as open.
    */
   readonly personWrite: ChatPersonWriteAnswer | null;

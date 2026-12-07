@@ -2404,7 +2404,7 @@ describe("chat.subscribe registry membership", () => {
     // `<=1.42` peer. `48` adds a sandbox setup proposal stamp to a tool call,
     // `49` the open request's `expected`, and `50` the created sandbox stamp
     // and a send's quoted person message, stripped for every `<=1.49` peer.
-    expect(entry[1].latestMinor).toBe(50);
+    expect(entry[1].latestMinor).toBe(51);
     expect(entry[1].versions[6].contract).toBe(chatSubscribeV16);
     expect(entry[1].versions[7].contract).toBe(chatSubscribeV17);
     expect(entry[1].versions[8].contract).toBe(chatSubscribeV18);

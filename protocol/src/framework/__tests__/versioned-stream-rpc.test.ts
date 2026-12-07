@@ -146,7 +146,7 @@ describe("validateVersionedStreamRpcRegistry", () => {
     // the client's minimum published-position request.
     expect(hostStreamRpcRegistry["artifact.subscribe"][1].latestMinor).toBe(6);
     // @1.50 carries the sandbox a tool call created and a send's quoted person message.
-    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(50);
+    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(51);
     // @1.6 added the `viewer` intent on the open request; @1.7 added the
     // `viewer` client frame; @1.8 added the `viewers` server frame.
     expect(hostStreamRpcRegistry["terminal.subscribe"][1].latestMinor).toBe(8);

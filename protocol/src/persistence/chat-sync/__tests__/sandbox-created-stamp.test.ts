@@ -30,7 +30,7 @@ const registeredChatShardSchema = getRecordSchema(
 );
 
 describe("sandbox creation stamp in chat-sync 1.17", () => {
-  it("publishes the stamp at 1.17 and keeps it in an older reader's raw block", () => {
+  it("publishes the stamp at 1.17 or later and keeps it in an older reader's raw block", () => {
     const call = contentBlockSchema.parse({
       type: "tool_call",
       blockId: "block-1",
@@ -98,10 +98,11 @@ describe("sandbox creation stamp in chat-sync 1.17", () => {
     if (reloadedCall?.type !== "tool_call") {
       throw new Error("expected the chat-sync tool call");
     }
-    expect(CHAT_SYNC_SCHEMA_VERSION).toEqual({ major: 1, minor: 17 });
+    // The stamp came in at 1.17; a later line still publishes it.
+    expect(CHAT_SYNC_SCHEMA_VERSION.minor).toBeGreaterThanOrEqual(17);
     expect(reloadedCall.sandbox).toEqual(STAMP);
     expect(published).toMatchObject({
-      schemaVersion: { major: 1, minor: 17 },
+      schemaVersion: CHAT_SYNC_SCHEMA_VERSION,
       messages: [{ blocks: [{ sandbox: STAMP }] }],
     });
 

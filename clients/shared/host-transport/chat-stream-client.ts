@@ -194,8 +194,8 @@ export interface ChatStreamCallbacks {
   ) => void;
   /**
    * The chat's own host restates its answer to a person's write
-   * (`chat.subscribe@1.50`): the committed kind and the refusal, `null` for a
-   * write it takes. Sent only when it changed; a host below `1.50` never sends
+   * (`chat.subscribe@1.51`): the committed kind and the refusal, `null` for a
+   * write it takes. Sent only when it changed; a host below `1.51` never sends
    * it, and its snapshot carries neither key.
    */
   readonly onPersonWriteChanged: (

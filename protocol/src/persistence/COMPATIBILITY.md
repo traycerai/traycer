@@ -745,7 +745,7 @@ ranges. An older app reading a stored chat directly draws the block as a plain
 tool row. Older readers retain unknown block fields in the raw message envelope,
 and the minimum reader floor is unchanged.
 
-### Quoted person message (chat-sync 1.17)
+### Quoted person message (chat-sync 1.18)
 
 A tool block for a send to the person may carry an optional
 `quotedPersonMessage`: the id, first line and sender of the person's message
@@ -753,10 +753,11 @@ the send answers. The host stamps it from that message's own row when it
 accepts the send, never from the sender's input, so a reader may show it as
 the person's words. Its absence means the send names no message.
 
-`chat.subscribe` 1.49 carries it on rows in full snapshots, tails and ranges
-and on `tool_call.completed`. Released lines through 1.48 keep their frozen
+`chat.subscribe` 1.51 carries it on rows in full snapshots, tails and ranges
+and on `tool_call.completed`. Every line through 1.50 keeps its frozen
 tool-block and completed-event leaves, and outbound projection removes the
-key for them. No reader floor: an older chat-sync reader keeps the raw block,
+key for them. (This line was chat-sync 1.17 and `chat.subscribe` 1.50 until
+main took both numbers for the sandbox creation stamp.) No reader floor: an older chat-sync reader keeps the raw block,
 which its preserved variant re-emits verbatim. The legacy epic record is
 unchanged and never carries the key; a reader of it shows the send without a
 quote.
