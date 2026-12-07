@@ -3489,15 +3489,18 @@ export function createOpenEpicStore(
         };
         // Keys typed after the capture are drained into the held display.
         // Place them on the same candidate so this commit carries them;
-        // otherwise they stay owed and the attempt recaptures. A prepare
-        // that only proved equality reserved no write: it recaptures.
+        // otherwise they stay owed and the attempt recaptures before any
+        // commit. A prepare that only proved equality reserved no write: it
+        // recaptures.
         const drainedTail = staged.update === null ? null : readTail();
         if (drainedTail !== null && drainedTail.length > 0) {
           const extended = managed?.extend(drainedTail, staged) ?? null;
-          if (extended !== null) {
-            carried = extended;
-            carriedCuts = [...prefixCuts, ...drainedTail];
+          if (extended === null) {
+            bodyProgressDestinations.get(artifactId)?.onCaptureReady();
+            return { kind: "wait", for: "capture" };
           }
+          carried = extended;
+          carriedCuts = [...prefixCuts, ...drainedTail];
         }
         const afterDrain = waitForRendererCuts();
         if (afterDrain !== null) return afterDrain;
@@ -3940,6 +3943,12 @@ export function createOpenEpicStore(
         return null;
       }
     }
+    /**
+     * `staged` with the held cuts drained after its capture placed after it on
+     * the kept candidate, as one stage of all the carries would place them.
+     * Null when they cannot all be: the candidate is then either untouched or
+     * released and destroyed, so no part of the tail reaches a commit.
+     */
     function extendKeptStaging(
       tail: readonly RendererBodyCutRef[],
       {
@@ -3959,7 +3968,16 @@ export function createOpenEpicStore(
       },
     ): StagedBodyCarries | null {
       const staging = keptStaging;
-      if (staging === null || staging.candidate !== staged.candidate)
+      if (
+        staging === null ||
+        staging.candidate.isDestroyed ||
+        staging.candidate !== staged.candidate ||
+        staging.binding !== getBodyWriteBinding() ||
+        !Y.equalSnapshots(
+          Y.snapshot(staging.resident),
+          Y.decodeSnapshot(staging.batch.seedSnapshot),
+        )
+      )
         return null;
       const read = source.captureBodyCut;
       const added = capture.extend?.(tail, (cut) =>
@@ -3975,20 +3993,23 @@ export function createOpenEpicStore(
       )
         return null;
       const carries = [...staging.carries, ...added.map(receipted)];
+      if (!staging.batch.extends(carries[staging.carries.length])) return null;
       try {
-        staging.batch.stage(carries.slice(staging.carries.length));
+        const extended = stageBodyCarries(
+          artifactId,
+          { batch: staging.batch },
+          carries.slice(staging.carries.length),
+        );
         staging.carries = carries;
-        const staged = staging.batch.result();
         assertOwedBodyCandidateCanInstall(artifactId, staging.candidate);
-        // A partly placed tail has changed the candidate: it is not committed.
-        if (staged.placedCarries.length !== carries.length) {
-          keptStaging = null;
+        if (extended.placedCarries.length !== carries.length) {
+          releaseHeldStaging();
           return null;
         }
         const { attempt, candidate } = staging;
-        return { ...staged, placedCarries: carries, attempt, candidate };
+        return { ...extended, placedCarries: carries, attempt, candidate };
       } catch (cause: unknown) {
-        keptStaging = null;
+        releaseHeldStaging();
         appLogger.error(
           "[open-epic] could not stage keys typed during a held carry",
           { artifactId },
