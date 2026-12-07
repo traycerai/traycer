@@ -436,7 +436,10 @@ it("keeps the outgoing writer while a selected pool worker dies during the chat 
   expect(registry.peek(epicId)).toBe(original);
   expect(sessions).toHaveLength(2);
   expect(killCandidate).not.toBeNull();
-  act(() => killCandidate?.());
+  await act(async () => {
+    killCandidate?.();
+    await candidateWorker.flush();
+  });
   expect(registry.peek(epicId)).toBe(original);
   expect(sessions).toHaveLength(2);
   expect(displayedWriter()).toBe("writable");

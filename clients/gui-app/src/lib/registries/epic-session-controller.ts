@@ -2152,17 +2152,18 @@ function createEpicSessionController(): EpicSessionController {
   }
   function startRepoint(args: RepointOptions): void {
     const { current, entry, inputs, run } = args;
+    const poolDeadline =
+      entry.poolRetry?.deadline ?? Date.now() + ESTABLISHING_DEADLINE_MS;
     if (
       inputs.targetHostId !== POOL_HOST_ID ||
       current === null ||
       (args.replacingHost !== POOL_HOST_ID && current.hostId === POOL_HOST_ID)
     ) {
-      watchRepoint(args, undefined);
+      watchRepoint(args, undefined, poolDeadline);
       return;
     }
     const pool = createPoolSuccessors({
-      deadline:
-        entry.poolRetry?.deadline ?? Date.now() + ESTABLISHING_DEADLINE_MS,
+      deadline: poolDeadline,
       backoff: entry.backoff,
       open: () => {
         const handle = args.createHandle();
@@ -2191,7 +2192,7 @@ function createEpicSessionController(): EpicSessionController {
       },
       onDecision: (winner) => {
         delete run.retryPoolMove;
-        watchRepoint(args, winner);
+        watchRepoint(args, winner, poolDeadline);
       },
     });
     run.cleanup = pool.stop;
@@ -2248,6 +2249,7 @@ function createEpicSessionController(): EpicSessionController {
   function watchRepoint(
     args: RepointOptions,
     poolWinner: OpenEpicStoreHandle | undefined,
+    poolDeadline: number,
   ): void {
     const { entry, run, current, inputs } = args;
     const { epicId } = entry;
@@ -2255,10 +2257,7 @@ function createEpicSessionController(): EpicSessionController {
     const restartingComputer =
       args.replacingHost !== null && args.replacingHost !== POOL_HOST_ID;
     const poolRetry = targetHostId === POOL_HOST_ID ? entry.poolRetry : null;
-    const deadlineAt =
-      targetHostId === POOL_HOST_ID
-        ? (poolRetry?.deadline ?? Date.now() + ESTABLISHING_DEADLINE_MS)
-        : null;
+    const deadlineAt = targetHostId === POOL_HOST_ID ? poolDeadline : null;
     const automaticPoolReturn = isAutomaticPoolReturn(
       entry,
       current,
@@ -2640,6 +2639,7 @@ function createEpicSessionController(): EpicSessionController {
       if (
         state.accessLost ||
         state.epicDeleted !== null ||
+        state.poolTaskStatus === "failed" ||
         state.poolTaskStatus === "refused" ||
         state.poolTaskStatus === "replace" ||
         state.hostTransportStatus === "closed" ||
