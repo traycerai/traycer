@@ -274,6 +274,10 @@ class FakeWebContents {
     return false;
   }
 
+  reload(): void {}
+
+  reloadIgnoringCache(): void {}
+
   capturePage(): Promise<BrowserViewCapturedImage> {
     this.captureCount += 1;
     this.expressionsAtCapture = evaluateExpressions(this.debugger);
