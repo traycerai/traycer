@@ -18,6 +18,7 @@
  */
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { interviewDocument } from "@/lib/drafts/__tests__/draft-listing-test-support";
 import { signallingDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 import type { DraftDocument } from "@traycer/protocol/host";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -374,6 +375,39 @@ describe("drafts listing cost against stored composer rows", () => {
     await timeListing(documents, 0);
     resetStores();
     seedComposerRows(STORED_DRAFTS);
+    const setItem = vi.spyOn(Storage.prototype, "setItem");
+
+    const elapsedMs = await timeListing(documents, 0);
+
+    expect(
+      setItem.mock.calls.filter(
+        (call) => call[0] === persistKey(STORE_KEYS.composerDraftByTask),
+      ),
+    ).toHaveLength(2);
+    expect(elapsedMs).toBeLessThan(LIVE_BUDGET_MS);
+  }, 60_000);
+
+  it(`lists ${String(LIVE_ROWS)} live composer rows alternating with ${String(LIVE_ROWS)} live interview rows over ${String(STORED_DRAFTS)} stored composer rows within ${String(LIVE_BUDGET_MS)} ms, saving the composer store twice`, async () => {
+    const documents = Array.from({ length: 2 * LIVE_ROWS }, (_, n) => {
+      const row = Math.floor(n / 2);
+      return n % 2 === 0
+        ? composerLiveDocument(row)
+        : interviewDocument(
+            `interview-${String(row)}`,
+            2,
+            {
+              epicId: `iepic-${String(row % 50)}`,
+              chatId: `ichat-${String(row)}`,
+            },
+            `block-${String(row)}`,
+          );
+    });
+    seedComposerRows(STORED_DRAFTS);
+    seedInterviewRows(LIVE_ROWS);
+    await timeListing(documents, 0);
+    resetStores();
+    seedComposerRows(STORED_DRAFTS);
+    seedInterviewRows(LIVE_ROWS);
     const setItem = vi.spyOn(Storage.prototype, "setItem");
 
     const elapsedMs = await timeListing(documents, 0);

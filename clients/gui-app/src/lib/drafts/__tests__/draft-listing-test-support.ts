@@ -105,6 +105,46 @@ export function composerDocument(
   };
 }
 
+export function newChatDocument(
+  draftId: string,
+  revision: number,
+  epicId: string,
+): DraftDocument {
+  return {
+    ...documentFields(draftId, revision, {
+      epicId,
+      chatId: null,
+      blockId: null,
+    }),
+    kind: "new-chat",
+    portable: {
+      content: typed("listed"),
+      selection: null,
+      runSettings: null,
+      composerMode: "chat",
+      blobHashes: [],
+      closed: false,
+    },
+  };
+}
+
+export function stashEntryDocument(draftId: string): DraftDocument {
+  return {
+    ...documentFields(draftId, 1, {
+      epicId: null,
+      chatId: null,
+      blockId: null,
+    }),
+    kind: "stash-entry",
+    portable: {
+      content: typed("stashed"),
+      blobHashes: [],
+      createdAt: 1,
+      annotations: [],
+    },
+  };
+}
+
 /** A row installed through the store's own write, then made as a synced row. */
 export function seedComposerRow(
   address: { readonly epicId: string; readonly chatId: string },

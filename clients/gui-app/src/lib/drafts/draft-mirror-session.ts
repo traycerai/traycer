@@ -497,9 +497,9 @@ export interface DraftSync {
  * One drafts listing's rows on their way into the stores. A row each store
  * writes as a whole lands with the listing's others in one write: every
  * write saves the whole store, so a listing of N rows would save it N times.
- * Queued rows install before the listing waits on anything or applies a row
- * of another kind, so they land in the order the rows were listed and before
- * anything else can act on them.
+ * Queued rows install before the listing waits across a task, and when it
+ * ends, so each store takes its rows in the order they were listed and
+ * before anything else can act on them.
  */
 export interface DraftListing {
   /**
@@ -1491,9 +1491,9 @@ export class DraftMirrorSession {
    *
    * The loop waits for each row's reads, not its install, so the rows land
    * together rather than one install after another: the listing installs the
-   * rows queued so far before it waits or applies another kind of row, and
-   * when the loop ends, however it ends, and acknowledges them together once
-   * every install has landed. A row is acknowledged only
+   * rows queued so far before a row's apply waits across a task, and when the
+   * loop ends, however it ends, and acknowledges them together once every
+   * install has landed. A row is acknowledged only
    * once its install has landed - the install tells a newer revision from an
    * echo of the one it holds, and an acknowledgement ahead of it would erase
    * the difference - and only while this bootstrap still holds the window.

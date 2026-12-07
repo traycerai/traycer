@@ -12,8 +12,10 @@ import {
   composerDocument,
   interviewDocument,
   listDrafts,
+  newChatDocument,
   OWNER_HOST_ID,
   seedComposerRow,
+  stashEntryDocument,
   storedInterview,
   typed,
 } from "@/lib/drafts/__tests__/draft-listing-test-support";
@@ -28,6 +30,23 @@ import {
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
 import { useInterviewDraftStore } from "@/stores/composer/interview-draft-store";
+
+const landingGate = vi.hoisted(() => ({
+  held: null as { readonly polled: PromiseWithResolvers<void> } | null,
+}));
+
+vi.mock("@/lib/composer/landing-image-gc", async (importOriginal) => {
+  const original =
+    await importOriginal<typeof import("@/lib/composer/landing-image-gc")>();
+  return {
+    ...original,
+    landingDraftsReady: () => {
+      if (landingGate.held === null) return original.landingDraftsReady();
+      landingGate.held.polled.resolve();
+      return false;
+    },
+  };
+});
 
 const HOST_ID = OWNER_HOST_ID;
 const OTHER_HOST_ID = "host-other";
@@ -380,7 +399,7 @@ describe("listed and streamed documents against a host delete", () => {
     chatId: `chat-order-${String(n)}`,
   });
   const withImage = (document: DraftDocument): DraftDocument =>
-    document.kind === "chat-composer"
+    document.kind === "chat-composer" || document.kind === "new-chat"
       ? {
           ...document,
           portable: { ...document.portable, blobHashes: [IMAGE_HASH] },
@@ -431,6 +450,7 @@ describe("listed and streamed documents against a host delete", () => {
   });
 
   afterEach(() => {
+    landingGate.held = null;
     useInterviewDraftStore.setState({ draftsByAddress: {} });
   });
 
@@ -634,7 +654,7 @@ describe("listed and streamed documents against a host delete", () => {
     expect(rowAt(0)?.content).not.toEqual(typed("listed"));
   });
 
-  it("writes the composer store once per run of chat-composer rows and once for the acknowledgements", async () => {
+  it("writes the composer store twice for chat-composer rows alternating with interview rows, and lands every row", async () => {
     const composerRows = [0, 1, 2, 3];
     for (const n of composerRows)
       seedComposerRow(address(n), `mixed-${String(n)}`, 1);
@@ -645,38 +665,90 @@ describe("listed and streamed documents against a host delete", () => {
     await listDrafts(
       [
         composer(0),
-        interviewDocument("mixed-iv-0", 2, address(4), "block-1"),
+        interviewDocument("mixed-iv-0", 3, address(4), "block-1"),
         composer(1),
         composer(2),
-        interviewDocument("mixed-iv-1", 2, address(5), "block-1"),
+        interviewDocument("mixed-iv-1", 3, address(5), "block-1"),
         composer(3),
       ],
       [],
     );
 
-    expect(writesTo(setItem, COMPOSER_KEY)).toBe(4);
+    expect(writesTo(setItem, COMPOSER_KEY)).toBe(2);
+    for (const n of composerRows) {
+      expect(rowAt(n)?.content).toEqual(typed("listed"));
+      expect(rowAt(n)?.hostRevision).toBe(2);
+    }
+    for (const [n, draftId] of [
+      [4, "mixed-iv-0"],
+      [5, "mixed-iv-1"],
+    ] as const) {
+      const stored =
+        useInterviewDraftStore.getState().draftsByAddress[
+          chatDraftKey(address(n))
+        ]?.["block-1"];
+      expect(stored?.draftId).toBe(draftId);
+      expect(stored?.hostRevision).toBe(3);
+    }
   });
 
-  it("installs a listed chat-composer row before the interview row listed after it", async () => {
-    const observed: string[] = [];
-    const stops = [
-      useComposerDraftStore.subscribe(() => {
-        observed.push("composer");
-      }),
-      useInterviewDraftStore.subscribe(() => {
-        observed.push("interview");
-      }),
+  it("has installed a chat-composer row before a new-chat row's image read while its read is held", async () => {
+    const log = hostLog();
+    log.blob = parkBlobReads();
+    log.rows = [
+      composerDocument("plain-row", 2, address(0)),
+      withImage(newChatDocument("new-chat-image", 2, "epic-new-chat-order")),
     ];
+    mountHost(log, HOST_ID);
+    await log.blob.requested;
+
+    expect(rowAt(0)?.content).toEqual(typed("listed"));
+    expect(rowAt(0)?.draftId).toBe("plain-row");
+  });
+
+  it("has installed a chat-composer row before a stash row's conversion while the landing store is not ready", async () => {
+    const polled = Promise.withResolvers<void>();
+    landingGate.held = { polled };
     const log = hostLog();
     log.rows = [
-      composerDocument("order-composer", 2, address(0)),
-      interviewDocument("order-interview", 2, address(1), "block-1"),
+      composerDocument("plain-row", 2, address(0)),
+      stashEntryDocument("stash-row"),
     ];
-    const { subscribed } = mountHost(log, HOST_ID);
-    await subscribed;
-    for (const stop of stops) stop();
+    mountHost(log, HOST_ID);
+    await polled.promise;
 
-    expect(observed.slice(0, 2)).toEqual(["composer", "interview"]);
+    expect(rowAt(0)?.content).toEqual(typed("listed"));
+    expect(rowAt(0)?.draftId).toBe("plain-row");
+  });
+
+  it("has installed a chat-composer row before the listing retries a later row's submitted delete while that delete is held", async () => {
+    const log = hostLog();
+    const { session, draftId } = await syncedRow(log);
+    const release = Promise.withResolvers<void>();
+    parkedReads.push(release.resolve);
+    log.deleteGate = release.promise;
+    const submitting = submitComposerDraft(ADDRESS);
+    await log.deleteRequested.promise;
+    log.rows = [
+      composerDocument("plain-row", 2, address(0)),
+      composerDocument(draftId, 9, ADDRESS),
+    ];
+
+    const installed = new Promise<void>((resolve) => {
+      const stop = useComposerDraftStore.subscribe(() => {
+        if (rowAt(0)?.draftId !== "plain-row") return;
+        stop();
+        resolve();
+      });
+    });
+    const refreshing = session.refresh();
+    await installed;
+
+    expect(rowAt(0)?.content).toEqual(typed("listed"));
+
+    release.resolve();
+    await submitting;
+    await refreshing;
   });
 
   it("has installed the rows before an image row while its read is held, and keeps them when the session closes in it", async () => {

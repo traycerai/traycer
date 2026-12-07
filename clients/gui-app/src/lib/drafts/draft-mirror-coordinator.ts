@@ -915,12 +915,12 @@ interface ApplyQueue {
 /**
  * The chat-composer rows a drafts listing has read and not yet installed.
  * They land together in one store write, since every write saves the whole
- * composer store. They wait only while the listing goes on with rows that
- * reach their install within this task (`joinsComposerListingInstall`): the
- * rows install before the listing reads an image, retries a submitted
- * delete or applies a row of another kind, and when it ends. Nothing a
- * person or the host does can come between a row and its install, and no
- * other store sees a later row first.
+ * composer store. They wait only while the listing stays within the task
+ * that applies it: the rows install before a listed row's apply waits across
+ * a task (`applyWaitsAcrossTask`), and when the listing ends. Nothing a
+ * person or the host does can come between a row and its install. Within
+ * that task an interview or new-chat row listed after them may reach its own
+ * store first; each store still takes its rows in the order they were listed.
  */
 class ComposerListingInstalls {
   private readonly waiting: WaitingComposerRow[] = [];
@@ -940,9 +940,9 @@ class ComposerListingInstalls {
     return promise;
   }
 
-  /** Install the queued rows unless `document` may join them. */
+  /** Install the queued rows before `document`'s apply waits across a task. */
   installBefore(document: DraftDocument): void {
-    if (!joinsComposerListingInstall(document)) this.install();
+    if (applyWaitsAcrossTask(document)) this.install();
   }
 
   install(): void {
@@ -983,15 +983,17 @@ class ComposerListingInstalls {
 }
 
 /**
- * Whether a listed document's apply reaches its install within this task,
- * and so may wait for the listing's other chat-composer rows: a chat-composer
- * row with no submitted delete to retry first and no image to read.
+ * Whether a listed document's apply waits across a task before it is queued
+ * or installed: a submitted delete to retry, an image to read, or a stash
+ * row's conversion. Any other row is queued or installed within the task
+ * that applies the listing. A landing row is queued there and installs at
+ * its turn, a later task, after the listing's chat-composer rows.
  */
-function joinsComposerListingInstall(document: DraftDocument): boolean {
+function applyWaitsAcrossTask(document: DraftDocument): boolean {
   return (
-    document.kind === "chat-composer" &&
-    !composerSubmittedDraftDeleteIsPending(document.draftId) &&
-    documentBlobRead(document) === null
+    document.kind === "stash-entry" ||
+    composerSubmittedDraftDeleteIsPending(document.draftId) ||
+    documentBlobRead(document) !== null
   );
 }
 
