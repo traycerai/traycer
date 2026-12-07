@@ -77,6 +77,8 @@ function loadUpdateOneItemSize(
 /** The slice of the list state a batch of size updates reads and writes. */
 interface BatchState {
   itemTypeChangedInBatch: Set<string>;
+  itemFirstMeasuredInBatch: Set<string>;
+  mvcpDeferredFirstMeasured: Set<string> | undefined;
   scheduledWork: { has: (key: string) => boolean };
   mvcpDeferredReplaced: Set<string> | undefined;
   userScrollAnchorReset: undefined;
@@ -507,6 +509,7 @@ interface LockState {
   mvcpDeferredBaseline: Map<string, number> | undefined;
   mvcpDeferredBaselineNearCount: number | undefined;
   mvcpDeferredReplaced: Set<string> | undefined;
+  mvcpDeferredFirstMeasured: Set<string> | undefined;
   mvcpDeferredSizePassRunning: undefined;
   mvcpAnchorLock:
     | { id: string; position: number; releaseRequested: boolean }
@@ -532,6 +535,7 @@ function lockList(): { ctx: { state: LockState }; state: LockState } {
     mvcpDeferredBaseline: undefined,
     mvcpDeferredBaselineNearCount: undefined,
     mvcpDeferredReplaced: undefined,
+    mvcpDeferredFirstMeasured: undefined,
     mvcpDeferredSizePassRunning: undefined,
     mvcpAnchorLock: undefined,
     scheduledWork: { has: () => true, cancel: () => undefined },
@@ -645,6 +649,7 @@ function twoRowList(
     sizesKnown: new Map<string, number>(),
     averageSizes,
     itemTypeChangedInBatch,
+    itemFirstMeasuredInBatch: new Set<string>(),
     props: {
       data,
       horizontal: false,
@@ -1043,6 +1048,8 @@ describe("@legendapp/list web patch", () => {
       const { flush, calls } = loadFlushItemSizeUpdates(source);
       const stateFor = (pending: boolean): BatchState => ({
         itemTypeChangedInBatch: new Set(["k"]),
+        itemFirstMeasuredInBatch: new Set<string>(),
+        mvcpDeferredFirstMeasured: undefined,
         scheduledWork: {
           has: (key: string) => key === "mvcpRecalculate" && pending,
         },
@@ -1060,6 +1067,31 @@ describe("@legendapp/list web patch", () => {
       expect(idle.mvcpDeferredReplaced).toBeUndefined();
       expect(idle.itemTypeChangedInBatch.size).toBe(0);
       expect(calls.recalculated).toEqual([]);
+    });
+
+    it(`${file} keeps the rows a batch measured first for a pending frame only`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const { flush } = loadFlushItemSizeUpdates(source);
+      const stateFor = (pending: boolean): BatchState => ({
+        itemTypeChangedInBatch: new Set<string>(),
+        itemFirstMeasuredInBatch: new Set(["k"]),
+        mvcpDeferredFirstMeasured: undefined,
+        scheduledWork: {
+          has: (key: string) => key === "mvcpRecalculate" && pending,
+        },
+        mvcpDeferredReplaced: undefined,
+        userScrollAnchorReset: undefined,
+      });
+
+      const waiting = stateFor(true);
+      flush({ state: waiting }, { needsRecalculate: false });
+      expect(waiting.mvcpDeferredFirstMeasured?.has("k")).toBe(true);
+      expect(waiting.itemFirstMeasuredInBatch.size).toBe(0);
+
+      const idle = stateFor(false);
+      flush({ state: idle }, { needsRecalculate: false });
+      expect(idle.mvcpDeferredFirstMeasured).toBeUndefined();
+      expect(idle.itemFirstMeasuredInBatch.size).toBe(0);
     });
 
     it(`${file} marks the first row an early layout leaves unreached`, () => {
@@ -1155,6 +1187,66 @@ describe("@legendapp/list web patch", () => {
       // The row under the view's top is held where it stands, so the hold
       // writes nothing.
       expect(held).toEqual({ id: "r10", position: 1000 });
+    });
+
+    it(`${file} does not hold a row that was first measured while the frame waited`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const { release } = loadLockFunctions(source);
+      const { ctx, state } = lockList();
+      // r10 loaded, and r11 came in with it: it was laid out at an estimate
+      // and measured for the first time while the frame waited, so its kept
+      // top of 1100 was never where the reader saw it. r12 was measured
+      // before and did not load.
+      state.mvcpDeferredReplaced = new Set(["r10"]);
+      state.mvcpDeferredFirstMeasured = new Set(["r11"]);
+      state.mvcpDeferredBaseline = new Map([
+        ["r10", 1000],
+        ["r11", 1100],
+        ["r12", 1150],
+        ["r13", 1250],
+      ]);
+      state.mvcpDeferredBaselineNearCount = 4;
+
+      const held = release(ctx, 1000, 50);
+
+      expect(held).toEqual({ id: "r12", position: 1150 });
+    });
+
+    it(`${file} holds the row under the top when that row was first measured, not loaded`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const { release } = loadLockFunctions(source);
+      const { ctx, state } = lockList();
+      // r10 is new to the list, so its type did not change: the scan does not
+      // run, and the row under the top is held as it always was.
+      state.mvcpDeferredFirstMeasured = new Set(["r10"]);
+      state.mvcpDeferredBaseline = new Map([
+        ["r10", 1000],
+        ["r11", 1100],
+        ["r12", 1200],
+      ]);
+      state.mvcpDeferredBaselineNearCount = 3;
+
+      const held = release(ctx, 1000, 50);
+
+      expect(held).toEqual({ id: "r10", position: 1000 });
+    });
+
+    it(`${file} does not hold the last row of the data when it was first measured while the frame waited`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const { release } = loadLockFunctions(source);
+      const { ctx, state } = lockList();
+      state.mvcpDeferredReplaced = new Set(["r98"]);
+      state.mvcpDeferredFirstMeasured = new Set(["r99"]);
+      state.mvcpDeferredBaseline = new Map([
+        ["r98", 9800],
+        ["r99", 9900],
+      ]);
+      state.mvcpDeferredBaselineNearCount = 2;
+
+      const held = release(ctx, 9800, 50);
+
+      // No row after the loaded one qualifies: the row under the top is held.
+      expect(held).toEqual({ id: "r98", position: 9800 });
     });
 
     // A row measured above the view during a touch fling asks for an adjust.

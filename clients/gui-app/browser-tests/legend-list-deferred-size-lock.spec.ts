@@ -35,6 +35,12 @@ interface RowChange {
   readonly height: number;
 }
 
+interface Hydration {
+  readonly index: number;
+  readonly height: number;
+  readonly parts: readonly number[];
+}
+
 interface LockSample {
   readonly id: string | null;
   readonly ttl: number | null;
@@ -57,6 +63,7 @@ declare global {
     __afterReports?: ListView[];
     __makePlaceholders?: (changes: readonly RowChange[]) => void;
     __loadRows?: (changes: readonly RowChange[]) => void;
+    __hydrate?: (hydration: Hydration) => void;
     __sizeLog?: { key: string; size: number }[];
     __scrollToIndex?: (index: number) => void;
     __commandInFlight?: () => boolean;
@@ -1838,6 +1845,77 @@ test.describe("a row that loads while the anchor lock waits", () => {
 
     // The view's top is 50 into row-30, which moved by the reader's scroll
     // only.
+    await expectRowTopAt(page, "row-30", -50);
+  });
+
+  /** A structural commit loads a placeholder and inserts rows after it, and
+   *  the reader scrolls down `down` before the pass that commit deferred.
+   *  Resolves once the pass has run and the view has rested. */
+  async function hydrateUnderLock(
+    page: Page,
+    hydration: Hydration,
+    down: number,
+    lockId: string,
+  ): Promise<void> {
+    await page.evaluate(
+      ([plan, delta]) => {
+        if (window.__arm === undefined || window.__hydrate === undefined) {
+          throw new Error("no fixture");
+        }
+        window.__arm({
+          rowIndex: plan.index,
+          readerDelta: -delta,
+          release: "none",
+        });
+        window.__hydrate(plan);
+      },
+      [hydration, down] as const,
+    );
+    await settle(page);
+    await expectDeferredUnderLock(page, lockId);
+    await viewSettled(page);
+  }
+
+  test("a row that loads with rows inserted after it holds the measured row below them, not the first inserted row", async ({
+    page,
+  }) => {
+    await open(page);
+    await becomePlaceholders(page, [{ index: 30, height: 60 }]);
+    await expectRowTopAt(page, "row-30", 0);
+    await expectRowTopAt(page, "row-31", 60);
+
+    // Row-30 loads to 120 and two rows of 40 follow it, laid out at 100 each
+    // until they are measured. The reader scrolls down 50.
+    await hydrateUnderLock(
+      page,
+      { index: 30, height: 120, parts: [40, 40] },
+      50,
+      "row-30",
+    );
+
+    // Row-31, measured before and not loaded, stays where the layout put it
+    // less the reader's scroll. Holding the first inserted row would carry
+    // the 120 its two parts were laid out too tall by.
+    await expectRowTopAt(page, "row-31", 210);
+  });
+
+  test("a row that loads with rows inserted after it all through the view is held where it stands", async ({
+    page,
+  }) => {
+    await open(page);
+    await becomePlaceholders(page, [{ index: 30, height: 60 }]);
+    await expectRowTopAt(page, "row-30", 0);
+
+    // Every row that starts in the view after row-30 is one inserted with it.
+    await hydrateUnderLock(
+      page,
+      { index: 30, height: 120, parts: [40, 40, 40, 40, 40, 40] },
+      50,
+      "row-30",
+    );
+
+    // Row-30, with no row after it to hold, is held at the top it had less
+    // the reader's scroll.
     await expectRowTopAt(page, "row-30", -50);
   });
 });

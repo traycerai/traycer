@@ -55,7 +55,9 @@ import { isRecord } from "@/lib/editor/prosemirror-json";
  * rows from a placeholder to their content, each in one content commit with a
  * new height. The list counts a row's type when it measures it, so a row is
  * made a placeholder and measured before it loads. A row given height 0 is
- * truly 0px tall: no padding, no border.
+ * truly 0px tall: no padding, no border. `__hydrate` is one structural commit
+ * that loads a placeholder and inserts rows after it, as a long assistant turn
+ * splits into parts when it loads.
  */
 
 /** What an armed run does once the measure has deferred its pass. */
@@ -119,6 +121,9 @@ declare global {
     /** One content commit: the rows swap from a placeholder to their content,
      *  at a new height. */
     __loadRows?: (changes: readonly RowChange[]) => void;
+    /** One structural commit: the row swaps from a placeholder to its content
+     *  and rows that were never measured are inserted after it. */
+    __hydrate?: (hydration: Hydration) => void;
     /** One-shot: a row resized in the frame callback of an
      *  `after-deferred-frame` release, after the reader's scroll. */
     __lateResize?: LateResize | null;
@@ -162,6 +167,18 @@ interface RowChange {
    *  data: a commit that adds a row above shifts every place. */
   readonly index: number;
   readonly height: number;
+}
+
+/** A hydration: one placeholder row loads, and rows that were never in the
+ *  data are inserted right after it. */
+interface Hydration {
+  /** The number in the loading row's id (`row-<index>`). */
+  readonly index: number;
+  /** The loaded row's height. */
+  readonly height: number;
+  /** The heights of the inserted rows, in order; their ids are
+   *  `row-<index>#cut<n>`. */
+  readonly parts: readonly number[];
 }
 
 interface Row {
@@ -455,6 +472,24 @@ export function Harness() {
     };
     window.__loadRows = (changes) => {
       setKinds("row", changes);
+    };
+    window.__hydrate = (hydration) => {
+      const loadingId = `row-${String(hydration.index)}`;
+      replaceRows((current) =>
+        current.flatMap((row) =>
+          row.id !== loadingId
+            ? [row]
+            : [
+                { ...row, kind: "row", height: hydration.height },
+                ...hydration.parts.map((height, part): Row => ({
+                  id: `${loadingId}#cut${String(part + 1)}`,
+                  kind: "row",
+                  height,
+                  label: `${loadingId} part ${String(part + 1)}`,
+                })),
+              ],
+        ),
+      );
     };
     window.__structuralPrepend = () => {
       replaceRows((current) => {
