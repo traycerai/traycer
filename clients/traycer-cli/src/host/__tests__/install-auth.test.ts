@@ -577,6 +577,74 @@ function hostOwnership(
   );
 }
 
+const MEMBERS_PATH = "/api/v3/environments/environment-acme/members";
+const MEMBERS_URL = `https://authn.test${MEMBERS_PATH}`;
+const VIEWER_SENTENCE =
+  "Only admins and editors of this team can add a computer.";
+
+function jsonAnswer(status: number, body: unknown): Promise<Response> {
+  return Promise.resolve(
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { "content-type": "application/json" },
+    }),
+  );
+}
+
+/** The team's members read, as the account service sends it for the reader's own seat. */
+function seatAnswer(role: string | null): Promise<Response> {
+  return jsonAnswer(200, {
+    members: [],
+    viewer: {
+      membershipId: "seat-1",
+      effectiveRole: role,
+      legacyRoleNoticeSeenAt: null,
+      legacyMembers: [],
+    },
+  });
+}
+
+function acceptanceAccepted(): Promise<Response> {
+  return jsonAnswer(201, { acceptanceId: MOVE_ACCEPTANCE_ID });
+}
+
+/** The members read and the move acceptance each get their own answer. */
+function stubFetchByUrl(
+  members: () => Promise<Response>,
+  acceptance: () => Promise<Response>,
+): void {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn<typeof fetch>(async (input) =>
+      String(input).endsWith(MEMBERS_PATH) ? members() : acceptance(),
+    ),
+  );
+}
+
+function stubSeatRead(members: () => Promise<Response>): void {
+  stubFetchByUrl(members, acceptanceAccepted);
+}
+
+function membersReads(): readonly Parameters<typeof fetch>[] {
+  return vi
+    .mocked(fetch)
+    .mock.calls.filter(([url]) => String(url).endsWith(MEMBERS_PATH));
+}
+
+/** The bearer of every request made through `fetch`, in order. */
+function bearersSent(): readonly (string | null)[] {
+  return vi
+    .mocked(fetch)
+    .mock.calls.map(([, init]) =>
+      new Headers(init?.headers).get("authorization"),
+    );
+}
+
+function writeEnrollmentRecord(contents: string): void {
+  mkdirSync(join(caseCredentialsRoot, "identity"), { recursive: true });
+  writeFileSync(mocks.enrollmentRecordPath, contents);
+}
+
 afterAll(() => {
   rmSync(credentialsRoot, { recursive: true, force: true });
 });
@@ -1212,6 +1280,23 @@ describe("install auth helpers", () => {
       expect(ended).toMatchObject(UNWORDED_REFUSAL);
       expect(mocks.mintTeamInstallTokenMock).not.toHaveBeenCalled();
       expect(identityAsksWith()).not.toContain(OTHER_PERSON.token);
+      expect(bearersSent()).toEqual([]);
+    });
+
+    it("authn takes A, then another person's B is saved on a computer with an enrollment record: B's sign-in is never sent, the directory is not read, and the give goes on", async () => {
+      writeEnrollmentRecord(JSON.stringify({ hostId: TEST_HOST_ID }));
+      mocks.validateIdentityMock.mockResolvedValue(validUser());
+      otherPersonSavedAfterTheIdentityAsk();
+
+      await expect(
+        beginAttendedTeamInstall(fakeCtx(), "acme"),
+      ).resolves.toEqual({
+        kind: "give",
+        session: { preflight: signedIn(), inlineSignIn: null },
+      });
+
+      expect(bearersSent()).toEqual([]);
+      expect(mocks.readHostOwnershipMock).not.toHaveBeenCalled();
     });
 
     it("A is refused and another person's B is saved before the final read: no sign-in advice, B is never sent, nothing is minted", async () => {
@@ -1333,6 +1418,341 @@ describe("install auth helpers", () => {
     expect(mocks.mintTeamInstallTokenMock).not.toHaveBeenCalled();
   });
 
+  describe("a Viewer of the team adds no computer to it", () => {
+    const NO_WRITE = {
+      code: CLI_ERROR_CODES.ENVIRONMENT_SEAT_WITHOUT_WRITE,
+      message: VIEWER_SENTENCE,
+      exitCode: 1,
+    };
+    const SESSION: TeamInstallAuthSession = {
+      preflight: signedIn(),
+      inlineSignIn: null,
+    };
+
+    /** The directory shows the person's own computer, then the team's once it is given. */
+    function directoryShowsTheGive(): void {
+      mocks.readHostOwnershipMock
+        .mockResolvedValueOnce(hostOwnership(PERSONAL_OWNER, "personal"))
+        .mockResolvedValue(hostOwnershipAt(TEAM_OWNER, "personal", 2));
+    }
+
+    describe("host use, on the person's own computer", () => {
+      it.each([null, "viewer"])(
+        "ends with the sentence and sends nothing to the computer when the account service sends %s",
+        async (role) => {
+          const ctx = fakeCtx();
+          stubSeatRead(() => seatAnswer(role));
+
+          await expect(buildHostUseCommand("acme")(ctx)).rejects.toMatchObject(
+            NO_WRITE,
+          );
+
+          expect(
+            mocks.callHostRpcAtResolvedEndpointMock,
+          ).not.toHaveBeenCalled();
+          expect(ctx.progress).not.toHaveBeenCalled();
+          expect(
+            vi
+              .mocked(fetch)
+              .mock.calls.map(([url, init]) => [
+                String(url),
+                new Headers(init?.headers).get("authorization"),
+              ]),
+          ).toEqual([[MEMBERS_URL, "Bearer stored-bearer"]]);
+        },
+      );
+
+      it.each(["admin", "editor"])(
+        "gives the computer to the team for %s, reading the role before the plan is sent",
+        async (role) => {
+          stubSeatRead(() => seatAnswer(role));
+          directoryShowsTheGive();
+
+          await expect(hostUseEnding()).resolves.toEqual(SERVING_ENDING);
+
+          expect(hostCalls("environment.move.stage")).toHaveLength(1);
+          expect(vi.mocked(fetch).mock.invocationCallOrder[0]).toBeLessThan(
+            mocks.callHostRpcAtResolvedEndpointMock.mock
+              .invocationCallOrder[0] ?? -Infinity,
+          );
+        },
+      );
+
+      it("gives the computer as before when the role read cannot be reached", async () => {
+        stubSeatRead(() => Promise.reject(new TypeError("network down")));
+        directoryShowsTheGive();
+
+        await expect(hostUseEnding()).resolves.toEqual(SERVING_ENDING);
+
+        expect(hostCalls("environment.move.stage")).toHaveLength(1);
+      });
+
+      it("leaves the give to the account service when the role read says admin and the acceptance is then refused", async () => {
+        stubFetchByUrl(
+          () => seatAnswer("admin"),
+          () => jsonAnswer(404, { code: "environment_not_found" }),
+        );
+
+        await expect(hostUseEnding()).resolves.toEqual(TRANSFER_ENDING);
+
+        expect(membersReads()).toHaveLength(1);
+        expect(hostCalls("environment.move.stage")).toHaveLength(1);
+        expect(hostCalls("environment.move.start")).toEqual([]);
+      });
+
+      it.each([
+        {
+          where: "the computer is already this team's",
+          arrange: () =>
+            mocks.readHostOwnershipMock.mockResolvedValue(
+              hostOwnershipAt(TEAM_OWNER, "personal", 2),
+            ),
+          ending: SERVING_ENDING,
+        },
+        {
+          where: "the computer is another team's",
+          arrange: () =>
+            mocks.readHostOwnershipMock.mockResolvedValue(OTHER_TEAMS_ROW),
+          ending: {
+            human:
+              "Claim this computer from its current team before adding it to another.",
+            exitCode: 1,
+          },
+        },
+        {
+          where: "the computer is a sandbox",
+          arrange: () =>
+            mocks.readHostOwnershipMock.mockResolvedValue(
+              hostOwnership(PERSONAL_OWNER, "sandbox"),
+            ),
+          ending: {
+            human:
+              "Run this command on the computer you want to add, rather than a sandbox.",
+            exitCode: 1,
+          },
+        },
+        {
+          where: "the computer is not registered to the person",
+          arrange: () =>
+            mocks.readHostOwnershipMock.mockResolvedValue({
+              kind: "not-found",
+            }),
+          ending: {
+            human:
+              "This computer is not registered to you. Run `traycer login` as its owner.",
+            exitCode: 1,
+          },
+        },
+        {
+          where: "the person belongs to no team by that slug",
+          arrange: () =>
+            mocks.validateIdentityMock.mockResolvedValue({
+              kind: "valid",
+              user: signInUser({ personalEnvironmentId: null, teams: [] }),
+            }),
+          ending: {
+            human:
+              "Enter the slug of a team you belong to, as shown in its dashboard address.",
+            exitCode: 1,
+          },
+        },
+      ])(
+        "keeps today's ending without reading the role when $where",
+        async ({ arrange, ending }) => {
+          stubSeatRead(() => seatAnswer("viewer"));
+          arrange();
+
+          await expect(hostUseEnding()).resolves.toEqual(ending);
+
+          expect(membersReads()).toEqual([]);
+        },
+      );
+
+      it("ends a give an install or ensure takes after its install work with the sentence, and sends nothing to the computer", async () => {
+        stubSeatRead(() => seatAnswer("viewer"));
+
+        await expect(
+          completeTeamInstall("acme", SESSION, vi.fn()),
+        ).rejects.toMatchObject(NO_WRITE);
+
+        expect(mocks.callHostRpcAtResolvedEndpointMock).not.toHaveBeenCalled();
+      });
+    });
+
+    describe("an install on a computer with no enrollment record", () => {
+      it.each([null, "viewer"])(
+        "ends with the sentence and mints nothing when the account service sends %s",
+        async (role) => {
+          stubSeatRead(() => seatAnswer(role));
+
+          await expect(
+            beginAttendedTeamInstall(fakeCtx(), "acme"),
+          ).rejects.toMatchObject(NO_WRITE);
+
+          expect(mocks.mintTeamInstallTokenMock).not.toHaveBeenCalled();
+        },
+      );
+
+      it.each(["admin", "editor"])(
+        "enrols for %s, reading the role before the mint",
+        async (role) => {
+          stubSeatRead(() => seatAnswer(role));
+
+          await expect(
+            beginAttendedTeamInstall(fakeCtx(), "acme"),
+          ).resolves.toEqual({
+            kind: "enrol",
+            session: SESSION,
+            slug: "acme",
+            token: "team-install-secret",
+            environmentId: "environment-acme",
+          });
+
+          expect(mocks.mintTeamInstallTokenMock).toHaveBeenCalledTimes(1);
+          expect(vi.mocked(fetch).mock.invocationCallOrder[0]).toBeLessThan(
+            mocks.mintTeamInstallTokenMock.mock.invocationCallOrder[0] ??
+              -Infinity,
+          );
+        },
+      );
+
+      it("mints as before when the role read cannot be reached", async () => {
+        stubSeatRead(() => Promise.reject(new TypeError("network down")));
+
+        await expect(
+          beginAttendedTeamInstall(fakeCtx(), "acme"),
+        ).resolves.toMatchObject({ kind: "enrol" });
+
+        expect(mocks.mintTeamInstallTokenMock).toHaveBeenCalledTimes(1);
+      });
+
+      it("ends with the unworded refusal when the role read says admin and the mint is then refused", async () => {
+        stubSeatRead(() => seatAnswer("admin"));
+        mocks.mintTeamInstallTokenMock.mockResolvedValue({
+          kind: "refused",
+          status: 404,
+          code: "environment_not_found",
+        });
+
+        await expect(
+          beginAttendedTeamInstall(fakeCtx(), "acme"),
+        ).rejects.toMatchObject({
+          code: CLI_ERROR_CODES.FORBIDDEN,
+          message: UNWORDED_MINT_REFUSAL_MESSAGE,
+        });
+      });
+
+      it("reads the role with the sign-in this command made, and still says the sign-in stays", async () => {
+        const inlineToken = "inline-token-A";
+        await writeStoredCredentials(inlineToken);
+        mocks.resolveHostAuthMock
+          .mockResolvedValueOnce(null)
+          .mockResolvedValue({
+            token: inlineToken,
+            authnBaseUrl: "https://authn.test",
+            userId: "member-1",
+          });
+        stubSeatRead(() => seatAnswer("viewer"));
+        const ctx = fakeCtx();
+
+        await withInlineSignIn(inlineToken, "member-1", () =>
+          expect(beginAttendedTeamInstall(ctx, "acme")).rejects.toMatchObject(
+            NO_WRITE,
+          ),
+        );
+
+        expect(
+          membersReads().map(([, init]) =>
+            new Headers(init?.headers).get("authorization"),
+          ),
+        ).toEqual([`Bearer ${inlineToken}`]);
+        expect(mocks.mintTeamInstallTokenMock).not.toHaveBeenCalled();
+        expect(ctx.output.humanRequired).toHaveBeenLastCalledWith(
+          "Your sign-in stays on this computer. Run `traycer logout` to remove it.",
+        );
+      });
+    });
+
+    describe("an install on a computer with an enrollment record", () => {
+      const GIVE = { kind: "give", session: SESSION };
+
+      it("ends with the sentence when the directory names the computer as the person's own", async () => {
+        writeEnrollmentRecord(JSON.stringify({ hostId: TEST_HOST_ID }));
+        stubSeatRead(() => seatAnswer("viewer"));
+
+        await expect(
+          beginAttendedTeamInstall(fakeCtx(), "acme"),
+        ).rejects.toMatchObject(NO_WRITE);
+
+        expect(mocks.readHostOwnershipMock).toHaveBeenCalledExactlyOnceWith(
+          "https://authn.test",
+          "stored-bearer",
+          TEST_HOST_ID,
+        );
+        expect(mocks.callHostRpcAtResolvedEndpointMock).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        {
+          answer: "names the computer as this team's",
+          read: hostOwnershipAt(TEAM_OWNER, "personal", 2),
+        },
+        {
+          answer: "names the computer as another team's",
+          read: OTHER_TEAMS_ROW,
+        },
+        {
+          answer: "names the computer as a sandbox",
+          read: hostOwnership(PERSONAL_OWNER, "sandbox"),
+        },
+        { answer: "does not list the computer", read: { kind: "not-found" } },
+        { answer: "cannot be reached", read: DIRECTORY_UNREACHABLE },
+      ])(
+        "keeps the give for a Viewer when the directory $answer",
+        async ({ read }) => {
+          writeEnrollmentRecord(JSON.stringify({ hostId: TEST_HOST_ID }));
+          stubSeatRead(() => seatAnswer("viewer"));
+          mocks.readHostOwnershipMock.mockResolvedValue(read);
+
+          await expect(
+            beginAttendedTeamInstall(fakeCtx(), "acme"),
+          ).resolves.toEqual(GIVE);
+        },
+      );
+
+      it("keeps the give for a Viewer when the enrollment record cannot be parsed, and reads no directory", async () => {
+        writeEnrollmentRecord("registered");
+        stubSeatRead(() => seatAnswer("viewer"));
+
+        await expect(
+          beginAttendedTeamInstall(fakeCtx(), "acme"),
+        ).resolves.toEqual(GIVE);
+
+        expect(mocks.readHostOwnershipMock).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        { answer: "names an Admin", members: () => seatAnswer("admin") },
+        {
+          answer: "cannot be reached",
+          members: () => Promise.reject(new TypeError("network down")),
+        },
+      ])(
+        "keeps the give on a readable enrollment record, and reads no directory, when the role read $answer",
+        async ({ members }) => {
+          writeEnrollmentRecord(JSON.stringify({ hostId: TEST_HOST_ID }));
+          stubSeatRead(members);
+
+          await expect(
+            beginAttendedTeamInstall(fakeCtx(), "acme"),
+          ).resolves.toEqual(GIVE);
+
+          expect(mocks.readHostOwnershipMock).not.toHaveBeenCalled();
+        },
+      );
+    });
+  });
+
   it("prints the disclosure once, after the plan and before the give stages, then one restart line", async () => {
     const order: string[] = [];
     const progress = vi.fn(
@@ -1387,6 +1807,7 @@ describe("install auth helpers", () => {
         .mocked(fetch)
         .mock.calls.map(([url, init]) => [String(url), init?.method]),
     ).toEqual([
+      [MEMBERS_URL, undefined],
       [
         `https://authn.test/api/v3/hosts/${TEST_HOST_ID}/move-acceptances`,
         "POST",

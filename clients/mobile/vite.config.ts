@@ -29,6 +29,7 @@ import { sentryDsnFromEnv } from "./scripts/sentry-dsn";
 import {
   mobileSentryReleaseFromEnv,
   sentryUploadOptionsFromEnv,
+  sentryWorkerPluginOptions,
 } from "./scripts/sentry-upload";
 import { RELAY_BASE_URL, shippedConfig } from "./scripts/shipped-config";
 
@@ -425,8 +426,15 @@ export default defineConfig(async (): Promise<UserConfig> => {
     ],
     // Worker bundles are separate builds that do not see `plugins`, and each
     // worker keeps its own copy of its source - the epic runtime runs several.
+    // Uploading builds also stamp each worker chunk's debug id there, so the
+    // page build's upload sends worker maps too (`scripts/sentry-upload.ts`).
     worker: {
-      plugins: () => [asciiOnlyOutput()],
+      plugins: () => [
+        asciiOnlyOutput(),
+        ...(sentryUpload === null
+          ? []
+          : [sentryVitePlugin(sentryWorkerPluginOptions(sentryUpload))]),
+      ],
     },
     resolve: {
       alias: {

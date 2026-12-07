@@ -113,12 +113,13 @@ device. Android sets no `android:screenOrientation`.
   (`""` = off, the local default); sourcemaps are emitted only when
   `SENTRY_ORG` / `SENTRY_PROJECT` / `SENTRY_AUTH_TOKEN` are all exported, and
   the upload plugin deletes them before `cap sync` copies `dist/web` into the
-  app. The release is `traycer-mobile@<VITE_APP_VERSION>` on both platforms
-  (`scripts/sentry-upload.ts`; an upload without the version fails the
-  build), baked as `sentryRelease` and set explicitly at `init`, upload or
-  not: the native SDKs get the same name from `cap sync`. After `init` the
-  native shells tag each event with the `commit` of the checkout a shipped
-  bundle was built from, and add Sentry's standard
+  app. The release is `traycer-mobile@<VITE_APP_VERSION>` on both platforms,
+  from one helper, `mobileSentryReleaseFromEnv` (`scripts/sentry-upload.ts`;
+  an upload without the version fails the build): baked as `sentryRelease`
+  and set explicitly at `init`, upload or not, and handed to the native SDKs
+  by `capacitor.config.ts` at `cap sync`, so the two layers cannot disagree.
+  After `init` the native shells tag each event with the `commit` of the
+  checkout a shipped bundle was built from, and add Sentry's standard
   `device`, `os`, `app` and `browser` contexts from the Device and App
   plugins: model, maker, emulator, system name and version, WebView version,
   bundle id, version and build number. Never the device's name or an
@@ -126,11 +127,41 @@ device. Android sets no `android:screenOrientation`.
   otherwise closed report. The SDK's `fetch` breadcrumbs miss every request
   the shell sends natively (each `redirect: "manual"` fetch, the environment
   transport), so `nativeRequest` records those itself in the same shape, on
-  the native platform only. `beforeBreadcrumb` then cuts every trail URL to
-  its origin (`src/sentry.ts`): a path names the person, team, environment,
+  the native platform only. Every trail URL is then cut to its origin
+  (`projectBreadcrumb`, `src/report-egress.ts`): a path names the person, team, environment,
   organisation or session it acts on, and no list of route words can tell a
   word from a value in a parameter's place. The router keeps an in-memory
   history, so the trail has no navigation entries.
+  The bar for what a phone report carries, set by the product owner: never
+  an email address, a credential or secret (what the shared scrub catches),
+  a raw object dumped into a report, or the path and query of a trail URL;
+  always an error's own wording as written - code names, file names,
+  numbers, versions and opaque internal ids - with the trail, the build and
+  phone details, and the tags the app's own code sets. The phone's only way
+  out is its transport (`src/report-egress.ts`), wherever this entry runs
+  with a DSN - the installed app, and the dev browser tab when a developer
+  exports one: every envelope is rebuilt there from named fields, so a field
+  nobody listed (the user, request headers, an extra object) never leaves.
+  Release and environment come from the baked config, the build and phone
+  details from what the shell approved, names (breadcrumb categories,
+  mechanism types, drop reasons, `push.failure`) only from fixed enums, and
+  frames only from files of the exact `/assets/<name>-<hash>.js` shape the
+  build emits on the app's own origin. Free text (`src/report-text-mask.ts`)
+  keeps its wording, with the shared credential redaction applied and emails
+  in any script masked, under a length cap; a console line gui-app's logger
+  wrote keeps only its record's labels (source, level, message, an error's
+  name and message). `beforeSend` and `beforeBreadcrumb` run the same
+  projections first, then the shared scrub. `beforeSend` alone also reports a
+  page rejection whose reason is not an Error by its type, as the worker
+  does: only it sees the reason. The installed app adds
+  `webWorkerIntegration` after `init`, which is what makes gui-app report the
+  epic runtime worker's failures (`worker-error-reports.ts`: it opts each
+  worker in, then reports its debug ids, reduced rejections and bridge
+  `fatal` from a closed set of fields); the desktop and the dev browser tab
+  add none, so their workers never even register. Uploading builds stamp
+  worker chunks with debug ids too (`worker.plugins`,
+  `scripts/sentry-upload.ts`), so the page build's upload sends their maps
+  and its cleanup deletes them.
   Every event and breadcrumb passes the shared scrub
   (`clients/shared/platform/sentry-scrub.ts`, the same hooks the desktop
   renderer installs) - not optional, the link-login code rides in a query
@@ -160,15 +191,16 @@ device. Android sets no `android:screenOrientation`.
   `webview` tags, lifecycle breadcrumbs, binary paths cut to the file name, and
   `sdk.settings.infer_ip: "never"` (without it Sentry stores the IP of an Apple
   event; Android's SDK sends no such setting and no IP is stored for its
-  events). Native crash wording and thread names are sent as written, with email
-  addresses in any script masked as `<email>`, and nothing else masked: our own
-  native code keeps credentials, object dumps and URL paths out of its messages,
-  and the SDK's and the platform's wording is sent as it is. A lifecycle
-  breadcrumb, live or persisted, leaves only with one of the SDK's states or a
-  class-name `screen`, and the type, level and time the SDK gives it. A
-  fingerprint leaves only from a fixed list: the web view report's, and on
-  Android also the SDK's own ANR fingerprints. Keep it closed: a field it does
-  not name never leaves the phone. One more report,
+  events). They meet the page's bar above this way: native crash wording and
+  thread names are sent as written, with email addresses in any script masked as
+  `<email>`, and nothing else masked: our own native code keeps credentials,
+  object dumps and URL paths out of its messages, and the SDK's and the
+  platform's wording is sent as it is. A lifecycle breadcrumb, live or
+  persisted, leaves only with one of the SDK's states or a class-name `screen`,
+  and the type, level and time the SDK gives it. A fingerprint leaves only from
+  a fixed list: the web view report's, and on Android also the SDK's own ANR
+  fingerprints. Keep it closed: a field it does not name never leaves the phone.
+  One more report,
   `Web view content process ended` at level error with tag `webview` (`main` /
   `host_page`; Android adds `render_process`: `crashed` / `killed`), when a web
   view's content process dies; recovery is what it was (iOS:

@@ -654,6 +654,7 @@ function TeamAgentMemoriesRow(): ReactNode {
               os: null,
               value: { enabled },
               revision: data.revision,
+              from: null,
             });
           }}
         />

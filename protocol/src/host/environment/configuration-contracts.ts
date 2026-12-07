@@ -110,9 +110,23 @@ export const environmentConfigurationItemsV10 = defineRpcContract({
   responseSchema: environmentConfigurationItemsResponseSchema,
 });
 
+/** The row a rename replaces: its address and the revision the editor read. */
+export const environmentConfigurationItemRenameFromSchema = lazySchema(() =>
+  z.object({
+    key: itemKeySchema,
+    os: environmentOsSchema.nullable(),
+    revision: itemRevisionSchema,
+  }),
+);
+export type EnvironmentConfigurationItemRenameFrom = z.infer<
+  typeof environmentConfigurationItemRenameFromSchema
+>;
+
 /**
  * `environment.configuration.items.put@1.0`: one row, against the revision
- * the editor read; `revision` null creates.
+ * the editor read; `revision` null creates. `from`, null for a plain put,
+ * names the row a rename replaces in the same save: the new key is created,
+ * so `revision` is null and the editor's revision is `from.revision`.
  */
 export const environmentConfigurationItemPutRequestSchema = lazySchema(() =>
   z.object({
@@ -122,6 +136,7 @@ export const environmentConfigurationItemPutRequestSchema = lazySchema(() =>
     os: environmentOsSchema.nullable(),
     value: z.json(),
     revision: itemRevisionSchema.nullable(),
+    from: environmentConfigurationItemRenameFromSchema.nullable().default(null),
   }),
 );
 export type EnvironmentConfigurationItemPutRequest = z.infer<

@@ -192,6 +192,7 @@ const CHIP: ChatDockCompactChipModel = {
   hotspotRef: null,
   working: false,
   lineDeltas: null,
+  awake: false,
   text: "1",
   label: "Changed files. 1 file changed.",
   detail: "1 file",
@@ -249,9 +250,12 @@ function renderDock(): void {
             filesChanged: NO_HOTSPOT,
             activeAgents: NO_HOTSPOT,
             background: NO_HOTSPOT,
+            sandboxes: NO_HOTSPOT,
             todo: NO_HOTSPOT,
           }}
           backgroundItems={[]}
+          sandboxes={[]}
+          sandboxRow={() => null}
           runningManagedCommandCount={0}
           portForwardCount={0}
           heldManagedCommandCount={0}

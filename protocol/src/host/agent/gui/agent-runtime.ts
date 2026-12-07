@@ -45,6 +45,7 @@ import {
   providerNoticeToneSchema,
   toolCallManagedCommandSchema,
   toolCallSandboxSetupProposalStampSchema,
+  toolCallSandboxCreatedSchema,
   toolCallMcpAppStampSchema,
   toolCallArtifactStampSchema,
   workflowActivityEntrySchema,
@@ -596,9 +597,14 @@ export const toolCallCompletedEventSchemaPreSandboxSetupProposal = lazySchema(
       mcpApp: toolCallMcpAppStampSchema.nullable().optional(),
     }),
 );
-export const toolCallCompletedEventSchema = lazySchema(() =>
+export const toolCallCompletedEventSchemaPreSandbox = lazySchema(() =>
   toolCallCompletedEventSchemaPreSandboxSetupProposal.extend({
     sandboxSetupProposal: toolCallSandboxSetupProposalStampSchema.optional(),
+  }),
+);
+export const toolCallCompletedEventSchema = lazySchema(() =>
+  toolCallCompletedEventSchemaPreSandbox.extend({
+    sandbox: toolCallSandboxCreatedSchema.nullable().optional(),
   }),
 );
 // Frozen through chat.subscribe@1.30.

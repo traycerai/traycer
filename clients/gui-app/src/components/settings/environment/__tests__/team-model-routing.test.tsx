@@ -276,6 +276,7 @@ describe("TeamModelRouting", () => {
         os: null,
         value: { document: policyOf(false) },
         revision: 9,
+        from: null,
       },
     ]);
     expect(
@@ -381,6 +382,7 @@ describe("TeamModelRouting", () => {
         os: null,
         value: { document: policyOf(true) },
         revision: null,
+        from: null,
       },
     ]);
   });

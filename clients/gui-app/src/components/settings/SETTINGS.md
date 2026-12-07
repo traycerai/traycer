@@ -945,8 +945,10 @@ Account; the rest is the app itself.
   Browser tab of Permissions (a region below the policy on a team, whose page
   has no tabs). `agent-definitions`,
   `browser-agent-access` and `machine-setup` are retired
-  (`RETIRED_SETTINGS_SECTION_IDS`): the first two redirect to Agents and
-  Permissions (`RETIRED_SECTION_REPLACEMENTS`, and their routes). These pages
+  (`RETIRED_SETTINGS_SECTION_IDS`): they redirect to Agents, Permissions and
+  Sandboxes (`RETIRED_SECTION_REPLACEMENTS`, and their routes). Machine
+  setup's per-OS script runs only on a sandbox without the newer sandbox
+  setup, which Sandboxes edits. These pages
   read through the window's own host (`usePersonalHostScope()`), never
   through the picker.
   - **Memories** is one switch, "Let agents use and update common memory":
@@ -1153,8 +1155,11 @@ text.
 
 Variables and shells, on Personal and on a team (`team-text-items.tsx`),
 keeps a saved row as the name, the value, and Remove. The value is labelled
-"Value for {name}" and commits on blur. A saved name is read-only: a saved row
-does not rename. **Add a variable** reveals a row whose
+"Value for {name}" and commits on blur. Typing a new name and saving renames
+the variable in one step, keeping its value: one save that names the old row
+(`from`), refused with nothing written when the old row moved or the new name
+is taken at that OS; a name that is not a variable name snaps back. **Add a
+variable** reveals a row whose
 value is labelled "New variable value", with Apply and Discard. A Local host's
 own variables (`EnvOverrideEditor`) stay the name, Set or Unset, the value, and
 a trash control. Shell path and arguments stay editable
@@ -1327,18 +1332,24 @@ upload is on record there (a plane `shared_unrecorded`), else Personal's review
 (Team ▸ Review), or Secrets with no computer to read; on a page read from the
 sign-in service it opens Personal's review. A variable is saved as typed, whatever its name or value, on
 Variables and on a provider's Env tab, on every host a sandbox included,
-whether or not a secret declares the same name. A value
-already saved that looks like a key (`classifyCredential`) shows as dots with
-Remove, never in a field, on every Variables and Env list (Personal, a team, a
-Local row). On the host a
+whether or not a secret declares the same name. A saved value is shown in its
+field and can be edited, whatever it looks like, on every Variables and Env
+list (Personal, a team, a Local row), desktop and phone. A value whose saved
+text or draft has a line break (CR or LF) is edited in a multi-line field, where
+Enter is a new line and leaving the field saves; in the single-line field Enter
+saves. A paste with a line break into the single-line field switches that row to
+the multi-line field with the pasted text. A row keeps the multi-line field once
+shown, even when its last line break is removed. The multi-line field reads every line break as LF, so an
+edited value is saved with LF; a value left untouched is never written. On
+the host a
 provider-variable notice came from, "Keep dev-box's value on dev-box" writes
 the value that host has now as its own (`config.env.localOverride.set`, the
 value read as the page reads it: `providers.list`) and
 then undoes the change everywhere; an undo that is refused leaves the kept
 value, equal to the current one, and the row says why. A
 provider-variable row this host keeps its own value for shows the shared
-value with "dev-box uses: error · Use everywhere" beneath (dots for a value
-that looks like a key), and its Set and Remove change
+value with "dev-box uses: error · Use everywhere" beneath, and its Set and
+Remove change
 the shared value only. Use everywhere saves the host's value as the shared one
 and then clears the host's own (`config.env.localOverride.clear`); the host's
 own value is otherwise changed under Access and setup ▸ This host's own

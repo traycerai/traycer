@@ -32,7 +32,10 @@ import {
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ProfileRecordEnablementResult } from "@traycer-clients/shared/host-client/provider-profile-enablement";
 import type { EnvironmentHostReadResponseV11 } from "@traycer/protocol/host/environment/contracts";
-import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
+import type {
+  EnvironmentStatusResponseV13,
+  LocalOverride,
+} from "@traycer/protocol/host/environment-schemas";
 import {
   buildEnvironmentClient,
   environmentStatusFixture,
@@ -6284,6 +6287,13 @@ describe("<ProvidersSettingsPanel />", () => {
     const KEY_VALUE = "sk-9fA3kLm2Qx7ZpR4tVb8NcW1yHd6Je5Gs";
 
     function renderOnPersonalPage(providers: ProviderCliState[]): void {
+      renderOnPersonalPageWith(providers, []);
+    }
+
+    function renderOnPersonalPageWith(
+      providers: ProviderCliState[],
+      localOverrides: readonly LocalOverride[],
+    ): void {
       providerMocks.listResult.data = { providers };
       render(
         <QueryClientProvider client={new QueryClient()}>
@@ -6296,7 +6306,7 @@ describe("<ProvidersSettingsPanel />", () => {
                 hostName: "dev-box",
                 hostId: null,
                 client: null,
-                localOverrides: [],
+                localOverrides,
                 notices: [],
                 review: [],
               }}
@@ -6408,38 +6418,52 @@ describe("<ProvidersSettingsPanel />", () => {
       });
     }
 
-    it("masks the saved key of a provider with no Account tab and leaves it saved", () => {
+    it("shows the saved key of a provider with no Account tab in its field and leaves it saved", () => {
       renderOnPersonalPage([
         savedOn("claude-code", "ANTHROPIC_API_KEY", false),
       ]);
       selectTab("Env");
 
-      const row = screen.getByTestId("env-masked-row");
-      expect(row.textContent).toContain("ANTHROPIC_API_KEY");
-      expect(within(row).getByTestId("env-masked-value").textContent).toBe(
-        "••••••••",
-      );
-      expect(screen.queryByLabelText("Value for ANTHROPIC_API_KEY")).toBeNull();
-      expect(screen.queryByDisplayValue(SAVED_KEY)).toBeNull();
-      expect(document.body.textContent).not.toContain(SAVED_KEY);
-      expect(within(row).queryByTestId("env-key-refusal")).toBeNull();
+      expect(
+        screen.getByLabelText("Value for ANTHROPIC_API_KEY"),
+      ).toHaveProperty("value", SAVED_KEY);
       expect(providerMocks.setEnvOverrideMutate).not.toHaveBeenCalled();
       expect(providerMocks.deleteEnvOverrideMutate).not.toHaveBeenCalled();
     });
 
-    it("masks the saved own key of a provider with an Account tab and leaves it saved", () => {
+    it("shows the saved own key of a provider with an Account tab in its field and leaves it saved", () => {
       renderOnPersonalPage([savedOn("cursor", "CURSOR_API_KEY", true)]);
       selectTab("Env");
 
-      const row = screen.getByTestId("env-masked-row");
-      expect(within(row).getByTestId("env-masked-value").textContent).toBe(
-        "••••••••",
+      expect(screen.getByLabelText("Value for CURSOR_API_KEY")).toHaveProperty(
+        "value",
+        SAVED_KEY,
       );
-      expect(screen.queryByDisplayValue(SAVED_KEY)).toBeNull();
-      expect(document.body.textContent).not.toContain(SAVED_KEY);
-      expect(within(row).queryByTestId("env-key-refusal")).toBeNull();
       expect(providerMocks.setEnvOverrideMutate).not.toHaveBeenCalled();
       expect(providerMocks.deleteEnvOverrideMutate).not.toHaveBeenCalled();
+    });
+
+    it("shows a key-shaped value this computer keeps as its own in the row's note", () => {
+      renderOnPersonalPageWith(
+        [savedOn("claude-code", "ANTHROPIC_API_KEY", false)],
+        [
+          {
+            target: {
+              kind: "env_override",
+              providerId: "claude-code",
+              key: "ANTHROPIC_API_KEY",
+            },
+            os: "any",
+            value: "sk-ant-ownvalue1234567890example",
+            setAt: 1,
+          },
+        ],
+      );
+      selectTab("Env");
+
+      expect(screen.getByTestId("env-row-own-value").textContent).toBe(
+        "dev-box uses: sk-ant-ownvalue1234567890example · Use everywhere",
+      );
     });
 
     it("saves Amp's own key variable through the Env tab", async () => {

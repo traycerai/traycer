@@ -12,6 +12,7 @@ import {
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { toast } from "sonner";
 import {
   HostRequestAbortedError,
@@ -27,8 +28,8 @@ import type {
   EnvironmentTransportRequest,
 } from "@traycer-clients/shared/environment/environment-cloud";
 import type { AuthnItemRow } from "@traycer-clients/shared/environment/authn-environment-schemas";
+import { EXPECTED_HOST_ID_HEADER } from "@traycer-clients/shared/environment/expected-host";
 import type { EnvironmentProposalsResponse } from "@traycer/protocol/host/environment/settings-proposals";
-import type { SetupScript } from "@traycer/protocol/host/environment-schemas";
 import type { ConfigShellGetResponseV11 } from "@traycer/protocol/host/config/index";
 import { hostRpcRegistry } from "@traycer/protocol/host";
 import { defaultShellArgs } from "@traycer/protocol/config/shell-family";
@@ -45,8 +46,12 @@ import type { EnvironmentHostReadResponseV11 } from "@traycer/protocol/host/envi
 import type {
   ProviderCliState,
   ProviderProfile,
+  ProvidersListEnvironmentItems,
 } from "@traycer/protocol/host/provider-schemas";
-import { DEFAULT_PROVIDER_NATIVE_CAPABILITIES } from "@traycer/protocol/host/provider-native-schemas";
+import {
+  DEFAULT_PROVIDER_NATIVE_CAPABILITIES,
+  type ProviderMcpServer,
+} from "@traycer/protocol/host/provider-native-schemas";
 import { settingValueDigest } from "@traycer-clients/shared/environment/environment-review";
 import * as environmentReview from "@traycer-clients/shared/environment/environment-review";
 import * as settingsSaveMapping from "@traycer/protocol/host/environment/settings-save-mapping";
@@ -55,11 +60,12 @@ import { useProvidersSetEnvOverride } from "@/hooks/providers/use-providers-set-
 import { useProvidersSetPackPolicy } from "@/hooks/providers/use-providers-set-pack-policy-mutation";
 import { useProvidersUsePackVersion } from "@/hooks/providers/use-providers-use-pack-version-mutation";
 import { useRenameProviderProfile } from "@/hooks/providers/use-rename-provider-profile-mutation";
+import { useRemoveProviderProfileForClient } from "@/hooks/providers/use-remove-provider-profile-mutation";
+import { useProvidersMcpMutate } from "@/hooks/providers/use-providers-mcp-mutate-mutation";
 import { useRecolorProviderProfile } from "@/hooks/providers/use-recolor-provider-profile-mutation";
 import { useRpcShellConfigController } from "@/components/settings/panels/shell/use-rpc-shell-config-controller";
 import type { ShellConfigController } from "@/components/settings/panels/shell/shell-config-controller";
 import {
-  answeredByTheComputer,
   everyAnswerProposes,
   sendFollowedSave,
 } from "@/lib/environment/settings-save-follow";
@@ -90,16 +96,21 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { ProfileEditDialog } from "@/components/settings/panels/provider-profile-edit-dialog";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
-import { MachineSetupSettingsPanel } from "@/components/settings/panels/machine-setup-settings-panel";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
-vi.mock("@/hooks/providers/use-remove-provider-profile-mutation", () => ({
-  useRemoveProviderProfile: () => ({
-    mutate: vi.fn(),
-    isPending: false,
-    error: null,
+vi.mock(
+  "@/hooks/providers/use-remove-provider-profile-mutation",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/providers/use-remove-provider-profile-mutation")
+    >()),
+    useRemoveProviderProfile: () => ({
+      mutate: vi.fn(),
+      isPending: false,
+      error: null,
+    }),
   }),
-}));
+);
 vi.mock("@/hooks/providers/use-sign-out-provider-profile-mutation", () => ({
   useSignOutProviderProfile: () => ({
     mutate: vi.fn(),
@@ -318,8 +329,6 @@ interface MutableAuthnState {
   reviewPostAnswer: EnvironmentTransportAnswer;
   reviewPostGate: Deferred<EnvironmentTransportAnswer> | null;
   itemReadGates: Deferred<EnvironmentTransportAnswer>[];
-  setupScripts: SetupScript[];
-  setupLocalOnly: boolean;
   originSignInChecks: number;
   itemReadResponsesReturned: number;
   revisionAfterApply: number | null;
@@ -328,6 +337,20 @@ interface MutableAuthnState {
   itemWriteAnswer: EnvironmentTransportAnswer | null;
   /** The computer's provider rows, as its `providers.list` answers them. */
   listedProviders: ProviderCliState[];
+  /** The items the computer names for its acts; undefined as a computer before 10.15 answers. */
+  listedEnvironmentItems: ProvidersListEnvironmentItems | undefined;
+  /** The global MCP servers the computer's MCP list answers; null answers none. */
+  listedMcpServers: ProviderMcpServer[] | null;
+  /** Holds the next `providers.list` answer, read before the hold, until it resolves. */
+  providersListGate: Deferred<void> | null;
+  /** The environment the computer is in, which a write naming it must address. */
+  hostEnvironmentId: string;
+  /** The service keeps each write at the next revision and refuses one over any other. */
+  serviceKeepsWrites: boolean;
+  /** The computer's `providers.list` fails. */
+  failProvidersList: boolean;
+  /** The service's read of this kind's rows fails. */
+  failItemKind: string | null;
 }
 
 interface SavePayload {
@@ -384,6 +407,7 @@ async function itemListAnswer(
     if (state.itemsGate !== null) return state.itemsGate.promise;
     if (state.failItems) return { status: 503, text: "" };
   }
+  if (kind === state.failItemKind) return { status: 503, text: "" };
   const readGate = state.itemReadGates.shift();
   if (readGate !== undefined) {
     const answer = await readGate.promise;
@@ -393,6 +417,46 @@ async function itemListAnswer(
   const items =
     kind === "env_override" ? state.rows : (state.rowsByKind[kind ?? ""] ?? []);
   return { status: 200, text: JSON.stringify({ items }) };
+}
+
+const keptWriteSchema = z.object({
+  key: z.string(),
+  revision: z.number().nullable(),
+  value: z.json().optional(),
+});
+
+/** A write to a row the service holds, kept as `serviceKeepsWrites` says. */
+function keptWrite(
+  request: EnvironmentTransportRequest,
+  state: MutableAuthnState,
+): EnvironmentTransportAnswer {
+  const kind = new URL(request.url).pathname.split("/").at(-1) ?? "";
+  const body = keptWriteSchema.parse(requestBody(request));
+  const rows = state.rowsByKind[kind] ?? [];
+  const current = rows.find((candidate) => candidate.key === body.key);
+  if (current === undefined || current.revision !== body.revision) {
+    return {
+      status: 409,
+      text: JSON.stringify({
+        code: "revision_conflict",
+        current: current ?? null,
+      }),
+    };
+  }
+  const others = rows.filter((candidate) => candidate !== current);
+  if (request.method === "DELETE" || body.value === undefined) {
+    state.rowsByKind = { ...state.rowsByKind, [kind]: others };
+    return { status: 204, text: "" };
+  }
+  const revision = current.revision + 1;
+  state.rowsByKind = {
+    ...state.rowsByKind,
+    [kind]: [...others, { ...current, value: body.value, revision }],
+  };
+  return {
+    status: 200,
+    text: JSON.stringify({ item: null, replayed: false, revision }),
+  };
 }
 
 async function reviewApplyAnswer(
@@ -453,14 +517,19 @@ function makeSaveHarness(overrides: {
     reviewPostAnswer: { status: 200, text: "" },
     reviewPostGate: null,
     itemReadGates: [],
-    setupScripts: [],
-    setupLocalOnly: false,
     originSignInChecks: 0,
     itemReadResponsesReturned: 0,
     revisionAfterApply: null,
     valueAfterApply: null,
     itemWriteAnswer: null,
     listedProviders: [providerMutationState(PROVIDER_ID)],
+    listedEnvironmentItems: undefined,
+    listedMcpServers: null,
+    providersListGate: null,
+    hostEnvironmentId: ENVIRONMENT_ID,
+    serviceKeepsWrites: false,
+    failProvidersList: false,
+    failItemKind: null,
   };
   const authnRequests: EnvironmentTransportRequest[] = [];
   const hostRequests: string[] = [];
@@ -493,6 +562,16 @@ function makeSaveHarness(overrides: {
       ) {
         hostEvents.push(`write:${request.method}`);
         if (state.itemWriteAnswer !== null) return state.itemWriteAnswer;
+        if (
+          request.headers[EXPECTED_HOST_ID_HEADER] === HOST_ID &&
+          !request.url.includes(`/environments/${state.hostEnvironmentId}/`)
+        ) {
+          return {
+            status: 409,
+            text: JSON.stringify({ code: "host_not_bound" }),
+          };
+        }
+        if (state.serviceKeepsWrites) return keptWrite(request, state);
         return request.method === "PUT"
           ? {
               status: 200,
@@ -560,33 +639,45 @@ function makeSaveHarness(overrides: {
       },
       "environment.host.read": () => {
         hostRequests.push("environment.host.read");
-        return hostBinding;
+        return {
+          ...hostBinding,
+          environment: {
+            ...hostBinding.environment,
+            environmentId: state.hostEnvironmentId,
+          },
+        };
       },
       "environment.readNow": () => {
         hostEvents.push("request:environment.readNow");
         return { applied: true };
       },
-      "providers.list": () => {
+      "providers.list": async (request) => {
         hostEvents.push("request:providers.list");
-        return { providers: state.listedProviders, native: null };
+        if (state.failProvidersList) throw new Error("Test list failed");
+        const answer: ResponseOfMethod<HostRpcRegistry, "providers.list"> = {
+          providers: state.listedProviders,
+          native:
+            request.native?.kind === "mcp" && state.listedMcpServers !== null
+              ? {
+                  ok: true,
+                  kind: "mcp",
+                  servers: state.listedMcpServers,
+                  notices: [],
+                }
+              : null,
+          ...(state.listedEnvironmentItems === undefined
+            ? {}
+            : { environmentItems: state.listedEnvironmentItems }),
+        };
+        const gate = state.providersListGate;
+        state.providersListGate = null;
+        if (gate !== null) await gate.promise;
+        return answer;
       },
       "environment.proposals": () => {
         hostRequests.push("environment.proposals");
         hostEvents.push("read:environment.proposals");
         return state.proposals;
-      },
-      "environment.setup.get": () => {
-        hostRequests.push("environment.setup.get");
-        return { scripts: state.setupScripts };
-      },
-      "environment.setup.put": (request) => {
-        captureSave("environment.setup.put", request);
-        hostEvents.push("answer:environment.setup.put");
-        if (state.setupLocalOnly) return { outcome: "local_only" };
-        return {
-          outcome: "saved",
-          revision: (request.expectedRevision ?? 0) + 1,
-        };
       },
       "providers.setEnvOverride": (request) => {
         captureSave("providers.setEnvOverride", request);
@@ -656,12 +747,10 @@ function makeSaveHarness(overrides: {
     "environment.status": { major: 1, minor: 1 },
     "environment.host.read": { major: 1, minor: 1 },
     "environment.readNow": { major: 1, minor: 0 },
-    "providers.list": { major: 10, minor: 14 },
+    "providers.list": { major: 10, minor: 15 },
     "providers.setEnvOverride": { major: 2, minor: 2 },
     "providers.deleteEnvOverride": { major: 2, minor: 1 },
     "environment.proposals": { major: 1, minor: 0 },
-    "environment.setup.get": { major: 1, minor: 0 },
-    "environment.setup.put": { major: 1, minor: 0 },
     "config.shell.get": { major: 1, minor: 1 },
     "config.shell.listDetected": { major: 1, minor: 0 },
     "config.env.list": { major: 1, minor: 0 },
@@ -886,63 +975,6 @@ function reviewAnswerForEdit(
   };
 }
 
-function setupProposalForEdit(
-  proposalId: string,
-): EnvironmentProposalsResponse {
-  return {
-    proposals: [
-      {
-        proposal: {
-          proposalId,
-          environmentId: ENVIRONMENT_ID,
-          hostId: HOST_ID,
-          sharingGeneration: SHARING_GENERATION,
-          kind: "setup_script",
-          key: "setup",
-          os: "macos",
-          operation: "put",
-          state: "proposed",
-        },
-        localOverride: false,
-        deliveredRevision: 9,
-      },
-    ],
-  };
-}
-
-function setupReviewAnswerForEdit(
-  heldId: string,
-  text: string,
-  liveRevision: number,
-  liveText: string,
-): EnvironmentTransportAnswer {
-  return {
-    status: 200,
-    text: JSON.stringify({
-      review: {
-        hosts: [],
-        needsYou: [
-          {
-            type: "held",
-            heldId,
-            revision: 9,
-            kind: "setup_script",
-            key: "setup",
-            os: "macos",
-            hostId: HOST_ID,
-            sharingGeneration: SHARING_GENERATION,
-            hostName: "Local host",
-            heldAt: 2,
-            live: { revision: liveRevision, value: { text: liveText } },
-            op: "put",
-            value: { text },
-          },
-        ],
-      },
-    }),
-  };
-}
-
 function variableProposalForEdit(
   proposalId: string,
   operation: "put" | "delete",
@@ -1091,6 +1123,11 @@ async function waitForPreparedReads(
     ).toBe(true);
     expect(harness.queryClient.isFetching()).toBe(0);
   });
+}
+
+/** The answer to a save the service took, for a case whose save stays on the computer. */
+function notSavedByTheService(): Promise<never> {
+  return Promise.reject(new Error("The save was written to the service"));
 }
 
 /** The item puts and deletes the service received, as method and body. */
@@ -1284,7 +1321,7 @@ describe("settings-save callers", () => {
       pending,
       sent,
       everyAnswerProposes,
-      answeredByTheComputer,
+      notSavedByTheService,
     );
 
     expect(answer).toBe("host-answered");
@@ -2385,211 +2422,6 @@ describe("settings-save callers", () => {
     });
   });
 
-  async function runSetupConflict(
-    secondSaveWhileApplyHeld: boolean,
-  ): Promise<void> {
-    const initialRow = itemRow(
-      { kind: "setup_script", key: "setup" },
-      "macos",
-      { text: "original" },
-      1,
-    );
-    const harness = makeSaveHarness({
-      rowsByKind: { setup_script: [initialRow] },
-      localHostId: HOST_ID,
-    });
-    harness.state.setupScripts = [
-      { os: "macos", text: "original", revision: 1 },
-    ];
-    harness.state.proposals = setupProposalForEdit(
-      "00000000-0000-4000-8000-000000000041",
-    );
-    harness.state.reviewAnswer = setupReviewAnswerForEdit(
-      "held-script-a",
-      "script A",
-      1,
-      "original",
-    );
-    const applyAnswer = deferred<EnvironmentTransportAnswer>();
-    harness.state.reviewPostGate = applyAnswer;
-    harness.state.reviewPostAnswer = {
-      status: 409,
-      text: JSON.stringify({
-        code: "revision_conflict",
-        current: itemRow(
-          { kind: "setup_script", key: "setup" },
-          "macos",
-          { text: "teammate" },
-          2,
-        ),
-      }),
-    };
-
-    render(harness.wrapper({ children: <MachineSetupSettingsPanel /> }));
-    await waitFor(() => {
-      expect(harness.hostRequests).toContain("environment.setup.get");
-      expect(
-        harness.authnRequests.some((request) =>
-          request.url.includes("/items?kind=setup_script"),
-        ),
-      ).toBe(true);
-      expect(harness.queryClient.isFetching()).toBe(0);
-    });
-
-    const scriptField = screen.getByRole("textbox", {
-      name: "macOS setup script",
-    });
-    const saveButton = screen.getByRole("button", { name: "Save" });
-    fireEvent.change(scriptField, { target: { value: "script A" } });
-    fireEvent.click(saveButton);
-    await waitFor(() => {
-      expect(harness.saveRequests).toEqual(["environment.setup.put"]);
-      expect(reviewApplyRequests(harness)).toHaveLength(1);
-    });
-
-    fireEvent.change(scriptField, { target: { value: "script B" } });
-    harness.state.rowsByKind = {
-      ...harness.state.rowsByKind,
-      setup_script: [
-        itemRow(
-          { kind: "setup_script", key: "setup" },
-          "macos",
-          { text: "teammate" },
-          2,
-        ),
-      ],
-    };
-
-    if (secondSaveWhileApplyHeld) {
-      harness.state.proposals = setupProposalForEdit(
-        "00000000-0000-4000-8000-000000000042",
-      );
-      harness.state.reviewAnswer = setupReviewAnswerForEdit(
-        "held-script-b",
-        "script B",
-        2,
-        "teammate",
-      );
-      await waitFor(() =>
-        expect(saveButton.hasAttribute("disabled")).toBe(false),
-      );
-      fireEvent.click(saveButton);
-      await waitFor(() => expect(harness.saveRequests).toHaveLength(2));
-      applyAnswer.resolve(harness.state.reviewPostAnswer);
-      await waitFor(() => {
-        expect(reviewApplyRequests(harness)).toHaveLength(2);
-      });
-    } else {
-      applyAnswer.resolve(harness.state.reviewPostAnswer);
-      await waitFor(() => expect(records()).toEqual([]));
-      harness.state.proposals = setupProposalForEdit(
-        "00000000-0000-4000-8000-000000000042",
-      );
-      harness.state.reviewAnswer = setupReviewAnswerForEdit(
-        "held-script-b",
-        "script B",
-        2,
-        "teammate",
-      );
-      await waitFor(() =>
-        expect(saveButton.hasAttribute("disabled")).toBe(false),
-      );
-      fireEvent.click(saveButton);
-      await waitFor(() => {
-        expect(harness.saveRequests).toHaveLength(2);
-        expect(reviewApplyRequests(harness)).toHaveLength(2);
-      });
-    }
-
-    await waitFor(() => expect(records()).toEqual([]));
-    expect(
-      harness.recordsAtSend.map((record) => record?.expectedLiveRevision),
-    ).toEqual([1, 1]);
-    expect(reviewApplyRequests(harness).map(requestBody)).toMatchObject([
-      { expectedLiveRevision: 1 },
-      { expectedLiveRevision: 1 },
-    ]);
-  }
-
-  it("settles a setup save the host answers local_only as not proposed, and reads no proposals for it", async () => {
-    const harness = makeSaveHarness({
-      rowsByKind: {
-        setup_script: [
-          itemRow(
-            { kind: "setup_script", key: "setup" },
-            "macos",
-            { text: "original" },
-            1,
-          ),
-        ],
-      },
-      localHostId: HOST_ID,
-    });
-    harness.state.setupScripts = [
-      { os: "macos", text: "original", revision: 1 },
-    ];
-    harness.state.setupLocalOnly = true;
-    render(harness.wrapper({ children: <MachineSetupSettingsPanel /> }));
-    await waitFor(() => {
-      expect(
-        harness.authnRequests.some((request) =>
-          request.url.includes("/items?kind=setup_script"),
-        ),
-      ).toBe(true);
-      expect(harness.queryClient.isFetching()).toBe(0);
-    });
-    // A remembered save is reconciled as its host connects, so the host proposes only from its answer on.
-    const proposed = setupProposalForEdit(
-      "00000000-0000-4000-8000-000000000051",
-    );
-    Object.defineProperty(harness.state, "proposals", {
-      get: () =>
-        harness.hostEvents.includes("answer:environment.setup.put")
-          ? proposed
-          : { proposals: [] },
-    });
-    harness.state.reviewAnswer = setupReviewAnswerForEdit(
-      "held-local-only",
-      "script A",
-      1,
-      "original",
-    );
-    const setupReads = (): number =>
-      harness.hostRequests.filter((call) => call === "environment.setup.get")
-        .length;
-    const readsBeforeSave = setupReads();
-
-    fireEvent.change(
-      screen.getByRole("textbox", { name: "macOS setup script" }),
-      { target: { value: "script A" } },
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => {
-      expect(harness.saveRequests).toEqual(["environment.setup.put"]);
-      expect(setupReads()).toBeGreaterThan(readsBeforeSave);
-    });
-    await waitFor(() =>
-      expect(useSettingsSaveMemoryStore.getState().inFlight).toEqual({}),
-    );
-
-    const answerIndex = harness.hostEvents.indexOf(
-      "answer:environment.setup.put",
-    );
-    expect(answerIndex).toBeGreaterThan(-1);
-    expect(harness.hostEvents.slice(answerIndex)).not.toContain(
-      "read:environment.proposals",
-    );
-    expect(reviewApplyRequests(harness)).toEqual([]);
-  });
-
-  it("keeps a typed setup script on its original base when a teammate wins before apply", async () => {
-    await runSetupConflict(false);
-  });
-
-  it("keeps the original base when a second script save starts while the first apply is held", async () => {
-    await runSetupConflict(true);
-  });
-
   it("moves the editor base only when a later reconcile applies its own hold", async () => {
     const harness = makeSaveHarness({ localHostId: HOST_ID });
     const { result } = renderHook(() => useEnvOverrideEditor(), {
@@ -3337,7 +3169,7 @@ describe("on a computer running Personal", () => {
     expect(harness.saveRequests).toEqual([]);
   });
 
-  it("keeps an account's rename on the computer, which alone knows the account's item", async () => {
+  it("keeps an account's rename on a computer too old to name its item", async () => {
     const harness = makeSaveHarness({
       ownerKind: "user",
       rowsByKind: {
@@ -3370,7 +3202,7 @@ describe("on a computer running Personal", () => {
     expect(harness.saveRequests).toEqual(["providers.setEnabled"]);
   });
 
-  it("keeps a provider's MCP server remove on the computer, which alone knows the server's item", async () => {
+  it("keeps an MCP server remove on a computer too old to name its item", async () => {
     const harness = makeSaveHarness({
       ownerKind: "user",
       rowsByKind: {
@@ -3413,64 +3245,11 @@ describe("on a computer running Personal", () => {
       pending,
       sent,
       everyAnswerProposes,
-      answeredByTheComputer,
+      notSavedByTheService,
     );
 
     expect(answer).toBe("host-answered");
     expect(itemWrites(harness)).toEqual([]);
-  });
-
-  it("writes a setup script over the revision its editor shows, not a newer one the service's read holds", async () => {
-    const harness = makeSaveHarness({
-      ownerKind: "user",
-      localHostId: HOST_ID,
-      rowsByKind: {
-        setup_script: [
-          itemRow(
-            { kind: "setup_script", key: "setup" },
-            "macos",
-            { text: "teammate" },
-            2,
-          ),
-        ],
-      },
-    });
-    harness.state.setupScripts = [
-      { os: "macos", text: "original", revision: 1 },
-    ];
-
-    render(harness.wrapper({ children: <MachineSetupSettingsPanel /> }));
-    await waitFor(() => {
-      expect(harness.hostRequests).toContain("environment.setup.get");
-      expect(
-        harness.authnRequests.some((request) =>
-          request.url.includes("/items?kind=setup_script"),
-        ),
-      ).toBe(true);
-      expect(harness.queryClient.isFetching()).toBe(0);
-    });
-    const scriptField = screen.getByRole("textbox", {
-      name: "macOS setup script",
-    });
-    expect(scriptField).toHaveProperty("value", "original");
-    fireEvent.change(scriptField, { target: { value: "mine" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
-
-    await waitFor(() =>
-      expect(itemWrites(harness)).toEqual([
-        {
-          method: "PUT",
-          body: {
-            key: "setup",
-            os: "macos",
-            value: { text: "mine" },
-            revision: 1,
-            upload: null,
-          },
-        },
-      ]),
-    );
-    expect(harness.saveRequests).toEqual([]);
   });
 
   it.each([
@@ -3550,4 +3329,492 @@ describe("on a computer running Personal", () => {
       expect(answer).toEqual({ result: expected });
     },
   );
+
+  describe("by the item the computer names", () => {
+    const NAMED_PROFILE_KEY = "claude:named-profile";
+    const PROFILE_VALUE = {
+      id: "named-profile",
+      name: "Before",
+      color: "#10b981",
+      enabled: true,
+    };
+
+    const IN_ENVIRONMENT: ProvidersListEnvironmentItems["placement"] = {
+      kind: "environment",
+      environmentId: ENVIRONMENT_ID,
+    };
+
+    /** The computer, at `placement`, names `NAMED_PROFILE_KEY` for the account `p1`. */
+    function namedProfileItems(
+      renames: boolean,
+      placement: ProvidersListEnvironmentItems["placement"],
+    ): ProvidersListEnvironmentItems {
+      return {
+        placement,
+        profiles: [
+          {
+            providerId: "claude-code",
+            profileId: "p1",
+            itemKey: NAMED_PROFILE_KEY,
+            renames,
+          },
+        ],
+        mcpServers: [],
+      };
+    }
+
+    function namedProfileHarness(renames: boolean): SaveHarness {
+      const harness = makeSaveHarness({
+        ownerKind: "user",
+        rowsByKind: {
+          managed_profile: [
+            itemRow(
+              { kind: "managed_profile", key: MANAGED_PROFILE_KEY },
+              null,
+              { ...PROFILE_VALUE, id: "p1" },
+              3,
+            ),
+            itemRow(
+              { kind: "managed_profile", key: NAMED_PROFILE_KEY },
+              null,
+              PROFILE_VALUE,
+              5,
+            ),
+          ],
+        },
+      });
+      harness.state.listedProviders = [providerMutationState("claude-code")];
+      harness.state.listedEnvironmentItems = namedProfileItems(
+        renames,
+        IN_ENVIRONMENT,
+      );
+      return harness;
+    }
+
+    const RENAME = {
+      providerId: "claude-code",
+      profileId: "p1",
+      label: "After",
+      enabled: true,
+      environmentProfileId: "p1",
+    } as const;
+
+    it("writes an account's rename to the item the computer names, not the one its list row suggests", async () => {
+      const harness = namedProfileHarness(true);
+      const { result } = renderHook(() => useRenameProviderProfile(), {
+        wrapper: harness.wrapper,
+      });
+      await waitForPreparedReads(harness, "managed_profile");
+
+      await act(async () => {
+        await result.current.mutateAsync({
+          providerId: "claude-code",
+          profileId: "p1",
+          label: "After",
+          enabled: true,
+          environmentProfileId: "p1",
+        });
+      });
+
+      expect(itemWrites(harness)).toEqual([
+        {
+          method: "PUT",
+          body: {
+            key: NAMED_PROFILE_KEY,
+            os: null,
+            value: { ...PROFILE_VALUE, name: "After" },
+            revision: 5,
+            upload: null,
+          },
+        },
+      ]);
+      expect(saveOrder(harness)).toEqual([
+        "request:providers.list",
+        "write:PUT",
+        "request:environment.readNow",
+        "request:providers.list",
+      ]);
+      expect(harness.saveRequests).toEqual([]);
+    });
+
+    it("keeps a rename the computer edits no item for on the computer", async () => {
+      const harness = namedProfileHarness(false);
+      const { result } = renderHook(() => useRenameProviderProfile(), {
+        wrapper: harness.wrapper,
+      });
+      await waitForPreparedReads(harness, "managed_profile");
+
+      await act(async () => {
+        await result.current.mutateAsync({
+          providerId: "claude-code",
+          profileId: "p1",
+          label: "After",
+          enabled: true,
+          environmentProfileId: "p1",
+        });
+      });
+
+      expect(itemWrites(harness)).toEqual([]);
+      expect(harness.saveRequests).toEqual(["providers.setEnabled"]);
+    });
+
+    it("deletes an account's named item at the service, and leaves a folder the computer kept to it", async () => {
+      const harness = namedProfileHarness(true);
+      harness.state.listedProviders = [
+        {
+          ...providerMutationState("claude-code"),
+          profiles: [editableManagedProfile(true)],
+        },
+      ];
+      const { result } = renderHook(
+        () => useRemoveProviderProfileForClient(harness.client),
+        { wrapper: harness.wrapper },
+      );
+      await waitForPreparedReads(harness, "managed_profile");
+
+      await act(async () => {
+        await result.current.mutateAsync({
+          providerId: "claude-code",
+          profileId: "p1",
+        });
+      });
+
+      expect(itemWrites(harness)).toEqual([
+        {
+          method: "DELETE",
+          body: {
+            key: NAMED_PROFILE_KEY,
+            os: null,
+            revision: 5,
+            upload: null,
+          },
+        },
+      ]);
+      expect(harness.saveRequests).toEqual([]);
+    });
+
+    const LEFT =
+      "This computer is no longer in this environment. Nothing was saved.";
+    const NOT_READ_YET =
+      "This computer hasn't read your configuration yet. Try again in a moment.";
+
+    it.each([
+      {
+        label: "in another environment",
+        placement: { kind: "environment", environmentId: "environment-b" },
+        hostListed: true,
+        message: LEFT,
+      },
+      {
+        label: "in no environment",
+        placement: { kind: "none" },
+        hostListed: true,
+        message: LEFT,
+      },
+      {
+        label: "in no environment, which the old one no longer lists",
+        placement: { kind: "none" },
+        hostListed: false,
+        message: LEFT,
+      },
+      {
+        label: "not settled yet",
+        placement: { kind: "unsettled" },
+        hostListed: true,
+        message: NOT_READ_YET,
+      },
+      {
+        label: "not settled yet, which the old environment no longer lists",
+        placement: { kind: "unsettled" },
+        hostListed: false,
+        message: NOT_READ_YET,
+      },
+    ] as const)(
+      "sends an account's Remove nowhere when its computer is $label",
+      async ({ placement, hostListed, message }) => {
+        const harness = namedProfileHarness(true);
+        harness.state.hostListed = hostListed;
+        harness.state.listedEnvironmentItems = namedProfileItems(
+          true,
+          placement,
+        );
+        harness.state.listedProviders = [
+          {
+            ...providerMutationState("claude-code"),
+            profiles: [editableManagedProfile(true)],
+          },
+        ];
+        const { result } = renderHook(
+          () => useRemoveProviderProfileForClient(harness.client),
+          { wrapper: harness.wrapper },
+        );
+        await waitForPreparedReads(harness, "managed_profile");
+
+        let failure: unknown = null;
+        await act(async () => {
+          await result.current
+            .mutateAsync({ providerId: "claude-code", profileId: "p1" })
+            .catch((error: unknown) => {
+              failure = error;
+            });
+        });
+
+        expect(failure).toBeInstanceOf(HostRpcError);
+        expect(failure).toHaveProperty("message", message);
+        expect(itemWrites(harness)).toEqual([]);
+        expect(harness.saveRequests).toEqual([]);
+      },
+    );
+
+    it.each([
+      {
+        label: "its list fails",
+        fail: (state: MutableAuthnState) => {
+          state.failProvidersList = true;
+        },
+      },
+      {
+        label: "the service's read of the item fails",
+        fail: (state: MutableAuthnState) => {
+          state.failItemKind = "managed_profile";
+        },
+      },
+      {
+        label: "the service holds no row of the item it names",
+        fail: (state: MutableAuthnState) => {
+          state.rowsByKind = { managed_profile: [] };
+        },
+      },
+    ])("sends an account's Remove nowhere when $label", async ({ fail }) => {
+      const harness = namedProfileHarness(true);
+      harness.state.listedProviders = [
+        {
+          ...providerMutationState("claude-code"),
+          profiles: [editableManagedProfile(true)],
+        },
+      ];
+      fail(harness.state);
+      const { result } = renderHook(
+        () => useRemoveProviderProfileForClient(harness.client),
+        { wrapper: harness.wrapper },
+      );
+      await waitForPreparedReads(harness, "managed_profile");
+
+      let failure: unknown = null;
+      await act(async () => {
+        await result.current
+          .mutateAsync({ providerId: "claude-code", profileId: "p1" })
+          .catch((error: unknown) => {
+            failure = error;
+          });
+      });
+
+      expect(failure).toBeInstanceOf(HostRpcError);
+      expect(failure).toHaveProperty("message", "Couldn't remove profile.");
+      expect(itemWrites(harness)).toEqual([]);
+      expect(harness.saveRequests).toEqual([]);
+    });
+
+    it("writes an account's Remove to the service when the signed-in account's save memory is installed while the computer's list is read", async () => {
+      const harness = namedProfileHarness(true);
+      const { result } = renderHook(
+        () => useRemoveProviderProfileForClient(harness.client),
+        { wrapper: harness.wrapper },
+      );
+      await waitForPreparedReads(harness, "managed_profile");
+      useSettingsSaveMemoryStore.persist.setOptions({
+        name: settingsSaveMemoryKey(ACCOUNT_B),
+      });
+      const listAnswered = deferred<void>();
+      harness.state.providersListGate = listAnswered;
+
+      const removing = result.current.mutateAsync({
+        providerId: "claude-code",
+        profileId: "p1",
+      });
+      await waitFor(() => expect(harness.state.providersListGate).toBeNull());
+      useSettingsSaveMemoryStore.persist.setOptions({
+        name: settingsSaveMemoryKey(ACCOUNT_A),
+      });
+      listAnswered.resolve(undefined);
+      await act(async () => {
+        await removing;
+      });
+
+      expect(itemWrites(harness)).toHaveLength(1);
+      expect(harness.saveRequests).toEqual([]);
+    });
+
+    it("saves nothing once the computer leaves the environment while the save is held", async () => {
+      const harness = namedProfileHarness(true);
+      harness.state.serviceKeepsWrites = true;
+      const { result } = renderHook(() => useRenameProviderProfile(), {
+        wrapper: harness.wrapper,
+      });
+      await waitForPreparedReads(harness, "managed_profile");
+      const rowsBefore = harness.state.rowsByKind;
+      const listAnswered = deferred<void>();
+      harness.state.providersListGate = listAnswered;
+
+      let failure: unknown = null;
+      const saving = result.current
+        .mutateAsync(RENAME)
+        .catch((error: unknown) => {
+          failure = error;
+        });
+      await waitFor(() =>
+        expect(harness.hostEvents).toContain("request:providers.list"),
+      );
+      harness.state.hostEnvironmentId = "environment-b";
+      listAnswered.resolve(undefined);
+      await act(async () => {
+        await saving;
+      });
+
+      expect(failure).toBeInstanceOf(HostRpcError);
+      expect(failure).toHaveProperty(
+        "message",
+        "This computer is no longer in this environment. Nothing was saved.",
+      );
+      expect(itemWrites(harness)).toHaveLength(1);
+      expect(harness.state.rowsByKind).toBe(rowsBefore);
+      expect(harness.saveRequests).toEqual([]);
+    });
+
+    it("saves an account's new name and colour from one Save in the dialog, the colour over the name", async () => {
+      const harness = namedProfileHarness(true);
+      harness.state.serviceKeepsWrites = true;
+      renderManagedProfileDialog(harness, editableManagedProfile(true));
+      await waitForPreparedReads(harness, "managed_profile");
+
+      fireEvent.change(screen.getByLabelText("Profile name"), {
+        target: { value: "After" },
+      });
+      fireEvent.click(
+        screen.getByRole("button", { name: "Use color #f97316" }),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+      await waitFor(() => expect(itemWrites(harness)).toHaveLength(2));
+
+      expect(itemWrites(harness)).toEqual([
+        {
+          method: "PUT",
+          body: {
+            key: NAMED_PROFILE_KEY,
+            os: null,
+            value: { ...PROFILE_VALUE, name: "After" },
+            revision: 5,
+            upload: null,
+          },
+        },
+        {
+          method: "PUT",
+          body: {
+            key: NAMED_PROFILE_KEY,
+            os: null,
+            value: { ...PROFILE_VALUE, name: "After", color: "#f97316" },
+            revision: 6,
+            upload: null,
+          },
+        },
+      ]);
+      expect(harness.saveRequests).toEqual([]);
+    });
+
+    it("keeps the remove of an account the computer names no item for on the computer", async () => {
+      const harness = namedProfileHarness(true);
+      harness.state.listedEnvironmentItems = {
+        placement: IN_ENVIRONMENT,
+        profiles: [],
+        mcpServers: [],
+      };
+      const { result } = renderHook(
+        () => useRemoveProviderProfileForClient(harness.client),
+        { wrapper: harness.wrapper },
+      );
+      await waitForPreparedReads(harness, "managed_profile");
+
+      await act(async () => {
+        await result.current.mutateAsync({
+          providerId: "claude-code",
+          profileId: "p1",
+        });
+      });
+
+      expect(itemWrites(harness)).toEqual([]);
+      expect(harness.saveRequests).toEqual(["providers.setEnabled"]);
+    });
+
+    it("removes a provider's MCP server at the item the computer names, not the server's name, and leaves what the computer kept to it", async () => {
+      const harness = makeSaveHarness({
+        ownerKind: "user",
+        rowsByKind: {
+          mcp_server: [
+            itemRow(
+              { kind: "mcp_server", key: "linear" },
+              null,
+              { transport: "http", url: "https://other.example" },
+              2,
+            ),
+            itemRow(
+              { kind: "mcp_server", key: "linear-held" },
+              null,
+              { transport: "http", url: "https://mcp.example" },
+              4,
+            ),
+          ],
+        },
+      });
+      harness.state.listedEnvironmentItems = {
+        placement: IN_ENVIRONMENT,
+        profiles: [],
+        mcpServers: [
+          {
+            providerId: PROVIDER_ID,
+            name: "linear",
+            itemKey: "linear-held",
+            togglesTools: false,
+          },
+        ],
+      };
+      // A local edit made since: the computer keeps the server, now its own.
+      harness.state.listedMcpServers = [
+        {
+          name: "linear",
+          enabled: true,
+          transport: { type: "http", url: "https://mcp.example", auth: null },
+          status: "connected",
+          statusSource: "probe",
+          statusDetail: null,
+          tools: [],
+          discoveryPending: false,
+          instructions: null,
+          configOnly: false,
+          stdioDegraded: false,
+        },
+      ];
+      const { result } = renderHook(() => useProvidersMcpMutate(null, null), {
+        wrapper: harness.wrapper,
+      });
+      await waitForPreparedReads(harness, "mcp_server");
+
+      await act(async () => {
+        await result.current.mutateAsync({
+          providerId: PROVIDER_ID,
+          scope: "global",
+          workspaceRoot: null,
+          mutation: { action: "remove", name: "linear" },
+          suppressToast: true,
+        });
+      });
+
+      expect(itemWrites(harness)).toEqual([
+        {
+          method: "DELETE",
+          body: { key: "linear-held", os: null, revision: 4, upload: null },
+        },
+      ]);
+      expect(harness.saveRequests).toEqual([]);
+    });
+  });
 });

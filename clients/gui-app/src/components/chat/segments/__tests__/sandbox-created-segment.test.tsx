@@ -1,0 +1,757 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { SandboxListFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
+import { STAGE_DEFAULT_IDLE_MINUTES } from "@traycer-clients/shared/sandboxes/sandbox-stage-shape";
+import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
+import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
+import type { EnvironmentConfigurationItem } from "@traycer/protocol/host/environment/configuration-contracts";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import type { ToolCallSandboxCreated } from "@traycer/protocol/persistence/epic/content-blocks";
+import {
+  createFakeEnvironmentCloudTransport,
+  jsonEnvironmentAnswer,
+} from "../../../../../__tests__/create-fake-runner-host";
+import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
+import {
+  ChatStatusReadOnlyContext,
+  ChatViewerContext,
+} from "@/components/chat/chat-status-capabilities";
+import { ToolSegment } from "@/components/chat/segments/tool-segment";
+import { configurationItem } from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import {
+  createFakeSandboxBinding,
+  refusal,
+  type FakeSandboxBinding,
+} from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
+import {
+  sandboxOperationFixture,
+  sandboxSummaryFixture,
+} from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { sandboxListQueryOptions } from "@/hooks/sandboxes/use-sandbox-list-query";
+import { sandboxQueryKeys } from "@/lib/query-keys";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  composerSurfaceKey,
+  useSurfaceHostSelectionStore,
+} from "@/stores/host/surface-host-selection-store";
+import { useEndedSandboxHostsStore } from "@/stores/sandboxes/ended-sandbox-hosts-store";
+
+const NOW = 1_800_000_000_000;
+const PERSONAL_ENV = "env-personal";
+const SURFACE = composerSurfaceKey("window-test");
+
+// The auth service is the network boundary; the router is navigation's.
+const boundary = vi.hoisted(() => ({
+  binding: { current: null as FakeSandboxBinding | null },
+  navigate: vi.fn(),
+  activateTab: vi.fn(),
+}));
+
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useHostBinding: () => boundary.binding.current,
+  useAuthService: () => boundary.binding.current?.auth,
+}));
+vi.mock("@/hooks/host/use-effective-host-id", () => ({
+  useEffectiveHostId: () => "host-composer",
+}));
+// No computer answers: the Stop confirmation lists no running sessions.
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => null,
+}));
+vi.mock("@/hooks/host/use-host-directory-entry", () => ({
+  useHostDirectoryEntry: () => null,
+}));
+// The running sessions the Stop confirmation names come from the app's whole
+// focus model, which this card does not feed.
+vi.mock("@/hooks/home-focus/use-focus-model", async () => {
+  const { EMPTY_FOCUS_MODEL } =
+    await import("@/lib/home-focus/build-focus-model");
+  return { useFocusModel: () => EMPTY_FOCUS_MODEL };
+});
+vi.mock("@/hooks/host/use-composer-surface-host-pin", () => ({
+  useComposerSurfaceHostKey: () => SURFACE,
+}));
+vi.mock("@tanstack/react-router", () => ({
+  useNavigate: () => boundary.navigate,
+  // A failed action's line can open a link, which reads the router.
+  useRouter: () => ({ navigate: boundary.navigate }),
+}));
+vi.mock("@/lib/tab-navigation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/tab-navigation")>()),
+  activateTabIntent: boundary.activateTab,
+}));
+vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
+  useSystemTabModalActions: () => ({ close: vi.fn() }),
+}));
+vi.mock("@/providers/use-runner-host", () => ({
+  useRunnerHost: () => ({ signInUrl: "https://example.test" }),
+  useRunnerHostOrNull: () => ({ signInUrl: "https://example.test" }),
+}));
+
+const PERSONAL: EnvironmentDescriptorV11 = {
+  environmentId: PERSONAL_ENV,
+  ownerKind: "user",
+  ownerId: "u1",
+  roomId: "room-personal",
+  label: "Personal",
+  effectiveRole: "admin",
+  kind: "team",
+  hostCount: 0,
+  providerHandle: null,
+};
+
+let savedItems: EnvironmentConfigurationItem[] = [];
+const itemReads = vi.fn();
+let queryClient: QueryClient;
+let auth: FakeSandboxBinding["auth"];
+
+beforeEach(() => {
+  // Only the date: elapsed times are exact, and Testing Library's waits run.
+  vi.useFakeTimers({ toFake: ["Date"], now: NOW });
+  const binding = createFakeSandboxBinding();
+  boundary.binding.current = binding;
+  auth = binding.auth;
+  savedItems = [];
+  itemReads.mockReset();
+  Object.assign(auth, {
+    // A person on no team, so a row with no creator is Personal's.
+    fetchAuthenticatedUser: () =>
+      Promise.resolve(createAuthenticatedUserFixture(undefined)),
+    listEnvironments: () =>
+      Promise.resolve({ kind: "ok", list: { environments: [PERSONAL] } }),
+    environmentCloud: () => ({
+      authnBaseUrl: "http://localhost:5005",
+      bearer: { kind: "cloud", getBearerToken: () => "test-bearer" },
+      transport: createFakeEnvironmentCloudTransport({
+        environments: () => [PERSONAL],
+        onRequest: (request) => {
+          if (!new URL(request.url).pathname.endsWith("/items")) return null;
+          itemReads();
+          return jsonEnvironmentAnswer({ items: savedItems });
+        },
+      }),
+      onOriginSignIn: () => true,
+    }),
+  });
+  boundary.navigate.mockReset();
+  boundary.activateTab.mockReset();
+  useSurfaceHostSelectionStore.setState({ selections: {} });
+  useEndedSandboxHostsStore.setState({ byHostId: {} });
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "u1", username: "ada" },
+  });
+  queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  queryClient.clear();
+  useAuthStore.setState({ status: "signed-out", contextMetadata: null });
+  vi.useRealTimers();
+});
+
+function stamp(sandboxId: string): ToolCallSandboxCreated {
+  return {
+    sandboxId,
+    hostId: `host-${sandboxId}`,
+    name: `stamped-${sandboxId}`,
+    os: "linux",
+    cpus: 4,
+    memoryMb: 8192,
+  };
+}
+
+function row(
+  sandboxId: string,
+  overrides: Partial<SandboxSummary>,
+): SandboxSummary {
+  return sandboxSummaryFixture({
+    id: sandboxId,
+    hostId: `host-${sandboxId}`,
+    displayName: sandboxId,
+    environmentId: PERSONAL_ENV,
+    ...overrides,
+  });
+}
+
+function serveList(sandboxes: SandboxSummary[]): void {
+  auth.listSandboxes.mockImplementation(() =>
+    Promise.resolve({ kind: "ok", response: { sandboxes } }),
+  );
+}
+
+/**
+ * Mounts the card, then lets the list answer without the sandbox. The cached
+ * read predates the card, so the answer that counts is the one sent after it.
+ */
+async function mountOmitted(sandboxId: string): Promise<void> {
+  await queryClient.fetchQuery(sandboxListQueryOptions(auth, "u1", true));
+  vi.setSystemTime(NOW + 10_000);
+  const reread = Promise.withResolvers<SandboxListFetchResult>();
+  auth.listSandboxes.mockImplementation(() => reread.promise);
+  mount(<CreateCallRegion sandboxId={sandboxId} />);
+  await waitFor(() => expect(auth.listSandboxes).toHaveBeenCalledTimes(2));
+  await act(async () => {
+    reread.resolve({ kind: "ok", response: { sandboxes: [] } });
+    await reread.promise;
+  });
+}
+
+function endQueryState(sandboxId: string) {
+  return queryClient.getQueryState(sandboxQueryKeys.end(auth, "u1", sandboxId));
+}
+
+/** The `traycer_sandbox_create` call as the transcript mounts it. */
+function createCall(sandbox: ToolCallSandboxCreated | null): ReactNode {
+  return (
+    <ToolSegment
+      id="tool-create"
+      toolName="traycer_sandbox_create"
+      managedCommand={null}
+      inputSummary={null}
+      inputDetail={null}
+      error={null}
+      agentMessageSend={null}
+      agentMessageReceipt={null}
+      agentMessageDelivery={null}
+      botSendReceipt={null}
+      isStreaming={false}
+      endState={null}
+      stopped={false}
+      progress={null}
+      backgroundOutput={null}
+      backgroundTask={null}
+      startedAt={NOW - 42_000}
+      durationMs={null}
+      imageResults={[]}
+      artifact={null}
+      mcpApp={null}
+      feedbackDraft={null}
+      sandbox={sandbox}
+      variant="card"
+      headerFindUnitId={null}
+    />
+  );
+}
+
+/** One create call, in a region named by the sandbox it created. */
+function CreateCallRegion(props: { readonly sandboxId: string }): ReactNode {
+  return (
+    <section aria-label={props.sandboxId}>
+      {createCall(stamp(props.sandboxId))}
+    </section>
+  );
+}
+
+function mount(children: ReactNode): void {
+  render(
+    <QueryClientProvider client={queryClient}>
+      <ChatExpansionTestProviders tileInstanceId="sandbox-card-tile">
+        {children}
+      </ChatExpansionTestProviders>
+    </QueryClientProvider>,
+  );
+}
+
+function region(sandboxId: string) {
+  return within(screen.getByRole("region", { name: sandboxId }));
+}
+
+function statesOf(sandboxId: string): (string | null)[] {
+  return region(sandboxId)
+    .queryAllByTestId("sandbox-status-row-state")
+    .map((pill) => pill.textContent);
+}
+
+function elapsedOf(sandboxId: string): string | null {
+  return (
+    region(sandboxId).queryByTestId("sandbox-status-row-timer")?.textContent ??
+    null
+  );
+}
+
+function tagsOf(sandboxId: string): (string | null)[] {
+  return region(sandboxId)
+    .getAllByRole("listitem")
+    .map((tag) => tag.textContent);
+}
+
+function buttonsOf(sandboxId: string): (string | null)[] {
+  return region(sandboxId)
+    .queryAllByRole("button")
+    .map((button) => button.getAttribute("aria-label"));
+}
+
+describe("the sandbox card of a create call", () => {
+  it("replaces the generic tool row only for a call that stamps a sandbox", () => {
+    mount(
+      <>
+        <section aria-label="stamped">
+          {createCall(stamp("sbx-routed"))}
+        </section>
+        <section aria-label="unstamped">{createCall(null)}</section>
+      </>,
+    );
+
+    expect(region("stamped").getByTestId("sandbox-created-card")).toBeDefined();
+    expect(region("stamped").queryByText(/traycer_sandbox_create/)).toBeNull();
+    expect(
+      region("unstamped").getByText(/traycer_sandbox_create/),
+    ).toBeDefined();
+    expect(
+      region("unstamped").queryByTestId("sandbox-created-card"),
+    ).toBeNull();
+  });
+
+  it("shows each stamped sandbox's live state, elapsed time and actions from the list", async () => {
+    serveList([
+      row("sbx-awake", {
+        state: "awake",
+        lastTransitionAt: NOW - 5 * 60_000,
+      }),
+      row("sbx-suspended", { state: "suspended" }),
+      row("sbx-creating", { state: "creating" }),
+      row("sbx-failed", { state: "failed" }),
+    ]);
+    mount(
+      <>
+        <CreateCallRegion sandboxId="sbx-awake" />
+        <CreateCallRegion sandboxId="sbx-suspended" />
+        <CreateCallRegion sandboxId="sbx-creating" />
+        <CreateCallRegion sandboxId="sbx-failed" />
+      </>,
+    );
+    await screen.findByRole("button", { name: "Open sbx-suspended" });
+
+    expect(
+      ["sbx-awake", "sbx-suspended", "sbx-creating", "sbx-failed"].map(
+        (id) => ({
+          id,
+          states: statesOf(id),
+          elapsed: elapsedOf(id),
+          buttons: buttonsOf(id),
+        }),
+      ),
+    ).toEqual([
+      {
+        id: "sbx-awake",
+        states: ["Awake"],
+        elapsed: "5 min",
+        buttons: ["Open sbx-awake", "Stop sbx-awake"],
+      },
+      {
+        id: "sbx-suspended",
+        states: ["Suspended"],
+        elapsed: null,
+        buttons: ["Open sbx-suspended"],
+      },
+      {
+        id: "sbx-creating",
+        states: ["Creating"],
+        elapsed: "42s",
+        buttons: [],
+      },
+      { id: "sbx-failed", states: ["Failed"], elapsed: null, buttons: [] },
+    ]);
+  });
+
+  it("names a listed sandbox by the list's name and an unlisted one by the stamp's", async () => {
+    serveList([row("sbx-renamed", { displayName: "renamed-box" })]);
+    mount(
+      <>
+        <CreateCallRegion sandboxId="sbx-renamed" />
+        <CreateCallRegion sandboxId="sbx-unlisted" />
+      </>,
+    );
+
+    expect(await region("sbx-renamed").findByText("renamed-box")).toBeDefined();
+    expect(region("sbx-renamed").queryByText("stamped-sbx-renamed")).toBeNull();
+    expect(
+      region("sbx-unlisted").getByText("stamped-sbx-unlisted"),
+    ).toBeDefined();
+  });
+
+  it("says Destroyed, and what ended it, from the row itself once the list no longer holds it", async () => {
+    const sandboxId = "sbx-row-ended";
+    auth.getSandbox.mockResolvedValue({
+      kind: "ok",
+      sandbox: row(sandboxId, {
+        state: "destroyed",
+        idleMinutes: 45,
+        operation: sandboxOperationFixture({
+          state: "destroyed",
+          cause: "burst-idle",
+          outcomeCause: "burst-idle",
+          actor: null,
+        }),
+      }),
+    });
+    await mountOmitted(sandboxId);
+
+    await waitFor(() =>
+      expect(statesOf(sandboxId)).toEqual([
+        "Destroyed",
+        "After 45 idle minutes",
+      ]),
+    );
+    expect(buttonsOf(sandboxId)).toEqual([]);
+    expect(auth.getSandbox).toHaveBeenCalledTimes(1);
+    expect(auth.getSandbox).toHaveBeenCalledWith(sandboxId);
+
+    // The file's client keeps every query fresh. Drop that before the remount
+    // so only the destroyed read's own infinite stale time can hold this at one.
+    cleanup();
+    queryClient.setDefaultOptions({
+      queries: { retry: false, staleTime: 0 },
+    });
+    mount(<CreateCallRegion sandboxId={sandboxId} />);
+
+    expect(await region(sandboxId).findByText("Destroyed")).toBeDefined();
+    await waitFor(() =>
+      expect(endQueryState(sandboxId)?.fetchStatus).toBe("idle"),
+    );
+    expect(statesOf(sandboxId)).toEqual(["Destroyed", "After 45 idle minutes"]);
+    expect(auth.getSandbox).toHaveBeenCalledTimes(1);
+  });
+
+  it("claims nothing when the row is not the viewer's to read", async () => {
+    const sandboxId = "sbx-omitted";
+    auth.getSandbox.mockResolvedValue(refusal(404, "sandbox_not_found"));
+    await mountOmitted(sandboxId);
+
+    await waitFor(() => {
+      const state = endQueryState(sandboxId);
+      expect(state?.status).toBe("success");
+      expect(state?.data).toBeNull();
+    });
+
+    expect(region(sandboxId).getByText(`stamped-${sandboxId}`)).toBeDefined();
+    expect(tagsOf(sandboxId)).toEqual(["Linux", "4 vCPU", "8 GB"]);
+    expect(statesOf(sandboxId)).toEqual([]);
+    expect(region(sandboxId).queryByText("Destroyed")).toBeNull();
+    expect(buttonsOf(sandboxId)).toEqual([]);
+  });
+
+  it("claims nothing when the read of the row fails", async () => {
+    const sandboxId = "sbx-read-failed";
+    auth.getSandbox.mockResolvedValue({
+      kind: "network-error",
+      detail: "the read failed",
+    });
+    await mountOmitted(sandboxId);
+
+    await waitFor(() => expect(endQueryState(sandboxId)?.status).toBe("error"));
+    // This client sets retry: false, so the failed read is one call.
+    expect(auth.getSandbox).toHaveBeenCalledTimes(1);
+    expect(region(sandboxId).getByText(`stamped-${sandboxId}`)).toBeDefined();
+    expect(tagsOf(sandboxId)).toEqual(["Linux", "4 vCPU", "8 GB"]);
+    expect(statesOf(sandboxId)).toEqual([]);
+    expect(region(sandboxId).queryByText("Destroyed")).toBeNull();
+    expect(buttonsOf(sandboxId)).toEqual([]);
+  });
+
+  it("does not ask for the row while the list holds it", async () => {
+    const sandboxId = "sbx-listed-awake";
+    serveList([row(sandboxId, { state: "awake" })]);
+    mount(<CreateCallRegion sandboxId={sandboxId} />);
+
+    expect(await region(sandboxId).findByText("Awake")).toBeDefined();
+    expect(auth.getSandbox).not.toHaveBeenCalled();
+  });
+
+  it("says Destroyed from the app's record once a later list omits a sandbox a member was destroying", async () => {
+    // The list query records the destroy off the row's operation. The card
+    // reads that record; this test never writes the ended store itself.
+    // The actor is the signed-in user, so the cause pill is "By you".
+    const sandboxId = "sbx-member-destroy";
+    serveList([
+      row(sandboxId, {
+        state: "destroying",
+        operation: sandboxOperationFixture({
+          state: "destroying",
+          cause: "verb",
+          actor: { userId: "u1", displayName: "Ada" },
+          at: NOW,
+        }),
+      }),
+    ]);
+    mount(<CreateCallRegion sandboxId={sandboxId} />);
+    expect(await region(sandboxId).findByText("Destroying")).toBeDefined();
+
+    serveList([]);
+    await act(() => queryClient.refetchQueries());
+
+    expect(await region(sandboxId).findByText("Destroyed")).toBeDefined();
+    expect(statesOf(sandboxId)).toEqual(["Destroyed", "By you"]);
+    expect(region(sandboxId).getByText(`stamped-${sandboxId}`)).toBeDefined();
+    expect(buttonsOf(sandboxId)).toEqual([]);
+    expect(auth.getSandbox).not.toHaveBeenCalled();
+  });
+
+  it("closes the Stop confirmation, and sends no stop, when the sandbox leaves Awake while it is open", async () => {
+    const sandboxId = "sbx-leave-awake";
+    serveList([row(sandboxId, { state: "awake" })]);
+    mount(<CreateCallRegion sandboxId={sandboxId} />);
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: `Stop ${sandboxId}` }),
+    );
+    expect(
+      screen.getByRole("dialog", { name: `Stop ${sandboxId}?` }),
+    ).toBeDefined();
+
+    serveList([row(sandboxId, { state: "suspended" })]);
+    await act(() => queryClient.refetchQueries());
+    // The open dialog hides the card, so the list's move is the dialog going.
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: `Stop ${sandboxId}?` }),
+      ).toBeNull(),
+    );
+
+    expect(region(sandboxId).getByText("Suspended")).toBeDefined();
+    expect(
+      region(sandboxId).getByRole("button", { name: `Open ${sandboxId}` }),
+    ).toBeDefined();
+    expect(
+      region(sandboxId).queryByRole("button", { name: `Stop ${sandboxId}` }),
+    ).toBeNull();
+    expect(auth.runSandboxVerb).not.toHaveBeenCalled();
+  });
+
+  it("shows the stamped name and size and claims no state while the list has not answered", async () => {
+    auth.listSandboxes.mockImplementation(() => new Promise(() => undefined));
+
+    mount(<CreateCallRegion sandboxId="sbx-unanswered" />);
+
+    await waitFor(() => expect(auth.listSandboxes).toHaveBeenCalled());
+    expect(
+      region("sbx-unanswered").getByText("stamped-sbx-unanswered"),
+    ).toBeDefined();
+    expect(tagsOf("sbx-unanswered")).toEqual(["Linux", "4 vCPU", "8 GB"]);
+    expect(statesOf("sbx-unanswered")).toEqual([]);
+  });
+
+  it("says Status unavailable and offers nothing for a row kept through a failed refresh", async () => {
+    serveList([row("sbx-stale", { displayName: "kept-name" })]);
+    mount(<CreateCallRegion sandboxId="sbx-stale" />);
+    await screen.findByRole("button", { name: "Open kept-name" });
+    auth.listSandboxes.mockImplementation(() =>
+      Promise.resolve({ kind: "network-error", detail: "offline" }),
+    );
+
+    await act(() => queryClient.refetchQueries());
+
+    expect(
+      await region("sbx-stale").findByText("Status unavailable"),
+    ).toBeDefined();
+    expect(statesOf("sbx-stale")).toEqual(["Status unavailable"]);
+    expect(region("sbx-stale").getByText("kept-name")).toBeDefined();
+    expect(buttonsOf("sbx-stale")).toEqual([]);
+  });
+
+  it("stops the sandbox only after the Stop confirmation is accepted", async () => {
+    serveList([row("sbx-stop", {})]);
+    mount(<CreateCallRegion sandboxId="sbx-stop" />);
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Stop sbx-stop" }),
+    );
+    const confirmation = await screen.findByTestId("sandbox-confirm-stop");
+    expect(auth.runSandboxVerb).not.toHaveBeenCalled();
+    await userEvent.click(
+      within(confirmation).getByRole("button", { name: "Stop" }),
+    );
+
+    await waitFor(() =>
+      expect(auth.runSandboxVerb).toHaveBeenCalledExactlyOnceWith(
+        "sbx-stop",
+        "stop",
+        null,
+        expect.any(Number),
+      ),
+    );
+  });
+
+  it("opens a new task on the sandbox's host when Open is pressed", async () => {
+    serveList([row("sbx-open", {})]);
+    mount(<CreateCallRegion sandboxId="sbx-open" />);
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Open sbx-open" }),
+    );
+
+    expect(useSurfaceHostSelectionStore.getState().selections[SURFACE]).toBe(
+      "host-sbx-open",
+    );
+    expect(boundary.activateTab).toHaveBeenCalledExactlyOnceWith(
+      boundary.navigate,
+      { kind: "new-draft", settings: null },
+      undefined,
+    );
+  });
+
+  it("keeps the live state but offers no action on a read-only surface", async () => {
+    serveList([row("sbx-readonly", {}), row("sbx-writable", {})]);
+    mount(
+      <>
+        <ChatStatusReadOnlyContext value>
+          <CreateCallRegion sandboxId="sbx-readonly" />
+        </ChatStatusReadOnlyContext>
+        <CreateCallRegion sandboxId="sbx-writable" />
+      </>,
+    );
+    await screen.findByRole("button", { name: "Open sbx-writable" });
+
+    expect(statesOf("sbx-readonly")).toEqual(["Awake"]);
+    expect(buttonsOf("sbx-readonly")).toEqual([]);
+  });
+
+  it("shows a failed Stop, with its Retry and Details, on no card that only shows", async () => {
+    const sandboxId = "sbx-stop-failed";
+    serveList([row(sandboxId, {})]);
+    auth.runSandboxVerb.mockResolvedValue({
+      kind: "network-error",
+      detail: "offline",
+    });
+    mount(
+      <>
+        <CreateCallRegion sandboxId={sandboxId} />
+        <ChatStatusReadOnlyContext value>
+          <section aria-label="read-only">
+            {createCall(stamp(sandboxId))}
+          </section>
+        </ChatStatusReadOnlyContext>
+        <ChatViewerContext value>
+          <section aria-label="viewer">{createCall(stamp(sandboxId))}</section>
+        </ChatViewerContext>
+      </>,
+    );
+    await userEvent.click(
+      await region(sandboxId).findByRole("button", {
+        name: `Stop ${sandboxId}`,
+      }),
+    );
+    await userEvent.click(
+      within(await screen.findByTestId("sandbox-confirm-stop")).getByRole(
+        "button",
+        { name: "Stop" },
+      ),
+    );
+    // The closing confirmation hides the cards from role queries until it goes.
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(await screen.findByRole("button", { name: "Retry" })).toBeDefined();
+    expect(
+      region(sandboxId).getByRole("button", { name: "Retry" }),
+    ).toBeDefined();
+
+    for (const name of ["read-only", "viewer"]) {
+      expect(region(name).queryAllByRole("button")).toEqual([]);
+      expect(region(name).queryByRole("alert")).toBeNull();
+    }
+  });
+
+  it("marks an out-of-credits sandbox beside its state and offers no Open", async () => {
+    serveList([
+      row("sbx-frozen", { state: "suspended", frozen: true }),
+      row("sbx-funded", { state: "suspended" }),
+    ]);
+    mount(
+      <>
+        <CreateCallRegion sandboxId="sbx-frozen" />
+        <CreateCallRegion sandboxId="sbx-funded" />
+      </>,
+    );
+    await screen.findByRole("button", { name: "Open sbx-funded" });
+
+    expect(statesOf("sbx-frozen")).toEqual(["Suspended", "Out of credits"]);
+    expect(buttonsOf("sbx-frozen")).toEqual([]);
+  });
+
+  it.each([
+    {
+      source: "the row's own period over the saved default",
+      sandboxId: "sbx-idle-own",
+      idleMinutes: 12,
+      burst: false,
+      savedDefault: 45,
+      idleTags: ["Suspends after 12 idle min"],
+    },
+    {
+      source: "a burst sandbox's own period, as a self-destroy",
+      sandboxId: "sbx-idle-burst",
+      idleMinutes: 12,
+      burst: true,
+      savedDefault: null,
+      idleTags: ["Destroys itself after 12 idle min"],
+    },
+    {
+      source: "the built-in default when the created row has no idle period",
+      sandboxId: "sbx-idle-default",
+      idleMinutes: null,
+      burst: false,
+      savedDefault: 45,
+      idleTags: [`Suspends after ${STAGE_DEFAULT_IDLE_MINUTES} idle min`],
+    },
+    {
+      source:
+        "the built-in default when the row and the configuration set none",
+      sandboxId: "sbx-idle-unknown",
+      idleMinutes: null,
+      burst: false,
+      savedDefault: null,
+      idleTags: [`Suspends after ${STAGE_DEFAULT_IDLE_MINUTES} idle min`],
+    },
+  ])(
+    "tags the idle period with $source, and never the region",
+    async ({ sandboxId, idleMinutes, burst, savedDefault, idleTags }) => {
+      if (savedDefault !== null) {
+        savedItems = [
+          configurationItem({
+            kind: "sandbox_defaults",
+            key: "sandbox",
+            value: {
+              os: "linux",
+              cpus: 2,
+              memoryMb: 4096,
+              diskMb: 20_480,
+              idleMinutes: savedDefault,
+              restingMinutes: null,
+            },
+          }),
+        ];
+      }
+      serveList([
+        row(sandboxId, { idleMinutes, burst, regionLabel: "Frankfurt" }),
+      ]);
+
+      mount(<CreateCallRegion sandboxId={sandboxId} />);
+
+      await screen.findByRole("button", { name: `Open ${sandboxId}` });
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      await waitFor(() =>
+        expect(tagsOf(sandboxId)).toEqual([
+          "Linux",
+          "2 vCPU",
+          "4 GB",
+          ...idleTags,
+        ]),
+      );
+      expect(region(sandboxId).queryByText(/Frankfurt/)).toBeNull();
+    },
+  );
+});

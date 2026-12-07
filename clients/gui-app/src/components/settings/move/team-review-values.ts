@@ -1,7 +1,7 @@
 import { z } from "zod";
 import {
-  heldFactsOf,
-  maskedHeldText,
+  heldFactsForScreen,
+  heldText,
   type HeldFacts,
 } from "@traycer/protocol/host/environment/held-facts";
 import {
@@ -93,27 +93,27 @@ const legacyMcpValueSchema = z.strictObject({
 
 const UNREADABLE: TeamReviewValue = { kind: "unreadable" };
 
-function maskedText(text: string): string {
-  return maskedHeldText(text) ?? "";
+function shownText(text: string): string {
+  return heldText(text) ?? "";
 }
 
-/** Keys used for row identity never depend on labels that may mask alike. */
-function maskedFallback(policy: FallbackPolicy): TeamReviewValue {
+/** Row identity is a synthetic id per tier, never its label. */
+function fallbackValue(policy: FallbackPolicy): TeamReviewValue {
   const ids = new Map<string, string>();
   const tierLabels: Record<string, string> = {};
   const tierGroups = policy.tierGroups.map((group, index) => {
     const id = `review-tier-${String(index)}`;
     ids.set(group.id, id);
-    tierLabels[id] = maskedText(group.id);
+    tierLabels[id] = shownText(group.id);
     return {
       id,
       candidates: group.candidates.map((candidate) => ({
         ...candidate,
-        modelFamily: maskedText(candidate.modelFamily),
+        modelFamily: shownText(candidate.modelFamily),
         reasoningEffort:
           candidate.reasoningEffort === null
             ? null
-            : maskedText(candidate.reasoningEffort),
+            : shownText(candidate.reasoningEffort),
       })),
     };
   });
@@ -136,10 +136,10 @@ function toolGroups(
 ): readonly ReviewToolGroup[] {
   return Object.entries(toggles).map(([harness, tools], groupIndex) => ({
     id: `review-harness-${String(groupIndex)}`,
-    harness: maskedText(harness),
+    harness: shownText(harness),
     tools: Object.entries(tools).map(([name, enabled], toolIndex) => ({
       id: `review-tool-${String(toolIndex)}`,
-      name: maskedText(name),
+      name: shownText(name),
       enabled,
     })),
   }));
@@ -150,10 +150,10 @@ function mcpValue(key: string, value: unknown): TeamReviewValue {
   if (modern.success) {
     return {
       kind: "mcp",
-      reference: maskedText(modern.data.mcpServerId),
+      reference: shownText(modern.data.mcpServerId),
       command: null,
       groups: toolGroups(modern.data.toolToggles),
-      offFor: (modern.data.offFor ?? []).map(maskedText),
+      offFor: (modern.data.offFor ?? []).map(shownText),
     };
   }
   const legacy = legacyMcpValueSchema.safeParse(value);
@@ -161,7 +161,7 @@ function mcpValue(key: string, value: unknown): TeamReviewValue {
   return {
     kind: "mcp",
     reference: null,
-    command: heldFactsOf({ kind: "mcp_server", key, value }).command,
+    command: heldFactsForScreen({ kind: "mcp_server", key, value }).command,
     groups: toolGroups(legacy.data.toolToggles),
     offFor: [],
   };
@@ -184,12 +184,12 @@ function factsValue(
     !configurationTextValueSchema.safeParse(value).success
   )
     return UNREADABLE;
-  const facts = heldFactsOf({ kind, key, value });
+  const facts = heldFactsForScreen({ kind, key, value });
   return {
     kind: "facts",
     facts: {
       ...facts,
-      harness: facts.harness === null ? null : maskedText(facts.harness),
+      harness: facts.harness === null ? null : shownText(facts.harness),
     },
   };
 }
@@ -226,16 +226,16 @@ function reviewValue(
       const profile = parsed.data;
       return {
         kind: "profile",
-        name: maskedText(profile.name),
+        name: shownText(profile.name),
         color: providerProfileAccentColorSchema
           .nullable()
           .catch(null)
           .parse(profile.color),
-        harnessId: maskedText(profile.harnessId),
+        harnessId: shownText(profile.harnessId),
         accountIdentity:
           profile.accountIdentity === null
             ? null
-            : maskedText(profile.accountIdentity),
+            : shownText(profile.accountIdentity),
         enabled: profile.enabled,
       };
     }
@@ -247,18 +247,18 @@ function reviewValue(
         pinnedVersion:
           parsed.data.pinnedVersion === null
             ? null
-            : maskedText(parsed.data.pinnedVersion),
+            : shownText(parsed.data.pinnedVersion),
         autoDownload: parsed.data.autoDownload,
       };
     }
     case "fallback_policy": {
       const parsed = fallbackValueSchema.safeParse(value);
-      return parsed.success ? maskedFallback(parsed.data.document) : UNREADABLE;
+      return parsed.success ? fallbackValue(parsed.data.document) : UNREADABLE;
     }
     case "agent_definition": {
       const parsed = textValueSchema.safeParse(value);
       return parsed.success
-        ? { kind: "text", text: maskedText(parsed.data.text) }
+        ? { kind: "text", text: shownText(parsed.data.text) }
         : UNREADABLE;
     }
     case "mcp_server":
@@ -273,7 +273,7 @@ function reviewValue(
   }
 }
 
-/** No unmasked proposed or live value escapes the operation-view read. */
+/** A held entry and its values as the team review sheet shows them. */
 export function projectTeamReview(
   input: ReviewHeldProjectionInput,
 ): TeamReviewEntry {
@@ -281,8 +281,8 @@ export function projectTeamReview(
   return {
     entry: {
       ...entry,
-      key: maskedText(entry.key),
-      harness: entry.harness === null ? null : maskedText(entry.harness),
+      key: shownText(entry.key),
+      harness: entry.harness === null ? null : shownText(entry.harness),
     },
     proposed:
       entry.op === "delete"
