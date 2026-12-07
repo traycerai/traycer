@@ -165,6 +165,8 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
         seek: tail.phase === "seeking",
         continues: tail.phase === "translated",
       });
+    else if (tail.phase === "native" && this.appendNative(carries, run))
+      this.tail = { last: carries[run.length - 1], phase: "native" };
     else {
       for (let index = 0; index < run.length; index++)
         this.stageOne(carries[index]);
@@ -219,6 +221,36 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
     const phase: RunPhase =
       active || this.accounted.wrote ? "translated" : "seeking";
     return { last, phase };
+  }
+
+  /** Whether the native run the last step ended in took all of `run`. */
+  private appendNative(
+    carries: readonly Placement[],
+    run: readonly SequentialRendererCut[],
+  ): boolean {
+    const { authority, attempt } = this.target;
+    const first = carries[0];
+    if (
+      !authority ||
+      !attempt ||
+      !first.work.placeNativeSequence(
+        run,
+        this.staging,
+        {
+          authority,
+          attempt,
+          binding: first.sourceBinding,
+          continues: true,
+          client: this.states.client,
+        },
+        this.output,
+      )
+    )
+      return false;
+    this.accounted.wrote = true;
+    for (let index = 0; index < run.length; index++)
+      this.placedCarries.push(carries[index]);
+    return true;
   }
 
   /** How many of `run`'s leading cuts the translated run appended. */
