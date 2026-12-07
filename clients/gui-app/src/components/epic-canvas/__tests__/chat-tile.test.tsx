@@ -12,6 +12,7 @@ import {
 } from "@/lib/registries/test-support/epic-session-pool-test-support";
 import { useState, type ComponentProps, type ReactNode } from "react";
 import { toolCallBlockSchema } from "@traycer/protocol/persistence/epic/content-blocks";
+import type { SandboxListResponse } from "@traycer/protocol/host/sandbox-control";
 import type { AuthService } from "@/lib/auth/auth-service";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type {
@@ -590,6 +591,13 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
       return sandboxes === null
         ? real
         : { ...real, data: { sandboxes }, isLoading: false };
+    },
+    useSandboxListSelection: <T,>(
+      select: (list: SandboxListResponse | null) => T,
+    ): T | undefined => {
+      const real = actual.useSandboxListSelection(select);
+      const sandboxes = taskSandboxTestState.sandboxes;
+      return sandboxes === null ? real : select({ sandboxes });
     },
   };
 });
