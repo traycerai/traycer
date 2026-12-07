@@ -229,7 +229,6 @@ vi.mock(
       })),
       state: harness.membershipState,
       thisComputerUnread: false,
-      hiddenRunning: false,
       readFailed: harness.membershipState === "failed",
       collisions: [],
       retry: () => undefined,
@@ -239,7 +238,6 @@ vi.mock(
         hosts: [],
         state: "ready" as const,
         thisComputerUnread: false,
-        hiddenRunning: false,
         readFailed: false,
         collisions: [],
         retry: () => undefined,
@@ -1923,8 +1921,7 @@ describe("<HostSettingsPanel /> on a Personal pick that names no computer", () =
   }
 
   it("says there are no hosts to show, not No hosts yet, and offers no removal while the account lists a computer Personal does not name", async () => {
-    // Another computer with Remote access off is not named here, and the
-    // listed computer A is not in Personal: the account is not empty.
+    // The listed computer A is not in Personal: the account is not empty.
     harness.hostIds = ["host-a"];
     harness.personalMembershipHostIds = [];
     const management = makeInstalledManagement();

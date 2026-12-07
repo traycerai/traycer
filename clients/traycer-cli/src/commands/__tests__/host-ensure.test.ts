@@ -830,7 +830,6 @@ describe("buildHostEnsureCommand", () => {
         hostId: "host-local",
         owner: { kind: "user", id: "user-1" },
         kind: "personal",
-        remoteAccess: false,
       },
     });
     const legacyHost = new LegacyTeamHost();

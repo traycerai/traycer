@@ -55,7 +55,6 @@ import { HostOverviewUpdateAction } from "@/components/settings/panels/host-over
 import { PreviousAccountRemoval } from "@/components/host/previous-account";
 import { useHostPreviousAccount } from "@/hooks/host/use-host-previous-account";
 import { HostOverviewNotices } from "@/components/settings/panels/host-overview-notices";
-import { HostOverviewAccessTab } from "@/components/settings/panels/host-overview-access-tab";
 import { HostEnvironmentSection } from "@/components/settings/panels/host-environment-section";
 import {
   describeHostOfflineNotice,
@@ -2012,17 +2011,6 @@ export function HostOverviewPanel(props: {
       hostName={displayName}
     />
   );
-  const accessTab = (
-    <HostOverviewAccessTab
-      client={client}
-      hostId={scope.hostId}
-      hostName={displayName}
-      connecting={
-        scope.status === "connecting" || host.health.state === "restarting"
-      }
-      usable={usable}
-    />
-  );
   const dataTab = (
     <HostOverviewDataTab
       client={client}
@@ -2198,7 +2186,6 @@ export function HostOverviewPanel(props: {
           bodies={{
             installation: installationTab,
             updates: updatesTab,
-            access: accessTab,
             data: dataTab,
             ports: portsTab,
             secrets: secretsTab,

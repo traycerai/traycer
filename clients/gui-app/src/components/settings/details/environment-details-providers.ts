@@ -158,14 +158,10 @@ async function loadEnvironmentDetails(
   context: DetailsProviderContext,
   diagnostics: boolean,
 ): Promise<DetailsEntry> {
-  // A computer with Remote access off is named only in its own app, judged
-  // by the history's own answer.
-  const response = (
-    await context.environmentAnswers.history({
-      environmentId: subject.environmentId,
-      subject: historySubject(subject),
-    })
-  ).shown(context.ownHostId);
+  const response = await context.environmentAnswers.history({
+    environmentId: subject.environmentId,
+    subject: historySubject(subject),
+  });
   const history = detailsHistory(response);
   const latest = history.entries.toSorted((a, b) => b.at - a.at).at(0);
   let title = TITLES[subject.kind] ?? "Settings";

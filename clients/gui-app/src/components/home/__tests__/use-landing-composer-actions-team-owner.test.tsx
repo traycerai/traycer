@@ -302,7 +302,6 @@ function ownerResult(owner: HostOwnerPrincipal): HostOwnershipResult {
       hostId: TEST_HOST_ID,
       owner,
       kind: "machine",
-      remoteAccess: false,
       sharingGeneration: null,
       environmentId: null,
     },

@@ -1,5 +1,5 @@
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
-import type { ConfigurationHostAnswer } from "@traycer-clients/shared/environment/configuration-hosts";
+import type { EnvironmentHostListResponseV12 } from "@traycer/protocol/host/environment/contracts";
 import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import { removalLabel } from "@/components/settings/details/details-copy";
 import { hostListEnvironmentId } from "@/hooks/environment/environment-host-list-key";
@@ -245,7 +245,7 @@ function cachedSandboxIds(
 ): ReadonlySet<string> | null {
   const viewerId = useAuthStore.getState().contextMetadata?.userId ?? "";
   const list = context.queryClient
-    .getQueriesData<ConfigurationHostAnswer>({
+    .getQueriesData<EnvironmentHostListResponseV12>({
       predicate: (query) =>
         hostListEnvironmentId(query.queryKey) === environmentId &&
         query.queryKey.at(-1) === viewerId,
@@ -259,7 +259,11 @@ function cachedSandboxIds(
     .toSorted((a, b) => b.at - a.at)
     .at(0)?.data;
   if (list === undefined) return null;
-  return new Set(list.sandboxes().map((host) => host.hostId));
+  return new Set(
+    list.hosts
+      .filter((host) => host.kind === "sandbox")
+      .map((host) => host.hostId),
+  );
 }
 
 export async function loadSecretDetails(

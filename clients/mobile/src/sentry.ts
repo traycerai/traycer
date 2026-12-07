@@ -52,10 +52,17 @@ export interface SentryBakedConfig {
  * which the shared catalog pin guarantees. `@sentry/capacitor` hard-pins a
  * different `@sentry/browser` (4.3.0 → 10.69.0 against the catalog's 10.70.0),
  * and bun applies overrides globally - one that unified it would also drag
- * `@sentry/node` (the CLI's SDK) off its own pin. Until a Capacitor SDK
- * release pins the catalog's version, this shell reports the WebView layer
- * only; native (Swift / Kotlin) crashes stay with Apple's and Google's
- * consoles.
+ * `@sentry/node` (the CLI's SDK) off its own pin. So the page keeps
+ * `@sentry/browser`, and native (Swift / Kotlin) crashes, freezes and a web
+ * view's content process ending are reported by Sentry's own native SDKs,
+ * added directly to the native projects and started before the bridge from
+ * the `TraycerCrashReporting` block `capacitor.config.ts` writes (same DSN,
+ * release, environment and commit as here). They rebuild each event from
+ * their own allow-list (`CrashReporting.swift`, `CrashReportProjection.java`)
+ * and meet the same bar differently: native wording and thread names leave
+ * as written with only emails masked, so the native code keeps credentials,
+ * object dumps and URL paths out of its own messages. The native SDKs keep no
+ * sessions: this SDK's session per page load is the only count of app runs.
  *
  * The four hooks are the same egress filter the desktop renderer installs,
  * from the same shared module and the same detection leaf
@@ -100,13 +107,15 @@ export interface SentryBakedConfig {
  * `tracesSampleRate` would be inert config. Errors sample at the SDK default
  * (100%), matching the desktop renderer.
  *
- * `release` is the baked `sentryRelease`, `traycer-mobile@<version>`: the
- * build reads it from the same upload options that name the sourcemaps'
- * release (`vite.config.ts`, `scripts/sentry-upload.ts`), so events and their
- * sourcemaps agree by construction, and a build that uploads nothing names no
- * release. Many staging builds share one version, so which code and which
- * native build sent an event is the `commit` tag and the `app` context
- * `attachBuildAndPhoneDetails` adds after `init`.
+ * `release` is the baked `sentryRelease`, `traycer-mobile@<version>` from
+ * `mobileSentryReleaseFromEnv` (`scripts/sentry-upload.ts`), upload or not.
+ * The upload plugin files the sourcemaps under the same name, so events and
+ * their sourcemaps agree, and `capacitor.config.ts` hands the same helper's
+ * name to the native SDKs at `cap sync`, so the page and the native layer
+ * report under one release even in a build that uploads nothing. A build
+ * with no version names no release. Many staging builds share one version,
+ * so which code and which native build sent an event is the `commit` tag and
+ * the `app` context `attachBuildAndPhoneDetails` adds after `init`.
  *
  * The installed app also adds `webWorkerIntegration` after `init`
  * (`main.tsx`), which is what asks gui-app to report the epic runtime

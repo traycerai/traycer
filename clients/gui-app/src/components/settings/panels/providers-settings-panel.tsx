@@ -1535,6 +1535,10 @@ function ProviderDetail({
     hostId,
     "providers.setProfileEnabled",
   );
+  // The provider's own switch waits on a profile only beside a managed
+  // sign-in: a provider that lists no profile can still be turned on. The
+  // profiles' switches, the terminal sign-in's included, show wherever the
+  // host takes them.
   const profileEnablementAvailable =
     hasManagedProfiles && supportsProfileEnablement;
   const anyProfileEnablementPending = state.profiles.some((profile) =>
@@ -1612,7 +1616,7 @@ function ProviderDetail({
     onDismissFailedAttempt: () => setFailedProfileAttempt(null),
     selectedProfileId,
     onSelectedProfileIdChange: setSelectedProfileId,
-    profileEnablementAvailable,
+    profileEnablementAvailable: supportsProfileEnablement,
     profileEnablementPending,
     onSetProfileEnabled: (profileId, enabled) =>
       setProfileEnabled.mutate({

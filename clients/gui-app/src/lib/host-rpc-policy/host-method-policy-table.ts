@@ -2652,11 +2652,6 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  "host.remoteAccess.set": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
   "host.status.refresh": {
     mode: "fifo",
     joinResponseTimeoutMs: null,

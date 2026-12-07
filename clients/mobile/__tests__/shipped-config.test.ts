@@ -13,4 +13,14 @@ describe("shipped mobile pool endpoint", () => {
     );
     expect(shippedConfig("production", crashReportingOff).poolBaseUrl).toBe("");
   });
+
+  it("carries the sentry release through", () => {
+    const baked = shippedConfig("staging", {
+      sentryDsn: "https://abc123@o123.ingest.us.sentry.io/456789",
+      sentryRelease: "traycer-mobile@1.2.3",
+      buildCommit: "abc123",
+    });
+
+    expect(baked.sentryRelease).toBe("traycer-mobile@1.2.3");
+  });
 });
