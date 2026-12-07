@@ -12,6 +12,7 @@
  * negotiated-manifest registry, which both the placement admission and the
  * owner refusal's `readNegotiatedMethodVersion` read, so the two agree.
  */
+import type { ChosenSignIn } from "@/lib/auth/auth-service";
 import { useLandingComposerActions } from "@/components/home/hooks/use-landing-composer-actions";
 import { useLandingOwner } from "@/hooks/home/use-landing-owner";
 import { SupersededAuthEraError } from "@/lib/auth/auth-service";
@@ -118,6 +119,7 @@ vi.mock("@/lib/host", () => ({
 }));
 
 vi.mock("@/lib/host/runtime", () => ({
+  useHostBinding: () => landingMocks.getHostBinding(),
   getHostBindingSnapshot: () => ({
     hostClient: { getActiveHostId: landingMocks.getActiveHostId },
     directory: { getLocalHostId: landingMocks.getLocalHostId },
@@ -209,6 +211,8 @@ interface LandingAuthBinding {
   };
   readonly auth: {
     currentAuthEra(): AuthEra;
+    chosenSignIn(): ChosenSignIn;
+    isIdentityCurrent(generation: number): boolean;
     environmentCloud(): EnvironmentCloud;
     readHostOwnership(
       hostId: string,
@@ -258,6 +262,8 @@ function createPendingLocalOwnership(): PendingLocalOwnership {
     },
     auth: {
       currentAuthEra: () => LOCAL_OWNERSHIP_ERA,
+      chosenSignIn: () => ({ identityGeneration: 1, userId: "user-a" }),
+      isIdentityCurrent: () => true,
       environmentCloud: () => ({
         authnBaseUrl: "https://authn.traycer.invalid",
         bearer: {
@@ -305,7 +311,6 @@ function ownerResult(owner: HostOwnerPrincipal): HostOwnershipResult {
       hostId: TEST_HOST_ID,
       owner,
       kind: "machine",
-      remoteAccess: false,
       sharingGeneration: null,
       environmentId: null,
     },

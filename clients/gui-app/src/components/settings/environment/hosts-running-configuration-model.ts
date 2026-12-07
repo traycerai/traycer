@@ -1,5 +1,4 @@
 import type { EnvironmentHostRecordV12 } from "@traycer/protocol/host/environment/contracts";
-import type { ConfigurationHostRunFacts } from "@traycer-clients/shared/environment/configuration-hosts";
 import {
   hostNameFromLabel,
   UNNAMED_HOST_LABEL,
@@ -52,11 +51,6 @@ export interface HostsRunningConfiguration {
    * can understate the real total.
    */
   readonly thisComputerUnread: boolean;
-  /**
-   * A computer this app may not name runs the configuration: the list hides
-   * it, by the same rules that name the rest. Never counted among `hosts`.
-   */
-  readonly hiddenRunning: boolean;
   readonly collisions: readonly HostNameCollision[];
   readonly retry: () => void;
 }
@@ -85,17 +79,13 @@ const THIS_COMPUTER_SUFFIX = " (this computer)";
  *   status (`runningByStatus`) and the list does not name, which is what
  *   an older host's list leaves out, and a computer that moved moments ago;
  * - never a computer in `unreadHostIds` (this computer before its own status
- *   has answered): nothing is claimed about it until then;
- * - never a computer the list hides from this app (`hidden`, from the
- *   answer's `shown`), though its own status says it runs Personal. Whether
- *   one of those runs it, by the same rules, is `hiddenRunning`.
+ *   has answered): nothing is claimed about it until then.
  *
  * Names come from the list, else from the window's own row. A name two
  * hosts share marks this computer's copy ` (this computer)`.
  */
 export function hostsRunningConfiguration(input: {
   readonly rows: readonly EnvironmentHostRecordV12[];
-  readonly hidden: readonly ConfigurationHostRunFacts[];
   /** The configuration is Personal. */
   readonly personal: boolean;
   readonly localHostIds: ReadonlySet<string>;
@@ -104,7 +94,6 @@ export function hostsRunningConfiguration(input: {
   readonly firsthand: readonly FirsthandHost[];
 }): {
   readonly hosts: readonly RunningHost[];
-  readonly hiddenRunning: boolean;
   readonly collisions: readonly HostNameCollision[];
 } {
   const firsthandById = new Map(
@@ -112,13 +101,12 @@ export function hostsRunningConfiguration(input: {
   );
   const unclaimed = (hostId: string): boolean =>
     input.localHostIds.has(hostId) || input.unreadHostIds.has(hostId);
-  const keepsLocalRow = (row: ConfigurationHostRunFacts): boolean =>
+  const keepsLocalRow = (row: EnvironmentHostRecordV12): boolean =>
     input.personal &&
     (row.hasLocalRow === true ||
       (row.kind === "personal" && row.lastReportedAt === null));
-  const runs = (row: ConfigurationHostRunFacts): boolean =>
+  const runs = (row: EnvironmentHostRecordV12): boolean =>
     !unclaimed(row.hostId) && !keepsLocalRow(row);
-  const hidden = new Set(input.hidden.map((row) => row.hostId));
   const listed: Omit<RunningHost, "name">[] = input.rows
     .filter(runs)
     .map((row) => {
@@ -136,12 +124,7 @@ export function hostsRunningConfiguration(input: {
     });
   const listedIds = new Set(listed.map((host) => host.hostId));
   const unlisted: Omit<RunningHost, "name">[] = input.runningByStatus
-    .filter(
-      (host) =>
-        !listedIds.has(host.hostId) &&
-        !hidden.has(host.hostId) &&
-        !unclaimed(host.hostId),
-    )
+    .filter((host) => !listedIds.has(host.hostId) && !unclaimed(host.hostId))
     .map((host) => ({
       hostId: host.hostId,
       hostName: host.name,
@@ -152,11 +135,6 @@ export function hostsRunningConfiguration(input: {
   const collisions = nameCollisions(all);
   const colliding = new Set(collisions.map((entry) => entry.hostName));
   return {
-    hiddenRunning:
-      input.hidden.some(runs) ||
-      input.runningByStatus.some(
-        (host) => hidden.has(host.hostId) && !unclaimed(host.hostId),
-      ),
     hosts: all.map((host) => ({
       ...host,
       name:

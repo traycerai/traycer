@@ -1160,6 +1160,7 @@ function useEnvironmentTokenSave(enabled: boolean): {
         os: null,
         value: { value: submitted.read() },
         revision: request.revision,
+        from: null,
       }),
     onSettled: (_result, _error, request) => {
       submitted.clear();

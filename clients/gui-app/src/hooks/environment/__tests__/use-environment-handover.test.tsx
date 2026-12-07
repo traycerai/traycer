@@ -42,6 +42,7 @@ const put = {
   os: null,
   value: { value: "v" },
   revision: null,
+  from: null,
 };
 function wrapper({ children }: { children: ReactNode }) {
   return (
@@ -71,7 +72,11 @@ describe("environment hand-over", () => {
         "environment.configuration.items.put",
         put,
       );
-      expect(answer).toEqual({ outcome: "saved", revision: null });
+      expect(answer).toEqual({
+        outcome: "saved",
+        revision: null,
+        refusedAt: null,
+      });
       expect(f.scoped).toHaveBeenCalledExactlyOnceWith("environment.readNow", {
         environmentId: "env-1",
       });
@@ -86,7 +91,7 @@ describe("environment hand-over", () => {
     });
     expect(
       await result.current()("environment.configuration.items.put", put),
-    ).toEqual({ outcome: "saved", revision: null });
+    ).toEqual({ outcome: "saved", revision: null, refusedAt: null });
     expect(f.toast).not.toHaveBeenCalled();
   });
   it("does not hand over a read", async () => {
@@ -108,7 +113,7 @@ describe("environment hand-over", () => {
     });
     expect(
       await result.current()("environment.configuration.items.put", put),
-    ).toEqual({ outcome: "forbidden" });
+    ).toEqual({ outcome: "forbidden", refusedAt: null });
     expect(f.scoped).toHaveBeenCalledExactlyOnceWith("environment.readNow", {
       environmentId: "env-1",
     });
@@ -148,6 +153,10 @@ describe("environment hand-over", () => {
     await sent;
     expect(settled).toBe(false);
     release({ applied: true });
-    expect(await write).toEqual({ outcome: "saved", revision: null });
+    expect(await write).toEqual({
+      outcome: "saved",
+      revision: null,
+      refusedAt: null,
+    });
   });
 });
