@@ -54,6 +54,11 @@ export interface FocusRig {
   /** What the editor shows, paragraph by paragraph. */
   readonly text: () => readonly string[];
   readonly companionText: () => readonly string[];
+  /** The second editor of the same body, when the rig mounted one. */
+  readonly siblingEditorRoot: () => HTMLElement | null;
+  readonly siblingText: () => readonly string[];
+  /** The person closes the first tile; a sibling tile of the body stays open. */
+  readonly closeOriginTile: () => void;
   /** Where the caret or selection is in the editor; null when it is not in it. */
   readonly caret: () => CaretReading | null;
   /** What holds the keyboard focus now. */
@@ -94,6 +99,8 @@ export interface FocusRigOptions extends ReleaseRigOptions {
   readonly runnerHost?: IRunnerHost;
   readonly beforeEditorMount?: (servers: ReleaseRig) => void;
   readonly useRealProvider?: boolean;
+  /** Mount a second tile of the same body beside the first. */
+  readonly siblingTile?: boolean;
 }
 
 const TILE_NODE_ID = "tile-focus";
@@ -133,6 +140,9 @@ export async function openFocusRig(
   const queryClient = createAppQueryClient();
   const runnerHost = options.runnerHost ?? createFakeRunnerHost({});
   const user = userEvent.setup();
+  // A real provider answers readiness for its own tab, which the tile must name.
+  const viewTabId =
+    options.useRealProvider === true ? `tab-${options.name}` : "view-focus";
 
   // The tile and a chat input beside it. The tile is mounted before the
   // release rig's stand-in for it is closed, so the body is never undemanded.
@@ -146,7 +156,8 @@ export async function openFocusRig(
         {children}
       </FollowMountedEpicSession>
     );
-  const view = render(
+  // The rendered tree, so a rerender can drop only the keyed first tile.
+  const tree = (withOrigin: boolean) => (
     <RunnerHostProvider runnerHost={runnerHost}>
       <QueryClientProvider client={queryClient}>
         <HostRuntimeProvider
@@ -162,19 +173,37 @@ export async function openFocusRig(
               value={options.hostClient ?? null}
             >
               <TabHostProvider hostId="host-a">
-                <CollabTileBody
-                  node={{
-                    id: servers.artifactId,
-                    type: "spec",
-                    name: "Document",
-                    instanceId: TILE_NODE_ID,
-                    hostId: "host-a",
-                  }}
-                  viewTabId="view-focus"
-                  tileId={TILE_NODE_ID}
-                  isActive
-                  testId="focus-tile"
-                />
+                {withOrigin ? (
+                  <CollabTileBody
+                    key="origin-tile"
+                    node={{
+                      id: servers.artifactId,
+                      type: "spec",
+                      name: "Document",
+                      instanceId: TILE_NODE_ID,
+                      hostId: "host-a",
+                    }}
+                    viewTabId={viewTabId}
+                    tileId={TILE_NODE_ID}
+                    isActive
+                    testId="focus-tile"
+                  />
+                ) : null}
+                {options.siblingTile === true && (
+                  <CollabTileBody
+                    node={{
+                      id: servers.artifactId,
+                      type: "spec",
+                      name: "Document",
+                      instanceId: "sibling-tile",
+                      hostId: "host-a",
+                    }}
+                    viewTabId={viewTabId}
+                    tileId="sibling-tile"
+                    isActive={false}
+                    testId="sibling-tile"
+                  />
+                )}
                 {servers.companionArtifactId !== null && (
                   <CollabTileBody
                     node={{
@@ -184,7 +213,7 @@ export async function openFocusRig(
                       instanceId: "companion-tile",
                       hostId: "host-a",
                     }}
-                    viewTabId="view-focus"
+                    viewTabId={viewTabId}
                     tileId="companion-tile"
                     isActive={false}
                     testId="companion-tile"
@@ -196,8 +225,9 @@ export async function openFocusRig(
           )}
         </HostRuntimeProvider>
       </QueryClientProvider>
-    </RunnerHostProvider>,
+    </RunnerHostProvider>
   );
+  const view = render(tree(true));
   const editorRoot = () =>
     view
       .queryByTestId("focus-tile")
@@ -206,8 +236,13 @@ export async function openFocusRig(
     view
       .queryByTestId("companion-tile")
       ?.querySelector<HTMLElement>(".ProseMirror") ?? null;
+  const siblingRoot = () =>
+    view
+      .queryByTestId("sibling-tile")
+      ?.querySelector<HTMLElement>(".ProseMirror") ?? null;
   await waitFor(() => {
     expect(editorRoot()).not.toBeNull();
+    if (options.siblingTile === true) expect(siblingRoot()).not.toBeNull();
     if (servers.companionArtifactId !== null)
       expect(companionRoot()).not.toBeNull();
   });
@@ -289,6 +324,11 @@ export async function openFocusRig(
     companionEditorRoot: companionRoot,
     text,
     companionText: () => readText(companionRoot()),
+    siblingEditorRoot: siblingRoot,
+    siblingText: () => readText(siblingRoot()),
+    closeOriginTile: () => {
+      view.rerender(tree(false));
+    },
     caret,
     focusOwner,
     clickInto: (paragraph, offset) => placeSelection(paragraph, offset, offset),
