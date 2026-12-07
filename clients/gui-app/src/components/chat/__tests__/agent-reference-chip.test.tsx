@@ -1885,6 +1885,12 @@ describe("a click reads the list's rows as they stand then", () => {
       renderMarkdown(handle, `Ask ${text} now.`);
       const chip = await chipOfChatA();
 
+      fireEvent.click(chip);
+      await waitFor(() => {
+        expect(resolveCalls(mocks.request)).toBe(1);
+      });
+      const signal = reCheckSignal();
+
       act(() => {
         answerListWith(handle, [
           listedRefRow({
@@ -1894,10 +1900,8 @@ describe("a click reads the list's rows as they stand then", () => {
             title: "Fix the build",
           }),
         ]);
-        fireEvent.click(chip);
       });
-      // The click's own request, dispatched before the list change redraws.
-      expect(reCheckSignal().aborted).toBe(goes);
+      expect(signal.aborted).toBe(goes);
       await answered.releaseAndSettle();
 
       expect(toastError.mock.calls).toEqual(says);
@@ -1905,6 +1909,44 @@ describe("a click reads the list's rows as they stand then", () => {
       expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
     },
   );
+
+  it("uses the updated list when the public ID is removed before clicking the still-drawn storage-ID chip", async () => {
+    answerReference(
+      referencedAgent({
+        taskId: OPEN_TASK_ID,
+        chatId: CHAT_A_ID,
+        publicId: null,
+      }),
+      {},
+    );
+    const handle = listedByPublicId();
+    const answered = holdReCheck();
+    renderMarkdown(handle, `Ask ${CHAT_A_ID} now.`);
+    const chip = await chipOfChatA();
+
+    act(() => {
+      answerListWith(handle, [
+        listedRefRow({
+          chatId: CHAT_A_ID,
+          ownerUserId: OWNER_KEY,
+          publicId: null,
+          title: "Fix the build",
+        }),
+      ]);
+      fireEvent.click(chip);
+    });
+
+    await waitFor(() => {
+      expect(resolveCalls(mocks.request)).toBe(1);
+    });
+    expect(reCheckSignal().aborted).toBe(false);
+    await answered.releaseAndSettle();
+    expect(toastError.mock.calls).toEqual([
+      ["This agent could not be identified"],
+    ]);
+    expect(mocks.openTile).not.toHaveBeenCalled();
+    expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+  });
 
   it("does not open a chip drawn from an owned row directly, or ask the host, once the chat lost its owner", async () => {
     const handle = openEpicListing({ chats: [CHAT_A] });
@@ -3240,6 +3282,43 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
     expect(
       readChatOpenExpectation(addressOf(CHAT_A_ID))?.expected.ownerUserId,
     ).toBe(OWNER_KEY);
+  });
+
+  it("rechecks on the clicked computer when an owner arrives after its readiness drops", async () => {
+    const client = serveChat(AT_THE_LINE);
+    answerReference("none", {});
+    const handle = openEpicListing({ chats: [{ ...CHAT_A, userId: null }] });
+    renderMarkdown(handle, `Ask ${CHAT_A_ID} now.`);
+    const chip = await chipOfChatA();
+    fireEvent.click(chip);
+    await waitFor(() => expect(client.sessions).toHaveLength(1));
+    expect(resolveCalls(mocks.request)).toBe(0);
+
+    act(() => setHostReady(false));
+    act(() => {
+      handle.store.setState({
+        chats: { allIds: [CHAT_A_ID], byId: { [CHAT_A_ID]: CHAT_A } },
+      });
+    });
+    expect(await chipOfChatA()).toBe(chip);
+    expect(resolveCalls(mocks.request)).toBe(0);
+    state(client, "at-rest");
+
+    await waitFor(() => expect(resolveCalls(mocks.request)).toBe(1));
+    expect(mocks.requestWithSignal.mock.calls).toEqual([
+      [
+        "agent.resolveReference",
+        { taskId: OPEN_TASK_ID, text: CHAT_A_ID },
+        reCheckSignal(),
+      ],
+    ]);
+    await waitFor(() =>
+      expect(toastError.mock.calls).toEqual([
+        ["This agent could not be identified"],
+      ]),
+    );
+    expect(mocks.openTile).not.toHaveBeenCalled();
+    expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
   });
 
   const SERVED_FROM = [

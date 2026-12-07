@@ -15,14 +15,17 @@ import type {
   ResolveAgentReferenceResponse,
 } from "@traycer/protocol/host/agent/reference";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
-import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  isTransientHostRpcFailure,
+  type HostRpcError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import { readChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
 import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 import type { ChatOpenExpectation } from "@traycer/protocol/host/agent/gui/subscribe";
 import { openTileHit } from "@/lib/canvas/tile-open/resolve-tile-open";
 import { useTracyTranscriptOrigin } from "@/components/bots/tracy-transcript-origin-context";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
-import { reaskAgentReference } from "@/hooks/agent/use-agent-reference-query";
+import { useAgentReferenceReask } from "@/hooks/agent/use-agent-reference-query";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { getNegotiatedStreamMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
@@ -248,6 +251,7 @@ export function useAgentAddressOpen(args: {
   );
   const reachable = readiness.canExecute && !linkDown;
   const askClient = reachable && support === true ? hostClient : null;
+  const { mutateAsync: reask } = useAgentReferenceReask();
   const offline = !reachable || support === false;
   // One click at a time: a second press while the first is asking again
   // would open the tile twice.
@@ -650,12 +654,21 @@ export function useAgentAddressOpen(args: {
       const result =
         askClient === null
           ? decideAndAct({ kind: "offline" })
-          : reaskAgentReference(
-              askClient,
-              askedTaskId,
-              askedText,
-              click.signal,
-            ).then(decideAndAct);
+          : reask({
+              client: askClient,
+              taskId: askedTaskId,
+              text: askedText,
+              signal: click.signal,
+            })
+              .then<AddressLookup, AddressLookup>(
+                (response) => ({ kind: "answered", response }),
+                (error: HostRpcError) =>
+                  error.code === "AGENT_REFERENCE_UNCHECKED" ||
+                  isTransientHostRpcFailure(error)
+                    ? { kind: "unchecked" }
+                    : { kind: "fault", error },
+              )
+              .then(decideAndAct);
       void result.finally(() => {
         pendingClicks.current.delete(click);
         asking.current = false;
@@ -667,6 +680,7 @@ export function useAgentAddressOpen(args: {
       askedText,
       label,
       askClient,
+      reask,
       offline,
       handle,
       canvasHostId,

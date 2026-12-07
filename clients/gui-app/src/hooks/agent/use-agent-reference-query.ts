@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import type { UseQueryResult } from "@tanstack/react-query";
+import type { UseMutationResult, UseQueryResult } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
   HostRpcError,
@@ -11,7 +11,7 @@ import {
   useCloudChatViewerId,
 } from "@/hooks/chats/use-cloud-chat-queries";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
-import { useHostQuery } from "@/hooks/host/use-host-query";
+import { useHostMutation, useHostQuery } from "@/hooks/host/use-host-query";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import type {
   ChatOpenAddress,
@@ -145,52 +145,49 @@ function ownerIfSameAddress(
   return sameAddress ? expected.ownerUserId : null;
 }
 
-export type AgentReferenceReask =
-  | {
-      readonly kind: "answered";
-      readonly response: ResponseOfMethod<
-        HostRpcRegistry,
-        "agent.resolveReference"
-      >;
-    }
-  /** Nothing is known to have changed: the agent could not be checked. */
-  | { readonly kind: "unchecked" }
-  /** The host failed the call itself, which is not "could not check". */
-  | { readonly kind: "fault"; readonly error: HostRpcError };
+interface AgentReferenceReaskVariables {
+  readonly client: HostClient<HostRpcRegistry>;
+  readonly taskId: string;
+  readonly text: string;
+  readonly signal: AbortSignal;
+}
 
-/**
- * The same question asked again, now and never from the cache, for an open
- * that must act on the current answer. Could not check is the method's own
- * `AGENT_REFERENCE_UNCHECKED`, a transport failure (this computer's host not
- * connected, a timeout), or a session with no cloud verdict to ask with. Any
- * other error is the host's fault.
- */
-export async function reaskAgentReference(
-  client: HostClient<HostRpcRegistry>,
-  taskId: string,
-  text: string,
-  signal: AbortSignal,
-): Promise<AgentReferenceReask> {
-  try {
-    cloudVerdictPreflight(METHOD)();
-  } catch {
-    return { kind: "unchecked" };
-  }
-  try {
-    const response = await client.requestWithSignal(
-      METHOD,
-      { taskId, text },
-      signal,
-    );
-    return { kind: "answered", response };
-  } catch (error) {
-    if (!(error instanceof HostRpcError)) return { kind: "unchecked" };
-    if (
-      error.code === "AGENT_REFERENCE_UNCHECKED" ||
-      isTransientHostRpcFailure(error)
-    ) {
-      return { kind: "unchecked" };
-    }
-    return { kind: "fault", error };
-  }
+function uncheckedReaskError(): HostRpcError {
+  return new HostRpcError({
+    code: "AGENT_REFERENCE_UNCHECKED",
+    message: "The agent reference could not be checked.",
+    requestId: "client-reference-recheck",
+    method: METHOD,
+    fatalDetails: null,
+  });
+}
+
+/** Each click asks once, independently of the query that drew the chip. */
+export function useAgentReferenceReask(): UseMutationResult<
+  ResponseOfMethod<HostRpcRegistry, typeof METHOD>,
+  HostRpcError,
+  AgentReferenceReaskVariables
+> {
+  return useHostMutation<
+    HostRpcRegistry,
+    typeof METHOD,
+    unknown,
+    AgentReferenceReaskVariables
+  >({
+    // The serving wait can outlast the client selected at the click.
+    client: ({ client }) => client,
+    method: METHOD,
+    mapVariables: ({ taskId, text }) => {
+      try {
+        cloudVerdictPreflight(METHOD)();
+      } catch {
+        throw uncheckedReaskError();
+      }
+      return { taskId, text };
+    },
+    signalFor: ({ signal }) => signal,
+    mapDispatchError: (error) =>
+      error instanceof HostRpcError ? error : uncheckedReaskError(),
+    options: { networkMode: "always", retry: false },
+  });
 }
