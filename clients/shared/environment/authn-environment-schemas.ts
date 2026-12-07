@@ -285,7 +285,7 @@ export const authnUndoConflictSchema = lazySchema(() =>
   }),
 );
 
-/** A seat stored on the retired Viewer role answers `null`, which reads as `viewer`. */
+/** A seat stored on the Viewer role answers `viewer` or `null`; both read as `viewer`. */
 export const authnMemberRoleSchema = lazySchema(() =>
   z
     .enum(["admin", "editor", "viewer"])

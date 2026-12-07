@@ -93,7 +93,7 @@ describe("a team role is Admin, Editor or Viewer", () => {
     expect(rowFailed).not.toHaveBeenCalled();
   });
 
-  // authn answers `null` for a seat stored on the retired Viewer role.
+  // authn answers `null` for a seat stored on the Viewer role.
   it("reads a member stored on the Viewer role as a viewer, and the page still parses", async () => {
     const { cloud } = cloudAnswering({
       [MEMBERS_PATH]: membersAnswerOf(null, "admin"),
