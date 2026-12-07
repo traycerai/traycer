@@ -19,15 +19,11 @@ import type {
   WorktreeIntent,
 } from "@traycer/protocol/host/worktree-schemas";
 import type { StreamMethodSupport } from "@traycer/protocol/host-transport/stream-session";
-import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
-import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
+import { useSurfaceHostStreamBinding } from "@/hooks/host/use-surface-host-stream-binding";
 import {
-  streamTransportRetain,
-  useHostStreamClientBindingFor,
-  type HostStreamClientBinding,
-} from "@/hooks/host/use-host-stream-client-for";
-import { useStreamAuthRevalidator } from "@/lib/host/stream-auth-revalidator";
-import { useStreamMethodSupportFor } from "@/lib/host/stream-runtime-context";
+  useStreamMethodSupportFor,
+  type StreamRuntimeBinding,
+} from "@/lib/host/stream-runtime-context";
 
 const DRAFT_PRESTART_METHOD = "chat.draftPrestart.subscribe";
 
@@ -138,7 +134,7 @@ export interface NewChatPrestartDraft {
 /** A stream client for `hostId`, and what it knows of the host's method. */
 interface SlotClient {
   readonly hostId: string;
-  readonly binding: HostStreamClientBinding;
+  readonly binding: StreamRuntimeBinding;
   readonly support: StreamMethodSupport | null;
 }
 
@@ -260,7 +256,7 @@ class NewChatPrestartSlot {
   }
 
   private open(
-    binding: HostStreamClientBinding,
+    binding: StreamRuntimeBinding,
     identity: string,
     launch: NewChatLaunch,
   ): PrestartStream {
@@ -269,8 +265,8 @@ class NewChatPrestartSlot {
     const chatId = uuidv4();
     // The stream may outlive the composer that opened it (a Send hands it to
     // the create), so it holds its own reference on the transport.
-    const releaseTransport = streamTransportRetain(binding)();
-    const session = binding.client.subscribe(DRAFT_PRESTART_METHOD, {
+    const releaseTransport = binding.retain?.() ?? null;
+    const session = binding.wsStreamClient.subscribe(DRAFT_PRESTART_METHOD, {
       epicId,
       chatId,
       target:
@@ -291,7 +287,7 @@ class NewChatPrestartSlot {
         if (closed) return;
         closed = true;
         session.close();
-        releaseTransport();
+        releaseTransport?.();
       },
     };
     session.onServerFrame((envelope) => {
@@ -392,7 +388,7 @@ export function useNewChatPrestart(
   const { slot, edited } = state;
   const { draftKey, hostId, eligible, launch } = draft;
   const [client, setClient] = useState<SlotClient | null>(null);
-  const host = useHostDirectoryEntry(edited && eligible ? hostId : null);
+  const connectTo = edited && eligible ? hostId : null;
   useEffect(() => {
     if (draftKey === null) return;
     slotsByDraftKey.set(draftKey, slot);
@@ -408,25 +404,29 @@ export function useNewChatPrestart(
   useEffect(() => () => slot.release(), [slot]);
   // Keyed by host: a client is only ever reported for the host it was built
   // for, never a previous host's while the next one's is acquired.
-  return host === null
+  return connectTo === null
     ? null
     : createElement(NewChatPrestartConnection, {
-        key: host.hostId,
-        host,
+        key: connectTo,
+        hostId: connectTo,
         onClient: setClient,
       });
 }
 
+/**
+ * The stream transport the app already holds for `hostId` while the window
+ * follows that host, or that host's own shared one: an early start never
+ * dials a socket of its own beside the app's to the same machine.
+ */
 function NewChatPrestartConnection(props: {
-  readonly host: HostDirectoryEntry;
+  readonly hostId: string;
   readonly onClient: Dispatch<SetStateAction<SlotClient | null>>;
 }): null {
-  const { host, onClient } = props;
-  const hostId = host.hostId;
-  const auth = useStreamAuthRevalidator();
-  const binding = useHostStreamClientBindingFor(host, auth);
+  const { hostId, onClient } = props;
+  const surface = useSurfaceHostStreamBinding(hostId);
+  const binding = surface?.hostId === hostId ? surface : null;
   const support = useStreamMethodSupportFor(
-    binding?.client ?? null,
+    binding?.wsStreamClient ?? null,
     DRAFT_PRESTART_METHOD,
   );
   useEffect(() => {

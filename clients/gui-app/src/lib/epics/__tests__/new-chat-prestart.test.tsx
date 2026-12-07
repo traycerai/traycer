@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { act, cleanup } from "@testing-library/react";
-import type { HostStreamClientBinding } from "@/hooks/host/use-host-stream-client-for";
+import type { StreamRuntimeBinding } from "@/lib/host/stream-runtime-context";
 import {
   clearPrestartHosts,
   installPrestartHost,
@@ -33,7 +33,7 @@ const clients = {
 function installHost(
   hostId: string,
   client: FakePrestartClient,
-): HostStreamClientBinding {
+): StreamRuntimeBinding {
   return installPrestartHost(hostId, client, pins);
 }
 

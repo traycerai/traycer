@@ -24,7 +24,7 @@ import type {
   StreamMethodSupport,
 } from "@traycer-clients/shared/host-transport/ws-stream-client";
 import type { StreamParamsProvider } from "@traycer-clients/shared/host-transport/i-stream-client";
-import type { HostStreamClientBinding } from "@/hooks/host/use-host-stream-client-for";
+import type { StreamRuntimeBinding } from "@/lib/host/stream-runtime-context";
 import type { NewChatLaunch } from "@/lib/epics/new-chat-prestart";
 
 export const PRESTART_METHOD = "chat.draftPrestart.subscribe";
@@ -184,19 +184,23 @@ export class FakePrestartClient implements IHostStreamClient<HostStreamRpcRegist
   reconnectAll(_reason: string, _options: ReconnectAllOptions): void {}
 }
 
-/** A binding over `client` whose transport pins are counted by `pins`. */
+/** `hostId`'s transport over `client`, its retains counted by `pins`. */
 export function prestartBinding(
+  hostId: string,
   client: FakePrestartClient,
   pins: { held: number },
-): HostStreamClientBinding {
+): StreamRuntimeBinding {
   return {
-    client,
-    transportKey: client.instanceId,
-    pin: () => {
+    wsStreamClient: client,
+    hostId,
+    retain: () => {
       pins.held += 1;
-    },
-    unpin: () => {
-      pins.held -= 1;
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        pins.held -= 1;
+      };
     },
   };
 }
