@@ -2096,7 +2096,10 @@ export function projectChatServerFrameForVersion(
       projectFeedbackDraftFrame(
         projectProviderSelectionFrame(
           projectQueuedWorktreeIntentFrame(
-            projectSandboxSetupProposalFrame(frame, negotiated),
+            projectSandboxSetupProposalFrame(
+              projectSandboxFrame(frame, negotiated),
+              negotiated,
+            ),
             negotiated,
           ),
           negotiated,
@@ -2151,13 +2154,32 @@ function dropSandboxSetupProposalBlocks(row: unknown): unknown {
   return blocks.length === original.length ? row : { ...row, blocks };
 }
 
-function dropSandboxSetupProposalContainer(value: unknown): unknown {
-  if (!isRecord(value) || !Array.isArray(value.messages)) return value;
-  const original = value.messages;
-  const messages = original.map(dropSandboxSetupProposalBlocks);
-  return messages.every((row, index) => row === original[index])
-    ? value
-    : { ...value, messages };
+/** Applies a message-row projection to a range's and a snapshot's transcript. */
+function projectTranscriptRows(
+  frame: ProjectedChatSubscribeServerFrame,
+  projectRow: (row: unknown) => unknown,
+): ProjectedChatSubscribeServerFrame {
+  const projectContainer = (value: unknown): unknown => {
+    if (!isRecord(value) || !Array.isArray(value.messages)) return value;
+    const original = value.messages;
+    const messages = original.map(projectRow);
+    return messages.every((row, index) => row === original[index])
+      ? value
+      : { ...value, messages };
+  };
+  if (frame.kind === "range") {
+    const range = projectContainer(frame.range);
+    return range === frame.range ? frame : { ...frame, range };
+  }
+  if (frame.kind !== "snapshot" || !isRecord(frame.snapshot)) return frame;
+  const original = frame.snapshot;
+  const chat = projectContainer(original.chat);
+  const tail = projectContainer(original.tail);
+  if (chat === original.chat && tail === original.tail) return frame;
+  const snapshot = { ...original };
+  if (chat !== original.chat) snapshot.chat = chat;
+  if (tail !== original.tail) snapshot.tail = tail;
+  return { ...frame, snapshot };
 }
 
 function projectSandboxSetupProposalFrame(
@@ -2181,17 +2203,50 @@ function projectSandboxSetupProposalFrame(
     const { sandboxSetupProposal: _stamp, ...event } = frame.event;
     return { ...frame, event };
   }
-  if (frame.kind === "range") {
-    const range = dropSandboxSetupProposalContainer(frame.range);
-    return range === frame.range ? frame : { ...frame, range };
+  return projectTranscriptRows(frame, dropSandboxSetupProposalBlocks);
+}
+
+export const CHAT_SUBSCRIBE_SANDBOX_CREATED_MINOR = 50;
+
+// A created sandbox's card is a block the host writes itself, so a peer that
+// cannot draw it is sent none of it: stripped of its stamp it would draw as a
+// stray tool row. Every other stored tool block carries `sandbox: null`, a
+// key such a peer does not know.
+function projectSandboxBlocks(row: unknown): unknown {
+  if (!isRecord(row) || row.role !== "assistant" || !Array.isArray(row.blocks))
+    return row;
+  const original = row.blocks;
+  const blocks = original.flatMap((block: unknown) => {
+    if (!isRecord(block) || block.type !== "tool_call" || !("sandbox" in block))
+      return [block];
+    const { sandbox, ...rest } = block;
+    return isRecord(sandbox) ? [] : [rest];
+  });
+  return blocks.length === original.length &&
+    blocks.every((block, index) => block === original[index])
+    ? row
+    : { ...row, blocks };
+}
+
+function projectSandboxFrame(
+  frame: ProjectedChatSubscribeServerFrame,
+  negotiated: SchemaVersion | null,
+): ProjectedChatSubscribeServerFrame {
+  if (
+    negotiated?.major === 1 &&
+    negotiated.minor >= CHAT_SUBSCRIBE_SANDBOX_CREATED_MINOR
+  )
+    return frame;
+  // The host drops a stamped completion for such a peer before this
+  // projection (it cannot return no frame); this only keeps an unknown key
+  // off the wire if one gets here.
+  if (
+    frame.kind === "blockDelta" &&
+    isRecord(frame.event) &&
+    "sandbox" in frame.event
+  ) {
+    const { sandbox: _sandbox, ...event } = frame.event;
+    return { ...frame, event };
   }
-  if (frame.kind !== "snapshot" || !isRecord(frame.snapshot)) return frame;
-  const original = frame.snapshot;
-  const chat = dropSandboxSetupProposalContainer(original.chat);
-  const tail = dropSandboxSetupProposalContainer(original.tail);
-  if (chat === original.chat && tail === original.tail) return frame;
-  const snapshot = { ...original };
-  if (chat !== original.chat) snapshot.chat = chat;
-  if (tail !== original.tail) snapshot.tail = tail;
-  return { ...frame, snapshot };
+  return projectTranscriptRows(frame, projectSandboxBlocks);
 }

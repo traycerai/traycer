@@ -262,6 +262,56 @@ describe("TeamTextItems on a phone", () => {
     expect(previewButton("NODE_ENV", "next")).toBeTruthy();
   });
 
+  it("shows a saved key-shaped value in the preview and sheet and saves an edit", async () => {
+    const keyShaped = "sk-ant-fixture1234567890example";
+    let items = [
+      configurationItem({
+        kind: "variable",
+        key: "ANTHROPIC_API_KEY",
+        os: "linux",
+        value: { value: keyShaped },
+        revision: 4,
+      }),
+    ];
+    const harness = mountTeamPage(poolSource("editor"), {
+      "environment.configuration.items": () => ({ items }),
+      "environment.configuration.items.put": () => {
+        items = [
+          configurationItem({
+            kind: "variable",
+            key: "ANTHROPIC_API_KEY",
+            os: "linux",
+            value: { value: "sk-ant-replaced0987654321" },
+            revision: 5,
+          }),
+        ];
+        return saved(5);
+      },
+    });
+    renderPhone(<TextItemsPage />, harness);
+    await screen.findByRole("region", { name: "ANTHROPIC_API_KEY · Linux" });
+    const dialog = await openPreview("ANTHROPIC_API_KEY", keyShaped);
+    const field = within(dialog).getByLabelText("Value for ANTHROPIC_API_KEY");
+    expect(field).toHaveProperty("value", keyShaped);
+    fireEvent.change(field, { target: { value: "sk-ant-replaced0987654321" } });
+    const save = within(dialog).getByRole("button", { name: "Save" });
+    expect(save).toHaveProperty("disabled", false);
+
+    await userEvent.click(save);
+
+    await expectUnlocked();
+    expect(harness.paramsOf("environment.configuration.items.put")).toEqual([
+      {
+        environmentId: "env-a",
+        kind: "variable",
+        key: "ANTHROPIC_API_KEY",
+        os: "linux",
+        revision: 4,
+        value: { value: "sk-ant-replaced0987654321" },
+      },
+    ]);
+  });
+
   it("uses the other OS row's shown revision after discarding a same-key draft", async () => {
     let items = [
       variable("development", 4, "any"),
