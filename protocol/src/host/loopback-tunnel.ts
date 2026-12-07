@@ -22,7 +22,17 @@
  *    re-checks edit access on every stream, and answers a refusal with a
  *    per-stream FATAL carrying one of the codes below.
  *
- * The client refuses the stream locally unless the host advertised
+ * A desktop's real tabs reach their home computer's loopback through a second
+ * stream, `loopbackTunnel.openForSession`, with the same frames and window and
+ * no grant: it names only the port and address. The host admits it when the
+ * session it rides is a person this computer allows - opened over the relay
+ * with that person's own token, holding a seat that may open a terminal here,
+ * and one the host's door would still admit now - read in memory at every
+ * stream. Anything else is {@link LOOPBACK_NOT_ADMITTED_CODE}; a refused port
+ * is {@link LOOPBACK_TARGET_REFUSED_CODE}. No grant code appears on it, and it
+ * ends with its session.
+ *
+ * The client refuses either stream locally unless the host advertised
  * `SESSION_CAPABILITY_TUNNEL_STREAMS` in that session's `openAck`; method
  * presence comes from the negotiated manifest, so the phone shows the action
  * only when both verbs and the stream are there.
@@ -34,6 +44,7 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
   hostTunnelClientFrameSchema,
   hostTunnelServerFrameSchema,
+  LOOPBACK_SESSION_TUNNEL_OPEN_METHOD,
   LOOPBACK_TUNNEL_OPEN_METHOD,
 } from "@traycer/protocol/host/tunnel-stream";
 
@@ -56,8 +67,9 @@ export const LOOPBACK_NO_EDIT_ACCESS_CODE = "LOOPBACK_NO_EDIT_ACCESS";
 
 /**
  * FATAL `code` when the stream names a port the host refuses (one of its own
- * control ports) or one nothing answers on, in the family or families its
- * `address` names. Fails this connection only; the grant stays.
+ * control ports, or a published DevTools port) or one nothing answers on, in
+ * the family or families its `address` names. Fails this connection only; on
+ * `loopbackTunnel.open` the grant stays.
  */
 export const LOOPBACK_TARGET_REFUSED_CODE = "LOOPBACK_TARGET_REFUSED";
 
@@ -67,6 +79,13 @@ export const LOOPBACK_TARGET_REFUSED_CODE = "LOOPBACK_TARGET_REFUSED";
  * An outage is not a refusal, so it must read as neither of those.
  */
 export const LOOPBACK_ACCESS_UNAVAILABLE_CODE = "LOOPBACK_ACCESS_UNAVAILABLE";
+
+/**
+ * FATAL `code` on `loopbackTunnel.openForSession` when the session it rides
+ * may not use this computer now. In practice the host is closing that session
+ * at the same moment.
+ */
+export const LOOPBACK_NOT_ADMITTED_CODE = "LOOPBACK_NOT_ADMITTED";
 
 export const loopbackPortSchema = lazySchema(() =>
   z.number().int().min(1).max(65_535),
@@ -156,9 +175,9 @@ export const loopbackGrantReleaseV10 = defineRpcContract({
 });
 
 /**
- * `epicId` rides at the top level, as on `host.tunnel.open`, because the
- * editor-role gate and the communication-graph capture read it there; one
- * that is not the grant's task is refused as {@link LOOPBACK_GRANT_GONE_CODE}.
+ * `epicId` rides at the top level, as on `host.tunnel.open`; the host's grant
+ * service is its only reader, and one that is not the grant's task is refused
+ * as {@link LOOPBACK_GRANT_GONE_CODE}.
  */
 export const loopbackTunnelOpenRequestSchema = lazySchema(() =>
   z
@@ -179,6 +198,27 @@ export const loopbackTunnelOpenV10 = defineStreamRpcContract({
   method: LOOPBACK_TUNNEL_OPEN_METHOD,
   schemaVersion: { major: 1, minor: 0 } as const,
   openRequestSchema: loopbackTunnelOpenRequestSchema,
+  serverFrameSchema: hostTunnelServerFrameSchema,
+  clientFrameSchema: hostTunnelClientFrameSchema,
+});
+
+export const loopbackTunnelOpenForSessionRequestSchema = lazySchema(() =>
+  z
+    .object({
+      /** The loopback port on the host this connection reaches. */
+      port: loopbackPortSchema,
+      address: loopbackAddressSchema,
+    })
+    .strict(),
+);
+export type LoopbackTunnelOpenForSessionRequest = z.infer<
+  typeof loopbackTunnelOpenForSessionRequestSchema
+>;
+
+export const loopbackTunnelOpenForSessionV10 = defineStreamRpcContract({
+  method: LOOPBACK_SESSION_TUNNEL_OPEN_METHOD,
+  schemaVersion: { major: 1, minor: 0 } as const,
+  openRequestSchema: loopbackTunnelOpenForSessionRequestSchema,
   serverFrameSchema: hostTunnelServerFrameSchema,
   clientFrameSchema: hostTunnelClientFrameSchema,
 });

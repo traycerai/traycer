@@ -618,7 +618,7 @@ export const SESSION_CAPABILITY_RESUME = "session.resume";
 
 /**
  * Advertised in `openAck.capabilities` by a host that serves tunnel streams
- * (`host.tunnel.open`, see `host-transport/remote/tunnel-stream.ts`). A tunnel rides
+ * (`streamMethodIsTunnel`, see `host-transport/remote/tunnel-stream.ts`). A tunnel rides
  * the ordinary SUBSCRIBE / STREAM_FRAME / CLOSE frames, so the tag changes no
  * frame format; what it declares is the per-stream credit discipline inside
  * that stream. A dialer refuses to open a tunnel against a host that did not
