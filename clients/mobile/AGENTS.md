@@ -156,8 +156,9 @@ device. Android sets no `android:screenOrientation`.
   `beforeSend` rebuilds every event from an allow-list: the exception's type,
   its wording as written (email addresses masked) and the stack, threads
   with their names, the page's approved `device` / `os` / `app` fields plus
-  the memory readings the SDK takes, the `commit` and `webview` tags,
-  lifecycle breadcrumbs, binary paths cut to the file name, and
+  the memory readings the SDK takes (Android: `memory_size`, `free_memory`,
+  `low_memory`), the `commit` and `webview` tags, lifecycle breadcrumbs,
+  binary paths cut to the file name, and
   `sdk.settings.infer_ip: "never"` (without it Sentry stores the IP of an
   Apple event; Android's SDK sends no such setting and no IP is stored for
   its events). Only emails are masked, so native code that throws or traps
