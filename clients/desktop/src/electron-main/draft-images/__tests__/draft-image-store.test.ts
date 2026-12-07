@@ -518,7 +518,7 @@ describe("DraftImageStore", () => {
   it("keeps an image a put acknowledged in its turn, though it was asked for before the pass began", async () => {
     const orphan = image("orphan");
     const other = image("written first");
-    const store = await openStore(noRoots);
+    const store = await openStore(() => [other.hash]);
     await store.put(orphan.hash, orphan.bytes, 0);
     const writing = Promise.withResolvers<void>();
     const written = Promise.withResolvers<void>();
@@ -532,12 +532,14 @@ describe("DraftImageStore", () => {
 
     // Waits for its turn behind the write in progress.
     const again = store.put(orphan.hash, orphan.bytes, 0);
-    const pass = store.collect(rootsNothing);
+    const poll = vi.fn(rootsNothing);
+    const pass = store.collect(poll);
     written.resolve();
 
     expect(await first).toEqual({ kind: "stored" });
     expect(await again).toEqual({ kind: "stored" });
     expect(await pass).toEqual({ kind: "collected", hashes: [] });
+    expect(poll.mock.calls).toEqual([[new Set([orphan.hash])]]);
     expect(await readdir(directory)).toContain(orphan.hash);
   });
 
