@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   act,
   cleanup,
@@ -36,7 +36,11 @@ function harnessEntry(
 function renderRowsState(
   props: Omit<
     Parameters<typeof ModelRowsState>[0],
-    "onOpenProviderSettings" | "onOpenHostUpdates"
+    | "onOpenProviderSettings"
+    | "onOpenHostUpdates"
+    | "onSignInProfile"
+    | "onChooseAccount"
+    | "onRetryModels"
   >,
 ): void {
   render(
@@ -45,6 +49,9 @@ function renderRowsState(
         ...props,
         onOpenProviderSettings: () => undefined,
         onOpenHostUpdates: () => undefined,
+        onSignInProfile: null,
+        onChooseAccount: null,
+        onRetryModels: null,
       })}
     </TooltipProvider>,
   );
@@ -268,4 +275,196 @@ describe("<ModelRowsState /> catalog and model failure report actions", () => {
     expect(screen.queryByText("Couldn't load providers")).toBeNull();
     expect(screen.queryByRole("button", { name: "Report issue" })).toBeNull();
   });
+});
+
+describe("<ModelRowsState /> refusal rows for the browsed account", () => {
+  afterEach(() => {
+    cleanup();
+    useDesktopDialogStore.setState({ reportIssueAvailable: false });
+  });
+
+  const MISSING = "That profile no longer exists. Choose a profile.";
+  const NOT_READY =
+    "The selected provider profile is not ready yet. Try again shortly.";
+
+  interface Callbacks {
+    readonly onSignInProfile: (() => void) | null;
+    readonly onChooseAccount: (() => void) | null;
+    readonly onRetryModels: (() => void) | null;
+  }
+
+  function renderRefusal(
+    code: HostRpcError["code"],
+    message: string,
+    callbacks: Callbacks,
+  ): void {
+    act(() => {
+      useDesktopDialogStore.setState({ reportIssueAvailable: true });
+    });
+    render(
+      <TooltipProvider>
+        {ModelRowsState({
+          catalogLoading: false,
+          catalogError: false,
+          hostUnavailableLabel: null,
+          hasQuery: false,
+          activeProvider: harnessEntry({
+            modelsError: new HostRpcError({
+              code,
+              message,
+              requestId: "req-1",
+              method: "agent.gui.listModels",
+              fatalDetails: null,
+            }),
+          }),
+          rowsCount: 0,
+          activeProviderState: null,
+          terminalLoginSurface: null,
+          runTargetHostId: null,
+          onClosePicker: () => undefined,
+          onOpenProviderSettings: () => undefined,
+          onOpenHostUpdates: () => undefined,
+          ...callbacks,
+        })}
+      </TooltipProvider>,
+    );
+  }
+
+  const cases: ReadonlyArray<{
+    readonly code: HostRpcError["code"];
+    readonly message: string;
+    readonly button: string;
+    readonly callback: keyof Callbacks;
+  }> = [
+    {
+      code: "signed-out-by-person",
+      message: "Needs a sign-in",
+      button: "Sign in",
+      callback: "onSignInProfile",
+    },
+    {
+      code: "removed-by-person",
+      message: 'No profile "p-1" is registered for provider "claude".',
+      button: "Choose an account",
+      callback: "onChooseAccount",
+    },
+    {
+      code: "PROFILE_NOT_FOUND",
+      message: MISSING,
+      button: "Choose an account",
+      callback: "onChooseAccount",
+    },
+    {
+      code: "PROFILE_DISABLED",
+      message: "Profile disabled — enable it or choose another profile",
+      button: "Choose an account",
+      callback: "onChooseAccount",
+    },
+    {
+      code: "PROFILE_NOT_INHERITED",
+      message:
+        "The source account could not be inherited on this computer. Select a profile explicitly.",
+      button: "Choose an account",
+      callback: "onChooseAccount",
+    },
+    {
+      code: "E_INVALID_ARGUMENT",
+      message: MISSING,
+      button: "Choose an account",
+      callback: "onChooseAccount",
+    },
+    {
+      code: "E_INVALID_ARGUMENT",
+      message: NOT_READY,
+      button: "Try again",
+      callback: "onRetryModels",
+    },
+    {
+      code: "RPC_ERROR",
+      message: "Was removed",
+      button: "Choose an account",
+      callback: "onChooseAccount",
+    },
+    {
+      code: "PROFILE_NOT_READY",
+      message: NOT_READY,
+      button: "Try again",
+      callback: "onRetryModels",
+    },
+    {
+      code: "RPC_ERROR",
+      message: NOT_READY,
+      button: "Try again",
+      callback: "onRetryModels",
+    },
+  ];
+
+  it.each(cases)(
+    "gives $code its $button button and no report icon",
+    ({ code, message, button, callback }) => {
+      const handlers = {
+        onSignInProfile: vi.fn(),
+        onChooseAccount: vi.fn(),
+        onRetryModels: vi.fn(),
+      };
+      renderRefusal(code, message, handlers);
+
+      expect(screen.getByText(message)).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Report issue" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: button }));
+
+      for (const [name, handler] of Object.entries(handlers)) {
+        expect(handler).toHaveBeenCalledTimes(name === callback ? 1 : 0);
+      }
+    },
+  );
+
+  // One code per button: every refusal with a null callback takes the same branch.
+  it.each(
+    cases.filter((refusal) =>
+      [
+        "signed-out-by-person",
+        "PROFILE_NOT_FOUND",
+        "PROFILE_NOT_READY",
+      ].includes(refusal.code),
+    ),
+  )(
+    "shows the $code sentence with no button and no report icon when its callback is null",
+    ({ code, message }) => {
+      renderRefusal(code, message, {
+        onSignInProfile: null,
+        onChooseAccount: null,
+        onRetryModels: null,
+      });
+
+      expect(screen.getByText(message)).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Report issue" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: "Choose an account" }),
+      ).toBeNull();
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    },
+  );
+
+  it.each([
+    ["E_INVALID_ARGUMENT", "Something else went wrong"],
+    ["RPC_ERROR", "Something else went wrong"],
+    ["RPC_ERROR", ""],
+  ] as const)(
+    "keeps the report row for %s with the message %j",
+    (code, message) => {
+      renderRefusal(code, message, {
+        onSignInProfile: () => undefined,
+        onChooseAccount: () => undefined,
+        onRetryModels: () => undefined,
+      });
+
+      screen.getByRole("button", { name: "Report issue" });
+      expect(
+        screen.queryByRole("button", { name: "Choose an account" }),
+      ).toBeNull();
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    },
+  );
 });

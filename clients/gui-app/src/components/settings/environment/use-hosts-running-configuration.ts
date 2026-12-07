@@ -5,6 +5,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import { useConfigurationHostListQuery } from "@/hooks/environment/use-configuration-host-list-query";
+import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { localPickerRow } from "@/components/settings/environment/environment-picker-model";
 import {
   hostsRunningConfiguration,
@@ -65,6 +66,13 @@ export interface HostsRunningConfigurationRead {
    * given after it asked watches this entry's successes.
    */
   readonly listEntryHash: string | null;
+  /**
+   * `listEntryHash` while the list can be read: the entry counts its refusals
+   * on that one entry, and starts over when it changes.
+   */
+  readonly refusalIdentity: string | null;
+  /** Authority refusals the read has recorded; the entry ends a wait on a new one. */
+  readonly refusalCount: number;
 }
 
 /** {@link useHostsRunningConfiguration}, with the read behind it. */
@@ -136,6 +144,19 @@ export function useHostsRunningConfigurationRead(
     (personalTarget && personal.resolved && environmentId === null)
   )
     state = "failed";
+  // Hashed by the client, as the cache files it: the app replaces
+  // TanStack's `queryKeyHashFn`.
+  const listEntryHash =
+    environmentId === null
+      ? null
+      : queryClient.defaultQueryOptions({
+          queryKey: environmentCloudQuery(
+            "environment.host.list",
+            { environmentId },
+            viewerId,
+            [],
+          ).queryKey,
+        }).queryHash;
   return {
     membership: {
       hosts: model.hosts,
@@ -146,19 +167,30 @@ export function useHostsRunningConfigurationRead(
       readFailed: list.isError && !list.isFetching,
       retry,
     },
-    // Hashed by the client, as the cache files it: the app replaces
-    // TanStack's `queryKeyHashFn`.
-    listEntryHash:
-      environmentId === null
-        ? null
-        : queryClient.defaultQueryOptions({
-            queryKey: environmentCloudQuery(
-              "environment.host.list",
-              { environmentId },
-              viewerId,
-              [],
-            ).queryKey,
-          }).queryHash,
+    listEntryHash,
+    ...listRefusals(list, listEntryHash),
+  };
+}
+
+/**
+ * Only a read the query can make answers: with its cloud gate closed, a
+ * cached refusal is not a new one.
+ */
+function listRefusals(
+  list: {
+    readonly isEnabled: boolean;
+    readonly error: HostRpcError | null;
+    readonly errorUpdateCount: number;
+  },
+  listEntryHash: string | null,
+): Pick<HostsRunningConfigurationRead, "refusalIdentity" | "refusalCount"> {
+  if (!list.isEnabled) return { refusalIdentity: null, refusalCount: 0 };
+  const refused =
+    list.error !== null &&
+    environmentReadData({ data: true, error: list.error }) === undefined;
+  return {
+    refusalIdentity: listEntryHash,
+    refusalCount: refused ? list.errorUpdateCount : 0,
   };
 }
 

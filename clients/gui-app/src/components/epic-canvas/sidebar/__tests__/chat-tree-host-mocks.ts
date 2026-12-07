@@ -64,21 +64,11 @@ export const ownerPrReferencesMock = {
 
 export async function notificationIndicatorsMock(
   importOriginal: Importer<
-    typeof import("@/hooks/notifications/use-host-notification-indicators-query")
+    typeof import("@/hooks/notifications/use-fleet-notification-indicators")
   >,
 ) {
   const actual = await importOriginal();
-  const { EMPTY_INDICATOR_STATE_RESPONSE } =
-    await import("@/stores/notifications/notification-indicator-state");
-  const frozen = {
-    data: EMPTY_INDICATOR_STATE_RESPONSE,
-    copy: { kind: "released" as const },
-    isPending: false,
-    isFetching: false,
-    error: null,
-    refetch: (): Promise<void> => Promise.resolve(),
-  } as const;
-  return { ...actual, useHostNotificationIndicators: () => frozen };
+  return { ...actual, useFleetNotificationIndicators: () => [] };
 }
 
 export async function hostReachabilityMock(

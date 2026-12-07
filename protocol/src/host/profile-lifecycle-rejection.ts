@@ -1,42 +1,72 @@
 /**
- * The host refuses a request that names a managed profile it cannot use with
- * one of four fixed messages, sent under the wire code `RPC_ERROR`
- * (`transport/rpc/handler.ts`'s invalid managed-profile selection arm). The
- * error classes live host-side only (`profile-resolver.ts`) and the envelope
- * carries just `{ code, message }`, so a client recognizes the family by these
- * templates - the only client-observable signal. Each pattern allows the
- * interpolated profile and provider ids and anything the host appends after
- * the first sentence (for example the retained-worktree disclosure
- * `agent-tui-prepare-launch-resolver.ts` adds).
+ * How a host refuses a request that names a managed profile it cannot use,
+ * and how a client recognizes that refusal (`transport/rpc/handler.ts`'s
+ * profile arms).
  *
- * Coupled by construction to the constructors of `ProfileNotFoundError`,
+ * A host answers a caller that lists
+ * `CLIENT_CAPABILITY_PROFILE_REFUSAL_CODES_V1` with a code for the account's
+ * state (`PROFILE_NOT_FOUND`, `PROFILE_DISABLED`, `PROFILE_NOT_READY`,
+ * `PROFILE_NOT_INHERITED`) and a sentence that names no account. Any other
+ * caller gets the same sentence under the older code: `E_INVALID_ARGUMENT`
+ * for an unknown, removed-folder or still-pending account, `RPC_ERROR` for
+ * the rest. An account a person removed is refused under `removed-by-person`
+ * with the unknown-profile template, which names the account's id.
+ *
+ * Older hosts send four fixed templates under `RPC_ERROR`, recognized here by
+ * message. Each pattern allows the interpolated profile and provider ids and
+ * anything the host appends after the first sentence (for example the
+ * retained-worktree disclosure `agent-tui-prepare-launch-resolver.ts` adds).
+ * The templates are coupled to the constructors of `ProfileNotFoundError`,
  * `ProfileTombstonedError`, `ProfileSetupPendingError` and
- * `ProfileNotSupportedByProviderError` in the host's `profile-resolver.ts`:
- * change a template there and here together. Users: the GUI's TUI-fork
- * rejection view (`gui-app/src/lib/tui-fork-profile-rejection.ts`) and the
- * CLI's host-error mapper (`traycer-cli/src/internal/host-rpc.ts`). The calling
- * host also classifies a dialed refusal before adding the destination to its
- * message.
+ * `ProfileNotSupportedByProviderError` in the host's `profile-resolver.ts`.
+ *
+ * Users: the CLI's host-error mapper (`traycer-cli/src/internal/host-rpc.ts`),
+ * the GUI model picker's refusal row
+ * (`gui-app/src/components/home/pickers/harness-model-picker-empty.tsx`), and
+ * a calling host, which classifies a dialed refusal before adding the
+ * destination to its message.
  */
-const UNKNOWN_PROFILE_MESSAGE_PATTERN =
-  /^No profile ".*" is registered for provider ".*"\./;
-
 const PROFILE_LIFECYCLE_MESSAGE_PATTERNS: ReadonlyArray<RegExp> = [
-  UNKNOWN_PROFILE_MESSAGE_PATTERN,
+  /^No profile ".*" is registered for provider ".*"\./,
   /^Profile ".*" for provider ".*" was removed and can no longer be used\./,
   /^Profile ".*" for provider ".*" is still completing setup and cannot be used yet\./,
   /^Provider ".*" does not support managed profiles\./,
 ];
 
 /**
- * True only for an `RPC_ERROR` whose message is one of the four profile
- * lifecycle templates. Any other code, including `E_INVALID_ARGUMENT`, is
- * false: the family is recognized by the code the host sends it under today.
+ * The sentence a host gives for an account that no longer exists. A client
+ * prints it for an account a person removed, whose refusal from a host names
+ * the account's id.
+ */
+export const MISSING_PROFILE_MESSAGE =
+  "That profile no longer exists. Choose a profile.";
+
+/**
+ * The sentence a host gives for an account that is not ready yet: under
+ * `RPC_ERROR` while it installs, under `E_INVALID_ARGUMENT` while its setup is
+ * pending, from a host that sends this client no code of its own.
+ */
+export const PROFILE_NOT_READY_MESSAGE =
+  "The selected provider profile is not ready yet. Try again shortly.";
+
+/**
+ * A host's label for a model list refused because its account was removed:
+ * under `removed-by-person` for a person's removal, and under `RPC_ERROR` for
+ * a retired folder.
+ */
+export const PROFILE_REMOVED_LABEL = "Was removed";
+
+/**
+ * True for a refusal of an account that is gone or not usable yet: the
+ * `PROFILE_NOT_FOUND` or `PROFILE_NOT_READY` code, or an older host's
+ * `RPC_ERROR` whose message is one of the four lifecycle templates. Any other
+ * code, including `E_INVALID_ARGUMENT`, is false.
  */
 export function isProfileLifecycleRejection(
   code: string,
   message: string,
 ): boolean {
+  if (code === "PROFILE_NOT_FOUND" || code === "PROFILE_NOT_READY") return true;
   if (code !== "RPC_ERROR") return false;
   return PROFILE_LIFECYCLE_MESSAGE_PATTERNS.some((pattern) =>
     pattern.test(message),
@@ -44,15 +74,14 @@ export function isProfileLifecycleRejection(
 }
 
 /**
- * For the CLI and its routed create, so the refusal prints the unknown-profile
- * sentence. The GUI keeps its own removed-profile handling.
+ * True for a refusal of an account a person removed. Its code alone decides,
+ * whatever the sentence; the sentence is not read and stays in the signature
+ * for the callers that pass it. The CLI prints {@link MISSING_PROFILE_MESSAGE}
+ * for it; the GUI keeps its own removed-profile handling.
  */
 export function isRemovedProfileRefusal(
   code: string,
-  message: string,
+  _message: string,
 ): boolean {
-  return (
-    code === "removed-by-person" &&
-    UNKNOWN_PROFILE_MESSAGE_PATTERN.test(message)
-  );
+  return code === "removed-by-person";
 }
