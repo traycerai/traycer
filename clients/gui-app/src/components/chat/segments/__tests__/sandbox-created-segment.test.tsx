@@ -1,3 +1,10 @@
+import {
+  RouterContextProvider,
+  RouterProvider,
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+} from "@tanstack/react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -26,6 +33,10 @@ import {
   ChatStatusReadOnlyContext,
   ChatViewerContext,
 } from "@/components/chat/chat-status-capabilities";
+import { SandboxDetailsDrawerHost } from "@/components/hosts/sandbox-details-drawer";
+import { SandboxesSettingsPanel } from "@/components/settings/panels/sandboxes-settings-panel";
+import { useSettingsAnchorReveal } from "@/components/settings/use-settings-anchor-reveal";
+import { useApplyRequestedSandboxesConfiguration } from "@/hooks/sandboxes/use-apply-requested-sandboxes-configuration";
 import { ToolSegment } from "@/components/chat/segments/tool-segment";
 import { configurationItem } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import {
@@ -39,6 +50,15 @@ import {
 } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { sandboxListQueryOptions } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { sandboxQueryKeys } from "@/lib/query-keys";
+import { teamSubscription } from "@/lib/sandboxes/__tests__/auth-user-fixture";
+import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
+import { systemTabOverlaySearchSchema } from "@/lib/system-tab-overlay-search";
+import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { closeSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
+import { resetSandboxesPage } from "@/stores/sandboxes/sandboxes-page-store";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { useSystemTabModalState } from "@/stores/tabs/use-system-tab-modal";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   composerSurfaceKey,
@@ -48,13 +68,11 @@ import { useEndedSandboxHostsStore } from "@/stores/sandboxes/ended-sandbox-host
 
 const NOW = 1_800_000_000_000;
 const PERSONAL_ENV = "env-personal";
+const TEAM_ENV = "env-team";
 const SURFACE = composerSurfaceKey("window-test");
 
-// The auth service is the network boundary; the router is navigation's.
 const boundary = vi.hoisted(() => ({
   binding: { current: null as FakeSandboxBinding | null },
-  navigate: vi.fn(),
-  activateTab: vi.fn(),
 }));
 
 vi.mock("@/lib/host", async (importOriginal) => ({
@@ -82,22 +100,13 @@ vi.mock("@/hooks/home-focus/use-focus-model", async () => {
 vi.mock("@/hooks/host/use-composer-surface-host-pin", () => ({
   useComposerSurfaceHostKey: () => SURFACE,
 }));
-vi.mock("@tanstack/react-router", () => ({
-  useNavigate: () => boundary.navigate,
-  // A failed action's line can open a link, which reads the router.
-  useRouter: () => ({ navigate: boundary.navigate }),
-}));
-vi.mock("@/lib/tab-navigation", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/tab-navigation")>()),
-  activateTabIntent: boundary.activateTab,
-}));
-vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
-  useSystemTabModalActions: () => ({ close: vi.fn() }),
-}));
-vi.mock("@/providers/use-runner-host", () => ({
-  useRunnerHost: () => ({ signInUrl: "https://example.test" }),
-  useRunnerHostOrNull: () => ({ signInUrl: "https://example.test" }),
-}));
+vi.mock("@/providers/use-runner-host", () => {
+  const runner = {
+    signInUrl: "https://example.test",
+    refreshHostFleet: () => Promise.resolve(),
+  };
+  return { useRunnerHost: () => runner, useRunnerHostOrNull: () => runner };
+});
 
 const PERSONAL: EnvironmentDescriptorV11 = {
   environmentId: PERSONAL_ENV,
@@ -128,6 +137,8 @@ beforeEach(() => {
     // A person on no team, so a row with no creator is Personal's.
     fetchAuthenticatedUser: () =>
       Promise.resolve(createAuthenticatedUserFixture(undefined)),
+    getSandboxCost: () => Promise.resolve(refusal(404, "sandbox_not_found")),
+    getSandboxCosts: () => Promise.resolve(refusal(404, "sandbox_not_found")),
     listEnvironments: () =>
       Promise.resolve({ kind: "ok", list: { environments: [PERSONAL] } }),
     environmentCloud: () => ({
@@ -144,8 +155,11 @@ beforeEach(() => {
       onOriginSignIn: () => true,
     }),
   });
-  boundary.navigate.mockReset();
-  boundary.activateTab.mockReset();
+  closeSandboxDetails();
+  resetSandboxesPage();
+  useSettingsEnvironmentPickStore.setState({ pick: null, acts: 0 });
+  useStagedSandboxStore.setState({ bySurface: {} });
+  useLandingDraftStore.setState({ drafts: [] });
   useSurfaceHostSelectionStore.setState({ selections: {} });
   useEndedSandboxHostsStore.setState({ byHostId: {} });
   useAuthStore.setState({
@@ -257,12 +271,63 @@ function CreateCallRegion(props: { readonly sandboxId: string }): ReactNode {
   );
 }
 
+function SandboxSettingsDestination(): ReactNode {
+  useApplyRequestedSandboxesConfiguration();
+  useSettingsAnchorReveal("sandboxes");
+  return <SandboxesSettingsPanel />;
+}
+
+function SandboxSettingsOverlay(): ReactNode {
+  const { active } = useSystemTabModalState();
+  if (active?.kind !== "settings" || active.section !== "sandboxes")
+    return null;
+  return (
+    <>
+      <SandboxSettingsDestination />
+      <SandboxDetailsDrawerHost />
+    </>
+  );
+}
+
+function chatTile(children: ReactNode): ReactNode {
+  return (
+    <ChatExpansionTestProviders tileInstanceId="sandbox-card-tile">
+      {children}
+    </ChatExpansionTestProviders>
+  );
+}
+
 function mount(children: ReactNode): void {
+  const router = createRouter({
+    routeTree: createRootRoute(),
+    history: createMemoryHistory(),
+  });
   render(
     <QueryClientProvider client={queryClient}>
-      <ChatExpansionTestProviders tileInstanceId="sandbox-card-tile">
-        {children}
-      </ChatExpansionTestProviders>
+      <RouterContextProvider router={router}>
+        {chatTile(children)}
+      </RouterContextProvider>
+    </QueryClientProvider>,
+  );
+}
+
+function mountWithSettings(children: ReactNode): void {
+  const routeTree = createRootRoute({
+    validateSearch: (search) => systemTabOverlaySearchSchema.parse(search),
+    component: () => (
+      <>
+        {chatTile(children)}
+        <SandboxSettingsOverlay />
+      </>
+    ),
+  });
+  const router = createRouter({
+    routeTree,
+    history: createMemoryHistory(),
+  });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
     </QueryClientProvider>,
   );
 }
@@ -363,9 +428,14 @@ describe("the sandbox card of a create call", () => {
         id: "sbx-creating",
         states: ["Creating"],
         elapsed: "42s",
-        buttons: [],
+        buttons: ["Open sbx-creating"],
       },
-      { id: "sbx-failed", states: ["Failed"], elapsed: null, buttons: [] },
+      {
+        id: "sbx-failed",
+        states: ["Failed"],
+        elapsed: null,
+        buttons: ["Open sbx-failed"],
+      },
     ]);
   });
 
@@ -587,25 +657,84 @@ describe("the sandbox card of a create call", () => {
     );
   });
 
-  it("opens a new task on the sandbox's host when Open is pressed", async () => {
-    serveList([row("sbx-open", {})]);
-    mount(<CreateCallRegion sandboxId="sbx-open" />);
+  it.each([
+    {
+      owner: "Personal",
+      environmentId: PERSONAL_ENV,
+      state: "awake",
+      initialPick: { kind: "team", environmentId: TEAM_ENV },
+    },
+    {
+      owner: "team",
+      environmentId: TEAM_ENV,
+      state: "suspended",
+      initialPick: PERSONAL_PICK,
+    },
+  ] as const)(
+    "opens the $owner sandbox's Settings row and details without placing a task",
+    async ({ environmentId, initialPick, state }) => {
+      Object.assign(auth, {
+        fetchAuthenticatedUser: () =>
+          Promise.resolve(
+            createAuthenticatedUserFixture({
+              teamSubscriptions: [teamSubscription(100)],
+            }),
+          ),
+      });
+      auth.getTeamEnvironment.mockResolvedValue({
+        kind: "ok",
+        environmentId: TEAM_ENV,
+      });
+      const sandbox = row("selected-sandbox", { state, environmentId });
+      serveList([
+        sandbox,
+        row("other-sandbox", {
+          environmentId: environmentId === TEAM_ENV ? PERSONAL_ENV : TEAM_ENV,
+        }),
+      ]);
+      useSettingsEnvironmentPickStore.getState().setPick(initialPick);
+      useSurfaceHostSelectionStore
+        .getState()
+        .setSelection(SURFACE, "usual-host");
+      // jsdom cannot report layout visibility for the real row reveal watcher.
+      Object.defineProperty(Element.prototype, "checkVisibility", {
+        configurable: true,
+        value: () => true,
+      });
+      try {
+        mountWithSettings(<CreateCallRegion sandboxId={sandbox.id} />);
+        await userEvent.click(
+          await screen.findByRole("button", {
+            name: `Open ${sandbox.displayName}`,
+          }),
+        );
 
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Open sbx-open" }),
-    );
+        await screen.findByRole("dialog", { name: sandbox.displayName });
+        await waitFor(() => {
+          const list = screen.getByTestId("sandboxes-list");
+          const revealedRow = within(list).getByTestId("sandboxes-row");
+          expect(
+            within(revealedRow).getByText(sandbox.displayName),
+          ).toBeDefined();
+          expect(revealedRow.getAttribute("data-settings-anchor-flash")).toBe(
+            "true",
+          );
+        });
 
-    expect(useSurfaceHostSelectionStore.getState().selections[SURFACE]).toBe(
-      "host-sbx-open",
-    );
-    expect(boundary.activateTab).toHaveBeenCalledExactlyOnceWith(
-      boundary.navigate,
-      { kind: "new-draft", settings: null },
-      undefined,
-    );
-  });
+        expect(useStagedSandboxStore.getState().bySurface).toEqual({});
+        expect(useSurfaceHostSelectionStore.getState().selections).toEqual({
+          [SURFACE]: "usual-host",
+        });
+        expect(useLandingDraftStore.getState().drafts).toEqual([]);
+        expect(auth.runSandboxVerb).not.toHaveBeenCalled();
+        expect(auth.createSandbox).not.toHaveBeenCalled();
+      } finally {
+        Reflect.deleteProperty(Element.prototype, "checkVisibility");
+      }
+    },
+  );
 
-  it("keeps the live state but offers no action on a read-only surface", async () => {
+  it("lets a read-only surface open information and withholds Stop", async () => {
     serveList([row("sbx-readonly", {}), row("sbx-writable", {})]);
     mount(
       <>
@@ -618,7 +747,7 @@ describe("the sandbox card of a create call", () => {
     await screen.findByRole("button", { name: "Open sbx-writable" });
 
     expect(statesOf("sbx-readonly")).toEqual(["Awake"]);
-    expect(buttonsOf("sbx-readonly")).toEqual([]);
+    expect(buttonsOf("sbx-readonly")).toEqual(["Open sbx-readonly"]);
   });
 
   it("shows a failed Stop, with its Retry and Details, on no card that only shows", async () => {
@@ -660,12 +789,12 @@ describe("the sandbox card of a create call", () => {
     ).toBeDefined();
 
     for (const name of ["read-only", "viewer"]) {
-      expect(region(name).queryAllByRole("button")).toEqual([]);
+      expect(buttonsOf(name)).toEqual([`Open ${sandboxId}`]);
       expect(region(name).queryByRole("alert")).toBeNull();
     }
   });
 
-  it("marks an out-of-credits sandbox beside its state and offers no Open", async () => {
+  it("marks an out-of-credits sandbox beside its state and offers details", async () => {
     serveList([
       row("sbx-frozen", { state: "suspended", frozen: true }),
       row("sbx-funded", { state: "suspended" }),
@@ -679,7 +808,7 @@ describe("the sandbox card of a create call", () => {
     await screen.findByRole("button", { name: "Open sbx-funded" });
 
     expect(statesOf("sbx-frozen")).toEqual(["Suspended", "Out of credits"]);
-    expect(buttonsOf("sbx-frozen")).toEqual([]);
+    expect(buttonsOf("sbx-frozen")).toEqual(["Open sbx-frozen"]);
   });
 
   it.each([
