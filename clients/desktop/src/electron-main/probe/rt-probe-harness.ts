@@ -407,18 +407,21 @@ class Harness {
     return window;
   }
 
-  private async createPartition(name: string, proxied: boolean): Promise<ProbePartition> {
+  private async createPartition(name: string, proxied: boolean, proxyDelayMs: number): Promise<ProbePartition> {
     if (this.partitions.has(name)) throw new Error("partition exists");
     const proxy = await this.ensureProxy();
     const created = performance.now();
     const target = ensureBrowserViewSessionForPartition(name);
+    // Row 8: setProxy may be held back so a guest born at once navigates while
+    // its partition still has no proxy; only the gate stands in the way.
+    const held = proxyDelayMs > 0 ? new Promise<void>((resolve) => setTimeout(resolve, proxyDelayMs)) : Promise.resolve();
     const proxyApplied = proxied
-      ? target
+      ? held.then(() => target
           .setProxy({
             mode: "fixed_servers",
             proxyRules: `127.0.0.1:${proxy.port}`,
             proxyBypassRules: "<-loopback>",
-          })
+          }))
           .then(() => Math.round(performance.now() - created))
       : Promise.resolve(0);
     const partition: ProbePartition = {
@@ -472,7 +475,8 @@ class Harness {
         }
         if (args.early && args.url !== null) {
           // Row 8: the page asks to navigate before main is done; the gate must cancel it.
-          void guest.loadURL(args.url).catch(() => undefined);
+          const early = `${args.url}${args.url.includes("?") ? "&" : "?"}early=1`;
+          void guest.loadURL(early).catch(() => undefined);
         }
         await partition.proxyApplied;
       },
@@ -609,7 +613,7 @@ class Harness {
         this.realmMode = args.realmMode === "per-challenge" ? "per-challenge" : "fixed";
         return { realmMode: this.realmMode };
       case "partition": {
-        const partition = await this.createPartition(String(args.name), args.proxied !== false);
+        const partition = await this.createPartition(String(args.name), args.proxied !== false, Number(args.proxyDelayMs ?? 0));
         partition.wrongCredential = args.wrongCredential === true;
         if (args.dnsPrefetchOff === true) {
           // Mode B mitigation under test: every response in this partition says
