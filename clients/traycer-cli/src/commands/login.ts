@@ -7,6 +7,7 @@ import {
   credentialsIdentityFromAuthenticatedUser,
   validateAuthTokenIdentityAccessOnly,
 } from "../../../shared/auth/auth-validation";
+import { TEAM_MEMBERSHIP_REQUIRED_MESSAGE } from "../../../shared/host-transport/local-open-auth";
 import { processReleasedHosts } from "../../../shared/host-transport/released-sign-on";
 import { persistLoginCredentials, runDeviceAuthFlow } from "../auth/login-flow";
 import { config } from "../config";
@@ -93,6 +94,8 @@ function formatSignedIn(
 ): string {
   const identity = user.email || user.name;
   const signedIn = identity ? `Signed in as ${identity}.` : "Signed in.";
+  if (credentialProvision?.kind === "not-a-member")
+    return `${signedIn} ${TEAM_MEMBERSHIP_REQUIRED_MESSAGE}`;
   const note = formatCredentialProvisionNote(credentialProvision);
   if (note === null) return signedIn;
   // The notes are written as clauses for the host commands' `;`-joined

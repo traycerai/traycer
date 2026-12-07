@@ -10,6 +10,7 @@ import {
 import { access } from "node:fs/promises";
 import {
   generationsAgree,
+  readClaimableHostOwnershipViaHttp,
   readHostOwnershipViaHttp,
   readHostOwnershipWithin,
   type HostOwnershipResult,
@@ -623,6 +624,9 @@ export function formatCredentialProvisionNote(
     // helps is signing in again - say that directly.
     case "unauthorized":
       return `host authorization not confirmed - your sign-in is no longer valid. ${SIGN_IN_LATER_HINT}`;
+    // `traycer login` ends on the membership sentence itself; a host command's
+    // summary line points at the doctor, which shows it.
+    case "not-a-member":
     case "error":
       return `host authorization not confirmed - ${nextStep}`;
   }
@@ -895,6 +899,15 @@ function teamTransferNotConfirmed(): CliError {
   });
 }
 
+function teamNotGiven(team: string): CliError {
+  return cliError({
+    code: CLI_ERROR_CODES.HOST_NOT_GIVEN,
+    message: `This computer was not given to ${team}. Run the command again.`,
+    details: null,
+    exitCode: 1,
+  });
+}
+
 /** How long a give keeps re-reading an owner directory that does not answer. */
 const GIVE_OWNER_READ_BUDGET_MS = 30_000;
 
@@ -945,6 +958,32 @@ export async function useInstalledHostTeam(
     ownershipUnconfirmedCliError,
   );
   if (directory.kind === "not-found") {
+    // Only a read that names the computer finds a team's computer for the
+    // account that gave it once that team has removed the account.
+    const claimable = await sendAs(
+      userId,
+      auth,
+      (token) =>
+        readClaimableHostOwnershipViaHttp(
+          auth.authnBaseUrl,
+          token,
+          endpoint.hostId,
+        ),
+      ownershipUnconfirmedCliError,
+    );
+    if (
+      claimable.kind === "ok" &&
+      claimable.host.owner.kind === "team" &&
+      claimable.host.owner.id !== target.ownerId
+    ) {
+      throw cliError({
+        code: CLI_ERROR_CODES.HOST_IN_ANOTHER_TEAM,
+        message:
+          "This computer belongs to another team. Run `traycer host claim` to take it back, then give it again.",
+        details: null,
+        exitCode: 1,
+      });
+    }
     throw cliError({
       code: CLI_ERROR_CODES.INVALID_ARGUMENT,
       message:
@@ -974,6 +1013,7 @@ export async function useInstalledHostTeam(
         startedAt,
         // The read above named the team; with a generation it named this give.
         cloudConfirmed: host.sharingGeneration !== null,
+        refused: false,
       };
       // No answer obtained after the sign-in changed counts, that read's too.
       if (giveSignInToken(give) === null) throw ownershipUnconfirmedCliError();
@@ -1086,11 +1126,18 @@ interface GiveInFlight {
   readonly startedAt: number;
   /** Whether a directory answer named the team at exactly `generation`. */
   cloudConfirmed: boolean;
+  /** Whether the computer answered that this give needs a person or is gone. */
+  refused: boolean;
 }
 
 /** Both named, and `seen` above `own`: a later tenure than the give's. */
 function isLater(seen: number | null, own: number | null): boolean {
   return seen !== null && own !== null && seen > own;
+}
+
+/** Both named, and `seen` at or below `own`: no tenure after the give's. */
+function notPast(seen: number | null, own: number | null): boolean {
+  return seen !== null && own !== null && seen <= own;
 }
 
 /**
@@ -1116,6 +1163,30 @@ function namesTheGive(
     answer.host.owner.id === give.target.ownerId &&
     give.generation !== null &&
     answer.host.sharingGeneration === give.generation
+  );
+}
+
+/**
+ * A give the computer refused, and a directory that answered with an owner
+ * other than the team at a named generation not past this give's: the give
+ * did not land. None of these says this give's outcome: a row past the give's
+ * generation has changed hands since (a give that landed and a claim that
+ * returned it leave one), a row with no generation cannot be told from that
+ * one, a row naming the team at another generation is the team's by another
+ * give, and a directory that does not list the computer names no owner.
+ */
+function refusedAndNotTheTeams(
+  give: GiveInFlight,
+  answer: HostOwnershipResult,
+): boolean {
+  return (
+    give.refused &&
+    answer.kind === "ok" &&
+    !(
+      answer.host.owner.kind === "team" &&
+      answer.host.owner.id === give.target.ownerId
+    ) &&
+    notPast(answer.host.sharingGeneration, give.generation)
   );
 }
 
@@ -1202,6 +1273,8 @@ async function settleGive(
     return endOnEstablished(give, binding);
   if (binding === null) {
     give.cloudConfirmed = namesTheGive(give, answer);
+    if (refusedAndNotTheTeams(give, answer))
+      throw teamNotGiven(give.target.label);
     return endOnEstablished(give, null);
   }
   if (
@@ -1235,6 +1308,7 @@ async function giveInstalledHostToTeam(
     generation: null,
     startedAt,
     cloudConfirmed: false,
+    refused: false,
   };
   // Read before anything is sent: the computer restarts as soon as it has
   // taken the give.
@@ -1308,12 +1382,13 @@ async function giveInstalledHostToTeam(
         : refreshedOnly && sent.start.kind === "answered"
           ? sent.start.outcome
           : null;
-    if (
-      outcome === null ||
-      outcome.state === "needs_person" ||
-      outcome.state === "not_found"
-    )
+    if (outcome === null) throw teamTransferNotConfirmed();
+    if (outcome.state === "needs_person" || outcome.state === "not_found") {
+      give.refused = true;
+      // The line of a directory that does not answer; one that answers
+      // decides below.
       throw teamTransferNotConfirmed();
+    }
     attemptId = outcome.attemptId;
   } catch (error) {
     if (sent.attemptId === null) {
@@ -1340,6 +1415,8 @@ async function giveInstalledHostToTeam(
     const checked = giveSignInToken(give) === null ? null : answer;
     give.cloudConfirmed = checked !== null && namesTheGive(give, checked);
     if (!give.cloudConfirmed) {
+      if (checked !== null && refusedAndNotTheTeams(give, checked))
+        throw teamNotGiven(target.label);
       if (error instanceof CliError) throw error;
       if (error instanceof EnvironmentCloudError)
         throw acceptanceFailure(error, signInRefusal() === "rejected");
@@ -1418,6 +1495,7 @@ async function awaitGivenBinding(
             bounded,
           );
           if (move?.attemptId === attemptId && move.state === "needs_person") {
+            give.refused = true;
             settled.ended = true;
             return true;
           }
