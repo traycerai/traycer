@@ -83,6 +83,9 @@ type PassedThroughClientFrameKind = Exclude<
   | "remoteDesktopLifecycleReady"
   | "openTabOnWindow"
   | "reopenTabHere"
+  | "remotePartitionCookiesSnapshot"
+  | "remotePartitionCookiesDelta"
+  | "forgetRemotePartitionCookies"
 >;
 
 /**
@@ -287,6 +290,9 @@ export function projectBrowserSessionsClientFrameToV10(
     case "electronDialogClosed":
     case "nativeGuestReleaseRouteCapability":
     case "remoteDesktopLifecycleReady":
+    case "remotePartitionCookiesSnapshot":
+    case "remotePartitionCookiesDelta":
+    case "forgetRemotePartitionCookies":
       return { kind: "ignored" };
     case "setViewport":
     case "attachTab":
