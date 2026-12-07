@@ -3,6 +3,8 @@ import { resolveHostedTileOwnership } from "@/components/epic-canvas/surface-hos
 import { cssEscape } from "@/lib/dom/css-escape";
 import { hasPrimaryFocusIntent } from "@/lib/focus/primary-focus-coordinator";
 import { sameBrowserGuest } from "@/lib/browser-view/guest/persistent-browser-guest-host";
+import { focusRegisteredActiveComposer } from "@/lib/composer/composer-focus-registry";
+import { isMobileApp } from "@/lib/mobile-app";
 
 type Focusable = HTMLElement | SVGElement;
 
@@ -40,7 +42,9 @@ const overlayReturnTargets = new WeakMap<Element, ReturnTargets>();
  * recorded place that can still take it get it: the element, or the tile or
  * pane it was in when the element has gone or is hidden, or else the focused
  * surface's active pane. The active pane is also where focus goes when the
- * overlay opened with nothing focused and so recorded no place. When focus
+ * overlay opened with nothing focused and so recorded no place. When none of
+ * those can take it (the Start Page has no pane), the composer that owns the
+ * focused surface gets it, except on the installed mobile app. When focus
  * has moved on into another open overlay (a dialog one of the palette's
  * commands opened), that overlay takes these places over, after its own, for
  * when it closes in turn.
@@ -119,6 +123,11 @@ export function useOverlayFocusReturn<T extends Element>(
             return;
           }
         }
+        // A composer that mounted under the overlay was refused its
+        // autofocus while hidden, and nothing asks it again. On the
+        // installed mobile app, focus no gesture asked for raises the
+        // keyboard.
+        if (!isMobileApp()) focusRegisteredActiveComposer();
       });
     },
     [onCloseAutoFocus],

@@ -113,9 +113,10 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   );
 
   // `resetEpoch` bumps (queue-edit restore, failed-send restore, a quote
-  // appended from elsewhere, a host's newer draft) can land while the editor
-  // is still constructing: the handle exists from the owner's first commit but
-  // its methods no-op until Tiptap's async `useEditor` resolves, so applying
+  // appended from elsewhere, a host's newer draft) can land while no live
+  // editor is behind the handle: Tiptap destroys the editor it built when the
+  // composer's effects did not run in time (Suspense hid it) and builds the
+  // next when they do, and the handle's methods no-op in between, so applying
   // "into" it would silently swallow the reset. `isReady()` blocks that, and
   // `editorReadyTick` (the owner's re-render signal for `onEditorReady`)
   // re-runs the effect for the pending-epoch catch-up once the editor truly
