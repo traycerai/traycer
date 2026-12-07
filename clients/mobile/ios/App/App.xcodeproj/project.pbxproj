@@ -29,6 +29,7 @@
 		50B271D11FEDC1A000F3C39B /* public in Resources */ = {isa = PBXBuildFile; fileRef = 50B271D01FEDC1A000F3C39B /* public */; };
 		5E7C0A012F80000100C0FFEE /* CrashReporting.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E7C0A022F80000100C0FFEE /* CrashReporting.swift */; };
 		5E7C0A032F80000100C0FFEE /* Sentry in Frameworks */ = {isa = PBXBuildFile; productRef = 5E7C0A042F80000100C0FFEE /* Sentry */; };
+		5E7C0A062F80000100C0FFEE /* EmailMask.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E7C0A072F80000100C0FFEE /* EmailMask.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -57,6 +58,7 @@
 		50B271D01FEDC1A000F3C39B /* public */ = {isa = PBXFileReference; lastKnownFileType = folder; path = public; sourceTree = "<group>"; };
 		958DCC722DB07C7200EA8C5F /* debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = debug.xcconfig; path = ../debug.xcconfig; sourceTree = SOURCE_ROOT; };
 		5E7C0A022F80000100C0FFEE /* CrashReporting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrashReporting.swift; sourceTree = "<group>"; };
+		5E7C0A072F80000100C0FFEE /* EmailMask.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmailMask.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -96,6 +98,7 @@
 				50AE0E552E4400000016851F /* App.entitlements */,
 				504EC3071FED79650016851F /* AppDelegate.swift */,
 				5E7C0A022F80000100C0FFEE /* CrashReporting.swift */,
+				5E7C0A072F80000100C0FFEE /* EmailMask.swift */,
 				50A5E7BE2E7100010016851F /* AuthSessionPlugin.swift */,
 				50A5E7BF2E7100010016851F /* BridgeViewController.swift */,
 				50A5E7C22E7100010016851F /* SandboxBridgeGuard.swift */,
@@ -204,6 +207,7 @@
 			files = (
 				504EC3081FED79650016851F /* AppDelegate.swift in Sources */,
 				5E7C0A012F80000100C0FFEE /* CrashReporting.swift in Sources */,
+				5E7C0A062F80000100C0FFEE /* EmailMask.swift in Sources */,
 				50A5E7C02E7100010016851F /* AuthSessionPlugin.swift in Sources */,
 				50A5E7C12E7100010016851F /* BridgeViewController.swift in Sources */,
 				50A5E7C32E7100010016851F /* SandboxBridgeGuard.swift in Sources */,
