@@ -50,6 +50,7 @@ vi.mock("../../service", async (importOriginal) => {
 // not the adoption handshake (that's `host-start-adoption.test.ts`), so
 // replace it with an immediately-satisfied lease.
 vi.mock("../../host/host-start-adoption", () => ({
+  requireProtectedStartInnerLock: async () => undefined,
   publishHostStartAdoption: async () => ({
     waitForSpawn: async () => undefined,
     cancel: async () => undefined,

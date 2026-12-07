@@ -90,6 +90,7 @@ vi.mock("../../host/attested-install-runtime", () => ({
 // The real `publishHostStartAdoption` waits for a supervisor to acknowledge a
 // spawn that never happens under a recording runner.
 vi.mock("../../host/host-start-adoption", () => ({
+  requireProtectedStartInnerLock: async () => undefined,
   publishHostStartAdoption: async () => ({
     waitForSpawn: async () => undefined,
     cancel: async () => undefined,

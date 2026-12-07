@@ -597,7 +597,7 @@ describe("downloadAndStageHost", () => {
         onWillDownload: null,
         beforeExtract: async () => {},
         ownAttempt: null,
-        expectedBinding: binding,
+        requireDescriptorEligibility: true,
       });
       expect(outcome).toMatchObject({
         outcome: "promoted",
@@ -684,7 +684,7 @@ describe("downloadAndStageHost", () => {
         onWillDownload: null,
         beforeExtract: async () => {},
         ownAttempt: null,
-        expectedBinding: binding,
+        requireDescriptorEligibility: true,
       });
       expect(outcome).toMatchObject({
         outcome: "short-circuit",
@@ -758,7 +758,7 @@ describe("downloadAndStageHost", () => {
         onWillDownload: null,
         beforeExtract: async () => {},
         ownAttempt: null,
-        expectedBinding: binding,
+        requireDescriptorEligibility: true,
       });
       expect(outcome).toEqual({
         outcome: "promoted",
@@ -826,7 +826,7 @@ describe("downloadAndStageHost", () => {
         onWillDownload: null,
         beforeExtract: async () => {},
         ownAttempt: null,
-        expectedBinding: binding,
+        requireDescriptorEligibility: true,
       });
       expect(outcome).toEqual({
         outcome: "discarded",
@@ -904,7 +904,7 @@ describe("downloadAndStageHost", () => {
         onWillDownload: null,
         beforeExtract: async () => {},
         ownAttempt: null,
-        expectedBinding: binding,
+        requireDescriptorEligibility: true,
       });
       expect(marks).toEqual(["status", "purge"]);
       expect(purgeFacts(events)).toEqual([
@@ -985,7 +985,7 @@ describe("downloadAndStageHost", () => {
         onWillDownload: null,
         beforeExtract: async () => {},
         ownAttempt: null,
-        expectedBinding: binding,
+        requireDescriptorEligibility: true,
       });
       expect(purgeFacts(events)).toEqual([]);
       expect(outcome).toEqual({
@@ -1062,7 +1062,7 @@ describe("downloadAndStageHost", () => {
           onWillDownload: null,
           beforeExtract: async () => {},
           ownAttempt: null,
-          expectedBinding: binding,
+          requireDescriptorEligibility: true,
         }),
       ).rejects.toMatchObject({ code: CLI_ERROR_CODES.REGISTRY_UNAVAILABLE });
       expect(transferred).toBe(false);
@@ -1147,7 +1147,7 @@ describe("downloadAndStageHost", () => {
           onWillDownload: null,
           beforeExtract: async () => {},
           ownAttempt: null,
-          expectedBinding: binding,
+          requireDescriptorEligibility: true,
         }),
       ).rejects.toMatchObject({
         code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
@@ -1237,7 +1237,7 @@ describe("downloadAndStageHost", () => {
         onWillDownload: null,
         beforeExtract: async () => {},
         ownAttempt: null,
-        expectedBinding: binding,
+        requireDescriptorEligibility: true,
       });
     }
 
@@ -1371,7 +1371,7 @@ describe("downloadAndStageHost", () => {
             onWillDownload: null,
             beforeExtract: async () => {},
             ownAttempt: null,
-            expectedBinding,
+            requireDescriptorEligibility: true,
           }),
         ).rejects.toMatchObject({ code: CLI_ERROR_CODES.HOST_VERIFY_FAILED });
         expect(transferred).toBe(true);
@@ -1381,54 +1381,6 @@ describe("downloadAndStageHost", () => {
         fetchSpy.mockRestore();
         checkSpy.mockRestore();
         statusSpy.mockRestore();
-      }
-    });
-
-    it("refuses a descriptor binding mismatch before candidate transfer and preserves the current stage", async () => {
-      const { staged, executablePath, executableBytes } =
-        await seedIneligibleStage();
-      const expectedBinding = {
-        version: "1.5.0",
-        platformKey: currentHostPlatformKey(),
-        sha256: "a".repeat(64),
-        sizeBytes: Buffer.byteLength("fake host binary"),
-      };
-      const fetchSpy = vi
-        .spyOn(descriptorEligibility, "fetchVerifiedDescriptorEvidence")
-        .mockResolvedValue({
-          binding: { ...expectedBinding, version: "1.4.9" },
-          evidence: { descriptor: "ZmFrZQ==", minisign: "fake", mldsa: "fake" },
-        });
-      let transferred = false;
-      try {
-        await expect(
-          downloadAndStageHost({
-            environment: ENV,
-            versionRequest: "1.5.0",
-            automatic: false,
-            onProgress: noopProgress,
-            registryClient: fakeRegistryClient({
-              latest: "1.5.0",
-              versions: [
-                { version: "1.0.0", yanked: false },
-                { version: "1.5.0", yanked: false },
-              ],
-              downloadGate: null,
-              onDownloadStart: () => {
-                transferred = true;
-              },
-            }),
-            onWillDownload: null,
-            beforeExtract: async () => {},
-            ownAttempt: null,
-            expectedBinding,
-          }),
-        ).rejects.toMatchObject({ code: CLI_ERROR_CODES.HOST_VERIFY_FAILED });
-        expect(transferred).toBe(false);
-        expect(await readHostStagedRecord(ENV)).toEqual(staged);
-        expect(readFileSync(executablePath)).toEqual(executableBytes);
-      } finally {
-        fetchSpy.mockRestore();
       }
     });
   });

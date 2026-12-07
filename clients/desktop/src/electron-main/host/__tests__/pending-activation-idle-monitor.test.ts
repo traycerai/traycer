@@ -22,7 +22,8 @@ vi.mock("../../app/logger", () => ({
 
 // The monitor owns only the interval, the failure budget and the armed flag.
 // The restart itself is the controller's idle-gated `activateInstalled(false,
-// false)`; these tests pin when the monitor calls it and when it stops.
+// false, "automatic")`; these tests pin when the monitor calls it and when it
+// stops.
 
 const INTERVAL_MS = 1_000;
 
@@ -123,13 +124,13 @@ describe("createPendingActivationIdleMonitor", () => {
     monitor.dispose();
   });
 
-  it("activates exactly once with (false, false) when the host goes idle, then stops", async () => {
+  it('activates exactly once with (false, false, "automatic") when the host goes idle, then stops', async () => {
     const monitor = build();
     await monitor.arm();
     verdict = "idle";
     await ticks(1);
     expect(activateInstalled).toHaveBeenCalledTimes(1);
-    expect(activateInstalled).toHaveBeenCalledWith(false, false);
+    expect(activateInstalled).toHaveBeenCalledWith(false, false, "automatic");
 
     probe.mockClear();
     await ticks(3);

@@ -1532,6 +1532,7 @@ describe("rendered root/parent/leaf --help (CLI command audit regression suite)"
     expect(hiddenCommandPaths).toEqual(
       [
         "host purge-stage",
+        "host check-protected-recovery",
         "host stamp-runtime",
         "host free-port",
         // Host Update Layer machine contracts: the desktop reads the
@@ -1616,6 +1617,10 @@ describe("rendered root/parent/leaf --help (CLI command audit regression suite)"
         // An explicit "Update now" apply never sets it.
         "traycer host apply --respect-hold",
         "traycer host download --automatic",
+        "traycer host apply --require-descriptor-eligibility-v1",
+        "traycer host download --require-descriptor-eligibility-v1",
+        "traycer host ensure --require-descriptor-recovery-v1",
+        "traycer host restart --require-descriptor-recovery-v1",
         // Host lifecycle modes: who is asking for a host start, written
         // into the adoption proof the supervisor consumes. The desktop passes
         // `desktop`, update/repair legs pass `maintenance`, and a person who

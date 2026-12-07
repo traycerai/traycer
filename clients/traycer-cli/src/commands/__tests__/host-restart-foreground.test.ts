@@ -111,6 +111,7 @@ vi.mock("../../service", async (importOriginal) => {
 // so this mock is a safety net rather than load-bearing for any assertion
 // here.
 vi.mock("../../host/host-start-adoption", () => ({
+  requireProtectedStartInnerLock: async () => undefined,
   publishHostStartAdoption: async (
     _capability: unknown,
     _contenderOptions: unknown,

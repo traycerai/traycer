@@ -72,6 +72,7 @@ vi.mock("../../service", async (importOriginal) => {
 // the spawn; there is no real service here to spawn anything, so the wait
 // must be stubbed exactly as host-restart.test.ts stubs it.
 vi.mock("../../host/host-start-adoption", () => ({
+  requireProtectedStartInnerLock: async () => undefined,
   publishHostStartAdoption: async () => ({
     waitForSpawn: async () => undefined,
     cancel: async () => undefined,
