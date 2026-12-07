@@ -10,10 +10,10 @@ import {
   type HighlightCacheSlot,
 } from "@/markdown/shiki-highlight-cache";
 
-/** Highlighted-HTML length whose estimated retained bytes are `fraction` of
- * the budget - the tests think in the budget's own unit rather than hardcoding
- * the conversion factor. */
-function htmlCharsForBudgetFraction(fraction: number): number {
+/** Span count whose estimated retained bytes are `fraction` of the budget -
+ * the tests think in the budget's own unit rather than hardcoding the
+ * conversion factor. */
+function spansForBudgetFraction(fraction: number): number {
   const bytes = HIGHLIGHT_CACHE_BYTE_BUDGET * fraction;
   return Math.ceil(bytes / estimatedHighlightBytes(1));
 }
@@ -43,9 +43,9 @@ function write(
   slot: HighlightCacheSlot,
   code: string,
   node: string,
-  htmlChars: number,
+  spans: number,
 ): void {
-  slot.write("t", "ts", code, { node, htmlChars });
+  slot.write("t", "ts", code, { node, spans });
 }
 
 /** Moves `slot` to code nothing has cached. */
@@ -62,7 +62,7 @@ describe("shiki highlight MRU cache", () => {
     const node = "highlighted";
     settledSlot().write("github-dark", "ts", "const a = 1;", {
       node,
-      htmlChars: 64,
+      spans: 64,
     });
 
     expect(cachedHighlightForTests("github-dark", "ts", "const a = 1;")).toBe(
@@ -93,7 +93,7 @@ describe("shiki highlight MRU cache", () => {
 
   it("evicts least-recently-used entries once the retained-byte budget overflows", () => {
     // Two entries fit inside the budget; a third overflows it.
-    const third = htmlCharsForBudgetFraction(1 / 3) + 1;
+    const third = spansForBudgetFraction(1 / 3) + 1;
     const first = settledSlot();
     write(first, "code-1", "first", third);
     write(settledSlot(), "code-2", "second", third);
@@ -109,33 +109,16 @@ describe("shiki highlight MRU cache", () => {
     expect(cached("code-3")).toBe("third");
   });
 
-  it("budgets by estimated retained bytes, not by html characters", () => {
-    const htmlChars = 1_000;
-    write(settledSlot(), "sized", "n", htmlChars);
-
-    // The retained React tree is an order of magnitude above the HTML length;
-    // budgeting by the character count is what let the cache grow unbounded.
-    expect(highlightCacheBytesForTests()).toBe(
-      estimatedHighlightBytes(htmlChars),
-    );
-    expect(highlightCacheBytesForTests()).toBeGreaterThan(htmlChars);
-  });
-
   it("skips entries larger than the whole budget instead of flushing the cache", () => {
     write(settledSlot(), "small", "kept", 5);
-    write(
-      settledSlot(),
-      "huge",
-      "oversized",
-      htmlCharsForBudgetFraction(1) + 1,
-    );
+    write(settledSlot(), "huge", "oversized", spansForBudgetFraction(1) + 1);
 
     expect(highlightCacheSizeForTests()).toBe(1);
     expect(cached("small")).toBe("kept");
   });
 
   it("replaces an existing key without double-counting its budget", () => {
-    const big = htmlCharsForBudgetFraction(1) - 10;
+    const big = spansForBudgetFraction(1) - 10;
     write(settledSlot(), "same-code", "v1", big);
     write(settledSlot(), "same-code", "v2", big);
 
@@ -202,7 +185,7 @@ describe("highlight cache slot ownership", () => {
   it("drops the previous prefix and stores nothing for an over-budget render", () => {
     const slot = streamingSlot();
     write(slot, "small", "small", 5);
-    write(slot, "huge", "oversized", htmlCharsForBudgetFraction(1) + 1);
+    write(slot, "huge", "oversized", spansForBudgetFraction(1) + 1);
 
     expect(highlightCacheSizeForTests()).toBe(0);
     expect(highlightCacheBytesForTests()).toBe(0);
@@ -220,9 +203,9 @@ describe("highlight cache slot ownership", () => {
 
   it("does not let a prefix evicted by the budget and stored again be removed by its old owner", () => {
     const old = streamingSlot();
-    write(old, "x", "old", htmlCharsForBudgetFraction(0.6));
-    write(streamingSlot(), "y", "y", htmlCharsForBudgetFraction(0.6));
-    write(streamingSlot(), "x", "new", htmlCharsForBudgetFraction(0.6));
+    write(old, "x", "old", spansForBudgetFraction(0.6));
+    write(streamingSlot(), "y", "y", spansForBudgetFraction(0.6));
+    write(streamingSlot(), "x", "new", spansForBudgetFraction(0.6));
 
     moveOn(old);
 
@@ -268,7 +251,7 @@ describe("highlight cache settled entries", () => {
 
     slot.write("light", "ts", "const a = 1;\n", {
       node: "light",
-      htmlChars: 5,
+      spans: 5,
     });
 
     expect(cached("const a = 1;\n")).toBe("dark");
@@ -291,8 +274,8 @@ describe("highlight cache settled entries", () => {
 
   it("keeps a finished block's render under the old theme when a streaming block reads it and moves on", () => {
     const finished = settledSlot();
-    finished.write("t1", "ts", "finished\n", { node: "t1", htmlChars: 5 });
-    finished.write("t2", "ts", "finished\n", { node: "t2", htmlChars: 5 });
+    finished.write("t1", "ts", "finished\n", { node: "t1", spans: 5 });
+    finished.write("t2", "ts", "finished\n", { node: "t2", spans: 5 });
     const streaming = streamingSlot();
     expect(streaming.read("t1", "ts", "finished\n")).toBe("t1");
 
@@ -390,11 +373,11 @@ describe("highlight cache orphaned prefixes", () => {
     orphanPrefix("const a\n");
     streamingSlot().write("t", "js", "const a = 1;\n", {
       node: "js",
-      htmlChars: 5,
+      spans: 5,
     });
     streamingSlot().write("other-theme", "ts", "const a = 1;\n", {
       node: "themed",
-      htmlChars: 5,
+      spans: 5,
     });
 
     expect(cached("const a\n")).toBe("prefix");

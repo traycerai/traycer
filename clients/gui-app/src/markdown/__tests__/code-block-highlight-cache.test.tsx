@@ -12,6 +12,8 @@ import {
 } from "vitest";
 import {
   cachedHighlightForTests,
+  ESTIMATED_BYTES_PER_SPAN,
+  highlightCacheBytesForTests,
   highlightCacheSizeForTests,
   resetHighlightCacheForTests,
 } from "@/markdown/shiki-highlight-cache";
@@ -134,13 +136,26 @@ describe("streamed fenced code blocks in a hidden chat", () => {
     expect(cached(`${LINES.join("\n")}\n`)).not.toBe(undefined);
   });
 
+  it("weighs a finished block by the highlighted spans it draws", () => {
+    const { container } = render(
+      <Message content={closedFence(3)} isStreaming={false} />,
+    );
+    pause();
+
+    const spans = container.querySelectorAll("pre.shiki span").length;
+    expect(spans).toBeGreaterThan(LINES.length);
+    expect(highlightCacheBytesForTests()).toBe(
+      spans * ESTIMATED_BYTES_PER_SPAN,
+    );
+  });
+
   it("highlights the first render of a block remounted mid-stream", () => {
     const content = openFence(2);
     const first = render(<Message content={content} isStreaming />);
     pause();
     expect(first.container.querySelector(".traycer-md-shiki")).not.toBeNull();
     first.unmount();
-    const highlights = vi.spyOn(core, "codeToHtml");
+    const highlights = vi.spyOn(core, "codeToHast");
 
     const second = render(<Message content={content} isStreaming />);
 
@@ -217,7 +232,7 @@ describe("streamed fenced code blocks in a hidden chat", () => {
     a.rerender(<Message content={openFence(3)} isStreaming />);
     pause();
     b.unmount();
-    const highlights = vi.spyOn(core, "codeToHtml");
+    const highlights = vi.spyOn(core, "codeToHast");
 
     const remounted = render(<Message content={at} isStreaming />);
 
@@ -317,7 +332,7 @@ describe("streamed fenced code blocks in a hidden chat", () => {
     const first = render(<Message content={content} isStreaming />);
     pause();
     first.unmount();
-    const highlights = vi.spyOn(core, "codeToHtml");
+    const highlights = vi.spyOn(core, "codeToHast");
 
     const second = render(<Message content={content} isStreaming />);
 
